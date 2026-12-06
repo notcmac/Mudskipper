@@ -10,7 +10,9 @@
 //! - `MUD_NV_ENGINE=mudskipper` (in the environment or the launcher's own
 //!   settings) plays Mudskipper;
 //! - so does a PC where larp's program, its D3D12 runtime or its replacement
-//!   shaders are not found, said so first in the run's output.
+//!   shaders are not found, said so first in the run's output. The launcher
+//!   carries them built in ([`pack`]), so only a launcher built without
+//!   larp's release build falls back so.
 //!
 //! Larp is started as its own package starts it (`launch.ps1`: `run <game>
 //! --execute -- -skipToIIS`), with the launcher's choices given as larp's
@@ -50,38 +52,55 @@ pub(super) fn chosen(c: &Choices) -> bool {
     !named.is_some_and(|v| v.trim().eq_ignore_ascii_case("mudskipper"))
 }
 
+mod pack;
+
 /// Larp's files: `MUD_LARP_EXE`, else `larp\larp.exe` beside this program,
 /// else the build tree's (`..\..\nvidia\larp\target\release\larp.exe` from
-/// `target\release`). Why not, where none is complete.
+/// `target\release`), else the ones built into this program, unpacked under
+/// `%LOCALAPPDATA%\mudskipper\larp-engine` ([`pack`]). Why not, where none
+/// is complete.
 pub(super) fn find(here: &Path) -> Result<Larp, String> {
     let mut looked = Vec::new();
     let named = std::env::var_os("MUD_LARP_EXE").filter(|v| !v.is_empty()).map(PathBuf::from);
     let beside = here.join("larp").join("larp.exe");
     let tree = here.join("..").join("..").join("nvidia").join("larp").join("target").join("release").join("larp.exe");
     for exe in named.into_iter().chain([beside, tree]) {
-        let Some(dir) = exe.parent().filter(|_| exe.is_file()) else {
-            looked.push(format!("{}: not there", exe.display()));
-            continue;
-        };
-        if !dir.join("D3D12").join("D3D12Core.dll").is_file() {
-            looked.push(format!("{}: no D3D12\\D3D12Core.dll beside it (the Agility SDK runtime, 1.620)", exe.display()));
-            continue;
+        match complete(exe) {
+            Ok(larp) => return Ok(larp),
+            Err(why) => looked.push(why),
         }
-        // Larp's own search looks beside the program and two folders up
-        // (its cross-built `target\<triple>\release`); a native build's
-        // shaders are one folder up (`target\shader-replace`).
-        let shaders = [dir.join("shader-replace"), dir.join("..").join("shader-replace"), dir.join("..").join("..").join("shader-replace")]
-            .into_iter()
-            .find(|d| d.is_dir());
-        let Some(shaders) = shaders else {
-            looked.push(format!("{}: no shader-replace folder beside it or above it", exe.display()));
-            continue;
-        };
-        let exe = std::path::absolute(&exe).unwrap_or(exe);
-        let shaders = std::path::absolute(&shaders).unwrap_or(shaders);
-        return Ok(Larp { exe, shaders });
+    }
+    match super::home().and_then(|home| pack::unpacked(&home)) {
+        Ok(Some(exe)) => match complete(exe) {
+            Ok(larp) => return Ok(larp),
+            Err(why) => looked.push(why),
+        },
+        Ok(None) => looked.push("no larp files built into this program".to_owned()),
+        Err(e) => looked.push(format!("larp's files built into this program could not be unpacked: {e:#}")),
     }
     Err(looked.join("; "))
+}
+
+/// Larp at `exe` with what it needs beside it; why not otherwise.
+fn complete(exe: PathBuf) -> Result<Larp, String> {
+    let Some(dir) = exe.parent().filter(|_| exe.is_file()) else {
+        return Err(format!("{}: not there", exe.display()));
+    };
+    if !dir.join("D3D12").join("D3D12Core.dll").is_file() {
+        return Err(format!("{}: no D3D12\\D3D12Core.dll beside it (the Agility SDK runtime, 1.620)", exe.display()));
+    }
+    // Larp's own search looks beside the program and two folders up
+    // (its cross-built `target\<triple>\release`); a native build's
+    // shaders are one folder up (`target\shader-replace`).
+    let shaders = [dir.join("shader-replace"), dir.join("..").join("shader-replace"), dir.join("..").join("..").join("shader-replace")]
+        .into_iter()
+        .find(|d| d.is_dir());
+    let Some(shaders) = shaders else {
+        return Err(format!("{}: no shader-replace folder beside it or above it", exe.display()));
+    };
+    let exe = std::path::absolute(&exe).unwrap_or(exe);
+    let shaders = std::path::absolute(&shaders).unwrap_or(shaders);
+    Ok(Larp { exe, shaders })
 }
 
 /// The `LARP_*` names typed in the launcher's own settings (`NAME=value`
