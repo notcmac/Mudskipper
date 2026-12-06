@@ -722,7 +722,7 @@ fn legend_action(ui: &mut egui::Ui, label: &str, key: Option<&str>, emphasized: 
 }
 
 /// Compact pill button for presets and inline actions (active = crisp white block).
-fn game_chip(ui: &mut egui::Ui, text: &str, active: bool, enabled: bool) -> egui::Response {
+fn ui_chip(ui: &mut egui::Ui, text: &str, active: bool, enabled: bool) -> egui::Response {
     let (fill, stroke, color) = if !enabled {
         (white_alpha(10), Stroke::new(1.0f32, white_alpha(20)), FAINT)
     } else if active {
@@ -755,7 +755,7 @@ fn note(ui: &mut egui::Ui, text: &str, color: Color32) {
 
 /// the game pill toggle switch: soft rose-pink track with white knob when ON,
 /// translucent track with white knob when OFF.
-fn game_toggle(ui: &mut egui::Ui, on: &mut bool, on_light: bool) -> egui::Response {
+fn ui_toggle(ui: &mut egui::Ui, on: &mut bool, on_light: bool) -> egui::Response {
     let size = vec2(36.0, 18.0);
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
     if response.clicked() {
@@ -793,7 +793,7 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// Custom flat the game slider rail with rose-pink active fill and crisp white knob.
-fn game_slider(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, on_light: bool) -> egui::Response {
+fn ui_slider(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, on_light: bool) -> egui::Response {
     let (rect, mut response) = ui.allocate_exact_size(vec2(114.0, 20.0), Sense::click_and_drag());
     let span = (max - min).max(f32::EPSILON);
     if (response.dragged() || response.clicked())
@@ -828,7 +828,7 @@ fn game_slider(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, on_light:
 }
 
 /// Inline the game `<  >` stepper (`Value  i / N  < >`), returns `-1`, `0`, or `+1`.
-fn game_stepper(
+fn ui_stepper(
     ui: &mut egui::Ui,
     value_text: &str,
     index_text: Option<&str>,
@@ -968,7 +968,7 @@ fn render_inspector(ui: &mut egui::Ui, info: &InspectorInfo) {
         && e.changed()
     {
         ui.add_space(10.0);
-        if game_chip(ui, "RESTORE DEFAULT", false, true).clicked() {
+        if ui_chip(ui, "RESTORE DEFAULT", false, true).clicked() {
             e.reset();
         }
     }
@@ -1050,7 +1050,7 @@ fn stacked_vram_bar(ui: &mut egui::Ui, parts: [u64; 4], other: u64, budget: u64)
     }
 }
 
-/// Frame-time line graph styled in Vice rose-pink over translucent dusk plum.
+/// Frame-time line graph styled in rose-pink over translucent dusk plum.
 fn graph(ui: &mut egui::Ui, stats: &Stats, height: f32, guides: bool) {
     let width = ui.available_width().max(120.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -1592,7 +1592,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
             };
             dash_panel(ui, "SHADER COSTS ON THE CARD", Some(&meta), |ui| {
                 let label = if s.shader_costs_on { "STOP MEASURING" } else { "MEASURE" };
-                if game_chip(ui, label, s.shader_costs_on, true).clicked() {
+                if ui_chip(ui, label, s.shader_costs_on, true).clicked() {
                     crate::live::SHADER_COSTS.set(!s.shader_costs_on);
                 }
                 if let Some([own, most]) = s.mesh_counts {
@@ -1638,7 +1638,7 @@ fn entry_row(ui: &mut egui::Ui, state: &mut MenuState, e: &Entry, inspector: &mu
         match e.kind {
             Kind::Bool(b) => {
                 let mut on = b.get();
-                if game_toggle(ui, &mut on, on_light).changed() {
+                if ui_toggle(ui, &mut on, on_light).changed() {
                     b.set(on);
                     changed = true;
                 }
@@ -1656,7 +1656,7 @@ fn entry_row(ui: &mut egui::Ui, state: &mut MenuState, e: &Entry, inspector: &mu
                 ui.allocate_ui_with_layout(vec2(66.0, 20.0), Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(formatted).size(12.0).strong().color(val_fg));
                 });
-                let resp = game_slider(ui, &mut v, min, max, on_light);
+                let resp = ui_slider(ui, &mut v, min, max, on_light);
                 if resp.changed() {
                     value.store(v);
                     changed = true;
@@ -1724,7 +1724,7 @@ fn split_settings_view<R>(
         let out = ui
             .allocate_ui_with_layout(vec2(left_w, body_h), Layout::top_down(Align::Min), |ui| {
                 egui::ScrollArea::vertical()
-                    .id_salt(("game list", tab as u8))
+                    .id_salt(("menu list", tab as u8))
                     .auto_shrink([false, false])
                     .min_scrolled_height(body_h)
                     .max_height(body_h)
@@ -1747,7 +1747,7 @@ fn split_settings_view<R>(
 
         ui.allocate_ui_with_layout(vec2(right_w, body_h), Layout::top_down(Align::Min), |ui| {
             egui::ScrollArea::vertical()
-                .id_salt(("game inspector", tab as u8))
+                .id_salt(("menu inspector", tab as u8))
                 .auto_shrink([false, false])
                 .min_scrolled_height(body_h)
                 .max_height(body_h)
@@ -1932,7 +1932,7 @@ fn switches_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                 let capped = crate::live::FRAME_INTERVAL_SET.get();
                 for (label, ms) in [("30 FPS", 33.333f32), ("40 FPS", 25.0), ("60 FPS", 16.667), ("UNCAPPED", 0.0)] {
                     let active = capped && (current_ms - ms).abs() < 0.25;
-                    if game_chip(ui, label, active, true).clicked() {
+                    if ui_chip(ui, label, active, true).clicked() {
                         crate::live::FRAME_INTERVAL_SET.set(true);
                         crate::live::FRAME_INTERVAL_MS.set(ms);
                         crate::frame::interval_changed();
@@ -1964,7 +1964,7 @@ fn switches_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                                     .hint_text("Filter (e.g. VRAM, WIDE...)")
                                     .desired_width(190.0),
                             );
-                            if !state.env_filter.is_empty() && game_chip(ui, "CLEAR", false, true).clicked() {
+                            if !state.env_filter.is_empty() && ui_chip(ui, "CLEAR", false, true).clicked() {
                                 state.env_filter.clear();
                             }
                         });
@@ -2262,7 +2262,7 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
             let prof_idx = FSR_PROFILES.iter().position(|(k, _)| *k == picked.0).unwrap_or(0);
             let prof_highlighted = setting_row(ui, state, "fsr.profile", "PC FSR upscaler", picked.0 != "off", |ui, on_light| {
                 let idx_lbl = format!("{} / {}", prof_idx + 1, FSR_PROFILES.len());
-                let delta = game_stepper(ui, FSR_PROFILES[prof_idx].1, Some(&idx_lbl), on_light, false, true);
+                let delta = ui_stepper(ui, FSR_PROFILES[prof_idx].1, Some(&idx_lbl), on_light, false, true);
                 if delta != 0 {
                     let next = (prof_idx as i32 + delta).rem_euclid(FSR_PROFILES.len() as i32) as usize;
                     picked.0 = FSR_PROFILES[next].0.to_owned();
@@ -2285,7 +2285,7 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
             let ver_idx = FSR_VERSIONS.iter().position(|(k, _)| *k == picked.1).unwrap_or(0);
             let ver_highlighted = setting_row(ui, state, "fsr.version", "FSR version", false, |ui, on_light| {
                 let idx_lbl = format!("{} / {}", ver_idx + 1, FSR_VERSIONS.len());
-                let delta = game_stepper(ui, FSR_VERSIONS[ver_idx].1, Some(&idx_lbl), on_light, false, true);
+                let delta = ui_stepper(ui, FSR_VERSIONS[ver_idx].1, Some(&idx_lbl), on_light, false, true);
                 if delta != 0 {
                     let next = (ver_idx as i32 + delta).rem_euclid(FSR_VERSIONS.len() as i32) as usize;
                     picked.1 = FSR_VERSIONS[next].0.to_owned();
@@ -2326,7 +2326,7 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                 let mut next_pick = chosen;
 
                 let highlighted = setting_row(ui, state, k.name, display, edited || k.value != k.start, |ui, on_light| {
-                    let delta = game_stepper(ui, &short, Some(&idx_text), on_light, edited, editable);
+                    let delta = ui_stepper(ui, &short, Some(&idx_text), on_light, edited, editable);
                     if delta != 0 && !choices.is_empty() {
                         let next_idx = (pos as i32 + delta).rem_euclid(choices.len() as i32) as usize;
                         next_pick = choices[next_idx];
@@ -2510,7 +2510,7 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
             let god_hl = setting_row(ui, state, "cheat.god", Cheat::GodMode(false).label(), god, |ui, on_light| {
                 let fg = if on_light { INK_DARK } else { TEXT };
                 ui.add_enabled_ui(god_allowed.is_ok(), |ui| {
-                    if game_toggle(ui, &mut god, on_light).changed() {
+                    if ui_toggle(ui, &mut god, on_light).changed() {
                         super::feed::request_cheat(Cheat::GodMode(god));
                     }
                     ui.label(RichText::new(if god { "On" } else { "Off" }).size(12.5).color(fg));
@@ -2540,7 +2540,7 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
             let time_allowed = allowed_of(Cheat::SetHour(0));
             let time_hl = setting_row(ui, state, "cheat.time", "Time of day", false, |ui, _| {
                 for (hour, text) in CHEAT_HOURS.into_iter().rev() {
-                    if game_chip(ui, text, false, time_allowed.is_ok()).clicked() {
+                    if ui_chip(ui, text, false, time_allowed.is_ok()).clicked() {
                         super::feed::request_cheat(Cheat::SetHour(hour));
                     }
                 }
@@ -2561,7 +2561,7 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 for (i, (_, text)) in super::feed::CHEAT_VEHICLES.iter().enumerate() {
-                    let resp = game_chip(ui, text, false, spawn_allowed.is_ok());
+                    let resp = ui_chip(ui, text, false, spawn_allowed.is_ok());
                     if resp.hovered() {
                         state.selected_key = "cheat.spawn".to_owned();
                     }
@@ -2884,7 +2884,7 @@ pub(crate) fn menu(ctx: &egui::Context, stats: &Stats, state: &mut MenuState, am
         .frame(egui::Frame::window(&ctx.style()).inner_margin(Margin::same(0)))
         .show(ctx, |ui| {
             let shell = ui.max_rect();
-            // Paint the signature Vice-City dusk violet-to-plum atmospheric wash.
+            // Paint the signature dusk violet-to-plum atmospheric wash.
             quad_gradient(ui.painter(), shell, SHELL_TL, SHELL_TR, SHELL_BR, SHELL_BL);
             ui.painter().rect_stroke(shell, 4.0, Stroke::new(1.0f32, BORDER_CRISP), StrokeKind::Inside);
 

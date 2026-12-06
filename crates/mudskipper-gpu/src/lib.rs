@@ -143,6 +143,10 @@ mod nv;
 mod vram;
 #[cfg(windows)]
 mod others;
+/// Other programs' use of the card's memory, for the launcher's check before
+/// play (2026-12-06).
+#[cfg(windows)]
+pub use others::card_users;
 #[cfg(windows)]
 mod watch;
 #[cfg(all(windows, feature = "diagnostics"))]

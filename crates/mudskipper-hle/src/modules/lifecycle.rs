@@ -309,7 +309,7 @@ extern "system" fn window_proc(
         return 0;
     }
     // Auto-hide the Windows cursor inside the game window's client area while
-    // game mouse-look lock (`~` / `F2`) is active, and restore it immediately
+    // PC-style mouse-look lock (`~` / `F2`) is active, and restore it immediately
     // when unlocked (`~` / `F2` / `Esc` / `P`).
     if message == wm::WM_SETCURSOR && (lparam as u32 & 0xFFFF) == wm::HTCLIENT {
         static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);

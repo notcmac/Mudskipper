@@ -104,13 +104,24 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
             });
             fixed.graphics = LOW;
         }
-        if c.ray_tracing {
+        // With the card memory plan's words since 2026-12-06 (an RTX 4060
+        // with ray tracing on held 107% of what Windows gave it): what the
+        // card gives a game, the 85% aim and what fits (`memory::advice`).
+        // Larp's levels are checked against the plan; an AMD card is told
+        // as before, ray tracing being on or off there.
+        let plan = super::memory::plan(c, memory >> 20, 0);
+        if c.ray_tracing && (c.maker.plays_mudskipper() || plan.rt_fits == 0) {
             found.push(Finding {
                 key: "ray_tracing",
-                issue: format!("Ray tracing on a {gb} GB graphics card: it needs more card memory than it has."),
+                issue: format!(
+                    "Ray tracing on a {gb} GB graphics card: it needs about 0.8 GB more of the card's memory than it has room \
+                     for. {}",
+                    super::memory::advice(c, &plan)
+                ),
                 fix: "Ray tracing off".to_owned(),
             });
             fixed.ray_tracing = false;
+            fixed.rt_level = 0;
         }
     }
     let mut kept = Vec::new();
@@ -130,6 +141,72 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
     }
     fixed.extra = kept.join("; ");
     (found, fixed)
+}
+
+/// About what the game needs of the card's own memory at an output of
+/// `lines`, on Mudskipper's engine (an AMD card) or larp's: from play logs
+/// (an RX 9070 XT at 4K, FSR Performance: 11-12 GB in use; larp keeps less
+/// with its streaming budget). Rough, for [`sharing`] only.
+fn needs_mb(lines: u32, mudskipper: bool) -> u64 {
+    match (lines, mudskipper) {
+        (2160.., true) => 12_000,
+        (1440.., true) => 10_000,
+        (_, true) => 8_500,
+        (2160.., false) => 10_000,
+        (1440.., false) => 8_000,
+        (_, false) => 6_000,
+    }
+}
+
+/// Other programs holding so much of the card's own memory that the game
+/// will not have room (`users`: each program and the bytes it holds,
+/// largest first, `mudskipper_gpu::card_users`). Added 2026-12-06: on an
+/// RX 9070 XT Discord held 5 GB and its Clips recorder 0.9 GB; 45 s into
+/// play Windows cut the game's share of the card from 15.4 to 11.2 GB, its
+/// textures stopped loading and the picture went black and broken at 18
+/// frames a second. Nothing for the launcher to change: the player is
+/// told which programs to close. Told when they hold 3 GB or more, or
+/// enough that the card less theirs (and Windows' own ~0.8 GB) is under
+/// what the game needs at the chosen output ([`needs_mb`]).
+pub(super) fn sharing(c: &Choices, card: Card, users: &[(String, u64)]) -> Option<Finding> {
+    const MB: u64 = 1 << 20;
+    let (_, name, memory) = card?;
+    // Left out: programs Windows will not name (its own protected ones, as
+    // the desktop's compositor: about 1 GB on both PCs looked at, nothing a
+    // player can close) and the game's own engines (a run still open).
+    let ours = |who: &str| ["larp.exe", "mudskipper.exe"].iter().any(|o| who.eq_ignore_ascii_case(o));
+    let named: Vec<&(String, u64)> =
+        users.iter().filter(|(who, b)| *b >= 256 * MB && !who.starts_with("pid ") && !ours(who)).collect();
+    let total: u64 = named.iter().map(|(_, b)| b).sum();
+    let left = (memory / MB).saturating_sub(total / MB).saturating_sub(800);
+    let need = needs_mb(height(c.output_in_effect()), c.maker.plays_mudskipper());
+    if total < 768 * MB || (total < 3072 * MB && left >= need) {
+        return None;
+    }
+    let gb = |b: u64| format!("{:.1} GB", b as f64 / (1u64 << 30) as f64);
+    let list: Vec<String> = named
+        .iter()
+        .take(4)
+        .map(|(who, b)| format!("{who} {}", gb(*b)))
+        .collect();
+    let discord = named.iter().any(|(who, _)| who.to_ascii_lowercase().starts_with("discord"));
+    Some(Finding {
+        key: "sharing",
+        issue: format!(
+            "Other programs are holding {} of the {name}'s {} of memory: {}. Once the game is running Windows gives \
+             them their part, the game's textures stop loading (a black, grey or broken picture) and it slows to a crawl.",
+            gb(total),
+            gb(memory),
+            list.join(", ")
+        ),
+        fix: if discord {
+            "Close them before playing. Discord: right-click its icon by the clock > Quit Discord (or turn off Clips \
+             and the in-game overlay in its settings)."
+                .to_owned()
+        } else {
+            "Close them before playing (browsers, recording, streaming or wallpaper programs).".to_owned()
+        },
+    })
 }
 
 /// The keys of `found`, in a line: what the player has been asked about.
@@ -315,6 +392,47 @@ mod tests {
     /// The RTX 4060 of 2026-12-06 and a 16 GB card.
     const RTX_4060: Card = Some((0x10de, "NVIDIA GeForce RTX 4060", EIGHT_GB));
     const RTX_5070_TI: Card = Some((0x10de, "NVIDIA GeForce RTX 5070 Ti", SIXTEEN_GB));
+
+    #[test]
+    fn programs_holding_the_cards_memory_are_named() {
+        const MB: u64 = 1 << 20;
+        let amd = Some((0x1002, "AMD Radeon RX 9070 XT", SIXTEEN_GB));
+        let c = Choices { output: 3, ..Choices::default() };
+        // The RX 9070 XT's play log of 2026-12-06: Discord and its Clips.
+        let users = vec![
+            ("Discord.exe".to_owned(), 5097 * MB),
+            ("pid 2268".to_owned(), 1230 * MB),
+            ("discord_clips.exe".to_owned(), 907 * MB),
+            ("steam.exe".to_owned(), 100 * MB),
+        ];
+        let f = sharing(&c, amd, &users).expect("told");
+        assert_eq!(f.key, "sharing");
+        assert!(f.issue.contains("Discord.exe 5.0 GB") && f.issue.contains("discord_clips.exe 0.9 GB"), "{}", f.issue);
+        assert!(f.issue.contains("holding 5.9 GB"), "unnamed programs are not counted: {}", f.issue);
+        assert!(!f.issue.contains("steam") && !f.issue.contains("pid"), "{}", f.issue);
+        // This PC's of 2026-12-06: larp still open, an unnamed 1 GB, Discord
+        // 0.7 GB and a wallpaper 0.4 GB: nothing to tell.
+        let here = vec![
+            ("larp.exe".to_owned(), 1163 * MB),
+            ("pid 1460".to_owned(), 1041 * MB),
+            ("Discord.exe".to_owned(), 683 * MB),
+            ("wallpaper64.exe".to_owned(), 419 * MB),
+        ];
+        assert_eq!(sharing(&c, RTX_5070_TI, &here), None);
+        assert!(f.fix.contains("Quit Discord"), "{}", f.fix);
+        // A browser's few hundred MB on a 16 GB card: nothing to tell.
+        assert_eq!(sharing(&c, amd, &[("chrome.exe".to_owned(), 600 * MB)]), None);
+        assert_eq!(sharing(&c, amd, &[]), None);
+        // 3.3 GB is told; 2.2 GB leaves a 16 GB card enough even at 4K.
+        let big = [("obs64.exe".to_owned(), 3300 * MB)];
+        assert!(sharing(&c, amd, &big).is_some_and(|f| f.fix.contains("recording")));
+        let two = [("obs64.exe".to_owned(), 2200 * MB)];
+        assert_eq!(sharing(&c, amd, &two), None);
+        // On an 8 GB card 2.2 GB leaves larp too little at 1080p.
+        let rtx = Choices { output: 1, maker: crate::launcher::choices::Maker::NvidiaRtx, ..Choices::default() };
+        assert!(sharing(&rtx, RTX_4060, &two).is_some());
+        assert_eq!(sharing(&c, None, &users), None);
+    }
 
     #[test]
     fn a_big_card_has_nothing_to_fix() {

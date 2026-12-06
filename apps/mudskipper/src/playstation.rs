@@ -15,7 +15,7 @@ use mudskipper_game::prompts::{self, Style};
 /// - `xbox`: the title's own;
 /// - `playstation` (`ps`, `dualsense`): a PlayStation pad's symbols;
 /// - `keys` (`keycaps`, `keyboard`, `kb`): the keys of the keyboard's
-///   stand-in pad (its buttons, not `MUD_KBM_GAME`'s keys);
+///   stand-in pad (its buttons, not `MUD_KBM_PC`'s keys);
 /// - unset or `auto`: PlayStation symbols where a PlayStation pad is
 ///   connected now and is the pad read (no Xbox pad connected, or
 ///   `MUD_DUALSENSE=1`), else the title's own Xbox ones.

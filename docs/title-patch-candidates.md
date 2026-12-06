@@ -216,7 +216,7 @@ the reader was not found yet.
 ## C. The settings the console build fixes (`settings.xml` and hidden enums)
 
 The title's settings (`Z:\settings\settings.xml`, `rage__fwSystemSettingsCollection`) are parsed
-with engine parser metadata kept in `.data` (`+0x6c36000..+0x6c39300`): per structure a header
+with the engine's parser metadata kept in `.data` (`+0x6c36000..+0x6c39300`): per structure a header
 (name hash, size, `80 0d`, then u32 member offsets), a member count and a u16 table of record
 offsets, and records of 0x2c bytes (simple members: hash, type 0 bool / 5-6 int / 7 float, the
 default as a double at +0xc) or 0x37 bytes (type 0x0e, enums). Member names are joaat hashes

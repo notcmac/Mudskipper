@@ -50,7 +50,6 @@
 !/crates/mudskipper-formats/src/bcpack-tables.bin
 *.dat
 *.pak
-*.pkg
 *.dds
 *.ktx
 *.ktx2
@@ -78,3 +77,7 @@
 Thumbs.db
 .DS_Store
 /.claude
+
+# NVIDIA's DLSS and Streamline files, packed into the launcher by apps/mudskipper/build.rs
+# (2026-12-06): NVIDIA's binaries and licences, kept beside the repo, never in it.
+/dlss/
