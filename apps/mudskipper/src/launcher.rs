@@ -698,6 +698,14 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
 fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result<u32> {
     let game = Path::new(&c.exe);
     let dir = game.parent().filter(|p| p.is_dir()).context("The game's executable was not found.")?;
+    if !whole(game) {
+        anyhow::bail!(
+            "This is not the whole game: {} has no MicrosoftGame.config or game DLLs beside the game's executable. \
+             Choose the game's executable in the folder the whole game was extracted to (Game & Tools), \
+             or put mudskipper.exe in that folder and start it from there.",
+            dir.display()
+        );
+    }
     let home = home()?;
     std::fs::create_dir_all(home.join("logs"))?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
@@ -740,15 +748,34 @@ fn keep(c: &Choices) -> Result<()> {
 }
 
 /// What was kept; the game next to us where none was chosen or it is gone.
+/// The one next to us does not replace a whole game chosen elsewhere when it
+/// is a lone executable itself (a launcher started from a Downloads folder
+/// holding a stray copy: an RX 9070 XT's run, 2026-12-06).
 fn kept() -> Choices {
     let mut c = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
     let beside = here().join(TITLE);
-    if beside.is_file() {
+    if beside.is_file() && (whole(&beside) || !whole(Path::new(&c.exe))) {
         c.exe = beside.to_string_lossy().into_owned();
     } else if !Path::new(&c.exe).is_file() {
         c.exe = String::new();
     }
     c
+}
+
+/// Whether `exe` is the game's executable in a whole game's folder: its
+/// manifest beside it (`MicrosoftGame.config`, which names the title and its
+/// saves' folder) and the title's own DLLs. A lone executable, copied out of
+/// the package, starts with title 00000000 and stops at the missing DLLs
+/// (`XboxBvhBuilder.dll`, `libHttpClient.GDK.dll`, `Bink2Scarlett.dll`; an
+/// RX 9070 XT's run from a Downloads folder, 2026-12-06). The DLLs are
+/// looked for beside this game's executable only ([`TITLE`]).
+fn whole(exe: &Path) -> bool {
+    let Some(dir) = exe.parent().filter(|_| exe.is_file()) else {
+        return false;
+    };
+    let ours = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(TITLE));
+    dir.join("MicrosoftGame.config").is_file()
+        && (!ours || ["XboxBvhBuilder.dll", "libHttpClient.GDK.dll", "Bink2Scarlett.dll"].iter().all(|n| dir.join(n).is_file()))
 }
 
 /// Shows the launcher until it is closed.
@@ -783,6 +810,25 @@ mod tests {
         let again = home.path().join("again");
         assert!(copy_dlss_files(&interposer, &again).is_err());
         assert!(!again.exists());
+    }
+
+    #[test]
+    fn a_lone_game_executable_is_not_the_whole_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join(TITLE);
+        std::fs::write(&exe, b"MZ").unwrap();
+        assert!(!whole(&exe), "the executable alone");
+        std::fs::write(dir.path().join("MicrosoftGame.Config"), b"<Game/>").unwrap();
+        assert!(!whole(&exe), "its DLLs missing");
+        for n in ["XboxBvhBuilder.dll", "libHttpClient.GDK.dll", "Bink2Scarlett.dll"] {
+            std::fs::write(dir.path().join(n), b"MZ").unwrap();
+        }
+        assert!(whole(&exe));
+        assert!(!whole(&dir.path().join("gone.exe")));
+        // Another title's executable: its manifest is enough.
+        let other = dir.path().join("other.exe");
+        std::fs::write(&other, b"MZ").unwrap();
+        assert!(whole(&other));
     }
 
     #[test]
