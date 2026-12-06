@@ -7,6 +7,11 @@
 //! `%LOCALAPPDATA%\mudskipper\larp-engine\<hash>` the first time they are
 //! needed, and a launcher with other files unpacks its own beside them and
 //! clears the older ones.
+//!
+//! NVIDIA's DLSS files are carried the same way (2026-12-06: a launcher sent
+//! on its own gave an NVIDIA card FSR in DLSS's place), unpacked under
+//! `%LOCALAPPDATA%\mudskipper\dlss-files\<hash>` where the PC has none
+//! (`launcher::provide_dlss`).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -16,16 +21,29 @@ use anyhow::{Context, Result, bail};
 /// The pack `build.rs` wrote: `LARPPACK`, the number of files (u32), then for
 /// each its path with `/` (u16 length, UTF-8) and its bytes (u64 length).
 static PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/larp-pack.bin"));
+/// NVIDIA's DLSS files, in the same format (`build.rs`'s `dlss_pack`).
+static DLSS_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dlss-pack.bin"));
 const MAGIC: &[u8; 8] = b"LARPPACK";
 /// Written last in an unpacked folder: its files are all there.
 const DONE: &str = "unpacked.txt";
+
+/// A pack's folder name: the first 16 hex digits of its hash.
+fn name_of(pack: &'static [u8], cell: &'static OnceLock<String>) -> &'static str {
+    cell.get_or_init(|| blake3::hash(pack).to_hex().as_str()[..16].to_owned())
+}
 
 /// Larp's program unpacked from this one into `home\larp-engine`; `None`
 /// where this launcher was built without larp's files.
 pub(in crate::launcher) fn unpacked(home: &Path) -> Result<Option<PathBuf>> {
     static NAME: OnceLock<String> = OnceLock::new();
-    let name = NAME.get_or_init(|| blake3::hash(PACK).to_hex().as_str()[..16].to_owned());
-    unpack(PACK, name, &home.join("larp-engine"))
+    Ok(unpack(PACK, name_of(PACK, &NAME), &home.join("larp-engine"))?.map(|dir| dir.join("larp.exe")))
+}
+
+/// The folder of NVIDIA's DLSS files unpacked from this program into
+/// `home\dlss-files`; `None` where it was built without them.
+pub(in crate::launcher) fn dlss_unpacked(home: &Path) -> Result<Option<PathBuf>> {
+    static NAME: OnceLock<String> = OnceLock::new();
+    unpack(DLSS_PACK, name_of(DLSS_PACK, &NAME), &home.join("dlss-files"))
 }
 
 fn take<'a>(at: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
@@ -57,7 +75,7 @@ fn entries(pack: &[u8]) -> Result<Vec<(Vec<&str>, &[u8])>> {
 }
 
 /// Unpacks `pack` into `root\name` (through a folder of its own, renamed
-/// when complete) unless it is there already; its `larp.exe`.
+/// when complete) unless it is there already; that folder.
 fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
     let files = entries(pack)?;
     if files.is_empty() {
@@ -65,7 +83,7 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
     }
     let dir = root.join(name);
     if dir.join(DONE).is_file() {
-        return Ok(Some(dir.join("larp.exe")));
+        return Ok(Some(dir));
     }
     let part = root.join(format!("{name}.part-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&part);
@@ -76,13 +94,13 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
         }
         std::fs::write(&to, bytes).with_context(|| format!("writing {}", to.display()))?;
     }
-    std::fs::write(part.join(DONE), format!("{} files of larp's, unpacked from mudskipper.exe\r\n", files.len()))?;
+    std::fs::write(part.join(DONE), format!("{} files, unpacked from mudskipper.exe\r\n", files.len()))?;
     // An earlier start that did not finish.
     let _ = std::fs::remove_dir_all(&dir);
     if let Err(e) = std::fs::rename(&part, &dir) {
         let _ = std::fs::remove_dir_all(&part);
         if !dir.join(DONE).is_file() {
-            return Err(e).with_context(|| format!("moving larp's files to {}", dir.display()));
+            return Err(e).with_context(|| format!("moving the unpacked files to {}", dir.display()));
         }
     }
     // Other launchers' files: given back where nothing holds them.
@@ -93,7 +111,7 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
             }
         }
     }
-    Ok(Some(dir.join("larp.exe")))
+    Ok(Some(dir))
 }
 
 #[cfg(test)]
@@ -119,16 +137,26 @@ mod tests {
         let old = root.join("0000000000000000");
         std::fs::create_dir_all(&old).unwrap();
         let p = pack(&[("larp.exe", b"MZ"), ("D3D12/D3D12Core.dll", b"core"), ("shader-replace/a.compute.dxil", b"dxil")]);
-        let exe = unpack(&p, "1111222233334444", &root).unwrap().unwrap();
-        assert_eq!(exe, root.join("1111222233334444").join("larp.exe"));
+        let dir = unpack(&p, "1111222233334444", &root).unwrap().unwrap();
+        assert_eq!(dir, root.join("1111222233334444"));
+        let exe = dir.join("larp.exe");
         assert_eq!(std::fs::read(&exe).unwrap(), b"MZ");
         assert_eq!(std::fs::read(root.join("1111222233334444").join("D3D12").join("D3D12Core.dll")).unwrap(), b"core");
         assert!(root.join("1111222233334444").join("shader-replace").join("a.compute.dxil").is_file());
         assert!(!old.exists(), "an older launcher's files are cleared");
         // A second time: kept as it is.
         std::fs::write(&exe, b"kept").unwrap();
-        assert_eq!(unpack(&p, "1111222233334444", &root).unwrap().unwrap(), exe);
+        assert_eq!(unpack(&p, "1111222233334444", &root).unwrap().unwrap(), dir);
         assert_eq!(std::fs::read(&exe).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn this_launchers_dlss_pack_reads() {
+        let files = entries(DLSS_PACK).unwrap();
+        if !files.is_empty() {
+            let names: Vec<String> = files.iter().map(|(p, _)| p.join("/")).collect();
+            assert!(names.iter().any(|n| n.eq_ignore_ascii_case("nvngx_dlss.dll")), "the DLSS model in the pack");
+        }
     }
 
     #[test]

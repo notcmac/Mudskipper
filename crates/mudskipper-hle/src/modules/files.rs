@@ -1107,8 +1107,8 @@ pub(crate) mod tests {
         mount_at('g', dir.path());
         mount_at('G', package.path());
         assert_eq!(
-            tr(r"G:\a package archive".into()),
-            Some(format!(r"{}\a package archive", package.path().display()))
+            tr(r"G:\data0.pak".into()),
+            Some(format!(r"{}\data0.pak", package.path().display()))
         );
         assert_ne!(mount(dir.path()), Some('G'), "free letters skip fixed ones");
 
@@ -1129,10 +1129,10 @@ pub(crate) mod tests {
     #[test]
     fn an_empty_root_is_the_current_directory() {
         let letter = mount(Path::new("")).unwrap();
-        let path = format!(r"{letter}:\a package archive");
+        let path = format!(r"{letter}:\a.pak");
         let host = translate(&w(&path)[..path.len()]).map(|v| text(&v));
         let cwd = std::env::current_dir().unwrap();
-        assert_eq!(host, Some(cwd.join("a package archive").display().to_string()));
+        assert_eq!(host, Some(cwd.join("a.pak").display().to_string()));
     }
 
     #[test]

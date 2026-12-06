@@ -11,6 +11,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/mudskipper.ico");
     larp_pack();
+    dlss_pack();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -82,10 +83,63 @@ fn larp_pack() {
         let name = path.file_name().expect("a file's name").to_string_lossy().into_owned();
         files.push((format!("shader-replace/{name}"), path));
     }
+    write_pack(&out, &files);
+}
+
+/// NVIDIA's DLSS files packed into `OUT_DIR/dlss-pack.bin` (added
+/// 2026-12-06): a launcher sent on its own had no `dlss` folder beside it,
+/// so an NVIDIA card got FSR in DLSS's place. Every file of the folder
+/// `MUD_DLSS_PACK_DIR` names, else of `dlss` at the repository's root (kept
+/// out of git: `.gitignore`; the asset policy refuses them too): the DLSS
+/// models (`nvngx_dlss.dll`, `nvngx_dlssg.dll`), Streamline's DLLs and their
+/// licence texts, which NVIDIA's licence has shipped with them. Without
+/// `nvngx_dlss.dll` there, or with `MUD_DLSS_PACK=0`, the pack is empty and
+/// the launcher uses a `dlss` folder beside it only. The launcher unpacks it
+/// where a PC needs it (`src/launcher/larp/pack.rs`, `launcher::provide_dlss`).
+fn dlss_pack() {
+    println!("cargo:rerun-if-env-changed=MUD_DLSS_PACK");
+    println!("cargo:rerun-if-env-changed=MUD_DLSS_PACK_DIR");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("dlss-pack.bin");
+    let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let dir = std::env::var_os("MUD_DLSS_PACK_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| here.join("..").join("..").join("dlss"));
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let off = std::env::var("MUD_DLSS_PACK").is_ok_and(|v| v.trim() == "0");
+    let mut listed: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map(|d| d.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_file()).collect())
+        .unwrap_or_default();
+    listed.sort();
+    for path in &listed {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    let complete = listed.iter().any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("nvngx_dlss.dll")));
+    if off || !complete {
+        if !off {
+            println!(
+                "cargo:warning=no nvngx_dlss.dll in {}: mudskipper.exe is built without NVIDIA's DLSS files (a PC without a dlss folder beside it gets FSR)",
+                dir.display()
+            );
+        }
+        listed.clear();
+    }
+    let files: Vec<(String, PathBuf)> = listed
+        .into_iter()
+        .map(|p| (p.file_name().expect("a file's name").to_string_lossy().into_owned(), p))
+        .collect();
+    write_pack(&out, &files);
+}
+
+/// Writes a pack of `files` (their names in the pack, their paths here) to
+/// `out`. The format: `LARPPACK`, the number of files (u32), then for each
+/// its path with `/` (u16 length, UTF-8) and its bytes (u64 length);
+/// little-endian. Shared by larp's pack and the DLSS pack (2026-12-06).
+fn write_pack(out: &std::path::Path, files: &[(String, PathBuf)]) {
     let mut pack = Vec::new();
     pack.extend_from_slice(b"LARPPACK");
     pack.extend_from_slice(&(files.len() as u32).to_le_bytes());
-    for (name, path) in &files {
+    for (name, path) in files {
         let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
         pack.extend_from_slice(&(name.len() as u16).to_le_bytes());
         pack.extend_from_slice(name.as_bytes());
@@ -93,8 +147,8 @@ fn larp_pack() {
         pack.extend_from_slice(&bytes);
     }
     // Written only when it differs, so an unchanged pack does not rebuild the launcher.
-    if std::fs::read(&out).ok().as_deref() != Some(pack.as_slice()) {
-        std::fs::write(&out, &pack).expect("writing larp's pack");
+    if std::fs::read(out).ok().as_deref() != Some(pack.as_slice()) {
+        std::fs::write(out, &pack).unwrap_or_else(|e| panic!("writing {}: {e}", out.display()));
     }
 }
 

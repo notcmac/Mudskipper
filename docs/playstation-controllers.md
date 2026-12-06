@@ -36,7 +36,7 @@ Type them in the launcher's own settings, like the other `MUD_` switches.
 
 | Switch | Values |
 |---|---|
-| `MUD_PROMPTS` | `auto` (default): PlayStation pictures where a PlayStation pad is connected. `playstation`: always. `xbox`: the game's own. `keys`: the keys of the keyboard's stand-in pad (Enter, Backspace, X, Y, Q, E, F, H, arrows, Esc, Tab), not `MUD_KBM_GAME`'s. |
+| `MUD_PROMPTS` | `auto` (default): PlayStation pictures where a PlayStation pad is connected. `playstation`: always. `xbox`: the game's own. `keys`: the keys of the keyboard's stand-in pad (Enter, Backspace, X, Y, Q, E, F, H, arrows, Esc, Tab), not `MUD_KBM_PC`'s. |
 | `MUD_DS_TRIGGERS` | Unset: on where a PlayStation pad is connected. `0`: off. `1`: on. `2`: a fixed strong resistance on both triggers (a test). `3`: two of the game's PlayStation presets (a test). |
 | `MUD_DUALSENSE` | Unset: PlayStation pads while no Xbox pad is connected. `1`: beside Xbox pads too. `0`: never. |
 | `MUD_DS_LIGHTBAR` | `RRGGBB`, `#RRGGBB`, `red`, `amber`, `magenta` or `white`. |

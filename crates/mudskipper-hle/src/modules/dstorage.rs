@@ -237,7 +237,7 @@ extern "system" fn create_queue(
 /// The title asks for 32 MiB and stops if this fails.
 ///
 /// `MUD_DSTORAGE_STAGING_MB=<n>`: at least that much (codec-d/cool_fox
-/// 641835a4, which makes it 256 MiB by default, so multi-MB PKG chunks do
+/// 641835a4, which makes it 256 MiB by default, so multi-MB archive chunks do
 /// not starve the other cores); unset: what the title asks for.
 extern "system" fn set_staging_buffer_size(_: Factory, size: u32) -> HRESULT {
     static FLOOR_MB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();

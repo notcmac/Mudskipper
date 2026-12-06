@@ -9,7 +9,7 @@ the settings object and its hidden enums).
 
 ## Short answer
 
-- **No developer menus are left in the build.** the engine's widget/bank system (`bkBank`, `bkWidget`,
+- **No developer menus are left in the build.** The engine's widget/bank system (`bkBank`, `bkWidget`,
   RAG), debug-menu text and console commands are compiled out: none of their strings exist, and
   the argument parser has only six named parameters left (below). Nothing to unlock.
 - **The Graphics settings page was not shipped on console** (section 5, from the game data).
@@ -21,8 +21,8 @@ the settings object and its hidden enums).
   HDR and brightness. The console's `settings.xml` holds PC-only fields (`adapterIndex`,
   `outputIndex`, `tripleBuffered`, `vSync`), so the settings code is shared with PC; the menu
   data is not.
-- **The archives are readable**: the PKG9 table of contents is not plain, but every entry is
-  plain zlib. `mudskipper pkg-scan` (section 5) inflates them and names text labels by hash.
+- **The archives are readable**: the package archives' table of contents is not plain, but every entry is
+  plain zlib. `mudskipper package-scan` (section 5) inflates them and names text labels by hash.
 - **Settings can change while the game runs**, through the title's own "request settings" path
   (applied on the next update, render targets that depend on them rebuilt by listeners). This
   is the route an in-game switch would take; nothing was built on it (see "Not done").
@@ -206,11 +206,11 @@ apply would overwrite it.
   Display, Graphics, Inputs, UI, Gameplay) at +0xcc..+0xe8 of a UI object. Looks like settings
   telemetry/notification bookkeeping, not a menu definition.
 - **"Profile Settings"** (+0x28bbbb0) is the save-file display name fallback.
-- a package archive, a package archive: PKG9 (its four-byte magic); see section 5 for reading them.
+- a package archive: the title's archive format (its four-byte magic); see section 5 for reading them.
 
 ## 5. The settings menu in the game data (second pass)
 
-**Reading the archives.** An PKG9 file starts with its four-byte magic, then three u32 sizes (+4: the header
+**Reading the archives.** A package archive starts with its four-byte magic, then three u32 sizes (+4: the header
 region, +8: the table of contents part, +0xc), and a table of contents from +0x40 that is not
 plain (`+0x1fb2600` reads it, `+0xfc2540` opens the archive). The entries are plain: each is
 one or more zlib streams (header `78 xx`) at 16-byte aligned offsets, the same streams the title
@@ -218,13 +218,13 @@ hands DirectStorage with its zlib option (`mudskipper-hle` `dstorage.rs` inflate
 data can be read without the table, by offset:
 
 ```
-mudskipper pkg-scan F:\the game\the game\a package archive --out <folder of yours> --labels --find settings_menu
+mudskipper package-scan <game folder>\<a package archive> --out <folder of yours> --labels --find settings_menu
 ```
 
 writes `index.txt` (every stream: offset, size, first bytes), the streams holding a `--find`
 term (text, or `0x`-prefixed u32 such as a label hash), and with `--labels` `labels.tsv`: every
-text database's labels as `stream offset, label hash, text` (`mudskipper_game::pkg9`). a package archive has
-28,509 streams; most are engine resources (`PRD0` at +0x10), PSO data (`PSIN`) or RBF files
+text database's labels as `stream offset, label hash, text` (`mudskipper_game::package`). a package archive has
+28,509 streams; most are the engine's resources (`PRD0` at +0x10), PSO data (`PSIN`) or RBF files
 (`RBF0`), whose names are readable. Output stays in the user's folder (docs/asset-policy.md).
 
 **What the settings menu is made of** (RBF files in a package archive, around stream +0x12061000):

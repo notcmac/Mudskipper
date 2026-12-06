@@ -1,12 +1,12 @@
-//! `mudskipper pkg-scan`: every entry stream of one of the title's PKG9
+//! `mudskipper package-scan`: every entry stream of one of the title's package
 //! archives, inflated, written to a folder of the user's (never inside the
-//! repository: docs/asset-policy.md). See `mudskipper_game::pkg9`.
+//! repository: docs/asset-policy.md). See `mudskipper_game::package`.
 
 use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use mudskipper_game::pkg9;
+use mudskipper_game::package;
 
 /// Largest stream inflated (the largest entries seen are about 9 MB).
 const LIMIT: usize = 64 << 20;
@@ -40,8 +40,8 @@ pub fn run(archive: &Path, out: &Path, find: &[String], all: bool, labels: bool)
     let mut file = std::fs::File::open(archive).with_context(|| archive.display().to_string())?;
     let mut head = [0u8; 4];
     std::io::Read::read_exact(&mut file, &mut head)?;
-    if !pkg9::is_pkg9(&head) {
-        bail!("{}: not an PKG9 archive", archive.display());
+    if !package::is_package(&head) {
+        bail!("{}: not a package archive", archive.display());
     }
     let needles: Vec<(String, Vec<u8>)> = find
         .iter()
@@ -57,7 +57,7 @@ pub fn run(archive: &Path, out: &Path, find: &[String], all: bool, labels: bool)
         None
     };
     let (mut written, mut failed) = (0usize, None);
-    let found = pkg9::streams(&mut file, LIMIT, |at, data| {
+    let found = package::streams(&mut file, LIMIT, |at, data| {
         if failed.is_some() {
             return;
         }
@@ -80,7 +80,7 @@ pub fn run(archive: &Path, out: &Path, find: &[String], all: bool, labels: bool)
             }
             if let (Some(file), Some(entries)) = (
                 label_file.as_mut(),
-                labels.then(|| pkg9::text_labels(data)).flatten(),
+                labels.then(|| package::text_labels(data)).flatten(),
             ) {
                 for (hash, text) in entries {
                     writeln!(

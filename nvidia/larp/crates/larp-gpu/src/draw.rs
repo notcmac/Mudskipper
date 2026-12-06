@@ -3894,6 +3894,24 @@ impl State {
             // SAFETY: an open list with everything set.
             _ => unsafe { list.list.Dispatch(x, y, z) },
         }
+        // The light estimate for ray tracing Off (2026-12-06, `crate::light`):
+        // the user asked that players who cannot use ray tracing get a very
+        // good light estimate. With `LARP_RT=off` every ray of the title's
+        // indirect light finds nothing; after its light programs (screen
+        // probes' resolve, surfaces' radiance, the air, the see-through
+        // volume) Darner's stand-in writes their images instead. It binds
+        // its own root signature, pipeline and heap, so the title's are set
+        // again at the next bind. Ray tracing on: nothing here runs.
+        if crate::rt::off() {
+            let roots = self.roots_ref(true);
+            let table = |param: u8| match roots.get(usize::from(param)) {
+                Some(&Root::Table(t)) => Some(t),
+                _ => None,
+            };
+            if crate::light::after_dispatch(list, p, table) {
+                self.after_foreign(list);
+            }
+        }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]

@@ -58,7 +58,7 @@ mod tests {
         assert_eq!(setting("MUD_RELAY").as_deref(), Some("MUD_RELAY"));
         assert_eq!(setting("VICTORY_RELAY").as_deref(), Some("MUD_RELAY"));
         assert_eq!(setting("victory_relay").as_deref(), Some("MUD_RELAY"));
-        assert_eq!(setting("Mud_Kbm_game").as_deref(), Some("MUD_KBM_GAME"));
+        assert_eq!(setting("Mud_Kbm_Pc").as_deref(), Some("MUD_KBM_PC"));
         assert_eq!(setting("MUD_"), None);
         assert_eq!(setting("VICTORY_"), None);
         assert_eq!(setting("PATH"), None);
