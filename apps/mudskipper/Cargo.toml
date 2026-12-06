@@ -34,6 +34,9 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    # FileTimeToSystemTime: earlier runs' outputs are named by their local
+    # date and time (`launcher::keep_earlier_output`, 2026-12-06).
+    "Win32_System_Time",
     # The local drives the launcher looks for the game on (GetLogicalDrives,
     # GetDriveTypeW), so it can stay in Downloads (2026-12-06).
     "Win32_Storage_FileSystem",
