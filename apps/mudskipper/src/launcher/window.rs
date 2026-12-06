@@ -31,8 +31,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::choices::{CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, OUTPUTS, PROFILES, extra, fsr_label, screen, share_rate_ms};
 use super::{
-    BUSY, CANCELLED_CODE, CacheHealth, Job, Progress, TITLE, cancel, copy_dlss_files, fmt_num, home, keep, kept, probe_cache,
-    start, wide,
+    BUSY, CANCELLED_CODE, CacheHealth, Job, Progress, TITLE, cancel, copy_dlss_files, doctor, fmt_num, game_to_play, here, home,
+    keep, kept, probe_cache, start, whole, wide,
 };
 
 /// A job is over: its exit code, and what it was.
@@ -1013,7 +1013,7 @@ fn draw_home(c: &Canvas, s: &State, a: &Assets) {
             0xff00_0000 | if missing_exe { AMBER } else { ROSE_BRIGHT },
         );
         let text = if missing_exe {
-            "SELECT the game's executable TO PLAY  \u{00b7}  CLICK TO BROWSE".to_owned()
+            "SELECT THE GAME'S EXECUTABLE TO PLAY  \u{00b7}  CLICK TO BROWSE".to_owned()
         } else {
             short_profile_summary(&s.choices)
         };
@@ -1668,6 +1668,79 @@ pub(super) fn say(window: HWND, text: &str) {
     unsafe { MessageBoxW(window, wide(text).as_ptr(), wide("Mudskipper").as_ptr(), MB_OK | MB_ICONWARNING) };
 }
 
+/// What was answered to a question of the player's ([`doctor`]'s findings
+/// before play) that they chose to keep as set, so that it is not asked
+/// again for the same findings.
+const DECLINED: &str = "checks-declined.txt";
+
+/// The choices `c` checked before play ([`doctor::before_play`]): where
+/// some will not run on this card, the player is told what and why, and
+/// picks the fixes (Yes), the choices as set (No: not asked again for the
+/// same ones) or going back (Cancel: `None`).
+fn checked(window: HWND, c: Choices) -> Option<Choices> {
+    let card = mudskipper_hle::maker::pc().card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
+    let (found, fixed) = doctor::before_play(&c, card);
+    if found.is_empty() {
+        return Some(c);
+    }
+    let keys = doctor::keys(&found);
+    let declined = home().ok().and_then(|h| std::fs::read_to_string(h.join(DECLINED)).ok()).unwrap_or_default();
+    if declined.trim() == keys {
+        status(window, "Playing as set (the launcher's fixes were declined).");
+        return Some(c);
+    }
+    // Findings the launcher can fix (a choice), or only tell (a card the game
+    // cannot run on, missing game files): Yes/No/Cancel, or OK/Cancel.
+    let fixable = fixed != c;
+    let text = if fixable {
+        format!(
+            "Before the game starts, these will not work well on this PC:\n\n{}\n\n\
+             Yes: fix them and play.\nNo: play as set (not asked again for these).\nCancel: go back.",
+            doctor::message(&found)
+        )
+    } else {
+        format!(
+            "Before the game starts:\n\n{}\n\nOK: start it anyway (not asked again for these).\nCancel: go back.",
+            doctor::message(&found)
+        )
+    };
+    let buttons = if fixable { MB_YESNOCANCEL } else { MB_OKCANCEL };
+    // SAFETY: NUL-terminated texts.
+    let answer =
+        unsafe { MessageBoxW(window, wide(&text).as_ptr(), wide("Mudskipper").as_ptr(), buttons | MB_ICONWARNING) };
+    let answer = if !fixable && answer == IDOK { IDNO } else { answer };
+    match answer {
+        IDYES => {
+            show(window, fixed.clone());
+            status(window, "Fixed; starting the game.");
+            Some(fixed)
+        }
+        IDNO => {
+            if let Result::Ok(h) = home() {
+                let _ = std::fs::create_dir_all(&h);
+                let _ = std::fs::write(h.join(DECLINED), &keys);
+            }
+            Some(c)
+        }
+        _ => None,
+    }
+}
+
+/// After a run that ended badly: what its output says went wrong and how to
+/// fix it ([`doctor::explain`]), told to the player; whether there was any.
+fn explain_failure(window: HWND, code: u32) -> bool {
+    let Result::Ok(h) = home() else { return false };
+    let text = doctor::tail(&h.join("logs").join("launcher-output.txt"), 256 << 10);
+    match doctor::explain(&text, Some(code)) {
+        Some(f) => {
+            status(window, &format!("Stopped: {}", f.issue));
+            say(window, &format!("{}\n\nFix: {}", f.issue, f.fix));
+            true
+        }
+        None => false,
+    }
+}
+
 pub(super) fn hide(window: HWND) {
     // SAFETY: our window.
     unsafe { ShowWindow(window, SW_HIDE) };
@@ -1722,7 +1795,10 @@ fn pick_file(window: HWND, filter: &str, title: &str) -> Option<String> {
 }
 
 fn browse(window: HWND) {
-    let filter = format!("The game ({TITLE})\0{TITLE}\0Programs\0*.exe\0");
+    // Any program: the game's file name is not written in the repository
+    // (2026-12-06); the launcher checks the one picked against the
+    // package's manifest beside it.
+    let filter = format!("The game ({TITLE})\0*.exe\0");
     let Some(picked) = pick_file(window, &filter, "Where the game is") else { return };
     set_text(window, EXE, &picked);
     with(|s| {
@@ -1878,9 +1954,31 @@ fn act(window: HWND, what: What) {
         What::Play => vec![Job::Play],
         _ => return,
     };
-    let c = chosen(window);
+    let mut c = chosen(window);
+    // The game: a whole one found near this program where the one shown is
+    // not whole (a lone copy of the executable), without asking.
+    if !whole(Path::new(&c.exe))
+        && let Some(game) = game_to_play(&c.exe, &here()).filter(|g| whole(g))
+    {
+        c.exe = game.to_string_lossy().into_owned();
+        set_text(window, EXE, &c.exe);
+        status(window, "Found the whole game and chose it.");
+    }
     if !Path::new(&c.exe).is_file() {
-        return say(window, &format!("Choose the game's {TITLE} first (or put this program into its folder)."));
+        return say(
+            window,
+            &format!(
+                "The game was not found. Put mudskipper.exe in the folder with the whole game ({TITLE}, \
+                 MicrosoftGame.config and the game's DLLs) and start it from there, or choose the game's executable \
+                 under Game & Tools."
+            ),
+        );
+    }
+    if jobs.contains(&Job::Play) {
+        match checked(window, c) {
+            Some(fit) => c = fit,
+            None => return,
+        }
     }
     if let Err(e) = keep(&c) {
         say(window, &format!("The settings could not be saved: {e:#}"));
@@ -2033,7 +2131,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 0 => status(window, if play { "The game has ended." } else { "Done." }),
                 CANCELLED_CODE => status(window, "Cancelled."),
                 u32::MAX => status(window, "Not started."),
-                _ => status(window, &format!("Ended with {code:#010X}. Check logs: launcher-output.txt and the newest play log.")),
+                // What went wrong, in plain words with its fix, where the run's output says.
+                _ if play && explain_failure(window, code) => {}
+                _ => status(
+                    window,
+                    &format!("Ended with {code:#010X}. If it happens again, send launcher-output.txt (Tools: Open logs folder)."),
+                ),
             }
             0
         }
@@ -2065,7 +2168,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
 /// The two editable fields (shown only on the tab that owns them).
 fn edits(window: HWND) {
     for (id, [x, y, w, h], size, hint) in [
-        (EXE, [54, 117, 494, 18], 14, "the game's executable"),
+        (EXE, [54, 117, 494, 18], 14, "the game's .exe (beside MicrosoftGame.config)"),
         (EXTRA, [54, OVERRIDES_Y + HEADING_ABOVE + 10, 616, 18], 13, "MUD_NAME=value; MUD_OTHER=value"),
         (TARGET, [440, GFX_A + 4 * ROW_STEP + (ROW_H - 18) / 2, 100, 18], 14, "e.g. 60"),
     ] {
@@ -2269,7 +2372,7 @@ mod tests {
 
         let dump_dir = std::env::var_os("MUD_LAUNCHER_SHOTS").map(std::path::PathBuf::from);
         let sample = Choices {
-            exe: r"C:\Games\Game\the game's executable".into(),
+            exe: r"C:\Games\Title\game.exe".into(),
             fsr: 1,
             fsr4: true,
             framegen: true,

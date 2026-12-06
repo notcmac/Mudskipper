@@ -3,7 +3,7 @@
 //! every changed heap page goes (`MUD_PORT_DESCRIPTORS=1`, off by
 //! default; read in [`on`]).
 //!
-//! What the title does (the game's executable; `mudskipper-loader`'s
+//! What the title does (the title's executable; `mudskipper-loader`'s
 //! `descriptor_sites` has the code): its placed shader-visible view heap is
 //! the memory of its frame allocator (image +0x4d9f400), which hands out the
 //! draws' and dispatches' descriptor tables and much else (constants, list

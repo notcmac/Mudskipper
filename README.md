@@ -1,6 +1,6 @@
 # Mudskipper
 
-A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer that (test)
+A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer that
 runs an Xbox Series title natively on Windows from files you supply yourself. This
 fork targets AMD RDNA 4 (Radeon RX 9070 XT) and aims for a **steady 30 fps** first,
 then for higher frame rates and a correct picture.
@@ -109,7 +109,7 @@ traced indirect light), no popping objects, the intro movie playing as it should
    ```
 
    Edit `mudskipper.toml` and set `[paths].game_dir` to your game folder (the folder that
-   holds the game's executable); steps 3 and 4 read the game's shaders from there.
+   holds the title's executable); steps 3 and 4 read the game's shaders from there.
    Everything the runtime writes goes to `%LOCALAPPDATA%\mudskipper` unless you set
    `cache_dir` or `data_dir` (keep them **outside** this folder).
 
@@ -135,7 +135,7 @@ measurements are made with:
 cargo build --locked --profile diag -p mudskipper --features diagnostics
 .\scripts\play.ps1 -Shaders
 .\scripts\play.ps1 -WarmAll
-.\scripts\play.ps1 -Exe "C:\Games\Game\the game's executable" -Log
+.\scripts\play.ps1 -Exe "C:\Games\the game\the title's executable" -Log
 ```
 
 Use your own executable's path; `-Build release` plays the release build. The first
@@ -626,6 +626,3 @@ commits taken from elsewhere name the commit and its author.
 
 GPL-3.0-or-later, as VIctory. See [LICENSE](LICENSE); the one file that is not covered
 is named in [docs/asset-policy.md](docs/asset-policy.md).
-#   m u d s k i p p e r _ c m a c 
- 
- 

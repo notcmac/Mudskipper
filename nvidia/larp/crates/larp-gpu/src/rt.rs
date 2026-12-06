@@ -1,6 +1,6 @@
 //! Host ray-tracing structures, the only ones the title's structures are made as.
 //!
-//! The title builds its structures through `XboxBvhBuilder.dll` ([`crate::bvh`] hooks the
+//! The title builds its structures through the console's ray-tracing structure builder DLL ([`crate::bvh`] hooks the
 //! calls). The DLL's prebuild, build, rehydrate and copy are not called: the prebuild is
 //! answered with the host device's, and each other call is recorded on the host list of the
 //! title's list as host D3D12 work in its place:

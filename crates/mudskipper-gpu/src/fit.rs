@@ -143,20 +143,12 @@ pub(crate) fn card_budget(budget: u64) -> u64 {
     }
 }
 
-/// The memory of the PC's card of the most memory, asked without a device.
+/// The memory of the card a run draws on (`crate::maker::pc`: the first in
+/// the system's high-performance order), asked without a device. It was the
+/// card of the most memory until 2026-12-06, which a Ryzen's own Radeon
+/// graphics could be, not the card the game plays on.
 fn largest_card() -> Option<u64> {
-    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_FLAGS, IDXGIFactory4};
-    // SAFETY: plain DXGI calls on a factory of our own.
-    unsafe {
-        CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)).ok().and_then(|factory| {
-            (0..)
-                .map_while(|i| factory.EnumAdapters1(i).ok())
-                .filter_map(|adapter| adapter.GetDesc1().ok())
-                .filter(|desc| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
-                .map(|desc| desc.DedicatedVideoMemory as u64)
-                .max()
-        })
-    }
+    crate::maker::pc().card.as_ref().map(|&(_, _, memory)| memory)
 }
 
 /// Whether this PC is one every amount is set for (a card of [`FULL_CARD`]

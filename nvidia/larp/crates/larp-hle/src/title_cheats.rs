@@ -2,7 +2,7 @@
 //! the game's own functions, on the game's own update, only when asked.
 //!
 //! Ported on 2026-12-06 from Mudskipper's `mudskipper-hle/src/title_cheats.rs`
-//! (the same game, the game's executable 1.0.2.1, the same image
+//! (the same game, the title's executable 1.0.2.1, the same image
 //! offsets). The game ships a code-side cheat table its release build can
 //! no longer reach; its effects are intact, and these call them:
 //!

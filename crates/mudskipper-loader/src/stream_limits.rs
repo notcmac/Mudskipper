@@ -4,7 +4,7 @@
 //! job list (`MUD_TITLE_TEX_JOB_CAPS=<x>`), raised; and the limit of its
 //! texture level pool (`MUD_TITLE_TEX_POOL_MB=<mb>`), lowered.
 //!
-//! What the title does (the game's executable 1.0.2.1, image offsets):
+//! What the title does (the title's executable 1.0.2.1, image offsets):
 //!
 //! - **The batch ring.** +0x28cb7d0 (`vic_InitStreamBatchRing16`) makes the
 //!   ring every streaming read and page operation of the title goes through:

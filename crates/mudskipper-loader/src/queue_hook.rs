@@ -3,7 +3,7 @@
 //! Cheats tab has a call-in on the threads that have the game's task
 //! queues.
 //!
-//! What the title does (the game's executable 1.0.2.1, image offsets):
+//! What the title does (the title's executable 1.0.2.1, image offsets):
 //! `+0x2e5b80(phase, closure)` hands a closure to the calling thread's task
 //! queue for `phase` (the queue table at +0x1400 of the thread's TLS block,
 //! a phase's own queue or the one `+0xab56e40[phase]` names), or runs it at

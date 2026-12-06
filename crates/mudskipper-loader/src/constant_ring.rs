@@ -2,7 +2,7 @@
 //! switch): constant buffers on 256 bytes as D3D12 wants them
 //! (`MUD_TITLE_CBV_ALIGN`), and a bigger ring (`MUD_TITLE_RING_PAGES`).
 //!
-//! What the title does (the game's executable 1.0.2.1, image offsets):
+//! What the title does (the title's executable 1.0.2.1, image offsets):
 //!
 //! - **The ring.** One pool of pages (+0x5c5ff00 sizes it: 32 pages of 256 KiB
 //!   unless +0xa943914/+0xa943910 say otherwise; +0x1e86440 maps it, CPU and
@@ -63,7 +63,7 @@ pub struct Immediate {
 }
 
 /// The six `mov r8d, 10h ; ... ; call` of the per-draw constant buffers
-/// (the game's executable 1.0.2.1, image offsets).
+/// (the title's executable 1.0.2.1, image offsets).
 pub const VIEWS: [Immediate; 6] = [
     // +0x378c0 (graphics, bytes given): mov r8d, 10h ; mov edx, esi ; call +0x4d9f3e0
     Immediate { window: 0x378dd, imm: 2, bytes: &[0x41, 0xb8, 0x10, 0x00, 0x00, 0x00, 0x89, 0xf2, 0xe8, 0xf6, 0x7a, 0xd6, 0x04] },

@@ -216,6 +216,17 @@ enum Command {
     },
     /// Show the resolved configuration and check it.
     Config,
+    /// What the launcher makes of this PC, in plain words: the graphics card
+    /// and which engine plays on it, the game it would play, the NVIDIA
+    /// engine's files, and anything in the saved choices that will not work
+    /// here, with its fix. For a friend's PC: `mudskipper.exe doctor`.
+    #[cfg(windows)]
+    Doctor {
+        /// Look for the game and larp's files as if this program were in
+        /// this folder (default: its own).
+        #[arg(long)]
+        from: Option<PathBuf>,
+    },
 }
 
 impl Command {
@@ -340,6 +351,8 @@ fn main() -> Result<()> {
         Command::Replay(options) => replay::run(options),
         Command::RpfScan { archive, out, find, all, labels } => pkg_scan::run(&archive, &out, &find, all, labels),
         Command::Config => show_config(),
+        #[cfg(windows)]
+        Command::Doctor { from } => launcher::doctor(from),
     }
 }
 

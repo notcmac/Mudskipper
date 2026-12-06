@@ -7,7 +7,7 @@
 ## 1. Prerequisites & Folder Layout
 
 To run the game, you need **two things**:
-1. **Your unpacked game folder** containing the game's executable, the `.pkg` archives (`a package archive`, `a package archive`, `a package archive`, etc.), and `the graphics texture database` (`34,411,776` bytes).
+1. **Your unpacked game folder** containing the title's executable, the archive archives (a package archive, a package archive, a package archive, etc.), and a texture database file (`34,411,776` bytes).
 2. **The full Larp runtime folder** (which includes `configure.cmd`, `series-s.cmd`, `series-x.cmd`, `options.ini`, `bin\dlss\`, `bin\fsr\`, `bin\shader-replace\`, and `bin\SDL3.dll`).
 
 > [!WARNING]
@@ -41,7 +41,7 @@ Larp\
 ## 2. Step-by-Step First Launch
 
 ### Step 1 — Point Larp to your game folder
-Double-click **`configure.cmd`** inside your `Larp\` folder and select your unpacked game directory (the folder containing the game's executable). This writes `game-dir.txt`.
+Double-click **`configure.cmd`** inside your `Larp\` folder and select your unpacked game directory (the folder containing the title's executable). This writes `game-dir.txt`.
 
 ### Step 2 — Apply the NVIDIA Shader Heap Fix (NVIDIA GPUs only)
 By default, NVIDIA's D3D12 driver limits the shader heap to **512 MiB**, which causes **`exit -2005270523` (`0x887A0005` Device Removed)** right after the loading screen.
@@ -103,15 +103,15 @@ Saves are **100% compatible** across Darner, VIctory, FoxHound, and Larp because
 
 1. **Close the game completely.**
 2. Open your source save directory:
-   - **Darner:** `%LOCALAPPDATA%\darner\data\7952987A\`
-   - **VIctory / FoxHound:** `%LOCALAPPDATA%\victory\data\7952987A\`
+   - **Darner:** `%LOCALAPPDATA%\darner\data\<title id>\`
+   - **VIctory / FoxHound:** `%LOCALAPPDATA%\victory\data\<title id>\`
 3. Copy **both** the **`saves`** folder and the **`storage`** folder.
-4. Paste them directly into **`Larp\data\7952987A\`** so the final paths are:
-   - `Larp\data\7952987A\saves\`
-   - `Larp\data\7952987A\storage\`
+4. Paste them directly into **`Larp\data\<title id>\`** so the final paths are:
+   - `Larp\data\<title id>\saves\`
+   - `Larp\data\<title id>\storage\`
 
 > [!IMPORTANT]
-> If you only copy `saves` without `storage`, or accidentally create an extra nested folder (`Larp\data\7952987A\7952987A\saves`), the game will treat the profile as empty, start from scratch, and overwrite it! Always keep a backup copy first.
+> If you only copy `saves` without `storage`, or accidentally create an extra nested folder (`Larp\data\<title id>\<title id>\saves`), the game will treat the profile as empty, start from scratch, and overwrite it! Always keep a backup copy first.
 
 ---
 

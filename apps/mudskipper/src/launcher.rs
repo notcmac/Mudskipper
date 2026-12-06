@@ -5,6 +5,7 @@
 //! `scripts/play.ps1` gives it.
 
 mod choices;
+mod doctor;
 mod larp;
 mod window;
 
@@ -33,6 +34,9 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
 };
 
+/// The game's executable as the launcher's texts say it. Its file name is
+/// read from the package's manifest ([`manifest_executable`]), never
+/// written here: the repository names no game file (the user, 2026-12-06).
 const TITLE: &str = "the game's executable";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CANCELLED_CODE: u32 = 0xC000_013A;
@@ -700,9 +704,9 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
     let dir = game.parent().filter(|p| p.is_dir()).context("The game's executable was not found.")?;
     if !whole(game) {
         anyhow::bail!(
-            "This is not the whole game: {} has no MicrosoftGame.config or game DLLs beside the game's executable. \
-             Choose the game's executable in the folder the whole game was extracted to (Game & Tools), \
-             or put mudskipper.exe in that folder and start it from there.",
+            "This is not the whole game: {} has no MicrosoftGame.config naming this executable. Choose the game's \
+             executable in the folder the whole game was extracted to (Game & Tools), or put mudskipper.exe in that \
+             folder and start it from there.",
             dir.display()
         );
     }
@@ -753,29 +757,167 @@ fn keep(c: &Choices) -> Result<()> {
 /// holding a stray copy: an RX 9070 XT's run, 2026-12-06).
 fn kept() -> Choices {
     let mut c = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
-    let beside = here().join(TITLE);
-    if beside.is_file() && (whole(&beside) || !whole(Path::new(&c.exe))) {
-        c.exe = beside.to_string_lossy().into_owned();
-    } else if !Path::new(&c.exe).is_file() {
-        c.exe = String::new();
-    }
+    c.exe = game_to_play(&c.exe, &here()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     c
 }
 
-/// Whether `exe` is the game's executable in a whole game's folder: its
-/// manifest beside it (`MicrosoftGame.config`, which names the title and its
-/// saves' folder) and the title's own DLLs. A lone executable, copied out of
-/// the package, starts with title 00000000 and stops at the missing DLLs
-/// (`XboxBvhBuilder.dll`, `libHttpClient.GDK.dll`, `Bink2Scarlett.dll`; an
-/// RX 9070 XT's run from a Downloads folder, 2026-12-06). The DLLs are
-/// looked for beside this game's executable only ([`TITLE`]).
+/// The game to play, for the one `chosen` and this program in `here`: a
+/// whole game ([`whole`]) beside this program, else the one chosen if it is
+/// whole, else a whole one found near this program ([`find_game`]), else a
+/// lone executable beside it or chosen (the run then says what is missing).
+fn game_to_play(chosen: &str, here: &Path) -> Option<PathBuf> {
+    let chosen = PathBuf::from(chosen.trim().trim_matches('"'));
+    if let Some(beside) = game_in(here) {
+        return Some(beside);
+    }
+    if whole(&chosen) {
+        return Some(chosen);
+    }
+    if let Some(found) = find_game(here) {
+        return Some(found);
+    }
+    Some(chosen).filter(|p| p.is_file())
+}
+
+/// The whole game in `dir`: the executable its manifest names, when there.
+fn game_in(dir: &Path) -> Option<PathBuf> {
+    manifest_executable(dir).map(|name| dir.join(name)).filter(|exe| whole(exe))
+}
+
+/// The executable a package's manifest in `dir` names (`MicrosoftGame.config`:
+/// `<ExecutableList><Executable Name="…"`): how the launcher knows the game
+/// without naming any of its files (the user, 2026-12-06).
+fn manifest_executable(dir: &Path) -> Option<String> {
+    executable_in(&std::fs::read_to_string(dir.join("MicrosoftGame.config")).ok()?)
+}
+
+/// The `Name` of the first `<Executable …>` element in a manifest's text, as
+/// a file name.
+fn executable_in(manifest: &str) -> Option<String> {
+    let mut rest = manifest;
+    let tag = loop {
+        let at = rest.find("<Executable")?;
+        let after = &rest[at + "<Executable".len()..];
+        // `<ExecutableList>` is the list around it, not the element.
+        if after.starts_with(|ch: char| ch.is_whitespace()) {
+            break &after[..after.find('>')?];
+        }
+        rest = after;
+    };
+    let mut attrs = tag;
+    let value = loop {
+        let at = attrs.find("Name")?;
+        let before = attrs[..at].chars().next_back();
+        let after = attrs[at + 4..].trim_start();
+        if before.is_some_and(char::is_whitespace) && after.starts_with('=') {
+            let after = after[1..].trim_start();
+            let quote = after.chars().next().filter(|q| *q == '"' || *q == '\'')?;
+            let inner = &after[1..];
+            break &inner[..inner.find(quote)?];
+        }
+        attrs = &attrs[at + 4..];
+    };
+    let name = value.rsplit(['\\', '/']).next()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// A whole game near `here` (where this program is): in a folder under it,
+/// two levels down at most, or in a folder beside it. A friend's launcher
+/// in Downloads, the game in `Downloads\dev software` (2026-12-06), is found
+/// so without choosing it.
+fn find_game(here: &Path) -> Option<PathBuf> {
+    fn folders(dir: &Path) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .collect();
+        out.sort();
+        out
+    }
+    fn look(dir: &Path) -> Option<PathBuf> {
+        game_in(dir)
+    }
+    let under = folders(here);
+    if let Some(found) = under.iter().find_map(|d| look(d)) {
+        return Some(found);
+    }
+    // Two levels down, a few thousand folders at most (a Downloads folder).
+    if let Some(found) = under.iter().flat_map(|d| folders(d)).take(4000).find_map(|d| look(&d)) {
+        return Some(found);
+    }
+    let parent = here.parent()?;
+    look(parent).or_else(|| folders(parent).iter().filter(|d| d.as_path() != here).find_map(|d| look(d)))
+}
+
+/// Whether `exe` is the game's executable in a whole game's folder: the
+/// package's manifest beside it (`MicrosoftGame.config`, which names the
+/// title, its saves' folder and its executable) names it. A lone
+/// executable, copied out of the package, starts with title 00000000 and
+/// stops at its missing DLLs (an RX 9070 XT's run from a Downloads folder,
+/// 2026-12-06). DLLs missing from a folder with the manifest are named by
+/// the run itself from the executable's imports, and the launcher says what
+/// to do ([`doctor::explain`]). (Since 2026-12-06 read from the manifest:
+/// no game file is named here.)
 fn whole(exe: &Path) -> bool {
-    let Some(dir) = exe.parent().filter(|_| exe.is_file()) else {
+    let (Some(dir), Some(name)) = (exe.parent().filter(|_| exe.is_file()), exe.file_name()) else {
         return false;
     };
-    let ours = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(TITLE));
-    dir.join("MicrosoftGame.config").is_file()
-        && (!ours || ["XboxBvhBuilder.dll", "libHttpClient.GDK.dll", "Bink2Scarlett.dll"].iter().all(|n| dir.join(n).is_file()))
+    manifest_executable(dir).is_some_and(|m| name.eq_ignore_ascii_case(m))
+}
+
+/// `mudskipper doctor`: what the launcher makes of this PC, printed (the
+/// same as the launcher acts on), from this program's folder or `from`.
+pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
+    let here = from.unwrap_or_else(here);
+    let pc = mudskipper_hle::maker::pc();
+    println!("{}", window::found().line);
+    let saved = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
+    let c = Choices { maker: choices::Maker::of_this_pc(), ..saved.clone() };
+    let card = pc.card.as_ref().map_or_else(|| "none found".to_owned(), |(_, name, _)| name.clone());
+    let engine = if larp::chosen(&c) {
+        "larp (every card but AMD's)"
+    } else if c.maker.plays_mudskipper() {
+        "Mudskipper (an AMD card)"
+    } else {
+        "Mudskipper (MUD_NV_ENGINE=mudskipper)"
+    };
+    println!("graphics card  {card}: {engine}");
+    if larp::chosen(&c) {
+        match larp::find(&here) {
+            Ok(engine) => println!("larp           {}", engine.describe()),
+            Err(why) => println!("larp           NOT FOUND, Mudskipper plays instead: {why}"),
+        }
+    }
+    match game_to_play(&saved.exe, &here) {
+        Some(game) if whole(&game) => {
+            let how = if Path::new(&saved.exe) == game { "as chosen" } else { "found by itself" };
+            println!("game           {} ({how})", game.display());
+        }
+        Some(game) => println!(
+            "game           NOT WHOLE: {} has no MicrosoftGame.config naming it beside it. Fix: put mudskipper.exe in \
+             the folder with the whole game and start it from there.",
+            game.display()
+        ),
+        None => println!("game           NOT FOUND. Fix: put mudskipper.exe in the folder with the whole game and start it from there."),
+    }
+    let card = pc.card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
+    let c = Choices { exe: game_to_play(&saved.exe, &here).map(|g| g.to_string_lossy().into_owned()).unwrap_or_default(), ..c };
+    let (found, _) = doctor::before_play(&c, card);
+    if found.is_empty() {
+        println!("choices        nothing to fix");
+    } else {
+        println!("choices        will not work well here (the launcher offers the fixes at Play):\n{}", doctor::message(&found));
+    }
+    let last = home().map(|h| doctor::tail(&h.join("logs").join("launcher-output.txt"), 256 << 10)).unwrap_or_default();
+    match doctor::explain(&last, None) {
+        Some(f) => println!("last run       {}\n               Fix: {}", f.issue, f.fix),
+        None if last.is_empty() => println!("last run       none yet"),
+        None => println!("last run       nothing known went wrong"),
+    }
+    Ok(())
 }
 
 /// Shows the launcher until it is closed.
@@ -812,23 +954,80 @@ mod tests {
         assert!(!again.exists());
     }
 
+    /// A package's manifest naming `exe`, as a GDK package writes it.
+    fn manifest(exe: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\"?>\n<Game configVersion=\"1\">\n  <ExecutableList>\n    \
+             <Executable Name=\"{exe}\" Id=\"Game\" OverrideDisplayName=\"x\" />\n  </ExecutableList>\n</Game>\n"
+        )
+    }
+
+    #[test]
+    fn the_manifest_names_the_games_executable() {
+        assert_eq!(executable_in(&manifest("game.exe")).as_deref(), Some("game.exe"));
+        // `OverrideDisplayName` before `Name`, single quotes, a path in it.
+        let text = "<ExecutableList><Executable OverrideDisplayName='y' Name='bin\\Play.exe'/></ExecutableList>";
+        assert_eq!(executable_in(text).as_deref(), Some("Play.exe"));
+        assert_eq!(executable_in("<Game><ExecutableList/></Game>"), None);
+        assert_eq!(executable_in(""), None);
+    }
+
+    #[test]
+    fn a_whole_game_near_the_launcher_is_found_without_choosing_it() {
+        const EXE: &str = "game.exe";
+        let make = |dir: &Path, whole_game: bool| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(EXE), b"MZ").unwrap();
+            if whole_game {
+                std::fs::write(dir.join("MicrosoftGame.config"), manifest(EXE)).unwrap();
+            }
+        };
+        // The RX 9070 XT's Downloads: the launcher beside a lone copy, the whole game in a folder under it.
+        let downloads = tempfile::tempdir().unwrap();
+        let here = &downloads.path().join("Downloads");
+        make(here, false);
+        let game = here.join("dev software").join("game");
+        make(&game, true);
+        assert_eq!(game_to_play("", here), Some(game.join(EXE)));
+        // A whole game chosen elsewhere wins over the lone copy beside it.
+        let elsewhere = tempfile::tempdir().unwrap();
+        make(elsewhere.path(), true);
+        let chosen = elsewhere.path().join(EXE);
+        assert_eq!(game_to_play(&chosen.to_string_lossy(), here), Some(chosen.clone()));
+        // A whole game beside the launcher wins over everything.
+        let beside = tempfile::tempdir().unwrap();
+        make(beside.path(), true);
+        assert_eq!(game_to_play(&chosen.to_string_lossy(), beside.path()), Some(beside.path().join(EXE)));
+        // Nothing whole anywhere: the lone copy chosen, so that the run says what is missing.
+        // (Two levels down in a folder of its own: the temporary folder's others are not looked at.)
+        let root = tempfile::tempdir().unwrap();
+        let lone = root.path().join("a").join("lone");
+        make(&lone, false);
+        assert_eq!(game_to_play(&lone.join(EXE).to_string_lossy(), &lone), Some(lone.join(EXE)));
+        let empty = root.path().join("b").join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(game_to_play("", &empty), None);
+        // A whole game in a folder beside the launcher's.
+        let side = root.path().join("b").join("game");
+        make(&side, true);
+        assert_eq!(game_to_play("", &empty), Some(side.join(EXE)));
+    }
+
     #[test]
     fn a_lone_game_executable_is_not_the_whole_game() {
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join(TITLE);
+        let exe = dir.path().join("game.exe");
         std::fs::write(&exe, b"MZ").unwrap();
         assert!(!whole(&exe), "the executable alone");
         std::fs::write(dir.path().join("MicrosoftGame.Config"), b"<Game/>").unwrap();
-        assert!(!whole(&exe), "its DLLs missing");
-        for n in ["XboxBvhBuilder.dll", "libHttpClient.GDK.dll", "Bink2Scarlett.dll"] {
-            std::fs::write(dir.path().join(n), b"MZ").unwrap();
-        }
-        assert!(whole(&exe));
+        assert!(!whole(&exe), "a manifest that names no executable");
+        std::fs::write(dir.path().join("MicrosoftGame.Config"), manifest("GAME.EXE")).unwrap();
+        assert!(whole(&exe), "named by the manifest (in any case)");
         assert!(!whole(&dir.path().join("gone.exe")));
-        // Another title's executable: its manifest is enough.
+        // Another executable in the same folder is not the game.
         let other = dir.path().join("other.exe");
         std::fs::write(&other, b"MZ").unwrap();
-        assert!(whole(&other));
+        assert!(!whole(&other));
     }
 
     #[test]

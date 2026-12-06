@@ -1,4 +1,4 @@
-# Title menus, developer flags and command-line arguments (the game's executable 1.0.2.1)
+# Title menus, developer flags and command-line arguments (the title's executable 1.0.2.1)
 
 Question: does the title have menus that can be unlocked: a graphics settings page that the
 console build hides, or developer/debug menus (RAG widget banks, cheat or dev menus, a graphics
@@ -206,7 +206,7 @@ apply would overwrite it.
   Display, Graphics, Inputs, UI, Gameplay) at +0xcc..+0xe8 of a UI object. Looks like settings
   telemetry/notification bookkeeping, not a menu definition.
 - **"Profile Settings"** (+0x28bbbb0) is the save-file display name fallback.
-- `a package archive`, `a package archive`: PKG9 (its four-byte magic); see section 5 for reading them.
+- a package archive, a package archive: PKG9 (its four-byte magic); see section 5 for reading them.
 
 ## 5. The settings menu in the game data (second pass)
 
@@ -218,7 +218,7 @@ hands DirectStorage with its zlib option (`mudskipper-hle` `dstorage.rs` inflate
 data can be read without the table, by offset:
 
 ```
-mudskipper pkg-scan F:\Games\Game\a package archive --out <folder of yours> --labels --find settings_menu
+mudskipper pkg-scan F:\the game\the game\a package archive --out <folder of yours> --labels --find settings_menu
 ```
 
 writes `index.txt` (every stream: offset, size, first bytes), the streams holding a `--find`

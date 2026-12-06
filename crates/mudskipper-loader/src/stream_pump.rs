@@ -1,7 +1,7 @@
 //! The title's texture level streaming retires what is done before it issues
 //! more (`MUD_TITLE_PUMP_RETIRE=1`; off without it).
 //!
-//! What the title does (the game's executable 1.0.2.1, image offsets): at
+//! What the title does (the title's executable 1.0.2.1, image offsets): at
 //! the end of each frame the render thread runs the texture level pump
 //! (+0x4fd22d0, from +0x11fd60). It goes through the waiting job lists in
 //! order (+0x9c3d808), and before it issues one it asks of each of the
@@ -60,7 +60,7 @@ pub struct Layout {
     pub waiting: usize,
 }
 
-/// the game's executable 1.0.2.1.
+/// the title's executable 1.0.2.1.
 pub const TITLE: Layout = Layout {
     // lea rcx, [lock] ; mov r14, 1ffffffffffffff8h ; call +0x4b40 (lock) ;
     // mov rax, [waiting] ; test rax, rax ; jz.
