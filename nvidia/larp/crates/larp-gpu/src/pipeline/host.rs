@@ -545,6 +545,11 @@ pub(crate) struct HostPipeline {
     /// What the card's time spent in it goes under (`crate::cardzones::pipeline`): made at its
     /// first mark and kept for the run.
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
+    /// What the light estimate with ray tracing off follows of it
+    /// (`crate::light::seen`), found at its first dispatch with rays off and
+    /// kept. Added 2026-12-06 so the names in its container are searched
+    /// once a pipeline, not at every dispatch.
+    pub(crate) light_role: std::sync::OnceLock<crate::light::Seen>,
 }
 
 /// Logs a pipeline that gets no host pipeline, once per reason.
@@ -813,6 +818,8 @@ impl HostPipeline {
                 sample_mask: u32::MAX,
                 quad_stage: false,
                 card_name: std::sync::OnceLock::new(),
+            // (2026-12-06: found at its first dispatch with rays off, crate::light.)
+            light_role: std::sync::OnceLock::new(),
             });
         }
         let Some(g) = g else {
@@ -875,6 +882,8 @@ impl HostPipeline {
                 sample_mask: g.sample_mask,
                 quad_stage: quad_stage.is_some(),
                 card_name: std::sync::OnceLock::new(),
+            // (2026-12-06: found at its first dispatch with rays off, crate::light.)
+            light_role: std::sync::OnceLock::new(),
             });
         }
 
@@ -1003,6 +1012,8 @@ impl HostPipeline {
             sample_mask: g.sample_mask,
             quad_stage: quad_stage.is_some(),
             card_name: std::sync::OnceLock::new(),
+            // (2026-12-06: found at its first dispatch with rays off, crate::light.)
+            light_role: std::sync::OnceLock::new(),
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {

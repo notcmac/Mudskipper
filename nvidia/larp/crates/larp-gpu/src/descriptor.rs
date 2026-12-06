@@ -1336,6 +1336,16 @@ pub(crate) fn view(handle: u64) -> Option<View> {
     view_at(i, generation)
 }
 
+/// Makes larp's host view of the title's `view` at `at` (a slot of a heap of
+/// the caller's, not the mirrored one) and returns the host resource it
+/// views; `None` for a view of no host texture or one the host refuses.
+/// Added 2026-12-06 for the light estimate with ray tracing off
+/// (`crate::light::after_dispatch`), which binds the title's light images in
+/// a heap of its own as the sharpening pass binds its images.
+pub(crate) fn host_view(view: &View, at: windows::Win32::Graphics::Direct3D12::D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
+    host::make(view, at).and_then(|(kept, _)| kept)
+}
+
 /// The address in the record words `i` and `generation`, if they name a
 /// view of placed memory whole ([`placed_words`]).
 pub(crate) fn placed_address(i: u32, generation: u32) -> Option<u64> {

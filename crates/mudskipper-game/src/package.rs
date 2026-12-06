@@ -1,12 +1,17 @@
-//! The title's PKG9 archives (its four-byte magic at the start), read without their
+//! The title's package archives (its four-byte magic at the start), read without their
 //! table of contents.
+//!
+//! (2026-12-06: this module, its `is_package` and the `package-scan`
+//! command were renamed from names of the title's own archive format; the
+//! user's rule is that the repo names no game or game file. Only the names
+//! changed: the reading is as it was.)
 //!
 //! The table of contents (from +0x40, sized by the header's words at +4 and
 //! +8) is not plain, but the entries are: each is one or more zlib streams
 //! (a two-byte zlib header, 16-byte aligned), the same streams the title
 //! hands DirectStorage with its zlib option. So every entry can be read by
 //! trying a zlib stream at each aligned offset; names are lost, offsets are
-//! kept. Most entries are engine resources (`PRD0` at +0x10, pointers based at
+//! kept. Most entries are the engine's resources (`PRD0` at +0x10, pointers based at
 //! 0x5000_0000), PSO data (`PSIN`) or RBF files (`RBF0`, readable names).
 //!
 //! [`text_labels`] reads a text database resource (label hash -> string), so
@@ -17,8 +22,8 @@ use std::io::{Read, Seek, SeekFrom};
 /// The archive's first four bytes.
 pub const MAGIC: &[u8; 4] = b"\x39\x46\x50\x52";
 
-/// Whether `head` starts an PKG9 archive.
-pub fn is_pkg9(head: &[u8]) -> bool {
+/// Whether `head` starts a package archive.
+pub fn is_package(head: &[u8]) -> bool {
     head.starts_with(MAGIC)
 }
 
@@ -180,7 +185,7 @@ mod tests {
     #[test]
     fn finds_every_aligned_stream() {
         let (file, want) = fake_archive();
-        assert!(is_pkg9(&file));
+        assert!(is_package(&file));
         let mut got = Vec::new();
         let n = streams(&mut std::io::Cursor::new(&file), 1 << 20, |at, data| {
             got.push((at, data.to_vec()))

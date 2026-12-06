@@ -16,7 +16,8 @@
 //!   larp's release build falls back so.
 //!
 //! Larp is started as its own package starts it (`launch.ps1`: `run <game>
-//! --execute -- -skipToIIS`), with the launcher's choices given as larp's
+//! --execute`; without the package's `-- -skipToIIS` since 2026-12-06, so
+//! the title's start-up video plays), with the launcher's choices given as larp's
 //! switches ([`larp_env`]). Its cache and its saves are its own, under
 //! `%LOCALAPPDATA%\mudskipper\larp`: the saves are copied from Mudskipper's
 //! the first time ([`seed_saves`]), and Mudskipper's are never written.
@@ -133,6 +134,13 @@ fn dlss_folder(c: &Choices) -> Option<PathBuf> {
     dir.join("nvngx_dlss.dll").is_file().then_some(dir)
 }
 
+/// NVIDIA's DLSS files carried in this program, unpacked under `home`
+/// (`launcher::provide_dlss` points `MUD_DLSS_DIR` at them where the PC has
+/// none; 2026-12-06).
+pub(super) fn packed_dlss(home: &Path) -> Result<Option<PathBuf>> {
+    pack::dlss_unpacked(home)
+}
+
 /// Larp's upscaler mode (its `upscaler_mode` values) for the launcher's
 /// upscaler profile `fsr` (an index into `PROFILES`): Quality, Balanced,
 /// Performance, Ultra Quality by name (larp's Ultra Quality renders at 0.77
@@ -236,8 +244,22 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // structures and no 512 MB pool of positions on the card (`LARP_RT=off`:
     // every ray misses). The title's streamed memory is lowered on the
     // command line ([`stream_budget`]).
-    if let Some(mb) = small_card_mb().filter(|_| !c.ray_tracing) {
-        set("LARP_RT", "off".to_owned(), &format!("ray tracing off on a card of {mb} MB (the Ray tracing choice turns it on)"));
+    // Ray tracing by the launcher's level since 2026-12-06 (the user: "rt
+    // profiles so like low medium high"): Off is larp's `LARP_RT=off` on any
+    // card (an unsaved choice is Off below 10.5 GB and High above, as
+    // `Choices::read` has it, so a large card keeps the rays it had); Low
+    // and Medium set the game's own ray tracing settings in larp's settings
+    // file ([`rt_settings`]), High puts the console's own back.
+    if !c.ray_tracing {
+        let why = match small_card_mb() {
+            Some(mb) => format!("Ray tracing Off (a card of {mb} MB: it does not fit beside the textures)"),
+            None => "Ray tracing Off chosen".to_owned(),
+        };
+        set("LARP_RT", "off".to_owned(), &why);
+    } else {
+        for (key, value) in rt_settings(c.rt_level) {
+            menu.push(ForMenu { key, value: value.to_owned(), switch: "", switch_value: String::new(), why: "the Ray tracing level chosen" });
+        }
     }
     // The upscaler mode's switch takes the render share itself.
     for m in menu.iter_mut().filter(|m| m.key == "upscaler_mode") {
@@ -249,6 +271,31 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // A switch typed in the launcher wins, as before.
     menu.retain(|m| !env.contains_key(m.switch));
     (env, said, menu)
+}
+
+/// The game's own ray tracing settings for a level of `RT_LEVELS` above Off
+/// (2026-12-06): Low, the sun's and local lights' ray-traced shadows at the
+/// game's low and no rays for distant lights or moving objects; Medium,
+/// both at medium with moving objects; High, the console's own (`default`
+/// leaves the game's value). The keys are larp's settings file's (its
+/// "untested" section: larp writes them where the game reads them, while
+/// it runs; their look has not been compared yet).
+fn rt_settings(level: usize) -> [(&'static str, &'static str); 4] {
+    match level {
+        1 => [("rt_directional_shadows", "low"), ("rt_local_shadows", "low"), ("rt_lod_light_shadows", "off"), ("rt_dynamic_shadows", "off")],
+        2 => [
+            ("rt_directional_shadows", "medium"),
+            ("rt_local_shadows", "medium"),
+            ("rt_lod_light_shadows", "off"),
+            ("rt_dynamic_shadows", "on"),
+        ],
+        _ => [
+            ("rt_directional_shadows", "default"),
+            ("rt_local_shadows", "default"),
+            ("rt_lod_light_shadows", "default"),
+            ("rt_dynamic_shadows", "default"),
+        ],
+    }
 }
 
 /// The card the game runs on in MB when it has under 10.5 GB (10,752 MB,
@@ -268,7 +315,13 @@ fn stream_budget(c: &Choices) -> Option<u64> {
     if let Some(v) = typed {
         return v.trim().parse::<u64>().ok().filter(|&mb| mb > 0);
     }
-    small_card_mb().map(|mb| if mb < 7_680 { 2_000 } else { 2_500 })
+    // From the card memory plan since 2026-12-06 (was 2,500, or 2,000 under
+    // 7.5 GB): what keeps the game at 85% of what Windows gives it, with
+    // the output, ray tracing and frame generation chosen and what other
+    // programs hold now (`memory::plan`); at least 1,500.
+    small_card_mb()?;
+    let users = mudskipper_hle::card_users().unwrap_or_default();
+    super::memory::this_pc(c, &users).and_then(|p| p.textures_mb).or(Some(2_000))
 }
 
 /// What the launcher last wrote into larp's settings files, in larp's own
@@ -292,6 +345,12 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
     let mut said = Vec::new();
     if files.is_empty() {
         for m in menu {
+            // A setting of the game's own (ray tracing's levels) has no
+            // switch: it is written once the file is there (2026-12-06).
+            if m.switch.is_empty() {
+                said.push(format!("{} = {} at the next start (larp writes its settings file this run)", m.key, m.value));
+                continue;
+            }
             env.insert(m.switch.to_owned(), m.switch_value.clone());
             said.push(format!("{}={} ({}; no settings file yet, a switch this run)", m.switch, m.switch_value, m.why));
         }
@@ -406,13 +465,20 @@ pub(super) fn play(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path:
     for line in &said {
         writeln!(out, "larp switch    {line}")?;
     }
+    // What this PC gives the game and what was set for it (2026-12-06).
+    if let Some(p) = super::memory::this_pc(c, &[]) {
+        writeln!(out, "card memory    {}", super::memory::advice(c, &p))?;
+    }
     for line in &handed {
         writeln!(out, "larp settings  {line}")?;
     }
     for line in &seeded {
         writeln!(out, "saves          copied from Mudskipper's for larp's first start: {line}")?;
     }
-    if !preload(larp, c, game, &own, &env, &mut out, window)? {
+    let prepared = preload(larp, c, game, &own, &env, &mut out, window);
+    // The passes' bar is taken down, whatever they came to.
+    super::window::progress(window, None);
+    if !prepared? {
         return Ok(super::CANCELLED_CODE);
     }
     super::window::status(window, "The game ...");
@@ -436,7 +502,11 @@ fn command(larp: &Larp, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<Str
     if let Some(mb) = stream_budget(c) {
         cmd.arg("--stream-budget").arg(mb.to_string());
     }
-    cmd.args(["--", "-skipToIIS"]);
+    // No `-- -skipToIIS` since 2026-12-06 (larp's own package passes it):
+    // the title read it as "skip the start-up video and go straight to
+    // loading", and the user asked to keep the start-up video on the NVIDIA
+    // engine as Mudskipper's runs on AMD cards have it ("can we keep the
+    // launcher video thing").
     cmd.env_clear();
     for (k, v) in std::env::vars_os() {
         let upper = k.to_string_lossy().to_ascii_uppercase();
@@ -457,8 +527,12 @@ const PRELOAD_MARK: &str = "preloaded-by-launcher.txt";
 /// pipeline) since the mark that asks for passes again: about a hundred
 /// new pipelines, which compiled in play would keep ~10 GB.
 const PRELOAD_GROWN: u64 = 64 * 1024;
-/// Passes at most before play starts anyway.
-const PRELOAD_PASSES: u32 = 24;
+/// Passes at most before play starts anyway. 100 since 2026-12-06 (was
+/// 24): a pass no longer boots the title (larp's `preload_before_title`),
+/// so a PC with a small commit limit goes on until all are made ("doesn't
+/// load the game unless the pipelines are complete"); two passes that make
+/// none still end the passes.
+const PRELOAD_PASSES: u32 = 100;
 /// Commit kept free below the system's limit: a pass is ended inside it.
 const PRELOAD_ROOM: u64 = 14 << 30;
 
@@ -497,7 +571,8 @@ fn preload(
     std::fs::create_dir_all(&pipelines)?;
     let listed = || std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
     let mark_path = pipelines.join(PRELOAD_MARK);
-    let now = Mark::now(larp, listed());
+    let blobs = || files_under(&pipelines.join("blobs"));
+    let now = Mark::now(larp, listed(), blobs());
     if std::fs::read_to_string(&mark_path).ok().and_then(|t| Mark::parse(&t)).is_some_and(|done| done.covers(&now)) {
         writeln!(out, "preload        made before for this larp and driver: none to make")?;
         return Ok(true);
@@ -509,22 +584,41 @@ fn preload(
         PRELOAD_ROOM >> 30,
         ceiling >> 30
     )?;
-    let log = std::fs::File::create(own.join("preload.log"))?;
+    let log_path = own.join("preload.log");
+    let log = std::fs::File::create(&log_path)?;
     let mut idle = 0;
     for pass in 1..=PRELOAD_PASSES {
-        let before = files_under(&pipelines.join("blobs"));
+        let before = blobs();
         let began = std::time::Instant::now();
+        // Where this pass's output begins in the log (what larp says of how
+        // it ended is read from there).
+        let from = log.metadata().map_or(0, |m| m.len());
         super::window::status(
             window,
-            &format!("Making larp's shader pipelines before play, pass {pass} (once; the game's window opens and closes) ..."),
+            &format!(
+                "Preparing the game's pipelines, pass {pass}: the game starts when they are all ready (closing this \
+                 launcher stops it) ..."
+            ),
         );
         let mut cmd = command(larp, c, game, own, env);
         cmd.env("LARP_PRELOAD", "1").stdout(log.try_clone()?).stderr(log.try_clone()?);
+        // Every processor for the compiles (2026-12-06): with a list the
+        // title does not start in a pass (larp's `preload_before_title`), so
+        // nothing else needs them; larp's own default is three quarters.
+        if !env.contains_key("LARP_PRELOAD_THREADS") {
+            cmd.env("LARP_PRELOAD_THREADS", "max");
+        }
         let mut child = cmd.spawn().with_context(|| format!("larp could not be started ({})", larp.exe.display()))?;
         let mut stopped_at = None;
         let status = loop {
             if let Some(status) = child.try_wait()? {
                 break Some(status);
+            }
+            // The count larp prints (`PROGRESS preload <made> <of>`) in the
+            // launcher's bar: how many of the PC's listed pipelines are
+            // ready (2026-12-06, "it shows you ... how many are available").
+            if let Some(p) = preload_progress(&said_since(&log_path, from), pass, began.elapsed().as_secs()) {
+                super::window::progress(window, Some(p));
             }
             if super::CANCELLED.load(Ordering::Acquire) {
                 let _ = child.kill();
@@ -542,18 +636,36 @@ fn preload(
             }
             std::thread::sleep(std::time::Duration::from_secs(1));
         };
-        let made = files_under(&pipelines.join("blobs")).saturating_sub(before);
-        let done = status.is_some_and(|s| s.success());
-        let how = match (done, stopped_at, status) {
+        let made = blobs().saturating_sub(before);
+        // How larp ended, from what it said (2026-12-06): it leaves with 0
+        // both when the pass is done and when its window was closed, and
+        // the launcher took a closed window for a finished pass, marked the
+        // pipelines made and started the game again (on this PC at 04:13 a
+        // pass closed after 35 s, 0 made, was logged "every listed pipeline
+        // made"); a pass that ended short started the next, the game's
+        // window opening again each time: "when you exit it relaunches the
+        // game and recompiles the pipelines again ... don't do this".
+        let said = said_since(&log_path, from);
+        let finished = said.contains("pipelines: preload done");
+        let closed = !finished && said.contains("(window closed)");
+        let done = finished && status.is_some_and(|s| s.success());
+        let how = match (done, closed, stopped_at, status) {
             (true, ..) => "every listed pipeline made".to_owned(),
-            (_, Some(used), _) => format!("ended at {} GB of commit", used >> 30),
-            (_, _, Some(status)) => format!("larp left by itself ({status})"),
+            (_, true, ..) => "the game's window was closed".to_owned(),
+            (_, _, Some(used), _) => format!("ended at {} GB of commit", used >> 30),
+            (_, _, _, Some(status)) => format!("larp left by itself ({status})"),
             _ => String::new(),
         };
         writeln!(out, "preload        pass {pass}: {made} pipelines made in {:.0} s; {how}", began.elapsed().as_secs_f64())?;
         if done {
-            std::fs::write(&mark_path, Mark::now(larp, listed()).text())?;
+            std::fs::write(&mark_path, Mark::now(larp, listed(), blobs()).text())?;
             return Ok(true);
+        }
+        // The player closed it: stopped, no other pass and no game. What
+        // was made is kept on disk, so the next Play goes on from there.
+        if closed {
+            writeln!(out, "preload        stopped: the game's window was closed (the pipelines made are kept)")?;
+            return Ok(false);
         }
         idle = if made == 0 { idle + 1 } else { 0 };
         if idle >= 2 {
@@ -565,33 +677,77 @@ fn preload(
     Ok(true)
 }
 
+/// About the bytes of one pipeline in the title's list (`created-pipelines.bin`;
+/// 54,681,259 bytes for 88,255 blobs on an RTX 5070 Ti, 2026-12-06).
+const LISTED_EACH: u64 = 630;
+
 /// What finished preload passes were for: larp's program and NVIDIA's
-/// driver (size and time of `larp.exe` and of `nvapi64.dll`, which a driver
-/// install replaces; a new driver refuses the old blobs) and the list's size.
+/// driver (size and time of `nvapi64.dll`, which a driver install replaces;
+/// a new driver refuses the old blobs), the list's size and the blobs on
+/// disk then.
+///
+/// Changed 2026-12-06 ("huge amount of complaints about the length of time
+/// it takes to compile / preload pipelines"): larp was told by its size and
+/// time, and each launcher unpacks its larp anew, so every launcher sent to
+/// the friends ran the passes again although larp had not changed: now by
+/// its size and a hash of its bytes (`hashed`; a mark written before is
+/// taken by size). And the list grows with every play (the title's new
+/// pipelines, about a hundred a session), which asked for passes on the
+/// next start each time: those pipelines were made in play and their blobs
+/// written, so the passes are now asked for only when the blobs on disk do
+/// not cover the list ([`covered_by_blobs`]).
 #[derive(Debug, PartialEq)]
 struct Mark {
     larp: (u64, u64),
+    /// `larp.1` is a hash of larp's bytes (else its time, in older marks).
+    hashed: bool,
     driver: (u64, u64),
     listed: u64,
+    /// Larp's pipeline blobs on disk (none in older marks).
+    blobs: Option<u64>,
+}
+
+/// Whether `blobs` on disk cover a list of `listed` bytes: about one blob a
+/// listed pipeline, 2% (500 at least) short at most.
+fn covered_by_blobs(listed: u64, blobs: u64) -> bool {
+    let entries = listed / LISTED_EACH;
+    blobs + (entries / 50).max(500) >= entries
 }
 
 impl Mark {
-    fn now(larp: &Larp, listed: u64) -> Mark {
+    fn now(larp: &Larp, listed: u64, blobs: u64) -> Mark {
         let stamp = |path: &Path| {
             std::fs::metadata(path).map_or((0, 0), |m| {
                 let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
                 (m.len(), at)
             })
         };
+        let hashed = std::fs::read(&larp.exe).map_or((0, 0), |bytes| {
+            let hash = blake3::hash(&bytes);
+            (bytes.len() as u64, u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap_or_default()))
+        });
         let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-        Mark { larp: stamp(&larp.exe), driver: stamp(&system.join("System32").join("nvapi64.dll")), listed }
+        Mark {
+            larp: hashed,
+            hashed: true,
+            driver: stamp(&system.join("System32").join("nvapi64.dll")),
+            listed,
+            blobs: Some(blobs),
+        }
     }
 
     fn text(&self) -> String {
-        format!(
+        let mut text = format!(
             "larp {} {}\ndriver {} {}\nlisted {}\n",
             self.larp.0, self.larp.1, self.driver.0, self.driver.1, self.listed
-        )
+        );
+        if self.hashed {
+            text.push_str("hashed 1\n");
+        }
+        if let Some(blobs) = self.blobs {
+            text.push_str(&format!("blobs {blobs}\n"));
+        }
+        text
     }
 
     fn parse(text: &str) -> Option<Mark> {
@@ -603,13 +759,65 @@ impl Mark {
             fields.insert(name.to_owned(), numbers);
         }
         let pair = |name: &str| fields.get(name).and_then(|v| Some((*v.first()?, *v.get(1)?)));
-        Some(Mark { larp: pair("larp")?, driver: pair("driver")?, listed: *fields.get("listed")?.first()? })
+        Some(Mark {
+            larp: pair("larp")?,
+            hashed: fields.contains_key("hashed"),
+            driver: pair("driver")?,
+            listed: *fields.get("listed")?.first()?,
+            blobs: fields.get("blobs").and_then(|v| v.first().copied()),
+        })
     }
 
-    /// Whether passes finished as this mark says leave none to make `now`.
+    /// Whether passes finished as this mark says leave none to make `now`:
+    /// the same larp (by its bytes; by its size against an older mark) and
+    /// driver, and a list grown by less than [`PRELOAD_GROWN`] or covered by
+    /// the blobs on disk.
     fn covers(&self, now: &Mark) -> bool {
-        self.larp == now.larp && self.driver == now.driver && now.listed <= self.listed + PRELOAD_GROWN
+        let same_larp = if self.hashed && now.hashed { self.larp == now.larp } else { self.larp.0 == now.larp.0 };
+        same_larp
+            && self.driver == now.driver
+            && (now.listed <= self.listed + PRELOAD_GROWN || now.blobs.is_some_and(|b| covered_by_blobs(now.listed, b)))
     }
+}
+
+/// The launcher's bar for a preload pass, from the last count larp printed
+/// in `said` (`PROGRESS preload <made> <of>`, larp's run before the title;
+/// 2026-12-06): made of all listed, the pass, the time and about how long
+/// is left at the rate so far. `None` before the first count (a first
+/// start, the title creating its set, prints none).
+fn preload_progress(said: &str, pass: u32, secs: u64) -> Option<super::Progress> {
+    let line = said.lines().rev().find(|l| l.starts_with("PROGRESS preload "))?;
+    let mut numbers = line["PROGRESS preload ".len()..].split_whitespace().map(|n| n.trim().parse::<usize>());
+    let (Some(Ok(made)), Some(Ok(of))) = (numbers.next(), numbers.next()) else { return None };
+    let left = (made > 0 && of > made && secs > 0).then(|| (of - made) as u64 * secs / made as u64);
+    let detail = format!(
+        "{} / {} pipelines ready  \u{00b7}  pass {pass}  \u{00b7}  {}{}",
+        super::fmt_num(made),
+        super::fmt_num(of),
+        super::fmt_elapsed(secs),
+        left.map(|s| format!("  \u{00b7}  about {} left", super::fmt_elapsed(s))).unwrap_or_default()
+    );
+    Some(super::Progress {
+        step: 1,
+        steps: 1,
+        title: "Preparing the game's pipelines (the game starts when all are ready)".to_owned(),
+        done: made,
+        total: of,
+        detail,
+    })
+}
+
+/// What was written to the file at `path` after its first `from` bytes, as
+/// text (bad bytes replaced; nothing where it cannot be read).
+fn said_since(path: &Path, from: u64) -> String {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut text = Vec::new();
+    if let Ok(mut file) = std::fs::File::open(path)
+        && file.seek(SeekFrom::Start(from)).is_ok()
+    {
+        let _ = file.read_to_end(&mut text);
+    }
+    String::from_utf8_lossy(&text).into_owned()
 }
 
 /// The files under `dir`, in its folders too (larp's blobs).
@@ -739,13 +947,56 @@ mod tests {
     }
 
     #[test]
+    fn a_preload_pass_shows_how_many_pipelines_are_ready() {
+        let said = "pipelines      made before the title\nPROGRESS preload 1000 88255\nnoise\nPROGRESS preload 22000 88255\n";
+        let p = preload_progress(said, 2, 60).expect("a count");
+        assert_eq!((p.done, p.total), (22_000, 88_255));
+        assert!(p.detail.contains("22,000 / 88,255") && p.detail.contains("pass 2") && p.detail.contains("left"), "{}", p.detail);
+        assert!(preload_progress("title boots, no count yet\n", 1, 5).is_none());
+        assert!(preload_progress("PROGRESS preload x 3\n", 1, 5).is_none());
+    }
+
+    #[test]
+    fn what_larp_said_after_a_place_in_its_log_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preload.log");
+        std::fs::write(&path, "pass 1: pipelines: preload done, leaving\n").unwrap();
+        let from = std::fs::metadata(&path).unwrap().len();
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, b"INFO title: suspending (window closed) routines=2\n").unwrap();
+        drop(file);
+        let said = said_since(&path, from);
+        assert!(said.contains("(window closed)") && !said.contains("preload done"), "{said}");
+        assert_eq!(said_since(&dir.path().join("none.log"), 0), "");
+    }
+
+    #[test]
     fn a_preload_mark_covers_the_same_larp_driver_and_list() {
-        let done = Mark { larp: (16_134_144, 1_765_000_000), driver: (9_000_000, 1_760_000_000), listed: 38_380_959 };
+        let done = Mark {
+            larp: (16_134_144, 0x1234_5678_9abc_def0),
+            hashed: true,
+            driver: (9_000_000, 1_760_000_000),
+            listed: 38_380_959,
+            blobs: Some(61_000),
+        };
         assert_eq!(Mark::parse(&done.text()), Some(Mark { ..done }));
         assert!(done.covers(&Mark { listed: 38_380_959 + 1_000, ..done }), "a few new pipelines");
-        assert!(!done.covers(&Mark { listed: 38_380_959 + PRELOAD_GROWN + 1, ..done }), "a hundred or more");
-        assert!(!done.covers(&Mark { larp: (16_134_144, 1_765_000_999), ..done }), "another larp");
+        // A hundred or more new ones: passes again, unless play wrote their
+        // blobs (2026-12-06: the passes ran after every session).
+        let grown = 38_380_959 + PRELOAD_GROWN + 1;
+        assert!(!done.covers(&Mark { listed: grown, blobs: Some(100), ..done }), "a hundred or more without blobs");
+        assert!(done.covers(&Mark { listed: grown, blobs: Some(61_200), ..done }), "a hundred or more with their blobs");
+        assert!(!done.covers(&Mark { larp: (16_134_144, 0x1111), ..done }), "another larp");
         assert!(!done.covers(&Mark { driver: (9_100_000, 1_766_000_000), ..done }), "another driver");
+        // A mark written before larp was hashed: the same larp by its size
+        // (each launcher unpacks larp anew, with a new time).
+        let old = Mark::parse("larp 16134144 1765000000\ndriver 9000000 1760000000\nlisted 38380959\n").unwrap();
+        assert!(!old.hashed && old.blobs.is_none());
+        assert!(old.covers(&Mark { listed: grown, ..done }), "an older mark, the same larp, blobs that cover the list");
+        assert!(!old.covers(&Mark { larp: (16_200_000, 1), ..done }), "an older mark, another larp");
+        // This PC's on 2026-12-06: 54,681,259 bytes listed, 88,255 blobs.
+        assert!(covered_by_blobs(54_681_259, 88_255));
+        assert!(!covered_by_blobs(54_681_259, 60_000));
         assert_eq!(Mark::parse("larp 1 2\nlisted 3\n"), None, "no driver line");
         assert_eq!(Mark::parse("larp x 2\ndriver 1 2\nlisted 3\n"), None);
     }

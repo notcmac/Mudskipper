@@ -98,6 +98,9 @@ pub mod resource;
 pub mod root;
 pub mod rootsize;
 mod rt;
+// The light estimate for ray tracing Off (2026-12-06): Darner's stand-in for
+// the traced indirect light, so players without ray tracing keep lit rooms.
+mod light;
 mod sampler;
 pub mod shader_cache;
 pub mod shader_replace;

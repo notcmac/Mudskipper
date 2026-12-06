@@ -49,6 +49,10 @@ pub use mudskipper_gpu::{pc_card, pc_card_is_small, pc_like_the_tuned_one};
 /// nothing on an AMD card or any other), for `main` and the launcher.
 #[cfg(windows)]
 pub use mudskipper_gpu::maker;
+/// Other programs holding the card's memory (the launcher's check before
+/// play, 2026-12-06).
+#[cfg(windows)]
+pub use mudskipper_gpu::card_users;
 
 pub mod bink;
 pub mod bvh_probe;

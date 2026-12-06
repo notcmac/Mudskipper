@@ -7,6 +7,8 @@
 mod choices;
 mod doctor;
 mod larp;
+/// The card memory plan: what the game should take on this PC (2026-12-06).
+mod memory;
 mod window;
 
 use std::collections::BTreeMap;
@@ -702,7 +704,11 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
 fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result<u32> {
     let game = Path::new(&c.exe);
     let dir = game.parent().filter(|p| p.is_dir()).context("The game's executable was not found.")?;
-    if !whole(game) {
+    // Refused only when the executable is plainly alone: no manifest and no
+    // DLL beside it (2026-12-06: refusing every folder whose manifest did
+    // not name it stopped games that would have run; a folder that is the
+    // game's but incomplete is told after the run, from what it says).
+    if !whole(game) && !dir.join("MicrosoftGame.config").is_file() && !has_dlls(dir) {
         anyhow::bail!(
             "This is not the whole game: {} has no MicrosoftGame.config naming this executable. Choose the game's \
              executable in the folder the whole game was extracted to (Game & Tools), or put mudskipper.exe in that \
@@ -739,6 +745,13 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
         let exe = std::env::current_exe()?;
         run_with_progress(job, step, steps, &exe, &env, &here, &log_path, step > 1, window)
     }
+}
+
+/// Whether `dir` holds any DLL (a game's folder holds its own).
+fn has_dlls(dir: &Path) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok).any(|e| {
+        e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("dll")) && e.file_type().is_ok_and(|t| t.is_file())
+    })
 }
 
 /// Keeps what the window shows. (What the game's menu saved meanwhile is read
@@ -788,7 +801,26 @@ fn game_in(dir: &Path) -> Option<PathBuf> {
 /// `<ExecutableList><Executable Name="…"`): how the launcher knows the game
 /// without naming any of its files (the user, 2026-12-06).
 fn manifest_executable(dir: &Path) -> Option<String> {
-    executable_in(&std::fs::read_to_string(dir.join("MicrosoftGame.config")).ok()?)
+    executable_in(&manifest_text(&std::fs::read(dir.join("MicrosoftGame.config")).ok()?))
+}
+
+/// A manifest's bytes as text: UTF-16 (with its byte order mark, or
+/// without one when every other byte is 0) or UTF-8, bad bytes replaced.
+/// Before 2026-12-06 it was read as UTF-8 only: a manifest saved as UTF-16
+/// read as none, the whole game as a lone executable, and the launcher
+/// refused to start it ("many can't launch", 2026-12-06).
+fn manifest_text(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], word: fn([u8; 2]) -> u16| {
+        let words: Vec<u16> = rest.chunks_exact(2).map(|p| word([p[0], p[1]])).collect();
+        String::from_utf16_lossy(&words)
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [b, 0, ..] if *b != 0 => utf16(bytes, u16::from_le_bytes),
+        [0, b, ..] if *b != 0 => utf16(bytes, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
 }
 
 /// The `Name` of the first `<Executable …>` element in a manifest's text, as
@@ -848,8 +880,93 @@ fn find_game(here: &Path) -> Option<PathBuf> {
     if let Some(found) = under.iter().flat_map(|d| folders(d)).take(4000).find_map(|d| look(&d)) {
         return Some(found);
     }
-    let parent = here.parent()?;
-    look(parent).or_else(|| folders(parent).iter().filter(|d| d.as_path() != here).find_map(|d| look(d)))
+    let Some(parent) = here.parent() else {
+        return anywhere();
+    };
+    if let Some(found) = look(parent) {
+        return Some(found);
+    }
+    // Beside this program's folder, and two levels under those (from
+    // Downloads: `Desktop\<folder>\<game>`, `Documents\Games\<game>`).
+    let beside: Vec<PathBuf> = folders(parent).into_iter().filter(|d| d.as_path() != here).collect();
+    if let Some(found) = beside.iter().find_map(|d| look(d)) {
+        return Some(found);
+    }
+    let under: Vec<PathBuf> = beside.iter().flat_map(|d| folders(d)).take(4000).collect();
+    if let Some(found) = under.iter().find_map(|d| look(d)) {
+        return Some(found);
+    }
+    if let Some(found) = under.iter().flat_map(|d| folders(d)).take(4000).find_map(|d| look(&d)) {
+        return Some(found);
+    }
+    anywhere()
+}
+
+/// A whole game at the top three levels of a local drive (`D:\<game>`,
+/// `D:\Games\<game>`, `D:\Games\<title>\game`), Windows' own folders left
+/// out; 20,000 folders a drive and 4 seconds in all at most. Added
+/// 2026-12-06 so that the launcher can stay in Downloads with the game on
+/// another drive (the user: "preferably can it be left in downloads");
+/// three levels since an RX 9070 XT's game was at `D:\Games\<title>\game`.
+/// Network and removable drives are not looked at. Not in tests (they would
+/// find this PC's game).
+fn anywhere() -> Option<PathBuf> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    const DRIVE_FIXED: u32 = 3;
+    const SKIP: [&str; 9] = [
+        "windows",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "system volume information",
+        "windowsapps",
+        "recovery",
+        "perflogs",
+        "$recycle.bin",
+    ];
+    if cfg!(test) {
+        return None;
+    }
+    // SAFETY: a plain query of the drive letters in use.
+    let drives = unsafe { GetLogicalDrives() };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let folders = |dir: &Path| -> Vec<PathBuf> {
+        if std::time::Instant::now() > deadline {
+            return Vec::new();
+        }
+        let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| !SKIP.contains(&e.file_name().to_string_lossy().to_ascii_lowercase().as_str()))
+            .map(|e| e.path())
+            .collect();
+        out.sort();
+        out
+    };
+    (0..26u8).filter(|i| drives & (1 << i) != 0).find_map(|i| {
+        let root = format!("{}:\\", char::from(b'A' + i));
+        let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: a NUL-terminated root path.
+        if unsafe { GetDriveTypeW(wide.as_ptr()) } != DRIVE_FIXED {
+            return None;
+        }
+        // Level by level, so the shallowest game is found first.
+        let mut level = folders(Path::new(&root));
+        let mut seen = level.len();
+        for depth in 1..=3 {
+            if let Some(found) = level.iter().find_map(|d| game_in(d)) {
+                return Some(found);
+            }
+            if depth == 3 || seen >= 20_000 {
+                break;
+            }
+            level = level.iter().flat_map(|d| folders(d)).take(20_000 - seen).collect();
+            seen += level.len();
+        }
+        None
+    })
 }
 
 /// Whether `exe` is the game's executable in a whole game's folder: the
@@ -874,6 +991,7 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     let here = from.unwrap_or_else(here);
     let pc = mudskipper_hle::maker::pc();
     println!("{}", window::found().line);
+    let carried = provide_dlss();
     let saved = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
     let c = Choices { maker: choices::Maker::of_this_pc(), ..saved.clone() };
     let card = pc.card.as_ref().map_or_else(|| "none found".to_owned(), |(_, name, _)| name.clone());
@@ -891,6 +1009,14 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
             Err(why) => println!("larp           NOT FOUND, Mudskipper plays instead: {why}"),
         }
     }
+    // Where DLSS's files come from (2026-12-06: carried in this program).
+    if c.maker == choices::Maker::NvidiaRtx {
+        match (carried, mudskipper_hle::modules::dlss::folder().filter(|d| d.join("nvngx_dlss.dll").is_file())) {
+            (Some(dir), _) => println!("dlss           {} (carried in mudskipper.exe, unpacked)", dir.display()),
+            (None, Some(dir)) => println!("dlss           {}", dir.display()),
+            (None, None) => println!("dlss           NOT FOUND: FSR upscales and generates frames instead"),
+        }
+    }
     match game_to_play(&saved.exe, &here) {
         Some(game) if whole(&game) => {
             let how = if Path::new(&saved.exe) == game { "as chosen" } else { "found by itself" };
@@ -905,7 +1031,22 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     }
     let card = pc.card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
     let c = Choices { exe: game_to_play(&saved.exe, &here).map(|g| g.to_string_lossy().into_owned()).unwrap_or_default(), ..c };
-    let (found, _) = doctor::before_play(&c, card);
+    // Other programs holding the card's memory (2026-12-06), as at Play.
+    let users = mudskipper_hle::card_users();
+    match &users {
+        Some(users) => {
+            let top: Vec<String> = users.iter().take(4).map(|(who, b)| format!("{who} {} MB", b >> 20)).collect();
+            println!("card memory    held by other programs: {}", if top.is_empty() { "none".to_owned() } else { top.join(", ") });
+        }
+        None => println!("card memory    the system's counters cannot be read"),
+    }
+    // What this PC gives the game and what to set (2026-12-06, the user:
+    // "a way to let users know how much they should allocate").
+    if let Some(p) = memory::this_pc(&c, users.as_deref().unwrap_or_default()) {
+        println!("card memory    {}", memory::advice(&c, &p));
+    }
+    let (mut found, _) = doctor::before_play(&c, card);
+    found.extend(doctor::sharing(&c, card, users.as_deref().unwrap_or_default()));
     if found.is_empty() {
         println!("choices        nothing to fix");
     } else {
@@ -923,7 +1064,41 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
 /// Shows the launcher until it is closed.
 pub(crate) fn run() -> Result<()> {
     tracing::info!(found = %window::found().line, "the launcher's PC");
+    provide_dlss();
     window::run()
+}
+
+/// NVIDIA's DLSS files where an NVIDIA RTX PC has none: the ones carried in
+/// this program, unpacked under `%LOCALAPPDATA%\mudskipper\dlss-files` the
+/// first time, and `MUD_DLSS_DIR` pointed at them for this program and every
+/// run it starts (larp's DLSS models, the AMD engine's Streamline files, the
+/// window's DLSS label all read it). Added 2026-12-06: a launcher sent on
+/// its own had no `dlss` folder beside it, so the friends' NVIDIA cards got
+/// FSR in DLSS's place. A complete `dlss` folder beside the program (or one
+/// `MUD_DLSS_DIR` names) is used as before; AMD and other cards are left
+/// alone (no DLSS there). The folder used, where the pack's was.
+fn provide_dlss() -> Option<PathBuf> {
+    use mudskipper_hle::modules::dlss;
+    if choices::Maker::of_this_pc() != choices::Maker::NvidiaRtx {
+        return None;
+    }
+    if dlss::folder().is_some_and(|d| dlss::missing(&d).is_empty() && d.join("nvngx_dlss.dll").is_file()) {
+        return None;
+    }
+    match home().and_then(|h| larp::packed_dlss(&h)) {
+        Ok(Some(dir)) => {
+            tracing::info!(dir = %dir.display(), "DLSS: the files carried in mudskipper.exe (none beside it)");
+            // SAFETY: at the launcher's start, before any thread of ours reads
+            // the environment (the window's starts after this).
+            unsafe { std::env::set_var("MUD_DLSS_DIR", &dir) };
+            Some(dir)
+        }
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "DLSS: the files carried in mudskipper.exe could not be unpacked; FSR instead");
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -960,6 +1135,26 @@ mod tests {
             "<?xml version=\"1.0\"?>\n<Game configVersion=\"1\">\n  <ExecutableList>\n    \
              <Executable Name=\"{exe}\" Id=\"Game\" OverrideDisplayName=\"x\" />\n  </ExecutableList>\n</Game>\n"
         )
+    }
+
+    #[test]
+    fn a_manifest_in_utf16_or_with_a_byte_order_mark_is_read() {
+        let text = manifest("game.exe");
+        let mut le = vec![0xFF, 0xFE];
+        le.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(executable_in(&manifest_text(&le)).as_deref(), Some("game.exe"));
+        let be: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(executable_in(&manifest_text(&be)).as_deref(), Some("game.exe"));
+        let mut utf8 = vec![0xEF, 0xBB, 0xBF];
+        utf8.extend_from_slice(text.as_bytes());
+        assert_eq!(executable_in(&manifest_text(&utf8)).as_deref(), Some("game.exe"));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("game.exe"), b"MZ").unwrap();
+        std::fs::write(dir.path().join("MicrosoftGame.config"), &le).unwrap();
+        assert!(whole(&dir.path().join("game.exe")), "a whole game with a UTF-16 manifest");
+        assert!(!has_dlls(dir.path()));
+        std::fs::write(dir.path().join("a.dll"), b"MZ").unwrap();
+        assert!(has_dlls(dir.path()));
     }
 
     #[test]

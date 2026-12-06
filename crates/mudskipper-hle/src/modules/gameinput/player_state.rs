@@ -1,5 +1,5 @@
 //! What the game says of its player, for the keyboard-and-mouse stand-in
-//! pad's keys (`MUD_KBM_GAME=1`, `MUD_KBM_CONTEXT`): on foot, or in
+//! pad's keys (`MUD_KBM_PC=1`, `MUD_KBM_CONTEXT`): on foot, or in
 //! a vehicle and the vehicle's kind.
 //!
 //! Nothing here is new about the game: it is what `title_cheats` already

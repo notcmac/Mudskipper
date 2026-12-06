@@ -236,6 +236,15 @@ pub fn run(
     larp_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    // The launcher's preload pass (`LARP_PRELOAD=1`) with a list of earlier
+    // runs: the pipelines are made here, with the run's own settings, and
+    // the title never starts: no game window, no boot of the title for each
+    // pass (2026-12-06, the friends' complaints of the time pipelines take;
+    // from the darner_larp_merge tree's preload before the title). A first
+    // start has no list: the title runs to create its set, as before.
+    if std::env::var_os("LARP_PRELOAD").is_some_and(|v| v != "0") && larp_hle::modules::d3d12x::preload_before_title() {
+        preload_before_title();
+    }
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
     let code = main
@@ -243,6 +252,37 @@ pub fn run(
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     println!("title exited with {code}");
     Ok(())
+}
+
+/// The listed pipelines made before the title (`preload_before_title`
+/// queued them): `PROGRESS preload <made> <of>` each time the count moves,
+/// read by the launcher for its bar, then the blobs written and the
+/// process ended with "pipelines: preload done", the line the launcher
+/// takes for a finished pass. The title is never started. (2026-12-06.)
+fn preload_before_title() -> ! {
+    use larp_hle::modules::d3d12x::{preload_counts, save_pipeline_cache};
+    let began = std::time::Instant::now();
+    println!("pipelines      made before the title (the launcher's preload pass; the title does not start)");
+    let mut said = (u64::MAX, u64::MAX);
+    loop {
+        let (queued, made, of) = preload_counts();
+        if (made, of) != said {
+            println!("PROGRESS preload {made} {of}");
+            said = (made, of);
+        }
+        if queued && made >= of {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    // What the workers made and the blob writer still holds goes to disk.
+    save_pipeline_cache();
+    println!(
+        "pipelines: preload done, leaving ({} made before the title in {:.0} s)",
+        said.0,
+        began.elapsed().as_secs_f64()
+    );
+    std::process::exit(0)
 }
 
 /// The title's calls into the console's ray-tracing structure builder

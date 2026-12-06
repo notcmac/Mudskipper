@@ -1,0 +1,222 @@
+//! How much of the graphics card's memory the game should take on this PC,
+//! and what to choose so it does (added 2026-12-06).
+//!
+//! The case: an RTX 4060 of 8 GB (i7-13700KF, 32 GB). Windows gave the game
+//! 7.2 GB at the start and 6.3 GB once the run was going (what the desktop
+//! and other programs hold is taken off); with ray tracing on, larp held
+//! 6.4 to 6.8 GB (107%), Windows moved the excess to the PC's memory, the
+//! game ran at 16 to 20 fps for six minutes with textures loading late,
+//! and then stopped. The user asked that 8 GB cards keep to 80 to 85% of
+//! what they are given, that players be told what to set for their PC, on
+//! AMD cards as on NVIDIA's, and for ray tracing levels.
+//!
+//! [`plan`] works it out before play: what Windows will give a game (the
+//! card less a tenth, less what other programs hold), the aim of 85% of
+//! that, what the game needs at the chosen output, ray tracing and frame
+//! generation, and from those the texture budget and the highest ray
+//! tracing level that fit. On NVIDIA (larp) the launcher sets the texture
+//! budget itself on cards under 10.5 GB (`larp::stream_budget`) and larp's
+//! guard keeps the use under 85% while playing (`larp_gpu::cardmem::guard`);
+//! on AMD (Mudskipper, whose engine is not changed) the plan is advice.
+//!
+//! The figures are from play logs, rounded up: larp at 1080p with DLSS
+//! Quality and ray tracing held 6.4 to 6.8 GB with a texture budget of
+//! 2.5 GB, so about 3.6 GB besides the textures and 0.8 GB of it ray
+//! tracing's; an RX 9070 XT at 4K on Mudskipper held 11 to 12 GB.
+
+use super::choices::{Choices, OUTPUTS, RT_LEVELS};
+
+/// The share of the card Windows gives a game: about nine tenths (the RTX
+/// 4060's 7,956 MB gave a budget of 7,188 MB at the start, 90.3%).
+const WINDOWS_SHARE: u64 = 90;
+/// The aim, in hundredths of what Windows gives (the user: 80 to 85%).
+pub(super) const AIM_PERCENT: u64 = 85;
+/// What the desktop takes besides the named programs (its compositor is
+/// not named to other programs; 0.5 to 1 GB seen).
+const DESKTOP_MB: u64 = 400;
+
+/// The least texture budget worth playing with (MB): below it the game's
+/// textures are too coarse, and ray tracing is the one to give up.
+pub(super) const LEAST_TEXTURES_MB: u64 = 1_500;
+/// The game's own texture budget (MB, larp's log: "lowered from 6236 MB").
+pub(super) const GAME_TEXTURES_MB: u64 = 6_236;
+
+/// What was worked out for the choices on this PC (MB throughout).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Plan {
+    pub card_mb: u64,
+    /// Held by other programs (named ones of 256 MB or more).
+    pub others_mb: u64,
+    /// About what Windows will give the game.
+    pub usable_mb: u64,
+    /// [`AIM_PERCENT`] of [`Plan::usable_mb`].
+    pub aim_mb: u64,
+    /// What the game needs besides its textures at the choices (larp), or
+    /// all it needs (Mudskipper).
+    pub need_mb: u64,
+    /// Larp: the texture budget that keeps it at the aim (at least
+    /// [`LEAST_TEXTURES_MB`], at most the game's own). Mudskipper: `None`.
+    pub textures_mb: Option<u64>,
+    /// The highest of [`RT_LEVELS`] that fits at the chosen output (0: Off).
+    pub rt_fits: usize,
+    /// Whether the choices fit the aim as they are.
+    pub fits: bool,
+}
+
+/// Lines of the output (`OUTPUTS`), 4K for the game's own.
+fn lines(output: usize) -> u32 {
+    OUTPUTS.get(output).and_then(|(size, _)| size.split_once('x')).and_then(|(_, h)| h.parse().ok()).unwrap_or(2160)
+}
+
+/// Larp's need besides the streamed textures at `lines` of output, with
+/// ray tracing at `rt` (an index of [`RT_LEVELS`]) and frame generation.
+fn larp_need(lines: u32, rt: usize, framegen: bool) -> u64 {
+    let base = match lines {
+        2160.. => 5_000,
+        1440.. => 4_100,
+        _ => 3_600,
+    };
+    // Ray tracing's structures and pools: the scene's, about the same at
+    // every level (a level sets the rays, not what they are traced in).
+    let rays = if rt > 0 { 800 } else { 0 };
+    let generated = match (framegen, lines) {
+        (false, _) => 0,
+        (true, 2160..) => 800,
+        (true, 1440..) => 450,
+        (true, _) => 300,
+    };
+    base + rays + generated
+}
+
+/// Mudskipper's whole need at `lines` (an AMD card; `doctor::needs_mb`'s
+/// figures, with ray tracing's structures on top).
+fn mudskipper_need(lines: u32, rt: bool) -> u64 {
+    let base = match lines {
+        2160.. => 12_000,
+        1440.. => 10_000,
+        _ => 8_500,
+    };
+    base + if rt { 800 } else { 0 }
+}
+
+/// The plan for choices `c` on a card of `card_mb` with `others_mb` held by
+/// other programs.
+pub(super) fn plan(c: &Choices, card_mb: u64, others_mb: u64) -> Plan {
+    let usable_mb = (card_mb * WINDOWS_SHARE / 100).saturating_sub(others_mb + DESKTOP_MB);
+    let aim_mb = usable_mb * AIM_PERCENT / 100;
+    let lines = lines(c.output_in_effect());
+    let framegen = c.framegen && c.fsr != 0;
+    if c.maker.plays_mudskipper() {
+        let need_mb = mudskipper_need(lines, c.ray_tracing);
+        let rt_fits = usize::from(mudskipper_need(lines, true) <= aim_mb) * (RT_LEVELS.len() - 1);
+        return Plan { card_mb, others_mb, usable_mb, aim_mb, need_mb, textures_mb: None, rt_fits, fits: need_mb <= aim_mb };
+    }
+    let rt = if c.ray_tracing { c.rt_level.max(1) } else { 0 };
+    let need_mb = larp_need(lines, rt, framegen);
+    let room = aim_mb.saturating_sub(need_mb);
+    let textures_mb = Some((room / 100 * 100).clamp(LEAST_TEXTURES_MB, GAME_TEXTURES_MB));
+    let rays_fit = aim_mb.saturating_sub(larp_need(lines, 1, framegen)) >= LEAST_TEXTURES_MB;
+    let rt_fits = if rays_fit { RT_LEVELS.len() - 1 } else { 0 };
+    Plan { card_mb, others_mb, usable_mb, aim_mb, need_mb, textures_mb, rt_fits, fits: room >= LEAST_TEXTURES_MB }
+}
+
+/// The plan for `c` on this PC's card, with what other programs hold now
+/// (`users`: `mudskipper_gpu::card_users`). `None` without a card.
+pub(super) fn this_pc(c: &Choices, users: &[(String, u64)]) -> Option<Plan> {
+    let card_mb = mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20)?;
+    Some(plan(c, card_mb, others(users)))
+}
+
+/// What other programs hold of the card (MB): named ones of 256 MB or more,
+/// not the game's own engines (as `doctor::sharing` counts them).
+pub(super) fn others(users: &[(String, u64)]) -> u64 {
+    let ours = |who: &str| ["larp.exe", "mudskipper.exe"].iter().any(|o| who.eq_ignore_ascii_case(o));
+    users
+        .iter()
+        .filter(|(who, bytes)| *bytes >= 256 << 20 && !who.starts_with("pid ") && !ours(who))
+        .map(|(_, bytes)| bytes >> 20)
+        .sum()
+}
+
+/// GB with one decimal.
+pub(super) fn gb(mb: u64) -> String {
+    format!("{:.1} GB", mb as f64 / 1024.0)
+}
+
+/// The plan in words: what this PC gives the game and what to set, for the
+/// pre-play check, the doctor and the run's output.
+pub(super) fn advice(c: &Choices, p: &Plan) -> String {
+    let mut s = format!(
+        "Your {} card gives a game about {} (Windows keeps some, other programs hold {}); the game should stay \
+         under {AIM_PERCENT}% of that, {}. ",
+        gb(p.card_mb),
+        gb(p.usable_mb),
+        gb(p.others_mb),
+        gb(p.aim_mb)
+    );
+    let rt = RT_LEVELS[p.rt_fits.min(RT_LEVELS.len() - 1)].1;
+    match p.textures_mb {
+        Some(textures) => s.push_str(&format!(
+            "Recommended here: ray tracing {rt}{}, texture memory {} (set by the launcher on cards under 10.5 GB); \
+             while playing, textures step down by themselves if the game passes {AIM_PERCENT}%.",
+            if p.rt_fits == 0 && c.ray_tracing { " (it does not fit with the output chosen)" } else { "" },
+            gb(textures)
+        )),
+        None => s.push_str(&format!(
+            "At this output the game wants about {}. Recommended here: ray tracing {rt}{}",
+            gb(p.need_mb),
+            if p.fits { "." } else { ", and a lower output or Game graphics Low; close other programs that use the card." }
+        )),
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launcher::choices::Maker;
+
+    fn nvidia(output: usize, rt_level: usize) -> Choices {
+        Choices { maker: Maker::NvidiaRtx, output, ray_tracing: rt_level > 0, rt_level, framegen: false, ..Choices::default() }
+    }
+
+    #[test]
+    fn an_8_gb_card_at_1080p_fits_without_ray_tracing_only() {
+        // The friend's RTX 4060: 7,956 MB, nothing else holding it.
+        let off = plan(&nvidia(1, 0), 7_956, 0);
+        assert_eq!(off.usable_mb, 7_160 - 400);
+        assert_eq!(off.aim_mb, 6_760 * 85 / 100);
+        assert!(off.fits, "{off:?}");
+        assert_eq!(off.textures_mb, Some(2_100));
+        assert_eq!(off.rt_fits, 0);
+        let on = plan(&nvidia(1, 3), 7_956, 0);
+        assert!(!on.fits && on.textures_mb == Some(LEAST_TEXTURES_MB), "{on:?}");
+        assert!(advice(&nvidia(1, 3), &on).contains("ray tracing Off (it does not fit"));
+    }
+
+    #[test]
+    fn a_16_gb_card_fits_ray_tracing_at_4k() {
+        let p = plan(&nvidia(3, 3), 16_303, 0);
+        assert!(p.fits && p.rt_fits == 3, "{p:?}");
+        assert!(p.textures_mb.unwrap() >= 5_000);
+    }
+
+    #[test]
+    fn other_programs_come_off_what_the_game_is_given() {
+        let users = [("Discord.exe".to_owned(), 5u64 << 30), ("pid 1460".to_owned(), 1 << 30), ("larp.exe".to_owned(), 6 << 30)];
+        assert_eq!(others(&users), 5_120);
+        let p = plan(&nvidia(1, 0), 16_303, others(&users));
+        assert_eq!(p.usable_mb, 16_303 * 90 / 100 - 5_120 - 400);
+    }
+
+    #[test]
+    fn an_amd_card_is_told_not_set() {
+        let c = Choices { maker: Maker::Amd, output: 1, ray_tracing: false, ..Choices::default() };
+        let p = plan(&c, 8_176, 0);
+        assert_eq!(p.textures_mb, None);
+        assert!(!p.fits);
+        assert!(advice(&c, &p).contains("lower output"));
+        let big = plan(&Choices { output: 3, ..c }, 24_560, 0);
+        assert!(big.fits && big.rt_fits == 3, "{big:?}");
+    }
+}

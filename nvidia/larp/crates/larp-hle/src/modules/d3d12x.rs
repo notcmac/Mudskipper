@@ -42,6 +42,8 @@ pub fn use_shader_cache(dir: std::path::PathBuf) {
 }
 
 pub use larp_gpu::pipeline::{save_pipeline_cache, stacks_at_stall, wait_until_all_made};
+/// The launcher's preload pass before the title (2026-12-06).
+pub use larp_gpu::pipeline::{preload_before_title, preload_counts};
 /// Our own compiled shaders in place of translations, for the run's start and the offline
 /// translator.
 pub use larp_gpu::shader_replace;
