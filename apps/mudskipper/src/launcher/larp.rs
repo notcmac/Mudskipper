@@ -16,8 +16,8 @@
 //!   larp's release build falls back so.
 //!
 //! Larp is started as its own package starts it (`launch.ps1`: `run <game>
-//! --execute`; without the package's `-- -skipToIIS` since 2026-12-06, so
-//! the title's start-up video plays), with the launcher's choices given as larp's
+//! --execute -- -skipToIIS`: straight to loading; see [`command`]), with the
+//! launcher's choices given as larp's
 //! switches ([`larp_env`]). Its cache and its saves are its own, under
 //! `%LOCALAPPDATA%\mudskipper\larp`: the saves are copied from Mudskipper's
 //! the first time ([`seed_saves`]), and Mudskipper's are never written.
@@ -502,11 +502,14 @@ fn command(larp: &Larp, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<Str
     if let Some(mb) = stream_budget(c) {
         cmd.arg("--stream-budget").arg(mb.to_string());
     }
-    // No `-- -skipToIIS` since 2026-12-06 (larp's own package passes it):
-    // the title read it as "skip the start-up video and go straight to
-    // loading", and the user asked to keep the start-up video on the NVIDIA
-    // engine as Mudskipper's runs on AMD cards have it ("can we keep the
-    // launcher video thing").
+    // `-- -skipToIIS` as larp's own package passes it: the title goes
+    // straight to loading. Left out for a while on 2026-12-06 so the start-up
+    // video would play ("can we keep the launcher video thing"); back the
+    // same day: without it the title stopped at its start screen waiting for
+    // a press, and on a friend's RTX 4060 the game sat there (one draw a
+    // frame, nothing loading) until he closed it ("he cant even launch").
+    // The video can come back as a choice once that screen is handled.
+    cmd.args(["--", "-skipToIIS"]);
     cmd.env_clear();
     for (k, v) in std::env::vars_os() {
         let upper = k.to_string_lossy().to_ascii_uppercase();

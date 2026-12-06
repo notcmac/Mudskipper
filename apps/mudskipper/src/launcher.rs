@@ -722,6 +722,7 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
     let here = here();
     let env = job_env(job, c, dir, &home, &here, stamp)?;
     let log_path = home.join("logs").join("launcher-output.txt");
+    keep_earlier_output(&log_path);
     // NVIDIA RTX card only: larp's engine plays (`larp`), and Mudskipper's
     // shader and pipeline jobs, which larp does not read, are passed over.
     // Mudskipper where larp's files are not found. Nothing for AMD or Intel.
@@ -744,6 +745,85 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
     } else {
         let exe = std::env::current_exe()?;
         run_with_progress(job, step, steps, &exe, &env, &here, &log_path, step > 1, window)
+    }
+}
+
+/// How many earlier runs' outputs the logs folder keeps (`run-*.txt`).
+const KEPT_OUTPUTS: usize = 20;
+
+/// Keeps the last run's `launcher-output.txt` as `run-<date>_<time>.txt`
+/// beside it (its local time when last written) before a new run replaces
+/// it, and the newest [`KEPT_OUTPUTS`] of those only.
+///
+/// Added 2026-12-06: the user asked whether the logs folder holds the latest
+/// logs ("i havent seen any of my ones in their"). On the NVIDIA engine a
+/// run's whole log is its output (larp writes no `play-*.log`), and every
+/// start replaced the one before, so only the last run was ever there.
+fn keep_earlier_output(log_path: &Path) {
+    let Ok(meta) = std::fs::metadata(log_path) else { return };
+    let (Some(dir), Ok(written)) = (log_path.parent(), meta.modified()) else { return };
+    if meta.len() == 0 {
+        return;
+    }
+    let _ = std::fs::rename(log_path, dir.join(format!("run-{}.txt", local_stamp(written))));
+    let mut runs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).is_some_and(|n| n.starts_with("run-") && n.ends_with(".txt")))
+        .collect();
+    // (Their names sort by date and time.)
+    runs.sort();
+    for old in &runs[..runs.len().saturating_sub(KEPT_OUTPUTS)] {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// `at` as this PC's local date and time, `YYYY-MM-DD_HH-MM-SS` (seconds
+/// since 1970 where Windows cannot convert it).
+fn local_stamp(at: std::time::SystemTime) -> String {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
+    use windows_sys::Win32::System::Time::FileTimeToSystemTime;
+    let since = at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    // FILETIME: 100 ns steps since 1601.
+    let ticks = (since.as_secs() + 11_644_473_600) * 10_000_000 + u64::from(since.subsec_nanos() / 100);
+    let utc = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let mut local = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    // SAFETY: plain values; the out pointers are ours.
+    let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    let ok = unsafe { FileTimeToLocalFileTime(&utc, &mut local) != 0 && FileTimeToSystemTime(&local, &mut t) != 0 };
+    if !ok {
+        return since.as_secs().to_string();
+    }
+    format!("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    /// (2026-12-06) Each run's output stays as `run-<date>_<time>.txt`, the
+    /// newest twenty of them.
+    #[test]
+    fn earlier_outputs_are_kept_by_date_twenty_at_most() {
+        let dir = tempfile::tempdir().unwrap();
+        for day in 1..=25u32 {
+            std::fs::write(dir.path().join(format!("run-2026-11-{day:02}_10-00-00.txt")), "old").unwrap();
+        }
+        let out = dir.path().join("launcher-output.txt");
+        std::fs::write(&out, "the last run").unwrap();
+        keep_earlier_output(&out);
+        assert!(!out.exists());
+        let mut runs: Vec<String> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        runs.sort();
+        assert_eq!(runs.len(), KEPT_OUTPUTS);
+        let newest = runs.last().unwrap();
+        assert!(newest.starts_with("run-20") && newest.len() == "run-2026-12-06_06-03-35.txt".len(), "{newest}");
+        assert_eq!(std::fs::read_to_string(dir.path().join(newest)).unwrap(), "the last run");
+        assert!(!runs.contains(&"run-2026-11-01_10-00-00.txt".to_owned()), "the oldest went");
     }
 }
 
