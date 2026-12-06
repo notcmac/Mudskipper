@@ -237,3 +237,16 @@ copied to `apps/larp/assets/mudskipper.ico`). The game's window gets that icon w
   "adaptive triggers: the title's effects go to the DualSense through SDL".
 - **Open**: water shading/reflections look wrong at times when looking straight at the water (user report); not yet
   seen here.
+
+## 2026-12-06 ~02:15: larp built into the launcher; lone game exe refused
+
+- Friends receive only `mudskipper.exe`. On an RTX 4060 (8 GB) no `larp` folder was beside it, so Mudskipper played:
+  6.3 GB in use against a 5.1 GB budget, 4.9 GB spilled to the PC's memory, 3 fps. The launcher now carries larp's
+  files (`apps/mudskipper/build.rs` packs `larp.exe`, `SDL3.dll`, `D3D12\D3D12Core.dll`, `shader-replace\*` from
+  `nvidia/larp/target`, 157 files, 31 MB; `MUD_LARP_PACK=0` leaves them out). When none is found beside it, it
+  unpacks them to `%LOCALAPPDATA%\mudskipper\larp-engine\<hash>` (`src/launcher/larp/pack.rs`). Build larp first.
+- An RX 9070 XT's launcher ran from Downloads next to a lone the game's executable: title 00000000, then
+  "the title's own DLLs are missing". The launcher now refuses a game folder without `MicrosoftGame.config` and the
+  three title DLLs, with a message saying what to pick. A game exe beside the launcher no longer replaces a whole
+  game chosen elsewhere when it is a lone copy itself.
+- Copy to share: `Desktop\share-with-lads\mudskipper.exe` + `README.txt`.
