@@ -4,9 +4,10 @@
 //! later like Mudskipper, built from its source in `nvidia/larp` (its own
 //! workspace; see `nvidia/larp-port-notes.md`).
 //!
-//! Only on an NVIDIA RTX card ([`Maker::NvidiaRtx`]). An AMD card, Intel's
-//! or any other plays Mudskipper exactly as before: nothing here runs for
-//! them. On NVIDIA, Mudskipper's own NVIDIA work stays the fallback:
+//! On every card but an AMD one ([`Maker::plays_mudskipper`]; the user,
+//! 2026-12-06: NVIDIA's, RTX or not, Intel's and any other). An AMD card
+//! plays Mudskipper exactly as before: nothing here runs for it. Elsewhere
+//! Mudskipper's own NVIDIA work stays the fallback:
 //! - `MUD_NV_ENGINE=mudskipper` (in the environment or the launcher's own
 //!   settings) plays Mudskipper;
 //! - so does a PC where larp's program, its D3D12 runtime or its replacement
@@ -43,9 +44,10 @@ pub(super) struct Larp {
     shaders: PathBuf,
 }
 
-/// Whether this run is larp's: an NVIDIA RTX card and not switched off.
+/// Whether this run is larp's: any card but an AMD one
+/// ([`Maker::plays_mudskipper`]), and not switched off.
 pub(super) fn chosen(c: &Choices) -> bool {
-    if c.maker != Maker::NvidiaRtx {
+    if c.maker.plays_mudskipper() {
         return false;
     }
     let named = c.settings(false).get("MUD_NV_ENGINE").cloned().or_else(|| std::env::var("MUD_NV_ENGINE").ok());
@@ -79,6 +81,13 @@ pub(super) fn find(here: &Path) -> Result<Larp, String> {
         Err(e) => looked.push(format!("larp's files built into this program could not be unpacked: {e:#}")),
     }
     Err(looked.join("; "))
+}
+
+impl Larp {
+    /// Where its program and shaders are, in a line.
+    pub(super) fn describe(&self) -> String {
+        format!("{} (shaders: {})", self.exe.display(), self.shaders.display())
+    }
 }
 
 /// Larp at `exe` with what it needs beside it; why not otherwise.
@@ -171,14 +180,24 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     set("LARP_DATA_DIR", own.join("data").to_string_lossy().into_owned(), "larp's own saves, first copied from Mudskipper's");
     set("LARP_SHADER_REPLACE", larp.shaders.to_string_lossy().into_owned(), "larp's replacement shaders");
     set("LARP_FSR_PATH", fsr.to_string_lossy().into_owned(), "FidelityFX 2.4.0, the launcher's copy");
-    // No frame cap on NVIDIA: larp's menu has none to choose (the user,
-    // 2026-12-06); LARP_FRAME_RATE in Extra still sets one.
-    to_menu("frame_rate", "none", "LARP_FRAME_RATE", "no frame cap");
+    // The frame cap chosen in the launcher, Uncapped by default where larp
+    // plays (the user, 2026-12-06: no frame cap on NVIDIA, as an option);
+    // LARP_FRAME_RATE in Extra still sets one.
+    let (rate, why) = match c.cap.as_str() {
+        "33.333" => ("30", "a cap of 30 fps chosen"),
+        "25.000" => ("40", "a cap of 40 fps chosen"),
+        "16.667" => ("60", "a cap of 60 fps chosen"),
+        _ => ("none", "no frame cap"),
+    };
+    to_menu("frame_rate", rate, "LARP_FRAME_RATE", why);
     if let Some(&(size, _)) = OUTPUTS.get(c.output_in_effect()).filter(|o| !o.0.is_empty()) {
         to_menu("resolution", size, "LARP_RESOLUTION", "the output chosen");
     }
     let dlss = dlss_folder(c);
-    let upscales = c.fsr != 0 && !c.series_s;
+    // DLSS and its frame generation as a Series S too (2026-12-06, for 8 GB
+    // cards: larp's guide runs them with its Series S mode; every profile
+    // here renders below the output, which that mode needs).
+    let upscales = c.fsr != 0;
     let by_dlss = upscales && c.uses_dlss() && dlss.is_some();
     if let Some(dir) = &dlss {
         set("LARP_DLSS_PATH", dir.to_string_lossy().into_owned(), "NVIDIA's DLSS models");
@@ -211,6 +230,15 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         );
     }
     to_menu("reflex", "on", "LARP_REFLEX", "NVIDIA Reflex");
+    // A card of under 10.5 GB (an RTX 4060 of 8 GB with an i7-13700KF and
+    // 32 GB, 2026-12-06; the user: account for less card memory with
+    // optimisations, not presets): ray tracing off unless chosen, so no
+    // structures and no 512 MB pool of positions on the card (`LARP_RT=off`:
+    // every ray misses). The title's streamed memory is lowered on the
+    // command line ([`stream_budget`]).
+    if let Some(mb) = small_card_mb().filter(|_| !c.ray_tracing) {
+        set("LARP_RT", "off".to_owned(), &format!("ray tracing off on a card of {mb} MB (the Ray tracing choice turns it on)"));
+    }
     // The upscaler mode's switch takes the render share itself.
     for m in menu.iter_mut().filter(|m| m.key == "upscaler_mode") {
         m.switch_value = format!("{:.3}", PROFILE_SCALES[c.fsr.min(PROFILE_SCALES.len() - 1)]);
@@ -221,6 +249,26 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // A switch typed in the launcher wins, as before.
     menu.retain(|m| !env.contains_key(m.switch));
     (env, said, menu)
+}
+
+/// The card the game runs on in MB when it has under 10.5 GB (10,752 MB,
+/// the launcher's line for a small card), else `None`.
+fn small_card_mb() -> Option<u64> {
+    mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20).filter(|&mb| mb < 10_752)
+}
+
+/// The title's budget for streamed memory (texture levels, geometry) in MB
+/// on a small card: 2,500, or 2,000 under 7.5 GB (larp's guide's figures
+/// for 8 GB and smaller cards). The title drops texture levels to fit,
+/// rather than the system moving what is over the card's budget to the
+/// PC's memory, which made an RTX 4060 run at 3 fps (2026-12-06).
+/// `MUD_LARP_STREAM_BUDGET=<MB>` in Extra sets another (0: the title's own).
+fn stream_budget(c: &Choices) -> Option<u64> {
+    let typed = c.settings(false).get("MUD_LARP_STREAM_BUDGET").cloned().or_else(|| std::env::var("MUD_LARP_STREAM_BUDGET").ok());
+    if let Some(v) = typed {
+        return v.trim().parse::<u64>().ok().filter(|&mb| mb > 0);
+    }
+    small_card_mb().map(|mb| if mb < 7_680 { 2_000 } else { 2_500 })
 }
 
 /// What the launcher last wrote into larp's settings files, in larp's own
@@ -384,6 +432,9 @@ fn command(larp: &Larp, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<Str
     cmd.arg("run").arg(game).arg("--execute");
     if c.series_s {
         cmd.args(["--console", "series-s"]);
+    }
+    if let Some(mb) = stream_budget(c) {
+        cmd.arg("--stream-budget").arg(mb.to_string());
     }
     cmd.args(["--", "-skipToIIS"]);
     cmd.env_clear();
@@ -718,10 +769,24 @@ mod tests {
     }
 
     #[test]
-    fn only_an_nvidia_rtx_card_plays_larp() {
-        for maker in [Maker::Amd, Maker::Other] {
+    fn only_an_amd_card_plays_mudskipper() {
+        let c = Choices { maker: Maker::Amd, ..Choices::default() };
+        assert!(!chosen(&c), "an AMD card keeps Mudskipper");
+        for maker in [Maker::NvidiaRtx, Maker::Other] {
             let c = Choices { maker, ..Choices::default() };
-            assert!(!chosen(&c), "{maker:?} keeps Mudskipper");
+            assert!(chosen(&c), "{maker:?} plays larp");
+        }
+        // The cards of the friends' PCs, as their names read.
+        for (vendor, name, larp) in [
+            (0x10de, "NVIDIA GeForce RTX 4070", true),
+            (0x10de, "NVIDIA GeForce RTX 4070 Laptop GPU", true),
+            (0x10de, "NVIDIA GeForce GTX 1660 SUPER", true),
+            (0x8086, "Intel(R) Arc(TM) A770 Graphics", true),
+            (0x1002, "AMD Radeon RX 9070 XT", false),
+            (0x1002, "AMD Radeon RX 7900 XTX", false),
+        ] {
+            let c = Choices { maker: Maker::of(vendor, name), ..Choices::default() };
+            assert_eq!(chosen(&c), larp, "{name}");
         }
         let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
         assert!(chosen(&c));

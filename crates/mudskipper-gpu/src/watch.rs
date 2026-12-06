@@ -2484,7 +2484,7 @@ pub(crate) fn gpu_only_on() -> bool {
 }
 
 /// The title reserved `[at, at + len)` for memory only its GPU reads and
-/// writes (`mudskipper_hle`'s `XMemVirtualAlloc`: the game's
+/// writes (`mudskipper_hle`'s `XMemVirtualAlloc`: the title's
 /// render-target aliasing pool, by its protection, kind and flags). With
 /// [`gpu_only_on`], the layer stops watching and copying it from here on.
 pub fn title_memory_gpu_only(at: usize, len: usize) {

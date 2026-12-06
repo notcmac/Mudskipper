@@ -163,7 +163,7 @@ fn private_on() -> bool {
     *ON.get_or_init(|| !std::env::var("MUD_PORT_TWIN_PRIVATE").is_ok_and(|v| v.trim() == "0")) && on()
 }
 
-/// How the game asks for its 32-bit graphics heap: one
+/// How the title asks for its 32-bit graphics heap: one
 /// reservation below 4 GiB of this allocation type (`MEM_RESERVE |
 /// MEM_RESERVE_PLACEHOLDER`) and size (185 MiB), later split into five parts
 /// that are given physical pages. No other reservation of its asks for both.

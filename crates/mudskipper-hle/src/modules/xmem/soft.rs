@@ -28,14 +28,14 @@
 //! `MUD_SOFT_PAGES=2` also takes the title's own maps into its page
 //! pool (the reservations copies take their pages from) this way: they are
 //! mapped when the title's processor first touches them. Unset or `0`: off.
-//! (the game makes one such map, before the first copy: level 2
+//! (the title makes one such map, before the first copy: level 2
 //! takes nothing of it. Until 2026-11-28 this text had the title map into
 //! the pool with `XMemMapPhysicalPagesScatter`; it does not.)
 //!
 //! **The title's scattered maps** (`MUD_SOFT_TITLE_MAPS`, [`aside`]). With
 //! `XMemMapPhysicalPagesScatter` it maps pages at a third range, the
 //! processor's view of the tiled heap, a page where the GPU's view has it too
-//! (the game's executable 1.0.2.1: +0xf2c470, in the submission of a batch
+//! (the title's executable 1.0.2.1: +0xf2c470, in the submission of a batch
 //! of reads, under its batch ring's lock; of its kinds of page operations
 //! those of textures change the GPU's view alone, so what is mapped here is
 //! what its processor reads: models and the like). It holds the lock while

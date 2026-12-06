@@ -60,13 +60,13 @@ Two possibilities:
 ---
 
 ### 7. Copying saves crashed Larp or started a new game from scratch!
-- **Started from scratch:** You must copy **both** `saves\` **and** `storage\` into `Larp\data\7952987A\` (so you have `Larp\data\7952987A\saves\` and `Larp\data\7952987A\storage\`), with no extra nested folder.
-- **Crashed on launch after copying:** Do **NOT** copy `settings.ini` or `temp\` from Darner/VIctory — only copy the **`saves`** and **`storage`** folders! Delete `Larp\data\7952987A\settings.ini` if you accidentally copied another port's settings file.
+- **Started from scratch:** You must copy **both** `saves\` **and** `storage\` into `Larp\data\<title id>\` (so you have `Larp\data\<title id>\saves\` and `Larp\data\<title id>\storage\`), with no extra nested folder.
+- **Crashed on launch after copying:** Do **NOT** copy `settings.ini` or `temp\` from Darner/VIctory — only copy the **`saves`** and **`storage`** folders! Delete `Larp\data\<title id>\settings.ini` if you accidentally copied another port's settings file.
 
 ---
 
 ### 8. Is FitGirl's repack the same as the raw/CyberLeek files? Does `larp` work with both?
-Yes — once unpacked, both contain the same Xbox Series the game's executable (`b99f876b...`) and `.pkg` files. Just make sure `<game_dir>\the graphics texture database` (`34,411,776` bytes) is present and intact (if you paused/resumed your torrent, run a **Force Recheck** in qBittorrent).
+Yes — once unpacked, both contain the same Xbox Series executable and archive files. Just make sure `<game_dir>\a texture database file (`34,411,776` bytes) is present and intact (if you paused/resumed your torrent, run a **Force Recheck** in qBittorrent).
 
 ---
 
