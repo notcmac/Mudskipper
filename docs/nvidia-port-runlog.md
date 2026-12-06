@@ -88,7 +88,7 @@ minutes with pipelines on this PC, a minute and a half without.
 
 ## Every program of the title on the card
 
-26,084 programs in `a package archive` (14,247 vertex and pixel, 2,682 compute, 8,765 mesh,
+26,084 programs in a package archive (14,247 vertex and pixel, 2,682 compute, 8,765 mesh,
 195 geometry). All translate, for a 32-lane card as for a 64-lane one.
 
 | | Before (nothing chosen) | Now (the card's settings) |

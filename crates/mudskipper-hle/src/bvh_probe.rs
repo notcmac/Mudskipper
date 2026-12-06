@@ -1,5 +1,5 @@
 //! What the title asks of its ray-tracing structure builder
-//! (`XboxBvhBuilder.dll`), counted per frame (`MUD_BVH_PROBE`).
+//! (the console's ray-tracing structure builder DLL), counted per frame (`MUD_BVH_PROBE`).
 //!
 //! The title does not call a ray-tracing API of the runtime: it links the
 //! console SDK's builder, a DLL of its package that records compute

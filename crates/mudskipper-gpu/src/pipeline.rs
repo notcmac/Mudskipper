@@ -303,7 +303,7 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
 }
 
 /// The compute pipelines of the console's ray-tracing structure builder
-/// (`XboxBvhBuilder.dll`; its programs are the ones with a spilled
+/// (the console's ray-tracing structure builder DLL; its programs are the ones with a spilled
 /// user-data table) run **all or none**. Its stages feed each other
 /// through memory: a stage that runs on what a dropped stage never wrote
 /// computes its store offsets from garbage. The structures lie in plain

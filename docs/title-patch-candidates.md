@@ -1,4 +1,4 @@
-# Title patch candidates (the game's executable 1.0.2.1)
+# Title patch candidates (the title's executable 1.0.2.1)
 
 Places in the title's code that could be patched at load so it behaves more like a PC game on
 this PC (RX 9070 XT 16 GB, Ryzen 9950X3D 16C/32T). Offsets are image offsets (image base

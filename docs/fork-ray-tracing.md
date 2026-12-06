@@ -21,7 +21,7 @@ The title does not use a ray-tracing API:
   data, in the console GPU's native node format (64-byte nodes: box nodes with
   four children and 16-bit float bounds, 128-byte box nodes with 32-bit float
   bounds, triangle nodes, instance nodes). They are unpacked on the GPU.
-- A set of builder programs (from the title's `XboxBvhBuilder.dll`, 52 compute
+- A set of builder programs (from the title's the console's ray-tracing structure builder DLL, 52 compute
   programs) builds and refits the dynamic structures on the GPU every frame.
 - Only the per-node test is hardware: the instructions
   `image_bvh64_intersect_ray` and `image_bvh_intersect_ray`. One call tests a

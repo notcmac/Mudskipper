@@ -3,7 +3,7 @@
 //! menu can change the title's quality levels the title's own way, on the
 //! title's own thread.
 //!
-//! What the title does (the game's executable 1.0.2.1, image offsets;
+//! What the title does (the title's executable 1.0.2.1, image offsets;
 //! docs/title-menus.md, section 3):
 //!
 //! - Its settings manager (vtable +0x6194cc0) keeps the current settings
@@ -83,7 +83,7 @@ pub const CURRENT: usize = 0x848;
 pub const WRAPPER_LEN: usize = 0x6f8;
 pub const COLLECTION: usize = 0x450;
 
-/// the game's executable 1.0.2.1.
+/// the title's executable 1.0.2.1.
 pub const TITLE: Layout = Layout {
     // PROLOGUE ; cmp dword [rcx+840h], 0 ; mov rsi, rcx
     update_at: 0xca_b420,

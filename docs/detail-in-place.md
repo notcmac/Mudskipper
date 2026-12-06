@@ -5,7 +5,7 @@ what the layer does about it now, and what the rest would take.
 
 ## What the title does
 
-Read from the image (the game's executable 1.0.2.1, image offsets; static
+Read from the image (the title's executable 1.0.2.1, image offsets; static
 reading only, nothing was run):
 
 - **The view of a level** (+0x4ecc510). When a texture's levels change, the

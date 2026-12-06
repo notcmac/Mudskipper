@@ -246,7 +246,7 @@ pub fn run(
 }
 
 /// The title's calls into the console's ray-tracing structure builder
-/// (`XboxBvhBuilder.dll`) go to `larp_gpu::bvh`, which answers the prebuild with the host's
+/// (the console's ray-tracing structure builder DLL) go to `larp_gpu::bvh`, which answers the prebuild with the host's
 /// sizes and the build, rehydrate and copy calls with host structures alone (the prebuild with
 /// the DLL's own when the host has no ray tracing), and the title's structure memory is the
 /// layer's buffers (`crate::hooks::bvh_memory`). Only if all four imports are there and both
