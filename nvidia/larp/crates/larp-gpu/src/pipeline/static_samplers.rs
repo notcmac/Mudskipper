@@ -1,0 +1,373 @@
+//! NVIDIA only: static samplers given to the driver in one order in every
+//! run, and the cached blob of a pipeline with static samplers used only
+//! where those places are the same (`LARP_SAMPLER_ORDER`, on; `0`: as
+//! before, every pipeline's blob loaded as it is).
+//!
+//! Why (the Darner tree's finding, `crates/darner-gpu/src/pipeline/
+//! library.rs`, `with_static_samplers`): NVIDIA's driver keeps static
+//! samplers in a table of its own, in the order a process first makes each,
+//! and a compiled pipeline holds its samplers' places in that table. A
+//! pipeline made from its cached blob ([`super::blobs`]) in a later run
+//! keeps the places of the run that compiled it; where that run made other
+//! static samplers first, they are other samplers. In the title the final
+//! composite then reads its colour-grading tables unfiltered: posterized
+//! light in steps of about half a stop with green and magenta fringes
+//! (banded skies, "blocky clouds" and stepped colours). Which samplers a
+//! pipeline gets depends on the order the title's threads asked for them, so
+//! it changes from start to start: larp's picture was wrong after one
+//! restart and right after the next (a user's report, 2026-12-05).
+//!
+//! What is done, as in Darner:
+//! - Every distinct static sampler is written to a list beside the blobs
+//!   ([`FILE`], one line each, in the order first met), and every run makes
+//!   them all in that order as soon as the host device is made ([`prime`]),
+//!   in root signatures of their own kept for the run: a sampler's place is
+//!   then its line in the list.
+//! - A pipeline whose static samplers were all primed is loaded and stored
+//!   under a name that holds their places ([`name_part`]); one with a
+//!   sampler met only in this run is made without a blob and not stored
+//!   ([`skip_blob`]; its sampler joins the list, and the next run primes it)
+//!   ([`making`]).
+//!
+//! `LARP_BLOB_STATIC_SAMPLERS=1`: every pipeline with static samplers is
+//! loaded and stored as before (the places not in its name); `0`: none is.
+//! Unset: those whose samplers were primed.
+//!
+//! Ported on 2026-12-05 from Mudskipper (`crates/mudskipper-gpu/src/nv/
+//! static_samplers.rs`), itself a port of the Darner tree's `pipeline/
+//! samplers.rs` and `library.rs`'s `with_static_samplers`, all GPL-3.0-or-
+//! later. What differs here: the list's folder is the blobs' (larp keeps a
+//! blob per pipeline, not a library), and NVIDIA is told by the adapter the
+//! device is made on. On any other card nothing here runs.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Graphics::Direct3D::ID3DBlob;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D_ROOT_SIGNATURE_VERSION_1_1, D3D12_COMPARISON_FUNC, D3D12_FILTER, D3D12_ROOT_SIGNATURE_DESC1, D3D12_SHADER_VISIBILITY_ALL,
+    D3D12_STATIC_BORDER_COLOR, D3D12_STATIC_SAMPLER_DESC, D3D12_TEXTURE_ADDRESS_MODE, D3D12_VERSIONED_ROOT_SIGNATURE_DESC,
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0, D3D12SerializeVersionedRootSignature, ID3D12Device, ID3D12RootSignature,
+};
+use windows::Win32::Graphics::Dxgi::IDXGIAdapter3;
+
+/// The list, beside the blobs.
+const FILE: &str = "static-samplers-nv.txt";
+
+/// NVIDIA's PCI vendor id.
+const NVIDIA: u32 = 0x10DE;
+
+/// A sampler as the host is given it: filter, the three address modes, the
+/// LOD bias (bits), the anisotropy, the comparison, the border, the least
+/// and the greatest LOD (bits).
+type Words = [u32; 10];
+
+/// Whether the host device is on an NVIDIA card and the switch is on ([`prime`]).
+static ON: AtomicBool = AtomicBool::new(false);
+
+/// Those made so far in this run, for [`know`]'s quick answer.
+static SEEN: RwLock<Option<HashSet<Words>>> = RwLock::new(None);
+
+struct Made {
+    known: HashSet<Words>,
+    /// The root signatures that hold them: kept, so that the driver keeps
+    /// their places.
+    kept: Vec<ID3D12RootSignature>,
+}
+
+// SAFETY: D3D12 objects are free-threaded; these are only held.
+unsafe impl Send for Made {}
+
+static MADE: Mutex<Option<Made>> = Mutex::new(None);
+
+/// The samplers [`prime`] made and their places in the driver's table (the
+/// order they were made in), set once.
+static PRIMED: OnceLock<HashMap<Words, u32>> = OnceLock::new();
+
+fn on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// `LARP_BLOB_STATIC_SAMPLERS`: `1`, every pipeline with static samplers is
+/// loaded from and stored as a blob (as before); `0`, none is; unset
+/// (`None`), those whose samplers were primed are.
+fn kept_setting() -> Option<bool> {
+    static SET: OnceLock<Option<bool>> = OnceLock::new();
+    *SET.get_or_init(|| std::env::var("LARP_BLOB_STATIC_SAMPLERS").ok().map(|v| v.trim() == "1"))
+}
+
+/// Makes the samplers of the list, in its order: called when the host
+/// device is made (on `adapter`), before anything else has a static
+/// sampler. Nothing on a card not NVIDIA's, or with `LARP_SAMPLER_ORDER=0`.
+pub(crate) fn prime(device: &ID3D12Device, adapter: Option<&IDXGIAdapter3>) {
+    // SAFETY: a live adapter; the description is copied out.
+    let vendor = adapter.and_then(|a| unsafe { a.GetDesc1() }.ok()).map_or(0, |d| d.VendorId);
+    let switched_off = std::env::var("LARP_SAMPLER_ORDER").is_ok_and(|v| matches!(v.trim(), "0" | "off"));
+    if vendor != NVIDIA || switched_off {
+        return;
+    }
+    ON.store(true, Ordering::Relaxed);
+    let (made, new) = sync(device, &[]);
+    let places = new.into_iter().zip(0u32..).collect();
+    let _ = PRIMED.set(places);
+    tracing::info!(
+        samplers = made,
+        list = %super::blobs::dir().map_or_else(|| "none (no pipeline cache)".to_owned(), |d| d.join(FILE).display().to_string()),
+        "static samplers made in the order of the list, so that pipelines made from their blobs read through their own \
+         (LARP_SAMPLER_ORDER; NVIDIA card)"
+    );
+}
+
+/// The places of `samplers` in the driver's table where [`prime`] made them
+/// all, else `None` (not primed, or one met only in this run).
+fn primed_places(samplers: &[Words]) -> Option<Vec<u32>> {
+    let primed = PRIMED.get()?;
+    samplers.iter().map(|w| primed.get(w).copied()).collect()
+}
+
+/// These static samplers are about to be in a pipeline: those not yet in the
+/// list are added to it and made.
+fn know(device: &ID3D12Device, words: &[Words]) {
+    {
+        let seen = SEEN.read().unwrap_or_else(|e| e.into_inner());
+        if seen.as_ref().is_some_and(|seen| words.iter().all(|w| seen.contains(w))) {
+            return;
+        }
+    }
+    sync(device, words);
+}
+
+fn words(s: &D3D12_STATIC_SAMPLER_DESC) -> Words {
+    [
+        s.Filter.0 as u32,
+        s.AddressU.0 as u32,
+        s.AddressV.0 as u32,
+        s.AddressW.0 as u32,
+        s.MipLODBias.to_bits(),
+        s.MaxAnisotropy,
+        s.ComparisonFunc.0 as u32,
+        s.BorderColor.0 as u32,
+        s.MinLOD.to_bits(),
+        s.MaxLOD.to_bits(),
+    ]
+}
+
+fn line(w: &Words) -> String {
+    w.iter().map(|v| format!("{v:x}")).collect::<Vec<_>>().join(" ")
+}
+
+fn parse(line: &str) -> Option<Words> {
+    let mut words = [0u32; 10];
+    let mut given = line.split_ascii_whitespace();
+    for w in &mut words {
+        *w = u32::from_str_radix(given.next()?, 16).ok()?;
+    }
+    given.next().is_none().then_some(words)
+}
+
+/// The list's file, open for this process alone (others wait in their own
+/// call of this), or `None` without a folder or after ten seconds.
+fn open_alone() -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = super::blobs::dir()?;
+    let _ = std::fs::create_dir_all(dir);
+    let began = Instant::now();
+    loop {
+        match std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(dir.join(FILE)) {
+            Ok(file) => return Some(file),
+            Err(_) if began.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(5)),
+            Err(e) => {
+                tracing::warn!(error = %e, "the list of static samplers could not be opened; their order is this run's own");
+                return None;
+            }
+        }
+    }
+}
+
+/// Makes what the list holds and this run has not made yet, in the list's
+/// order, then `mine` where new (added to the list). How many this run has
+/// made in all, and those of this call the driver took, in order.
+fn sync(device: &ID3D12Device, mine: &[Words]) -> (usize, Vec<Words>) {
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    let made = made.get_or_insert_with(|| Made { known: HashSet::new(), kept: Vec::new() });
+    let mut file = open_alone();
+    let mut listed = String::new();
+    if let Some(file) = &mut file {
+        let _ = file.read_to_string(&mut listed);
+    }
+    let mut new = Vec::new();
+    for w in listed.lines().filter_map(parse) {
+        if made.known.insert(w) {
+            new.push(w);
+        }
+    }
+    let mut added = String::new();
+    for w in mine {
+        if made.known.insert(*w) {
+            new.push(*w);
+            added.push_str(&line(w));
+            added.push('\n');
+        }
+    }
+    let mut taken = Vec::with_capacity(new.len());
+    for w in &new {
+        match root_with(device, w) {
+            Ok(root) => {
+                made.kept.push(root);
+                taken.push(*w);
+            }
+            Err(e) => tracing::warn!(error = %e, sampler = line(w), "a static sampler of the list was refused"),
+        }
+    }
+    if let Some(file) = &mut file
+        && !added.is_empty()
+    {
+        if !listed.is_empty() && !listed.ends_with('\n') {
+            added.insert(0, '\n');
+        }
+        if let Err(e) = file.seek(SeekFrom::End(0)).and_then(|_| file.write_all(added.as_bytes())) {
+            tracing::warn!(error = %e, "the list of static samplers was not written");
+        }
+    }
+    drop(file);
+    let mut seen = SEEN.write().unwrap_or_else(|e| e.into_inner());
+    seen.get_or_insert_default().extend(new);
+    (made.known.len(), taken)
+}
+
+/// A root signature with the one static sampler `w`.
+fn root_with(device: &ID3D12Device, w: &Words) -> windows::core::Result<ID3D12RootSignature> {
+    let sampler = D3D12_STATIC_SAMPLER_DESC {
+        Filter: D3D12_FILTER(w[0] as i32),
+        AddressU: D3D12_TEXTURE_ADDRESS_MODE(w[1] as i32),
+        AddressV: D3D12_TEXTURE_ADDRESS_MODE(w[2] as i32),
+        AddressW: D3D12_TEXTURE_ADDRESS_MODE(w[3] as i32),
+        MipLODBias: f32::from_bits(w[4]),
+        MaxAnisotropy: w[5],
+        ComparisonFunc: D3D12_COMPARISON_FUNC(w[6] as i32),
+        BorderColor: D3D12_STATIC_BORDER_COLOR(w[7] as i32),
+        MinLOD: f32::from_bits(w[8]),
+        MaxLOD: f32::from_bits(w[9]),
+        ShaderRegister: 0,
+        RegisterSpace: 0,
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    };
+    let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
+        Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
+        Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
+            Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 { NumStaticSamplers: 1, pStaticSamplers: &sampler, ..Default::default() },
+        },
+    };
+    // SAFETY: the description points at `sampler`, which lives through the
+    // call; the blob is read in full before it is released.
+    unsafe {
+        let mut blob: Option<ID3DBlob> = None;
+        D3D12SerializeVersionedRootSignature(&desc, &mut blob, None)?;
+        let blob = blob.ok_or_else(windows::core::Error::empty)?;
+        let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+        device.CreateRootSignature(0, bytes)
+    }
+}
+
+thread_local! {
+    /// Whether the pipeline this thread makes goes without a blob ([`making`]).
+    static SKIP: Cell<bool> = const { Cell::new(false) };
+    /// The places of the static samplers of the pipeline this thread makes,
+    /// where it may have a blob with them: part of its name.
+    static PLACES: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// While it lives, the pipeline this thread makes is loaded and stored as
+/// [`making`] decided; the settings before it come back when it is dropped.
+pub(crate) struct Making(Option<(bool, String)>);
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        if let Some((skip, places)) = self.0.take() {
+            SKIP.set(skip);
+            PLACES.replace(places);
+        }
+    }
+}
+
+/// A pipeline with these static samplers (as the host is given them) is
+/// about to be made on this thread with `device`: new samplers join the
+/// list and are made, and until the guard is dropped the pipeline goes
+/// without a blob unless its samplers were all primed (then its name holds
+/// their places). Nothing at all on a card not NVIDIA's, with the switch
+/// off, or without static samplers.
+pub(crate) fn making(device: &ID3D12Device, samplers: &[D3D12_STATIC_SAMPLER_DESC]) -> Making {
+    if samplers.is_empty() || !on() {
+        return Making(None);
+    }
+    let words: Vec<Words> = samplers.iter().map(words).collect();
+    know(device, &words);
+    let places = primed_places(&words);
+    let kept = kept_setting().unwrap_or(places.is_some());
+    let text = match places.filter(|_| kept) {
+        Some(places) => format!("static samplers at {places:?}"),
+        None => String::new(),
+    };
+    note(kept, !text.is_empty());
+    Making(Some((SKIP.replace(!kept), PLACES.replace(text))))
+}
+
+/// Whether the pipeline this thread makes now is to be made without a blob,
+/// and its blob not stored ([`making`]).
+pub(crate) fn skip_blob() -> bool {
+    SKIP.get()
+}
+
+/// What the name of the pipeline this thread makes now adds ([`making`]):
+/// its samplers' places, or nothing.
+pub(crate) fn name_part() -> Option<String> {
+    PLACES.with(|p| {
+        let p = p.borrow();
+        (!p.is_empty()).then(|| p.clone())
+    })
+}
+
+/// Counts what [`making`] decided, in a line at the 1st, 100th, 1,000th
+/// and every 5,000th pipeline with static samplers.
+fn note(kept: bool, placed: bool) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    COUNTS[usize::from(kept) + usize::from(placed)].fetch_add(1, Relaxed);
+    let all: u64 = COUNTS.iter().map(|c| c.load(Relaxed)).sum();
+    if matches!(all, 1 | 100 | 1000) || all.is_multiple_of(5000) {
+        tracing::info!(
+            "pipelines with static samplers so far: {} with blobs under their samplers' places, {} made without one \
+             (a sampler not primed: next run), {} with blobs as before (LARP_BLOB_STATIC_SAMPLERS=1) (NVIDIA card)",
+            COUNTS[2].load(Relaxed),
+            COUNTS[0].load(Relaxed),
+            COUNTS[1].load(Relaxed),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_reads_back_as_its_sampler() {
+        let w: Words = [0x15, 3, 3, 3, 0, 1, 1, 0, 0, 0x4140_0000];
+        assert_eq!(parse(&line(&w)), Some(w));
+        assert_eq!(parse("15 3 3"), None);
+        assert_eq!(parse("15 3 3 3 0 1 1 0 0 41400000 7"), None);
+        assert_eq!(parse(""), None);
+    }
+
+    #[test]
+    fn nothing_changes_before_an_nvidia_device() {
+        // No device made on an NVIDIA card in a test: the guard leaves the
+        // thread as it was.
+        assert!(!on());
+        assert!(!skip_blob());
+        assert!(name_part().is_none());
+    }
+}

@@ -1,0 +1,465 @@
+//! Before a submission's lists run: the list that brings copies in the
+//! card's memory up to date, and the compare after the lists
+//! ([`Host::card_before`]). Moved here from `host.rs` as it was.
+
+use super::*;
+
+impl Host {
+    /// Before a submission's lists run, for copies in the card's memory
+    /// ([`crate::shadow::cards`]): what changed on their CPU side since
+    /// the last submission goes to their card side (a list of ours, run
+    /// now; the submission's lists follow it on the queue), and the ranges
+    /// this submission's shaders may write get a compare to run after its
+    /// lists. `None` if there is nothing to do.
+    ///
+    /// `flown`: the submission is sent ahead with [`relay`]. Its compare
+    /// then stores the hashes it makes (see [`flagged_pieces`] and
+    /// `relay`).
+    /// `picked`: ranges that may be written too, and ranges to look at
+    /// (`crate::picked`).
+    /// `compute`: the submission's last list is a compute list (`cq`
+    /// stage 2): the compare after it is one too, on the compute queue
+    /// behind it.
+    pub(super) fn card_before(&self, declared: &[Declared], picked: &crate::picked::Ranges, flown: bool, compute: bool) -> Option<CardPlan> {
+        use std::sync::Arc;
+        let kind = if compute && cq::stage() >= 2 { D3D12_COMMAND_LIST_TYPE_COMPUTE } else { cq::DRAWING };
+        // A free list of the compare's of that type, or a new one.
+        let check_list = |pool: &mut Vec<Prelude>| {
+            // SAFETY: a plain query.
+            match pool.iter().rposition(|(_, l)| unsafe { l.GetType() } == kind) {
+                Some(i) => Some(pool.swap_remove(i)),
+                None => cq::making_as(kind, || self.make_prelude()),
+            }
+        };
+        if !crate::shadow::cards() {
+            return None;
+        }
+        // The ranges this submission's shaders may write, per copy.
+        let declared: Vec<Declared> = declared.iter().filter(|(shadow, _)| shadow.carded()).cloned().collect();
+        let declared = if crate::picked::lands() { crate::picked::with(declared, &picked.written) } else { declared };
+        // (Of a copy with a declared range here, that says it.)
+        let looked: Vec<&crate::picked::Range> =
+            picked.looked.iter().filter(|l| !declared.iter().any(|(s, _)| Arc::ptr_eq(s, &l.0))).collect();
+        // With the relay: the order of the queue is held from here until
+        // what is taken is on the queue, and the taking is numbered.
+        let mut order = relay().then(|| QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner()));
+        let sent_as = match order.as_mut() {
+            Some(order) => {
+                **order += 1;
+                **order
+            }
+            None => 0,
+        };
+        let gathering = crate::timeline::span("copies in the card's memory: what changed");
+        let (mut dirty, card_guards) = crate::shadow::card_dirty(sent_as);
+        gathering.end();
+        if declared.is_empty() && dirty.is_empty() && looked.is_empty() {
+            return None;
+        }
+        let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
+        let work = work.as_mut()?;
+        // A copy whose shader writes are declared for the first time gets
+        // its bytes from before, whole.
+        let mut whole: Vec<Arc<crate::shadow::Shadow>> = Vec::new();
+        for shadow in declared.iter().map(|d| &d.0).chain(looked.iter().map(|l| &l.0)) {
+            if shadow.card_make_before(|size| {
+                let before = self.uav_buffer(crate::shadow::card_hash_bytes(size))?;
+                name(&before, || "title buffer on the card, hashes of its pieces".into());
+                Some(before)
+            }) {
+                whole.push(shadow.clone());
+                if !dirty.iter().any(|(s, _)| Arc::ptr_eq(s, shadow)) {
+                    dirty.push((shadow.clone(), Vec::new()));
+                }
+            }
+        }
+        let mut used: Vec<(bool, Prelude)> = Vec::new();
+        let mut looks = None;
+        let mut up = None;
+        // With `sync_in_job`: the list, for the submission's own lists.
+        let mut in_job_list: Option<ID3D12CommandList> = None;
+        let mut held = None;
+        // (Timed as ours while the card's costs are measured; read at
+        // `Host::card_done`.)
+        let mut stamps: Vec<costs::RingStamp> = Vec::new();
+        // The bytes as they are now, whatever later submissions put there.
+        let taking = crate::timeline::span("copies in the card's memory: taken");
+        let own = if send::own() { send::take(self, &dirty) } else { None };
+        taking.end();
+        if !dirty.is_empty() {
+            // With `sync_in_job` the list goes in its submission's call,
+            // behind every earlier submission's wherever those are sent,
+            // as the order counted above says.
+            let in_job = sync_job::on();
+            // Without: with the send stage, the submissions handed to it go
+            // to the queue first, so that this send (and a wait of the
+            // drawing queue for the copy queue, with `upq`) is behind them.
+            // (Neither that thread nor the heaps' round takes `QUEUE_ORDER`
+            // or `CARD_WORK`.)
+            if !in_job {
+                send_stage::drain();
+            }
+            let Some(sync) = work.sync.pop().or_else(|| self.make_prelude()) else {
+                fail(format_args!("no host list to bring host copies in the card's memory up to date"));
+            };
+            let _recording = crate::timeline::span("copies in the card's memory: the list");
+            let (allocator, list) = &sync;
+            // SAFETY: the list's last run finished (it ran ahead of a
+            // submission that was waited for, and came back after that);
+            // live buffers, and the ranges lie in them.
+            let recorded = unsafe {
+                (|| -> windows::core::Result<()> {
+                    allocator.Reset()?;
+                    list.Reset(allocator, None)?;
+                    let uploading = costs::ring_begin(list, costs::SENT_UP);
+                    if upcheck::on() {
+                        looks = upcheck::record(self, list, &dirty);
+                    }
+                    // The state each copy's buffer is left in (`in_job`).
+                    let mut left: Vec<(ID3D12Resource, D3D12_RESOURCE_STATES)> = Vec::new();
+                    // Every copy first, then one barrier call, then every
+                    // pass: a wait between each copy and its pass had the
+                    // card do them one after the other.
+                    let mut sent = Vec::new();
+                    let mut transitioned = Vec::new();
+                    if let Some(own) = &own {
+                        // With `upq`: the submission's own memory (the PC's)
+                        // comes whole into a buffer of ours in the card's on
+                        // the copy queue; the sends come from there.
+                        if looks.is_none() && upq::on() {
+                            let (memory, used) = own.source();
+                            up = upq::send(self, &self.queue, &[(memory, 0, memory, used)], |_, _, _| {});
+                        }
+                        let from = up.as_ref().and_then(upq::Slot::bounce);
+                        let states =
+                            own.record(self, list, &dirty, |shadow| looks.as_ref().is_some_and(|l| l.hold(shadow)), from);
+                        for (buffer, state) in &states {
+                            sync_job::leave(&mut left, buffer, *state);
+                        }
+                    }
+                    // With `upq`: the PC's bytes come into a buffer of ours
+                    // on the copy queue, and this list copies them from
+                    // there (the card's memory), after a wait for that.
+                    if own.is_none() && looks.is_none() && upq::on() {
+                        let sides: Vec<_> = dirty.iter().map(|(shadow, _)| shadow.card_sides()).collect();
+                        let mut ranges: Vec<upq::Range<'_>> = Vec::new();
+                        for ((shadow, rs), side) in dirty.iter().zip(&sides) {
+                            if let Some((staging, _, _)) = side {
+                                ranges.extend(rs.iter().map(|&(a, b)| (&shadow.buffer, a as u64, *staging, (b - a) as u64)));
+                            }
+                        }
+                        up = upq::send(self, &self.queue, &ranges, |i, bounce, at| {
+                            let (card, offset, _, bytes) = ranges[i];
+                            list.CopyBufferRegion(card, offset, bounce, at, bytes);
+                        });
+                    }
+                    for (shadow, ranges) in &dirty {
+                        let Some((staging, before, _)) = shadow.card_sides() else {
+                            continue;
+                        };
+                        if own.is_none() && up.is_none() {
+                            for &(a, b) in ranges {
+                                list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
+                            }
+                            if !ranges.is_empty() {
+                                sync_job::leave(&mut left, &shadow.buffer, D3D12_RESOURCE_STATE_COPY_DEST);
+                            }
+                        }
+                        let bytes: u64 = ranges.iter().map(|&(a, b)| (b - a) as u64).sum();
+                        crate::shadow::CARD_STATS[0].fetch_add(bytes, Ordering::Relaxed);
+                        crate::shadow::CARD_STATS[1].fetch_add(ranges.len() as u64, Ordering::Relaxed);
+                        #[cfg(feature = "diagnostics")]
+                        traffic::moved(traffic::UP, shadow.span(), ranges.iter().copied());
+                        // (Once for each buffer, however many copies lie in
+                        // it: codec-d/cool_fox 641835a4.)
+                        if own.is_none() && before.is_some() && !ranges.is_empty() {
+                            let raw = shadow.buffer.as_raw();
+                            if !transitioned.contains(&raw) {
+                                transitioned.push(raw);
+                                sent.push(transition(
+                                    &shadow.buffer,
+                                    D3D12_RESOURCE_STATE_COPY_DEST,
+                                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                ));
+                            }
+                        }
+                    }
+                    if !sent.is_empty() {
+                        list.ResourceBarrier(&sent);
+                    }
+                    for (shadow, _) in dirty.iter().filter(|(s, _)| transitioned.contains(&s.buffer.as_raw())) {
+                        sync_job::leave(&mut left, &shadow.buffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                    }
+                    if let Some(s) = uploading {
+                        costs::ring_end(list, &s);
+                        stamps.push(s);
+                    }
+                    let hashing = costs::ring_begin(list, costs::HASHED);
+                    list.SetComputeRootSignature(&work.root);
+                    list.SetPipelineState(&work.pso);
+                    list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
+                    for (shadow, ranges) in &dirty {
+                        let (Some((_, Some(before), _)), size) = (shadow.card_sides(), shadow.card_hash_size()) else {
+                            continue;
+                        };
+                        // No twin (it cost the card the copy's size again,
+                        // 399 MB in run 75): `before` holds a 128-bit hash
+                        // of each 64 KiB piece. The pieces just sent up are
+                        // hashed again, all of them the first time; the
+                        // compare after the lists hashes the declared
+                        // pieces and flags those whose hash is another.
+                        list.SetComputeRootShaderResourceView(1, shadow.buffer.GetGPUVirtualAddress());
+                        list.SetComputeRootUnorderedAccessView(2, before.GetGPUVirtualAddress());
+                        let joins = rehash_runs() || own.is_some();
+                        let is_whole = whole.iter().any(|s| Arc::ptr_eq(s, shadow));
+                        let runs: Vec<crate::shadow::CardSpan> = if is_whole {
+                            vec![shadow.card_run(0, usize::MAX)]
+                        } else {
+                            // (In order: the next of the same piece, of the
+                            // tens of thousands there are, says nothing.)
+                            let mut runs: Vec<crate::shadow::CardSpan> = Vec::new();
+                            for run in ranges.iter().map(|&(a, b)| shadow.card_run(a, b)) {
+                                match runs.last_mut() {
+                                    Some(last) if joins && (last.first, last.pieces) == (run.first, run.pieces) => last.to = last.to.max(run.to),
+                                    _ => runs.push(run),
+                                }
+                            }
+                            runs
+                        };
+                        // The same pieces in fewer passes (`rehash_runs`).
+                        let runs = if joins { crate::shadow::joined_piece_runs(runs) } else { runs };
+                        // NVIDIA only (`MUD_NV_LAZY_COMPARE_MB`): pieces left
+                        // out of a compare are not hashed again when sent
+                        // (`crate::nv::lazy_compare::hold_back`).
+                        let runs = if !is_whole && crate::nv::lazy_compare::on(shadow) {
+                            crate::nv::lazy_compare::hold_back(shadow, runs)
+                        } else {
+                            runs
+                        };
+                        // (A buffer the pass reads that nothing here wrote
+                        // goes from common to readable on its own.)
+                        if !runs.is_empty() && !left.iter().any(|(b, _)| b.as_raw() == shadow.buffer.as_raw()) {
+                            sync_job::leave(&mut left, &shadow.buffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                        }
+                        CARD_PASSES[0].fetch_add(runs.len() as u64, Ordering::Relaxed);
+                        CARD_PASSES[1].fetch_add(runs.iter().map(|r| u64::from(r.pieces)).sum::<u64>(), Ordering::Relaxed);
+                        for run in runs {
+                            card_pass(list, &run, size as u32, 0, 0);
+                        }
+                    }
+                    if in_job {
+                        sync_job::back_to_common(list, &left);
+                    }
+                    if let Some(s) = hashing {
+                        costs::ring_end(list, &s);
+                        stamps.push(s);
+                    }
+                    list.Close()?;
+                    if in_job {
+                        in_job_list = Some(list.cast()?);
+                    } else {
+                        // (With `cq` stage 2: behind the compute submissions
+                        // on the card that use those copies.)
+                        let synced: Vec<usize> = dirty.iter().map(|(s, _)| Arc::as_ptr(s) as usize).collect();
+                        cq::fetch(self, &[Some(list.cast()?)], Some(&synced));
+                    }
+                    Ok(())
+                })()
+            };
+            if let Err(e) = recorded {
+                fail(format_args!("host copies in the card's memory could not be brought up to date ({e})"));
+            }
+            used.push((false, sync));
+            // Numbered, it is held until on the queue (a fetch of pieces
+            // meanwhile runs ahead of it).
+            if in_job_list.is_some() && order.is_some() {
+                sync_job::hold(sent_as);
+                held = Some(sent_as);
+            }
+        }
+        drop(order);
+        let mut plan = CardPlan {
+            ranges: Vec::new(),
+            check: None,
+            probe: None,
+            _synced: dirty.into_iter().map(|(shadow, _)| shadow).collect(),
+            _flight_guards: card_guards,
+            lists: used,
+            sent_as,
+            looks,
+            sends: own.map(send::Own::memory),
+            up,
+            results_half: 0,
+            stamps,
+            sync: in_job_list,
+            held,
+        };
+        // Each byte once, as the copy-back joins the declared ranges. The
+        // results go behind those of plans still in the air (in the half
+        // taken now, `ResultsArea`).
+        let mut at = work.area.start();
+        for (shadow, ranges) in &declared {
+            let mut sorted = ranges.clone();
+            sorted.sort_unstable();
+            let mut spans: Vec<(usize, usize)> = Vec::new();
+            for (from, to) in sorted {
+                match spans.last_mut() {
+                    Some(last) if from <= last.1 => last.1 = last.1.max(to),
+                    _ => spans.push((from, to)),
+                }
+            }
+            let twin = shadow.card_sides().is_some_and(|(_, before, _)| before.is_some());
+            // NVIDIA only (`MUD_NV_LAZY_COMPARE_MB`, `crate::nv::lazy_compare`).
+            let lazy = twin && crate::nv::lazy_compare::on(shadow);
+            for (from, to) in spans {
+                let Some(span) = shadow.card_span(from, to) else {
+                    continue;
+                };
+                if lazy {
+                    // Only what it picks; the rest is left pending.
+                    let start = shadow.span().0 as usize;
+                    for (i0, i1) in crate::nv::lazy_compare::select(shadow, &span) {
+                        let (lo, hi) = (shadow.card_piece(&span, i0).0, shadow.card_piece(&span, i1 - 1).1);
+                        if lo >= hi {
+                            continue;
+                        }
+                        let span = shadow.card_run(lo, hi);
+                        let compared = work.area.fits(at, span.pieces);
+                        plan.ranges.push(CardRange {
+                            shadow: shadow.clone(),
+                            declared: (start + lo, start + hi),
+                            span,
+                            at,
+                            compared,
+                            picked: false,
+                            lazy: true,
+                        });
+                        if compared {
+                            at += span.pieces;
+                        }
+                    }
+                    continue;
+                }
+                let compared = twin && work.area.fits(at, span.pieces);
+                plan.ranges.push(CardRange {
+                    shadow: shadow.clone(),
+                    declared: (from, to),
+                    span,
+                    at,
+                    compared,
+                    picked: false,
+                    lazy: false,
+                });
+                if compared {
+                    at += span.pieces;
+                }
+            }
+        }
+        // NVIDIA only (`MUD_NV_LAZY_COMPARE_MB`): the pieces forced by a send
+        // and the sweep's next ones, of the copies declared or sent up here.
+        if crate::nv::lazy_compare::min().is_some() {
+            let mut copies: Vec<Arc<crate::shadow::Shadow>> = Vec::new();
+            for shadow in declared.iter().map(|d| &d.0).chain(plan._synced.iter()) {
+                if crate::nv::lazy_compare::on(shadow)
+                    && shadow.card_sides().is_some_and(|(_, before, _)| before.is_some())
+                    && !copies.iter().any(|s| Arc::ptr_eq(s, shadow))
+                {
+                    copies.push(shadow.clone());
+                }
+            }
+            for shadow in copies {
+                let start = shadow.span().0 as usize;
+                for span in crate::nv::lazy_compare::sweep(&shadow) {
+                    let compared = work.area.fits(at, span.pieces);
+                    plan.ranges.push(CardRange {
+                        shadow: shadow.clone(),
+                        declared: (start + span.from as usize, start + span.to as usize),
+                        span,
+                        at,
+                        compared,
+                        picked: false,
+                        lazy: true,
+                    });
+                    if compared {
+                        at += span.pieces;
+                    }
+                }
+            }
+        }
+        for (shadow, from, len) in looked {
+            let twin = shadow.card_sides().is_some_and(|(_, before, _)| before.is_some());
+            if let Some(span) = shadow.card_span(*from, from + len)
+                && twin
+                && work.area.fits(at, span.pieces)
+            {
+                plan.ranges.push(CardRange {
+                    shadow: shadow.clone(),
+                    declared: (*from, from + len),
+                    span,
+                    at,
+                    compared: true,
+                    picked: true,
+                    lazy: false,
+                });
+                at += span.pieces;
+            }
+        }
+        // (Counted out from here: `Host::card_done` gives it back.)
+        plan.results_half = work.area.took(at);
+        if plan.ranges.iter().any(|r| r.compared) {
+            if probes::empty_wanted()
+                && let Some(e) = check_list(&mut work.check)
+            {
+                if let Some((l, s)) = probes::empty_list(&e) {
+                    plan.probe = Some(l);
+                    plan.stamps.push(s);
+                }
+                plan.lists.push((true, e));
+            }
+            let Some(check) = check_list(&mut work.check) else {
+                fail(format_args!("no host list for the compare of host copies in the card's memory"));
+            };
+            let (allocator, list) = &check;
+            // SAFETY: the list's last run finished (its submission was
+            // waited for, and it came back after that); live buffers; the
+            // compare's own root signature.
+            let (mut comparing, mut barrier) = (None, None);
+            let recorded = unsafe {
+                (|| -> windows::core::Result<ID3D12CommandList> {
+                    allocator.Reset()?;
+                    list.Reset(allocator, None)?;
+                    // What the submission's shaders wrote, first (`probes`).
+                    (barrier, comparing) = probes::compare_begin(list);
+                    list.SetComputeRootSignature(&work.root);
+                    list.SetPipelineState(&work.pso);
+                    list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
+                    for r in plan.ranges.iter().filter(|r| r.compared) {
+                        let (Some((_, Some(before), _)), size) = (r.shadow.card_sides(), r.shadow.card_hash_size()) else {
+                            continue;
+                        };
+                        list.SetComputeRootShaderResourceView(1, r.shadow.buffer.GetGPUVirtualAddress());
+                        list.SetComputeRootUnorderedAccessView(2, before.GetGPUVirtualAddress());
+                        // (What is only looked at keeps its hashes: what
+                        // changed there is the next declared range's to land.)
+                        // (`lazy`'s keep what they find: a piece left out
+                        // keeps its old hashes, one compared takes new ones.)
+                        card_pass(list, &r.span, size as u32, r.at, if r.lazy || flown && !r.picked { 2 } else { 1 });
+                        CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
+                    }
+                    if let Some(s) = &comparing {
+                        costs::ring_end(list, s);
+                    }
+                    list.Close()?;
+                    list.cast()
+                })()
+            };
+            match recorded {
+                Ok(list) => plan.check = Some(list),
+                Err(e) => fail(format_args!("the compare of host copies in the card's memory could not be recorded ({e})")),
+            }
+            plan.stamps.extend(comparing.into_iter().chain(barrier));
+            plan.lists.push((true, check));
+        }
+        Some(plan)
+    }
+}
