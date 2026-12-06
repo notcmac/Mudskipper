@@ -2,7 +2,7 @@
 //! how far from the camera it keeps its detailed models and their textures
 //! before it swaps to the plainer ones.
 //!
-//! What the title does (the game's executable 1.0.2.1, image offsets):
+//! What the title does (the title's executable 1.0.2.1, image offsets):
 //!
 //! - Its settings hold `lodScale`, a float at +0xd4 of the settings object
 //!   (`title_quality` has the object). Its defaults (+0x5b37921) set 0.75

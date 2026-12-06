@@ -2,7 +2,7 @@
 //! off without it): values of its settings that `settings.xml` cannot hold,
 //! put in place at load.
 //!
-//! What the title does (the game's executable 1.0.2.1, image offsets;
+//! What the title does (the title's executable 1.0.2.1, image offsets;
 //! docs/title-patch-candidates.md, second pass, C):
 //!
 //! - Its settings are one object, `rage__fwSystemSettingsCollection`: graphics
@@ -51,7 +51,7 @@ pub struct Knob {
 }
 
 /// The enum members of the settings object (graphics, then advancedGraphics),
-/// at their offsets from the object (the game's executable 1.0.2.1).
+/// at their offsets from the object (the title's executable 1.0.2.1).
 pub const KNOBS: &[Knob] = &[
     Knob { name: "ambientLightingQuality", offset: 0x44, max: 7 },
     Knob { name: "directionalShadowQuality", offset: 0x50, max: 3 },
@@ -146,7 +146,7 @@ pub struct Layout {
 /// `push rsi ; push rdi ; push rbp ; push rbx ; sub rsp, 38h`.
 pub const PROLOGUE: [u8; 8] = [0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x38];
 
-/// the game's executable 1.0.2.1.
+/// the title's executable 1.0.2.1.
 pub const TITLE: Layout = Layout {
     // jmp +0x504c1c0
     thunk_at: 0x504_c1b0,

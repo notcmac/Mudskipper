@@ -262,7 +262,7 @@ ordinary run:
   to its own end. Cost: two bottom-of-pipe timestamps per such dispatch
   (some 400 a frame); nothing with it off.
 - `MUD_BVH_PROBE` (on with the builder): the title's three imports of
-  `XboxBvhBuilder.dll` (`BuildRaytracingAccelerationStructureBatched2X`,
+  the console's ray-tracing structure builder DLL (`BuildRaytracingAccelerationStructureBatched2X`,
   `CopyRaytracingAccelerationStructure`, `Rehydrate...Batched2X`) go
   through wrappers that count what each call asks and call the DLL as
   before. Every 5 s: "structure builder calls per frame: ... bottom levels

@@ -85,7 +85,7 @@ pub fn mount_at(letter: char, root: &Path) {
 /// `root` as UTF-16, absolute, without trailing separators (a drive root
 /// keeps its own). An empty root is the current directory, as it is to a
 /// path joined to it: it is the title's folder when the title is run by its
-/// file name alone (`mudskipper run game.exe`).
+/// file name alone (`mudskipper run the game.exe`).
 fn root_wide(root: &Path) -> Vec<u16> {
     let root = if root.as_os_str().is_empty() {
         Path::new(".")
@@ -857,7 +857,7 @@ pub extern "C" fn _open(path: *const c_char, flags: i32, mode: i32) -> i32 {
     }
 }
 
-/// See [`_open`]; used by libHttpClient.
+/// See [`_open`]; used by the title's HTTP client.
 pub extern "C" fn _wopen(path: *const u16, flags: i32, mode: i32) -> i32 {
     let p = wide(path);
     host!("ucrtbase.dll", "_wopen": extern "C" fn(*const u16, i32, i32) -> i32)(

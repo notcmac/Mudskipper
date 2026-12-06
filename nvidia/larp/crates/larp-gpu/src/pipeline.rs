@@ -438,7 +438,7 @@ fn native_half(host: larp_shader::emit::HostShader, programs: Vec<larp_shader::N
     Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false }
 }
 
-/// The console's ray-tracing structure builder (`XboxBvhBuilder.dll`; its programs are the
+/// The console's ray-tracing structure builder (the console's ray-tracing structure builder DLL; its programs are the
 /// ones with a spilled user-data table) never runs: its calls are answered by host structures
 /// (`crate::bvh`), so its stages are dispatched only when those calls are not hooked. Its
 /// pipelines are created by the DLL as any other; none gets a host pipeline, and a dispatch of

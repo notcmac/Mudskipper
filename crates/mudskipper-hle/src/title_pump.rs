@@ -41,7 +41,7 @@
 //! done writes (lists that only raise are not asked about that), or a scope is
 //! refused: the lock not got, or the ring's slots or bytes used up.
 //!
-//! What is called and read (the game's executable 1.0.2.1, image offsets;
+//! What is called and read (the title's executable 1.0.2.1, image offsets;
 //! the sites and the functions' first bytes are compared before anything is
 //! patched, the globals with `title_stream`'s and [`SITES`]): the ring's
 //! scope begin (+0x54df0, five arguments; with no request slots and not

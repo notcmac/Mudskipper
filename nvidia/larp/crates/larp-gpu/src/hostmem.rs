@@ -377,12 +377,20 @@ static START: OnceLock<Instant> = OnceLock::new();
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
 static OVER: AtomicBool = AtomicBool::new(false);
 
+/// How often [`short_line`] is written in a log without the account's line.
+const EVERY_SHORT: Duration = Duration::from_secs(300);
+/// When [`short_line`] was last written (as [`WRITTEN`]; 0: not yet).
+static SHORT_WRITTEN: AtomicU64 = AtomicU64::new(0);
+
 /// Once a second (the frame line's): writes the account's line every
 /// [`EVERY`], and at once when the card's use first passes its budget.
 pub(crate) fn second() {
-    if !tracing::enabled!(tracing::Level::DEBUG) { return; }
     let start = *START.get_or_init(Instant::now);
     let now = start.elapsed().as_millis() as u64;
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        short_line(now);
+        return;
+    }
     let groups = crate::host::host().and_then(|h| h.video_memory_groups());
     let over = groups.is_some_and(|[own, _]| own[1] > own[0]);
     let was_over = OVER.swap(over, Ordering::Relaxed);
@@ -392,6 +400,40 @@ pub(crate) fn second() {
     }
     WRITTEN.store(now, Ordering::Relaxed);
     line(groups, passed);
+}
+
+/// The card's memory in a log without the account's line (release builds
+/// log at info). Added 2026-12-06: a 36-minute release log (driving; minor
+/// stutter and crackling sound growing after half an hour, with freezes of
+/// 0.3 to 3.3 s) said nothing of the card's memory, as the account's line
+/// is debug only, so whether the card's use had passed its budget (the
+/// system then moves the excess to the PC's memory and frames stall) could
+/// not be told. This says it when the use first passes the budget (warn),
+/// again when it is back under, and the figures every [`EVERY_SHORT`];
+/// one query of the system a second, as the debug line makes.
+fn short_line(now: u64) {
+    let Some([own, shared]) = crate::host::host().and_then(|h| h.video_memory_groups()) else {
+        return;
+    };
+    let mb = |b: u64| b >> 20;
+    let (used_mb, budget_mb, shared_mb) = (mb(own[1]), mb(own[0]), mb(shared[1]));
+    let over = own[1] > own[0];
+    match (OVER.swap(over, Ordering::Relaxed), over) {
+        (false, true) => tracing::warn!(
+            used_mb,
+            budget_mb,
+            shared_mb,
+            "card memory: the card's use passed its budget; the system moves the rest to the PC's memory and \
+             frames stall while it does (a lower output size or texture detail keeps it under)"
+        ),
+        (true, false) => tracing::info!(used_mb, budget_mb, shared_mb, "card memory: back under the budget"),
+        _ => {}
+    }
+    let last = SHORT_WRITTEN.load(Ordering::Relaxed);
+    if last == 0 || now >= last + EVERY_SHORT.as_millis() as u64 {
+        SHORT_WRITTEN.store(now.max(1), Ordering::Relaxed);
+        tracing::info!(used_mb, budget_mb, shared_mb, "card memory: the card's own in use, its budget, the PC's shared with it in use (MB)");
+    }
 }
 
 /// The account's line. The kept mip textures' bytes in it are read under

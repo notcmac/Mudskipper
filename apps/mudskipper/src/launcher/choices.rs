@@ -213,11 +213,26 @@ impl Maker {
         }
     }
 
-    /// Of the PC's card of the most memory (`mudskipper_gpu::pc_card`); AMD
-    /// where none is found, as before there was a choice.
+    /// Of the card the game runs on: the first in the system's
+    /// high-performance order, as a run picks it (`mudskipper_gpu::maker::
+    /// run_card`). Before 2026-12-06 it was the card of the most memory, and
+    /// AMD where none was found: a PC with an RTX 4070 was put on the AMD
+    /// side (a Ryzen's own Radeon graphics can report more memory than the
+    /// card). [`Maker::Other`] where none is found: only an AMD card plays
+    /// Mudskipper ([`Maker::plays_mudskipper`]).
     pub(super) fn of_this_pc() -> Maker {
         static MAKER: std::sync::OnceLock<Maker> = std::sync::OnceLock::new();
-        *MAKER.get_or_init(|| mudskipper_hle::pc_card().map_or(Maker::Amd, |(vendor, name)| Maker::of(vendor, &name)))
+        *MAKER.get_or_init(|| {
+            mudskipper_hle::maker::pc().card.as_ref().map_or(Maker::Other, |(vendor, name, _)| Maker::of(*vendor, name))
+        })
+    }
+
+    /// Whether a card of this maker plays Mudskipper's own engine: an AMD
+    /// card's alone. Every other card, NVIDIA's (RTX or not), Intel's, one
+    /// not known or none found, plays larp's (the user, 2026-12-06: "the
+    /// only reason we put people on AMD is an AMD GPU").
+    pub(super) fn plays_mudskipper(self) -> bool {
+        self == Maker::Amd
     }
 }
 
@@ -271,7 +286,9 @@ pub(super) fn share_rate_ms(target: &str, times: u32) -> Option<String> {
 }
 
 pub(super) const CAPS: [(&str, &str); 4] =
-    [("33.333", "30 fps"), ("25.000", "40 fps"), ("16.667", "60 fps"), ("0.000", "Uncapped")];
+    [("33.333", "30 fps"), ("25.000", "40 fps"), ("16.667", "60 fps"), (UNCAPPED, "Uncapped")];
+/// No frame cap: larp's default (every card but AMD's), 2026-12-06.
+pub(super) const UNCAPPED: &str = "0.000";
 
 impl Default for Choices {
     fn default() -> Self {
@@ -337,13 +354,21 @@ impl Choices {
         } else {
             Choices::default()
         };
-        c.for_maker(maker)
+        let c = c.for_maker(maker);
+        // A small card that plays larp (every card but AMD's; an RTX 4060 of
+        // 8 GB, 2026-12-06): the Series S's memory as above, with DLSS
+        // Quality and DLSS frame generation on it (larp's own advice for 8 GB
+        // cards; the user's rule, DLSS-G on NVIDIA). AMD's small-card
+        // choices stay as they are.
+        if small && !like && !maker.plays_mudskipper() { Choices { fsr: 1, framegen: true, ..c } } else { c }
     }
 
     /// These choices on a card of `maker`: DLSS on an NVIDIA RTX card, FSR
-    /// 3.1 on any but AMD's (FSR 4 runs on AMD's alone).
+    /// 3.1 on any but AMD's (FSR 4 runs on AMD's alone); no frame cap where
+    /// larp plays (2026-12-06: the user's "no frame cap on NVIDIA").
     pub(super) fn for_maker(self, maker: Maker) -> Choices {
-        Choices { maker, dlss: maker == Maker::NvidiaRtx, fsr4: self.fsr4 && maker == Maker::Amd, ..self }
+        let cap = if maker.plays_mudskipper() { self.cap } else { UNCAPPED.into() };
+        Choices { maker, dlss: maker == Maker::NvidiaRtx, fsr4: self.fsr4 && maker == Maker::Amd, cap, ..self }
     }
 
     /// The choices for a card of 10 GB or less (`mudskipper_gpu::pc_card_is_small`):
@@ -502,6 +527,14 @@ impl Choices {
         if let Some(cap) = menu.get("frame_interval_ms").filter(|v| v.parse::<f64>().is_ok()) {
             c.cap = cap.clone();
         }
+        // Every card but AMD's (larp plays): its own frame cap, saved by the
+        // launcher; none (Uncapped) until one is picked. The AMD engine's
+        // menu file keeps 30 fps from its runs, which larp never read: the
+        // user asked for no frame cap on NVIDIA and then for it to be an
+        // option (2026-12-06).
+        if !c.maker.plays_mudskipper() {
+            c.cap = own.get("nv_cap").filter(|v| CAPS.iter().any(|(k, _)| k == v)).cloned().unwrap_or_else(|| UNCAPPED.into());
+        }
         c
     }
 
@@ -525,6 +558,9 @@ impl Choices {
             ("log", bit(self.log)),
             ("prepare", bit(self.prepare)),
             ("dlss", bit(self.dlss)),
+            // The frame cap larp plays with (every card but AMD's), its own:
+            // read back in place of the AMD engine's menu file (2026-12-06).
+            ("nv_cap", self.cap.as_str()),
             ("extra", self.extra.as_str()),
         ];
         all.iter().map(|(k, v)| format!("{k}={}\n", v.replace(['\r', '\n'], " "))).collect()
@@ -657,6 +693,13 @@ impl Choices {
     /// its 4K, the screen's ([`output_on`]). As chosen on an AMD card or any
     /// other.
     pub(super) fn output_in_effect(&self) -> usize {
+        // The game's own output is 4K: on a card of 10 GB or less, 1080p, as
+        // Mudskipper's runs already have it (`settings`), for larp's too. An
+        // RTX 4060 at 4K used 6.3 GB against a budget of 5.1 GB and ran at
+        // 3 frames a second (2026-12-06).
+        if self.output == 0 && small_card() {
+            return 1;
+        }
         output_on(self.maker, self.output, screen_height())
     }
 }
@@ -678,9 +721,10 @@ fn nvidia_card() -> Set {
 /// chosen in the launcher stands, and an AMD card's output is as chosen, as
 /// before.
 pub(super) fn output_on(maker: Maker, chosen: usize, screen: Option<u32>) -> usize {
-    match (maker, chosen, screen) {
-        (Maker::NvidiaRtx, 0, Some(1440..=2159)) => 2,
-        (Maker::NvidiaRtx, 0, Some(..=1439)) => 1,
+    // Larp's side (every card but AMD's) plays at the screen's size.
+    match (maker.plays_mudskipper(), chosen, screen) {
+        (false, 0, Some(1440..=2159)) => 2,
+        (false, 0, Some(..=1439)) => 1,
         _ => chosen,
     }
 }
@@ -875,13 +919,17 @@ mod tests {
                 assert!(!m.contains_key(name) || FAST.contains(&(name, m[name].as_str())), "{name}");
             }
         }
-        // Nothing else differs between the two but the upscaler and the Fast
-        // choice's settings, which an NVIDIA card leaves out.
+        // Nothing else differs between the two but the upscaler, the Fast
+        // choice's settings, which an NVIDIA card leaves out, and the frame
+        // cap (none by default where larp plays, 2026-12-06).
+        assert_eq!(rtx["MUD_FRAME_INTERVAL_MS"], UNCAPPED);
         let card = |k: &str| nvidia_card().iter().any(|(n, _)| *n == k);
         let fast = |k: &str| FAST.iter().chain(FAST_SOFT).any(|(n, _)| *n == k);
         let rest = |m: &BTreeMap<String, String>| -> BTreeMap<String, String> {
             m.iter()
-                .filter(|(k, _)| !card(k) && !fast(k) && !matches!(k.as_str(), "MUD_DLSS" | "MUD_FSR_VERSION"))
+                .filter(|(k, _)| {
+                    !card(k) && !fast(k) && !matches!(k.as_str(), "MUD_DLSS" | "MUD_FSR_VERSION" | "MUD_FRAME_INTERVAL_MS")
+                })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect()
         };
@@ -953,14 +1001,17 @@ mod tests {
         assert_eq!(output_on(Maker::NvidiaRtx, 0, None), 0);
         assert_eq!(output_on(Maker::NvidiaRtx, 3, Some(1440)), 3);
         assert_eq!(output_on(Maker::NvidiaRtx, 1, Some(1440)), 1);
-        // An AMD card and any other: always as chosen.
-        for maker in [Maker::Amd, Maker::Other] {
-            for chosen in 0..OUTPUTS.len() {
-                for screen in [None, Some(768), Some(1080), Some(1440), Some(2160)] {
-                    assert_eq!(output_on(maker, chosen, screen), chosen);
-                }
+        // An AMD card: always as chosen (Mudskipper's side, unchanged).
+        for chosen in 0..OUTPUTS.len() {
+            for screen in [None, Some(768), Some(1080), Some(1440), Some(2160)] {
+                assert_eq!(output_on(Maker::Amd, chosen, screen), chosen);
             }
         }
+        // Any other card plays larp since 2026-12-06, and is fitted to the screen as NVIDIA RTX's is.
+        for screen in [None, Some(768), Some(1080), Some(1440), Some(2160)] {
+            assert_eq!(output_on(Maker::Other, 0, screen), output_on(Maker::NvidiaRtx, 0, screen));
+        }
+        assert_eq!(output_on(Maker::Other, 3, Some(1440)), 3);
         assert_eq!((OUTPUTS[1].0, OUTPUTS[2].0), ("1920x1080", "2560x1440"));
         // (The tests read no screen: the output is as chosen.)
         assert_eq!(Choices::default().for_maker(Maker::NvidiaRtx).output_in_effect(), 0);

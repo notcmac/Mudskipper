@@ -2,7 +2,7 @@
 //! on unless `0`): a line every 5 s, from looks at its globals 20 times a
 //! second. Reads only; nothing of the title is changed.
 //!
-//! What the title does (the game's executable 1.0.2.1, image offsets):
+//! What the title does (the title's executable 1.0.2.1, image offsets):
 //!
 //! - **Texture levels.** The main thread makes a job list each frame of the
 //!   levels it wants raised or lowered (+0x1b2bc0, +0x43c50a0): at most 512

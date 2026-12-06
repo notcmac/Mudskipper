@@ -2,7 +2,7 @@
 //! ExecuteCommandListsX call as the lists around it
 //! (`MUD_TITLE_SUBMIT_MERGE=1`; off without it).
 //!
-//! What the title does (the game's executable 1.0.2.1, image offsets): its
+//! What the title does (the title's executable 1.0.2.1, image offsets): its
 //! submission thread (+0x2481e90, started by +0x5caba60) takes records from a
 //! ring of 96 (+0x75df2a8, 0x48 bytes each, pushed by +0x1f6330 from the
 //! per-queue kicks, +0x50bb280). A record names a queue and a run of entries
@@ -62,7 +62,7 @@ pub struct Layout {
     pub queues: u8,
 }
 
-/// the game's executable 1.0.2.1.
+/// the title's executable 1.0.2.1.
 pub const TITLE: Layout = Layout {
     window_at: 0x248_2101,
     window: &[

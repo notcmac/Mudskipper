@@ -183,7 +183,7 @@ copied to `apps/larp/assets/mudskipper.ico`). The game's window gets that icon w
   (Mudskipper: 29), commit about 41 GB. GPU 6-14 ms and preparing 4-7 ms of a ~30 ms frame, on a 280 Hz display
   with tearing on, so the limit is neither the GPU nor a refresh cap. The first start loaded for ~10 minutes while
   ~10,000 new pipelines compiled; later starts find them on disk.
-- **Deployed** 23:55 into `D:\Game`: `mudskipper.exe` (launcher built 23:52; the old one is
+- **Deployed** 23:55 into `D:\<game folder>`: `mudskipper.exe` (launcher built 23:52; the old one is
   `mudskipper.exe.before-larp-20261205-2355`) and `larp\` (`larp.exe`, `D3D12\`, `SDL3.dll`, `shader-replace\`).
 - **Speed.** Where the rest of the ~30 ms goes: a run with the pipelines all on disk, then frame generation off and
   Reflex off for comparison.
@@ -245,7 +245,7 @@ copied to `apps/larp/assets/mudskipper.ico`). The game's window gets that icon w
   files (`apps/mudskipper/build.rs` packs `larp.exe`, `SDL3.dll`, `D3D12\D3D12Core.dll`, `shader-replace\*` from
   `nvidia/larp/target`, 157 files, 31 MB; `MUD_LARP_PACK=0` leaves them out). When none is found beside it, it
   unpacks them to `%LOCALAPPDATA%\mudskipper\larp-engine\<hash>` (`src/launcher/larp/pack.rs`). Build larp first.
-- An RX 9070 XT's launcher ran from Downloads next to a lone the game's executable: title 00000000, then
+- An RX 9070 XT's launcher ran from Downloads next to a lone the title's executable: title 00000000, then
   "the title's own DLLs are missing". The launcher now refuses a game folder without `MicrosoftGame.config` and the
   three title DLLs, with a message saying what to pick. A game exe beside the launcher no longer replaces a whole
   game chosen elsewhere when it is a lone copy itself.

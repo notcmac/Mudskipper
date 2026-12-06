@@ -1,6 +1,6 @@
 //! Glass screen-space reflections (`MUD_GLASS_SSR`, off by default).
 //!
-//! In the game's executable (1.0.2.1), the reflection pre-pass selector
+//! In the title's executable (1.0.2.1), the reflection pre-pass selector
 //! at `+0x35915a0` tests a bitmask of the surface type (`1 << type`: bit 0 =
 //! opaque, bit 1 = glass/alpha, bit 2 = water) against `0x05` (`test cl, 5`
 //! at `+0x3592854`, bytes `f6 c1 05`), allowing only opaque and water to pick
@@ -13,7 +13,7 @@
 //! `CS_RayPrePass_Alpha_SSR`. The surrounding 16 bytes are verified before
 //! patching so another build is left untouched.
 
-/// Where the `test cl, 5` instruction sits in the game's executable
+/// Where the `test cl, 5` instruction sits in the title's executable
 /// (1.0.2.1, image RVA).
 pub const SITE_AT: usize = 0x3592854;
 /// Byte offset of the immediate operand (`0x05` → `0x07`) from [`SITE_AT`].

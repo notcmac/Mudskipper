@@ -1,4 +1,4 @@
-//! The console's ray-tracing structure builder (`XboxBvhBuilder.dll`) at its API boundary:
+//! The console's ray-tracing structure builder (the console's ray-tracing structure builder DLL) at its API boundary:
 //! the title's calls into it, hooked at the title's imports (`apps/larp` places them), and
 //! the two title functions every block of structure memory comes from and goes back through
 //! (`xmem_alloc_wc_256_or_break`, `xmem_free_bvh`), detoured beside them. The DLL's prebuild,
