@@ -66,6 +66,15 @@ pub(crate) struct Shader {
     quad: OnceLock<Option<Translated>>,
 }
 
+impl Shader {
+    /// The container's bytes as the title passed them. Added 2026-12-06:
+    /// the light estimate with ray tracing off finds the title's light
+    /// programs by the names in them (`crate::light::seen`).
+    pub(crate) fn container(&self) -> &[u8] {
+        &self.container
+    }
+}
+
 impl std::fmt::Debug for Shader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {}", self.stage, self.hash)
@@ -960,6 +969,19 @@ pub fn wait_until_all_made() {
 /// Before the host device is made (`blobs::prepare_host`).
 pub(crate) fn prepare_host() {
     blobs::prepare_host();
+}
+
+/// The launcher's preload pass: the listed pipelines made before the title
+/// starts, which then does not (`make::preload_before_title`; 2026-12-06).
+/// False without a list of earlier runs.
+pub fn preload_before_title() -> bool {
+    make::preload_before_title()
+}
+
+/// How far [`preload_before_title`] is: the list queued whole, pipelines
+/// made, and made plus queued (`make::preload_counts`).
+pub fn preload_counts() -> (bool, u64, u64) {
+    make::preload_counts()
 }
 
 /// At the end of a run: the pipelines' blobs still queued are written

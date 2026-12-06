@@ -385,6 +385,9 @@ static SHORT_WRITTEN: AtomicU64 = AtomicU64::new(0);
 /// Once a second (the frame line's): writes the account's line every
 /// [`EVERY`], and at once when the card's use first passes its budget.
 pub(crate) fn second() {
+    // The card memory guard (`crate::cardmem::guard`, 2026-12-06): keeps
+    // the use under 85% of the budget by the title's texture detail.
+    crate::cardmem::guard();
     let start = *START.get_or_init(Instant::now);
     let now = start.elapsed().as_millis() as u64;
     if !tracing::enabled!(tracing::Level::DEBUG) {

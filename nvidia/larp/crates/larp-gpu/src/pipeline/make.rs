@@ -921,7 +921,6 @@ fn queue(p: &Arc<Pending>) {
 /// At the title's creation of a pipeline: the one with its key, queued for
 /// the workers. The first creation starts the listed ones ([`listed`]).
 pub(crate) fn created(p: Pending) -> Arc<Pending> {
-    static LISTED: std::sync::Once = std::sync::Once::new();
     LISTED.call_once(listed);
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
@@ -951,7 +950,12 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 /// Made at the menu, once (then from their blobs), they leave nothing for
 /// the first draw.
 fn listed() {
-    HOLD.store(true, Ordering::Relaxed);
+    // Before the title (`preload_before_title`): no title to hold at its
+    // menu and no picture for the bar; the launcher shows the count.
+    let before_title = BEFORE_TITLE.load(Ordering::Relaxed);
+    if !before_title {
+        HOLD.store(true, Ordering::Relaxed);
+    }
     let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(|| {
         let began = Instant::now();
         let list = super::created::list();
@@ -1001,11 +1005,57 @@ fn listed() {
         tracing::warn!(error = %e, "pipelines: no thread to queue the listed ones");
         LISTED_QUEUED.store(true, Ordering::Relaxed);
     }
-    progress();
+    if !before_title {
+        progress();
+    }
 }
 
 /// Whether [`listed`] has queued all it had.
 static LISTED_QUEUED: AtomicBool = AtomicBool::new(false);
+
+/// The listed pipelines are queued once: by the title's first creation
+/// ([`created`]), or before the title ([`preload_before_title`]).
+static LISTED: std::sync::Once = std::sync::Once::new();
+
+/// The listed pipelines are made before the title starts, which it then
+/// does not (`preload_before_title`).
+static BEFORE_TITLE: AtomicBool = AtomicBool::new(false);
+
+/// Pipelines made when [`preload_before_title`] began.
+static PRELOAD_FROM: AtomicU64 = AtomicU64::new(0);
+
+/// The launcher's preload pass (`LARP_PRELOAD=1`) with a list of earlier
+/// runs: every listed pipeline is queued now, before the title's main
+/// thread starts, and the run leaves when they are made without starting
+/// the title (`apps/larp` `run.rs`). False, nothing queued, without a list
+/// (a first start: the title has to run to create its set).
+///
+/// Ported 2026-12-06 from the darner_larp_merge tree (`make::preload_listed`,
+/// its `darner play` preload window), for the friends' "huge amount of
+/// complaints about the length of time it takes to compile all
+/// pipelines": a pass used to boot the title to its menu (its window shown)
+/// to make the list there, and a PC with a small commit limit needs many
+/// passes. Made here by the same workers, translations and cache as the
+/// title's first creation would have them made ("exactly as", Darner's
+/// note); without a title the workers have the processor to themselves.
+pub(crate) fn preload_before_title() -> bool {
+    if super::created::list_bytes() == 0 {
+        return false;
+    }
+    BEFORE_TITLE.store(true, Ordering::Relaxed);
+    PRELOAD_FROM.store(FINISHED.load(Ordering::Relaxed), Ordering::Relaxed);
+    LISTED.call_once(listed);
+    true
+}
+
+/// How far [`preload_before_title`] is: whether the list is read and queued
+/// whole, the pipelines made since it began (compiled, or found on disk)
+/// and those made plus those still queued.
+pub(crate) fn preload_counts() -> (bool, u64, u64) {
+    let queued = LISTED_QUEUED.load(Ordering::Relaxed);
+    let made = FINISHED.load(Ordering::Relaxed).saturating_sub(PRELOAD_FROM.load(Ordering::Relaxed));
+    (queued, made, made + WAITING.load(Ordering::Relaxed))
+}
 
 /// Whether the title is kept at its menu ([`holding_input`]).
 static HOLD: AtomicBool = AtomicBool::new(false);

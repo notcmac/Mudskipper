@@ -3,7 +3,7 @@
 //! offsets or byte-pattern signatures). What may and may not be stored here
 //! is defined in docs/asset-policy.md.
 
-pub mod pkg9;
+pub mod package;
 pub mod sgd5;
 // PlayStation button pictures, ported from larp (each file names its source).
 pub mod gfx;

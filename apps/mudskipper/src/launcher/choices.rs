@@ -175,6 +175,10 @@ pub(super) struct Choices {
     pub series_s: bool,
     pub borderless: bool,
     pub ray_tracing: bool,
+    /// An index of [`RT_LEVELS`]; on larp's cards the launcher's ray
+    /// tracing choice ([`Choices::ray_tracing`] is whether it is above Off).
+    /// 2026-12-06.
+    pub rt_level: usize,
     pub fast: bool,
     pub stream: bool,
     pub soft: bool,
@@ -271,6 +275,12 @@ pub(super) fn fsr_label(at: usize, output: usize) -> String {
 /// Series X).
 /// (Saved by size; a saved size not listed here is the game default. Only
 /// the game's own modes: 3200x1800 left its picture black.)
+/// Ray tracing levels (saved name, shown name), 2026-12-06 (the user: "rt
+/// profiles so like low medium high"). Larp sets the game's own ray tracing
+/// settings by them (`larp::rt_settings`); Mudskipper (an AMD card) has
+/// ray tracing on or off, any level above Off being on, as before.
+pub(super) const RT_LEVELS: [(&str, &str); 4] = [("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
+
 pub(super) const OUTPUTS: [(&str, &str); 4] = [
     ("", "Game default"),
     ("1920x1080", "1920 \u{d7} 1080"),
@@ -310,6 +320,7 @@ impl Default for Choices {
             series_s: false,
             borderless: false,
             ray_tracing: false,
+            rt_level: 0,
             fast: true,
             stream: true,
             soft: true,
@@ -535,6 +546,22 @@ impl Choices {
         if !c.maker.plays_mudskipper() {
             c.cap = own.get("nv_cap").filter(|v| CAPS.iter().any(|(k, _)| k == v)).cloned().unwrap_or_else(|| UNCAPPED.into());
         }
+        // Ray tracing's level (2026-12-06). Larp's cards: saved as `nv_rt`;
+        // unsaved, High on a card of 10.5 GB or more (larp traced rays there
+        // whatever the old switch showed, so nothing is lost) and Off on a
+        // smaller one (as the launcher has set it there since the RTX 4060's
+        // case). An AMD card keeps its on/off switch: High stands for on.
+        if c.maker.plays_mudskipper() {
+            c.rt_level = if c.ray_tracing { RT_LEVELS.len() - 1 } else { 0 };
+        } else {
+            let small = !cfg!(test)
+                && mudskipper_hle::maker::pc().card.as_ref().is_some_and(|&(_, _, bytes)| bytes >> 20 < 10_752);
+            c.rt_level = own
+                .get("nv_rt")
+                .and_then(|v| RT_LEVELS.iter().position(|(k, _)| k == v))
+                .unwrap_or(if small { 0 } else { RT_LEVELS.len() - 1 });
+            c.ray_tracing = c.rt_level > 0;
+        }
         c
     }
 
@@ -561,6 +588,8 @@ impl Choices {
             // The frame cap larp plays with (every card but AMD's), its own:
             // read back in place of the AMD engine's menu file (2026-12-06).
             ("nv_cap", self.cap.as_str()),
+            // Ray tracing's level where larp plays (2026-12-06).
+            ("nv_rt", RT_LEVELS[self.rt_level.min(RT_LEVELS.len() - 1)].0),
             ("extra", self.extra.as_str()),
         ];
         all.iter().map(|(k, v)| format!("{k}={}\n", v.replace(['\r', '\n'], " "))).collect()
@@ -1060,6 +1089,7 @@ mod tests {
             series_s: true,
             borderless: true,
             ray_tracing: true,
+            rt_level: 3,
             fast: false,
             stream: false,
             soft: false,

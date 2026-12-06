@@ -12,7 +12,7 @@ mod launcher;
 mod playstation;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
-mod pkg_scan;
+mod package_scan;
 mod run;
 mod shader;
 mod translate;
@@ -196,9 +196,9 @@ enum Command {
     /// docs/replay.md).
     #[cfg(all(windows, feature = "diagnostics"))]
     Replay(replay::Replay),
-    /// Inflate every entry stream of one of the title's PKG9 archives (names
+    /// Inflate every entry stream of one of the title's package archives (names
     /// are not known: streams are listed by offset) into a folder of yours.
-    RpfScan {
+    PackageScan {
         archive: PathBuf,
         /// Folder for index.txt, labels.tsv and the streams written.
         #[arg(long)]
@@ -349,7 +349,7 @@ fn main() -> Result<()> {
         }
         #[cfg(all(windows, feature = "diagnostics"))]
         Command::Replay(options) => replay::run(options),
-        Command::RpfScan { archive, out, find, all, labels } => pkg_scan::run(&archive, &out, &find, all, labels),
+        Command::PackageScan { archive, out, find, all, labels } => package_scan::run(&archive, &out, &find, all, labels),
         Command::Config => show_config(),
         #[cfg(windows)]
         Command::Doctor { from } => launcher::doctor(from),

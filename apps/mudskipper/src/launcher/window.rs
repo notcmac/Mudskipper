@@ -8,7 +8,11 @@
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+/// The launcher was closed while something ran: it closes once that has
+/// stopped (`WM_CLOSE`; 2026-12-06).
+static CLOSE_WHEN_DONE: AtomicBool = AtomicBool::new(false);
 
 use anyhow::Result;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -29,7 +33,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::choices::{CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, OUTPUTS, PROFILES, extra, fsr_label, screen, share_rate_ms};
+use super::choices::{CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, OUTPUTS, PROFILES, RT_LEVELS, extra, fsr_label, screen, share_rate_ms};
 use super::{
     BUSY, CANCELLED_CODE, CacheHealth, Job, Progress, TITLE, cancel, copy_dlss_files, doctor, fmt_num, game_to_play, here, home,
     keep, kept, probe_cache, start, whole, wide,
@@ -259,7 +263,11 @@ const WIDGETS: [Widget; 37] = [
     row(What::Cap, Tab::Graphics, Kind::Step, "Frame cap", GFX_B + ROW_STEP, "The game's frame rate. Can be changed in game (F1), and is kept."),
     row(What::Console, Tab::Graphics, Kind::Step, "Console", GFX_B + 2 * ROW_STEP, "The console the game believes it runs on: it picks its resolution and memory by it."),
     row(What::Borderless, Tab::Graphics, Kind::Switch, "Borderless full screen", GFX_B + 3 * ROW_STEP, "The picture over the whole screen, without a window frame."),
-    row(What::RayTracing, Tab::Graphics, Kind::Switch, "Ray-traced lighting", GFX_B + 4 * ROW_STEP, "The game's own ray-traced indirect light: better lit interiors, about a third slower."),
+    // A stepper of levels since 2026-12-06 (the user: "rt profiles so like
+    // low medium high"); an AMD card's is Off / On as before.
+    // (2026-12-06: Off's help says larp's light estimate stands in for the
+    // traced light, `larp_gpu::light`, so players with ray tracing off know.)
+    row(What::RayTracing, Tab::Graphics, Kind::Step, "Ray tracing", GFX_B + 4 * ROW_STEP, "The game's own ray-traced light and shadows. NVIDIA: Low (sun and local shadows at low, no distant-light or moving-object rays), Medium, or High (the console's own levels); Off is lightest and takes about 0.8 GB less of the card's memory, and a light estimate stands in for the traced light so rooms and shade stay lit. 8 GB cards: Off is recommended (Home shows what fits). AMD: Off or On."),
     row(What::MediumGraphics, Tab::Graphics, Kind::Step, "Game graphics", GFX_B + 5 * ROW_STEP, "The game's own quality levels for shadows, hair, mirrors, tessellation, textures, decals, volumetrics and water. Low and Medium are lighter for the graphics card; Console is the Series X's own levels; High is above them (sharper shadows and textures, heavier). They start there; F1 → Game Settings can still change them while playing."),
     // --- Performance tab ---
     row(What::Fast, Tab::Performance, Kind::Switch, "Fast renderer", PERF_A, "The renderer settings measured to save time. Recommended."),
@@ -399,6 +407,9 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
             (names, c.output.min(OUTPUTS.len() - 1))
         }
         What::MediumGraphics => fixed(&GRAPHICS.map(|(_, name, _)| name), c.graphics.min(GRAPHICS.len() - 1)),
+        // Levels where larp plays, Off / On on an AMD card (2026-12-06).
+        What::RayTracing if c.maker.plays_mudskipper() => fixed(&["Off", "On"], usize::from(c.ray_tracing)),
+        What::RayTracing => fixed(&RT_LEVELS.map(|(_, name)| name), c.rt_level.min(RT_LEVELS.len() - 1)),
         What::Console => fixed(&["Xbox Series X", "Xbox Series S"], usize::from(c.series_s)),
         What::Cap => {
             let near = |v: &str| matches!((v.parse::<f64>(), c.cap.parse::<f64>()), (Result::Ok(a), Result::Ok(b)) if (a - b).abs() < 0.05);
@@ -429,6 +440,14 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         What::FramegenTimes => c.framegen_times = if at == 1 { 3 } else { 2 },
         What::Output => c.output = at.min(OUTPUTS.len() - 1),
         What::MediumGraphics => c.graphics = at.min(GRAPHICS.len() - 1),
+        What::RayTracing if c.maker.plays_mudskipper() => {
+            c.ray_tracing = at == 1;
+            c.rt_level = if c.ray_tracing { RT_LEVELS.len() - 1 } else { 0 };
+        }
+        What::RayTracing => {
+            c.rt_level = at.min(RT_LEVELS.len() - 1);
+            c.ray_tracing = c.rt_level > 0;
+        }
         What::Console => c.series_s = at == 1,
         What::Cap => {
             if let Some((v, _)) = CAPS.get(at) {
@@ -443,7 +462,6 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
     Some(match what {
         What::Framegen => &mut c.framegen,
         What::Borderless => &mut c.borderless,
-        What::RayTracing => &mut c.ray_tracing,
         What::Fast => &mut c.fast,
         What::Stream => &mut c.stream,
         What::Soft => &mut c.soft,
@@ -500,7 +518,11 @@ pub(super) fn found() -> &'static Found {
                 let known = *vendor == maker::NVIDIA_VENDOR || *vendor == 0x1002;
                 rows.push(("GRAPHICS CARD".into(), name.clone(), INK));
                 rows.push(("CARD MAKER".into(), maker::card_maker(*vendor).to_owned(), if known { TEAL } else { AMBER }));
-                rows.push(("VIDEO MEMORY".into(), format!("{} GB", gigabytes(*memory)), INK));
+                // With what the game should stay under on it (2026-12-06:
+                // the user asked that players be told what to allocate):
+                // 85% of what Windows gives a game (`memory::plan`).
+                let aim = super::memory::plan(&Choices::default(), *memory >> 20, 0).aim_mb;
+                rows.push(("VIDEO MEMORY".into(), format!("{} GB, game aim {}", gigabytes(*memory), super::memory::gb(aim)), INK));
             }
             None => rows.push(("GRAPHICS CARD".into(), "None found".into(), AMBER)),
         }
@@ -577,8 +599,13 @@ fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
     rows.push(("CONSOLE".into(), if c.series_s { "Xbox Series S".into() } else { "Xbox Series X".into() }, INK));
     let (levels, at) = values(What::MediumGraphics, c);
     rows.push(("GAME GRAPHICS".into(), levels.get(at).cloned().unwrap_or_default(), INK));
-    let (rt, rt_col) = on_off(c.ray_tracing);
-    rows.push(("RAY TRACING".into(), rt, rt_col));
+    let (rt, mut rt_col) = on_off(c.ray_tracing);
+    // Amber where the card has no room for it at this output (`memory::plan`).
+    if c.ray_tracing && super::memory::this_pc(c, &[]).is_some_and(|p| p.rt_fits == 0) {
+        rt_col = AMBER;
+    }
+    let (levels, at) = values(What::RayTracing, c);
+    rows.push(("RAY TRACING".into(), if c.ray_tracing { levels.get(at).cloned().unwrap_or(rt) } else { rt }, rt_col));
     rows.push(("RENDERER".into(), if c.safe() { "Safe".into() } else { "Fast".into() }, if c.safe() { AMBER } else { TEAL }));
     let threads = if !c.cpu.may_use_e_cores() {
         "All cores (AMD CPU)"
@@ -661,7 +688,7 @@ fn short_profile_summary(c: &Choices) -> String {
         parts.push(cap.to_ascii_uppercase());
     }
     if c.ray_tracing {
-        parts.push("RT".into());
+        parts.push(if c.maker.plays_mudskipper() { "RT".into() } else { format!("RT {}", RT_LEVELS[c.rt_level.min(3)].1.to_ascii_uppercase()) });
     }
     parts.push(if c.safe() { "SAFE MODE".into() } else { "FAST".into() });
     parts.join("  \u{00b7}  ")
@@ -1524,7 +1551,7 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
 
 fn draw(c: &Canvas, s: &State) {
     let a = assets();
-    // Full-bleed seaside sunset waterfront illustration.
+    // Full-bleed sunset waterfront illustration.
     if a.background != 0 {
         c.image(a.background, [0, 0, WIDTH, HEIGHT]);
     } else {
@@ -1679,7 +1706,11 @@ const DECLINED: &str = "checks-declined.txt";
 /// same ones) or going back (Cancel: `None`).
 fn checked(window: HWND, c: Choices) -> Option<Choices> {
     let card = mudskipper_hle::maker::pc().card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
-    let (found, fixed) = doctor::before_play(&c, card);
+    let (mut found, fixed) = doctor::before_play(&c, card);
+    // Other programs holding the card's memory (2026-12-06: Discord and its
+    // Clips recorder on an RX 9070 XT, a black, broken picture in play).
+    let users = mudskipper_hle::card_users().unwrap_or_default();
+    found.extend(doctor::sharing(&c, card, &users));
     if found.is_empty() {
         return Some(c);
     }
@@ -1904,6 +1935,40 @@ fn pressed(window: HWND, n: usize, x: i32, back: bool) {
     again(window);
 }
 
+/// Opens the logs folder (`%LOCALAPPDATA%\mudskipper\logs`) and puts its
+/// path in the status line; says the path where it cannot be opened.
+/// Before 2026-12-06 it started `explorer.exe` by name and said nothing when
+/// that failed, so on some friends' PCs the button did nothing ("should open
+/// the logs folder on any pc"). Now the Windows shell opens the folder as a
+/// double-click would (`ShellExecuteW`), then Explorer from the Windows
+/// folder by its full path, and the path is always shown.
+fn open_logs(window: HWND) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let Result::Ok(home) = home() else {
+        return say(window, "The logs folder could not be found: Windows does not say where this user's app data is (LOCALAPPDATA).");
+    };
+    let logs = home.join("logs");
+    let _ = std::fs::create_dir_all(&logs);
+    let text = logs.to_string_lossy().replace('/', "\\");
+    // SAFETY: NUL-terminated texts that live across the call; the result
+    // is a number (above 32 when the folder was opened).
+    let shell = unsafe {
+        ShellExecuteW(window, wide("open").as_ptr(), wide(&text).as_ptr(), null(), null(), SW_SHOWNORMAL) as isize
+    };
+    let explorer = || {
+        let windows = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).unwrap_or_else(|| "C:\\Windows".into());
+        std::process::Command::new(Path::new(&windows).join("explorer.exe")).arg(&text).spawn().is_ok()
+    };
+    if shell > 32 || explorer() {
+        status(window, &format!("Logs: {text}"));
+    } else {
+        say(
+            window,
+            &format!("The logs folder could not be opened. It is:\n\n{text}\n\nPaste that into the address bar of a File Explorer window."),
+        );
+    }
+}
+
 fn act(window: HWND, what: What) {
     let jobs = match what {
         What::Browse => return browse(window),
@@ -1922,13 +1987,7 @@ fn act(window: HWND, what: What) {
             refresh_cache(window);
             return;
         }
-        What::ToolsLogs => {
-            if let Result::Ok(home) = home() {
-                let _ = std::fs::create_dir_all(home.join("logs"));
-                let _ = std::process::Command::new("explorer.exe").arg(home.join("logs")).spawn();
-            }
-            return;
-        }
+        What::ToolsLogs => return open_logs(window),
         What::DlssFiles => {
             let filter = "NVIDIA Streamline (sl.interposer.dll)\0sl.interposer.dll\0All files\0*.*\0";
             let Some(picked) = pick_file(window, filter, "Pick sl.interposer.dll in NVIDIA's Streamline folder") else { return };
@@ -2118,6 +2177,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             }
             0
         }
+        DONE if CLOSE_WHEN_DONE.load(Ordering::Acquire) => {
+            // Closed while it ran (WM_CLOSE): now that it has stopped.
+            let _ = keep(&chosen(window));
+            // SAFETY: our window.
+            unsafe { DestroyWindow(window) };
+            0
+        }
         DONE => {
             let (code, play) = (w as u32, l == Job::Play as LPARAM);
             show(window, kept());
@@ -2129,7 +2195,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             }
             match code {
                 0 => status(window, if play { "The game has ended." } else { "Done." }),
-                CANCELLED_CODE => status(window, "Cancelled."),
+                // Cancelled, or the game's window closed while its pipelines
+                // were made (2026-12-06): what was made is kept.
+                CANCELLED_CODE => status(window, "Stopped. The pipelines made so far are kept: Play goes on from there."),
                 u32::MAX => status(window, "Not started."),
                 // What went wrong, in plain words with its fix, where the run's output says.
                 _ if play && explain_failure(window, code) => {}
@@ -2141,13 +2209,17 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         WM_CLOSE => {
+            // Closing the launcher while something runs stops it and then
+            // closes (2026-12-06). It used to refuse ("wait until what is
+            // running has ended") while larp's pipeline passes went on,
+            // the game's window opening again with each: "when you close
+            // the launcher it will reopen it, dont do this". A game being
+            // played is not ended: the launcher is hidden then, and closes
+            // once the game has.
             if BUSY.load(Ordering::Acquire) {
-                let msg = if with(|s| s.progress.is_some()).unwrap_or(false) {
-                    "A shader or pipeline build is running. Click CANCEL first, or wait for it to finish."
-                } else {
-                    "Wait until what is running has ended (or close its window)."
-                };
-                say(window, msg);
+                CLOSE_WHEN_DONE.store(true, Ordering::Release);
+                cancel();
+                status(window, "Stopping, then closing ...");
                 return 0;
             }
             let _ = keep(&chosen(window));

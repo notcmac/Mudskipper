@@ -3,7 +3,7 @@
 //! stand-in gamepad (`FALLBACK_BUTTONS`). The keyboard is a device of its own
 //! too. A poll thread turns host state into readings (a new one per change)
 //! and runs device callbacks on connect and disconnect. With
-//! `MUD_KBM_GAME=1` the keys and the mouse follow the player
+//! `MUD_KBM_PC=1` the keys and the mouse follow the player
 //! ([`StandIn`]): one table on foot, another in a vehicle.
 #![allow(non_snake_case)]
 // Title code calls these through the objects, passing pointers the real API
@@ -130,13 +130,13 @@ const FALLBACK_BUTTONS: [(u8, u32); 14] = [
 ];
 
 /// Opt-in PC-style keyboard bindings for the stand-in gamepad
-/// (`MUD_KBM_GAME=1`), as they were before the keys followed the player:
+/// (`MUD_KBM_PC=1`), as they were before the keys followed the player:
 /// now only with `MUD_KBM_CONTEXT=0` (else [`FOOT`] and the vehicle
 /// tables, after the game's own controls screen). Left stick stays W/A/S/D; right stick is driven by
 /// mouse look (toggled with F2 or `` ` `` / `~`) plus I/J/K/L fallback;
 /// triggers come from LMB (RT) and RMB (LT). `Host::keys()` reports specific
 /// left/right modifiers (`0xA0..=0xA5`) rather than generic `0x10..=0x12`.
-const GAME_BUTTONS: [(u8, u32); 26] = [
+const PC_BUTTONS: [(u8, u32); 26] = [
     (0x1B, MENU),           // Esc (also unlocks mouse look)
     (b'P', MENU),           // Pause / Map
     (b'V', VIEW),           // Change camera perspective
@@ -180,7 +180,7 @@ enum Bind {
 
 /// The PC-style keys and mouse buttons of one of the game's control
 /// contexts ([`Context`]), after its own controls screen (control scheme
-/// "Default"), with PC keys (`MUD_KBM_GAME=1`, [`StandIn`]).
+/// "Default"), with PC keys (`MUD_KBM_PC=1`, [`StandIn`]).
 struct KeyTable {
     /// Lists of (virtual key, what it does); every list counts.
     keys: &'static [&'static [(u8, Bind)]],
@@ -302,13 +302,13 @@ const BICYCLE: KeyTable = KeyTable {
     ramped: true,
 };
 
-/// Whether game mouse-look lock (`~` / `F2`) is currently active; read by
+/// Whether PC-style mouse-look lock (`~` / `F2`) is currently active; read by
 /// `lifecycle` on `WM_SETCURSOR` to auto-hide the Windows cursor inside the
 /// game window's client area while locked.
 #[cfg(windows)]
 static CURSOR_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Returns true while game mouse-look lock (`~` / `F2`) is active and the
+/// Returns true while PC-style mouse-look lock (`~` / `F2`) is active and the
 /// cursor should be hidden inside the client area.
 #[cfg(windows)]
 pub(crate) fn cursor_locked() -> bool {
@@ -338,23 +338,28 @@ fn parse_env_flag(value: &str) -> bool {
 }
 
 /// PC-style keyboard + mouse stand-in pad: on by default since
-/// 2026-12-01 (`MUD_KBM_GAME=0`: the plain `FALLBACK_BUTTONS` table and
+/// 2026-12-01 (`MUD_KBM_PC=0`: the plain `FALLBACK_BUTTONS` table and
 /// no mouse, as before). A controller works alongside: with one pad
 /// ([`one_pad`], the default) both feed the pad the title sees. A
 /// diagnostics run with scripted keys (`MUD_KEYS`) keeps the plain
-/// table unless `MUD_KBM_GAME` is set, so its key names press what they
+/// table unless `MUD_KBM_PC` is set, so its key names press what they
 /// did. The tests build their tables themselves.
-fn game_kbm() -> bool {
+///
+/// (2026-12-06: the switch, this function, its table and the mapping were
+/// renamed to `PC` names, their old names having named the title; the
+/// user's rule is that the repo names no game. Only the names changed: the
+/// keys, the mouse and the default are as they were.)
+fn pc_kbm() -> bool {
     static ENABLED: LazyLock<bool> = LazyLock::new(|| {
         let scripted = cfg!(feature = "diagnostics") && std::env::var_os("MUD_KEYS").is_some();
-        game_kbm_from(std::env::var("MUD_KBM_GAME").ok().as_deref(), scripted)
+        pc_kbm_from(std::env::var("MUD_KBM_PC").ok().as_deref(), scripted)
     });
     *ENABLED
 }
 
-/// [`game_kbm`] for the switch's value and whether keys are scripted: on
+/// [`pc_kbm`] for the switch's value and whether keys are scripted: on
 /// unless `0`, `false`, `no` or `off` (unset or empty: on, unless scripted).
-fn game_kbm_from(value: Option<&str>, scripted: bool) -> bool {
+fn pc_kbm_from(value: Option<&str>, scripted: bool) -> bool {
     match value.map(|v| v.trim().to_ascii_lowercase()) {
         Some(v) if !v.is_empty() => !matches!(v.as_str(), "0" | "false" | "no" | "off"),
         _ => !scripted,
@@ -364,27 +369,27 @@ fn game_kbm_from(value: Option<&str>, scripted: bool) -> bool {
 /// Which keys the stand-in pad takes ([`StandIn`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mapping {
-    /// `FALLBACK_BUTTONS` (`MUD_KBM_GAME` unset).
+    /// `FALLBACK_BUTTONS` (`MUD_KBM_PC` unset).
     Plain,
-    /// `MUD_KBM_GAME=1`: PC-style keys and the mouse, on foot or in a
+    /// `MUD_KBM_PC=1`: PC-style keys and the mouse, on foot or in a
     /// vehicle as the mode says.
-    Game(ContextMode),
+    Pc(ContextMode),
 }
 
 impl Mapping {
     fn from_env() -> Mapping {
-        if !game_kbm() {
+        if !pc_kbm() {
             return Mapping::Plain;
         }
-        Mapping::Game(parse_context_mode(std::env::var("MUD_KBM_CONTEXT").ok().as_deref()))
+        Mapping::Pc(parse_context_mode(std::env::var("MUD_KBM_CONTEXT").ok().as_deref()))
     }
 }
 
-/// `MUD_KBM_CONTEXT` (with `MUD_KBM_GAME=1`): whether the keys follow
+/// `MUD_KBM_CONTEXT` (with `MUD_KBM_PC=1`): whether the keys follow
 /// the player.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ContextMode {
-    /// `0`: `GAME_BUTTONS` and [`mouse_on_foot`] everywhere, the mapping as
+    /// `0`: `PC_BUTTONS` and [`mouse_on_foot`] everywhere, the mapping as
     /// it was before 2026-11-30.
     Off,
     /// Unset or `1`: the table of where the game says the player is
@@ -446,7 +451,7 @@ fn parse_kinds(value: Option<&str>) -> Vec<u8> {
         .collect()
 }
 
-/// Mouse-look sensitivity multiplier for `MUD_KBM_GAME=1`
+/// Mouse-look sensitivity multiplier for `MUD_KBM_PC=1`
 /// (`MUD_MOUSE_SENS`; default `1.0` for the smoothed look,
 /// [`LookTune::DEFAULT`] for the direct one).
 #[cfg(windows)]
@@ -466,7 +471,7 @@ fn mouse_sens_set() -> Option<f32> {
     *SENS
 }
 
-/// Invert mouse Y axis for `MUD_KBM_GAME=1` (`MUD_MOUSE_INVERT_Y=1`).
+/// Invert mouse Y axis for `MUD_KBM_PC=1` (`MUD_MOUSE_INVERT_Y=1`).
 #[cfg(windows)]
 fn mouse_invert_y() -> bool {
     static INVERT: LazyLock<bool> =
@@ -476,7 +481,7 @@ fn mouse_invert_y() -> bool {
 
 /// Mouse look locks itself on a left click inside the game's window, as in
 /// PC games (`MUD_MOUSE_CLICK_LOCK`, on by default with
-/// `MUD_KBM_GAME=1`; `0`: only F2 or `` ` `` lock it, as before). Esc, P
+/// `MUD_KBM_PC=1`; `0`: only F2 or `` ` `` lock it, as before). Esc, P
 /// and F2 free the cursor either way; the next click locks it again.
 #[cfg(windows)]
 fn mouse_click_lock() -> bool {
@@ -791,7 +796,7 @@ trait Source: Send {
     fn keys(&mut self) -> Vec<KeyState>;
     /// Motor speeds: low frequency (left), high frequency (right).
     fn rumble(&mut self, slot: usize, low: u16, high: u16);
-    /// Extra stand-in pad input from the mouse when `MUD_KBM_GAME=1`.
+    /// Extra stand-in pad input from the mouse when `MUD_KBM_PC=1`.
     /// When `active` is false (a physical controller owns input), any active
     /// mouse-look capture must be released without warping the cursor.
     fn mouse(&mut self, _active: bool) -> MouseState {
@@ -817,7 +822,7 @@ struct MouseState {
 }
 
 /// The mouse as it was before the keys followed the player (with
-/// `MUD_KBM_CONTEXT=0`, or without `MUD_KBM_GAME`):
+/// `MUD_KBM_CONTEXT=0`, or without `MUD_KBM_PC`):
 /// look on the right stick, left shoots (RT), right aims (LT), middle looks
 /// behind (R3). `buttons` are the mouse's, less any held over a switch.
 fn mouse_on_foot(mouse: MouseState, buttons: [bool; 3]) -> PadState {
@@ -833,7 +838,7 @@ fn mouse_on_foot(mouse: MouseState, buttons: [bool; 3]) -> PadState {
     }
 }
 
-fn fallback_for(keys: &[KeyState], game: bool) -> PadState {
+fn fallback_for(keys: &[KeyState], pc: bool) -> PadState {
     let on = |vk: u8| {
         if keys.iter().any(|k| k.virtual_key == vk) {
             1.0
@@ -841,14 +846,14 @@ fn fallback_for(keys: &[KeyState], game: bool) -> PadState {
             0.0
         }
     };
-    let table: &[(u8, u32)] = if game { &GAME_BUTTONS } else { &FALLBACK_BUTTONS };
+    let table: &[(u8, u32)] = if pc { &PC_BUTTONS } else { &FALLBACK_BUTTONS };
     PadState {
         buttons: table
             .iter()
             .filter(|(vk, _)| on(*vk) != 0.0)
             .fold(0, |all, (_, bit)| all | bit),
-        left_trigger: if game { 0.0 } else { on(b'Z') },
-        right_trigger: if game { 0.0 } else { on(b'C') },
+        left_trigger: if pc { 0.0 } else { on(b'Z') },
+        right_trigger: if pc { 0.0 } else { on(b'C') },
         left_x: on(b'D') - on(b'A'),
         left_y: on(b'W') - on(b'S'),
         right_x: on(b'L') - on(b'J'),
@@ -987,7 +992,7 @@ fn bind(pad: &mut PadState, what: Bind) {
 }
 
 /// The keyboard and the mouse as the stand-in pad, between polls. With
-/// `MUD_KBM_GAME=1` the PC-style keys follow the player
+/// `MUD_KBM_PC=1` the PC-style keys follow the player
 /// (`MUD_KBM_CONTEXT`): [`FOOT`] on foot, [`LAND`], [`AIRCRAFT`] or
 /// [`BICYCLE`] in a vehicle (by its kind, [`VehicleKinds`]), the pedals and
 /// steering ramped ([`Ramp`]). When the table changes, every key and mouse
@@ -1044,12 +1049,12 @@ impl StandIn {
 
     /// Whether the player's state is read each poll.
     fn follows_player(&self) -> bool {
-        self.mapping == Mapping::Game(ContextMode::Auto)
+        self.mapping == Mapping::Pc(ContextMode::Auto)
     }
 
     /// The stand-in pad at `now` (µs).
     fn pad(&mut self, now: u64, keys: &[KeyState], mouse: MouseState, player: PlayerState) -> PadState {
-        let Mapping::Game(mode) = self.mapping else {
+        let Mapping::Pc(mode) = self.mapping else {
             return merged(fallback_for(keys, false), mouse_on_foot(mouse, mouse.buttons));
         };
         let dt = self
@@ -1148,7 +1153,7 @@ impl StandIn {
     /// The menu's rows (`F1`, game settings tab) at `now` (µs), when what
     /// they say changed or a second passed; none with the plain keys.
     fn report(&mut self, now: u64) -> Option<Vec<(String, String)>> {
-        let Mapping::Game(mode) = self.mapping else {
+        let Mapping::Pc(mode) = self.mapping else {
             return None;
         };
         let due = self.reported.is_none_or(|(at, context, player)| {
@@ -1335,7 +1340,7 @@ fn mouse_buttons(down: [bool; 3]) -> u32 {
 /// buttons still press the pad's too. The menu says how the game uses it
 /// ([`MOUSE_READS`]).
 fn mouse_device() -> bool {
-    game_kbm() && mouse_device_from(std::env::var("MUD_MOUSE_DEVICE").ok().as_deref())
+    pc_kbm() && mouse_device_from(std::env::var("MUD_MOUSE_DEVICE").ok().as_deref())
 }
 
 /// [`mouse_device`] for the switch's value: on with `1`, `true`, `yes` or
@@ -1580,7 +1585,7 @@ impl Hub {
         // What the keys follow, for the menu's game settings tab.
         #[cfg(windows)]
         if let Some(rows) = report {
-            mudskipper_gpu::overlay::feed::publish("Keyboard and mouse (MUD_KBM_GAME)", rows);
+            mudskipper_gpu::overlay::feed::publish("Keyboard and mouse (MUD_KBM_PC)", rows);
         }
         #[cfg(not(windows))]
         let _ = report;
@@ -2573,7 +2578,7 @@ mod host {
         }
 
         fn mouse(&mut self, active: bool) -> MouseState {
-            if !game_kbm() || !active {
+            if !pc_kbm() || !active {
                 self.disarm_mouse(foreground_window(), "stand-in inactive");
                 return MouseState::default();
             }
@@ -2883,7 +2888,7 @@ mod tests {
     }
 
     /// A hub over a fake host, the keyboard as `FALLBACK_BUTTONS` (whatever
-    /// `MUD_KBM_GAME` says where the tests run).
+    /// `MUD_KBM_PC` says where the tests run).
     fn fake_with(one_pad: bool) -> (&'static Hub, Arc<Mutex<FakeHost>>) {
         fake_mapped(one_pad, StandIn::new(Mapping::Plain, Ramp::DEFAULT))
     }
@@ -3246,7 +3251,7 @@ mod tests {
     }
 
     #[test]
-    fn game_kbm_maps_pc_style_keys_and_smooths_mouse_look() {
+    fn pc_kbm_maps_pc_style_keys_and_smooths_mouse_look() {
         let keys = vec![
             key(b'W'),
             key(0xA0), // Left Shift -> A (Sprint)
@@ -3398,14 +3403,14 @@ mod tests {
                 aircraft: vec![12, 13],
                 bicycle: vec![7],
             },
-            ..StandIn::new(Mapping::Game(ContextMode::Auto), ramp)
+            ..StandIn::new(Mapping::Pc(ContextMode::Auto), ramp)
         }
     }
 
     /// Polls the PC-style stand-in `n` times, 8 ms apart, with the same
     /// player, keys and mouse buttons; the last pad.
     fn polls(s: &mut StandIn, n: u8, player: PlayerState, keys: &[u8], mouse: [bool; 3]) -> PadState {
-        let Mapping::Game(mode) = s.mapping else {
+        let Mapping::Pc(mode) = s.mapping else {
             unreachable!("the PC-style keys")
         };
         let keys = held(keys);
@@ -3561,7 +3566,7 @@ mod tests {
     /// other way), W/S reach full in the pedal time. On foot nothing ramps.
     #[test]
     fn keyboard_steering_and_pedals_ramp_in_a_vehicle() {
-        let mut s = StandIn::new(Mapping::Game(ContextMode::Always(Context::Land)), Ramp::DEFAULT);
+        let mut s = StandIn::new(Mapping::Pc(ContextMode::Always(Context::Land)), Ramp::DEFAULT);
         polls(&mut s, SWITCH_POLLS, PlayerState::NOT_READ, &[], NOTHING);
         assert_eq!(s.context, Context::Land);
         let first = polls(&mut s, 1, PlayerState::NOT_READ, b"DW", NOTHING);
@@ -3604,7 +3609,7 @@ mod tests {
             }
         );
         for player in [IN_CAR, PlayerState::OnFoot, PlayerState::Unknown("another build")] {
-            let mut s = StandIn::new(Mapping::Game(ContextMode::Off), Ramp::DEFAULT);
+            let mut s = StandIn::new(Mapping::Pc(ContextMode::Off), Ramp::DEFAULT);
             assert!(!s.follows_player());
             assert_eq!(polls(&mut s, 20, player, &keys, [true, false, true]), before, "{player:?}");
             assert_eq!(s.switches, 0);
@@ -3623,7 +3628,7 @@ mod tests {
             assert_eq!(s.switches, 0);
         }
 
-        let mut s = StandIn::new(Mapping::Game(ContextMode::Always(Context::Bicycle)), AT_ONCE);
+        let mut s = StandIn::new(Mapping::Pc(ContextMode::Always(Context::Bicycle)), AT_ONCE);
         assert!(!s.follows_player());
         polls(&mut s, SWITCH_POLLS, PlayerState::NOT_READ, &[], NOTHING);
         assert_eq!(polls(&mut s, 1, PlayerState::NOT_READ, &[0xA0], NOTHING).buttons, A);
@@ -3770,13 +3775,13 @@ mod tests {
     /// which stays active.
     #[test]
     fn pc_keys_are_on_by_default_and_a_controller_works_alongside() {
-        assert!(game_kbm_from(None, false));
-        assert!(game_kbm_from(Some(""), false));
-        assert!(game_kbm_from(Some("1"), false));
-        assert!(game_kbm_from(Some(" On "), true));
-        assert!(!game_kbm_from(Some("0"), false));
-        assert!(!game_kbm_from(Some("off"), false));
-        assert!(!game_kbm_from(None, true));
+        assert!(pc_kbm_from(None, false));
+        assert!(pc_kbm_from(Some(""), false));
+        assert!(pc_kbm_from(Some("1"), false));
+        assert!(pc_kbm_from(Some(" On "), true));
+        assert!(!pc_kbm_from(Some("0"), false));
+        assert!(!pc_kbm_from(Some("off"), false));
+        assert!(!pc_kbm_from(None, true));
 
         let (hub, host) = fake_mapped(true, following(AT_ONCE));
         {

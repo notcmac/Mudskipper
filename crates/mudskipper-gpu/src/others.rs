@@ -97,6 +97,52 @@ pub(crate) fn last() -> Option<Sample> {
     LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// Programs to leave out of [`card_users`]: Windows' own, which every PC
+/// runs and nobody can close (the desktop's count holds every window's
+/// surfaces).
+const SYSTEM: [&str; 5] = ["dwm.exe", "csrss.exe", "explorer.exe", "system", "idle"];
+
+/// The programs other than this one that hold the card's own memory now, by
+/// file name (the largest count of a name's processes), largest first;
+/// Windows' own left out; `None` where the system's counters cannot be read.
+/// One sample, for the launcher's check before play (added 2026-12-06: an
+/// RX 9070 XT's play log, `mudskipper_gpu::vram`'s budget fell from 15,419
+/// to 11,161 MB 45 s into play with Discord holding 5,097 MB and its Clips
+/// recorder 907 MB of the card; the game had no room for its textures
+/// after that, thousands of slots showed a stand-in, 6 GB spilled into the
+/// PC's memory and it ran at 18 frames a second: a black, broken picture).
+/// Every adapter is counted (the launcher has no device yet); another
+/// adapter's own memory in a program is small beside a card's.
+pub fn card_users() -> Option<Vec<(String, u64)>> {
+    let mut query = Query::open()?;
+    // Two collections: a formatted counter needs one before it to be valid.
+    let _ = query.sample();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let (_, processes) = query.sample()?;
+    // SAFETY: no arguments.
+    let own = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() };
+    let mut by_pid: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+    for (name, bytes) in &processes {
+        let lower = name.to_ascii_lowercase();
+        let pid = lower.strip_prefix("pid_").and_then(|r| r.split_once('_')).and_then(|(p, _)| p.parse::<u32>().ok());
+        if let Some(pid) = pid.filter(|&p| p != own && p != 0) {
+            *by_pid.entry(pid).or_default() += bytes;
+        }
+    }
+    let mut by_name: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for (pid, bytes) in largest_others(by_pid.into_iter().collect(), own, 64) {
+        let name = process_name(pid);
+        if SYSTEM.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+            continue;
+        }
+        let at = by_name.entry(name).or_default();
+        *at = (*at).max(bytes);
+    }
+    let mut out: Vec<(String, u64)> = by_name.into_iter().collect();
+    out.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Some(out)
+}
+
 /// The counters' name for our adapter's instance, as in
 /// `luid_0x00000000_0x0001462E_phys_0` (compared without case).
 fn luid_instance(high: i32, low: u32) -> String {

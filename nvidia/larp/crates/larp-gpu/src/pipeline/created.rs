@@ -330,6 +330,14 @@ pub(crate) fn container_bytes() -> Vec<u8> {
     super::blobs::dir().and_then(|dir| std::fs::read(dir.join(SHADERS_FILE)).ok()).unwrap_or_default()
 }
 
+/// The bytes of the list of the title's creations in earlier runs
+/// ([`FILE`]); 0 without one. Whether the pipelines can be made before the
+/// title starts (`make::preload_before_title`; from the darner_larp_merge
+/// tree's `created::list_bytes`, 2026-12-06).
+pub(crate) fn list_bytes() -> u64 {
+    super::blobs::dir().and_then(|dir| std::fs::metadata(dir.join(FILE)).ok()).map_or(0, |m| m.len())
+}
+
 /// The listed thread owns this index. Many recipes name the same shader: a
 /// repeat should neither hash its bytes again nor contend with live creations.
 pub(crate) struct ListedShaders<'a>(HashMap<String, (blake3::Hash, &'a [u8], Option<Arc<Shader>>)>);
