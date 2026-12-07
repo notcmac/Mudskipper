@@ -72,11 +72,90 @@ pub fn pc_card() -> Option<(u32, String)> {
 
 /// Records the notes for the card the host device runs on, and logs them.
 pub(crate) fn check(vendor: u32, vram: u64, mapped: bool) {
-    let notes = notes_for(vendor, vram, mapped);
+    let mut notes = notes_for(vendor, vram, mapped);
+    if let Some(note) = ram_note() {
+        notes.push(note);
+    }
     for note in &notes {
         tracing::warn!(vendor = format_args!("{vendor:#06x}"), vram_mb = vram >> 20, mapped, "{note}");
     }
     let _ = NOTES.set(notes);
+}
+
+/// The RAM's note (`MUD_RAM_NOTE=0` leaves it out; from larp's start-up
+/// advisor, `apps/larp/src/advisor.rs`, cnf-amd 2026.12.05-amd-4.2): the
+/// memory running below the speed its modules report, as when XMP or EXPO
+/// is off in the BIOS. Read from the firmware's SMBIOS tables, once, in
+/// well under a millisecond, without rights.
+fn ram_note() -> Option<String> {
+    if std::env::var_os("MUD_RAM_NOTE").is_some_and(|v| v == "0") {
+        return None;
+    }
+    let (configured, rated) = ram_below_rated(&smbios()?)?;
+    Some(format!(
+        "The RAM runs at {configured} MT/s, below the {rated} MT/s its modules are rated for: turn on XMP or EXPO in the BIOS.          The game leans on the RAM's speed: slower without it."
+    ))
+}
+
+/// The firmware's SMBIOS tables (`GetSystemFirmwareTable('RSMB')`), past
+/// their 8-byte header.
+#[cfg(windows)]
+fn smbios() -> Option<Vec<u8>> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemFirmwareTable;
+    const RSMB: u32 = u32::from_be_bytes(*b"RSMB");
+    // SAFETY: asks for the size, then fills a buffer of that size.
+    let size = unsafe { GetSystemFirmwareTable(RSMB, 0, std::ptr::null_mut(), 0) };
+    if !(16..=4 << 20).contains(&size) {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    // SAFETY: as above.
+    let got = unsafe { GetSystemFirmwareTable(RSMB, 0, buf.as_mut_ptr().cast(), size) };
+    (got >= 16 && got <= size).then(|| buf[8..got as usize].to_vec())
+}
+
+#[cfg(not(windows))]
+fn smbios() -> Option<Vec<u8>> {
+    None
+}
+
+/// Of the memory devices (SMBIOS type 17) in `tables`, the slowest that runs
+/// more than 200 MT/s below its rated speed: (configured, rated).
+fn ram_below_rated(tables: &[u8]) -> Option<(u16, u16)> {
+    let word = |at: usize| u16::from_le_bytes([tables[at], tables[at + 1]]);
+    let mut i = 0;
+    let mut worst: Option<(u16, u16)> = None;
+    while i + 4 <= tables.len() {
+        let (kind, len) = (tables[i], usize::from(tables[i + 1]));
+        if len < 4 || i + len > tables.len() {
+            break;
+        }
+        // Size at 0x0C (0: an empty slot), speed at 0x15, configured speed
+        // at 0x20 (SMBIOS 2.7 and later).
+        if kind == 17 && len >= 0x22 {
+            let (size, rated, configured) = (word(i + 0x0C), word(i + 0x15), word(i + 0x20));
+            if size != 0 && (2400..20_000).contains(&rated) && configured >= 1600 && configured + 200 < rated {
+                worst = Some(match worst {
+                    Some((c, r)) if c <= configured => (c, r),
+                    _ => (configured, rated),
+                });
+            }
+        }
+        // Past the strings, which end with two zero bytes.
+        let mut j = i + len;
+        while j + 1 < tables.len() {
+            if tables[j] == 0 && tables[j + 1] == 0 {
+                j += 2;
+                break;
+            }
+            j += 1;
+        }
+        if j <= i + len && j + 1 >= tables.len() {
+            break;
+        }
+        i = j;
+    }
+    worst
 }
 
 /// The notes to draw this frame and their opacity, while they are shown;
@@ -89,7 +168,28 @@ pub(crate) fn shown() -> Option<(&'static [String], f32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::notes_for;
+    use super::{notes_for, ram_below_rated};
+
+    /// A type 17 structure of 0x22 bytes and no strings.
+    fn dimm(size: u16, rated: u16, configured: u16) -> Vec<u8> {
+        let mut t = vec![0u8; 0x22];
+        t[0] = 17;
+        t[1] = 0x22;
+        t[0x0C..0x0E].copy_from_slice(&size.to_le_bytes());
+        t[0x15..0x17].copy_from_slice(&rated.to_le_bytes());
+        t[0x20..0x22].copy_from_slice(&configured.to_le_bytes());
+        t.extend([0, 0]);
+        t
+    }
+
+    #[test]
+    fn ram_below_its_rating_is_found() {
+        let at_speed = [dimm(16384, 6000, 6000), dimm(16384, 6000, 6000)].concat();
+        assert_eq!(ram_below_rated(&at_speed), None);
+        let slow = [dimm(16384, 6000, 4800), dimm(0, 6000, 2133), dimm(16384, 6000, 5200)].concat();
+        assert_eq!(ram_below_rated(&slow), Some((4800, 6000)));
+        assert_eq!(ram_below_rated(&[1, 2, 3]), None);
+    }
 
     #[test]
     fn a_big_amd_card_with_mapped_memory_has_nothing_to_say() {

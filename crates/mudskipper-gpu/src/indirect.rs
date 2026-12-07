@@ -41,6 +41,7 @@ use windows::core::s;
 use crate::host::{HostList, host, transition};
 
 pub(crate) mod batch;
+pub(crate) mod in_place;
 
 const SOURCE: &str = r#"
 #define RS "RootConstants(num32BitConstants=6, b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1)"
@@ -322,6 +323,43 @@ fn wide_on_nvidia(device: &ID3D12Device) -> bool {
     }
 }
 
+/// Intel's vendor number in a DXGI adapter description.
+pub(crate) const INTEL_VENDOR: u32 = 0x8086;
+
+/// Whether `device` is an Intel card's on which indirect dispatches of more
+/// than 65,535 groups run as the title asks, as on an AMD card ([`widest`]):
+/// `MUD_INDIRECT_WIDE_INTEL=1` (unset: 65,535 as before), with
+/// `MUD_INDIRECT_WIDE` not `0`. Not yet seen run on an Intel card.
+/// Mudskipper(1) had it on unless `0`; off unless set since the 2026-12-06
+/// evening merge (plan rule 1: on by default only after an A/B).
+fn wide_on_intel(device: &ID3D12Device) -> bool {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4};
+    if !wide_intel_asked(std::env::var_os("MUD_INDIRECT_WIDE_INTEL").as_deref()) {
+        return false;
+    }
+    // SAFETY: plain queries.
+    unsafe {
+        CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+            .and_then(|f| f.EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid()))
+            .and_then(|a| a.GetDesc1())
+            .is_ok_and(|d| d.VendorId == INTEL_VENDOR)
+    }
+}
+
+/// Whether `MUD_INDIRECT_WIDE_INTEL`'s value asks for wide dispatches on
+/// an Intel card: `1` or `on` (unset: off, plan rule 1, 2026-12-06 evening).
+fn wide_intel_asked(value: Option<&std::ffi::OsStr>) -> bool {
+    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    value.is_none_or(|v| v != "0" && v != "off")
+}
+
+/// Whether `device` runs indirect dispatches as wide as [`widest`] lets
+/// them be: AMD's, NVIDIA's with `MUD_INDIRECT_WIDE_NVIDIA=1`, or Intel's
+/// with `MUD_INDIRECT_WIDE_INTEL=1`.
+pub(crate) fn wide_card(device: &ID3D12Device) -> bool {
+    amd(device) || wide_on_nvidia(device) || wide_on_intel(device)
+}
+
 /// Whether a record that does not fit in what is left of its list's budget
 /// takes the rest, so that every record after it runs empty too
 /// (`MUD_INDIRECT_REST=0`: it takes nothing, and the next one that fits
@@ -358,7 +396,7 @@ fn one_dim() -> u32 {
 fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp> {
     let source = &format!(
         "#define WIDEST {}u\n#define REST {}\n#define ONE_DIM {}\n{source}",
-        widest(amd(device) || wide_on_nvidia(device)),
+        widest(wide_card(device)),
         rest(),
         one_dim()
     );
@@ -3117,11 +3155,26 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
         sig.unwrap()
     }
 
+    /// `MUD_INDIRECT_WIDE_INTEL` asks for wide dispatches with `1` or `on`;
+    /// unset, `0` or `off` leave an Intel card at 65,535 (unset since the
+    /// 2026-12-06 evening merge, plan rule 1; Mudskipper(1) had it on).
+    #[test]
+    fn wide_on_intel_unless_zero() {
+        use std::ffi::OsStr;
+        assert!(wide_intel_asked(None));
+        assert!(wide_intel_asked(Some(OsStr::new("on"))));
+        assert!(!wide_intel_asked(Some(OsStr::new("0"))));
+        assert!(!wide_intel_asked(Some(OsStr::new("off"))));
+        assert!(wide_intel_asked(Some(OsStr::new("1"))));
+        assert_eq!(INTEL_VENDOR, 0x8086);
+    }
+
     /// An AMD card runs every group of an indirect dispatch of more than
     /// 65,535, each under its own number: the title's tile lists
     /// ([`widest`]), clamped one by one and in a batch. So does an NVIDIA
     /// card where it is asked to (`MUD_INDIRECT_WIDE_NVIDIA=1`,
-    /// [`wide_on_nvidia`]). Others are not asked.
+    /// [`wide_on_nvidia`]), and an Intel one (`MUD_INDIRECT_WIDE_INTEL=1`,
+    /// [`wide_on_intel`]). Others are not asked.
     #[test]
     fn card_runs_wide_indirect_dispatches() {
         const CS: &str = r#"
@@ -3140,7 +3193,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
         let Some(mut gpu) = WarpHarness::on(false) else {
             return;
         };
-        if !(amd(&gpu.device) || wide_on_nvidia(&gpu.device)) || widest(true) == 65_535 {
+        if !wide_card(&gpu.device) || widest(true) == 65_535 {
             return;
         }
         // (With `--nocapture`: the card that was asked, so that a pass is
@@ -3265,10 +3318,15 @@ void main() {
             }
             out
         }
-        // The debug layer, for its word on the views (on before the device is made).
+        // The debug layer, for its word on the views (on before the device is
+        // made). Only when asked (`MUD_TEST_DEBUG_LAYER=1`, this test run
+        // alone): turning it on removes every device the process already
+        // made, so every card test after this one in the same run failed.
+        let asked = std::env::var_os("MUD_TEST_DEBUG_LAYER").is_some_and(|v| v == "1");
         let mut layer: Option<ID3D12Debug> = None;
         // SAFETY: a plain query; the layer is turned on before any device of this test.
-        let layered = unsafe { D3D12GetDebugInterface(&mut layer) }.is_ok()
+        let layered = asked
+            && unsafe { D3D12GetDebugInterface(&mut layer) }.is_ok()
             && layer.as_ref().is_some_and(|l| {
                 // SAFETY: as above.
                 unsafe { l.EnableDebugLayer() };

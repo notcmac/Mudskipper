@@ -177,7 +177,7 @@ fn every_tab_is_drawn_and_written() {
             ("waterQuality", 0),
         ]
         .into_iter()
-        .map(|(name, value)| super::feed::TitleKnob { name, value, start: value, max: 7 })
+        .map(|(name, value)| super::feed::TitleKnob { name, value, start: value, max: 7, field: mudskipper_menu::fields::by_name(name).unwrap() })
         .collect(),
         Ok(()),
         (5_412, Some(0.0)),

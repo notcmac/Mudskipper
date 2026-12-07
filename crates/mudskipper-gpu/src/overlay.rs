@@ -37,9 +37,12 @@ pub(crate) mod paint;
 pub(crate) mod pictures;
 pub(crate) mod record;
 pub(crate) mod script;
+// The F1 menu on the shared menu with MUD_MENU=shared (2026-12-07, plan UI-5).
+mod shared_menu;
 #[cfg(all(test, feature = "diagnostics"))]
 mod shots;
 pub(crate) mod specs;
+pub(crate) mod lang;
 pub(crate) mod ui;
 
 use std::sync::OnceLock;
@@ -64,9 +67,26 @@ fn settings_file() -> Option<std::path::PathBuf> {
     Some(mudskipper_core::config::user_dir()?.join("overlay.txt"))
 }
 
+/// The one settings store of the launcher and both engines, with
+/// `MUD_SETTINGS_STORE=1` (plan UI-2, 2026-12-07; off by default until both
+/// engines have run with it). `overlay.txt` is then its `[mudskipper]` part,
+/// taken in once and renamed `overlay.txt.old`.
+fn store() -> Option<mudskipper_menu::store::Store> {
+    use mudskipper_menu::store;
+    store::asked("MUD_SETTINGS_STORE").then(store::Store::in_user_dir).flatten()
+}
+
+/// The saved settings' text: `overlay.txt`, or its part of the store.
+fn settings_text() -> Option<String> {
+    match store() {
+        Some(s) => Some(s.read_or_take(mudskipper_menu::store::MUDSKIPPER, &[settings_file()?])),
+        None => std::fs::read_to_string(settings_file()?).ok(),
+    }
+}
+
 /// The value saved for `key`, if any.
 pub(crate) fn saved(key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(settings_file()?).ok()?;
+    let text = settings_text()?;
     text.lines().find_map(|line| {
         let (k, v) = line.split_once('=')?;
         (k.trim() == key).then(|| v.trim().to_owned())
@@ -82,16 +102,52 @@ pub fn saved_setting(key: &str) -> Option<String> {
 /// Saves `key=value`, keeping the other keys.
 pub(crate) fn save(key: &str, value: &str) {
     let Some(path) = settings_file() else { return };
-    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let old = settings_text().unwrap_or_default();
     let mut lines: Vec<String> =
         old.lines().filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim() != key)).map(str::to_owned).collect();
     lines.push(format!("{key}={value}"));
+    // Into the store's `[mudskipper]` part with `MUD_SETTINGS_STORE=1`
+    // (2026-12-07, plan UI-2), else `overlay.txt` as before.
+    if let Some(s) = store() {
+        if let Err(e) = s.write(mudskipper_menu::store::MUDSKIPPER, &(lines.join("\n") + "\n")) {
+            tracing::warn!(error = %e, path = %s.path().display(), "overlay: the settings could not be saved");
+        }
+        return;
+    }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Err(e) = std::fs::write(&path, lines.join("\n") + "\n") {
         tracing::warn!(error = %e, path = %path.display(), "overlay: the settings could not be saved");
     }
+}
+
+/// The start rows' switches set from the menu's kept values at this start.
+static EXPORTED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Larp's start rows on Mudskipper (2026-12-07, plan UI-7): the values the
+/// menu kept for the mouse and the HUD at start, set as their switches before
+/// anything reads them, unless set. Called once at the start of a run.
+pub fn export_start_rows() {
+    for (key, var) in
+        [("mouse_sens", "MUD_MOUSE_SENS"), ("mouse_invert_y", "MUD_MOUSE_INVERT_Y"), ("wheel_invert", "MUD_MAP_WHEEL_INVERT"), ("panel_at_start", "MUD_PANEL"), ("prompts", "MUD_PROMPTS"), ("ds_triggers", "MUD_DS_TRIGGERS")]
+    {
+        if std::env::var_os(var).is_some() {
+            continue;
+        }
+        if let Some(v) = saved(key).filter(|v| !v.is_empty()) {
+            // SAFETY: at the start of the run, before the title's threads
+            // and before anything of ours reads these.
+            unsafe { std::env::set_var(var, &v) };
+            EXPORTED.lock().unwrap_or_else(|e| e.into_inner()).push(var);
+            tracing::info!(var, value = %v, "menu: a start row's kept value");
+        }
+    }
+}
+
+/// Whether `var` was set by [`export_start_rows`].
+pub(crate) fn exported(var: &str) -> bool {
+    EXPORTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&var)
 }
 
 /// The HUD is shown.
@@ -165,6 +221,12 @@ static UPSCALER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// Names the upscaler for the Stats tab (read-only there).
 pub fn set_upscaler(line: String) {
     *UPSCALER.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
+}
+
+/// The sharpening asked for the upscaled picture, 0 (none) to 1
+/// (`MUD_SHARPEN`, F1 Graphics: Sharpening).
+pub fn sharpening() -> f32 {
+    crate::live::SHARPEN.get().clamp(0.0, 1.0)
 }
 
 /// Writes `text` into the recording (F2) while one is being made; nothing

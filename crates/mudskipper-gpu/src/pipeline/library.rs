@@ -594,6 +594,10 @@ const EARLY_MAX: usize = 100_000;
 
 fn library() -> Option<&'static Library> {
     static LIBRARY: OnceLock<Option<Library>> = OnceLock::new();
+    if super::blobs::on() {
+        // One file a pipeline instead (`super::blobs`).
+        return None;
+    }
     LIBRARY
         .get_or_init(|| {
             let _opening = crate::timeline::span("pipeline: open the host pipeline library");
@@ -686,11 +690,20 @@ pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> Stri
 
 /// The pipeline named `name`: loaded from the library by `load` if it is
 /// there with the same description, else made by `create` and stored.
+/// With `MUD_PIPELINE_BLOBS` (`super::blobs`): made by `cached` from the
+/// bytes kept in its own file, else by `create` and its bytes kept.
 pub(crate) fn pipeline(
     name: &str,
     load: impl FnOnce(&ID3D12PipelineLibrary1, PCWSTR) -> windows::core::Result<ID3D12PipelineState>,
+    cached: impl FnOnce(&[u8]) -> windows::core::Result<ID3D12PipelineState>,
     create: impl FnOnce() -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
+    if super::blobs::on()
+        && !crate::nv::static_samplers::skip_library()
+        && let Some(dir) = DIR.get()
+    {
+        return by_file(dir, name, cached, create);
+    }
     let create = || {
         let _creating = crate::timeline::span("pipeline: create a PSO in the driver");
         let began = std::time::Instant::now();
@@ -752,12 +765,58 @@ pub(crate) fn pipeline(
     Ok(pso)
 }
 
+/// [`pipeline`] with `MUD_PIPELINE_BLOBS`: from its own file in `dir`, or
+/// made and its bytes kept.
+fn by_file(
+    dir: &std::path::Path,
+    name: &str,
+    cached: impl FnOnce(&[u8]) -> windows::core::Result<ID3D12PipelineState>,
+    create: impl FnOnce() -> windows::core::Result<ID3D12PipelineState>,
+) -> windows::core::Result<ID3D12PipelineState> {
+    let began = std::time::Instant::now();
+    if let Some(bytes) = super::blobs::read(dir, name) {
+        let _creating = crate::timeline::span("pipeline: create a PSO from its file");
+        match cached(&bytes) {
+            Ok(pso) => {
+                LOADED.fetch_add(1, Ordering::Relaxed);
+                super::blobs::FROM_FILE.fetch_add(1, Ordering::Relaxed);
+                note_path(FROM_LIBRARY, LIBRARY_COMPILED, began.elapsed());
+                return Ok(pso);
+            }
+            // Another driver or card, or a pipeline made from a stream.
+            Err(e) if e.code() != windows::Win32::Foundation::E_NOTIMPL => super::blobs::refused(dir, name),
+            Err(_) => {}
+        }
+    }
+    let pso = {
+        let _creating = crate::timeline::span("pipeline: create a PSO in the driver");
+        let _call = call("make", name);
+        let began = std::time::Instant::now();
+        let pso = create()?;
+        note_path(DRIVER_CACHE, FRESH, began.elapsed());
+        pso
+    };
+    MADE.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: a live pipeline; the blob's bytes are copied before it goes.
+    if let Ok(blob) = unsafe { pso.GetCachedBlob() } {
+        // SAFETY: the blob's own bytes, for its life.
+        let bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
+        super::blobs::keep(dir, name, bytes.to_vec());
+    }
+    Ok(pso)
+}
+
 /// Writes the library and the early list if pipelines were added since the
 /// last save and `SAVE_EVERY` has passed (or `now`).
 pub(crate) fn save(now: bool) {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
-    let (Some(dir), Some(library)) = (DIR.get(), library()) else { return };
+    let Some(dir) = DIR.get() else { return };
+    if super::blobs::on() {
+        save_lists(dir, now);
+        return;
+    }
+    let Some(library) = library() else { return };
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         if !now && last.is_some_and(|t| t.elapsed() < SAVE_EVERY) {
@@ -838,6 +897,32 @@ pub(crate) fn save(now: bool) {
         Err(e) => tracing::warn!(error = %e, "host pipeline library not saved"),
     }
     tracing::info!("{}", paths_line());
+}
+
+/// [`save`] with `MUD_PIPELINE_BLOBS` (no library: each pipeline wrote its
+/// own file): the early and slow lists, when the early one changed and
+/// `SAVE_EVERY` (20 s) has passed (or `now`).
+fn save_lists(dir: &std::path::Path, now: bool) {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if !now && last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(20)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    if !USED_CHANGED.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let used: Vec<String> = used().iter().flatten().cloned().collect();
+    let slow: Vec<String> = slow_ones().iter().flatten().map(|(key, ms)| format!("{key} {ms}")).collect();
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| write_atomically(&dir.join(SLOW_FILE), slow.join("\n").as_bytes()))
+        .and_then(|()| write_atomically(&dir.join(EARLY_FILE), used.join("\n").as_bytes()));
+    match written {
+        Ok(()) => tracing::info!(early = used.len(), "{}", super::blobs::line()),
+        Err(e) => tracing::warn!(error = %e, "early pipeline list not saved"),
+    }
 }
 
 /// Writes the library's `size` serialised bytes to the file `tmp`: through

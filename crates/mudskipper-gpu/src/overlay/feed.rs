@@ -43,8 +43,9 @@ pub(crate) fn sections() -> Vec<(&'static str, f32, Vec<(String, String)>)> {
     sections.iter().map(|s| (s.name, s.at.elapsed().as_secs_f32(), s.rows.clone())).collect()
 }
 
-/// A quality level of the title's settings.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A quality level of the title's settings (not `Eq` since its field row,
+/// whose values may be floats, came in on 2026-12-07, plan UI-6).
+#[derive(Clone, Debug, PartialEq)]
 pub struct TitleKnob {
     /// Its name in the title's settings (`directionalShadowQuality`).
     pub name: &'static str,
@@ -53,6 +54,9 @@ pub struct TitleKnob {
     pub start: u32,
     /// The highest value offered.
     pub max: u32,
+    /// Its row of the shared field table: kind, values offered, label
+    /// (2026-12-07, plan UI-6).
+    pub field: &'static mudskipper_menu::fields::Field,
 }
 
 /// The title's levels as last read, whether they can be changed (or why

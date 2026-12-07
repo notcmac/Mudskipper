@@ -110,6 +110,7 @@ pub extern "system" fn CreateWindowExW(
     instance: HINSTANCE,
     param: *const c_void,
 ) -> HWND {
+    let picture = is_picture_window(parent, width, height);
     let (ex_style, style) = borderless_style(parent, ex_style, style, width, height);
     let (x, y, width, height) = fit(parent, x, y, width, height);
     // SAFETY: the title's own arguments, forwarded (the size fitted).
@@ -119,6 +120,10 @@ pub extern "system" fn CreateWindowExW(
         )
     };
     hook(hwnd);
+    if picture && !hwnd.is_null() {
+        // Borderless or framed while the title runs (F1, Alt+Enter).
+        mudskipper_gpu::window_mode::picture_window(hwnd as isize);
+    }
     hwnd
 }
 
@@ -137,6 +142,7 @@ pub extern "system" fn CreateWindowExA(
     instance: HINSTANCE,
     param: *const c_void,
 ) -> HWND {
+    let picture = is_picture_window(parent, width, height);
     let (ex_style, style) = borderless_style(parent, ex_style, style, width, height);
     let (x, y, width, height) = fit(parent, x, y, width, height);
     // SAFETY: the title's own arguments, forwarded (the size fitted).
@@ -146,6 +152,10 @@ pub extern "system" fn CreateWindowExA(
         )
     };
     hook(hwnd);
+    if picture && !hwnd.is_null() {
+        // Borderless or framed while the title runs (F1, Alt+Enter).
+        mudskipper_gpu::window_mode::picture_window(hwnd as isize);
+    }
     hwnd
 }
 
@@ -279,6 +289,8 @@ fn hook(hwnd: HWND) {
         wm::SetPropW(hwnd, TITLE_PROC, title as *mut c_void);
         wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, window_proc as *const () as isize);
     }
+    // The title bar as the system's theme (MUD_DARK_TITLE).
+    super::theme::apply(hwnd);
 }
 
 extern "system" fn window_proc(
@@ -292,6 +304,20 @@ extern "system" fn window_proc(
     #[cfg(windows)]
     if let Some(answer) = mudskipper_gpu::overlay::input::message(hwnd as isize, message, wparam, lparam) {
         return answer;
+    }
+    // The window made borderless or framed again: the menu's message, or
+    // Alt+Enter (a console title has no such key).
+    #[cfg(windows)]
+    if let Some(answer) = mudskipper_gpu::window_mode::message(hwnd as isize, message, wparam, lparam) {
+        return answer;
+    }
+    // The PC-style keys' share of the window's messages (the map's mouse,
+    // the 1:1 camera's raw counts, the wheel); the title still gets them.
+    #[cfg(windows)]
+    super::gameinput::window_message(hwnd, message, wparam, lparam);
+    // The system's theme changed: the title bar follows (MUD_DARK_TITLE).
+    if message == wm::WM_SETTINGCHANGE {
+        super::theme::apply_for_setting(hwnd, lparam);
     }
     // A user close (close button, Alt+F4, window or taskbar menu); a
     // console title never sees one, nor a WM_CLOSE from it.
@@ -309,8 +335,8 @@ extern "system" fn window_proc(
         return 0;
     }
     // Auto-hide the Windows cursor inside the game window's client area while
-    // PC-style mouse-look lock (`~` / `F2`) is active, and restore it immediately
-    // when unlocked (`~` / `F2` / `Esc` / `P`).
+    // PC-style mouse-look lock (`~`) is active, and restore it immediately
+    // when unlocked (`~` / `Esc` / `P`).
     if message == wm::WM_SETCURSOR && (lparam as u32 & 0xFFFF) == wm::HTCLIENT {
         static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
         if super::gameinput::cursor_locked() {

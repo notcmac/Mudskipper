@@ -426,6 +426,12 @@ pub fn saved_setting(key: &str) -> Option<String> {
     mudskipper_gpu::overlay::saved_setting(key)
 }
 
+/// The menu's start rows (mouse, HUD at start) set as their switches, for
+/// the app at the start of a run (2026-12-07, plan UI-7).
+pub fn export_start_rows() {
+    mudskipper_gpu::overlay::export_start_rows();
+}
+
 /// Whether the host's FidelityFX serves the title's.
 pub fn serving() -> bool {
     HOST.get().is_some()
@@ -978,7 +984,20 @@ fn record_dispatch(
         dispatch.settings[4] |= 1;
     }
     BY_DLSS.store(by_dlss, std::sync::atomic::Ordering::Relaxed);
+    // Sharpening (`MUD_SHARPEN`, F1 Graphics): FSR's own RCAS, asked for
+    // in the dispatch (the first value after the sizes, a C bool, and the
+    // strength after it). 0 leaves the game's values, which ask for none.
+    let sharpness = mudskipper_gpu::overlay::sharpening();
+    if sharpness > 0.0 {
+        dispatch.settings[0] = 1;
+        dispatch.settings[1] = sharpness.to_bits();
+    }
     let code = if by_dlss {
+        // DLSS sharpens nothing of its own: NIS behind it, with a strength.
+        let out = dispatch.resources[6].resource;
+        if let Some(texture) = textures.iter().find(|t| t.as_raw() == out) {
+            list.sharpen_dlss(texture, states[6], ctx.creation.description.flags & 1 != 0);
+        }
         OK
     } else {
         // SAFETY: the PC dispatch on host objects. The context is live and locked.

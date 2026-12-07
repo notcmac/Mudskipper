@@ -11,10 +11,12 @@
 //!   own pair. A gap that moves into it is the barrier's.
 //! - `2`: an empty list of ours holding only a pair of timestamps
 //!   ([`costs::EMPTY_BEFORE_COMPARE`]) between the game's last list and
-//!   the compare; the gap before it is booked before "our other lists". A
-//!   gap that moves there comes with leaving the game's last list (its
-//!   work finishing, caches written back); one that stays before the
-//!   compare comes with entering the compare's list.
+//!   the compare; the gap before it is booked before "the empty list
+//!   before the compare (probe)" on the BETWEEN line. A gap that moves
+//!   there comes with leaving the game's last list (its work finishing,
+//!   caches written back); one that stays before the compare comes with
+//!   entering the compare's list. The F1 switch `MUD_GAP_PROBE` (live,
+//!   off; docs/gpu-plan.md A6) asks for the same list.
 //! - `4`: the clock's signal after each call (`Host::card_sent`) on every
 //!   other call only: whether the gap at a call's start is that signal.
 //!   (The frame line's idle times then end at every other call.)
@@ -74,9 +76,14 @@ pub(super) fn compare_begin(list: &ID3D12GraphicsCommandList) -> (Option<RingSta
     (barrier, compare)
 }
 
-/// Whether to record [`empty_list`] (bit 2, the card's costs measured).
+/// Whether to record [`empty_list`] (bit 2 or `MUD_GAP_PROBE`, the card's
+/// costs measured: with measuring off nothing changes).
 pub(super) fn empty_wanted() -> bool {
-    bits() & EMPTY_LIST != 0 && costs::on()
+    wanted(bits(), crate::live::GAP_PROBE.get(), costs::on())
+}
+
+fn wanted(bits: u32, gap_probe: bool, measured: bool) -> bool {
+    (bits & EMPTY_LIST != 0 || gap_probe) && measured
 }
 
 /// `prelude` (a free list of the compare's) recorded as an empty list of
@@ -119,11 +126,23 @@ mod tests {
         assert_eq!(parse(Some("15")), 7);
     }
 
-    /// Their pairs count as the compare's, and the empty list's as other
-    /// work of ours, for the time between lists.
+    /// Their pairs count as the compare's, and the empty list's as a kind
+    /// of its own, for the time between lists.
     #[test]
     fn the_probes_gaps_are_booked_where_they_tell_apart() {
         assert_ne!(costs::COMPARE_BARRIER, costs::COMPARED);
         assert_ne!(costs::EMPTY_BEFORE_COMPARE, costs::COMPARED);
+    }
+
+    /// The empty list: with bit 2 or the F1 switch, and only while the
+    /// card is measured.
+    #[test]
+    fn the_gap_probe_needs_the_card_measured() {
+        assert!(!wanted(0, false, true));
+        assert!(wanted(EMPTY_LIST, false, true));
+        assert!(wanted(0, true, true));
+        assert!(!wanted(0, true, false));
+        assert!(!wanted(EMPTY_LIST, true, false));
+        assert!(!wanted(BARRIER_APART | HALF_SIGNALS, false, true));
     }
 }

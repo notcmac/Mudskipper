@@ -42,15 +42,17 @@ pub(crate) fn cores_and_threads() -> Option<(usize, usize)> {
 }
 
 /// The bytes of the last-level cache each processor set of group 0 shares,
-/// by set id (none known: empty).
-fn l3_of_sets() -> Vec<(u32, u32)> {
+/// and the mask of the logical processors that share it (its core complex on
+/// a Ryzen), by set id (none known: empty).
+fn l3_groups_of_sets() -> Vec<(u32, u32, u64)> {
     use windows_sys::Win32::System::SystemInformation::{
         GetLogicalProcessorInformationEx, GetSystemCpuSetInformation, RelationCache, SYSTEM_CPU_SET_INFORMATION,
         SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    // The largest cache of each logical processor of group 0, by its index.
-    let mut by_processor = [0u32; 64];
+    // The largest cache of each logical processor of group 0, by its index,
+    // and the processors that share it.
+    let mut by_processor = [(0u32, 0u64); 64];
     let mut bytes = 0u32;
     // SAFETY: a size query, then the call into a buffer of that size.
     unsafe { GetLogicalProcessorInformationEx(RelationCache, std::ptr::null_mut(), &mut bytes) };
@@ -69,9 +71,10 @@ fn l3_of_sets() -> Vec<(u32, u32)> {
             let cache = unsafe { &info.Anonymous.Cache };
             let mask = unsafe { cache.Anonymous.GroupMask };
             if mask.Group == 0 {
-                for (p, size) in by_processor.iter_mut().enumerate() {
-                    if mask.Mask >> p & 1 != 0 {
-                        *size = (*size).max(cache.CacheSize);
+                for (p, (size, shared)) in by_processor.iter_mut().enumerate() {
+                    if mask.Mask >> p & 1 != 0 && cache.CacheSize > *size {
+                        *size = cache.CacheSize;
+                        *shared = mask.Mask as u64;
                     }
                 }
             }
@@ -95,8 +98,8 @@ fn l3_of_sets() -> Vec<(u32, u32)> {
         }
         // SAFETY: the record's type is CpuSet (the only one there is).
         let set = unsafe { &info.Anonymous.CpuSet };
-        if set.Group == 0 && let Some(&size) = by_processor.get(set.LogicalProcessorIndex as usize) {
-            sizes.push((set.Id, size));
+        if set.Group == 0 && let Some(&(size, shared)) = by_processor.get(set.LogicalProcessorIndex as usize) {
+            sizes.push((set.Id, size, shared));
         }
         at += info.Size as usize;
     }
@@ -118,6 +121,60 @@ fn cache_cores() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("MUD_CACHE_CORES").is_none_or(|v| v != "0"))
+}
+
+/// Whether our threads stay on the first core complex of a processor with
+/// two alike (`MUD_ONE_CCD=1`; off by default): a Ryzen 7950X or 9950X,
+/// whose two complexes each have their own last-level cache of one size and
+/// no stacked cache, so [`cache_cores`] finds nothing to choose. The
+/// submitting thread and its helpers then share one cache instead of
+/// crossing between complexes. Nothing on an Intel processor, on one with
+/// one complex or with two kinds of cores, nor on an X3D part (there
+/// [`cache_cores`] decides).
+fn one_ccd() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MUD_ONE_CCD").is_ok_and(|v| v.trim() == "1") && amd_processor())
+}
+
+/// Whether the processor is AMD's (CPUID's vendor string).
+fn amd_processor() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let id = std::arch::x86_64::__cpuid(0);
+        let vendor: Vec<u8> = [id.ebx, id.edx, id.ecx].iter().flat_map(|r| r.to_le_bytes()).collect();
+        vendor == b"AuthenticAMD"
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
+/// The sets of the first of exactly two last-level caches of one size
+/// (`l3`: set id, bytes, the processors that share it), each serving at
+/// least four sets, for [`one_ccd`]; else none. The first: the one of the
+/// lowest set id.
+fn first_complex(sets: &[(u32, u8, u8)], l3: &[(u32, u32, u64)]) -> Vec<u32> {
+    let of = |id: u32| l3.iter().find(|s| s.0 == id).map(|s| (s.1, s.2));
+    let mut groups: Vec<(u32, u64)> = Vec::new();
+    for s in sets {
+        let Some((size, mask)) = of(s.0) else { return Vec::new() };
+        if size == 0 || mask == 0 {
+            return Vec::new();
+        }
+        if !groups.contains(&(size, mask)) {
+            groups.push((size, mask));
+        }
+    }
+    if groups.len() != 2 || groups[0].0 != groups[1].0 {
+        return Vec::new();
+    }
+    let Some(first) = sets.iter().min_by_key(|s| s.0).and_then(|s| of(s.0)) else {
+        return Vec::new();
+    };
+    let count = |g: (u32, u64)| sets.iter().filter(|s| of(s.0) == Some(g)).count();
+    if groups.iter().any(|&g| count(g) < 4) {
+        return Vec::new();
+    }
+    sets.iter().filter(|s| of(s.0) == Some(first)).map(|s| s.0).collect()
 }
 
 /// The sets of the fastest class, if there are slower ones too.
@@ -143,15 +200,24 @@ fn fast_by_cache(sets: &[(u32, u8, u8)], l3: &[(u32, u32)]) -> Vec<u32> {
 }
 
 /// The fast sets: those of the fastest class if there are slower ones, else
-/// those of the largest cache ([`cache_cores`]). `now`: as things are at this
+/// those of the largest cache ([`cache_cores`]), else with [`one_ccd`] those
+/// of the first of two alike complexes. `now`: as things are at this
 /// moment (else whether there could be any, for threads to ask at all).
 fn fast_sets(sets: &[(u32, u8, u8)], now: bool) -> Vec<u32> {
     let by_class = fast_by_class(sets);
-    if !by_class.is_empty() || (now && !cache_cores()) {
+    if !by_class.is_empty() {
         return by_class;
     }
-    static L3: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
-    fast_by_cache(sets, L3.get_or_init(l3_of_sets))
+    static L3: std::sync::OnceLock<Vec<(u32, u32, u64)>> = std::sync::OnceLock::new();
+    fast_by_l3(sets, L3.get_or_init(l3_groups_of_sets), !now || cache_cores(), one_ccd())
+}
+
+/// [`fast_sets`] where all sets are of one class: by the largest cache
+/// (`by_cache`), else the first of two alike complexes (`one`).
+fn fast_by_l3(sets: &[(u32, u8, u8)], l3: &[(u32, u32, u64)], by_cache: bool, one: bool) -> Vec<u32> {
+    let sizes: Vec<(u32, u32)> = l3.iter().map(|&(id, size, _)| (id, size)).collect();
+    let fast = if by_cache { fast_by_cache(sets, &sizes) } else { Vec::new() };
+    if fast.is_empty() && one { first_complex(sets, l3) } else { fast }
 }
 
 fn fast_of(sets: &[(u32, u8, u8)]) -> Vec<u32> {
@@ -478,9 +544,26 @@ static TITLE: std::sync::Mutex<Vec<TitleThread>> = std::sync::Mutex::new(Vec::ne
 
 /// What a thread of the title's is set to run on: every processor of the
 /// process if they are free (and the set named is one of group 0, where all of
-/// them are), else what it named.
+/// them are), else what it named, or, where it names processors this PC does
+/// not have ([`on_these`]), the PC's standing for them.
 fn title_set(named: usize, group: u16, all: usize, free: bool) -> usize {
-    if free && group == 0 && all != 0 { all } else { named }
+    if free && group == 0 && all != 0 {
+        all
+    } else if group == 0 && all != 0 && named & !all != 0 {
+        on_these(named, all)
+    } else {
+        named
+    }
+}
+
+/// The console's processors of `named` as the processors of `all` stand for
+/// them: its `k`-th as the `k`-th of `all` (round again past the last). The
+/// title names 0 to 13, and the system refuses a whole set that names one it
+/// does not have: on a processor of 12 threads (six cores) the threads that
+/// named 12 or 13, or all fourteen, were refused and the title told so.
+fn on_these(named: usize, all: usize) -> usize {
+    let of: Vec<u32> = (0..usize::BITS).filter(|&p| all >> p & 1 != 0).collect();
+    on_slow(named, &of)
 }
 
 /// The processor the `n`-th of the title's threads prefers when they are free:
@@ -526,7 +609,8 @@ const CONSOLE_PROCESSORS: u32 = 14;
 /// another group.
 ///
 /// Always off on an AMD processor, whatever is asked
-/// (`crate::maker::CpuMaker::may_use_e_cores`).
+/// (`crate::maker::CpuMaker::may_use_e_cores`), unless
+/// `MUD_AMD_HYBRID_CORES=1` and it has two kinds of cores (Zen 4c/5c).
 fn title_slow() -> u32 {
     static MODE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
@@ -570,6 +654,12 @@ fn processor_classes() -> Vec<(u32, u8)> {
         at += info.Size as usize;
     }
     out
+}
+
+/// The efficiency class of each logical processor of group 0, for
+/// `crate::maker` (`MUD_AMD_HYBRID_CORES`).
+pub(crate) fn efficiency_classes() -> Vec<u8> {
+    processor_classes().into_iter().map(|(_, class)| class).collect()
 }
 
 /// The logical processors below the best class, in order, if there is a
@@ -797,6 +887,21 @@ mod tests {
         }
         // An empty set is the system's to refuse, as before.
         assert_eq!(title_mask(0, 0, all, false, 1, &slow), 0);
+        // Processors the PC does not have (twelve threads: 0 to 11) stand
+        // for the console's as the PC's in turn; a set it has stays.
+        let twelve = 0xfff;
+        assert_eq!(title_set(0x3fff, 0, twelve, false), twelve);
+        assert_eq!(title_set(0x2000, 0, twelve, false), 1 << 1);
+        assert_eq!(title_set(0x1f00, 0, twelve, false), 0xf00 | 1);
+        assert_eq!(title_set(0xff, 0, twelve, false), 0xff);
+        // Every set fits a PC of 14 threads or more: as named.
+        for named in [0xff, 0x1f00, 0x3fff, 0x2000, 0x1] {
+            assert_eq!(title_set(named, 0, all, false), named);
+            assert_eq!(title_set(named, 0, 0x3fff, false), named);
+        }
+        // Not known, or another group: as named.
+        assert_eq!(title_set(0x3fff, 0, 0, false), 0x3fff);
+        assert_eq!(title_set(0x3fff, 1, twelve, false), 0x3fff);
         // This processor answers.
         assert!(!processor_classes().is_empty());
     }
@@ -1060,6 +1165,39 @@ mod tests {
         // Nothing fast (all alike): by class, as before.
         let (own, _) = one_core(&sets, &[]).unwrap();
         assert_eq!(own, vec![286, 287]);
+    }
+
+    /// `n` sets' last-level caches: `size` each, `per` sets to a complex.
+    fn complexes(n: u32, per: u32, size: impl Fn(u32) -> u32) -> Vec<(u32, u32, u64)> {
+        (0..n).map(|i| (256 + i, size(i), ((1u64 << per) - 1) << (i / per * per))).collect()
+    }
+
+    #[test]
+    fn one_ccd_keeps_to_the_first_of_two_alike_complexes() {
+        // 9950X: two complexes of 32 MB, 16 sets each: the first.
+        let sets = alike(32);
+        let even = complexes(32, 16, |_| 32 * MB);
+        assert_eq!(first_complex(&sets, &even), (256..272).collect::<Vec<_>>());
+        assert_eq!(fast_by_l3(&sets, &even, true, true), (256..272).collect::<Vec<_>>());
+        // 7900X: 12 sets to a complex.
+        assert_eq!(first_complex(&alike(24), &complexes(24, 12, |_| 32 * MB)), (256..268).collect::<Vec<_>>());
+        // Off (the default): nothing, as before.
+        assert!(fast_by_l3(&sets, &even, true, false).is_empty());
+        // One complex (7700X, 9700X; or an Intel processor's one cache): nothing.
+        assert!(first_complex(&alike(16), &complexes(16, 16, |_| 32 * MB)).is_empty());
+        // X3D: the stacked cache's complex decides, by cache, whatever this says.
+        let x3d = complexes(32, 16, |i| if i < 16 { 32 * MB } else { 96 * MB });
+        assert!(first_complex(&sets, &x3d).is_empty());
+        assert_eq!(fast_by_l3(&sets, &x3d, true, true), (272..288).collect::<Vec<_>>());
+        assert_eq!(fast_by_l3(&sets, &x3d, true, false), (272..288).collect::<Vec<_>>());
+        // X3D with MUD_CACHE_CORES=0: nothing, with this or without.
+        assert!(fast_by_l3(&sets, &x3d, false, true).is_empty());
+        // Three complexes, a complex of fewer than four sets, caches not known: nothing.
+        assert!(first_complex(&alike(24), &complexes(24, 8, |_| 32 * MB)).is_empty());
+        assert!(first_complex(&alike(8), &complexes(8, 4, |_| 16 * MB)).len() == 4);
+        assert!(first_complex(&alike(4), &complexes(4, 2, |_| 16 * MB)).is_empty());
+        assert!(first_complex(&sets, &even[..16]).is_empty());
+        assert!(first_complex(&sets, &[]).is_empty());
     }
 
     #[test]

@@ -26,6 +26,19 @@
 //!   with an effect stands between them (another thread's unsynchronised
 //!   store may fall between any two reads or before both: the title's code
 //!   cannot tell which).
+//! - [`FIXED`] (off unless asked: `MUD_SHADER_OPT=191`): a read of a
+//!   buffer the program cannot change gives the result of the same read in
+//!   a block above it (one every path to it has run), as a value without an
+//!   effect does: in a program that stores to no buffer, every buffer read;
+//!   in any program, the reads of the host's own tables (the views'
+//!   strides, addresses and sizes, `SLOT_STRIDES`; the directory of title
+//!   memory by address, `SLOT_MEMORY`). The notes of pages found without a
+//!   copy (`SLOT_FAULTS`) are a store no read of the program's sees, so
+//!   they do not count as one. A read whose first place is inside a branch
+//!   or a loop stays there. Not by the view's kind alone: a program can
+//!   hold a writable view of memory its read-only views lie in. Ported from
+//!   larp (`larp-shader` `emit/bitcode/opt.rs`, GPL-3.0-or-later), engine
+//!   exchange §3.4 T1.
 //!
 //! Which passes run is `emit::shader_opt()` (`MUD_SHADER_OPT`), part of
 //! the translation and so of the shader cache's key.
@@ -36,6 +49,7 @@ use super::{
     Attr, Bin, Cast, Const, Func, MdDef, Module, Op, Term, Ty, TypeDef, V, for_each_operand, pred,
     successors,
 };
+use crate::emit::shader::{ROOT_CBV_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES};
 
 mod more;
 mod ranges;
@@ -64,14 +78,17 @@ pub const FIRST: u32 = 32;
 /// the yard's frame replayed turn by turn, dispatches and draws 18.47 -> 18.45
 /// ms (12 loops) and 18.23 -> 18.16 (5 loops): the driver joins the loads.
 pub const WIDE: u32 = 64;
+/// One read for one place of a buffer the program cannot change, over the
+/// blocks above it (larp's; engine exchange §3.4 T1).
+pub const FIXED: u32 = 128;
 /// The passes over the module.
-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS;
+pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | FIXED;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST | WIDE;
 /// The passes that run when nothing says which: every one but [`WIDE`],
 /// which no card has shown a gain for yet (`MUD_SHADER_OPT=127` asks
-/// for it).
-pub const DEFAULT: u32 = ALL & !WIDE;
+/// for it), and [`FIXED`], not measured yet (`MUD_SHADER_OPT=191`).
+pub const DEFAULT: u32 = ALL & !WIDE & !FIXED;
 
 /// What the instructions a module writes use, of the features a shader
 /// declares by flag (the validator's "flags must match usage").
@@ -233,7 +250,7 @@ pub(super) fn effect(f: &Func) -> Effect {
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub(crate) fn optimise(&mut self, passes: u32) {
-        if passes & (FOLD | REUSE | FACTS | LOADS) != 0 {
+        if passes & (FOLD | REUSE | FACTS | LOADS | FIXED) != 0 {
             // Values merged in one round can make two joins the same in
             // the next (a loop's registers that only go round), and a
             // branch that goes one way leaves blocks with one way in.
@@ -1228,6 +1245,67 @@ impl Module {
         }
     }
 
+    /// The binding a handle `v` was made from: (first register, space,
+    /// class), class 0 a shader resource view, 1 an unordered access view.
+    fn binding_of(&self, v: V) -> Option<(u64, u64, u64)> {
+        let call = |v: V, name: &str| -> Option<&[V]> {
+            let V::Inst(a) = v else { return None };
+            let Op::Call(f, args) = &self.insts[a as usize].op else {
+                return None;
+            };
+            (self.funcs[*f as usize].name == name).then_some(&args[..])
+        };
+        let annotated = call(v, "dx.op.annotateHandle")?;
+        let made = call(*annotated.get(1)?, "dx.op.createHandleFromBinding")?;
+        let V::Const(bind) = *made.get(1)? else {
+            return None;
+        };
+        let Const::Aggregate(fields) = &self.consts[bind as usize].1 else {
+            return None;
+        };
+        let field = |n: usize| match self.consts[*fields.get(n)? as usize].1 {
+            Const::Int(x) => Some(x as u64 & 0xffff_ffff),
+            _ => None,
+        };
+        Some((field(0)?, field(2)?, field(3)? & 0xff))
+    }
+
+    /// [`FIXED`]: whether the program holds a store to a buffer or an
+    /// atomic (texture stores change no buffer), other than the notes of
+    /// pages without a copy (`SLOT_FAULTS`), which no read sees.
+    fn stores_to_buffers(&self) -> bool {
+        let notes = (u64::from(SLOT_FAULTS), u64::from(ROOT_CBV_SPACE), 1);
+        self.blocks.iter().flat_map(|blk| &blk.body).any(|&i| {
+            let Op::Call(f, args) = &self.insts[i as usize].op else {
+                return false;
+            };
+            let name = self.funcs[*f as usize].name.as_str();
+            let name = name.strip_prefix("dx.op.").unwrap_or(name);
+            let stores = name.starts_with("bufferStore") || name.starts_with("rawBufferStore") || name.starts_with("atomic");
+            stores && !(name.starts_with("rawBufferStore") && args.get(1).and_then(|&h| self.binding_of(h)) == Some(notes))
+        })
+    }
+
+    /// [`FIXED`]: whether `i` reads a buffer the program cannot change:
+    /// any buffer read where the program stores to none (`every`), else a
+    /// read of one of the host's own tables, which no view of the title's
+    /// lies in.
+    fn fixed_read(&self, i: u32, every: bool) -> bool {
+        let Op::Call(f, args) = &self.insts[i as usize].op else {
+            return false;
+        };
+        let name = self.funcs[*f as usize].name.as_str();
+        let name = name.strip_prefix("dx.op.").unwrap_or(name);
+        if !(name.starts_with("rawBufferLoad") || name.starts_with("bufferLoad")) {
+            return false;
+        }
+        if every {
+            return true;
+        }
+        let tables = [SLOT_STRIDES, SLOT_MEMORY].map(|s| (u64::from(s), u64::from(ROOT_CBV_SPACE), 0));
+        args.get(1).and_then(|&h| self.binding_of(h)).is_some_and(|b| tables.contains(&b))
+    }
+
     fn key(&self, i: u32) -> Option<Key> {
         let inst = &self.insts[i as usize];
         Some(match &inst.op {
@@ -1269,6 +1347,7 @@ impl Module {
         }
         let effects = self.effects();
         let tree = self.dominator_tree();
+        let fixed = (passes & FIXED != 0).then(|| !self.stores_to_buffers());
         let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
         let mut changed = false;
         // Joins of one value: until none is left (one gone can leave
@@ -1406,10 +1485,12 @@ impl Module {
                     continue;
                 }
                 let class = self.class(&effects, i);
-                if passes & REUSE != 0
-                    && class == Effect::Pure
-                    && let Some(key) = self.key(i)
-                {
+                let unchanging = match class {
+                    Effect::Pure => passes & REUSE != 0,
+                    Effect::Reads => fixed.is_some_and(|every| self.fixed_read(i, every)),
+                    _ => false,
+                };
+                if unchanging && let Some(key) = self.key(i) {
                     if let Some(&first) = known.get(&key) {
                         repl[i as usize] = Some(first);
                         changed = true;
@@ -2012,6 +2093,91 @@ mod tests {
         assert_eq!(body(&m, other), 2);
         assert_eq!(body(&m, join), 2);
         m.write();
+    }
+
+    /// A function named `name` of the kit's shape (two i32 in, one out).
+    fn named(m: &mut Module, name: &str, attr: Attr) -> V {
+        let i32t = m.int(32);
+        let fty = m.func_ty(i32t, vec![i32t, i32t]);
+        m.ptr(fty);
+        m.function(name, fty, Some(attr), false)
+    }
+
+    /// The handle of `t<slot>`/`u<slot>` (`class` 0/1) in the root space,
+    /// made in block `b` as the lowering makes one.
+    fn handle(m: &mut Module, b: usize, slot: u8, class: u8) -> V {
+        let i32t = m.int(32);
+        let i8t = m.int(8);
+        let bind_ty = m.named_struct("dx.types.ResBind", vec![i32t, i32t, i32t, i8t]);
+        let r = m.i32(u32::from(slot));
+        let fields = [r, r, m.i32(ROOT_CBV_SPACE), m.i8(class)];
+        let bind = m.aggregate(bind_ty, &fields);
+        let make = named(m, "dx.op.createHandleFromBinding", Attr::ReadNone);
+        let annotate = named(m, "dx.op.annotateHandle", Attr::ReadNone);
+        let k = m.i32(217);
+        let made = m.call(b, make, vec![k, bind]);
+        let k = m.i32(216);
+        m.call(b, annotate, vec![k, made])
+    }
+
+    /// A buffer read in the entry and the same read in a branch below it,
+    /// what the branch read stored to a texture; then `extra` in the entry.
+    /// Returns the module, the two reads and the branch.
+    fn read_twice(extra: impl FnOnce(&mut Module, usize, V)) -> (Module, V, V, usize) {
+        let Diamond { k: Kit { mut m, b, reads, .. }, then, .. } = diamond();
+        let texture = named(&mut m, "dx.op.textureStore.i32", Attr::NoUnwind);
+        let (one, two) = (m.i32(1), m.i32(2));
+        let top = m.call(b, reads, vec![one, two]);
+        m.call(b, texture, vec![top, top]);
+        extra(&mut m, b, top);
+        let again = m.call(then, reads, vec![one, two]);
+        m.call(then, texture, vec![again, again]);
+        (m, top, again, then)
+    }
+
+    #[test]
+    fn a_read_of_a_buffer_nothing_stores_to_is_reused_below_with_fixed_only() {
+        let (mut m, _, again, then) = read_twice(|_, _, _| {});
+        m.optimise(REUSE | LOADS);
+        assert_eq!(stores(&m, then), [[again, again]], "without FIXED, as before");
+        let (mut m, top, _, then) = read_twice(|_, _, _| {});
+        m.optimise(REUSE | FIXED);
+        assert_eq!(stores(&m, then), [[top, top]]);
+    }
+
+    #[test]
+    fn a_buffer_store_anywhere_keeps_the_reads_but_a_page_note_does_not() {
+        let (mut m, _, again, then) = read_twice(|m, b, top| {
+            let writes = named(m, "dx.op.bufferStore.i32", Attr::NoUnwind);
+            m.call(b, writes, vec![top, top]);
+        });
+        m.optimise(REUSE | FIXED);
+        assert_eq!(stores(&m, then), [[again, again]], "a store to a buffer");
+        let (mut m, top, _, then) = read_twice(|m, b, top| {
+            let notes = handle(m, b, SLOT_FAULTS, 1);
+            let note = named(m, "dx.op.rawBufferStore.i32", Attr::NoUnwind);
+            let k = m.i32(140);
+            m.call(b, note, vec![k, notes, top]);
+        });
+        m.optimise(REUSE | FIXED);
+        assert_eq!(stores(&m, then), [[top, top]], "a page note only");
+    }
+
+    #[test]
+    fn the_hosts_tables_are_reused_below_even_where_buffers_are_stored() {
+        let Diamond { k: Kit { mut m, b, writes, .. }, then, .. } = diamond();
+        let load = named(&mut m, "dx.op.rawBufferLoad.i32", Attr::ReadOnly);
+        let k = m.i32(139);
+        let strides = handle(&mut m, b, SLOT_STRIDES, 0);
+        let title = handle(&mut m, b, 3, 0);
+        let top = m.call(b, load, vec![k, strides]);
+        let other = m.call(b, load, vec![k, title]);
+        m.call(b, writes, vec![top, other]);
+        let again = m.call(then, load, vec![k, strides]);
+        let other_again = m.call(then, load, vec![k, title]);
+        m.call(then, writes, vec![again, other_again]);
+        m.optimise(REUSE | FIXED);
+        assert_eq!(stores(&m, then), [[top, other_again]], "the strides' read reused, a title view's not");
     }
 
     #[test]

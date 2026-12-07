@@ -74,8 +74,21 @@ const STAGING_KEPT: usize = 8;
 /// rested for [`REST`] (some 85 MB uploaded a second).
 const STAGING_TRIMMED: usize = 4;
 
-/// How many empty blocks of staging buffers are kept.
+/// How many empty blocks of staging buffers are kept: at most
+/// `MUD_STAGE_POOL_MB` of them when set (SmokinDoinkV1's stage pool, plan
+/// C12, 2026-12-07; off by default until measured on its own).
 fn staging_kept() -> usize {
+    static CAP: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let cap = *CAP.get_or_init(|| {
+        let mb = std::env::var("MUD_STAGE_POOL_MB").ok()?.trim().parse::<u64>().ok()?;
+        let blocks = (mb / (BLOCK >> 20)) as usize;
+        tracing::info!(mb, blocks, "staging: at most this many empty blocks kept (MUD_STAGE_POOL_MB)");
+        Some(blocks)
+    });
+    staging_kept_uncapped().min(cap.unwrap_or(usize::MAX))
+}
+
+fn staging_kept_uncapped() -> usize {
     if crate::vram::trim_idle() {
         STAGING_TRIMMED
     } else {

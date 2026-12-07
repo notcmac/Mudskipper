@@ -53,6 +53,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/alike.rs"),
         include_str!("emit/bitcode.rs"),
         include_str!("emit/bitcode/opt.rs"),
+        include_str!("emit/bitcode/opt/legacy.rs"),
         include_str!("emit/bitcode/pairs.rs"),
         include_str!("emit/by_hash.rs"),
         include_str!("emit/container.rs"),
@@ -89,8 +90,21 @@ pub fn sources() -> &'static [&'static str] {
 /// The switches the translation of a shader reads (`LARP_...`): part of
 /// what a kept translation was made with.
 pub const SWITCHES: &[&str] = &[
+    "LARP_LEGACY_MUL",
     "LARP_LOOP_REPORT",
     "LARP_MESH_EDGE_FLAGS",
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
 ];
+
+#[cfg(test)]
+mod tests {
+    /// `LARP_LEGACY_MUL` changes the translation, so it is part of the
+    /// shader cache's key (`larp-gpu` `shader_cache` hashes every switch
+    /// here): a run with it set is never served translations made without it.
+    #[test]
+    fn the_legacy_product_switch_keys_the_cache() {
+        assert!(super::SWITCHES.contains(&"LARP_LEGACY_MUL"));
+        assert!(super::sources().contains(&include_str!("emit/bitcode/opt/legacy.rs")));
+    }
+}

@@ -308,7 +308,19 @@ pub extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
 // and take whatever lies between read and write.
 // shortcut: each enabled context decodes from a cold state and the overlap
 // buffer is ignored (titles copy it between consecutive contexts of one
-// voice); keep decoder state there if a title's seams turn out audible.
+// voice), unless `MUD_XMA_CARRY=1` ([`xma_carry`]).
+//
+// With `MUD_XMA_CARRY=1` (from larp, larp-github deb2a0d,
+// GPL-3.0-or-later): the overlap buffer (word 8) is how one voice's
+// consecutive contexts go on from each other: the title copies it from one
+// to the next. A context with one keeps what its decoder carries there when
+// its input runs out (`Carry`, in a layout of ours: the title copies it as
+// bytes), instead of flushing it into the output; a context enabled with
+// one written so goes on from it, so the seam is not decoded from a cold
+// state. Only inside the heap block holding the buffer.
+// shortcut: a voice that ends on a context with an overlap buffer loses
+// its last half frame (5 ms at 48 kHz), which the next context would have
+// added to.
 
 use mudskipper_formats::xma;
 
@@ -322,6 +334,80 @@ const BLOCK_BYTES: usize = 256;
 const SAMPLES_PER_BLOCK: usize = BLOCK_BYTES / 2;
 /// Error status: the input ran out.
 const INPUT_INVALID: u32 = 4;
+
+/// Whether one voice's contexts go on from each other through the overlap
+/// buffer (`MUD_XMA_CARRY=1`; off by default: each decodes from a cold
+/// state, its tail flushed).
+fn xma_carry() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("MUD_XMA_CARRY").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("XMA voices go on from their overlap buffer (MUD_XMA_CARRY)");
+        }
+        on
+    })
+}
+
+/// The overlap buffer's layout: a tag, the channel count, a byte unused,
+/// each of two channels' last block length, then half a frame per channel,
+/// interleaved.
+const CARRY_TAG: [u8; 4] = *b"VXO1";
+const CARRY_HEADER: usize = 10;
+
+fn carry_bytes(channels: usize) -> usize {
+    CARRY_HEADER + xma::FRAME_SAMPLES / 2 * channels * 2
+}
+
+/// Keeps what `decoder` carries in the context's overlap buffer: whether
+/// it was kept (there is a buffer, and its heap block holds all of it).
+fn save_carry(context: Context, decoder: &xma::Decoder) -> bool {
+    let address = context.get(8);
+    let channels = decoder.channels();
+    if address == 0 {
+        return false;
+    }
+    let Some(out) = heap_bytes(address, carry_bytes(channels)) else {
+        return false;
+    };
+    let carry = decoder.carry();
+    out[..4].copy_from_slice(&CARRY_TAG);
+    out[4] = channels as u8;
+    out[5] = 0;
+    out[6..8].copy_from_slice(&carry.block_len[0].to_le_bytes());
+    out[8..10].copy_from_slice(&carry.block_len[1].to_le_bytes());
+    for (pair, s) in out[CARRY_HEADER..].chunks_exact_mut(2).zip(&carry.samples) {
+        pair.copy_from_slice(&s.to_le_bytes());
+    }
+    true
+}
+
+/// A decoder that goes on from what the context's overlap buffer holds, if
+/// a context of the same channels kept it there; the tag is cleared, so a
+/// buffer is gone on from once.
+fn resume_carry(context: Context, channels: usize, rate: u32) -> Option<xma::Decoder> {
+    let address = context.get(8);
+    if address == 0 {
+        return None;
+    }
+    let bytes = heap_bytes(address, carry_bytes(channels))?;
+    if bytes[..4] != CARRY_TAG || usize::from(bytes[4]) != channels {
+        return None;
+    }
+    let carry = xma::Carry {
+        block_len: [u16::from_le_bytes([bytes[6], bytes[7]]), u16::from_le_bytes([bytes[8], bytes[9]])],
+        samples: bytes[CARRY_HEADER..].chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]])).collect(),
+    };
+    bytes[..4].fill(0);
+    let mut decoder = xma::Decoder::new(channels, rate);
+    decoder.resume(&carry).then_some(decoder)
+}
+
+/// The context's sample rate (word 1, bits 27-28).
+fn rate(context: Context) -> u32 {
+    const RATES: [u32; 4] = [24_000, 32_000, 44_100, 48_000];
+    RATES[context.field(1, 27, 2) as usize]
+}
 
 struct Voice {
     decoder: Option<xma::Decoder>,
@@ -422,8 +508,14 @@ impl Xma {
         );
         #[cfg(feature = "diagnostics")]
         dump_input(index, context);
+        // Going on from the context before it, if that one kept its carry
+        // (`MUD_XMA_CARRY=1`).
+        let decoder = if xma_carry() { resume_carry(context, context.channels(), rate(context)) } else { None };
+        if decoder.is_some() {
+            tracing::debug!(index, "XMA voice goes on from its overlap buffer");
+        }
         *slot = Some(Voice {
-            decoder: None,
+            decoder,
             pcm: VecDeque::new(),
             skip: context.field(1, 24, 3) as usize * xma::SUBFRAME_SAMPLES,
             ended: false,
@@ -588,8 +680,14 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
     let valid = context.field(0, 20, 2);
     if valid & (1 << current) == 0 {
         if valid & (1 << (1 - current)) == 0 {
-            // Out of input: the overlap tail, then nothing.
-            if let Some(decoder) = &mut voice.decoder {
+            // Out of input: the overlap tail, then nothing. With
+            // `MUD_XMA_CARRY=1`, what the decoder carries goes to the
+            // overlap buffer for the context after this one instead, if it
+            // has one (the decoder keeps it too, should the title refill
+            // this one).
+            if let Some(decoder) = &mut voice.decoder
+                && !(xma_carry() && save_carry(context, decoder))
+            {
                 let mut tail = Vec::new();
                 decoder.flush(&mut tail);
                 voice.pcm.extend(tail);
@@ -621,10 +719,7 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
         context.set_field(0, 20 + current, 1, 0);
         return true;
     };
-    let decoder = voice.decoder.get_or_insert_with(|| {
-        const RATES: [u32; 4] = [24_000, 32_000, 44_100, 48_000];
-        xma::Decoder::new(channels, RATES[context.field(1, 27, 2) as usize])
-    });
+    let decoder = voice.decoder.get_or_insert_with(|| xma::Decoder::new(channels, rate(context)));
     let mut pcm = Vec::with_capacity(xma::FRAME_SAMPLES * channels);
     voice.trace.frames += 1;
     if let Err(e) = decoder.decode(&frame.data, frame.bits, &mut pcm) {
@@ -695,15 +790,40 @@ fn dump_input(index: u32, context: Context) {
     let _ = std::fs::write(dir.join(format!("{n:02}-{index}.xma")), input.unwrap_or_default());
 }
 
+/// The decoding thread's priority (`MUD_XMA_PRIORITY=<-2..2>`, Windows'
+/// numbers: 1 above normal, 2 highest; not given: normal, as before).
+///
+/// Added 2026-12-06 as the twin of larp's `LARP_XMA_PRIORITY` (the master
+/// plan's S5). Larp raised its decoder to above normal after its helper and
+/// submission threads, themselves above normal, starved it on an 8-core CPU:
+/// a voice's output ring ran dry under a submission's load and the sound
+/// lagged and stuttered. Mudskipper's helpers stand above normal too
+/// (`MUD_LANE_PRIORITY`, on), so the same may happen here; this switch is how
+/// the A/B finds out. Unlike larp's, it is off unless set (plan rule 1).
+fn decoder_priority(asked: Option<&str>) -> i32 {
+    asked.and_then(|v| v.trim().parse::<i32>().ok()).map_or(0, |p| p.clamp(-2, 2))
+}
+
 /// Starts the decoding thread on the first enabled voice, and has it fill
 /// rings now: a voice just enabled or read from.
 fn wake_decoder() {
     static DECODER: OnceLock<std::thread::Thread> = OnceLock::new();
     DECODER
         .get_or_init(|| {
+            // `MUD_XMA_PRIORITY` (2026-12-06, larp's twin): see `decoder_priority`.
+            let priority = decoder_priority(std::env::var("MUD_XMA_PRIORITY").ok().as_deref());
+            if priority != 0 {
+                tracing::info!(priority, "XMA decoder: thread priority (MUD_XMA_PRIORITY)");
+            }
             std::thread::Builder::new()
                 .name("mudskipper XMA decoder".into())
-                .spawn(|| {
+                .spawn(move || {
+                    #[cfg(windows)]
+                    if priority != 0 {
+                        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                        // SAFETY: this thread's own priority.
+                        unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+                    }
                     loop {
                         xma().pump();
                         // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
@@ -965,6 +1085,20 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_decoders_priority_is_normal_unless_asked() {
+        // `MUD_XMA_PRIORITY` (2026-12-06, larp's twin): normal when not given
+        // or not a number; Windows' range otherwise.
+        assert_eq!(decoder_priority(None), 0);
+        assert_eq!(decoder_priority(Some("")), 0);
+        assert_eq!(decoder_priority(Some("high")), 0);
+        assert_eq!(decoder_priority(Some("1")), 1);
+        assert_eq!(decoder_priority(Some(" 2 ")), 2);
+        assert_eq!(decoder_priority(Some("-1")), -1);
+        assert_eq!(decoder_priority(Some("15")), 2);
+        assert_eq!(decoder_priority(Some("-9")), -2);
+    }
 
     #[test]
     fn heap_maps_every_byte_of_a_block() {

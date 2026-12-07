@@ -915,6 +915,11 @@ fn spread_each<T: Send>(n: usize, each: impl Fn(usize) -> T + Sync) -> Vec<T> {
 fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
     use windows_sys::Win32::System::Memory::GetWriteWatch;
     const WRITE_WATCH_FLAG_RESET: u32 = 1;
+    // The pager's arena is not write-watched (`MUD_PAGER`, `crate::arena`):
+    // the kernel would refuse, so it is not asked. (One load without it.)
+    if crate::arena::guarded_meets(first * PAGE, (last - first) * PAGE) {
+        return None;
+    }
     FOUND.with(|found| {
         let mut found = found.borrow_mut();
         let mut count = (last - first) * PAGE / KERNEL_PAGE;
@@ -924,6 +929,9 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
         let mut granularity = 0;
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
+        // An asking over the pager's arena is timed for its line (`MUD_PAGER`;
+        // without it no arena, one load and no clock).
+        let arena = crate::arena::meets(first * PAGE, (last - first) * PAGE).then(std::time::Instant::now);
         let keep = no_reset();
         // SAFETY: the answer buffer holds `count` entries.
         let failed = unsafe {
@@ -936,6 +944,9 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
                 &mut granularity,
             )
         } != 0;
+        if let Some(asked) = arena {
+            crate::arena::watch_asked(asked.elapsed().as_nanos() as u64, if failed { 0 } else { count as u64 });
+        }
         #[cfg(feature = "diagnostics")]
         {
             tally(10, u64::from(failed));
@@ -1138,6 +1149,11 @@ fn note_shared(written: &[(usize, u16)]) -> u64 {
 /// at once; asked with others it failed their asking too, which was then
 /// asked again by halves.
 fn refused_as_view(start: usize, end: usize) -> bool {
+    // The pager's arena (`MUD_PAGER`): guarded as view memory always, never
+    // asked about (one load without it).
+    if crate::arena::guarded_meets(start, end.saturating_sub(start)) {
+        return true;
+    }
     if !port_guard() || !light() {
         return false;
     }
@@ -1588,6 +1604,8 @@ pub(crate) struct OurWriteGuard {
 
 impl Drop for OurWriteGuard {
     fn drop(&mut self) {
+        // The graphics heap fed (`crate::heapfeed`): the bytes into its twin.
+        crate::heapfeed::layer_wrote(self.at, self.len);
         if self.len == 0 || !our_writes_noted() {
             return;
         }
@@ -1598,6 +1616,9 @@ impl Drop for OurWriteGuard {
 
 /// Begins a direct write of ours into title memory `[at, at + len)`.
 pub(crate) fn our_write_guard(at: usize, len: usize) -> OurWriteGuard {
+    // Not final any longer (`crate::finals`): the write watch and the guards
+    // see this write.
+    crate::finals::written(at, len, true);
     if len != 0 && our_writes_noted() {
         OUR_WRITES_ACTIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
@@ -2075,7 +2096,8 @@ fn writes_of_views(start: usize, end: usize, guarded: bool) -> Option<(u64, Vec<
     if viewed {
         port6_count(P6_NOT_ASKED, 1);
     }
-    let refused = protected || viewed;
+    // (The pager's arena, `MUD_PAGER`: guarded as view memory.)
+    let refused = protected || viewed || crate::arena::guarded_meets(start, end - start);
     let pages = match if refused { None } else { kernel_written(first, last) } {
         Some(pages) => pages,
         None => {
@@ -2483,6 +2505,12 @@ pub(crate) fn gpu_only_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("MUD_GPU_ONLY").is_some_and(|v| v == "1"))
 }
 
+/// [`gpu_only_on`], for the runtime: whether the alias pool is left to the
+/// GPU (its pages then need no memory behind them, `MUD_ALIAS_RESERVE`).
+pub fn title_memory_gpu_only_wanted() -> bool {
+    gpu_only_on()
+}
+
 /// The title reserved `[at, at + len)` for memory only its GPU reads and
 /// writes (`mudskipper_hle`'s `XMemVirtualAlloc`: the title's
 /// render-target aliasing pool, by its protection, kind and flags). With
@@ -2497,6 +2525,9 @@ pub fn title_memory_gpu_only(at: usize, len: usize) {
         on = gpu_only_on(),
         "title memory only the GPU uses (render-target pool; MUD_GPU_ONLY=1 leaves it to the GPU)"
     );
+    // Its targets packed as the title packs them (`MUD_ALIAS_SHARE`).
+    #[cfg(windows)]
+    crate::poolheap::reserved(at, len);
     if !gpu_only_on() || len == 0 {
         return;
     }
@@ -2574,6 +2605,8 @@ static GUARD_CLASSES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::at
 
 /// Counts `n` blocks from `block` made read-only, by their memory.
 fn guard_class(block: usize, n: usize) {
+    // For the pager's line (`MUD_PAGER`; one load without it).
+    crate::arena::guarded(block * BLOCK, n);
     let class = if STREAMED.any(block, block + n) {
         0
     } else if GPU_ONLY.any(block, block + n) {
@@ -4028,6 +4061,11 @@ fn is_view(start: usize, end: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery,
     };
+    // The pager's arena (`MUD_PAGER`): guarded as the page pool's views were,
+    // its decommitted pages holes the pager tells of. (One load without it.)
+    if crate::arena::guarded_within(start, end.saturating_sub(start)) {
+        return true;
+    }
     static HOLES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let holes = *HOLES.get_or_init(|| std::env::var_os("MUD_GUARD_HOLES").is_none_or(|v| v != "0"));
     let mut at = start;
@@ -4862,6 +4900,11 @@ fn unguard(g: &Guards, blocks: &[usize]) {
 /// The runtime calls it (as `kernel_will_write`) before the title's kernel
 /// reads into its own memory.
 pub fn writing(at: usize, len: usize) {
+    // Not final any longer (`crate::finals`).
+    crate::finals::written(at, len, false);
+    // The graphics heap fed (`crate::heapfeed`): into its twin at the next
+    // submission, the write done by then.
+    crate::heapfeed::layer_will_write(at, len);
     crate::soft::bytes_changed(at, len);
     // The length is the title's (`fread`'s size times count, saturated).
     let end = at.saturating_add(len);
@@ -5018,6 +5061,8 @@ pub fn title_memory_written(at: usize, len: usize, pages: bool) {
     if len == 0 {
         return;
     }
+    crate::finals::written(at, len, false);
+    crate::heapfeed::layer_wrote(at, len);
     note_our_write(at, len);
     let mode = page_writes();
     let end = at.saturating_add(len);
@@ -5360,6 +5405,8 @@ pub fn title_memory_reading_now() -> Option<Reading> {
 /// neither guarded nor writable) and a kernel read into it fail, so the
 /// write access is given back.
 pub fn title_memory_remapped(at: usize, len: usize) {
+    crate::finals::written(at, len, false);
+    crate::heapfeed::layer_wrote(at, len);
     note_our_write(at, len);
     crate::texback::remapped(at, len);
     open(&title_memory_changed(at, len), at, at.saturating_add(len));
@@ -5371,6 +5418,11 @@ pub fn title_memory_remapped(at: usize, len: usize) {
 /// before the unmapping would leave the address guarded, clean and known by
 /// its bits ([`PUBLISHED`]) with no view behind it.
 pub fn title_memory_unmapping(at: usize, len: usize) {
+    crate::finals::written(at, len, false);
+    // Prebuilt ray tracing structures named there end (`MUD_RT_HOST`; one
+    // atomic otherwise).
+    #[cfg(windows)]
+    crate::rt::builds::released(at as u64, len as u64);
     note_our_write(at, len);
     crate::texback::remapped(at, len);
     forget_views(at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
@@ -5397,12 +5449,17 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
+    // As at an unmapping (a length of 0: the structure named at `at`).
+    #[cfg(windows)]
+    crate::rt::builds::released(at as u64, len as u64);
     if len != 0 {
         note_our_write(at, len);
     } else {
         note_global_our_write();
     }
     gpu_only_freed(at, len);
+    #[cfg(windows)]
+    crate::poolheap::freed(at, len);
     // Title memory in place there (`crate::inplace`): let go first, so the
     // heap on its pages does not refuse the call. (Asked of Windows only
     // with something in place.)
@@ -5610,6 +5667,8 @@ pub(crate) fn install() {
             if opened != 0 {
                 // Renderer port #2's fallback says who wrote a block of the heap.
                 crate::port_descriptors::faulted(at, r.ExceptionAddress as usize);
+                // For the pager's line (`MUD_PAGER`; one load without it).
+                crate::arena::faulted(at);
                 #[cfg(feature = "diagnostics")]
                 {
                     crate::copystat::add(crate::copystat::C::GuardFaults, 1);

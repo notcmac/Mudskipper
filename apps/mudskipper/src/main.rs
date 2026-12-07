@@ -3,21 +3,68 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
+#[cfg(windows)]
+mod agility;
 mod census;
+#[cfg(windows)]
+mod firstperson;
+#[cfg(windows)]
+mod heap_events;
+#[cfg(windows)]
+mod hooks;
 mod inspect;
 #[cfg(windows)]
 mod launcher;
+// The PC FSR profile changed while the title runs (MUD_LIVE_UPSCALER).
+#[cfg(windows)]
+mod live_upscaler;
+// NVIDIA Reflex's places in the title (MUD_REFLEX; U8, ported from larp
+// 2026-12-07).
+#[cfg(windows)]
+mod reflex_hooks;
 // PlayStation button pictures and adaptive triggers (ported from larp).
 #[cfg(windows)]
+mod pager;
+#[cfg(windows)]
+mod pager_mips;
+#[cfg(windows)]
 mod playstation;
+// The rain fog's height range read with its view (MUD_RAIN_FOG_FIX).
+#[cfg(windows)]
+mod rainrange;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod package_scan;
 mod run;
+/// No warm or compile process beside a play run (the master plan's S1.3c,
+/// 2026-12-06; it only logs a clash unless `MUD_RUN_GUARD=1`).
+#[cfg(windows)]
+mod run_guard;
 mod shader;
+/// The sanitised support report and the Observe markers (the master plan's
+/// S3.7, 2026-12-06; `zip-logs` puts the report in its zip).
+mod support;
+/// The start-up advisor: memory below its rated speed (the master plan's G3,
+/// larp's advisor's twin, 2026-12-06; `MUD_NO_ADVISOR=1` silences it).
+mod advisor;
+#[cfg(windows)]
+mod subrender;
+// Root views' sizes from the engine's setters (MUD_ROOT_SIZES).
+#[cfg(windows)]
+mod rootsize;
+// Texture detail by distance on cards of 12 GB or less (MUD_TEXTURE_DISTANCE).
+#[cfg(windows)]
+mod texdistance;
+// Whole-table fills and the global tables' lock (MUD_TABLE_FILL).
+#[cfg(windows)]
+mod tablefill;
 mod translate;
 #[cfg(windows)]
 mod warm;
+// The write-combined heap committed as it is used (MUD_WC_DEMAND).
+#[cfg(windows)]
+mod wcdemand;
+mod ziplogs;
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -227,6 +274,18 @@ enum Command {
         #[arg(long)]
         from: Option<PathBuf>,
     },
+    /// Put the newest logs, recordings and settings in one zip for a bug
+    /// report, with the Windows user and computer names taken out.
+    ZipLogs,
+    /// Mark what is on screen now, while the game runs, for the support
+    /// report in the logs' zip (2026-12-06, the master plan's S3.7):
+    /// scene_visible, scene_blank, face_corrupt, face_clear,
+    /// geometry_stretched, texture_corrupt, reflection_cloudy,
+    /// reflection_clear, dialogue_animation_visible, hitch, flicker,
+    /// colour_banding or water_wrong.
+    Observe {
+        what: String,
+    },
 }
 
 impl Command {
@@ -268,6 +327,10 @@ fn main() -> Result<()> {
     mudskipper_core::names::adopt_old_settings();
     mudskipper_core::config::move_old_user_dir();
     mudskipper_core::logging::init("info");
+    // Before anything loads `d3d12.dll`: Windows' own Direct3D 12, or the
+    // Agility SDK's where `MUD_AGILITY=1` and it is there (`agility`).
+    #[cfg(windows)]
+    agility::choose();
     // The audio recorder `run` starts for `MUD_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if mudskipper_hle::modules::audio::capture::child() {
@@ -323,16 +386,26 @@ fn main() -> Result<()> {
                 |message| eprintln!("{message}"),
             );
             if let Some(file) = warm {
+                // (A compile process: S1.3c's guard, 2026-12-06.)
+                #[cfg(windows)]
+                run_guard::begin(run_guard::Role::Compile)?;
                 return translate::warm(paths, &file, jobs, wave);
             }
             translate::run(paths, validate, pipelines, list, jobs, wave)
         }
-        Command::Shaders { paths, jobs, list, progress } => translate::precompile(paths, jobs, list, progress),
+        Command::Shaders { paths, jobs, list, progress } => {
+            // (A compile process: S1.3c's guard, 2026-12-06.)
+            #[cfg(windows)]
+            run_guard::begin(run_guard::Role::Compile)?;
+            translate::precompile(paths, jobs, list, progress)
+        }
         #[cfg(windows)]
         Command::Warm { jobs, limit, again, used, these, threads, check, progress } => {
             if check {
                 warm::check_status()
             } else {
+                // (A compile process, its workers too: S1.3c's guard, 2026-12-06.)
+                run_guard::begin(run_guard::Role::Compile)?;
                 warm::run(jobs, limit, again, used, these, threads, progress)
             }
         }
@@ -344,6 +417,9 @@ fn main() -> Result<()> {
             console,
             title_args,
         } => {
+            // (A play run: S1.3c's guard, 2026-12-06.)
+            #[cfg(windows)]
+            run_guard::begin(run_guard::Role::Play)?;
             mudskipper_hle::runtime::set_title_args(title_args);
             run::run(&exe, unimplemented, strict, execute, console)
         }
@@ -353,6 +429,8 @@ fn main() -> Result<()> {
         Command::Config => show_config(),
         #[cfg(windows)]
         Command::Doctor { from } => launcher::doctor(from),
+        Command::ZipLogs => ziplogs::run(),
+        Command::Observe { what } => support::observe(&what),
     }
 }
 

@@ -264,6 +264,13 @@ pub(crate) fn on() -> bool {
     upscaler() != OWN
 }
 
+/// Whether the layer's upscaler (DLSS, FSR or DittoSR) is asked for and can
+/// answer instead of the title's own (the settings' TAA skip,
+/// `LARP_SKIP_GAME_TAA`; larp upstream b76c36ced, 2026-12-07).
+pub fn external_active() -> bool {
+    NOT_USED.get().is_none() && upscaler_of(asked_for()) != OWN
+}
+
 /// The title's frame reset is about to set its output and render size, the
 /// first thing it makes again: what is asked is taken from here on.
 pub fn resetting() {
@@ -1307,6 +1314,12 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         pre_exposure,
         frame_ms,
     );
+    // F2's pictures (`LARP_REC_PICTURES`): the colour as it is given, in
+    // the state the description says (`FfxApiResource::state`, 0x28 into
+    // the colour's).
+    if crate::overlay::pictures::taking() {
+        crate::overlay::pictures::take(title_list, color, read(desc, 0x40), render);
+    }
     if let Some(fsr) = &ctx.fsr {
         return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
     }

@@ -466,14 +466,15 @@ pub(crate) const COMPARED: &str = "card copies: compared after the lists";
 pub(crate) const COMPARE_BARRIER: &str = "card copies: the compare's barrier (probe)";
 
 /// What the ring calls an empty list of ours just before the compare
-/// (`MUD_CARD_PROBES` bit 2, `probes`): the gap before it is booked before
-/// "our other lists", the gap after it before the compare.
+/// (`MUD_CARD_PROBES` bit 2 or `MUD_GAP_PROBE`, `probes`): the gap before it
+/// is booked before "the empty list before the compare (probe)", the gap
+/// after it before the compare.
 pub(crate) const EMPTY_BEFORE_COMPARE: &str = "an empty list before the compare (probe)";
 
 /// The kinds of list a gap between lists comes before ([`between_lists`]):
 /// the game's, our preludes, then our memory system's lists by what they do
 /// (docs/gpu-plan.md, step 0.3), then the rest of ours (the present).
-pub(crate) const LIST_KINDS: [&str; 7] = [
+pub(crate) const LIST_KINDS: [&str; 8] = [
     "the game's lists",
     "our state lists ahead of them",
     "our changed bytes sent up",
@@ -481,6 +482,7 @@ pub(crate) const LIST_KINDS: [&str; 7] = [
     "our compare after the lists",
     "our other lists",
     "a list's very end (its timestamps copied out)",
+    "the empty list before the compare (probe)",
 ];
 
 /// What the ring's empty pair at a host list's very end is called
@@ -498,6 +500,7 @@ fn list_kind_of(what: &str) -> u8 {
         HASHED => 3,
         COMPARED | COMPARE_BARRIER => 4,
         LIST_STAMPS_OUT => 6,
+        EMPTY_BEFORE_COMPARE => 7,
         _ => 5,
     }
 }
@@ -1611,7 +1614,7 @@ mod tests {
     fn the_probes_pairs_are_booked_where_they_tell_the_gaps_apart() {
         assert_eq!(LIST_KINDS[usize::from(list_kind_of(COMPARE_BARRIER))], "our compare after the lists");
         assert_eq!(LIST_KINDS[usize::from(list_kind_of(COMPARED))], "our compare after the lists");
-        assert_eq!(LIST_KINDS[usize::from(list_kind_of(EMPTY_BEFORE_COMPARE))], "our other lists");
+        assert_eq!(LIST_KINDS[usize::from(list_kind_of(EMPTY_BEFORE_COMPARE))], "the empty list before the compare (probe)");
     }
 
     /// Between lists: from the latest end so far to the next start, an
@@ -1621,7 +1624,7 @@ mod tests {
         let mut spans = vec![(115, 130, 0), (100, 110, 1), (129, 140, 2), (10_000, 10_010, 0), (138, 150, 0), (152, 160, 1)];
         // 115 after 110 (5, before a game list); 152 after 150 (2, before
         // a state list); 129 and 138 overlap; 10,000 is idle.
-        assert_eq!(between_lists(&mut spans, 5), ([(5, 1), (2, 1), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)], 6));
+        assert_eq!(between_lists(&mut spans, 5), ([(5, 1), (2, 1), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)], 6));
         // A list's very end has a kind of its own.
         assert_eq!(LIST_KINDS[usize::from(list_kind_of(LIST_STAMPS_OUT))], "a list's very end (its timestamps copied out)");
         let mut s = Sums::default();

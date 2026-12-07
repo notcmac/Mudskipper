@@ -219,6 +219,13 @@ pub(crate) extern "system" fn wait(
     crate::overlay::feed::title_thread_point();
     let (mut tick, mut wait) = next_tick(kind);
     let limit = Duration::from_millis(u64::from(timeout_ms));
+    // Timed as a poll when its time is up before the clock's next tick can
+    // come, else as a blocking wait (MUD_FRAME_WAITS, R2-B1, 2026-12-06).
+    let _timed = crate::framewaits::call(if limit < intervals().0.unwrap_or(SIXTIETH) {
+        crate::framewaits::Call::EventPoll
+    } else {
+        crate::framewaits::Call::EventWait
+    });
     // A blocking wait for an event that has happened since the last wait
     // for it ended (a frame took longer than a tick) ends at once, on the
     // tick that passed: sleeping on to the next one cost 17 ms of every
@@ -234,6 +241,8 @@ pub(crate) extern "system" fn wait(
         wait = Duration::ZERO;
     }
     let _called = crate::timeline::span("the title's frame wait");
+    // (MUD_FRAME_WAITS, R2-B1, 2026-12-06.)
+    crate::framewaits::slept(wait.min(limit).as_micros() as u64);
     let hr = if wait > limit {
         std::thread::sleep(limit);
         TIMEOUT
@@ -255,6 +264,11 @@ pub(crate) extern "system" fn wait(
         // Tokens count frames (consecutive), not ticks.
         let frame = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
         pace::begun();
+        recent::begun();
+        // The frame's submission begins (MUD_REFLEX, U8, 2026-12-07; one
+        // load when off).
+        #[cfg(windows)]
+        crate::reflex::submit_begin();
         if !token.is_null() {
             // SAFETY: checked non-null; the title passes its token.
             unsafe { token.write(frame) };
@@ -272,6 +286,55 @@ pub(crate) extern "system" fn wait(
         "frame wait"
     );
     hr
+}
+
+/// The time between frame beginnings lately, smoothed, for whoever paces
+/// work of its own by the frames (2026-12-06, the master plan's S2.3:
+/// compiling pipelines in play pauses while the frames run over their
+/// target, `crate::pipeline::play_compile`). Two atomics a frame.
+pub(crate) mod recent {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    /// When the last frame began, in microseconds since [`epoch`].
+    static LAST_US: AtomicU64 = AtomicU64::new(0);
+    /// The smoothed time between beginnings, microseconds (0: none yet).
+    static SMOOTH_US: AtomicU64 = AtomicU64::new(0);
+
+    fn epoch() -> Instant {
+        static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *EPOCH.get_or_init(Instant::now)
+    }
+
+    /// `smooth` moved an eighth of the way to `sample` (the first sample
+    /// taken as it is; a gap of over a second, a pause or a load, left out).
+    pub(super) fn next(smooth: u64, sample: u64) -> u64 {
+        if sample > 1_000_000 {
+            smooth
+        } else if smooth == 0 {
+            sample
+        } else {
+            (smooth * 7 + sample) / 8
+        }
+    }
+
+    pub(super) fn begun() {
+        let now = epoch().elapsed().as_micros() as u64 + 1;
+        let last = LAST_US.swap(now, Ordering::Relaxed);
+        if last != 0 {
+            let smooth = SMOOTH_US.load(Ordering::Relaxed);
+            SMOOTH_US.store(next(smooth, now.saturating_sub(last)), Ordering::Relaxed);
+        }
+    }
+
+    /// The smoothed time between frame beginnings, in milliseconds; `None`
+    /// before two frames.
+    pub(crate) fn ms() -> Option<f64> {
+        match SMOOTH_US.load(Ordering::Relaxed) {
+            0 => None,
+            us => Some(us as f64 / 1e3),
+        }
+    }
 }
 
 /// How even the frames are (`MUD_TIMER_LOG=1`): the times between frame

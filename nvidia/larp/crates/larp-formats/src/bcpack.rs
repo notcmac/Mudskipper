@@ -777,10 +777,34 @@ fn pbits(mode: u16) -> bool {
     matches!(mode, 0 | 1 | 3 | 6 | 7)
 }
 
+/// The rotation field of a block's control word. Only BC7 modes 4 and 5
+/// have one (the format's own rule; another mode's bits there say nothing,
+/// and read as a rotation they swap a block's channels): with
+/// `LARP_BC7_ROTATION_FIX=1` it is read in those two modes only, as
+/// Mudskipper reads it (`mudskipper-formats` `bcpack.rs`,
+/// GPL-3.0-or-later); unset, in every mode, as before.
+fn rotation(ctrl: u16) -> usize {
+    rotation_in(ctrl, rotation_fix())
+}
+
+fn rotation_in(ctrl: u16, fix: bool) -> usize {
+    if !fix || matches!(ctrl & 7, 4 | 5) { usize::from(ctrl >> 3 & 3) } else { 0 }
+}
+
+/// `LARP_BC7_ROTATION_FIX=1` ([`rotation`]).
+fn rotation_fix() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_BC7_ROTATION_FIX").is_some_and(|v| v == "1"))
+}
+
 /// Channel precisions: the p-bit is red's lowest bit; rotation swaps alpha
 /// with the rotated channel.
 fn bc7_precision(ctrl: u16) -> [u8; 4] {
-    let (mode, rot) = (ctrl & 7, usize::from(ctrl >> 3 & 3));
+    bc7_precision_with(ctrl, rotation(ctrl))
+}
+
+fn bc7_precision_with(ctrl: u16, rot: usize) -> [u8; 4] {
+    let mode = ctrl & 7;
     let mut p = BC7_BITS[usize::from(mode)];
     if rot != 0 {
         p.swap(3, rot - 1);
@@ -885,7 +909,7 @@ fn bc7_pack(ep: &Bc7Ep, ix: &Bc7Ix, prec: [u8; 4], out: &mut [u8]) {
     let mode = ctrl & 7;
     let subsets = usize::from((ctrl & 0xff) >> 6);
     let part = usize::from(ctrl >> 8 & 63);
-    let rot = usize::from(ctrl >> 3 & 3);
+    let rot = rotation(ctrl);
     let mut w = Bits::default();
     w.put(1 << mode, u32::from(mode) + 1);
     match mode {
@@ -1196,6 +1220,26 @@ fn bc6<'a>(
 
 #[cfg(test)]
 mod tests {
+    /// A mode-6 block's bits where modes 4 and 5 keep a rotation say nothing
+    /// with `LARP_BC7_ROTATION_FIX`; in modes 4 and 5 they swap alpha with a
+    /// channel either way.
+    #[test]
+    fn the_rotation_fix_reads_it_in_modes_4_and_5_only() {
+        for mode in [0u16, 1, 2, 3, 6, 7] {
+            assert_eq!(super::rotation_in(mode | 2 << 3, true), 0, "mode {mode}");
+            assert_eq!(super::rotation_in(mode | 2 << 3, false), 2, "mode {mode}");
+            assert_eq!(super::bc7_precision_with(mode | 3 << 3, super::rotation_in(mode | 3 << 3, true)), super::bc7_precision_with(mode, 0));
+        }
+        for mode in [4u16, 5] {
+            for fix in [false, true] {
+                assert_eq!(super::rotation_in(mode | 2 << 3, fix), 2);
+            }
+            let mut p = super::BC7_BITS[usize::from(mode)];
+            p.swap(3, 1);
+            assert_eq!(super::bc7_precision_with(mode | 2 << 3, 2), p, "mode {mode}");
+        }
+    }
+
     use super::*;
 
     /// The BC7 dictionary as the console's decoder reads it: the word after

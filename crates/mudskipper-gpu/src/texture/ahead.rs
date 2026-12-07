@@ -495,6 +495,12 @@ pub(crate) fn there(resource: This) -> bool {
     crate::resource::made_copy(resource).is_some_and(|copy| copy.ahead.load(Relaxed) == DONE)
 }
 
+/// Whether an upload of `copy`'s is on its way on the copy queue and has not
+/// run (`crate::cardcache`: such a copy is not kept).
+pub(crate) fn pending(copy: &HostTexture) -> bool {
+    copy.ahead.load(Relaxed) == PENDING
+}
+
 /// The state of [`HostTexture::ahead`] of a new host copy.
 pub(crate) fn fresh() -> AtomicU8 {
     AtomicU8::new(NONE)

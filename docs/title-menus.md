@@ -18,7 +18,7 @@ the settings object and its hidden enums).
   screen takes its categories and items from code. Showing the category would give an untitled
   page with unlabeled items at best. What the console does ship for graphics: a graphics-mode
   slider (a quality, a performance and a 4K quality choice), sharpness, motion blur strength,
-  HDR and brightness. The console's `settings.xml` holds PC-only fields (`adapterIndex`,
+  HDR and brightness. The console's settings file holds PC-only fields (`adapterIndex`,
   `outputIndex`, `tripleBuffered`, `vSync`), so the settings code is shared with PC; the menu
   data is not.
 - **The archives are readable**: the package archives' table of contents is not plain, but every entry is
@@ -102,7 +102,7 @@ these conditions but chosen in code, and the Graphics page's texts are missing: 
 
 The settings manager (reached as the object whose interface `*(*[+0xaad3ce0]+8)` returns the
 live settings through vfunc +0x48; vtable `+0x6194cc0`, not `+0x6194c50` as first written: the getter +0x5073a10 is at +0x6194d08) keeps several copies of the settings
-wrapper (0x6f8 bytes each, the `rage__fwSystemSettingsCollection` at +0x450 in each):
+wrapper (0x6f8 bytes each, the settings collection at +0x450 in each):
 
 | mgr+ | |
 |---|---|
@@ -112,7 +112,7 @@ wrapper (0x6f8 bytes each, the `rage__fwSystemSettingsCollection` at +0x450 in e
 | 0x1d30 | another copy, written after the startup request (`+0x2245220`) and by `+0x5b56420` |
 | 0x2450 | listeners told (old, new) on every apply |
 | 0x2470/0x2478 | preset map: joaat(name) -> preset (read by `+0x1d704f0`; who fills it not traced) |
-| 0x2488 / 0x2489 / 0x248b | flags: apply 0xf40 / `+0x22437a0` (probably saves settings.xml) / deferred apply pending |
+| 0x2488 / 0x2489 / 0x248b | flags: apply 0xf40 / `+0x22437a0` (probably saves the settings file) / deferred apply pending |
 
 - **Request** (`+0x2244bf0`, thunk `+0x22427f0`, vtable slot +0x40): if the new settings differ
   from the current ones (`+0x5925ae0`), `+0x22429a0` (slot +0xa0, `+0x22448c0`) decides whether
@@ -254,7 +254,7 @@ holds the schemas of the settings structures with these type hashes).
 **What the console menu does have for graphics**: the graphics-preset slider item kind, with
 three choices in the settings text (a quality mode, a performance mode and a 4K quality mode),
 sharpness, motion blur strength, HDR and brightness. The settings' `graphicsQualityPreset`
-(graphics, float, 0 in the user's `settings.xml`) is likely what the slider sets (not traced).
+(graphics, float, 0 in the user's settings file) is likely what the slider sets (not traced).
 If the user's menu shows it, it is the title's own in-game way to trade quality for frame
 rate; whether Series X shows it under the layer, and what the performance choice changes, is
 for one look in the menu (and the settings probe's log line after changing it).

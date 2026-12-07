@@ -382,14 +382,33 @@ pub(crate) struct Stage {
     /// Root UAVs: one-view tables like the SRVs (or root descriptors with
     /// `MUD_ROOT_SRV_DIRECT=1`).
     pub(crate) root_uavs: Vec<(u8, u32)>,
+    /// Host ray tracing (`MUD_RT_HOST=1`): what a bind of a stage whose
+    /// program is replaced, or walks structures without a replacement,
+    /// binds or skips beyond its translation (`crate::rt::contract`).
+    /// `None` everywhere else.
+    pub(crate) rt: Option<crate::rt::contract::StagePlan>,
+    /// Its translation is the one with its structure walks lifted to ray
+    /// queries (`crate::rt::lift`, `MUD_RT_LIFT`): its replacement was
+    /// refused. False everywhere else.
+    pub(crate) lifted: bool,
 }
 
 impl Stage {
     pub(crate) fn translated(&self) -> &Translated {
+        if self.lifted {
+            return self.shader.lifted().expect("a lifted stage is made from its lifted translation");
+        }
         self.shader
             .translated()
             .expect("host pipelines are made from translated shaders")
     }
+}
+
+/// The translation stage `k` of `stages` is made from: the lifted one where
+/// `lift` says so (`crate::rt::lift`), else the shader's own.
+fn pick<'a>(stages: &[(&'a Arc<Shader>, D3D12_SHADER_VISIBILITY)], lift: &[bool], k: usize) -> Option<&'a Translated> {
+    let (shader, _) = stages.get(k)?;
+    if lift.get(k).copied().unwrap_or(false) { shader.lifted() } else { shader.translated() }
 }
 
 pub(crate) struct HostPipeline {
@@ -442,6 +461,13 @@ pub(crate) struct HostPipeline {
     /// listing (empty for compute).
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     pub(crate) state: String,
+    /// Host ray tracing: a stage's program walks structures with no
+    /// replacement, so its draws and dispatches are skipped and counted
+    /// (`crate::rt::bind::skipped`).
+    pub(crate) rt_skips: bool,
+    /// The serialized root signature, for tests that compare them.
+    #[cfg(test)]
+    pub(crate) root_blob: Vec<u8>,
 }
 
 /// Whether draws with the depth state `d` can change their depth target:
@@ -473,7 +499,30 @@ fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline>
 impl HostPipeline {
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader.
+    ///
+    /// Host ray tracing with `MUD_RT_LIFT` (`crate::rt::lift`): a stage whose
+    /// replacement is refused takes its lifted translation; where making the
+    /// pipeline refused a replacement just now, it is made once more so.
+    /// With the switch off this is [`Self::make`] once, as before.
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> Option<HostPipeline> {
+        if !crate::rt::lift::on() {
+            return Self::make(shaders, g);
+        }
+        let before: Vec<bool> = shaders.iter().map(|s| crate::rt::lift::for_stage(s)).collect();
+        let made = Self::make(shaders, g);
+        if made.is_some() {
+            return made;
+        }
+        let again = shaders.iter().zip(&before).any(|(s, &was)| !was && crate::rt::lift::for_stage(s));
+        if again {
+            tracing::info!(?shaders, "host ray tracing: a replacement was refused; made again with its lifted translation");
+            return Self::make(shaders, g);
+        }
+        None
+    }
+
+    /// [`Self::new`], once.
+    fn make(shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> Option<HostPipeline> {
         // For the report when the host device is removed: what this thread
         // has in the library from here on.
         super::library::label(format!("{shaders:?}"));
@@ -545,14 +594,20 @@ impl HostPipeline {
         let mut ranges: Vec<Box<D3D12_DESCRIPTOR_RANGE1>> = Vec::new();
         let mut samplers = Vec::new();
         let mut bound = Vec::new();
-        for &(shader, visibility) in &stages {
-            let t = &shader.translated()?.host;
+        // Which stages take their lifted translation (none with
+        // `MUD_RT_LIFT` off: `crate::rt::lift`).
+        let lift: Vec<bool> = stages.iter().map(|(s, _)| crate::rt::lift::for_stage(s)).collect();
+        for (k, &(shader, visibility)) in stages.iter().enumerate() {
+            let tk = pick(&stages, &lift, k)?;
+            let t = &tk.host;
             let mut stage = Stage {
                 shader: shader.clone(),
                 user_data: None,
                 root_cbvs: Vec::new(),
                 root_srvs: Vec::new(),
                 root_uavs: Vec::new(),
+                rt: None,
+                lifted: lift[k],
             };
             let dwords = t.user_data_dwords();
             if dwords > 0 {
@@ -643,6 +698,19 @@ impl HostPipeline {
                     });
                 }
             }
+            // Host ray tracing: a replacement's own root views after the
+            // translation's (`crate::rt::contract`; with `MUD_RT_HOST` unset
+            // there is none and nothing is added).
+            // A lifted stage's own: the structures its sites trace
+            // (`crate::rt::lift`).
+            stage.rt = if lift[k] {
+                Some(crate::rt::lift::root_parameters(&tk.host, visibility, &mut params))
+            } else {
+                match &shader.translated()?.rt {
+                    Some(applied) => Some(crate::rt::contract::root_parameters(applied, visibility, &mut params)),
+                    None => crate::rt::contract::walking(shader),
+                }
+            };
             for (n, s) in t.static_samplers.iter().enumerate() {
                 // (Sharpened as `MUD_ANISO` and `MUD_MIP_BIAS` ask: `crate::sampler::Sharpen`.)
                 let (filter, anisotropy, bias) = crate::sampler::sharpen().apply(
@@ -697,15 +765,27 @@ impl HostPipeline {
         // pipeline from the library only where they hold the same places
         // (`crate::nv::static_samplers`; nothing elsewhere).
         let _samplers = crate::nv::static_samplers::making(&host.device, &samplers);
+        let rt_skips = bound.iter().any(|s| s.rt.as_ref().is_some_and(|rt| rt.walks_unreplaced));
+        // A replaced program's root signature over D3D12's 64 dwords is
+        // refused with why, before the device is asked.
+        // (One `if ... && let`, as CI's clippy asks, 2026-12-06.)
+        if bound.iter().any(|s| s.rt.as_ref().is_some_and(|rt| rt.replaced))
+            && let Err(why) = crate::rt::contract::root_fits(&params)
+        {
+            tracing::warn!(%why, ?shaders, "host ray tracing root signature too big");
+            crate::rt::contract::note(&bound, Err(why));
+            return None;
+        }
         let (root, root_blob) = match root_signature(&host.device, &params, &samplers, compute.is_some()) {
             Ok(root) => root,
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, "host root signature refused");
+                crate::rt::contract::note(&bound, Err(format!("its root signature is refused: {e}")));
                 return None;
             }
         };
         let code = |i: usize| {
-            stages.get(i).and_then(|(s, _)| s.translated()).map_or(
+            pick(&stages, &lift, i).map_or(
                 D3D12_SHADER_BYTECODE::default(),
                 |t| D3D12_SHADER_BYTECODE {
                     pShaderBytecode: t.host.dxil.as_ptr().cast(),
@@ -725,6 +805,8 @@ impl HostPipeline {
                 &name,
                 // SAFETY: the description points at live data.
                 |library, name| unsafe { library.LoadComputePipeline(name, &desc) },
+                // SAFETY: as above, and the bytes outlive the call.
+                |bytes| unsafe { host.device.CreateComputePipelineState(&with_cached(&desc, bytes)) },
                 // SAFETY: as above.
                 || crate::fit::retried(|| unsafe { host.device.CreateComputePipelineState(&desc) }),
             );
@@ -733,11 +815,13 @@ impl HostPipeline {
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host pipeline refused");
                     host.log_messages();
+                    crate::rt::contract::note(&bound, Err(format!("the driver refuses its pipeline: {e}")));
                     return None;
                 }
             };
             tracing::info!(?shaders, "host pipeline");
             crate::host::name(&pso, || format!("{shaders:?}"));
+            crate::rt::contract::note(&bound, Ok(()));
             return Some(HostPipeline {
                 compute: true,
                 mesh: false,
@@ -763,6 +847,9 @@ impl HostPipeline {
                 #[cfg(feature = "diagnostics")]
                 any_watched,
                 state: String::new(),
+                rt_skips,
+                #[cfg(test)]
+                root_blob: root_blob.clone(),
             });
         }
         let Some(g) = g else {
@@ -800,10 +887,12 @@ impl HostPipeline {
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host mesh pipeline refused");
                     host.log_messages();
+                    crate::rt::contract::note(&bound, Err(format!("the driver refuses its mesh pipeline: {e}")));
                     return None;
                 }
             };
             tracing::info!(?shaders, "host mesh pipeline");
+            crate::rt::contract::note(&bound, Ok(()));
             crate::host::name(&pso, || format!("{shaders:?}"));
             // (`MUD_MESH_REAL_COUNTS`: whether its translation gives its
             // own counts, for the overlay.)
@@ -835,6 +924,9 @@ impl HostPipeline {
                 #[cfg(feature = "diagnostics")]
                 any_watched,
                 state: String::new(),
+                rt_skips,
+                #[cfg(test)]
+                root_blob: root_blob.clone(),
             });
         }
 
@@ -843,15 +935,16 @@ impl HostPipeline {
         let code_of = |visibility: D3D12_SHADER_VISIBILITY| {
             stages
                 .iter()
-                .find(|(_, v)| *v == visibility)
-                .and_then(|(s, _)| s.translated())
+                .position(|(_, v)| *v == visibility)
+                .and_then(|k| pick(&stages, &lift, k))
                 .map_or(D3D12_SHADER_BYTECODE::default(), |t| D3D12_SHADER_BYTECODE {
                     pShaderBytecode: t.host.dxil.as_ptr().cast(),
                     BytecodeLength: t.host.dxil.len(),
                 })
         };
         let title_gs = geometry
-            .and_then(|gs| gs.translated())
+            .and_then(|_| stages.iter().position(|(_, v)| *v == D3D12_SHADER_VISIBILITY_GEOMETRY))
+            .and_then(|k| pick(&stages, &lift, k))
             .map(|t| &t.host.dxil[..]);
         // A pipeline the title makes for rectangles gets a geometry stage
         // that completes each one from the three vertices the vertex
@@ -861,8 +954,8 @@ impl HostPipeline {
         if g.topology.0 == RECTANGLES && title_gs.is_some() {
             tracing::warn!(?shaders, "rectangles drawn through the title's geometry stage: no rectangle stage of ours");
         } else if g.topology.0 == RECTANGLES {
-            let ps = stages.get(1).and_then(|(s, _)| s.translated());
-            let vs = &stages[0].0.translated()?.host.dxil;
+            let ps = pick(&stages, &lift, 1);
+            let vs = &pick(&stages, &lift, 0)?.host.dxil;
             match mudskipper_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
                 Ok(gs) => rect_gs = Some(gs),
                 Err(e) => tracing::warn!(error = %e, ?shaders, "no rectangle geometry stage"),
@@ -933,6 +1026,8 @@ impl HostPipeline {
                 name,
                 // SAFETY: the description points at live data.
                 |library, name| unsafe { library.LoadGraphicsPipeline(name, desc) },
+                // SAFETY: as above, and the bytes outlive the call.
+                |bytes| unsafe { host.device.CreateGraphicsPipelineState(&with_cached_graphics(desc, bytes)) },
                 // SAFETY: as above.
                 || unsafe { host.device.CreateGraphicsPipelineState(desc) },
             )
@@ -951,11 +1046,13 @@ impl HostPipeline {
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, "host pipeline refused");
                 host.log_messages();
+                crate::rt::contract::note(&bound, Err(format!("the driver refuses its pipeline: {e}")));
                 return None;
             }
         };
         tracing::info!(?shaders, "host pipeline");
         crate::host::name(&pso, || format!("{shaders:?}"));
+        crate::rt::contract::note(&bound, Ok(()));
         tracing::debug!(
             ?shaders,
             depth = ?g.depth,
@@ -1018,6 +1115,9 @@ impl HostPipeline {
                     b.RenderTargetWriteMask
                 )
             },
+            rt_skips,
+            #[cfg(test)]
+            root_blob,
         })
     }
 }
@@ -1041,9 +1141,30 @@ fn stream_pipeline<S>(
         name,
         // SAFETY: the stream holds whole subobjects pointing at live data.
         |library, name| unsafe { library.LoadPipeline(name, &desc) },
+        // (A stream has no cached bytes of its own: compiled.)
+        |_| Err(windows::Win32::Foundation::E_NOTIMPL.into()),
         // SAFETY: as above.
         || crate::fit::retried(|| unsafe { device.CreatePipelineState(&desc) }),
     )
+}
+
+/// `desc` with `bytes` as its cached pipeline (`super::blobs`).
+fn with_cached(desc: &D3D12_COMPUTE_PIPELINE_STATE_DESC, bytes: &[u8]) -> D3D12_COMPUTE_PIPELINE_STATE_DESC {
+    D3D12_COMPUTE_PIPELINE_STATE_DESC {
+        // SAFETY: a borrowed pointer the copy never releases.
+        pRootSignature: unsafe { std::mem::transmute_copy(&desc.pRootSignature) },
+        CachedPSO: D3D12_CACHED_PIPELINE_STATE { pCachedBlob: bytes.as_ptr().cast(), CachedBlobSizeInBytes: bytes.len() },
+        ..*desc
+    }
+}
+
+/// The same for a graphics pipeline.
+fn with_cached_graphics(desc: &D3D12_GRAPHICS_PIPELINE_STATE_DESC, bytes: &[u8]) -> D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+    // SAFETY: a bitwise copy whose interface pointer is borrowed and never
+    // released (the copy is `ManuallyDrop`-free plain data but for it).
+    let mut copy: D3D12_GRAPHICS_PIPELINE_STATE_DESC = unsafe { std::ptr::read(desc) };
+    copy.CachedPSO = D3D12_CACHED_PIPELINE_STATE { pCachedBlob: bytes.as_ptr().cast(), CachedBlobSizeInBytes: bytes.len() };
+    copy
 }
 
 /// A graphics pipeline enabling the depth bounds test: `D3D12_GRAPHICS_PIPELINE_STATE_DESC`

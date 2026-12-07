@@ -5,6 +5,8 @@
 //! `scripts/play.ps1` gives it.
 
 mod choices;
+/// The compile-before-play question (the master plan's S2.2, 2026-12-06).
+mod compile;
 mod doctor;
 mod larp;
 /// The card memory plan: what the game should take on this PC (2026-12-06).
@@ -46,6 +48,16 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_JOB: Mutex<Option<usize>> = Mutex::new(None);
+/// Play now (the compile-before-play question, `compile`; 2026-12-06): the
+/// pipelines are not compiled before this start. Set by the question's Play
+/// now (larp: its preload passes are left out) and by PLAY NOW while they
+/// are compiled (the compile is ended and the game starts); cleared when the
+/// jobs are over.
+static PLAY_NOW: AtomicBool = AtomicBool::new(false);
+/// Whether PLAY NOW may end the compile now: always for Mudskipper's; for
+/// larp's passes only while the pipelines left fit in this PC's memory in
+/// the game's own process (`larp::fits_in_play`).
+static PLAY_NOW_FITS: AtomicBool = AtomicBool::new(true);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct CacheCounts {
@@ -56,6 +68,10 @@ struct CacheCounts {
     used_missing: usize,
     known_total: usize,
     known_missing: usize,
+    /// The graphics driver's cache was lost since the last warm, with
+    /// `MUD_DRIVER_CACHE_CHECK=1` (the master plan's S1.3b, 2026-12-06):
+    /// every pipeline is to make again, which the launcher says.
+    driver_cache_lost: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +153,7 @@ fn parse_cache_status(line: &str) -> Option<CacheHealth> {
             "used_missing" => c.used_missing = v.parse().unwrap_or(0),
             "known_total" => c.known_total = v.parse().unwrap_or(0),
             "known_missing" => c.known_missing = v.parse().unwrap_or(0),
+            "driver_cache_lost" => c.driver_cache_lost = v == "1",
             _ => {}
         }
     }
@@ -152,20 +169,17 @@ fn parse_progress(line: &str, job: Job, step: usize, steps: usize) -> Option<Pro
             let shaders_done: usize = shaders_done.parse().ok()?;
             let elapsed: u64 = elapsed.parse().ok()?;
             let detail = if files_total == 0 {
-                "Scanning game files...".to_owned()
+                mudskipper_core::i18n::text("launcher.progress.scanning").to_owned()
             } else {
-                format!(
-                    "{} shaders cached  \u{00b7}  {} / {} files  \u{00b7}  {}",
-                    fmt_num(shaders_done),
-                    fmt_num(files_done),
-                    fmt_num(files_total),
-                    fmt_elapsed(elapsed)
+                mudskipper_core::i18n::format(
+                    "launcher.progress.shaders",
+                    &[&fmt_num(shaders_done), &fmt_num(files_done), &fmt_num(files_total), &fmt_elapsed(elapsed)],
                 )
             };
             Some(Progress {
                 step,
                 steps,
-                title: job.name().to_owned(),
+                title: job.title().to_owned(),
                 done: files_done,
                 total: files_total,
                 detail,
@@ -178,21 +192,17 @@ fn parse_progress(line: &str, job: Job, step: usize, steps: usize) -> Option<Pro
             let compiled: usize = compiled.parse().ok()?;
             let elapsed: u64 = elapsed.parse().ok()?;
             let detail = if total == 0 {
-                "All pipelines already up to date".to_owned()
+                mudskipper_core::i18n::text("launcher.progress.up_to_date").to_owned()
             } else {
-                format!(
-                    "{} / {}  \u{00b7}  {} cached, {} compiled  \u{00b7}  {}",
-                    fmt_num(done),
-                    fmt_num(total),
-                    fmt_num(cached),
-                    fmt_num(compiled),
-                    fmt_elapsed(elapsed)
+                mudskipper_core::i18n::format(
+                    "launcher.progress.warm",
+                    &[&fmt_num(done), &fmt_num(total), &fmt_num(cached), &fmt_num(compiled), &fmt_elapsed(elapsed)],
                 )
             };
             Some(Progress {
                 step,
                 steps,
-                title: job.name().to_owned(),
+                title: job.title().to_owned(),
                 done,
                 total,
                 detail,
@@ -211,6 +221,55 @@ fn cancel() {
         // SAFETY: valid Job Object handle owned while the child runs.
         unsafe { TerminateJobObject(raw as HANDLE, CANCELLED_CODE) };
     }
+}
+
+/// PLAY NOW while the pipelines are compiled before play (2026-12-06, the
+/// plan's S2.2): the translation or warm under way is ended (its process
+/// tree, as [`cancel`] ends it) and the jobs go on to the game
+/// ([`PLAY_NOW`]); larp's preload passes see the flag themselves. False,
+/// nothing done, where the pipelines left would not fit in memory.
+fn play_now() -> bool {
+    if !PLAY_NOW_FITS.load(Ordering::Acquire) {
+        return false;
+    }
+    PLAY_NOW.store(true, Ordering::Release);
+    if let Ok(guard) = ACTIVE_JOB.lock()
+        && let Some(raw) = *guard
+    {
+        // SAFETY: valid Job Object handle owned while the child runs.
+        unsafe { TerminateJobObject(raw as HANDLE, CANCELLED_CODE) };
+    }
+    true
+}
+
+/// The compile-before-play question for a start with `c` (`compile`), or
+/// `None` where there are too few pipelines to ask about. Larp's count is
+/// its list against its blobs on disk (`larp::to_compile`); Mudskipper's the
+/// known pipelines no warm has made (`cache`, checked now if it is still
+/// being checked; none known on a first start).
+fn compile_question(c: &Choices, cache: CacheHealth) -> Option<compile::Question> {
+    let home = home().ok()?;
+    if larp::chosen(c)
+        && let Ok(engine) = larp::find(&here())
+    {
+        let missing = larp::to_compile(&engine, c, &home);
+        let no_play_now = larp::fits_in_play(missing).err();
+        return compile::Question::new(compile::Engine::Larp, missing, &home, no_play_now);
+    }
+    let cache = if cache == CacheHealth::Checking { probe_cache_sync(c).unwrap_or(CacheHealth::Cold) } else { cache };
+    let missing = match cache {
+        CacheHealth::NeedsWork(counts) | CacheHealth::Warm(counts) => counts.known_missing as u64,
+        CacheHealth::Checking | CacheHealth::Cold => 0,
+    };
+    compile::Question::new(compile::Engine::Mudskipper, missing, &home, None)
+}
+
+/// The `PROGRESS warm` line's pipelines done and seconds, for the compile
+/// rate ([`compile::note`]).
+fn warm_done(line: &str) -> Option<(u64, f64)> {
+    let parts: Vec<&str> = line.strip_prefix("PROGRESS warm ")?.split_whitespace().collect();
+    let [done, _total, _cached, _compiled, elapsed] = parts.as_slice() else { return None };
+    Some((done.parse().ok()?, elapsed.parse().ok()?))
 }
 
 /// Checks shader & pipeline cache freshness asynchronously for `c`'s settings.
@@ -260,6 +319,18 @@ enum Job {
 }
 
 impl Job {
+    /// The job's name in the display language (the window's).
+    fn title(self) -> &'static str {
+        use mudskipper_core::i18n::text as t;
+        match self {
+            Job::Shaders => t("launcher.job.shaders"),
+            Job::Warm => t("launcher.job.warm"),
+            Job::WarmAll => t("launcher.job.warm_all"),
+            Job::Play => t("launcher.job.play"),
+        }
+    }
+
+    /// The job's name in English (the log and `launcher-output.txt`).
     fn name(self) -> &'static str {
         match self {
             Job::Shaders => "Translating shaders",
@@ -294,7 +365,38 @@ fn here() -> PathBuf {
 }
 
 fn read(name: &str) -> String {
+    if let Some((store, ns)) = stored_as(name) {
+        let old: Vec<PathBuf> = home().ok().map(|h| h.join(name)).into_iter().collect();
+        return store.read_or_take(ns, &old);
+    }
     home().ok().and_then(|h| std::fs::read_to_string(h.join(name)).ok()).unwrap_or_default()
+}
+
+/// With `MUD_SETTINGS_STORE=1` (plan UI-2, 2026-12-07; off by default until
+/// both engines have run with it) the launcher's two files are parts of the
+/// one settings store: `launcher.txt` its `[shared]` part, `overlay.txt` its
+/// `[mudskipper]` part, each taken in once and renamed `.old`.
+fn stored_as(name: &str) -> Option<(mudskipper_menu::store::Store, &'static str)> {
+    use mudskipper_menu::store;
+    if !store::asked("MUD_SETTINGS_STORE") {
+        return None;
+    }
+    let ns = match name {
+        "launcher.txt" => store::SHARED,
+        "overlay.txt" => store::MUDSKIPPER,
+        _ => return None,
+    };
+    Some((store::Store::in_user_dir()?, ns))
+}
+
+/// Writes one of the launcher's files, or its part of the store
+/// ([`stored_as`]; 2026-12-07, plan UI-2).
+fn write_kept(home: &Path, name: &str, text: &str) -> Result<()> {
+    match stored_as(name) {
+        Some((store, ns)) => store.write(ns, text)?,
+        None => std::fs::write(home.join(name), text)?,
+    }
+    Ok(())
 }
 
 /// AMD's DLLs (MIT licence, as in `bin/fidelityfx-2.4.0`), so that the
@@ -402,8 +504,20 @@ fn job_env(job: Job, c: &Choices, dir: &Path, home: &Path, here: &Path, stamp: u
     if !toml_names_fidelityfx(here) {
         put("MUD_FIDELITYFX_DIR", fidelityfx(home)?.to_string_lossy().into_owned());
     }
+    // The Agility SDK's runtime, which `prepare_agility` put next to us.
+    if crate::agility::asked() {
+        put(crate::agility::SWITCH, "1".to_owned());
+    }
     if c.log && job == Job::Play {
         put("MUD_LOG_FILE", home.join("logs").join(format!("play-{stamp}.log")).to_string_lossy().into_owned());
+    }
+    // "Always compile pipelines before playing" off: the pipelines left are
+    // made beside the game (`MUD_PLAY_COMPILE`, S2.3), as larp's are
+    // (`launcher::larp::play`), the controls answering from the start
+    // (2026-12-07, the user's word: Play plays, and AMD and NVIDIA the same).
+    // One in Extra still wins.
+    if job == Job::Play && !c.compile_first && !env.contains_key("MUD_PLAY_COMPILE") {
+        env.insert("MUD_PLAY_COMPILE".to_owned(), ("MUD_PLAY_COMPILE".to_owned(), "1".to_owned()));
     }
     Ok(env)
 }
@@ -636,15 +750,21 @@ fn run_with_progress(
         Some(Progress {
             step,
             steps,
-            title: job.name().to_owned(),
+            title: job.title().to_owned(),
             done: 0,
             total: 0,
-            detail: "Starting...".to_owned(),
+            detail: mudskipper_core::i18n::text("launcher.progress.starting").to_owned(),
         }),
     );
 
+    // A warm's last count, kept as this PC's compile rate for the
+    // compile-before-play question (2026-12-06, `compile::note`).
+    let mut warmed = None;
     if let Some(out) = child.stdout.take() {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if matches!(job, Job::Warm | Job::WarmAll) {
+                warmed = warm_done(&line).or(warmed);
+            }
             if let Some(p) = parse_progress(&line, job, step, steps) {
                 window::progress(window, Some(p));
             } else if let Ok(mut f) = log.lock() {
@@ -656,6 +776,9 @@ fn run_with_progress(
         let _ = h.join();
     }
     let code = child.wait()?.code().unwrap_or(-1) as u32;
+    if let (Some((done, secs)), Ok(home)) = (warmed, home()) {
+        compile::note(&home, compile::Engine::Mudskipper, done, secs);
+    }
     Ok(if CANCELLED.load(Ordering::Acquire) { CANCELLED_CODE } else { code })
 }
 
@@ -665,6 +788,7 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
         return;
     }
     CANCELLED.store(false, Ordering::Release);
+    PLAY_NOW_FITS.store(true, Ordering::Release);
     let target = window as usize;
     let prep_steps = jobs.iter().filter(|j| **j != Job::Play).count();
     std::thread::spawn(move || {
@@ -675,15 +799,23 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
                 code = CANCELLED_CODE;
                 break;
             }
+            // Play now (2026-12-06, `compile`): what was still to come
+            // before the game is left out. (Larp's passes are in its Play
+            // job; they read the flag there.)
+            if job != Job::Play && PLAY_NOW.load(Ordering::Acquire) {
+                continue;
+            }
             last = job;
             if job != Job::Play {
                 prep_idx += 1;
             } else {
                 window::progress(target as HWND, None);
             }
-            window::status(target as HWND, &format!("{} ...", job.name()));
+            window::status(target as HWND, &mudskipper_core::i18n::format("launcher.status.running", &[&job.title()]));
             match one(job, prep_idx, prep_steps, &c, target as HWND) {
                 Ok(0) => {}
+                // Ended by PLAY NOW (2026-12-06): on to the game.
+                Ok(_) if job != Job::Play && PLAY_NOW.load(Ordering::Acquire) && !CANCELLED.load(Ordering::Acquire) => {}
                 Ok(failed) => {
                     code = failed;
                     break;
@@ -696,6 +828,7 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
             }
         }
         window::progress(target as HWND, None);
+        PLAY_NOW.store(false, Ordering::Release);
         BUSY.store(false, Ordering::Release);
         window::done(target as HWND, code, last);
     });
@@ -720,12 +853,14 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
     std::fs::create_dir_all(home.join("logs"))?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
     let here = here();
+    prepare_agility(&here);
     let env = job_env(job, c, dir, &home, &here, stamp)?;
     let log_path = home.join("logs").join("launcher-output.txt");
     keep_earlier_output(&log_path);
-    // NVIDIA RTX card only: larp's engine plays (`larp`), and Mudskipper's
-    // shader and pipeline jobs, which larp does not read, are passed over.
-    // Mudskipper where larp's files are not found. Nothing for AMD or Intel.
+    // Every card but an AMD one (or any card with MUD_ENGINE=larp, from
+    // Mudskipper(1), merged 2026-12-06): larp's engine plays (`larp`), and
+    // Mudskipper's shader and pipeline jobs, which larp does not read, are
+    // passed over. Mudskipper where larp's files are not found.
     if larp::chosen(c) {
         match larp::find(&here) {
             Ok(engine) if job == Job::Play => return larp::play(&engine, c, game, &home, &log_path, window),
@@ -740,7 +875,11 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
         writeln!(out, "{}", window::found().line)?;
         cmd.stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out).creation_flags(CREATE_NO_WINDOW);
         let mut child = cmd.spawn().with_context(|| format!("{} could not be started", job.name()))?;
-        window::hide(window);
+        // The launcher stays open while the game runs, and closes when the
+        // game does (`window::playing`; 2026-12-07, the user's word: "keep
+        // launcher open when game opens", "when you alt f4 the game do not
+        // bring up the launcher again"). It was hidden here, then shown again.
+        window::playing(window);
         Ok(child.wait()?.code().unwrap_or(-1) as u32)
     } else {
         let exe = std::env::current_exe()?;
@@ -834,13 +973,29 @@ fn has_dlls(dir: &Path) -> bool {
     })
 }
 
+/// `MUD_AGILITY=1`: the Agility SDK's `D3D12Core.dll` from `agility\` next to
+/// us into `D3D12\`; unset, what the launcher put there taken away
+/// (`crate::agility`). A failure is said in the log and the run goes on.
+fn prepare_agility(here: &Path) {
+    use crate::agility::{Prepared, SWITCH, SDK_VERSION, asked, prepare};
+    match prepare(here, asked()) {
+        Ok(Prepared::Nothing) => {}
+        Ok(Prepared::Copied) => tracing::info!("{SWITCH} on: the Agility SDK 1.{SDK_VERSION} runtime is in the D3D12 folder"),
+        Ok(Prepared::UsersOwn) => tracing::info!("{SWITCH} on: the D3D12 folder's D3D12Core.dll was not put there by the launcher and is used as it is"),
+        Ok(Prepared::NoSource) => tracing::warn!("{SWITCH} on, but the agility folder next to mudskipper.exe has no D3D12Core.dll: Windows' own Direct3D 12"),
+        Ok(Prepared::Removed) => tracing::info!("{SWITCH} is off: the Agility SDK runtime the launcher put in the D3D12 folder is taken away"),
+        Err(e) => tracing::warn!("the Agility SDK runtime in the D3D12 folder ({SWITCH}): {e}"),
+    }
+}
+
 /// Keeps what the window shows. (What the game's menu saved meanwhile is read
 /// again when a run is over, before the window can be used.)
 fn keep(c: &Choices) -> Result<()> {
     let home = home()?;
     std::fs::create_dir_all(&home)?;
-    std::fs::write(home.join("launcher.txt"), c.own())?;
-    std::fs::write(home.join("overlay.txt"), c.menu(&read("overlay.txt")))?;
+    // Through the settings store with MUD_SETTINGS_STORE=1 (2026-12-07, UI-2).
+    write_kept(&home, "launcher.txt", &c.own())?;
+    write_kept(&home, "overlay.txt", &c.menu(&read("overlay.txt")))?;
     Ok(())
 }
 
@@ -1127,6 +1282,14 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     }
     let (mut found, _) = doctor::before_play(&c, card);
     found.extend(doctor::sharing(&c, card, users.as_deref().unwrap_or_default()));
+    // The page file and the disk (S3.6, 2026-12-06): always told here; Play
+    // asks about them only with MUD_PREPLAY_SYSTEM=1.
+    let system = doctor::system_now();
+    if system.is_empty() {
+        println!("page file/disk nothing to tell");
+    } else {
+        println!("page file/disk {}", doctor::message(&system).replace('\n', "\n               "));
+    }
     if found.is_empty() {
         println!("choices        nothing to fix");
     } else {
@@ -1141,8 +1304,20 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// Chooses the display language as the F1 menu does (`MUD_LANGUAGE`, else
+/// what the menu kept in `overlay.txt`, else Windows' own).
+fn choose_language() {
+    use mudskipper_core::i18n;
+    let value = std::env::var(i18n::LANGUAGE)
+        .ok()
+        .or_else(|| choices::lines(&read("overlay.txt")).remove(i18n::LANGUAGE))
+        .unwrap_or_default();
+    i18n::set_language(&value);
+}
+
 /// Shows the launcher until it is closed.
 pub(crate) fn run() -> Result<()> {
+    choose_language();
     tracing::info!(found = %window::found().line, "the launcher's PC");
     provide_dlss();
     window::run()
@@ -1352,6 +1527,14 @@ mod tests {
         .unwrap();
         assert!(matches!(warm, CacheHealth::Warm(_)));
         assert!(!warm.needs_shaders() && !warm.needs_warm());
+
+        // S1.3b (2026-12-06): the driver's cache lost, every pipeline to make.
+        let lost = parse_cache_status(
+            "CACHE_STATUS shaders_fresh=1 shaders_any=1 shaders_count=15000 used_total=2100 used_missing=2100 known_total=84000 known_missing=84000 fp=abc driver_cache_lost=1",
+        )
+        .unwrap();
+        assert!(matches!(lost, CacheHealth::NeedsWork(c) if c.driver_cache_lost && c.known_missing == 84_000));
+        assert!(lost.needs_warm());
 
         let p = parse_progress("PROGRESS shaders 18 42 14200 12", Job::Shaders, 1, 2).unwrap();
         assert_eq!((p.step, p.steps, p.done, p.total), (1, 2, 18, 42));

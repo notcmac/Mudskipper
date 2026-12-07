@@ -61,7 +61,21 @@ type This = *const Object;
 // shortcut: HDR output is not done (see the presentation items in
 // `TODO.md`); report enabled, with the host display's luminance, once the
 // swap chain can present HDR.
-extern "system" fn try_enable_hdr(_: This, preference: u32, _info: *mut c_void) -> u32 {
+/// 1: on (HDR10, with `MUD_HDR=1` (off by default since the 2026-12-06
+/// evening merge, plan rule 1) and the Windows display in HDR mode;
+/// the display's luminance written for the title), 2: off (SDR).
+extern "system" fn try_enable_hdr(_: This, preference: u32, info: *mut c_void) -> u32 {
+    #[cfg(windows)]
+    if let Some(luminance) = mudskipper_gpu::hdr::display_info() {
+        if !info.is_null() {
+            // SAFETY: the title's XDisplayHdrModeInfo: minimum, maximum and
+            // full-frame tone-map luminance, three f32s.
+            unsafe { info.cast::<[f32; 3]>().write_unaligned(luminance) };
+        }
+        tracing::info!(preference, ?luminance, "HDR mode: on (HDR10, MUD_HDR)");
+        return 1;
+    }
+    let _ = info;
     tracing::info!(preference, "HDR mode: disabled (SDR presentation)");
     2
 }
@@ -178,10 +192,10 @@ mod tests {
     #[test]
     fn sdr_and_display_deferrals() {
         type Hdr = extern "system" fn(This, u32, *mut c_void) -> u32;
-        assert_eq!(
-            method::<Hdr>(&HDR_OBJECT, 0x20)(&HDR_OBJECT, 0, std::ptr::null_mut()),
-            2
-        );
+        // HDR10 where the Windows display is in HDR mode (MUD_HDR, on by
+        // default), SDR otherwise.
+        let want = if mudskipper_gpu::hdr::display_info().is_some() { 1 } else { 2 };
+        assert_eq!(method::<Hdr>(&HDR_OBJECT, 0x20)(&HDR_OBJECT, 0, std::ptr::null_mut()), want);
         type Acquire = extern "system" fn(This, *mut *mut c_void) -> HRESULT;
         type Close = extern "system" fn(This, *mut c_void);
         let mut handle = std::ptr::null_mut();

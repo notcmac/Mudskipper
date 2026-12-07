@@ -484,6 +484,13 @@ pub(crate) fn end(list: &crate::host::HostList, heap: This, kind: u32, index: u3
 /// queries open there: they note it. `what` describes the host pipeline
 /// and targets it drew with (diagnostics).
 pub(crate) fn drawn(list: &crate::host::HostList, ran: bool, what: impl FnOnce() -> String) {
+    // No query open on the list: nothing to note, and no lock taken for
+    // every draw. Ported 2026-12-07 from larp upstream #1200 (by way of
+    // dingus-schmingus f45d601, GPL-3.0-or-later); the same result as the
+    // lock's empty list below.
+    if !list.queries().open() {
+        return;
+    }
     let mut q = list.queries().state();
     if q.open.is_empty() {
         return;

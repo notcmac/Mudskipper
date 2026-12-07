@@ -2532,6 +2532,11 @@ pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
         return 0;
     }
     let start = at as usize;
+    // The pager's arena (`MUD_PAGER`): its own record of what is committed,
+    // with no question to the kernel. Without the switch, one load.
+    if let Some(there) = crate::arena::committed_bytes(start, len) {
+        return there;
+    }
     // Streamed textures lie in views of physical pages, of which the runtime
     // knows which are there: one look, where the host was asked for every
     // 64 KiB of the texture (and once more for each that is not there).

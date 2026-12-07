@@ -213,16 +213,16 @@ frame's last submission lands, so every pair says the card took ~0 ms (`MUD_GPU_
 can fake a value). Since the render scale above is fixed, no dynamic resolution reads them;
 the reader was not found yet.
 
-## C. The settings the console build fixes (`settings.xml` and hidden enums)
+## C. The settings the console build fixes (the settings file and hidden enums)
 
-The title's settings (`Z:\settings\settings.xml`, `rage__fwSystemSettingsCollection`) are parsed
+The title's settings (its settings file in its storage, one settings collection object) are parsed
 with the engine's parser metadata kept in `.data` (`+0x6c36000..+0x6c39300`): per structure a header
 (name hash, size, `80 0d`, then u32 member offsets), a member count and a u16 table of record
 offsets, and records of 0x2c bytes (simple members: hash, type 0 bool / 5-6 int / 7 float, the
 default as a double at +0xc) or 0x37 bytes (type 0x0e, enums). Member names are joaat hashes
 (case kept); names of enum members were recovered by trying `<word><Word>Quality` hashes.
 
-**Enums are not written to settings.xml** (the build has no names for them), so the XML cannot
+**Enums are not written to the settings file** (the build has no names for them), so the XML cannot
 change them: they keep what the object had before loading. The non-enum members in the XML are
 read back and applied.
 
@@ -297,7 +297,7 @@ size of `+0x5ed7bd0`: `localShadowQuality` 0 -> 384, 1 and 2 -> 512, 3 -> 1024 (
   settings apply **live**: targets are remade when they change, not only at boot.
 - Everything that reads settings at run time asks `GetCurrentSystemSettings` (`+0x504c1c0`, through
   the thunk `+0x504c1b0`; 79 calling functions).
-- `settings.xml` is read into the same object at start; its non-enum members (`lodScale`,
+- The settings file is read into the same object at start; its non-enum members (`lodScale`,
   `grassLod`, `ssroSampleCount`, `waterReflectionResX/Y`, `rtDynamicShadows`, `motionBlur`...) are
   applied, so editing the file (with the title closed) changes them. The enum members never
   appear in it (section C).
@@ -311,7 +311,7 @@ it returns, and the first 8 bytes of `+0x22434a0` (`push rsi/rdi/rbp/rbx ; sub r
 jump to code that stores them into `rcx`, runs those instructions and jumps back. The thunk, the
 getter's first 29 bytes and the apply function's first 21 bytes are compared first; another build
 is left alone ("quality: not patched"). Because only enums are stored, nothing is written back to
-`settings.xml`. Tests: parsing, the stubs' encoding, the layout's displacements (the getter's
+the settings file. Tests: parsing, the stubs' encoding, the layout's displacements (the getter's
 global `+0xaad3ce0`, its virtual function `+0x5073a10`), and a run on a fake image (getter and
 apply see the levels; a second apply is refused as "differs").
 
@@ -350,9 +350,9 @@ changes nothing visible for the same reason.
    shadows 1.6). With no hits they end early, but they still run over the screen. Next step: a
    timing run (`MUD_GPU_TIMING=1`, builder off) to see what they cost now; if it is several
    ms, the cheapest same-picture cut is in our layer (skip those dispatches when the builder is off
-   and write what a miss writes), not in the title. `rtDynamicShadows` (settings.xml) only gates
+   and write what a miss writes), not in the title. `rtDynamicShadows` (the settings file) only gates
    the dynamic shadow rays and may bring back raster shadows instead: an experiment, not a fix.
-2. **settings.xml members that cost card time** (picture changes, for the user to judge):
+2. **Settings-file members that cost card time** (picture changes, for the user to judge):
    `ssroSampleCount` 2, `waterReflectionResX/Y` 512x256, `volumetricsRaymarchResolutionUnclamped`
    false (already the cheap one), `motionBlur`, `lensFlaresScreenResDivExponent` 2.
 
@@ -360,7 +360,7 @@ changes nothing visible for the same reason.
 
 | # | Candidate | Where | State |
 |---|---|---|---|
-| 1 | Settings enums out of reach of settings.xml | `+0x504c1b0`, `+0x22434a0` | **Implemented**, `MUD_TITLE_QUALITY` (tool, off) |
+| 1 | Settings enums out of reach of the settings file | `+0x504c1b0`, `+0x22434a0` | **Implemented**, `MUD_TITLE_QUALITY` (tool, off) |
 | 2 | Live settings levels in the log | `[[+0xaad3ce0]+8]+0xc98` | **Implemented**, settings probe (on, read only) |
 | 3 | Trace passes with no structures to hit | layer side | Candidate: measure first (H1) |
 | 4 | scalingMode post-upscale scale | `+0x1de4030`, `+0x1edb000` | Picture change: not pursued (F) |

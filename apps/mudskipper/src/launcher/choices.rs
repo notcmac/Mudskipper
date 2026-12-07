@@ -31,6 +31,14 @@ const BASE: Set = &[
     ("MUD_AMBIENT", "1.0"),
     ("MUD_AMBIENT_FLOOR", "0.2"),
     ("MUD_TABLE_TEMPLATES", "0"),
+    // Faster shader math on every PC (GPU busy 29.66 -> 28.20 ms on an
+    // RX 7900 XTX) and streamed textures kept decoded across runs (the second
+    // start found 98 % of them; up to 32 GB on disk, `MUD_DSTORAGE_STORE_GB`):
+    // Mudskipper(1)'s, out from the 2026-12-06 evening merge (plan rule 1),
+    // back by the user's word, 2026-12-07: keep the previous build's switch settings on both engines. `=0` in the box turns either off.
+    ("MUD_LEGACY_MUL", "data"),
+    ("MUD_DSTORAGE_STORE", "1"),
+
     ("MUD_FRAME_INTERVAL_MS", "33.333"),
 ];
 const SAFE: Set = &[("MUD_UNDER_WIDE", "0"), ("MUD_LAND_ECHO", "0")];
@@ -53,7 +61,10 @@ const FAST: Set = &[
     ("MUD_WIDE_SPIN", "200"),
     // 16 translator threads (were 12; 2026-11-30 on an i9-14900KF the user
     // chose 16: GPU busy 94 -> 100%, though as many lists came late).
-    ("MUD_THIN_THREADS", "16"),
+    // Mudskipper(1)'s `auto`: half the logical processors, 4 to 16 (the same
+    // 16 on a 32-thread CPU). At 16 from the 2026-12-06 evening merge, `auto`
+    // again by the user's word, 2026-12-07: keep the previous build's switch settings on both engines.
+    ("MUD_THIN_THREADS", "auto"),
     ("MUD_PLACED_ORDER", "1"),
     ("MUD_GPU_ONLY", "1"),
     ("MUD_ASYNC_ALIAS", "1"),
@@ -81,13 +92,47 @@ const FAST: Set = &[
     // in a sawtooth without). The box's `MUD_MESH_REAL_COUNTS=0` turns it
     // off.
     ("MUD_MESH_REAL_COUNTS", "1"),
+    // Mudskipper(1)'s four, out from the 2026-12-06 evening merge (plan rule
+    // 1), back by the user's word, 2026-12-07: keep the previous build's switch settings on both engines. Each measured on an RX 7900 XTX; `=0` in the box
+    // turns one off:
+    // - `MUD_TABLE_FILL=1` (needs `MUD_PORT_DESCRIPTORS` above) and
+    //   `MUD_READBACK_EVENTS=1`: 34.0 against 32.9 fps, 1% low 22.9 against
+    //   20.1, 2 hitches a minute against 9, the submitting thread 1.8 ms
+    //   lighter; readback events alone 33.5 fps, 1% low 21.0, 2.0 ms
+    //   lighter; no picture change in either;
+    // - `MUD_FILL_CLOSE=1` (live in F1): against the mean of three runs with
+    //   the two above, 35.0 against 33.7 fps, 1% low 25.3 against 22.2, the
+    //   submitting thread 19.7 against 23.9 ms, half the hitches;
+    // - `MUD_RECORD_THREADS=auto` (eight of the game's recording threads from
+    //   20 logical processors on, with an i9-14900KF): 35.4 against 33.7 fps,
+    //   1% low 24.8 against 22.2, the submitting thread 18.1 against 23.9 ms.
+    ("MUD_TABLE_FILL", "1"),
+    ("MUD_READBACK_EVENTS", "1"),
+    ("MUD_FILL_CLOSE", "1"),
+    ("MUD_RECORD_THREADS", "auto"),
 ];
-/// Faster shader math, and buffers' copies in the card's memory from 256 KiB
-/// at most: a 24 GB card's 64 KiB stays (`mudskipper-gpu`'s `card_min_bytes`).
-const GPU_OPT: Set = &[
-    ("MUD_CARD_BUFFERS_MIN_KB_AT_MOST", "256"),
-    ("MUD_LEGACY_MUL", "data"),
-];
+/// What an NVIDIA RTX card leaves out of [`FAST`] (`MUD_NV_FAST`)
+/// ([`nv_fast`]): those [`Choices::settings`]'s test
+/// `an_nvidia_card_draws_whole_by_default` names as having made the twin's
+/// pictures shards (`mudskipper_gpu::maker::NVIDIA`; `MUD_MESH_REAL_COUNTS`
+/// alone shattered houses, trees, the player and the road).
+const NOT_ON_NVIDIA: [&str; 5] =
+    ["MUD_MESH_REAL_COUNTS", "MUD_PICKED_WRITES", "MUD_TITLE_RING_PAGES", "MUD_TITLE_SUBMIT_MERGE", "MUD_SEND_STAGE"];
+
+/// Whether an NVIDIA RTX card with the Fast choice gets [`FAST`] but
+/// [`NOT_ON_NVIDIA`] (`MUD_NV_FAST`, in the launcher's environment; on by
+/// default since 2026-12-06, `0`: none of it, as before). Measured 14-15 fps against 12-13 without
+/// (run nv-fastrest). Only for Mudskipper's own engine on the card
+/// (`MUD_NV_ENGINE=mudskipper`). Read once.
+fn nv_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MUD_NV_FAST").map_or(true, |v| !matches!(v.trim(), "0" | "off")))
+}
+
+/// Buffers' copies in the card's memory from 256 KiB at most: a 24 GB
+/// card's 64 KiB stays (`mudskipper-gpu`'s `card_min_bytes`). (The faster
+/// shader math is in [`BASE`] again, as in Mudskipper(1), by the user's word, 2026-12-07: keep the previous build's switch settings on both engines.)
+const GPU_OPT: Set = &[("MUD_CARD_BUFFERS_MIN_KB_AT_MOST", "256")];
 /// The title's threads on the slow cores where the processor has two kinds,
 /// its main, render and submission threads as it named them
 /// (`mudskipper-gpu`'s `cores::title_slow`).
@@ -115,6 +160,9 @@ const LOW_GRAPHICS: Set = &[("MUD_TITLE_QUALITY", "directionalShadowQuality=1,lo
 /// game+0x2219650 from +0x4fac413; its crash note: Game Physical
 /// 2276479040/2305818624), on an RX 7900 XTX and an RTX 5070 Ti alike
 /// (2026-12-06). F1 can still raise them; the same heap then limits them.
+/// (Mudskipper(1) had the three at 3 again, its copy of this line being the
+/// 2026-12-05 one from before that crash; put back at the 2026-12-06 evening
+/// merge, with `scripts/play.ps1`'s `-HighGraphics`.)
 const HIGH_GRAPHICS: Set = &[("MUD_TITLE_QUALITY", "directionalShadowQuality=2,localShadowQuality=2,hairQuality=3,mirrorQuality=3,tessellation=3,textureQuality=2,decalQuality=3,particleLightingQuality=3,waterLightingQuality=3,waterSimulationQuality=3")];
 /// The game's graphics presets: saved name, label, and its levels (the
 /// console's own: none set).
@@ -126,6 +174,22 @@ pub(super) const GRAPHICS: [(&str, &str, Set); 4] = [
 ];
 /// The preset that is the console's own levels ([`GRAPHICS`]).
 pub(super) const CONSOLE_GRAPHICS: usize = 2;
+/// Sharpening of the upscaled picture (`MUD_SHARPEN`, kept in the menu's
+/// file; the NVIDIA engine's `upscaler_sharpening`): the value, then its
+/// name. Off by default, as the game.
+pub(super) const SHARPEN: [(&str, &str); 11] = [
+    ("0", "Off"),
+    ("0.1", "0.1"),
+    ("0.2", "0.2"),
+    ("0.3", "0.3"),
+    ("0.4", "0.4"),
+    ("0.5", "0.5"),
+    ("0.6", "0.6"),
+    ("0.7", "0.7"),
+    ("0.8", "0.8"),
+    ("0.9", "0.9"),
+    ("1", "1"),
+];
 const FAST_SOFT: Set =
     &[("MUD_INDIRECT_BATCH_WIDE", "1"), ("MUD_CLAMP_SCAN", "1"), ("MUD_JOIN_SEND", "1")];
 /// The script's `-Cbv` and `-Memory`, which the launcher does not offer.
@@ -170,10 +234,18 @@ pub(super) struct Choices {
     pub target_fps: String,
     /// An index of [`OUTPUTS`]: the game's output size.
     pub output: usize,
+    /// An index of [`SHARPEN`]: the upscaled picture's sharpening, shared
+    /// with the in-game menu (F1 Graphics: Sharpening).
+    pub sharpen: usize,
     /// Milliseconds, as `MUD_FRAME_INTERVAL_MS` takes them.
     pub cap: String,
     pub series_s: bool,
     pub borderless: bool,
+    /// HDR10 where the Windows display is in HDR mode (`MUD_HDR`, kept in
+    /// the menu's file and shared with F1 Display: HDR; the NVIDIA engine's
+    /// `hdr`). Off by default since the 2026-12-06 evening merge (plan rule
+    /// 1, until its A/B on an AMD and an NVIDIA card; Mudskipper(1) had it on).
+    pub hdr: bool,
     pub ray_tracing: bool,
     /// An index of [`RT_LEVELS`]; on larp's cards the launcher's ray
     /// tracing choice ([`Choices::ray_tracing`] is whether it is above Off).
@@ -187,11 +259,18 @@ pub(super) struct Choices {
     /// changes nothing where all cores are of one kind).
     pub slow_cores: bool,
     /// The game's graphics levels: an index of [`GRAPHICS`] (the console's
-    /// own by default).
+    /// own by default; Mudskipper(1)'s medium for every PC is not taken
+    /// until its A/B, plan rule 1, 2026-12-06 evening).
     pub graphics: usize,
     pub log: bool,
     /// Shaders translated and used pipelines warmed before each start.
     pub prepare: bool,
+    /// Every pipeline still to be made compiled before each start without
+    /// asking: the plan's compile-before-play question (S2.2) answered
+    /// "Always do this" (Game & Tools: "Always compile pipelines before
+    /// playing"). Off by default: Play asks when many are to be made
+    /// (`super::compile`). Added 2026-12-06 evening, both engines.
+    pub compile_first: bool,
     /// `NAME=value` settings with `;` between them, over all others.
     pub extra: String,
 }
@@ -260,7 +339,7 @@ pub(super) const PROFILE_SCALES: [f64; 5] = [0.0, 2.0 / 3.0, 1.0 / 1.7, 0.5, 0.7
 pub(super) fn fsr_label(at: usize, output: usize) -> String {
     let (key, name) = PROFILES[at.min(PROFILES.len() - 1)];
     if key == "off" {
-        return name.to_owned();
+        return shown(name).to_owned();
     }
     let height = OUTPUTS
         .get(output)
@@ -269,7 +348,29 @@ pub(super) fn fsr_label(at: usize, output: usize) -> String {
         .unwrap_or(2160);
     let out = if height == 2160 { "4K".to_owned() } else { format!("{height}p") };
     let render = (f64::from(height) * PROFILE_SCALES[at.min(PROFILE_SCALES.len() - 1)]) as u32;
-    format!("{name} ({render}p to {out})")
+    mudskipper_core::i18n::format("launcher.profile.sizes", &[&shown(name), &render, &out])
+}
+
+/// A choice's name in the display language (`mudskipper_core::i18n`): the
+/// tables here hold the English names, which `launcher.txt` and the NVIDIA
+/// engine's settings never see; numbers and sizes stay as they are.
+pub(super) fn shown(name: &'static str) -> &'static str {
+    use mudskipper_core::i18n::text as t;
+    match name {
+        "Game's own upscaler" => t("launcher.profile.off"),
+        "FSR Quality" => t("launcher.profile.quality"),
+        "FSR Balanced" => t("launcher.profile.balanced"),
+        "FSR Performance" => t("launcher.profile.performance"),
+        "FSR Ultra Quality" => t("launcher.profile.ultra_quality"),
+        "Low" => t("launcher.graphics.low"),
+        "Medium" => t("launcher.graphics.medium"),
+        "Console (Series X)" => t("launcher.graphics.console"),
+        "High" => t("launcher.graphics.high"),
+        "Off" => t("launcher.value.off"),
+        "Game default" => t("launcher.output.default"),
+        "Uncapped" => t("launcher.cap.uncapped"),
+        other => other,
+    }
 }
 /// Output sizes (`MUD_OUTPUT`; the first: the game's own, 4K on a
 /// Series X).
@@ -279,6 +380,47 @@ pub(super) fn fsr_label(at: usize, output: usize) -> String {
 /// profiles so like low medium high"). Larp sets the game's own ray tracing
 /// settings by them (`larp::rt_settings`); Mudskipper (an AMD card) has
 /// ray tracing on or off, any level above Off being on, as before.
+/// A card-memory tier's standard preset (2026-12-07, plan S3.1 / UI-11):
+/// its name and the output, game graphics, upscaling and ray tracing level
+/// it sets ([`OUTPUTS`], [`GRAPHICS`], [`PROFILES`], [`RT_LEVELS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Tier {
+    pub name: &'static str,
+    pub output: usize,
+    pub graphics: usize,
+    pub fsr: usize,
+    pub rt_level: usize,
+}
+
+/// The tiers by the card's memory: each for cards under its MB (the last
+/// for any larger). 1080p, 1440p and 4K outputs; Low, Medium and the
+/// console's graphics; ray tracing from 12 GB up, as `memory::plan` finds
+/// room for it at those outputs.
+pub(super) const TIERS: [(u64, Tier); 6] = [
+    (7 * 1024, Tier { name: "T6", output: 1, graphics: 0, fsr: 3, rt_level: 0 }),
+    (9 * 1024, Tier { name: "T8", output: 1, graphics: 1, fsr: 1, rt_level: 0 }),
+    (11 * 1024, Tier { name: "T10", output: 2, graphics: 1, fsr: 2, rt_level: 0 }),
+    (14 * 1024, Tier { name: "T12", output: 2, graphics: 1, fsr: 1, rt_level: 1 }),
+    (18 * 1024, Tier { name: "T16", output: 3, graphics: 2, fsr: 3, rt_level: 2 }),
+    (u64::MAX, Tier { name: "T20", output: 3, graphics: 2, fsr: 2, rt_level: 3 }),
+];
+
+/// The tier of a card of `card_mb`.
+pub(super) fn tier_preset(card_mb: u64) -> Tier {
+    TIERS.iter().find(|(below, _)| card_mb < *below).map_or(TIERS[TIERS.len() - 1].1, |(_, t)| *t)
+}
+
+impl Tier {
+    /// `c` set to the tier's preset; the rest of `c` stays.
+    pub(super) fn apply(&self, c: &mut Choices) {
+        c.output = self.output;
+        c.graphics = self.graphics;
+        c.fsr = self.fsr;
+        c.rt_level = self.rt_level;
+        c.ray_tracing = self.rt_level > 0;
+    }
+}
+
 pub(super) const RT_LEVELS: [(&str, &str); 4] = [("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
 
 pub(super) const OUTPUTS: [(&str, &str); 4] = [
@@ -306,7 +448,11 @@ impl Default for Choices {
             exe: String::new(),
             // FSR Balanced with frame generation from the game's motion
             // vectors and the console's own graphics levels: the user's
-            // choice as the defaults, 2026-12-04.
+            // choice as the defaults, 2026-12-04. Uncapped, the game's
+            // graphics at medium and HDR on, as Mudskipper(1) made them for
+            // every PC: the 30 fps cap, the console's levels and HDR off from
+            // the 2026-12-06 evening merge (plan rule 1) are undone by
+            // the user's word, 2026-12-07: keep the previous build's switch settings on both engines.
             fsr: 2,
             fsr4: true,
             dlss: false,
@@ -316,9 +462,11 @@ impl Default for Choices {
             framegen_times: 2,
             target_fps: String::new(),
             output: 0,
-            cap: CAPS[0].0.into(),
+            sharpen: 0,
+            cap: CAPS[3].0.into(),
             series_s: false,
             borderless: false,
+            hdr: true,
             ray_tracing: false,
             rt_level: 0,
             fast: true,
@@ -326,9 +474,10 @@ impl Default for Choices {
             soft: true,
             gpu_opt: false,
             slow_cores: true,
-            graphics: CONSOLE_GRAPHICS,
+            graphics: 1,
             log: true,
             prepare: false,
+            compile_first: false,
             extra: String::new(),
         }
     }
@@ -354,11 +503,14 @@ impl Choices {
     /// card, that PC's own choices ([`Choices::tuned`], measured on an RX
     /// 7900 XTX alone; an NVIDIA card of 20 GB or more gets them too, as the
     /// user asked on 2026-12-05); with a `small` card (10 GB or less),
-    /// [`Choices::small_card`]; else [`Choices::default`].
+    /// [`Choices::small_card`]; else [`Choices::default`]. (Mudskipper(1)
+    /// gave the tuned choices to any maker's card; back to AMD and NVIDIA RTX
+    /// since the 2026-12-06 evening merge, plan rule 1.)
     ///
     /// The upscaler follows the card's maker ([`Choices::for_maker`]).
     pub(super) fn for_pc(like: bool, small: bool, maker: Maker) -> Choices {
-        let c = if like && matches!(maker, Maker::Amd | Maker::NvidiaRtx) {
+        // Any maker's card, as in Mudskipper(1) (the user's word, 2026-12-07: keep the previous build's switch settings on both engines).
+        let c = if like {
             Choices::tuned()
         } else if small {
             Choices::small_card()
@@ -444,26 +596,28 @@ const SMALL_CARD: Set = &[
     ("MUD_PIPELINE_WORKERS", "4"),
 ];
 
-/// Whether this PC is like the one Mudskipper is tuned on (a card of 20 GB
-/// or more, AMD or NVIDIA, and 48 GB of RAM or more:
-/// `mudskipper_gpu::pc_like_the_tuned_one`); never in the tests, which read
-/// against the plain defaults.
-fn like_the_tuned_pc() -> bool {
-    static LIKE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !cfg!(test) && *LIKE.get_or_init(mudskipper_hle::pc_like_the_tuned_one)
+/// Whether this PC's card has 20 GB or more, whatever its RAM
+/// (`mudskipper_gpu::pc_card_is_full`; until 2026-12-06 it also took 48 GB
+/// of RAM, which has nothing to do with the card's room); never in the
+/// tests, which read against the plain defaults.
+fn full_card() -> bool {
+    static FULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !cfg!(test) && *FULL.get_or_init(mudskipper_hle::pc_card_is_full)
 }
 
-/// What a PC like the tuned one runs with besides its choices
-/// ([`like_the_tuned_pc`]): the title's memory outside buffers (the
-/// windows) placed on the card up to 85 % of its budget, not 80 (the user's
-/// word, 2026-12-05). At 80 runs at 1080p and 1440p render left 1.1 to 2.2
-/// GB of windows in the PC's memory, read across the bus by every draw, with
-/// no texture turned away for want of room (recordings 17:09, 17:12).
-/// Smaller cards keep 80. Settings named in Extra win.
+/// What a card of 20 GB or more runs with besides its choices
+/// ([`full_card`]): the title's memory outside buffers (the windows)
+/// placed on the card up to 85 % of its budget, not 80 (the user's word,
+/// 2026-12-05). At 80 runs at 1080p and 1440p render left 1.1 to 2.2 GB of
+/// windows in the PC's memory, read across the bus by every draw, with no
+/// texture turned away for want of room (recordings 17:09, 17:12). Smaller
+/// cards keep 80. Settings named in Extra win.
 const LIKE_THE_TUNED_PC: Set = &[("MUD_WINDOWS_ROOM_PERCENT", "85")];
 
 /// The game's levels `quality` with its textures at the console's own 2 where
-/// the medium preset has 1, for a PC like the tuned one: the game's texture
+/// the medium preset has 1, on any card but a small one (until 2026-12-06 a
+/// PC like the tuned one alone, when the others started at the console's own
+/// levels, textures 2 included): the game's texture
 /// level sets its streaming mip bias, and at 1 its surfaces read as blurred on
 /// a card with gigabytes to spare (the user, 2026-12-05). A level more takes
 /// more of the card's memory, little of its time. Low and High stand as they
@@ -508,6 +662,7 @@ impl Choices {
         c.extra = own.get("extra").cloned().unwrap_or_default();
         c.framegen_times = match own.get("framegen_times").map(String::as_str) {
             Some("3") => 3,
+            Some("4") => 4,
             _ => 2,
         };
         c.target_fps = own.get("target_fps").cloned().unwrap_or_default();
@@ -529,12 +684,19 @@ impl Choices {
         };
         c.log = on("log", c.log);
         c.prepare = on("prepare", c.prepare);
+        // The compile-before-play question's "Always do this" (2026-12-06).
+        c.compile_first = on("compile_first", c.compile_first);
         c.dlss = on("dlss", c.dlss);
         if let Some(profile) = menu.get("fsr_profile") {
             c.fsr = PROFILES.iter().position(|(k, _)| k == profile).unwrap_or(0);
         }
         c.fsr4 = menu.get("fsr_version").map_or(c.fsr4, |v| v == "4");
         c.framegen = menu.get("fsr_framegen").map_or(c.framegen, |v| v == "1");
+        // (The menu keeps any number from 0 to 1: the nearest tenth.)
+        if let Some(v) = menu.get("MUD_SHARPEN").and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()) {
+            c.sharpen = ((v.clamp(0.0, 1.0) * 10.0).round() as usize).min(SHARPEN.len() - 1);
+        }
+        c.hdr = menu.get("MUD_HDR").map_or(c.hdr, |v| v.trim() != "0");
         if let Some(cap) = menu.get("frame_interval_ms").filter(|v| v.parse::<f64>().is_ok()) {
             c.cap = cap.clone();
         }
@@ -570,7 +732,7 @@ impl Choices {
         let bit = |b: bool| if b { "1" } else { "0" };
         let all = [
             ("exe", self.exe.as_str()),
-            ("framegen_times", if self.framegen_times >= 3 { "3" } else { "2" }),
+            ("framegen_times", match self.framegen_times { 4.. => "4", 3 => "3", _ => "2" }),
             ("target_fps", self.target_fps.as_str()),
             ("output", OUTPUTS[self.output.min(OUTPUTS.len() - 1)].0),
             ("series_s", bit(self.series_s)),
@@ -584,6 +746,8 @@ impl Choices {
             ("graphics", GRAPHICS[self.graphics.min(GRAPHICS.len() - 1)].0),
             ("log", bit(self.log)),
             ("prepare", bit(self.prepare)),
+            // The compile-before-play question's "Always do this" (2026-12-06).
+            ("compile_first", bit(self.compile_first)),
             ("dlss", bit(self.dlss)),
             // The frame cap larp plays with (every card but AMD's), its own:
             // read back in place of the AMD engine's menu file (2026-12-06).
@@ -600,6 +764,8 @@ impl Choices {
         let mut text = with_line(old, "fsr_profile", PROFILES[self.fsr].0);
         text = with_line(&text, "fsr_version", if self.fsr4 { "4" } else { "3" });
         text = with_line(&text, "fsr_framegen", if self.framegen { "1" } else { "0" });
+        text = with_line(&text, "MUD_SHARPEN", SHARPEN[self.sharpen.min(SHARPEN.len() - 1)].0);
+        text = with_line(&text, "MUD_HDR", if self.hdr { "1" } else { "0" });
         with_line(&text, "frame_interval_ms", &self.cap)
     }
 
@@ -610,8 +776,13 @@ impl Choices {
 
     /// The settings of a run (as `play.ps1` sets them for the same choices).
     pub(super) fn settings(&self, diagnostics: bool) -> BTreeMap<String, String> {
+        self.settings_with(diagnostics, nv_fast())
+    }
+
+    /// [`Choices::settings`] with `MUD_NV_FAST` as `nv_fast` ([`nv_fast`]).
+    fn settings_with(&self, diagnostics: bool, nv_fast: bool) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
-        let mut put = |set: Set| out.extend(set.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
+        let mut put = |set: &[(&str, &str)]| out.extend(set.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
         put(BASE);
         // (The safe mode of play.ps1 is all three of these off.)
         put(if self.safe() { SAFE } else { NOT_SAFE });
@@ -626,6 +797,8 @@ impl Choices {
             if self.soft {
                 put(FAST_SOFT);
             }
+        } else if nv_fast && self.fast && self.maker == Maker::NvidiaRtx {
+            put(&FAST.iter().copied().filter(|(k, _)| !NOT_ON_NVIDIA.contains(k)).collect::<Vec<_>>());
         }
         if self.stream {
             put(STREAM);
@@ -664,13 +837,13 @@ impl Choices {
             set("MUD_FSR_FRAMEGEN", "0");
         }
         let framegen = self.framegen && fsr_on;
-        let times = if self.framegen_times >= 3 { 3 } else { 2 };
+        let times = u32::from(self.framegen_times.clamp(2, 4));
         if framegen {
             set("MUD_FRAMEGEN_VECTORS", "1");
-            set("MUD_FRAMEGEN_TIMES", if times == 3 { "3" } else { "2" });
+            set("MUD_FRAMEGEN_TIMES", &times.to_string());
         }
         // With frame generation, a target frame rate holds the game at a
-        // half or a third of it; otherwise the frame cap.
+        // half, a third or a quarter of it; otherwise the frame cap.
         let interval = share_rate_ms(&self.target_fps, times).filter(|_| framegen).unwrap_or_else(|| self.cap.clone());
         set("MUD_FRAME_INTERVAL_MS", &interval);
         if let Some(&(size, _)) = OUTPUTS.get(self.output_in_effect()).filter(|o| !o.0.is_empty()) {
@@ -682,11 +855,11 @@ impl Choices {
         if self.maker == Maker::NvidiaRtx {
             out.extend(nvidia_card().iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
         }
-        if like_the_tuned_pc() {
+        if full_card() {
             out.extend(LIKE_THE_TUNED_PC.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
-            if let Some(quality) = out.get_mut("MUD_TITLE_QUALITY") {
-                *quality = console_textures(quality);
-            }
+        }
+        if !small_card() && let Some(quality) = out.get_mut("MUD_TITLE_QUALITY") {
+            *quality = console_textures(quality);
         }
         if small_card() {
             out.extend(SMALL_CARD.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
@@ -796,6 +969,21 @@ pub(super) fn extra(text: &str) -> BTreeMap<String, String> {
 mod tests {
     use super::*;
 
+    /// Each card size gets its tier (2026-12-07, plan S3.1 / UI-11).
+    #[test]
+    fn cards_get_their_memory_tier() {
+        assert_eq!(tier_preset(6 * 1024).name, "T6");
+        assert_eq!(tier_preset(8188).name, "T8");
+        assert_eq!(tier_preset(12 * 1024 - 1).name, "T12");
+        assert_eq!(tier_preset(16 * 1024 - 8).name, "T16");
+        assert_eq!(tier_preset(24 * 1024).name, "T20");
+        let mut c = Choices::default();
+        tier_preset(8188).apply(&mut c);
+        assert!(!c.ray_tracing && c.output == 1);
+        tier_preset(24 * 1024).apply(&mut c);
+        assert!(c.ray_tracing && c.rt_level == 3 && c.output == 3);
+    }
+
     /// Every `MUD_NAME = 'value'` of play.ps1's code.
     fn script() -> std::collections::BTreeSet<(String, String)> {
         let text = include_str!("../../../../scripts/play.ps1");
@@ -828,6 +1016,9 @@ mod tests {
         let three = Choices { framegen_times: 3, ..c.clone() };
         assert_eq!(three.settings(false)["MUD_FRAMEGEN_TIMES"], "3");
         assert_eq!(Choices::read(&three.own(), &three.menu("")).framegen_times, 3);
+        let four = Choices { framegen_times: 4, ..c.clone() };
+        assert_eq!(four.settings(false)["MUD_FRAMEGEN_TIMES"], "4");
+        assert_eq!(Choices::read(&four.own(), &four.menu("")).framegen_times, 4);
         // Files from before: the methods' keys are let go.
         let old = Choices::read("framegen_motion=1\nframegen_3=1\n", "");
         assert_eq!(old, Choices::default());
@@ -850,11 +1041,11 @@ mod tests {
         assert_eq!(three["MUD_FRAME_INTERVAL_MS"], "33.333");
         // Without frame generation: the frame cap; the output stays.
         let off = Choices { framegen: false, ..c.clone() }.settings(false);
-        assert_eq!(off["MUD_FRAME_INTERVAL_MS"], CAPS[0].0);
+        assert_eq!(off["MUD_FRAME_INTERVAL_MS"], c.cap);
         assert_eq!(off["MUD_OUTPUT"], "2560x1440");
         // Not a rate: the cap. The game's own output: nothing set.
         let bad = Choices { target_fps: "fast".into(), output: 0, ..c.clone() }.settings(false);
-        assert_eq!(bad["MUD_FRAME_INTERVAL_MS"], CAPS[0].0);
+        assert_eq!(bad["MUD_FRAME_INTERVAL_MS"], c.cap);
         assert!(!bad.contains_key("MUD_OUTPUT"));
         assert_eq!(share_rate_ms("120 fps", 2).as_deref(), Some("16.667"));
         assert_eq!(share_rate_ms("5", 2), None);
@@ -937,7 +1128,8 @@ mod tests {
     /// other get exactly what they got before there were any.
     #[test]
     fn only_an_nvidia_card_gets_its_makers_settings() {
-        let s = |maker| Choices::default().for_maker(maker).settings(false);
+        // With `MUD_NV_FAST=0` (its own test has it on).
+        let s = |maker| Choices::default().for_maker(maker).settings_with(false, false);
         let (amd, rtx, other) = (s(Maker::Amd), s(Maker::NvidiaRtx), s(Maker::Other));
         assert!(!nvidia_card().is_empty());
         for &(name, value) in nvidia_card() {
@@ -1018,6 +1210,48 @@ mod tests {
         assert_eq!(Choices::default().for_maker(Maker::Amd).settings(true)[DRED], "faults");
     }
 
+    /// `MUD_NV_FAST` (on by default): an NVIDIA RTX card with Fast chosen gets
+    /// the Fast settings but those that made the twin's pictures shards, the
+    /// card's own over them; `0`, every maker's settings as before.
+    #[test]
+    fn nv_fast_gives_an_nvidia_card_the_fast_set_but_what_shatters() {
+        let c = Choices::default();
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            for diagnostics in [false, true] {
+                let m = c.clone().for_maker(maker);
+                assert_eq!(m.settings_with(diagnostics, true), m.settings(diagnostics));
+                // An AMD card and any other: the same with it on.
+                if maker != Maker::NvidiaRtx {
+                    assert_eq!(m.settings_with(diagnostics, true), m.settings_with(diagnostics, false));
+                }
+            }
+        }
+        let rtx = c.clone().for_maker(Maker::NvidiaRtx);
+        let (off, on) = (rtx.settings_with(false, false), rtx.settings_with(false, true));
+        let card = |k: &str| nvidia_card().iter().find(|(n, _)| *n == k).map(|&(_, v)| v);
+        for &(name, value) in FAST {
+            if NOT_ON_NVIDIA.contains(&name) {
+                assert!(!on.contains_key(name), "{name}");
+            } else {
+                assert_eq!(on[name], card(name).unwrap_or(value), "{name}");
+            }
+        }
+        assert!(FAST_SOFT.iter().all(|(k, _)| !on.contains_key(*k)));
+        // The twin and its settings stand.
+        for &(name, value) in nvidia_card() {
+            assert_eq!(on[name], value, "{name}");
+        }
+        // Nothing else differs.
+        let fast = |k: &str| FAST.iter().any(|(n, _)| *n == k);
+        let rest = |m: &BTreeMap<String, String>| -> Vec<(String, String)> {
+            m.iter().filter(|(k, _)| !fast(k)).map(|(k, v)| (k.clone(), v.clone())).collect()
+        };
+        assert_eq!(rest(&on), rest(&off));
+        // Without the Fast choice: none of it.
+        let slow = Choices { fast: false, ..c }.for_maker(Maker::NvidiaRtx);
+        assert_eq!(slow.settings_with(false, true), slow.settings_with(false, false));
+    }
+
     #[test]
     fn an_nvidia_cards_own_output_is_the_screens() {
         // The game's own output on a smaller screen: the mode at or under it.
@@ -1056,15 +1290,14 @@ mod tests {
         assert_eq!(console_textures(HIGH_GRAPHICS[0].1), HIGH_GRAPHICS[0].1);
     }
 
+    // Mudskipper(1)'s test again (the user's word, 2026-12-07: keep the previous build's switch settings on both engines).
     #[test]
-    fn amd_and_nvidia_rtx_cards_get_the_tuned_pcs_choices() {
+    fn every_makers_card_gets_the_tuned_pcs_choices() {
         let s = |c: Choices| c.settings(false);
-        // Like the tuned PC (20 GB+, 48 GB+ of RAM), AMD or NVIDIA RTX: its choices.
-        for maker in [Maker::Amd, Maker::NvidiaRtx] {
+        // Like the tuned PC (20 GB+, 48 GB+ of RAM), whoever made the card: its choices.
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
             assert_eq!(s(Choices::for_pc(true, false, maker)), s(Choices::tuned().for_maker(maker)));
         }
-        // As large, any other maker's card: the plain defaults.
-        assert_eq!(s(Choices::for_pc(true, false, Maker::Other)), s(Choices::default().for_maker(Maker::Other)));
         // Small cards keep theirs, whoever made them.
         for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
             assert_eq!(s(Choices::for_pc(false, true, maker)), s(Choices::small_card().for_maker(maker)));
@@ -1085,9 +1318,11 @@ mod tests {
             framegen_times: 3,
             target_fps: "72".into(),
             output: 3,
+            sharpen: 3,
             cap: "16.667".into(),
             series_s: true,
             borderless: true,
+            hdr: false,
             ray_tracing: true,
             rt_level: 3,
             fast: false,
@@ -1098,6 +1333,7 @@ mod tests {
             graphics: 3,
             log: false,
             prepare: true,
+            compile_first: true,
             extra: "MUD_A=1; MUD_B=2=3".into(),
         };
         let menu = c.menu("cheats=1\nfsr_profile=quality\n");
@@ -1121,7 +1357,16 @@ mod tests {
         assert_eq!(s["MUD_JOIN_SEND"], "1");
         assert_eq!(s["MUD_CARD_BUFFERS_MIN_MB"], "1");
         assert!(!s.contains_key("MUD_CARD_BUFFERS_MIN_KB"));
-        assert!(!s.contains_key("MUD_LEGACY_MUL"));
+        // Mudskipper(1)'s defaults again (the user's word, 2026-12-07: keep the previous build's switch settings on both engines): faster shader math and the
+        // decoded-texture store on every run, the Fast choice's four, and
+        // `auto` translator threads.
+        assert_eq!(s["MUD_LEGACY_MUL"], "data");
+        assert_eq!(s["MUD_DSTORAGE_STORE"], "1");
+        for name in ["MUD_TABLE_FILL", "MUD_READBACK_EVENTS", "MUD_FILL_CLOSE"] {
+            assert_eq!(s[name], "1", "{name}");
+        }
+        assert_eq!(s["MUD_RECORD_THREADS"], "auto");
+        assert_eq!(s["MUD_THIN_THREADS"], "auto");
         // The barriers joined come with the fast renderer.
         assert_eq!(s["MUD_TARGET_BARRIERS"], "1");
         assert_eq!(s["MUD_JOIN_BARRIERS_MORE"], "1");
@@ -1151,8 +1396,13 @@ mod tests {
         assert_eq!(intel.settings(false)["MUD_TITLE_SLOW_CORES"], "2");
         // The upload queue off with the fast renderer.
         assert_eq!(s["MUD_UP_QUEUE"], "0");
-        // The game's own levels by default; medium: levels the loader takes.
-        assert!(!s.contains_key("MUD_TITLE_QUALITY"));
+        // Medium by default, uncapped and HDR on, as in Mudskipper(1) (the user's word, 2026-12-07: keep the previous build's switch settings on both engines).
+        let d = Choices::default().settings(false);
+        assert!(d.contains_key("MUD_TITLE_QUALITY"));
+        assert_eq!(Choices::default().cap, UNCAPPED);
+        assert!(Choices::default().hdr);
+        let console = Choices { graphics: CONSOLE_GRAPHICS, ..Choices::default() }.settings(false);
+        assert!(!console.contains_key("MUD_TITLE_QUALITY"));
         let medium = Choices { graphics: 1, ..Choices::default() }.settings(false);
         let medium = mudskipper_loader::title_quality::parse(&medium["MUD_TITLE_QUALITY"]).expect("levels the loader takes");
         assert_eq!(medium.len(), 12);
@@ -1166,7 +1416,7 @@ mod tests {
         assert_eq!(Choices::read("medium_graphics=0\n", "").graphics, CONSOLE_GRAPHICS);
         assert_eq!(Choices::read("medium_graphics=1\n", "").graphics, 1);
         assert_eq!(Choices::read("graphics=high\n", "").graphics, 3);
-        // Extra GPU optimizations toggle replaces MIN_MB with "at most 256 KiB" and sets the shader math.
+        // Extra GPU optimizations toggle replaces MIN_MB with "at most 256 KiB" and brings the shader math.
         let opt = Choices { gpu_opt: true, ..Choices::default() }.settings(false);
         assert_eq!(opt["MUD_JOIN_BARRIERS_MORE"], "1");
         assert_eq!(opt["MUD_JOIN_CLAMP_BARRIERS"], "1");

@@ -5,7 +5,7 @@
 //! the right, the logo again in the top-left corner, and a persistent bottom
 //! launch dock with Play on the right.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -33,11 +33,18 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::choices::{CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, OUTPUTS, PROFILES, RT_LEVELS, extra, fsr_label, screen, share_rate_ms};
-use super::{
-    BUSY, CANCELLED_CODE, CacheHealth, Job, Progress, TITLE, cancel, copy_dlss_files, doctor, fmt_num, game_to_play, here, home,
-    keep, kept, probe_cache, start, whole, wide,
+use mudskipper_core::i18n::{format as tf, text as t};
+
+use super::choices::{
+    CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, OUTPUTS, PROFILES, RT_LEVELS, SHARPEN, extra, fsr_label, screen, share_rate_ms, shown,
 };
+use super::{
+    BUSY, CANCELLED_CODE, CacheHealth, Job, PLAY_NOW, PLAY_NOW_FITS, Progress, TITLE, cancel, compile, compile_question,
+    copy_dlss_files, doctor, fmt_num, game_to_play, here, home, keep, kept, play_now, probe_cache, start, whole, wide,
+};
+
+/// The launcher's text in the display language.
+mod lang;
 
 /// A job is over: its exit code, and what it was.
 pub(super) const DONE: u32 = WM_APP + 1;
@@ -62,7 +69,11 @@ const HEADING_ABOVE: i32 = 28;
 /// Where the rows of the Graphics tab's two sections and the Performance
 /// tab's start (their headings above them, the rows [`ROW_STEP`] apart).
 const GFX_A: i32 = 98;
-const GFX_B: i32 = GFX_A + 5 * ROW_STEP + HEADING_ABOVE + 13;
+/// The Graphics tab's rows, a little closer than the others' so its twelve
+/// fit above the launch dock.
+const GFX_STEP: i32 = 32;
+const GFX_H: i32 = 31;
+const GFX_B: i32 = GFX_A + 6 * GFX_STEP + HEADING_ABOVE + 13;
 const PERF_A: i32 = 98;
 /// The Performance tab's presets and launch overrides, under its six rows.
 const PRESETS_Y: i32 = PERF_A + 6 * ROW_STEP + 13;
@@ -70,19 +81,20 @@ const OVERRIDES_Y: i32 = PRESETS_Y + HEADING_ABOVE + 40 + 14;
 /// The Game & Tools tab's NVIDIA DLSS files, under its diagnostics.
 const DLSS_Y: i32 = 464;
 
-/// The section headings of the settings tabs, each at its y (text of
+/// The section headings of the settings tabs (catalog keys), each at its y (text of
 /// [`HEADING_H`]); a test keeps every row clear of them.
 const HEADINGS: &[(Tab, &str, i32)] = &[
-    (Tab::Graphics, "UPSCALING & FRAME GENERATION", GFX_A - HEADING_ABOVE),
-    (Tab::Graphics, "DISPLAY & CONSOLE", GFX_B - HEADING_ABOVE),
-    (Tab::Performance, "RENDERER & STREAMING", PERF_A - HEADING_ABOVE),
-    (Tab::Performance, "PRESETS", PRESETS_Y),
-    (Tab::Performance, "LAUNCH OVERRIDES", OVERRIDES_Y),
-    (Tab::Tools, "GAME EXECUTABLE", 74),
-    (Tab::Tools, "BEFORE PLAYING", 174),
-    (Tab::Tools, "SHADERS & PIPELINE CACHE", 272),
-    (Tab::Tools, "DIAGNOSTICS", 376),
-    (Tab::Tools, "NVIDIA DLSS FILES", DLSS_Y),
+    (Tab::Graphics, "launcher.heading.upscaling", GFX_A - HEADING_ABOVE),
+    (Tab::Graphics, "launcher.heading.display", GFX_B - HEADING_ABOVE),
+    (Tab::Performance, "launcher.heading.renderer", PERF_A - HEADING_ABOVE),
+    (Tab::Performance, "launcher.heading.presets", PRESETS_Y),
+    (Tab::Performance, "launcher.heading.overrides", OVERRIDES_Y),
+    (Tab::Tools, "launcher.heading.executable", 74),
+    (Tab::Tools, "launcher.heading.before", 174),
+    // (284, was 272, since the compile-first row came in above it, 2026-12-06.)
+    (Tab::Tools, "launcher.heading.cache", 284),
+    (Tab::Tools, "launcher.heading.diagnostics", 376),
+    (Tab::Tools, "launcher.heading.dlss", DLSS_Y),
 ];
 
 /// Mudskipper's logo (`apps/mudskipper/assets/mudskipper.png`: the project's
@@ -111,8 +123,14 @@ const FIELD_RGB: u32 = 0x231736;
 const INK: u32 = 0xf6f2fa;
 const SUBTEXT: u32 = 0xd0c4de;
 const DIM: u32 = 0xb0a2c2;
-const FAINT: u32 = 0x8b7ca1;
+/// The in-game menu's FAINT (`mudskipper-gpu` `overlay/ui.rs`: 144, 130, 164).
+const FAINT: u32 = 0x9082a4;
 const INK_DARK: u32 = 0x181020;
+/// Text on the white selection bar: a row that cannot be used, a choice's
+/// place in its list, a switch that is on.
+const INK_DARK_MUTED: u32 = 0x6c5e78;
+const INK_DARK_DIM: u32 = 0x4b3b5a;
+const ROSE_DEEP: u32 = 0x8a2c58;
 
 const ROSE: u32 = 0xf68ab2;
 const ROSE_TOGGLE: u32 = 0xf898b6;
@@ -131,6 +149,28 @@ const SHELL_BOT_ARGB: u32 = 0xde642c60;
 const HAIRLINE_ARGB: u32 = 0x2cffffff;
 const HAIRLINE_SOFT_ARGB: u32 = 0x1effffff;
 const BORDER_CRISP_ARGB: u32 = 0x44ffffff;
+
+// A choice's arrow buttons: plain, on the selection bar, and not usable.
+const ARROW_FILL_ARGB: u32 = 0x24ffffff;
+const ARROW_BORDER_ARGB: u32 = 0x66ffffff;
+const ARROW_FILL_HL_ARGB: u32 = 0x30201030;
+const ARROW_BORDER_HL_ARGB: u32 = 0x8a2e1c38;
+const ARROW_FILL_OFF_ARGB: u32 = 0x10ffffff;
+// A switch's track: off, off on the selection bar; its borders; the knob
+// of a switch that cannot be used.
+const TRACK_OFF_ARGB: u32 = 0x2effffff;
+const TRACK_HL_ARGB: u32 = 0x583c2648;
+const TRACK_BORDER_ON_ARGB: u32 = 0x902e1426;
+const TRACK_BORDER_HL_ARGB: u32 = 0x902e1c38;
+const TRACK_BORDER_OFF_ARGB: u32 = 0x70ffffff;
+const KNOB_ON_ARGB: u32 = 0xffffffff;
+const KNOB_OFF_ARGB: u32 = 0xff00_0000 | FAINT;
+
+/// The face of headings, tabs, the name and PLAY (Windows 10 and later),
+/// and of everything else; the body's face stands in where the heading's
+/// is missing.
+const HEADING_FACE: &str = "Bahnschrift";
+const BODY_FACE: &str = "Segoe UI";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
@@ -179,6 +219,8 @@ enum What {
     Framegen,
     FramegenTimes,
     FramegenTarget,
+    Sharpen,
+    Hdr,
     Output,
     Cap,
     Console,
@@ -194,13 +236,19 @@ enum What {
     MediumGraphics,
     Safe,
     Defaults,
+    /// "FIT MY CARD": the card-memory tier's preset (2026-12-07, plan UI-11).
+    Tier,
     // Game & Tools tab
     Browse,
     Prepare,
+    /// The compile-before-play question's "Always do this" (2026-12-06).
+    CompileFirst,
     Shaders,
     Warm,
     WarmAll,
     ToolsLogs,
+    /// "SEND A BUG REPORT" (the master plan's S3.7, 2026-12-06).
+    BugReport,
     DlssFiles,
     // Bottom launch dock
     StatusArea,
@@ -228,7 +276,12 @@ struct Widget {
     what: What,
     scope: Scope,
     kind: Kind,
+    // The English text, read only by `lang`'s test that the en catalog holds
+    // it: the window draws `lang::label` / `lang::help` since the catalogs
+    // came in (2026-12-06, kept for CI's clippy with `-D warnings`).
+    #[cfg_attr(not(test), allow(dead_code))]
     label: &'static str,
+    #[cfg_attr(not(test), allow(dead_code))]
     help: &'static str,
     at: [i32; 4],
 }
@@ -237,11 +290,17 @@ const fn row(what: What, tab: Tab, kind: Kind, label: &'static str, y: i32, help
     Widget { what, scope: Scope::Tab(tab), kind, label, help, at: [42, y, 640, ROW_H] }
 }
 
+/// A Graphics tab row ([`GFX_STEP`] apart, [`GFX_H`] high).
+const fn gfx_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
+    Widget { what, scope: Scope::Tab(Tab::Graphics), kind, label, help, at: [42, y, 640, GFX_H] }
+}
+
 const fn button(what: What, scope: Scope, label: &'static str, at: [i32; 4], help: &'static str) -> Widget {
     Widget { what, scope, kind: Kind::Button, label, help, at }
 }
 
-const WIDGETS: [Widget; 37] = [
+// 41 since SEND A BUG REPORT (S3.7, 2026-12-06); 42 with FIT MY CARD (UI-11, 2026-12-07).
+const WIDGETS: [Widget; 42] = [
     // --- Global top bar ---
     Widget { what: What::TabHome, scope: Scope::Global, kind: Kind::Tab, label: "HOME", help: "Launcher home screen.", at: [331, 12, 96, 28] },
     Widget { what: What::TabGraphics, scope: Scope::Global, kind: Kind::Tab, label: "GRAPHICS", help: "Upscaling, frame generation, frame cap, and display options.", at: [429, 12, 116, 28] },
@@ -254,37 +313,49 @@ const WIDGETS: [Widget; 37] = [
     Widget { what: What::HomeSettings, scope: Scope::Tab(Tab::Home), kind: Kind::Panel, label: "CURRENT SETTINGS", help: "What the next run gets. Click to change it under Graphics.", at: [800, 80, 318, 344] },
     Widget { what: What::HomeSummary, scope: Scope::Tab(Tab::Home), kind: Kind::HomePill, label: "Profile", help: "Click to configure Graphics and Performance settings.", at: [266, 456, 620, 40] },
     // --- Graphics tab ---
-    row(What::Fsr, Tab::Graphics, Kind::Step, "Upscaler", GFX_A, "The PC upscaler in place of the game's own (what upscales is picked for the card: see Upscaled by). Lower profiles free up the graphics card, not the processor."),
-    row(What::FsrVersion, Tab::Graphics, Kind::Step, "Upscaled by", GFX_A + ROW_STEP, "Picked for your graphics card: DLSS on NVIDIA RTX cards (NVIDIA's Streamline files go in the dlss folder beside mudskipper.exe: Game & Tools, Add DLSS files), FSR 4 on AMD cards that have it, FSR 3.1 on any card. The FSR version can also be changed in game (F1)."),
-    row(What::Framegen, Tab::Graphics, Kind::Switch, "Frame generation", GFX_A + 2 * ROW_STEP, "In-between frames made from the game's own motion vectors, with its depth, motion and edge light checks; FSR's frame-generation swap chain paces them, on NVIDIA cards as on AMD's. Needs the upscaler. Can be switched in game (F1)."),
-    row(What::FramegenTimes, Tab::Graphics, Kind::Step, "Frames per game frame", GFX_A + 3 * ROW_STEP, "2x: one in-between frame after each of the game's (10 fps shown as 20). 3x: two, shown evenly a third of the game's frame time apart (10 fps shown as 30). The game's own frame rate stays as it is. Can be switched in game (F1)."),
-    row(What::FramegenTarget, Tab::Graphics, Kind::Field, "Target frame rate", GFX_A + 4 * ROW_STEP, "With frame generation: the frame rate shown. The game is held at half of it with 2x (60 holds it at 30), a third with 3x (90 holds it at 30). Empty: the frame cap below."),
-    row(What::Output, Tab::Graphics, Kind::Step, "Output resolution", GFX_B, "The game's output size: what it renders for, upscales to and generates frames at. Lower is lighter for the graphics card; the screen scales it up. Game default: 4K on a Series X."),
-    row(What::Cap, Tab::Graphics, Kind::Step, "Frame cap", GFX_B + ROW_STEP, "The game's frame rate. Can be changed in game (F1), and is kept."),
-    row(What::Console, Tab::Graphics, Kind::Step, "Console", GFX_B + 2 * ROW_STEP, "The console the game believes it runs on: it picks its resolution and memory by it."),
-    row(What::Borderless, Tab::Graphics, Kind::Switch, "Borderless full screen", GFX_B + 3 * ROW_STEP, "The picture over the whole screen, without a window frame."),
+    gfx_row(What::Fsr, Kind::Step, "Upscaler", GFX_A, "The PC upscaler in place of the game's own (what upscales is picked for the card: see Upscaled by). Lower profiles free up the graphics card, not the processor."),
+    gfx_row(What::FsrVersion, Kind::Step, "Upscaled by", GFX_A + GFX_STEP, "Picked for your graphics card: DLSS on NVIDIA RTX cards (NVIDIA's Streamline files go in the dlss folder beside mudskipper.exe: Game & Tools, Add DLSS files), FSR 4 on AMD cards that have it, FSR 3.1 on any card. The FSR version can also be changed in game (F1)."),
+    gfx_row(What::Framegen, Kind::Switch, "Frame generation", GFX_A + 2 * GFX_STEP, "In-between frames made from the game's own motion vectors, with its depth, motion and edge light checks; FSR's frame-generation swap chain paces them, on NVIDIA cards as on AMD's. Needs the upscaler. Can be switched in game (F1)."),
+    gfx_row(What::FramegenTimes, Kind::Step, "Frames per game frame", GFX_A + 3 * GFX_STEP, "2x: one in-between frame after each of the game's (10 fps shown as 20). 3x: two, shown evenly a third of the game's frame time apart (10 fps shown as 30). 4x: three (10 fps shown as 40). The game's own frame rate stays as it is. Can be switched in game (F1)."),
+    gfx_row(What::FramegenTarget, Kind::Field, "Target frame rate", GFX_A + 4 * GFX_STEP, "With frame generation: the frame rate shown. The game is held at half of it with 2x (60 holds it at 30), a third with 3x (90 holds it at 30), a quarter with 4x (120 holds it at 30). Empty: the frame cap below."),
+    gfx_row(What::Sharpen, Kind::Step, "Sharpening", GFX_A + 5 * GFX_STEP, "Sharpens the upscaled picture: FSR's own sharpening under FSR, NVIDIA Image Scaling's under DLSS. 0.2 to 0.5 brings back detail at Performance and Balanced. Off is the game's own picture. Needs the upscaler. Shared with the in-game menu (F1 \u{2192} Graphics: Sharpening), which can change it while playing."),
+    gfx_row(What::Output, Kind::Step, "Output resolution", GFX_B, "The game's output size: what it renders for, upscales to and generates frames at. Lower is lighter for the graphics card; the screen scales it up. Game default: 4K on a Series X."),
+    gfx_row(What::Cap, Kind::Step, "Frame cap", GFX_B + GFX_STEP, "The game's frame rate. Can be changed in game (F1), and is kept."),
+    gfx_row(What::Console, Kind::Step, "Console", GFX_B + 2 * GFX_STEP, "The console the game believes it runs on: it picks its resolution and memory by it."),
+    gfx_row(What::Borderless, Kind::Switch, "Borderless full screen", GFX_B + 3 * GFX_STEP, "The picture over the whole screen, without a window frame."),
     // A stepper of levels since 2026-12-06 (the user: "rt profiles so like
     // low medium high"); an AMD card's is Off / On as before.
     // (2026-12-06: Off's help says larp's light estimate stands in for the
     // traced light, `larp_gpu::light`, so players with ray tracing off know.)
-    row(What::RayTracing, Tab::Graphics, Kind::Step, "Ray tracing", GFX_B + 4 * ROW_STEP, "The game's own ray-traced light and shadows. NVIDIA: Low (sun and local shadows at low, no distant-light or moving-object rays), Medium, or High (the console's own levels); Off is lightest and takes about 0.8 GB less of the card's memory, and a light estimate stands in for the traced light so rooms and shade stay lit. 8 GB cards: Off is recommended (Home shows what fits). AMD: Off or On."),
-    row(What::MediumGraphics, Tab::Graphics, Kind::Step, "Game graphics", GFX_B + 5 * ROW_STEP, "The game's own quality levels for shadows, hair, mirrors, tessellation, textures, decals, volumetrics and water. Low and Medium are lighter for the graphics card; Console is the Series X's own levels; High is above them (sharper shadows and textures, heavier). They start there; F1 → Game Settings can still change them while playing."),
+    // Kept over Mudskipper(1)'s On/Off switch in the merge (2026-12-06), in
+    // its `gfx_row` layout.
+    gfx_row(What::RayTracing, Kind::Step, "Ray tracing", GFX_B + 4 * GFX_STEP, "The game's own ray-traced light and shadows. NVIDIA: Low (sun and local shadows at low, no distant-light or moving-object rays), Medium, or High (the console's own levels); Off is lightest and takes about 0.8 GB less of the card's memory, and a light estimate stands in for the traced light so rooms and shade stay lit. 8 GB cards: Off is recommended (Home shows what fits). AMD: Off or On."),
+    gfx_row(What::MediumGraphics, Kind::Step, "Game graphics", GFX_B + 5 * GFX_STEP, "The game's own quality levels for shadows, hair, mirrors, tessellation, textures, decals, volumetrics and water. Low and Medium are lighter for the graphics card; Console is the Series X's own levels; High is above them (sharper shadows and textures, heavier). They start there; F1 → Game Settings can still change them while playing."),
+    gfx_row(What::Hdr, Kind::Switch, "HDR", GFX_B + 6 * GFX_STEP, "HDR10 on a display in HDR mode (Windows Settings, Display, Use HDR): brighter highlights and deeper colour. Off shows SDR. A display not in HDR mode always gets SDR. Shared with the in-game menu (F1), from the next start."),
     // --- Performance tab ---
     row(What::Fast, Tab::Performance, Kind::Switch, "Fast renderer", PERF_A, "The renderer settings measured to save time. Recommended."),
     row(What::Stream, Tab::Performance, Kind::Switch, "Larger streaming limits", PERF_A + ROW_STEP, "The game's streaming limits raised from the console's. Recommended."),
     row(What::Soft, Tab::Performance, Kind::Switch, "Software page table", PERF_A + 2 * ROW_STEP, "Streams through a page table of ours: no freezes while driving. Recommended."),
     row(What::Log, Tab::Performance, Kind::Switch, "Write a log", PERF_A + 3 * ROW_STEP, "A log of each run in the logs folder."),
-    row(What::GpuOpt, Tab::Performance, Kind::Switch, "Extra GPU optimizations", PERF_A + 4 * ROW_STEP, "Faster shader math (fast legacy-mul shaders) and VRAM buffer placement from 256 KiB, or 64 KiB on 24 GB cards (requires Translate + Warm Used). The barrier joining it used to add is part of the fast renderer now."),
+    row(What::GpuOpt, Tab::Performance, Kind::Switch, "Extra GPU optimizations", PERF_A + 4 * ROW_STEP, "VRAM buffer placement from 256 KiB, or 64 KiB on 24 GB cards (needs Translate and Warm used, under Game & Tools). The faster shader math it used to add is on for everyone now, and the barrier joining is part of the fast renderer."),
     row(What::SlowCores, Tab::Performance, Kind::Switch, "Game threads on E-cores", PERF_A + 5 * ROW_STEP, "Intel CPUs with P- and E-cores: the game's worker threads run on the E-cores, leaving the P-cores to the renderer. On by default; no change on CPUs with one kind of core. Always off on AMD CPUs."),
-    button(What::Safe, Scope::Tab(Tab::Performance), "SAFE SETTINGS", [42, PRESETS_Y + HEADING_ABOVE, 312, 40], "Turns the newer, faster ways off: the first thing to try when something is wrong."),
-    button(What::Defaults, Scope::Tab(Tab::Performance), "RESTORE DEFAULTS", [370, PRESETS_Y + HEADING_ABOVE, 312, 40], "Everything as it is recommended. The game's place stays."),
+    // Three presets since 2026-12-07 (plan UI-11): the card's tier beside them.
+    button(What::Safe, Scope::Tab(Tab::Performance), "SAFE SETTINGS", [42, PRESETS_Y + HEADING_ABOVE, 203, 40], "Turns the newer, faster ways off: the first thing to try when something is wrong."),
+    button(What::Defaults, Scope::Tab(Tab::Performance), "RESTORE DEFAULTS", [260, PRESETS_Y + HEADING_ABOVE, 203, 40], "Everything as it is recommended. The game's place stays."),
+    button(What::Tier, Scope::Tab(Tab::Performance), "FIT MY CARD", [478, PRESETS_Y + HEADING_ABOVE, 204, 40], "Sets the output, game graphics, upscaling and ray tracing to the standard preset for this card's video memory: T6, T8, T10, T12, T16 or T20. Kept like any change."),
     // --- Game & Tools tab ---
     button(What::Browse, Scope::Tab(Tab::Tools), "BROWSE", [572, 106, 110, 40], "Where the game is. Found by itself if this program is in the game's folder."),
     row(What::Prepare, Tab::Tools, Kind::Switch, "Translate and warm before playing", 204, "Does both before every start. Quick when there is nothing new."),
-    button(What::Shaders, Scope::Tab(Tab::Tools), "TRANSLATE", [42, 304, 204, 42], "Translates the game's shaders ahead of time. Once after each update; may take a while."),
-    button(What::Warm, Scope::Tab(Tab::Tools), "WARM USED", [260, 304, 204, 42], "Compiles what you have met so far, so it does not stutter next time."),
-    button(What::WarmAll, Scope::Tab(Tab::Tools), "WARM ALL", [478, 304, 204, 42], "Compiles everything ever recorded. Long the first time; goes on where it was stopped."),
+    // The compile-before-play question's "Always do this", both engines
+    // (2026-12-06, the plan's S2.2); the cache heading and its buttons
+    // moved down 12 and 8 for it.
+    row(What::CompileFirst, Tab::Tools, Kind::Switch, "Always compile pipelines before playing", 241, "On: Play compiles every pipeline still to be made before the game starts. Off: Play starts the game straight away and the pipelines are made as it runs; on NVIDIA, where more are left than this PC's memory can make in the game, they are made first and PLAY NOW starts the game as soon as the rest fits."),
+    button(What::Shaders, Scope::Tab(Tab::Tools), "TRANSLATE", [42, 312, 204, 42], "Translates the game's shaders ahead of time. Once after each update; may take a while."),
+    button(What::Warm, Scope::Tab(Tab::Tools), "WARM USED", [260, 312, 204, 42], "Compiles what you have met so far, so it does not stutter next time."),
+    button(What::WarmAll, Scope::Tab(Tab::Tools), "WARM ALL", [478, 312, 204, 42], "Compiles everything ever recorded. Long the first time; goes on where it was stopped."),
     button(What::ToolsLogs, Scope::Tab(Tab::Tools), "OPEN LOGS FOLDER", [42, 408, 240, 40], "Opens the folder where run logs and launcher output are kept."),
+    // The master plan's S3.7 (2026-12-06): the zip in the bug reports' form.
+    button(What::BugReport, Scope::Tab(Tab::Tools), "SEND A BUG REPORT", [296, 408, 240, 40], "Puts the logs, what the launcher finds on this PC and the last run in numbers into one zip, with the Windows user and computer names taken out, and shows it in its folder. Send it with a line on what happened and after how long. Nothing is sent by itself."),
     button(What::DlssFiles, Scope::Tab(Tab::Tools), "ADD DLSS FILES", [42, DLSS_Y + 26, 240, 40], "NVIDIA RTX cards: copies NVIDIA's Streamline files (sl.interposer.dll, sl.common.dll, sl.dlss.dll, nvngx_dlss.dll, and the frame generation and pacing ones where they are beside them) from a folder you pick into the dlss folder beside mudskipper.exe. Nothing is downloaded."),
     // --- Global bottom bar ---
     Widget { what: What::StatusArea, scope: Scope::Global, kind: Kind::BottomLink, label: "System status", help: "Click to open Game & Tools or locate the game executable.", at: [28, 572, 850, 64] },
@@ -357,7 +428,51 @@ struct State {
     status: String,
     cache: CacheHealth,
     progress: Option<Progress>,
+    /// The compile-before-play question and PLAY NOW (2026-12-06).
+    compile: CompileUi,
 }
+
+/// The compile-before-play question on the window, and PLAY NOW beside
+/// CANCEL while the pipelines are compiled before play (2026-12-06, the
+/// master plan's S2.2, `super::compile`). Drawn by the launcher itself, in
+/// its look: the system's task dialog, the only one with buttons named as
+/// the plan names them, needs a manifest this executable does not have.
+#[derive(Default)]
+struct CompileUi {
+    /// The question being asked, with the start it is for.
+    asking: Option<Asking>,
+    /// The question's button under the mouse ([`ASK_BUTTONS`]).
+    hot: Option<usize>,
+    /// The pipelines are being compiled before play: PLAY NOW is shown.
+    first: bool,
+    /// The mouse is over PLAY NOW's half of the bottom-right button.
+    on_play_now: bool,
+    /// The question shows the four steps in place of its answers
+    /// ([`ASK_LINK`], H; 2026-12-06, the plan's S2.1).
+    explain: bool,
+}
+
+/// A start waiting for the answer to the compile-before-play question.
+struct Asking {
+    question: compile::Question,
+    choices: Choices,
+    jobs: Vec<Job>,
+}
+
+/// The question's panel, and its buttons: Compile now, Play now, Always do
+/// this (layout units).
+const ASK_PANEL: [i32; 4] = [196, 96, 760, 400];
+const ASK_BUTTONS: [[i32; 4]; 3] = [[228, 424, 224, 52], [464, 424, 224, 52], [700, 424, 224, 52]];
+const ASK_LABELS: [&str; 3] = ["COMPILE NOW", "PLAY NOW", "ALWAYS DO THIS"];
+/// "What are pipelines? (H)" under the buttons, bottom left, and its number
+/// as [`ask_button`] gives it (2026-12-06, the plan's S2.1: the four steps
+/// in the launcher itself).
+const ASK_LINK: [i32; 4] = [228, 476, 240, 16];
+const ASK_EXPLAIN: usize = 3;
+/// PLAY NOW's width in the bottom-right button while compiling first; CANCEL
+/// has the rest, [`SPLIT_GAP`] apart.
+const PLAY_NOW_W: i32 = 108;
+const SPLIT_GAP: i32 = 6;
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static DPI: AtomicU32 = AtomicU32::new(96);
@@ -382,7 +497,7 @@ fn first_inspectable(tab: Tab) -> Option<usize> {
 
 /// The texts a [`Kind::Step`] goes through, and which is shown.
 fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
-    let fixed = |names: &[&str], at: usize| (names.iter().map(|n| (*n).to_owned()).collect(), at);
+    let fixed = |names: &[&'static str], at: usize| (names.iter().map(|n| shown(n).to_owned()).collect(), at);
     match what {
         What::Fsr => ((0..PROFILES.len()).map(|at| fsr_label(at, c.output_in_effect())).collect(), c.fsr.min(PROFILES.len() - 1)),
         What::FsrVersion => match c.maker {
@@ -390,19 +505,19 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
             Maker::NvidiaRtx => {
                 let ready = mudskipper_hle::modules::dlss::folder()
                     .is_some_and(|d| mudskipper_hle::modules::dlss::missing(&d).is_empty());
-                let dlss = if ready { "DLSS" } else { "DLSS (files missing)" };
+                let dlss = if ready { "DLSS" } else { t("launcher.dlss.files_missing") };
                 fixed(&[dlss, "FSR 3.1"], usize::from(!c.dlss))
             }
             Maker::Other => fixed(&["FSR 3.1"], 0),
         },
-        What::FramegenTimes => fixed(&["2x", "3x"], usize::from(c.framegen_times >= 3)),
+        What::FramegenTimes => fixed(&["2x", "3x", "4x"], usize::from(c.framegen_times.clamp(2, 4) - 2)),
         What::Output => {
-            let mut names: Vec<String> = OUTPUTS.iter().map(|(_, name)| (*name).to_owned()).collect();
+            let mut names: Vec<String> = OUTPUTS.iter().map(|(_, name)| shown(name).to_owned()).collect();
             // (An NVIDIA card on a screen smaller than 4K: the game's own
             // output is left for the screen's size, `Choices::output_in_effect`.)
             let fit = c.output_in_effect();
             if c.output == 0 && fit != 0 {
-                names[0] = format!("This screen ({})", OUTPUTS[fit.min(OUTPUTS.len() - 1)].1);
+                names[0] = tf("launcher.output.this_screen", &[&OUTPUTS[fit.min(OUTPUTS.len() - 1)].1]);
             }
             (names, c.output.min(OUTPUTS.len() - 1))
         }
@@ -410,6 +525,7 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         // Levels where larp plays, Off / On on an AMD card (2026-12-06).
         What::RayTracing if c.maker.plays_mudskipper() => fixed(&["Off", "On"], usize::from(c.ray_tracing)),
         What::RayTracing => fixed(&RT_LEVELS.map(|(_, name)| name), c.rt_level.min(RT_LEVELS.len() - 1)),
+        What::Sharpen => fixed(&SHARPEN.map(|(_, name)| name), c.sharpen.min(SHARPEN.len() - 1)),
         What::Console => fixed(&["Xbox Series X", "Xbox Series S"], usize::from(c.series_s)),
         What::Cap => {
             let near = |v: &str| matches!((v.parse::<f64>(), c.cap.parse::<f64>()), (Result::Ok(a), Result::Ok(b)) if (a - b).abs() < 0.05);
@@ -417,9 +533,9 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
                 Some(at) => fixed(&CAPS.map(|(_, name)| name), at),
                 // One the menu in the game was set to.
                 None => {
-                    let mut all: Vec<String> = CAPS.iter().map(|(_, n)| (*n).to_owned()).collect();
+                    let mut all: Vec<String> = CAPS.iter().map(|(_, n)| shown(n).to_owned()).collect();
                     let ms = c.cap.parse::<f64>().unwrap_or(0.0);
-                    all.push(format!("{:.0} fps", 1000.0 / ms.max(1.0)));
+                    all.push(tf("launcher.value.fps", &[&format!("{:.0}", 1000.0 / ms.max(1.0))]));
                     let at = all.len() - 1;
                     (all, at)
                 }
@@ -437,7 +553,7 @@ fn choose(what: What, at: usize, c: &mut Choices) {
             Maker::NvidiaRtx => c.dlss = at == 0,
             Maker::Other => {}
         },
-        What::FramegenTimes => c.framegen_times = if at == 1 { 3 } else { 2 },
+        What::FramegenTimes => c.framegen_times = 2 + at.min(2) as u8,
         What::Output => c.output = at.min(OUTPUTS.len() - 1),
         What::MediumGraphics => c.graphics = at.min(GRAPHICS.len() - 1),
         What::RayTracing if c.maker.plays_mudskipper() => {
@@ -448,6 +564,7 @@ fn choose(what: What, at: usize, c: &mut Choices) {
             c.rt_level = at.min(RT_LEVELS.len() - 1);
             c.ray_tracing = c.rt_level > 0;
         }
+        What::Sharpen => c.sharpen = at.min(SHARPEN.len() - 1),
         What::Console => c.series_s = at == 1,
         What::Cap => {
             if let Some((v, _)) = CAPS.get(at) {
@@ -462,6 +579,9 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
     Some(match what {
         What::Framegen => &mut c.framegen,
         What::Borderless => &mut c.borderless,
+        // (Ray tracing is a stepper of levels here, not Mudskipper(1)'s
+        // switch: merged 2026-12-06.)
+        What::Hdr => &mut c.hdr,
         What::Fast => &mut c.fast,
         What::Stream => &mut c.stream,
         What::Soft => &mut c.soft,
@@ -469,6 +589,7 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
         What::GpuOpt => &mut c.gpu_opt,
         What::SlowCores => &mut c.slow_cores,
         What::Prepare => &mut c.prepare,
+        What::CompileFirst => &mut c.compile_first,
         _ => return None,
     })
 }
@@ -478,7 +599,7 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
 fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
     match what {
         What::Fsr => !c.series_s,
-        What::FsrVersion | What::Framegen => !c.series_s && c.fsr != 0,
+        What::FsrVersion | What::Framegen | What::Sharpen => !c.series_s && c.fsr != 0,
         What::FramegenTimes | What::FramegenTarget => !c.series_s && c.fsr != 0 && c.framegen,
         What::Play => !BUSY.load(Ordering::Acquire) || has_progress,
         What::Shaders | What::Warm | What::WarmAll => !BUSY.load(Ordering::Acquire),
@@ -492,63 +613,85 @@ fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
 
 /// What the launcher found of the PC (`mudskipper_gpu::maker`, as a run
 /// finds it): the card's maker and the processor's for the status chips
-/// ("NVIDIA GPU", "AMD CPU"), a line with their names, and the Home screen's
-/// rows.
+/// ("NVIDIA GPU", "AMD CPU") and a line with their names (in English: it
+/// goes to the log; [`found_rows`] are the Home screen's rows).
 pub(super) struct Found {
     pub card: String,
     pub cpu: String,
     pub line: String,
-    /// The Home screen's "Detected hardware" rows: name, value, colour.
-    pub rows: Vec<(String, String, u32)>,
 }
 
 pub(super) fn found() -> &'static Found {
     static FOUND: OnceLock<Found> = OnceLock::new();
     FOUND.get_or_init(|| {
-        use mudskipper_hle::maker::{self, gigabytes};
+        use mudskipper_hle::maker;
         let pc = maker::pc();
         let card = pc.card.as_ref().map_or("NO", |(vendor, ..)| maker::card_maker(*vendor)).to_uppercase();
         let mut line = format!("Detected: {}", maker::found());
         if !pc.cpu.may_use_e_cores() {
             line.push_str("  \u{b7}  E-cores off (AMD CPU)");
         }
+        Found { card: format!("{card} GPU"), cpu: format!("{} CPU", pc.cpu.word().to_uppercase()), line }
+    })
+}
+
+/// [`Found::line`] in the display language (the status line's).
+fn found_line() -> String {
+    let mut line = tf("launcher.found.detected", &[&mudskipper_hle::maker::found()]);
+    if !mudskipper_hle::maker::pc().cpu.may_use_e_cores() {
+        line.push_str("  \u{b7}  ");
+        line.push_str(t("launcher.found.e_cores_line"));
+    }
+    line
+}
+
+/// The Home screen's "Detected hardware" rows: name, value, colour (in the
+/// display language, made when drawn).
+fn found_rows() -> Vec<(String, String, u32)> {
+    use mudskipper_hle::maker::{self, gigabytes};
+    let pc = maker::pc();
         let mut rows: Vec<(String, String, u32)> = Vec::new();
         match &pc.card {
             Some((vendor, name, memory)) => {
                 let known = *vendor == maker::NVIDIA_VENDOR || *vendor == 0x1002;
-                rows.push(("GRAPHICS CARD".into(), name.clone(), INK));
-                rows.push(("CARD MAKER".into(), maker::card_maker(*vendor).to_owned(), if known { TEAL } else { AMBER }));
+                rows.push((t("launcher.row.graphics_card").into(), name.clone(), INK));
+                rows.push((t("launcher.row.card_maker").into(), maker::card_maker(*vendor).to_owned(), if known { TEAL } else { AMBER }));
                 // With what the game should stay under on it (2026-12-06:
                 // the user asked that players be told what to allocate):
-                // 85% of what Windows gives a game (`memory::plan`).
+                // 85% of what Windows gives a game (`memory::plan`). The
+                // label translated since the Mudskipper(1) merge; "game aim"
+                // is English until the locales have it.
                 let aim = super::memory::plan(&Choices::default(), *memory >> 20, 0).aim_mb;
-                rows.push(("VIDEO MEMORY".into(), format!("{} GB, game aim {}", gigabytes(*memory), super::memory::gb(aim)), INK));
+                rows.push((
+                    t("launcher.row.video_memory").into(),
+                    format!("{} GB, game aim {}", gigabytes(*memory), super::memory::gb(aim)),
+                    INK,
+                ));
             }
-            None => rows.push(("GRAPHICS CARD".into(), "None found".into(), AMBER)),
+            None => rows.push((t("launcher.row.graphics_card").into(), t("launcher.found.none").into(), AMBER)),
         }
-        rows.push(("PROCESSOR".into(), short_cpu(&pc.cpu_name), INK));
-        rows.push(("CPU MAKER".into(), pc.cpu.word().to_owned(), TEAL));
+        rows.push((t("launcher.row.processor").into(), short_cpu(&pc.cpu_name), INK));
+        rows.push((t("launcher.row.cpu_maker").into(), pc.cpu.word().to_owned(), TEAL));
         if let Some((cores, threads)) = pc.cores {
-            rows.push(("CORES".into(), format!("{cores} cores, {threads} threads"), INK));
+            rows.push((t("launcher.row.cores").into(), tf("launcher.found.cores", &[&cores, &threads]), INK));
         }
         if let Some(ram) = pc.ram {
-            rows.push(("MEMORY".into(), format!("{} GB", gigabytes(ram)), INK));
+            rows.push((t("launcher.row.memory").into(), format!("{} GB", gigabytes(ram)), INK));
         }
         if let Some((w, h, hz)) = screen() {
-            let size = if hz > 0 { format!("{w} \u{d7} {h} at {hz} Hz") } else { format!("{w} \u{d7} {h}") };
-            rows.push(("SCREEN".into(), size, INK));
+            let size = if hz > 0 { tf("launcher.found.screen_hz", &[&w, &h, &hz]) } else { format!("{w} \u{d7} {h}") };
+            rows.push((t("launcher.row.screen").into(), size, INK));
         }
         let upscalers = match Maker::of_this_pc() {
             Maker::Amd => "FSR 4, FSR 3.1",
             Maker::NvidiaRtx => "DLSS, FSR 3.1",
             Maker::Other => "FSR 3.1",
         };
-        rows.push(("UPSCALERS".into(), upscalers.into(), INK));
+        rows.push((t("launcher.row.upscalers").into(), upscalers.into(), INK));
         if !pc.cpu.may_use_e_cores() {
-            rows.push(("E-CORES".into(), "Off (AMD CPU)".into(), DIM));
+            rows.push((t("launcher.row.e_cores").into(), t("launcher.found.e_cores_off").into(), DIM));
         }
-        Found { card: format!("{card} GPU"), cpu: format!("{} CPU", pc.cpu.word().to_uppercase()), line, rows }
-    })
+    rows
 }
 
 /// A processor's brand string without its filler ("AMD Ryzen 7 9800X3D
@@ -578,43 +721,43 @@ fn dlss_files() -> (bool, std::path::PathBuf, Vec<&'static str>) {
 /// The Home screen's "Current settings" rows for `c`: what the next run gets.
 fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
     let fsr_on = c.fsr != 0 && !c.series_s;
-    let on_off = |on: bool| if on { ("On".to_owned(), ROSE) } else { ("Off".to_owned(), DIM) };
+    let on_off = |on: bool| if on { (t("launcher.value.on").to_owned(), ROSE) } else { (t("launcher.value.off").to_owned(), DIM) };
     let mut rows: Vec<(String, String, u32)> = Vec::new();
-    let profile = PROFILES[c.fsr.min(PROFILES.len() - 1)].1.trim_start_matches("FSR ").to_owned();
-    rows.push(("UPSCALER".into(), if fsr_on { profile } else { "Game's own".into() }, INK));
+    let profile = shown(PROFILES[c.fsr.min(PROFILES.len() - 1)].1).trim_start_matches("FSR ").to_owned();
+    rows.push((t("launcher.row.upscaler").into(), if fsr_on { profile } else { t("launcher.value.game_own").into() }, INK));
     if fsr_on {
         let (by, at) = values(What::FsrVersion, c);
-        rows.push(("UPSCALED BY".into(), by.get(at).cloned().unwrap_or_default(), if c.uses_dlss() { TEAL } else { INK }));
+        rows.push((t("launcher.row.upscaled_by").into(), by.get(at).cloned().unwrap_or_default(), if c.uses_dlss() { TEAL } else { INK }));
     }
     let framegen = c.framegen && fsr_on;
-    let times = if c.framegen_times >= 3 { 3 } else { 2 };
-    rows.push(("FRAME GENERATION".into(), if framegen { format!("On, {times}x") } else { "Off".into() }, if framegen { ROSE } else { DIM }));
+    let times = c.framegen_times.clamp(2, 4);
+    rows.push((t("launcher.row.frame_generation").into(), if framegen { tf("launcher.value.framegen_on", &[&times]) } else { t("launcher.value.off").into() }, if framegen { ROSE } else { DIM }));
     if framegen && !c.target_fps.trim().is_empty() {
-        rows.push(("TARGET".into(), format!("{} fps", c.target_fps.trim()), INK));
+        rows.push((t("launcher.row.target").into(), tf("launcher.value.fps", &[&c.target_fps.trim()]), INK));
     }
     let (outputs, at) = values(What::Output, c);
-    rows.push(("OUTPUT".into(), outputs.get(at).cloned().unwrap_or_default(), INK));
+    rows.push((t("launcher.row.output").into(), outputs.get(at).cloned().unwrap_or_default(), INK));
     let (caps, at) = values(What::Cap, c);
-    rows.push(("FRAME CAP".into(), caps.get(at).cloned().unwrap_or_default(), INK));
-    rows.push(("CONSOLE".into(), if c.series_s { "Xbox Series S".into() } else { "Xbox Series X".into() }, INK));
+    rows.push((t("launcher.row.frame_cap").into(), caps.get(at).cloned().unwrap_or_default(), INK));
+    rows.push((t("launcher.row.console").into(), if c.series_s { "Xbox Series S".into() } else { "Xbox Series X".into() }, INK));
     let (levels, at) = values(What::MediumGraphics, c);
-    rows.push(("GAME GRAPHICS".into(), levels.get(at).cloned().unwrap_or_default(), INK));
+    rows.push((t("launcher.row.game_graphics").into(), levels.get(at).cloned().unwrap_or_default(), INK));
     let (rt, mut rt_col) = on_off(c.ray_tracing);
     // Amber where the card has no room for it at this output (`memory::plan`).
     if c.ray_tracing && super::memory::this_pc(c, &[]).is_some_and(|p| p.rt_fits == 0) {
         rt_col = AMBER;
     }
     let (levels, at) = values(What::RayTracing, c);
-    rows.push(("RAY TRACING".into(), if c.ray_tracing { levels.get(at).cloned().unwrap_or(rt) } else { rt }, rt_col));
-    rows.push(("RENDERER".into(), if c.safe() { "Safe".into() } else { "Fast".into() }, if c.safe() { AMBER } else { TEAL }));
+    rows.push((t("launcher.row.ray_tracing").into(), if c.ray_tracing { levels.get(at).cloned().unwrap_or(rt) } else { rt }, rt_col));
+    rows.push((t("launcher.row.renderer").into(), if c.safe() { t("launcher.value.safe").into() } else { t("launcher.value.fast").into() }, if c.safe() { AMBER } else { TEAL }));
     let threads = if !c.cpu.may_use_e_cores() {
-        "All cores (AMD CPU)"
+        t("launcher.value.threads_amd")
     } else if c.slow_cores {
-        "Workers on E-cores"
+        t("launcher.value.threads_e")
     } else {
-        "As the game puts them"
+        t("launcher.value.threads_game")
     };
-    rows.push(("GAME THREADS".into(), threads.into(), INK));
+    rows.push((t("launcher.row.game_threads").into(), threads.into(), INK));
     rows
 }
 
@@ -628,32 +771,27 @@ fn arrows(at: [i32; 4]) -> ([i32; 4], [i32; 4]) {
 
 fn cache_summary(health: CacheHealth) -> (String, u32) {
     match health {
-        CacheHealth::Checking => ("Checking cache...".into(), SUBTEXT),
-        CacheHealth::Cold => ("Cache empty — run Translate, then Warm Used".into(), AMBER),
+        CacheHealth::Checking => (t("launcher.cache.checking").into(), SUBTEXT),
+        CacheHealth::Cold => (t("launcher.cache.cold").into(), AMBER),
+        // The driver's cache lost since the last warm (S1.3b, 2026-12-06):
+        // why everything is to make again, how many and about how long, at
+        // the rate the compile question uses.
+        CacheHealth::NeedsWork(c) if c.driver_cache_lost && c.shaders_fresh => {
+            let rate = home().map_or_else(|_| 1.0, |h| compile::rate(&h, compile::Engine::Mudskipper).0);
+            let minutes = compile::minutes(c.known_missing as u64, rate).ceil().max(1.0) as u64;
+            (tf("launcher.cache.driver_lost", &[&fmt_num(c.known_missing), &minutes.to_string()]), AMBER)
+        }
         CacheHealth::NeedsWork(c) => match (!c.shaders_fresh, c.used_missing > 0) {
-            (true, true) => (
-                format!(
-                    "Rebuild needed: shaders stale  \u{00b7}  {} used pipelines to warm",
-                    fmt_num(c.used_missing)
-                ),
-                AMBER,
-            ),
-            (true, false) => ("Shaders out of date for current settings".into(), AMBER),
-            (false, true) => (
-                format!(
-                    "{} of {} used pipelines need warming",
-                    fmt_num(c.used_missing),
-                    fmt_num(c.used_total)
-                ),
-                AMBER,
-            ),
-            (false, false) => ("Up to date".into(), TEAL),
+            (true, true) => (tf("launcher.cache.stale_and_cold", &[&fmt_num(c.used_missing)]), AMBER),
+            (true, false) => (t("launcher.cache.stale").into(), AMBER),
+            (false, true) => (tf("launcher.cache.to_warm", &[&fmt_num(c.used_missing), &fmt_num(c.used_total)]), AMBER),
+            (false, false) => (t("launcher.cache.up_to_date").into(), TEAL),
         },
         CacheHealth::Warm(c) => {
             if c.used_total > 0 {
-                (format!("Up to date  \u{00b7}  {} used pipelines warm", fmt_num(c.used_total)), TEAL)
+                (tf("launcher.cache.warm", &[&fmt_num(c.used_total)]), TEAL)
             } else {
-                (format!("Shaders up to date ({})", fmt_num(c.shaders_count)), TEAL)
+                (tf("launcher.cache.shaders", &[&fmt_num(c.shaders_count)]), TEAL)
             }
         }
     }
@@ -664,7 +802,7 @@ fn short_profile_summary(c: &Choices) -> String {
     parts.push(if c.series_s { "SERIES S".into() } else { "SERIES X".into() });
     let fsr_on = c.fsr != 0 && !c.series_s;
     if !fsr_on {
-        parts.push("NATIVE UPSCALER".into());
+        parts.push(t("launcher.summary.native").into());
     } else {
         let ver = if c.uses_dlss() {
             "DLSS"
@@ -674,14 +812,14 @@ fn short_profile_summary(c: &Choices) -> String {
             "FSR 3.1"
         };
         let tier = match c.fsr {
-            1 => "QUALITY",
-            2 => "BALANCED",
-            _ => "PERFORMANCE",
+            1 => t("launcher.summary.quality"),
+            2 => t("launcher.summary.balanced"),
+            _ => t("launcher.summary.performance"),
         };
         parts.push(format!("{ver} {tier}"));
     }
     if c.framegen && fsr_on {
-        parts.push(if c.framegen_times >= 3 { "FG 3X".into() } else { "FG 2X".into() });
+        parts.push(format!("FG {}X", c.framegen_times.clamp(2, 4)));
     }
     let (caps, cap_i) = values(What::Cap, c);
     if let Some(cap) = caps.get(cap_i) {
@@ -690,7 +828,7 @@ fn short_profile_summary(c: &Choices) -> String {
     if c.ray_tracing {
         parts.push(if c.maker.plays_mudskipper() { "RT".into() } else { format!("RT {}", RT_LEVELS[c.rt_level.min(3)].1.to_ascii_uppercase()) });
     }
-    parts.push(if c.safe() { "SAFE MODE".into() } else { "FAST".into() });
+    parts.push(if c.safe() { t("launcher.bar.safe").into() } else { t("launcher.summary.fast").into() });
     parts.join("  \u{00b7}  ")
 }
 
@@ -879,14 +1017,25 @@ impl Canvas {
         }
     }
 
+    /// Body text, in [`BODY_FACE`].
     fn text(&self, text: &str, at: [i32; 4], size: i32, weight: i32, rgb: u32, format: DRAW_TEXT_FORMAT) {
+        self.text_in(BODY_FACE, text, at, size, weight, rgb, format);
+    }
+
+    /// A heading, a tab, the name or PLAY, in [`heading_face`].
+    fn heading(&self, text: &str, at: [i32; 4], size: i32, rgb: u32, format: DRAW_TEXT_FORMAT) {
+        self.text_in(heading_face(), text, at, size, 600, rgb, format);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_in(&self, face: &str, text: &str, at: [i32; 4], size: i32, weight: i32, rgb: u32, format: DRAW_TEXT_FORMAT) {
         let [x, y, w, h] = at.map(px);
         let mut rect = RECT { left: x, top: y, right: x + w, bottom: y + h };
         let mut line = wide(text);
         line.pop();
         // SAFETY: a font of ours, restored and deleted; `line` has `line.len()` UTF-16 units.
         unsafe {
-            let font = CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+            let font = CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
             let old = SelectObject(self.dc, font);
             SetTextColor(self.dc, colour(rgb));
             DrawTextW(self.dc, line.as_mut_ptr(), line.len() as i32, &mut rect, format | DT_NOPREFIX);
@@ -894,9 +1043,42 @@ impl Canvas {
             DeleteObject(font);
         }
     }
+
+    /// The height (layout units) of body `text` wrapped to `width`.
+    fn text_height(&self, text: &str, width: i32, size: i32, weight: i32) -> i32 {
+        let mut rect = RECT { left: 0, top: 0, right: px(width), bottom: 0 };
+        let mut line = wide(text);
+        line.pop();
+        // SAFETY: as in `text_in`; DT_CALCRECT only measures.
+        let device = unsafe {
+            let font = CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(BODY_FACE).as_ptr());
+            let old = SelectObject(self.dc, font);
+            DrawTextW(self.dc, line.as_mut_ptr(), line.len() as i32, &mut rect, DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+            SelectObject(self.dc, old);
+            DeleteObject(font);
+            rect.bottom - rect.top
+        };
+        let dpi = DPI.load(Ordering::Relaxed).max(1) as i32;
+        (device * 96 + dpi - 1) / dpi
+    }
+}
+
+/// [`HEADING_FACE`] where Windows has it (its file in the fonts folder),
+/// else [`BODY_FACE`].
+fn heading_face() -> &'static str {
+    static FACE: OnceLock<&'static str> = OnceLock::new();
+    FACE.get_or_init(|| {
+        let fonts = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join("Fonts");
+        if fonts.join("bahnschrift.ttf").is_file() { HEADING_FACE } else { BODY_FACE }
+    })
 }
 
 const LINE: DRAW_TEXT_FORMAT = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
+
+/// The engine the next run plays, as both in-game menus name it.
+fn engine_tag(c: &Choices) -> &'static str {
+    if super::larp::chosen(c) { t("launcher.engine.nvidia") } else { t("launcher.engine.amd") }
+}
 
 fn tab_of(what: What) -> Option<Tab> {
     match what {
@@ -914,15 +1096,11 @@ fn draw_top_bar(c: &Canvas, s: &State) {
 
     // Top-left: the logo and the wordmark.
     c.image(assets().logo, [14, 9, 34, 34]);
-    // An NVIDIA RTX card plays larp's engine (`larp::chosen`), and the
-    // wordmark says so; AMD and Intel keep "Mudskipper" where it was.
-    if super::larp::chosen(&s.choices) {
-        c.text("Mudskipper \u{00d7} Larp", [56, 12, 172, 28], 15, 700, INK, LINE);
-        c.text(concat!("v", env!("CARGO_PKG_VERSION")), [232, 14, 60, 26], 11, 400, FAINT, LINE);
-    } else {
-        c.text("Mudskipper", [56, 12, 112, 28], 15, 700, INK, LINE);
-        c.text(concat!("v", env!("CARGO_PKG_VERSION")), [170, 14, 60, 26], 11, 400, FAINT, LINE);
-    }
+    // The name, as in both in-game menus, and under it the engine the next
+    // run plays (an NVIDIA RTX card plays larp's: `larp::chosen`).
+    c.heading("MUDSKIPPER", [56, 8, 160, 22], 16, INK, LINE);
+    c.text(engine_tag(&s.choices), [56, 29, 90, 16], 10, 700, ROSE, LINE);
+    c.text(concat!("v", env!("CARGO_PKG_VERSION")), [146, 29, 80, 16], 10, 400, FAINT, LINE);
 
     // Top-bar widgets (the game tab strip and window controls).
     for (n, w) in WIDGETS.iter().enumerate() {
@@ -935,10 +1113,10 @@ fn draw_top_bar(c: &Canvas, s: &State) {
                 let selected = tab_of(w.what) == Some(s.tab);
                 if selected {
                     c.round_argb(w.at, 2, 0xffffffff);
-                    c.text(w.label, w.at, 12, 700, INK_DARK, LINE | DT_CENTER);
+                    c.heading(lang::label(w), w.at, 13, INK_DARK, LINE | DT_CENTER);
                 } else {
                     c.fill_rect_argb(w.at, if hot { 0x34ffffff } else { 0x16ffffff });
-                    c.text(w.label, w.at, 12, 600, if hot { 0xffffff } else { SUBTEXT }, LINE | DT_CENTER);
+                    c.heading(lang::label(w), w.at, 13, if hot { 0xffffff } else { SUBTEXT }, LINE | DT_CENTER);
                 }
             }
             Kind::WinBtn => {
@@ -952,7 +1130,7 @@ fn draw_top_bar(c: &Canvas, s: &State) {
                 if bg != 0 {
                     c.round_argb(w.at, 3, bg);
                 }
-                c.text(w.label, w.at, 13, 600, if hot { 0xffffff } else { SUBTEXT }, LINE | DT_CENTER);
+                c.text(lang::label(w), w.at, 13, 600, if hot { 0xffffff } else { SUBTEXT }, LINE | DT_CENTER);
             }
             _ => {}
         }
@@ -965,7 +1143,7 @@ fn draw_panel(c: &Canvas, at: [i32; 4], title: &str, rows: &[(String, String, u3
     c.round_argb(at, 6, if hot { 0xd81c1230 } else { 0xc8160d26 });
     c.stroke_round_argb(at, 6, 1.0, if hot { 0xa000_0000 | ROSE } else { BORDER_CRISP_ARGB });
     c.fill_rect_argb([x + 1, y + 14, 3, 18], 0xff00_0000 | ROSE_BRIGHT);
-    c.text(title, [x + 16, y + 12, w - 32, 22], 12, 700, INK, LINE);
+    c.heading(title, [x + 16, y + 12, w - 32, 22], 13, INK, LINE);
     c.gradient_h_argb([x + 16, y + 39, w - 32, 1], 0, 0xb000_0000 | ROSE_TOGGLE, ROSE_TOGGLE);
     let mut ry = y + 48;
     for (name, value, colour) in rows {
@@ -994,9 +1172,9 @@ fn draw_home(c: &Canvas, s: &State, a: &Assets) {
         c.round_argb([lx, ly, side, side], corner, 0xff00_0000 | FIELD_RGB);
     }
     c.stroke_round_argb([lx, ly, side, side], corner, 1.0, 0x48ffffff);
-    c.text("MUDSKIPPER", [lx - 74, ly + side + 8, side + 148, 30], 22, 700, INK, LINE | DT_CENTER);
+    c.heading("MUDSKIPPER", [lx - 74, ly + side + 8, side + 148, 30], 24, INK, LINE | DT_CENTER);
     c.text(
-        concat!("v", env!("CARGO_PKG_VERSION"), "  \u{b7}  NVIDIA and AMD graphics cards"),
+        &tf("launcher.home.cards", &[&engine_tag(&s.choices), &env!("CARGO_PKG_VERSION")]),
         [lx - 74, ly + side + 38, side + 148, 22],
         11,
         400,
@@ -1005,11 +1183,11 @@ fn draw_home(c: &Canvas, s: &State, a: &Assets) {
     );
 
     // Left: what was detected. Right: what the next run gets.
-    let mut hardware = found().rows.clone();
+    let mut hardware = found_rows();
     if s.choices.maker == Maker::NvidiaRtx {
         let (ready, _, _) = dlss_files();
-        let (state, colour) = if ready { ("In place", TEAL) } else { ("Missing: Game & Tools", AMBER) };
-        hardware.push(("DLSS FILES".into(), state.into(), colour));
+        let (state, colour) = if ready { (t("launcher.dlss.in_place"), TEAL) } else { (t("launcher.dlss.missing_tools"), AMBER) };
+        hardware.push((t("launcher.row.dlss_files").into(), state.into(), colour));
     }
     let settings = settings_rows(&s.choices);
     for (n, w) in WIDGETS.iter().enumerate() {
@@ -1017,7 +1195,7 @@ fn draw_home(c: &Canvas, s: &State, a: &Assets) {
             continue;
         }
         let rows = if w.what == What::HomeHardware { &hardware } else { &settings };
-        draw_panel(c, w.at, w.label, rows, s.hot == Some(n));
+        draw_panel(c, w.at, lang::label(w), rows, s.hot == Some(n));
     }
 
     // Sleek floating launch-profile pill below the logo.
@@ -1040,11 +1218,12 @@ fn draw_home(c: &Canvas, s: &State, a: &Assets) {
             0xff00_0000 | if missing_exe { AMBER } else { ROSE_BRIGHT },
         );
         let text = if missing_exe {
-            "SELECT THE GAME'S EXECUTABLE TO PLAY  \u{00b7}  CLICK TO BROWSE".to_owned()
+            t("launcher.summary.missing").to_owned()
         } else {
             short_profile_summary(&s.choices)
         };
         c.text(&text, [pill.at[0] + 14, pill.at[1], pill.at[2] - 28, pill.at[3]], 12, 600, if missing_exe { AMBER } else { INK }, LINE | DT_CENTER);
+        c.text(t(KEYS_HINT), [pill.at[0], pill.at[1] + pill.at[3] + 12, pill.at[2], 18], 11, 400, FAINT, LINE | DT_CENTER);
     }
 }
 
@@ -1061,95 +1240,89 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
     };
 
     // Uppercase setting heading + signature fading rose-pink rule (exact match to the game Settings).
-    c.text(&wgt.label.to_ascii_uppercase(), [x, y, w, 26], 16, 700, INK, LINE);
+    c.heading(&lang::upper(lang::label(wgt)), [x, y, w, 26], 17, INK, LINE);
     c.gradient_h_argb([x, y + 30, w, 2], 0, 0xff00_0000 | ROSE_TOGGLE, ROSE_TOGGLE);
 
-    // Description body.
-    c.text(wgt.help, [x, y + 44, w, 120], 13, 400, SUBTEXT, DT_WORDBREAK);
-
-    // Contextual metadata block underneath a subtle hairline.
-    let my = y + 178;
-    c.line_argb(x, my, x + w, my, 1.0, HAIRLINE_ARGB);
-
+    let larp = super::larp::chosen(&s.choices);
     let mut meta: Vec<(&str, String, u32)> = Vec::new();
     match wgt.what {
         What::Fsr | What::FsrVersion | What::Framegen => {
             if s.choices.series_s {
-                meta.push(("REQUIRES", "Xbox Series X mode".into(), AMBER));
+                meta.push((t("launcher.meta.requires"), t("launcher.meta.series_x").into(), AMBER));
             } else {
-                meta.push(("IN-GAME SYNC", "Shared with F1 menu".into(), ROSE));
+                meta.push((t("launcher.meta.in_game_sync"), t("launcher.meta.shared_f1").into(), ROSE));
             }
             if wgt.what == What::FsrVersion && s.choices.maker == Maker::NvidiaRtx {
                 let (ready, _, lacking) = dlss_files();
-                let state = if ready { "In place".to_owned() } else { format!("Missing: {}", lacking.join(", ")) };
-                meta.push(("DLSS FILES", state, if ready { TEAL } else { AMBER }));
+                let state = if ready { t("launcher.dlss.in_place").to_owned() } else { tf("launcher.dlss.missing", &[&lacking.join(", ")]) };
+                meta.push((t("launcher.meta.dlss_files"), state, if ready { TEAL } else { AMBER }));
             }
         }
         What::SlowCores if !s.choices.cpu.may_use_e_cores() => {
-            meta.push(("PROCESSOR", "AMD: always off".into(), AMBER));
+            meta.push((t("launcher.meta.processor"), t("launcher.meta.amd_off").into(), AMBER));
         }
         What::DlssFiles => {
             let (ready, dir, lacking) = dlss_files();
             let (state, colour) = match s.choices.maker {
-                Maker::NvidiaRtx if ready => ("In place".to_owned(), TEAL),
-                Maker::NvidiaRtx => (format!("{} missing", lacking.len()), AMBER),
-                Maker::Amd | Maker::Other => ("Not needed on this card".to_owned(), DIM),
+                Maker::NvidiaRtx if ready => (t("launcher.dlss.in_place").to_owned(), TEAL),
+                Maker::NvidiaRtx => (tf("launcher.dlss.n_missing", &[&lacking.len()]), AMBER),
+                Maker::Amd | Maker::Other => (t("launcher.dlss.not_needed").to_owned(), DIM),
             };
-            meta.push(("DLSS FILES", state, colour));
+            meta.push((t("launcher.meta.dlss_files"), state, colour));
             let folder = dir.file_name().map_or_else(|| "dlss".to_owned(), |n| n.to_string_lossy().into_owned());
-            meta.push(("FOLDER", format!("{folder} beside mudskipper.exe"), SUBTEXT));
+            meta.push((t("launcher.meta.folder"), tf("launcher.dlss.beside", &[&folder]), SUBTEXT));
         }
         What::Cap => {
-            meta.push(("IN-GAME SYNC", "Shared with F1 menu".into(), ROSE));
+            meta.push((t("launcher.meta.in_game_sync"), t("launcher.meta.shared_f1").into(), ROSE));
         }
         What::FramegenTimes => {
             if s.choices.series_s {
-                meta.push(("REQUIRES", "Xbox Series X mode".into(), AMBER));
+                meta.push((t("launcher.meta.requires"), t("launcher.meta.series_x").into(), AMBER));
             } else {
-                meta.push(("REQUIRES", "FSR + Frame generation".into(), SUBTEXT));
+                meta.push((t("launcher.meta.requires"), t("launcher.meta.needs_fg").into(), SUBTEXT));
             }
         }
-        What::Fast | What::Stream | What::Soft | What::GpuOpt | What::Safe | What::Defaults => {
-            let mode = if s.choices.safe() { ("SAFE MODE", AMBER) } else { ("FAST MODE", TEAL) };
-            meta.push(("RENDERER MODE", mode.0.into(), mode.1));
+        What::Fast | What::Stream | What::Soft | What::GpuOpt | What::Safe | What::Defaults | What::Tier => {
+            let mode = if s.choices.safe() { (t("launcher.value.safe"), AMBER) } else { (t("launcher.value.fast"), TEAL) };
+            meta.push((t("launcher.meta.renderer_mode"), mode.0.into(), mode.1));
             // An NVIDIA RTX card runs the title's graphics memory on its twin,
             // which the Fast settings tear: they are left out there
             // (`Choices::fast_in_effect`).
-            if wgt.what == What::Fast && s.choices.maker == Maker::NvidiaRtx {
-                meta.push(("THIS CARD", "Not used on NVIDIA".into(), AMBER));
+            if wgt.what == What::Fast && s.choices.maker == Maker::NvidiaRtx && !larp {
+                meta.push((t("launcher.meta.this_card"), t("launcher.meta.not_on_nvidia").into(), AMBER));
             }
             if wgt.what == What::GpuOpt && s.choices.gpu_opt && !matches!(s.cache, CacheHealth::Warm(_)) {
-                meta.push(("CACHE", "Needs Translate + Warm".into(), AMBER));
+                meta.push((t("launcher.meta.cache"), t("launcher.meta.needs_warm").into(), AMBER));
             }
         }
-        What::Browse | What::Prepare | What::Shaders | What::Warm | What::WarmAll | What::ToolsLogs => {
+        What::Browse | What::Prepare | What::CompileFirst | What::Shaders | What::Warm | What::WarmAll | What::ToolsLogs | What::BugReport => {
             let found = Path::new(&s.choices.exe).is_file();
-            meta.push(("GAME BINARY", if found { "Located".into() } else { "Not selected".into() }, if found { TEAL } else { AMBER }));
+            meta.push((t("launcher.meta.game_binary"), if found { t("launcher.meta.located").into() } else { t("launcher.meta.not_selected").into() }, if found { TEAL } else { AMBER }));
             match s.cache {
                 CacheHealth::Checking => {
-                    meta.push(("SHADERS", "Checking...".into(), SUBTEXT));
+                    meta.push((t("launcher.meta.shaders"), t("launcher.meta.checking").into(), SUBTEXT));
                 }
                 CacheHealth::Cold => {
-                    meta.push(("SHADERS", "Not translated".into(), AMBER));
-                    meta.push(("USED PIPELINES", "None recorded".into(), DIM));
+                    meta.push((t("launcher.meta.shaders"), t("launcher.meta.not_translated").into(), AMBER));
+                    meta.push((t("launcher.meta.used_pipelines"), t("launcher.meta.none_recorded").into(), DIM));
                 }
                 CacheHealth::NeedsWork(c) | CacheHealth::Warm(c) => {
                     let (sh_lbl, sh_col) = if c.shaders_fresh {
-                        (format!("Up to date ({})", fmt_num(c.shaders_count)), TEAL)
+                        (tf("launcher.meta.up_to_date_n", &[&fmt_num(c.shaders_count)]), TEAL)
                     } else if c.shaders_any {
-                        ("Rebuild needed".into(), AMBER)
+                        (t("launcher.meta.rebuild").into(), AMBER)
                     } else {
-                        ("Not translated".into(), AMBER)
+                        (t("launcher.meta.not_translated").into(), AMBER)
                     };
-                    meta.push(("SHADERS", sh_lbl, sh_col));
+                    meta.push((t("launcher.meta.shaders"), sh_lbl, sh_col));
                     let (pl_lbl, pl_col) = if c.used_total == 0 {
-                        ("None recorded yet".into(), DIM)
+                        (t("launcher.meta.none_yet").into(), DIM)
                     } else if c.used_missing > 0 {
-                        (format!("{} to warm / {}", fmt_num(c.used_missing), fmt_num(c.used_total)), AMBER)
+                        (tf("launcher.meta.to_warm", &[&fmt_num(c.used_missing), &fmt_num(c.used_total)]), AMBER)
                     } else {
-                        (format!("{} / {} warm", fmt_num(c.used_total), fmt_num(c.used_total)), TEAL)
+                        (tf("launcher.meta.warm_n", &[&fmt_num(c.used_total), &fmt_num(c.used_total)]), TEAL)
                     };
-                    meta.push(("USED PIPELINES", pl_lbl, pl_col));
+                    meta.push((t("launcher.meta.used_pipelines"), pl_lbl, pl_col));
                 }
             }
         }
@@ -1159,14 +1332,41 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
     if wgt.kind == Kind::Step {
         let (all, at) = values(wgt.what, &s.choices);
         if let Some(cur) = all.get(at) {
-            meta.push(("CURRENT", cur.clone(), INK));
+            meta.push((t("launcher.meta.current"), cur.clone(), INK));
         }
     } else if wgt.kind == Kind::Switch {
         let mut copy = s.choices.clone();
         let on = switch_of(wgt.what, &mut copy).is_some_and(|b| *b);
-        meta.push(("STATE", if on { "Enabled".into() } else { "Disabled".into() }, if on { ROSE } else { DIM }));
+        meta.push((t("launcher.meta.state"), if on { t("launcher.value.on").into() } else { t("launcher.value.off").into() }, if on { ROSE } else { DIM }));
+    }
+    if larp && mudskipper_only(wgt.what) {
+        meta.push((t("launcher.meta.nvidia_engine"), t("launcher.meta.not_used").into(), AMBER));
+    }
+    if let Some(name) = advanced(wgt.what, larp) {
+        meta.push((t("launcher.meta.advanced"), name.into(), FAINT));
     }
 
+    // The help, as long as it is, then the details under a hairline; the
+    // help is cut only where the details would reach the key hints.
+    let mut help = help_text(wgt, larp);
+    // What the next start passes, under Play's help (2026-12-07, plan UI-11).
+    if wgt.what == What::Play {
+        let passed: Vec<String> = if larp {
+            super::larp::passed(&s.choices)
+        } else {
+            s.choices.settings(cfg!(feature = "diagnostics")).into_iter().map(|(k, v)| format!("{k}={v}")).collect()
+        };
+        if !passed.is_empty() {
+            help = format!("{help}\n\n{}", tf("launcher.passes", &[&passed.join(", ")]));
+        }
+    }
+    let footer_y = BOTTOM_Y - 56;
+    let meta_h = 14 + 26 * meta.len() as i32;
+    let room = (footer_y - 10 - meta_h - (y + 44)).max(40);
+    let help_h = c.text_height(&help, w, 13, 400).min(room);
+    c.text(&help, [x, y + 44, w, help_h], 13, 400, SUBTEXT, DT_WORDBREAK | DT_END_ELLIPSIS);
+    let my = y + 44 + help_h + 16;
+    c.line_argb(x, my, x + w, my, 1.0, HAIRLINE_ARGB);
     let mut ry = my + 14;
     for (k, v, col) in meta {
         c.text(k, [x, ry, 130, 22], 11, 600, DIM, LINE);
@@ -1174,14 +1374,89 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
         ry += 26;
     }
 
-    // Compact hint footer in the inspector, tailored per tab.
-    let footer_hint = match s.tab {
-        Tab::Graphics => "Click a row to toggle or step. Right-click a stepper to step back.",
-        Tab::Performance => "Click any switch to toggle, or enter MUD_* overrides on the left.",
-        Tab::Tools => "Enter launches the game  \u{00b7}  Esc returns Home.",
+    // What the mouse does on this tab, then the keys (the same on every tab).
+    let mouse = match s.tab {
+        Tab::Graphics => t("launcher.hint.graphics"),
+        Tab::Performance => t("launcher.hint.performance"),
+        Tab::Tools => t("launcher.hint.tools"),
         Tab::Home => "",
     };
-    c.text(footer_hint, [x, BOTTOM_Y - 56, w, 34], 11, 400, FAINT, DT_WORDBREAK);
+    c.text(mouse, [x, footer_y, w, 16], 11, 400, FAINT, LINE);
+    c.text(t(KEYS_HINT), [x, footer_y + 18, w, 16], 11, 400, FAINT, LINE);
+}
+
+/// The keys, the same on every tab (`keys` below): the catalog key.
+const KEYS_HINT: &str = "launcher.hint.keys";
+
+/// Rows that set Mudskipper's own renderer, which the NVIDIA engine (larp,
+/// its own renderer) does not take.
+fn mudskipper_only(what: What) -> bool {
+    matches!(
+        what,
+        What::Fast | What::Stream | What::Soft | What::GpuOpt | What::SlowCores | What::Safe | What::Defaults | What::FramegenTarget
+    )
+}
+
+/// The variable a row sets, for the inspector's Advanced line: Mudskipper's
+/// (`choices.rs`), or the NVIDIA engine's (`larp.rs`).
+fn advanced(what: What, larp: bool) -> Option<&'static str> {
+    if larp {
+        return match what {
+            What::Fsr => Some("LARP_UPSCALER_SCALE"),
+            What::FsrVersion => Some("LARP_UPSCALER"),
+            What::Framegen | What::FramegenTimes => Some("LARP_FRAME_GENERATION"),
+            What::Output => Some("LARP_RESOLUTION"),
+            What::Cap => Some("LARP_FRAME_RATE"),
+            What::Console => Some("--console series-s"),
+            What::Borderless => Some("LARP_DISPLAY_MODE"),
+            What::RayTracing => Some("LARP_RT"),
+            What::MediumGraphics => Some("LARP_GRAPHICS_PRESET"),
+            What::Sharpen => Some("LARP_SHARPENING"),
+            What::Hdr => Some("LARP_HDR"),
+            _ => None,
+        };
+    }
+    match what {
+        What::Fsr => Some("MUD_FSR_4K"),
+        What::FsrVersion => Some("MUD_FSR_VERSION, MUD_DLSS"),
+        What::Framegen => Some("MUD_FSR_FRAMEGEN"),
+        What::FramegenTimes => Some("MUD_FRAMEGEN_TIMES"),
+        What::FramegenTarget | What::Cap => Some("MUD_FRAME_INTERVAL_MS"),
+        What::Output => Some("MUD_OUTPUT"),
+        What::Borderless => Some("MUD_BORDERLESS"),
+        What::RayTracing => Some("MUD_BVH_BUILDER"),
+        What::MediumGraphics => Some("MUD_TITLE_QUALITY"),
+        What::Sharpen => Some("MUD_SHARPEN"),
+        What::Hdr => Some("MUD_HDR"),
+        What::SlowCores => Some("MUD_TITLE_SLOW_CORES"),
+        What::Stream => Some("MUD_TITLE_STREAM_RING"),
+        What::Soft => Some("MUD_SOFT_PAGES"),
+        _ => None,
+    }
+}
+
+/// A row's help for the engine the next run plays: where the NVIDIA engine
+/// (larp) does a thing otherwise, or its F1 menu has it otherwise, it says so.
+fn help_text(w: &Widget, larp: bool) -> String {
+    if !larp {
+        return lang::help(w).to_owned();
+    }
+    let own = match w.what {
+        What::FsrVersion => Some("launcher.larp.fsr_version"),
+        What::Framegen => Some("launcher.larp.framegen"),
+        What::FramegenTimes => Some("launcher.larp.framegen_times"),
+        What::FramegenTarget => Some("launcher.larp.framegen_target"),
+        What::Sharpen => Some("launcher.larp.sharpen"),
+        What::Cap => Some("launcher.larp.cap"),
+        What::MediumGraphics => Some("launcher.larp.graphics"),
+        What::Log => Some("launcher.larp.log"),
+        _ => None,
+    };
+    match own {
+        Some(key) => t(key).to_owned(),
+        None if mudskipper_only(w.what) => tf("launcher.larp.only", &[&lang::help(w)]),
+        None => lang::help(w).to_owned(),
+    }
 }
 
 fn draw_settings_stage(c: &Canvas, s: &State) {
@@ -1194,7 +1469,7 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
     }
     for &(tab, title, y) in HEADINGS {
         if tab == s.tab {
-            c.text(title, [42, y, 640, HEADING_H], 13, 700, INK, LINE);
+            c.heading(t(title), [42, y, 640, HEADING_H], 14, INK, LINE);
         }
     }
     match s.tab {
@@ -1202,21 +1477,22 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
             let field = [42, OVERRIDES_Y + HEADING_ABOVE, 640, 38];
             c.round_argb(field, 3, 0xff00_0000 | FIELD_RGB);
             c.stroke_round_argb(field, 3, 1.0, BORDER_CRISP_ARGB);
-            c.text("Semicolon-separated MUD_* variables applied over all other settings.", [42, field[1] + 44, 640, 22], 11, 400, DIM, LINE);
+            c.text(t("launcher.overrides_about"), [42, field[1] + 44, 640, 22], 11, 400, DIM, LINE);
         }
         Tab::Tools => {
             c.round_argb([42, 106, 518, 40], 3, 0xff00_0000 | FIELD_RGB);
             c.stroke_round_argb([42, 106, 518, 40], 3, 1.0, BORDER_CRISP_ARGB);
             let (summary, scol) = cache_summary(s.cache);
-            c.text(&summary, [306, 272, 376, HEADING_H], 12, 600, scol, LINE | DT_RIGHT);
+            // (On the cache heading's line, 284 since 2026-12-06.)
+            c.text(&summary, [306, 284, 376, HEADING_H], 12, 600, scol, LINE | DT_RIGHT);
             // NVIDIA's DLSS files: whether they are in place (the button beside copies them).
             let (note, col) = match s.choices.maker {
                 Maker::NvidiaRtx => {
                     let (ready, dir, lacking) = dlss_files();
-                    if ready { (format!("In place: {}", dir.display()), TEAL) } else { (format!("Missing: {}", lacking.join(", ")), AMBER) }
+                    if ready { (tf("launcher.dlss.in_place_at", &[&dir.display()]), TEAL) } else { (tf("launcher.dlss.missing", &[&lacking.join(", ")]), AMBER) }
                 }
-                Maker::Amd => ("Not needed on an AMD card: FSR 4 and FSR 3.1 are built in.".to_owned(), SUBTEXT),
-                Maker::Other => ("NVIDIA RTX cards only; this card upscales with FSR 3.1.".to_owned(), SUBTEXT),
+                Maker::Amd => (t("launcher.dlss.amd").to_owned(), SUBTEXT),
+                Maker::Other => (t("launcher.dlss.other").to_owned(), SUBTEXT),
             };
             c.text(&note, [296, DLSS_Y + 26, 386, 40], 11, 600, col, LINE);
         }
@@ -1233,7 +1509,8 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
     let mut choices = s.choices.clone();
     let has_progress = s.progress.is_some();
     for (n, w) in WIDGETS.iter().enumerate() {
-        if w.scope != Scope::Tab(s.tab) {
+        // A hidden widget is not drawn (2026-12-07, plan UI-11).
+        if w.scope != Scope::Tab(s.tab) || hidden(w.what, &s.choices) {
             continue;
         }
         let on = usable(w.what, &s.choices, has_progress);
@@ -1249,37 +1526,37 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
                     c.line_argb(x, y + h, x + wide, y + h, 1.0, HAIRLINE_ARGB);
                 }
                 let label_col = if !on {
-                    if highlighted { 0x6c5e78 } else { FAINT }
+                    if highlighted { INK_DARK_MUTED } else { FAINT }
                 } else if highlighted {
                     INK_DARK
                 } else {
                     INK
                 };
-                c.text(w.label, [x + 12, y, 210, h], 14, if highlighted { 600 } else { 400 }, label_col, LINE);
+                c.text(lang::label(w), [x + 12, y, 210, h], 14, if highlighted { 600 } else { 400 }, label_col, LINE);
 
                 let (all, at) = values(w.what, &s.choices);
                 let value = all.get(at).map_or("", String::as_str);
                 let count = format!("{} / {}", at + 1, all.len().max(1));
 
                 let val_col = if !on {
-                    if highlighted { 0x6c5e78 } else { FAINT }
+                    if highlighted { INK_DARK_MUTED } else { FAINT }
                 } else if highlighted {
                     INK_DARK
                 } else {
                     INK
                 };
-                let idx_col = if highlighted { 0x4b3b5a } else { DIM };
+                let idx_col = if highlighted { INK_DARK_DIM } else { DIM };
                 // The value, its place in the list, then the two arrow buttons.
                 let (back, forward) = arrows(w.at);
                 let value_right = back[0] - 56;
                 c.text(value, [x + 216, y, value_right - (x + 216), h], 13, 600, val_col, LINE | DT_RIGHT);
                 c.text(&count, [value_right + 4, y, 44, h], 11, 400, idx_col, LINE | DT_RIGHT);
                 let (fill, border) = if !on {
-                    (0x10ffffff, HAIRLINE_SOFT_ARGB)
+                    (ARROW_FILL_OFF_ARGB, HAIRLINE_SOFT_ARGB)
                 } else if highlighted {
-                    (0x30201030, 0x8a2e1c38)
+                    (ARROW_FILL_HL_ARGB, ARROW_BORDER_HL_ARGB)
                 } else {
-                    (0x24ffffff, 0x66ffffff)
+                    (ARROW_FILL_ARGB, ARROW_BORDER_ARGB)
                 };
                 for (rect, glyph) in [(back, "\u{2039}"), (forward, "\u{203a}")] {
                     c.round_argb(rect, 4, fill);
@@ -1295,52 +1572,52 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
                 }
                 let set = switch_of(w.what, &mut choices).is_some_and(|b| *b);
                 let label_col = if !on {
-                    if highlighted { 0x6c5e78 } else { FAINT }
+                    if highlighted { INK_DARK_MUTED } else { FAINT }
                 } else if highlighted {
                     INK_DARK
                 } else {
                     INK
                 };
-                c.text(w.label, [x + 12, y, wide - 180, h], 14, if highlighted { 600 } else { 400 }, label_col, LINE);
+                c.text(lang::label(w), [x + 12, y, wide - 180, h], 14, if highlighted { 600 } else { 400 }, label_col, LINE);
 
                 // The state in a word, then a pill switch (rose-pink track when ON,
                 // translucent when OFF; a switch the run cannot use shows why).
                 let track = [x + wide - 58, y + (h - 22) / 2, 46, 22];
                 let state = if !on {
-                    if w.what == What::SlowCores { "AMD CPU \u{b7} OFF" } else { "N/A" }
+                    if w.what == What::SlowCores { t("launcher.state.amd_cpu") } else { t("launcher.state.not_available") }
                 } else if set {
-                    "ON"
+                    t("launcher.value.on")
                 } else {
-                    "OFF"
+                    t("launcher.value.off")
                 };
                 let state_col = if !on {
                     FAINT
                 } else if set {
-                    if highlighted { 0x8a2c58 } else { ROSE }
+                    if highlighted { ROSE_DEEP } else { ROSE }
                 } else if highlighted {
-                    0x4b3b5a
+                    INK_DARK_DIM
                 } else {
                     DIM
                 };
-                c.text(state, [track[0] - 100, y, 90, h], 11, 700, state_col, LINE | DT_RIGHT);
+                c.text(state, [track[0] - 130, y, 120, h], 12, 700, state_col, LINE | DT_RIGHT);
                 let track_fill = if set && on {
                     0xff00_0000 | ROSE_TOGGLE
                 } else if highlighted {
-                    0x583c2648
+                    TRACK_HL_ARGB
                 } else {
-                    0x2effffff
+                    TRACK_OFF_ARGB
                 };
                 let track_border = if set && on {
-                    0x902e1426
+                    TRACK_BORDER_ON_ARGB
                 } else if highlighted {
-                    0x902e1c38
+                    TRACK_BORDER_HL_ARGB
                 } else {
-                    0x70ffffff
+                    TRACK_BORDER_OFF_ARGB
                 };
                 c.round_argb(track, 11, track_fill);
                 c.stroke_round_argb(track, 11, 1.0, track_border);
                 let knob_cx = if set && on { track[0] + track[2] - 11 } else { track[0] + 11 };
-                c.circle_argb(knob_cx, track[1] + 11, 8, if on { 0xffffffff } else { 0xff8b7ca1 });
+                c.circle_argb(knob_cx, track[1] + 11, 8, if on { KNOB_ON_ARGB } else { KNOB_OFF_ARGB });
             }
             Kind::Field => {
                 if highlighted {
@@ -1348,16 +1625,21 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
                 } else {
                     c.line_argb(x, y + h, x + wide, y + h, 1.0, HAIRLINE_ARGB);
                 }
-                let col = if on { INK } else { FAINT };
-                c.text(w.label, [x + 12, y, 210, h], 14, 400, col, LINE);
-                // What the typed rate does (beside its box).
-                let times = if s.choices.framegen_times >= 3 { 3 } else { 2 };
-                let note = match share_rate_ms(&s.choices.target_fps, times) {
-                    Some(ms) if on => format!("fps \u{b7} game at {:.0}", 1000.0 / ms.parse::<f64>().unwrap_or(1000.0)),
-                    _ if on => "fps".to_owned(),
-                    _ => "needs frame generation".to_owned(),
+                let col = match (on, highlighted) {
+                    (true, true) => INK_DARK,
+                    (true, false) => INK,
+                    (false, true) => INK_DARK_MUTED,
+                    (false, false) => FAINT,
                 };
-                c.text(&note, [x + wide - 130, y, 120, h], 12, 400, DIM, LINE | DT_RIGHT);
+                c.text(lang::label(w), [x + 12, y, 210, h], 14, if highlighted { 600 } else { 400 }, col, LINE);
+                // What the typed rate does (beside its box).
+                let times = u32::from(s.choices.framegen_times.clamp(2, 4));
+                let note = match share_rate_ms(&s.choices.target_fps, times) {
+                    Some(ms) if on => tf("launcher.target.note", &[&format!("{:.0}", 1000.0 / ms.parse::<f64>().unwrap_or(1000.0))]),
+                    _ if on => "fps".to_owned(),
+                    _ => t("launcher.target.needs").to_owned(),
+                };
+                c.text(&note, [x + wide - 130, y, 120, h], 12, 400, if highlighted { INK_DARK_DIM } else { DIM }, LINE | DT_RIGHT);
             }
             Kind::Button => {
                 let needs_action = on
@@ -1375,7 +1657,7 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
                 };
                 c.round_argb(w.at, 3, fill);
                 c.stroke_round_argb(w.at, 3, 1.0, border);
-                c.text(w.label, w.at, 12, 700, fg, LINE | DT_CENTER);
+                c.text(lang::label(w), w.at, 12, 700, fg, LINE | DT_CENTER);
             }
             _ => {}
         }
@@ -1393,15 +1675,15 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
     // Left: live system & launcher status strip (status headline + compact status chips + telemetry line).
     let exe_ok = Path::new(&s.choices.exe).is_file();
     let busy = BUSY.load(Ordering::Acquire);
-    let is_error = s.status.starts_with("Ended with") || s.status.starts_with("Not started");
+    let is_error = lang::is_error(&s.status);
     let (dot_col, state_label, state_col) = if busy {
-        (ROSE_BRIGHT, "WORKING", ROSE_BRIGHT)
+        (ROSE_BRIGHT, t("launcher.bar.working"), ROSE_BRIGHT)
     } else if !exe_ok {
-        (AMBER, "GAME MISSING", AMBER)
+        (AMBER, t("launcher.bar.game_missing"), AMBER)
     } else if is_error {
-        (AMBER, "LAST RUN ERROR", AMBER)
+        (AMBER, t("launcher.bar.last_error"), AMBER)
     } else {
-        (TEAL, "READY TO PLAY", INK)
+        (TEAL, t("launcher.bar.ready"), INK)
     };
 
     if let Some((n, area)) = WIDGETS.iter().enumerate().find(|(_, w)| w.what == What::StatusArea) {
@@ -1412,14 +1694,14 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
             let row1_y = area.at[1] + 2;
             c.circle_argb(x + 4, row1_y + 10, 4, 0xff00_0000 | ROSE_BRIGHT);
             let heading = if p.steps > 1 {
-                format!("STEP {}/{}  \u{00b7}  {}", p.step, p.steps, p.title.to_ascii_uppercase())
+                tf("launcher.bar.step", &[&p.step, &p.steps, &lang::upper(&p.title)])
             } else {
-                p.title.to_ascii_uppercase()
+                lang::upper(&p.title)
             };
             c.text(&heading, [x + 16, row1_y, w - 116, 20], 12, 700, INK, LINE);
             let pct_text = (p.done.min(p.total) * 100)
                 .checked_div(p.total)
-                .map_or_else(|| "WORKING".to_owned(), |pct| format!("{pct}%"));
+                .map_or_else(|| t("launcher.bar.working").to_owned(), |pct| format!("{pct}%"));
             let pct_col = if p.total > 0 && p.done >= p.total { TEAL } else { ROSE_BRIGHT };
             c.text(&pct_text, [x + w - 96, row1_y, 96, 20], 12, 700, pct_col, LINE | DT_RIGHT);
 
@@ -1453,22 +1735,22 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
             // Compact status badges along row 1.
             let mut cx = area.at[0] + 148;
             let cache_badge = match s.cache {
-                CacheHealth::Checking => ("CHECKING...", SUBTEXT, 86),
-                CacheHealth::Cold => ("CACHE COLD", AMBER, 86),
-                CacheHealth::NeedsWork(_) => ("REBUILD CACHE", AMBER, 104),
-                CacheHealth::Warm(_) => ("CACHE WARM", TEAL, 88),
+                CacheHealth::Checking => (t("launcher.bar.checking"), SUBTEXT, 86),
+                CacheHealth::Cold => (t("launcher.bar.cold"), AMBER, 86),
+                CacheHealth::NeedsWork(_) => (t("launcher.bar.rebuild"), AMBER, 104),
+                CacheHealth::Warm(_) => (t("launcher.bar.warm"), TEAL, 88),
             };
             // What was detected: the card's maker and the processor's.
             let pc = found();
             let badges: [(&str, u32, i32); 5] = [
                 cache_badge,
-                if s.choices.safe() { ("SAFE MODE", AMBER, 80) } else { ("FAST MODE", TEAL, 80) },
+                if s.choices.safe() { (t("launcher.bar.safe"), AMBER, 80) } else { (t("launcher.bar.fast"), TEAL, 80) },
                 if s.choices.prepare {
-                    ("AUTO-WARM", ROSE, 84)
+                    (t("launcher.bar.auto_warm"), ROSE, 84)
                 } else if s.choices.log {
-                    ("LOGS ON", SUBTEXT, 68)
+                    (t("launcher.bar.logs_on"), SUBTEXT, 68)
                 } else {
-                    ("LOGS OFF", FAINT, 72)
+                    (t("launcher.bar.logs_off"), FAINT, 72)
                 },
                 (pc.card.as_str(), TEAL, 90),
                 (pc.cpu.as_str(), TEAL, 76),
@@ -1482,14 +1764,12 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
             }
 
             // Row 2: hover help, active job / post-run message, cache alert, or live telemetry.
-            let has_live_msg = !s.status.is_empty()
-                && s.status != "Ready."
-                && !s.status.starts_with("Choose the game");
+            let has_live_msg = !lang::is_idle(&s.status);
             let hovered_help = s
                 .hot
                 .map(|idx| &WIDGETS[idx])
                 .filter(|w| w.what != What::StatusArea && (w.scope == Scope::Global || s.tab == Tab::Home))
-                .map(|w| w.help);
+                .map(lang::help);
 
             let (detail, detail_col): (String, u32) = if let Some(help) = hovered_help {
                 (help.to_owned(), DIM)
@@ -1500,17 +1780,17 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
             } else if has_live_msg {
                 (s.status.clone(), TEAL)
             } else if !exe_ok {
-                (format!("Click here to locate {TITLE} and enable launch."), AMBER)
+                (tf("launcher.bar.locate", &[&TITLE]), AMBER)
             } else if matches!(s.cache, CacheHealth::Cold | CacheHealth::NeedsWork(_)) {
                 let (msg, col) = cache_summary(s.cache);
-                (format!("{msg}  \u{00b7}  Click here to open Game & Tools"), col)
+                (tf("launcher.bar.open_tools", &[&msg]), col)
             } else {
                 let overrides = extra(&s.choices.extra).len();
-                let mut parts = vec![found().line.clone()];
+                let mut parts = vec![found_line()];
                 if overrides > 0 {
-                    parts.push(format!("{overrides} override{}", if overrides == 1 { "" } else { "s" }));
+                    parts.push(tf(if overrides == 1 { "launcher.bar.override_one" } else { "launcher.bar.override_many" }, &[&overrides]));
                 } else {
-                    parts.push("Game binary verified".to_owned());
+                    parts.push(t("launcher.bar.verified").to_owned());
                 }
                 (parts.join("  \u{00b7}  "), SUBTEXT)
             };
@@ -1523,7 +1803,10 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
         let has_progress = s.progress.is_some();
         let on = usable(w.what, &s.choices, has_progress);
         let hot = on && s.hot == Some(n);
-        if has_progress {
+        if has_progress && s.compile.first {
+            // Compiling before play: PLAY NOW beside CANCEL (2026-12-06).
+            draw_split(c, w.at, hot, s.compile.on_play_now);
+        } else if has_progress {
             let (fill, border, fg) = if hot {
                 (0xff00_0000 | CLOSE_HOT, 0xffffffff, INK)
             } else {
@@ -1531,7 +1814,7 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
             };
             c.round_argb(w.at, 4, fill);
             c.stroke_round_argb(w.at, 4, 1.0, border);
-            c.text("CANCEL", w.at, 17, 700, fg, LINE | DT_CENTER);
+            c.heading(t("launcher.bar.cancel"), w.at, 19, fg, LINE | DT_CENTER);
         } else if on {
             let (l, r) = if hot { (ROSE_HOT, ORANGE_HOT) } else { (ROSE_BRIGHT, ORANGE) };
             c.gradient_h_argb(w.at, 4, 0xff00_0000 | l, 0xff00_0000 | r);
@@ -1540,13 +1823,143 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
             let tx = w.at[0] as f32 + 72.0;
             let ty = w.at[1] as f32 + (w.at[3] as f32) * 0.5;
             c.triangle_argb([(tx, ty - 7.5), (tx, ty + 7.5), (tx + 12.5, ty)], 0xff00_0000 | INK_DARK);
-            c.text("PLAY", [w.at[0] + 20, w.at[1], w.at[2] - 20, w.at[3]], 19, 700, INK_DARK, LINE | DT_CENTER);
+            c.heading(lang::label(w), [w.at[0] + 20, w.at[1], w.at[2] - 20, w.at[3]], 21, INK_DARK, LINE | DT_CENTER);
         } else {
             c.round_argb(w.at, 4, 0xff2b1f3f);
             c.stroke_round_argb(w.at, 4, 1.0, HAIRLINE_ARGB);
-            c.text("BUSY...", w.at, 17, 700, FAINT, LINE | DT_CENTER);
+            c.heading(t("launcher.bar.busy"), w.at, 19, FAINT, LINE | DT_CENTER);
         }
     }
+}
+
+/// PLAY NOW's and CANCEL's parts of the bottom-right button `at`.
+fn split(at: [i32; 4]) -> ([i32; 4], [i32; 4]) {
+    let play = [at[0], at[1], PLAY_NOW_W, at[3]];
+    let cancel = [at[0] + PLAY_NOW_W + SPLIT_GAP, at[1], at[2] - PLAY_NOW_W - SPLIT_GAP, at[3]];
+    (play, cancel)
+}
+
+/// The bottom-right button while the pipelines are compiled before play
+/// (2026-12-06, the plan's S2.2: "Compile now shows progress, with Cancel
+/// and Play"): PLAY NOW, dimmed where the pipelines left would not fit in
+/// memory in the game ([`PLAY_NOW_FITS`]), and CANCEL. `hot`: the mouse is
+/// over the button, on PLAY NOW's half where `on_play_now`.
+fn draw_split(c: &Canvas, at: [i32; 4], hot: bool, on_play_now: bool) {
+    let (play, cancel_at) = split(at);
+    if PLAY_NOW_FITS.load(Ordering::Acquire) {
+        let (l, r) = if hot && on_play_now { (ROSE_HOT, ORANGE_HOT) } else { (ROSE_BRIGHT, ORANGE) };
+        c.gradient_h_argb(play, 4, 0xff00_0000 | l, 0xff00_0000 | r);
+        c.stroke_round_argb(play, 4, 1.0, if hot && on_play_now { 0x90ffffff } else { 0x44ffffff });
+        c.heading("PLAY NOW", play, 16, INK_DARK, LINE | DT_CENTER);
+    } else {
+        c.round_argb(play, 4, 0xff2b1f3f);
+        c.stroke_round_argb(play, 4, 1.0, HAIRLINE_ARGB);
+        c.heading("PLAY NOW", play, 16, FAINT, LINE | DT_CENTER);
+    }
+    let over = hot && !on_play_now;
+    let (fill, border, fg) = if over {
+        (0xff00_0000 | CLOSE_HOT, 0xffffffff, INK)
+    } else {
+        (0x3000_0000 | CLOSE_HOT, 0xcc00_0000 | ROSE_BRIGHT, ROSE_BRIGHT)
+    };
+    c.round_argb(cancel_at, 4, fill);
+    c.stroke_round_argb(cancel_at, 4, 1.0, border);
+    c.heading(t("launcher.bar.cancel"), cancel_at, 16, fg, LINE | DT_CENTER);
+}
+
+/// The compile-before-play question over the window (2026-12-06, the plan's
+/// S2.2): its heading and text (`compile::Question`), what each answer
+/// does, why Play now is not offered where it is not, and the three
+/// buttons. English until the locales have it.
+fn draw_ask(c: &Canvas, ui: &CompileUi) {
+    let Some(a) = &ui.asking else { return };
+    let q = &a.question;
+    c.fill_rect_argb([0, 0, WIDTH, HEIGHT], 0xb8100a1a);
+    c.round_argb(ASK_PANEL, 8, 0xf6231736);
+    c.stroke_round_argb(ASK_PANEL, 8, 1.0, BORDER_CRISP_ARGB);
+    let [left, top, width, height] = ASK_PANEL;
+    let (x, w) = (left + 32, width - 64);
+    c.heading(&q.heading(), [x, top + 22, w, 30], 20, INK, LINE);
+    c.gradient_h_argb([x, top + 56, w, 2], 0, 0xff00_0000 | ROSE_TOGGLE, ROSE_TOGGLE);
+    let mut y = top + 70;
+    if ui.explain {
+        // The four steps in place of the text and answers (2026-12-06, S2.1).
+        c.heading(compile::FOUR_STEPS_HEADING, [x, y, w, 20], 14, INK, LINE);
+        y += 26;
+        for step in compile::FOUR_STEPS {
+            let h = c.text_height(step, w, 12, 400);
+            c.text(step, [x, y, w, h], 12, 400, DIM, DT_WORDBREAK);
+            y += h + 7;
+        }
+        let h = c.text_height(compile::FOUR_STEPS_END, w, 12, 600);
+        c.text(compile::FOUR_STEPS_END, [x, y + 2, w, h], 12, 600, SUBTEXT, DT_WORDBREAK);
+    } else {
+        let body = q.text();
+        let h = c.text_height(&body, w, 13, 400);
+        c.text(&body, [x, y, w, h], 13, 400, SUBTEXT, DT_WORDBREAK);
+        y += h + 14;
+        for (n, line) in q.answers().iter().enumerate() {
+            let off = n == 1 && q.no_play_now.is_some();
+            let h = c.text_height(line, w, 12, 400);
+            c.text(line, [x, y, w, h], 12, 400, if off { FAINT } else { DIM }, DT_WORDBREAK);
+            y += h + 6;
+        }
+        if let Some(why) = &q.no_play_now {
+            let h = c.text_height(why, w, 12, 600);
+            c.text(why, [x, y + 4, w, h], 12, 600, AMBER, DT_WORDBREAK);
+        }
+    }
+    // "What are pipelines? (H)", or the way back (S2.1, 2026-12-06).
+    let link = if ui.explain { "Back to the question (H)" } else { "What are pipelines? (H)" };
+    let link_hot = ui.hot == Some(ASK_EXPLAIN);
+    c.text(link, ASK_LINK, 11, 600, if link_hot { INK } else { ROSE_TOGGLE }, LINE);
+    let notes = q.button_notes();
+    for (n, at) in ASK_BUTTONS.into_iter().enumerate() {
+        let off = n == 1 && q.no_play_now.is_some();
+        let hot = !off && ui.hot == Some(n);
+        let (fg, sub) = if off {
+            c.round_argb(at, 4, 0x14ffffff);
+            c.stroke_round_argb(at, 4, 1.0, HAIRLINE_SOFT_ARGB);
+            (FAINT, FAINT)
+        } else if n == 0 {
+            // Compile now, the plan's first and the safe one, in PLAY's colours.
+            let (l, r) = if hot { (ROSE_HOT, ORANGE_HOT) } else { (ROSE_BRIGHT, ORANGE) };
+            c.gradient_h_argb(at, 4, 0xff00_0000 | l, 0xff00_0000 | r);
+            c.stroke_round_argb(at, 4, 1.0, if hot { 0x90ffffff } else { 0x44ffffff });
+            (INK_DARK, INK_DARK_DIM)
+        } else if hot {
+            c.round_argb(at, 4, 0xffffffff);
+            c.stroke_round_argb(at, 4, 1.0, 0xffffffff);
+            (INK_DARK, INK_DARK_DIM)
+        } else {
+            c.round_argb(at, 4, 0x1effffff);
+            c.stroke_round_argb(at, 4, 1.0, BORDER_CRISP_ARGB);
+            (INK, DIM)
+        };
+        c.heading(ASK_LABELS[n], [at[0], at[1] + 6, at[2], 24], 16, fg, LINE | DT_CENTER);
+        c.text(&notes[n], [at[0], at[1] + 30, at[2], 16], 11, 400, sub, LINE | DT_CENTER);
+    }
+    c.text("Enter: compile now  \u{00b7}  Esc: back", [x, top + height - 20, w, 14], 10, 400, FAINT, LINE | DT_RIGHT);
+}
+
+/// The question's button at `(x, y)`, where it can be pressed (Play now
+/// not where it is not offered), or [`ASK_EXPLAIN`] on [`ASK_LINK`]
+/// (2026-12-06).
+fn ask_button(ui: &CompileUi, x: i32, y: i32) -> Option<usize> {
+    let a = ui.asking.as_ref()?;
+    let on = |at: &[i32; 4]| (at[0]..at[0] + at[2]).contains(&x) && (at[1]..at[1] + at[3]).contains(&y);
+    ASK_BUTTONS
+        .iter()
+        .position(on)
+        .filter(|&n| n != 1 || a.question.no_play_now.is_none())
+        .or_else(|| on(&ASK_LINK).then_some(ASK_EXPLAIN))
+}
+
+/// The four steps shown in the question, or its answers again (the link or
+/// H; 2026-12-06, the plan's S2.1).
+fn explain(window: HWND, show: bool) {
+    with(|s| s.compile.explain = show);
+    again(window);
 }
 
 fn draw(c: &Canvas, s: &State) {
@@ -1565,6 +1978,8 @@ fn draw(c: &Canvas, s: &State) {
 
     draw_top_bar(c, s);
     draw_bottom_bar(c, s);
+    // Over everything while it is asked (2026-12-06).
+    draw_ask(c, &s.compile);
 
     // Subtle crisp outer border around the frameless window.
     c.stroke_round_argb([0, 0, WIDTH - 1, HEIGHT - 1], 0, 1.0, 0x38ffffff);
@@ -1711,6 +2126,10 @@ fn checked(window: HWND, c: Choices) -> Option<Choices> {
     // Clips recorder on an RX 9070 XT, a black, broken picture in play).
     let users = mudskipper_hle::card_users().unwrap_or_default();
     found.extend(doctor::sharing(&c, card, &users));
+    // The page file and the disk (S3.6, 2026-12-06), where asked for.
+    if doctor::system_checks(&c) {
+        found.extend(doctor::system_now());
+    }
     if found.is_empty() {
         return Some(c);
     }
@@ -1772,9 +2191,31 @@ fn explain_failure(window: HWND, code: u32) -> bool {
     }
 }
 
-pub(super) fn hide(window: HWND) {
+fn hide(window: HWND) {
     // SAFETY: our window.
     unsafe { ShowWindow(window, SW_HIDE) };
+}
+
+/// Whether the game is being played (its process started, not yet ended).
+static PLAYING: AtomicBool = AtomicBool::new(false);
+
+/// The game has started: the launcher stays open and says so (2026-12-07,
+/// the user's word: "keep launcher open when game opens"). It was hidden
+/// until the game ended and then shown again; now it closes with the game
+/// instead (`DONE`), and closing it meanwhile only hides it (`WM_CLOSE`).
+/// The same on both engines.
+pub(super) fn playing(window: HWND) {
+    PLAYING.store(true, Ordering::Release);
+    status(window, "The game is running. Closing the game closes the launcher too.");
+}
+
+/// Whether the launcher closes when a run of `job` ends with `code`, the
+/// game having been played (2026-12-07): when the game ended as it should,
+/// a player closing it (Alt+F4 or its window: exit code 0 on both engines),
+/// so the launcher does not come back. A game that failed keeps the
+/// launcher open with what went wrong and its fix.
+fn closes_with_the_game(was_playing: bool, play: bool, code: u32) -> bool {
+    was_playing && play && code == 0
 }
 
 pub(super) fn done(window: HWND, code: u32, job: Job) {
@@ -1828,17 +2269,24 @@ fn pick_file(window: HWND, filter: &str, title: &str) -> Option<String> {
 fn browse(window: HWND) {
     // Any program: the game's file name is not written in the repository
     // (2026-12-06); the launcher checks the one picked against the
-    // package's manifest beside it.
-    let filter = format!("The game ({TITLE})\0*.exe\0");
-    let Some(picked) = pick_file(window, &filter, "Where the game is") else { return };
+    // package's manifest beside it. In the display language since the
+    // Mudskipper(1) merge (2026-12-06).
+    let filter = format!("{}\0*.exe\0", tf("launcher.pick.game", &[&TITLE]));
+    let Some(picked) = pick_file(window, &filter, t("launcher.pick.game_title")) else { return };
     set_text(window, EXE, &picked);
     with(|s| {
         s.choices.exe = picked;
-        if s.status.starts_with("Choose the game") {
-            s.status = "Ready.".to_owned();
+        if s.status == t("launcher.status.choose") {
+            s.status = t("launcher.status.ready").to_owned();
         }
     });
     again(window);
+}
+
+/// Widgets not shown at all for the choices `c`: ADD DLSS FILES off an
+/// NVIDIA RTX card (2026-12-07, plan UI-11: hidden, not greyed out).
+fn hidden(what: What, c: &Choices) -> bool {
+    what == What::DlssFiles && c.maker != Maker::NvidiaRtx
 }
 
 /// The visible widget at `(x, y)` (96-DPI logical coordinates) for `tab`.
@@ -1853,6 +2301,20 @@ fn under(tab: Tab, x: i32, y: i32) -> Option<usize> {
 fn pressed(window: HWND, n: usize, x: i32, back: bool) {
     let w = &WIDGETS[n];
     if !with(|s| usable(w.what, &s.choices, s.progress.is_some())).unwrap_or(false) {
+        return;
+    }
+    // PLAY NOW's half while the pipelines are compiled before play
+    // (2026-12-06, the plan's S2.2): the compile is ended, the game starts.
+    if w.what == What::Play
+        && with(|s| s.compile.first && s.progress.is_some()).unwrap_or(false)
+        && x < w.at[0] + PLAY_NOW_W + SPLIT_GAP / 2
+    {
+        if play_now() {
+            status(window, "Starting the game now: the pipelines left are made as it goes.");
+        } else {
+            status(window, "PLAY NOW waits: the pipelines left would not fit in this PC's memory in the game yet.");
+        }
+        again(window);
         return;
     }
     match w.kind {
@@ -1969,6 +2431,44 @@ fn open_logs(window: HWND) {
     }
 }
 
+/// "SEND A BUG REPORT" (the master plan's S3.7, added 2026-12-06): what
+/// `mudskipper doctor` prints, from this program run again without a
+/// window, and the logs, in one zip in the bug reports' form
+/// (`crate::ziplogs::bug_report`), then shown selected in File Explorer.
+/// Off the window's thread: the card's memory counters can take a moment.
+/// Nothing is sent anywhere; the player sends the zip.
+fn bug_report(window: HWND) {
+    status(window, "Making the bug report...");
+    let target = window as usize;
+    std::thread::spawn(move || {
+        let window = target as HWND;
+        let doctor = std::env::current_exe()
+            .ok()
+            .and_then(|me| {
+                use std::os::windows::process::CommandExt;
+                // CREATE_NO_WINDOW: no console flashes up.
+                std::process::Command::new(me).arg("doctor").creation_flags(0x0800_0000).output().ok()
+            })
+            .map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+            .unwrap_or_default();
+        let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
+        match crate::ziplogs::bug_report(&card, &doctor) {
+            Result::Ok(zip) => {
+                let path = zip.to_string_lossy().replace('/', "\\");
+                let windows = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).unwrap_or_else(|| "C:\\Windows".into());
+                // `/select,"<zip>"` as one argument, quoted as Explorer reads it.
+                let shown = {
+                    use std::os::windows::process::CommandExt;
+                    std::process::Command::new(Path::new(&windows).join("explorer.exe")).raw_arg(format!("/select,\"{path}\"")).spawn().is_ok()
+                };
+                let place = if shown { "shown in File Explorer" } else { "it is" };
+                status(window, &format!("Bug report ready ({place}): {path}. Send it with a line on what happened and after how long."));
+            }
+            Err(e) => status(window, &format!("The bug report could not be made: {e:#}")),
+        }
+    });
+}
+
 fn act(window: HWND, what: What) {
     let jobs = match what {
         What::Browse => return browse(window),
@@ -1987,17 +2487,30 @@ fn act(window: HWND, what: What) {
             refresh_cache(window);
             return;
         }
+        // The card-memory tier's preset (2026-12-07, plan S3.1 / UI-11), kept
+        // as any change is (in the one settings store with MUD_SETTINGS_STORE=1).
+        What::Tier => {
+            let Some(card_mb) = mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20) else {
+                return status(window, t("launcher.status.tier_unknown"));
+            };
+            let tier = super::choices::tier_preset(card_mb);
+            with(|s| tier.apply(&mut s.choices));
+            refresh_cache(window);
+            status(window, &tf("launcher.status.tier", &[&super::memory::gb(card_mb), &tier.name]));
+            return;
+        }
         What::ToolsLogs => return open_logs(window),
+        What::BugReport => return bug_report(window),
         What::DlssFiles => {
-            let filter = "NVIDIA Streamline (sl.interposer.dll)\0sl.interposer.dll\0All files\0*.*\0";
-            let Some(picked) = pick_file(window, filter, "Pick sl.interposer.dll in NVIDIA's Streamline folder") else { return };
+            let filter = format!("NVIDIA Streamline (sl.interposer.dll)\0sl.interposer.dll\0{}\0*.*\0", t("launcher.pick.all_files"));
+            let Some(picked) = pick_file(window, &filter, t("launcher.pick.dlss_title")) else { return };
             let Some(folder) = mudskipper_hle::modules::dlss::folder() else {
-                return say(window, "There is no folder beside this program to put the DLSS files in.");
+                return say(window, t("launcher.say.no_dlss_folder"));
             };
             match copy_dlss_files(Path::new(&picked), &folder) {
-                Result::Ok((0, to)) => status(window, &format!("The DLSS files are already in {}.", to.display())),
-                Result::Ok((n, to)) => status(window, &format!("{n} DLSS files copied to {}.", to.display())),
-                Err(e) => say(window, &format!("The DLSS files could not be copied: {e:#}")),
+                Result::Ok((0, to)) => status(window, &tf("launcher.status.dlss_already", &[&to.display()])),
+                Result::Ok((n, to)) => status(window, &tf("launcher.status.dlss_copied", &[&n, &to.display()])),
+                Err(e) => say(window, &tf("launcher.say.dlss_failed", &[&format!("{e:#}")])),
             }
             return;
         }
@@ -2006,7 +2519,7 @@ fn act(window: HWND, what: What) {
         What::WarmAll => vec![Job::WarmAll],
         What::Play if with(|s| s.progress.is_some()).unwrap_or(false) => {
             cancel();
-            status(window, "Cancelling...");
+            status(window, t("launcher.status.cancelling"));
             return;
         }
         What::Play if with(|s| s.choices.prepare).unwrap_or(false) => vec![Job::Shaders, Job::Warm, Job::Play],
@@ -2024,6 +2537,8 @@ fn act(window: HWND, what: What) {
         status(window, "Found the whole game and chose it.");
     }
     if !Path::new(&c.exe).is_file() {
+        // (Ours' fuller message kept in the Mudskipper(1) merge, 2026-12-06:
+        // English until the locales have it.)
         return say(
             window,
             &format!(
@@ -2040,9 +2555,87 @@ fn act(window: HWND, what: What) {
         }
     }
     if let Err(e) = keep(&c) {
-        say(window, &format!("The settings could not be saved: {e:#}"));
+        say(window, &tf("launcher.say.not_saved", &[&format!("{e:#}")]));
+    }
+    // The compile-before-play choice (2026-12-06, the master plan's S2.2,
+    // `super::compile`): where many pipelines are still to be made, they are
+    // compiled first with "Always compile pipelines before playing" on.
+    // Off, Play plays: no question since 2026-12-07 (the user's word: with
+    // the switch off the question stopped Play, its Play now held back by the
+    // memory check). Larp's preload passes are left out where what is left
+    // fits in this PC's memory; where it does not (larp failed at the
+    // commit limit compiling ~9,000 in the game, 2026-12-05) they still run,
+    // and PLAY NOW starts the game as soon as the rest fits.
+    if jobs.contains(&Job::Play)
+        && let Some(question) = compile_question(&c, with(|s| s.cache).unwrap_or(CacheHealth::Checking))
+    {
+        if c.compile_first {
+            return compile_first(window, question.engine, jobs, c);
+        }
+        if question.engine == compile::Engine::Larp && question.no_play_now.is_none() && !BUSY.load(Ordering::Acquire) {
+            PLAY_NOW.store(true, Ordering::Release);
+        }
     }
     start(window, jobs, c);
+}
+
+/// The start with the pipelines compiled first (Compile now, Always do
+/// this; 2026-12-06): Mudskipper's shaders translated and every known
+/// pipeline warmed before the run; larp's start as it is (its preload
+/// passes are part of it). PLAY NOW is shown beside CANCEL meanwhile.
+fn compile_first(window: HWND, engine: compile::Engine, jobs: Vec<Job>, c: Choices) {
+    let jobs = match engine {
+        compile::Engine::Mudskipper => vec![Job::Shaders, Job::WarmAll, Job::Play],
+        compile::Engine::Larp => jobs,
+    };
+    with(|s| s.compile.first = true);
+    start(window, jobs, c);
+}
+
+/// The answer to the compile-before-play question: its button `n`
+/// ([`ASK_BUTTONS`]). Play now is not taken where it is not offered.
+fn answer(window: HWND, n: usize) {
+    let taken = with(|s| {
+        let allowed = s.compile.asking.as_ref().is_some_and(|a| n != 1 || a.question.no_play_now.is_none());
+        s.compile.hot = None;
+        // (The next question opens on its answers, 2026-12-06.)
+        s.compile.explain = false;
+        if allowed { s.compile.asking.take() } else { None }
+    })
+    .flatten();
+    let Some(Asking { question, choices, jobs }) = taken else { return };
+    match n {
+        1 => {
+            // Larp's passes are left out for this start (`larp::preload`);
+            // Mudskipper's run starts as it always did.
+            if question.engine == compile::Engine::Larp && !BUSY.load(Ordering::Acquire) {
+                PLAY_NOW.store(true, Ordering::Release);
+            }
+            start(window, jobs, choices);
+        }
+        _ => {
+            let mut c = choices;
+            if n == 2 {
+                c.compile_first = true;
+                if let Err(e) = keep(&c) {
+                    say(window, &tf("launcher.say.not_saved", &[&format!("{e:#}")]));
+                }
+                show(window, c.clone());
+            }
+            compile_first(window, question.engine, jobs, c);
+        }
+    }
+    again(window);
+}
+
+/// The question put away (Esc): nothing is started.
+fn back(window: HWND) {
+    with(|s| {
+        s.compile.asking = None;
+        s.compile.hot = None;
+        s.compile.explain = false;
+    });
+    status(window, t("launcher.status.ready"));
 }
 
 unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -2059,18 +2652,31 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         WM_ERASEBKGND => 1,
         WM_MOUSEMOVE => {
             let (x, y) = place();
-            let now = with(|s| under(s.tab, x, y)).flatten();
-            let changed = with(|s| {
-                let prev = std::mem::replace(&mut s.hot, now);
-                if let Some(i) = now
-                    && WIDGETS[i].scope == Scope::Tab(s.tab)
-                    && matches!(WIDGETS[i].kind, Kind::Step | Kind::Switch | Kind::Button)
-                {
-                    s.selected = Some(i);
-                }
-                prev != now
+            // While the compile-before-play question is asked, only its
+            // buttons answer the mouse (2026-12-06).
+            let asked = with(|s| {
+                s.compile.asking.is_some().then(|| {
+                    let now = ask_button(&s.compile, x, y);
+                    std::mem::replace(&mut s.compile.hot, now) != now
+                })
             })
-            .unwrap_or(false);
+            .flatten();
+            let now = if asked.is_some() { None } else { with(|s| under(s.tab, x, y).filter(|&n| !hidden(WIDGETS[n].what, &s.choices))).flatten() };
+            let changed = asked.unwrap_or(false)
+                || with(|s| {
+                    let prev = std::mem::replace(&mut s.hot, now);
+                    if let Some(i) = now
+                        && WIDGETS[i].scope == Scope::Tab(s.tab)
+                        && matches!(WIDGETS[i].kind, Kind::Step | Kind::Switch | Kind::Button)
+                    {
+                        s.selected = Some(i);
+                    }
+                    // PLAY NOW's half or CANCEL's (2026-12-06).
+                    let side = now.is_some_and(|i| WIDGETS[i].what == What::Play && x < WIDGETS[i].at[0] + PLAY_NOW_W + SPLIT_GAP / 2);
+                    let side_changed = s.compile.first && std::mem::replace(&mut s.compile.on_play_now, side) != side;
+                    prev != now || side_changed
+                })
+                .unwrap_or(false);
             if changed {
                 again(window);
             }
@@ -2085,7 +2691,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         MOUSE_LEAVE => {
-            with(|s| s.hot = None);
+            with(|s| {
+                s.hot = None;
+                s.compile.hot = None;
+            });
             again(window);
             0
         }
@@ -2093,7 +2702,21 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             let (x, y) = place();
             // SAFETY: our window.
             unsafe { SetFocus(window) };
-            let hit = with(|s| under(s.tab, x, y)).flatten();
+            // The compile-before-play question takes every click while it is
+            // asked; one on its buttons answers it (2026-12-06).
+            if let Some(button) = with(|s| s.compile.asking.is_some().then(|| ask_button(&s.compile, x, y))).flatten() {
+                match (button, message) {
+                    // (The four steps or the answers, S2.1, 2026-12-06.)
+                    (Some(ASK_EXPLAIN), WM_LBUTTONDOWN) => {
+                        let showing = with(|s| s.compile.explain).unwrap_or(false);
+                        explain(window, !showing);
+                    }
+                    (Some(n), WM_LBUTTONDOWN) => answer(window, n),
+                    _ => {}
+                }
+                return 0;
+            }
+            let hit = with(|s| under(s.tab, x, y).filter(|&n| !hidden(WIDGETS[n].what, &s.choices))).flatten();
             if let Some(n) = hit {
                 let back = message == WM_RBUTTONDOWN;
                 if !back || WIDGETS[n].kind == Kind::Step {
@@ -2122,7 +2745,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 let dpi = DPI.load(Ordering::Relaxed) as i32;
                 let (cx, cy) = (at.x * 96 / dpi, at.y * 96 / dpi);
                 with(|s| {
-                    under(s.tab, cx, cy).is_some_and(|n| {
+                    // (The question's buttons alone while it is asked, 2026-12-06.)
+                    if s.compile.asking.is_some() {
+                        return ask_button(&s.compile, cx, cy).is_some();
+                    }
+                    under(s.tab, cx, cy).filter(|&n| !hidden(WIDGETS[n].what, &s.choices)).is_some_and(|n| {
                         let w = &WIDGETS[n];
                         if w.what == What::StatusArea && s.progress.is_some() {
                             return false;
@@ -2156,12 +2783,29 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         WM_KEYDOWN if w == usize::from(VK_RETURN) => {
-            if !BUSY.load(Ordering::Acquire) {
+            // (Enter answers the compile-before-play question with its first
+            // button, Compile now, 2026-12-06.)
+            if with(|s| s.compile.asking.is_some()).unwrap_or(false) {
+                answer(window, 0);
+            } else if !BUSY.load(Ordering::Acquire) {
                 act(window, What::Play);
             }
             0
         }
         WM_KEYDOWN if w == usize::from(VK_ESCAPE) => {
+            // (Esc puts the compile-before-play question away, 2026-12-06;
+            // from the four steps, back to its answers first.)
+            match with(|s| s.compile.asking.is_some().then_some(s.compile.explain)).flatten() {
+                Some(true) => {
+                    explain(window, false);
+                    return 0;
+                }
+                Some(false) => {
+                    back(window);
+                    return 0;
+                }
+                None => {}
+            }
             let on_home = with(|s| s.tab == Tab::Home).unwrap_or(true);
             if on_home {
                 // SAFETY: a message to our window.
@@ -2171,14 +2815,34 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             }
             0
         }
+        WM_KEYDOWN if w == usize::from(b'H') => {
+            // (H: the four steps in the compile-before-play question, or its
+            // answers again; the plan's S2.1, 2026-12-06.)
+            if let Some(showing) = with(|s| s.compile.asking.is_some().then_some(s.compile.explain)).flatten() {
+                explain(window, !showing);
+            }
+            0
+        }
         WM_KEYDOWN if w == usize::from(b'Q') || w == usize::from(b'E') => {
-            if let Some(cur) = with(|s| s.tab) {
+            // (No tab change under the compile-before-play question, 2026-12-06.)
+            if let Some(cur) = with(|s| s.compile.asking.is_none().then_some(s.tab)).flatten() {
                 switch_tab(window, if w == usize::from(b'Q') { cur.prev() } else { cur.next() });
             }
             0
         }
         DONE if CLOSE_WHEN_DONE.load(Ordering::Acquire) => {
             // Closed while it ran (WM_CLOSE): now that it has stopped.
+            PLAYING.store(false, Ordering::Release);
+            let _ = keep(&chosen(window));
+            // SAFETY: our window.
+            unsafe { DestroyWindow(window) };
+            0
+        }
+        DONE if closes_with_the_game(PLAYING.swap(false, Ordering::AcqRel), l == Job::Play as LPARAM, w as u32) => {
+            // The game was closed (Alt+F4 or its window): the launcher
+            // closes too, choices kept, and does not come back (2026-12-07,
+            // the user's word: "when you alt f4 the game do not bring up the
+            // launcher again keep it closed"). Both engines.
             let _ = keep(&chosen(window));
             // SAFETY: our window.
             unsafe { DestroyWindow(window) };
@@ -2186,6 +2850,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         }
         DONE => {
             let (code, play) = (w as u32, l == Job::Play as LPARAM);
+            // The compile before play is over (2026-12-06): PLAY again.
+            with(|s| s.compile.first = false);
+            super::choose_language();
             show(window, kept());
             refresh_cache(window);
             // SAFETY: our window.
@@ -2194,11 +2861,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 SetForegroundWindow(window);
             }
             match code {
-                0 => status(window, if play { "The game has ended." } else { "Done." }),
+                0 => status(window, if play { t("launcher.status.game_ended") } else { t("launcher.status.done") }),
                 // Cancelled, or the game's window closed while its pipelines
-                // were made (2026-12-06): what was made is kept.
+                // were made (2026-12-06): what was made is kept. (Ours'
+                // English lines kept in the Mudskipper(1) merge where they
+                // say more than its translated ones.)
                 CANCELLED_CODE => status(window, "Stopped. The pipelines made so far are kept: Play goes on from there."),
-                u32::MAX => status(window, "Not started."),
+                u32::MAX => status(window, t("launcher.status.not_started")),
                 // What went wrong, in plain words with its fix, where the run's output says.
                 _ if play && explain_failure(window, code) => {}
                 _ => status(
@@ -2214,9 +2883,17 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             // running has ended") while larp's pipeline passes went on,
             // the game's window opening again with each: "when you close
             // the launcher it will reopen it, dont do this". A game being
-            // played is not ended: the launcher is hidden then, and closes
-            // once the game has.
+            // played is not ended: the launcher is hidden now and closes
+            // once the game has (it stays open while the game runs since
+            // 2026-12-07, so it can be closed then).
+            if PLAYING.load(Ordering::Acquire) {
+                CLOSE_WHEN_DONE.store(true, Ordering::Release);
+                hide(window);
+                return 0;
+            }
             if BUSY.load(Ordering::Acquire) {
+                // (Kept over Mudskipper(1)'s "wait" message in the merge,
+                // 2026-12-06: closing stops everything, the user's rule.)
                 CLOSE_WHEN_DONE.store(true, Ordering::Release);
                 cancel();
                 status(window, "Stopping, then closing ...");
@@ -2242,7 +2919,7 @@ fn edits(window: HWND) {
     for (id, [x, y, w, h], size, hint) in [
         (EXE, [54, 117, 494, 18], 14, "the game's .exe (beside MicrosoftGame.config)"),
         (EXTRA, [54, OVERRIDES_Y + HEADING_ABOVE + 10, 616, 18], 13, "MUD_NAME=value; MUD_OTHER=value"),
-        (TARGET, [440, GFX_A + 4 * ROW_STEP + (ROW_H - 18) / 2, 100, 18], 14, "e.g. 60"),
+        (TARGET, [440, GFX_A + 4 * GFX_STEP + (GFX_H - 18) / 2, 100, 18], 14, t("launcher.target.hint")),
     ] {
         // SAFETY: a control in our window, with a font for the process's life.
         unsafe {
@@ -2284,7 +2961,7 @@ pub(super) fn run() -> Result<()> {
         anyhow::ensure!(GdiplusStartup(&mut token, &startup, null_mut()) == Ok, "GDI+ could not be started");
     }
     let first = kept();
-    let ready = if first.exe.is_empty() { "Choose the game's executable to begin." } else { "Ready." };
+    let ready = if first.exe.is_empty() { t("launcher.status.choose") } else { t("launcher.status.ready") };
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
         choices: first.clone(),
         tab: Tab::Home,
@@ -2293,6 +2970,7 @@ pub(super) fn run() -> Result<()> {
         status: ready.to_owned(),
         cache: CacheHealth::Checking,
         progress: None,
+        compile: CompileUi::default(),
     });
     let class = wide("MudskipperLauncher");
     // SAFETY: a window class and frameless launcher window; messages are handled on this thread.
@@ -2347,6 +3025,16 @@ pub(super) fn run() -> Result<()> {
 mod tests {
     use super::*;
 
+    /// The launcher closes with the game only when a played game ended as a
+    /// player closing it ends it (2026-12-07).
+    #[test]
+    fn the_launcher_closes_when_the_played_game_is_closed() {
+        assert!(closes_with_the_game(true, true, 0), "Alt+F4: the launcher closes too");
+        assert!(!closes_with_the_game(true, true, 0xC000_0005), "a crash: the launcher shows what went wrong");
+        assert!(!closes_with_the_game(false, true, 0), "the game never started");
+        assert!(!closes_with_the_game(true, false, 0), "a compile job, not the game");
+    }
+
     #[test]
     fn nothing_lies_over_anything_else_or_outside() {
         for tab in Tab::ALL {
@@ -2368,6 +3056,38 @@ mod tests {
                 assert_eq!(under(tab, x + w / 2, y + h / 2), Some(n), "{tab:?} {:?}", a.what);
             }
         }
+    }
+
+    /// The question's link to the four steps (2026-12-06, the plan's S2.1)
+    /// lies in its panel, clear of its buttons, and is found as
+    /// [`ASK_EXPLAIN`]; Play now is still refused where it is not offered.
+    #[test]
+    fn the_question_links_to_the_four_steps() {
+        let [px, py, pw, ph] = ASK_PANEL;
+        let [x, y, w, h] = ASK_LINK;
+        assert!(x >= px && y >= py && x + w <= px + pw && y + h <= py + ph);
+        for at in ASK_BUTTONS {
+            assert!(y >= at[1] + at[3] || x + w <= at[0], "the link and the button at {at:?}");
+        }
+        let ui = |no_play_now: Option<String>| CompileUi {
+            asking: Some(Asking {
+                question: compile::Question {
+                    engine: compile::Engine::Larp,
+                    missing: 5_000,
+                    minutes: 8.0,
+                    measured: true,
+                    no_play_now,
+                },
+                choices: Choices::default(),
+                jobs: vec![Job::Play],
+            }),
+            ..CompileUi::default()
+        };
+        assert_eq!(ask_button(&ui(None), x + 4, y + h / 2), Some(ASK_EXPLAIN));
+        let middle = |n: usize| (ASK_BUTTONS[n][0] + 10, ASK_BUTTONS[n][1] + 10);
+        assert_eq!(ask_button(&ui(None), middle(1).0, middle(1).1), Some(1));
+        assert_eq!(ask_button(&ui(Some("no room".into())), middle(1).0, middle(1).1), None);
+        assert_eq!(ask_button(&CompileUi::default(), x + 4, y + h / 2), None, "no question, no link");
     }
 
     #[test]
@@ -2418,8 +3138,8 @@ mod tests {
         assert_eq!(own.iter().find(|r| r.0 == "UPSCALER").unwrap().1, "Game's own");
         assert!(own.iter().all(|r| r.0 != "UPSCALED BY"));
         // This PC's rows: a card or none, a processor, and nothing empty.
-        let f = found();
-        assert!(f.rows.iter().any(|r| r.0 == "PROCESSOR") && f.rows.iter().all(|r| !r.1.is_empty()));
+        let rows = found_rows();
+        assert!(rows.iter().any(|r| r.0 == "PROCESSOR") && rows.iter().all(|r| !r.1.is_empty()));
     }
 
     #[test]
@@ -2467,8 +3187,11 @@ mod tests {
                     used_missing: 0,
                     known_total: 84_000,
                     known_missing: 81_900,
+                    // (S1.3b's flag, 2026-12-06: not lost.)
+                    ..Default::default()
                 }),
                 progress: None,
+                compile: CompileUi::default(),
             };
             // SAFETY: render into a 32-bit DIB section via our exact `draw()` path.
             unsafe {
@@ -2516,6 +3239,14 @@ mod tests {
         }
 
         // Also exercise the stale-cache alert and live progress bar + CANCEL button paths.
+        let warming = Progress {
+            step: 2,
+            steps: 2,
+            title: "Warming the pipelines you have used".into(),
+            done: 1_280,
+            total: 2_000,
+            detail: "1,280 / 2,000  \u{00b7}  420 cached, 860 compiled  \u{00b7}  14s".into(),
+        };
         for extra_state in [
             State {
                 choices: sample.clone(),
@@ -2531,26 +3262,115 @@ mod tests {
                     used_missing: 1_842,
                     known_total: 84_000,
                     known_missing: 84_000,
+                    // (S1.3b's flag, 2026-12-06: not lost.)
+                    ..Default::default()
                 }),
                 progress: None,
+                compile: CompileUi::default(),
             },
             State {
-                choices: sample,
+                choices: sample.clone(),
                 tab: Tab::Home,
                 hot: None,
                 selected: None,
                 status: "Warming the pipelines you have used ...".into(),
                 cache: CacheHealth::Checking,
-                progress: Some(Progress {
-                    step: 2,
-                    steps: 2,
-                    title: "Warming the pipelines you have used".into(),
-                    done: 1_280,
-                    total: 2_000,
-                    detail: "1,280 / 2,000  \u{00b7}  420 cached, 860 compiled  \u{00b7}  14s".into(),
-                }),
+                progress: Some(warming.clone()),
+                compile: CompileUi::default(),
             },
-        ] {
+            // The compile-before-play question, larp's with Play now not
+            // offered and Mudskipper's (2026-12-06).
+            State {
+                choices: sample.clone(),
+                tab: Tab::Home,
+                hot: None,
+                selected: None,
+                status: "Compile the pipelines first, or play now?".into(),
+                cache: CacheHealth::Checking,
+                progress: None,
+                compile: CompileUi {
+                    asking: Some(Asking {
+                        question: compile::Question {
+                            engine: compile::Engine::Larp,
+                            missing: 60_619,
+                            minutes: 94.9,
+                            measured: false,
+                            no_play_now: crate::launcher::larp::fits_in_play(60_619).err(),
+                        },
+                        choices: sample.clone(),
+                        jobs: vec![Job::Play],
+                    }),
+                    hot: Some(0),
+                    ..CompileUi::default()
+                },
+            },
+            State {
+                choices: sample.clone(),
+                tab: Tab::Home,
+                hot: None,
+                selected: None,
+                status: "Compile the pipelines first, or play now?".into(),
+                cache: CacheHealth::Checking,
+                progress: None,
+                compile: CompileUi {
+                    asking: Some(Asking {
+                        question: compile::Question {
+                            engine: compile::Engine::Mudskipper,
+                            missing: 81_900,
+                            minutes: 11.6,
+                            measured: true,
+                            no_play_now: None,
+                        },
+                        choices: sample.clone(),
+                        jobs: vec![Job::Play],
+                    }),
+                    hot: Some(1),
+                    ..CompileUi::default()
+                },
+            },
+            // The question showing the four steps, its link under the mouse
+            // (2026-12-06, the plan's S2.1).
+            State {
+                choices: sample.clone(),
+                tab: Tab::Home,
+                hot: None,
+                selected: None,
+                status: "Compile the pipelines first, or play now?".into(),
+                cache: CacheHealth::Checking,
+                progress: None,
+                compile: CompileUi {
+                    asking: Some(Asking {
+                        question: compile::Question {
+                            engine: compile::Engine::Mudskipper,
+                            missing: 81_900,
+                            minutes: 11.6,
+                            measured: true,
+                            no_play_now: None,
+                        },
+                        choices: sample.clone(),
+                        jobs: vec![Job::Play],
+                    }),
+                    hot: Some(ASK_EXPLAIN),
+                    explain: true,
+                    ..CompileUi::default()
+                },
+            },
+            // Compiling before play: PLAY NOW beside CANCEL (2026-12-06).
+            State {
+                choices: sample,
+                tab: Tab::Home,
+                hot: WIDGETS.iter().position(|w| w.what == What::Play),
+                selected: None,
+                status: "Warming every known pipeline ...".into(),
+                cache: CacheHealth::Checking,
+                progress: Some(warming),
+                compile: CompileUi { first: true, on_play_now: true, ..CompileUi::default() },
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (n, extra_state) = extra_state;
             // SAFETY: headless 32-bit DIB render of the extra UI states.
             unsafe {
                 let screen = GetDC(null_mut());
@@ -2580,6 +3400,12 @@ mod tests {
                 draw(&canvas, &extra_state);
                 GdipDeleteGraphics(graphics);
                 GdiFlush();
+                // (Kept as the tabs are, `extra-<n>.bgra`, since 2026-12-06.)
+                if let Some(dir) = &dump_dir {
+                    let _ = std::fs::create_dir_all(dir);
+                    let raw = std::slice::from_raw_parts(bits as *const u8, (WIDTH * HEIGHT * 4) as usize);
+                    let _ = std::fs::write(dir.join(format!("extra-{n}.bgra")), raw);
+                }
                 SelectObject(dc, old);
                 DeleteObject(dib);
                 DeleteDC(dc);

@@ -1592,6 +1592,9 @@ struct Store {
     going: VecDeque<(u64, u64, u64)>,
     /// The frame of the last look at the card's memory ([`Store::trim`]).
     looked: u64,
+    /// The most kept, as found at that look ([`kept_limit`]); none: as the
+    /// budget leaves (2026-12-07).
+    limit: Option<u64>,
 }
 
 impl Store {
@@ -1678,6 +1681,9 @@ impl Store {
         }
         let frame = crate::frame::current();
         if self.looked == frame {
+            // A ceiling holds at every keep: a frame keeps tens of textures
+            // (larp upstream #1256, 2026-12-07; none unless asked).
+            self.trim_to_limit(frame);
             return;
         }
         self.looked = frame;
@@ -1686,6 +1692,8 @@ impl Store {
             while self.drop_oldest(frame).is_some() {}
             return;
         };
+        self.limit = kept_limit(f.target(), kept_cap(), ceiling_asked());
+        self.trim_to_limit(frame);
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
@@ -1701,6 +1709,17 @@ impl Store {
         }
     }
 
+    /// Drops the least recently kept until the store is within its ceiling
+    /// ([`kept_limit`]); nothing without one (2026-12-07).
+    fn trim_to_limit(&mut self, frame: u64) {
+        let Some(limit) = self.limit else { return };
+        while self.kept_bytes > limit {
+            if self.drop_oldest(frame).is_none() {
+                break;
+            }
+        }
+    }
+
     /// The least recently kept texture leaves the store (counted): its
     /// bytes, none with nothing kept.
     fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
@@ -1713,6 +1732,57 @@ impl Store {
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, s.bytes);
         Some(s.bytes)
+    }
+}
+
+/// The most the store of kept mip levels holds, for a card memory target of
+/// `target` bytes: `cap` (`LARP_KEPT_MIPS_MB`) where set; else, with
+/// `ceiling` (`LARP_KEPT_MIPS_CEILING=1`), a twenty-fourth of the target,
+/// 128 to 512 MiB; else none, and only the card's budget trims it, as
+/// before. Ported 2026-12-07 from larp upstream #1256 (by way of
+/// dingus-schmingus 17c6f84, GPL-3.0-or-later), where the ceiling is the
+/// default: on 8 to 12 GB cards the store grew to the budget's edge, since
+/// the heaps' free space counts holes no texture fits. Off here until the
+/// A/B (rule 1); Mudskipper keeps no mip levels, so it has no twin.
+fn kept_limit(target: u64, cap: Option<u64>, ceiling: bool) -> Option<u64> {
+    cap.or_else(|| ceiling.then(|| (target / 24).clamp(128 << 20, 512 << 20)))
+}
+
+/// `LARP_KEPT_MIPS_MB=<MiB>` ([`kept_limit`]); not set or not a number: none.
+fn kept_cap() -> Option<u64> {
+    static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| parse_kept_cap(std::env::var("LARP_KEPT_MIPS_MB").ok().as_deref()))
+}
+
+fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
+    let mb = value?.trim().parse::<u64>().ok()?;
+    Some(mb.min(1 << 20) << 20)
+}
+
+/// `LARP_KEPT_MIPS_CEILING=1` ([`kept_limit`]).
+fn ceiling_asked() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_KEPT_MIPS_CEILING").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+mod kept_limit_tests {
+    use super::{kept_limit, parse_kept_cap};
+
+    /// (2026-12-07.) None unless asked; the asked ceiling scales with the
+    /// target within 128 to 512 MiB; a number set wins.
+    #[test]
+    fn the_ceiling_is_asked_for_and_scales_with_the_target() {
+        assert_eq!(kept_limit(7680 << 20, None, false), None);
+        assert_eq!(kept_limit(0, None, true), Some(128 << 20));
+        assert_eq!(kept_limit(7680 << 20, None, true), Some(320 << 20));
+        assert_eq!(kept_limit(u64::MAX, None, true), Some(512 << 20));
+        assert_eq!(kept_limit(7680 << 20, Some(0), false), Some(0));
+        assert_eq!(kept_limit(7680 << 20, Some(1024 << 20), true), Some(1024 << 20));
+        assert_eq!(parse_kept_cap(Some(" 512 ")), Some(512 << 20));
+        assert_eq!(parse_kept_cap(Some("x")), None);
+        assert_eq!(parse_kept_cap(None), None);
+        assert_eq!(parse_kept_cap(Some("18446744073709551615")), Some(1 << 40));
     }
 }
 

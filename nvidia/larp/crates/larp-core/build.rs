@@ -208,7 +208,10 @@ impl<'a> Parser<'a> {
 }
 
 fn main() {
-    let dir = Path::new("../../locales");
+    // The one catalog set of both engines at the repository's root since
+    // 2026-12-07 (plan UI-10): larp's and Mudskipper's 9 languages merged
+    // there (no key was in both), so a word is translated once for both.
+    let dir = Path::new("../../../../locales");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut files: Vec<_> = std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))

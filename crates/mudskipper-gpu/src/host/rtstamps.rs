@@ -210,7 +210,11 @@ fn add(marks: &[(Kind, Arc<str>)], stamps: &[u64]) {
         }
     };
     sum(&mut l.sums, marks, stamps);
-    if l.since.elapsed() < std::time::Duration::from_secs(5) {
+    // Every second while F2 records (the line goes into the recording too,
+    // plan-dxr-port.md phase 0), else every five.
+    let recording = crate::overlay::record::recording();
+    let every = std::time::Duration::from_secs(if recording { 1 } else { 5 });
+    if l.since.elapsed() < every {
         return;
     }
     let frame = crate::frame::current();
@@ -220,6 +224,9 @@ fn add(marks: &[(Kind, Arc<str>)], stamps: &[u64]) {
     l.since = std::time::Instant::now();
     l.frame = frame;
     drop(lines);
+    if recording {
+        crate::overlay::recording_line(&format!("RT {text}"));
+    }
     tracing::info!("{text}");
 }
 

@@ -25,6 +25,12 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
 pub mod mouse;
+mod situations;
+
+/// Whether the keys follow where the player is (`LARP_KBM_SITUATIONS`).
+pub fn situations_on() -> bool {
+    situations::on()
+}
 mod taps;
 mod playstation;
 mod script;
@@ -320,38 +326,65 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// Mudskipper's keys, as its overlay has them, beside larp's F9: F3 and F9
-/// show and hide the performance panel (`larp_gpu::overlay::perf`); F2
-/// starts and stops the live recording of the numbers and F4 marks it
-/// (`larp_gpu::overlay::record`; Alt+F4 stays the window's); F5 shows and
-/// hides the system specs in the top right corner
-/// (`larp_gpu::overlay::specs`). Each acts at its press, menu open or not;
-/// the title is not given a key taken here.
-fn mud_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
-    use larp_gpu::overlay::{perf, record, specs};
-    const KEYS: [u8; 5] = [0x71, 0x72, 0x73, 0x74, 0x78];
-    static HELD: [std::sync::atomic::AtomicBool; 5] = [const { std::sync::atomic::AtomicBool::new(false) }; 5];
-    let alt = keys.iter().any(|k| matches!(k.virtual_key, 0x12 | 0xA4 | 0xA5));
-    let mut pressed = false;
-    for (i, key) in KEYS.into_iter().enumerate() {
-        let held = keys.iter().any(|k| k.virtual_key == key) && !(key == 0x73 && alt);
-        if HELD[i].swap(held, Ordering::Relaxed) != held && held {
-            match key {
-                0x71 => record::toggle(),
-                0x73 => {
-                    record::mark();
-                }
-                0x74 => specs::toggle(),
-                _ => perf::toggle(),
+/// The performance panel's keys, F9 and F3 (F3 as Mudskipper's own HUD,
+/// `larp_gpu::overlay::perf`): each press shows or hides the panel. The
+/// title is not given the keys.
+fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
+    const F9: u8 = 0x78;
+    const F3: u8 = 0x72;
+    static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let held = keys.iter().any(|k| k.virtual_key == F9 || k.virtual_key == F3);
+    if HELD.swap(held, Ordering::Relaxed) != held && held {
+        larp_gpu::overlay::perf::toggle();
+    }
+    keys.retain(|k| k.virtual_key != F9 && k.virtual_key != F3);
+    keys
+}
+
+/// F2 starts and stops a recording, F4 marks it (not with Alt: Alt+F4 stays
+/// the window's), F5 shows or hides the system specs
+/// (`larp_gpu::overlay::record`, `larp_gpu::overlay::specs`; Mudskipper's
+/// keys). The title is not given the keys taken.
+///
+/// Since 2026-12-07 the keys are the shared hotkey table's
+/// (`mudskipper_menu::keys`, plan UI-9): each acts with exactly its
+/// modifiers, as in Mudskipper.
+fn recording_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
+    use mudskipper_menu::keys::{self, Action, vk};
+    const TAKEN: [(Action, u8); 3] = [(Action::Recording, vk::F2), (Action::Mark, vk::F4), (Action::Specs, vk::F5)];
+    static HELD: [std::sync::atomic::AtomicBool; 3] = [const { std::sync::atomic::AtomicBool::new(false) }; 3];
+    let held: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
+    for (i, (act, _)) in TAKEN.into_iter().enumerate() {
+        let down = keys::pressed(act, &held);
+        if HELD[i].swap(down, Ordering::Relaxed) != down && down {
+            match act {
+                Action::Recording => larp_gpu::overlay::record::toggle(),
+                Action::Mark => larp_gpu::overlay::record::mark(),
+                _ => larp_gpu::overlay::specs::toggle(),
             }
-            pressed = true;
         }
     }
-    // The menu's Tools tab shows these switches.
-    if pressed {
-        crate::settings::reshow();
+    // The title is not given a key the table took (Alt+F4 stays the window's).
+    keys.retain(|k| !TAKEN.iter().any(|&(act, key)| k.virtual_key == key && keys::pressed(act, &held)));
+    keys
+}
+
+/// With `LARP_TIMED_TEST=1`, `]` starts the timed test, or stops the one
+/// going (`larp_gpu::overlay::script`, Mudskipper's key); the title is not
+/// given the key then. With the switch off the key is the title's.
+fn timed_test_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
+    const RIGHT_BRACKET: u8 = 0xDD;
+    if !larp_gpu::overlay::script::enabled() {
+        return keys;
     }
-    keys.retain(|k| !KEYS.contains(&k.virtual_key));
+    static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // The shared hotkey table's timed-test key (2026-12-07, plan UI-9).
+    let all: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
+    let held = mudskipper_menu::keys::pressed(mudskipper_menu::keys::Action::TimedTest, &all);
+    if HELD.swap(held, Ordering::Relaxed) != held && held {
+        larp_gpu::overlay::script::press();
+    }
+    keys.retain(|k| k.virtual_key != RIGHT_BRACKET);
     keys
 }
 
@@ -359,17 +392,23 @@ fn mud_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// (`larp_gpu::capture::key`); F8, while the pass recorder is on
 /// (`larp_gpu::passrec`), starts or stops its continuous recording. The
 /// title is not given a key taken here.
+///
+/// Ctrl+F7 and Ctrl+F8 since 2026-12-07 (the shared hotkey table,
+/// `mudskipper_menu::keys`, plan UI-9): F7 is first person and F8 the
+/// crease shading in both engines. Taken before the menu reads F7, so
+/// Ctrl+F7 does not also switch the view.
 #[cfg(feature = "diagnostics")]
 fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
-    const KEYS: [u8; 2] = [0x76, 0x77];
+    use mudskipper_menu::keys::{self, Action, vk};
     static HELD: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
-    let taken = [true, larp_gpu::passrec::on()];
-    for (i, key) in KEYS.into_iter().enumerate() {
-        if !taken[i] {
+    let held: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
+    let taken = [(Action::Capture, vk::F7, true), (Action::PassRecording, vk::F8, larp_gpu::passrec::on())];
+    for (i, (act, _, on)) in taken.into_iter().enumerate() {
+        if !on {
             continue;
         }
-        let held = keys.iter().any(|k| k.virtual_key == key);
-        if HELD[i].swap(held, Ordering::Relaxed) != held && held {
+        let down = keys::pressed(act, &held);
+        if HELD[i].swap(down, Ordering::Relaxed) != down && down {
             if i == 0 {
                 larp_gpu::capture::key();
             } else {
@@ -377,7 +416,8 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
             }
         }
     }
-    keys.retain(|k| !KEYS.iter().zip(taken).any(|(&key, taken)| taken && k.virtual_key == key));
+    let ctrl = keys::mods(&held).ctrl;
+    keys.retain(|k| !(ctrl && taken.iter().any(|&(_, key, on)| on && k.virtual_key == key)));
     keys
 }
 
@@ -386,7 +426,7 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// the title gets pads at rest and no keys.
 fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
     use crate::settings as menu;
-    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
+    // Virtual keys: F10 and F1, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
     // Q and E (the tabs of the new look), Space and F (back to the default:
     // the row, the tab).
     const KEYS: [(u8, u32); 16] = [
@@ -773,7 +813,9 @@ impl Hub {
         };
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
-        let keys = mud_keys(keys);
+        let keys = perf_key(keys);
+        let keys = recording_keys(keys);
+        let keys = timed_test_key(keys);
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
         let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();

@@ -71,6 +71,36 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("LARP_DISPLAY_MODE"),
     },
     Start { key: "stretch", store: Store::Menu, values: OFF_ON, first: Some("LARP_STRETCH") },
+    // Mudskipper's rows on larp (2026-12-07, plan UI-7): HDR paper white, the
+    // pipeline wait and F2's pictures, as start rows (larp reads their
+    // switches once); the default is larp's own.
+    Start {
+        key: "hdr_paper_white",
+        store: Store::Menu,
+        values: &[("", "menu.value.default"), ("100", "100 nits"), ("160", "160 nits"), ("200", "200 nits"), ("250", "250 nits"), ("300", "300 nits"), ("400", "400 nits")],
+        first: Some("LARP_HDR_PAPER_WHITE"),
+    },
+    Start {
+        key: "pipeline_wait",
+        store: Store::Menu,
+        values: &[("", "menu.value.default"), ("0", "0 ms"), ("100", "100 ms"), ("250", "250 ms"), ("500", "500 ms"), ("1000", "1000 ms")],
+        first: Some("LARP_PIPELINE_WAIT_MS"),
+    },
+    Start { key: "rec_pictures", store: Store::Menu, values: OFF_ON, first: Some("LARP_REC_PICTURES") },
+    // Mudskipper's FPS counter (2026-12-07, plan UI-8).
+    Start { key: "fps_counter", store: Store::Menu, values: OFF_ON, first: Some("LARP_FPS_COUNTER") },
+    // Mudskipper's FSR version, Cheats tab and variable names as start rows
+    // (2026-12-07, plan UI-7): the twins of MUD_FSR_VERSION and MUD_CHEATS,
+    // and of its menu's Advanced details. Auto sets nothing (the runtime's
+    // own version, as before); the Cheats tab stays shown unless 0, as before.
+    Start {
+        key: "fsr_version",
+        store: Store::Menu,
+        values: &[("", "menu.choice.auto"), ("3.1", "FSR 3.1"), ("4", "FSR 4")],
+        first: Some("LARP_FSR_VERSION"),
+    },
+    Start { key: "cheats", store: Store::Menu, values: ON_OFF, first: Some("LARP_CHEATS") },
+    Start { key: "show_vars", store: Store::Menu, values: OFF_ON, first: Some("LARP_MENU_VARS") },
     Start {
         key: "stream_budget",
         store: Store::Menu,
@@ -84,6 +114,18 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("--card-budget"),
     },
 ];
+
+/// The Cheats tab is shown (`LARP_CHEATS`, shown unless 0; 2026-12-07, plan
+/// UI-7, the twin of Mudskipper's `MUD_CHEATS`).
+pub(super) fn cheats_tab() -> bool {
+    !matches!(std::env::var("LARP_CHEATS").as_deref().map(str::trim), Ok("0"))
+}
+
+/// The start rows name their variables (`LARP_MENU_VARS=1`; 2026-12-07, plan
+/// UI-7, as Mudskipper's menu does with its Advanced details).
+pub(super) fn show_vars() -> bool {
+    matches!(std::env::var("LARP_MENU_VARS").as_deref().map(str::trim), Ok("1"))
+}
 
 pub(super) fn start(key: &str) -> Option<usize> {
     STARTS.iter().position(|s| s.key == key)

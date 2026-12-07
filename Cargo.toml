@@ -18,6 +18,8 @@ mudskipper-pe = { path = "crates/mudskipper-pe" }
 mudskipper-loader = { path = "crates/mudskipper-loader" }
 mudskipper-hle = { path = "crates/mudskipper-hle" }
 mudskipper-gpu = { path = "crates/mudskipper-gpu" }
+# One menu and settings store for both engines (2026-12-07, plan UI-1 and UI-2).
+mudskipper-menu = { path = "crates/mudskipper-menu" }
 mudskipper-shader = { path = "crates/mudskipper-shader" }
 mudskipper-formats = { path = "crates/mudskipper-formats" }
 mudskipper-pipeline = { path = "crates/mudskipper-pipeline" }
@@ -40,6 +42,8 @@ memchr = "2.8.3"
 # SIMD-accelerated pure-Rust zlib/deflate (Zlib license, runtime AVX2/SSE4.2 dispatch).
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 walkdir = "2.5.1"
+# x86-64 decoding for moving the title's static data (`mudskipper-loader` relocate, replay; MIT).
+iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
 tempfile = "3.27.0"
 # Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
 opus-pure = "0.2.4"

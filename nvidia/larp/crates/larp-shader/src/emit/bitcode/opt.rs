@@ -48,6 +48,8 @@ use super::{
 };
 use crate::emit::shader::{ROOT_CBV_SPACE, SLOT_SHIFTS, SLOT_STRIDES, SLOT_TABLES};
 
+mod legacy;
+
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;
 /// Constants folded, identities removed.
@@ -234,6 +236,9 @@ impl Module {
             // the next (a loop's registers that only go round), and a
             // branch that goes one way leaves blocks with one way in.
             for _ in 0..4 {
+                // (What is finite is looked at again once a round has joined
+                // the values it made the same: `legacy`.)
+                self.nonfinite_cache = None;
                 let mut changed = self.merge(passes);
                 if passes & FOLD != 0 {
                     changed |= self.prune();
@@ -422,6 +427,9 @@ impl Module {
     /// (`changed` says so).
     fn simplify(&mut self, i: u32, changed: &mut bool) -> Option<V> {
         let ty = self.insts[i as usize].ty;
+        if self.legacy.contains(&i) && matches!(self.insts[i as usize].op, Op::Select(..)) {
+            return self.legacy_product(i, changed);
+        }
         match self.insts[i as usize].op {
             Op::Bin(op, a, b) => {
                 // Floats: `x + 0.0`, `x * 1.0` and the like are not `x` for

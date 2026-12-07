@@ -175,6 +175,14 @@ fn identity() -> [u8; 32] {
     }
     // the A/B switch changes what the decoder writes for BC7
     hash.update(&[u8::from(larp_formats::bcpack::old_bc7_reading())]);
+    // So does `LARP_BC7_ROTATION_FIX=1` (`larp_formats::bcpack` `rotation_fix`,
+    // read the same way here so that the decoder's source, part of the
+    // identity, stays as it was): with it on, another store, so that entries
+    // decoded without it are not served (Mudskipper's same fix,
+    // `mudskipper-hle` `dstorage\store.rs`). Off, the identity is as before.
+    if std::env::var_os("LARP_BC7_ROTATION_FIX").is_some_and(|v| v == "1") {
+        hash.update(b"LARP_BC7_ROTATION_FIX=1");
+    }
     *hash.finalize().as_bytes()
 }
 

@@ -4924,10 +4924,28 @@ impl<'a> Lower<'a> {
         }
         let m = self.s.m.bin(c, Bin::Mul, a, b);
         let zero = self.s.m.f32(0);
+        // `LARP_LEGACY_MUL=data` (`super::legacy_mul_data`, from Mudskipper):
+        // the plain product where neither factor can be an infinity or no
+        // number, or one is a constant other than 0 (a zero may then have the
+        // other sign); else the tests, listed for the clean-up to drop those a
+        // finite factor makes needless (`bitcode::opt::legacy`).
+        let data = super::legacy_mul_data();
+        if data {
+            let finite = |l: &Self, x: V| l.s.m.bounded(x, 12).is_some();
+            let not_zero = |l: &Self, x: V| l.s.m.float_k(x).is_some_and(|k| k != 0.0 && k.is_finite());
+            if finite(self, a) && finite(self, b) || not_zero(self, a) || not_zero(self, b) {
+                return m;
+            }
+            self.s.m.finite_reads = true;
+        }
         let az = self.s.m.cmp(c, pred::OEQ, a, zero);
         let bz = self.s.m.cmp(c, pred::OEQ, b, zero);
         let z = self.s.m.bin(c, Bin::Or, az, bz);
-        self.s.m.select(c, z, zero, m)
+        let r = self.s.m.select(c, z, zero, m);
+        if data && let V::Inst(i) = r {
+            self.s.m.legacy.insert(i);
+        }
+        r
     }
 
     // ---- lane booleans ----

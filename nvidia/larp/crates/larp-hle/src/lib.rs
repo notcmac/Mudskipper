@@ -43,13 +43,19 @@ pub mod vehicle;
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
 pub use larp_gpu::bvh;
+/// Frames begun so far, for the hang dumps (`larp_loader::watch_for_hangs`).
+pub use larp_gpu::frame::current as frames_begun;
 pub use larp_gpu::cardmem;
+// For the app's recording threads (`LARP_SMALL_CPU`, 2026-12-06, the master
+// plan's S3.4): the app reaches larp-gpu only through this crate.
+pub use larp_gpu::smallcpu;
 pub use larp_gpu::cardzones;
 pub use larp_gpu::dlss;
 pub use larp_gpu::dlssfg;
 pub use larp_gpu::ffx;
 pub use larp_gpu::fsr;
 pub use larp_gpu::sharpen;
+pub use larp_gpu::smallcard;
 pub use larp_gpu::console;
 pub use larp_gpu::copyback;
 pub use larp_gpu::descriptor::translate_as_host;

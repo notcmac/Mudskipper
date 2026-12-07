@@ -17,6 +17,10 @@ mod mods;
 mod nvprofile;
 mod pieces;
 mod run;
+/// No warm or compile process beside a play run (the master plan's S1.3c,
+/// 2026-12-06; it only logs a clash unless `LARP_RUN_GUARD=1`).
+#[cfg(windows)]
+mod run_guard;
 mod shader;
 mod subrender;
 mod translate;
@@ -217,6 +221,11 @@ fn main() -> Result<()> {
             // The start options chosen in the settings menu, where the
             // environment and the command line leave them.
             let (stream_budget, card_budget) = run::menu_choices(&exe, stream_budget, card_budget);
+            // A play run or a preload pass: S1.3c's guard (2026-12-06).
+            #[cfg(windows)]
+            if execute {
+                run_guard::begin(run_guard::Role::of_this_run())?;
+            }
             if execute {
                 // Before anything that can pull a mod in (see `host_name::apply`).
                 let host = host_name::apply();

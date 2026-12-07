@@ -1,0 +1,256 @@
+//! The menu's rows for both engines (plan UI-3, made 2026-12-07): the 15
+//! tabs in their order, where each row goes (tab and section), what a row
+//! is, and what each engine's backend answers about its rows.
+//!
+//! The placement was larp's `LAYOUT` and `untested_tab` (`larp-hle`
+//! `settings\look.rs`), moved here unchanged but for the tab names, which
+//! are now [`Tab`]s, so that Mudskipper's menu (UI-5) places its rows by
+//! the same table. Larp's backend is in `look.rs` (`LarpRows`).
+
+/// The menu's tabs, in the order they are shown (the plan's 15-tab
+/// structure). A tab without rows is not shown.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+pub enum Tab {
+    Display,
+    Controls,
+    Upscaling,
+    Frames,
+    Quality,
+    Shadows,
+    Textures,
+    Water,
+    Lighting,
+    Memory,
+    Hud,
+    Engine,
+    Tools,
+    Cheats,
+    Performance,
+}
+
+impl Tab {
+    /// Every tab, in order.
+    pub const ALL: [Tab; 15] = [
+        Tab::Display,
+        Tab::Controls,
+        Tab::Upscaling,
+        Tab::Frames,
+        Tab::Quality,
+        Tab::Shadows,
+        Tab::Textures,
+        Tab::Water,
+        Tab::Lighting,
+        Tab::Memory,
+        Tab::Hud,
+        Tab::Engine,
+        Tab::Tools,
+        Tab::Cheats,
+        Tab::Performance,
+    ];
+
+    /// Its name's message key.
+    pub fn key(self) -> &'static str {
+        match self {
+            Tab::Display => "look.tab.display",
+            Tab::Controls => "look.tab.controls",
+            Tab::Upscaling => "look.tab.upscaling",
+            Tab::Frames => "look.tab.frames",
+            Tab::Quality => "look.tab.quality",
+            Tab::Shadows => "look.tab.shadows",
+            Tab::Textures => "look.tab.textures",
+            Tab::Water => "look.tab.water",
+            Tab::Lighting => "look.tab.lighting",
+            Tab::Memory => "look.tab.memory",
+            Tab::Hud => "look.tab.hud",
+            Tab::Engine => "look.tab.engine",
+            Tab::Tools => "look.tab.tools",
+            Tab::Cheats => "look.tab.cheats",
+            Tab::Performance => "look.tab.performance",
+        }
+    }
+
+    /// The tab whose name's message key is `key`.
+    pub fn of_key(key: &str) -> Option<Tab> {
+        Tab::ALL.into_iter().find(|t| t.key() == key)
+    }
+}
+
+/// The places of the rows: tab, then its sections (a message key) and their
+/// keys. A key that is not a row of the engine is passed over. `*name` is
+/// one of the menu's own rows (its style, text size, ...), `+name` a choice
+/// taken at the start (larp's `extra::STARTS`).
+pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
+    (
+        Tab::Display,
+        &[
+            ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval"]),
+            ("look.section.image", &["gamma", "exposure", "hdr", "+hdr_paper_white"]),
+            ("look.section.language", &["language"]),
+            ("look.section.output", &["+stretch"]),
+            // larp's Cheats tab and variable-name rows (2026-12-07, plan UI-7).
+            ("look.section.menu", &["*style", "*see", "*text", "*restart", "+cheats", "+show_vars"]),
+        ],
+    ),
+    (
+        Tab::Controls,
+        &[
+            ("look.section.mouse", &["+sensitivity", "+invert_y", "+wheel_invert"]),
+            ("look.section.camera", &["first_person", "+vehicle_auto_center"]),
+            ("look.section.pad", &["+prompts", "+ds_triggers"]),
+        ],
+    ),
+    (Tab::Hud, &[("look.section.indicators", &["+perf_overlay", "+fps_counter", "+advisor"])]),
+    // Mudskipper's rows on larp as start rows (2026-12-07, plan UI-7): the
+    // pipeline wait and F2's pictures.
+    (Tab::Engine, &[("look.section.perf_pipelines", &["+pipeline_wait"])]),
+    (Tab::Tools, &[("look.section.indicators", &["+rec_pictures"])]),
+    (Tab::Memory, &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])]),
+    (
+        Tab::Upscaling,
+        &[
+            // larp's FSR version row (2026-12-07, plan UI-7).
+            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening", "+fsr_version"]),
+            ("look.section.detail", &["graphics_preset", "taa", "texture_detail", "+ray_tracing"]),
+        ],
+    ),
+    (
+        Tab::Frames,
+        &[
+            ("look.section.generation", &["frame_generation", "frame_generator"]),
+            ("look.section.compat", &["+mfg_unlocker"]),
+            ("look.section.latency", &["reflex"]),
+            ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
+        ],
+    ),
+];
+
+/// The section of a row whose effect on this host is not known yet.
+pub const UNTESTED: &str = "look.section.untested";
+/// The section of a tested row the layout does not name (in the first tab).
+pub const OTHER: &str = "look.section.other";
+
+/// The tab of a row whose effect is not known yet, by its key.
+pub fn untested_tab(key: &str) -> Tab {
+    if key.contains("shadow") || key.starts_with("rt_") {
+        Tab::Shadows
+    } else if key.starts_with("water") || key.starts_with("volumetrics") {
+        Tab::Water
+    } else if key.starts_with("tex_")
+        || key.contains("lod")
+        || key.contains("texture")
+        || key.contains("mip")
+        || key.contains("cull")
+        || key.contains("decoration")
+    {
+        Tab::Textures
+    } else {
+        Tab::Quality
+    }
+}
+
+/// Where the layout puts `key`: its tab and section.
+pub fn place(key: &str) -> Option<(Tab, &'static str)> {
+    LAYOUT.iter().find_map(|(tab, sections)| {
+        sections.iter().find_map(|(section, keys)| keys.contains(&key).then_some((*tab, *section)))
+    })
+}
+
+/// When a row's change takes effect.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Effect {
+    Now,
+    /// At once, by the title making its renderer's resources again.
+    Reset,
+    NextStart,
+}
+
+/// A row's control.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Switch,
+    /// One of these values.
+    Choice(Vec<String>),
+    /// A number from `min` to `max` in steps of `step`, shown with `unit`.
+    Number { min: f32, max: f32, step: f32, unit: String },
+    /// A figure to read, not to change.
+    Readout,
+}
+
+/// One row of the menu.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub key: String,
+    pub tab: Tab,
+    /// The section's message key.
+    pub section: &'static str,
+    pub label: String,
+    pub help: String,
+    pub kind: Kind,
+    /// The value the code gives it.
+    pub default: String,
+    pub effect: Effect,
+}
+
+/// Whether a row is shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Shown,
+    /// Shown dimmed, with why ("Fixed by LARP_...", "Only with an upscaler").
+    Dimmed(String),
+    Hidden,
+}
+
+/// What an engine answers about its rows.
+pub trait Backend {
+    /// Its rows, each placed.
+    fn rows(&self) -> Vec<Row>;
+    /// A row's value as its text.
+    fn get(&self, key: &str) -> Option<String>;
+    /// Sets a row to the value with text `value`; false if it cannot be.
+    fn set(&mut self, key: &str, value: &str) -> bool;
+    fn availability(&self, key: &str) -> Availability;
+    /// The variable that fixes the row, if one does.
+    fn fixed_by(&self, key: &str) -> Option<String>;
+    /// A figure the row shows beside its value (a render size, a count).
+    fn readout(&self, key: &str) -> Option<String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untested_rows_go_to_their_tabs() {
+        // As larp's `untested_tab` placed them before the move.
+        assert_eq!(untested_tab("shadow_soft_shadows"), Tab::Shadows);
+        assert_eq!(untested_tab("rt_local_shadows"), Tab::Shadows);
+        assert_eq!(untested_tab("water_quality"), Tab::Water);
+        assert_eq!(untested_tab("tex_lod_scale_hd"), Tab::Textures);
+        assert_eq!(untested_tab("lighting_quality"), Tab::Quality);
+    }
+
+    #[test]
+    fn every_tab_has_its_key_and_the_order_is_the_plans() {
+        for (i, t) in Tab::ALL.into_iter().enumerate() {
+            assert_eq!(Tab::of_key(t.key()), Some(t));
+            assert_eq!(t as usize, i);
+        }
+        assert_eq!(Tab::ALL[0], Tab::Display);
+        assert_eq!(Tab::ALL[14], Tab::Performance);
+    }
+
+    #[test]
+    fn the_layout_places_each_key_once() {
+        let mut seen = std::collections::HashSet::new();
+        for (_, sections) in LAYOUT {
+            for (_, keys) in *sections {
+                for k in *keys {
+                    assert!(seen.insert(*k), "{k} placed twice");
+                }
+            }
+        }
+        assert_eq!(place("upscaler"), Some((Tab::Upscaling, "look.section.upscaler")));
+        assert_eq!(place("+display_mode"), Some((Tab::Display, "look.section.output")));
+        assert_eq!(place("nothing"), None);
+    }
+}

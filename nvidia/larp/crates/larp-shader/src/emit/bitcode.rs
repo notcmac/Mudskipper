@@ -216,6 +216,15 @@ pub(crate) struct Module {
     blocks: Vec<Block>,
     mds: Vec<MdDef>,
     named: Vec<(String, Vec<Md>)>,
+    /// Selects of legacy products (`select(a == 0 || b == 0, 0, a * b)`,
+    /// `LARP_LEGACY_MUL=data`) whose tests the clean-up drops for factors
+    /// it finds finite once every join is known (`opt::legacy`).
+    pub(crate) legacy: std::collections::HashSet<u32>,
+    /// With [`Module::legacy`]: what the program reads is taken to be finite
+    /// (`Module::finite_data`).
+    pub(crate) finite_reads: bool,
+    /// `Module::nonfinite`, made once the joins are complete.
+    nonfinite_cache: Option<Vec<bool>>,
 }
 
 impl Module {

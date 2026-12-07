@@ -371,6 +371,24 @@ fn title_wc_heap_use() -> Option<[u64; 3]> {
 /// How often the line is written.
 const EVERY: Duration = Duration::from_secs(30);
 
+/// `LARP_MEMORY_EVERY_MS=<ms>` (at least 1,000, the frame line's second):
+/// both lines, the account's and [`short_line`]'s, that often in place of
+/// [`EVERY`] and [`EVERY_SHORT`]. Added 2026-12-06 for the master plan's
+/// R2-B3 (memory every second while a problem is chased; `1000`), the twin
+/// of Mudskipper's `MUD_MEMORY_EVERY_MS`. Unset, as before.
+fn every_ms(otherwise: Duration) -> u64 {
+    static ASKED: OnceLock<Option<u64>> = OnceLock::new();
+    ASKED
+        .get_or_init(|| parse_every_ms(std::env::var("LARP_MEMORY_EVERY_MS").ok().as_deref()))
+        .unwrap_or(otherwise.as_millis() as u64)
+}
+
+/// [`every_ms`]'s asked interval from the variable's text (unset or not a
+/// number: none).
+fn parse_every_ms(value: Option<&str>) -> Option<u64> {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).map(|ms| ms.max(1_000))
+}
+
 /// When the line was last written, in milliseconds from [`START`]; whether
 /// the card's use was above its budget at the last look.
 static START: OnceLock<Instant> = OnceLock::new();
@@ -398,7 +416,8 @@ pub(crate) fn second() {
     let over = groups.is_some_and(|[own, _]| own[1] > own[0]);
     let was_over = OVER.swap(over, Ordering::Relaxed);
     let passed = over && !was_over;
-    if !passed && now < WRITTEN.load(Ordering::Relaxed) + EVERY.as_millis() as u64 {
+    // (Or as `LARP_MEMORY_EVERY_MS` asks: R2-B3, 2026-12-06.)
+    if !passed && now < WRITTEN.load(Ordering::Relaxed) + every_ms(EVERY) {
         return;
     }
     WRITTEN.store(now, Ordering::Relaxed);
@@ -433,7 +452,8 @@ fn short_line(now: u64) {
         _ => {}
     }
     let last = SHORT_WRITTEN.load(Ordering::Relaxed);
-    if last == 0 || now >= last + EVERY_SHORT.as_millis() as u64 {
+    // (Or as `LARP_MEMORY_EVERY_MS` asks: R2-B3, 2026-12-06.)
+    if last == 0 || now >= last + every_ms(EVERY_SHORT) {
         SHORT_WRITTEN.store(now.max(1), Ordering::Relaxed);
         tracing::info!(used_mb, budget_mb, shared_mb, "card memory: the card's own in use, its budget, the PC's shared with it in use (MB)");
     }
@@ -512,4 +532,19 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
         },
         crate::cardmem::line(&a, kept)
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `LARP_MEMORY_EVERY_MS` (R2-B3, 2026-12-06): unset or bad, the lines
+    /// keep their own intervals; never under the frame line's second.
+    #[test]
+    fn the_memory_lines_come_as_often_as_asked() {
+        assert_eq!(parse_every_ms(None), None);
+        assert_eq!(parse_every_ms(Some("x")), None);
+        assert_eq!(parse_every_ms(Some("1000")), Some(1_000));
+        assert_eq!(parse_every_ms(Some("10")), Some(1_000));
+    }
 }

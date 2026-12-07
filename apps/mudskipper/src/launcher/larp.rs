@@ -6,7 +6,7 @@
 //!
 //! On every card but an AMD one ([`Maker::plays_mudskipper`]; the user,
 //! 2026-12-06: NVIDIA's, RTX or not, Intel's and any other). An AMD card
-//! plays Mudskipper exactly as before: nothing here runs for it. Elsewhere
+//! plays Mudskipper exactly as before unless `MUD_ENGINE=larp`. Elsewhere
 //! Mudskipper's own NVIDIA work stays the fallback:
 //! - `MUD_NV_ENGINE=mudskipper` (in the environment or the launcher's own
 //!   settings) plays Mudskipper;
@@ -14,6 +14,11 @@
 //!   shaders are not found, said so first in the run's output. The launcher
 //!   carries them built in ([`pack`]), so only a launcher built without
 //!   larp's release build falls back so.
+//!
+//! `MUD_ENGINE` (off by default; plan-hardware-unlocks Phase 7) picks the
+//! engine on any card and goes before `MUD_NV_ENGINE`: `larp` plays larp on
+//! any card maker (FSR in place of DLSS and Reflex off where the card is not
+//! an NVIDIA RTX one), `mudskipper` plays Mudskipper on any card ([`decide`]).
 //!
 //! Larp is started as its own package starts it (`launch.ps1`: `run <game>
 //! --execute -- -skipToIIS`: straight to loading; see [`command`]), with the
@@ -35,7 +40,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result};
 use windows_sys::Win32::Foundation::HWND;
 
-use super::choices::{Choices, Maker, OUTPUTS, PROFILE_SCALES};
+use super::choices::{CAPS, Choices, GRAPHICS, Maker, OUTPUTS, PROFILE_SCALES, SHARPEN};
 
 /// What larp needs to start: its program, beside it `D3D12\D3D12Core.dll`
 /// (the Agility SDK runtime its exports name, `nvidia/larp/apps/larp/src/
@@ -45,30 +50,55 @@ pub(super) struct Larp {
     shaders: PathBuf,
 }
 
-/// Whether this run is larp's: any card but an AMD one
-/// ([`Maker::plays_mudskipper`]), and not switched off.
+/// Whether this run is larp's: `MUD_ENGINE` where it names an engine, else
+/// any card but an AMD one ([`Maker::plays_mudskipper`]) not switched off by
+/// `MUD_NV_ENGINE` ([`decide`]).
 pub(super) fn chosen(c: &Choices) -> bool {
-    if c.maker.plays_mudskipper() {
+    let settings = c.settings(false);
+    let named = |name: &str| settings.get(name).cloned().or_else(|| std::env::var(name).ok());
+    decide(c.maker, named("MUD_ENGINE").as_deref(), named("MUD_NV_ENGINE").as_deref())
+}
+
+/// Whether larp plays on a card of `maker` with `MUD_ENGINE` as `engine`
+/// and `MUD_NV_ENGINE` as `nv_engine`: `MUD_ENGINE=larp` on any card,
+/// `MUD_ENGINE=mudskipper` never; otherwise (unset or another word) as
+/// before it: every card but an AMD one unless `MUD_NV_ENGINE=mudskipper`.
+/// `MUD_ENGINE` came with Mudskipper(1) (off by default; merged 2026-12-06,
+/// master plan I-D's engine choice); the default stays the user's routing
+/// of 2026-12-06 (Mudskipper(1) still had NVIDIA RTX alone).
+fn decide(maker: Maker, engine: Option<&str>, nv_engine: Option<&str>) -> bool {
+    let is = |v: Option<&str>, word: &str| v.is_some_and(|v| v.trim().eq_ignore_ascii_case(word));
+    if is(engine, "larp") {
+        return true;
+    }
+    if is(engine, "mudskipper") {
         return false;
     }
-    let named = c.settings(false).get("MUD_NV_ENGINE").cloned().or_else(|| std::env::var("MUD_NV_ENGINE").ok());
-    !named.is_some_and(|v| v.trim().eq_ignore_ascii_case("mudskipper"))
+    !maker.plays_mudskipper() && !is(nv_engine, "mudskipper")
 }
 
 mod pack;
 
-/// Larp's files: `MUD_LARP_EXE`, else `larp\larp.exe` beside this program,
-/// else the build tree's (`..\..\nvidia\larp\target\release\larp.exe` from
-/// `target\release`), else the ones built into this program, unpacked under
-/// `%LOCALAPPDATA%\mudskipper\larp-engine` ([`pack`]). Why not, where none
-/// is complete.
+/// Larp's files: `MUD_LARP_EXE`, else the ones built into this program,
+/// unpacked under `%LOCALAPPDATA%\mudskipper\larp-engine` ([`pack`]), else
+/// `larp\larp.exe` beside this program, else the build tree's
+/// (`..\..\nvidia\larp\target\release\larp.exe` from `target\release`). Why
+/// not, where none is complete.
+///
+/// The built-in larp first since 2026-12-07 (it came after the two folders
+/// before). The user's PC still had a `larp\larp.exe` of 2026-12-06 beside
+/// the launcher, from when larp was copied into the game's folder by hand;
+/// it was found first, so every new launcher ran that old larp. It has no
+/// play-while-compiling, so with "Always compile pipelines before playing"
+/// off the launcher passed `LARP_PLAY_COMPILE=1` and the old larp ignored it,
+/// holding the pad at the start screen until every pipeline was made ("i
+/// still cant click player when im in game and compiling piplines with the
+/// toggle off"). The larp built with this launcher always goes with it now;
+/// `MUD_LARP_EXE` still names another one.
 pub(super) fn find(here: &Path) -> Result<Larp, String> {
     let mut looked = Vec::new();
-    let named = std::env::var_os("MUD_LARP_EXE").filter(|v| !v.is_empty()).map(PathBuf::from);
-    let beside = here.join("larp").join("larp.exe");
-    let tree = here.join("..").join("..").join("nvidia").join("larp").join("target").join("release").join("larp.exe");
-    for exe in named.into_iter().chain([beside, tree]) {
-        match complete(exe) {
+    if let Some(named) = std::env::var_os("MUD_LARP_EXE").filter(|v| !v.is_empty()).map(PathBuf::from) {
+        match complete(named) {
             Ok(larp) => return Ok(larp),
             Err(why) => looked.push(why),
         }
@@ -80,6 +110,14 @@ pub(super) fn find(here: &Path) -> Result<Larp, String> {
         },
         Ok(None) => looked.push("no larp files built into this program".to_owned()),
         Err(e) => looked.push(format!("larp's files built into this program could not be unpacked: {e:#}")),
+    }
+    let beside = here.join("larp").join("larp.exe");
+    let tree = here.join("..").join("..").join("nvidia").join("larp").join("target").join("release").join("larp.exe");
+    for exe in [beside, tree] {
+        match complete(exe) {
+            Ok(larp) => return Ok(larp),
+            Err(why) => looked.push(why),
+        }
     }
     Err(looked.join("; "))
 }
@@ -111,6 +149,21 @@ fn complete(exe: PathBuf) -> Result<Larp, String> {
     let exe = std::path::absolute(&exe).unwrap_or(exe);
     let shaders = std::path::absolute(&shaders).unwrap_or(shaders);
     Ok(Larp { exe, shaders })
+}
+
+/// Larp's frame-rate cap for the launcher's cap, and why: the same (30, 40,
+/// 60), else `uncapped`, the default where larp plays (the user,
+/// 2026-12-06: no frame cap on NVIDIA, as an option). Merged 2026-12-06 from
+/// both sides: Mudskipper(1)'s function with larp's own word `uncapped`
+/// (ours wrote `none`, which larp's settings do not take, so the title's own
+/// cap stayed), and ours' default of no cap where Mudskipper(1) had 60.
+fn frame_rate(cap: &str) -> (&'static str, &'static str) {
+    match CAPS.iter().position(|(ms, _)| *ms == cap) {
+        Some(0) => ("30", "a cap of 30 fps chosen"),
+        Some(1) => ("40", "a cap of 40 fps chosen"),
+        Some(2) => ("60", "a cap of 60 fps chosen"),
+        _ => ("uncapped", "no frame cap"),
+    }
 }
 
 /// The `LARP_*` names typed in the launcher's own settings (`NAME=value`
@@ -154,10 +207,10 @@ fn upscaler_mode(fsr: usize) -> &'static str {
     }
 }
 
-/// One of the launcher's choices for larp's own settings file
-/// (`settings.ini`, the F1 menu's): the file's key, the value (as the file
-/// writes it) and the `LARP_*` switch for the same thing, used when there is
-/// no file to write yet.
+/// One of the launcher's choices for larp's own settings files (the F1
+/// menu's): the file's key, the value (as the file writes it) and the
+/// `LARP_*` switch for the same thing, used when there is no file to write
+/// yet.
 struct ForMenu {
     key: &'static str,
     value: String,
@@ -165,6 +218,28 @@ struct ForMenu {
     /// The switch's value for the same choice.
     switch_value: String,
     why: &'static str,
+    /// Which of larp's files holds the key.
+    file: MenuFile,
+}
+
+/// Larp's files of the F1 menu's choices, in each title's data folder.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MenuFile {
+    /// `settings.ini`: the title's settings (under `[picture]`).
+    Settings,
+    /// `menu_style.ini` beside it: the menu's own choices, which larp takes
+    /// at its start (`apps/larp` `run.rs` `menu_choices`: ray tracing, the
+    /// display mode), plain `key = value` lines.
+    Menu,
+}
+
+impl MenuFile {
+    fn name(self) -> &'static str {
+        match self {
+            MenuFile::Settings => "settings.ini",
+            MenuFile::Menu => "menu_style.ini",
+        }
+    }
 }
 
 /// Larp's switches for the launcher's choices `c`, what each came from (for
@@ -172,6 +247,20 @@ struct ForMenu {
 /// which go to larp's settings file ([`hand_to_menu`]) instead of fixing
 /// them by a switch (a `LARP_*` variable wins over the file and greys the
 /// menu's row out).
+/// The `LARP_*` switches and menu values the next run passes for `c`, as
+/// `NAME=value`, for the launcher's Play help (2026-12-07, plan UI-11); the
+/// folders it is given are left out.
+pub(super) fn passed(c: &Choices) -> Vec<String> {
+    let none = PathBuf::new();
+    let larp = Larp { exe: none.clone(), shaders: none.clone() };
+    let (env, _, menu) = larp_env(c, &larp, &none, &none);
+    env.into_iter()
+        .filter(|(k, _)| !k.ends_with("_DIR") && !k.ends_with("_PATH") && k != "LARP_SHADER_REPLACE")
+        .map(|(k, v)| format!("{k}={v}"))
+        .chain(menu.iter().map(|m| format!("{}={}", m.switch, m.switch_value)))
+        .collect()
+}
+
 fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<String, String>, Vec<String>, Vec<ForMenu>) {
     let mut env = BTreeMap::new();
     let mut said = Vec::new();
@@ -181,30 +270,34 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         env.insert(k.to_owned(), v);
     };
     let mut to_menu = |key: &'static str, value: &str, switch: &'static str, why: &'static str| {
-        menu.push(ForMenu { key, value: value.to_owned(), switch, switch_value: value.to_owned(), why });
+        menu.push(ForMenu { key, value: value.to_owned(), switch, switch_value: value.to_owned(), why, file: MenuFile::Settings });
     };
     let own = home.join("larp");
     set("LARP_CACHE_DIR", own.join("cache").to_string_lossy().into_owned(), "larp's own cache");
     set("LARP_DATA_DIR", own.join("data").to_string_lossy().into_owned(), "larp's own saves, first copied from Mudskipper's");
     set("LARP_SHADER_REPLACE", larp.shaders.to_string_lossy().into_owned(), "larp's replacement shaders");
     set("LARP_FSR_PATH", fsr.to_string_lossy().into_owned(), "FidelityFX 2.4.0, the launcher's copy");
-    // The frame cap chosen in the launcher, Uncapped by default where larp
-    // plays (the user, 2026-12-06: no frame cap on NVIDIA, as an option);
-    // LARP_FRAME_RATE in Extra still sets one.
-    let (rate, why) = match c.cap.as_str() {
-        "33.333" => ("30", "a cap of 30 fps chosen"),
-        "25.000" => ("40", "a cap of 40 fps chosen"),
-        "16.667" => ("60", "a cap of 60 fps chosen"),
-        _ => ("none", "no frame cap"),
-    };
+    // One settings store for the launcher and both engines (plan UI-2,
+    // 2026-12-07): with MUD_SETTINGS_STORE=1 larp keeps its settings there too.
+    if mudskipper_menu::store::asked("MUD_SETTINGS_STORE") {
+        set(STORE_SWITCH, "1".to_owned(), "the one settings store (MUD_SETTINGS_STORE)");
+    }
+    // The frame cap chosen in the launcher ([`frame_rate`]); LARP_FRAME_RATE
+    // in Extra still sets one.
+    let (rate, why) = frame_rate(&c.cap);
     to_menu("frame_rate", rate, "LARP_FRAME_RATE", why);
     if let Some(&(size, _)) = OUTPUTS.get(c.output_in_effect()).filter(|o| !o.0.is_empty()) {
         to_menu("resolution", size, "LARP_RESOLUTION", "the output chosen");
     }
-    let dlss = dlss_folder(c);
+    // DLSS, its frame generation and Reflex on an NVIDIA RTX card only
+    // (Mudskipper(1), merged 2026-12-06): an older NVIDIA card, Intel's or an
+    // AMD one by `MUD_ENGINE=larp` gets FSR and Reflex off.
+    let rtx = c.maker == Maker::NvidiaRtx;
+    let dlss = dlss_folder(c).filter(|_| rtx);
     // DLSS and its frame generation as a Series S too (2026-12-06, for 8 GB
     // cards: larp's guide runs them with its Series S mode; every profile
-    // here renders below the output, which that mode needs).
+    // here renders below the output, which that mode needs). Mudskipper(1)
+    // still left them out as a Series S; ours is kept.
     let upscales = c.fsr != 0;
     let by_dlss = upscales && c.uses_dlss() && dlss.is_some();
     if let Some(dir) = &dlss {
@@ -214,7 +307,15 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         "upscaler",
         if !upscales { "off" } else if by_dlss { "dlss" } else { "fsr" },
         "LARP_UPSCALER",
-        if !upscales { "the game's own upscaler chosen" } else if by_dlss { "DLSS on an RTX card" } else { "FSR: no DLSS models found" },
+        if !upscales {
+            "the game's own upscaler chosen"
+        } else if by_dlss {
+            "DLSS on an RTX card"
+        } else if !rtx {
+            "FSR: not an NVIDIA RTX card"
+        } else {
+            "FSR: no DLSS models found"
+        },
     );
     if upscales {
         to_menu("upscaler_mode", upscaler_mode(c.fsr), "LARP_UPSCALER_SCALE", "the upscaler profile chosen");
@@ -224,7 +325,7 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     let generates = c.framegen && upscales;
     to_menu(
         "frame_generation",
-        if !generates { "off" } else if c.framegen_times >= 3 { "3x" } else { "2x" },
+        if !generates { "off" } else { match c.framegen_times { 4.. => "4x", 3 => "3x", _ => "2x" } },
         "LARP_FRAME_GENERATION",
         "frame generation chosen",
     );
@@ -234,10 +335,23 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             "frame_generator",
             if dlss_g { "dlss" } else { "fsr" },
             "LARP_FRAME_GENERATOR",
-            if dlss_g { "DLSS frame generation" } else { "FSR's: no nvngx_dlssg.dll" },
+            if dlss_g {
+                "DLSS frame generation"
+            } else if !rtx {
+                "FSR's: not an NVIDIA RTX card"
+            } else {
+                "FSR's: no nvngx_dlssg.dll"
+            },
         );
     }
-    to_menu("reflex", "on", "LARP_REFLEX", "NVIDIA Reflex");
+    to_menu("reflex", if rtx { "on" } else { "off" }, "LARP_REFLEX", if rtx { "NVIDIA Reflex" } else { "Reflex: not an NVIDIA RTX card" });
+    // Sharpening of the upscaled picture: larp's F1 Picture row, by the
+    // same names ("off", "0.1" to "1"). (Mudskipper(1), merged 2026-12-06.)
+    let sharpen = SHARPEN[c.sharpen.min(SHARPEN.len() - 1)].0;
+    to_menu("upscaler_sharpening", if sharpen == "0" { "off" } else { sharpen }, "LARP_SHARPENING", "the sharpening chosen");
+    // The game-graphics preset (Low, Medium, Console, High): larp's F1
+    // menu's own preset of the title's quality levels. (Mudskipper(1).)
+    to_menu("graphics_preset", GRAPHICS[c.graphics.min(GRAPHICS.len() - 1)].0, "LARP_GRAPHICS_PRESET", "the game-graphics preset chosen");
     // A card of under 10.5 GB (an RTX 4060 of 8 GB with an i7-13700KF and
     // 32 GB, 2026-12-06; the user: account for less card memory with
     // optimisations, not presets): ray tracing off unless chosen, so no
@@ -250,20 +364,70 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // `Choices::read` has it, so a large card keeps the rays it had); Low
     // and Medium set the game's own ray tracing settings in larp's settings
     // file ([`rt_settings`]), High puts the console's own back.
-    if !c.ray_tracing {
-        let why = match small_card_mb() {
-            Some(mb) => format!("Ray tracing Off (a card of {mb} MB: it does not fit beside the textures)"),
-            None => "Ray tracing Off chosen".to_owned(),
-        };
-        set("LARP_RT", "off".to_owned(), &why);
+    // On and Off go to larp's menu file since the Mudskipper(1) merge
+    // (2026-12-06; larp's `menu_choices` takes `ray_tracing = 0` as
+    // `LARP_RT=off` at its start), so the F1 menu's row can change it in the
+    // game; with no title folder yet it is `LARP_RT` for the run, as before.
+    let rt_off_why = if small_card_mb().is_some() {
+        "Ray tracing Off (a card under 10.5 GB: it does not fit beside the textures)"
     } else {
+        "Ray tracing Off chosen"
+    };
+    menu.push(ForMenu {
+        key: "ray_tracing",
+        value: if c.ray_tracing { "1" } else { "0" }.to_owned(),
+        switch: "LARP_RT",
+        switch_value: if c.ray_tracing { "hardware" } else { "off" }.to_owned(),
+        why: if c.ray_tracing { "the Ray tracing level chosen" } else { rt_off_why },
+        file: MenuFile::Menu,
+    });
+    if c.ray_tracing {
         for (key, value) in rt_settings(c.rt_level) {
-            menu.push(ForMenu { key, value: value.to_owned(), switch: "", switch_value: String::new(), why: "the Ray tracing level chosen" });
+            menu.push(ForMenu {
+                key,
+                value: value.to_owned(),
+                switch: "",
+                switch_value: String::new(),
+                why: "the Ray tracing level chosen",
+                file: MenuFile::Settings,
+            });
         }
     }
+    // The window, which larp takes at its start from its menu's own file
+    // (each with its switch's own words), and HDR. (Mudskipper(1).)
+    let window = if c.borderless { "borderless" } else { "windowed" };
+    menu.push(ForMenu {
+        key: "display_mode",
+        value: window.to_owned(),
+        switch: "LARP_DISPLAY_MODE",
+        switch_value: window.to_owned(),
+        why: if c.borderless { "borderless full screen chosen" } else { "a window chosen" },
+        file: MenuFile::Menu,
+    });
+    // HDR10 where the display is in HDR mode: larp's F1 Picture row ("on",
+    // "off"); its switch takes 1 or 0.
+    menu.push(ForMenu {
+        key: "hdr",
+        value: if c.hdr { "on" } else { "off" }.to_owned(),
+        switch: "LARP_HDR",
+        switch_value: if c.hdr { "1" } else { "0" }.to_owned(),
+        why: if c.hdr { "HDR chosen" } else { "HDR off" },
+        file: MenuFile::Settings,
+    });
     // The upscaler mode's switch takes the render share itself.
     for m in menu.iter_mut().filter(|m| m.key == "upscaler_mode") {
         m.switch_value = format!("{:.3}", PROFILE_SCALES[c.fsr.min(PROFILE_SCALES.len() - 1)]);
+    }
+    // Larp's small-card protection (plan-hardware-unlocks step 4.1): four
+    // pipeline workers, pipelines made again after the driver ran out of
+    // memory, at most 5 GB counted on of an 8 GB card, a 2 GB texture level
+    // pool. Only on a card of 10 GB or less, and only with
+    // MUD_LARP_SMALL_CARD=1 since the 2026-12-06 evening merge (plan rule 1:
+    // Mudskipper(1) had it on there by default, with no A/B on record; the
+    // launcher's own small-card choices of 2026-12-06 still apply).
+    let asked = c.settings(false).get("MUD_LARP_SMALL_CARD").cloned().or_else(|| std::env::var("MUD_LARP_SMALL_CARD").ok());
+    if small_card_asked(asked.as_deref(), small_card()) {
+        set("LARP_SMALL_CARD", "1".to_owned(), "a card of 10 GB or less (MUD_LARP_SMALL_CARD=0 turns it off)");
     }
     for (k, v) in typed(&c.extra) {
         set(&k, v, "typed in the launcher");
@@ -324,9 +488,28 @@ fn stream_budget(c: &Choices) -> Option<u64> {
     super::memory::this_pc(c, &users).and_then(|p| p.textures_mb).or(Some(2_000))
 }
 
+/// Whether this PC's card has 10 GB or less (`mudskipper_gpu::pc_card_is_small`,
+/// as the launcher's own small-card choices go by); never in the tests.
+fn small_card() -> bool {
+    static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !cfg!(test) && *SMALL.get_or_init(mudskipper_hle::pc_card_is_small)
+}
+
+/// Whether larp gets `LARP_SMALL_CARD=1`: the card is a small one and
+/// `MUD_LARP_SMALL_CARD` (`asked`) is `1` (Mudskipper(1)'s "not `0`" until
+/// the 2026-12-06 evening merge, plan rule 1).
+fn small_card_asked(asked: Option<&str>, small: bool) -> bool {
+    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    small && !asked.is_some_and(|v| matches!(v.trim(), "0" | "off"))
+}
+
 /// What the launcher last wrote into larp's settings files, in larp's own
 /// folder (`key = value` lines).
 const MENU_MARK: &str = "launcher-wrote-settings.txt";
+
+/// Larp's twin of `MUD_SETTINGS_STORE`: its two settings files kept in the
+/// one settings store (plan UI-2, 2026-12-07; off by default).
+const STORE_SWITCH: &str = "LARP_SETTINGS_STORE";
 
 /// Hands the launcher's choices `menu` to larp's settings file of each
 /// title in `own\data` (`<title id>\settings.ini`, what the F1 menu shows
@@ -343,7 +526,16 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
         .map(|e| e.path().join("settings.ini"))
         .collect();
     let mut said = Vec::new();
-    if files.is_empty() {
+    // With the one settings store (LARP_SETTINGS_STORE=1, which the launcher
+    // passes on with MUD_SETTINGS_STORE=1; plan UI-2, 2026-12-07), larp's
+    // two files are the store's `[larp]` and `[larp-menu]` parts.
+    let store = env
+        .get(STORE_SWITCH)
+        .map_or_else(|| mudskipper_menu::store::asked(STORE_SWITCH), |v| v.trim() == "1")
+        .then(mudskipper_menu::store::Store::in_user_dir)
+        .flatten();
+    let stored = store.as_ref().is_some_and(|s| !s.read_or_take(mudskipper_menu::store::LARP, &files).is_empty());
+    if files.is_empty() && !stored {
         for m in menu {
             // A setting of the game's own (ray tracing's levels) has no
             // switch: it is written once the file is there (2026-12-06).
@@ -368,13 +560,37 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
             said.push(format!("{} kept as the game's F1 menu has it (the launcher's choice, {}, is unchanged)", m.key, m.value));
             continue;
         }
-        for file in &files {
-            let text = std::fs::read_to_string(file).unwrap_or_default();
-            if let Err(e) = std::fs::write(file, set_ini(&text, m.key, &m.value)) {
+        if let Some(store) = &store {
+            use mudskipper_menu::store::{LARP, LARP_MENU};
+            let ns = match m.file {
+                MenuFile::Settings => LARP,
+                MenuFile::Menu => LARP_MENU,
+            };
+            let old: Vec<PathBuf> = files.iter().map(|f| f.with_file_name(m.file.name())).collect();
+            let text = store.read_or_take(ns, &old);
+            let new = match m.file {
+                MenuFile::Settings => set_ini(&text, m.key, &m.value),
+                MenuFile::Menu => set_line(&text, m.key, &m.value),
+            };
+            if let Err(e) = store.write(ns, &new) {
+                said.push(format!("{} not written to {} ({e})", m.key, store.path().display()));
+            }
+            said.push(format!("{} = {} ({}) written to the settings store's [{ns}]", m.key, m.value, m.why));
+            last.insert(m.key.to_owned(), m.value.clone());
+            continue;
+        }
+        for settings in &files {
+            let file = settings.with_file_name(m.file.name());
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let new = match m.file {
+                MenuFile::Settings => set_ini(&text, m.key, &m.value),
+                MenuFile::Menu => set_line(&text, m.key, &m.value),
+            };
+            if let Err(e) = std::fs::write(&file, new) {
                 said.push(format!("{} not written to {} ({e})", m.key, file.display()));
             }
         }
-        said.push(format!("{} = {} ({}) written to larp's settings file", m.key, m.value, m.why));
+        said.push(format!("{} = {} ({}) written to larp's {}", m.key, m.value, m.why, m.file.name()));
         last.insert(m.key.to_owned(), m.value.clone());
     }
     let text: String = last.iter().map(|(k, v)| format!("{k} = {v}\r\n")).collect();
@@ -382,6 +598,20 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
         said.push(format!("{} not written ({e})", mark.display()));
     }
     said
+}
+
+/// `text` (larp's menu file: `key = value` lines, as larp writes them) with
+/// `key = value`: the key's line replaced where it is, else added.
+fn set_line(text: &str, key: &str, value: &str) -> String {
+    let mut lines: Vec<String> = text
+        .lines()
+        .filter(|l| !l.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key)))
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_owned)
+        .collect();
+    lines.push(format!("{key} = {value}"));
+    lines.sort();
+    lines.iter().map(|l| format!("{l}\n")).collect()
 }
 
 /// `text` (an ini file) with `key = value`: the key's line replaced where it
@@ -460,8 +690,15 @@ pub(super) fn play(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path:
     let handed = hand_to_menu(&own, &menu, &mut env);
     let mut out = std::fs::File::create(log_path)?;
     writeln!(out, "{}", super::window::found().line)?;
-    writeln!(out, "engine         larp (NVIDIA RTX card): {}", larp.exe.display())?;
-    writeln!(out, "               MUD_NV_ENGINE=mudskipper plays Mudskipper instead")?;
+    if c.maker == Maker::NvidiaRtx {
+        writeln!(out, "engine         larp (NVIDIA RTX card): {}", larp.exe.display())?;
+        writeln!(out, "               MUD_NV_ENGINE=mudskipper or MUD_ENGINE=mudskipper plays Mudskipper instead")?;
+    } else {
+        let (line, then) = off_nvidia_line(c.maker);
+        tracing::warn!(maker = ?c.maker, "{line}");
+        writeln!(out, "engine         {line}: {}", larp.exe.display())?;
+        writeln!(out, "               {then}")?;
+    }
     for line in &said {
         writeln!(out, "larp switch    {line}")?;
     }
@@ -481,11 +718,24 @@ pub(super) fn play(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path:
     if !prepared? {
         return Ok(super::CANCELLED_CODE);
     }
+    // Where the rest is made in the game (no passes, PLAY NOW, or "Always
+    // compile pipelines before playing" off, as on Mudskipper: `job_env`),
+    // larp's play-while-compiling (`LARP_PLAY_COMPILE`, S2.3): its menu is
+    // not held and the pad answers at once, the rest made beside the game,
+    // paused over 85% of the memory commit (2026-12-07, the user's word: X
+    // did nothing at the start screen until every pipeline was made). A
+    // `LARP_PLAY_COMPILE` in Extra still wins.
+    if (MADE_IN_GAME.swap(false, std::sync::atomic::Ordering::AcqRel) || !c.compile_first) && !env.contains_key("LARP_PLAY_COMPILE") {
+        env.insert("LARP_PLAY_COMPILE".to_owned(), "1".to_owned());
+        writeln!(out, "play compile   LARP_PLAY_COMPILE=1: the rest is made beside the game, its controls not held")?;
+    }
     super::window::status(window, "The game ...");
     let mut cmd = command(larp, c, game, &own, &env);
     cmd.stdout(out.try_clone()?).stderr(out);
     let mut child = cmd.spawn().with_context(|| format!("larp could not be started ({})", larp.exe.display()))?;
-    super::window::hide(window);
+    // Open while the game runs, closed when it ends: the same as on
+    // Mudskipper (`super::window::playing`, 2026-12-07, the user's word).
+    super::window::playing(window);
     Ok(child.wait()?.code().unwrap_or(-1) as u32)
 }
 
@@ -555,6 +805,10 @@ const PRELOAD_ROOM: u64 = 14 << 30;
 /// `MUD_LARP_PRELOAD=0` leaves it out. The launcher's status line says the
 /// pass; its Cancel ends the pass and the run (false).
 #[allow(clippy::too_many_arguments)]
+/// Set where [`preload`] leaves the rest to the game (no passes, or PLAY
+/// NOW): the run then plays while compiling (2026-12-07).
+static MADE_IN_GAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn preload(
     larp: &Larp,
     c: &Choices,
@@ -568,6 +822,15 @@ fn preload(
     let named = c.settings(false).get("MUD_LARP_PRELOAD").cloned().or_else(|| std::env::var("MUD_LARP_PRELOAD").ok());
     if named.is_some_and(|v| v.trim() == "0") {
         writeln!(out, "preload        left out (MUD_LARP_PRELOAD=0): pipelines are made beside the game")?;
+        MADE_IN_GAME.store(true, Ordering::Release);
+        return Ok(true);
+    }
+    // The compile-before-play question answered Play now (2026-12-06, the
+    // plan's S2.2, `super::compile`): no passes; larp makes the rest at the
+    // game's menu, as it did before the passes existed.
+    if super::PLAY_NOW.swap(false, Ordering::AcqRel) {
+        writeln!(out, "preload        left out (Play now was chosen): larp makes the rest beside the game")?;
+        MADE_IN_GAME.store(true, Ordering::Release);
         return Ok(true);
     }
     let pipelines = own.join("cache").join("pipelines");
@@ -575,10 +838,20 @@ fn preload(
     let listed = || std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
     let mark_path = pipelines.join(PRELOAD_MARK);
     let blobs = || files_under(&pipelines.join("blobs"));
-    let now = Mark::now(larp, listed(), blobs());
-    if std::fs::read_to_string(&mark_path).ok().and_then(|t| Mark::parse(&t)).is_some_and(|done| done.covers(&now)) {
+    let now = Mark::now(larp, c.maker, listed(), blobs());
+    let done = std::fs::read_to_string(&mark_path).ok().and_then(|t| Mark::parse(&t));
+    if done.as_ref().is_some_and(|done| done.covers(&now)) {
         writeln!(out, "preload        made before for this larp and driver: none to make")?;
         return Ok(true);
+    }
+    // (S1.3b, 2026-12-06: say why passes run again where the blobs went.)
+    if let Some(done) = done.filter(|done| driver_cache_check() && done.blobs_lost(&now)) {
+        writeln!(
+            out,
+            "preload        larp's pipeline blobs went from {} to {} since the last passes (cleared?): made again",
+            done.blobs.unwrap_or(0),
+            now.blobs.unwrap_or(0)
+        )?;
     }
     let ceiling = commit_ceiling();
     writeln!(
@@ -590,6 +863,13 @@ fn preload(
     let log_path = own.join("preload.log");
     let log = std::fs::File::create(&log_path)?;
     let mut idle = 0;
+    // This PC's compile rate, kept however the passes end, for the
+    // compile-before-play question's time (2026-12-06, `super::compile`).
+    let _rate = PassRate { home: own.parent().map(Path::to_path_buf), blobs: pipelines.join("blobs"), from: blobs(), began: std::time::Instant::now() };
+    // The commit before the passes: what PLAY NOW's game would start from
+    // (a pass's own commit is given back when it is ended).
+    let used_before = commit().map(|(used, _)| used);
+    super::PLAY_NOW_FITS.store(false, Ordering::Release);
     for pass in 1..=PRELOAD_PASSES {
         let before = blobs();
         let began = std::time::Instant::now();
@@ -621,6 +901,10 @@ fn preload(
             // launcher's bar: how many of the PC's listed pipelines are
             // ready (2026-12-06, "it shows you ... how many are available").
             if let Some(p) = preload_progress(&said_since(&log_path, from), pass, began.elapsed().as_secs()) {
+                // PLAY NOW is offered while what is left fits in the game's
+                // own process (2026-12-06, `fits`).
+                let left = p.total.saturating_sub(p.done) as u64;
+                super::PLAY_NOW_FITS.store(fits(left, used_before).is_ok(), Ordering::Release);
                 super::window::progress(window, Some(p));
             }
             if super::CANCELLED.load(Ordering::Acquire) {
@@ -628,6 +912,20 @@ fn preload(
                 let _ = child.wait();
                 writeln!(out, "preload        pass {pass}: cancelled")?;
                 return Ok(false);
+            }
+            // PLAY NOW (2026-12-06, the plan's S2.2): the pass is ended and
+            // the game starts; larp makes the rest at its menu.
+            if super::PLAY_NOW.swap(false, Ordering::AcqRel) {
+                let _ = child.kill();
+                let _ = child.wait();
+                MADE_IN_GAME.store(true, Ordering::Release);
+                writeln!(
+                    out,
+                    "preload        pass {pass}: ended by PLAY NOW after {:.0} s, {} pipelines made; larp makes the rest at the game's menu",
+                    began.elapsed().as_secs_f64(),
+                    blobs().saturating_sub(before)
+                )?;
+                return Ok(true);
             }
             if let Some((used, limit)) = commit()
                 && used + PRELOAD_ROOM > ceiling.max(limit)
@@ -661,7 +959,7 @@ fn preload(
         };
         writeln!(out, "preload        pass {pass}: {made} pipelines made in {:.0} s; {how}", began.elapsed().as_secs_f64())?;
         if done {
-            std::fs::write(&mark_path, Mark::now(larp, listed(), blobs()).text())?;
+            std::fs::write(&mark_path, Mark::now(larp, c.maker, listed(), blobs()).text())?;
             return Ok(true);
         }
         // The player closed it: stopped, no other pass and no game. What
@@ -680,14 +978,90 @@ fn preload(
     Ok(true)
 }
 
+/// Keeps the preload passes' rate (new blobs in their time) for the
+/// compile-before-play question's estimate when they end, however they end
+/// (2026-12-06, `super::compile::note`).
+struct PassRate {
+    home: Option<PathBuf>,
+    blobs: PathBuf,
+    from: u64,
+    began: std::time::Instant,
+}
+
+impl Drop for PassRate {
+    fn drop(&mut self) {
+        if let Some(home) = &self.home {
+            let made = files_under(&self.blobs).saturating_sub(self.from);
+            super::compile::note(home, super::compile::Engine::Larp, made, self.began.elapsed().as_secs_f64());
+        }
+    }
+}
+
+/// How many of larp's listed pipelines are still to be made on this PC, for
+/// the compile-before-play question (2026-12-06, the plan's S2.2): about one
+/// a listed entry ([`LISTED_EACH`]) less the blobs on disk. None where
+/// finished passes cover the list ([`Mark::covers`], as [`preload`] decides)
+/// or there is no list yet: on a first start the title has to run to create
+/// its set, which the first pass does as before.
+pub(super) fn to_compile(larp: &Larp, c: &Choices, home: &Path) -> u64 {
+    let pipelines = home.join("larp").join("cache").join("pipelines");
+    let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
+    if listed == 0 {
+        return 0;
+    }
+    let blobs = files_under(&pipelines.join("blobs"));
+    let now = Mark::now(larp, c.maker, listed, blobs);
+    let done = std::fs::read_to_string(pipelines.join(PRELOAD_MARK)).ok().and_then(|t| Mark::parse(&t));
+    if done.is_some_and(|done| done.covers(&now)) {
+        return 0;
+    }
+    (listed / LISTED_EACH).saturating_sub(blobs)
+}
+
+/// The commit a pipeline compiled fresh keeps in a larp process until it
+/// ends: NVIDIA's compiler, 70 to 130 MB each on an RTX 5070 Ti ([`preload`]);
+/// the high end.
+const FRESH_COMMIT: u64 = 130 << 20;
+
+/// Whether `missing` pipelines can be compiled in the game's own process
+/// (the question's Play now, or PLAY NOW during the passes) within this
+/// PC's commit with [`PRELOAD_ROOM`] kept free; else why not, for the
+/// question. Three starts of larp that compiled at the game's menu reached
+/// this PC's 160 GB limit with ~9,000 still to make and failed (2026-12-05),
+/// which is what the passes are for. (2026-12-06, the plan's S2.2.)
+pub(super) fn fits_in_play(missing: u64) -> Result<(), String> {
+    fits(missing, commit().map(|(used, _)| used))
+}
+
+/// [`fits_in_play`] with the commit in use `used` (`None`: not known).
+fn fits(missing: u64, used: Option<u64>) -> Result<(), String> {
+    let Some(used) = used else {
+        return Err("Play now is not offered: this PC's memory could not be read. Compile now makes them in passes.".to_owned());
+    };
+    let most = commit_ceiling().max(commit().map_or(0, |(_, limit)| limit));
+    let room = most.saturating_sub(used + PRELOAD_ROOM);
+    let need = missing.saturating_mul(FRESH_COMMIT);
+    if need <= room {
+        return Ok(());
+    }
+    Err(format!(
+        "Play now is not offered: compiling {} pipelines in the game needs about {} GB of memory, and this PC has about {} GB \
+         to spare. Compile now makes them in passes that give it back.",
+        super::fmt_num(missing as usize),
+        need.div_ceil(1 << 30),
+        room >> 30
+    ))
+}
+
 /// About the bytes of one pipeline in the title's list (`created-pipelines.bin`;
 /// 54,681,259 bytes for 88,255 blobs on an RTX 5070 Ti, 2026-12-06).
 const LISTED_EACH: u64 = 630;
 
 /// What finished preload passes were for: larp's program and NVIDIA's
-/// driver (size and time of `nvapi64.dll`, which a driver install replaces;
-/// a new driver refuses the old blobs), the list's size and the blobs on
-/// disk then.
+/// driver (size and time of the driver's own library, [`driver_library`]:
+/// `nvapi64.dll`, AMD's since the Mudskipper(1) merge; a driver install
+/// replaces it and a new driver refuses the old blobs), the list's size and
+/// the blobs on disk then.
 ///
 /// Changed 2026-12-06 ("huge amount of complaints about the length of time
 /// it takes to compile / preload pipelines"): larp was told by its size and
@@ -718,7 +1092,7 @@ fn covered_by_blobs(listed: u64, blobs: u64) -> bool {
 }
 
 impl Mark {
-    fn now(larp: &Larp, listed: u64, blobs: u64) -> Mark {
+    fn now(larp: &Larp, maker: Maker, listed: u64, blobs: u64) -> Mark {
         let stamp = |path: &Path| {
             std::fs::metadata(path).map_or((0, 0), |m| {
                 let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
@@ -733,7 +1107,7 @@ impl Mark {
         Mark {
             larp: hashed,
             hashed: true,
-            driver: stamp(&system.join("System32").join("nvapi64.dll")),
+            driver: stamp(&system.join("System32").join(driver_library(maker))),
             listed,
             blobs: Some(blobs),
         }
@@ -780,7 +1154,25 @@ impl Mark {
         same_larp
             && self.driver == now.driver
             && (now.listed <= self.listed + PRELOAD_GROWN || now.blobs.is_some_and(|b| covered_by_blobs(now.listed, b)))
+            && !(driver_cache_check() && self.blobs_lost(now))
     }
+
+    /// The master plan's S1.3b on larp (2026-12-06 evening), the twin of
+    /// Mudskipper's lost driver cache (`warm.rs`, `driver-cache.txt`):
+    /// larp's pipeline blobs are its store of what the driver compiled, and
+    /// one cleared by hand or a cleanup tool leaves a mark that still
+    /// covers a list of the same size. Lost: 500 or more blobs when the
+    /// passes finished, under half of them now.
+    fn blobs_lost(&self, now: &Mark) -> bool {
+        matches!((self.blobs, now.blobs), (Some(then), Some(now)) if then >= 500 && now < then / 2)
+    }
+}
+
+/// Whether a lost store of compiled pipelines asks for passes again
+/// ([`Mark::blobs_lost`]): `MUD_DRIVER_CACHE_CHECK=1`, the same switch as
+/// Mudskipper's, off by default until the A/B (the parity rule).
+fn driver_cache_check() -> bool {
+    std::env::var_os("MUD_DRIVER_CACHE_CHECK").is_some_and(|v| v == "1")
 }
 
 /// The launcher's bar for a preload pass, from the last count larp printed
@@ -823,6 +1215,31 @@ fn said_since(path: &Path, from: u64) -> String {
     String::from_utf8_lossy(&text).into_owned()
 }
 
+/// The card driver's library in `System32` that a driver install replaces:
+/// NVIDIA's `nvapi64.dll`, AMD's `atiadlxx.dll` (its ADL). (Mudskipper(1),
+/// merged 2026-12-06.)
+fn driver_library(maker: Maker) -> &'static str {
+    if maker == Maker::Amd { "atiadlxx.dll" } else { "nvapi64.dll" }
+}
+
+/// The launcher's lines for larp started on a card not NVIDIA RTX: an AMD
+/// card by `MUD_ENGINE=larp` alone; any other (an older NVIDIA card,
+/// Intel's) by the user's routing of 2026-12-06. (Mudskipper(1)'s line,
+/// merged 2026-12-06, with the routing's case added.)
+fn off_nvidia_line(maker: Maker) -> (String, &'static str) {
+    if maker == Maker::Amd {
+        (
+            "larp on an AMD card (MUD_ENGINE=larp; larp has not been tried on such a card here)".to_owned(),
+            "FSR in place of DLSS, Reflex off; unset MUD_ENGINE for Mudskipper",
+        )
+    } else {
+        (
+            "larp on a card not NVIDIA RTX (every card but an AMD one plays larp)".to_owned(),
+            "FSR in place of DLSS, Reflex off; MUD_ENGINE=mudskipper plays Mudskipper instead",
+        )
+    }
+}
+
 /// The files under `dir`, in its folders too (larp's blobs).
 fn files_under(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
@@ -847,6 +1264,24 @@ fn commit() -> Option<(u64, u64)> {
 /// where a page file is the system's to size or the setting cannot be read:
 /// then the limit of the moment is the one kept below.
 fn commit_ceiling() -> u64 {
+    let Some(setting) = paging_files() else { return 0 };
+    let Some(page_mb) = page_files_most(&setting) else { return 0 };
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: as in `commit`.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: as in `commit`.
+    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+        return 0;
+    }
+    m.ullTotalPhys + (page_mb << 20)
+}
+
+/// The page files Windows is set to make (`PagingFiles`, NUL between the
+/// entries), `None` where the setting cannot be read. Taken out of
+/// [`commit_ceiling`] on 2026-12-06 so the check before play reads the same
+/// (`doctor::system_now`, the master plan's S3.6).
+pub(super) fn paging_files() -> Option<String> {
     use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_MULTI_SZ, RegGetValueW};
     let key: Vec<u16> = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\0".encode_utf16().collect();
     let value: Vec<u16> = "PagingFiles\0".encode_utf16().collect();
@@ -857,19 +1292,10 @@ fn commit_ceiling() -> u64 {
         RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), RRF_RT_REG_MULTI_SZ, std::ptr::null_mut(), buffer.as_mut_ptr().cast(), &mut size)
     };
     if read != 0 {
-        return 0;
+        return None;
     }
     buffer.truncate(size as usize / 2);
-    let Some(page_mb) = page_files_most(&String::from_utf16_lossy(&buffer)) else { return 0 };
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    // SAFETY: as in `commit`.
-    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-    m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
-    // SAFETY: as in `commit`.
-    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
-        return 0;
-    }
-    m.ullTotalPhys + (page_mb << 20)
+    Some(String::from_utf16_lossy(&buffer))
 }
 
 /// The page files' largest sizes in MB, from `PagingFiles` (entries
@@ -894,12 +1320,22 @@ fn page_files_most(setting: &str) -> Option<u64> {
 /// Says, in the launcher's own log, why Mudskipper plays on an NVIDIA RTX
 /// card where larp was to (the run's output is Mudskipper's then).
 pub(super) fn not_found(why: &str) {
-    tracing::warn!(why, "NVIDIA: larp's engine not found, Mudskipper plays (MUD_LARP_EXE names larp.exe)");
+    tracing::warn!(why, "larp's engine not found, Mudskipper plays (MUD_LARP_EXE names larp.exe)");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caps_map_to_larps_rates() {
+        assert_eq!(frame_rate("33.333").0, "30");
+        assert_eq!(frame_rate("25.000").0, "40");
+        assert_eq!(frame_rate("16.667").0, "60");
+        assert_eq!(frame_rate("0.000").0, "uncapped");
+        // No cap by default where larp plays (the user, 2026-12-06).
+        assert_eq!(frame_rate("12").0, "uncapped");
+    }
 
     #[test]
     fn a_setting_is_replaced_where_it_is_or_added_under_picture() {
@@ -920,7 +1356,16 @@ mod tests {
         let file = own.join("data").join("7952987A").join("settings.ini");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "[picture]\r\nupscaler_mode = default\r\n").unwrap();
-        let pick = |v: &str| vec![ForMenu { key: "upscaler_mode", value: v.to_owned(), switch: "LARP_UPSCALER_SCALE", switch_value: "0.667".to_owned(), why: "test" }];
+        let pick = |v: &str| {
+            vec![ForMenu {
+                key: "upscaler_mode",
+                value: v.to_owned(),
+                switch: "LARP_UPSCALER_SCALE",
+                switch_value: "0.667".to_owned(),
+                why: "test",
+                file: MenuFile::Settings,
+            }]
+        };
         let mut env = BTreeMap::new();
         hand_to_menu(&own, &pick("ultra quality"), &mut env);
         assert!(std::fs::read_to_string(&file).unwrap().contains("upscaler_mode = ultra quality"));
@@ -937,6 +1382,49 @@ mod tests {
         let none = std::env::temp_dir().join(format!("mud-larp-menu-none-{}", std::process::id()));
         hand_to_menu(&none, &pick("quality"), &mut env);
         assert_eq!(env.get("LARP_UPSCALER_SCALE").map(String::as_str), Some("0.667"));
+    }
+
+    #[test]
+    fn the_menu_file_keeps_one_line_a_key() {
+        let out = set_line("display_mode = windowed\nlanguage = en\n", "display_mode", "borderless");
+        assert_eq!(out, "display_mode = borderless\nlanguage = en\n");
+        assert_eq!(set_line("", "ray_tracing", "0"), "ray_tracing = 0\n");
+    }
+
+    #[test]
+    fn ray_tracing_the_window_and_the_preset_reach_larp() {
+        let mut c = Choices { maker: Maker::NvidiaRtx, ray_tracing: false, borderless: true, graphics: 1, ..Choices::default() };
+        c.extra.clear();
+        let dir = std::env::temp_dir();
+        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders") };
+        let (_, _, menu) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
+        let find = |k: &str| menu.iter().find(|m| m.key == k).unwrap_or_else(|| panic!("{k} not handed on"));
+        let rt = find("ray_tracing");
+        assert_eq!((rt.value.as_str(), rt.switch_value.as_str(), rt.file), ("0", "off", MenuFile::Menu));
+        let window = find("display_mode");
+        assert_eq!((window.value.as_str(), window.file), ("borderless", MenuFile::Menu));
+        assert_eq!(find("graphics_preset").value, "medium");
+        c.ray_tracing = true;
+        let (_, _, menu) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
+        assert_eq!(menu.iter().find(|m| m.key == "ray_tracing").unwrap().switch_value, "hardware");
+    }
+
+    #[test]
+    fn small_card_protection_only_when_asked_on_a_small_card() {
+        assert!(small_card_asked(Some("1"), true));
+        assert!(small_card_asked(Some(" 1 "), true));
+        assert!(!small_card_asked(Some("1"), false));
+        // Off unless asked since the 2026-12-06 evening merge (plan rule 1).
+        assert!(small_card_asked(None, true));
+        assert!(!small_card_asked(Some("0"), true));
+        assert!(!small_card_asked(None, false));
+        // The defaults hand larp nothing of it.
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        c.extra.clear();
+        let dir = std::env::temp_dir();
+        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders") };
+        let (env, _, _) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
+        assert!(!env.contains_key("LARP_SMALL_CARD"));
     }
 
     #[test]
@@ -997,6 +1485,12 @@ mod tests {
         assert!(!old.hashed && old.blobs.is_none());
         assert!(old.covers(&Mark { listed: grown, ..done }), "an older mark, the same larp, blobs that cover the list");
         assert!(!old.covers(&Mark { larp: (16_200_000, 1), ..done }), "an older mark, another larp");
+        // S1.3b (2026-12-06): blobs cleared since the passes are lost; a few
+        // gone, a mark without a count, or too few to tell, are not.
+        assert!(done.blobs_lost(&Mark { blobs: Some(12), ..done }), "the blobs cleared");
+        assert!(!done.blobs_lost(&Mark { blobs: Some(60_000), ..done }), "a few gone");
+        assert!(!old.blobs_lost(&Mark { blobs: Some(0), ..done }), "an older mark has no count");
+        assert!(!Mark { blobs: Some(400), ..done }.blobs_lost(&Mark { blobs: Some(0), ..done }), "too few to tell");
         // This PC's on 2026-12-06: 54,681,259 bytes listed, 88,255 blobs.
         assert!(covered_by_blobs(54_681_259, 88_255));
         assert!(!covered_by_blobs(54_681_259, 60_000));
@@ -1012,6 +1506,37 @@ mod tests {
         std::fs::write(dir.path().join("2"), b"x").unwrap();
         assert_eq!(files_under(dir.path()), 2);
         assert_eq!(files_under(&dir.path().join("none")), 0);
+    }
+
+    /// The compile-before-play question's count (2026-12-06): the list's
+    /// entries less the blobs on disk; none without a list or where a mark
+    /// of finished passes covers it.
+    #[test]
+    fn the_pipelines_to_compile_are_the_list_less_the_blobs() {
+        let home = tempfile::tempdir().unwrap();
+        let larp = Larp { exe: home.path().join("larp.exe"), shaders: home.path().join("shaders") };
+        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        let pipelines = home.path().join("larp").join("cache").join("pipelines");
+        assert_eq!(to_compile(&larp, &c, home.path()), 0, "no list: a first start");
+        std::fs::create_dir_all(pipelines.join("blobs").join("ab")).unwrap();
+        std::fs::write(pipelines.join("created-pipelines.bin"), vec![0u8; (LISTED_EACH * 1000) as usize]).unwrap();
+        for n in 0..10 {
+            std::fs::write(pipelines.join("blobs").join("ab").join(n.to_string()), b"x").unwrap();
+        }
+        assert_eq!(to_compile(&larp, &c, home.path()), 990);
+        let mark = Mark::now(&larp, c.maker, LISTED_EACH * 1000, 10);
+        std::fs::write(pipelines.join(PRELOAD_MARK), mark.text()).unwrap();
+        assert_eq!(to_compile(&larp, &c, home.path()), 0, "covered by finished passes");
+    }
+
+    /// Play now's memory check: room for the pipelines at [`FRESH_COMMIT`]
+    /// each, or why not; never offered where the commit cannot be read.
+    #[test]
+    fn play_now_is_offered_only_where_the_pipelines_fit() {
+        assert!(fits(0, Some(0)).is_ok());
+        let why = fits(u64::MAX / FRESH_COMMIT, Some(0)).unwrap_err();
+        assert!(why.starts_with("Play now is not offered") && why.contains("Compile now"), "{why}");
+        assert!(fits(1, None).is_err());
     }
 
     #[test]
@@ -1046,6 +1571,73 @@ mod tests {
         assert!(chosen(&c));
         let c = Choices { maker: Maker::NvidiaRtx, extra: "MUD_NV_ENGINE=mudskipper".into(), ..Choices::default() };
         assert!(!chosen(&c), "switched off");
+    }
+
+    #[test]
+    fn mud_engine_picks_the_engine_on_any_card() {
+        use Maker::{Amd, NvidiaRtx, Other};
+        // (maker, MUD_ENGINE, MUD_NV_ENGINE) -> larp plays
+        let cases = [
+            // Unset: as before, larp on every card but an AMD one (the
+            // user's routing of 2026-12-06).
+            (Amd, None, None, false),
+            (Other, None, None, true),
+            (Other, None, Some("mudskipper"), false),
+            (NvidiaRtx, None, None, true),
+            (Amd, None, Some("mudskipper"), false),
+            (NvidiaRtx, None, Some("mudskipper"), false),
+            (NvidiaRtx, None, Some("larp"), true),
+            // MUD_ENGINE=larp: larp on any card, over MUD_NV_ENGINE.
+            (Amd, Some("larp"), None, true),
+            (Other, Some(" LARP "), None, true),
+            (NvidiaRtx, Some("larp"), None, true),
+            (NvidiaRtx, Some("larp"), Some("mudskipper"), true),
+            (Amd, Some("larp"), Some("mudskipper"), true),
+            // MUD_ENGINE=mudskipper: Mudskipper on any card.
+            (NvidiaRtx, Some("mudskipper"), None, false),
+            (NvidiaRtx, Some("Mudskipper"), Some("larp"), false),
+            (Amd, Some("mudskipper"), None, false),
+            (Other, Some("mudskipper"), None, false),
+            // Another word: as unset.
+            (NvidiaRtx, Some("junk"), None, true),
+            (Amd, Some(""), None, false),
+            (NvidiaRtx, Some("junk"), Some("mudskipper"), false),
+        ];
+        for (maker, engine, nv, larp) in cases {
+            assert_eq!(decide(maker, engine, nv), larp, "{maker:?} MUD_ENGINE={engine:?} MUD_NV_ENGINE={nv:?}");
+        }
+        // Typed in the launcher's own settings.
+        if std::env::var_os("MUD_ENGINE").is_none() && std::env::var_os("MUD_NV_ENGINE").is_none() {
+            let c = Choices { maker: Amd, extra: "MUD_ENGINE=larp".into(), ..Choices::default() };
+            assert!(chosen(&c));
+            let c = Choices { maker: NvidiaRtx, extra: "MUD_ENGINE=mudskipper".into(), ..Choices::default() };
+            assert!(!chosen(&c));
+        }
+    }
+
+    #[test]
+    fn larp_on_an_amd_card_gets_fsr_and_no_reflex() {
+        let dir = std::env::temp_dir();
+        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders") };
+        for maker in [Maker::Amd, Maker::Other] {
+            let mut c = Choices { maker, fsr: 1, framegen: true, dlss: true, ..Choices::default() };
+            c.extra.clear();
+            c.series_s = false;
+            let (env, _, menu) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
+            let value = |k: &str| menu.iter().find(|m| m.key == k).map(|m| m.value.as_str());
+            assert_eq!(value("upscaler"), Some("fsr"), "{maker:?}");
+            assert_eq!(value("frame_generator"), Some("fsr"), "{maker:?}");
+            assert_eq!(value("reflex"), Some("off"), "{maker:?}");
+            assert!(!env.contains_key("LARP_DLSS_PATH"), "{maker:?}");
+        }
+        let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        c.extra.clear();
+        let (_, _, menu) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
+        assert_eq!(menu.iter().find(|m| m.key == "reflex").map(|m| m.value.as_str()), Some("on"));
+        assert_eq!(driver_library(Maker::Amd), "atiadlxx.dll");
+        assert_eq!(driver_library(Maker::NvidiaRtx), "nvapi64.dll");
+        assert!(off_nvidia_line(Maker::Amd).0.contains("AMD"));
+        assert!(off_nvidia_line(Maker::Other).1.contains("MUD_ENGINE=mudskipper"));
     }
 
     #[test]

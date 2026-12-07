@@ -23,6 +23,10 @@ use crate::ShaderError;
 use crate::gfx10::{Fields, NULL, Operand};
 use crate::ir::{EXEC, Exit, Inst, Program, Reg, VCC, Value};
 
+/// More of [`Bools`] for the ray-query lifting (`crate::emit::sites`).
+#[path = "structure_lift.rs"]
+mod lift;
+
 /// A per-lane boolean: a node of [`Bools`]. Equal functions are equal nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Bool(u32);
@@ -167,6 +171,49 @@ impl Bools {
         self.mk(v, Bool::FALSE, Bool::TRUE)
     }
 
+    /// An empty table that has a variable for each atom of `self`, a later atom nearer
+    /// the root (here, it is the other way round): [`Reordered`].
+    fn reversed(&self) -> Self {
+        let mut b = Bools::new();
+        b.atoms = self.atoms.iter().rev().copied().collect();
+        b.born = self.born.iter().rev().copied().collect();
+        b.ids = b.atoms.iter().enumerate().map(|(v, &a)| (a, v as u32)).collect();
+        b
+    }
+
+    /// A table with the nodes and variables of `self`, without its memo of results.
+    fn same_nodes(&self) -> Self {
+        Bools {
+            nodes: self.nodes.clone(),
+            unique: self.unique.clone(),
+            memo: Map::default(),
+            atoms: self.atoms.clone(),
+            born: self.born.clone(),
+            ids: self.ids.clone(),
+            overflow: self.overflow,
+        }
+    }
+
+    /// `x`, a node of `other`, as a node here: its Shannon expansion rebuilt in this
+    /// table's order, so the same function. `memo` holds the nodes of `other` this
+    /// made before. Every atom of `other` has a variable here.
+    fn import(&mut self, other: &Bools, x: Bool, memo: &mut Map<Bool, Bool>) -> Bool {
+        if x == Bool::TRUE || x == Bool::FALSE {
+            return x;
+        }
+        if let Some(&r) = memo.get(&x) {
+            return r;
+        }
+        let (v, lo, hi) = other.nodes[x.0 as usize];
+        let lo = self.import(other, lo, memo);
+        let hi = self.import(other, hi, memo);
+        let var = self.ids[&other.atoms[v as usize]];
+        let var = self.mk(var, Bool::FALSE, Bool::TRUE);
+        let r = self.ite(var, hi, lo);
+        memo.insert(x, r);
+        r
+    }
+
     fn mk(&mut self, v: u32, lo: Bool, hi: Bool) -> Bool {
         if lo == hi {
             return lo;
@@ -216,19 +263,19 @@ impl Bools {
         r
     }
 
-    fn and(&mut self, a: Bool, b: Bool) -> Bool {
+    pub(crate) fn and(&mut self, a: Bool, b: Bool) -> Bool {
         self.ite(a, b, Bool::FALSE)
     }
 
-    fn or(&mut self, a: Bool, b: Bool) -> Bool {
+    pub(crate) fn or(&mut self, a: Bool, b: Bool) -> Bool {
         self.ite(a, Bool::TRUE, b)
     }
 
-    fn not(&mut self, a: Bool) -> Bool {
+    pub(crate) fn not(&mut self, a: Bool) -> Bool {
         self.ite(a, Bool::FALSE, Bool::TRUE)
     }
 
-    fn xor(&mut self, a: Bool, b: Bool) -> Bool {
+    pub(crate) fn xor(&mut self, a: Bool, b: Bool) -> Bool {
         let nb = self.not(b);
         self.ite(a, nb, b)
     }
@@ -388,6 +435,62 @@ impl Bools {
             }
         }
         b
+    }
+}
+
+/// The lane booleans of a [`Bools`] in the opposite variable order, the latest atom at
+/// the root: the form they are lowered to code from with `MUD_REORDERED_GUARDS=1`
+/// (`crate::emit::reordered_guards`). Ported from larp (`larp-shader` `structure.rs`,
+/// GPL-3.0-or-later), engine exchange §3.4 T3.
+///
+/// The structurisation creates a branch's condition after the conditions it is nested
+/// in, and its table puts a later atom further from the root. A nested guard (its
+/// parent's and one atom more) then tests that atom at the bottom of every path: it
+/// shares no node with its parent's guard, and code made node by node repeats the whole
+/// parent for each nested guard and each test of one. In this order the nested guard is
+/// a node on the new atom whose other branch is the parent's guard itself, and its code
+/// is the parent's and one instruction. A reduced ordered decision diagram is the
+/// function under any variable order, so a guard imported here holds in the same lanes
+/// (in diagnostics builds and tests, [`Self::import`] imports each result back and
+/// checks that it is the node it came from).
+pub(crate) struct Reordered {
+    b: Bools,
+    /// The nodes of the structurisation's table imported so far, and theirs here.
+    from: Map<Bool, Bool>,
+    /// Diagnostics builds and tests: a table with the structurisation's nodes, and the
+    /// nodes of this one imported back into it.
+    back: Option<(Bools, Map<Bool, Bool>)>,
+}
+
+impl Reordered {
+    /// An empty table over the atoms of `of`.
+    pub(crate) fn new(of: &Bools) -> Self {
+        Reordered {
+            b: of.reversed(),
+            from: Map::default(),
+            back: None,
+        }
+    }
+
+    /// `x`, a node of `of` (the table this was made for), as a node here; `None` once
+    /// this table is full.
+    pub(crate) fn import(&mut self, of: &Bools, x: Bool) -> Option<Bool> {
+        let r = self.b.import(of, x, &mut self.from);
+        if self.b.overflow {
+            return None;
+        }
+        if cfg!(any(test, feature = "diagnostics")) {
+            let (back, memo) = self.back.get_or_insert_with(|| (of.same_nodes(), Map::default()));
+            let again = back.import(&self.b, r, memo);
+            // (a copy too full to finish proves nothing either way)
+            assert!(back.overflow || again == x, "a lane boolean reordered for lowering is another function");
+        }
+        Some(r)
+    }
+
+    /// [`Bools::node`] of a node of this table.
+    pub(crate) fn node(&self, b: Bool) -> Option<(Atom, Bool, Bool)> {
+        self.b.node(b)
     }
 }
 
@@ -1886,5 +1989,26 @@ mod tests {
                 .any(|&e| matches!(s.bools.support(e)[..], [Atom::Lane(_)])),
             "{edges:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod reordered_tests {
+    use super::*;
+
+    #[test]
+    fn a_nested_guard_reordered_is_its_parents_and_one_atom() {
+        let mut b = Bools::new();
+        let atoms: Vec<Bool> = (1..=4).map(|n| b.atom(Atom::Lane(Value(n)), n as usize)).collect();
+        let parent = b.and(atoms[0], atoms[1]);
+        let nested = b.and(parent, atoms[2]);
+        let either = b.or(nested, atoms[3]);
+        let mut r = Reordered::new(&b);
+        let p = r.import(&b, parent).unwrap();
+        let n = r.import(&b, nested).unwrap();
+        assert_eq!(r.node(n), Some((Atom::Lane(Value(3)), Bool::FALSE, p)));
+        // (Each import is checked to be the same function in test builds.)
+        assert!(r.import(&b, either).is_some());
+        assert_eq!(r.import(&b, Bool::TRUE), Some(Bool::TRUE));
     }
 }

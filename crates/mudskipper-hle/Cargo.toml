@@ -8,12 +8,15 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+mudskipper-core.workspace = true
 mudskipper-gpu.workspace = true
 mudskipper-loader.workspace = true
 mudskipper-pe.workspace = true
 mudskipper-formats.workspace = true
 opus-pure.workspace = true
 zlib-rs.workspace = true
+# The decoded-result store's identity (`modules/dstorage/store.rs`).
+blake3.workspace = true
 tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -23,6 +26,8 @@ windows-sys = { workspace = true, features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",
     "Win32_Globalization",
+    # The title bar's theme (`modules/theme.rs`, MUD_DARK_TITLE).
+    "Win32_Graphics_Dwm",
     "Win32_Media",
     "Win32_Security",
     "Win32_Security_Cryptography",
@@ -34,8 +39,11 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Memory",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    # Raw mouse counts for the 1:1 camera (`mousehook.rs`, MUD_MOUSE_RAW).
+    "Win32_UI_Input",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Input_XboxController",
     "Win32_UI_WindowsAndMessaging",
@@ -51,6 +59,8 @@ windows-core = { workspace = true, optional = true }
 tempfile.workspace = true
 
 [features]
+# NVIDIA's Aftermath (`mudskipper-gpu` `aftermath.rs`; U8, 2026-12-07).
+aftermath = ["mudskipper-gpu/aftermath"]
 # Debugging switches (scripted keys and the like).
 diagnostics = [
     "mudskipper-gpu/diagnostics", "mudskipper-loader/diagnostics", "dep:windows-core",

@@ -465,6 +465,9 @@ pub(crate) fn pipeline(
 ) -> windows::core::Result<ID3D12PipelineState> {
     // NVIDIA: a static sampler not primed in this run; made without a blob
     // and none kept (`super::static_samplers`).
+    // Made again after the driver ran out of memory, on a small card with
+    // `LARP_SMALL_CARD=1` (`crate::smallcard::retried`); else as made.
+    let create = |cached: Option<&[u8]>| crate::smallcard::retried(|| create(cached));
     if super::static_samplers::skip_blob() {
         MADE.fetch_add(1, Relaxed);
         return create(None);

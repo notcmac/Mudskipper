@@ -809,7 +809,7 @@ pub(super) fn rumble_report_with_lightbar(
 }
 
 #[cfg(windows)]
-pub(super) use host::{hid_paths, pads, rumble, stop_rumble};
+pub(super) use host::{hid_paths, pads, rumble};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -858,6 +858,7 @@ pub(super) fn in_path(path: &str) -> Option<Sony> {
 /// XInput does not identify the corresponding physical HID device. Prefer
 /// it in automatic mode. If both sources are requested, retain the slot of
 /// every connected HID pad unless that slot has been claimed by XInput.
+#[cfg(test)]
 pub(super) fn slots(
     mode: Mode,
     mut xinput: [Option<PadState>; super::PADS],
@@ -990,18 +991,6 @@ mod host {
         if let Some(pad) = lock().iter_mut().find(|pad| pad.id == id) {
             pad.rumble = (low, high);
         }
-    }
-
-    /// Asks every open pad to stop its motors (the game is ending: a pad
-    /// left rumbling would run on until it is switched off). Their readers
-    /// send it with their next report, within a few milliseconds.
-    pub(in super::super) fn stop_rumble() -> bool {
-        let mut pads = lock();
-        let any = pads.iter().any(|pad| pad.rumble != (0, 0));
-        for pad in pads.iter_mut() {
-            pad.rumble = (0, 0);
-        }
-        any
     }
 
     /// Windows sizes each report buffer for its top-level HID collection.

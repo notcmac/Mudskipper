@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The settings store shared with larp (2026-12-07, plan UI-2).
+mudskipper-menu.workspace = true
 blake3.workspace = true
 zlib-rs.workspace = true
 tracing.workspace = true
@@ -27,6 +29,9 @@ tempfile.workspace = true
 [features]
 # Debugging switches (frame capture, the host debug layer, per-draw data).
 diagnostics = []
+# NVIDIA's Aftermath (`aftermath.rs`, `MUD_AFTERMATH`; larp's twin, U8,
+# 2026-12-07): off in every build unless asked for.
+aftermath = []
 
 [lints]
 workspace = true

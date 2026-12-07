@@ -113,10 +113,12 @@ const LINE: usize = 64;
 /// Syncs between two read-backs asked for (about 20 a frame).
 const BACK_EVERY: u64 = 16;
 
-/// `MUD_PORT_TWIN=1` (read once), with renderer port 1 on.
+/// `MUD_PORT_TWIN=1` (read once), or `MUD_HEAP_FEED=2` with the title's
+/// heap hooks all in (the fed twin on any card, `crate::heapfeed`), with
+/// renderer port 1 on.
 pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("MUD_PORT_TWIN").is_ok_and(|v| v.trim() == "1")) && super::on()
+    (*ON.get_or_init(|| std::env::var("MUD_PORT_TWIN").is_ok_and(|v| v.trim() == "1")) || crate::heapfeed::twin_wanted()) && super::on()
 }
 
 /// What shaders wrote is brought back (`MUD_PORT_TWIN_BACK=0`: not, a
@@ -317,6 +319,9 @@ pub(super) fn make(device: &ID3D12Device, start: usize, bytes: usize) -> Result<
     }
     crate::host::name(&whole, || format!("twin of the title's graphics memory {start:#x}+{bytes:#x}"));
     let exact = private_heap().is_some_and(|(heap, heap_end)| heap <= start && end <= heap_end);
+    // Fed (`crate::heapfeed`): an exact twin is filled and listed under the
+    // feed's lock, so that no announcement falls between the two.
+    let mut held = if exact { crate::heapfeed::hold() } else { None };
     // (A page the title writes meanwhile is found written after `after` and
     // goes up at the first sync.) Exact too keeps what was sent: of a page
     // the kernel names, only the words that differ from it go up
@@ -359,6 +364,10 @@ pub(super) fn make(device: &ID3D12Device, start: usize, bytes: usize) -> Result<
     }
     TWINS.lock().unwrap_or_else(|e| e.into_inner()).push(twin.clone());
     ANY.store(true, Ordering::Release);
+    if let Some(held) = held.as_mut() {
+        held.filled(start, bytes);
+    }
+    drop(held);
     STATS[5].fetch_add(1, Ordering::Relaxed);
     STATS[6].fetch_add(bytes as u64, Ordering::Relaxed);
     tracing::info!(
@@ -407,6 +416,33 @@ pub(super) fn forget(at: usize, end: usize) {
     }
     twins.retain(|t| t.end <= at || t.start >= end);
     ANY.store(!twins.is_empty(), Ordering::Release);
+    drop(twins);
+    crate::heapfeed::forgotten(at, end);
+}
+
+/// The title said it wrote title memory `[from, to)` (`crate::heapfeed`,
+/// under the feed's lock): what of it an exact twin holds is copied into
+/// the twin's mapping now, from title memory, and is out (write-combined)
+/// before this returns, so before any submission the title makes after its
+/// announcement. The bytes put in.
+pub(crate) fn fed(from: usize, to: usize) -> usize {
+    if !ANY.load(Ordering::Acquire) {
+        return 0;
+    }
+    let twins = TWINS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut put = 0;
+    for twin in twins.iter().filter(|t| t.exact && t.end > from && t.start < to) {
+        let (a, b) = (from.max(twin.start), to.min(twin.end));
+        // SAFETY: committed title memory of the twin's region, and the
+        // twin's mapping of the same bytes (the CPU never reads it).
+        unsafe { std::ptr::copy_nonoverlapping(a as *const u8, (twin.mapped + (a - twin.start)) as *mut u8, b - a) };
+        put += b - a;
+    }
+    drop(twins);
+    if put > 0 {
+        std::sync::atomic::fence(Ordering::SeqCst);
+    }
+    put
 }
 
 /// Steps of ours wrote title memory since the last sync ([`ours`]).
@@ -434,6 +470,7 @@ pub(crate) fn title_submits() {
     if !ANY.load(Ordering::Acquire) {
         return;
     }
+    crate::heapfeed::layer_writes_due();
     let started = std::time::Instant::now();
     let twins: Vec<Arc<Twin>> = TWINS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     for twin in &twins {
@@ -455,6 +492,7 @@ pub(crate) fn sync(value: u64) {
     if !ANY.load(Ordering::Acquire) || LAST.swap(value, Ordering::AcqRel) == value {
         return;
     }
+    crate::heapfeed::layer_writes_due();
     if at_title_submit() && !OURS.swap(false, Ordering::AcqRel) {
         STATS[16].fetch_add(1, Ordering::Relaxed);
         return;
@@ -526,10 +564,20 @@ pub(crate) fn constants_filled(address: u64) {
 /// bytes go into the twin now, if one holds them (Darner's
 /// `heap_twin::wrote_through`).
 pub(crate) fn wrote_through(at: usize, len: usize) {
-    if let Some(mapped) = mapped_at(at, len) {
+    // Fed (`crate::heapfeed`): an exact twin takes them through the feed
+    // (its lock, the check's model).
+    let fed = crate::heapfeed::on();
+    if fed {
+        crate::heapfeed::layer_wrote(at, len);
+    }
+    if !ANY.load(Ordering::Acquire) {
+        return;
+    }
+    let twins = TWINS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(twin) = twins.iter().find(|t| !(fed && t.exact) && t.start <= at && at.checked_add(len).is_some_and(|end| end <= t.end)) {
         // SAFETY: the title's memory just written, and the twin's mapping of
         // the same bytes.
-        unsafe { std::ptr::copy_nonoverlapping(at as *const u8, mapped as *mut u8, len) };
+        unsafe { std::ptr::copy_nonoverlapping(at as *const u8, (twin.mapped + (at - twin.start)) as *mut u8, len) };
     }
 }
 
@@ -549,7 +597,11 @@ impl Twin {
     /// [`sync`] of this twin.
     fn sync(&self) {
         if self.exact {
-            self.sync_parts();
+            // Fed: the title's announcements put its writes in the twin as
+            // they come (`fed`), nothing from the write watch.
+            if !crate::heapfeed::on() {
+                self.sync_parts();
+            }
             return;
         }
         const PAGE: usize = crate::watch::PAGE;

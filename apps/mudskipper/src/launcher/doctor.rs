@@ -143,6 +143,140 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
     (found, fixed)
 }
 
+/// The master plan's S3.6 (added 2026-12-06 evening): the page file and the
+/// disk before play, not only in the explanation after a run that ran out
+/// of either ([`explain`]'s "page_file" and unpack findings). On both
+/// engines: NVIDIA's shader compiler keeps 70 to 130 MB of commit for each
+/// pipeline it makes fresh, and the caches of shaders, pipelines and the
+/// driver grow on the disk of the user's app data while the game plays.
+///
+/// `ram` is the PC's memory in bytes; `paging` the page files Windows is
+/// set to make (`PagingFiles`, one entry a line: `<path> <min MB> <max MB>`,
+/// sizes 0 or none for a size Windows manages, `?:\pagefile.sys` for all
+/// drives managed), `None` where it could not be read; `free` the free bytes
+/// of the drives that matter by their letter. Only told: the launcher
+/// cannot change them.
+pub(super) fn system(ram: u64, paging: Option<&str>, free: &[(char, u64)]) -> Vec<Finding> {
+    const GB: u64 = 1 << 30;
+    let mut found = Vec::new();
+    let page_fix = "Let Windows manage the page file size, or set it to 64 GB or more: Settings > System > About > \
+                    Advanced system settings > Performance Settings > Advanced > Virtual memory."
+        .to_owned();
+    // (Drives whose page file Windows grows, which needs room there.)
+    let mut grows = Vec::new();
+    if let Some(paging) = paging {
+        let entries: Vec<Vec<&str>> =
+            paging.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).filter(|w| !w.is_empty()).collect();
+        let mut set_mb = 0u64;
+        for words in &entries {
+            let drive = words[0].chars().next().unwrap_or('?').to_ascii_uppercase();
+            let max: u64 = words.get(2).and_then(|w| w.parse().ok()).unwrap_or(0);
+            if max == 0 {
+                grows.push(drive);
+            } else {
+                set_mb += max;
+            }
+        }
+        if entries.is_empty() {
+            found.push(Finding {
+                key: "page_file_none",
+                issue: "Windows has no page file. The game and its pipeline compiles need more memory than the PC has; \
+                        without a page file it stops when the memory runs out."
+                    .to_owned(),
+                fix: page_fix.clone(),
+            });
+        } else if grows.is_empty() && ram + (set_mb << 20) < 64 * GB {
+            found.push(Finding {
+                key: "page_file",
+                issue: format!(
+                    "The page file is set to at most {} GB, with {} GB of memory: {} GB in all. The game and its pipeline \
+                     compiles can need more, and it stops when it runs out.",
+                    set_mb >> 10,
+                    ram / GB,
+                    (ram + (set_mb << 20)) / GB
+                ),
+                fix: page_fix.clone(),
+            });
+        }
+    }
+    let system = std::env::var("SystemDrive").ok().and_then(|d| d.chars().next()).unwrap_or('C').to_ascii_uppercase();
+    for &(drive, bytes) in free {
+        let page_file_here = grows.iter().any(|&g| g == drive || (g == '?' && drive == system));
+        let need = if page_file_here { 24 * GB } else { 16 * GB };
+        if bytes < need {
+            found.push(Finding {
+                key: "disk",
+                issue: format!(
+                    "Drive {drive}: has {:.1} GB free. The game's shaders, pipelines and the graphics driver's cache are kept \
+                     there{}, and they grow while it plays.",
+                    bytes as f64 / GB as f64,
+                    if page_file_here { ", and Windows grows its page file there" } else { "" }
+                ),
+                fix: format!("Free at least {} GB on drive {drive}:.", need / GB),
+            });
+        }
+    }
+    found
+}
+
+/// [`system`] for this PC (S3.6, 2026-12-06): its memory, the page file
+/// setting from the registry, and the free space of the drive of the
+/// user's app data (where the caches are). Asked for before play with
+/// `MUD_PREPLAY_SYSTEM=1` ([`system_checks`]); the `doctor` command tells
+/// them always.
+pub(super) fn system_now() -> Vec<Finding> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    // SAFETY: a plain structure of numbers, its length set as the call asks.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: `m` is ours and of the stated length.
+    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+        return Vec::new();
+    }
+    // (The same reading as larp's commit ceiling: one entry a line here.)
+    let paging = super::larp::paging_files().map(|s| s.replace('\0', "\n"));
+    let drive = super::home().ok().and_then(|h| h.to_string_lossy().chars().next()).map(|d| d.to_ascii_uppercase());
+    let free: Vec<(char, u64)> = drive
+        .and_then(|d| {
+            let root = wide(&format!("{d}:\\"));
+            let mut available = 0u64;
+            // SAFETY: a NUL-terminated root; Windows fills the one count asked for.
+            let ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
+            (ok != 0).then_some((d, available))
+        })
+        .into_iter()
+        .collect();
+    let mut found = system(m.ullTotalPhys, paging.as_deref(), &free);
+    // The memory's speed (the master plan's G3, 2026-12-06): the advisor's
+    // check, for both engines here.
+    found.extend(ram_speed(crate::advisor::ram_below_rated()));
+    found
+}
+
+/// The memory running below its rated speed (`crate::advisor`), as a
+/// finding: only told, the fix is the firmware's (added 2026-12-06, G3).
+pub(super) fn ram_speed(speed: Option<(u16, u16)>) -> Option<Finding> {
+    Some(Finding {
+        key: "ram_speed",
+        issue: crate::advisor::ram_text(speed)?,
+        fix: "Turn on XMP (Intel) or EXPO (AMD) in the PC's firmware (BIOS) settings, then start the PC again.".to_owned(),
+    })
+}
+
+/// Whether Play checks the page file and the disk ([`system_now`]):
+/// `MUD_PREPLAY_SYSTEM=1` in Extra settings or the environment, off by
+/// default until it has been seen on an AMD and an NVIDIA PC (the parity
+/// rule).
+pub(super) fn system_checks(c: &Choices) -> bool {
+    c.settings(false)
+        .get("MUD_PREPLAY_SYSTEM")
+        .cloned()
+        .or_else(|| std::env::var("MUD_PREPLAY_SYSTEM").ok())
+        .is_some_and(|v| v.trim() == "1")
+}
+
 /// About what the game needs of the card's own memory at an output of
 /// `lines`, on Mudskipper's engine (an AMD card) or larp's: from play logs
 /// (an RX 9070 XT at 4K, FSR Performance: 11-12 GB in use; larp keeps less
@@ -180,7 +314,9 @@ pub(super) fn sharing(c: &Choices, card: Card, users: &[(String, u64)]) -> Optio
     let total: u64 = named.iter().map(|(_, b)| b).sum();
     let left = (memory / MB).saturating_sub(total / MB).saturating_sub(800);
     let need = needs_mb(height(c.output_in_effect()), c.maker.plays_mudskipper());
-    if total < 768 * MB || (total < 3072 * MB && left >= need) {
+    // S1.3d (2026-12-06): also against the tier's aim, where asked for.
+    let past = sharing_aim(c) && past_the_aim(c, memory / MB, total / MB);
+    if !past && (total < 768 * MB || (total < 3072 * MB && left >= need)) {
         return None;
     }
     let gb = |b: u64| format!("{:.1} GB", b as f64 / (1u64 << 30) as f64);
@@ -194,10 +330,18 @@ pub(super) fn sharing(c: &Choices, card: Card, users: &[(String, u64)]) -> Optio
         key: "sharing",
         issue: format!(
             "Other programs are holding {} of the {name}'s {} of memory: {}. Once the game is running Windows gives \
-             them their part, the game's textures stop loading (a black, grey or broken picture) and it slows to a crawl.",
+             them their part, the game's textures stop loading (a black, grey or broken picture) and it slows to a crawl.{}",
             gb(total),
             gb(memory),
-            list.join(", ")
+            list.join(", "),
+            if past {
+                format!(
+                    " With them open, these choices pass the {}% the game should stay under; without them they fit.",
+                    super::memory::AIM_PERCENT
+                )
+            } else {
+                String::new()
+            }
         ),
         fix: if discord {
             "Close them before playing. Discord: right-click its icon by the clock > Quit Discord (or turn off Clips \
@@ -207,6 +351,26 @@ pub(super) fn sharing(c: &Choices, card: Card, users: &[(String, u64)]) -> Optio
             "Close them before playing (browsers, recording, streaming or wallpaper programs).".to_owned()
         },
     })
+}
+
+/// The master plan's S1.3d (added 2026-12-06 evening): other programs on
+/// the card checked against the tier's aim (`memory::plan`: 85% of what
+/// Windows gives the game), not only the rough need of [`needs_mb`]. True
+/// where the choices fit the aim with the card to themselves and do not with
+/// `others_mb` held: the other programs are what stands in the way.
+fn past_the_aim(c: &Choices, card_mb: u64, others_mb: u64) -> bool {
+    others_mb > 0 && !super::memory::plan(c, card_mb, others_mb).fits && super::memory::plan(c, card_mb, 0).fits
+}
+
+/// Whether [`sharing`] also checks [`past_the_aim`]: `MUD_SHARING_AIM=1` in
+/// Extra settings or the environment, off by default until an A/B on an AMD
+/// and an NVIDIA PC (the parity rule).
+fn sharing_aim(c: &Choices) -> bool {
+    c.settings(false)
+        .get("MUD_SHARING_AIM")
+        .cloned()
+        .or_else(|| std::env::var("MUD_SHARING_AIM").ok())
+        .is_some_and(|v| v.trim() == "1")
 }
 
 /// The keys of `found`, in a line: what the player has been asked about.
@@ -220,7 +384,8 @@ pub(super) fn keys(found: &[Finding]) -> String {
 /// executable under either engine. Added 2026-12-06 so that a failed run
 /// says why; told without naming any of the game's files (the repo names
 /// none).
-const STOPS: [(&[&str], &str, &str, &str); 6] = [
+// (7 since `memory_check`, G4, 2026-12-06.)
+const STOPS: [(&[&str], &str, &str, &str); 7] = [
     (
         &["+0x3e42541"],
         "files",
@@ -253,6 +418,19 @@ const STOPS: [(&[&str], &str, &str, &str); 6] = [
         "The game could not set up the sound device.",
         "Settings > System > Sound > your output device > Spatial sound: choose Windows Sonic for Headphones once \
          (you can turn it off again), then start the game.",
+    ),
+    // The master plan's G4 (2026-12-06): the one stop in the reviewed bug
+    // reports the doctor did not know, an RTX 4060 of 8 GB with ray tracing
+    // on, 107% of the card's share and 93% of the PC's memory in use when
+    // the game stopped at its own check (bug report rtx4060-vram-rt). An
+    // offset in the title, so it reads the same from either engine.
+    (
+        &["+0x2279daa"],
+        "memory_check",
+        "The game stopped at one of its own checks while the graphics card and the PC were nearly out of memory (the \
+         last time: an 8 GB card with ray tracing on, and 93% of the PC's memory in use).",
+        "Turn ray tracing off on a card of 8 GB, choose Output 1920 \u{d7} 1080, close browsers, Discord and OBS, and let \
+         Windows manage the page file size.",
     ),
     (
         &["+0x2215c35", "+0x23cf683"],
@@ -434,6 +612,61 @@ mod tests {
         assert_eq!(sharing(&c, None, &users), None);
     }
 
+    /// S1.3d (2026-12-06): other programs that alone push the choices past
+    /// the tier's aim are what is in the way; nothing else is.
+    #[test]
+    fn other_programs_that_push_the_choices_past_the_aim_are_told() {
+        use crate::launcher::choices::Maker;
+        // An AMD card of 16 GB at 4K fits the aim with the card to itself
+        // (12 GB of 12.1); 1 GB held by others puts it past.
+        let amd = Choices { maker: Maker::Amd, output: 3, ray_tracing: false, ..Choices::default() };
+        assert!(past_the_aim(&amd, 16_303, 1_024));
+        assert!(!past_the_aim(&amd, 16_303, 0), "nothing held");
+        // An 8 GB card at 1080p does not fit with nothing held: the others
+        // are not what stands in the way (`before_play` tells that one).
+        let small = Choices { output: 1, ..amd.clone() };
+        assert!(!past_the_aim(&small, 8_176, 1_024));
+        // Without the switch the old rule holds: 1 GB of others is not told.
+        let users = [("Discord.exe".to_owned(), 1u64 << 30)];
+        if !sharing_aim(&amd) {
+            assert_eq!(sharing(&amd, Some((0x1002, "AMD Radeon RX 9070 XT", 16_303 << 20)), &users), None);
+        }
+    }
+
+    /// S3.6 (2026-12-06): the page file and the disk before play.
+    #[test]
+    fn memory_below_its_rated_speed_is_told() {
+        // G3 (2026-12-06): a finding only with a speed found.
+        let found = ram_speed(Some((4800, 6000))).expect("told");
+        assert_eq!(found.key, "ram_speed");
+        assert!(found.issue.contains("4800") && found.fix.contains("EXPO"));
+        assert_eq!(ram_speed(None), None);
+    }
+
+    #[test]
+    fn the_page_file_and_the_disk_are_told_before_play() {
+        const GB: u64 = 1 << 30;
+        let keys = |found: Vec<Finding>| found.iter().map(|f| f.key).collect::<Vec<_>>();
+        // This PC: 32 GB, a 128 GB page file set on C:, room to spare.
+        assert!(system(32 * GB, Some("C:\\pagefile.sys 131072 131072"), &[('C', 400 * GB)]).is_empty());
+        // Windows managing it (all drives, or one): nothing, with room.
+        assert!(system(16 * GB, Some("?:\\pagefile.sys"), &[('C', 100 * GB)]).is_empty());
+        assert!(system(16 * GB, Some("C:\\pagefile.sys 0 0"), &[('C', 100 * GB)]).is_empty());
+        // None at all, or set small.
+        assert_eq!(keys(system(32 * GB, Some(""), &[])), ["page_file_none"]);
+        let small = system(16 * GB, Some("C:\\pagefile.sys 4096 16384"), &[]);
+        assert_eq!(keys(small.clone()), ["page_file"]);
+        assert!(small[0].issue.contains("at most 16 GB, with 16 GB of memory: 32 GB in all"), "{}", small[0].issue);
+        // Unreadable: nothing said of it.
+        assert!(system(16 * GB, None, &[]).is_empty());
+        // The disk: 16 GB for the caches, 24 where Windows grows its page file.
+        assert_eq!(keys(system(32 * GB, Some("D:\\pagefile.sys 65536 65536"), &[('C', 10 * GB)])), ["disk"]);
+        assert!(system(32 * GB, Some("D:\\pagefile.sys 65536 65536"), &[('C', 20 * GB)]).is_empty());
+        let grows = system(32 * GB, Some("C:\\pagefile.sys 0 0"), &[('C', 20 * GB)]);
+        assert_eq!(keys(grows.clone()), ["disk"]);
+        assert!(grows[0].fix.contains("24 GB on drive C:"), "{}", grows[0].fix);
+    }
+
     #[test]
     fn a_big_card_has_nothing_to_fix() {
         let c = Choices { output: 3, graphics: HIGH, ray_tracing: true, ..Choices::default() };
@@ -510,9 +743,15 @@ mod tests {
             ("+0x4dcbc9d", "audio"),
             ("+0x23cf683", "watchdog"),
             ("+0x2219650", "game_memory"),
+            // G4 (2026-12-06).
+            ("+0x2279daa", "memory_check"),
         ] {
             assert_eq!(explain(&stop(at), Some(0x8000_0003)).unwrap().key, key, "{at}");
         }
+        // The same stops from Mudskipper's engine, its image named as it names
+        // it (G4, 2026-12-06: the RX 7900 XTX report).
+        let mud = "Mudskipper: unhandled exception 0x80000003 at mudskipper-image-0123456789abcdef.dll+0x2219650";
+        assert_eq!(explain(mud, None).unwrap().key, "game_memory");
         assert_eq!(explain("WaterTarget: no host copy of the texture; stopping", None).unwrap().key, "igpu");
         assert_eq!(explain("", Some(0xC000_0409)).unwrap().key, "igpu");
     }

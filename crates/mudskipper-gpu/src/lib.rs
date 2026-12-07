@@ -23,6 +23,10 @@ mod lightprobe;
 mod texlate;
 #[cfg(windows)]
 mod texstore;
+/// Mip levels kept on the card after the pager takes their memory back
+/// (`MUD_PAGER_CARD_CACHE`, Stage 5b).
+#[cfg(windows)]
+mod cardcache;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod late;
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -30,6 +34,13 @@ mod capture;
 mod png;
 #[cfg(windows)]
 mod compose;
+/// The shown picture's light (`MUD_EXPOSURE`).
+#[cfg(windows)]
+mod exposure;
+/// The title's window borderless or framed while it runs (`MUD_BORDERLESS`).
+#[cfg(windows)]
+pub mod window_mode;
+pub mod firstperson;
 pub mod console;
 #[cfg(windows)]
 mod bigalloc;
@@ -37,6 +48,11 @@ mod bigalloc;
 mod copystat;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod faultbook;
+#[cfg(windows)]
+mod finals;
+/// Whether final ranges are on (`MUD_FINALS`).
+#[cfg(windows)]
+pub use finals::on as finals_on;
 #[cfg(windows)]
 mod flash;
 #[cfg(windows)]
@@ -56,12 +72,32 @@ pub mod dxgi;
 pub mod external;
 pub mod fence;
 pub mod frame;
+// NVIDIA's Aftermath (`MUD_AFTERMATH`; U8, 2026-12-07): only in a build with
+// the `aftermath` feature.
+#[cfg(all(windows, feature = "aftermath"))]
+mod aftermath;
+// Where the title's frame stands (MUD_FRAME_WAITS; R2-B1, larp's twin,
+// 2026-12-06).
+pub mod framewaits;
+#[cfg(windows)]
+pub mod antilag;
+// NVIDIA Reflex for Mudskipper (MUD_REFLEX, off by default; U8, ported
+// from larp 2026-12-07).
+#[cfg(windows)]
+pub mod reflex;
 #[cfg(windows)]
 pub mod framegen;
 #[cfg(windows)]
+mod hudfirst;
+#[cfg(windows)]
 mod interp;
+#[cfg(windows)]
+mod nis;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod book;
+/// HDR10 presentation (`MUD_HDR=1`).
+#[cfg(windows)]
+pub mod hdr;
 #[cfg(windows)]
 mod host;
 #[cfg(windows)]
@@ -80,6 +116,9 @@ mod port_journal;
 mod land;
 #[cfg(windows)]
 mod ledger;
+// A framed window's picture with black bars (MUD_LETTERBOX_WINDOW).
+#[cfg(windows)]
+mod letterbox;
 pub mod list;
 mod live;
 pub mod object;
@@ -90,6 +129,8 @@ pub mod pipeline;
 mod picked;
 #[cfg(windows)]
 mod pool;
+#[cfg(windows)]
+mod poolheap;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod popwatch;
 #[cfg(windows)]
@@ -101,9 +142,21 @@ pub mod replay;
 #[cfg(windows)]
 mod residency;
 #[cfg(windows)]
+pub mod rt;
+#[cfg(windows)]
 mod commit;
 pub mod resource;
 pub mod root;
+/// Root views' sizes from the engine's setters (`MUD_ROOT_SIZES`).
+#[cfg(windows)]
+pub mod rootsize;
+/// Freed view slots held back from the title's pool (`MUD_SLOT_HOLD`).
+#[cfg(windows)]
+pub mod slotfree;
+/// Texture detail by distance on cards of 12 GB or less
+/// (`MUD_TEXTURE_DISTANCE`).
+#[cfg(windows)]
+pub mod texdistance;
 #[cfg(windows)]
 mod safecopy;
 #[cfg(windows)]
@@ -133,6 +186,9 @@ pub mod titlewrite;
 mod upload;
 #[cfg(windows)]
 mod fit;
+/// Views of a texture in another format (`MUD_FORMAT_VIEWS`).
+#[cfg(windows)]
+mod formatviews;
 #[cfg(windows)]
 mod hardware;
 #[cfg(windows)]
@@ -149,17 +205,47 @@ mod others;
 pub use others::card_users;
 #[cfg(windows)]
 mod watch;
+/// The title's write-combined heap's events (`MUD_FINALS`), told by
+/// `apps/mudskipper`'s detours.
+#[cfg(windows)]
+pub mod wcheap;
+/// Streamed resources' physical chunks (`MUD_STREAMED_FINAL`), told by
+/// `apps/mudskipper`'s detours.
+#[cfg(windows)]
+pub mod streamed;
+/// The streaming arena of the layer's pager (`MUD_PAGER`), told by
+/// `mudskipper_hle::pager`.
+#[cfg(windows)]
+pub mod arena;
+/// The title's graphics heap fed from its announced writes (`MUD_HEAP_FEED`),
+/// told by `apps/mudskipper`'s detours.
+#[cfg(windows)]
+pub mod heapfeed;
+/// The PC FSR profile changed while the title runs (`MUD_LIVE_UPSCALER`),
+/// told by `apps/mudskipper`'s detours and asked by the menu.
+pub mod upscale_live;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod watchdraw;
 #[cfg(windows)]
 mod texback;
+/// Readback objects by event (`MUD_READBACK_EVENTS`), told by
+/// `apps/mudskipper`'s detours through `wcheap`.
+#[cfg(windows)]
+mod readbacks;
+/// Whether readback objects are taken (`MUD_READBACK_EVENTS`).
+#[cfg(windows)]
+pub use readbacks::on as readbacks_on;
+/// The title's reservations by their console labels, told by
+/// `mudskipper_hle`'s `XMemVirtualAlloc`.
+#[cfg(windows)]
+pub mod reservations;
 
 #[cfg(windows)]
 pub use cores::{title_named_processors, title_names_processors};
 #[cfg(windows)]
 pub use host::on_failure;
 #[cfg(windows)]
-pub use fit::{pc_card_is_small, pc_like_the_tuned_one};
+pub use fit::{pc_card_is_full, pc_card_is_small, pc_like_the_tuned_one};
 #[cfg(windows)]
 pub use hardware::pc_card;
 #[cfg(windows)]
@@ -206,9 +292,24 @@ pub fn frame_phase() -> u32 {
 /// shown at its own size in the middle of it, black around it, where it fits
 /// (3840x2160 on a 5120x2160 screen: 640 black columns each side); where it
 /// does not, it is scaled to the window as without the switch.
+/// Changed while the title runs by the menu or Alt+Enter
+/// ([`window_mode`]); this is what it is now.
 pub fn borderless() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| switch::on("MUD_BORDERLESS"))
+    live::BORDERLESS.get()
+}
+
+/// Whether the vehicle camera stays where the player left it, no
+/// auto-centre (`MUD_NO_AUTO_CENTER=1` from the start, F1 Display while the
+/// title runs; `mudskipper_hle::vehicle`).
+pub fn no_auto_center() -> bool {
+    live::NO_AUTO_CENTER.get()
+}
+
+/// The vehicle camera's hook is placed (`mudskipper_hle::vehicle`).
+pub fn auto_center_hooked() {
+    if live::NO_AUTO_CENTER.get() {
+        tracing::info!("vehicle camera auto-centre: off from the start (MUD_NO_AUTO_CENTER)");
+    }
 }
 
 /// Frames the title has begun (its frame waits that ended), for logs.
@@ -238,5 +339,5 @@ pub use port::twin::{private_heap_made, private_heap_wanted};
 pub use watch::{
     kernel_writing, title_memory_allocated, title_memory_freed, title_memory_reading, title_memory_remapped,
     title_memory_remapping, title_memory_splitting, title_memory_unmapping, title_memory_written,
-    title_memory_gpu_only, title_memory_streamed, title_memory_write_combined, writing as kernel_will_write,
+    title_memory_gpu_only, title_memory_gpu_only_wanted, title_memory_streamed, title_memory_write_combined, writing as kernel_will_write,
 };

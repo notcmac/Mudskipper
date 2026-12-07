@@ -171,6 +171,28 @@ pub fn loop_report() -> bool {
     })
 }
 
+/// Legacy products (`v_mul_legacy_f32` and its kin, 0 times anything is 0)
+/// with their zero tests dropped where a factor is finite
+/// (`LARP_LEGACY_MUL=data`; off unless set: both factors tested, exact).
+/// From Mudskipper's `MUD_LEGACY_MUL=data` (-1.46 ms a frame there), an
+/// approximation: what the program reads is taken to be finite
+/// (`bitcode::opt::legacy`). A zero may come out with the other sign. Part
+/// of the shader cache's key ([`crate::SWITCHES`]).
+pub fn legacy_mul_data() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LEGACY_MUL_DATA.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_LEGACY_MUL").is_ok_and(|v| v.trim() == "data"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`legacy_mul_data`], for its thread only.
+    pub(crate) static TEST_LEGACY_MUL_DATA: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a

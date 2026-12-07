@@ -235,6 +235,16 @@ impl Host {
         Some((waves.WaveLaneCountMax, rdna))
     }
 
+    /// Whether the device is an AMD card (vendor 0x1002). The tests that
+    /// compare the card's results with RDNA's run on the hardware leg only
+    /// there: Mudskipper plays on AMD cards alone, and an NVIDIA driver reads
+    /// zeros for d16 loads of integer table views, quiets a 0xFFFF half NaN
+    /// and refuses one quad-read pipeline, so those legs failed on an NVIDIA
+    /// PC without anything of ours being wrong (2026-12-07).
+    pub fn is_amd(&self) -> bool {
+        adapter_desc(&self.device).is_ok_and(|desc| desc.VendorId == 0x1002)
+    }
+
     /// Whether the adapter runs 32-lane waves. A pipeline that declares
     /// `WaveSize(32)` cannot be made on a host that runs 64-lane waves only
     /// (GCN cards such as Polaris).

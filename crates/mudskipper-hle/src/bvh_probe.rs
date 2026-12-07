@@ -21,6 +21,11 @@
 //! On while the builder runs (`MUD_BVH_BUILDER=1`) unless
 //! `MUD_BVH_PROBE=0`; `MUD_BVH_PROBE=1` turns it on without the
 //! builder.
+//!
+//! Host ray tracing (`MUD_RT_HOST=1`, `crate::rt_hooks`) uses the same
+//! wrappers and a fourth, for the prebuild info. With it the resolver only
+//! notes what the four imports are bound to; `rt_hooks::install` then takes
+//! all four import slots, or none, once the memory detours are in place.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -35,8 +40,32 @@ const NAMES: [&str; 3] = [
     "?RehydrateRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@QEAAJPEAUID3D12GraphicsCommandList8@@IPEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@PEB_K@Z",
 ];
 
-/// The DLL's own addresses of [`NAMES`].
-static ORIGINAL: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+/// The start of the prebuild info export's name, the fourth that host ray
+/// tracing takes (its whole decorated name is not needed: larp matches it
+/// the same way).
+const PREBUILD_NAME: &str = "?GetRaytracingAccelerationStructurePrebuildInfo@XboxBvhBuilder@@";
+
+/// The indices of the four exports in [`ORIGINAL`]: [`NAMES`]' three, then
+/// the prebuild info.
+pub(crate) const BUILD: usize = 0;
+pub(crate) const COPY: usize = 1;
+pub(crate) const REHYDRATE: usize = 2;
+pub(crate) const PREBUILD: usize = 3;
+
+/// The DLL's own addresses of [`NAMES`] and of the prebuild info (0: not
+/// bound).
+static ORIGINAL: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+
+/// The DLL's own addresses of the four exports, by the indices above, as the
+/// title's imports were bound (0 where one was not).
+pub(crate) fn originals() -> [usize; 4] {
+    std::array::from_fn(|i| ORIGINAL[i].load(Ordering::Relaxed))
+}
+
+/// Our wrappers of the four exports, by the indices above.
+pub(crate) fn wrappers() -> [usize; 4] {
+    [build as BuildFn as usize, copy as CopyFn as usize, rehydrate as RehydrateFn as usize, prebuild as PrebuildFn as usize]
+}
 
 /// Whether the probe is on (`MUD_BVH_PROBE`, see the module).
 fn on() -> bool {
@@ -54,35 +83,35 @@ fn on() -> bool {
 /// `D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Inputs {
-    kind: u32,
-    flags: u32,
-    count: u32,
-    layout: u32,
+pub(crate) struct Inputs {
+    pub(crate) kind: u32,
+    pub(crate) flags: u32,
+    pub(crate) count: u32,
+    pub(crate) layout: u32,
     /// Instance descriptions' GPU address (top level), or a pointer to the
     /// geometry descriptions (layout 0) or to pointers to them (layout 1).
-    descs: u64,
+    pub(crate) descs: u64,
 }
 
 /// `D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct BuildDesc {
-    dest: u64,
-    inputs: Inputs,
-    source: u64,
-    scratch: u64,
+pub(crate) struct BuildDesc {
+    pub(crate) dest: u64,
+    pub(crate) inputs: Inputs,
+    pub(crate) source: u64,
+    pub(crate) scratch: u64,
 }
 
 /// `D3D12XBOX_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_BATCHED_DESC2`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct BatchedDesc2 {
-    desc: BuildDesc,
-    postbuild_count: u32,
-    postbuild: u64,
-    extra_size: usize,
-    extra: u64,
+pub(crate) struct BatchedDesc2 {
+    pub(crate) desc: BuildDesc,
+    pub(crate) postbuild_count: u32,
+    pub(crate) postbuild: u64,
+    pub(crate) extra_size: usize,
+    pub(crate) extra: u64,
 }
 
 /// `D3D12_RAYTRACING_GEOMETRY_DESC` (triangles; AABBs share the start).
@@ -297,14 +326,23 @@ unsafe fn geometries(i: &Inputs) -> Vec<GeometryDesc> {
     }
 }
 
-type BuildFn = extern "system" fn(usize, usize, u32, *const BatchedDesc2);
-type CopyFn = extern "system" fn(usize, usize, u64, u64, u32);
-type RehydrateFn = extern "system" fn(usize, usize, u32, *const BuildDesc, *const u64) -> i32;
+use crate::rt_hooks::{BuildFn, CopyFn, PrebuildFn, RehydrateFn};
 
-extern "system" fn build(this: usize, list: usize, count: u32, descs: *const BatchedDesc2) {
-    if !descs.is_null() && count < 1 << 20 {
+/// The DLL's own function `i`, of signature `F`.
+///
+/// # Safety
+/// `F` is the signature of export `i`, which was bound (the wrapper of an
+/// import is only reached once it was).
+unsafe fn dll<F: Copy>(i: usize) -> F {
+    let at = ORIGINAL[i].load(Ordering::Relaxed);
+    // SAFETY: by the contract, a function pointer of that signature.
+    unsafe { std::mem::transmute_copy(&at) }
+}
+
+extern "system" fn build(this: usize, list: usize, count: u32, descs: *const u8) {
+    if on() && !descs.is_null() && count < 1 << 20 {
         // SAFETY: the title passes `count` descriptions, valid for the call.
-        let all = unsafe { std::slice::from_raw_parts(descs, count as usize) };
+        let all = unsafe { std::slice::from_raw_parts(descs.cast::<BatchedDesc2>(), count as usize) };
         let mut seen = Vec::new();
         let mut each = Vec::with_capacity(all.len());
         for d in all {
@@ -330,47 +368,83 @@ extern "system" fn build(this: usize, list: usize, count: u32, descs: *const Bat
             }
         });
     }
-    let original = ORIGINAL[0].load(Ordering::Relaxed);
     // SAFETY: the DLL's export of this signature, bound before the title ran.
-    let f: BuildFn = unsafe { std::mem::transmute::<usize, BuildFn>(original) };
-    f(this, list, count, descs)
+    let f: BuildFn = unsafe { dll(BUILD) };
+    if crate::rt_hooks::active() {
+        crate::rt_hooks::build(this, list, count, descs, f)
+    } else {
+        f(this, list, count, descs)
+    }
 }
 
 extern "system" fn copy(this: usize, list: usize, dest: u64, source: u64, mode: u32) {
-    tally(|c, _| c.copies[(mode as usize).min(2)] += 1);
-    let original = ORIGINAL[1].load(Ordering::Relaxed);
+    if on() {
+        tally(|c, _| c.copies[(mode as usize).min(2)] += 1);
+    }
     // SAFETY: as in `build`.
-    let f: CopyFn = unsafe { std::mem::transmute::<usize, CopyFn>(original) };
-    f(this, list, dest, source, mode)
+    let f: CopyFn = unsafe { dll(COPY) };
+    if crate::rt_hooks::active() {
+        crate::rt_hooks::copy(this, list, dest, source, mode, f)
+    } else {
+        f(this, list, dest, source, mode)
+    }
 }
 
-extern "system" fn rehydrate(this: usize, list: usize, count: u32, descs: *const BuildDesc, sizes: *const u64) -> i32 {
-    tally(|c, _| {
-        c.rehydrate_calls += 1;
-        c.rehydrated += u64::from(count);
-    });
-    let original = ORIGINAL[2].load(Ordering::Relaxed);
+extern "system" fn rehydrate(this: usize, list: usize, count: u32, descs: *const u8, sizes: *const u64) -> i32 {
+    if on() {
+        tally(|c, _| {
+            c.rehydrate_calls += 1;
+            c.rehydrated += u64::from(count);
+        });
+    }
     // SAFETY: as in `build`.
-    let f: RehydrateFn = unsafe { std::mem::transmute::<usize, RehydrateFn>(original) };
-    f(this, list, count, descs, sizes)
+    let f: RehydrateFn = unsafe { dll(REHYDRATE) };
+    if crate::rt_hooks::active() {
+        crate::rt_hooks::rehydrate(this, list, count, descs, sizes, f)
+    } else {
+        f(this, list, count, descs, sizes)
+    }
 }
 
-/// Our wrapper of export `name` of `dll` found at `address`, if the probe
-/// wraps it.
+/// The prebuild info: only host ray tracing takes it (the probe does not
+/// count it).
+extern "system" fn prebuild(this: usize, inputs: *const u8, stream: *const u8, info: *mut u8) {
+    // SAFETY: as in `build`.
+    let f: PrebuildFn = unsafe { dll(PREBUILD) };
+    if crate::rt_hooks::active() {
+        crate::rt_hooks::prebuild(this, inputs, stream, info, f)
+    } else {
+        f(this, inputs, stream, info)
+    }
+}
+
+/// Which of the four exports `name` is, by the indices above.
+fn export_index(name: &str) -> Option<usize> {
+    NAMES.iter().position(|n| *n == name).or_else(|| name.starts_with(PREBUILD_NAME).then_some(PREBUILD))
+}
+
+/// What the title's import of export `name` of `dll`, found at `address`,
+/// is bound to: our wrapper where the probe counts it, else the export
+/// itself. Where the probe or host ray tracing wants it, the export's
+/// address is noted; host ray tracing takes its slots later
+/// (`crate::rt_hooks::install`), all four or none.
 fn wrap(dll: &str, name: &str, address: usize) -> usize {
-    if !on() || !dll.eq_ignore_ascii_case("XboxBvhBuilder.dll") {
+    if !dll.eq_ignore_ascii_case("XboxBvhBuilder.dll") {
         return address;
     }
-    let Some(i) = NAMES.iter().position(|n| *n == name) else {
+    let Some(i) = export_index(name) else {
         return address;
     };
-    ORIGINAL[i].store(address, Ordering::Relaxed);
-    tracing::info!(export = name, "structure builder (MUD_BVH_PROBE): the title's calls of this export are counted");
-    match i {
-        0 => build as BuildFn as usize,
-        1 => copy as CopyFn as usize,
-        _ => rehydrate as RehydrateFn as usize,
+    let probe = on() && i != PREBUILD;
+    if !probe && !crate::rt_hooks::on() {
+        return address;
     }
+    ORIGINAL[i].store(address, Ordering::Relaxed);
+    if !probe {
+        return address;
+    }
+    tracing::info!(export = name, "structure builder (MUD_BVH_PROBE): the title's calls of this export are counted");
+    wrappers()[i]
 }
 
 /// Resolves through `inner`, binding the title's imports of the builder's
@@ -476,5 +550,21 @@ mod tests {
         }
         assert_eq!(wrap("Other.dll", NAMES[0], 0x1234), 0x1234);
         assert_eq!(wrap("XboxBvhBuilder.dll", "?Other@@", 0x1234), 0x1234);
+    }
+
+    #[test]
+    fn the_four_exports_are_told_apart() {
+        assert_eq!(export_index(NAMES[0]), Some(BUILD));
+        assert_eq!(export_index(NAMES[1]), Some(COPY));
+        assert_eq!(export_index(NAMES[2]), Some(REHYDRATE));
+        let prebuild = format!("{PREBUILD_NAME}QEAAXPEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS@@@Z");
+        assert_eq!(export_index(&prebuild), Some(PREBUILD));
+        assert_eq!(export_index("?Set64BitMortonCodes@XboxBvhBuilder@@QEAAX_N@Z"), None);
+        // Without the probe and host ray tracing (as in tests), the prebuild
+        // is bound to the DLL itself and nothing is noted.
+        if !on() && !crate::rt_hooks::on() {
+            assert_eq!(wrap("XboxBvhBuilder.dll", &prebuild, 0x5678), 0x5678);
+            assert_eq!(originals()[PREBUILD], 0);
+        }
     }
 }

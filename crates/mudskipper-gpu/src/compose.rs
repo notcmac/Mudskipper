@@ -34,6 +34,36 @@ float4 ps(V v) : SV_Target {
 }
 "#;
 
+/// [`SOURCE`] for an HDR10 swap chain (`crate::hdr`): the scene is PQ;
+/// the interface plane (SDR) is put at the paper white, both blended as
+/// light, the result PQ again.
+const HDR_SOURCE: &str = concat!(
+    crate::pq_hlsl!(),
+    r#"
+#define RS "DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), RootConstants(num32BitConstants=1, b0, visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+Texture2D<float4> scene : register(t0);
+Texture2D<float4> over : register(t1);
+SamplerState smooth_ : register(s0);
+cbuffer White : register(b0) { float paper_white; };
+struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
+[RootSignature(RS)]
+V vs(uint id : SV_VertexID) {
+    V v;
+    v.uv = float2((id << 1) & 2, id & 2);
+    v.at = float4(v.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return v;
+}
+[RootSignature(RS)]
+float4 ps(V v) : SV_Target {
+    float3 s = pq_to_nits(scene.SampleLevel(smooth_, v.uv, 0).rgb);
+    float4 o = over.SampleLevel(smooth_, v.uv, 0);
+    float a = saturate(o.a);
+    float3 ui = a > 0.0 ? sdr_nits(o.rgb / a, paper_white) * a : 0.0;
+    return float4(nits_to_pq(ui + s * (1 - a)), 1);
+}
+"#
+);
+
 /// Whether a second presented plane is composed over the first
 /// (`MUD_PLANES`; on by default, `0` turns it off). It acts only when
 /// the title presents a second plane (the Series S profile does; Series X
@@ -48,15 +78,23 @@ pub(crate) struct Composer {
     pso: ID3D12PipelineState,
     views: Vec<ID3D12DescriptorHeap>,
     step: u32,
+    /// Made for an HDR10 swap chain ([`HDR_SOURCE`]).
+    hdr: bool,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Composer {}
 // SAFETY: as above.
 unsafe impl Sync for Composer {}
 
-fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
+fn compile(entry: PCSTR, target: PCSTR, hdr: bool) -> windows::core::Result<ID3DBlob> {
     // NVIDIA only, with a lift asked for: Darner's (`crate::nv::shadow_lift`).
-    let source = if crate::nv::shadow_lift::lift().is_some() { crate::nv::shadow_lift::SOURCE } else { SOURCE };
+    let source = if crate::nv::shadow_lift::lift().is_some() {
+        crate::nv::shadow_lift::SOURCE
+    } else if hdr {
+        HDR_SOURCE
+    } else {
+        SOURCE
+    };
     let mut code: Option<ID3DBlob> = None;
     // SAFETY: the source and names live through the call; the out pointer is
     // ours.
@@ -80,9 +118,12 @@ fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
 
 impl Composer {
     pub(crate) fn new(host: &Host, format: DXGI_FORMAT) -> windows::core::Result<Self> {
+        // (Made again when the swap chain's format changes, where HDR10
+        // starts or ends: `crate::hdr::apply_swap_chain`.)
+        let hdr = format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::active() && crate::nv::shadow_lift::lift().is_none();
         let (vs, ps) = (
-            compile(s!("vs"), s!("vs_5_1"))?,
-            compile(s!("ps"), s!("ps_5_1"))?,
+            compile(s!("vs"), s!("vs_5_1"), hdr)?,
+            compile(s!("ps"), s!("ps_5_1"), hdr)?,
         );
         // SAFETY: the blobs' own bytes, alive through the calls.
         unsafe {
@@ -123,6 +164,7 @@ impl Composer {
                 views: Vec::new(),
                 step: device
                     .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV),
+                hdr,
             })
         }
     }
@@ -185,6 +227,8 @@ impl Composer {
             list.SetGraphicsRootDescriptorTable(0, gpu);
             if let Some(lift) = crate::nv::shadow_lift::lift() {
                 list.SetGraphicsRoot32BitConstant(crate::nv::shadow_lift::ROOT_PARAMETER, lift.to_bits(), 0);
+            } else if self.hdr {
+                list.SetGraphicsRoot32BitConstant(1, crate::hdr::paper_white().to_bits(), 0);
             }
             list.IASetPrimitiveTopology(
                 windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
@@ -230,6 +274,12 @@ pub(crate) fn view(d: &D3D12_RESOURCE_DESC) -> Option<DXGI_FORMAT> {
 #[cfg(all(test, feature = "diagnostics"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hdr_composer_compiles() {
+        compile(s!("vs"), s!("vs_5_1"), true).unwrap();
+        compile(s!("ps"), s!("ps_5_1"), true).unwrap();
+    }
 
     #[test]
     fn composes_scaled_premultiplied_plane_on_gpu() {

@@ -203,7 +203,7 @@ fn submit_cut(this: This, lists: &[This]) {
     }
     // What ran may be what another queue waits for, and what was just
     // given to the queue may be free to run already.
-    release_held(false);
+    release_held_quick();
 }
 
 /// A submission to a queue that honours waits, list by list ([`split`]).
@@ -285,7 +285,7 @@ fn submit_split(this: This, lists: &[This]) {
     }
     // What ran may be what another queue waits for, and what was just held
     // may be free to run already.
-    release_held(false);
+    release_held_quick();
 }
 
 /// Adds `what()` to what the queue holds, if it holds anything (it waits
@@ -310,18 +310,90 @@ fn hold(this: This, what: impl FnOnce() -> Held) -> bool {
 /// one.
 #[cfg(windows)]
 pub(crate) fn release_held(all: bool) {
+    release_held_as(all, true);
+}
+
+/// [`release_held`] (not forced) from where nothing waits on it having run:
+/// a submission's or a queue wait's, the helper's. With `MUD_RELEASE_NO_WAIT=1`
+/// (larp's `LARP_OPT_RELEASE_HELD`, on there; engine exchange §3.5) it
+/// does not wait for another thread already running what queues hold: that
+/// one looks again before it lets go ([`RECHECK`]). Fence signals and
+/// presents still wait ([`release_held`]), so a fence moved quickly cannot
+/// hide a value between.
+#[cfg(windows)]
+pub(crate) fn release_held_quick() {
+    release_held_as(false, !no_wait());
+}
+
+/// Whether [`release_held_quick`] may return without waiting
+/// (`MUD_RELEASE_NO_WAIT=1`; Mudskipper(1) had it on by default, off unless
+/// set since the 2026-12-06 evening merge, plan rule 1: on by default only
+/// after an A/B on an AMD and an NVIDIA card).
+#[cfg(windows)]
+fn no_wait() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+        let on = std::env::var_os("MUD_RELEASE_NO_WAIT").is_none_or(|v| v != "0");
+        if on {
+            tracing::info!("queues: what they hold is run without waiting for another thread doing it (MUD_RELEASE_NO_WAIT)");
+        }
+        on
+    })
+}
+
+/// One caller at a time runs what queues hold, so a queue's submissions
+/// keep their order.
+#[cfg(windows)]
+static RELEASING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// A caller that did not wait for [`RELEASING`] asks the one holding it to
+/// look again ([`no_wait`]).
+#[cfg(windows)]
+static RECHECK: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+fn release_held_as(all: bool, wait: bool) {
     if behind::on() {
         // What queues stand at is looked at by the thread that runs them.
         behind::wake();
         return;
     }
-    // One caller at a time, so a queue's submissions keep their order.
-    static RELEASING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     if lock(&WAITING).is_empty() {
         return;
     }
     let _looking = crate::timeline::span("looking at what queues hold");
-    let _one = lock(&RELEASING);
+    let again = no_wait();
+    let mut one = if wait {
+        lock(&RELEASING)
+    } else {
+        RECHECK.store(true, Ordering::SeqCst);
+        match RELEASING.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        }
+    };
+    loop {
+        RECHECK.store(false, Ordering::SeqCst);
+        drain_held(all);
+        drop(one);
+        // (Asked meanwhile by a caller that did not wait: looked at again,
+        // unless a third has the lock and will.)
+        if !again || !RECHECK.load(Ordering::SeqCst) {
+            break;
+        }
+        one = match RELEASING.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => break,
+        };
+    }
+}
+
+/// What waiting queues hold run as far as their fences have been reached
+/// (`all`: all of it), with [`RELEASING`] held.
+#[cfg(windows)]
+fn drain_held(all: bool) {
     loop {
         let queues = lock(&WAITING).clone();
         let mut moved = false;
@@ -588,6 +660,8 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         return;
     }
     let _called = crate::timeline::span("the title's ExecuteCommandLists");
+    // (MUD_FRAME_WAITS, R2-B1, 2026-12-06.)
+    let _timed = crate::framewaits::call(crate::framewaits::Call::Execute);
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::timeline::title_thread();
     // What the title's CPU wrote in the twinned graphics heap goes up now,
@@ -657,7 +731,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         crate::list::tables_done(lists);
         // What the lists wrote at the bottom of the pipe may be a fence
         // another queue waits for.
-        release_held(false);
+        release_held_quick();
         return;
     }
     let _ = this;
@@ -816,6 +890,10 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
         return E_INVALIDARG;
     }
     let _called = crate::timeline::span("the title's queue Signal");
+    // Timed, and the signal noted until the fence has its value
+    // (MUD_FRAME_WAITS, R2-B1, 2026-12-06; one load when off).
+    let _timed = crate::framewaits::call(crate::framewaits::Call::Signal);
+    crate::framewaits::signalled(fence as usize, value);
     #[cfg(windows)]
     if behind::on() && !this.is_null() {
         behind::signal(this, fence, value);
@@ -847,6 +925,8 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
         return E_INVALIDARG;
     }
     let _called = crate::timeline::span("the title's queue Wait");
+    // (MUD_FRAME_WAITS, R2-B1, 2026-12-06.)
+    let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
     #[cfg(windows)]
     if !this.is_null() {
         let now = crate::fence::completed(fence);
@@ -891,7 +971,7 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
                 }
             }
             // The fence may have got there meanwhile.
-            release_held(false);
+            release_held_quick();
         }
     }
     let _ = (this, value);
@@ -917,6 +997,10 @@ pub(crate) enum Written {
     GpuTimestamp,
     /// The CPU's performance counter.
     SystemTimestamp,
+    /// The eight bytes at a CPU address of ours when the list has run (a
+    /// compacted size the card wrote into a host ray tracing slot,
+    /// `crate::rt::work::SizeSlot`).
+    Mapped(usize),
 }
 
 impl Written {
@@ -933,6 +1017,9 @@ impl Written {
                 as_loaded(now, at as usize, gpu_load())
             }
             Written::SystemTimestamp => system_timestamp(),
+            // SAFETY: the slot is held by the list until it is reset, after
+            // this write.
+            Written::Mapped(at) => unsafe { (at as *const u64).read_volatile() },
         };
         #[cfg(all(windows, feature = "diagnostics"))]
         crate::timeline::told("written when its list had run", at as usize, value);
@@ -944,6 +1031,9 @@ impl Written {
                 at.cast::<u64>().write_unaligned(value);
             }
         }
+        // Into the graphics heap's twin, when fed (`crate::heapfeed`).
+        #[cfg(windows)]
+        crate::heapfeed::layer_wrote(at as usize, bytes);
     }
 }
 
@@ -1016,6 +1106,9 @@ extern "system" fn present(
     #[cfg(windows)]
     let asked = std::time::Instant::now();
     let called = crate::timeline::span("the title's Present");
+    // (MUD_FRAME_WAITS, R2-B1, 2026-12-06: the frame's millisecond count
+    // starts here.)
+    let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::timeline::title_thread();
     // Submissions sent to the card and not waited for are settled first,
@@ -1061,6 +1154,9 @@ extern "system" fn present(
             drawn,
             dispatches,
             dispatched,
+            // (`draws` and `dispatches` are 0 when not counted: A7f,
+            // `MUD_QUIET_COUNTERS`, 2026-12-06.)
+            quiet_counters = crate::list::quiet_counters(),
             "frame presented (since the last line: draws and dispatches, and those run on the host)"
         );
         #[cfg(windows)]
@@ -1227,7 +1323,11 @@ fn show_planes(
     let Some(host) = crate::host::host() else {
         return;
     };
+    // Reflex's submit-end and present markers around the present
+    // (MUD_REFLEX, U8, 2026-12-07; one load when off).
+    let reflex = crate::reflex::present_begin();
     let shown = host.present_planes(texture, state, overlay, what.frame);
+    crate::reflex::present_end(reflex);
     #[cfg(feature = "diagnostics")]
     blinks(what.frame, what.resource as This, state, shown);
     #[cfg(not(feature = "diagnostics"))]

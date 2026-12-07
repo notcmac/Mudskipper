@@ -733,12 +733,20 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
 
     // Keyboard driving (`crate::vehicle`, opt-in): at the wheel Shift / Ctrl
     // lean (below) instead of pressing what they are bound to.
-    let driving = crate::vehicle::keyboard_driving() && crate::vehicle::seat() == crate::vehicle::Seat::Driver;
+    let seat = crate::vehicle::seat();
+    let riding = seat == crate::vehicle::Seat::Rider;
+    let driving = crate::vehicle::keyboard_driving() && (seat == crate::vehicle::Seat::Driver || riding);
+    // On a bicycle (`super::situations::bicycle`): Space, E and R are its
+    // own, not what they are bound to.
+    let riding = riding && driving && super::situations::on();
+    // At an aircraft's controls with the keys by situation
+    // (`super::situations`, LARP_KBM_SITUATIONS): Shift / Ctrl pitch.
+    let flying = super::situations::on() && seat == crate::vehicle::Seat::AircraftPilot;
     let lean_key = |vk: u8| matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3);
     let mut buttons = cfg
         .buttons
         .iter()
-        .filter(|(vk, _)| !(driving && lean_key(*vk)) && on(*vk) != 0.0)
+        .filter(|(vk, _)| !((driving || flying) && lean_key(*vk)) && !(riding && super::situations::bicycle_key(*vk)) && on(*vk) != 0.0)
         .fold(0u32, |all, (_, bit)| all | bit);
 
     let mb = if CAPTURED.load(Ordering::Relaxed) {
@@ -766,13 +774,18 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let mut left_trigger = if mb & MB_RIGHT != 0 { 1.0 } else { on(cfg.left_trigger_vk) };
     let mut right_trigger = if mb & MB_LEFT != 0 { 1.0 } else { on(cfg.right_trigger_vk) };
     let mut left_y = on(cfg.move_up) - on(cfg.move_down);
-    if driving {
+    if driving || flying {
         // Move up / down are gas / brake, Shift / Ctrl lean; the mouse's
         // right / left buttons are the left / right shoulders (none while
         // the weapon wheel is open).
-        left_trigger = on(cfg.left_trigger_vk).max(on(cfg.move_down));
-        right_trigger = on(cfg.right_trigger_vk).max(on(cfg.move_up));
-        left_y = on(0x10) - on(0x11);
+        if driving {
+            left_trigger = on(cfg.left_trigger_vk).max(on(cfg.move_down));
+            right_trigger = on(cfg.right_trigger_vk).max(on(cfg.move_up));
+            left_y = on(0x10) - on(0x11);
+        } else {
+            left_trigger = on(cfg.left_trigger_vk);
+            right_trigger = on(cfg.right_trigger_vk);
+        }
         if !crate::mousehook::is_radial_wheel_active() {
             if mb & MB_RIGHT != 0 {
                 buttons |= LEFT_SHOULDER;
@@ -823,7 +836,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         ry = on(b'I') - on(b'K');
     }
 
-    PadState {
+    let mut pad = PadState {
         buttons,
         left_trigger,
         right_trigger,
@@ -831,7 +844,17 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         left_y,
         right_x: rx,
         right_y: ry,
+    };
+    if super::situations::on() {
+        if flying {
+            super::situations::aircraft(|vk| key_held(keys, vk), [cfg.move_up, cfg.move_down, cfg.move_left, cfg.move_right], &mut pad);
+        }
+        if riding {
+            super::situations::bicycle(|vk| key_held(keys, vk), &mut pad);
+        }
+        super::situations::smooth(&mut pad, driving || flying);
     }
+    pad
 }
 
 #[cfg(test)]

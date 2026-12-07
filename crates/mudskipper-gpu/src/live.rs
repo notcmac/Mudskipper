@@ -22,7 +22,7 @@ impl LiveBool {
     }
 
     fn begin(&self) -> u8 {
-        let at_start = 1 + u8::from((self.init)());
+        let at_start = 1 + u8::from(kept(self.name).map_or_else(|| (self.init)(), |v| v == "1"));
         let _ = self.start.compare_exchange(0, at_start, Relaxed, Relaxed);
         let _ = self.state.compare_exchange(0, at_start, Relaxed, Relaxed);
         self.state.load(Relaxed)
@@ -46,6 +46,7 @@ impl LiveBool {
     pub(crate) fn store(&self, on: bool) {
         self.get();
         self.state.store(1 + u8::from(on), Relaxed);
+        keep(self.name, if on { "1" } else { "0" });
     }
 
     /// Sets it from the menu.
@@ -64,17 +65,25 @@ pub(crate) struct LiveF32 {
     /// The f32's bits; above `u32::MAX`: not read yet.
     bits: AtomicU64,
     start: AtomicU64,
+    /// What a kept value is held to.
+    range: (f32, f32),
 }
 
 const UNREAD: u64 = u64::MAX;
 
 impl LiveF32 {
     pub(crate) const fn new(name: &'static str, init: fn() -> f32) -> LiveF32 {
-        LiveF32 { name, init, bits: AtomicU64::new(UNREAD), start: AtomicU64::new(UNREAD) }
+        LiveF32::ranged(name, init, -2.0, 2.0)
+    }
+
+    /// [`LiveF32::new`], a kept value held to `min..=max`.
+    pub(crate) const fn ranged(name: &'static str, init: fn() -> f32, min: f32, max: f32) -> LiveF32 {
+        LiveF32 { name, init, bits: AtomicU64::new(UNREAD), start: AtomicU64::new(UNREAD), range: (min, max) }
     }
 
     fn begin(&self) -> u64 {
-        let at_start = u64::from((self.init)().to_bits());
+        let kept = kept(self.name).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite());
+        let at_start = u64::from(kept.map_or_else(|| (self.init)(), |v| v.clamp(self.range.0, self.range.1)).to_bits());
         let _ = self.start.compare_exchange(UNREAD, at_start, Relaxed, Relaxed);
         let _ = self.bits.compare_exchange(UNREAD, at_start, Relaxed, Relaxed);
         self.bits.load(Relaxed)
@@ -94,9 +103,18 @@ impl LiveF32 {
         f32::from_bits(self.start.load(Relaxed) as u32)
     }
 
+    /// As [`Self::store`], without keeping it: a slider's drag sets the
+    /// value each frame and keeps it once, at the drag's end (master plan
+    /// UI-0, 2026-12-07; every dragged frame wrote the settings file).
+    pub(crate) fn store_unkept(&self, v: f32) {
+        self.get();
+        self.bits.store(u64::from(v.to_bits()), Relaxed);
+    }
+
     pub(crate) fn store(&self, v: f32) {
         self.get();
         self.bits.store(u64::from(v.to_bits()), Relaxed);
+        keep(self.name, &v.to_string());
     }
 
     pub(crate) fn set(&self, v: f32) {
@@ -104,6 +122,105 @@ impl LiveF32 {
             self.store(v);
             tracing::info!("menu: {} = {}", self.name, v);
         }
+    }
+}
+
+/// The display language of the F1 menu and the launcher
+/// (`MUD_LANGUAGE`: `auto`, Windows' display language, or a tag of
+/// `mudskipper_core::i18n`, `de` or `zh-CN`), kept in `overlay.txt` like
+/// the Display rows. Not a row of [`entries`]: the menu draws it on its own
+/// (Game Settings, Display), and recordings list the rows as before.
+pub(crate) struct LiveLanguage {
+    /// 0: not read yet; 1: auto; 2 + n: catalog n of `i18n::languages`.
+    state: AtomicU8,
+}
+
+pub(crate) static LANGUAGE: LiveLanguage = LiveLanguage { state: AtomicU8::new(0) };
+
+impl LiveLanguage {
+    fn code(value: &str) -> u8 {
+        use mudskipper_core::i18n;
+        if i18n::is_auto(value) {
+            return 1;
+        }
+        let tag = i18n::language_tag(value).unwrap_or("en");
+        2 + i18n::languages().position(|(t, _)| t == tag).unwrap_or(0) as u8
+    }
+
+    fn begin(&self) -> u8 {
+        use mudskipper_core::i18n;
+        // (Tests stay in English: no user's `overlay.txt`, no Windows language.)
+        let value = if cfg!(test) {
+            String::new()
+        } else {
+            kept(i18n::LANGUAGE).or_else(|| std::env::var(i18n::LANGUAGE).ok()).unwrap_or_default()
+        };
+        if self.state.compare_exchange(0, Self::code(&value), Relaxed, Relaxed).is_ok() && !cfg!(test) {
+            i18n::set_language(&value);
+        }
+        self.state.load(Relaxed)
+    }
+
+    /// The choice: `None` for auto, else the index in `i18n::languages`.
+    /// The first call chooses the language from `MUD_LANGUAGE`.
+    pub(crate) fn get(&self) -> Option<usize> {
+        let state = match self.state.load(Relaxed) {
+            0 => self.begin(),
+            v => v,
+        };
+        (state >= 2).then(|| usize::from(state - 2))
+    }
+
+    /// Chooses `choice` (as [`LiveLanguage::get`] gives it): the text is in
+    /// it from the next frame, and it is kept for the next start.
+    pub(crate) fn set(&self, choice: Option<usize>) {
+        use mudskipper_core::i18n;
+        if self.get() == choice {
+            return;
+        }
+        let value = choice.and_then(|n| i18n::languages().nth(n)).map_or(i18n::AUTO, |(tag, _)| tag);
+        self.state.store(Self::code(value), Relaxed);
+        if !cfg!(test) {
+            i18n::set_language(value);
+        }
+        keep(i18n::LANGUAGE, value);
+        tracing::info!("menu: {} = {}", i18n::LANGUAGE, value);
+    }
+}
+
+/// The F1 rows kept from run to run (in the overlay's `overlay.txt`, as
+/// `MUD_NAME=value`): the game settings' Display and Upscaling rows. The
+/// test and lighting switches are not, so a switch turned on for an A/B
+/// test never stays on by itself. A variable set at the start wins over
+/// the kept value. (Numbers kept lie within their range: -2 and 2 unless
+/// [`LiveF32::ranged`] says other; Sharpening 0 to 1, Exposure -2 to 2,
+/// HDR paper white 80 to 500.) Also the display language ([`LANGUAGE`]).
+const KEPT: [&str; 8] = [
+    "MUD_BORDERLESS",
+    "MUD_FIRST_PERSON",
+    "MUD_NO_AUTO_CENTER",
+    "MUD_SHARPEN",
+    "MUD_EXPOSURE",
+    "MUD_HDR",
+    "MUD_HDR_PAPER_WHITE",
+    "MUD_LANGUAGE",
+];
+
+/// The value kept for `name`, if it is one of [`KEPT`] and its variable is
+/// not set.
+fn kept(name: &str) -> Option<String> {
+    if !KEPT.contains(&name) || std::env::var_os(name).is_some() {
+        return None;
+    }
+    let value = crate::overlay::saved(name)?;
+    tracing::info!("menu: {name} = {value}, as the menu left it last run");
+    Some(value)
+}
+
+/// Keeps `value` for `name` if it is one of [`KEPT`].
+fn keep(name: &str, value: &str) {
+    if KEPT.contains(&name) && !cfg!(test) {
+        crate::overlay::save(name, value);
     }
 }
 
@@ -423,10 +540,61 @@ pub(crate) static PIPELINE_WAIT_MS: LiveF32 = LiveF32::new("MUD_PIPELINE_WAIT_MS
     tracing::info!(millis, "host pipeline wait budget per frame");
     millis as f32
 });
+/// Sharpening of the upscaled picture, 0 (none, as the game) to 1
+/// (`MUD_SHARPEN`): FSR's own sharpening (RCAS), asked for in the
+/// upscaling the game dispatches (`mudskipper_hle` fidelityfx). The game
+/// asks for none; with DLSS, NVIDIA Image Scaling's sharpening behind it
+/// (`crate::nis`). Ported from larp's `sharpen.rs`.
+pub(crate) static SHARPEN: LiveF32 = LiveF32::new("MUD_SHARPEN", || {
+    let strength = env_f32("MUD_SHARPEN").filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0);
+    if strength > 0.0 {
+        tracing::info!(strength, "the upscaled picture is sharpened (MUD_SHARPEN)");
+    }
+    strength
+});
+/// The title's window borderless over its screen (`MUD_BORDERLESS=1` from
+/// the start; the menu or Alt+Enter while it runs: `crate::window_mode`);
+/// the present reads it at every frame.
+pub(crate) static BORDERLESS: LiveBool = LiveBool::new("MUD_BORDERLESS", || crate::switch::on("MUD_BORDERLESS"));
+/// The title's first-person view (`MUD_FIRST_PERSON=1` from the start;
+/// the menu or F7 while it runs: `crate::firstperson`); the title's camera
+/// selector reads it.
+pub(crate) static FIRST_PERSON: LiveBool = LiveBool::new("MUD_FIRST_PERSON", || crate::switch::on("MUD_FIRST_PERSON"));
+/// The vehicle camera held where the player left it, no auto-centre
+/// (`MUD_NO_AUTO_CENTER=1` from the start; the menu while it runs:
+/// `mudskipper_hle::vehicle`, whose hook reads it).
+pub(crate) static NO_AUTO_CENTER: LiveBool =
+    LiveBool::new("MUD_NO_AUTO_CENTER", || crate::switch::on("MUD_NO_AUTO_CENTER"));
+/// The shown picture's light in EV, -2 to +2 (`MUD_EXPOSURE`, 0: none, the
+/// picture as it is; `crate::exposure`).
+pub(crate) static EXPOSURE: LiveF32 = LiveF32::new("MUD_EXPOSURE", || {
+    let ev = env_f32("MUD_EXPOSURE").unwrap_or(0.0).clamp(-2.0, 2.0);
+    if ev != 0.0 {
+        tracing::info!(ev, "the shown picture's light is changed (MUD_EXPOSURE)");
+    }
+    ev
+});
+/// SDR white on an HDR screen in nits (`MUD_HDR_PAPER_WHITE`, 80 to 500,
+/// 200; `crate::hdr`, only while HDR10 is shown).
+pub(crate) static HDR_PAPER_WHITE: LiveF32 =
+    LiveF32::ranged("MUD_HDR_PAPER_WHITE", || env_f32("MUD_HDR_PAPER_WHITE").unwrap_or(200.0).clamp(80.0, 500.0), 80.0, 500.0);
+/// HDR10 on a display in HDR mode (`MUD_HDR=1`; `crate::hdr`). The game
+/// picks HDR or SDR as it starts: the menu's choice is for the next start.
+/// Mudskipper(1) had it on unless `0`; off unless set since the 2026-12-06
+/// evening merge (plan rule 1: on by default only after an A/B on an AMD
+/// and an NVIDIA card; the launcher's HDR row and F1 still turn it on).
+// On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+pub(crate) static HDR: LiveBool = LiveBool::new("MUD_HDR", || std::env::var_os("MUD_HDR").is_none_or(|v| v != "0"));
 /// The card's time by shader for the overlay (`crate::host::costs`,
 /// `MUD_SHADER_COSTS=1`; off; the panel's button turns it on and off).
 pub(crate) static SHADER_COSTS: LiveBool =
     LiveBool::new("MUD_SHADER_COSTS", || crate::switch::on("MUD_SHADER_COSTS"));
+/// Constant fills from the transient pool done at the list's close
+/// (`crate::host::fillclose`, `MUD_FILL_CLOSE=1`; off).
+pub(crate) static FILL_CLOSE: LiveBool = LiveBool::new("MUD_FILL_CLOSE", || crate::switch::on("MUD_FILL_CLOSE"));
+/// The empty list before the compare of the card copies, while the card is
+/// measured (`crate::host` `probes`, `MUD_GAP_PROBE=1`; off).
+pub(crate) static GAP_PROBE: LiveBool = LiveBool::new("MUD_GAP_PROBE", || crate::switch::on("MUD_GAP_PROBE"));
 /// Texture refreshes (`crate::texture`): not waiting for the runtime's
 /// remapping, and hot textures.
 pub(crate) static TEXTURE_NO_WAIT: LiveBool =
@@ -589,9 +757,14 @@ pub(crate) static JOIN_BORROW: LiveBool =
     LiveBool::new("MUD_JOIN_BORROW", || std::env::var_os("MUD_JOIN_BORROW").is_some_and(|v| v == "1"));
 /// Reads through another host copy of what a flight's copy put are done on
 /// the card instead of waited for (`crate::host::card_steps::moves_on`,
-/// `MUD_CARD_REFRESH=1`; off: the wait, as before).
+/// `MUD_CARD_REFRESH=1`; off: the wait, as before). It acts only with
+/// `MUD_CARD_STEPS` and the exact relay. Off by default as in the first
+/// commit: Mudskipper(1) had made it on unless `0`, and since the 2026-12-06
+/// evening merge it waits for its A/B on an AMD and an NVIDIA card (plan
+/// rule 1).
 pub(crate) static CARD_REFRESH: LiveBool = LiveBool::new("MUD_CARD_REFRESH", || {
-    std::env::var("MUD_CARD_REFRESH").is_ok_and(|v| matches!(v.trim(), "1" | "on"))
+    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    std::env::var("MUD_CARD_REFRESH").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
 });
 /// What the title's indirect commands ran, read back for the recording's
 /// GROUPS line (`crate::flash`, `MUD_READ_BACK_WORK=1`; off).
@@ -617,6 +790,59 @@ pub(crate) static FPS_COUNTER: LiveBool = LiveBool::new("MUD_FPS_COUNTER", || {
         None => crate::overlay::saved("fps_counter").is_some_and(|v| v == "1"),
     }
 });
+
+/// Larp's start rows on Mudskipper (2026-12-07, plan UI-7): the mouse's
+/// sensitivity and inversions and the HUD at start. Their code reads the
+/// switches once at the start, so a change in the menu is kept (the overlay
+/// settings) and set as the switch at the next start, unless the switch is
+/// set ([`crate::overlay::export_start_rows`]).
+pub(crate) static MOUSE_SENS: LiveF32 =
+    LiveF32::new("MUD_MOUSE_SENS", || env_f32("MUD_MOUSE_SENS").filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0));
+pub(crate) static MOUSE_INVERT_Y: LiveBool = LiveBool::new("MUD_MOUSE_INVERT_Y", || crate::switch::on("MUD_MOUSE_INVERT_Y"));
+pub(crate) static WHEEL_INVERT: LiveBool = LiveBool::new("MUD_MAP_WHEEL_INVERT", || crate::switch::on("MUD_MAP_WHEEL_INVERT"));
+pub(crate) static PANEL_AT_START: LiveBool = LiveBool::new("MUD_PANEL", || crate::switch::on("MUD_PANEL"));
+
+/// Larp's button-icon and DualSense-trigger start rows on Mudskipper
+/// (2026-12-07, plan UI-7): a step each, named in the row's text, kept as
+/// the switch's value (`MUD_PROMPTS`, `MUD_DS_TRIGGERS`) for the next start.
+pub(crate) const PROMPTS: [&str; 4] = ["auto", "xbox", "playstation", "keys"];
+pub(crate) const DS_TRIGGERS: [&str; 3] = ["auto", "1", "0"];
+
+fn step_of(var: &str, steps: &[&str]) -> f32 {
+    let value = std::env::var(var).ok().map(|v| v.trim().to_ascii_lowercase());
+    value.and_then(|v| steps.iter().position(|s| *s == v)).unwrap_or(0) as f32
+}
+
+fn step_value(steps: &[&'static str], at: f32) -> &'static str {
+    steps[(at.max(0.0).round() as usize).min(steps.len() - 1)]
+}
+
+pub(crate) static PROMPTS_STEP: LiveF32 = LiveF32::new("MUD_PROMPTS", || step_of("MUD_PROMPTS", &PROMPTS));
+pub(crate) static DS_TRIGGERS_STEP: LiveF32 = LiveF32::new("MUD_DS_TRIGGERS", || step_of("MUD_DS_TRIGGERS", &DS_TRIGGERS));
+
+fn prompts_changed() {
+    crate::overlay::save("prompts", step_value(&PROMPTS, PROMPTS_STEP.get()));
+}
+
+fn ds_triggers_changed() {
+    crate::overlay::save("ds_triggers", step_value(&DS_TRIGGERS, DS_TRIGGERS_STEP.get()));
+}
+
+fn mouse_sens_changed() {
+    crate::overlay::save("mouse_sens", &format!("{}", MOUSE_SENS.get()));
+}
+
+fn mouse_invert_y_changed() {
+    crate::overlay::save("mouse_invert_y", if MOUSE_INVERT_Y.get() { "1" } else { "0" });
+}
+
+fn wheel_invert_changed() {
+    crate::overlay::save("wheel_invert", if WHEEL_INVERT.get() { "1" } else { "0" });
+}
+
+fn panel_at_start_changed() {
+    crate::overlay::save("panel_at_start", if PANEL_AT_START.get() { "1" } else { "0" });
+}
 
 fn fps_counter_changed() {
     crate::overlay::save("fps_counter", if FPS_COUNTER.get() { "1" } else { "0" });
@@ -656,13 +882,14 @@ pub(crate) static FRAMEGEN_VECTORS: LiveBool = LiveBool::new("MUD_FRAMEGEN_VECTO
 });
 
 /// How many frames are shown for each of the game's with frame generation
-/// on (`MUD_FRAMEGEN_TIMES`, 2 or 3; 2). 2: one in-between frame, which
+/// on (`MUD_FRAMEGEN_TIMES`, 2 to 4; 2). 2: one in-between frame, which
 /// FFX's swap chain paces. 3: two in-between frames of ours, made together
 /// at the game's present and shown by a thread of ours a third of the
-/// game's frame time apart (`crate::host::multi`); needs our in-between
-/// frames ([`FRAMEGEN_VECTORS`]), else 2.
+/// game's frame time apart (`crate::host::multi`); 4: three, a quarter
+/// apart (as larp's `mvfg.rs`). 3 and 4 need our in-between frames
+/// ([`FRAMEGEN_VECTORS`]), else 2.
 pub(crate) static FRAMEGEN_TIMES: LiveF32 = LiveF32::new("MUD_FRAMEGEN_TIMES", || {
-    env_f32("MUD_FRAMEGEN_TIMES").map_or(2.0, |v| v.clamp(2.0, 3.0).round())
+    env_f32("MUD_FRAMEGEN_TIMES").map_or(2.0, |v| v.clamp(2.0, 4.0).round())
 });
 
 /// With [`FRAMEGEN_VECTORS`]: depth checks (`docs/framegen-plan.md`, FG3):
@@ -725,6 +952,12 @@ pub(crate) static FRAMEGEN_VIEW: LiveF32 = LiveF32::new("MUD_FRAMEGEN_VIEW", || 
 
 fn framegen_changed() {
     crate::overlay::save("fsr_framegen", if FRAMEGEN.get() { "1" } else { "0" });
+}
+
+/// The window is made as the switch says, on its thread.
+fn borderless_changed() {
+    #[cfg(windows)]
+    crate::window_mode::borderless_changed();
 }
 
 /// The menu's Cheats tab (`MUD_CHEATS` if set; else what the menu saved
@@ -796,24 +1029,68 @@ const fn number(value: &'static LiveF32, min: f32, max: f32, decimals: usize, un
 
 /// The switches the menu can change, in the order shown.
 pub(crate) fn entries() -> &'static [Entry] {
-    static ENTRIES: [Entry; 69] = [
+    static ENTRIES: [Entry; 84] = [
+        // Larp's start rows (2026-12-07, plan UI-7): taken at the next start.
+        Entry {
+            group: "Controls",
+            label: "Mouse sensitivity",
+            description: "How far the camera turns for the mouse's movement (1 as before). Taken at the next start.",
+            kind: number(&MOUSE_SENS, 0.25, 3.0, 2, "×"),
+            apply: Some(mouse_sens_changed),
+        },
+        Entry {
+            group: "Controls",
+            label: "Invert mouse Y axis",
+            description: "Moving the mouse forward looks down. Taken at the next start.",
+            kind: Kind::Bool(&MOUSE_INVERT_Y),
+            apply: Some(mouse_invert_y_changed),
+        },
+        Entry {
+            group: "Controls",
+            label: "Invert mouse wheel",
+            description: "The wheel zooms the map the other way. Taken at the next start.",
+            kind: Kind::Bool(&WHEEL_INVERT),
+            apply: Some(wheel_invert_changed),
+        },
+        Entry {
+            group: "Controls",
+            label: "Button icons",
+            description: "Which button pictures the game shows: 0 by the pad connected (auto), 1 Xbox, 2 PlayStation, 3 keyboard keys. Taken at the next start.",
+            kind: number(&PROMPTS_STEP, 0.0, 3.0, 0, ""),
+            apply: Some(prompts_changed),
+        },
+        Entry {
+            group: "Controls",
+            label: "DualSense adaptive triggers",
+            description: "Sends the game's trigger effects and trigger rumble to a DualSense: 0 when one is connected (auto), 1 on, 2 off. Taken at the next start.",
+            kind: number(&DS_TRIGGERS_STEP, 0.0, 2.0, 0, ""),
+            apply: Some(ds_triggers_changed),
+        },
+        Entry {
+            group: "Overlay",
+            label: "Performance panel at start (F3)",
+            description: "Shows the HUD from the start; F3 still shows or hides it. Taken at the next start.",
+            kind: Kind::Bool(&PANEL_AT_START),
+            apply: Some(panel_at_start_changed),
+        },
         Entry {
             group: "Lighting",
             label: "Indirect light",
-            description: "The stand-in for the traced indirect light: the estimate's share, or the constant. 0 leaves the title's own output. F6 / F7 step it.",
+            description: "The stand-in for the traced indirect light: the estimate's share, or the constant. 0 leaves the title's own output. F6 / Shift+F6 step it.",
+            // F6 / Shift+F6 since 2026-12-07 (F7 is first person, decision UI-D4).
             kind: number(&AMBIENT_LEVEL, 0.0, 3.0, 2, "×"),
             apply: None,
         },
         Entry {
             group: "Lighting",
             label: "Our indirect light",
-            description: "Our own indirect light (steps R3a to R3c): 1 puts it in the left half of the picture, left of a bright line, with the light as it is now in the right half; 2 puts it everywhere, the game's own lighting passes still running (the frame costs ours on top); 3 puts it everywhere in place of the game's: the game's screen probes and final gathers run only one frame in a few (Game's probes every, below), which saves their time. 0 off. It bounces the light of what is on screen off nearby surfaces (with their shadowing) and takes the stand-in's estimate for what is further away, so it needs the stand-in (Indirect light above 0); without it, 3 leaves nothing out. Off by default (on by default for a while, taken back: dark areas looked worse). Live.",
+            description: "Our own indirect light (steps R3a to R3c): 1 puts it in the left half of the picture, left of a bright line, with the light as it is now in the right half; 2 puts it everywhere, the game's own lighting passes still running (the frame costs ours on top); 3 puts it everywhere in place of the game's: the game's screen probes and final gathers run only one frame in a few (Light probe update interval, below), which saves their time. 0 off. It bounces the light of what is on screen off nearby surfaces (with their shadowing) and takes the stand-in's estimate for what is further away, so it needs the stand-in (Indirect light above 0); without it, 3 leaves nothing out. Off by default (on by default for a while, taken back: dark areas looked worse). Live.",
             kind: number(&OUR_LIGHT, 0.0, 3.0, 0, ""),
             apply: None,
         },
         Entry {
             group: "Lighting",
-            label: "Game's probes every",
+            label: "Light probe update interval",
             description: "With Our indirect light at 3: the game's screen probes (all their passes before the resolve) and its final gathers run one frame in this many and are left out in the others; ours is the indirect light every frame. Odd: an even number counts as the odd one above. 1 runs them every frame (nothing saved). The game's resolve and everything else still run every frame; what only the probes keep up (the probe light skin and leaves let through, the resolve's inputs, the reflections' hints from it) is up to this many frames old, twice that for what the game alternates frame by frame. 5 by default. Live.",
             kind: number(&OUR_LIGHT_EVERY, 1.0, 15.0, 0, ""),
             apply: None,
@@ -869,7 +1146,7 @@ pub(crate) fn entries() -> &'static [Entry] {
         },
         Entry {
             group: "Lighting",
-            label: "Glass & smoke limit",
+            label: "Glass and smoke limit",
             description: "Bounds the alpha light froxels indoors (glass, smoke, particles, haze) to this multiple of the light around, leaving outdoors, windows and zeros alone. 0 keeps the title's.",
             kind: number(&AMBIENT_ALPHA, 0.0, 8.0, 2, "×"),
             apply: None,
@@ -883,7 +1160,7 @@ pub(crate) fn entries() -> &'static [Entry] {
         },
         Entry {
             group: "Lighting",
-            label: "Snap above",
+            label: "Instant change above",
             description: "A change of the light around by more than this factor is taken at once, as a new room is. 0: never.",
             kind: number(&AMBIENT_JUMP, 0.0, 20.0, 1, "×"),
             apply: None,
@@ -990,7 +1267,7 @@ pub(crate) fn entries() -> &'static [Entry] {
             group: "Lighting",
             label: "Indoor light limit",
             description: "Indoors, the game's own indirect light is at most this many times the stand-in's estimate of the room's light. Beside windows the game lets in the sky's light, 4 to 6 times the room's, and a red bed showed white. Lower: darker, calmer surfaces by windows; 0: as before (up to 4 times the view's typical light).",
-            kind: number(&AMBIENT_INDOOR_MOST, 0.0, 4.0, 2, "\u{d7}"),
+            kind: number(&AMBIENT_INDOOR_MOST, 0.0, 4.0, 2, "×"),
             apply: None,
         },
         Entry {
@@ -1030,8 +1307,8 @@ pub(crate) fn entries() -> &'static [Entry] {
         },
         Entry {
             group: "Lighting",
-            label: "Readout at the centre",
-            description: "Shows what the indirect light and the reflections decided for the pixel at the centre of the screen: whether the view or the place counted as out of doors, the sky the reflection kept, the bound, the floor. Aim the centre at a surface that looks wrong.",
+            label: "Readout at the center",
+            description: "Shows what the indirect light and the reflections decided for the pixel at the center of the screen: whether the view or the place counted as out of doors, the sky the reflection kept, the bound, the floor. Aim the centre at a surface that looks wrong.",
             kind: Kind::Bool(&AMBIENT_READOUT),
             apply: None,
         },
@@ -1058,7 +1335,7 @@ pub(crate) fn entries() -> &'static [Entry] {
         },
         Entry {
             group: "Frame pacing",
-            label: "Fewer argument clamp passes (test)",
+            label: "Fewer argument clamp passes",
             description: "A batch of the game's draw arguments, checked on the graphics card before draws read them, stays open past the game's waits when the dispatches before can only have written other buffers than the ones it reads its arguments from (each new batch is a pass and a full wait on the card; half of them came after such waits). Unsure, it ends as before. In a busy street it found only about 4 such waits a frame to pass and saved no measurable time. Off by default: turn on mid-recording and compare; flicker or missing objects would mean it is wrong. Live.",
             kind: Kind::Bool(&BATCH_PAST_WAITS),
             apply: None,
@@ -1072,14 +1349,14 @@ pub(crate) fn entries() -> &'static [Entry] {
         },
         Entry {
             group: "Frame pacing",
-            label: "Depth kept readable (test)",
+            label: "Depth kept readable",
             description: "A draw that only tests depth (it writes neither depth nor stencil) keeps the depth buffer in a state that shaders can also read, instead of moving it to the write state and back; shaders read depth buffers in that state too. The last recording had about 110 such moves a frame each way. Off by default: turn on mid-recording and compare the frame rate and the STATES line; wrong soft particles, water edges, decals or shadows would mean it is wrong. Live.",
             kind: Kind::Bool(&DEPTH_READ_BOTH),
             apply: None,
         },
         Entry {
             group: "Frame pacing",
-            label: "Lookup table in the card's memory (test)",
+            label: "Lookup table in the card's memory",
             description: "The table the game's shaders look up every buffer they pick by an index in (its stride, size and address) is read from a copy in the graphics card's own memory instead of over PCIe from the PC's. Needs resizable BAR (the recording's head says whether it is there; without it this does nothing). Off by default: turn on mid-recording and compare the card's time; anything that looks wrong would mean it is. Live.",
             kind: Kind::Bool(&STRIDES_ON_CARD),
             apply: None,
@@ -1100,36 +1377,43 @@ pub(crate) fn entries() -> &'static [Entry] {
         },
         Entry {
             group: "Frame pacing",
-            label: "Fold state lists (test)",
+            label: "Constant fills at a list's close",
+            description: "The bytes of the game's constant views that come from its short-lived memory (memory the card never writes, reused only once the card is done with it) are copied when the game closes the list, on its own recording threads, instead of by our submitting thread when the list is sent. Fills from other memory are copied when the list is sent, as before. Off by default: turn on mid-recording and compare the preparing time; the recording's line \"constant fills at the list's close\" counts them. MUD_FILL_CLOSE. Live.",
+            kind: Kind::Bool(&FILL_CLOSE),
+            apply: None,
+        },
+        Entry {
+            group: "Frame pacing",
+            label: "Fold state lists",
             description: "A list of the game's ends with its textures in the states the list after it asked for the last time, so that our state list ahead of that one (about 70 a frame, 4 µs each on the card) usually has nothing to do and is not made. A wrong guess costs a state change, never a wrong picture. Off by default: turn on mid-recording and compare the frame rate and the second lines' state lists. Live.",
             kind: Kind::Bool(&PRELUDE_FOLD),
             apply: None,
         },
         Entry {
             group: "Frame pacing",
-            label: "Parts joined",
+            label: "Submissions joined",
             description: "How many parts of the game's submissions (it cuts them at its waits for memory values) are prepared together and sent as one: each join saves a signal, a call and a sync and compare list. 1: each on its own. Set at launch by MUD_JOIN_PARTS. Live: try 16 against 8.",
             kind: number(&JOIN_PARTS, 1.0, 32.0, 0, ""),
             apply: None,
         },
         Entry {
             group: "Frame pacing",
-            label: "Lists joined",
+            label: "Most lists per join",
             description: "At most how many of the game's lists the parts prepared together may hold (48 by default; MUD_JOIN_LISTS). Live: try 96.",
             kind: number(&JOIN_LISTS, 1.0, 256.0, 0, ""),
             apply: None,
         },
         Entry {
             group: "Frame pacing",
-            label: "Join past other queues' writes (test)",
+            label: "Join past other queues' writes",
             description: "A wait for a memory value that another queue's part, already waiting to be sent, will write takes that part along first instead of ending the parts prepared together (MUD_JOIN_BORROW). Off by default: turn on mid-recording and compare. Live.",
             kind: Kind::Bool(&JOIN_BORROW),
             apply: None,
         },
         Entry {
             group: "Frame pacing",
-            label: "Reads elsewhere on the card (test)",
-            description: "When a batch of the game's reads, through another buffer over the same memory, constants that a batch still on the graphics card copied, our submitting thread waited for the card to finish everything it had (about 22 ms every other frame in a busy street): the card then ran dry and the frames came in pairs, 48 ms then 21 ms. On: the card copies those bytes itself, in order, ahead of the batch, and nothing waits. Off by default (test): turn on mid-recording and compare; the recording's second lines count them. Needs MUD_CARD_STEPS and MUD_RELAY=2. Live.",
+            label: "Reads elsewhere on the card",
+            description: "When a batch of the game's reads, through another buffer over the same memory, constants that a batch still on the graphics card copied, our submitting thread waited for the card to finish everything it had (about 22 ms every other frame in a busy street): the card then ran dry and the frames came in pairs, 48 ms then 21 ms. On: the card copies those bytes itself, in order, ahead of the batch, and nothing waits. On by default: turn off mid-recording to compare; the recording's second lines count them. Needs MUD_CARD_STEPS and MUD_RELAY=2. Live.",
             kind: Kind::Bool(&CARD_REFRESH),
             apply: None,
         },
@@ -1142,7 +1426,7 @@ pub(crate) fn entries() -> &'static [Entry] {
         },
         Entry {
             group: "Textures",
-            label: "More bake shaders (test)",
+            label: "More bake shaders",
             description: "Five more of the game's bake shaders (from foxhound: ped texture compositing and decoration bakes) are handled as bakes: every texture they might sample is uploaded before they draw, and their lists go in order. Which textures they sample cannot be told from their code, so each such draw may wait for a whole texture pass, as all bakes did before (10-150 ms stalls while driving). Off by default: the recording counts their draws either way, and with it on what the passes take. Turn on if faces, skin or clothes show specks or grey patches. Live.",
             kind: Kind::Bool(&BAKE_MORE),
             apply: None,
@@ -1240,9 +1524,16 @@ pub(crate) fn entries() -> &'static [Entry] {
         },
         Entry {
             group: "Overlay",
-            label: "Read back what indirect commands ran (test)",
+            label: "Indirect command read-back",
             description: "For the recording: what each of the game's indirect commands ran (groups, or a draw's vertices) is copied back from the graphics card once its list has run, and each program's commands, those that ran empty and the work of one are written every two seconds while the card is measured (GROUPS). Costs a little card time while on. Off by default; the timed test (]) turns it on in its last stretch. MUD_READ_BACK_WORK. Live.",
             kind: Kind::Bool(&READ_BACK_WORK),
+            apply: None,
+        },
+        Entry {
+            group: "Overlay",
+            label: "Gap probe before the compare",
+            description: "For the recording, while the card is measured: an empty list of ours holding only a pair of timestamps goes between the game's last list and our compare of the card copies, so the BETWEEN line shows the card's idle time before the compare in two parts: \"before the empty list before the compare (probe)\" is the time to leave the game's last list, \"before our compare after the lists\" the time to enter the compare. Costs one empty list per submission while on and measured; nothing while the card is not measured. Off by default. MUD_GAP_PROBE. Live.",
+            kind: Kind::Bool(&GAP_PROBE),
             apply: None,
         },
         Entry {
@@ -1254,9 +1545,59 @@ pub(crate) fn entries() -> &'static [Entry] {
         },
         Entry {
             group: "Overlay",
-            label: "Who reads what (test)",
+            label: "Resource read tracking",
             description: "For the recording: over two frames every two seconds, the views each draw and dispatch reads and writes are noted, and for the game's lighting passes the recording writes their views (format, size) and which other programs write them, read them in the same frame and read them the next (READS). Costs some time on the game's threads in those two frames. Off by default; the timed test (]) turns it on in its last stretch. MUD_READS_WATCH. Live.",
             kind: Kind::Bool(&READS_WATCH),
+            apply: None,
+        },
+        Entry {
+            // Shown under UPSCALING & FRAME GENERATION, before frame generation.
+            group: "Upscaling",
+            label: "Sharpening",
+            description: "Sharpens the upscaled picture with FSR's own sharpening (RCAS): 0 off (the game asks for none) to 1 the strongest; about 0.2 to 0.5 brings back detail at Performance and Balanced. FSR on any card; with DLSS, NVIDIA Image Scaling sharpens its picture. Live.",
+            kind: number(&SHARPEN, 0.0, 1.0, 2, ""),
+            apply: None,
+        },
+        Entry {
+            group: "Display",
+            label: "Borderless window",
+            description: "The game's window covers its screen without a frame, the picture at its own size in the middle with black around it where it fits (a 4K picture on a 5120×2160 screen), else stretched to the screen; off puts the frame back as it was. With MUD_ALT_ENTER=1, Alt+Enter does the same. MUD_BORDERLESS sets it from the start. Live.",
+            kind: Kind::Bool(&BORDERLESS),
+            apply: Some(borderless_changed),
+        },
+        Entry {
+            group: "Display",
+            label: "First-person view",
+            description: "The view from the character's eyes, on foot and driving (the game has it, but no control of its reaches it). F7 switches it too, except while the indirect-light stand-in's keys are on. A short black cut when it changes. MUD_FIRST_PERSON=1 places its hook and starts with it; without it the game's camera is left alone and this switch does nothing (until it has been tried on AMD and NVIDIA cards alike). Game build 1.0.2.1 only. Live.",
+            kind: Kind::Bool(&FIRST_PERSON),
+            apply: None,
+        },
+        Entry {
+            group: "Display",
+            label: "Vehicle camera stays put",
+            description: "In a vehicle the camera stays where you turned it, instead of swinging back behind the vehicle. Off: the game's own auto-centre, as before. MUD_NO_AUTO_CENTER=1 places its hook and starts with it; without it the game's camera is left alone and this switch does nothing (until it has been tried on AMD and NVIDIA cards alike). Game build 1.0.2.1 only. Live.",
+            kind: Kind::Bool(&NO_AUTO_CENTER),
+            apply: None,
+        },
+        Entry {
+            group: "Display",
+            label: "Exposure",
+            description: "The shown picture's light, in stops: +1 twice as bright, -1 half as bright; 0 leaves the picture exactly as the game made it. Applied after the game's interface is drawn, before this menu; bright parts can turn white above 0. Not while frame generation shows the frames. MUD_EXPOSURE. Live.",
+            kind: number(&EXPOSURE, -2.0, 2.0, 1, "EV"),
+            apply: None,
+        },
+        Entry {
+            group: "Display",
+            label: "HDR",
+            description: "On a display in HDR mode (Windows Settings, Display, Use HDR), the game renders and shows HDR10: brighter highlights and deeper colour. Off by default (SDR as before) until it has been tried on AMD and NVIDIA cards alike; on, a display in HDR mode gets HDR10. A display not in HDR mode always gets SDR. MUD_HDR=1 turns it on. From the next start (the game picks HDR or SDR as it starts). Remembered for the next runs.",
+            kind: Kind::Bool(&HDR),
+            apply: None,
+        },
+        Entry {
+            group: "Display",
+            label: "HDR paper white",
+            description: "While HDR is shown (the row above, on a display in HDR mode): how bright white of this menu and of a second interface plane is on the HDR screen, in nits. The game's own picture and HUD are not changed by it. The display's peak is in the log (\"HDR (MUD_HDR)\"). MUD_HDR_PAPER_WHITE. Live.",
+            kind: number(&HDR_PAPER_WHITE, 80.0, 500.0, 0, "nits"),
             apply: None,
         },
         Entry {
@@ -1269,8 +1610,8 @@ pub(crate) fn entries() -> &'static [Entry] {
         Entry {
             group: "Frame generation",
             label: "Frames per game frame",
-            description: "With frame generation on: 2 shows one in-between frame for each of the game's (10 fps become 20); 3 shows two (10 fps become 30), made together from the game's motion vectors and shown evenly, a third of the game's frame time apart. The game's own frame rate stays as it is. 3 needs our in-between frames from the game's motion; frames without it (menus) are shown as they are. Live.",
-            kind: number(&FRAMEGEN_TIMES, 2.0, 3.0, 0, "×"),
+            description: "With frame generation on: 2 shows one in-between frame for each of the game's (10 fps become 20); 3 shows two (10 fps become 30), made together from the game's motion vectors and shown evenly, a third of the game's frame time apart; 4 shows three (10 fps become 40), a quarter apart. The game's own frame rate stays as it is. 3 and 4 need our in-between frames from the game's motion; frames without it (menus) are shown as they are. Live.",
+            kind: number(&FRAMEGEN_TIMES, 2.0, 4.0, 0, "×"),
             apply: None,
         },
         Entry {
@@ -1292,6 +1633,9 @@ pub(crate) fn environment() -> &'static [(String, String)] {
         let mut all: Vec<(String, String)> = std::env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.to_string_lossy().into_owned())))
             .filter(|(k, _)| k.starts_with("MUD_"))
+            // Not the start rows' switches set from the menu's values
+            // (2026-12-07, plan UI-7): the menu changes those.
+            .filter(|(k, _)| !crate::overlay::exported(k))
             .collect();
         all.sort();
         all
@@ -1301,6 +1645,20 @@ pub(crate) fn environment() -> &'static [(String, String)] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rows kept between runs are the game settings' Display and
+    /// Upscaling rows, and only those.
+    #[test]
+    fn only_display_and_upscaling_rows_are_kept() {
+        // (The display language is kept too; it is no row: [`super::LANGUAGE`].)
+        for name in super::KEPT.into_iter().filter(|n| *n != mudskipper_core::i18n::LANGUAGE) {
+            let e = super::entries().iter().find(|e| e.name() == name).unwrap_or_else(|| panic!("{name} is no row"));
+            assert!(matches!(e.group, "Display" | "Upscaling"), "{name} is in {:?}", e.group);
+        }
+        for e in super::entries().iter().filter(|e| matches!(e.group, "Display" | "Upscaling")) {
+            assert!(super::KEPT.contains(&e.name()), "{} is not kept", e.name());
+        }
+    }
 
     #[test]
     fn a_switch_starts_from_its_variable_and_changes() {

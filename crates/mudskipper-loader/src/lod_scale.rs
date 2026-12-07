@@ -6,7 +6,7 @@
 //!
 //! - Its settings hold `lodScale`, a float at +0xd4 of the settings object
 //!   (`title_quality` has the object). Its defaults (+0x5b37921) set 0.75
-//!   (`mov dword [rsi+0xd4], 0x3f400000`); `settings.xml` can hold another.
+//!   (`mov dword [rsi+0xd4], 0x3f400000`); the settings file can hold another.
 //! - The settings apply, +0x22434a0, loads it at +0x224360a, stores it to the
 //!   global +0xa15e200 and hands it in `xmm0` to +0x5edebc0, which keeps
 //!   `min(lodScale, 1.0) * 950 + 50` at +0x6b520b0 (762.5 at 0.75, 1000 at
@@ -17,7 +17,7 @@
 //! store to the global) become `mov eax, <scale> ; vmovd xmm0, eax ; mov
 //! [+0xa15e200], eax ; nop`, the same length. The global and the call after
 //! see the scale asked for; the settings object keeps its own value, so
-//! nothing of this is written back to `settings.xml`. Every apply (at load,
+//! nothing of this is written back to the settings file. Every apply (at load,
 //! and after the overlay's menu changes a setting) runs the same code.
 //!
 //! The bytes are compared before anything is written; another build of the

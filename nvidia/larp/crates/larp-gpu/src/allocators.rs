@@ -37,6 +37,27 @@ struct Pooled {
     allocator: ID3D12CommandAllocator,
     kind: usize,
     state: Mutex<State>,
+    /// When it was made, for [`trim_after`] (2026-12-07).
+    born: std::time::Instant,
+}
+
+/// With `LARP_ALLOCATOR_TRIM=1`: how long an allocator lives before it is
+/// let go at its next reset instead of kept (`LARP_ALLOCATOR_TRIM_S`, 30 s by
+/// default, 5 to 3600). A reset keeps an allocator's high-water memory; one
+/// made again starts small. SmokinDoinkV1's allocator trim (plan C12,
+/// 2026-12-07), the twin of Mudskipper's `MUD_ALLOCATOR_TRIM`; off by
+/// default until an A/B on an AMD and an NVIDIA card.
+fn trim_after() -> Option<std::time::Duration> {
+    static AGE: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
+    *AGE.get_or_init(|| {
+        trim_age(std::env::var("LARP_ALLOCATOR_TRIM").ok().as_deref(), std::env::var("LARP_ALLOCATOR_TRIM_S").ok().as_deref())
+    })
+}
+
+fn trim_age(on: Option<&str>, seconds: Option<&str>) -> Option<std::time::Duration> {
+    let s = on.is_some_and(|v| v.trim() == "1").then(|| seconds.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(30).clamp(5, 3600))?;
+    tracing::info!(seconds = s, "command allocators let go after this long (LARP_ALLOCATOR_TRIM)");
+    Some(std::time::Duration::from_secs(s))
 }
 
 // SAFETY: D3D12 allocators may be used from any thread; every use of this
@@ -113,6 +134,11 @@ fn free(pooled: Arc<Pooled>) {
         crate::host::fail(format_args!("a command allocator did not reset ({e})"));
     }
     COUNTS[RESET].fetch_add(1, Relaxed);
+    // Old enough with LARP_ALLOCATOR_TRIM: let go (its memory with it), a
+    // new one is made when one is wanted (2026-12-07).
+    if trim_after().is_some_and(|age| pooled.born.elapsed() >= age) {
+        return;
+    }
     let kind = pooled.kind;
     FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].push(pooled);
 }
@@ -215,7 +241,7 @@ fn take(kind: usize, taken: bool) -> windows::core::Result<Arc<Pooled>> {
             // SAFETY: plain object creation.
             let allocator: ID3D12CommandAllocator = unsafe { host.device.CreateCommandAllocator(KINDS[kind]) }?;
             COUNTS[ALIVE].fetch_add(1, Relaxed);
-            Arc::new(Pooled { allocator, kind, state: Mutex::default() })
+            Arc::new(Pooled { allocator, kind, state: Mutex::default(), born: std::time::Instant::now() })
         }
     };
     lock(&pooled).taken = taken;
@@ -298,4 +324,19 @@ pub(crate) fn log(frames: f64) {
         COUNTS[ALIVE].load(Relaxed),
         skipped as f64 / frames,
     );
+}
+
+#[cfg(test)]
+mod trim_tests {
+    /// `LARP_ALLOCATOR_TRIM=1` alone gives 30 s; the age is kept to 5..3600;
+    /// anything else is off (2026-12-07).
+    #[test]
+    fn the_trim_is_asked_for() {
+        use std::time::Duration;
+        assert_eq!(super::trim_age(None, None), None);
+        assert_eq!(super::trim_age(Some("0"), Some("10")), None);
+        assert_eq!(super::trim_age(Some("1"), None), Some(Duration::from_secs(30)));
+        assert_eq!(super::trim_age(Some(" 1 "), Some("2")), Some(Duration::from_secs(5)));
+        assert_eq!(super::trim_age(Some("1"), Some("99999")), Some(Duration::from_secs(3600)));
+    }
 }

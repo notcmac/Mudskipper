@@ -696,6 +696,38 @@ fn constant_of(i: u32, generation: u32) -> View {
     View::Constant(payload & ((1 << CONSTANT_ADDRESS_BITS) - 1), size)
 }
 
+/// Says the count of placed views' shapes at 65,536 and at each doubling
+/// after. Added 2026-12-07 for the master plan's Appendix C, item C6
+/// ("check both engines for the growth"): a shape keeps every word of the
+/// title's descriptions here, and those it builds on its stack carry
+/// whatever lay there. In Mudskipper that made 1.6 million shapes in 3.5
+/// minutes until such words were left out (its `descriptor::meaningful`);
+/// past the [`SHAPES`] that have numbers, every placed view is a table
+/// entry kept for the run ([`shapes_full`]), the growth SmokinDoinkV1 caps.
+/// One line per doubling, in every build.
+fn shapes_said(n: usize) {
+    if n >= 1 << 16 && n.is_power_of_two() {
+        tracing::info!(
+            shapes = n,
+            of = SHAPES,
+            "placed views: their shapes doubled (past {SHAPES} each new one is a table entry kept for the run)"
+        );
+    }
+}
+
+/// The shapes are full (once): from now on each placed view of a new shape
+/// is a table entry kept for the run ([`shapes_said`]; 2026-12-07, C6).
+fn shapes_full() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::warn!(
+            shapes = SHAPES,
+            "placed views: their shapes are full; from now on each new one is a table entry kept for the run, \
+             and the views' memory grows with them"
+        );
+    });
+}
+
 /// A placed view's shape and its address.
 fn shape_of(unordered: bool, resource: &[u32; 14], desc: &[u32; 16]) -> (Shape, u64) {
     let mut rest = [0u32; 14];
@@ -745,12 +777,15 @@ impl Views {
             Err(place) => place,
         };
         if self.shapes >= SHAPES {
+            shapes_full();
             return None;
         }
         let at = self.shapes;
         let page = SHAPE_PAGES[at / SHAPE_PAGE].get_or_init(|| (0..SHAPE_PAGE).map(|_| std::sync::OnceLock::new()).collect());
         let _ = page[at % SHAPE_PAGE].set(shape);
         self.shapes += 1;
+        // (The plan's C6 check, 2026-12-07: [`shapes_said`].)
+        shapes_said(self.shapes);
         SHAPE_INDEX[place].store(at as u32 + 1, std::sync::atomic::Ordering::Release);
         Some(at as u32)
     }

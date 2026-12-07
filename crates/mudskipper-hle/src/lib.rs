@@ -44,7 +44,7 @@ pub extern "system" fn title_queue_hook(phase: i32, closure: usize) {
 pub use mudskipper_gpu::frame_phase;
 pub use mudskipper_gpu::frames_begun;
 #[cfg(windows)]
-pub use mudskipper_gpu::{pc_card, pc_card_is_small, pc_like_the_tuned_one};
+pub use mudskipper_gpu::{pc_card, pc_card_is_full, pc_card_is_small, pc_like_the_tuned_one};
 /// What the maker of the run's card needs set (an NVIDIA card's settings;
 /// nothing on an AMD card or any other), for `main` and the launcher.
 #[cfg(windows)]
@@ -53,9 +53,34 @@ pub use mudskipper_gpu::maker;
 /// play, 2026-12-06).
 #[cfg(windows)]
 pub use mudskipper_gpu::card_users;
+/// Root views' sizes from the engine's setters (`MUD_ROOT_SIZES`), for
+/// the front end's detours.
+#[cfg(windows)]
+pub use mudskipper_gpu::rootsize;
+/// Freed view slots held back from the title's pool (`MUD_SLOT_HOLD`),
+/// for the front end's detour.
+#[cfg(windows)]
+pub use mudskipper_gpu::slotfree;
+/// Texture detail by distance on cards of 12 GB or less
+/// (`MUD_TEXTURE_DISTANCE`), for the front end's replacement.
+#[cfg(windows)]
+pub use mudskipper_gpu::texdistance;
 
 pub mod bink;
 pub mod bvh_probe;
+/// Host ray tracing's hold on the title's structure builder
+/// (`MUD_RT_HOST=1`, AMD cards): the builder's four imports and its
+/// memory's two functions, all or none.
+pub mod rt_hooks;
+/// The mouse on the world map (`MUD_MAP_MOUSE`), the 1:1 mouse camera
+/// (`MUD_MOUSE_RAW`) and the vehicle camera held (`MUD_NO_AUTO_CENTER`):
+/// hooks of the title's code, from larp, placed before it runs.
+#[cfg(windows)]
+pub mod mapmouse;
+#[cfg(windows)]
+pub mod mousehook;
+#[cfg(windows)]
+pub mod vehicle;
 pub mod modules;
 mod registry;
 pub mod runtime;
@@ -68,9 +93,33 @@ pub use mudskipper_gpu::replay;
 
 #[cfg(windows)]
 pub use mudskipper_gpu::pipeline::known as known_pipelines;
+/// The known pipelines compiled in play (`MUD_PLAY_COMPILE`, the master
+/// plan's S2.3, 2026-12-06), for the app's `warm::in_play`.
+#[cfg(windows)]
+pub use mudskipper_gpu::pipeline::play_compile;
 /// Renderer port #2's switch and marks, for the launcher.
 #[cfg(windows)]
 pub use mudskipper_gpu::port_descriptors;
+/// The title's write-combined heap's events, for the detours that tell them
+/// (`MUD_FINALS`).
+#[cfg(windows)]
+pub use mudskipper_gpu::{finals_on, heapfeed, readbacks_on, streamed, wcheap};
+/// The PC FSR profile changed while the title runs (`MUD_LIVE_UPSCALER`).
+pub use mudskipper_gpu::upscale_live;
+/// NVIDIA Reflex for Mudskipper (`MUD_REFLEX`; U8, 2026-12-07): the app's
+/// hooks of the title's tick, frame-heap flip and frame-token post call it.
+#[cfg(windows)]
+pub use mudskipper_gpu::reflex;
+/// The write-combined heap committed as it is used (`MUD_WC_DEMAND`), for
+/// the detours on its allocator.
+#[cfg(windows)]
+pub use modules::xmem::wcdemand;
+/// The layer's allocator in place of the title's streaming pager
+/// (`MUD_PAGER`), for the replacements of its entry points.
+#[cfg(windows)]
+pub use modules::xmem::pager;
+/// The title's first-person view (`MUD_FIRST_PERSON`, F1 Display, F7).
+pub use mudskipper_gpu::firstperson;
 
 use mudskipper_loader::{ImportResolver, Provenance, Resolution};
 use mudskipper_pe::ImportSymbol;

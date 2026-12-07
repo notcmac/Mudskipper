@@ -44,6 +44,71 @@ pub fn on() -> bool {
     *ON.get_or_init(|| std::env::var("MUD_PORT_DESCRIPTORS").is_ok_and(|v| v.trim() == "1"))
 }
 
+/// Whether the title's two table fills mark whole tables in place of the
+/// six record stores, and the global tables' binds take a lock
+/// (`MUD_TABLE_FILL=1`, read once; off by default; `apps/mudskipper`
+/// `tablefill`). The fills need renderer port 2.
+pub fn table_fill() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MUD_TABLE_FILL").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// The slots a transient table of `layout` (title data,
+/// `rage_desc_table_layout`) spans: its count (the u16 at +8), or past it the
+/// highest entry its runs name plus one (the shader resource views' words by
+/// the count at +11, the unordered access views' by +13, the constant
+/// views' by +15, from +24; an entry's index in bits 16-25). 0 for no
+/// layout.
+///
+/// # Safety
+/// `layout` is 0 or a layout the title's fill has just read.
+pub unsafe fn table_slots(layout: u64) -> u64 {
+    if layout == 0 {
+        return 0;
+    }
+    // SAFETY: by the contract, the layout's header and its words.
+    unsafe {
+        let byte = |at: u64| u64::from(((layout + at) as *const u8).read());
+        let count = u64::from(((layout + 8) as *const u16).read_unaligned());
+        let words = byte(11) + byte(13) + byte(15);
+        let mut most = count;
+        for i in 0..words {
+            let word = ((layout + 24 + 4 * i) as *const u32).read_unaligned();
+            most = most.max(u64::from(word >> 16 & 0x3FF) + 1);
+        }
+        most
+    }
+}
+
+/// Marks `slots` slots from the table at `table` (the title's fill wrote
+/// them, `MUD_TABLE_FILL`), those in the marked heap.
+pub fn mark_table(table: u64, slots: u64) {
+    let len = MARKS.len.load(Acquire);
+    if len == 0 || slots == 0 {
+        return;
+    }
+    let at = table.wrapping_sub(MARKS.start.load(Relaxed));
+    if at >= len {
+        return;
+    }
+    let first = (at / 32) as usize;
+    let last = (first + slots as usize).min((len / 32) as usize);
+    // SAFETY: the maps are leaked, as long as the length says.
+    unsafe {
+        let (marks, chunks) = (MARKS.slots.load(Relaxed), MARKS.chunks.load(Relaxed));
+        for slot in first..last {
+            (*marks.add(slot)).store(1, Release);
+        }
+        for chunk in first / CHUNK..=(last.max(first + 1) - 1) / CHUNK {
+            (*chunks.add(chunk)).store(1, Release);
+        }
+    }
+    TABLES_MARKED.fetch_add(1, Relaxed);
+}
+
+/// Tables marked whole ([`mark_table`]), since the start.
+static TABLES_MARKED: AtomicU64 = AtomicU64::new(0);
+
 /// What the patched stores read (`mudskipper_loader::descriptor_sites`,
 /// `MARKS_LEN` bytes): the heap's first byte, its length (0: none), the map
 /// of slots, the map of chunks of [`CHUNK`] slots.
@@ -574,6 +639,7 @@ pub(crate) fn line(frames: f64) {
     }
     let [taken, takings, ns] = [0, 1, 2].map(|i| TAKEN[i].swap(0, Relaxed));
     let ours = MARKED_BY_US.swap(0, Relaxed);
+    let tables = TABLES_MARKED.swap(0, Relaxed);
     let [pages, missed, other, pending, check_ns, tabled] = [0, 1, 2, 3, 4, 5].map(|i| CHECKED[i].swap(0, Relaxed));
     let copies = [0, 1].map(|i| COPIES[i].swap(0, Relaxed));
     let ages = AGES.each_ref().map(|a| a.swap(0, Relaxed));
@@ -592,7 +658,7 @@ pub(crate) fn line(frames: f64) {
         v.iter().take(6).map(|(w, n)| format!("{w} {n}")).collect::<Vec<_>>().join(", ")
     };
     tracing::info!(
-        "renderer port 2 (MUD_PORT_DESCRIPTORS=1) per frame: {:.0} slots told (of them {:.0} marked by our calls, the rest by the title's {} patched stores) in {:.1} takings, {:.3} ms taking; \
+        "renderer port 2 (MUD_PORT_DESCRIPTORS=1) per frame: {:.0} slots told (of them {:.0} marked by our calls, the rest by the title's {} patched stores) in {:.1} takings, {:.3} ms taking; tables marked whole by the title's fills (MUD_TABLE_FILL) {:.0}; \
          of the title's memcpy/memmove calls into the heap {:.0}, {:.0} records they marked; fallback: {:.1} pages looked at whole, {:.2} view records no store told of ({:.2} of them of draws' tables), {:.0} other records changed, {:.1} told and not taken yet, {:.2} ms; \
          {:.0} slots changed only behind their record, left as they were (MUD_RECORD_TAILS); \
          the records no store told of, by frames since their block last faulted (at most so long shown stale: 0, 1, 2-3, 4-7, 8-15, 16+, not known): {:?}; since the start: {} slots told ({} by our calls), {} pages looked at, {} view records missed; their writers: {}",
@@ -601,6 +667,7 @@ pub(crate) fn line(frames: f64) {
         IMAGE[2].load(Relaxed),
         takings as f64 / frames,
         ns as f64 / 1e6 / frames,
+        tables as f64 / frames,
         copies[0] as f64 / frames,
         copies[1] as f64 / frames,
         pages as f64 / frames,
@@ -666,6 +733,36 @@ mod tests {
         mark(start + 5 * 32);
         assert!(take(start).is_none());
         assert_eq!(MARKS.len.load(Relaxed), 0);
+    }
+
+    /// A whole table's fill marks its slots, cut to the heap, and the
+    /// layout's extent is its count or the highest entry it names.
+    #[test]
+    fn a_whole_table_is_marked_from_its_layout() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let start = 0x3000_0000u64;
+        assert!(adopt_now(start, 300));
+        mark_table(start + 126 * 32, 4);
+        mark_table(start + 298 * 32, 5);
+        mark_table(start - 32, 5);
+        mark_table(start + 10 * 32, 0);
+        assert_eq!(take(start).unwrap(), [(126, 4), (298, 2)]);
+        let_go(start);
+        // A layout: count 3, one view and one constant view, the constant
+        // view's entry at index 6.
+        let mut layout = [0u8; 32];
+        layout[8..10].copy_from_slice(&3u16.to_le_bytes());
+        layout[11] = 1;
+        layout[15] = 1;
+        layout[24..28].copy_from_slice(&(1u32 << 16).to_le_bytes());
+        layout[28..32].copy_from_slice(&(6u32 << 16).to_le_bytes());
+        // SAFETY: a layout of ours.
+        assert_eq!(unsafe { table_slots(layout.as_ptr() as u64) }, 7);
+        layout[15] = 0;
+        // SAFETY: as above.
+        assert_eq!(unsafe { table_slots(layout.as_ptr() as u64) }, 3);
+        // SAFETY: no layout.
+        assert_eq!(unsafe { table_slots(0) }, 0);
     }
 
     #[test]

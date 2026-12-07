@@ -6,7 +6,7 @@
 //!
 //! What the title does (the title's executable 1.0.2.1, image offsets):
 //!
-//! - **Output size.** Its settings (`settings.xml` in its storage,
+//! - **Output size.** Its settings (the settings file in its storage,
 //!   `video/resolutionFullscreen`, 3840x2160 as a Series X wrote it; read
 //!   into the live settings at +0x204/+0x208, the defaults' 1920x1080 at
 //!   +0x5b37a20 overwritten) are applied by +0x22434a0: from +0x224352b it

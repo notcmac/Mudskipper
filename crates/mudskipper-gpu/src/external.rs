@@ -60,6 +60,23 @@ impl Recording<'_> {
         crate::overlay::pictures::take(self.0, resource, state, render);
     }
 
+    /// DLSS upscaled into `output` (the host texture of the title's output,
+    /// in host state `state`), in linear HDR (`hdr`) or not: sharpening
+    /// with `MUD_SHARPEN` (F1 Graphics: Sharpening), which FSR does itself
+    /// (`crate::nis`). Only from the unordered access state DLSS leaves it
+    /// in; another is said once and left unsharpened.
+    pub fn sharpen_dlss(&self, output: &ID3D12Resource, state: u32, hdr: bool) {
+        if crate::overlay::sharpening() <= 0.0 {
+            return;
+        }
+        if state != windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_UNORDERED_ACCESS.0 as u32 {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| tracing::warn!(state, "sharpening: DLSS's output is not in the unordered access state; not sharpened"));
+            return;
+        }
+        crate::nis::record(self.0, output, hdr);
+    }
+
     /// Frame generation's prepare pass `id` was recorded on the list.
     pub(crate) fn prepared(&self, id: u64) {
         self.0.prepared(id);

@@ -160,7 +160,8 @@ fn look() -> (Option<Figures>, u64) {
     }
     let asked = ASKED.load(Relaxed);
     l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
+        // (At most 5 GB on an 8 GB card with `LARP_SMALL_CARD=1`, `crate::smallcard`.)
+        budget: crate::smallcard::card_budget(if asked == 0 { system } else { system.min(asked) }),
         system,
         used,
     });
@@ -344,16 +345,18 @@ pub(crate) fn may_place(bytes: u64) -> bool {
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
-/// title's resources share pages (`crate::poolheap`): on a card whose
-/// budget is under [`SHARE_UNDER`]. Sharing saves memory and nothing else,
-/// so a card with room keeps a host copy of its own for each resource.
-/// `LARP_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
+/// title's resources share pages (`crate::poolheap`): on every card (the
+/// project's rule: a saving goes to every card it fits). It was on only
+/// under a budget of 10 GB (as a Series S, with a host copy each, the layer
+/// held 9.4 to 9.7 GB on the card); on a card with room the memory it frees
+/// is left to textures, so fewer are moved off the card. `LARP_ALIAS_SHARE=0`
+/// turns it off for the run, `=10` as before (cards under 10 GB only).
 pub(crate) fn share_pool() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
         std::sync::LazyLock::new(|| match std::env::var("LARP_ALIAS_SHARE").as_deref() {
-            Ok("1") => Some(true),
             Ok("0") => Some(false),
-            _ => None,
+            Ok("10") => None,
+            _ => Some(true),
         });
     // By the first figures there are, and then for the run: the budget
     // moves while the title runs, and a pool laid out is not taken apart.
@@ -364,10 +367,8 @@ pub(crate) fn share_pool() -> bool {
     })
 }
 
-/// The budget under which the alias pool's host copies share memory
-/// ([`share_pool`]): as a Series S, with a host copy each, the layer held
-/// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
-/// size: a card of 10 GB has about 9.)
+/// The budget under which the alias pool's host copies shared memory with
+/// `LARP_ALIAS_SHARE=10` ([`share_pool`]).
 const SHARE_UNDER: u64 = 10 << 30;
 
 /// The bytes [`may_place`] allowed since the last look at the system.

@@ -224,6 +224,50 @@ fn title_version(desc: *const u8) -> Option<u32> {
 /// place of its console's, and a message callback of ours (the title gives
 /// none). Returns the context and the runtime's result; a refused context
 /// has no runtime, and its dispatches record nothing.
+/// `ffxOverrideVersion`: the provider to make, by its id (2026-12-07).
+const OVERRIDE_VERSION: u64 = 5;
+
+#[repr(C)]
+struct OverrideVersion {
+    header: Header,
+    id: u64,
+}
+
+/// The id of the version `LARP_FSR_VERSION` asks for among those the
+/// runtime offers (2026-12-07, plan UI-7, as Mudskipper's
+/// `MUD_FSR_VERSION`): `3`/`3.1` the newest FSR 3.1, `4` the newest FSR 4;
+/// unset, empty or `auto`: none.
+fn asked_version(library: ffx::Library) -> Option<u64> {
+    let asked = std::env::var("LARP_FSR_VERSION").ok()?;
+    let offered = ffx::versions(library, ffx::CREATE_UPSCALE);
+    match pick_version(&asked, &offered) {
+        Ok(Some((id, name))) => {
+            tracing::info!(asked, version = name, "FidelityFX: the upscaler's version as LARP_FSR_VERSION asks");
+            Some(id)
+        }
+        Ok(None) => None,
+        Err(why) => {
+            tracing::warn!("FidelityFX: {why}; the runtime's own version is used");
+            None
+        }
+    }
+}
+
+/// [`asked_version`]'s choice among `offered` (newest first).
+fn pick_version<'a>(asked: &str, offered: &'a [(u64, String)]) -> Result<Option<(u64, &'a str)>, String> {
+    let prefix = match asked.trim().trim_start_matches(['v', 'V']) {
+        "" | "auto" => return Ok(None),
+        "3" | "3.1" => "3.1",
+        "4" | "4.1" | "4.1.2" => "4",
+        other => return Err(format!("LARP_FSR_VERSION={other}: expected 3.1 or 4")),
+    };
+    offered
+        .iter()
+        .find(|(_, name)| name.starts_with(prefix))
+        .map(|(id, name)| Some((*id, name.as_str())))
+        .ok_or_else(|| format!("LARP_FSR_VERSION={asked}: the runtime offers no FSR {prefix} on this card"))
+}
+
 pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
     let _zone = larp_tracy::zone!("upscaler: FidelityFX context");
     let name = library.name();
@@ -242,6 +286,15 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
     let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
     let version = title_version(desc);
     let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
+    // The FSR version asked for (`LARP_FSR_VERSION`, 2026-12-07, plan UI-7:
+    // the twin of Mudskipper's `MUD_FSR_VERSION`), chained last; none: the
+    // runtime's own pick, as before.
+    let mut override_desc = OverrideVersion { header: Header::new(OVERRIDE_VERSION), id: 0 };
+    if let Some(id) = asked_version(library) {
+        override_desc.id = id;
+        version_desc.header.next = &mut override_desc.header;
+        backend.header.next = &mut override_desc.header;
+    }
     if version.is_some() {
         backend.header.next = &mut version_desc.header;
     }
@@ -309,7 +362,7 @@ pub(crate) fn query(ctx: &Context, desc: *mut u8) -> Option<u32> {
 
 /// `FfxApiResourceState` bits as the legacy D3D12 states the runtime's
 /// barriers give them (`ffxGetDX12StateFromResourceState`).
-fn legacy_state(state: u32) -> u32 {
+pub(crate) fn legacy_state(state: u32) -> u32 {
     const MAP: [(u32, u32); 9] = [
         (ffx::STATE_UNORDERED_ACCESS, 0x8),
         (ffx::STATE_COMPUTE_READ, 0x40),
@@ -458,4 +511,21 @@ pub(crate) fn report(frames: f64) -> String {
         DESTROYED.load(Relaxed),
         REFUSED.load(Relaxed),
     )
+}
+
+/// `LARP_FSR_VERSION`'s choice (2026-12-07, plan UI-7).
+#[cfg(test)]
+mod version_tests {
+    use super::pick_version;
+
+    #[test]
+    fn the_newest_of_the_version_asked_is_picked() {
+        let offered = [(9, "4.0.2".to_owned()), (7, "3.1.5".to_owned()), (5, "3.1.4".to_owned())];
+        assert_eq!(pick_version("auto", &offered), Ok(None));
+        assert_eq!(pick_version("", &offered), Ok(None));
+        assert_eq!(pick_version("3.1", &offered), Ok(Some((7, "3.1.5"))));
+        assert_eq!(pick_version("4", &offered), Ok(Some((9, "4.0.2"))));
+        assert!(pick_version("4", &offered[1..]).is_err());
+        assert!(pick_version("2", &offered).is_err());
+    }
 }

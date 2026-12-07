@@ -373,6 +373,8 @@ struct Lanes {
     staging: u64,
     /// A start waited for staging space since the last finish.
     starved: bool,
+    /// Workers waiting for work ([`wake`]).
+    idle: usize,
     /// Weighted round robin: each class's virtual time (bytes × cost), and
     /// the time of the last start; within a class, the lane clock of the
     /// last start.
@@ -436,6 +438,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     staged: 0,
                     staging: staging_override().unwrap_or(STAGING),
                     starved: false,
+                    idle: 0,
                     clock: [0; 3],
                     now: 0,
                     lane_now: [0; 3],
@@ -498,7 +501,9 @@ fn work(scheduler: &'static Scheduler) {
     let mut lanes = scheduler.lock();
     loop {
         let Some(mut job) = lanes.start() else {
+            lanes.idle += 1;
             lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
+            lanes.idle -= 1;
             continue;
         };
         drop(lanes);
@@ -523,16 +528,42 @@ fn work(scheduler: &'static Scheduler) {
     }
 }
 
+/// `LARP_DSTORAGE_ORDER=oldest` (off by default; from Mudskipper's
+/// `MUD_DSTORAGE_ORDER`, engine exchange §4.3): the workers start the reads
+/// of queues of one priority oldest submitted first, not the queue that has
+/// started the fewest bytes first. The title's sixteen to thirty-two queues
+/// are the slots of one batch ring, which it retires in order (it asks the
+/// oldest batch whether it is done and stops at the first that is not): a
+/// batch done before an older one is not seen until that one is, and sharing
+/// the workers fairly between batches in flight made every one finish late
+/// when the workers were all busy. (Mudskipper also starts each batch's
+/// costliest reads first; not ported.)
+fn order_oldest() -> bool {
+    static OLDEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OLDEST.get_or_init(|| {
+        let on = std::env::var("LARP_DSTORAGE_ORDER").is_ok_and(|v| v.trim() == "oldest");
+        if on {
+            tracing::info!("DirectStorage: reads start oldest submitted first (LARP_DSTORAGE_ORDER=oldest)");
+        }
+        on
+    })
+}
+
 impl Lanes {
     /// Starts the next read of the class with the least virtual time, from
-    /// its lane that has started the fewest bytes, if the staging buffer
-    /// has room for it (or nothing else holds any).
+    /// its lane that has started the fewest bytes (with [`order_oldest`]: its
+    /// lane with the oldest submitted read), if the staging buffer has room
+    /// for it (or nothing else holds any).
     fn start(&mut self) -> Option<Job> {
         let busy = || self.lanes.iter().filter(|(_, l)| !l.reads.is_empty());
         let (_, class) = busy().map(|(_, l)| (self.clock[l.class], l.class)).min()?;
+        let oldest = order_oldest();
         let (_, _, id) = busy()
             .filter(|(_, l)| l.class == class)
-            .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.0, id)))
+            .filter_map(|(&id, l)| {
+                let first = l.reads.front()?.0;
+                Some(if oldest { (first, 0, id) } else { (l.clock, first, id) })
+            })
             .min()?;
         let lane = self.lanes.get_mut(&id)?;
         let staging = staging_bytes(&lane.reads.front()?.1);
@@ -571,10 +602,10 @@ impl Lanes {
     }
 
     /// Moves a queue's enqueued commands to the workers (on the title's
-    /// Submit, or because the queue fills).
-    fn submit(&mut self, id: u64) {
+    /// Submit, or because the queue fills); returns how many reads it added.
+    fn submit(&mut self, id: u64) -> usize {
         let Some(class) = self.lanes.get(&id).map(|l| l.class) else {
-            return;
+            return 0;
         };
         // A class that had nothing waiting starts from now, not from the
         // credit it left behind.
@@ -586,17 +617,21 @@ impl Lanes {
             self.clock[class] = self.clock[class].max(self.now);
         }
         let Some(lane) = self.lanes.get_mut(&id) else {
-            return;
+            return 0;
         };
         if lane.reads.is_empty() {
             lane.clock = lane.clock.max(self.lane_now[class]);
         }
         let now = Stamp::now();
+        let mut reads = 0;
         for command in std::mem::take(&mut lane.unsubmitted) {
             let seq = self.next_seq;
             self.next_seq += 1;
             match command {
-                Command::Read(request, into) => lane.reads.push_back((seq, request, now, into)),
+                Command::Read(request, into) => {
+                    lane.reads.push_back((seq, request, now, into));
+                    reads += 1;
+                }
                 Command::Status(mut status) => {
                     status.submitted = now;
                     lane.statuses.push_back((seq, status));
@@ -605,6 +640,36 @@ impl Lanes {
         }
         lane.flush();
         stats::depth(self.lanes.values().map(|l| l.reads.len()).sum());
+        reads
+    }
+}
+
+/// `LARP_DSTORAGE_WAKE`: how many idle workers a submit wakes. `one`: one
+/// per read it adds, at most as many as wait. `all` (the default, as before;
+/// again since the 2026-12-06 evening merge, plan rule 1: Mudskipper(1) had
+/// made `one` the default with no A/B on record): every worker. Mudskipper
+/// measured the old way (its release profile
+/// of 2026-11-28 02:30): its 32 workers spent 8.4 s of their 44.7 s of
+/// processor time waking for a submit, finding its few reads taken and
+/// going back to sleep, all through the one lock the title's own enqueues
+/// take. Larp starts one worker per logical processor, so as many wake.
+fn wake_one() -> bool {
+    static ONE: OnceLock<bool> = OnceLock::new();
+    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    *ONE.get_or_init(|| !matches!(std::env::var("LARP_DSTORAGE_WAKE").as_deref().map(str::trim), Ok("all")))
+}
+
+/// Wakes workers for `reads` reads just added ([`wake_one`]). Only the
+/// workers wait on `work`; a woken worker that finds its read taken by a busy
+/// one waits again, and every busy worker looks for the next read before it
+/// waits, so no read is left without a worker.
+fn wake(scheduler: &Scheduler, lanes: &Lanes, reads: usize) {
+    if !wake_one() {
+        scheduler.work.notify_all();
+        return;
+    }
+    for _ in 0..reads.min(lanes.idle) {
+        scheduler.work.notify_one();
     }
 }
 
@@ -852,8 +917,8 @@ fn queue(this: QueueRef, command: Command) {
         // Full with commands the title has not submitted: nothing would
         // ever make room. They go now.
         if !lane.unsubmitted.is_empty() {
-            lanes.submit(id);
-            scheduler.work.notify_all();
+            let reads = lanes.submit(id);
+            wake(scheduler, &lanes, reads);
             continue;
         }
         lanes = scheduler
@@ -879,8 +944,8 @@ extern "system" fn submit(this: QueueRef) {
     let mut lanes = scheduler.lock();
     let pending = lanes.lanes.get(&id).map_or(0, |l| l.unsubmitted.len());
     tracing::trace!(commands = pending, "dstorage: submit");
-    lanes.submit(id);
-    scheduler.work.notify_all();
+    let reads = lanes.submit(id);
+    wake(scheduler, &lanes, reads);
 }
 
 /// Ends the queue whatever its reference count: what was not started never
@@ -1276,5 +1341,45 @@ mod queue_tests {
         assert!(!destination_in_flight(at, 32));
         release(a);
         release(b);
+    }
+
+    #[test]
+    fn every_submitted_read_runs_when_one_worker_is_woken_per_read() {
+        let desc = QueueDesc { source_type: 0, capacity: 16, priority: 0, name: std::ptr::null(), unknown: 1 };
+        let mut raw = std::ptr::null_mut();
+        assert_eq!(create_queue(std::ptr::null(), &desc, std::ptr::null(), &mut raw), S_OK);
+        let queue: *mut Instance<Queue> = raw.cast();
+        let source = [7u8; 32];
+        let mut bytes = vec![0u8; 32 * 12];
+        // Three submits of four reads each, quickly after one another: the
+        // workers woken for one find the next's reads too, or wait again.
+        for batch in 0..3 {
+            for read in 0..4 {
+                let at = (batch * 4 + read) * 32;
+                enqueue_request(queue, &Request {
+                    options: MEMORY_SOURCE, destination: bytes[at..].as_mut_ptr().cast(), _page_offset: 0,
+                    destination_size: 32, source: source.as_ptr().cast(), offset: 0, source_size: 32,
+                    intermediate_size: 0, tag: 0, name: std::ptr::null(),
+                });
+            }
+            submit(queue);
+        }
+        let start = std::time::Instant::now();
+        let scheduler = scheduler().unwrap();
+        loop {
+            let left = {
+                let lanes = scheduler.lock();
+                // SAFETY: the test holds its newly created queue until `release`.
+                let id = unsafe { (*queue).state.id };
+                lanes.lanes.get(&id).map_or(0, |l| l.reads.len() + l.running.len())
+            };
+            if left == 0 {
+                break;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "{left} reads never ran");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(bytes.iter().all(|&b| b == 7));
+        release(queue);
     }
 }

@@ -23,10 +23,14 @@ const ALLOWED_NAMES: &[&str] = &[
     ".editorconfig",
     ".mudskipper-root",
     "pre-commit",
+    "CODEOWNERS",
     "LICENSE",
     "LICENSE-MIT",
     "LICENSE-APACHE",
 ];
+
+// LARP's separately maintained source tree is embedded under this marker.
+const OUT_OF_SCOPE_PREFIXES: &[&str] = &["nvidia/larp/"];
 
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
 const EXCEPTIONS: &[(&str, &str)] = &[
@@ -130,14 +134,16 @@ pub(crate) fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
         ))
     };
     if staged {
-        return git(&[
+        let mut files = git(&[
             "diff",
             "--cached",
             "--name-only",
             "--diff-filter=ACMR",
             "-z",
         ])?
-        .context("--staged needs a git repository");
+        .context("--staged needs a git repository")?;
+        files.retain(|path| !OUT_OF_SCOPE_PREFIXES.iter().any(|prefix| path.starts_with(prefix)));
+        return Ok(files);
     }
     if let Some(mut tracked) = git(&[
         "ls-files",
@@ -148,6 +154,7 @@ pub(crate) fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
     ])? {
         tracked.sort();
         tracked.dedup();
+        tracked.retain(|path| !OUT_OF_SCOPE_PREFIXES.iter().any(|prefix| path.starts_with(prefix)));
         return Ok(tracked);
     }
     // Not a git repository: walk everything except build output.
@@ -162,6 +169,7 @@ pub(crate) fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
                 .ok()
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
         })
+        .filter(|path| !OUT_OF_SCOPE_PREFIXES.iter().any(|prefix| path.starts_with(prefix)))
         .collect())
 }
 
@@ -258,6 +266,13 @@ mod tests {
         assert!(check("crates/x/src/lib.rs", b"fn main() {}\n").is_empty());
         assert!(check(".gitignore", b"/target/\n").is_empty());
         assert!(check(".githooks/pre-commit", b"#!/bin/sh\n").is_empty());
+        assert!(check(".github/CODEOWNERS", b"* @notcmac\n").is_empty());
+        assert!(check("CLAUDE.md", b"# Git and project guide\n").is_empty());
+        assert!(check(
+            ".github/pull_request_template.md",
+            b"## Summary\n"
+        )
+        .is_empty());
     }
 
     #[test]

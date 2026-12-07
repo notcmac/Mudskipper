@@ -577,7 +577,7 @@ mod tests {
         list.list.close_list(true).unwrap();
         assert!(list.list.left());
         // SAFETY: the list never ran.
-        unsafe { list.list.reset(&list.allocator) }.unwrap();
+        unsafe { list.list.reset(&list.allocator.now()) }.unwrap();
         assert!(!list.list.left() && !list.list.recorded());
         let wait = D3D12_RESOURCE_BARRIER {
             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
@@ -592,7 +592,7 @@ mod tests {
         list.list.close_list(true).unwrap();
         assert!(!list.list.left());
         // SAFETY: the list never ran.
-        unsafe { list.list.reset(&list.allocator) }.unwrap();
+        unsafe { list.list.reset(&list.allocator.now()) }.unwrap();
         list.list.close_list(false).unwrap();
         assert!(!list.list.left(), "not allowed to be left out");
     }

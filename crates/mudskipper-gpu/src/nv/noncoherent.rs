@@ -24,10 +24,18 @@
 
 use std::sync::{Mutex, OnceLock};
 
-/// Whether the switch is set (`MUD_NV_NONCOHERENT_NO_BACK=1`).
+/// Whether the switch is set (`MUD_NV_NONCOHERENT_NO_BACK=1`, or
+/// `MUD_NONCOHERENT_NO_BACK=1` for any card).
 fn asked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| super::switch("MUD_NV_NONCOHERENT_NO_BACK", false))
+    *ON.get_or_init(|| super::any_card("MUD_NONCOHERENT_NO_BACK").unwrap_or_else(|| super::switch("MUD_NV_NONCOHERENT_NO_BACK", false)))
+}
+
+/// Whether it is asked for every card (`MUD_NONCOHERENT_NO_BACK=1`; off on
+/// all but NVIDIA's until then: an A/B on an AMD card first).
+fn any() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| super::any_card("MUD_NONCOHERENT_NO_BACK") == Some(true))
 }
 
 /// Title memory noted: `(start, end)`.
@@ -56,9 +64,10 @@ pub fn title_memory(protect: u64, flags: u64, at: usize, size: usize) {
     RANGES.lock().unwrap_or_else(|e| e.into_inner()).push((at, at + size));
 }
 
-/// Whether `[start, end)` lies in noted memory (on an NVIDIA card).
+/// Whether `[start, end)` lies in noted memory (on an NVIDIA card, or any
+/// with `MUD_NONCOHERENT_NO_BACK=1`).
 pub(crate) fn within(start: usize, end: usize) -> bool {
-    if !asked() || !super::nvidia() {
+    if !asked() || !(super::nvidia() || any()) {
         return false;
     }
     RANGES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(a, b)| a <= start && end <= b)

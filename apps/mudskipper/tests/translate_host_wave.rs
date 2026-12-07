@@ -132,18 +132,48 @@ fn reports_malformed_environment_in_both_translate_modes() {
 
 /// A line of the log (`2026-12-05T11:41:00.815664Z  INFO target: ...`).
 fn is_log_line(line: &str) -> bool {
-    line.split_once("Z ").is_some_and(|(stamp, rest)| {
-        stamp.len() >= 19
-            && stamp.as_bytes()[4] == b'-'
-            && stamp.as_bytes()[10] == b'T'
-            && ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"].iter().any(|level| rest.trim_start().starts_with(level))
-    })
+    strip_ansi(line)
+        .split_once("Z ")
+        .is_some_and(|(stamp, rest)| {
+            stamp.len() >= 19
+                && stamp.as_bytes()[4] == b'-'
+                && stamp.as_bytes()[10] == b'T'
+                && ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"]
+                    .iter()
+                    .any(|level| rest.trim_start().starts_with(level))
+        })
+}
+
+fn strip_ansi(line: &str) -> String {
+    let mut plain = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for control in chars.by_ref() {
+                if ('@'..='~').contains(&control) {
+                    break;
+                }
+            }
+        } else {
+            plain.push(ch);
+        }
+    }
+    plain
 }
 
 #[test]
 fn log_lines_are_told_from_notices() {
-    assert!(is_log_line("2026-12-05T11:41:00.815664Z  INFO mudskipper_gpu::maker: the PC as found"));
+    assert!(is_log_line(
+        "2026-12-05T11:41:00.815664Z  INFO mudskipper_gpu::maker: the PC as found"
+    ));
+    assert!(is_log_line(
+        "\u{1b}[2m2026-12-05T11:41:00.815664Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m target: message"
+    ));
     assert!(is_log_line("2026-12-05T11:41:00.815664Z  WARN x: y"));
-    assert!(!is_log_line("ignoring MUD_HOST_WAVE=\"64 lanes\". Use an unsigned 32-bit integer (0 means unknown width)."));
+    assert!(!is_log_line(
+        "ignoring MUD_HOST_WAVE=\"64 lanes\". Use an unsigned 32-bit integer (0 means unknown width)."
+    ));
     assert!(!is_log_line("Z INFO"));
+    assert!(is_log_line("\u{1b}[2m2026-12-06T02:01:49.400504Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m x: y"));
 }

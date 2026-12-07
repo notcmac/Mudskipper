@@ -246,12 +246,57 @@ fn build() -> [u8; 32] {
     if let Some(fold) = mudskipper_shader::emit::fold_key() {
         hash.update(fold.as_bytes());
     }
+    // Heap indices read as one value for the wave (MUD_HEAP_FIRST_LANE), only
+    // when on: the key of a card without it stays as it was.
+    if let Some(first) = mudskipper_shader::emit::heap_first_lane_key() {
+        hash.update(first.as_bytes());
+    }
+    // The replacement shaders of host ray tracing (`crate::rt::replace`),
+    // only while a set is in use (`MUD_RT_HOST=1` on an AMD card with DXR
+    // 1.1): with it off every key stays as it was.
+    #[cfg(windows)]
+    if let Some(set) = crate::rt::replace::key() {
+        hash.update(b"MUD_RT_HOST=1\0");
+        hash.update(&set);
+    }
     *hash.finalize().as_bytes()
 }
 
 /// What tells one set of translations from another ([`build`]).
 pub(crate) fn translation() -> [u8; 32] {
     build()
+}
+
+/// The key of lifted translations (`crate::rt::lift`, `MUD_RT_LIFT`): a set
+/// of their own beside [`build`]'s, which they leave as it is. The form of
+/// the lifting ([`mudskipper_shader::emit::lift::LIFT_FORM`]) is in it, as
+/// translations are keyed by the translator's version.
+#[cfg(windows)]
+pub(crate) fn lifted_translation() -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(&build());
+    hash.update(b"MUD_RT_LIFT=1\0");
+    hash.update(&mudskipper_shader::emit::lift::LIFT_FORM.to_le_bytes());
+    *hash.finalize().as_bytes()
+}
+
+/// The lifted translation of `container`, whose program's hash is `hash`
+/// (`crate::rt::lift`), from the cache when there is one; why not. An entry
+/// an earlier build of the translator made is translated again (at most
+/// the table's few programs). `log` is told what was lifted, when it is
+/// translated.
+#[cfg(windows)]
+pub(crate) fn lifted_shader(container: &[u8], hash: u64, log: impl Fn(&str) + Send + Sync) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| {
+        mudskipper_shader::emit::lift::translate_lifted(c, hash).map(|(shader, done)| {
+            log(&done);
+            shader
+        })
+    };
+    match CACHE.get() {
+        Some(cache) => cached(cache, &lifted_translation(), container, translate, true),
+        None => translate(container),
+    }
 }
 
 /// Hex encoding of the current shader translation build key (probing the host

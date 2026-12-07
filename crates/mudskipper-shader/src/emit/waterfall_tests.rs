@@ -73,7 +73,9 @@ fn build(words: &[u32], buffers: bool) -> HostShader {
     .expect("lower");
     // One access with each lane's own heap index, no wave operation.
     assert_eq!(lowered.nonuniform_handles, 1);
-    assert!(!lowered.wave_ops);
+    // (With MUD_HEAP_FIRST_LANE the uniform indices are read as one value
+    // for the wave: a wave operation.)
+    assert_eq!(lowered.wave_ops, super::heap_first::heap_first_lane());
     let shader = HostShader {
         stage: HwStage::Cs,
         dxil: lowered.dxil,
@@ -214,6 +216,21 @@ fn lanes_sample_the_texture_their_if_else_arm_chose() {
     let shader = build(WATERFALL_JOINED_WAVE32, false);
     for (label, red) in sampled(&shader) {
         // Lanes below 16 took the first texture, the others the second.
+        let want: Vec<f32> = (0..32).map(|l| if l < 16 { 1.0 } else { 2.0 }).collect();
+        assert_eq!(red, want, "{label}");
+    }
+}
+
+/// MUD_HEAP_FIRST_LANE (H1): the uniform heap indices read as one value for
+/// the wave, the per-lane one left as it is; valid DXIL, and every lane
+/// reads what it read without it.
+#[test]
+fn heap_indices_read_once_for_the_wave_change_no_result() {
+    use crate::resource::tests::WATERFALL_JOINED_WAVE32;
+    super::heap_first::TEST_ON.set(Some(true));
+    let shader = build(WATERFALL_JOINED_WAVE32, false);
+    super::heap_first::TEST_ON.set(None);
+    for (label, red) in sampled(&shader) {
         let want: Vec<f32> = (0..32).map(|l| if l < 16 { 1.0 } else { 2.0 }).collect();
         assert_eq!(red, want, "{label}");
     }

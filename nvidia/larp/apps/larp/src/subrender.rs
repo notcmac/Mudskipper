@@ -620,9 +620,16 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
 }
 
 /// The recording threads to run, if more than the build's: what
-/// `LARP_SUBRENDER_WORKERS` asks for, else `most`.
-fn asked(most: usize) -> Option<usize> {
+/// `LARP_SUBRENDER_WORKERS` asks for, else `most`, but none more on a
+/// processor of fewer than eight cores with `LARP_SMALL_CPU=1` (`small`;
+/// 2026-12-06, the master plan's S3.4, as Mudskipper's
+/// `MUD_RECORD_THREADS=auto` adds none under twenty logical processors).
+fn asked(most: usize, small: bool) -> Option<usize> {
     let Ok(text) = std::env::var("LARP_SUBRENDER_WORKERS") else {
+        if small && most > BUILT {
+            tracing::info!("recording threads: LARP_SMALL_CPU=1 on a processor of fewer than eight cores; the title keeps its {BUILT}");
+            return None;
+        }
         return (most > BUILT).then_some(most);
     };
     match text.trim().parse::<usize>() {
@@ -646,7 +653,8 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
         return;
     };
     // Eight at most: a recording thread's context takes a bit of a byte.
-    let Some(threads) = asked((BUILT + s.added.len().min(larp_loader::MAX_ADDED)).min(8)) else { return };
+    let small = larp_hle::smallcpu::cores_if_small().is_some();
+    let Some(threads) = asked((BUILT + s.added.len().min(larp_loader::MAX_ADDED)).min(8), small) else { return };
     let added = &s.added[..threads - BUILT];
     let Some(tls) = larp_loader::title_tls_index() else {
         tracing::warn!("recording threads: the title's TLS index is not known; the title keeps its {BUILT}");
@@ -794,4 +802,22 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     patch("async compute's switch", s.async_compute.rva, s.async_compute.old, &with_last(&s.async_compute, &[0]))?;
     patch("the count", s.count.rva, s.count.old, &with_last(&s.count, &(threads as u32).to_le_bytes()))?;
     Ok(s.replay.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `LARP_SMALL_CPU` (2026-12-06, the master plan's S3.4): with
+    /// `LARP_SUBRENDER_WORKERS` not set, a small processor keeps the
+    /// title's own recording threads; any other, the most there are.
+    #[test]
+    fn a_small_processor_keeps_the_titles_recording_threads() {
+        if std::env::var_os("LARP_SUBRENDER_WORKERS").is_some() {
+            return;
+        }
+        assert_eq!(asked(8, false), Some(8));
+        assert_eq!(asked(8, true), None);
+        assert_eq!(asked(BUILT, false), None);
+    }
 }

@@ -3413,7 +3413,15 @@ fn run(cases: Vec<Case>) -> Vec<String> {
     let _one = super::valu_tests::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let host = match Host::new(false).or_else(|_| Host::new(true)) {
+    // RDNA2's results are what is checked: on a PC whose card is another
+    // maker's (WARP gives other results too) the test is not run
+    // (`Host::is_amd`, 2026-12-07); without a card, WARP as before.
+    let hardware = Host::new(false);
+    if hardware.as_ref().is_ok_and(|h| !h.is_amd()) {
+        eprintln!("the card is not an AMD card; not run");
+        return Vec::new();
+    }
+    let host = match hardware.or_else(|_| Host::new(true)) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("no SM 6.6 device ({e}); not run");

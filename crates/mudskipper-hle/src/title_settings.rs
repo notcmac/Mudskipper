@@ -11,7 +11,7 @@
 //! menu would. Otherwise this reads only.
 //!
 //! The enum members of the title's settings (`directionalShadowQuality`,
-//! `volumetricsQuality`, ...) are not in `settings.xml`, so the log is the
+//! `volumetricsQuality`, ...) are not in the settings file, so the log is the
 //! only place that says which levels the console build runs at, and so
 //! which values of `MUD_TITLE_QUALITY` (`mudskipper_loader::title_quality`)
 //! are lower. The object is found as the title's `GetCurrentSettings`
@@ -64,14 +64,16 @@ fn collection(base: usize) -> Option<usize> {
     (settings_of == base + SETTINGS_OF).then_some(manager + COLLECTION)
 }
 
-/// The levels, in the order of [`KNOBS`].
+/// The levels, in the order of [`KNOBS`]: each field's bits, one byte for
+/// an on/off field (the shared field table since 2026-12-07, plan UI-6).
 fn levels(collection: usize) -> Option<Vec<u32>> {
-    KNOBS.iter().map(|k| peek(collection + k.offset, 4).map(|v| v as u32)).collect()
+    KNOBS.iter().map(|k| peek(collection + k.offset, k.width()).map(|v| v as u32)).collect()
 }
 
-/// `name=value` for each level.
+/// `name=value` for each level, each as `MUD_TITLE_QUALITY` takes it (a
+/// float as its number, an on/off as off or on; 2026-12-07, plan UI-6).
 fn describe(levels: &[u32]) -> String {
-    KNOBS.iter().zip(levels).map(|(k, v)| format!("{}={v}", k.name)).collect::<Vec<_>>().join(", ")
+    KNOBS.iter().zip(levels).map(|(k, v)| format!("{}={}", k.name, k.text(*v))).collect::<Vec<_>>().join(", ")
 }
 
 /// Starts the probe for the image at `base`, unless switched off.
@@ -107,7 +109,7 @@ fn run(base: usize) {
         let knobs = KNOBS
             .iter()
             .zip(now.iter().zip(at_start))
-            .map(|(k, (&value, &start))| TitleKnob { name: k.name, value, start, max: k.max })
+            .map(|(k, (&value, &start))| TitleKnob { name: k.name, value, start, max: k.max, field: k })
             .collect();
         mudskipper_gpu::overlay::feed::publish_title_settings(knobs, editable(), update_seen());
         check_expected(&now);
@@ -344,18 +346,26 @@ fn request(base: usize, manager: *mut u8, changes: &[(&'static str, u32)]) -> Re
     let mut said = Vec::new();
     // SAFETY: the title's current settings wrapper, on the title's thread
     // inside its own settings update (nothing changes it meanwhile); our
-    // copy is as long; each level is a 4-byte member inside it.
+    // copy is as long; each level is a 4-byte member inside it, an on/off
+    // field a byte (2026-12-07, plan UI-6).
     unsafe {
         std::ptr::copy_nonoverlapping(manager.add(settings_hook::CURRENT), wrapper.0.as_mut_ptr(), settings_hook::WRAPPER_LEN);
         for (name, value) in changes {
             let Some(knob) = KNOBS.iter().find(|k| k.name == *name) else { continue };
-            if *value > knob.max {
+            if !knob.accepts(*value) {
                 continue;
             }
             let at = settings_hook::COLLECTION + knob.offset;
-            let was = wrapper.0.as_ptr().add(at).cast::<u32>().read();
-            wrapper.0.as_mut_ptr().add(at).cast::<u32>().write(*value);
-            said.push(format!("{name} {was} -> {value}"));
+            let was = if knob.width() == 1 {
+                let was = u32::from(wrapper.0.as_ptr().add(at).read());
+                wrapper.0.as_mut_ptr().add(at).write(*value as u8);
+                was
+            } else {
+                let was = wrapper.0.as_ptr().add(at).cast::<u32>().read_unaligned();
+                wrapper.0.as_mut_ptr().add(at).cast::<u32>().write_unaligned(*value);
+                was
+            };
+            said.push(format!("{name} {} -> {}", knob.text(was), knob.text(*value)));
         }
     }
     if said.is_empty() {
@@ -380,7 +390,12 @@ mod tests {
     fn levels_are_described_by_name() {
         let levels: Vec<u32> = (0..KNOBS.len() as u32).collect();
         let line = describe(&levels);
-        assert!(line.starts_with("ambientLightingQuality=0, directionalShadowQuality=1"));
+        // Since 2026-12-07 (plan UI-6) the knobs are the shared field table's
+        // 89, in offset order, floats and on/off bytes among them: each named
+        // once, whatever comes first (was "ambientLightingQuality=0" first).
+        for k in KNOBS {
+            assert!(line.contains(&format!("{}=", k.name)), "{}", k.name);
+        }
         assert_eq!(line.matches('=').count(), KNOBS.len());
     }
 

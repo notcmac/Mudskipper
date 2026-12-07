@@ -475,7 +475,9 @@ fn sweep() {
         return;
     }
     crate::pipeline::save_lists_soon();
+    crate::commit::sample();
     crate::shadow::let_go_idle();
+    crate::commit::valve();
 }
 
 /// The number of the last submission finished (waited for, or landed).
@@ -1015,6 +1017,13 @@ pub(crate) fn log_removal_context() {
 /// detiling), then waiting for the GPU.
 static SUBMISSION_US: [std::sync::atomic::AtomicU64; 2] =
     [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
+/// For the recording (`crate::overlay::record`): the submitting thread's
+/// preparing and waiting (µs) and the card's idle time with nothing of ours
+/// queued (µs), as they stand; each starts again from 0 at the frame line.
+pub(crate) fn frame_clocks() -> [u64; 3] {
+    [SUBMISSION_US[0].load(Ordering::Relaxed), SUBMISSION_US[1].load(Ordering::Relaxed), CARD_CLOCK_US[0].load(Ordering::Relaxed)]
+}
 
 /// After submissions: shader-written ranges compared and copied back into
 /// title memory (microseconds, bytes that differed), since the last
@@ -1567,7 +1576,14 @@ fn create() -> windows::core::Result<Host> {
             crate::slfg::init();
         }
         let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        // The high-performance card (a laptop's graphics card, not its
+        // integrated graphics; `crate::adapter`), else DXGI's default.
+        match crate::adapter::preferred() {
+            Some((adapter, name)) if D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).is_ok() => {
+                tracing::info!(adapter = %name, "host device on the high-performance adapter (LARP_D3D12_ADAPTER to choose)");
+            }
+            _ => D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?,
+        }
         let device = device.ok_or_else(windows::core::Error::empty)?;
         crate::tdr::log();
         #[cfg(feature = "aftermath")]
@@ -1695,10 +1711,10 @@ const HELD_LATELY: usize = 8;
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
 pub(crate) struct HostList {
-    pub(crate) list: ID3D12GraphicsCommandList,
-    /// The same list as `ID3D12GraphicsCommandList7`, for its `Barrier`
-    /// (`crate::barriers`): cast once when the list is made.
-    pub(crate) list7: ID3D12GraphicsCommandList7,
+    /// The D3D12 list, which knows whether anything but state was recorded
+    /// into it (`crate::rec`); as `ID3D12GraphicsCommandList7` for its
+    /// `Barrier` (`crate::barriers`) through [`crate::rec::Rec::list7`].
+    pub(crate) list: crate::rec::Rec,
     /// Work for submission time, in recorded order.
     deferred: Mutex<Deferred>,
     /// Copies the list holds (`Deferred::copies_held`), each at the place
@@ -2275,23 +2291,14 @@ fn record_twin_copy(
     // and from the buffer into the other texture, whole subresources both
     // times. In the depth texture the stencil plane's subresources follow
     // the depth plane's; the twin has the one plane.
-    let Some(host) = host() else { return };
-    // SAFETY: a live texture.
-    let of = unsafe { depth.GetDesc() };
-    let planes = u32::from(of.MipLevels) * u32::from(of.DepthOrArraySize);
-    let mut rows = vec![D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(); planes as usize];
-    // SAFETY: a plain query writing `planes` footprints.
-    unsafe {
-        host.device.GetCopyableFootprints(
-            &of,
-            planes,
-            planes,
-            0,
-            Some(rows.as_mut_ptr()),
-            None,
-            None,
-            None,
-        );
+    // The plane's footprints, found once when the twin was made
+    // ([`crate::resource::Twin::through_rows`]), not asked of the device at
+    // every copy. Ported 2026-12-07 from larp upstream 77e481062
+    // (gamingwithhomie/larp, GPL-3.0-or-later); the same copies.
+    let rows = &twin.through_rows;
+    let planes = rows.len() as u32;
+    if planes == 0 {
+        return;
     }
     let (first_from, first_to) = if colour { (planes, 0) } else { (0, planes) };
     let placed = |row: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT| D3D12_TEXTURE_COPY_LOCATION {
@@ -3044,6 +3051,9 @@ struct CardPlan {
     /// The copies whose card side was brought up to date, alive until the
     /// submission has run.
     _synced: Vec<std::sync::Arc<crate::shadow::Shadow>>,
+    /// The snapshot the send-up copied from (`LARP_SEND_BAR`), alive
+    /// until the submission has run.
+    _sent: Option<crate::cardsend::Sent>,
     /// The lists of ours the plan recorded (whether the compare, the
     /// list), given back by `Host::card_done`.
     lists: Vec<(bool, Prelude)>,
@@ -5995,10 +6005,9 @@ impl Host {
             let prelude = OnceLock::new();
             #[cfg(feature = "diagnostics")]
             crate::passes::watch(&list);
-            let list7 = list.cast::<ID3D12GraphicsCommandList7>()?;
+            let list = crate::rec::Rec::new(list)?;
             Ok(HostList {
                 list,
-                list7,
                 deferred: Mutex::default(),
                 held_lately: Default::default(),
                 scratch: Mutex::default(),
@@ -7321,6 +7330,8 @@ impl Host {
             self.behind_copies(crate::queues::GRAPHICS);
         }
         let mut used: Vec<(bool, Prelude)> = Vec::new();
+        // Each submission's own bytes (`LARP_SEND_BAR`), else none.
+        let sent = if dirty.is_empty() { None } else { crate::cardsend::take(self, &dirty) };
         if !dirty.is_empty() {
             let Some(sync) = work.sync.pop().or_else(|| self.own_pair()) else {
                 fail(format_args!("no host list to bring host copies in the card's memory up to date"));
@@ -7336,27 +7347,68 @@ impl Host {
                         list.Reset(allocator, None)
                     })?;
                     crate::cardzones::layer(list, true, "layer: card copies brought up to date");
-                    let copies = |shadow: &crate::shadow::Shadow, staging: &ID3D12Resource, ranges: &[(usize, usize)]| {
-                        for &(a, b) in ranges {
-                            list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
+                    // The ranges copied (those that go as pairs are not:
+                    // `LARP_SEND_PAIRS`, `crate::cardsend`).
+                    let copies = |i: usize, shadow: &crate::shadow::Shadow, staging: &ID3D12Resource, ranges: &[(usize, usize)]| {
+                        let mut copied = 0;
+                        for (j, &(a, b)) in ranges.iter().enumerate() {
+                            match &sent {
+                                Some(sent) => {
+                                    let Some(at) = sent.at(i, j) else {
+                                        continue;
+                                    };
+                                    list.CopyBufferRegion(&shadow.buffer, a as u64, sent.buffer(), at, (b - a) as u64);
+                                }
+                                None => list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64),
+                            }
                             crate::shadow::CARD_STATS[0].fetch_add((b - a) as u64, Ordering::Relaxed);
+                            copied += 1;
                         }
-                        crate::shadow::CARD_STATS[1].fetch_add(ranges.len() as u64, Ordering::Relaxed);
+                        crate::shadow::CARD_STATS[1].fetch_add(copied as u64, Ordering::Relaxed);
+                        copied
                     };
-                    // All copies first, then one barrier, then all passes.
+                    // All copies first, then the pairs' dispatches (each
+                    // buffer with pairs to be written by shaders: from where
+                    // its copies left it, else from the common state it
+                    // starts the list in, by promotion), then one barrier,
+                    // then all passes.
                     let mut barriers = Vec::new();
-                    for (shadow, ranges) in &dirty {
+                    let pairing = crate::cardsend::pairs_on();
+                    let mut to_pairs = Vec::new();
+                    // (Per copy, in order, with pairs on.)
+                    let mut with_pairs: Vec<Option<&ID3D12Resource>> = Vec::new();
+                    for (i, (shadow, ranges)) in dirty.iter().enumerate() {
                         let Some((staging, before, _)) = shadow.card_sides() else {
+                            if pairing {
+                                with_pairs.push(None);
+                            }
                             continue;
                         };
-                        copies(shadow, staging, ranges);
-                        if before.is_some() && !ranges.is_empty() {
-                            barriers.push(transition(
-                                &shadow.buffer,
-                                D3D12_RESOURCE_STATE_COPY_DEST,
-                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                            ));
+                        let copied = copies(i, shadow, staging, ranges);
+                        let mut state = (copied > 0).then_some(D3D12_RESOURCE_STATE_COPY_DEST);
+                        let paired = pairing && sent.as_ref().is_some_and(|s| s.pairs(i) > 0);
+                        if pairing {
+                            with_pairs.push(paired.then_some(&shadow.buffer));
                         }
+                        if paired {
+                            if let Some(was) = state {
+                                to_pairs.push(transition(&shadow.buffer, was, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+                            }
+                            state = Some(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                        }
+                        if before.is_some()
+                            && let Some(was) = state
+                        {
+                            barriers.push(transition(&shadow.buffer, was, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
+                        }
+                    }
+                    if let Some(sent) = &sent
+                        && with_pairs.iter().any(Option::is_some)
+                    {
+                        if !to_pairs.is_empty() {
+                            list.ResourceBarrier(&to_pairs);
+                        }
+                        sent.store_pairs(self, list, &with_pairs);
                     }
                     if !barriers.is_empty() {
                         list.ResourceBarrier(&barriers);
@@ -7452,6 +7504,7 @@ impl Host {
             ranges: Vec::new(),
             check: None,
             _synced: dirty.into_iter().map(|(shadow, _)| shadow).chain(held).collect(),
+            _sent: sent,
             lists: used,
             sent_as,
             inflight: false,
@@ -9105,7 +9158,11 @@ impl Host {
                 // Its title barriers run, in this order: the layouts they
                 // leave are the textures' from here.
                 list.layouts_submitted();
-                lists.push(list.list.cast().ok());
+                // Unless nothing but state was recorded into it
+                // (`LARP_SKIP_EMPTY_LISTS`, `crate::rec`).
+                if crate::rec::goes(&list.list) {
+                    lists.push(list.list.raw().cast().ok());
+                }
                 // Frame generation's colour without the interface: a copy this list recorded
                 // before the title's interface composite is the frame's (`crate::hudless`).
                 crate::hudless::submitted(list.take_hudless());
@@ -9847,8 +9904,11 @@ impl HostList {
                 self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back, 0);
             }
         }
+        // Whether it is left out of its submission (`crate::rec`), with
+        // everything recorded.
+        self.list.closing();
         // SAFETY: our list.
-        if let Err(e) = unsafe { self.list.Close() } {
+        if let Err(e) = unsafe { self.list.raw().Close() } {
             fail(format_args!(
                 "a host command list did not close ({e}): a command recorded into it was invalid"
             ));
@@ -9876,9 +9936,10 @@ impl HostList {
     /// with nothing recorded since: it is opened, and holds nothing of what
     /// it held before.
     pub(crate) fn open(&self) {
-        if let Err(e) = self.open_side(LEASE_LIST, &self.list) {
+        if let Err(e) = self.open_side(LEASE_LIST, self.list.raw()) {
             fail(format_args!("a host command list did not reset ({e})"));
         }
+        self.list.opened();
     }
 
     /// Once the list's last submission finished, with the list closed: what
@@ -12417,6 +12478,7 @@ impl Meter {
         }
         self.plots.frame();
         crate::overlay::perf::frame();
+        crate::overlay::record::frame();
         crate::cardzones::frame();
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {
@@ -12561,6 +12623,8 @@ impl Meter {
             // The layer's allocator makes no such changes: its own line.
             crate::pager::line(frames);
             crate::mips::line(frames);
+            crate::rec::line(frames);
+            crate::cardsend::line(frames);
             crate::slotfree::line(frames);
             #[cfg(feature = "diagnostics")]
             crate::shows::line();
@@ -12691,8 +12755,10 @@ impl Meter {
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} ms preparing: copies {copy_ms:.1} ms {copy_mb:.1} MB; {gpu:.1} ms \
                  on the GPU; {back_ms:.1} ms copying back {back_mb:.1} MB), {draws:.0} draws/frame; dropped per frame: \
-                 {dropped:.0} without a host pipeline ({making} being made), {indirect:.0} indirect executions",
+                 {dropped:.0} without a host pipeline ({making} being made, {left_out} left out so far), {indirect:.0} indirect executions",
                 making = crate::pipeline::making(),
+                // Pipelines left out on purpose (R2-V1, 2026-12-06).
+                left_out = crate::pipeline::left_out(),
             );
             crate::cardzones::report();
             if let Some(report) = ON_EVERY_REPORT.get() {
@@ -12943,6 +13009,11 @@ impl Host {
                 if crate::overlay::shown() { crate::overlay::record(self, list, &back, format, width, height) } else { None };
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
+            // The pop watch (`LARP_POP_WATCH`, the master plan's S4.1,
+            // 2026-12-06): the presented frame read back as Mudskipper's
+            // watch reads it, the title's picture without the panels.
+            #[cfg(feature = "diagnostics")]
+            let watched = crate::popwatch::take(&self.device, list, texture);
             // Diagnostics: rows for the pass recorder's flash detector.
             #[cfg(feature = "diagnostics")]
             let rows = crate::passrec::rows(list, texture, frame);
@@ -12963,6 +13034,10 @@ impl Host {
             };
             #[cfg(feature = "diagnostics")]
             crate::passrec::rows_sent(rows, flown);
+            #[cfg(feature = "diagnostics")]
+            if let Some(taken) = watched {
+                crate::popwatch::sent(taken, flown, frame);
+            }
             if let Some(panel) = overlay {
                 // Until the list that copies from it has run.
                 retire(panel);
@@ -13309,6 +13384,11 @@ impl Host {
     /// the card's own memory and then for the PC's memory shared with the
     /// card, the budget, the use, what could still be reserved and what
     /// is reserved (the layer reserves none).
+    /// The adapter the device was made on, if known (the specs, F5).
+    pub(crate) fn adapter(&self) -> Option<&IDXGIAdapter3> {
+        self.adapter.as_ref()
+    }
+
     pub(crate) fn video_memory_groups(&self) -> Option<[[u64; 4]; 2]> {
         let adapter = self.adapter.as_ref()?;
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
@@ -13930,8 +14010,22 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
     }
     if message == WM_SYSKEYDOWN && lparam & REPEAT == 0 {
         switch_borderless(HWND(hwnd));
+        // Kept for the next start (2026-12-07, plan UI-9, as Mudskipper's
+        // Alt+Enter keeps MUD_BORDERLESS): larp-hle's menu file.
+        if let Some(keep) = ON_ALT_ENTER.get() {
+            keep(WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some());
+        }
     }
     true
+}
+
+/// Told the window's mode (true: borderless) after Alt+Enter switches it.
+static ON_ALT_ENTER: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+/// Sets what is told the window's mode after Alt+Enter (2026-12-07, plan
+/// UI-9): larp-hle keeps it as the menu's display mode for the next start.
+pub fn on_alt_enter(keep: fn(bool)) {
+    let _ = ON_ALT_ENTER.set(keep);
 }
 
 /// How a window was before [`switch_borderless`] made it cover its monitor.

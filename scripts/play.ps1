@@ -222,6 +222,10 @@ $settings = @{
     # templates (tables made slot by slot, as before them) showed none of it. Not shown to be the cause: runs
     # with them showed none either. Costs the translating threads time. -More @{MUD_TABLE_TEMPLATES='1'}: on.
     MUD_TABLE_TEMPLATES = '0'
+    # Faster shader math and streamed textures kept decoded across runs, on every PC as in Mudskipper(1)
+    # (out from the 2026-12-06 evening merge, back by the user's word, 2026-12-07: keep the previous build's switch settings).
+    MUD_LEGACY_MUL = 'data'
+    MUD_DSTORAGE_STORE = '1'
     # The title's own 30 fps cap, for steady pacing while the frame takes more than 33 ms at times.
     # -More @{MUD_FRAME_INTERVAL_MS='0'} uncaps it, '16.667' for 60 (also live in the menu).
     MUD_FRAME_INTERVAL_MS = '33.333'
@@ -255,7 +259,7 @@ if ($Fast -or $Cbv) {
     # The upload queue off (2026-11-30, RX 7900 XTX: the drawing queue stood 6-12 ms a frame at its wait).
     $settings.MUD_CARD_BUFFERS_MIN_MB = '1'; $settings.MUD_UP_QUEUE = '0'
     $settings.MUD_JOIN_BARRIERS = '1'; $settings.MUD_WIDE_SPIN = '200'
-    $settings.MUD_THIN_THREADS = '16'; $settings.MUD_PLACED_ORDER = '1'
+    $settings.MUD_THIN_THREADS = 'auto'; $settings.MUD_PLACED_ORDER = '1'
     $settings.MUD_GPU_ONLY = '1'; $settings.MUD_ASYNC_ALIAS = '1'
     $settings.MUD_PIPELINE_WAIT_MS = '50'; $settings.MUD_PIPELINE_BOOK = '1'
     $settings.MUD_DSTORAGE_PRIORITY = 'below'; $settings.MUD_PICKED_WRITES = '2'
@@ -275,6 +279,11 @@ if ($Fast -or $Cbv) {
     # Barriers joined (were -GpuOpt's; 2026-11-30 on an RX 7900 XTX with -SlowCores: about 30 fps
     # before, 30-40 with them).
     $settings.MUD_JOIN_BARRIERS_MORE = '1'; $settings.MUD_JOIN_CLAMP_BARRIERS = '1'
+    # Mudskipper(1)'s four in -Fast again, and MUD_THIN_THREADS=auto above (out from the 2026-12-06 evening
+    # merge, plan rule 1; back by the user's word, 2026-12-07: keep the previous build's switch settings). Measured on an RX 7900 XTX: docs\intake\mudskipper-zip.md.
+    $settings.MUD_TABLE_FILL = '1'; $settings.MUD_READBACK_EVENTS = '1'
+    $settings.MUD_FILL_CLOSE = '1'
+    $settings.MUD_RECORD_THREADS = 'auto'
     $settings.MUD_TARGET_BARRIERS = '1'
     # Mesh shaders given the game's own counts (2026-11-30, RX 7900 XTX, FSR Balanced: 29 fps and a 36 ms 90th
     # percentile, steady, against 26 fps and 52 ms without). -More @{MUD_MESH_REAL_COUNTS='0'}: the maxima.
@@ -298,13 +307,14 @@ if ($GpuOpt) {
     $settings.Remove('MUD_CARD_BUFFERS_MIN_MB')
     # At most 256 KiB: a 24 GB card's 64 KiB default stays.
     $settings.MUD_CARD_BUFFERS_MIN_KB_AT_MOST = '256'
-    $settings.MUD_LEGACY_MUL = 'data'
 }
 # The game's threads on the E-cores of a processor with two kinds (its main, render and
 # submission threads as it named them): the P-cores for the submitting thread and its helpers.
-# Never on an AMD processor (as the launcher; mudskipper.exe refuses it there too).
+# Never on an AMD processor (as the launcher; mudskipper.exe refuses it there too), unless
+# MUD_AMD_HYBRID_CORES=1: then mudskipper.exe uses them on an AMD processor with two kinds of
+# cores (Zen 4c/5c laptop parts) and still leaves them off on one of one kind.
 $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($cpu -and $cpu.Manufacturer -eq 'AuthenticAMD') {
+if ($cpu -and $cpu.Manufacturer -eq 'AuthenticAMD' -and $env:MUD_AMD_HYBRID_CORES -ne '1') {
     if ($SlowCores) { Write-Host "AMD processor ($($cpu.Name.Trim())): the game's threads stay off the E-cores." }
     $SlowCores = $false
 }

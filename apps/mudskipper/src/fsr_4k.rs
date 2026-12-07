@@ -70,7 +70,8 @@ impl FsrPreset {
             Self::Quality => 2.0 / 3.0,
             Self::Balanced => 1.0 / 1.7,
             Self::Performance => 0.5,
-            Self::UltraQuality => 0.75,
+            // 0.77 with MUD_UPSCALER_RATIOS=1 (2026-12-07, plan UI-D6).
+            Self::UltraQuality => mudskipper_hle::upscale_live::ultra_quality_scale(),
         }
     }
 
@@ -181,6 +182,12 @@ mod tests {
         let s = FsrPreset::UltraQuality.render_scale();
         assert_eq!([2560.0f32, 1440.0].map(|x| (x * s) as u32), [1920, 1080]);
         assert_eq!(FsrPreset::UltraQuality.mode(), FsrPreset::Quality.mode());
+        // A profile asked while the title runs (MUD_LIVE_UPSCALER) has the
+        // start's scale.
+        for p in [FsrPreset::Quality, FsrPreset::Balanced, FsrPreset::Performance, FsrPreset::UltraQuality] {
+            assert_eq!(mudskipper_hle::upscale_live::scale_of(p.name()), Some(p.render_scale()));
+        }
+        assert_eq!(mudskipper_hle::upscale_live::scale_of("off"), None);
     }
 
     /// The output size's places (`MUD_OUTPUT`, applied with FSR too)

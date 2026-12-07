@@ -1,11 +1,11 @@
 //! The title's quality levels the console build fixes (`MUD_TITLE_QUALITY`,
-//! off without it): values of its settings that `settings.xml` cannot hold,
+//! off without it): values of its settings that the settings file cannot hold,
 //! put in place at load.
 //!
 //! What the title does (the title's executable 1.0.2.1, image offsets;
 //! docs/title-patch-candidates.md, second pass, C):
 //!
-//! - Its settings are one object, `rage__fwSystemSettingsCollection`: graphics
+//! - Its settings are one object, the settings collection: graphics
 //!   at +0x10, advancedGraphics at +0x90, video at +0x1d8. The live one is
 //!   +0xc98 of the settings manager (`[+0xaad3ce0]` +8), and every reader asks
 //!   for it through `GetCurrentSettings`, a thunk at +0x504c1b0 (`jmp
@@ -13,7 +13,7 @@
 //! - Most of its graphics quality levels are enums (`directionalShadowQuality`,
 //!   `localShadowQuality`, `volumetricsQuality`, ...; names recovered from
 //!   their joaat hashes). The build has no names for enum values, so its
-//!   parser leaves them out of `settings.xml`: unlike `lodScale` or
+//!   parser leaves them out of the settings file: unlike `lodScale` or
 //!   `waterReflectionResX`, editing the file cannot change them.
 //! - When the settings are set (+0x1d70c40), the new values are copied into
 //!   the live object and +0x22434a0 applies it: it copies members into the
@@ -31,8 +31,13 @@
 //! push rbx ; sub rsp, 38h`) become a jump to code of ours that stores them
 //! into the object being applied (`rcx`), runs those instructions and jumps
 //! back. So whatever reads the settings, before or after an apply, sees the
-//! same levels. Only enum members are offered (32-bit stores): they are never
-//! written back to `settings.xml`, so nothing of this outlives the run.
+//! same levels. Only enum members were offered at first (32-bit stores): they
+//! are never written back to the settings file, so nothing of this outlives the
+//! run. Since 2026-12-07 (plan UI-6) the shared field table's floats and
+//! on/off bytes (one-byte stores) are offered too, as larp offers them: the
+//! title may save those with its own settings, as it saves its menu's.
+//! (The title's own file and class names were taken out of these notes on
+//! 2026-12-07: the repo names none of the title's files.)
 //!
 //! The stores take the levels from a table of ours beside that code, one
 //! word a level ([`set_held`]): the overlay's menu changes a level held so
@@ -42,44 +47,16 @@
 //! Both sites' bytes, and the getter's first bytes, are compared before
 //! anything is written; another build of the title is left alone and said so.
 
-/// A level that can be set: its name in the title's settings, its offset in
-/// the settings object, and the highest value it takes.
-pub struct Knob {
-    pub name: &'static str,
-    pub offset: usize,
-    pub max: u32,
-}
+/// A field that can be set: its name in the title's settings, its offset in
+/// the settings object, its kind, the highest number it takes and the values
+/// offered. The shared field table of both engines since 2026-12-07 (plan
+/// UI-6: on/off bytes and floats besides the levels, larp's 63 fields added
+/// to the 26 levels; larp's block holds them 0x450 further on).
+pub use mudskipper_menu::fields::Field as Knob;
 
-/// The enum members of the settings object (graphics, then advancedGraphics),
-/// at their offsets from the object (the title's executable 1.0.2.1).
-pub const KNOBS: &[Knob] = &[
-    Knob { name: "ambientLightingQuality", offset: 0x44, max: 7 },
-    Knob { name: "directionalShadowQuality", offset: 0x50, max: 3 },
-    Knob { name: "globalIlluminationQuality", offset: 0x58, max: 7 },
-    Knob { name: "hairQuality", offset: 0x60, max: 7 },
-    Knob { name: "lightingQuality", offset: 0x64, max: 7 },
-    Knob { name: "localShadowQuality", offset: 0x68, max: 3 },
-    Knob { name: "mirrorQuality", offset: 0x6c, max: 7 },
-    Knob { name: "particleQuality", offset: 0x70, max: 7 },
-    Knob { name: "reflectionQuality", offset: 0x74, max: 7 },
-    Knob { name: "tessellation", offset: 0x80, max: 7 },
-    Knob { name: "textureQuality", offset: 0x84, max: 7 },
-    Knob { name: "volumetricsQuality", offset: 0x88, max: 7 },
-    Knob { name: "waterQuality", offset: 0x8c, max: 7 },
-    Knob { name: "decalQuality", offset: 0xb0, max: 7 },
-    Knob { name: "particleLightingQuality", offset: 0x128, max: 7 },
-    Knob { name: "scatteringVolumeQuality", offset: 0x148, max: 7 },
-    Knob { name: "terrainQuality", offset: 0x16c, max: 7 },
-    Knob { name: "terrainShadowQuality", offset: 0x170, max: 7 },
-    Knob { name: "treeQuality", offset: 0x178, max: 7 },
-    Knob { name: "imposterQuality", offset: 0x180, max: 7 },
-    Knob { name: "volumetricsLightingQuality", offset: 0x190, max: 7 },
-    Knob { name: "waterLightingQuality", offset: 0x19c, max: 7 },
-    Knob { name: "waterReflectionQuality", offset: 0x1ac, max: 7 },
-    Knob { name: "waterRefractionQuality", offset: 0x1b0, max: 7 },
-    Knob { name: "waterSimulationQuality", offset: 0x1b4, max: 7 },
-    Knob { name: "waterTessellationQuality", offset: 0x1bc, max: 7 },
-];
+/// Every field of the settings object (graphics, advancedGraphics and the
+/// rest), by offset (the title's executable 1.0.2.1).
+pub const KNOBS: &[Knob] = mudskipper_menu::fields::FIELDS;
 
 /// A store: the member's offset in the settings object and its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,10 +75,16 @@ pub fn parse(spec: &str) -> Result<Vec<Store>, String> {
             .iter()
             .find(|k| k.name.eq_ignore_ascii_case(name.trim()))
             .ok_or_else(|| format!("{}: not one of the levels offered", name.trim()))?;
-        let value: u32 = value.trim().parse().map_err(|_| format!("{item}: the value is not a number"))?;
-        if value > knob.max {
-            return Err(format!("{item}: at most {}", knob.max));
-        }
+        // A level's number as before; a float, an on/off or a choice's text
+        // by the field's kind since 2026-12-07 (plan UI-6).
+        let Some(value) = knob.parse(value) else {
+            return Err(match knob.kind {
+                mudskipper_menu::fields::Kind::F32 => format!("{item}: not a number in its range"),
+                mudskipper_menu::fields::Kind::Bool => format!("{item}: 0 or 1 (off or on)"),
+                _ if value.trim().parse::<u32>().is_err() => format!("{item}: the value is not a number"),
+                _ => format!("{item}: at most {}", knob.max),
+            });
+        };
         stores.retain(|s| s.offset != knob.offset);
         stores.push(Store { offset: knob.offset, value });
     }
@@ -174,6 +157,8 @@ fn rel(end: usize, to: usize) -> Option<[u8; 4]> {
 /// For each store, its level from word `i` of the table at `table` into
 /// `[base + offset]`: `mov r11, table`, then `mov r10d, [r11 + 4i] ;
 /// mov [base + offset], r10d` (`modrm` 0x90 for `rax`, 0x91 for `rcx`).
+/// An on/off field is one byte: `mov [base + offset], r10b` (0x88 for 0x89,
+/// as long; 2026-12-07, plan UI-6), so its neighbours are left as they are.
 /// r10 and r11 are the scratch registers of the calling convention, which
 /// no call keeps and no argument is in.
 fn stores_code(modrm: u8, table: usize, stores: &[Store]) -> Option<Vec<u8>> {
@@ -183,7 +168,8 @@ fn stores_code(modrm: u8, table: usize, stores: &[Store]) -> Option<Vec<u8>> {
     for (i, s) in stores.iter().enumerate() {
         code.extend([0x45, 0x8b, 0x93]);
         code.extend(u32::try_from(4 * i).ok()?.to_le_bytes());
-        code.extend([0x44, 0x89, modrm]);
+        let byte = KNOBS.iter().any(|k| k.offset == s.offset && k.width() == 1);
+        code.extend([0x44, if byte { 0x88 } else { 0x89 }, modrm]);
         code.extend(u32::try_from(s.offset).ok()?.to_le_bytes());
     }
     Some(code)
@@ -328,7 +314,7 @@ pub fn set_held(name: &str, value: u32) -> bool {
 /// [`set_held`] for the table at `table` whose words are the members at
 /// `offsets`.
 fn hold(table: usize, offsets: &[usize], name: &str, value: u32) -> bool {
-    let Some(knob) = KNOBS.iter().find(|k| k.name.eq_ignore_ascii_case(name)).filter(|k| value <= k.max) else {
+    let Some(knob) = KNOBS.iter().find(|k| k.name.eq_ignore_ascii_case(name)).filter(|k| k.accepts(value)) else {
         return false;
     };
     let Some(i) = offsets.iter().position(|&o| o == knob.offset) else {
@@ -382,7 +368,10 @@ mod tests {
         assert_eq!(parse("volumetricsQuality=2;volumetricsQuality=1").unwrap(), vec![Store { offset: 0x88, value: 1 }]);
         assert!(parse("directionalShadowQuality=4").is_err());
         assert!(parse("shadows=1").is_err());
-        assert!(parse("lodScale=1").is_err(), "not an enum: settings.xml holds it");
+        // A float since 2026-12-07 (plan UI-6), as larp offers it.
+        assert_eq!(parse("lodScale=1.5").unwrap(), vec![Store { offset: 0xd4, value: 1.5f32.to_bits() }]);
+        assert!(parse("lodScale=9").is_err());
+        assert_eq!(parse("vrsEnabled=on").unwrap(), vec![Store { offset: 0x1c9, value: 1 }]);
         assert!(parse("").is_err());
         assert!(parse("taa").is_err());
     }
@@ -390,8 +379,9 @@ mod tests {
     #[test]
     fn knobs_are_distinct_and_inside_the_object() {
         for (i, a) in KNOBS.iter().enumerate() {
-            // The collection is 0x2a8 bytes; enums are 4-byte aligned.
-            assert!(a.offset < 0x2a8 && a.offset.is_multiple_of(4), "{}", a.name);
+            // The collection is 0x2a8 bytes; 4-byte fields are 4-byte
+            // aligned (on/off bytes need not be; 2026-12-07, plan UI-6).
+            assert!(a.offset + a.width() <= 0x2a8 && a.offset.is_multiple_of(a.width()), "{}", a.name);
             assert!(KNOBS[i + 1..].iter().all(|b| b.offset != a.offset && b.name != a.name), "{}", a.name);
         }
     }

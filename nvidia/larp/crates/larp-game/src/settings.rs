@@ -52,9 +52,17 @@ pub enum Target {
     /// Opt-in NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR /
     /// expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable: 0 off, 1 on.
     NvapiCvv,
+    /// HDR10 where the display is in HDR mode (`larp_gpu::hdr`): 0 off, 1
+    /// on (the default).
+    Hdr,
     /// The title's first-person view (`larp_hle::firstperson`): 0 off,
     /// 1 on.
     FirstPerson,
+    /// A graphics preset (`larp_hle::settings`, [`GRAPHICS_PRESETS`]): it
+    /// sets the quality levels it names, and puts the others it covers
+    /// back to the title's own; 0 low, 1 medium, 2 the console's own, 3
+    /// high.
+    GraphicsPreset,
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -80,8 +88,10 @@ impl Target {
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::NvapiCvv => Some("off"),
+            Target::Hdr => Some("on where the display is in HDR mode"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
+            Target::GraphicsPreset => Some("console"),
         }
     }
 
@@ -99,11 +109,44 @@ impl Target {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::NvapiCvv
+            | Target::Hdr
             | Target::FirstPerson
+            | Target::GraphicsPreset
             | Target::Language => false,
         }
     }
 }
+
+/// The quality levels the preset `graphics_preset` covers, by option key
+/// (the untested fields of [`SETTINGS`], each a choice of `QUALITY`).
+/// Mudskipper's launcher presets (`apps/mudskipper` `launcher/choices.rs`,
+/// `MUD_TITLE_QUALITY`) on larp's block: its offsets there are larp's less
+/// 0x450. Its hair and particle-lighting levels have no option here and
+/// are left out.
+pub const PRESET_KEYS: [&str; 10] = [
+    "directional_shadow_quality",
+    "local_shadow_quality",
+    "mirror_quality",
+    "tessellation",
+    "texture_quality",
+    "volumetrics_quality",
+    "water_quality",
+    "decal_quality",
+    "water_lighting_quality",
+    "water_simulation_quality",
+];
+
+/// Each preset's levels, in the order of [`PRESET_KEYS`]: `None` the
+/// title's own (the console's). Low: everything at 0 but the sun's
+/// shadows at 1 (its levels go 1536, 1280, 2048, 4096 a cascade: 1 is the
+/// smallest); medium: 1; console: the title's own; high: 3 where the
+/// console has 2, volumetrics and water as the console has them.
+pub const GRAPHICS_PRESETS: [[Option<u32>; 10]; 4] = [
+    [Some(1), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0)],
+    [Some(1), Some(1), Some(1), Some(1), Some(1), Some(1), Some(1), Some(1), Some(1), Some(1)],
+    [None; 10],
+    [Some(3), Some(3), Some(3), Some(3), Some(3), None, None, Some(3), Some(3), Some(3)],
+];
 
 /// A size as one number, a [`Choice`]'s value for [`Target::OutputSize`]:
 /// width x 65536 + height. Both sides are below 65536, so the number is
@@ -256,14 +299,21 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
-        about: "Frames a second the title aims for: the frame interval it asks for and the least step of its game clock. None (1000) is no cap: the layer's frame clock takes it (`larp_gpu::frame::ask_rate`). This project's larp always runs with none; LARP_FRAME_RATE alone sets a cap.",
+        about: "Frames a second the title aims for: the frame interval it asks for and the least step of its game clock. Above 60 and uncapped, larp's frame clock follows the cap too (`larp_gpu::frame::cap`).",
         // video.frameRateLimit: frame_settings_apply_display_q makes the
         // target interval and the game timer's least step from it at
-        // every apply. 1000: Darner's "no cap" (the title's frame time, own
-        // limiter and least step follow this field; the interval it asks of
-        // the display stops at a sixtieth, so the layer's clock takes it).
+        // every apply; 0 (as 1000 or more) is the title's own "no limit"
+        // (a frame time of 1 ms).
         target: field(0x660, Kind::U32),
-        choices: &[c("30", 30.0), c("40", 40.0), c("60", 60.0), c("none", 1000.0)],
+        choices: &[
+            c("30", 30.0),
+            c("40", 40.0),
+            c("60", 60.0),
+            c("90", 90.0),
+            c("120", 120.0),
+            c("144", 144.0),
+            c("uncapped", 0.0),
+        ],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },
@@ -391,6 +441,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_CVV"),
     },
     Setting {
+        key: "hdr",
+        page: Page::Picture,
+        label: "HDR",
+        about: "On a display in HDR mode (Windows Settings, Display, Use HDR) the game renders and shows HDR10: brighter highlights and deeper colour. On by default there; off shows SDR. A display not in HDR mode always gets SDR. Takes effect on next start.",
+        target: Target::Hdr,
+        choices: SWITCH,
+        when: When::Start("the game picks HDR or SDR once as it starts"),
+        env: Some("LARP_HDR"),
+    },
+    Setting {
         key: "first_person",
         page: Page::Picture,
         label: "First-person view",
@@ -399,6 +459,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("LARP_FIRST_PERSON"),
+    },
+    Setting {
+        key: "graphics_preset",
+        page: Page::Picture,
+        label: "Graphics preset",
+        about: "The game's quality levels at once, as Mudskipper's launcher sets them: Low and Medium lighter for the card, Console the game's own, High heavier. Each level stays changeable on its own after. Game build 1.0.2.1 only.",
+        target: Target::GraphicsPreset,
+        choices: &[c("low", 0.0), c("medium", 1.0), c("console", 2.0), c("high", 3.0)],
+        when: When::Now,
+        env: Some("LARP_GRAPHICS_PRESET"),
     },
     Setting {
         key: "scaling_mode",
@@ -497,10 +567,18 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Reset,
         env: None,
     },
-    untested("desired_fps", "Desired frame rate", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
+    // This row, the preset's and the second sharpening's write fields no
+    // reader was found for: named so (they were "Desired frame rate",
+    // "Graphics quality preset", "Sharpening strength (adv.)"; master plan
+    // UI-0, 2026-12-07).
+    // From Mudskipper's levels (the shared field table, 2026-12-07, plan UI-6).
+    untested("ambient_lighting_quality", "Ambient lighting quality", "Quality of the sky's and bounced light over the world.", 0x494, Kind::I32, QUALITY, When::Now),
+    untested("desired_fps", "Title frame-rate field (unused)", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
     untested("directional_shadow_quality", "Sun shadow quality", "Quality of the sun's shadows.", 0x4a0, Kind::I32, QUALITY, When::Reset),
     untested("global_illumination_quality", "Global illumination quality", "Quality of the global illumination.", 0x4a8, Kind::I32, QUALITY, When::Reset),
-    untested("graphics_quality_preset", "Graphics quality preset", "The title's graphics preset number; no reader of it was found.", 0x4ac, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
+    untested("graphics_quality_preset", "Title preset field (unused)", "The title's graphics preset number; no reader of it was found.", 0x4ac, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
+    // From Mudskipper's levels (the shared field table, 2026-12-07, plan UI-6).
+    untested("hair_quality", "Hair quality", "Quality of hair.", 0x4b0, Kind::I32, QUALITY, When::Now),
     untested("lighting_quality", "Lighting quality", "Quality of the lighting.", 0x4b4, Kind::I32, QUALITY, When::Now),
     untested("local_shadow_quality", "Local shadow quality", "Quality of the shadows of local lights.", 0x4b8, Kind::I32, QUALITY, When::Reset),
     untested("mirror_quality", "Mirror quality", "Quality of mirror reflections.", 0x4bc, Kind::I32, QUALITY, When::Reset),
@@ -541,6 +619,8 @@ pub const SETTINGS: &[Setting] = &[
     untested("max_tex_upgrades_per_frame", "Texture upgrades a frame", "Texture detail upgrades the streamer makes a frame at most.", 0x560, Kind::I32, &[c("1", 1.0), c("2", 2.0), c("5", 5.0), c("10", 10.0), c("20", 20.0), c("40", 40.0)], When::Now),
     untested("texture_streaming_quality", "Texture streaming quality", "Quality of texture streaming.", 0x564, Kind::I32, QUALITY, When::Now),
     untested("lens_flares_screen_res_div_exponent", "Lens flare resolution shift", "Resolution of lens flares, as a power-of-two division of the screen.", 0x568, Kind::I32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)], When::Now),
+    // From Mudskipper's levels (the shared field table, 2026-12-07, plan UI-6).
+    untested("particle_lighting_quality", "Particle lighting quality", "Quality of the lighting of particles.", 0x578, Kind::I32, QUALITY, When::Now),
     untested("ped_max_texture_quality", "People texture limit", "Highest texture quality of people.", 0x57c, Kind::I32, QUALITY, When::Now),
     untested("ped_prop_max_texture_quality", "People props texture limit", "Highest texture quality of people's props.", 0x580, Kind::I32, QUALITY, When::Now),
     untested("pom_quality", "Parallax occlusion quality", "Quality of parallax occlusion mapping.", 0x584, Kind::I32, QUALITY, When::Now),
@@ -548,14 +628,19 @@ pub const SETTINGS: &[Setting] = &[
     untested("rt_local_shadows", "Ray-traced local shadows", "Ray-traced shadows of local lights.", 0x58c, Kind::I32, QUALITY, When::Now),
     untested("rt_lod_light_shadows", "Ray-traced distant lights", "Ray-traced shadows of distant lights.", 0x590, Kind::Bool, SWITCH, When::Now),
     untested("rt_dynamic_shadows", "Ray-traced moving shadows", "Ray-traced shadows of moving objects.", 0x591, Kind::Bool, SWITCH, When::Now),
+    // From Mudskipper's levels (the shared field table, 2026-12-07, plan UI-6).
+    untested("scattering_volume_quality", "Scattering volume quality", "Quality of the volumes light scatters in.", 0x598, Kind::I32, QUALITY, When::Now),
     untested("shadow_alpha_shadow_quality", "See-through shadow quality", "Quality of shadows of see-through surfaces.", 0x59c, Kind::I32, QUALITY, When::Now),
     untested("shadow_alpha_tinted_shadows", "Tinted see-through shadows", "Tinted shadows of see-through surfaces.", 0x5a0, Kind::Bool, SWITCH, When::Now),
     untested("shadow_grass_shadows", "Grass shadows", "Quality of grass shadows.", 0x5a4, Kind::I32, QUALITY, When::Now),
     untested("shadow_long_shadows", "Long shadows", "Long shadows.", 0x5a8, Kind::Bool, SWITCH, When::Now),
     untested("shadow_particle_shadows", "Particle shadows", "Shadows of particles.", 0x5a9, Kind::Bool, SWITCH, When::Now),
     untested("shadow_soft_shadows", "Soft shadows", "Soft shadows.", 0x5ac, Kind::I32, QUALITY, When::Reset),
-    untested("sharpen_intensity", "Sharpening strength (adv.)", "A second sharpening strength, of the advanced part; no reader of it was found.", 0x5b4, Kind::F32, &[c("0", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2", 2.0)], When::Now),
+    untested("sharpen_intensity", "Title sharpening field (unused)", "A second sharpening strength, of the advanced part; no reader of it was found.", 0x5b4, Kind::F32, &[c("0", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2", 2.0)], When::Now),
     untested("ssro_sample_count", "Screen-space samples", "Samples of the screen-space reflection and occlusion.", 0x5b8, Kind::I32, &[c("1", 1.0), c("2", 2.0), c("4", 4.0), c("8", 8.0)], When::Now),
+    // From Mudskipper's levels (the shared field table, 2026-12-07, plan UI-6).
+    untested("terrain_quality", "Terrain quality", "Quality of the terrain.", 0x5bc, Kind::I32, QUALITY, When::Now),
+    untested("terrain_shadow_quality", "Terrain shadow quality", "Quality of the terrain's shadows.", 0x5c0, Kind::I32, QUALITY, When::Now),
     untested("transfer_queues_enabled", "Transfer queues", "Lets the title use its transfer queues.", 0x5c4, Kind::Bool, SWITCH, When::Now),
     untested("tree_quality", "Tree quality", "Quality of trees.", 0x5c8, Kind::I32, QUALITY, When::Now),
     untested("tree_tessellation_enabled", "Tree tessellation", "Tessellation of trees.", 0x5cc, Kind::Bool, SWITCH, When::Now),
@@ -569,6 +654,9 @@ pub const SETTINGS: &[Setting] = &[
     untested("water_reflection_res_x", "Water reflection width", "Width of the water reflection.", 0x5f0, Kind::I32, &[c("256", 256.0), c("512", 512.0), c("1024", 1024.0), c("2048", 2048.0)], When::Now),
     untested("water_reflection_res_y", "Water reflection height", "Height of the water reflection.", 0x5f4, Kind::I32, &[c("128", 128.0), c("256", 256.0), c("512", 512.0), c("1024", 1024.0)], When::Now),
     untested("water_reflection_ssr", "Water screen-space reflection", "Screen-space reflections on water.", 0x5f8, Kind::Bool, SWITCH, When::Now),
+    // From Mudskipper's levels (the shared field table, 2026-12-07, plan UI-6).
+    untested("water_reflection_quality", "Water reflection quality", "Quality of reflections on water.", 0x5fc, Kind::I32, QUALITY, When::Now),
+    untested("water_refraction_quality", "Water refraction quality", "Quality of what is seen through water.", 0x600, Kind::I32, QUALITY, When::Now),
     untested("water_simulation_quality", "Water simulation quality", "Quality of the water simulation.", 0x604, Kind::I32, QUALITY, When::Reset),
     untested("water_surface_wave_sim_quality", "Water wave simulation", "Quality of the water surface wave simulation.", 0x608, Kind::I32, QUALITY, When::Now),
     untested("water_tessellation_quality", "Water tessellation", "Tessellation of water.", 0x60c, Kind::I32, QUALITY, When::Now),
@@ -579,3 +667,49 @@ pub const SETTINGS: &[Setting] = &[
     untested("timecycle_quality", "Time-of-day quality", "Quality of the time-of-day effects.", 0x61c, Kind::I32, QUALITY, When::Now),
     untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every level a preset sets is a quality field of the table, at
+    /// Mudskipper's offset of the same member plus 0x450, and one of its
+    /// choices.
+    #[test]
+    fn the_presets_name_quality_fields_at_mudskippers_offsets() {
+        const MUDSKIPPER: [usize; 10] = [0x50, 0x68, 0x6c, 0x80, 0x84, 0x88, 0x8c, 0xb0, 0x19c, 0x1b4];
+        for (key, mud) in PRESET_KEYS.iter().zip(MUDSKIPPER) {
+            let s = SETTINGS.iter().find(|s| s.key == *key).unwrap_or_else(|| panic!("{key}"));
+            assert_eq!(s.target, field(mud + 0x450, Kind::I32), "{key}");
+            assert_eq!(s.choices, QUALITY, "{key}");
+        }
+        for preset in GRAPHICS_PRESETS {
+            assert!(preset.iter().flatten().all(|l| QUALITY.iter().any(|c| c.value == f64::from(*l))));
+        }
+        let p = SETTINGS.iter().find(|s| s.key == "graphics_preset").unwrap();
+        assert_eq!(p.choices.len(), GRAPHICS_PRESETS.len());
+    }
+
+    /// The shared field table (`mudskipper_menu::fields`, plan UI-6,
+    /// 2026-12-07): each of its fields is a row here at its offset plus
+    /// 0x450, of its kind and with its values, and each field row here is
+    /// one of it.
+    #[test]
+    fn the_fields_are_the_shared_table() {
+        use mudskipper_menu::fields::{self, FIELDS, LARP_BLOCK};
+        let kind = |k: fields::Kind| match k {
+            fields::Kind::Bool => Kind::Bool,
+            fields::Kind::U32 => Kind::U32,
+            fields::Kind::I32 => Kind::I32,
+            fields::Kind::F32 => Kind::F32,
+        };
+        for f in FIELDS {
+            let s = SETTINGS.iter().find(|s| s.key == f.key).unwrap_or_else(|| panic!("{}", f.key));
+            assert_eq!(s.target, field(f.offset + LARP_BLOCK, kind(f.kind)), "{}", f.key);
+            let ours: Vec<(&str, f64)> = s.choices.iter().map(|c| (c.text, c.value)).collect();
+            assert_eq!(ours, f.choices, "{}", f.key);
+        }
+        let untested = SETTINGS.iter().filter(|s| s.page == Page::Untested).count();
+        assert_eq!(untested, FIELDS.len());
+    }
+}

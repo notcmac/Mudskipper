@@ -232,6 +232,55 @@ fn walk_pipelines(dir: &Path, mut f: impl FnMut(usize, &[u8])) -> u64 {
     at as u64
 }
 
+/// For tests: for each program `wanted` names (the first 16 hex digits of
+/// its container's BLAKE3, and its stage) that a pipeline known in `dir`
+/// has, the first such pipeline: its shaders, each made by `shader` from its
+/// stage and container, and its graphics state (`None`: compute).
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) fn using(
+    dir: &Path,
+    wanted: &[(String, &'static str)],
+    shader: impl Fn(&'static str, &[u8]) -> Arc<Shader>,
+) -> Vec<((String, &'static str), Vec<Arc<Shader>>, Option<Box<GraphicsState>>)> {
+    use std::os::windows::fs::FileExt;
+    let name = |hash: &[u8; 32]| blake3::Hash::from(*hash).to_hex()[..16].to_owned();
+    let mut places = HashMap::new();
+    walk_shaders(dir, |_, hash, at, len| {
+        let _ = places.insert(hash, (at, len));
+    });
+    let Ok(file) = std::fs::File::open(dir.join(SHADERS)) else { return Vec::new() };
+    let mut chosen: Vec<((String, &'static str), Vec<u8>)> = Vec::new();
+    walk_pipelines(dir, |_, entry| {
+        let Some((&count, mut rest)) = entry.get(16..).and_then(<[u8]>::split_first) else { return };
+        for _ in 0..count {
+            let Some((head, after)) = rest.split_first_chunk::<33>() else { return };
+            rest = after;
+            let Some(&stage) = STAGES.get(usize::from(head[0])) else { return };
+            let key = (name(head[1..].try_into().expect("32 bytes")), stage);
+            if wanted.contains(&key) && !chosen.iter().any(|(k, _)| *k == key) {
+                chosen.push((key, entry.to_vec()));
+            }
+        }
+    });
+    let read = |stage: &'static str, hash: &[u8; 32]| -> Option<Arc<Shader>> {
+        let &(at, len) = places.get(hash)?;
+        let mut bytes = vec![0; len as usize];
+        let mut done = 0;
+        while done < bytes.len() {
+            match file.seek_read(&mut bytes[done..], at + done as u64) {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => done += n,
+            }
+        }
+        Some(shader(stage, &bytes))
+    };
+    chosen
+        .into_iter()
+        .filter_map(|(key, entry)| parse(&entry, &read).map(|(shaders, g)| (key, shaders, g)))
+        .collect()
+}
+
 /// How many pipelines are known in `dir`.
 pub fn count(dir: &Path) -> usize {
     let mut n = 0;
@@ -402,6 +451,100 @@ pub fn make(
     threads: usize,
     each: impl FnMut(usize, Option<(f64, bool)>) + Send,
 ) -> Vec<usize> {
+    make_paced(dir, which, threads, &Pace::default(), each)
+}
+
+/// How [`make_paced`] keeps out of the way of a run that plays meanwhile
+/// (2026-12-06, the master plan's S2.3, `super::play_compile`): its threads
+/// at the lowest priority, waiting before each pipeline while `pause` says
+/// so, and ending where `stop` does. The default is `warm`'s own pace.
+#[derive(Default)]
+pub struct Pace<'a> {
+    pub lowest: bool,
+    pub pause: Option<&'a (dyn Fn() -> bool + Sync)>,
+    pub stop: Option<&'a (dyn Fn() -> bool + Sync)>,
+    /// Where set ([`rt_left_out`]: `MUD_WARM_SKIP_RT=1` with ray tracing
+    /// off, 2026-12-06), a pipeline one of whose programs traces rays
+    /// ([`traces_rays`]) is not made: this is told its number instead, and
+    /// the caller is told nothing else of it.
+    pub left_out: Option<&'a (dyn Fn(usize) + Sync)>,
+}
+
+/// The port tracker's item (keylime f426c79 leaves some 1,000 pipelines
+/// only ray tracing uses out of its compile with ray tracing off; done here
+/// by the programs' content, not their names; added 2026-12-06):
+/// `MUD_WARM_SKIP_RT=1`, while ray tracing is off (`MUD_BVH_BUILDER` not
+/// `1`, the launcher's Off), leaves those pipelines out of `warm` and of the
+/// count of pipelines still to make. Off unless set: whether the title still
+/// draws with them with ray tracing off is not known, and if it does their
+/// compile moves into play (the A/B on AMD and NVIDIA decides).
+pub fn rt_left_out() -> bool {
+    let on = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
+    on("MUD_WARM_SKIP_RT") && !on("MUD_BVH_BUILDER")
+}
+
+/// The record of the pipelines [`rt_left_out`] found, beside
+/// `warm-done.txt`: `<fingerprint> <key>` a line, written by the warm's
+/// processes as they meet them.
+pub const RT_ONLY_FILE: &str = "rt-only.txt";
+
+/// The keys `text` ([`RT_ONLY_FILE`]) lists for `fingerprint`.
+pub fn parse_rt_only(text: &str, fingerprint: &str) -> HashSet<String> {
+    text.lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(of, _)| *of == fingerprint)
+        .map(|(_, key)| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
+        .collect()
+}
+
+/// Whether the host program `dxil` traces rays: its container's feature
+/// flags (`SFI0`) ask for ray tracing tier 1.1, which the translator sets
+/// whenever it lowers a ray query (`mudskipper_shader::emit` `shader.rs`).
+pub(crate) fn traces_rays(dxil: &[u8]) -> bool {
+    use mudskipper_shader::dxbc::{Container, FourCC};
+    /// `D3D_SHADER_REQUIRES_RAYTRACING_TIER_1_1`.
+    const TIER_1_1: u64 = 0x10_0000;
+    Container::parse(dxil)
+        .ok()
+        .and_then(|c| c.part(FourCC::SFI0).and_then(|p| p.data.first_chunk::<8>().copied()))
+        .is_some_and(|flags| u64::from_le_bytes(flags) & TIER_1_1 != 0)
+}
+
+impl Pace<'_> {
+    /// Waits while the pace asks; false where it asks to stop.
+    fn go_on(&self) -> bool {
+        loop {
+            if self.stop.is_some_and(|stop| stop()) {
+                return false;
+            }
+            if !self.pause.is_some_and(|pause| pause()) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+
+    fn on_this_thread(&self) {
+        if self.lowest {
+            // SAFETY: a plain call on our own thread.
+            unsafe {
+                use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+            }
+        }
+    }
+}
+
+/// [`make`] at `pace` (2026-12-06, S2.3: the same pipelines made in a run
+/// that plays, its threads kept out of the title's way).
+pub fn make_paced(
+    dir: &Path,
+    which: &[usize],
+    threads: usize,
+    pace: &Pace<'_>,
+    each: impl FnMut(usize, Option<(f64, bool)>) + Send,
+) -> Vec<usize> {
     use std::os::windows::fs::FileExt;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     fault_log::start();
@@ -441,7 +584,12 @@ pub fn make(
     let refused = Mutex::new(Vec::new());
     // one: returns after one pipeline.
     let work = |one: bool| {
+        pace.on_this_thread();
         while !stop.load(Ordering::Relaxed) {
+            // (S2.3's pause and stop; none for `warm`, 2026-12-06.)
+            if !pace.go_on() {
+                return;
+            }
             let at = next.fetch_add(1, Ordering::Relaxed);
             let Some(&n) = which.get(at) else { return };
             let Some(entry) = entries.get(&n) else { continue };
@@ -449,6 +597,17 @@ pub fn make(
             fault_log::making(n);
             let began = std::time::Instant::now();
             let parsed = parse(entry, &shader);
+            // `MUD_WARM_SKIP_RT` (2026-12-06, [`Pace::left_out`]): one only
+            // ray tracing uses is not made while ray tracing is off.
+            if let (Some(left), Some((shaders, _))) = (pace.left_out, parsed.as_ref())
+                && shaders.iter().any(|s| s.translated().is_some_and(|t| traces_rays(&t.host.dxil)))
+            {
+                left(n);
+                if one {
+                    return;
+                }
+                continue;
+            }
             let made = parsed.as_ref().and_then(|(shaders, g)| HostPipeline::new(shaders, g.as_deref())).is_some();
             if !made {
                 fault_log::refused(n);
@@ -769,6 +928,36 @@ mod fault_log {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `MUD_WARM_SKIP_RT` (2026-12-06): a program traces rays where its
+    /// feature flags ask for ray tracing tier 1.1, and the record is read
+    /// back for its own fingerprint only.
+    #[test]
+    fn programs_that_trace_rays_are_told_and_recorded_by_fingerprint() {
+        // A container of one part, SFI0, with `flags`.
+        let container = |flags: u64| {
+            let mut c = b"DXBC".to_vec();
+            c.extend([0u8; 16]);
+            c.extend(1u16.to_le_bytes());
+            c.extend(0u16.to_le_bytes());
+            c.extend(52u32.to_le_bytes());
+            c.extend(1u32.to_le_bytes());
+            c.extend(36u32.to_le_bytes());
+            c.extend(b"SFI0");
+            c.extend(8u32.to_le_bytes());
+            c.extend(flags.to_le_bytes());
+            c
+        };
+        assert!(traces_rays(&container(0x10_0000)));
+        assert!(traces_rays(&container(0x10_0000 | 0x400_0000)));
+        assert!(!traces_rays(&container(0x400_0000)));
+        assert!(!traces_rays(b"not a container"));
+        let listed = "fp-a key1\nfp-b key2\nfp-a key3\n\nfp-a \n";
+        let keys = parse_rt_only(listed, "fp-a");
+        assert_eq!(keys.len(), 2);
+        assert!(keys.contains("key1") && keys.contains("key3"));
+        assert!(parse_rt_only(listed, "fp-c").is_empty());
+    }
 
     #[test]
     fn failed_open_retries_before_later_records() {

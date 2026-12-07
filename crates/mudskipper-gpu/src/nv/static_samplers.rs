@@ -85,8 +85,12 @@ static PRIMED: OnceLock<HashMap<Words, u32>> = OnceLock::new();
 /// Whether the order is kept: an NVIDIA card and `MUD_NV_SAMPLER_ORDER` not
 /// `0`. Read once.
 fn on() -> bool {
+    on_for(super::nvidia())
+}
+
+fn on_for(nvidia: bool) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    super::nvidia() && *ON.get_or_init(|| super::switch("MUD_NV_SAMPLER_ORDER", true))
+    nvidia && *ON.get_or_init(|| super::switch("MUD_NV_SAMPLER_ORDER", true))
 }
 
 /// `MUD_NV_LIBRARY_STATIC_SAMPLERS`: `1`, every pipeline with static
@@ -356,11 +360,11 @@ mod tests {
 
     #[test]
     fn nothing_changes_off_nvidia() {
-        // No NVIDIA card in a test: the guard leaves the thread as it was.
+        // Model a non-NVIDIA host even when tests run on an NVIDIA PC.
         let sampler = D3D12_STATIC_SAMPLER_DESC::default();
         assert!(!skip_library());
         assert!(name_part().is_none());
-        assert!(!on());
+        assert!(!on_for(false));
         let _ = sampler;
     }
 }
