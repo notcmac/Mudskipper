@@ -128,6 +128,95 @@ fn luminance(min: f32, max: f32, full: f32, asked: Option<f32>) -> [f32; 3] {
     [min, max, full]
 }
 
+// The title told HDR while its picture stays SDR (added 2026-12-07, both
+// engines alike: larp's `larp_gpu::hdr` has the same). On the user's NVIDIA
+// PC the title, told HDR10, still presented an 8-bit picture; the swap chain
+// never took HDR10 (10-bit buffers only, `apply_swap_chain`) and the
+// HDR-made picture was shown as SDR, washed out. Here too the title is told
+// SDR once its pictures stay 8-bit, which leaves a working HDR10 alone.
+
+/// How long the title may present a picture that is not 10-bit after being
+/// told HDR before it is told SDR instead.
+const SDR_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Since when the title, told HDR, has presented only pictures that are not
+/// 10-bit ([`presented`]).
+static NOT_TEN_BIT_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// The title's picture stayed SDR though it was told HDR ([`presented`]).
+static PICTURE_SDR: AtomicBool = AtomicBool::new(false);
+
+/// One step of [`presented`]: since when the pictures were not 10-bit, and
+/// whether that has gone on for [`SDR_FOR`].
+fn sdr_step(since: Option<std::time::Instant>, ten_bit: bool, now: std::time::Instant) -> (Option<std::time::Instant>, bool) {
+    if ten_bit {
+        return (None, false);
+    }
+    let since = since.unwrap_or(now);
+    (Some(since), now.duration_since(since) >= SDR_FOR)
+}
+
+/// Called with every present's swap chain format. Where the title was told
+/// HDR and its pictures are still not 10-bit after [`SDR_FOR`], the title is
+/// told SDR from then on ([`for_title`]) and on later starts of this build
+/// ([`remember`]).
+pub(crate) fn presented(format: DXGI_FORMAT) {
+    if PICTURE_SDR.load(Relaxed) || display_info().is_none() {
+        return;
+    }
+    let mut since = NOT_TEN_BIT_SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    let (now_since, sdr) = sdr_step(*since, format == DXGI_FORMAT_R10G10B10A2_UNORM, std::time::Instant::now());
+    *since = now_since;
+    if sdr && !PICTURE_SDR.swap(true, Relaxed) {
+        remember();
+        tracing::warn!(
+            format = format.0,
+            "HDR (MUD_HDR): the game was told HDR10 but its picture is not 10-bit, so it would look washed out; it is told SDR from now on, and on later starts"
+        );
+    }
+}
+
+/// What the title is told when it asks for HDR mode: [`display_info`],
+/// unless its picture stayed SDR in this start or an earlier one of this
+/// build ([`presented`]); then SDR (`None`).
+pub fn for_title() -> Option<[f32; 3]> {
+    if PICTURE_SDR.load(Relaxed) || remembered() {
+        return None;
+    }
+    display_info()
+}
+
+/// Where an earlier start noted that the picture stayed SDR.
+fn marker() -> Option<std::path::PathBuf> {
+    Some(mudskipper_core::config::user_dir()?.join("hdr-picture-sdr.txt"))
+}
+
+/// This build: its size and time, so a new build asks again.
+fn this_build() -> String {
+    std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .map(|m| format!("{} {:?}", m.len(), m.modified().ok()))
+        .unwrap_or_default()
+}
+
+fn remember() {
+    if let Some(path) = marker() {
+        let _ = std::fs::write(path, this_build());
+    }
+}
+
+/// Whether an earlier start of this build saw the picture stay SDR.
+fn remembered() -> bool {
+    static SEEN: OnceLock<bool> = OnceLock::new();
+    *SEEN.get_or_init(|| {
+        let seen = marker().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|b| !b.is_empty() && b == this_build());
+        if seen {
+            tracing::info!("HDR (MUD_HDR): an earlier start saw the game's picture stay SDR though told HDR10; the game is told SDR");
+        }
+        seen
+    })
+}
+
 /// The swap chain's colour space for buffers of `format`: HDR10 when the
 /// title was told HDR and the buffers are 10-bit, else SDR (as without the
 /// switch). Called when the swap chain is made and when its buffers change.
@@ -188,6 +277,18 @@ float3 sdr_nits(float3 srgb, float paper_white) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A title told HDR gets SDR once its pictures have stayed 8-bit for
+    /// [`SDR_FOR`]; a 10-bit picture starts the count again (2026-12-07).
+    #[test]
+    fn a_title_told_hdr_gets_sdr_once_its_picture_stays_8_bit() {
+        let t0 = std::time::Instant::now();
+        let (since, sdr) = sdr_step(None, false, t0);
+        assert_eq!((since, sdr), (Some(t0), false));
+        assert!(!sdr_step(since, false, t0 + SDR_FOR / 2).1, "not yet");
+        assert!(sdr_step(since, false, t0 + SDR_FOR).1, "8-bit for the whole time: SDR");
+        assert_eq!(sdr_step(since, true, t0 + SDR_FOR), (None, false), "a 10-bit picture: HDR shown, count again");
+    }
 
     #[test]
     fn the_title_is_told_usable_luminance() {

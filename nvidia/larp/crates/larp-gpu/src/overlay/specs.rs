@@ -252,24 +252,28 @@ fn rows() -> Vec<Row> {
     rows
 }
 
-/// Makes the corner panels anew: the recording's mark top right while F2
-/// records, and the specs bottom right while F5 shows them (apart since
-/// 2026-12-07, plan UI-8b, as on Mudskipper: `mudskipper_menu::hud`).
+/// Makes the top right corner's panel anew: the recording's mark while F2
+/// records, and the specs while F5 shows them; nothing, hidden.
+///
+/// (Restored 2026-12-07, the user's word: the specs "as it was before"; plan
+/// UI-8b had moved them to a bottom right panel of their own that day.)
 pub(crate) fn refresh() {
     let rec = super::record::corner();
-    if rec.is_empty() {
+    let specs = shown();
+    if rec.is_empty() && !specs {
         super::hide_right();
-    } else {
-        // As wide as the longest of the recording's lines.
-        let widest = rec.iter().map(|l| larp_core::i18n::display_width(l) as u16).max().unwrap_or(0);
-        let rows = rec.into_iter().map(|line| Row { band: Band::Plain, spans: vec![span(0, line, Tone::Value)] }).collect();
-        super::show_at_right(Panel { columns: widest.clamp(24, 72), rows });
+        return;
     }
-    if shown() {
-        super::show_bottom_right(Panel { columns: COLUMNS, rows: self::rows() });
-    } else {
-        super::hide_bottom_right();
+    // As wide as the longest of the recording's lines, within the specs'.
+    let widest = rec.iter().map(|l| larp_core::i18n::display_width(l) as u16).max().unwrap_or(0);
+    let mut rows = Vec::new();
+    for line in rec {
+        rows.push(Row { band: Band::Plain, spans: vec![span(0, line, Tone::Value)] });
     }
+    if specs {
+        rows.extend(self::rows());
+    }
+    super::show_at_right(Panel { columns: if specs { COLUMNS.max(widest.min(72)) } else { widest.clamp(24, 72) }, rows });
 }
 
 /// The CPU's name as people say it: `Intel(R) Core(TM) i9-14900KF` is

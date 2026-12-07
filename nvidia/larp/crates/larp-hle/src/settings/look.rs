@@ -66,6 +66,46 @@ const CHEAT_SECTIONS: [(&str, &[usize]); 4] = [
     ("look.section.spawn", &[9]),
 ];
 
+/// Mudskipper's Tools buttons on larp (2026-12-07, the user's word:
+/// Mudskipper's F1 menu items ported into larp's menu, one menu on both
+/// engines): the row's key, as Mudskipper's (`menu.tool.<key>.*` words, shared
+/// by both engines' catalog), in Mudskipper's Tools tab's order.
+const TOOL_ROWS: [&str; 4] = ["counters", "vram", "recording", "pipelines"];
+
+/// The Tools tab's sections from Mudskipper's (indices into [`TOOL_ROWS`]),
+/// before the tab's own rows.
+const TOOL_SECTIONS: [(&str, &[usize]); 3] =
+    [("menu.section.telemetry", &[0, 1]), ("menu.section.recording", &[2]), ("menu.section.caches", &[3])];
+
+/// A Tools row's button: what pressing it does now.
+fn tool_button(i: usize) -> &'static str {
+    match TOOL_ROWS[i] {
+        "recording" if larp_gpu::overlay::record::recording() => t("menu.tool.recording.stop"),
+        "recording" => t("menu.tool.recording.start"),
+        key => larp_core::i18n::text(match key {
+            "counters" => "menu.tool.counters.button",
+            "vram" => "menu.tool.vram.button",
+            _ => "menu.tool.pipelines.button",
+        }),
+    }
+}
+
+/// Presses a Tools row's button: what it wrote, as the foot's note ("... —
+/// written to log."), or none for the recording, whose corner mark shows it.
+fn press_tool(i: usize) -> Option<String> {
+    let label = t(&format!("menu.tool.{}.label", TOOL_ROWS[i])).to_owned();
+    let done = match TOOL_ROWS[i] {
+        "recording" => {
+            larp_gpu::overlay::record::toggle();
+            return None;
+        }
+        "counters" => larp_gpu::menutools::log_counters(),
+        "vram" => larp_gpu::menutools::log_video_memory(),
+        _ => larp_gpu::menutools::save_pipelines(),
+    };
+    done.then(|| larp_core::i18n::format("menu.tool.written", &[&label]))
+}
+
 /// A cheat row's cheat with the value picked.
 fn cheat_of(s: &State, i: usize) -> Cheat {
     match CHEAT_ROWS[i] {
@@ -93,6 +133,9 @@ pub(super) enum Item {
     Restart,
     /// A cheat of the Cheats tab (an index into [`CHEAT_ROWS`]).
     Cheat(usize),
+    /// A button of the Tools tab, Mudskipper's (an index into [`TOOL_ROWS`];
+    /// 2026-12-07).
+    Tool(usize),
     /// A figure of the Performance tab: its section and its row there
     /// (`super::perftab`). Only shown, never changed.
     Stat(usize, usize),
@@ -213,6 +256,19 @@ fn other_tabs(s: &State) -> Vec<Tab> {
                 .collect(),
         });
     }
+    // Mudskipper's Tools buttons first in the Tools tab, before its own rows
+    // (2026-12-07, the user's word: Mudskipper's menu items in larp's menu).
+    let tools: Vec<Section> = TOOL_SECTIONS
+        .iter()
+        .map(|(title, rows)| Section { title, items: rows.iter().map(|&i| Item::Tool(i)).collect() })
+        .collect();
+    match tabs.iter_mut().find(|t| t.name == rows::Tab::Tools.key()) {
+        Some(tab) => {
+            let own = std::mem::take(&mut tab.sections);
+            tab.sections = tools.into_iter().chain(own).collect();
+        }
+        None => tabs.push(Tab { name: rows::Tab::Tools.key(), stats: Vec::new(), sections: tools }),
+    }
     for t in &mut tabs {
         t.sections.retain(|s| !s.items.is_empty());
     }
@@ -288,7 +344,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
                 menu::switch_console(s);
             }
         }
-        Item::Restart | Item::Stat(..) => {}
+        Item::Restart | Item::Stat(..) | Item::Tool(_) => {}
         Item::Cheat(i) => match CHEAT_ROWS[i] {
             Cheat::GodMode(_) => {
                 if (to == 1) != title_cheats::god_mode() {
@@ -454,6 +510,12 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             }
             // The Performance tab's figures are only shown.
             Some(Item::Stat(..)) => {}
+            // A Tools button: A presses it (2026-12-07, as on Mudskipper).
+            Some(&Item::Tool(i)) => {
+                if act & CONFIRM != 0 {
+                    s.menu.note = press_tool(i);
+                }
+            }
             Some(&Item::Opt(o)) => match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
                 Some(var) => s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var])),
                 None if act & RESET != 0 => menu::change(s, o, None),
@@ -596,6 +658,15 @@ fn view(s: &State) -> View {
                     let (label, value, warn) = super::perftab::row(&tabs[tab].stats, sec, row);
                     Line::Row { label, values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: warn }
                 }
+                // A Tools button: its word alone, as the restart's (2026-12-07).
+                Item::Tool(i) => Line::Row {
+                    label: t(&format!("menu.tool.{}.label", TOOL_ROWS[i])).to_owned(),
+                    value: tool_button(i).to_owned(),
+                    values: vec![tool_button(i).to_owned()],
+                    control: Control::Choice,
+                    dim: false,
+                    pending: false,
+                },
                 Item::Cheat(i) => {
                     let (value, values, control) = cheat_values(s, i);
                     Line::Row {
@@ -717,6 +788,12 @@ fn view(s: &State) -> View {
             let (title, about) = super::perftab::help(&tabs[tab].stats, sec);
             (t(title).to_owned(), t(about).to_owned(), Vec::new(), vec![format!("\t{}", t("look.perf.refresh"))])
         }
+        Some(&Item::Tool(i)) => (
+            t(&format!("menu.tool.{}.label", TOOL_ROWS[i])).to_owned(),
+            t(&format!("menu.tool.{}.about", TOOL_ROWS[i])).to_owned(),
+            Vec::new(),
+            Vec::new(),
+        ),
         Some(&Item::Cheat(i)) => {
             let cheat = cheat_of(s, i);
             let (value, values, _) = cheat_values(s, i);

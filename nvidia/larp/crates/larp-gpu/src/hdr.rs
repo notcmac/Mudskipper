@@ -40,6 +40,9 @@ pub fn hdr_enabled() -> bool {
 pub fn status() -> String {
     if hdr_active() {
         "HDR10 is shown.".to_owned()
+    } else if PICTURE_SDR.load(Ordering::Relaxed) || remembered() {
+        // (2026-12-07: the picture stayed SDR though the game was told HDR.)
+        "SDR: the game's picture here is not HDR10, so it is shown in SDR.".to_owned()
     } else if !hdr_enabled() {
         "Off: SDR.".to_owned()
     } else {
@@ -130,6 +133,98 @@ pub fn display_info() -> Option<[f32; 3]> {
     })
 }
 
+// The title told HDR while its picture stays SDR (added 2026-12-07, both
+// engines alike: Mudskipper's `hdr.rs` has the same). On the user's PC the
+// display is in HDR mode, so the title was told HDR10 and made its picture
+// for it, but it presented an 8-bit picture (R8G8B8A8) all along: the swap
+// chain never took HDR10 (that needs 10-bit buffers, `apply_swap_chain`) and
+// the HDR-made picture was shown as SDR, flat and grey ("why does the game
+// look so washed out"). The older larp had no HDR and looked right.
+
+/// How long the title may present a picture that is not 10-bit after being
+/// told HDR before it is told SDR instead: long enough for a start-up
+/// picture before an HDR one.
+const SDR_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Since when the title, told HDR, has presented only pictures that are not
+/// 10-bit ([`presented`]).
+static NOT_TEN_BIT_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// The title's picture stayed SDR though it was told HDR ([`presented`]).
+static PICTURE_SDR: AtomicBool = AtomicBool::new(false);
+
+/// One step of [`presented`]: since when the pictures were not 10-bit, and
+/// whether that has gone on for [`SDR_FOR`].
+fn sdr_step(since: Option<std::time::Instant>, ten_bit: bool, now: std::time::Instant) -> (Option<std::time::Instant>, bool) {
+    if ten_bit {
+        return (None, false);
+    }
+    let since = since.unwrap_or(now);
+    (Some(since), now.duration_since(since) >= SDR_FOR)
+}
+
+/// Called with every presented picture's format. Where the title was told
+/// HDR and its pictures are still not 10-bit after [`SDR_FOR`], the title
+/// is told SDR from then on ([`for_title`]; it asks again as it runs) and so
+/// is every later start of this larp ([`remember`]).
+pub(crate) fn presented(format: DXGI_FORMAT) {
+    if PICTURE_SDR.load(Ordering::Relaxed) || display_info().is_none() {
+        return;
+    }
+    let mut since = NOT_TEN_BIT_SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    let (now_since, sdr) = sdr_step(*since, format == DXGI_FORMAT_R10G10B10A2_UNORM, std::time::Instant::now());
+    *since = now_since;
+    if sdr && !PICTURE_SDR.swap(true, Ordering::Relaxed) {
+        remember();
+        tracing::warn!(
+            format = format.0,
+            "HDR: the game was told HDR10 but its picture is not 10-bit, so it would look washed out; it is told SDR from now on, and on later starts"
+        );
+    }
+}
+
+/// What the title is told when it asks for HDR mode: [`display_info`],
+/// unless its picture stayed SDR in this start or an earlier one of this
+/// larp ([`presented`]); then SDR (`None`).
+pub fn for_title() -> Option<[f32; 3]> {
+    if PICTURE_SDR.load(Ordering::Relaxed) || remembered() {
+        return None;
+    }
+    display_info()
+}
+
+/// Where an earlier start noted that the picture stayed SDR: beside this
+/// larp (the launcher unpacks each larp build into a folder of its own).
+fn marker() -> Option<std::path::PathBuf> {
+    Some(std::env::current_exe().ok()?.with_file_name("hdr-picture-sdr.txt"))
+}
+
+/// This larp build: its size and time, so a new build asks again.
+fn this_build() -> String {
+    std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .map(|m| format!("{} {:?}", m.len(), m.modified().ok()))
+        .unwrap_or_default()
+}
+
+fn remember() {
+    if let Some(path) = marker() {
+        let _ = std::fs::write(path, this_build());
+    }
+}
+
+/// Whether an earlier start of this larp build saw the picture stay SDR.
+fn remembered() -> bool {
+    static SEEN: OnceLock<bool> = OnceLock::new();
+    *SEEN.get_or_init(|| {
+        let seen = marker().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|b| !b.is_empty() && b == this_build());
+        if seen {
+            tracing::info!("HDR: an earlier start saw the game's picture stay SDR though told HDR10; the game is told SDR");
+        }
+        seen
+    })
+}
+
 /// Configures the swap chain color space for HDR10 when it is wanted
 /// and the back buffer is 10-bit (`DXGI_FORMAT_R10G10B10A2_UNORM`).
 pub(crate) fn apply_swap_chain(swap_chain: &IDXGISwapChain3, format: DXGI_FORMAT) {
@@ -147,5 +242,22 @@ pub(crate) fn apply_swap_chain(swap_chain: &IDXGISwapChain3, format: DXGI_FORMAT
         } else {
             tracing::warn!("swap chain: SetColorSpace1(HDR10) failed; presenting SDR");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A title told HDR gets SDR once its pictures have stayed 8-bit for
+    /// [`SDR_FOR`]; a 10-bit picture starts the count again (2026-12-07).
+    #[test]
+    fn a_title_told_hdr_gets_sdr_once_its_picture_stays_8_bit() {
+        let t0 = std::time::Instant::now();
+        let (since, sdr) = sdr_step(None, false, t0);
+        assert_eq!((since, sdr), (Some(t0), false));
+        assert!(!sdr_step(since, false, t0 + SDR_FOR / 2).1, "not yet");
+        assert!(sdr_step(since, false, t0 + SDR_FOR).1, "8-bit for the whole time: SDR");
+        assert_eq!(sdr_step(since, true, t0 + SDR_FOR), (None, false), "a 10-bit picture: HDR shown, count again");
     }
 }

@@ -97,19 +97,19 @@ pub struct Panel {
 /// A place a panel is drawn at, each with a panel of its own: the middle
 /// of the output (the menu's, [`show`]), its top left corner
 /// ([`show_in_corner`]), the middle of its top ([`show_at_top`]) and its
-/// top right corner ([`show_at_right`]: the recording) and its bottom right
-/// corner ([`show_bottom_right`]: the specs, since 2026-12-07, plan UI-8b, as
-/// on Mudskipper: `mudskipper_menu::hud`).
+/// top right corner ([`show_at_right`]: the recording and the specs).
+///
+/// (Restored 2026-12-07, the user's word: the panels "as it was before". Plan
+/// UI-8b had put the specs in a bottom right place of their own that day.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Middle = 0,
     Corner = 1,
     Top = 2,
     Right = 3,
-    Bottom = 4,
 }
 
-const PLACES: [Place; 5] = [Place::Middle, Place::Corner, Place::Top, Place::Right, Place::Bottom];
+const PLACES: [Place; 4] = [Place::Middle, Place::Corner, Place::Top, Place::Right];
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -130,7 +130,7 @@ enum Content {
     Painted(Painter),
 }
 
-static SLOTS: [Slot; 5] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 5];
+static SLOTS: [Slot; 4] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 4];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -207,16 +207,6 @@ pub(crate) fn hide_right() {
     take_away(Place::Right);
 }
 
-/// Shows `panel` in the bottom right corner from the next present on (the
-/// specs; 2026-12-07, plan UI-8b).
-pub(crate) fn show_bottom_right(panel: Panel) {
-    put(Place::Bottom, panel);
-}
-
-/// Shows no panel in the bottom right corner from the next present on.
-pub(crate) fn hide_bottom_right() {
-    take_away(Place::Bottom);
-}
 
 /// Whether a panel is to be drawn.
 pub(crate) fn shown() -> bool {
@@ -265,15 +255,15 @@ impl Look {
 }
 
 // The palette of Mudskipper's own menu (`mudskipper-gpu` `overlay/ui.rs`):
-// its dark plum, rose accent and text, amber, teal and orange. The panel and
-// the text from the one overlay look both engines share since 2026-12-07
-// (`mudskipper_menu::hud`, plan UI-8b).
-const BACKGROUND: [u8; 3] = mudskipper_menu::hud::PANEL;
+// its dark plum, rose accent and text, amber, teal and orange. (Restored
+// 2026-12-07, the user's word: the fps and specs panels "as it was before";
+// plan UI-8b had taken the panel and text from `mudskipper_menu::hud`.)
+const BACKGROUND: [u8; 3] = [28, 16, 44];
 const BORDER: [u8; 3] = [102, 46, 90];
 const TITLE_BAND: [u8; 3] = [46, 26, 66];
 const SELECTED_BAND: [u8; 3] = [86, 40, 82];
 const RULE: [u8; 3] = [70, 32, 68];
-const MARK: [u8; 3] = mudskipper_menu::hud::TEXT;
+const MARK: [u8; 3] = [246, 242, 250];
 
 fn tone(tone: Tone) -> [u8; 3] {
     match tone {
@@ -923,7 +913,7 @@ mod copy {
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 5] = [const { Mutex::new(None) }; 5];
+    static DRAWN: [Mutex<Option<Drawn>>; 4] = [const { Mutex::new(None) }; 4];
 
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
@@ -984,7 +974,7 @@ mod copy {
                     (s > 0).then_some(())?;
                     (raster(panel, Look::menu(s)), 0)
                 }
-                Place::Corner | Place::Top | Place::Right | Place::Bottom => {
+                Place::Corner | Place::Top | Place::Right => {
                     let look = Look::corner(corner_scale(height));
                     let (w, h) = size(panel, &look);
                     (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(())?;
@@ -1045,15 +1035,12 @@ mod copy {
         if f.Width + inset > width || f.Height + inset > height {
             return None;
         }
-        // The corners by the one overlay look's places (2026-12-07, plan UI-8b).
-        use mudskipper_menu::hud::{Spot, at};
-        let corner = |spot| at(spot, (width, height), (f.Width, f.Height), inset);
+        // The corners as before plan UI-8b (restored 2026-12-07, the user's word).
         let (x, y) = match place {
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
-            Place::Corner => corner(Spot::TopLeft)?,
-            Place::Top => corner(Spot::TopMiddle)?,
-            Place::Right => corner(Spot::TopRight)?,
-            Place::Bottom => corner(Spot::BottomRight)?,
+            Place::Corner => (inset, inset),
+            Place::Top => ((width - f.Width) / 2, inset),
+            Place::Right => (width - f.Width - inset, inset),
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.

@@ -8,8 +8,9 @@
 //! - top middle: the start-up card ("Compiling pipelines N / M") and the
 //!   compile in play;
 //! - top right: the one corner line (the recording, the timed test, the
-//!   pictures);
-//! - bottom right: the system specs (F5), out of the corner line's way.
+//!   pictures) and the system specs (F5), as before UI-8b (put back on
+//!   2026-12-07, the user's word: the fps and specs panels "as it was
+//!   before"; bottom right is kept for a later panel, no engine uses it).
 
 /// A panel's background (Mudskipper's HUD glass), and how solid it is
 /// where the engine can blend (Mudskipper; larp's panels are solid).

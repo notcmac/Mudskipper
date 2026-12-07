@@ -1440,9 +1440,10 @@ pub(crate) fn rec_mark(ctx: &egui::Context, text: &str) {
         });
 }
 
-/// The system specs in the bottom right corner (F5, [`super::specs`]): the
-/// CPU, the GPU and the RAM by name, each with its load. (Top right until
-/// 2026-12-07, under the recording's mark; plan UI-8b moved them, on larp too.)
+/// The system specs in the upper right corner (F5, [`super::specs`]): the
+/// CPU, the GPU and the RAM by name, each with its load. (Plan UI-8b moved
+/// them bottom right on 2026-12-07; put back top right the same day, the
+/// user's word: the specs "as it was before", on larp too.)
 pub(crate) fn specs(ctx: &egui::Context, stats: &Stats) {
     use super::specs::{gpu_pct, ram, ram_line, short_cpu, short_gpu};
     let named = |name: &str, none: &str, short: fn(&str) -> String| if name.is_empty() { none.to_owned() } else { short(name) };
@@ -1456,7 +1457,7 @@ pub(crate) fn specs(ctx: &egui::Context, stats: &Stats) {
         (ram_line(ram(), stats.ram_total), ram_pct, share_color(ram_pct, 85.0, 95.0)),
     ];
     egui::Area::new(egui::Id::new("mudskipper specs"))
-        .anchor(spot(Spot::BottomRight).0, spot(Spot::BottomRight).1)
+        .anchor(spot(Spot::TopRight).0, spot(Spot::TopRight).1)
         .interactable(false)
         .order(egui::Order::Background)
         .show(ctx, |ui| {

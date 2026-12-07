@@ -1001,6 +1001,29 @@ pub fn save_pipeline_cache() {
     blobs::save_created();
 }
 
+/// The F1 menu's "Save pipeline library" (Tools tab, as on Mudskipper;
+/// 2026-12-07, the user's word: Mudskipper's menu items in larp's menu): the
+/// title's creations the list on disk lacks are listed for the next start
+/// now, not at the next 20 s save or the end, and the counts said in the log
+/// (unlike [`save_pipeline_cache`], it does not wait for the blob writer, so
+/// the frame is not held). False if the list could not be written.
+pub fn save_lists_now() -> bool {
+    match created::save() {
+        Some(Ok((new, listed))) => {
+            tracing::info!(new, listed, "pipelines (menu): listed for the next start");
+            true
+        }
+        Some(Err(e)) => {
+            tracing::warn!(error = %e, "pipelines (menu): the list for the next start is not saved");
+            false
+        }
+        None => {
+            tracing::info!("pipelines (menu): nothing new to list");
+            true
+        }
+    }
+}
+
 /// The diagnostics report's line of the pipeline blobs (`blobs::report`).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn blobs_report() {
