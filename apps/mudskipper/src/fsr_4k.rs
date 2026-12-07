@@ -11,9 +11,6 @@ pub(super) enum FsrPreset {
     Quality,
     Balanced,
     Performance,
-    /// 3/4 of the output a side (1080p at a 1440p output), FFX's Quality
-    /// mode with the scale of our own.
-    UltraQuality,
 }
 
 impl FsrPreset {
@@ -24,7 +21,7 @@ impl FsrPreset {
             Ok(name) => Self::from_name(&name.trim().to_ascii_lowercase())
                 .map(Some)
                 .with_context(|| {
-                    format!("MUD_FSR_4K={name}: expected ultra_quality, quality, balanced, performance or 0")
+                    format!("MUD_FSR_4K={name}: expected quality, balanced, performance or 0")
                 }),
             Err(error) => Err(error.into()),
         }
@@ -42,7 +39,13 @@ impl FsrPreset {
             "quality" => Some(Self::Quality),
             "balanced" => Some(Self::Balanced),
             "performance" => Some(Self::Performance),
-            "ultra_quality" => Some(Self::UltraQuality),
+            // Ultra Quality (3/4 a side, 2880x1620 at 4K) crashed the game
+            // and was taken out on 2026-12-07 (the user's word): a saved or
+            // set `ultra_quality` starts with Quality instead.
+            "ultra_quality" => {
+                tracing::warn!("FSR Ultra Quality (1620p) crashes the game and was removed: FSR Quality instead");
+                Some(Self::Quality)
+            }
             _ => None,
         }
     }
@@ -52,14 +55,13 @@ impl FsrPreset {
             Self::Quality => "quality",
             Self::Balanced => "balanced",
             Self::Performance => "performance",
-            Self::UltraQuality => "ultra_quality",
         }
     }
 
     // AMD SDK FFX_UPSCALE_QUALITY_MODE values and ratios.
     pub(super) fn mode(self) -> u8 {
         match self {
-            Self::Quality | Self::UltraQuality => 1,
+            Self::Quality => 1,
             Self::Balanced => 2,
             Self::Performance => 3,
         }
@@ -70,8 +72,6 @@ impl FsrPreset {
             Self::Quality => 2.0 / 3.0,
             Self::Balanced => 1.0 / 1.7,
             Self::Performance => 0.5,
-            // 0.77 with MUD_UPSCALER_RATIOS=1 (2026-12-07, plan UI-D6).
-            Self::UltraQuality => mudskipper_hle::upscale_live::ultra_quality_scale(),
         }
     }
 
@@ -172,22 +172,21 @@ fn field<const N: usize>(image: &mut PreparedImage, rva: u32) -> Result<&mut [u8
 mod tests {
     use super::*;
 
-    /// Every preset reads back by its name; 3/4 a side gives 1080p at a
-    /// 1440p output (the render size is the output's times the scale).
+    /// Every preset reads back by its name; Ultra Quality, removed for
+    /// crashing the game at 1620p, reads as Quality.
     #[test]
-    fn the_presets_read_back_and_ultra_quality_is_three_quarters() {
-        for p in [FsrPreset::Quality, FsrPreset::Balanced, FsrPreset::Performance, FsrPreset::UltraQuality] {
+    fn the_presets_read_back_and_ultra_quality_is_quality() {
+        for p in [FsrPreset::Quality, FsrPreset::Balanced, FsrPreset::Performance] {
             assert_eq!(FsrPreset::from_name(p.name()), Some(p));
         }
-        let s = FsrPreset::UltraQuality.render_scale();
-        assert_eq!([2560.0f32, 1440.0].map(|x| (x * s) as u32), [1920, 1080]);
-        assert_eq!(FsrPreset::UltraQuality.mode(), FsrPreset::Quality.mode());
+        assert_eq!(FsrPreset::from_name("ultra_quality"), Some(FsrPreset::Quality));
         // A profile asked while the title runs (MUD_LIVE_UPSCALER) has the
         // start's scale.
-        for p in [FsrPreset::Quality, FsrPreset::Balanced, FsrPreset::Performance, FsrPreset::UltraQuality] {
+        for p in [FsrPreset::Quality, FsrPreset::Balanced, FsrPreset::Performance] {
             assert_eq!(mudskipper_hle::upscale_live::scale_of(p.name()), Some(p.render_scale()));
         }
         assert_eq!(mudskipper_hle::upscale_live::scale_of("off"), None);
+        assert_eq!(mudskipper_hle::upscale_live::scale_of("ultra_quality"), None);
     }
 
     /// The output size's places (`MUD_OUTPUT`, applied with FSR too)
@@ -215,7 +214,6 @@ mod tests {
             (FsrPreset::Quality, [2560, 1440]),
             (FsrPreset::Balanced, [2258, 1270]),
             (FsrPreset::Performance, [1920, 1080]),
-            (FsrPreset::UltraQuality, [2880, 1620]),
         ] {
             let mut image = mudskipper_loader::prepare(&bytes).unwrap();
             let scanout = *field::<5>(&mut image, 0x0247_ad4a).unwrap();

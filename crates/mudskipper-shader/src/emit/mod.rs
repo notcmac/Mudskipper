@@ -159,7 +159,7 @@ pub use lower::{
     MESH_COUNTS_FORM, host_settings, legacy_mul_key, lds_front_on, exact_changes_key, mesh_counts_plans_key, mesh_lds_whole, mesh_quad_ops_on, legacy_ranges_key, legacy_ranges_on, legacy_proofs_key, legacy_proofs_on, mesh_real_counts, mesh_real_counts_on, set_host_max_wave, set_host_rdna,
     set_thread_max_wave,
 };
-pub use heap_first::{heap_first_lane, key as heap_first_lane_key, set_host_no_byte_views};
+pub use heap_first::{heap_first_lane, heap_nonuniform_key, heap_nonuniform_programs, key as heap_first_lane_key, set_host_no_byte_views};
 pub use rect::rect_list_gs;
 pub use shader::{
     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
@@ -285,6 +285,46 @@ pub fn fault_notes_late() -> bool {
 pub fn rt_walk_off() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("MUD_RT_WALK_OFF").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// `MUD_REFLECT_SSR_ONLY` (on unless `0` or `off`): reflections take what
+/// the title finds on screen and nothing traced. In the reflections' trace
+/// (`CS_RaytraceVBuffer_*`, the rays the screen-space march left over) the
+/// ray-tracing node test reads no node and answers a miss, as with
+/// [`rt_walk_off`], so those rays go to the title's miss shading
+/// (`CS_RayMiss`, its probe). Every other ray program (the lighting's
+/// probes, the irradiance cache, shadows) traces as before. Asked for
+/// 2026-12-07 in place of the traced reflections, which showed green and red
+/// rows and diagonal stripes in windows and puddles with the alias pool on.
+/// Part of the translation: the shader cache keys on it when it is set.
+pub fn reflect_ssr_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MUD_REFLECT_SSR_ONLY").map_or(true, |v| !matches!(v.trim(), "0" | "off")))
+}
+
+/// The program names whose rays [`reflect_ssr_only`] leaves untraced.
+const REFLECTION_TRACES: &[&[u8]] = &[b"CS_RaytraceVBuffer_"];
+
+/// Whether `container` holds a program [`reflect_ssr_only`] leaves
+/// untraced: its name (`CS_Name_1234abcd_Wrapped`) starts with one of
+/// [`REFLECTION_TRACES`].
+fn reflection_trace(container: &[u8]) -> bool {
+    container
+        .split(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+        .filter(|run| run.ends_with(b"_Wrapped"))
+        .any(|run| REFLECTION_TRACES.iter().any(|name| run.starts_with(name)))
+}
+
+std::thread_local! {
+    /// The program being translated is one [`reflect_ssr_only`] leaves
+    /// untraced.
+    static UNTRACED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the ray-tracing node test answers a miss without reading a node
+/// in the program being translated ([`rt_walk_off`], [`reflect_ssr_only`]).
+pub(crate) fn walk_off_here() -> bool {
+    rt_walk_off() || UNTRACED.with(std::cell::Cell::get)
 }
 
 /// Whether the ray-tracing node test reads the second half of a 128-byte box
@@ -599,6 +639,10 @@ pub fn census_of(container: &[u8]) -> Option<census::Census> {
 }
 
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
+    heap_first::translating(container, || translate_retried(container))
+}
+
+fn translate_retried(container: &[u8]) -> Result<HostShader, ShaderError> {
     match translate_plain(container) {
         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
             lower::with_first_half_pairs(|| translate_plain(container))
@@ -611,6 +655,7 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
 }
 
 fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
+    UNTRACED.with(|u| u.set(reflect_ssr_only() && reflection_trace(container)));
     let c = Container::parse(container)?;
     let dxil = c
         .part(FourCC::DXIL)
@@ -1549,6 +1594,14 @@ fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_reflections_trace_is_left_untraced() {
+        assert!(super::reflection_trace(b".. CS_RaytraceVBuffer_Opaque_1234abcd_Wrapped .."));
+        assert!(!super::reflection_trace(b".. CS_GatherAlphaVBuffer_WithFar_1234abcd_Wrapped .."));
+        assert!(!super::reflection_trace(b".. CS_ScreenProbes_TraceRays_1234abcd_Wrapped .."));
+        assert!(!super::reflection_trace(b"CS_RaytraceVBuffer_Opaque but no name"));
+    }
+
     use super::bitcode::Attr;
     use super::lower::LOOP_LIMIT;
     use super::parse_loop_limit;

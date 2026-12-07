@@ -104,6 +104,11 @@ pub fn run(
     }
     // A title that relaunched itself: the old process must be gone first.
     mudskipper_hle::modules::lifecycle::wait_for_previous();
+    // Room below 4 GiB kept for the title's 32-bit reservations before the
+    // host device is made (`MUD_LOW4G_CUSHION`; AMD cards by default).
+    if execute {
+        mudskipper_hle::modules::xmem::reserve_low4g_cushion();
+    }
     let cfg = mudskipper_core::Config::load()?;
     let mut fsr = fsr_4k::FsrPreset::requested()?;
     // Without MUD_FSR_4K at launch: what the overlay's menu chose for the

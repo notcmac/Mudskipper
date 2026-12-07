@@ -237,6 +237,52 @@ impl Set {
         }
         (self, left)
     }
+
+    /// The set without the replacements of the game programs named in
+    /// `skip` (every stage), and how many were left out. When any were, the
+    /// key takes the names, so that translations made with and without them
+    /// are kept apart.
+    pub fn without(mut self, skip: &[String]) -> (Self, usize) {
+        let before = self.files.len();
+        self.files.retain(|(hash, _), _| !skip.contains(hash));
+        let left = before - self.files.len();
+        if left > 0 {
+            let mut hash = blake3::Hasher::new();
+            hash.update(&self.key);
+            hash.update(b"without\0");
+            for name in skip {
+                hash.update(name.as_bytes());
+                hash.update(b"\0");
+            }
+            self.key = *hash.finalize().as_bytes();
+        }
+        (self, left)
+    }
+}
+
+/// `MUD_RT_REPLACE_SKIP=<hash>[,<hash>...]` (a test switch, 2026-12-07): the
+/// game programs, by the 16 hex digits of [`name_of`], that keep their
+/// translation with host ray tracing: their replacements are not used. Unset:
+/// none. Commas, spaces or semicolons part the names; case does not matter.
+fn skip_asked() -> Vec<String> {
+    skip_names(&std::env::var("MUD_RT_REPLACE_SKIP").unwrap_or_default())
+}
+
+/// The names `text` gives ([`skip_asked`]); a word that is not 16 hex digits
+/// is said once and dropped.
+fn skip_names(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for word in text.split([',', ' ', ';']).map(str::trim).filter(|w| !w.is_empty()) {
+        let name = word.to_ascii_lowercase();
+        if name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        } else {
+            tracing::warn!(word, "MUD_RT_REPLACE_SKIP: not a program's name (16 hex digits); left out");
+        }
+    }
+    names
 }
 
 /// `MUD_RT_REPLACE_OTHERS=1`: with host ray tracing, the replacements that
@@ -288,6 +334,15 @@ pub(crate) fn open(amd: bool) {
             return None;
         };
         let (set, left_out) = if others_asked() { (read(&dir), 0) } else { read(&dir).structure_programs_only() };
+        let skip = skip_asked();
+        let (set, skipped) = set.without(&skip);
+        if !skip.is_empty() {
+            tracing::info!(
+                names = %skip.join(","),
+                skipped,
+                "host ray tracing: replacements not used, their programs keep the translation (MUD_RT_REPLACE_SKIP)"
+            );
+        }
         let c = set.census();
         for (name, why) in &set.refused {
             tracing::warn!(file = %name, "host ray tracing: replacement shader refused: {why}");
@@ -908,6 +963,32 @@ mod tests {
         let before = set.key;
         std::fs::write(dir.path().join(format!("{name}.compute.views")), "0 1 16\nheap\n").unwrap();
         assert_ne!(read(dir.path()).key, before);
+    }
+
+    #[test]
+    fn skipped_programs_keep_their_translation() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = name_of(b"a program that keeps its replacement");
+        let skipped = name_of(b"a program that keeps its translation");
+        for name in [&kept, &skipped] {
+            std::fs::write(dir.path().join(format!("{name}.compute.dxil")), compiled()).unwrap();
+            std::fs::write(dir.path().join(format!("{name}.compute.views")), "0 1 8\n").unwrap();
+        }
+        // Nothing named: the set and its key as read.
+        let whole = read(dir.path());
+        let key = whole.key;
+        let (same, left) = whole.without(&[]);
+        assert_eq!((left, same.key), (0, key));
+
+        // Named in any case, with other separators and a bad word: that one left out, the key apart.
+        let names = skip_names(&format!(" {} ;nothex, {}", skipped.to_ascii_uppercase(), skipped));
+        assert_eq!(names, std::slice::from_ref(&skipped));
+        let (set, left) = read(dir.path()).without(&names);
+        assert_eq!(left, 1);
+        assert_ne!(set.key, key);
+        assert!(set.get(&skipped, "compute").is_none());
+        assert!(set.get(&kept, "compute").is_some());
+        assert!(skip_names("").is_empty());
     }
 
     #[test]

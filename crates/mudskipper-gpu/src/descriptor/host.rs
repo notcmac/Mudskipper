@@ -6129,7 +6129,7 @@ impl HostHeap {
             // noted, to show the host top level the title names
             // (`crate::rt::bind::slot_made`).
             if !self.sampler && crate::rt::host() {
-                crate::rt::bind::slot_made(&view, &self.heap, self.at(index), handle, key);
+                crate::rt::bind::slot_made(&view, &self.heap, self.at(index), index, handle, key);
             }
             drop(held);
             self.unmake_stale(index, stale);

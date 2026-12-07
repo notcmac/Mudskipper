@@ -17,6 +17,7 @@
 
 #[cfg(windows)]
 mod ambient;
+mod amdgen;
 #[cfg(windows)]
 mod lightprobe;
 #[cfg(windows)]

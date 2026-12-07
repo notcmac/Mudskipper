@@ -321,17 +321,18 @@ impl Maker {
 
 /// The upscalers: saved name and label (shown with the render size for the
 /// chosen output: [`fsr_label`]). (Saved by name; the last added last.)
-pub(super) const PROFILES: [(&str, &str); 5] = [
+/// (FSR Ultra Quality, 3/4 a side, 1620p at 4K, crashed the game: taken
+/// out on 2026-12-07, the user's word; a saved one reads as the game's own.)
+pub(super) const PROFILES: [(&str, &str); 4] = [
     ("off", "Game's own upscaler"),
     ("quality", "FSR Quality"),
     ("balanced", "FSR Balanced"),
     ("performance", "FSR Performance"),
-    ("ultra_quality", "FSR Ultra Quality"),
 ];
 
 /// Each profile's share of the output a side (FSR's render size), in
 /// [`PROFILES`] order (0: the game's own).
-pub(super) const PROFILE_SCALES: [f64; 5] = [0.0, 2.0 / 3.0, 1.0 / 1.7, 0.5, 0.75];
+pub(super) const PROFILE_SCALES: [f64; 4] = [0.0, 2.0 / 3.0, 1.0 / 1.7, 0.5];
 
 /// The label of profile `at` with the size it renders at for output `output`
 /// (an index of [`OUTPUTS`]; the game's own is 4K): "FSR Quality (1440p to
@@ -361,7 +362,6 @@ pub(super) fn shown(name: &'static str) -> &'static str {
         "FSR Quality" => t("launcher.profile.quality"),
         "FSR Balanced" => t("launcher.profile.balanced"),
         "FSR Performance" => t("launcher.profile.performance"),
-        "FSR Ultra Quality" => t("launcher.profile.ultra_quality"),
         "Low" => t("launcher.graphics.low"),
         "Medium" => t("launcher.graphics.medium"),
         "Console (Series X)" => t("launcher.graphics.console"),
@@ -1091,13 +1091,14 @@ mod tests {
         assert_eq!(fsr_label(2, 0), "FSR Balanced (1270p to 4K)");
         assert_eq!(fsr_label(3, 0), "FSR Performance (1080p to 4K)");
         // 2560x1440 out.
-        assert_eq!(fsr_label(4, 2), "FSR Ultra Quality (1080p to 1440p)");
         assert_eq!(fsr_label(1, 2), "FSR Quality (960p to 1440p)");
         assert_eq!(fsr_label(3, 2), "FSR Performance (720p to 1440p)");
         assert_eq!(PROFILES.len(), PROFILE_SCALES.len());
-        // Its name goes to MUD_FSR_4K.
-        let c = Choices { fsr: 4, ..Choices::default() };
-        assert_eq!(c.settings(false)["MUD_FSR_4K"], "ultra_quality");
+        // Its name goes to MUD_FSR_4K; Ultra Quality (1620p at 4K, which
+        // crashed the game) is not offered.
+        let c = Choices { fsr: 3, ..Choices::default() };
+        assert_eq!(c.settings(false)["MUD_FSR_4K"], "performance");
+        assert!(PROFILES.iter().all(|(k, _)| *k != "ultra_quality"));
     }
 
     #[test]

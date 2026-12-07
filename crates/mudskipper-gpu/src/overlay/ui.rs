@@ -670,14 +670,14 @@ pub(crate) struct MenuState {
 /// The FSR profiles the menu offers for the next start: saved value, the
 /// label's catalog key.
 /// (The render size a side as a share of the output: 4K out, Quality is
-/// 1440p; 1440p out, Ultra Quality is 1080p.)
+/// 1440p.) Ultra Quality (3/4 a side, 1620p at 4K) crashed the game and was
+/// taken out on 2026-12-07 (the user's word); a saved one reads as off.
 /// The upscaler pickers' values, also the shared menu's (2026-12-07, plan UI-5).
-pub(crate) const FSR_PROFILES: [(&str, &str); 5] = [
+pub(crate) const FSR_PROFILES: [(&str, &str); 4] = [
     ("off", "menu.fsr.off"),
     ("quality", "menu.fsr.quality"),
     ("balanced", "menu.fsr.balanced"),
     ("performance", "menu.fsr.performance"),
-    ("ultra_quality", "menu.fsr.ultra_quality"),
 ];
 pub(crate) const FSR_VERSIONS: [(&str, &str); 2] = [("3", "FSR 3.1"), ("4", "menu.fsr_version.auto")];
 

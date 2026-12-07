@@ -17,7 +17,12 @@
 //!   slot naming the slot a replacement reads for it, the slot itself or
 //!   its raw twin where it has one (`MUD_RAW_VIEWS`).
 //! - `t253`, the raw views' shifts: zeros (Mudskipper's raw twins begin at
-//!   the title's view).
+//!   the title's view), but [`super::contract::SHIFT_STRUCTURE`] at a view
+//!   heap slot that shows a built host structure ([`mark`],
+//!   `MUD_RT_STRUCTURE_MARK`, on unless `0`; larp-amd 67fafdb: replacements
+//!   that pick a structure by a slot a light record names trace only a
+//!   marked slot, as tracing any other view removed the device at the
+//!   world's first frames).
 //! - `u<248 + k>`, the instance array of the top level bound at `t<248 +
 //!   k>`; `u252` the counters (the replacements' own statistics, never
 //!   read); `u254` the positions' pool.
@@ -251,9 +256,12 @@ struct Buffers {
     /// The counters (`u252`), on the card in unordered access for good.
     _counts: super::sparse::Whole,
     counts_gpu: u64,
-    /// The shifts (`t253`): [`LIST_DWORDS`] zeros, in memory the card reads.
+    /// The shifts (`t253`): [`LIST_DWORDS`] zeros, in memory the card reads,
+    /// and the marks of the slots showing a structure ([`mark`]).
     _shifts: ID3D12Resource,
     shifts_gpu: u64,
+    /// The shifts' mapping, for [`mark`].
+    shifts_at: *mut u32,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -283,7 +291,7 @@ fn buffers() -> Option<&'static Buffers> {
                 (counts.resource().GetGPUVirtualAddress(), shifts.GetGPUVirtualAddress())
             };
             crate::host::name(&shifts, || "host ray tracing: raw views' shifts (zeros)".to_owned());
-            Some(Buffers { _counts: counts, counts_gpu, _shifts: shifts, shifts_gpu })
+            Some(Buffers { _counts: counts, counts_gpu, _shifts: shifts, shifts_gpu, shifts_at: data.cast() })
         })();
         if made.is_none() {
             tracing::warn!("host ray tracing: the replacements' counters or shifts could not be made; their programs are skipped");
@@ -291,6 +299,38 @@ fn buffers() -> Option<&'static Buffers> {
         made
     })
     .as_ref()
+}
+
+/// Whether the structure mark is written (`MUD_RT_STRUCTURE_MARK`; on
+/// unless `0` or `off`, read once). Only reached with host ray tracing on.
+fn marks() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("MUD_RT_STRUCTURE_MARK").is_ok_and(|v| matches!(v.trim(), "0" | "off"));
+        tracing::info!(on, "host ray tracing: structure slots marked in the shifts (MUD_RT_STRUCTURE_MARK)");
+        on
+    })
+}
+
+/// The shifts' dword for view heap slot `index`: [`SHIFT_STRUCTURE`] where
+/// it shows a built structure (`structure`), 0 otherwise.
+///
+/// [`SHIFT_STRUCTURE`]: super::contract::SHIFT_STRUCTURE
+fn shift_of(structure: bool) -> u32 {
+    if structure { super::contract::SHIFT_STRUCTURE } else { 0 }
+}
+
+/// Marks view heap slot `index` in the shifts (`t253`) as showing a built
+/// structure or not ([`shift_of`]). The dword is written before any list
+/// that reads the slot is submitted; a slot past the table is left alone.
+fn mark(index: u32, structure: bool) {
+    if index >= LIST_DWORDS || !marks() {
+        return;
+    }
+    let Some(b) = buffers() else { return };
+    // SAFETY: `index` is within the mapping's LIST_DWORDS dwords, which live
+    // as long as the buffers (for the run); a dword store.
+    unsafe { b.shifts_at.add(index as usize).write_volatile(shift_of(structure)) };
 }
 
 // ---- the view heap's structure views ----
@@ -339,8 +379,9 @@ pub(crate) fn structure_view(desc: Option<&[u32; 10]>, at: D3D12_CPU_DESCRIPTOR_
 struct Shown {
     /// The heap, held so no other heap is made where it was.
     _heap: ID3D12DescriptorHeap,
-    /// The slot's descriptor.
+    /// The slot's descriptor, and its index in the heap (its shifts dword).
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
+    index: u32,
     /// The title's record at the slot (its handle and key), to tell that the
     /// title wrote another view there since.
     handle: u64,
@@ -358,14 +399,16 @@ unsafe impl Send for Shown {}
 /// The slots showing structure views, by the slot's descriptor address.
 static SHOWN: Mutex<Option<HashMap<usize, Shown>>> = Mutex::new(None);
 
-/// Slot `at` of the title's view heap `heap` was made from the title's
-/// record at `handle` (key `key`, as `HostHeap::mirror` names it) showing
-/// `view`: noted if it is a structure view, let go of otherwise. Called with
-/// host ray tracing on only.
+/// Slot `index` (`at`) of the title's view heap `heap` was made from the
+/// title's record at `handle` (key `key`, as `HostHeap::mirror` names it)
+/// showing `view`: noted if it is a structure view, let go of otherwise,
+/// and marked in the shifts as showing a built structure or not ([`mark`]).
+/// Called with host ray tracing on only.
 pub(crate) fn slot_made(
     view: &crate::descriptor::View,
     heap: &ID3D12DescriptorHeap,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
+    index: u32,
     handle: u64,
     key: u64,
 ) {
@@ -380,12 +423,12 @@ pub(crate) fn slot_made(
             let (gpu, held) = builds::shown(name).unwrap_or((0, None));
             // (Written again: a slot made from this thread's cache of made
             // views shows what the view showed when the cache made it.)
-            if gpu != 0 {
-                write_view(gpu, at);
-            }
-            map.insert(at.ptr, Shown { _heap: heap.clone(), at, handle, key, name, gpu, held });
+            let built = gpu != 0 && write_view(gpu, at);
+            mark(index, built);
+            map.insert(at.ptr, Shown { _heap: heap.clone(), at, index, handle, key, name, gpu, held });
         }
         None => {
+            mark(index, false);
             map.remove(&at.ptr);
         }
     }
@@ -419,6 +462,7 @@ fn heap_slots(list: &crate::host::HostList) {
             let Some((gpu, now)) = builds::shown(s.name) else { continue };
             if gpu != s.gpu && write_view(gpu, s.at) {
                 s.gpu = gpu;
+                mark(s.index, gpu != 0);
                 COUNTS.heap_rewritten.fetch_add(1, Relaxed);
             }
             s.held = now;

@@ -3669,13 +3669,19 @@ fn after_timed(list: &HostList, role: Role, views: &Views) -> bool {
     let glass = glass_reflect_level();
     let water = water_reflect_level();
     let raymiss = raymiss_reflect_level();
-    let alpha = alpha_limit();
+    // Larp's interior light on an AMD card (`MUD_AMD_LARP_LIGHT`, on by default;
+    // `crate::nv::darner_light::amd_larp`) writes the diffuse light, the air
+    // and the see-through volume after this: ours leaves its raise, air and
+    // see-through bound out and keeps the rest (the estimate's gather for the
+    // reflections, which reads the title's own resolve before larp's raise).
+    let larp = crate::nv::darner_light::amd_owns();
+    let alpha = if larp { 0.0 } else { alpha_limit() };
     let secondary = secondary_level();
     let lights = lights_level();
     let laser_depth = laser_depth_on();
     let particle_depth = particle_depth_on();
     let any_extra = reflect > 0.0 || glass > 0.0 || water > 0.0 || raymiss > 0.0 || alpha > 0.0;
-    let lit = level > 0.0 || constant > 0.0;
+    let lit = !larp && (level > 0.0 || constant > 0.0);
     let need_depth_cache = laser_depth || particle_depth;
     // Turned down to nothing while playing: the title's own output.
     let wanted = match role {

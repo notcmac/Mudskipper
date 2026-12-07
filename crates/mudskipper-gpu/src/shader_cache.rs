@@ -208,6 +208,11 @@ fn build() -> [u8; 32] {
         if mudskipper_shader::emit::rt_walk_off() {
             bytes.extend_from_slice(b"MUD_RT_WALK_OFF=1\0");
         }
+        // The reflections' trace left out (`MUD_REFLECT_SSR_ONLY`, on): a
+        // set of translations of its own while it is on.
+        if mudskipper_shader::emit::reflect_ssr_only() {
+            bytes.extend_from_slice(b"MUD_REFLECT_SSR_ONLY=1\0");
+        }
         // The form of legacy products (`MUD_LEGACY_MUL`), likewise only
         // when set: a set of translations of its own per form.
         if let Some(form) = mudskipper_shader::emit::legacy_mul_key() {
@@ -250,6 +255,12 @@ fn build() -> [u8; 32] {
     // when on: the key of a card without it stays as it was.
     if let Some(first) = mudskipper_shader::emit::heap_first_lane_key() {
         hash.update(first.as_bytes());
+    }
+    // The programs whose heap indices are marked non-uniform
+    // (`MUD_HEAP_NONUNIFORM`): in the key only when there are some.
+    if let Some(list) = mudskipper_shader::emit::heap_nonuniform_key() {
+        hash.update(b"MUD_HEAP_NONUNIFORM=");
+        hash.update(list.as_bytes());
     }
     // The replacement shaders of host ray tracing (`crate::rt::replace`),
     // only while a set is in use (`MUD_RT_HOST=1` on an AMD card with DXR

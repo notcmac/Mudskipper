@@ -30,8 +30,7 @@
 //! Off, or not hooked (another build, `MUD_FFX_SCALE`'s patch where the
 //! render size begins, a run without a profile), nothing is placed and the
 //! menu's choice is for the next start, as before. The FidelityFX quality
-//! mode the image was given stays the start profile's (it already differs
-//! from the scale for Ultra Quality, 3/4 with Quality's mode).
+//! mode the image was given stays the start profile's.
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::OnceLock;
@@ -60,23 +59,8 @@ pub fn scale_of(profile: &str) -> Option<f32> {
         "quality" => Some(2.0 / 3.0),
         "balanced" => Some(1.0 / 1.7),
         "performance" => Some(0.5),
-        "ultra_quality" => Some(ultra_quality_scale()),
         _ => None,
     }
-}
-
-/// Ultra Quality's render scale: 0.75, or 0.77 as larp's (the ratio follows
-/// the upscaler, AMD's for FSR) with `MUD_UPSCALER_RATIOS=1` (2026-12-07,
-/// plan UI-7 and decision UI-D6: a picture change, off until the A/B).
-pub fn ultra_quality_scale() -> f32 {
-    static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *SCALE.get_or_init(|| {
-        let on = std::env::var("MUD_UPSCALER_RATIOS").is_ok_and(|v| v.trim() == "1");
-        if on {
-            tracing::info!("Ultra Quality renders at 0.77 of the output (MUD_UPSCALER_RATIOS=1)");
-        }
-        if on { 0.77 } else { 0.75 }
-    })
 }
 
 /// The run started with a profile of `scale`: what is asked and taken until
@@ -203,9 +187,8 @@ mod tests {
         assert!(ask_profile("balanced"));
         resetting();
         assert_eq!(render_size(3840, 2160), Some((2258, 1270)));
-        assert!(ask_profile("ultra_quality"));
-        resetting();
-        assert_eq!(render_size(2560, 1440), Some((1920, 1080)));
+        // Ultra Quality (1620p at 4K) crashed the game and is not offered.
+        assert!(!ask_profile("ultra_quality"));
         // Back to the start's: the title's own results again.
         assert!(ask_profile("quality"));
         resetting();

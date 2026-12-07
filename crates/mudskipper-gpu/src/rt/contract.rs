@@ -85,6 +85,14 @@ pub const SLOT_LISTS: u8 = 252;
 /// bytes by which the raw view read for it begins before the title's view
 /// (larp's `SLOT_SHIFTS`; Mudskipper's raw twins begin at the view).
 pub const SLOT_SHIFTS: u8 = 253;
+/// The [`SLOT_SHIFTS`] dword of a view heap slot that shows a built host
+/// structure, and of no other slot (larp-amd 67fafdb, `SHIFT_STRUCTURE`):
+/// the shadow-ray replacements that pick a structure from the view heap by
+/// a slot a light record names trace only a slot with it. At the world's
+/// first frames some records name slots holding a texture, a buffer or a
+/// null view, and tracing one as a structure removed the device
+/// (`crate::rt::bind`, `MUD_RT_STRUCTURE_MARK`).
+pub const SHIFT_STRUCTURE: u32 = 0x80;
 
 /// larp's user-data codes (`larp_shader::emit`), for [`from_larp`].
 pub mod larp {
