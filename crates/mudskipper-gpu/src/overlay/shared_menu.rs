@@ -104,6 +104,24 @@ fn variable(name: &str) -> &str {
     name.split_whitespace().next().unwrap_or(name)
 }
 
+/// Whether the launcher chose `var` itself (`MUD_LAUNCHER_SET`), not the
+/// player by hand in its Extra box: such a row stays free in the menu, as in
+/// the egui one. On the 2026-12-07 AMD runs the shared menu held every one
+/// (frame generation, the frame cap, the ambient light, HDR...), so the
+/// Frames tab's rows did not move. `MUD_MENU_LAUNCHER_FREE=0`: held again.
+fn launcher_chose(var: &str) -> bool {
+    static SET: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    if !crate::toggled!("MUD_MENU_LAUNCHER_FREE") {
+        return false;
+    }
+    SET.get_or_init(|| launcher_set(std::env::var("MUD_LAUNCHER_SET").ok().as_deref())).iter().any(|k| k == var)
+}
+
+/// The names in `MUD_LAUNCHER_SET`'s value.
+fn launcher_set(value: Option<&str>) -> Vec<String> {
+    value.unwrap_or_default().split(',').map(str::trim).filter(|k| !k.is_empty()).map(str::to_uppercase).collect()
+}
+
 fn number_text(v: f32, decimals: usize, unit: &str) -> String {
     if unit.is_empty() { format!("{v:.decimals$}") } else { format!("{v:.decimals$} {unit}") }
 }
@@ -143,6 +161,9 @@ impl Backend for MudRows {
             .collect();
         // The egui menu's other rows (2026-12-07, plan UI-5).
         rows.extend(extra::rows());
+        // Frame generation first on the Frames tab, before the pacing rows
+        // (the user's word, 2026-12-07); each section's rows keep their order.
+        rows.sort_by_key(|r| !(r.tab == Tab::Frames && r.section == "Frame generation"));
         rows
     }
 
@@ -184,7 +205,7 @@ impl Backend for MudRows {
 
     fn fixed_by(&self, key: &str) -> Option<String> {
         let var = variable(key);
-        live::environment().iter().any(|(k, _)| k == var).then(|| var.to_owned())
+        (live::environment().iter().any(|(k, _)| k == var) && !launcher_chose(var)).then(|| var.to_owned())
     }
 
     fn readout(&self, key: &str) -> Option<String> {
@@ -503,6 +524,85 @@ mod tests {
         assert!(choose(Some("")));
         assert!(!choose(Some("old")));
         assert!(!choose(Some(" EGUI ")));
+    }
+
+    /// One frame of the menu at 1920x1080 points and `ppp` pixels a point,
+    /// with `events`, as `host::panel` runs it.
+    fn frame(ctx: &egui::Context, ppp: f32, events: Vec<egui::Event>) {
+        let stats = crate::overlay::ui::Stats::default();
+        let points = egui::vec2(1920.0, 1080.0);
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, points)),
+            events,
+            focused: true,
+            max_texture_side: Some(8192),
+            ..Default::default()
+        };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let _ = ctx.run(raw, |ctx| {
+            menu(ctx, &stats, &mut Vec::new());
+        });
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() }
+    }
+
+    /// A click switches a switch row and a drag moves a slider, at the
+    /// overlay's sizes (2026-12-07: "the sliders and toggles dont work").
+    #[test]
+    fn clicks_switch_and_drags_slide() {
+        let ppp = 1.5;
+        let ctx = egui::Context::default();
+        frame(&ctx, ppp, Vec::new());
+        let shown = || {
+            let g = MENU.lock().unwrap();
+            let m = g.as_ref().unwrap();
+            (m.hits.clone(), m.shown.as_ref().unwrap().0.clone())
+        };
+        let control = |v: &View, l: usize| match &v.lines[l] {
+            Line::Row { control, .. } => *control,
+            _ => Control::Choice,
+        };
+        let (hits, v) = shown();
+        let free = |v: &View, l: usize| matches!(&v.lines[l], Line::Row { dim: false, .. });
+        let (r, line) = hits.rows.iter().copied().find(|&(_, l)| free(&v, l) && matches!(control(&v, l), Control::Switch(_))).expect("a switch row");
+        let at = egui::pos2((r.x0 + r.x1) / 2.0 / ppp, (r.y0 + r.y1) / 2.0 / ppp);
+        frame(&ctx, ppp, vec![egui::Event::PointerMoved(at)]);
+        frame(&ctx, ppp, vec![button(at, true)]);
+        frame(&ctx, ppp, vec![button(at, false)]);
+        let (hits, after) = shown();
+        assert_ne!(control(&v, line), control(&after, line), "the click did not switch the row");
+        let (r, line) = hits.tracks.iter().copied().find(|&(_, l)| free(&after, l) && matches!(control(&after, l), Control::Number(n) if n < 0.99)).expect("a slider");
+        let (from, to) = (egui::pos2((r.x0 + 2.0) / ppp, (r.y0 + r.y1) / 2.0 / ppp), egui::pos2((r.x1 - 2.0) / ppp, (r.y0 + r.y1) / 2.0 / ppp));
+        frame(&ctx, ppp, vec![egui::Event::PointerMoved(from)]);
+        frame(&ctx, ppp, vec![button(from, true)]);
+        frame(&ctx, ppp, vec![egui::Event::PointerMoved(to)]);
+        frame(&ctx, ppp, vec![button(to, false)]);
+        frame(&ctx, ppp, Vec::new());
+        let (_, slid) = shown();
+        assert!(matches!(control(&slid, line), Control::Number(n) if n > 0.9), "the drag did not move the slider {:?}", match &slid.lines[line] { Line::Row { label, value, .. } => format!("{label}={value}"), _ => String::new() });
+        // Back as they were for the other tests.
+        for e in live::entries() {
+            e.reset();
+        }
+    }
+
+    /// Frame generation heads the Frames tab (the user's word, 2026-12-07).
+    #[test]
+    fn frame_generation_heads_the_frames_tab() {
+        let rows = MudRows.rows();
+        let frames = tabs(&rows).iter().position(|&t| t == Tab::Frames).unwrap();
+        let (v, keys, _) = view(&rows, frames, 0);
+        assert!(matches!(&v.lines[0], Line::Heading(h) if h == "FRAME GENERATION"));
+        let first = keys[1].as_deref().unwrap();
+        assert_eq!(entry(first).unwrap().label, "Frame generation");
+    }
+
+    #[test]
+    fn the_launchers_settings_are_read_by_name() {
+        assert_eq!(launcher_set(Some("MUD_HDR, mud_ambient,,")), ["MUD_HDR", "MUD_AMBIENT"]);
+        assert!(launcher_set(None).is_empty());
     }
 
     #[test]

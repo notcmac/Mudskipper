@@ -608,7 +608,11 @@ impl Shader {
         // On AMD RDNA 2 under Windows (`super::heap_first`, MUD_HEAP_FIRST_LANE): an index
         // without the non-uniform mark is read as one value for the wave first, ahead of the
         // clamps below, so the driver makes the handle from a scalar (nothing for a constant).
-        let index = if !nonuniform && !matches!(index, V::Const(_)) && super::heap_first::heap_first_lane() {
+        // Programs named in `MUD_HEAP_NONUNIFORM` (RDNA 2: a compute program
+        // whose lanes hold different indices without the mark) have every
+        // non-constant index marked (`super::heap_first::heap_nonuniform_programs`).
+        let nonuniform = nonuniform || (!matches!(index, V::Const(_)) && super::heap_first::nonuniform_here());
+        let index = if !nonuniform && !matches!(index, V::Const(_)) && super::heap_first::first_lane_in(self.pixel) {
             self.flags |= flags::WAVE_OPS;
             let i32t = self.t.i32;
             self.op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[index])

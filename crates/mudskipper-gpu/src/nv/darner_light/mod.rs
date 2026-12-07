@@ -45,6 +45,60 @@ pub(crate) fn on() -> bool {
         })
 }
 
+/// Larp's interior light on an AMD card (`MUD_AMD_LARP_LIGHT`; on by default
+/// since the user's word on 2026-12-07, `0` or `off` turns it off). Larp's stand-in for the light rays find nothing for
+/// (`nvidia/larp/crates/larp-gpu/src/light.rs`) is this module's estimate:
+/// it was taken whole from [`estimate`] on 2026-12-06 and only its glue
+/// differs (larp's views, heap and `LARP_LIGHT_*` names). So on an AMD card
+/// this switch runs [`estimate`] for the light the title writes: the diffuse
+/// resolve, the air and the see-through volume ([`amd_owns`]), with larp's
+/// defaults (0.8 of the estimate, air bounded at 1; tuned by the same
+/// `MUD_NV_DARNER_AMBIENT*` knobs). This tree's own stand-in still runs
+/// beside it for everything larp leaves to the title or does not have:
+/// its estimate's gather (the reflections' stand-ins read it), reflections,
+/// sky misses, secondary views, lamps off screen, lasers and particles; only
+/// its raise of the diffuse light, its air and its see-through bound are
+/// left out (`crate::ambient`). With the title's rays on, nothing changes
+/// (neither stand-in runs). Read once; the user's 2026-12-07 ask, AMD
+/// engine only.
+pub(crate) fn amd_larp() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    super::amd()
+        && *ON.get_or_init(|| {
+            let on = super::switch("MUD_AMD_LARP_LIGHT", true);
+            if on {
+                tracing::info!("lighting: larp's interior light stand-in (MUD_AMD_LARP_LIGHT, on by default; AMD card)");
+            }
+            on
+        })
+}
+
+/// Whether larp's light ([`amd_larp`]) writes the light after the title's
+/// programs this frame: this tree's stand-in then leaves its raise of the
+/// diffuse light, its air and its see-through bound out
+/// (`crate::ambient::after`). False on every card but AMD and with
+/// `MUD_AMD_LARP_LIGHT=0`, at the cost of one load.
+pub(crate) fn amd_owns() -> bool {
+    amd_larp() && estimate::lights() && estimate::on(estimate::Role::Resolve)
+}
+
+/// On an AMD card with [`amd_larp`], after this tree's own stand-in ran for
+/// the title's program of `role`: larp's estimate for it, where it is one of
+/// the programs larp follows (the diffuse resolve, the surfaces' light, the
+/// air, the see-through volume). Whether it recorded anything.
+pub(crate) fn after_amd(
+    list: &HostList,
+    role: crate::ambient::Role,
+    entry: impl Fn(ResourceType, (u8, u32)) -> Option<(D3D12_RESOURCE_DESC, D3D12_GPU_DESCRIPTOR_HANDLE)>,
+) -> bool {
+    use crate::ambient::Role as Ours;
+    if !matches!(role, Ours::Resolve { .. } | Ours::Radiance | Ours::Air | Ours::Alpha) || !amd_owns() {
+        return false;
+    }
+    after(list, role, entry).unwrap_or(false)
+}
+
 /// After a dispatch of the title's program of this tree's `role`, with the
 /// program's tables bound: `entry` gives the view at a table place (its
 /// resource and descriptor). `None`: not Darner's to follow, this tree's own

@@ -142,15 +142,20 @@ fn faults_quiet() -> bool {
 /// seen for the first time, reached rays that late and read as black till
 /// then); each frame's share is asked of the write watch in runs of
 /// neighbouring pages, and only pages written since are taken again. Unset:
-/// 16 (run 2026-12-04 20:11: no black in a house seen for the first time);
-/// 0: as before, every page alone over [`SWEEP`].
+/// 2 (2026-12-07 on an RX 7900 XTX: with 16, interiors lit by rays were
+/// strewn with white specks that flashed, gone with 2; the look 2.9 to 3.35
+/// ms a frame, none of it on the submitting thread; 16 from run 2026-12-04
+/// 20:11 till then); 0: as before, every page alone over [`SWEEP`].
 fn sweep_frames() -> Option<usize> {
     static N: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     *N.get_or_init(|| match std::env::var("MUD_MEMORY_SWEEP") {
         Ok(v) => v.trim().parse::<usize>().ok().filter(|&n| n > 0).map(|n| n.min(1024)),
-        Err(_) => Some(16),
+        Err(_) => Some(SWEEP_DEFAULT),
     })
 }
+
+/// [`sweep_frames`] unset.
+const SWEEP_DEFAULT: usize = 2;
 
 /// What a draw or dispatch does with title memory by address.
 #[derive(Clone, Copy, PartialEq)]

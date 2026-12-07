@@ -191,6 +191,12 @@ fn set() -> Set {
     *SET.get_or_init(|| parse(&std::env::var("MUD_NV_DARNER_AMBIENT").unwrap_or_else(|_| DEFAULT_AMBIENT.into())))
 }
 
+/// Whether the diffuse stand-in is set (an estimate or a constant), not off:
+/// what [`after`] needs to write the light (`super::amd_owns`).
+pub(crate) fn lights() -> bool {
+    set() != Set::Off
+}
+
 /// Whether the stand-in runs after the title's program of `role`: set, and
 /// the title's rays find nothing; or, with them, the band asked for, the
 /// estimate on and the program one of the diffuse light's ([`runs`]). With

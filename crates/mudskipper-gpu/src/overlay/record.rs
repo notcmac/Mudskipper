@@ -1141,7 +1141,7 @@ HITCH frame N: a frame of at least 50 ms and 1.6 times the typical, with what th
 
 /// The switches that change the frame rate, named in each recording's head
 /// with the value they were given at launch (not given: the code's default).
-const SWITCHES: [&str; 155] = [
+const SWITCHES: [&str; 160] = [
     "MUD_NO_AUTO_CENTER",
     "MUD_MAP_MOUSE",
     "MUD_MOUSE_RAW",
@@ -1183,6 +1183,7 @@ const SWITCHES: [&str; 155] = [
     "MUD_FAULTS_RENEW",
     "MUD_MEMORY_SWEEP",
     "MUD_FAULTS_QUIET",
+    "MUD_REFLECT_SSR_ONLY",
     "MUD_RT_WALK_OFF",
     "MUD_FIT",
     "MUD_REC_AUTO",
@@ -1290,6 +1291,10 @@ const SWITCHES: [&str; 155] = [
     "MUD_FRAMEGEN_HUD_FIRST",
     "MUD_INDIRECT_CLAMP",
     "MUD_HEAP_FIRST_LANE",
+    "MUD_HEAP_FIRST_LANE_PIXEL",
+    "MUD_HEAP_NONUNIFORM",
+    "MUD_AMD_GEN_BY_ID",
+    "MUD_AMD_LEAVE_OUT",
     "MUD_PRELOAD_ALL",
     "MUD_FIT_CARD_AMOUNTS",
     "MUD_FIT_RAM",

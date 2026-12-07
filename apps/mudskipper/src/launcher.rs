@@ -480,6 +480,10 @@ fn toml_names_fidelityfx(dir: &Path) -> bool {
         .is_ok_and(|text| text.lines().any(|l| l.trim_start().starts_with("fidelityfx_dir")))
 }
 
+/// The game's list of the settings the launcher chose itself, by name, with
+/// commas (`mudskipper_gpu`'s F1 menu reads it).
+const LAUNCHER_SET: &str = "MUD_LAUNCHER_SET";
+
 /// Environment for a child job: inherits non-`MUD_*` variables plus path
 /// variables (old `VICTORY_*` names are left out too: their `MUD_*` copies
 /// are what counts), then applies the chosen launch settings.
@@ -498,7 +502,14 @@ fn job_env(job: Job, c: &Choices, dir: &Path, home: &Path, here: &Path, stamp: u
         env.insert(k.to_uppercase(), (k.to_owned(), v));
     };
     put("MUD_GAME_DIR", dir.to_string_lossy().into_owned());
-    for (k, v) in c.settings(cfg!(feature = "diagnostics")) {
+    let chosen = c.settings(cfg!(feature = "diagnostics"));
+    // The settings the launcher chose itself (not typed in Extra), so the
+    // F1 menu can still change them in the game: it holds only those given
+    // by hand (2026-12-07; the shared menu held all of them).
+    let by_hand = choices::extra(&c.extra);
+    let launcher_set: Vec<&str> = chosen.keys().map(String::as_str).filter(|k| !by_hand.contains_key(*k)).collect();
+    put(LAUNCHER_SET, launcher_set.join(","));
+    for (k, v) in chosen {
         put(&k, v);
     }
     if !toml_names_fidelityfx(here) {

@@ -1431,17 +1431,30 @@ fn create() -> windows::core::Result<Host> {
             // views (D3D12_OPTIONS22's second field). Its driver can make a
             // wrong address from a heap index loaded per lane
             // (`mudskipper_shader::emit` heap_first, MUD_HEAP_FIRST_LANE).
-            let rdna2 = amd && {
+            // By the card's device id first where the table knows it
+            // (`crate::amdgen`, MUD_AMD_GEN_BY_ID): an RX 9070 XT on an
+            // old driver offers no byte-offset views either (larp-amd #80).
+            let no_byte_views = amd && {
                 let mut options = [0i32; 4];
                 device
                     .CheckFeatureSupport(D3D12_FEATURE(65), options.as_mut_ptr().cast(), size_of_val(&options) as u32)
                     .is_err()
                     || options[1] == 0
             };
+            let card = crate::amdgen::adapter_ids(&device).filter(|_| amd).map(|(_, id)| id);
+            let generation = card.and_then(crate::amdgen::generation);
+            if let Some(id) = card {
+                crate::amdgen::set_host(id);
+            }
+            let rdna2 = amd && crate::amdgen::rdna2_on_host(generation, !no_byte_views);
             mudskipper_shader::emit::set_host_no_byte_views(rdna2);
             if amd {
                 tracing::info!(
                     rdna2,
+                    byte_offset_views = !no_byte_views,
+                    generation = generation.map_or("not in the table", crate::amdgen::AmdGen::name),
+                    device = format_args!("{:#06x}", card.unwrap_or(0)),
+                    heap_nonuniform = ?mudskipper_shader::emit::heap_nonuniform_key(),
                     heap_first_lane = mudskipper_shader::emit::heap_first_lane(),
                     "host device: AMD card; without byte-offset views (RDNA 2) heap indices are read as one value for the wave (MUD_HEAP_FIRST_LANE)"
                 );

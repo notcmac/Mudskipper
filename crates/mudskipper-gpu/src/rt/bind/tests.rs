@@ -343,3 +343,14 @@ fn with_the_switch_unset_nothing_binds() {
         assert!(heap.rt_lists_gpu().is_none());
     }
 }
+
+/// A slot showing a built structure gets the structure mark in the shifts
+/// and every other slot 0 (larp-amd 67fafdb), and the mark is no shift a
+/// raw read could take: it is above every bit a byte shift within a view's
+/// first 16 bytes uses.
+#[test]
+fn only_a_built_structure_slot_is_marked() {
+    assert_eq!(shift_of(true), 0x80);
+    assert_eq!(shift_of(false), 0);
+    assert_eq!(crate::rt::contract::SHIFT_STRUCTURE & 0x0f, 0);
+}

@@ -166,6 +166,71 @@ pub fn reserve_unwatched(size: usize, flags: u64, protect: u32) -> *mut c_void {
     at
 }
 
+/// Address space reserved below 4 GiB before the host D3D12 device is made
+/// (`MUD_LOW4G_CUSHION`), so AMD's driver (`amdxc64.dll`) cannot take the
+/// low 4 GiB before the title's 32-bit reservations (its 185 MiB descriptor
+/// heap). Ported on 2026-12-07 from larp-amd 29f5236 (upstream
+/// gamingwithhomie/larp v1.1.8-amd: an RX 9070 XT start that stopped when the
+/// low 4 GiB were taken, `+0x19f4f58`, r11 = 0xc0000017). Only reserved,
+/// never committed: it costs no memory, and it is given back the first time
+/// a 32-bit reservation of the title does not fit ([`release_low4g_cushion`]).
+static LOW4G_CUSHION: Mutex<Option<usize>> = Mutex::new(None);
+
+/// Whether the cushion is asked for: `MUD_LOW4G_CUSHION=1` on any card, `0`
+/// on none; unset, on an AMD card only (where the start stopped).
+fn low4g_cushion_wanted(value: Option<&str>, amd: bool) -> bool {
+    match value.map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => amd,
+    }
+}
+
+/// Reserves the cushion ([`LOW4G_CUSHION`]): 512 MiB, else 384 or 256.
+/// Call it at the start of a run, before the host device is made.
+pub fn reserve_low4g_cushion() {
+    let amd = mudskipper_gpu::maker::run_card().is_some_and(|(vendor, _)| vendor == 0x1002);
+    if !low4g_cushion_wanted(std::env::var("MUD_LOW4G_CUSHION").ok().as_deref(), amd) {
+        return;
+    }
+    let mut slot = LOW4G_CUSHION.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() {
+        return;
+    }
+    let mut requirements = MEM_ADDRESS_REQUIREMENTS {
+        LowestStartingAddress: std::ptr::null_mut(),
+        HighestEndingAddress: u32::MAX as usize as *mut c_void,
+        Alignment: 0,
+    };
+    let mut parameter = MEM_EXTENDED_PARAMETER::default();
+    parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
+    parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
+    for mb in [512usize, 384, 256] {
+        // SAFETY: reserves address space only (no commit); the parameter
+        // points at `requirements`, which outlives the call.
+        let at = unsafe {
+            VirtualAlloc2(GetCurrentProcess(), std::ptr::null(), mb * MIB, MEM_RESERVE, PAGE_NOACCESS, &mut parameter, 1)
+        };
+        if !at.is_null() {
+            *slot = Some(at as usize);
+            tracing::info!(at = format_args!("{at:p}"), size_mb = mb, "xmem: low-4GiB cushion reserved for the title's 32-bit reservations (MUD_LOW4G_CUSHION)");
+            return;
+        }
+    }
+    tracing::warn!("xmem: no low-4GiB cushion could be reserved (MUD_LOW4G_CUSHION)");
+}
+
+/// Gives the cushion back; whether there was one.
+fn release_low4g_cushion() -> bool {
+    let Some(at) = LOW4G_CUSHION.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        return false;
+    };
+    // SAFETY: the address `VirtualAlloc2(.., MEM_RESERVE, ..)` gave above.
+    unsafe { VirtualFree(at as *mut c_void, 0, MEM_RELEASE) };
+    tracing::info!(at = format_args!("{at:#x}"), "xmem: low-4GiB cushion given back for a 32-bit reservation of the title");
+    true
+}
+
 pub extern "system" fn XMemVirtualAlloc(
     base: *mut c_void,
     size: usize,
@@ -252,7 +317,7 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     // SAFETY: the title's own arguments, cleaned of console bits; the
     // parameter points at `requirements`, which outlives the call.
-    let at = unsafe {
+    let mut at = unsafe {
         VirtualAlloc2(
             GetCurrentProcess(),
             base,
@@ -267,6 +332,11 @@ pub extern "system" fn XMemVirtualAlloc(
             constrained.into(),
         )
     };
+    // No room below 4 GiB: again, with the cushion given back.
+    if at.is_null() && constrained && flags & ADDRESS_32BIT != 0 && release_low4g_cushion() {
+        // SAFETY: as above.
+        at = unsafe { VirtualAlloc2(GetCurrentProcess(), base, size, kind, protect, &mut parameter, 1) };
+    }
     if at.is_null() {
         let error = std::io::Error::last_os_error();
         if kind & MEM_COMMIT != 0 {
@@ -3472,6 +3542,27 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cushion_is_an_amd_cards_unless_asked() {
+        assert!(low4g_cushion_wanted(None, true));
+        assert!(!low4g_cushion_wanted(None, false));
+        assert!(low4g_cushion_wanted(Some(" 1 "), false));
+        assert!(!low4g_cushion_wanted(Some("0"), true));
+        assert!(low4g_cushion_wanted(Some("junk"), true));
+    }
+
+    /// Reserved below 4 GiB, given back once, and a second give-back finds none.
+    #[test]
+    fn the_cushion_lies_below_4_gib_and_goes_back_once() {
+        // SAFETY: test-only; nothing else in this test binary reads the variable.
+        unsafe { std::env::set_var("MUD_LOW4G_CUSHION", "1") };
+        reserve_low4g_cushion();
+        let at = LOW4G_CUSHION.lock().unwrap().expect("a cushion");
+        assert!(at < 1 << 32);
+        assert!(release_low4g_cushion());
+        assert!(!release_low4g_cushion());
+    }
 
     fn query(address: *const c_void) -> BasicInformation {
         // SAFETY: plain data; zero is a valid value.

@@ -134,9 +134,10 @@ impl<'a> Lower<'a> {
             direction: [f[4], f[5], f[6]],
             inverse: [f[7], f[8], f[9]],
         };
-        if crate::emit::rt_walk_off() {
-            // Measuring only: no node is read, every box is missed and
-            // every triangle too, so a walk ends at its first node.
+        if crate::emit::walk_off_here() {
+            // No node is read, every box is missed and every triangle too,
+            // so a walk ends at its first node (measuring, or a reflection
+            // trace with `MUD_REFLECT_SSR_ONLY`).
             let c = self.cur;
             let (k4, k6) = (self.s.m.i32(4), self.s.m.i32(6));
             let pair = self.s.m.bin(c, Bin::And, pointer, k6);

@@ -2615,7 +2615,7 @@ impl State {
         // NVIDIA only (`MUD_NV_LEAVE_OUT`, `crate::nv::leave_out`); and a
         // program walking structures with no replacement, skipped and
         // counted (`crate::rt::bind::skipped`).
-        if crate::nv::leave_out::left_out(p) || crate::rt::bind::skipped(p) {
+        if crate::nv::leave_out::left_out(p) || crate::amdgen::left_out(p) || crate::rt::bind::skipped(p) {
             return false;
         }
         if p.rects && self.topology != RECTANGLES {
@@ -4503,6 +4503,7 @@ impl State {
         if crate::host::costs::left_out(p)
             || crate::ambient::front::left_out(p)
             || crate::nv::leave_out::left_out(p)
+            || crate::amdgen::left_out(p)
             || crate::rt::bind::skipped(p)
         {
             skipped_for(Skip::Other);
@@ -4617,7 +4618,26 @@ impl State {
 
     /// The stand-in for the indirect light after a dispatch of `p`
     /// (`crate::ambient`). Whether it recorded anything.
+    ///
+    /// On an AMD card (`MUD_AMD_LARP_LIGHT`, on by default), larp's interior light
+    /// (`crate::nv::darner_light::after_amd`) follows ours: ours leaves the
+    /// diffuse light, the air and the see-through volume to it and has read
+    /// the title's resolve first. On any other card, or with
+    /// `MUD_AMD_LARP_LIGHT=0`, this is one load more than before.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role, groups: [u32; 3]) -> bool {
+        let ours = self.ambient_own(list, p, role, groups);
+        if !crate::nv::darner_light::amd_larp() {
+            return ours;
+        }
+        let Some(t) = p.stages.first().map(|s| s.translated()) else {
+            return ours;
+        };
+        let entry = |kind: ResourceType, at: (u8, u32)| self.table_view(t, true, kind, at);
+        crate::nv::darner_light::after_amd(list, role, entry) || ours
+    }
+
+    /// This tree's own stand-in after a dispatch of `p` ([`Self::ambient`]).
+    fn ambient_own(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role, groups: [u32; 3]) -> bool {
         use crate::ambient::{
             AIR, ALPHA, DEPTH, LASER_LIST, LASER_MASK, LASER_OUT, LIGHT, LIGHT_CB, LIGHT_COLORS, LIGHT_LIST,
             PARTICLE_COUNTS, PARTICLE_EMITTERS, PARTICLE_STATE, RADIANCE, RAW_LIGHT, RAW_LIGHT_CB, RAYMISS_DEPTH,
@@ -6760,6 +6780,7 @@ impl State {
         // `crate::rt::bind::skipped`), before the clamp: not a drop.
         if kind == DISPATCH && (crate::host::costs::left_out(p) || crate::ambient::front::left_out(p))
             || crate::nv::leave_out::left_out(p)
+            || crate::amdgen::left_out(p)
             || crate::rt::bind::skipped(p)
         {
             skipped_for(Skip::Other);

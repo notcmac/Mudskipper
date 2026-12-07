@@ -440,6 +440,30 @@ const STOPS: [(&[&str], &str, &str, &str); 7] = [
     ),
 ];
 
+/// The fix for a card the driver stopped (`explain`'s "driver"), by the
+/// card's maker: the shader-heap advice is NVIDIA's alone (an AMD card's
+/// driver has no such setting; the user saw it on an RX 7900 XTX,
+/// 2026-12-07), and host ray tracing on AMD is still a test.
+fn driver_fix(maker: crate::launcher::choices::Maker) -> &'static str {
+    use crate::launcher::choices::Maker;
+    match maker {
+        Maker::NvidiaRtx => {
+            "On NVIDIA, say Yes when the launcher offers to raise the driver's shader heap (it asks at the next \
+             start). Update the graphics driver, then lower Output and Graphics and turn frame generation off. \
+             Close programs that use the card (browsers, Discord, OBS)."
+        }
+        Maker::Amd => {
+            "If ray tracing was on, start again with it off: hardware ray tracing on AMD cards (MUD_RT_HOST=1) \
+             is still being tested. Otherwise update the AMD driver, then lower Output and Graphics and turn \
+             frame generation off. Close programs that use the card (browsers, Discord, OBS)."
+        }
+        Maker::Other => {
+            "Update the graphics driver, then lower Output and Graphics and turn frame generation off. Close \
+             programs that use the card (browsers, Discord, OBS)."
+        }
+    }
+}
+
 /// What a run's output `text` (the end of `launcher-output.txt`) and its
 /// exit `code` (where known) say went wrong, and how to fix it; `None`
 /// where nothing known is in them.
@@ -501,10 +525,7 @@ pub(super) fn explain(text: &str, code: Option<u32>) -> Option<Finding> {
         return Some(Finding {
             key: "driver",
             issue: "The graphics driver stopped the game: the card hung or ran out of memory.".to_owned(),
-            fix: "On NVIDIA, say Yes when the launcher offers to raise the driver's shader heap (it asks at the next \
-                  start). Update the graphics driver, then lower Output and Graphics and turn frame generation off. \
-                  Close programs that use the card (browsers, Discord, OBS)."
-                .to_owned(),
+            fix: driver_fix(crate::launcher::choices::Maker::of_this_pc()).to_owned(),
         });
     }
     if has("0x800705AF") || lower.contains("commitment limit") || lower.contains("paging file is too small") {
@@ -728,6 +749,11 @@ mod tests {
         assert_eq!(explain(full, None).unwrap().key, "game_memory");
         assert_eq!(explain("host device: DXGI_ERROR_DEVICE_REMOVED (0x887A0005)", None).unwrap().key, "driver");
         assert_eq!(explain("", Some(0x887A_0005)).unwrap().key, "driver");
+        // The shader-heap advice is NVIDIA's alone (seen on an RX 7900 XTX).
+        use crate::launcher::choices::Maker;
+        assert!(driver_fix(Maker::NvidiaRtx).contains("shader heap"));
+        assert!(!driver_fix(Maker::Amd).contains("NVIDIA") && !driver_fix(Maker::Amd).contains("shader heap"));
+        assert!(!driver_fix(Maker::Other).contains("NVIDIA"));
         assert_eq!(explain("Mudskipper: unhandled exception 0xc0000005 at x.dll+0x10", None).unwrap().key, "crash");
         assert!(explain("INFO all well", Some(1)).is_none());
     }
