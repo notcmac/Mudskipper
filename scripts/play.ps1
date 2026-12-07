@@ -265,6 +265,8 @@ if ($Fast -or $Cbv) {
     $settings.MUD_DSTORAGE_PRIORITY = 'below'; $settings.MUD_PICKED_WRITES = '2'
     $settings.MUD_PRECISE_BARRIERS = '1'
     $settings.MUD_TITLE_CBV_ALIGN = '256'; $settings.MUD_TITLE_RING_PAGES = '64'
+    # The title's graphics heap on a twin in the card's memory (2026-12-07, RX 7900 XTX: 40.0 against 36.5 fps, plan P0.2).
+    if ($Fast) { $settings.MUD_PORT_TWIN = '1' }
     $settings.MUD_TITLE_PUMP_RETIRE = '1'
     # Its ring polled whether a list is issued or not, its lock tried for 1.5 ms at most, and once more a
     # frame on the main thread (play-20261128-212138 and 212351: no window with the queue stalled).

@@ -678,7 +678,7 @@ static PREPARES: AtomicU64 = AtomicU64::new(0);
 /// The number of the last pass recorded.
 static PREPARE_ID: AtomicU64 = AtomicU64::new(0);
 
-/// `MUD_FG_SKIP_PREPARE=1` (off by default): FSR's prepare pass is not run
+/// `MUD_FG_SKIP_PREPARE` (on by default; `0` or `off`: as before): FSR's prepare pass is not run
 /// while our own in-between frames make them (`crate::interp::on`): its
 /// results feed FSR's interpolation alone, which then does not run. The
 /// pass is still numbered and its context made, so the presents go as
@@ -688,7 +688,7 @@ static PREPARE_ID: AtomicU64 = AtomicU64::new(0);
 fn skip_prepare() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("MUD_FG_SKIP_PREPARE").is_some_and(|v| v == "1");
+        let on = std::env::var_os("MUD_FG_SKIP_PREPARE").is_none_or(|v| v != "0" && v != "off");
         if on {
             tracing::info!("frame generation: FSR's prepare pass is skipped while our own in-between frames are made (MUD_FG_SKIP_PREPARE)");
         }
