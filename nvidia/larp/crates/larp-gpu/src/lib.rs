@@ -91,6 +91,9 @@ mod indirect;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
+// The F1 menu's Tools buttons, as on Mudskipper (2026-12-07, the user's word:
+// Mudskipper's menu items in larp's menu).
+pub mod menutools;
 pub mod object;
 pub mod overlay;
 mod output_mode;

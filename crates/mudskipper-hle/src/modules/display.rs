@@ -65,8 +65,10 @@ type This = *const Object;
 /// evening merge, plan rule 1) and the Windows display in HDR mode;
 /// the display's luminance written for the title), 2: off (SDR).
 extern "system" fn try_enable_hdr(_: This, preference: u32, info: *mut c_void) -> u32 {
+    // `for_title`, not `display_info` (2026-12-07, both engines alike): SDR
+    // where the title's picture stayed SDR though it was told HDR.
     #[cfg(windows)]
-    if let Some(luminance) = mudskipper_gpu::hdr::display_info() {
+    if let Some(luminance) = mudskipper_gpu::hdr::for_title() {
         if !info.is_null() {
             // SAFETY: the title's XDisplayHdrModeInfo: minimum, maximum and
             // full-frame tone-map luminance, three f32s.

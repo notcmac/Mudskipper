@@ -12092,6 +12092,9 @@ impl Host {
         }
         let boxed = boxed.filter(|_| p.clear_view.is_some());
         let (buffer_width, buffer_height) = boxed.map_or((width, height), |(size, _)| size);
+        // Whether a title told HDR presents 10-bit pictures; SDR for it where
+        // they stay 8-bit (`crate::hdr::presented`, 2026-12-07, as on larp).
+        crate::hdr::presented(format);
         if (p.width, p.height, p.format) != (buffer_width, buffer_height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);

@@ -12889,6 +12889,10 @@ impl Host {
             };
         }
         let p = presenter.as_mut()?;
+        // Whether a title told HDR presents 10-bit pictures; SDR for it
+        // where they stay 8-bit (`crate::hdr::presented`, 2026-12-07: the
+        // HDR-made picture shown as SDR looked washed out).
+        crate::hdr::presented(format);
         if (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);

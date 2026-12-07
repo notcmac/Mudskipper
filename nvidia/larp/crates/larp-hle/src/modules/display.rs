@@ -60,7 +60,9 @@ type This = *const Object;
 /// 1: enabled (HDR10 when the display is in HDR mode, unless `LARP_HDR=0` or
 /// the menu's `hdr = off`), 2: disabled (SDR).
 extern "system" fn try_enable_hdr(_: This, preference: u32, info: *mut c_void) -> u32 {
-    if let Some([min, max, max_full]) = larp_gpu::hdr::display_info() {
+    // `for_title`, not `display_info` (2026-12-07): SDR where the title's
+    // picture stayed SDR though it was told HDR, which looked washed out.
+    if let Some([min, max, max_full]) = larp_gpu::hdr::for_title() {
         if !info.is_null() {
             // XDisplayHdrModeInfo: { f32 minToneMapLuminance, maxToneMapLuminance, maxFullFrameToneMapLuminance }
             // SAFETY: title-provided out struct of 3 f32s.
