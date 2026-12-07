@@ -39,7 +39,7 @@ the user's work, and be truthful about checks that were or were not run.
    user explicitly asks. Target the repository's default branch. The PR title
    must follow the commit subject style above; use it as the squash-merge commit
    title too. Use **Squash and merge**; do not merge directly or rebase a shared
-   branch. Wait for required CI and review checks before merging.
+   branch. Run the local checks (and any review asked for) before merging; CI does not run on pull requests.
 
 Never commit, push, create a PR, or merge merely because implementation was
 requested. Never amend commits, rewrite published history, or use destructive Git
@@ -56,12 +56,13 @@ game files, proprietary assets, build output, or generated executables to Git.
   unpaired `MUD_*`/`LARP_*` switch needs its twin or a line in `docs/parity-classes.txt`, or the
   xtask test fails
 
-This is a Windows Rust workspace. CI runs on pushes to every branch and on pull
-requests. Every successful build uploads `mudskipper-<full-commit-sha>.exe` as a
-workflow artifact; the run summary links to it, and an open same-repository PR
-gets one comment that updates to the latest successful build. Successful pushes
-to `main` also publish a GitHub Release tagged `main-<12-character-sha>`; no
-other branch publishes to Releases. To make a named release instead, manually
-run the **CI** workflow on `main` and enter a title and semantic version tag
-(for example `v1.2.3`). Do not claim a check passed unless it was actually run
-and passed.
+This is a Windows Rust workspace. CI does not run by itself: since 2026-12-07 it
+runs only when started by hand (Actions -> CI -> Run workflow), because the
+automatic runs used up the account's Actions minutes and storage and GitHub
+stopped at the spending limit. Run the project commands above locally before
+every commit, push or merge instead, and say which ones ran. A hand run uploads
+`mudskipper-<full-commit-sha>.exe` as a workflow artifact kept for 3 days, and
+only `main` saves the Rust cache. Pushes no longer publish a GitHub Release by
+themselves; to publish one, run the **CI** workflow by hand on `main` and enter
+a title and semantic version tag (for example `v1.2.3`). Do not claim a check
+passed unless it was actually run and passed.

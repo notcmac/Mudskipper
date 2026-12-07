@@ -1,9 +1,12 @@
 name: CI
 
+# Started by hand only (Actions -> CI -> Run workflow), since 2026-12-07: the
+# automatic runs on every push and pull request used up the account's free
+# Actions minutes and storage and GitHub stopped starting jobs at the spending
+# limit. The same checks (clippy, tests, release build) run on the developer's
+# PC before every build and push (CLAUDE.md, "Project commands"); a hand run on
+# main checks everything again and publishes a named release.
 on:
-  pull_request:
-  push:
-    branches: ['**']
   workflow_dispatch:
     inputs:
       release_name:
@@ -38,6 +41,9 @@ jobs:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Saved from main only (2026-12-07): pull requests reuse main's.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build Mudskipper
         run: cargo build --locked --release -p mudskipper
       - name: Name executable with commit SHA
@@ -49,6 +55,10 @@ jobs:
           name: mudskipper-${{ github.sha }}
           path: target/release/mudskipper-${{ github.sha }}.exe
           if-no-files-found: error
+          # Kept 3 days, not 90 (2026-12-07): each copy is about 63 MB and
+          # counts against the account's storage; main's builds stay in
+          # Releases, which do not.
+          retention-days: 3
       - name: Add build download to run summary
         env:
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
@@ -133,6 +143,9 @@ jobs:
       # The version and components pinned in rust-toolchain.toml.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Saved from main only (2026-12-07): pull requests reuse main's.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Clippy, diagnostics build
@@ -150,6 +163,9 @@ jobs:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Saved from main only (2026-12-07): pull requests reuse main's.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Includes xtask's repository_passes_policy, the asset-policy check.
       - run: >-
           cargo test --workspace --locked --
@@ -170,6 +186,9 @@ jobs:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Saved from main only (2026-12-07): pull requests reuse main's.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: >-
           cargo test --workspace --all-features --locked --
           --test-threads=1
@@ -181,10 +200,13 @@ jobs:
   check:
     needs: [build, clippy, test-default, test-diagnostics]
     if: always()
-    runs-on: windows-latest
-    timeout-minutes: 60
+    # Only reads the other jobs' results: Linux, whose minutes count half of
+    # Windows' (2026-12-07, the spending limit).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Require all jobs to pass
+        shell: pwsh
         run: |
           if ('${{ needs.build.result }}' -ne 'success' -or
               '${{ needs.clippy.result }}' -ne 'success' -or
