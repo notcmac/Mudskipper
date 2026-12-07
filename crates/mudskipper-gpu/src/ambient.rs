@@ -551,6 +551,37 @@ fn glass_reflect_level() -> f32 {
     if matches!(set(), Set::Estimate(_)) { crate::live::REFLECT_GLASS.get().max(0.0) } else { 0.0 }
 }
 
+/// `MUD_REFLECT_WATER_EDGES` (on by default since 2026-12-07, AMD cards
+/// only; `0`: off, as before): the water reflections' stand-in leaves the
+/// edges of the water alone and keeps the estimate's colour. At the edge of
+/// a bridge over the sea at night, the water's direction worked out from
+/// depth took in the bridge's pixels and swung from pixel to pixel, and red,
+/// green and blue were bounded each on its own, so the error showed as a
+/// rainbow shimmer along the edge. With it: a water pixel whose neighbours'
+/// depth differs by more than a twentieth is left as the game made it; the
+/// light the estimate has for the reflected way is bounded by its
+/// brightness only, keeping the colour of the light around; and leftover
+/// memory (magenta, or no number) is replaced by that light.
+/// One-frame white flash guard (`MUD_AMBIENT_FLASH_GUARD`, on unless 0 or
+/// off, AMD cards only): the raise never writes a non-finite light, nor one
+/// brighter than 8 times the larger of what the game left and the screen's
+/// slow mean; such a pixel keeps the game's own light that frame.
+fn flash_guard(device: &ID3D12Device) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var_os("MUD_AMBIENT_FLASH_GUARD").is_none_or(|v| v != "0" && v != "off");
+        asked && crate::indirect::amd(device)
+    })
+}
+
+fn water_edges() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var_os("MUD_REFLECT_WATER_EDGES").is_none_or(|v| v != "0" && v != "off");
+        asked && crate::host::host().is_some_and(|h| crate::indirect::amd(&h.device))
+    })
+}
+
 fn water_reflect_level() -> f32 {
     if matches!(set(), Set::Estimate(_)) { crate::live::REFLECT_WATER.get().max(0.0) } else { 0.0 }
 }
@@ -1170,10 +1201,16 @@ void mean(uint3 gtid : SV_GroupThreadID) {
     // (`jump` > 0: a change of more than that factor either way is
     // followed at once, as a new room is.)
     float a = max(dot(now, LUMA), 1e-5), b = max(dot(was.rgb, LUMA), 1e-5);
-    bool jumped = jump > 0.0 && max(a / b, b / a) > jump;
+    // Steady (`probe`'s bit 2, `MUD_AMBIENT_STEADY`): only a change of
+    // twice that factor (at least 6) is taken at once, and falls are
+    // followed as slowly as rises, so turning the camera does not pulse
+    // the lights.
+    bool steady = (probe & 4u) != 0u;
+    float jump_at = steady ? max(2.0 * jump, 6.0) : jump;
+    bool jumped = jump > 0.0 && max(a / b, b / a) > jump_at;
     // Rises are followed four times slower than falls: lights coming into
     // view do not pump the scene.
-    float share = robust && a > b ? 1.0 - pow(1.0 - follow, 0.25) : follow;
+    float share = robust && (a > b || steady) ? 1.0 - pow(1.0 - follow, 0.25) : follow;
     // Its fourth part: seconds since the light around last jumped (from
     // 0.001; 0: nothing kept yet).
     float age = was.a > 0.0 && !jumped ? was.a + dt : 0.001;
@@ -1182,7 +1219,9 @@ void mean(uint3 gtid : SV_GroupThreadID) {
     // The cells as they are now, brighter than the slow mean, are scaled
     // down to it (`gather`): the light rises as the slow mean does, and
     // falls at once.
-    stats.Store(SCALE_AT, asuint(robust ? min(1.0, max(dot(slow, LUMA), 1e-9) / a) : 1.0));
+    // (Steady: darker cells are raised to it too, by at most 4.)
+    float to_slow = max(dot(slow, LUMA), 1e-9) / a;
+    stats.Store(SCALE_AT, asuint(robust ? (steady ? clamp(to_slow, 0.25, 4.0) : min(1.0, to_slow)) : 1.0));
 }
 #endif
 
@@ -1252,7 +1291,7 @@ void gather(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     // Scaled to the slow mean while the light rises (`mean`; 0: not yet
     // written).
     float scale = asfloat(stats.Load(SCALE_AT));
-    scale = scale > 0.0 && scale <= 1.0 ? scale : 1.0;
+    scale = scale > 0.0 && scale <= 4.0 ? scale : 1.0;
     whole = max(whole, 1e-6);
     toward /= whole;
     whole /= scale;
@@ -1355,7 +1394,7 @@ void gather_split(uint3 at : SV_DispatchThreadID, uint3 gt : SV_GroupThreadID) {
     sky_open = float3(sums[21], sums[22], sums[23]);
     // As `gather` from here on.
     float scale = asfloat(stats.Load(SCALE_AT));
-    scale = scale > 0.0 && scale <= 1.0 ? scale : 1.0;
+    scale = scale > 0.0 && scale <= 4.0 ? scale : 1.0;
     whole = max(whole, 1e-6);
     toward /= whole;
     whole /= scale;
@@ -1500,7 +1539,7 @@ void bound_alpha(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         uint at0 = q * 3;
         seen_there += bw * float3(points[at0].w, points[at0 + 1].w, points[at0 + 2].w);
         local_sky += bw * saturate(sky[q].w);
-        if (probe != 0) {
+        if ((probe & ~4u) != 0) {
             float4 lt = sky[LOCAL_AT + q];
             if (lt.y > 0.0) {
                 local_sum += bw * lt.x;
@@ -1787,6 +1826,18 @@ void raise(uint3 at : SV_DispatchThreadID) {
         float4 sky_probe = asfloat(stats.Load4(PROBE_AT));
         stats.Store4(DIAG_AT + 112, asuint(float4(asfloat(stats.Load(SKYREF_AT)), sky_probe.w, shut(), 1.0)));
     }
+#ifdef FLASH_GUARD
+    // A one-frame white flash (2026-12-07): whatever above blew up, a
+    // non-finite or far too bright light is not written this frame.
+    {
+        bool bad_w = any(isnan(written)) || any(isinf(written));
+        float wl = bad_w ? 0.0 : dot(written, LUMA);
+        float bound = 8.0 * max(max(left, dot(cells[CELLS].rgb, LUMA)), 1e-3);
+        if (bad_w) written = was;
+        else if (wl > bound) written *= bound / wl;
+        if (any(isnan(written)) || any(isinf(written))) written = 0.0;
+    }
+#endif
     if (is_bad || clamped || lift > 0.0 || floored || shaded) {
         light[p] = pack(written);
     }
@@ -2182,6 +2233,14 @@ void mirror(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 
     float3 l = seen(p + int2(-1, 0), size), r_nb = seen(p + int2(1, 0), size);
     float3 u = seen(p + int2(0, -1), size), d_nb = seen(p + int2(0, 1), size);
+    // Water with its edges kept (`MUD_REFLECT_WATER_EDGES`, the sixteenth
+    // word at -1): a pixel at the edge of the water (a bridge, a pier, a
+    // boat) is left as the game made it.
+    bool water_edges = floor_light < -0.5;
+    if (water_edges) {
+        float edge = max(max(abs(l.z - c.z), abs(r_nb.z - c.z)), max(abs(u.z - c.z), abs(d_nb.z - c.z)));
+        if (edge > 0.05 * c.z) return;
+    }
     float3 dx = abs(l.z - c.z) < abs(r_nb.z - c.z) ? c - l : r_nb - c;
     float3 dy = abs(u.z - c.z) < abs(d_nb.z - c.z) ? c - u : d_nb - c;
     float3 n = normalize(cross(dy, dx) + float3(0, 0, -1e-9));
@@ -2200,7 +2259,14 @@ void mirror(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     }
     float3 all = float3(sr.w, sg.w, sb.w) / sum;
     float3 found = all + 1.5 * float3(dot(sr.xyz, r), dot(sg.xyz, r), dot(sb.xyz, r)) / sum;
-    found = clamp(found, 0.1 * all, 3.0 * all) * level;
+    if (water_edges) {
+        // (Bounded by brightness only: the colour of the light around.)
+        float la = dot(all, LUMA);
+        float lf = dot(found, LUMA);
+        found = la > 1e-6 ? all * clamp(lf / la, 0.1, 3.0) * level : all * level;
+    } else {
+        found = clamp(found, 0.1 * all, 3.0 * all) * level;
+    }
     // Where the sky is seen that way: by the points around for directions
     // into the picture, by the view's bands of height for those back
     // towards the eye (which the screen does not show).
@@ -2247,6 +2313,11 @@ void mirror(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     if (open >= 1.0 && air <= 0.0 && under <= 0.0) return;
 
     float3 was = unpack(light[p]);
+    bool scrubbed = false;
+    if (water_edges && (garbage(was) || any(isnan(was)) || any(isinf(was)))) {
+        was = found;
+        scrubbed = true;
+    }
     float has = energy(was);
     float had = has;
     float that_way = dot(found, LUMA);
@@ -2273,7 +2344,7 @@ void mirror(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             stats.Store(DIAG_AT + 28, asuint(7.0));
         }
     }
-    bool modified = turned;
+    bool modified = turned || scrubbed;
     if (has > top) {
         float scale = top / max(has, 1e-6);
         was *= scale;
@@ -3207,7 +3278,8 @@ fn pipelines_from<const N: usize>(
     let mut root: Option<ID3D12RootSignature> = None;
     let mut made = Vec::with_capacity(N);
     for (part, entry) in parts {
-        let code = crate::host::compile(&format!("#define {part}\n{source}"), entry, s!("cs_5_1"))?;
+        let guard = if flash_guard(device) { "#define FLASH_GUARD\n" } else { "" };
+        let code = crate::host::compile(&format!("#define {part}\n{guard}{source}"), entry, s!("cs_5_1"))?;
         // SAFETY: the root signature is inside the shader; plain creations.
         unsafe {
             if root.is_none() {
@@ -3531,6 +3603,19 @@ fn outdoor_shade_byte(shade: f32) -> u32 {
     ((shade.clamp(0.0, 255.0 / 64.0) * 64.0).round() as u32) << 24
 }
 
+/// Whether the light around follows the screen steadily
+/// (`MUD_AMBIENT_STEADY`, on unless `0`/`off`; AMD cards only): falls as
+/// slow as rises, darker views raised to the slow mean (at most 4 times),
+/// and only changes of twice the jump factor (at least 6) taken at once, so
+/// lights do not pulse as the camera moves. Read once.
+fn steady() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("MUD_AMBIENT_STEADY").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+            && crate::host::host().is_some_and(|h| crate::indirect::amd(&h.device))
+    })
+}
+
 /// Whether the floor is shaded as the estimate (`MUD_AMBIENT_FLOOR_SHAPED`,
 /// on; `0`: flat, the same light on every surface).
 fn floor_shaped() -> bool {
@@ -3844,6 +3929,11 @@ fn after_timed(list: &HostList, role: Role, views: &Views) -> bool {
             {
                 below_words(&mut words, up, below);
             }
+            // (Water, `MUD_REFLECT_WATER_EDGES`: the sixteenth word, unused
+            // for water, at -1; `below` reads it saturated, so 0.)
+            if matches!(k.target, ReflectTarget::Water) && water_edges() {
+                words[15] = (-1.0f32).to_bits();
+            }
             words
         } else {
             let [strength, radius] = shade();
@@ -3866,6 +3956,7 @@ fn after_timed(list: &HostList, role: Role, views: &Views) -> bool {
                     crate::live::AMBIENT_SHADE_INDOORS.get(),
                     crate::live::AMBIENT_INDOOR_MOST.get(),
                 ) | outdoor_shade_byte(crate::live::AMBIENT_SHADE_OUTDOORS.get())
+                    | if steady() { 4 } else { 0 }
             };
             words[12] = settle().map_or(0.0, |s| s.jump).to_bits();
             words[13] = settle().map_or(0.0, |s| s.fresh).to_bits();
@@ -4445,7 +4536,7 @@ mod tests {
         assert!(SOURCE.contains("float below = level > 0.0 && dot(up_view, up_view) > 0.5 ? saturate(floor_light) : 0.0;"));
         assert!(SOURCE.contains("if (probe == 0u && air <= 0.0 && below <= 0.0 && gs_mglobal_open >= 1.0) return;"));
         assert!(SOURCE.contains("if (open >= 1.0 && air <= 0.0 && under <= 0.0) return;"));
-        assert!(SOURCE.contains("bool modified = turned;"));
+        assert!(SOURCE.contains("bool modified = turned || scrubbed;"));
         assert!(!SOURCE.contains("by_bright ? 1.0 : 0.0, level)"));
     }
 

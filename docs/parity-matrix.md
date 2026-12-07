@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1089 rows: twin 111, counterpart 47, hardware-only 49, engine-specific 756, diagnostic 126, unclassified 0.
+1092 rows: twin 111, counterpart 47, hardware-only 52, engine-specific 756, diagnostic 126, unclassified 0.
 
 | Mudskipper | Larp | Class |
 |---|---|---|
@@ -30,6 +30,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_AMBIENT_AIR` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/ui.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_AMBIENT_ALPHA` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/ambient.rs, crates/mudskipper-gpu/src/live.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_AMBIENT_CAMERA` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/ui.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_AMBIENT_FLASH_GUARD` | - | hardware-only: the lighting stand-in's fix for the AMD engine only (the user's word, 2026-12-07); larp, NVIDIA's engine, has no such stand-in: the one-frame white flash guard |
 | `MUD_AMBIENT_FLOOR` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/live.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_AMBIENT_FLOOR_BRIGHT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/ui.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_AMBIENT_FLOOR_KEEP` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/ui.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -47,6 +48,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_AMBIENT_SHADE_INDOORS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/ui.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_AMBIENT_SHADE_OUTDOORS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/ui.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_AMBIENT_SKY_MEMORY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/ui.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_AMBIENT_STEADY` | - | hardware-only: the lighting stand-in's fix for the AMD engine only (the user's word, 2026-12-07); larp, NVIDIA's engine, has no such stand-in: lights pulsing with movement |
 | - | `LARP_AMD_GLASS_PREPASS` | counterpart: MUD_AMD_GLASS_PREPASS_SKIP (the plan's H3; Mudskipper's compiler guard catches the crash without it; checked 2026-12-06) |
 | `MUD_AMD_GLASS_PREPASS_SKIP` | - | counterpart: LARP_AMD_GLASS_PREPASS (larp leaves the same program out on AMD by default, =1 makes it; here off unless set, the plan's H3 name; checked 2026-12-06) |
 | `MUD_AMD_HYBRID_CORES` | `LARP_AMD_HYBRID_CORES` | twin |
@@ -746,6 +748,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_REFLECT_STANDIN_LEAST` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/ui.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REFLECT_STANDIN_MOST` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/ui.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REFLECT_WATER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/ambient.rs, crates/mudskipper-gpu/src/live.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_REFLECT_WATER_EDGES` | - | hardware-only: the lighting stand-in's fix for the AMD engine only (the user's word, 2026-12-07); larp, NVIDIA's engine, has no such stand-in: water reflections' edges at night (rainbow shimmer) |
 | `MUD_REFLEX` | `LARP_REFLEX` | twin |
 | `MUD_REFRESH_AHEAD` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_REFRESH_CHECK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shadow.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
