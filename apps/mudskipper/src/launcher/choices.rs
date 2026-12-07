@@ -74,6 +74,12 @@ const FAST: Set = &[
     ("MUD_PICKED_WRITES", "2"),
     ("MUD_PRECISE_BARRIERS", "1"),
     ("MUD_TITLE_CBV_ALIGN", "256"),
+    // The title's graphics heap on a twin in the card's own memory
+    // (`mudskipper-gpu`'s `port::twin`), as an NVIDIA card has it: on the
+    // RX 7900 XTX with the rest of Fast, 40.0 fps against 36.5, the card
+    // 23.9 ms a frame against 27.4, 1% low 25.6 against 23.7, nothing torn
+    // (2026-12-07, recordings 165113 against 164236; plan P0.2).
+    ("MUD_PORT_TWIN", "1"),
     ("MUD_TITLE_RING_PAGES", "64"),
     ("MUD_TITLE_PUMP_RETIRE", "1"),
     ("MUD_TITLE_PUMP_POLL", "1"),

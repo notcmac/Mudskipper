@@ -92,7 +92,8 @@ pub const NVIDIA_VENDOR: u32 = 0x10de;
 ///   tiles of runs bis-picked and nv-fastrest are not theirs alone. The rest of
 ///   Fast buys about 2 fps on the twin (run nv-fastrest). The RTX 5070 tree drew
 ///   whole on its own twin of the same design at 33-36 fps (run darner-twin).
-///   An AMD card never has the twin.
+///   An AMD card has the twin with the launcher's Fast choice (2026-12-07,
+///   plan P0.2: whole, and 3.5 ms less card time a frame on an RX 7900 XTX).
 ///
 /// - `MUD_NV_WC_NO_BACK=1` and `MUD_CARD_BUFFERS_MIN_KB=64` (round 2,
 ///   2026-12-05, from the Darner tree's `WC_NO_BACK` and

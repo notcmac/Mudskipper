@@ -133,10 +133,9 @@ pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
 }
 
 /// Sharper textures than the game asks for, on our side (read at launch;
-/// off by default, as Larp: without `MUD_ANISO` and `MUD_MIP_BIAS` every
-/// sampler is the game's own):
+/// with `MUD_ANISO=0` and no `MUD_MIP_BIAS` every sampler is the game's own):
 ///
-/// - `MUD_ANISO=<2-16>` (`1` or `on`: 16; unset, `0` or `off`: the game's own):
+/// - `MUD_ANISO=<2-16>` (16 unless set; `0` or `off`: the game's own):
 ///   anisotropic filtering of at least that much for
 ///   every sampler the game made anisotropic (its surfaces' textures):
 ///   surfaces seen at a slant, such as the road and the ground just ahead,
@@ -162,12 +161,12 @@ pub(crate) struct Sharpen {
     bias: f32,
 }
 
-/// `MUD_ANISO`: 2 to 16; `1` or `on` 16; unset or anything else none (the
-/// game's own, as Larp).
+/// `MUD_ANISO`: 2 to 16; `0` or `off` none; unset or anything else 16.
 fn parse_aniso(value: Option<&str>) -> u32 {
+    const DEFAULT: u32 = 16;
     match value.map(str::trim) {
-        Some("1" | "on") => 16,
-        v => v.and_then(|v| v.parse::<u32>().ok()).filter(|n| (2..=16).contains(n)).unwrap_or(0),
+        Some("0" | "off") => 0,
+        v => v.and_then(|v| v.parse::<u32>().ok()).filter(|n| (2..=16).contains(n)).unwrap_or(DEFAULT),
     }
 }
 
@@ -257,11 +256,11 @@ mod tests {
     fn the_switches_read_as_meant() {
         assert_eq!(parse_aniso(Some("16")), 16);
         assert_eq!(parse_aniso(Some(" 8 ")), 8);
-        for on in [Some("1"), Some(" on ")] {
-            assert_eq!(parse_aniso(on), 16, "{on:?}");
-        }
-        for off in [None, Some(""), Some("0"), Some(" off "), Some("32"), Some("x")] {
+        for off in [Some("0"), Some(" off ")] {
             assert_eq!(parse_aniso(off), 0, "{off:?}");
+        }
+        for default in [None, Some(""), Some("1"), Some("32"), Some("x")] {
+            assert_eq!(parse_aniso(default), 16, "{default:?}");
         }
         assert_eq!(parse_bias(Some("-0.5")), -0.5);
         assert_eq!(parse_bias(Some("-9")), -2.0);
