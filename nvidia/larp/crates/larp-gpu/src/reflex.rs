@@ -150,6 +150,16 @@ pub fn set(mode: Mode) {
     WANTED.store(mode as u8, Relaxed);
 }
 
+/// The mode asked for ([`set`]), as asked (the timed test,
+/// `crate::overlay::script`, puts it back so).
+pub fn asked() -> Mode {
+    match WANTED.load(Relaxed) {
+        0 => Mode::Off,
+        2 => Mode::Boost,
+        _ => Mode::On,
+    }
+}
+
 /// For the settings menu: how the mode stands now.
 pub fn status() -> String {
     let wanted = wanted_now();

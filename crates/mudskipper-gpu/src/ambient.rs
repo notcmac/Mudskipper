@@ -479,16 +479,18 @@ fn set() -> Set {
     *SET.get_or_init(|| parse(&std::env::var("MUD_AMBIENT").unwrap_or_default()))
 }
 
-/// Whether the stand-in is on: set, and the title's rays find nothing.
+/// Whether the stand-in is on: set, and the title's rays find nothing (the
+/// builder off, and host ray tracing, `MUD_RT_HOST=1`, off).
 pub(crate) fn standing_in() -> bool {
-    set() != Set::Off && !crate::pipeline::builder_runs()
+    set() != Set::Off && !crate::pipeline::builder_runs() && !crate::rt::host()
 }
 
 /// Whether [`after`] is called after the programs of a [`role`]: while the
 /// stand-in is on, and with ray tracing on while the builder runs too, to
-/// keep the traced light for the frames it rests ([`hold`]).
+/// keep the traced light for the frames it rests ([`hold`]). Never while host
+/// ray tracing runs: its rays find the host's structures every frame.
 pub(crate) fn on() -> bool {
-    set() != Set::Off && (hold::asked() || !crate::pipeline::builder_runs())
+    set() != Set::Off && !crate::rt::host() && (hold::asked() || !crate::pipeline::builder_runs())
 }
 
 /// Whether the run asks for the stand-in at all (`MUD_AMBIENT` set and not
@@ -496,6 +498,13 @@ pub(crate) fn on() -> bool {
 /// menu cannot turn it on, and nothing asks a program for its [`role`].
 pub(crate) fn asked() -> bool {
     set() != Set::Off
+}
+
+/// Whether F6, Shift+F6, F8 and Shift+F9 are the stand-in's (its keys on,
+/// the stand-in asked). F7 is the first-person view's either way
+/// (`crate::firstperson`; master plan UI-D4, 2026-12-07).
+pub(crate) fn keys_taken() -> bool {
+    asked() && live::keys()
 }
 
 /// The reflections' stand-in for the run's start
@@ -625,15 +634,17 @@ pub(crate) fn level_at_start() -> f32 {
 /// the overlay's menu (`crate::live::AMBIENT_*`), and by keys
 /// (`MUD_AMBIENT_KEYS`, on; `0`: the menu only). While the title's
 /// window has the focus and the menu is closed: F6 lowers the level by 0.1,
-/// F7 raises it, F8 turns the creases' shade off and on, F9 puts back what
-/// the run started with. Each change is logged ("ambient: ..."; "menu: ..."
+/// Shift+F6 raises it (F7 until 2026-12-07, now the first-person view's on
+/// both engines: master plan UI-D4), F8 turns the creases' shade off and on, Shift+F9 puts back
+/// what the run started with (F9 alone is the performance HUD's). Each change is logged ("ambient: ..."; "menu: ..."
 /// from the menu). The level is the estimate's share (`MUD_AMBIENT=<n>`)
 /// or the constant (`constant:<n>`); at 0 the title's own output is left
 /// alone. Only with the stand-in on at the start (`MUD_AMBIENT` set).
 mod live {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F6, VK_F7, VK_F8, VK_F9};
+    use mudskipper_menu::keys::{self, Action, vk};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
     use crate::live::{AMBIENT_LEVEL, AMBIENT_SHADED, AMBIENT_STRENGTH};
@@ -642,7 +653,7 @@ mod live {
     static LOOKED: AtomicU64 = AtomicU64::new(0);
     static DOWN: [AtomicBool; 4] = [const { AtomicBool::new(false) }; 4];
 
-    fn keys() -> bool {
+    pub(super) fn keys() -> bool {
         crate::toggled!("MUD_AMBIENT_KEYS")
     }
 
@@ -671,34 +682,45 @@ mod live {
         unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
         // (The menu has the keyboard while it is open.)
         let focused = process == std::process::id() && !crate::overlay::captured();
-        for (i, key) in [VK_F6, VK_F7, VK_F8, VK_F9].into_iter().enumerate() {
-            // SAFETY: a plain query.
-            let down = unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
+        // (F7 left the list on 2026-12-07: Shift+F6 raises the level now,
+        // and F7 is the first-person view's on both engines, master plan
+        // UI-D4.)
+        // The shared hotkey table's keys (`mudskipper_menu::keys`, plan
+        // UI-9, 2026-12-07): F6 lower, Shift+F6 higher, F8 the creases,
+        // Shift+F9 the reset, each with exactly its modifiers.
+        // SAFETY: plain queries.
+        let held: Vec<u8> = [vk::F6, vk::F8, vk::F9, vk::SHIFT, vk::CONTROL, vk::ALT]
+            .into_iter()
+            .filter(|&k| unsafe { GetAsyncKeyState(i32::from(k)) } < 0)
+            .collect();
+        for (i, act) in [Action::LightDown, Action::LightUp, Action::Crease, Action::ResetLighting].into_iter().enumerate() {
+            let down = keys::pressed(act, &held);
             if DOWN[i].swap(down, Relaxed) || !down || !focused {
                 continue;
             }
             let level = AMBIENT_LEVEL.get();
-            match i {
-                0 | 1 => {
-                    let step = if i == 0 { -0.1 } else { 0.1 };
+            match act {
+                Action::LightDown | Action::LightUp => {
+                    let step = if act == Action::LightUp { 0.1 } else { -0.1 };
                     let to = ((level + step) * 10.0).round().clamp(0.0, 30.0) / 10.0;
                     AMBIENT_LEVEL.store(to);
-                    tracing::info!(level = to, "ambient: the stand-in's level (F6 lower, F7 higher)");
+                    tracing::info!(level = to, "ambient: the stand-in's level (F6 lower, Shift+F6 higher)");
                 }
-                2 => {
+                Action::Crease => {
                     let shaded = !AMBIENT_SHADED.get();
                     AMBIENT_SHADED.store(shaded);
                     tracing::info!(creases_shaded = shaded, "ambient: the creases' shade (F8)");
                 }
+                // Shift+F9 (F9 alone shows the performance HUD).
                 _ => {
                     reset();
-                    tracing::info!(level = AMBIENT_LEVEL.get(), "ambient: back to what the run started with (F9)");
+                    tracing::info!(level = AMBIENT_LEVEL.get(), "ambient: back to what the run started with (Shift+F9)");
                 }
             }
         }
     }
 
-    /// Everything back to what the run started with (F9, and the menu's
+    /// Everything back to what the run started with (Shift+F9, and the menu's
     /// button).
     pub(crate) fn reset() {
         use crate::live::{

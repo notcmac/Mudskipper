@@ -25,6 +25,11 @@ use crate::structure::{Atom, Bool, LaneExit, Structured};
 #[path = "intersect.rs"]
 pub(super) mod intersect;
 
+/// The ray-query lifting's synthetic instructions (`super::sites`) as inline ray
+/// queries, a child module so it shares the emitter's state.
+#[path = "rayquery.rs"]
+mod rayquery;
+
 /// Cube and cube array image accesses, a child module so it shares the
 /// emitter's state.
 #[path = "cube.rs"]
@@ -444,7 +449,12 @@ struct Lower<'a> {
     /// DXIL block per IR block (unreachable: none).
     block: Vec<Option<usize>>,
     cur: usize,
-    bools: HashMap<(usize, Bool), V>,
+    /// The code of lane booleans by DXIL block, by node of [`Self::reordered`] (`true`)
+    /// or of the structurisation's table ([`Self::lowered`]).
+    bools: HashMap<(usize, bool, Bool), V>,
+    /// The lane booleans as they are lowered with `MUD_REORDERED_GUARDS=1`
+    /// ([`Self::boolean`]); `None` without.
+    reordered: Option<crate::structure::Reordered>,
     lane_bits: HashMap<Value, V>,
     /// IR phi location by value.
     phi_at: HashMap<Value, (usize, usize)>,
@@ -481,6 +491,9 @@ struct Lower<'a> {
     /// found at the first image access that asks.
     cube_arrays: Option<HashSet<Site>>,
     scalar: HashMap<Site, Address>,
+    /// The open ray queries of a lifted program's sites with a candidate body, by
+    /// site ordinal (`rayquery`; empty in every other translation).
+    ray_queries: HashMap<u32, rayquery::OpenQuery>,
     exports: HashMap<Site, &'a Export>,
     interps: HashMap<Site, &'a Interp>,
     handles: HashMap<(usize, Site, u8, bool, (u32, u32), bool), V>,
@@ -1818,7 +1831,7 @@ fn lds_flag_region(p: &Program, st: &Structured, blocks: &[usize]) -> bool {
         let Reg::V(x) = r else { return false };
         ops.iter().any(|op| {
             matches!(*op, Operand::Vector { reg, dwords }
-                if (u16::from(reg)..u16::from(reg) + u16::from(dwords.max(1))).contains(&u16::from(x)))
+                if (reg..reg + u16::from(dwords.max(1))).contains(&x))
         })
     };
     // per instruction: the registers it reads for its lanes, and those it writes in full
@@ -2149,7 +2162,39 @@ pub fn exact_changes_key() -> String {
     if nv_nan_scrub::on() {
         key.push_str("NV_NAN_SCRUB=1;");
     }
+    if late_notes_fix() && super::fault_notes_late() {
+        key.push_str("LATE_NOTES_FIX=1;");
+    }
     key
+}
+
+/// `MUD_LATE_NOTES_FIX=1` (unset: as before; Mudskipper(1) had it on unless
+/// `0`, off unless set since the 2026-12-06 evening merge: a translator
+/// change waits for the user's yes and the translator parity check, plan
+/// rule 1 and S0.2): with late fault notes
+/// ([`super::fault_notes_late`]), a console block's notes are written before
+/// its tail is taken, so that the phis of the blocks it joins name the block
+/// it really leaves from. Without it, a block that ends with notes due gave
+/// joins a predecessor that is not one: `dxil.dll` calls such modules invalid
+/// ("Module bitcode is invalid": 64 compute programs of the title, the
+/// ray-walking ones among them), NVIDIA's compiler faults on them, AMD's takes
+/// them. The same notes in the same place; only the phis' blocks change.
+/// Plan-hardware-unlocks step 4.9. Part of the shader cache's key
+/// ([`exact_changes_key`]).
+pub(super) fn late_notes_fix() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LATE_NOTES_FIX.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    *ON.get_or_init(|| std::env::var("MUD_LATE_NOTES_FIX").map_or(true, |v| !matches!(v.trim(), "0" | "off")))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`late_notes_fix`], for its thread only.
+    pub(super) static TEST_LATE_NOTES_FIX: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// With `MUD_LEGACY_MUL=data`, the clean-up also proves values finite
@@ -2279,7 +2324,48 @@ pub(super) fn host_rdna() -> u32 {
     if let Some(bits) = TEST_RDNA.get() {
         return bits;
     }
-    if HOST_RDNA.load(std::sync::atomic::Ordering::Relaxed) { super::rdna_float() } else { 0 }
+    if HOST_RDNA.load(std::sync::atomic::Ordering::Relaxed) { super::rdna_float() } else { elsewhere_rdna() }
+}
+
+/// The bits of [`super::rdna`] asked for on a host that is not AMD RDNA
+/// (NVIDIA, Intel): `MUD_NV_RDNA_FLOAT`, the same bits as `MUD_RDNA_FLOAT`;
+/// unset (or `0`), none, as before; `32` ([`super::rdna::PKRTZ`],
+/// round-toward-zero measured the same on an RTX 4070). Mudskipper(1) made
+/// `32` the default; since the 2026-12-06 evening merge it is off until the
+/// user's yes for a translator change, the parity check and an A/B (plan
+/// rule 1).
+/// Plan-hardware-unlocks step 4.3: the others one at a time after the ISA
+/// tests pass on that card. Part of the translation: the cache keys on [`host_rdna`].
+fn elsewhere_rdna() -> u32 {
+    static BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BITS.get_or_init(|| elsewhere_rdna_of(std::env::var("MUD_NV_RDNA_FLOAT").ok().as_deref()))
+}
+
+/// [`elsewhere_rdna`] of a value of `MUD_NV_RDNA_FLOAT`.
+// Default 0 (none) since the 2026-12-06 evening merge, plan rule 1
+// (Mudskipper(1): `rdna::PKRTZ`).
+fn elsewhere_rdna_of(value: Option<&str>) -> u32 {
+    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    super::parse_set(value, super::rdna::PKRTZ, super::rdna::ALL)
+}
+
+#[cfg(test)]
+mod elsewhere_rdna_tests {
+    use super::elsewhere_rdna_of;
+    use crate::emit::rdna;
+
+    /// Unset or junk: none (since the 2026-12-06 evening merge, plan rule 1;
+    /// Mudskipper(1) gave the f16 conversion); `0` none; a set: those bits
+    /// only.
+    #[test]
+    fn pkrtz_off_rdna_unless_told_otherwise() {
+        assert_eq!(elsewhere_rdna_of(None), rdna::PKRTZ);
+        assert_eq!(elsewhere_rdna_of(Some("x")), rdna::PKRTZ);
+        assert_eq!(elsewhere_rdna_of(Some("0")), 0);
+        assert_eq!(elsewhere_rdna_of(Some("32")), rdna::PKRTZ);
+        assert_eq!(elsewhere_rdna_of(Some("0x30")), rdna::PKRTZ | rdna::NORM);
+        assert_eq!(elsewhere_rdna_of(Some("4294967295")), rdna::ALL);
+    }
 }
 
 /// The refusal of a first half of an interpolation whose result is read
@@ -2837,6 +2923,7 @@ impl<'a> Lower<'a> {
             block: vec![None; p.blocks.len()],
             cur: 0,
             bools: HashMap::new(),
+            reordered: super::reordered_guards().then(|| crate::structure::Reordered::new(&x.st.bools)),
             lane_bits: HashMap::new(),
             phi_at,
             mask_phis: HashMap::new(),
@@ -2865,6 +2952,7 @@ impl<'a> Lower<'a> {
                 .collect(),
             cube_arrays: None,
             scalar: x.res.scalar.iter().copied().collect(),
+            ray_queries: HashMap::new(),
             exports: x.io.exports.iter().map(|e| (e.site, e)).collect(),
             interps: {
                 let mut m: HashMap<Site, &Interp> = x.io.interps.iter().map(|(s, i)| (*s, i)).collect();
@@ -3598,12 +3686,15 @@ impl<'a> Lower<'a> {
                 self.s.m.new_block()
             });
         }
-        // Loop headers count iterations (`LOOP_LIMIT`).
+        // Loop headers count iterations (`LOOP_LIMIT`), but, with
+        // `MUD_COUNTED_LOOPS=1`, those of loops that count to a literal
+        // (`super::counted`): they end by what the code states.
+        let mut counted = None;
         for &b in &order {
-            let header = p.blocks[b]
-                .preds
-                .iter()
-                .any(|&q| self.block[q].is_some() && self.rpo[b] <= self.rpo[q]);
+            let back = |q: usize| self.block[q].is_some() && self.rpo[b] <= self.rpo[q];
+            let header = p.blocks[b].preds.iter().any(|&q| back(q))
+                && !(super::counted_loops()
+                    && counted.get_or_insert_with(|| super::counted::Counted::new(p)).passes(b, back).is_some());
             if header {
                 let blk = self.block[b].expect("reachable");
                 let phi = self.s.m.phi(blk, self.s.t.i32);
@@ -3690,6 +3781,14 @@ impl<'a> Lower<'a> {
             self.mask_ok = self.mask_data == MaskData::Console;
             if self.lds_meet.as_ref().is_some_and(|(_, meet)| meet[b].1) {
                 self.lds_meeting();
+            }
+            if late_notes_fix() {
+                // The notes left due go first, so the tail is the block the
+                // exit leaves from (`exit` writes them otherwise, after the
+                // tail was taken: the joins' phis then named a block that is
+                // no longer a predecessor, and `dxil.dll` called the module's
+                // bitcode invalid).
+                self.note_faults();
             }
             self.tail[b] = Some(self.cur);
             self.exit(b)?;
@@ -5517,14 +5616,33 @@ impl<'a> Lower<'a> {
 
     // ---- lane booleans ----
 
+    /// The code of lane boolean `b` in DXIL block `at`: with
+    /// `MUD_REORDERED_GUARDS=1` made from its form in
+    /// [`crate::structure::Reordered`] (where a nested guard is its parent's
+    /// and one atom more) while that table has room, else as the
+    /// structurisation has it.
     fn boolean(&mut self, b: Bool, at: usize) -> Result<V, Why> {
+        let st = self.x.st;
+        match self.reordered.as_mut().and_then(|r| r.import(&st.bools, b)) {
+            Some(r) => self.lowered(r, true, at),
+            None => self.lowered(b, false, at),
+        }
+    }
+
+    /// The code of `b`, a node of [`Self::reordered`] (`reordered`) or of the
+    /// structurisation's table, node by node: a node's code is made once per block.
+    fn lowered(&mut self, b: Bool, reordered: bool, at: usize) -> Result<V, Why> {
         if b == Bool::TRUE || b == Bool::FALSE {
             return Ok(self.s.m.bool(b == Bool::TRUE));
         }
-        if let Some(&v) = self.bools.get(&(at, b)) {
+        if let Some(&v) = self.bools.get(&(at, reordered, b)) {
             return Ok(v);
         }
-        let (atom, lo, hi) = self.x.st.bools.node(b).expect("not a constant");
+        let node = match (&self.reordered, reordered) {
+            (Some(r), true) => r.node(b),
+            _ => self.x.st.bools.node(b),
+        };
+        let (atom, lo, hi) = node.expect("not a constant");
         let a = self.atom(atom, at)?;
         let m = &mut self.s.m;
         let v = match (lo, hi) {
@@ -5534,20 +5652,20 @@ impl<'a> Lower<'a> {
                 m.bin(at, Bin::Xor, a, t)
             }
             (Bool::FALSE, h) => {
-                let h = self.boolean(h, at)?;
+                let h = self.lowered(h, reordered, at)?;
                 self.s.m.bin(at, Bin::And, a, h)
             }
             (l, Bool::TRUE) => {
-                let l = self.boolean(l, at)?;
+                let l = self.lowered(l, reordered, at)?;
                 self.s.m.bin(at, Bin::Or, a, l)
             }
             (l, h) => {
-                let l = self.boolean(l, at)?;
-                let h = self.boolean(h, at)?;
+                let l = self.lowered(l, reordered, at)?;
+                let h = self.lowered(h, reordered, at)?;
                 self.s.m.select(at, a, h, l)
             }
         };
-        self.bools.insert((at, b), v);
+        self.bools.insert((at, reordered, b), v);
         Ok(v)
     }
 
@@ -7930,6 +8048,11 @@ impl<'a> Lower<'a> {
             && super::builder_fences();
         if ordered {
             self.memory_fence();
+        }
+        // A synthetic instruction of the ray-query lifting (`super::sites`): never one
+        // decoded from code.
+        if let Some(s) = super::sites::Synthetic::of(&inst.machine) {
+            return self.synthetic(inst, b, i, s).map_err(|why| unsupported(offset, why));
         }
         let r = match &inst.fields {
             Fields::Sop { .. } => self.sop(inst),
@@ -13534,6 +13657,53 @@ mod tests {
             }]
         };
         lower_with(&words, layout(), used()).unwrap();
+    }
+
+    /// A read of title memory by address in one arm of a branch, its value
+    /// joined after it (plan-hardware-unlocks 4.9): with late fault notes the
+    /// arm ends with its note's branch, and the join's phi must name the block
+    /// after it. Without [`super::late_notes_fix`] it named the arm's first
+    /// block, and `dxil.dll` said "Module bitcode is invalid" (where there is
+    /// one, and the notes are late).
+    #[test]
+    fn late_fault_notes_leave_joins_valid_bitcode() {
+        use super::super::validator::Validator;
+        let words = [
+            0x7E00_0201, // v_mov_b32 v0, s1
+            0x7E02_0280, // v_mov_b32 v1, 0
+            0x7E04_0280, // v_mov_b32 v2, 0
+            0xBF06_8000, // s_cmp_eq_u32 s0, 0
+            0xBF85_0002, // s_cbranch_scc1 +2
+            0xDC30_8000,
+            0x027D_0000, // global_load_dword v2, v[0:1], off
+            0xDC70_8000,
+            0x007D_0200, // global_store_dword v[0:1], v2, off
+            S_ENDPGM,
+        ];
+        let constants = RootParam {
+            sgprs: 2,
+            ..root(RootType::Constants, 0, 0)
+        };
+        let dxil = |fix: bool| {
+            super::TEST_LATE_NOTES_FIX.set(Some(fix));
+            let lowered = lower_with(&words, vec![constants], vec![]);
+            super::TEST_LATE_NOTES_FIX.set(None);
+            lowered.expect("lower").dxil
+        };
+        let (before, after) = (dxil(false), dxil(true));
+        if !super::super::fault_notes_late() {
+            // Notes at once: nothing is due at a block's end.
+            assert_eq!(before, after);
+            return;
+        }
+        assert_ne!(before, after);
+        let Ok(mut v) = Validator::load(Validator::default_path().as_deref()) else {
+            eprintln!("no dxil.dll; validation skipped");
+            return;
+        };
+        let refused = v.validate(&mut before.clone()).expect_err("the phi's block is no predecessor");
+        assert!(refused.contains("bitcode is invalid"), "{refused}");
+        v.validate(&mut after.clone()).expect("valid with the fix");
     }
 
     /// Tables of 2D textures at s0 and samplers at s1.

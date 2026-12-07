@@ -19,12 +19,18 @@ use std::sync::OnceLock;
 
 const GIB: u64 = 1 << 30;
 
-/// A card of this much memory or more gets every amount as set.
-const FULL_CARD: u64 = 20 * GIB;
+/// A card of this much memory or more gets every amount as set: a 20 GB
+/// card. Cards report a little under their size (an RX 7900 XTX
+/// 25,753,026,560 bytes, 16 MiB under 24 GiB), so 20 GiB itself would have
+/// left out every 20 GB card; no card is sold between 16 and 20 GB.
+const FULL_CARD: u64 = 19 * GIB;
 /// The card the amounts were set on.
 const SET_CARD: u64 = 24 * GIB;
-/// RAM of this much or more gets every amount as set.
-const FULL_RAM: u64 = 48 * GIB;
+/// RAM of this much or more gets every amount as set: 48 GB. Windows
+/// reports the RAM less what the firmware and an integrated GPU keep
+/// (47.6-47.9 GiB of 48), so 48 GiB itself would have left out every
+/// 48 GB PC; the next size down is 32 GB.
+const FULL_RAM: u64 = 46 * GIB;
 /// The RAM the amounts were set on.
 const SET_RAM: u64 = 64 * GIB;
 
@@ -40,6 +46,12 @@ pub(crate) fn card_known(bytes: u64) {
 fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("MUD_FIT").map_or(true, |v| !matches!(v.trim(), "0" | "off")))
+}
+
+/// The run's card's memory if the host device told it already; never makes
+/// the device (`crate::texdistance`, asked on title threads).
+pub(crate) fn card_if_known() -> Option<u64> {
+    CARD.get().copied()
 }
 
 fn card() -> Option<u64> {
@@ -76,12 +88,57 @@ pub(crate) fn on_card(set: u64) -> u64 {
     fitted(set, card(), FULL_CARD, SET_CARD)
 }
 
-/// An amount of the PC's memory set with 64 GB of RAM, for this PC.
+/// An amount of the PC's memory set with 64 GB of RAM, for this PC: as set
+/// with `MUD_FIT_RAM=valve` ([`ram_valve`]).
 pub(crate) fn in_ram(set: u64) -> u64 {
     if !on() {
         return set;
     }
-    fitted(set, ram(), FULL_RAM, SET_RAM)
+    ram_fitted(set, ram(), ram_valve())
+}
+
+/// [`in_ram`] for `ram` bytes of RAM: [`fitted`], or as set where `valve`.
+fn ram_fitted(set: u64, ram: Option<u64>, valve: bool) -> u64 {
+    if valve { set } else { fitted(set, ram, FULL_RAM, SET_RAM) }
+}
+
+/// `MUD_FIT_RAM=valve` (plan-hardware-unlocks step 3.4; Mudskipper(1) made
+/// it the default by estimate; since the 2026-12-06 evening merge the
+/// scaling is the default again until an A/B on an AMD and an NVIDIA card,
+/// plan rule 1):
+/// the reuse caches in the PC's memory (large blocks, staging blocks, spare
+/// scratch, snapshot buffers) keep their amounts as set however much RAM
+/// the PC has, the commit valve (`commit.rs`, which reacts to real memory
+/// pressure) their only guard. Nothing changes on 48 GB or more.
+fn ram_valve() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    *ON.get_or_init(|| std::env::var("MUD_FIT_RAM").ok().is_none_or(|v| v.trim() != "scaled"))
+}
+
+/// A card of this much memory or more is a 12 GB one or bigger (12 GB cards
+/// report 11.7-12 GiB); [`copies_fitted`] leaves its copies' amounts as set
+/// with `MUD_FIT_CARD_AMOUNTS=budget`.
+const TWELVE_GB_CARD: u64 = 11 * GIB;
+
+/// `MUD_FIT_CARD_AMOUNTS=budget` (plan-hardware-unlocks step 3.1;
+/// Mudskipper(1) made it the default by estimate; since the 2026-12-06
+/// evening merge the old scaled amounts are the default again until an A/B
+/// on an AMD and an NVIDIA card, plan rule 1): on a card of 12 GB or more
+/// the copies' amounts
+/// (`MUD_CARD_WINDOWS_MB`, `MUD_WINDOWS_BAR_MB`, `MUD_MEMORY_CARD_MB`) are
+/// not made smaller in step with the card, so that the room line of the
+/// card's budget (`MUD_WINDOWS_ROOM_PERCENT`, 80), which scales with the
+/// card already, is their only limit.
+fn card_amounts_budget() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    *ON.get_or_init(|| std::env::var("MUD_FIT_CARD_AMOUNTS").ok().is_none_or(|v| v.trim() != "scaled"))
+}
+
+/// Whether the run's card is a full one ([`FULL_CARD`]: 20 GB or more).
+pub(crate) fn card_is_full() -> bool {
+    card().is_some_and(|c| c >= FULL_CARD)
 }
 
 /// A card under this much memory is a small one (10 GB or less): it gets
@@ -100,8 +157,21 @@ pub(crate) fn small_card() -> bool {
 /// The RTX 3070 (8 GB) of 2026-12-05 waited 37 s in all for card memory
 /// with a third of each before the game stopped making frames.
 pub(crate) fn copies_on_card(set: u64) -> u64 {
-    let fitted = on_card(set);
-    if small_card() { fitted / 2 } else { fitted }
+    if !on() {
+        return set;
+    }
+    copies_fitted(set, card(), card_amounts_budget())
+}
+
+/// [`copies_on_card`] for a card of `card` bytes: [`fitted`] and half that
+/// on a small card; as set on a card of 12 GB or more where `budget`
+/// (`MUD_FIT_CARD_AMOUNTS=budget`).
+fn copies_fitted(set: u64, card: Option<u64>, budget: bool) -> u64 {
+    if budget && card.is_some_and(|c| c >= TWELVE_GB_CARD) {
+        return set;
+    }
+    let fitted = fitted(set, card, FULL_CARD, SET_CARD);
+    if card.is_some_and(|c| c < SMALL_CARD) { fitted / 2 } else { fitted }
 }
 
 /// `make` (a pipeline made by the driver), made again up to three times,
@@ -147,8 +217,17 @@ pub(crate) fn card_budget(budget: u64) -> u64 {
 /// the system's high-performance order), asked without a device. It was the
 /// card of the most memory until 2026-12-06, which a Ryzen's own Radeon
 /// graphics could be, not the card the game plays on.
-fn largest_card() -> Option<u64> {
+/// `pub(crate)` since the Mudskipper(1) merge (2026-12-06): its texture
+/// detail by distance (`texdistance`) reads it too.
+pub(crate) fn largest_card() -> Option<u64> {
     crate::maker::pc().card.as_ref().map(|&(_, _, memory)| memory)
+}
+
+/// Whether this PC's card of the most memory is a full one ([`FULL_CARD`]:
+/// 20 GB or more), whatever the RAM, asked without a device: the launcher
+/// places more of the title's memory on such a card.
+pub fn pc_card_is_full() -> bool {
+    largest_card().is_some_and(|c| c >= FULL_CARD)
 }
 
 /// Whether this PC is one every amount is set for (a card of [`FULL_CARD`]
@@ -182,7 +261,44 @@ pub(crate) fn said() {
 
 #[cfg(test)]
 mod tests {
-    use super::{FULL_CARD, FULL_RAM, GIB, SET_CARD, SET_RAM, fitted};
+    use super::{FULL_CARD, FULL_RAM, GIB, SET_CARD, SET_RAM, copies_fitted, fitted, ram_fitted};
+
+    /// `MUD_FIT_CARD_AMOUNTS=budget`: a 16 GB and a 20 GB card keep the
+    /// copies' 8000 MiB, as a 24 GB card always did; a 12 GB card too; an
+    /// 8 GB card is fitted (and halved) as before. Off, every card as before.
+    #[test]
+    fn copies_amounts_on_a_budget_are_left_as_set_from_12_gb() {
+        let set = 8000 << 20;
+        let (card8, card12, card16, card20, card24) = (
+            (8 * GIB) - (200 << 20),
+            (12 * GIB) - (300 << 20),
+            (16 * GIB) - (16 << 20),
+            (20 * GIB) - (16 << 20),
+            (24 * GIB) - (16 << 20),
+        );
+        for card in [card12, card16, card20, card24] {
+            assert_eq!(copies_fitted(set, Some(card), true), set);
+        }
+        assert_eq!(copies_fitted(set, Some(card8), true), copies_fitted(set, Some(card8), false));
+        assert!(copies_fitted(set, Some(card8), true) < set / 2);
+        // Off: as before (a 16 GB card about 5.3 GB; 20 and 24 GB as set).
+        assert_eq!(copies_fitted(set, Some(card16), false), fitted(set, Some(card16), FULL_CARD, SET_CARD));
+        assert!(copies_fitted(set, Some(card16), false) < 5400 << 20);
+        assert_eq!(copies_fitted(set, Some(card20), false), set);
+        assert_eq!(copies_fitted(set, Some(card24), false), set);
+        assert_eq!(copies_fitted(set, None, true), set);
+    }
+
+    /// `MUD_FIT_RAM=valve`: a 32 GB PC keeps the caches' amounts as set
+    /// (off: half); a 64 GB PC as set either way.
+    #[test]
+    fn a_32_gb_pc_keeps_the_caches_with_the_valve() {
+        let (set, ram32, ram64) = (512 << 20, (32 * GIB) - (300 << 20), (64 * GIB) - (300 << 20));
+        assert_eq!(ram_fitted(set, Some(ram32), true), set);
+        assert!(ram_fitted(set, Some(ram32), false) < 257 << 20);
+        assert_eq!(ram_fitted(set, Some(ram64), false), set);
+        assert_eq!(ram_fitted(set, Some(ram64), true), set);
+    }
 
     #[test]
     fn a_pc_like_the_one_they_were_set_on_keeps_every_amount() {
@@ -202,6 +318,19 @@ mod tests {
         assert_eq!(fitted(8000 << 20, Some(12 * GIB), FULL_CARD, SET_CARD), 4000 << 20);
         assert_eq!(fitted(3072 << 20, Some(16 * GIB), FULL_CARD, SET_CARD), 2048 << 20);
         assert_eq!(fitted(512 << 20, Some(32 * GIB), FULL_RAM, SET_RAM), 256 << 20);
+    }
+
+    #[test]
+    fn a_20_gb_card_and_48_gb_of_ram_count_as_full() {
+        // An RX 7900 XT reports 16 MiB under 20 GiB; 48 GB of RAM reports
+        // a little under 48 GiB.
+        let card = (20 * GIB) - (16 << 20);
+        assert_eq!(fitted(8000 << 20, Some(card), FULL_CARD, SET_CARD), 8000 << 20);
+        let ram = (48 * GIB) - (300 << 20);
+        assert_eq!(fitted(512 << 20, Some(ram), FULL_RAM, SET_RAM), 512 << 20);
+        // A 16 GB card and 32 GB of RAM still get less.
+        assert!(fitted(8000 << 20, Some((16 * GIB) - (16 << 20)), FULL_CARD, SET_CARD) < 8000 << 20);
+        assert!(fitted(512 << 20, Some((32 * GIB) - (300 << 20)), FULL_RAM, SET_RAM) < 512 << 20);
     }
 
     #[test]

@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The settings store shared with larp (2026-12-07, plan UI-2).
+mudskipper-menu.workspace = true
 mudskipper-core.workspace = true
 mudskipper-pe.workspace = true
 mudskipper-loader.workspace = true
@@ -27,6 +29,9 @@ windows-sys = { workspace = true, features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_GdiPlus",
+    # GetDiskFreeSpaceExW: the disk checked before play (`launcher\doctor.rs`
+    # `system_now`, the master plan's S3.6, 2026-12-06).
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_JobObjects",
@@ -52,6 +57,10 @@ windows-sys = { workspace = true, features = [
 tempfile.workspace = true
 
 [features]
+# NVIDIA's Aftermath on Windows (`mudskipper-gpu` `aftermath.rs`,
+# `MUD_AFTERMATH`; larp's twin, U8, 2026-12-07): built only when asked for
+# (`--features aftermath`).
+aftermath = ["mudskipper-hle/aftermath"]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
 # the host debug layer, scripted keys). Off in a plain release build.
 diagnostics = [

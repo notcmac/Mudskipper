@@ -22,6 +22,7 @@ mod extra;
 mod file;
 mod look;
 mod menu;
+mod perftab;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -86,6 +87,7 @@ impl Opt {
         match pick {
             Some(i) => self.def.choices[i].text.to_owned(),
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
+            None if taa_skipped(self.def.key) => "default (0)".to_owned(),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
@@ -107,6 +109,7 @@ impl Opt {
                 };
                 format!("{default_word} ({ours_label})")
             }
+            None if taa_skipped(self.def.key) => format!("{} (0)", larp_core::i18n::text("menu.value.default")),
             None => {
                 let title_word = larp_core::i18n::text("menu.value.title");
                 match self.title {
@@ -173,6 +176,54 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
         .map(Some)
 }
 
+/// The picks the graphics preset of value `preset` (an index of
+/// `larp_game::settings::GRAPHICS_PRESETS`) gives the levels it covers:
+/// each option's index in `opts` and its pick (`None`: the title's own).
+fn preset_picks(opts: &[Opt], preset: f64) -> Vec<(usize, Pick)> {
+    use larp_game::settings::{GRAPHICS_PRESETS, PRESET_KEYS};
+    let Some(levels) = GRAPHICS_PRESETS.get(preset as usize) else {
+        return Vec::new();
+    };
+    PRESET_KEYS
+        .iter()
+        .zip(levels)
+        .filter_map(|(key, level)| {
+            let o = opts.iter().position(|o| o.def.key == *key)?;
+            let pick = match level {
+                None => None,
+                Some(l) => Some(opts[o].def.choices.iter().position(|c| c.value == f64::from(*l))?),
+            };
+            Some((o, pick))
+        })
+        .collect()
+}
+
+/// `LARP_RESOLUTION=<w>x<h>` of a size outside the title's five, where
+/// `LARP_RESOLUTION_ANY=1` asks for one (off by default: untried in game).
+/// The UI pool is sized for it as for the listed ones
+/// (`apps/larp` `ui_pool_for_resolution`), but the title matches its
+/// display mode against its own list of five, and Mudskipper's one try of
+/// another size (3200x1800, 2026-12-01) left the picture black: hence the
+/// switch. Both sides even, 1280x720 to 7680x4320.
+fn any_size(text: &str) -> Option<f64> {
+    if std::env::var_os("LARP_RESOLUTION_ANY").is_none_or(|v| v != "1") {
+        return None;
+    }
+    parse_any_size(text)
+}
+
+fn parse_any_size(text: &str) -> Option<f64> {
+    let (w, h) = text.trim().split_once(['x', 'X'])?;
+    let (w, h) = (w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?);
+    let fits = (1280..=7680).contains(&w) && (720..=4320).contains(&h) && w % 2 == 0 && h % 2 == 0;
+    if !fits {
+        tracing::warn!("settings: LARP_RESOLUTION={w}x{h}: LARP_RESOLUTION_ANY takes even sizes from 1280x720 to 7680x4320");
+        return None;
+    }
+    tracing::warn!("settings: LARP_RESOLUTION={w}x{h}, a size outside the game's own five (LARP_RESOLUTION_ANY, untried)");
+    Some(size(w, h))
+}
+
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
@@ -183,6 +234,10 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             .parse::<f64>()
             .ok()
             .filter(|v| (0.33..=1.0).contains(v)),
+        // The frame-rate cap's "uncapped" (or 0): the title's "no limit".
+        Target::Field { .. } if s.key == "frame_rate" && (text.trim() == "0" || text.trim().eq_ignore_ascii_case("uncapped")) => {
+            Some(0.0)
+        }
         Target::Field { .. } => text
             .trim()
             .parse::<u32>()
@@ -220,8 +275,20 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "4" => Some(3.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        // One of the title's sizes, by its text (`2560x1440`).
-        Target::OutputSize { .. } => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        // A preset, by its text (`high`) or its number.
+        Target::GraphicsPreset => match text.trim() {
+            t @ ("0" | "1" | "2" | "3") => t.parse::<f64>().ok(),
+            t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
+        },
+        // One of the title's sizes, by its text (`2560x1440`); with
+        // `LARP_RESOLUTION_ANY=1`, any size from 1280x720 to 7680x4320
+        // ([`any_size`]).
+        Target::OutputSize { .. } => s
+            .choices
+            .iter()
+            .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+            .map(|c| c.value)
+            .or_else(|| any_size(&text)),
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
         Target::TextureDetail | Target::FirstPerson => match text.trim() {
@@ -230,7 +297,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::NvapiCvv => match text.trim().to_ascii_lowercase().as_str() {
+        Target::NvapiCvv | Target::Hdr => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "off" | "false" | "no" => Some(0.0),
             "1" | "on" | "true" | "yes" => Some(1.0),
             _ => None,
@@ -275,7 +342,10 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
+        Target::Hdr => larp_gpu::hdr::ask(value.is_none_or(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        // The levels it names are options of their own ([`preset_picks`]).
+        Target::GraphicsPreset => {}
         Target::Language => {
             const LANG_TAGS: [&str; 9] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR"];
@@ -296,9 +366,11 @@ fn display_choice(target: Target, text: &str) -> String {
     let key = match text {
         "off" => Some("menu.choice.off"),
         "on" => Some("menu.choice.on"),
+        "uncapped" => Some("menu.choice.uncapped"),
         "low" => Some("menu.choice.low"),
         "medium" => Some("menu.choice.medium"),
         "high" => Some("menu.choice.high"),
+        "console" => Some("menu.choice.console"),
         "ultra" => Some("menu.choice.ultra"),
         "native" => Some("menu.choice.native"),
         "ultra quality" => Some("menu.choice.ultra_quality"),
@@ -311,6 +383,13 @@ fn display_choice(target: Target, text: &str) -> String {
         "1 level down" => Some("menu.choice.1_level_down"),
         "2 levels down" => Some("menu.choice.2_levels_down"),
         "auto" => Some("menu.choice.auto"),
+        // The upscaler's and frame generator's choices showed as typed
+        // ("dlss", "mvfg"): names now, the same in every language, and the
+        // layer's own generator as what it is (master plan UI-0, 2026-12-07).
+        "dlss" => return "DLSS".to_owned(),
+        "fsr" => return "FSR".to_owned(),
+        "dittosr" | "ditto" => return "DittoSR".to_owned(),
+        "mvfg" => Some("menu.choice.own_motion"),
         _ => None,
     };
     key.map_or_else(|| text.to_owned(), |k| larp_core::i18n::text(k).to_owned())
@@ -328,20 +407,64 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
-        Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::Hdr => larp_gpu::hdr::status(),
+        Target::Language
+        | Target::FirstPerson
+        | Target::GraphicsPreset
+        | Target::Field { .. }
+        | Target::OutputSize { .. } => String::new(),
     }
 }
 
 pub use extra::{set_by_menu, shader_heap_is};
+
+/// The settings' rows as the shared menu sees them (plan UI-3, 2026-12-07;
+/// `look::LarpRows`): for the menus' parity test and Mudskipper's menu
+/// (UI-5). Empty before the settings are loaded.
+pub fn shared_rows() -> Vec<mudskipper_menu::rows::Row> {
+    let mut guard = state();
+    guard.as_mut().map(|s| mudskipper_menu::rows::Backend::rows(&look::LarpRows(s))).unwrap_or_default()
+}
 
 /// The menu's own file beside the settings file (`menu::menu_file`).
 fn menu_path(settings: &Path) -> PathBuf {
     settings.with_file_name("menu_style.ini")
 }
 
+/// The one settings store of the launcher and both engines, with
+/// `LARP_SETTINGS_STORE=1` (Mudskipper's `MUD_SETTINGS_STORE` twin; plan
+/// UI-2, 2026-12-07; off by default until both engines have run with it).
+/// `settings.ini` is then the store's `[larp]` part and `menu_style.ini` its
+/// `[larp-menu]` part, each taken in once and renamed `.old`.
+fn store() -> Option<mudskipper_menu::store::Store> {
+    use mudskipper_menu::store;
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let s = store::asked("LARP_SETTINGS_STORE").then(store::Store::in_user_dir).flatten()?;
+    SAID.call_once(|| tracing::info!(path = %s.path().display(), "settings: kept in the one settings store (LARP_SETTINGS_STORE)"));
+    Some(s)
+}
+
+/// The store's part a file of ours is kept as.
+fn ns_of(path: &Path) -> &'static str {
+    use mudskipper_menu::store::{LARP, LARP_MENU};
+    if path.file_name().is_some_and(|n| n == "menu_style.ini") { LARP_MENU } else { LARP }
+}
+
+/// A file of ours as text: the file, or its part of the store ([`store`]),
+/// not found when the store has neither it nor the old file.
+fn read_text(path: &Path) -> std::io::Result<String> {
+    let Some(s) = store() else { return std::fs::read_to_string(path) };
+    let ns = ns_of(path);
+    let text = s.read_or_take(ns, &[path.to_owned()]);
+    if text.is_empty() && s.read(ns).is_none() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    Ok(text)
+}
+
 /// The menu's own file as key and value.
 fn menu_values(settings: &Path) -> std::collections::BTreeMap<String, String> {
-    let text = std::fs::read_to_string(menu_path(settings)).unwrap_or_default();
+    let text = read_text(&menu_path(settings)).unwrap_or_default();
     text.lines()
         .filter_map(|l| {
             let (k, v) = l.split_once('=')?;
@@ -352,6 +475,21 @@ fn menu_values(settings: &Path) -> std::collections::BTreeMap<String, String> {
 }
 
 /// A value of the menu's own file beside `settings`.
+/// Alt+Enter's choice kept as the menu's display mode for the next start
+/// (2026-12-07, plan UI-9: as Mudskipper's Alt+Enter keeps MUD_BORDERLESS).
+/// Passed over while the settings are held elsewhere on this thread.
+fn keep_display_mode(borderless: bool) {
+    match STATE.try_lock() {
+        Ok(mut guard) => {
+            if let Some(s) = guard.as_mut() {
+                menu::set_value(s, "display_mode", borderless.then_some("borderless"));
+                println!("settings       menu: display_mode -> {} (Alt+Enter)", if borderless { "borderless" } else { "windowed" });
+            }
+        }
+        Err(_) => println!("settings       menu: Alt+Enter's display mode not kept (the settings are busy)"),
+    }
+}
+
 pub fn menu_value(settings: &Path, key: &str) -> Option<String> {
     menu_values(settings).remove(key)
 }
@@ -376,6 +514,10 @@ pub fn console_from_command_line(given: bool) {
 
 /// Writes the file's text, through a new file put in its place.
 fn save(path: &Path, text: &str) -> std::io::Result<()> {
+    // Into the store's part with LARP_SETTINGS_STORE=1 (2026-12-07, UI-2).
+    if let Some(s) = store() {
+        return s.write(ns_of(path), text);
+    }
     let new = path.with_extension("ini.new");
     std::fs::write(&new, text)?;
     std::fs::rename(&new, path)
@@ -405,7 +547,11 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
 }
 
 pub fn load(path: PathBuf) {
-    let text = match std::fs::read_to_string(&path) {
+    // Alt+Enter's window mode kept for the next start (2026-12-07, plan UI-9).
+    larp_gpu::on_alt_enter(keep_display_mode);
+    // From the store's `[larp]` part with LARP_SETTINGS_STORE=1 (2026-12-07,
+    // plan UI-2), else the file as before.
+    let text = match read_text(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let text = file::default_text();
@@ -469,15 +615,19 @@ pub fn load(path: PathBuf) {
             ),
         }
     }
-    // No frame cap (the menu has none): the file's cap is passed over, and
-    // only LARP_FRAME_RATE sets one.
-    if let Some(o) = opts.iter_mut().find(|o| o.def.key == "frame_rate" && o.env.is_none())
-        && let Some(none) = o.def.choices.iter().position(|c| c.text == "none")
-    {
-        if o.wanted.is_some_and(|i| i != none) {
-            println!("frame rate     the file's cap {} passed over: no cap (LARP_FRAME_RATE sets one)", o.text(o.wanted));
+    // A graphics preset: from the environment, its levels over the file's;
+    // from the file, only where a level is left at default (the levels a
+    // preset chose in the menu are in the file beside it).
+    if let Some(p) = opts.iter().find(|o| o.def.target == Target::GraphicsPreset) {
+        let from_env = p.env.is_some();
+        let value = p.env.as_ref().map(|e| e.1).or_else(|| p.wanted.map(|i| p.def.choices[i].value));
+        if let Some(v) = value {
+            for (o, pick) in preset_picks(&opts, v) {
+                if opts[o].env.is_none() && (from_env || opts[o].wanted.is_none()) {
+                    opts[o].wanted = pick;
+                }
+            }
         }
-        o.wanted = Some(none);
     }
     for o in &mut opts {
         o.running = o.wanted;
@@ -694,7 +844,9 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::NvapiCvv
+            | Target::Hdr
             | Target::FirstPerson
+            | Target::GraphicsPreset
             | Target::Language => None,
         }
     }
@@ -732,10 +884,44 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::NvapiCvv
+            | Target::Hdr
             | Target::FirstPerson
+            | Target::GraphicsPreset
             | Target::Language => {}
         }
     }
+}
+
+/// `LARP_SKIP_GAME_TAA=1`: while DLSS, FSR or DittoSR upscales, the
+/// title's own temporal anti-aliasing is set to 0 unless a value is chosen
+/// for it, so the picture is not filtered over time twice. Ported
+/// 2026-12-07 from larp upstream b76c36ced (gamingwithhomie/larp,
+/// GPL-3.0-or-later), where it is the default with `LARP_KEEP_GAME_TAA=1`
+/// to keep the pass; here it is off until its A/B (plan rule 1: it changes
+/// the picture). Mudskipper writes no such field of the title yet (UI-6).
+fn skip_game_taa() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("LARP_SKIP_GAME_TAA").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("the title's TAA is left out while the layer's upscaler runs (LARP_SKIP_GAME_TAA)");
+        }
+        on
+    })
+}
+
+/// Whether `key` is the TAA field and is skipped now ([`skip_game_taa`]).
+fn taa_skipped(key: &str) -> bool {
+    key == "taa" && skip_game_taa() && larp_gpu::dlss::external_active()
+}
+
+/// The value the block takes for `key`: the one chosen, else 0 for a
+/// skipped TAA ([`skip_game_taa`]), else none (the title's own).
+fn effective_block_value(key: &str, explicit: Option<f64>, external_upscaler: bool, skip_taa: bool) -> Option<f64> {
+    if explicit.is_some() {
+        return explicit;
+    }
+    (key == "taa" && external_upscaler && skip_taa).then_some(0.0)
 }
 
 /// At the entry of `frame_settings_mgr_apply(manager, block, flag)`: our
@@ -750,13 +936,21 @@ pub unsafe fn applying(block: *mut u8) {
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;
     s.applied = true;
+    // (For the TAA skip, 2026-12-07.)
+    let external_upscaler = larp_gpu::dlss::external_active();
+    let skip_taa = skip_game_taa();
     let mut ours = Vec::new();
     for o in &mut s.opts {
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
-        match o.written() {
+        // The frame clock follows a cap of ours above 60 or uncapped
+        // (`larp_gpu::frame::cap`); the title's own cap, as before.
+        if o.def.key == "frame_rate" {
+            larp_gpu::frame::cap(o.written().map(|v| v as u32));
+        }
+        match effective_block_value(o.def.key, o.written(), external_upscaler, skip_taa) {
             None => o.title = Some(was),
             Some(v) => {
                 if first {
@@ -779,13 +973,6 @@ pub unsafe fn applying(block: *mut u8) {
                 }
             }
         }
-    }
-    // The layer's frame clock follows the cap the title makes current
-    // (`larp_gpu::frame::ask_rate`, Darner's): none, or a cap set.
-    if let Some(Target::Field { at, kind }) = SETTINGS.iter().find(|d| d.key == "frame_rate").map(|d| d.target) {
-        // SAFETY: the caller's block; the offset lies inside it (the table).
-        let rate = unsafe { read(block, at, kind) };
-        larp_gpu::frame::ask_rate(rate as u32);
     }
     if first {
         println!(
@@ -833,8 +1020,6 @@ pub unsafe fn asking(manager: usize) {
     // The F1 menu's cheats, made here on the game's update thread
     // (`crate::title_cheats`): two atomic loads when none waits.
     crate::title_cheats::update_point();
-    // The F1 menu's Performance tab painted anew once a second while it shows.
-    look::tick();
     #[cfg(feature = "diagnostics")]
     count::asked();
     if !QUEUED.load(Ordering::Acquire) {
@@ -864,13 +1049,18 @@ pub unsafe fn asking(manager: usize) {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
     let mut given = Vec::new();
+    // (For the TAA skip, 2026-12-07.)
+    let external_upscaler = larp_gpu::dlss::external_active();
+    let skip_taa = skip_game_taa();
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
             continue;
         };
         o.running = pick;
         if o.def.target.in_block()
-            && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
+            && let Some(v) =
+                effective_block_value(o.def.key, pick.map(|i| o.def.choices[i].value), external_upscaler, skip_taa)
+                    .or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
@@ -911,4 +1101,45 @@ fn thread() -> String {
     // SAFETY: a plain query.
     let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     format!("thread {id}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (Upstream b76c36ced's test, for the opt-in form; 2026-12-07.)
+    #[test]
+    fn taa_skip_follows_the_upscaler_and_a_chosen_value() {
+        assert_eq!(effective_block_value("taa", None, true, true), Some(0.0));
+        assert_eq!(effective_block_value("taa", None, false, true), None);
+        assert_eq!(effective_block_value("taa", None, true, false), None);
+        assert_eq!(effective_block_value("taa", Some(1.0), true, true), Some(1.0));
+        assert_eq!(effective_block_value("taa", Some(2.0), true, true), Some(2.0));
+        assert_eq!(effective_block_value("sharpen", None, true, true), None);
+    }
+
+    #[test]
+    fn any_size_takes_even_sizes_in_range_only() {
+        assert_eq!(parse_any_size("3440x1440").map(size_of), Some((3440, 1440)));
+        assert_eq!(parse_any_size(" 5120 X 2160 ").map(size_of), Some((5120, 2160)));
+        assert_eq!(parse_any_size("3441x1440"), None);
+        assert_eq!(parse_any_size("800x600"), None);
+        assert_eq!(parse_any_size("8000x4000"), None);
+        assert_eq!(parse_any_size("wide"), None);
+    }
+
+    #[test]
+    fn a_preset_covers_its_levels_and_console_gives_them_back() {
+        let opts: Vec<Opt> = SETTINGS
+            .iter()
+            .map(|def| Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+            .collect();
+        let high = preset_picks(&opts, 3.0);
+        assert_eq!(high.len(), larp_game::settings::PRESET_KEYS.len());
+        let sun = opts.iter().position(|o| o.def.key == "directional_shadow_quality").unwrap();
+        let level = |picks: &[(usize, Pick)]| picks.iter().find(|p| p.0 == sun).unwrap().1.map(|i| opts[sun].def.choices[i].value);
+        assert_eq!(level(&high), Some(3.0));
+        assert_eq!(level(&preset_picks(&opts, 0.0)), Some(1.0));
+        assert!(preset_picks(&opts, 2.0).iter().all(|p| p.1.is_none()));
+    }
 }

@@ -607,6 +607,12 @@ pub(crate) fn making() -> u64 {
     make::waiting()
 }
 
+/// Host pipelines left out on purpose since the start (R2-V1, 2026-12-06;
+/// Mudskipper's twin is its `pipeline::left_out`).
+pub(crate) fn left_out() -> u64 {
+    make::left_out_count()
+}
+
 /// Host pipelines, for the performance panel: made (compiled by the
 /// driver) and loaded from the library since the start; being made now (our
 /// translation and the driver's compile), and queued and not made yet.
@@ -917,10 +923,13 @@ static FUNCTIONS: Table<24> = {
 };
 
 mod blobs;
+mod guard;
 pub(crate) mod static_samplers;
 mod created;
 pub(crate) mod host;
 mod make;
+// Play while compiling (`LARP_PLAY_COMPILE`; S2.3, 2026-12-07).
+mod play_compile;
 pub(crate) use make::frame_presented;
 
 /// Has the blobs' writer append to the lists of the title's creations

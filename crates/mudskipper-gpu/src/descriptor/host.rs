@@ -13,6 +13,8 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use super::{VIEW_TAG, View, view_at};
 use crate::host::host;
 
+mod view_mirror;
+
 /// A set of a heap's slots, a bit for each: no lock (a pass that went through
 /// a set of 70,000 under its lock kept everyone who writes slots waiting for
 /// 5 ms of a frame, timeline thin-6).
@@ -238,6 +240,15 @@ pub(crate) struct HostHeap {
     /// over PCIe with `MUD_STRIDES_ON_CARD` (live, off), where the card
     /// and system have such memory (`crate::host::Host::gpu_upload_buffer`).
     strides_card: Option<(ID3D12Resource, u64, usize)>,
+    /// `MUD_VIEW_MIRROR=1` (`view_mirror`): the table's words and the null
+    /// views of the title slots as last written; `None` with it off.
+    view_mirror: Option<view_mirror::Mirror>,
+    /// Host ray tracing (`MUD_RT_HOST=1`, view heaps): the table lists the
+    /// replacements read at `t252` (`crate::rt::bind`), a dword per slot
+    /// naming the slot read for it: its raw twin where one is made, else
+    /// the slot itself. An upload buffer of `crate::rt::bind::LIST_DWORDS`
+    /// dwords, its GPU address and its mapping; `None` with it off.
+    rt_lists: Option<(ID3D12Resource, u64, usize)>,
     /// Per dynamic slot, its entry in the table of view sizes
     /// ([`HostHeap::size_is`]): the table is memory the CPU only writes, and
     /// most slots are made again with a view of the same size.
@@ -3175,6 +3186,24 @@ impl HostHeap {
                 Some((buffer, gpu, data as usize))
             })
             .flatten();
+        // Host ray tracing's table lists, each slot naming itself to begin
+        // with (none with it off).
+        let rt_lists = (!sampler && crate::rt::host())
+            .then(|| {
+                let dwords = crate::rt::bind::LIST_DWORDS;
+                let (buffer, data) = host.upload_buffer(u64::from(dwords) * 4)?;
+                // SAFETY: the buffer's whole mapping; a live buffer.
+                let gpu = unsafe {
+                    let list = std::slice::from_raw_parts_mut(data.cast::<u32>(), dwords as usize);
+                    for (i, d) in list.iter_mut().enumerate() {
+                        *d = i as u32;
+                    }
+                    buffer.GetGPUVirtualAddress()
+                };
+                crate::host::name(&buffer, || "host ray tracing: table lists by view heap slot".to_owned());
+                Some((buffer, gpu, data as usize))
+            })
+            .flatten();
         let queued = std::sync::Arc::new(Queued::new(if sampler { 0 } else { count }));
         let h = HostHeap {
             buffer_sweep: Mutex::default(),
@@ -3205,6 +3234,8 @@ impl HostHeap {
             too_long: std::sync::atomic::AtomicU32::new(u32::MAX),
             strides,
             strides_card,
+            view_mirror: view_mirror::Mirror::new(count, sampler),
+            rt_lists,
             sizes: (0..if sampler { 0 } else { extra }).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(),
             buffers: Slots::new(count as usize),
             changed: Slots::new(count as usize),
@@ -3225,6 +3256,13 @@ impl HostHeap {
             },
             spanned: Slots::new((count + extra) as usize),
         };
+        // Host ray tracing's null slots (`crate::rt::slots`) are no dynamic
+        // slots to hand out (nothing marked with it off).
+        if !sampler {
+            let mut next = h.next.lock().unwrap_or_else(|e| e.into_inner());
+            let marked = crate::rt::slots::reserve_dynamic(h.count, &mut next.1);
+            h.free.fetch_sub(marked, std::sync::atomic::Ordering::Relaxed);
+        }
         // A slot never written is undefined: shaders reading one (a slot
         // the title wrote in a way we do not know, or a table entry no
         // used-resource entry names) read a wild address. Every slot starts
@@ -3494,6 +3532,23 @@ impl HostHeap {
         self.count
     }
 
+    /// For tests: the bytes of slot `index`'s descriptor, if the heap has
+    /// such a slot.
+    #[cfg(test)]
+    pub(crate) fn slot_bytes(&self, index: u32) -> Option<Vec<u8>> {
+        let size = (self.count + self.dynamic).max(if self.raw == 0 { 0 } else { 2 * self.raw });
+        // SAFETY: a slot inside the heap, read whole.
+        (index < size).then(|| unsafe { std::slice::from_raw_parts(self.cpu(index).ptr as *const u8, self.step as usize) }.to_vec())
+    }
+
+    /// For tests: whether dynamic slot `index` is taken (`None`: not a
+    /// dynamic slot).
+    #[cfg(test)]
+    pub(crate) fn dynamic_taken(&self, index: u32) -> Option<bool> {
+        let at = index.checked_sub(self.count)?;
+        self.next.lock().unwrap_or_else(|e| e.into_inner()).1.get(at as usize).copied()
+    }
+
     /// Diagnostics (`MUD_WATCH_FLAP=1`): slot `index`, which showed the
     /// view of record `key`, stops showing it for `why` ([`flap_note`]).
     #[cfg(feature = "diagnostics")]
@@ -3582,6 +3637,24 @@ impl HostHeap {
     /// Its twin in the card's memory, if made, for a list to hold too.
     pub(crate) fn strides_card_buffer(&self) -> Option<&ID3D12Resource> {
         self.strides_card.as_ref().map(|s| &s.0)
+    }
+
+    /// The GPU address of host ray tracing's table lists (`t252`,
+    /// `crate::rt::bind`), if the heap has them. (They live as long as the
+    /// heap, which a list that binds them holds.)
+    pub(crate) fn rt_lists_gpu(&self) -> Option<u64> {
+        self.rt_lists.as_ref().map(|l| l.1)
+    }
+
+    /// Host ray tracing's table list names slot `to` for slot `index`.
+    fn rt_list_is(&self, index: u32, to: u32) {
+        if let Some((_, _, data)) = &self.rt_lists
+            && index < crate::rt::bind::LIST_DWORDS
+        {
+            // SAFETY: a dword of the mapping, which lives with the heap; the
+            // card reads whole dwords.
+            unsafe { (*data as *mut u32).add(index as usize).write_volatile(to) };
+        }
     }
 
     /// The GPU address shaders read the table at: its twin in the card's
@@ -5144,7 +5217,14 @@ impl HostHeap {
         }
         let stride = view.and_then(view_stride);
         let kind = view.map_or(0, view_kind);
-        if index < mudskipper_shader::emit::SLOT_STRIDES_COUNT {
+        if index < mudskipper_shader::emit::SLOT_STRIDES_COUNT
+            && (self.view_mirror.is_none()
+                || self.mirror_table(index, view_mirror::table_words(
+                    stride.unwrap_or(0) | kind,
+                    view.map_or(0, view_size),
+                    view.and_then(view_address).unwrap_or(0),
+                )))
+        {
             for data in self.table_mappings() {
                 // SAFETY: inside the mapping; shaders read it while we write
                 // (a dword, either value is one the slot had).
@@ -5279,6 +5359,11 @@ impl HostHeap {
     /// As [`HostHeap::copy_to`], from the slot `from`, which the card does not
     /// see.
     fn copy_from(&self, to: u32, from: D3D12_CPU_DESCRIPTOR_HANDLE) {
+        self.mirror_forget(to);
+        // A slot host ray tracing keeps null takes nothing (`crate::rt::slots`).
+        if !self.sampler && crate::rt::slots::held(to) {
+            return;
+        }
         #[cfg(feature = "diagnostics")]
         if let Some(written) = self.written.get(to as usize) {
             written.store(crate::host::coarse_ms() as u32, std::sync::atomic::Ordering::Relaxed);
@@ -5374,6 +5459,7 @@ impl HostHeap {
         if let Some(shown) = self.twins.get(index as usize) {
             self.put_twin(index);
             shown.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.rt_list_is(index, self.raw + index);
         }
     }
 
@@ -5384,6 +5470,7 @@ impl HostHeap {
         {
             null_buffer_view(self.at(self.raw + index));
             self.put(self.raw + index);
+            self.rt_list_is(index, index);
         }
     }
 
@@ -5662,7 +5749,14 @@ impl HostHeap {
     /// a slot of this thread's in a heap the card does not see
     /// ([`staged`]), or the slot itself.
     fn at(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
-        staged(self.sampler, 0).unwrap_or_else(|| self.cpu(index))
+        staged(self.sampler, 0).unwrap_or_else(|| {
+            // (Made in place: a slot host ray tracing keeps null takes
+            // nothing, `crate::rt::slots`.)
+            (!self.sampler).then(|| crate::rt::slots::sink(index)).flatten().unwrap_or_else(|| {
+                self.mirror_forget(index);
+                self.cpu(index)
+            })
+        })
     }
 
     /// The descriptor this thread made last ([`HostHeap::at`]) goes to slot
@@ -5679,6 +5773,11 @@ impl HostHeap {
     }
 
     fn copy_to(&self, to: u32, which: u32) {
+        self.mirror_forget(to);
+        // A slot host ray tracing keeps null takes nothing (`crate::rt::slots`).
+        if !self.sampler && crate::rt::slots::held(to) {
+            return;
+        }
         #[cfg(feature = "diagnostics")]
         if let Some(written) = self.written.get(to as usize) {
             written.store(crate::host::coarse_ms() as u32, std::sync::atomic::Ordering::Relaxed);
@@ -5790,6 +5889,14 @@ impl HostHeap {
         }
         // SAFETY: the handle is a descriptor slot in title memory.
         let [tag, i, generation] = unsafe { (handle as *const [u32; 3]).read_unaligned() };
+        // A slot host ray tracing keeps null (`crate::rt::slots`) takes no
+        // view of the title's.
+        if !self.sampler && crate::rt::slots::held(index) {
+            if tag == VIEW_TAG {
+                crate::rt::slots::refused(index);
+            }
+            return None;
+        }
         // Generations start at 1, so a made slot's key is never 0.
         let key = u64::from(generation) << 32 | u64::from(i);
         // Made from this record, and nothing has changed it: most of the
@@ -5987,15 +6094,22 @@ impl HostHeap {
                         && shown != 0
                         && view_at(shown as u32, (shown >> 32) as u32).is_some_and(|old| is_texture_view(&old)));
             let mut stand = None;
+            // (`MUD_VIEW_MIRROR`: a slot that holds this null view already is
+            // left as it is.)
+            let null = (!made && !self.sampler && !standin).then(|| self.mirror_null(index, &view)).flatten();
+            let null_shown = null.is_some_and(|(_, shown)| shown);
             if !made && !self.sampler {
                 if standin {
                     stand = neutral_for(&view, self.at(index));
-                } else {
+                } else if !null_shown {
                     null_for(&view, self.at(index));
                 }
             }
-            if made || !self.sampler {
+            if (made || !self.sampler) && !null_shown {
                 self.put(index);
+            }
+            if let Some((key, false)) = null {
+                self.mirror_nulled(index, key);
             }
             self.twin_made(index, made && twinned(&view));
             if !made {
@@ -6011,6 +6125,12 @@ impl HostHeap {
                 self.keep(index, stand);
             }
             self.quick_is(index, if later { 0 } else { key });
+            // Host ray tracing (`MUD_RT_HOST=1`): a structure view's slot is
+            // noted, to show the host top level the title names
+            // (`crate::rt::bind::slot_made`).
+            if !self.sampler && crate::rt::host() {
+                crate::rt::bind::slot_made(&view, &self.heap, self.at(index), handle, key);
+            }
             drop(held);
             self.unmake_stale(index, stale);
         }
@@ -6960,12 +7080,46 @@ fn fits(texture: &ID3D12Resource, mut format: Option<&mut DXGI_FORMAT>, unordere
         once!(view, own, "view format of another family");
         return false;
     }
+    // With `MUD_TYPED_SRGB_VIEWS=1` on a card that casts fully typed
+    // formats, a shader view keeps its sRGB/linear twin of the texture's
+    // format, so it reads with (or without) the conversion the title asked
+    // for (SmokinDoinkV1's typed sRGB views, plan C12, 2026-12-07; larp's
+    // counterpart is its castable formats).
     if let Some(format) = format
         && !typeless
+        && (unordered || !srgb_twins(view, own) || !typed_srgb_views())
     {
         *format = d.Format;
     }
     true
+}
+
+/// Whether `a` and `b` are one format's sRGB and linear forms (2026-12-07).
+fn srgb_twins(a: u32, b: u32) -> bool {
+    crate::resource::SRGB.iter().any(|&(s, l)| (s == a && l == b) || (s == b && l == a))
+}
+
+/// `MUD_TYPED_SRGB_VIEWS=1` on a card that reports
+/// `CastingFullyTypedFormatSupported` (read once; off by default until an
+/// A/B on an AMD and an NVIDIA card, 2026-12-07).
+fn typed_srgb_views() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        if !std::env::var("MUD_TYPED_SRGB_VIEWS").is_ok_and(|v| v.trim() == "1") {
+            return false;
+        }
+        let Some(host) = crate::host::host() else {
+            return false;
+        };
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS3::default();
+        // SAFETY: the query writes only to the structure given.
+        let asked = unsafe {
+            host.device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, (&raw mut options).cast(), size_of_val(&options) as u32)
+        };
+        let on = asked.is_ok() && options.CastingFullyTypedFormatSupported.as_bool();
+        tracing::info!(on, "typed sRGB views (MUD_TYPED_SRGB_VIEWS): the card casts fully typed formats: {on}");
+        on
+    })
 }
 
 /// The title's unordered access view of a depth texture, as a view of the
@@ -7157,7 +7311,19 @@ fn make_twinned(
         })
         .flatten(),
         View::Shader(resource, desc) => {
+            // Host ray tracing (`MUD_RT_HOST=1`): a structure view shows a host
+            // top level, or the empty one (`crate::rt::bind::structure_view`;
+            // `None` for any other view, or with it off).
+            if let Some(made) = crate::rt::bind::structure_view(desc.as_ref(), at) {
+                return made.then_some(None);
+            }
             let resource = *resource as crate::object::This;
+            // `MUD_FORMAT_VIEWS=1`: a view the title placed in R9G9B9E5 at a
+            // light texture the host writes views that texture itself
+            // (`crate::formatviews`); otherwise, as before.
+            if let Some(texture) = crate::formatviews::shader_view(resource, desc.as_ref(), at) {
+                return Some(Some(texture));
+            }
             if let Some(copy) = crate::resource::host_copy(resource) {
                 let texture = &copy.texture;
                 // The title's views of textures with a stencil plane, as it
@@ -10034,6 +10200,7 @@ impl HostHeap {
         if self.sampler {
             return;
         }
+        self.mirror_forget_range(first, n);
         for index in first..first + n {
             self.size_is(index, 0);
         }
@@ -10347,6 +10514,7 @@ impl HostHeap {
         if first.checked_add(n).is_none_or(|end| end > self.count + self.dynamic) {
             return false;
         }
+        self.mirror_forget_range(first, n);
         with_list_views(recording, |views| {
             // (Still this recording's, as it was found.)
             if !views.templates.get(&shape).is_some_and(|t| std::sync::Arc::ptr_eq(t, template)) {

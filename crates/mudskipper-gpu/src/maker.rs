@@ -354,13 +354,50 @@ impl CpuMaker {
     }
 
     /// Whether the title's threads may be put on the E-cores
-    /// (`MUD_TITLE_SLOW_CORES`, `crate::cores`): never on an AMD processor
-    /// (the user, 2026-12-05). A Ryzen of one kind of core has none, so
-    /// nothing changes there; one with a second kind (the "c" cores of some
-    /// laptop parts) keeps the title's threads where the title puts them.
+    /// (`MUD_TITLE_SLOW_CORES`, `crate::cores`): not on an AMD processor
+    /// (the user, 2026-12-05) unless `MUD_AMD_HYBRID_CORES=1` and this PC's
+    /// processor is AMD's and reports two or more efficiency classes (the
+    /// Zen 4c/5c "c" cores of Ryzen 7040/8040 and Ryzen AI 300 laptop parts):
+    /// then as on an Intel hybrid ([`e_cores_allowed`]). A Ryzen of one kind
+    /// of core has none, so nothing changes there, switch or not.
     pub fn may_use_e_cores(self) -> bool {
-        self != CpuMaker::Amd
+        self != CpuMaker::Amd || (this_cpu().0 == CpuMaker::Amd && amd_hybrid_cores())
     }
+}
+
+/// Whether a processor of `maker` whose logical processors report the
+/// efficiency classes `classes` may have the title's threads on its slow
+/// cores, `switch` being `MUD_AMD_HYBRID_CORES` (`None`: not set): always on
+/// an Intel or other processor; on an AMD one only with the switch at `1`
+/// and two or more classes among `classes`.
+pub fn e_cores_allowed(maker: CpuMaker, classes: &[u8], switch: Option<&str>) -> bool {
+    if maker != CpuMaker::Amd {
+        return true;
+    }
+    let on = switch.is_some_and(|v| v.trim() == "1");
+    on && classes.first().is_some_and(|&first| classes.iter().any(|&c| c != first))
+}
+
+/// [`e_cores_allowed`] for this PC's AMD processor, read once (the classes
+/// only where the switch is set).
+fn amd_hybrid_cores() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let switch = std::env::var("MUD_AMD_HYBRID_CORES").ok();
+        let Some(asked) = switch.as_deref() else { return false };
+        let classes = crate::cores::efficiency_classes();
+        let on = e_cores_allowed(CpuMaker::Amd, &classes, Some(asked));
+        let mut kinds = classes.clone();
+        kinds.sort_unstable();
+        kinds.dedup();
+        tracing::info!(
+            asked,
+            on,
+            classes = kinds.len(),
+            "an AMD processor's slow cores as an Intel hybrid's (MUD_AMD_HYBRID_CORES=1; only with two or more efficiency classes)"
+        );
+        on
+    })
 }
 
 /// This PC's processor: its maker and its name (CPUID's brand string, else
@@ -503,11 +540,43 @@ mod tests {
         assert_eq!(CpuMaker::of("HygonGenuine"), CpuMaker::Other);
         assert!(!CpuMaker::Amd.may_use_e_cores());
         assert!(CpuMaker::Intel.may_use_e_cores() && CpuMaker::Other.may_use_e_cores());
+        // An AMD processor reads the switch only where this PC's is AMD's.
+        assert!(!CpuMaker::Amd.may_use_e_cores() || this_cpu().0 == CpuMaker::Amd);
         assert_eq!((card_maker(0x10de), card_maker(0x1002), card_maker(0x8086), card_maker(0x1414)), ("NVIDIA", "AMD", "Intel", "other"));
         // This PC's processor answers, with a name.
         let (_, name) = this_cpu();
         assert!(!name.is_empty());
         assert_eq!((gigabytes(15_995 << 20), gigabytes(32 << 30), gigabytes(0)), (16, 32, 0));
+    }
+
+    #[test]
+    fn an_amd_hybrid_uses_its_slow_cores_only_when_asked() {
+        // Ryzen AI 9 HX 370: four Zen 5 cores (class 1) and eight Zen 5c (class 0), two threads each.
+        let strix: Vec<u8> = [1u8; 8].into_iter().chain([0u8; 16]).collect();
+        // Ryzen 5 7545U (Phoenix 2): two Zen 4, four Zen 4c.
+        let phoenix2: Vec<u8> = [1u8; 4].into_iter().chain([0u8; 8]).collect();
+        // A desktop Ryzen (9950X3D): one class.
+        let desktop = [0u8; 32];
+        // An i9-14900KF: two classes.
+        let intel: Vec<u8> = [1u8; 16].into_iter().chain([0u8; 16]).collect();
+        for hybrid in [&strix[..], &phoenix2[..]] {
+            assert!(e_cores_allowed(CpuMaker::Amd, hybrid, Some("1")));
+            assert!(e_cores_allowed(CpuMaker::Amd, hybrid, Some(" 1 ")));
+            // Off by default, or set to anything else.
+            for off in [None, Some("0"), Some(""), Some("yes"), Some("2")] {
+                assert!(!e_cores_allowed(CpuMaker::Amd, hybrid, off), "{off:?}");
+            }
+        }
+        // One class, or none known: nothing changes, switch or not.
+        for switch in [None, Some("1")] {
+            assert!(!e_cores_allowed(CpuMaker::Amd, &desktop, switch));
+            assert!(!e_cores_allowed(CpuMaker::Amd, &[], switch));
+            // Intel and others as before, whatever the switch and the classes.
+            for maker in [CpuMaker::Intel, CpuMaker::Other] {
+                assert!(e_cores_allowed(maker, &intel, switch));
+                assert!(e_cores_allowed(maker, &desktop, switch));
+            }
+        }
     }
 
     /// The PC's readout holds together: the card is the run's, the cores

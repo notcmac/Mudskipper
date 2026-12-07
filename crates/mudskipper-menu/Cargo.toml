@@ -1,0 +1,15 @@
+[package]
+name = "mudskipper-menu"
+description = "One menu for both engines: the view, the painter, the GDI canvas, the overlay letters and text widths."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Made 2026-12-07 (plan UI-1) from larp's menu code; larp depends on it by
+# path (`nvidia\larp` -> `../../crates/mudskipper-menu`). No dependencies, so
+# both workspaces build it from what they already have.
+
+[lints]
+workspace = true

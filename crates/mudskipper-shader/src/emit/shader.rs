@@ -166,6 +166,8 @@ pub(crate) mod flags {
     pub const ATOMIC_HEAP64: u64 = 1 << 32;
     pub const RESOURCE_HEAP: u64 = 1 << 30;
     pub const SAMPLER_HEAP: u64 = 1 << 31;
+    /// Inline ray queries (the ray-query lifting, `crate::emit::sites`).
+    pub const RAYTRACING_TIER_1_1: u64 = 1 << 25;
 }
 
 pub(crate) struct Types {
@@ -296,6 +298,10 @@ pub(crate) struct Shader {
     pub root_srvs: Vec<(u8, V)>,
     /// Root UAVs (raw buffers) read or written, likewise.
     pub root_uavs: Vec<(u8, V)>,
+    /// Host ray-tracing structures `t<slot>` in [`ROOT_CBV_SPACE`], with their handles
+    /// ([`Shader::rtas_handle`]; only a lifted translation, `crate::emit::sites`, has any).
+    /// Not among [`Self::root_srvs`]: the host binds them itself.
+    pub rtas: Vec<(u8, V)>,
     pub flags: u64,
     /// Heap handles made with a non-uniform index.
     pub nonuniform_handles: u32,
@@ -364,6 +370,7 @@ impl Shader {
             root_cbvs: Vec::new(),
             root_srvs: Vec::new(),
             root_uavs: Vec::new(),
+            rtas: Vec::new(),
             flags: 0,
             nonuniform_handles: 0,
             zero_tests: 0,
@@ -483,6 +490,32 @@ impl Shader {
         h
     }
 
+    /// The handle of the host ray-tracing structure `t<slot>` in [`ROOT_CBV_SPACE`]
+    /// (`crate::emit::sites::SLOT_RTAS`), made in the entry block.
+    pub fn rtas_handle(&mut self, slot: u8) -> V {
+        if let Some(&(_, h)) = self.rtas.iter().find(|r| r.0 == slot) {
+            return h;
+        }
+        let r = self.m.i32(u32::from(slot));
+        let bind = [r, r, self.m.i32(ROOT_CBV_SPACE), self.m.i8(0)];
+        let bind = self.m.aggregate(self.t.bind, &bind);
+        let f = self.m.bool(false);
+        let block = self.entry;
+        let h = self.op(
+            block,
+            "createHandleFromBinding",
+            Attr::ReadNone,
+            self.t.handle,
+            217,
+            &[bind, r, f],
+        );
+        // (shape 16: a ray-tracing structure)
+        let h = self.annotate(block, h, 16, 0);
+        self.flags |= flags::RAYTRACING_TIER_1_1;
+        self.rtas.push((slot, h));
+        h
+    }
+
     /// The handle of the root UAV (a raw buffer) of root parameter `slot`:
     /// `u<slot>` in [`ROOT_CBV_SPACE`].
     pub fn root_uav_handle(&mut self, slot: u8) -> V {
@@ -572,6 +605,16 @@ impl Shader {
         props: (u32, u32),
         bounded: bool,
     ) -> V {
+        // On AMD RDNA 2 under Windows (`super::heap_first`, MUD_HEAP_FIRST_LANE): an index
+        // without the non-uniform mark is read as one value for the wave first, ahead of the
+        // clamps below, so the driver makes the handle from a scalar (nothing for a constant).
+        let index = if !nonuniform && !matches!(index, V::Const(_)) && super::heap_first::heap_first_lane() {
+            self.flags |= flags::WAVE_OPS;
+            let i32t = self.t.i32;
+            self.op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[index])
+        } else {
+            index
+        };
         // a view index past the host heap (`set_view_heap_limit`) reads its null slot instead
         // (the raw twins of buffer views lie past it: such an index comes bounded)
         let limit = if bounded { 0 } else { VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed) };
@@ -678,6 +721,7 @@ impl Shader {
             || !self.root_cbvs.is_empty()
             || !self.root_srvs.is_empty()
             || !self.root_uavs.is_empty()
+            || !self.rtas.is_empty()
         {
             let empty = self.m.md_str("");
             let mut cbvs = None;
@@ -732,6 +776,7 @@ impl Shader {
                 cbvs = Some(self.m.md_node(cbv_list));
             }
             let mut srvs = None;
+            let mut srv_list = Vec::new();
             if !self.root_srvs.is_empty() {
                 let ty = self
                     .m
@@ -759,7 +804,40 @@ impl Shader {
                         dxil_kind: 11,
                     });
                 }
-                srvs = Some(self.m.md_node(list));
+                srv_list = list;
+            }
+            if !self.rtas.is_empty() {
+                // Host ray-tracing structures (`crate::emit::sites`), after the root SRVs:
+                // shape 16, element type (tag 0) i32 (4), as the HLSL compiler declares one.
+                let ty = self.m.named_struct("struct.RaytracingAccelerationStructure", vec![self.t.i32]);
+                let p = self.m.ptr(ty);
+                let u = self.m.undef(p);
+                let first = self.root_srvs.len();
+                for (n, (slot, _)) in self.rtas.clone().into_iter().enumerate() {
+                    let extra = vec![Some(i32c(&mut self, 0)), Some(i32c(&mut self, 4))];
+                    let extra = Some(self.m.md_node(extra));
+                    let ops = vec![
+                        Some(i32c(&mut self, (first + n) as u32)),
+                        Some(self.m.md_value(u)),
+                        Some(empty),
+                        Some(i32c(&mut self, ROOT_CBV_SPACE)),
+                        Some(i32c(&mut self, u32::from(slot))),
+                        Some(i32c(&mut self, 1)),
+                        Some(i32c(&mut self, 16)),
+                        Some(i32c(&mut self, 0)),
+                        extra,
+                    ];
+                    srv_list.push(Some(self.m.md_node(ops)));
+                    bindings.push(Binding {
+                        kind: 4,
+                        space: ROOT_CBV_SPACE,
+                        register: u32::from(slot),
+                        dxil_kind: 16,
+                    });
+                }
+            }
+            if !srv_list.is_empty() {
+                srvs = Some(self.m.md_node(srv_list));
             }
             let mut uavs = None;
             if !self.root_uavs.is_empty() {
@@ -1028,6 +1106,9 @@ impl Shader {
         }
         if self.flags & flags::ATOMIC_HEAP64 != 0 {
             features |= 0x1000_0000;
+        }
+        if self.flags & flags::RAYTRACING_TIER_1_1 != 0 {
+            features |= 0x10_0000;
         }
         let sfi0 = features.to_le_bytes();
         let isg1 = container::signature(&self.inputs, true);

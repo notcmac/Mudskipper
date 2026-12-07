@@ -11,13 +11,22 @@
 //! rule, and a sticky bottom keycap legend bar.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
 use egui::epaint::{CornerRadius, Mesh, Shadow};
-use egui::{Align, Align2, Color32, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui::{
+    Align, Align2, Color32, FontFamily, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2,
+};
+
+use mudskipper_menu::hud::{self, Spot};
 
 use super::feed::TitleKnob;
+use super::lang::{t, tf};
 use crate::live::{Entry, Kind};
+
+/// The Language row (Game Settings, Display).
+mod lang_row;
 
 /// egui has a text field's keyboard focus (Esc is then its, not the menu's).
 static WANTS_KEYBOARD: AtomicBool = AtomicBool::new(false);
@@ -54,7 +63,9 @@ const SHELL_BR: Color32 = rgba(70, 32, 68, 238);
 const PANEL_DARK: Color32 = rgba(18, 10, 30, 126);
 const PANEL_INNER: Color32 = rgba(14, 8, 24, 142);
 const FOOTER_BG: Color32 = rgba(16, 9, 26, 138);
-const HUD_BG: Color32 = rgba(22, 13, 36, 224);
+// The panel and its text from the one overlay look both engines share
+// (`mudskipper_menu::hud`, 2026-12-07, plan UI-8b); the same values as before.
+const HUD_BG: Color32 = rgba(hud::PANEL[0], hud::PANEL[1], hud::PANEL[2], hud::PANEL_ALPHA);
 
 const INK_DARK: Color32 = Color32::from_rgb(24, 16, 32);
 const TEXT: Color32 = Color32::from_rgb(246, 242, 250);
@@ -81,12 +92,137 @@ const fn white_alpha(alpha: u8) -> Color32 {
     rgba(255, 255, 255, alpha)
 }
 
-/// The overlay's look, put on a context once.
+/// The family of titles, tabs and headings (Bahnschrift where Windows has
+/// it); the body is Segoe UI. The launcher and the NVIDIA engine's menu use
+/// the same pair.
+const HEADING_FAMILY: &str = "mudskipper heading";
+
+fn heading_family() -> FontFamily {
+    FontFamily::Name(HEADING_FAMILY.into())
+}
+
+/// A heading's font at `size`.
+fn heading_font(size: f32) -> FontId {
+    FontId::new(size, heading_family())
+}
+
+/// Heading text: [`heading_font`]'s family.
+fn heading_text(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text).size(size).family(heading_family())
+}
+
+/// The fonts: Segoe UI for the body and Bahnschrift for headings, read from
+/// the Windows fonts folder once (nothing is shipped); where a file is
+/// missing, egui's own font stands in.
+fn fonts() -> egui::FontDefinitions {
+    use std::sync::{Arc, OnceLock};
+    static FONTS: OnceLock<egui::FontDefinitions> = OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut fonts = egui::FontDefinitions::default();
+            let dir = std::env::var_os("WINDIR").map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), Into::into).join("Fonts");
+            let mut load = |name: &str, file: &str| -> bool {
+                match std::fs::read(dir.join(file)) {
+                    Ok(bytes) => {
+                        fonts.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+                        true
+                    }
+                    Err(_) => false,
+                }
+            };
+            let body = load("Segoe UI", "segoeui.ttf");
+            let heading = load("Bahnschrift", "bahnschrift.ttf");
+            let defaults = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+            if body {
+                fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "Segoe UI".to_owned());
+            }
+            let mut headings = defaults;
+            if body {
+                headings.insert(0, "Segoe UI".to_owned());
+            }
+            if heading {
+                headings.insert(0, "Bahnschrift".to_owned());
+            }
+            fonts.families.insert(heading_family(), headings);
+            if !body || !heading {
+                tracing::info!(segoe_ui = body, bahnschrift = heading, "overlay: a Windows font is missing; egui's own stands in");
+            }
+            fonts
+        })
+        .clone()
+}
+
+thread_local! {
+    /// The pending step of a row's control by keys (Left -1, Right or
+    /// Enter +1): set by [`setting_row`] for the highlighted row only, while
+    /// its control is built, and taken by the control ([`take_nav`]).
+    static NAV: Cell<i32> = const { Cell::new(0) };
+}
+
+/// The step the keys ask of the control being built (0: none).
+fn take_nav() -> i32 {
+    NAV.with(|n| n.replace(0))
+}
+
+/// The menu shows the switches' variable names and its sync counts
+/// ("Advanced details", Runtime tab; saved in `overlay.txt`). 0: not read.
+static ADVANCED: AtomicU8 = AtomicU8::new(0);
+
+fn advanced() -> bool {
+    match ADVANCED.load(Relaxed) {
+        0 => {
+            let on = super::saved("menu_advanced").is_some_and(|v| v == "1");
+            ADVANCED.store(1 + u8::from(on), Relaxed);
+            on
+        }
+        v => v == 2,
+    }
+}
+
+fn set_advanced(on: bool) {
+    ADVANCED.store(1 + u8::from(on), Relaxed);
+    super::save("menu_advanced", if on { "1" } else { "0" });
+    tracing::info!("menu: advanced details = {}", u8::from(on));
+}
+
+/// The fonts for the display language: [`fonts`], and where the language is
+/// Chinese the Windows font for it after them ([`super::lang::add_chinese`]).
+fn fonts_for(script: Option<super::lang::Script>) -> egui::FontDefinitions {
+    let mut fonts = fonts();
+    if let Some(script) = script {
+        super::lang::add_chinese(&mut fonts, script, &[FontFamily::Proportional, heading_family()]);
+    }
+    fonts
+}
+
+/// The script the context's fonts were set for (in its temporary data).
+fn fonts_set_for() -> egui::Id {
+    egui::Id::new("mudskipper fonts script")
+}
+
+/// Sets the context's fonts again where the display language now needs
+/// others (a change in the menu's Language row; the next frame draws with
+/// them). One compare a frame otherwise.
+pub(crate) fn follow_language(ctx: &egui::Context) {
+    let wanted = super::lang::script_needed();
+    if ctx.data(|d| d.get_temp::<Option<super::lang::Script>>(fonts_set_for())) != Some(wanted) {
+        ctx.set_fonts(fonts_for(wanted));
+        ctx.data_mut(|d| d.insert_temp(fonts_set_for(), wanted));
+    }
+}
+
+/// The overlay's look, put on a context once; the display language is
+/// chosen here (`MUD_LANGUAGE`, [`crate::live::LANGUAGE`]) before anything
+/// is drawn.
 pub(crate) fn apply_style(ctx: &egui::Context) {
     use egui::TextStyle;
     ctx.set_visuals(egui::Visuals::dark());
+    if !cfg!(test) {
+        crate::live::LANGUAGE.get();
+    }
+    follow_language(ctx);
     ctx.style_mut(|s| {
-        s.text_styles.insert(TextStyle::Heading, FontId::proportional(19.0));
+        s.text_styles.insert(TextStyle::Heading, heading_font(19.0));
         s.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
         s.text_styles.insert(TextStyle::Button, FontId::proportional(12.5));
         s.text_styles.insert(TextStyle::Small, FontId::proportional(11.0));
@@ -378,6 +514,9 @@ pub(crate) struct Stats {
     pub(crate) vram_dedicated: Option<u64>,
     pub(crate) vram_shared: Option<u64>,
     pub(crate) vram_parts: [u64; 4],
+    /// Bytes of host ray tracing's structure memory (`crate::rt::sparse`,
+    /// `MUD_RT_HOST=1`; 0 with it off).
+    pub(crate) vram_rt_structures: u64,
     /// Bytes: the windows' card sides, title memory by address on the
     /// card, the most of both, windows in card memory the CPU maps
     /// (`crate::shadow::window_card_bytes`).
@@ -437,8 +576,9 @@ pub(crate) struct Stats {
 pub(crate) fn shown_rate(s: &Stats) -> (f64, Option<String>) {
     match s.generation {
         Some(g) if g.share > 0.0 => {
-            let estimated = if g.measured { "" } else { " · est." };
-            (g.presented_fps, Some(format!("real {:.0}{estimated}", g.real_fps)))
+            let real = format!("{:.0}", g.real_fps);
+            let key = if g.measured { "menu.hud.real" } else { "menu.hud.real_estimated" };
+            (g.presented_fps, Some(tf(key, &[&real])))
         }
         _ => (s.fps, None),
     }
@@ -471,20 +611,21 @@ pub(crate) enum Tab {
     Cheats,
 }
 
+/// The tabs and their names' catalog keys.
 const TABS: [(Tab, &str); 6] = [
-    (Tab::Stats, "PERFORMANCE"),
-    (Tab::Title, "GAME SETTINGS"),
-    (Tab::Lighting, "LIGHTING"),
-    (Tab::Switches, "RUNTIME"),
-    (Tab::Diagnostics, "TOOLS"),
-    (Tab::Cheats, "CHEATS"),
+    (Tab::Stats, "menu.tab.performance"),
+    (Tab::Title, "menu.tab.game_settings"),
+    (Tab::Lighting, "menu.tab.lighting"),
+    (Tab::Switches, "menu.tab.runtime"),
+    (Tab::Diagnostics, "menu.tab.tools"),
+    (Tab::Cheats, "menu.tab.cheats"),
 ];
 
 /// The tabs shown: the Cheats tab only once it is switched on
 /// (`MUD_CHEATS`, Runtime → Overlay).
 fn shown_tabs() -> impl Iterator<Item = (Tab, &'static str)> {
     let cheats = crate::live::CHEATS.get();
-    TABS.into_iter().filter(move |(t, _)| *t != Tab::Cheats || cheats)
+    TABS.into_iter().filter(move |(t, _)| *t != Tab::Cheats || cheats).map(|(tab, key)| (tab, t(key)))
 }
 
 /// Right-hand contextual inspector content for the currently focused setting.
@@ -516,19 +657,29 @@ pub(crate) struct MenuState {
     pub(crate) selected_key: String,
     /// Tracks which tab `selected_key` belongs to so switching tabs resets cleanly.
     pub(crate) selected_tab: Tab,
+    /// The rows' keys in the order this frame built them, and the last
+    /// frame's (Up and Down move in it: [`row_keys`]).
+    pub(crate) rows: Vec<String>,
+    pub(crate) last_rows: Vec<String>,
+    /// The keys' step for the highlighted row's control this frame.
+    pub(crate) nav_step: i32,
+    /// The keys chose a row: it is scrolled into view.
+    pub(crate) nav_scroll: bool,
 }
 
-/// The FSR profiles the menu offers for the next start: saved value, label.
+/// The FSR profiles the menu offers for the next start: saved value, the
+/// label's catalog key.
 /// (The render size a side as a share of the output: 4K out, Quality is
 /// 1440p; 1440p out, Ultra Quality is 1080p.)
-const FSR_PROFILES: [(&str, &str); 5] = [
-    ("off", "Off (Native)"),
-    ("quality", "Quality · 2/3"),
-    ("balanced", "Balanced · 1/1.7"),
-    ("performance", "Performance · 1/2"),
-    ("ultra_quality", "Ultra Quality · 3/4"),
+/// The upscaler pickers' values, also the shared menu's (2026-12-07, plan UI-5).
+pub(crate) const FSR_PROFILES: [(&str, &str); 5] = [
+    ("off", "menu.fsr.off"),
+    ("quality", "menu.fsr.quality"),
+    ("balanced", "menu.fsr.balanced"),
+    ("performance", "menu.fsr.performance"),
+    ("ultra_quality", "menu.fsr.ultra_quality"),
 ];
-const FSR_VERSIONS: [(&str, &str); 2] = [("3", "FSR 3.1"), ("4", "FSR 4 (auto)")];
+pub(crate) const FSR_VERSIONS: [(&str, &str); 2] = [("3", "FSR 3.1"), ("4", "menu.fsr_version.auto")];
 
 /// What the saved settings say for the next start (`fsr_profile`,
 /// `fsr_version`), with the defaults (off, 3) for anything else.
@@ -659,7 +810,7 @@ fn hairline(ui: &mut egui::Ui) {
 /// Uppercase section heading matching the game's Settings screen (`SETUP`, `VOLUME`).
 fn section_heading(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
-    ui.label(RichText::new(title).size(13.5).strong().color(TEXT));
+    ui.label(heading_text(title, 14.5).strong().color(TEXT));
     ui.add_space(3.0);
 }
 
@@ -758,7 +909,7 @@ fn note(ui: &mut egui::Ui, text: &str, color: Color32) {
 fn ui_toggle(ui: &mut egui::Ui, on: &mut bool, on_light: bool) -> egui::Response {
     let size = vec2(36.0, 18.0);
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
-    if response.clicked() {
+    if response.clicked() || take_nav() != 0 {
         *on = !*on;
         response.mark_changed();
     }
@@ -863,18 +1014,19 @@ fn ui_stepper(
         resp.clicked() && enabled
     };
 
-    // Drawn inside a right-to-left layout, so we emit right-to-left: `>`, `<`, `i / N`, `Value`.
+    // Drawn inside a right-to-left layout, so we emit right-to-left: `›`,
+    // `i / N`, `‹`, `Value` (`Value  ‹ 2 / 4 ›`, as the launcher and the
+    // NVIDIA engine's menu).
     if arrow(ui, "›") {
         delta = 1;
+    }
+    if let Some(idx) = index_text {
+        ui.label(RichText::new(idx).size(11.5).color(muted_fg));
     }
     if arrow(ui, "‹") {
         delta = -1;
     }
-    if let Some(idx) = index_text {
-        ui.add_space(4.0);
-        ui.label(RichText::new(idx).size(11.5).color(muted_fg));
-    }
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     let val_resp = ui.add(egui::Label::new(RichText::new(value_text).size(12.5).strong().color(fg)).sense(if enabled {
         Sense::click()
     } else {
@@ -882,6 +1034,10 @@ fn ui_stepper(
     }));
     if val_resp.clicked() && enabled {
         delta = 1;
+    }
+    let keys = take_nav();
+    if keys != 0 && enabled {
+        delta = keys;
     }
     delta
 }
@@ -900,14 +1056,20 @@ fn setting_row(
     if state.selected_key.is_empty() {
         state.selected_key = key.to_owned();
     }
+    state.rows.push(key.to_owned());
     let width = ui.available_width();
     let height = 36.0;
     let (rect, row_resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    let pointer_in = ui.rect_contains_pointer(rect);
-    if pointer_in || row_resp.clicked() {
+    // (The mouse takes the row it moves over; resting, it leaves the row
+    // the keys chose.)
+    let pointer_moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.raw_scroll_delta != egui::Vec2::ZERO);
+    if (pointer_moved && ui.rect_contains_pointer(rect)) || row_resp.clicked() {
         state.selected_key = key.to_owned();
     }
     let highlighted = state.selected_key == key;
+    if highlighted && std::mem::take(&mut state.nav_scroll) {
+        ui.scroll_to_rect(rect, None);
+    }
 
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
@@ -929,11 +1091,51 @@ fn setting_row(
             ui.painter().circle_filled(dot.center(), 3.0, if highlighted { Color32::from_rgb(200, 32, 102) } else { ROSE_BRIGHT });
         }
     });
+    let step = if highlighted { std::mem::take(&mut state.nav_step) } else { 0 };
+    NAV.with(|n| n.set(step));
     child.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         control(ui, highlighted);
     });
+    NAV.with(|n| n.set(0));
     highlighted
+}
+
+/// The menu's keys for its rows, before the tab is built: Up and Down
+/// choose the row before or after (in the order the last frame built
+/// them), Left steps the row's control back, Right and Enter forward; not
+/// while a text field has the keyboard. (Esc closes the menu: `input.rs`.)
+fn row_keys(ctx: &egui::Context, state: &mut MenuState) {
+    state.last_rows = std::mem::take(&mut state.rows);
+    state.nav_step = 0;
+    if wants_keyboard() || ctx.wants_keyboard_input() {
+        return;
+    }
+    let (up, down, left, right, enter) = ctx.input(|i| {
+        (
+            i.key_pressed(Key::ArrowUp),
+            i.key_pressed(Key::ArrowDown),
+            i.key_pressed(Key::ArrowLeft),
+            i.key_pressed(Key::ArrowRight),
+            i.key_pressed(Key::Enter),
+        )
+    });
+    if (up || down) && !state.last_rows.is_empty() {
+        let n = state.last_rows.len();
+        let at = state.last_rows.iter().position(|k| *k == state.selected_key);
+        let next = match (at, down) {
+            (None, _) => 0,
+            (Some(i), true) => (i + 1).min(n - 1),
+            (Some(i), false) => i.saturating_sub(1),
+        };
+        state.selected_key = state.last_rows[next].clone();
+        state.nav_scroll = true;
+    }
+    if left {
+        state.nav_step = -1;
+    } else if right || enter {
+        state.nav_step = 1;
+    }
 }
 
 /// Renders the right-hand contextual inspector (exact match to the game's
@@ -943,7 +1145,8 @@ fn render_inspector(ui: &mut egui::Ui, info: &InspectorInfo) {
     if info.title.is_empty() {
         return;
     }
-    ui.label(RichText::new(info.title.to_ascii_uppercase()).size(14.5).strong().color(TEXT));
+    let title = if mudskipper_core::i18n::is_english() { info.title.to_ascii_uppercase() } else { info.title.to_uppercase() };
+    ui.label(heading_text(title, 16.0).strong().color(TEXT));
     ui.add_space(1.0);
     rose_rule(ui);
     ui.add_space(8.0);
@@ -954,7 +1157,7 @@ fn render_inspector(ui: &mut egui::Ui, info: &InspectorInfo) {
         ui.add_space(10.0);
         hairline(ui);
         ui.add_space(4.0);
-        for (k, v, col) in &info.meta {
+        for (k, v, col) in info.meta.iter().filter(|(k, _, _)| k != t("menu.meta.variable") || advanced()) {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(k).size(11.5).color(DIM));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -968,7 +1171,7 @@ fn render_inspector(ui: &mut egui::Ui, info: &InspectorInfo) {
         && e.changed()
     {
         ui.add_space(10.0);
-        if ui_chip(ui, "RESTORE DEFAULT", false, true).clicked() {
+        if ui_chip(ui, t("menu.restore_default"), false, true).clicked() {
             e.reset();
         }
     }
@@ -986,7 +1189,7 @@ fn dash_panel<R>(ui: &mut egui::Ui, title: &str, meta: Option<&str>, add: impl F
             ui.spacing_mut().item_spacing.y = 4.0;
             if !title.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(title).size(11.5).strong().color(TEXT));
+                    ui.label(heading_text(title, 12.5).strong().color(TEXT));
                     if let Some(meta) = meta {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(RichText::new(meta).size(10.5).color(DIM));
@@ -1098,7 +1301,7 @@ fn graph(ui: &mut egui::Ui, stats: &Stats, height: f32, guides: bool) {
 /// The compact HUD in the upper left corner (matching the Night minimap glass).
 pub(crate) fn hud(ctx: &egui::Context, stats: &Stats) {
     egui::Area::new(egui::Id::new("mudskipper hud"))
-        .anchor(Align2::LEFT_TOP, vec2(16.0, 16.0))
+        .anchor(spot(Spot::TopLeft).0, spot(Spot::TopLeft).1)
         .interactable(false)
         .order(egui::Order::Background)
         .show(ctx, |ui| {
@@ -1126,7 +1329,7 @@ pub(crate) fn hud(ctx: &egui::Context, stats: &Stats) {
                                 ui.with_layout(Layout::top_down(Align::Max), |ui| {
                                     ui.label(RichText::new(format!("{:.1} ms", stats.frame_ms)).size(13.0).color(TEXT));
                                     ui.label(
-                                        RichText::new(format!("p90 {:.0} · max {:.0}", stats.p90_ms, stats.max_ms))
+                                        RichText::new(tf("menu.hud.p90_max", &[&format!("{:.0}", stats.p90_ms), &format!("{:.0}", stats.max_ms)]))
                                             .size(10.0)
                                             .color(DIM),
                                     );
@@ -1144,18 +1347,18 @@ pub(crate) fn hud(ctx: &egui::Context, stats: &Stats) {
                             });
                         });
                     };
-                    row(ui, "GPU busy", format!("{:.0}% · {:.1} ms", stats.card_busy, stats.card_ms), share_color(stats.card_busy, 90.0, 99.0));
-                    row(ui, "Submit", format!("{:.1} ms", stats.submit_ms), if stats.submit_ms > 30.0 { AMBER } else { TEXT });
+                    row(ui, t("menu.hud.gpu_busy"), format!("{:.0}% · {:.1} ms", stats.card_busy, stats.card_ms), share_color(stats.card_busy, 90.0, 99.0));
+                    row(ui, t("menu.hud.submit"), format!("{:.1} ms", stats.submit_ms), if stats.submit_ms > 30.0 { AMBER } else { TEXT });
                     if let Some((used, budget)) = stats.vram_local {
                         let pct = used as f64 * 100.0 / budget.max(1) as f64;
                         let warn = crate::vram::warn_percent() as f64;
                         row(ui, "VRAM", format!("{:.1} / {:.1} GB · {pct:.0}%", gib(used), gib(budget)), share_color(pct, warn, 100.0));
                     }
                     if let Some(t) = stats.translators {
-                        row(ui, "Late lists", format!("{:.1} · {:.0} ms", t.late_lists, t.latest_ms), if t.late_lists >= 1.0 { AMBER } else { TEXT });
+                        row(ui, super::lang::t("menu.hud.late_lists"), format!("{:.1} · {:.0} ms", t.late_lists, t.latest_ms), if t.late_lists >= 1.0 { AMBER } else { TEXT });
                     }
                     if stats.pipelines_making > 0 {
-                        row(ui, "Pipelines", format!("{} compiling", stats.pipelines_making), AMBER);
+                        row(ui, t("menu.hud.pipelines"), tf("menu.hud.compiling", &[&stats.pipelines_making]), AMBER);
                     }
                 });
         });
@@ -1182,10 +1385,10 @@ pub(crate) fn counter_lines(s: &Stats, method: Option<&str>) -> (String, String)
     let big = format!("{fps:.0} FPS");
     let small = match (real, s.generation) {
         (Some(_), Some(g)) => {
-            let by = method.unwrap_or("FSR frame generation");
-            format!("{:.0} real · {by} · {:.1} ms", g.real_fps, s.frame_ms)
+            let by = method.unwrap_or_else(|| t("menu.counter.fsr"));
+            tf("menu.counter.generated", &[&format!("{:.0}", g.real_fps), &by, &format!("{:.1}", s.frame_ms)])
         }
-        _ => format!("no frame generation · {:.1} ms", s.frame_ms),
+        _ => tf("menu.counter.none", &[&format!("{:.1}", s.frame_ms)]),
     };
     (big, small)
 }
@@ -1196,7 +1399,7 @@ pub(crate) fn fps_counter(ctx: &egui::Context, stats: &Stats) {
     let (big, small) = counter_lines(stats, crate::nv::dlssg::method_label().or_else(crate::interp::method_label));
     let (fps, _) = shown_rate(stats);
     egui::Area::new(egui::Id::new("mudskipper fps counter"))
-        .anchor(Align2::LEFT_TOP, vec2(16.0, 16.0))
+        .anchor(spot(Spot::TopLeft).0, spot(Spot::TopLeft).1)
         .interactable(false)
         .order(egui::Order::Background)
         .show(ctx, |ui| {
@@ -1213,10 +1416,22 @@ pub(crate) fn fps_counter(ctx: &egui::Context, stats: &Stats) {
         });
 }
 
+/// A place of the one overlay look (`mudskipper_menu::hud`, 2026-12-07, plan
+/// UI-8b) as an egui anchor and its offset.
+fn spot(s: Spot) -> (Align2, egui::Vec2) {
+    let inset = hud::INSET as f32;
+    match s {
+        Spot::TopLeft => (Align2::LEFT_TOP, vec2(inset, inset)),
+        Spot::TopMiddle => (Align2::CENTER_TOP, vec2(0.0, inset)),
+        Spot::TopRight => (Align2::RIGHT_TOP, vec2(-inset, inset)),
+        Spot::BottomRight => (Align2::RIGHT_BOTTOM, vec2(-inset, -inset)),
+    }
+}
+
 /// The frame recording's mark in the upper right corner (diagnostics builds).
 pub(crate) fn rec_mark(ctx: &egui::Context, text: &str) {
     egui::Area::new(egui::Id::new("mudskipper recording"))
-        .anchor(Align2::RIGHT_TOP, vec2(-16.0, 16.0))
+        .anchor(spot(Spot::TopRight).0, spot(Spot::TopRight).1)
         .interactable(false)
         .show(ctx, |ui| {
             egui::Frame::new().fill(HUD_BG).corner_radius(6.0).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
@@ -1225,8 +1440,9 @@ pub(crate) fn rec_mark(ctx: &egui::Context, text: &str) {
         });
 }
 
-/// The system specs in the upper right corner (F5, [`super::specs`]): the
-/// CPU, the GPU and the RAM by name, each with its load.
+/// The system specs in the bottom right corner (F5, [`super::specs`]): the
+/// CPU, the GPU and the RAM by name, each with its load. (Top right until
+/// 2026-12-07, under the recording's mark; plan UI-8b moved them, on larp too.)
 pub(crate) fn specs(ctx: &egui::Context, stats: &Stats) {
     use super::specs::{gpu_pct, ram, ram_line, short_cpu, short_gpu};
     let named = |name: &str, none: &str, short: fn(&str) -> String| if name.is_empty() { none.to_owned() } else { short(name) };
@@ -1240,7 +1456,7 @@ pub(crate) fn specs(ctx: &egui::Context, stats: &Stats) {
         (ram_line(ram(), stats.ram_total), ram_pct, share_color(ram_pct, 85.0, 95.0)),
     ];
     egui::Area::new(egui::Id::new("mudskipper specs"))
-        .anchor(Align2::RIGHT_TOP, vec2(-16.0, 16.0))
+        .anchor(spot(Spot::BottomRight).0, spot(Spot::BottomRight).1)
         .interactable(false)
         .order(egui::Order::Background)
         .show(ctx, |ui| {
@@ -1291,11 +1507,11 @@ fn kpi_tile(ui: &mut egui::Ui, width: f32, value: String, unit: &str, label: &st
 /// The labels of the frame time, 90th percentile and 1% low tiles: of the
 /// game's real frames when frames are generated (the rate tile then counts
 /// the generated ones too).
-fn stat_labels(generated: bool) -> [&'static str; 3] {
+pub(crate) fn stat_labels(generated: bool) -> [&'static str; 3] {
     if generated {
-        ["REAL FRAME TIME", "REAL 90TH PERCENTILE", "REAL 1% LOW"]
+        [t("menu.perf.real_frame_time"), t("menu.perf.real_p90"), t("menu.perf.real_low")]
     } else {
-        ["FRAME TIME", "90TH PERCENTILE", "1% LOW"]
+        [t("menu.perf.frame_time"), t("menu.perf.p90"), t("menu.perf.low")]
     }
 }
 
@@ -1310,8 +1526,8 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
         // a 45 ms frame time read as a mistake.
         let generated = matches!(shown_rate(s), (_, Some(_)));
         match shown_rate(s) {
-            (fps, Some(_)) => kpi_tile(ui, tile_w, format!("{fps:.0}"), "FPS", "PRESENTED", fps_color(fps)),
-            _ => kpi_tile(ui, tile_w, format!("{:.0}", s.fps), "FPS", "FRAME RATE", fps_color(s.fps)),
+            (fps, Some(_)) => kpi_tile(ui, tile_w, format!("{fps:.0}"), "FPS", t("menu.perf.presented"), fps_color(fps)),
+            _ => kpi_tile(ui, tile_w, format!("{:.0}", s.fps), "FPS", t("menu.perf.frame_rate"), fps_color(s.fps)),
         }
         let [time, p90, low] = stat_labels(generated);
         kpi_tile(ui, tile_w, format!("{:.1}", s.frame_ms), "MS", time, frame_color(s.frame_ms as f32));
@@ -1319,8 +1535,8 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
         kpi_tile(ui, tile_w, format!("{:.0}", s.low1_fps), "FPS", low, fps_color(s.low1_fps));
     });
 
-    let worst_meta = format!("LAST {GRAPH_SECONDS:.0}S  ·  WORST {:.0} MS", s.max_ms);
-    dash_panel(ui, "FRAME TIME HISTORY", Some(&worst_meta), |ui| {
+    let worst_meta = tf("menu.perf.history_meta", &[&format!("{GRAPH_SECONDS:.0}"), &format!("{:.0}", s.max_ms)]);
+    dash_panel(ui, t("menu.perf.history"), Some(&worst_meta), |ui| {
         graph(ui, s, 66.0, true);
     });
 
@@ -1330,9 +1546,9 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
         ui.spacing_mut().item_spacing.x = col_gap;
         ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            dash_panel(ui, "FRAME PIPELINE", None, |ui| {
+            dash_panel(ui, t("menu.perf.pipeline"), None, |ui| {
                 let gpu_col = share_color(s.card_busy, 90.0, 99.0);
-                kv(ui, "GPU busy", format!("{:.0}% · {:.1} ms", s.card_busy, s.card_ms), gpu_col);
+                kv(ui, t("menu.hud.gpu_busy"), format!("{:.0}% · {:.1} ms", s.card_busy, s.card_ms), gpu_col);
                 bar(ui, s.card_busy / 100.0, if s.card_busy >= 95.0 { AMBER } else { ROSE_BRIGHT });
                 if let Some(q) = s.card_queues {
                     // What async compute could overlap at most: the title's
@@ -1340,7 +1556,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                     let share = q.compute / q.busy.max(1e-6) * 100.0;
                     kv(
                         ui,
-                        "GPU by game queue",
+                        t("menu.perf.gpu_by_queue"),
                         format!(
                             "draw {:.1} · compute {:.1} ({share:.0}%) · joined {:.1} · copy {:.1} ms",
                             q.drawing, q.compute, q.joined, q.copy
@@ -1357,7 +1573,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                     let ours = q.ours / q.busy.max(1e-6) * 100.0;
                     kv(
                         ui,
-                        "GPU ours / game / gaps",
+                        t("menu.perf.gpu_ours"),
                         format!(
                             "ours {:.1} ms ({ours:.0}%) · game {:.1} · gaps {:.1} ms",
                             q.ours,
@@ -1368,65 +1584,65 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                     );
                 }
                 ui.add_space(2.0);
-                kv(ui, "Submit thread", format!("{:.1} ms", s.submit_ms), if s.submit_ms > 30.0 { AMBER } else { TEXT });
-                kv(ui, "Copies / textures", format!("{:.1} / {:.1} ms", s.copies_ms, s.textures_ms), TEXT);
+                kv(ui, t("menu.perf.submit_thread"), format!("{:.1} ms", s.submit_ms), if s.submit_ms > 30.0 { AMBER } else { TEXT });
+                kv(ui, t("menu.perf.copies"), format!("{:.1} / {:.1} ms", s.copies_ms, s.textures_ms), TEXT);
                 if let Some(ms) = s.record_ms {
-                    kv(ui, "List recording", format!("{ms:.1} ms (all threads)"), TEXT);
+                    kv(ui, t("menu.perf.list_recording"), format!("{ms:.1} ms (all threads)"), TEXT);
                 }
-                kv(ui, "Resolution & draws", format!("{}×{} · {}", s.size.0, s.size.1, s.draws), TEXT);
-                kv(ui, "Upscaler", super::upscaler().unwrap_or_else(|| "Native".to_owned()), TEXT);
+                kv(ui, t("menu.perf.resolution"), format!("{}×{} · {}", s.size.0, s.size.1, s.draws), TEXT);
+                kv(ui, t("menu.perf.upscaler"), super::upscaler().unwrap_or_else(|| t("menu.perf.native").to_owned()), TEXT);
                 if let Some(g) = s.generation {
                     let presented = if g.measured { format!("{:.0}", g.presented_fps) } else { format!("~{:.0}", g.presented_fps) };
-                    kv(ui, "Frame generation", format!("{presented} fps ({:.0} real · {:.1}×)", g.real_fps, 1.0 + g.share), TEAL);
+                    kv(ui, t("menu.perf.frame_generation"), format!("{presented} fps ({:.0} real · {:.1}×)", g.real_fps, 1.0 + g.share), TEAL);
                     if g.share > 0.0 {
-                        kv(ui, "HUD-less UI pass", format!("{:.0}%", g.hudless * 100.0), if g.hudless < 0.5 { AMBER } else { DIM });
+                        kv(ui, t("menu.perf.hudless"), format!("{:.0}%", g.hudless * 100.0), if g.hudless < 0.5 { AMBER } else { DIM });
                     }
                 }
                 if s.dropped > 0 {
-                    kv(ui, "Draws skipped", format!("{} / frame", s.dropped), AMBER);
+                    kv(ui, t("menu.perf.draws_skipped"), format!("{} / frame", s.dropped), AMBER);
                 }
                 let clock = match (s.interval_ms, s.title_interval_ms) {
                     (Some(now), Some(title)) if (now - title).abs() > 0.01 => format!("{now:.1} ms (game {title:.1})"),
                     (Some(now), _) => format!("{now:.2} ms"),
-                    _ => "Off".to_owned(),
+                    _ => t("menu.off").to_owned(),
                 };
-                kv(ui, "Frame clock", clock, DIM);
+                kv(ui, t("menu.perf.frame_clock"), clock, DIM);
                 let (waits, mean, most) = crate::host::sweep_waits();
                 let behind = crate::host::sweeps_behind();
-                kv(ui, "Sweep's full waits", sweep_waits_text(waits, mean, most, behind), if waits > 0 { AMBER } else { DIM });
-                kv(ui, "Recording (F2)", super::record::status(), if super::record::recording() { AMBER } else { DIM });
+                kv(ui, t("menu.perf.sweep_waits"), sweep_waits_text(waits, mean, most, behind), if waits > 0 { AMBER } else { DIM });
+                kv(ui, t("menu.perf.recording"), super::record::status(), if super::record::recording() { AMBER } else { DIM });
             });
 
-            dash_panel(ui, "COMMAND TRANSLATORS", None, |ui| match s.translators {
+            dash_panel(ui, t("menu.perf.translators"), None, |ui| match s.translators {
                 Some(t) => {
-                    kv(ui, "Translated calls", format!("{:.0} ({:.1} ms)", t.calls, t.ms), TEXT);
-                    kv(ui, "Command lists", format!("{:.1} · {:.2} abandoned", t.lists, t.abandoned), TEXT);
+                    kv(ui, super::lang::t("menu.perf.translated_calls"), format!("{:.0} ({:.1} ms)", t.calls, t.ms), TEXT);
+                    kv(ui, super::lang::t("menu.perf.command_lists"), format!("{:.1} · {:.2} abandoned", t.lists, t.abandoned), TEXT);
                     kv(
                         ui,
-                        "Submitted late",
+                        super::lang::t("menu.perf.submitted_late"),
                         format!("{:.1} ({:.1} ms)", t.late_lists, t.late_ms),
                         if t.late_lists >= 1.0 { AMBER } else { TEXT },
                     );
-                    kv(ui, "Worst late list", format!("{:.1} ms", t.latest_ms), if t.latest_ms >= 8.0 { AMBER } else { DIM });
+                    kv(ui, super::lang::t("menu.perf.worst_late"), format!("{:.1} ms", t.latest_ms), if t.latest_ms >= 8.0 { AMBER } else { DIM });
                     if let Some(d) = &s.translator_detail {
                         let (ms, calls, draws, locks, kind) = d.slowest;
                         kv(
                             ui,
-                            "Slowest list",
+                            super::lang::t("menu.perf.slowest_list"),
                             format!("{ms:.1} ms · {calls} calls, {draws} draws · locks {locks:.1} ms · {kind}"),
                             if ms >= 8.0 { AMBER } else { DIM },
                         );
-                        kv(ui, "Late lists waiting for a thread", format!("{:.1} ms", d.waited_for_thread_ms), DIM);
+                        kv(ui, super::lang::t("menu.perf.waiting_thread"), format!("{:.1} ms", d.waited_for_thread_ms), DIM);
                         if !d.side.is_empty() {
                             let side: Vec<String> = d.side.iter().take(3).map(|(name, ms)| format!("{name} {ms:.1}")).collect();
-                            kv(ui, "Side work", format!("{} ms", side.join(" · ")), DIM);
+                            kv(ui, super::lang::t("menu.perf.side_work"), format!("{} ms", side.join(" · ")), DIM);
                         }
                         // How much per-draw work was found done already.
                         let pct = |(hits, all): (f64, f64)| if all > 0.0 { hits / all * 100.0 } else { 0.0 };
                         let [entries, vertex, index, views, args] = d.memo;
                         kv(
                             ui,
-                            "Found done (memo)",
+                            super::lang::t("menu.perf.memo"),
                             format!(
                                 "entries {:.0}% of {:.0} · vertex {:.0}% · index {:.0}% · root views {:.0}% · root args {:.0}%",
                                 pct(entries),
@@ -1439,13 +1655,13 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                             DIM,
                         );
                         if d.list_changes > 0.0 {
-                            kv(ui, "List changes (memos made stale)", format!("{:.0} / frame", d.list_changes), DIM);
+                            kv(ui, super::lang::t("menu.perf.list_changes"), format!("{:.0} / frame", d.list_changes), DIM);
                         }
                         // Argument clamp passes and why the batch before ended.
                         let [list_, stores, copy, wait, full, skipped] = d.clamp_passes;
                         kv(
                             ui,
-                            "Clamp passes",
+                            super::lang::t("menu.perf.clamp_passes"),
                             format!(
                                 "{:.0} / frame · new list {list_:.0} · stores {stores:.0} · copy {copy:.0} · wait {wait:.0} · full {full:.0} · no full wait {skipped:.0}",
                                 list_ + stores + copy + wait + full
@@ -1463,12 +1679,12 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                     }
                 }
                 None => {
-                    ui.label(RichText::new("Inactive or waiting for first sample.").size(11.5).color(FAINT));
+                    ui.label(RichText::new(t("menu.perf.no_sample")).size(11.5).color(FAINT));
                 }
             });
 
-            dash_panel(ui, "HARDWARE & CPU", None, |ui| {
-                kv(ui, "CPU load", format!("{:.0}%", s.cpu_pct), share_color(f64::from(s.cpu_pct), 80.0, 95.0));
+            dash_panel(ui, t("menu.perf.hardware"), None, |ui| {
+                kv(ui, t("menu.perf.cpu_load"), format!("{:.0}%", s.cpu_pct), share_color(f64::from(s.cpu_pct), 80.0, 95.0));
                 if !s.cpu_name.is_empty() {
                     ui.label(RichText::new(&s.cpu_name).size(10.5).color(FAINT));
                 }
@@ -1495,7 +1711,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
 
         ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            dash_panel(ui, "MEMORY & VRAM", None, |ui| {
+            dash_panel(ui, t("menu.perf.memory"), None, |ui| {
                 let [local, capacity] = video_memory_lines(s.vram_local, s.vram_dedicated, s.vram_shared);
                 let vram_pct = s.vram_local.map_or(0.0, |(u, b)| u as f64 * 100.0 / b.max(1) as f64);
                 let warn = crate::vram::warn_percent() as f64;
@@ -1518,7 +1734,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                     legend(ui, TEAL, "Tex", format!("{:.1}G", gib(tex)));
                     legend(ui, BLUE_ACCENT, "Buf", format!("{:.1}G", gib(buf)));
                     legend(ui, VIOLET_ACCENT, "BVH", format!("{:.1}G", gib(bvh)));
-                    legend(ui, white_alpha(165), "Other", format!("{}G", gib_or(s.vram_other)));
+                    legend(ui, white_alpha(165), t("menu.perf.other"), format!("{}G", gib_or(s.vram_other)));
                 });
                 let cap_line = match s.vram_reserved {
                     Some(res) if res > 0 => format!("{capacity} · reserved {:.1} GiB", gib(res)),
@@ -1529,10 +1745,10 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                     && *others_bytes >= (64 << 20)
                 {
                     let detail = if top.is_empty() {
-                        format!("Other apps {:.1} GiB", gib(*others_bytes))
+                        tf("menu.perf.other_apps", &[&format!("{:.1}", gib(*others_bytes))])
                     } else {
                         let names = top.iter().map(|(n, b)| format!("{n} {:.1}G", gib(*b))).collect::<Vec<_>>().join(", ");
-                        format!("Other apps {:.1} GiB · {names}", gib(*others_bytes))
+                        tf("menu.perf.other_apps_named", &[&format!("{:.1}", gib(*others_bytes)), &names])
                     };
                     let col = if *others_bytes >= (1536 << 20) { AMBER } else { DIM };
                     ui.label(RichText::new(detail).size(10.5).color(col));
@@ -1541,22 +1757,22 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                 hairline(ui);
                 ui.add_space(2.0);
                 let ram_share = s.ram_used as f64 / s.ram_total.max(1) as f64;
-                kv(ui, "System RAM", format!("{:.1} / {:.1} GiB", gib(s.ram_used), gib(s.ram_total)), TEXT);
+                kv(ui, t("menu.perf.system_ram"), format!("{:.1} / {:.1} GiB", gib(s.ram_used), gib(s.ram_total)), TEXT);
                 bar(ui, ram_share, if ram_share >= 0.9 { AMBER } else { BLUE_ACCENT });
-                kv(ui, "Process commit", format!("{:.1} GiB", gib(s.commit)), DIM);
-                kv(ui, "System commit", format!("{:.1} / {:.1} GiB", gib(s.commit_used), gib(s.commit_total)), DIM);
+                kv(ui, t("menu.perf.process_commit"), format!("{:.1} GiB", gib(s.commit)), DIM);
+                kv(ui, t("menu.perf.system_commit"), format!("{:.1} / {:.1} GiB", gib(s.commit_used), gib(s.commit_total)), DIM);
             });
 
-            dash_panel(ui, "TEXTURES & PIPELINES", None, |ui| {
+            dash_panel(ui, t("menu.perf.textures"), None, |ui| {
                 let q = s.texture_queue;
                 kv(
                     ui,
-                    "Texture queue",
+                    t("menu.perf.texture_queue"),
                     format!("{} due · {} waiting · {} partial", q[1], q[2], q[3]),
                     if q[2] > 0 || q[1] > 500 { AMBER } else { TEXT },
                 );
-                kv(ui, "Oldest due", format!("{} frames", q[4]), if q[4] > 60 { AMBER } else { DIM });
-                kv(ui, "Uploaded total", format!("{} ({:.1} GiB)", s.texture_uploads.0, gib(s.texture_uploads.1)), TEXT);
+                kv(ui, t("menu.perf.oldest_due"), format!("{} frames", q[4]), if q[4] > 60 { AMBER } else { DIM });
+                kv(ui, t("menu.perf.uploaded"), format!("{} ({:.1} GiB)", s.texture_uploads.0, gib(s.texture_uploads.1)), TEXT);
                 for (label, value, mark) in arrival_rows(&s.texture_arrival) {
                     kv(ui, label, value, if mark { AMBER } else { TEXT });
                 }
@@ -1565,14 +1781,14 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                 ui.add_space(2.0);
                 kv(
                     ui,
-                    "Compiling now",
+                    t("menu.perf.compiling_now"),
                     s.pipelines_making.to_string(),
                     if s.pipelines_making > 0 { AMBER } else { TEAL },
                 );
                 let [made, loaded, early] = s.pipelines;
-                kv(ui, "Pipelines", format!("{loaded} cached · {made} new · {early} early"), TEXT);
-                kv(ui, "Shader cache", format!("{} hits · {} misses", s.shader_cache.0, s.shader_cache.1), TEXT);
-                let names = ["Library", "Library recompiled", "Driver cache", "Fresh compile"];
+                kv(ui, t("menu.hud.pipelines"), format!("{loaded} cached · {made} new · {early} early"), TEXT);
+                kv(ui, t("menu.perf.shader_cache"), format!("{} hits · {} misses", s.shader_cache.0, s.shader_cache.1), TEXT);
+                let names = [t("menu.perf.path_library"), t("menu.perf.path_recompiled"), t("menu.perf.path_driver"), t("menu.perf.path_fresh")];
                 for (name, [n, us, most]) in names.iter().zip(s.pipeline_paths) {
                     if n > 0 {
                         kv(
@@ -1586,17 +1802,17 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
             });
 
             let meta = match (&s.shader_costs, s.shader_costs_on) {
-                (_, true) => "MEASURING · LAST 2 S".to_owned(),
-                (Some(c), false) => format!("OFF · LAST MEASURED OVER {} FRAMES", c.frames),
-                (None, false) => "OFF".to_owned(),
+                (_, true) => t("menu.perf.costs_measuring").to_owned(),
+                (Some(c), false) => tf("menu.perf.costs_last", &[&c.frames]),
+                (None, false) => t("menu.perf.costs_off").to_owned(),
             };
-            dash_panel(ui, "SHADER COSTS ON THE CARD", Some(&meta), |ui| {
-                let label = if s.shader_costs_on { "STOP MEASURING" } else { "MEASURE" };
+            dash_panel(ui, t("menu.perf.costs"), Some(&meta), |ui| {
+                let label = if s.shader_costs_on { t("menu.perf.stop_measuring") } else { t("menu.perf.measure") };
                 if ui_chip(ui, label, s.shader_costs_on, true).clicked() {
                     crate::live::SHADER_COSTS.set(!s.shader_costs_on);
                 }
                 if let Some([own, most]) = s.mesh_counts {
-                    kv(ui, "Mesh real counts (shaders checked)", format!("{own} own · {most} maxima"), TEAL);
+                    kv(ui, t("menu.perf.mesh_counts"), format!("{own} own · {most} maxima"), TEAL);
                     for (why, n) in &s.mesh_counts_why {
                         let why: String = if why.chars().count() > 90 {
                             why.chars().take(89).chain(['…']).collect()
@@ -1614,10 +1830,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                     }
                     None => {
                         ui.label(
-                            RichText::new(
-                                "Times every draw and dispatch of the game on the card and adds them up by shader. \
-                                 Costs the card a little while on.",
-                            )
+                            RichText::new(t("menu.perf.costs_about"))
                             .size(11.0)
                             .color(FAINT),
                         );
@@ -1633,7 +1846,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
 fn entry_row(ui: &mut egui::Ui, state: &mut MenuState, e: &Entry, inspector: &mut InspectorInfo) {
     let mut changed = false;
     let key = e.name();
-    let highlighted = setting_row(ui, state, key, e.label, e.changed(), |ui, on_light| {
+    let highlighted = setting_row(ui, state, key, super::lang::entry_label(e), e.changed(), |ui, on_light| {
         let val_fg = if on_light { INK_DARK } else { TEXT };
         match e.kind {
             Kind::Bool(b) => {
@@ -1642,12 +1855,21 @@ fn entry_row(ui: &mut egui::Ui, state: &mut MenuState, e: &Entry, inspector: &mu
                     b.set(on);
                     changed = true;
                 }
-                ui.label(RichText::new(if on { "On" } else { "Off" }).size(12.5).color(val_fg));
+                ui.label(RichText::new(if on { t("menu.on") } else { t("menu.off") }).size(12.5).color(val_fg));
             }
             Kind::Number { value, min, max, decimals, unit } => {
                 let mut v = value.get();
+                let keys = take_nav();
+                if keys != 0 {
+                    let unit_step = 10f32.powi(-(decimals as i32));
+                    let step = ((max - min) / 20.0 / unit_step).round().max(1.0) * unit_step;
+                    v = (v + keys as f32 * step).clamp(min, max);
+                    value.store(v);
+                    changed = true;
+                    tracing::info!("menu: {} = {}", value.name, value.get());
+                }
                 let formatted = if e.name() == "MUD_FRAME_INTERVAL_MS" && v <= 0.05 {
-                    "Uncapped".to_owned()
+                    t("menu.uncapped").to_owned()
                 } else if unit.is_empty() {
                     format!("{v:.decimals$}")
                 } else {
@@ -1658,8 +1880,21 @@ fn entry_row(ui: &mut egui::Ui, state: &mut MenuState, e: &Entry, inspector: &mu
                 });
                 let resp = ui_slider(ui, &mut v, min, max, on_light);
                 if resp.changed() {
-                    value.store(v);
+                    // The drag's value rounds to the row's step (its shown
+                    // decimals; it kept every fraction of the pointer's
+                    // place), and is kept (saved) once the drag ends, not in
+                    // every frame of it (master plan UI-0, 2026-12-07).
+                    let unit_step = 10f32.powi(-(decimals as i32));
+                    v = ((v / unit_step).round() * unit_step).clamp(min, max);
+                    if resp.dragged() {
+                        value.store_unkept(v);
+                    } else {
+                        value.store(v);
+                    }
                     changed = true;
+                }
+                if resp.drag_stopped() {
+                    value.store(value.get());
                 }
                 if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
                     tracing::info!("menu: {} = {}", value.name, value.get());
@@ -1671,27 +1906,27 @@ fn entry_row(ui: &mut egui::Ui, state: &mut MenuState, e: &Entry, inspector: &mu
         apply();
     }
     if highlighted {
-        let mut meta = vec![("Variable".to_owned(), e.name().to_owned(), DIM)];
+        let mut meta = vec![(t("menu.meta.variable").to_owned(), e.name().to_owned(), DIM)];
         match e.kind {
             Kind::Bool(b) => {
-                meta.push(("Current".to_owned(), if b.get() { "On" } else { "Off" }.to_owned(), TEXT));
+                meta.push((t("menu.meta.current").to_owned(), if b.get() { t("menu.on") } else { t("menu.off") }.to_owned(), TEXT));
             }
             Kind::Number { value, decimals, unit, .. } => {
                 let v = value.get();
                 let s = if unit.is_empty() { format!("{v:.decimals$}") } else { format!("{v:.decimals$} {unit}") };
-                meta.push(("Current".to_owned(), s, TEXT));
+                meta.push((t("menu.meta.current").to_owned(), s, TEXT));
                 if e.name() == "MUD_FRAME_INTERVAL_MS" {
-                    let fps = if v > 0.05 { format!("{:.1} fps", 1000.0 / v) } else { "Uncapped".to_owned() };
-                    meta.push(("Target rate".to_owned(), fps, ROSE));
+                    let fps = if v > 0.05 { format!("{:.1} fps", 1000.0 / v) } else { t("menu.uncapped").to_owned() };
+                    meta.push((t("menu.meta.target_rate").to_owned(), fps, ROSE));
                 }
             }
         }
         if e.changed() {
-            meta.push(("Status".to_owned(), "Modified from launch".to_owned(), ROSE));
+            meta.push((t("menu.meta.status").to_owned(), t("menu.meta.modified").to_owned(), ROSE));
         }
         *inspector = InspectorInfo {
-            title: e.label.to_owned(),
-            body: e.description.to_owned(),
+            title: super::lang::entry_label(e).to_owned(),
+            body: super::lang::entry_about(e).to_owned(),
             meta,
             reset_entry: Some(e.name()),
         };
@@ -1773,12 +2008,12 @@ fn lighting_tab(ui: &mut egui::Ui, state: &mut MenuState, ambient_on: bool, body
             if !ambient_on {
                 note(
                     ui,
-                    "Indirect light stand-in is inactive this run (MUD_AMBIENT=0 at launch; remove it, or set 1.0, to turn it on; or ray tracing active).",
+                    t("menu.light.inactive"),
                     AMBER,
                 );
                 ui.add_space(6.0);
             }
-            section_heading(ui, "READOUT AT THE CENTRE");
+            section_heading(ui, t("menu.light.readout"));
             if let Some(e) = crate::live::entries().iter().find(|e| e.name() == "MUD_AMBIENT_READOUT") {
                 entry_row(ui, state, e, &mut inspector);
             }
@@ -1788,7 +2023,7 @@ fn lighting_tab(ui: &mut egui::Ui, state: &mut MenuState, ambient_on: bool, body
                 }
             }
             for (heading, names) in LIGHTING_SECTIONS {
-                section_heading(ui, heading);
+                section_heading(ui, t(heading));
                 for name in *names {
                     entry_row_by_name(ui, state, name, &mut inspector);
                 }
@@ -1798,23 +2033,25 @@ fn lighting_tab(ui: &mut egui::Ui, state: &mut MenuState, ambient_on: bool, body
         |ui, _state, inspector| {
             render_inspector(ui, &inspector);
             ui.add_space(18.0);
-            ui.label(RichText::new("LIVE HOTKEYS").size(12.0).strong().color(ROSE));
+            ui.label(heading_text(t("menu.light.hotkeys"), 13.0).strong().color(ROSE));
             ui.add_space(2.0);
             hairline(ui);
             ui.add_space(4.0);
-            kv(ui, "Adjust indirect light", "F6 / F7", TEXT);
-            kv(ui, "Toggle crease shading", "F8", TEXT);
-            kv(ui, "Restore launch lighting", "F9", TEXT);
+            // Shift+F6 raises it since F7 became the first-person view's on
+            // both engines (master plan UI-D4, 2026-12-07).
+            kv(ui, t("menu.light.adjust"), "F6 / Shift+F6", TEXT);
+            kv(ui, t("menu.light.toggle_creases"), "F8", TEXT);
+            kv(ui, t("menu.light.restore"), "Shift+F9", TEXT);
         },
     );
 }
 
-/// The Lighting tab's sections and their settings by name (after the
-/// readout); every Lighting entry is in one
+/// The Lighting tab's sections (their headings' catalog keys) and their
+/// settings by name (after the readout); every Lighting entry is in one
 /// (`overlay::ui::tests::every_lighting_setting_is_shown`).
 const LIGHTING_SECTIONS: &[(&str, &[&str])] = &[
     (
-        "INDIRECT LIGHT",
+        "menu.section.indirect_light",
         &[
             "MUD_AMBIENT",
             "MUD_OUR_LIGHT",
@@ -1834,7 +2071,7 @@ const LIGHTING_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "SHADING",
+        "menu.section.shading",
         &[
             "MUD_AMBIENT_SHADE_INDOORS",
             "MUD_AMBIENT_SHADE_OUTDOORS",
@@ -1844,7 +2081,7 @@ const LIGHTING_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "INDOOR REFLECTIONS",
+        "menu.section.indoor_reflections",
         &[
             "MUD_REFLECT_STANDIN",
             "MUD_REFLECT_GLASS",
@@ -1859,13 +2096,13 @@ const LIGHTING_SECTIONS: &[(&str, &[&str])] = &[
             "MUD_REFLECT_INDOOR_SKY",
         ],
     ),
-    ("OUTDOOR REFLECTIONS", &["MUD_REFLECT_BELOW"]),
-    ("DEPTH STAND-INS", &["MUD_LASER_DEPTH", "MUD_PARTICLE_DEPTH"]),
+    ("menu.section.outdoor_reflections", &["MUD_REFLECT_BELOW"]),
+    ("menu.section.depth_standins", &["MUD_LASER_DEPTH", "MUD_PARTICLE_DEPTH"]),
 ];
 
 /// The RUNTIME tab's FRAME PACING rows, in order: every "Frame pacing"
 /// setting (`every_frame_pacing_setting_is_shown`).
-const PACING_ROWS: [&str; 16] = [
+const PACING_ROWS: [&str; 17] = [
     "MUD_FRAME_INTERVAL_MS set",
     "MUD_FRAME_INTERVAL_MS",
     "MUD_SWEEP_BEHIND",
@@ -1881,13 +2118,29 @@ const PACING_ROWS: [&str; 16] = [
     "MUD_JOIN_LISTS",
     "MUD_JOIN_BORROW",
     "MUD_CARD_REFRESH",
+    "MUD_FILL_CLOSE",
     "MUD_SWEEP_SETTLE_MS",
+];
+
+/// The Runtime tab's settings still being tried, in its EXPERIMENTAL
+/// section and not in their groups' (each is a Frame pacing, Textures or
+/// Overlay setting: `every_experimental_setting_is_a_runtime_setting`).
+const EXPERIMENTAL: [&str; 8] = [
+    "MUD_BATCH_PAST_WAITS",
+    "MUD_DEPTH_READ_BOTH",
+    "MUD_STRIDES_ON_CARD",
+    "MUD_PRELUDE_FOLD",
+    "MUD_JOIN_BORROW",
+    "MUD_BAKE_MORE",
+    "MUD_READ_BACK_WORK",
+    "MUD_READS_WATCH",
 ];
 
 /// The groups of settings the menu shows by group (the Lighting tab's by
 /// name, `LIGHTING_SECTIONS`; Frame pacing's by name, [`PACING_ROWS`]).
 #[cfg(test)]
-const SHOWN_GROUPS: [&str; 6] = ["Lighting", "Frame pacing", "Textures", "Pipelines", "Overlay", "Frame generation"];
+const SHOWN_GROUPS: [&str; 9] =
+    ["Lighting", "Frame pacing", "Textures", "Pipelines", "Overlay", "Frame generation", "Upscaling", "Display", "Controls"];
 
 fn switches_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
     split_settings_view(
@@ -1897,24 +2150,44 @@ fn switches_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
         body_h,
         |ui, state| {
             let mut inspector = InspectorInfo::default();
-            section_heading(ui, "FRAME PACING");
-            for name in PACING_ROWS {
+            let tried = |name: &str| EXPERIMENTAL.contains(&name);
+            section_heading(ui, t("menu.section.frame_pacing"));
+            for name in PACING_ROWS.into_iter().filter(|n| !tried(n)) {
                 entry_row_by_name(ui, state, name, &mut inspector);
             }
 
-            section_heading(ui, "TEXTURES & STREAMING");
-            for e in crate::live::entries().iter().filter(|e| e.group == "Textures") {
-                entry_row(ui, state, e, &mut inspector);
+            for (heading, group) in [
+                ("menu.section.textures", "Textures"),
+                ("menu.section.pipelines", "Pipelines"),
+                ("menu.section.overlay", "Overlay"),
+                // Larp's mouse rows (2026-12-07, plan UI-7).
+                ("look.tab.controls", "Controls"),
+            ] {
+                section_heading(ui, t(heading));
+                for e in crate::live::entries().iter().filter(|e| e.group == group && !tried(e.name())) {
+                    entry_row(ui, state, e, &mut inspector);
+                }
+            }
+            let mut on = advanced();
+            if setting_row(ui, state, "menu.advanced", t("menu.advanced.label"), on, |ui, on_light| {
+                if ui_toggle(ui, &mut on, on_light).changed() {
+                    set_advanced(on);
+                }
+                ui.label(RichText::new(if on { t("menu.on") } else { t("menu.off") }).size(12.5).color(if on_light { INK_DARK } else { TEXT }));
+            }) {
+                inspector = InspectorInfo {
+                    title: t("menu.advanced.label").to_owned(),
+                    body: t("menu.advanced.about").to_owned(),
+                    meta: vec![],
+                    reset_entry: None,
+                };
             }
 
-            section_heading(ui, "PIPELINES");
-            for e in crate::live::entries().iter().filter(|e| e.group == "Pipelines") {
-                entry_row(ui, state, e, &mut inspector);
-            }
-
-            section_heading(ui, "OVERLAY & INTERFACE");
-            for e in crate::live::entries().iter().filter(|e| e.group == "Overlay") {
-                entry_row(ui, state, e, &mut inspector);
+            section_heading(ui, t("menu.section.experimental"));
+            ui.label(RichText::new(t("menu.experimental.about")).size(11.5).color(DIM));
+            ui.add_space(2.0);
+            for name in EXPERIMENTAL {
+                entry_row_by_name(ui, state, name, &mut inspector);
             }
             inspector
         },
@@ -1922,7 +2195,7 @@ fn switches_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
             render_inspector(ui, &inspector);
 
             ui.add_space(16.0);
-            ui.label(RichText::new("QUICK FPS CAP").size(12.0).strong().color(ROSE));
+            ui.label(heading_text(t("menu.fps_cap"), 13.0).strong().color(ROSE));
             ui.add_space(2.0);
             hairline(ui);
             ui.add_space(6.0);
@@ -1930,7 +2203,7 @@ fn switches_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 let current_ms = crate::live::FRAME_INTERVAL_MS.get();
                 let capped = crate::live::FRAME_INTERVAL_SET.get();
-                for (label, ms) in [("30 FPS", 33.333f32), ("40 FPS", 25.0), ("60 FPS", 16.667), ("UNCAPPED", 0.0)] {
+                for (label, ms) in [("30 FPS", 33.333f32), ("40 FPS", 25.0), ("60 FPS", 16.667), (t("menu.fps_cap.uncapped"), 0.0)] {
                     let active = capped && (current_ms - ms).abs() < 0.25;
                     if ui_chip(ui, label, active, true).clicked() {
                         crate::live::FRAME_INTERVAL_SET.set(true);
@@ -1943,28 +2216,28 @@ fn switches_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
             let env = crate::live::environment();
             ui.add_space(16.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("LAUNCH ENVIRONMENT").size(12.0).strong().color(ROSE));
+                ui.label(heading_text(t("menu.env"), 13.0).strong().color(ROSE));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{} active", env.len())).size(11.0).color(FAINT));
+                    ui.label(RichText::new(tf("menu.env.active", &[&env.len()])).size(11.0).color(FAINT));
                 });
             });
             ui.add_space(2.0);
             hairline(ui);
             ui.add_space(4.0);
             if env.is_empty() {
-                ui.label(RichText::new("No MUD_* launch variables set.").size(11.5).color(FAINT));
+                ui.label(RichText::new(t("menu.env.none")).size(11.5).color(FAINT));
             } else {
-                egui::CollapsingHeader::new(RichText::new("Inspect MUD_* variables").size(12.0).color(SUBTEXT))
+                egui::CollapsingHeader::new(RichText::new(t("menu.env.inspect")).size(12.0).color(SUBTEXT))
                     .default_open(false)
                     .show(ui, |ui| {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut state.env_filter)
-                                    .hint_text("Filter (e.g. VRAM, WIDE...)")
+                                    .hint_text(t("menu.env.filter"))
                                     .desired_width(190.0),
                             );
-                            if !state.env_filter.is_empty() && ui_chip(ui, "CLEAR", false, true).clicked() {
+                            if !state.env_filter.is_empty() && ui_chip(ui, t("menu.env.clear"), false, true).clicked() {
                                 state.env_filter.clear();
                             }
                         });
@@ -2034,22 +2307,23 @@ fn diagnostics_tab(ui: &mut egui::Ui, actions: &mut Vec<Action>, state: &mut Men
                         .min_size(vec2(78.0, 22.0)),
                 )
                 .clicked()
+                || (enabled && take_nav() > 0)
             {
                 clicked = true;
             }
         });
         if clicked {
             actions.push(action);
-            state.note = Some((format!("{title} — written to log."), now));
+            state.note = Some((tf("menu.tool.written", &[&title]), now));
         }
         if highlighted {
             let mut meta = vec![(
-                "Status".to_owned(),
-                if enabled { "Ready" } else { "Requires MUD_RECORD" }.to_owned(),
+                t("menu.meta.status").to_owned(),
+                if enabled { t("menu.meta.ready") } else { t("menu.meta.requires_record") }.to_owned(),
                 if enabled { TEAL } else { AMBER },
             )];
             if key == "tool.record" {
-                meta.push(("Variable".to_owned(), "MUD_RECORD=<folder>".to_owned(), DIM));
+                meta.push((t("menu.meta.variable").to_owned(), "MUD_RECORD=<folder>".to_owned(), DIM));
             }
             *inspector = InspectorInfo {
                 title: title.to_owned(),
@@ -2067,16 +2341,16 @@ fn diagnostics_tab(ui: &mut egui::Ui, actions: &mut Vec<Action>, state: &mut Men
         body_h,
         |ui, state| {
             let mut inspector = InspectorInfo::default();
-            section_heading(ui, "TELEMETRY & LOGGING");
+            section_heading(ui, t("menu.section.telemetry"));
             tool_row(
                 ui,
                 state,
                 &mut inspector,
                 actions,
                 "tool.counters",
-                "Dump performance counters",
-                "Writes a full Stats snapshot (frametimes, GPU/CPU timings, draw counts, and translator stats) directly to the session log file.",
-                "DUMP",
+                t("menu.tool.counters.label"),
+                t("menu.tool.counters.about"),
+                t("menu.tool.counters.button"),
                 Action::DumpCounters,
                 true,
             );
@@ -2086,22 +2360,22 @@ fn diagnostics_tab(ui: &mut egui::Ui, actions: &mut Vec<Action>, state: &mut Men
                 &mut inspector,
                 actions,
                 "tool.vram",
-                "Log video memory breakdown",
-                "Records DXGI local/shared budget, residency pressure, and per-subsystem VRAM allocations (render targets, textures, buffers, BVH) into the log.",
-                "LOG VRAM",
+                t("menu.tool.vram.label"),
+                t("menu.tool.vram.about"),
+                t("menu.tool.vram.button"),
                 Action::LogVideoMemory,
                 true,
             );
-            section_heading(ui, "RECORDING");
+            section_heading(ui, t("menu.section.recording"));
             tool_row(
                 ui,
                 state,
                 &mut inspector,
                 actions,
                 "tool.recording",
-                "Record the numbers over time",
-                "Writes a line for every frame (its time, the graphics card's and the submitting thread's time in it, and what happened while it was made) and the Performance tab's numbers once a second, each line stamped with the time, to a text file in %LOCALAPPDATA%\\mudskipper\\recordings until it is stopped: with a line for each hitch and what the runtime did around it, for each mark (F4, right after something happens, a car crash) and for each setting changed. F2 starts and stops it while playing. ] runs the build's timed test by itself: it waits for the shaders being made to settle, records, turns the switches it tries on and off at their times (each a named mark), puts them back as they were and stops; ] again stops it early.",
-                if super::record::recording() { "STOP" } else { "START" },
+                t("menu.tool.recording.label"),
+                t("menu.tool.recording.about"),
+                if super::record::recording() { t("menu.tool.recording.stop") } else { t("menu.tool.recording.start") },
                 Action::Recording,
                 true,
             );
@@ -2110,16 +2384,16 @@ fn diagnostics_tab(ui: &mut egui::Ui, actions: &mut Vec<Action>, state: &mut Men
                 super::record::toggle();
                 state.note = Some((super::record::status(), now));
             }
-            section_heading(ui, "CACHES & CAPTURE");
+            section_heading(ui, t("menu.section.caches"));
             tool_row(
                 ui,
                 state,
                 &mut inspector,
                 actions,
                 "tool.pipelines",
-                "Save pipeline library",
-                "Flushes all newly compiled D3D12 host pipelines to disk immediately so they are ready on the next launch even if the process exits unexpectedly.",
-                "SAVE CACHE",
+                t("menu.tool.pipelines.label"),
+                t("menu.tool.pipelines.about"),
+                t("menu.tool.pipelines.button"),
                 Action::SavePipelines,
                 true,
             );
@@ -2130,9 +2404,9 @@ fn diagnostics_tab(ui: &mut egui::Ui, actions: &mut Vec<Action>, state: &mut Men
                     &mut inspector,
                     actions,
                     "tool.record",
-                    "Record a frame",
-                    "Captures a single frame's command stream and render targets into the folder specified by MUD_RECORD for offline inspection.",
-                    "CAPTURE",
+                    t("menu.tool.record.label"),
+                    t("menu.tool.record.about"),
+                    t("menu.tool.record.button"),
                     Action::Record,
                     record_enabled,
                 );
@@ -2154,64 +2428,44 @@ fn diagnostics_tab(ui: &mut egui::Ui, actions: &mut Vec<Action>, state: &mut Men
 /// What the menu calls a quality level of the title's, and what its values
 /// mean where that is known.
 fn knob_label(name: &str) -> &'static str {
-    match name {
-        "ambientLightingQuality" => "Ambient lighting",
-        "directionalShadowQuality" => "Sun shadows",
-        "globalIlluminationQuality" => "Global illumination",
-        "hairQuality" => "Hair",
-        "lightingQuality" => "Lighting",
-        "localShadowQuality" => "Local light shadows",
-        "mirrorQuality" => "Mirrors",
-        "particleQuality" => "Particles",
-        "reflectionQuality" => "Reflections",
-        "tessellation" => "Tessellation",
-        "textureQuality" => "Textures",
-        "volumetricsQuality" => "Volumetrics",
-        "waterQuality" => "Water",
-        "decalQuality" => "Decals",
-        "particleLightingQuality" => "Particle lighting",
-        "scatteringVolumeQuality" => "Light scattering",
-        "terrainQuality" => "Terrain",
-        "terrainShadowQuality" => "Terrain shadows",
-        "treeQuality" => "Trees",
-        "imposterQuality" => "Far trees",
-        "volumetricsLightingQuality" => "Volumetric lighting",
-        "waterLightingQuality" => "Water lighting",
-        "waterReflectionQuality" => "Water reflections",
-        "waterRefractionQuality" => "Water refraction",
-        "waterSimulationQuality" => "Water simulation",
-        "waterTessellationQuality" => "Water tessellation",
-        _ => "",
-    }
+    super::lang::knob_keys(name).map_or_else(|| field_text(name, "label"), |(label, _)| t(label))
 }
 
 fn knob_description(name: &str) -> &'static str {
-    match name {
-        "directionalShadowQuality" => "Controls the cascade resolution of sunlight shadows across the city and terrain. Lowering this saves significant GPU shadow-pass time.",
-        "localShadowQuality" => "Controls the shadow map tile resolution for headlights, streetlamps, and indoor point/spot lights.",
-        "globalIlluminationQuality" => "Controls bounce-lighting fidelity across interiors and streets. High GPU cost in dense urban areas.",
-        "ambientLightingQuality" => "Controls ambient sky and bounce fill quality across world geometry.",
-        "reflectionQuality" => "Controls reflection resolution and update fidelity on glass, water, and vehicles.",
-        "textureQuality" => "Controls streaming mip bias and surface detail resolution. Directly affects VRAM usage and streaming pressure.",
-        "volumetricsQuality" => "Controls volumetric fog, clouds, and atmospheric light shafts.",
-        "treeQuality" => "Controls near-field foliage density, branches, and leaf geometry detail.",
-        "imposterQuality" => "Controls distant tree and foliage billboard quality.",
-        "waterQuality" => "Controls ocean and water surface shading and detail.",
-        _ => "Adjusts this in-game graphics quality tier. Stage one or more changes, then press APPLY below to trigger a live settings rebuild.",
+    match super::lang::knob_keys(name) {
+        Some((_, about)) => t(about.unwrap_or("menu.knob.default_about")),
+        None => match field_text(name, "about") {
+            "" => t("menu.knob.default_about"),
+            about => about,
+        },
     }
+}
+
+/// A field's `label` or `about` with no `menu.knob` text: larp's words for
+/// it in the shared catalog (`setting.<key>.<part>`), or the field table's
+/// English (the fields larp brought, 2026-12-07, plan UI-6); "" for none.
+fn field_text(name: &str, part: &str) -> &'static str {
+    let Some(f) = mudskipper_menu::fields::by_name(name) else { return "" };
+    mudskipper_core::i18n::lookup(&format!("setting.{}.{part}", f.key)).unwrap_or(if part == "label" { f.label } else { f.about })
+}
+
+/// The text of value `v` of a field that is not a level (a float, an on/off,
+/// a size): its choice's text or its number (2026-12-07, plan UI-6).
+fn field_value(name: &str, v: u32) -> Option<String> {
+    mudskipper_menu::fields::by_name(name).filter(|f| !f.is_level()).map(|f| f.text(v))
 }
 
 /// The text of value `v` of a level.
 pub(crate) fn knob_value(name: &str, v: u32) -> String {
     match (name, v) {
-        ("directionalShadowQuality", 0) => "1536 px cascades".to_owned(),
-        ("directionalShadowQuality", 1) => "1280 px cascades".to_owned(),
-        ("directionalShadowQuality", 2) => "2048 px cascades".to_owned(),
-        ("directionalShadowQuality", 3) => "4096 px cascades".to_owned(),
-        ("localShadowQuality", 0) => "384 px tiles".to_owned(),
-        ("localShadowQuality", 1 | 2) => format!("512 px tiles ({v})"),
-        ("localShadowQuality", 3) => "1024 px tiles".to_owned(),
-        _ => format!("Level {v}"),
+        ("directionalShadowQuality", 0) => tf("menu.knob.cascades", &[&1536]),
+        ("directionalShadowQuality", 1) => tf("menu.knob.cascades", &[&1280]),
+        ("directionalShadowQuality", 2) => tf("menu.knob.cascades", &[&2048]),
+        ("directionalShadowQuality", 3) => tf("menu.knob.cascades", &[&4096]),
+        ("localShadowQuality", 0) => tf("menu.knob.tiles", &[&384]),
+        ("localShadowQuality", 1 | 2) => tf("menu.knob.tiles_n", &[&512, &v]),
+        ("localShadowQuality", 3) => tf("menu.knob.tiles", &[&1024]),
+        _ => field_value(name, v).unwrap_or_else(|| tf("menu.knob.level", &[&v])),
     }
 }
 
@@ -2225,19 +2479,30 @@ fn knob_short_value(name: &str, v: u32) -> String {
         ("localShadowQuality", 0) => "384 px".to_owned(),
         ("localShadowQuality", 1 | 2) => format!("512 px ({v})"),
         ("localShadowQuality", 3) => "1024 px".to_owned(),
-        _ => format!("Level {v}"),
+        _ => field_value(name, v).unwrap_or_else(|| tf("menu.knob.level", &[&v])),
     }
 }
 
 /// The values offered for a level: up to 3 (the values seen and decoded
-/// stay within it), or up to what it holds or held.
-fn knob_choices(k: &TitleKnob) -> std::ops::RangeInclusive<u32> {
-    0..=k.max.min(3).max(k.value).max(k.start)
+/// stay within it), or up to what it holds or held. Another field's: its
+/// table's choices, and what it holds or held if not one of them
+/// (2026-12-07, plan UI-6).
+fn knob_choices(k: &TitleKnob) -> Vec<u32> {
+    if !k.field.is_level() {
+        let mut v = k.field.choice_bits();
+        for x in [k.value, k.start] {
+            if !v.contains(&x) {
+                v.push(x);
+            }
+        }
+        return v;
+    }
+    (0..=k.max.min(3).max(k.value).max(k.start)).collect()
 }
 
 fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
     let settings = super::feed::title_settings();
-    let active_upscaler = super::upscaler().unwrap_or_else(|| "Game native".to_owned());
+    let active_upscaler = super::upscaler().unwrap_or_else(|| t("menu.game.native").to_owned());
     let (fg_line, fg_live) = crate::framegen::status_line();
 
     let (profile, version) = state
@@ -2253,39 +2518,43 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
         body_h,
         |ui, state| {
             let mut inspector = InspectorInfo::default();
-            section_heading(ui, "UPSCALING & FRAME GENERATION");
-            for e in crate::live::entries().iter().filter(|e| e.group == "Frame generation") {
+            section_heading(ui, t("menu.section.upscaling"));
+            for e in crate::live::entries().iter().filter(|e| e.group == "Upscaling" || e.group == "Frame generation") {
                 entry_row(ui, state, e, &mut inspector);
             }
 
             // PC FSR Profile inline stepper.
             let prof_idx = FSR_PROFILES.iter().position(|(k, _)| *k == picked.0).unwrap_or(0);
-            let prof_highlighted = setting_row(ui, state, "fsr.profile", "PC FSR upscaler", picked.0 != "off", |ui, on_light| {
+            let prof_highlighted = setting_row(ui, state, "fsr.profile", t("menu.fsr.label"), picked.0 != "off", |ui, on_light| {
                 let idx_lbl = format!("{} / {}", prof_idx + 1, FSR_PROFILES.len());
-                let delta = ui_stepper(ui, FSR_PROFILES[prof_idx].1, Some(&idx_lbl), on_light, false, true);
+                let delta = ui_stepper(ui, t(FSR_PROFILES[prof_idx].1), Some(&idx_lbl), on_light, false, true);
                 if delta != 0 {
                     let next = (prof_idx as i32 + delta).rem_euclid(FSR_PROFILES.len() as i32) as usize;
                     picked.0 = FSR_PROFILES[next].0.to_owned();
                 }
             });
             if prof_highlighted {
+                let mut meta = vec![
+                    (t("menu.meta.active_now").to_owned(), active_upscaler.clone(), TEXT),
+                    (t("menu.meta.next_launch").to_owned(), t(FSR_PROFILES[prof_idx].1).to_owned(), ROSE),
+                    (t("menu.meta.variables").to_owned(), "MUD_FSR_4K, MUD_FSR_VERSION".to_owned(), DIM),
+                ];
+                if let Some(live) = crate::upscale_live::status() {
+                    meta.push((t("menu.meta.while_running").to_owned(), live.to_owned(), TEXT));
+                }
                 inspector = InspectorInfo {
-                    title: "PC FSR Upscaler".to_owned(),
-                    body: "Replaces the console upscaler with AMD FidelityFX PC upscaling (3840×2160 output). Saved for the next launch unless overridden by command-line flags.".to_owned(),
-                    meta: vec![
-                        ("Active now".to_owned(), active_upscaler.clone(), TEXT),
-                        ("Next launch".to_owned(), FSR_PROFILES[prof_idx].1.to_owned(), ROSE),
-                        ("Variables".to_owned(), "MUD_FSR_4K, MUD_FSR_VERSION".to_owned(), DIM),
-                    ],
+                    title: t("menu.fsr.title").to_owned(),
+                    body: t("menu.fsr.about").to_owned(),
+                    meta,
                     reset_entry: None,
                 };
             }
 
             // PC FSR Version inline stepper.
             let ver_idx = FSR_VERSIONS.iter().position(|(k, _)| *k == picked.1).unwrap_or(0);
-            let ver_highlighted = setting_row(ui, state, "fsr.version", "FSR version", false, |ui, on_light| {
+            let ver_highlighted = setting_row(ui, state, "fsr.version", t("menu.fsr_version.label"), false, |ui, on_light| {
                 let idx_lbl = format!("{} / {}", ver_idx + 1, FSR_VERSIONS.len());
-                let delta = ui_stepper(ui, FSR_VERSIONS[ver_idx].1, Some(&idx_lbl), on_light, false, true);
+                let delta = ui_stepper(ui, t(FSR_VERSIONS[ver_idx].1), Some(&idx_lbl), on_light, false, true);
                 if delta != 0 {
                     let next = (ver_idx as i32 + delta).rem_euclid(FSR_VERSIONS.len() as i32) as usize;
                     picked.1 = FSR_VERSIONS[next].0.to_owned();
@@ -2293,20 +2562,26 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
             });
             if ver_highlighted {
                 inspector = InspectorInfo {
-                    title: "FSR Version".to_owned(),
-                    body: "FSR 3.1, or FSR 4 where the graphics card has it. Changes at once in a run with the PC upscaler; a short hitch while it is made.".to_owned(),
+                    title: t("menu.fsr_version.title").to_owned(),
+                    body: t("menu.fsr_version.about").to_owned(),
                     meta: vec![
-                        ("Selected".to_owned(), FSR_VERSIONS[ver_idx].1.to_owned(), TEXT),
-                        ("Variable".to_owned(), "MUD_FSR_VERSION".to_owned(), DIM),
+                        (t("menu.meta.selected").to_owned(), t(FSR_VERSIONS[ver_idx].1).to_owned(), TEXT),
+                        (t("menu.meta.variable").to_owned(), "MUD_FSR_VERSION".to_owned(), DIM),
                     ],
                     reset_entry: None,
                 };
             }
 
-            section_heading(ui, "GRAPHICS QUALITY");
+            section_heading(ui, t("menu.section.display"));
+            for e in crate::live::entries().iter().filter(|e| e.group == "Display") {
+                entry_row(ui, state, e, &mut inspector);
+            }
+            lang_row::language_row(ui, state, &mut inspector);
+
+            section_heading(ui, t("menu.section.graphics_quality"));
             let Some(settings) = settings.as_ref() else {
                 ui.add_space(6.0);
-                ui.label(RichText::new("Waiting for the game to publish its graphics settings...").size(12.0).color(FAINT));
+                ui.label(RichText::new(t("menu.game.waiting")).size(12.0).color(FAINT));
                 return inspector;
             };
             let editable = settings.edit.is_ok();
@@ -2319,7 +2594,7 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                 let edited = chosen != k.value;
                 let nice = knob_label(k.name);
                 let display = if nice.is_empty() { k.name } else { nice };
-                let choices: Vec<u32> = knob_choices(k).collect();
+                let choices: Vec<u32> = knob_choices(k);
                 let pos = choices.iter().position(|&v| v == chosen).unwrap_or(0);
                 let idx_text = format!("{} / {}", pos + 1, choices.len());
                 let short = knob_short_value(k.name, chosen);
@@ -2340,12 +2615,12 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                 }
                 if highlighted {
                     let mut meta = vec![
-                        ("Live value".to_owned(), knob_value(k.name, k.value), TEXT),
-                        ("At launch".to_owned(), knob_value(k.name, k.start), DIM),
-                        ("Engine key".to_owned(), k.name.to_owned(), FAINT),
+                        (t("menu.meta.live_value").to_owned(), knob_value(k.name, k.value), TEXT),
+                        (t("menu.meta.at_launch").to_owned(), knob_value(k.name, k.start), DIM),
+                        (t("menu.meta.engine_key").to_owned(), k.name.to_owned(), FAINT),
                     ];
                     if edited {
-                        meta.insert(0, ("Pending".to_owned(), knob_value(k.name, chosen), ROSE_BRIGHT));
+                        meta.insert(0, (t("menu.meta.pending").to_owned(), knob_value(k.name, chosen), ROSE_BRIGHT));
                     }
                     inspector = InspectorInfo {
                         title: display.to_owned(),
@@ -2361,17 +2636,22 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
             render_inspector(ui, &inspector);
 
             ui.add_space(16.0);
-            ui.label(RichText::new("SESSION STATUS").size(12.0).strong().color(ROSE));
+            ui.label(RichText::new(t("menu.session")).size(12.0).strong().color(ROSE));
             ui.add_space(2.0);
             hairline(ui);
             ui.add_space(4.0);
-            kv(ui, "Active upscaler", active_upscaler.clone(), TEXT);
-            kv(ui, "Frame generation", if fg_live { "Available" } else { "Inactive" }, if fg_live { TEAL } else { DIM });
+            kv(ui, t("menu.session.upscaler"), active_upscaler.clone(), TEXT);
+            kv(
+                ui,
+                t("menu.perf.frame_generation"),
+                if fg_live { t("menu.session.available") } else { t("menu.session.inactive") },
+                if fg_live { TEAL } else { DIM },
+            );
             if !fg_live {
                 ui.label(RichText::new(&fg_line).size(11.0).color(FAINT));
             }
             if let Some(s) = settings.as_ref() {
-                kv(ui, "Quality knobs", format!("{} ({:.0} s ago)", s.knobs.len(), s.at.elapsed().as_secs_f32()), DIM);
+                kv(ui, t("menu.session.knobs"), tf("menu.session.knobs_value", &[&s.knobs.len(), &format!("{:.0}", s.at.elapsed().as_secs_f32())]), DIM);
                 if let Some((outcome, what, at)) = &s.done {
                     use super::feed::Outcome;
                     let age = at.elapsed().as_secs_f32();
@@ -2398,7 +2678,7 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(name.to_ascii_uppercase()).size(11.5).strong().color(ROSE));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{age:.0} s ago")).size(10.5).color(FAINT));
+                        ui.label(RichText::new(tf("menu.ago", &[&format!("{age:.0}")])).size(10.5).color(FAINT));
                     });
                 });
                 hairline(ui);
@@ -2409,11 +2689,16 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
         },
     );
 
-    if picked != (profile, version.clone()) {
+    if picked != (profile.clone(), version.clone()) {
         super::save("fsr_profile", &picked.0);
         super::save("fsr_version", &picked.1);
         if picked.1 != version {
             super::choose_fsr_version(&picked.1);
+        }
+        // In a run started with a profile and MUD_LIVE_UPSCALER=1, another
+        // profile (not off) is also taken at the game's next frame reset.
+        if picked.0 != profile && crate::upscale_live::ask_profile(&picked.0) {
+            tracing::info!("menu: FSR profile {} asked while the game runs (MUD_LIVE_UPSCALER)", picked.0);
         }
         tracing::info!("menu: FSR for the next start = {} (version {})", picked.0, picked.1);
         state.fsr_next = Some(picked);
@@ -2422,19 +2707,7 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
 
 /// What each cheat does, shown in the right-hand inspector.
 fn cheat_description(cheat: super::feed::Cheat) -> &'static str {
-    use super::feed::Cheat;
-    match cheat {
-        Cheat::Heal => "Refills the player's health to full using the game's native refill routine on the next simulation tick.",
-        Cheat::ClearWanted => "Clears all active wanted stars immediately.",
-        Cheat::WantedUp => "Raises the current wanted level by one star.",
-        Cheat::WantedDown => "Lowers the current wanted level by one star.",
-        Cheat::RepairVehicle => "Restores the current vehicle's body and engine health.",
-        Cheat::NextWeather => "Advances the world to the next weather state.",
-        Cheat::SetHour(_) => "Skips the in-game clock forward to the chosen time of day.",
-        Cheat::SpawnVehicle(_) => "Spawns a dormant cheat vehicle roughly 10 m ahead of the player.",
-        Cheat::AddCash => "Grants ~$100,000 through the game's reward transaction.",
-        Cheat::GodMode(_) => "Continuously refills health every update tick. Instant-kill hits can still kill the player.",
-    }
+    super::lang::cheat_about(cheat)
 }
 
 /// The hours the time-of-day buttons offer.
@@ -2446,13 +2719,13 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
     let Some(each) = cheats.each.as_ref() else {
         note(
             ui,
-            "Verifying game code once loaded: each cheat is enabled only if its native game function matches.",
+            t("menu.cheats.verifying"),
             AMBER,
         );
         return;
     };
 
-    let allowed_of = |c: Cheat| each.iter().find(|e| e.0 == c).map_or(Err("Not checked.".to_owned()), |e| e.1.clone());
+    let allowed_of = |c: Cheat| each.iter().find(|e| e.0 == c).map_or(Err(t("menu.cheats.not_checked").to_owned()), |e| e.1.clone());
 
     let cheat_row = |ui: &mut egui::Ui,
                      state: &mut MenuState,
@@ -2462,7 +2735,7 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                      c: Cheat,
                      btn: &str| {
         let allowed = allowed_of(c);
-        let highlighted = setting_row(ui, state, key, c.label(), false, |ui, on_light| {
+        let highlighted = setting_row(ui, state, key, super::lang::cheat_label(c), false, |ui, on_light| {
             let enabled = allowed.is_ok();
             let fg = if !enabled { FAINT } else if on_light { INK_DARK } else { TEXT };
             let fill = if !enabled { Color32::TRANSPARENT } else if on_light { rgba(24, 16, 32, 28) } else { white_alpha(26) };
@@ -2477,6 +2750,7 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                         .min_size(vec2(72.0, 22.0)),
                 )
                 .clicked()
+                || (enabled && take_nav() > 0)
             {
                 super::feed::request_cheat(c);
             }
@@ -2484,11 +2758,11 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
         if highlighted {
             *focused_cheat = Some(c);
             *inspector = InspectorInfo {
-                title: c.label().to_owned(),
+                title: super::lang::cheat_label(c).to_owned(),
                 body: cheat_description(c).to_owned(),
                 meta: vec![(
-                    "Status".to_owned(),
-                    if allowed.is_ok() { "Verified".to_owned() } else { "Unavailable".to_owned() },
+                    t("menu.meta.status").to_owned(),
+                    if allowed.is_ok() { t("menu.meta.verified").to_owned() } else { t("menu.meta.unavailable").to_owned() },
                     if allowed.is_ok() { TEAL } else { BAD },
                 )],
                 reset_entry: None,
@@ -2504,41 +2778,45 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
         |ui, state| {
             let mut inspector = InspectorInfo::default();
             let mut focused_cheat: Option<Cheat> = None;
-            section_heading(ui, "PLAYER");
+            section_heading(ui, t("menu.section.player"));
             let god_allowed = allowed_of(Cheat::GodMode(false));
             let mut god = super::feed::god_mode();
-            let god_hl = setting_row(ui, state, "cheat.god", Cheat::GodMode(false).label(), god, |ui, on_light| {
+            let god_hl = setting_row(ui, state, "cheat.god", super::lang::cheat_label(Cheat::GodMode(false)), god, |ui, on_light| {
                 let fg = if on_light { INK_DARK } else { TEXT };
                 ui.add_enabled_ui(god_allowed.is_ok(), |ui| {
                     if ui_toggle(ui, &mut god, on_light).changed() {
                         super::feed::request_cheat(Cheat::GodMode(god));
                     }
-                    ui.label(RichText::new(if god { "On" } else { "Off" }).size(12.5).color(fg));
+                    ui.label(RichText::new(if god { t("menu.on") } else { t("menu.off") }).size(12.5).color(fg));
                 });
             });
             if god_hl {
                 focused_cheat = Some(Cheat::GodMode(false));
                 inspector = InspectorInfo {
-                    title: Cheat::GodMode(false).label().to_owned(),
+                    title: super::lang::cheat_label(Cheat::GodMode(false)).to_owned(),
                     body: cheat_description(Cheat::GodMode(false)).to_owned(),
-                    meta: vec![("Status".to_owned(), if god_allowed.is_ok() { "Verified" } else { "Unavailable" }.to_owned(), if god_allowed.is_ok() { TEAL } else { BAD })],
+                    meta: vec![(
+                        t("menu.meta.status").to_owned(),
+                        if god_allowed.is_ok() { t("menu.meta.verified") } else { t("menu.meta.unavailable") }.to_owned(),
+                        if god_allowed.is_ok() { TEAL } else { BAD },
+                    )],
                     reset_entry: None,
                 };
             }
-            cheat_row(ui, state, &mut inspector, &mut focused_cheat, "cheat.heal", Cheat::Heal, "HEAL");
+            cheat_row(ui, state, &mut inspector, &mut focused_cheat, "cheat.heal", Cheat::Heal, t("menu.cheats.heal"));
             cheat_row(ui, state, &mut inspector, &mut focused_cheat, "cheat.cash", Cheat::AddCash, "+$100K");
 
-            section_heading(ui, "WANTED LEVEL");
-            cheat_row(ui, state, &mut inspector, &mut focused_cheat, "cheat.clear_wanted", Cheat::ClearWanted, "CLEAR");
-            cheat_row(ui, state, &mut inspector, &mut focused_cheat, "cheat.wanted_up", Cheat::WantedUp, "+1 STAR");
-            cheat_row(ui, state, &mut inspector, &mut focused_cheat, "cheat.wanted_down", Cheat::WantedDown, "-1 STAR");
+            section_heading(ui, t("menu.section.wanted"));
+            cheat_row(ui, state, &mut inspector, &mut focused_cheat, "cheat.clear_wanted", Cheat::ClearWanted, t("menu.cheats.clear"));
+            cheat_row(ui, state, &mut inspector, &mut focused_cheat, "cheat.wanted_up", Cheat::WantedUp, t("menu.cheats.star_up"));
+            cheat_row(ui, state, &mut inspector, &mut focused_cheat, "cheat.wanted_down", Cheat::WantedDown, t("menu.cheats.star_down"));
 
-            section_heading(ui, "WORLD & VEHICLE");
-            cheat_row(ui, state, &mut inspector, &mut focused_cheat, "cheat.repair", Cheat::RepairVehicle, "REPAIR");
-            cheat_row(ui, state, &mut inspector, &mut focused_cheat, "cheat.weather", Cheat::NextWeather, "NEXT");
+            section_heading(ui, t("menu.section.world"));
+            cheat_row(ui, state, &mut inspector, &mut focused_cheat, "cheat.repair", Cheat::RepairVehicle, t("menu.cheats.repair"));
+            cheat_row(ui, state, &mut inspector, &mut focused_cheat, "cheat.weather", Cheat::NextWeather, t("menu.cheats.next"));
 
             let time_allowed = allowed_of(Cheat::SetHour(0));
-            let time_hl = setting_row(ui, state, "cheat.time", "Time of day", false, |ui, _| {
+            let time_hl = setting_row(ui, state, "cheat.time", t("cheat.set_hour.label"), false, |ui, _| {
                 for (hour, text) in CHEAT_HOURS.into_iter().rev() {
                     if ui_chip(ui, text, false, time_allowed.is_ok()).clicked() {
                         super::feed::request_cheat(Cheat::SetHour(hour));
@@ -2548,14 +2826,14 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
             if time_hl {
                 focused_cheat = Some(Cheat::SetHour(0));
                 inspector = InspectorInfo {
-                    title: "Time of Day".to_owned(),
+                    title: t("menu.cheats.time_title").to_owned(),
                     body: cheat_description(Cheat::SetHour(0)).to_owned(),
                     meta: vec![],
                     reset_entry: None,
                 };
             }
 
-            section_heading(ui, "SPAWN VEHICLE");
+            section_heading(ui, t("menu.section.spawn"));
             let spawn_allowed = allowed_of(Cheat::SpawnVehicle(0));
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -2573,7 +2851,7 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
             if state.selected_key == "cheat.spawn" {
                 focused_cheat = Some(Cheat::SpawnVehicle(0));
                 inspector = InspectorInfo {
-                    title: "Spawn Vehicle".to_owned(),
+                    title: t("menu.cheats.spawn_title").to_owned(),
                     body: cheat_description(Cheat::SpawnVehicle(0)).to_owned(),
                     meta: vec![],
                     reset_entry: None,
@@ -2608,7 +2886,7 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                 }
             }
             ui.add_space(16.0);
-            ui.label(RichText::new("Story mode only. Disable under Runtime → Overlay & Interface → Cheats tab.").size(11.0).color(FAINT));
+            ui.label(RichText::new(t("menu.cheats.story")).size(11.0).color(FAINT));
         },
     );
 }
@@ -2642,10 +2920,17 @@ fn top_header(ui: &mut egui::Ui, stats: &Stats, state: &mut MenuState, width: f3
             // Row 1: Title + live FPS/VRAM status readout.
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui.label(RichText::new("MUD").size(20.0).strong().color(ROSE_BRIGHT));
-                ui.label(RichText::new("SKIPPER").size(20.0).strong().color(Color32::WHITE));
+                ui.label(heading_text("MUD", 22.0).strong().color(ROSE_BRIGHT));
+                ui.label(heading_text("SKIPPER", 22.0).strong().color(Color32::WHITE));
                 ui.add_space(10.0);
-                ui.label(RichText::new("SETTINGS").size(13.0).strong().color(DIM));
+                // Which engine runs (the NVIDIA engine's menu says "NVIDIA engine").
+                egui::Frame::new()
+                    .stroke(Stroke::new(1.0f32, white_alpha(70)))
+                    .corner_radius(2.0)
+                    .inner_margin(Margin::symmetric(6, 1))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(t("menu.engine")).size(11.0).color(SUBTEXT));
+                    });
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
@@ -2697,7 +2982,8 @@ fn top_header(ui: &mut egui::Ui, stats: &Stats, state: &mut MenuState, width: f3
                         } else {
                             (*name).to_owned()
                         };
-                        let text_w = label.len() as f32 * 7.2 + 24.0;
+                        let font = heading_font(13.0);
+                        let text_w = ui.painter().layout_no_wrap(label.clone(), font.clone(), TEXT).size().x + 28.0;
                         let (rect, resp) = ui.allocate_exact_size(vec2(text_w.max(76.0), 25.0), Sense::click());
                         if resp.clicked() {
                             state.tab = *tab;
@@ -2716,7 +3002,7 @@ fn top_header(ui: &mut egui::Ui, stats: &Stats, state: &mut MenuState, width: f3
                             rect.center(),
                             Align2::CENTER_CENTER,
                             label,
-                            FontId::proportional(11.5),
+                            font,
                             if selected { INK_DARK } else { TEXT },
                         );
                     }
@@ -2758,25 +3044,27 @@ fn bottom_bar(ui: &mut egui::Ui, state: &mut MenuState, width: f32, open: &mut b
                         let pending = state.title_edits.len();
                         if pending > 0 {
                             ui.label(
-                                RichText::new(format!("{pending} PENDING CHANGE{}", if pending == 1 { "" } else { "S" }))
+                                RichText::new(tf(if pending == 1 { "menu.foot.pending_one" } else { "menu.foot.pending_many" }, &[&pending]))
                                     .size(11.0)
                                     .strong()
                                     .color(ROSE_BRIGHT),
                             );
-                        } else if let Some(s) = super::feed::title_settings() {
+                        } else if advanced()
+                            && let Some(s) = super::feed::title_settings()
+                        {
                             let status = match s.update {
-                                (0, _) | (_, None) => "SETTINGS IDLE · QUEUED UNTIL ACTIVE".to_owned(),
-                                (n, Some(ago)) if ago < 2.0 => format!("SETTINGS SYNC ACTIVE ({n})"),
-                                (n, Some(ago)) => format!("LAST SYNC {ago:.0}S AGO ({n})"),
+                                (0, _) | (_, None) => t("menu.foot.sync_idle").to_owned(),
+                                (n, Some(ago)) if ago < 2.0 => tf("menu.foot.sync_active", &[&n]),
+                                (n, Some(ago)) => tf("menu.foot.sync_last", &[&format!("{ago:.0}"), &n]),
                             };
                             ui.label(RichText::new(status).size(10.5).color(DIM));
                         }
                     }
                     Tab::Lighting => {
-                        ui.label(RichText::new("F6 / F7 AMBIENT  ·  F8 CREASES  ·  F9 RESET").size(10.5).color(DIM));
+                        ui.label(RichText::new(t("menu.foot.lighting_keys")).size(10.5).color(DIM));
                     }
                     _ => {
-                        ui.label(RichText::new("Q / E SWITCH TABS").size(10.5).color(FAINT));
+                        ui.label(RichText::new(t("menu.foot.keys")).size(10.5).color(FAINT));
                     }
                 }
 
@@ -2784,22 +3072,22 @@ fn bottom_bar(ui: &mut egui::Ui, state: &mut MenuState, width: f32, open: &mut b
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
 
-                    if legend_action(ui, "BACK", Some("ESC"), false, true).clicked() {
+                    if legend_action(ui, t("menu.foot.back"), Some("ESC"), false, true).clicked() {
                         *open = false;
                     }
 
                     let hud_on = super::hud_shown();
-                    if legend_action(ui, if hud_on { "HUD ON" } else { "HUD OFF" }, Some("F3"), false, true).clicked() {
+                    if legend_action(ui, if hud_on { t("menu.foot.hud_on") } else { t("menu.foot.hud_off") }, Some("F3 / F9"), false, true).clicked() {
                         super::toggle_hud();
                     }
 
                     let specs_on = super::specs_shown();
-                    if legend_action(ui, if specs_on { "SPECS ON" } else { "SPECS OFF" }, Some("F5"), false, true).clicked() {
+                    if legend_action(ui, if specs_on { t("menu.foot.specs_on") } else { t("menu.foot.specs_off") }, Some("F5"), false, true).clicked() {
                         super::toggle_specs();
                     }
 
                     if state.tab == Tab::Lighting
-                        && legend_action(ui, "RESET LIGHTING", Some("F9"), false, true).clicked()
+                        && legend_action(ui, t("menu.foot.reset_lighting"), Some("SHIFT+F9"), false, true).clicked()
                     {
                         crate::ambient::reset();
                         tracing::info!("menu: lighting back to what the run started with");
@@ -2815,23 +3103,23 @@ fn bottom_bar(ui: &mut egui::Ui, state: &mut MenuState, width: f32, open: &mut b
                             .unwrap_or_default();
                         let pending = state.title_edits.len();
 
-                        let apply_lbl = if pending > 0 { format!("APPLY ({pending})") } else { "APPLY".to_owned() };
+                        let apply_lbl = if pending > 0 { tf("menu.foot.apply_n", &[&pending]) } else { t("menu.foot.apply").to_owned() };
                         if legend_action(ui, &apply_lbl, None, editable && pending > 0, editable && pending > 0).clicked() {
                             super::feed::request_title_settings(std::mem::take(&mut state.title_edits));
                         }
-                        if pending > 0 && legend_action(ui, "REVERT", None, false, true).clicked() {
+                        if pending > 0 && legend_action(ui, t("menu.foot.revert"), None, false, true).clicked() {
                             state.title_edits.clear();
                         }
                         if editable
                             && waiting
                             && !super::feed::title_settings_forced()
-                            && legend_action(ui, "FORCE APPLY", None, false, true).clicked()
+                            && legend_action(ui, t("menu.foot.force_apply"), None, false, true).clicked()
                         {
                             super::feed::force_title_settings();
                         }
                         if editable
                             && !changed_from_launch.is_empty()
-                            && legend_action(ui, "RESTORE ALL", None, false, true).clicked()
+                            && legend_action(ui, t("menu.foot.restore_all"), None, false, true).clicked()
                         {
                             super::feed::request_title_settings(changed_from_launch);
                         }
@@ -2865,7 +3153,14 @@ fn menu_size(screen: egui::Vec2, large: bool) -> [f32; 2] {
 /// The menu; what it asks the presenter to do goes to `actions`. False once
 /// closed by its button.
 pub(crate) fn menu(ctx: &egui::Context, stats: &Stats, state: &mut MenuState, ambient_on: bool, actions: &mut Vec<Action>) -> bool {
+    // The shared menu (larp's look, one row table for both engines): the
+    // default since 2026-12-07 (later), the user's word that both engines
+    // have one menu; this egui menu only with MUD_MENU=old (plan UI-5).
+    if super::shared_menu::asked() {
+        return super::shared_menu::menu(ctx, stats, actions);
+    }
     let mut open = true;
+    follow_language(ctx);
     let screen = ctx.content_rect();
     let [width, height] = menu_size(screen.size(), menu_large());
 
@@ -2898,7 +3193,9 @@ pub(crate) fn menu(ctx: &egui::Context, stats: &Stats, state: &mut MenuState, am
             if state.selected_tab != state.tab {
                 state.selected_tab = state.tab;
                 state.selected_key.clear();
+                state.rows.clear();
             }
+            row_keys(ui.ctx(), state);
 
             let header_used = (ui.cursor().top() - shell.top()).max(82.0);
             let footer_h = 44.0;
@@ -2933,6 +3230,9 @@ pub(crate) fn menu(ctx: &egui::Context, stats: &Stats, state: &mut MenuState, am
                     }
                 });
 
+            // (A step no row took: its row was not built this frame.)
+            state.nav_step = 0;
+
             // Sticky bottom action & keycap legend bar.
             bottom_bar(ui, state, width, &mut open);
         });
@@ -2961,6 +3261,8 @@ pub(crate) struct Startup {
     pub(crate) data_per_s: f64,
     /// Draws in the title's frames lately.
     pub(crate) draws: u64,
+    /// The title's input waits for the pipelines (`MUD_PRELOAD_ALL`).
+    pub(crate) held: bool,
     /// 1 shown; down to 0 as it goes.
     pub(crate) opacity: f32,
 }
@@ -2969,48 +3271,55 @@ pub(crate) struct Startup {
 pub(crate) fn startup_step(s: &Startup) -> (String, Option<f32>) {
     let mb = |b: f64| b / 1e6;
     let pipelines_total = s.pipelines_ready + s.making;
+    if s.held {
+        let progress = (pipelines_total > 0).then(|| s.pipelines_ready as f32 / pipelines_total as f32);
+        return (tf("card.held", &[&s.making]), progress);
+    }
     if s.making > 16 || (s.making > 0 && s.compiled > 0) {
         let progress = (pipelines_total > 0).then(|| s.pipelines_ready as f32 / pipelines_total as f32);
-        return (format!("Compiling pipelines: {} left", s.making), progress);
+        return (tf("card.compiling", &[&s.making]), progress);
     }
     if s.shaders_per_s > 20.0 {
         let (hits, translated) = s.shaders;
         let progress = (s.early.1 > 0).then(|| (s.pipelines_ready as f32 / s.early.1 as f32).min(1.0));
         let text = if s.early.1 > 0 {
-            format!("Preparing shaders: {} ready ({translated} translated) · pipelines {} of {}", hits + translated, s.pipelines_ready.min(s.early.1), s.early.1)
+            tf("card.preparing_early", &[&(hits + translated), &translated, &s.pipelines_ready.min(s.early.1), &s.early.1])
         } else {
-            format!("Preparing shaders: {} ready ({translated} translated)", hits + translated)
+            tf("card.preparing", &[&(hits + translated), &translated])
         };
         return (text, progress);
     }
     if s.data_per_s > 1e6 {
-        return (format!("The game is loading its data: {:.0} MB read, {:.0} MB/s", mb(s.data as f64), mb(s.data_per_s)), None);
+        let (read, rate) = (format!("{:.0}", mb(s.data as f64)), format!("{:.0}", mb(s.data_per_s)));
+        return (tf("card.loading_data", &[&read, &rate]), None);
     }
     if s.elapsed < 1.5 && s.draws == 0 && s.shaders == (0, 0) {
-        return ("Starting the GPU".to_owned(), None);
+        return (t("card.starting_gpu").to_owned(), None);
     }
     if s.shaders == (0, 0) && s.pipelines_ready == 0 {
-        return ("Loading the pipeline cache".to_owned(), None);
+        return (t("card.loading_cache").to_owned(), None);
     }
-    ("The game is starting".to_owned(), None)
+    (t("card.game_starting").to_owned(), None)
 }
 
 /// A line on the caches: warm, or a first start that takes long.
 pub(crate) fn startup_caches(s: &Startup) -> (&'static str, Color32) {
     if s.shaders.1 > 64 || s.compiled > 32 {
-        ("First start or a new translator: shaders and pipelines are being made, this can take a few minutes.", AMBER)
+        (t("card.first_start"), AMBER)
     } else if s.shaders.0 > 0 || s.pipelines_ready > 0 {
-        ("Caches warm: shaders and pipelines from earlier runs.", TEAL)
+        (t("card.caches_warm"), TEAL)
     } else {
-        ("Reading the caches.", DIM)
+        (t("card.reading_caches"), DIM)
     }
 }
 
 /// What the card the run found lacks ([`crate::hardware`]), top centre, for
 /// the first seconds of the run.
 pub(crate) fn hardware_notes(ctx: &egui::Context, notes: &[String], opacity: f32) {
+    // Under the start-up card, which is at the top in the middle since
+    // 2026-12-07 (plan UI-8b).
     egui::Area::new(egui::Id::new("mudskipper hardware"))
-        .anchor(Align2::CENTER_TOP, vec2(0.0, 20.0))
+        .anchor(Align2::CENTER_TOP, vec2(0.0, 140.0))
         .interactable(false)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
@@ -3023,7 +3332,7 @@ pub(crate) fn hardware_notes(ctx: &egui::Context, notes: &[String], opacity: f32
                 .show(ui, |ui| {
                     ui.set_width(460.0);
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.label(RichText::new("THIS PC").size(12.0).strong().color(AMBER));
+                    ui.label(RichText::new(t("card.this_pc")).size(12.0).strong().color(AMBER));
                     for note in notes {
                         ui.label(RichText::new(note).size(11.5).color(TEXT));
                     }
@@ -3031,11 +3340,58 @@ pub(crate) fn hardware_notes(ctx: &egui::Context, notes: &[String], opacity: f32
         });
 }
 
-/// The startup card, small, in the top right corner.
+/// The line of the compile in play (2026-12-06, the master plan's S2.3,
+/// `crate::pipeline::play_compile`): "Compiling pipelines N / M · about X
+/// min left · there may be hitches until it finishes".
+pub(crate) fn play_compile_text(s: &crate::pipeline::play_compile::Status) -> String {
+    let (done, total) = (fmt_thousands(s.done), fmt_thousands(s.total));
+    if s.paused {
+        tf("card.play_compiling_paused", &[&done, &total])
+    } else if let Some(minutes) = s.minutes_left {
+        tf("card.play_compiling", &[&done, &total, &(minutes.ceil().max(1.0) as u64)])
+    } else {
+        tf("card.play_compiling_started", &[&done, &total])
+    }
+}
+
+/// `n` with a comma every three digits (12,345).
+fn fmt_thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// [`play_compile_text`] at the top of the screen, in the middle, while the
+/// compile in play runs.
+pub(crate) fn play_compile(ctx: &egui::Context, text: &str) {
+    egui::Area::new(egui::Id::new("mudskipper play compile"))
+        .anchor(spot(Spot::TopMiddle).0, spot(Spot::TopMiddle).1)
+        .interactable(false)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(HUD_BG)
+                .stroke(Stroke::new(1.0f32, BORDER_CRISP))
+                .corner_radius(5.0)
+                .inner_margin(Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(text).size(11.5).color(AMBER));
+                });
+        });
+}
+
+/// The startup card, small, at the top in the middle, where larp shows its
+/// pipelines' progress (top right until 2026-12-07; plan UI-8b).
 pub(crate) fn startup_card(ctx: &egui::Context, s: &Startup) {
     let time = ctx.input(|i| i.time) as f32;
     egui::Area::new(egui::Id::new("mudskipper startup"))
-        .anchor(Align2::RIGHT_TOP, vec2(-20.0, 20.0))
+        .anchor(spot(Spot::TopMiddle).0, spot(Spot::TopMiddle).1)
         .interactable(false)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
@@ -3050,7 +3406,7 @@ pub(crate) fn startup_card(ctx: &egui::Context, s: &Startup) {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.label(RichText::new("STARTING RE").size(12.0).strong().color(TEXT));
+                        ui.label(RichText::new(format!("{} RE", t("card.starting"))).size(12.0).strong().color(TEXT));
                         ui.label(RichText::new("VI").size(12.0).strong().color(ROSE_BRIGHT));
                         ui.label(RichText::new("CTORY").size(12.0).strong().color(TEXT));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3081,11 +3437,9 @@ pub(crate) fn startup_card(ctx: &egui::Context, s: &Startup) {
                     }
                     let (hits, translated) = s.shaders;
                     ui.label(
-                        RichText::new(format!(
-                            "shaders {} · pipelines {} ready · data {:.1} GB read",
-                            hits + translated,
-                            s.pipelines_ready,
-                            s.data as f64 / 1e9
+                        RichText::new(tf(
+                            "card.totals",
+                            &[&(hits + translated), &s.pipelines_ready, &format!("{:.1}", s.data as f64 / 1e9)],
                         ))
                         .size(10.0)
                         .color(FAINT),
@@ -3111,6 +3465,17 @@ pub(crate) mod tests {
         }
         for name in PACING_ROWS {
             assert!(crate::live::entries().iter().any(|e| e.name() == name), "{name} is not a setting");
+        }
+    }
+
+    /// Every experimental setting is a setting of a group the Runtime tab
+    /// lists (so it is shown once, in EXPERIMENTAL).
+    #[test]
+    fn every_experimental_setting_is_a_runtime_setting() {
+        for name in EXPERIMENTAL {
+            let e = crate::live::entries().iter().find(|e| e.name() == name);
+            let group = e.map(|e| e.group);
+            assert!(matches!(group, Some("Frame pacing" | "Textures" | "Overlay")), "{name}: {group:?}");
         }
     }
 
@@ -3340,6 +3705,17 @@ pub(crate) mod tests {
         s.making = 300;
         s.compiled = 5;
         assert_eq!(startup_step(&s), ("Compiling pipelines: 300 left".to_owned(), Some(1000.0 / 1300.0)));
+        // The compile in play's line, as the plan words it (2026-12-06, S2.3).
+        use crate::pipeline::play_compile::Status;
+        let at = Status { done: 12_345, total: 88_479, minutes_left: Some(5.2), paused: false };
+        assert_eq!(play_compile_text(&at), "Compiling pipelines 12,345 / 88,479 · about 6 min left · there may be hitches until it finishes");
+        assert_eq!(
+            play_compile_text(&Status { minutes_left: None, ..at }),
+            "Compiling pipelines 12,345 / 88,479 · there may be hitches until it finishes"
+        );
+        assert!(play_compile_text(&Status { paused: true, ..at }).contains("waiting while the game needs the PC"));
+        assert_eq!(fmt_thousands(999), "999");
+        assert_eq!(fmt_thousands(1_000), "1,000");
         s.making = 0;
         s.shaders_per_s = 0.0;
         s.data = 2_000_000_000;
@@ -3355,10 +3731,19 @@ pub(crate) mod tests {
         assert_eq!(knob_value("directionalShadowQuality", 3), "4096 px cascades");
         assert_eq!(knob_value("treeQuality", 2), "Level 2");
         assert_eq!(knob_label("imposterQuality"), "Far trees");
-        let k = TitleKnob { name: "treeQuality", value: 5, start: 0, max: 7 };
-        assert_eq!(knob_choices(&k), 0..=5);
-        let k = TitleKnob { name: "treeQuality", value: 0, start: 1, max: 7 };
-        assert_eq!(knob_choices(&k), 0..=3);
+        let tree = mudskipper_menu::fields::by_name("treeQuality").unwrap();
+        let k = TitleKnob { name: "treeQuality", value: 5, start: 0, max: 7, field: tree };
+        assert_eq!(knob_choices(&k), (0..=5).collect::<Vec<_>>());
+        let k = TitleKnob { name: "treeQuality", value: 0, start: 1, max: 7, field: tree };
+        assert_eq!(knob_choices(&k), (0..=3).collect::<Vec<_>>());
+        // A field larp brought (2026-12-07, plan UI-6): its label, its
+        // values' text and its choices.
+        let lod = mudskipper_menu::fields::by_name("lodScale").unwrap();
+        assert_eq!(knob_label("lodScale"), "Object detail distance");
+        assert_eq!(knob_value("lodScale", 1.5f32.to_bits()), "1.5");
+        assert_eq!(knob_value("vrsEnabled", 1), "on");
+        let k = TitleKnob { name: "lodScale", value: 1.0f32.to_bits(), start: 3.0f32.to_bits(), max: 0, field: lod };
+        assert_eq!(knob_choices(&k).len(), 8);
     }
 
     /// The HUD and every tab of the menu are built without a panic.

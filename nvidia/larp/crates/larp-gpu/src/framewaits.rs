@@ -302,12 +302,12 @@ fn sleeps(frames: f64) {
             )
         })
         .collect();
-    tracing::info!(
+    crate::overlay::record::logged("SLEEPS", format!(
         "the title's own Sleep calls (LARP_CARD_TIMES), per frame over {frames:.0} frames, by the place in the title's image that called (the return address; the heaviest of {} places, {:.2} ms in all of them, threads added up): {}",
         places.len(),
         ms(all),
         named.join("; "),
-    );
+    ));
 }
 
 /// Behind the report of the card's time: the sums here since the last
@@ -322,11 +322,11 @@ pub(crate) fn report(frames: f64) {
     };
     let (draws, executes) = (by_ms(Then::Draw, 0), by_ms(Then::Execute, 1));
     if !draws.is_empty() {
-        tracing::info!(
+        crate::overlay::record::logged("TIMELINE", format!(
             "the title's frame by the millisecond after its present (LARP_CARD_TIMES), per frame over {frames:.0} frames, \
              from the first millisecond on (the {SLICES}th has all that came later): draws and dispatches recorded: {draws}; \
              ExecuteCommandLists begun: {executes}",
-        );
+        ));
     }
     let calls: Vec<String> = IN
         .iter()
@@ -355,7 +355,7 @@ pub(crate) fn report(frames: f64) {
     if calls.is_empty() && fences.is_empty() {
         return;
     }
-    tracing::info!(
+    crate::overlay::record::logged("WAITS", format!(
         "the title's frame in the layer (LARP_CARD_TIMES), per frame over {frames:.0} frames: its calls as ms inside (calls a \
          frame, the longest in ms): {}; of the waits for a frame event {:.1} a frame slept, {:.2} ms; from the title's signal \
          of a fence to the fence's value: {}",
@@ -363,5 +363,5 @@ pub(crate) fn report(frames: f64) {
         slept as f64 / frames,
         slept_us as f64 / 1e3 / frames,
         if fences.is_empty() { "none signalled".to_owned() } else { fences.join("; ") },
-    );
+    ));
 }

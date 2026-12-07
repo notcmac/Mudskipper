@@ -20,6 +20,26 @@
 //! pipelines they were dropped; that run had no lamps and no diffuse light to
 //! its end (run textures-d2, the first after a new translation; Belobug
 //! 18e57db8 found the same).
+//!
+//! Three switches from larp (cnf-amd 2026.12.05-amd-4.2,
+//! `larp-gpu/src/pipeline/make.rs`, GPL-3.0-or-later); since 2026-12-06 the
+//! first two are on by default (`0` turns each off), the third off:
+//!
+//! - `MUD_WATCHDOG_FEED=1`: the title's watchdog is fed twice a second while
+//!   pipelines are queued or a title thread waits for one ([`feeder`]), on
+//!   the build whose heartbeat is known (`mudskipper_game::watchdog_heartbeat`).
+//! - `MUD_PIPELINE_NO_DROP=1` (feeds the watchdog too): a draw or dispatch
+//!   whose pipeline is being made waits for it however long that takes
+//!   ([`wait_for`]), in place of the frame's budget. larp's cold runs that
+//!   dropped once-only work (hair strands, the sky's and the lights' caches)
+//!   stayed wrong for minutes; a warm run drops almost nothing either way.
+//! - `MUD_PIPELINE_MAKE_HERE=1`: a pipeline a title thread waits for goes
+//!   ahead of the queue ([`hurry`]): a graphics one no worker has taken is
+//!   made at once by a rush worker of its own (normal priority, under the
+//!   compiler guard, unlike larp's, which made it on the title's thread); a
+//!   compute one goes to the front of the asked-for queue. In one larp run
+//!   `PS_BakeDecorations` needed 11 ms of the driver but waited its 500 ms
+//!   behind 1,757 compute pipelines and was dropped.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -84,6 +104,12 @@ impl Pending {
                 SKIPPED_BAD.fetch_add(1, Ordering::Relaxed);
                 tracing::warn!(key = self.key, shaders = ?self.shaders, "not made: the driver's compiler crashed on it before");
                 None
+            } else if glass_prepass_left_out(&self.shaders, glass_prepass_skip()) {
+                // `MUD_AMD_GLASS_PREPASS_SKIP=1` (2026-12-06, the plan's H3):
+                // not handed to a compiler known to crash on it.
+                SKIPPED_BAD.fetch_add(1, Ordering::Relaxed);
+                tracing::info!(key = self.key, "not made: the glass pre-pass AMD's compiler crashes on (MUD_AMD_GLASS_PREPASS_SKIP)");
+                None
             } else {
                 let _building = crate::timeline::span("pipeline: build a host pipeline");
                 let began = Instant::now();
@@ -102,6 +128,11 @@ impl Pending {
 /// Pipelines not made for being on the list of those the driver's compiler
 /// crashes on.
 static SKIPPED_BAD: AtomicU64 = AtomicU64::new(0);
+
+/// [`SKIPPED_BAD`] so far, for the stats line (R2-V1, 2026-12-06).
+pub(super) fn left_out() -> u64 {
+    SKIPPED_BAD.load(Ordering::Relaxed)
+}
 
 /// The keys of the pipelines the driver's compiler crashed or hung on
 /// (`warm-bad.txt` beside the pipeline library). Recorded entries use
@@ -132,6 +163,30 @@ fn is_bad_key(key: &str) -> bool {
     bad_keys(|keys| keys.contains(key))
 }
 
+/// The breakable glass's alpha pre-pass pixel program, whose pipeline AMD's
+/// `amdxc64` compiler crashes on (RX 9060 XT and 9070 XT; larp's
+/// `pipeline\make.rs` `AMD_GLASS_PREPASS`, the same hash of the same program).
+const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
+
+/// `MUD_AMD_GLASS_PREPASS_SKIP=1` on an AMD card (off unless set; the master
+/// plan's H3, added 2026-12-06 as the twin of larp's
+/// `LARP_AMD_GLASS_PREPASS`, which larp does by default on AMD): the
+/// pipelines of [`AMD_GLASS_PREPASS`] are not made, so the compiler never
+/// sees them. Without it the guard ([`guard_start`]) catches the crash when
+/// it comes, lists the pipeline in `warm-bad.txt` and leaves it out from
+/// then on: one crash caught, a worker replaced. Either way its draws go
+/// without a host pipeline (counted with the dropped ones).
+fn glass_prepass_skip() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    *ASKED.get_or_init(|| std::env::var_os("MUD_AMD_GLASS_PREPASS_SKIP").is_some_and(|v| v == "1")) && crate::nv::amd()
+}
+
+/// Whether a pipeline of `shaders` is left out by [`glass_prepass_skip`]
+/// (`skip`).
+fn glass_prepass_left_out(shaders: &[Arc<Shader>], skip: bool) -> bool {
+    skip && shaders.iter().any(|s| s.hash == AMD_GLASS_PREPASS)
+}
+
 /// Whether the driver's compiler crashes are caught
 /// (`MUD_COMPILER_GUARD=0`: not).
 fn guard_on() -> bool {
@@ -148,9 +203,9 @@ static FAULT_RIP: [AtomicU64; MAX_SLOTS] = [const { AtomicU64::new(0) }; MAX_SLO
 static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
 /// The event the handler signals (a Win32 handle).
 static CRASH_EVENT: AtomicUsize = AtomicUsize::new(0);
-/// What each slot's worker is making, and whether it takes passes over the
-/// screen alone. Never locked by the handler.
-static ACTIVE_JOBS: Mutex<Vec<Option<(Arc<Pending>, bool)>>> = Mutex::new(Vec::new());
+/// What each slot's worker is making, and what kind of worker it is.
+/// Never locked by the handler.
+static ACTIVE_JOBS: Mutex<Vec<Option<(Arc<Pending>, Kind)>>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// This worker's slot (`usize::MAX`: none).
@@ -165,13 +220,13 @@ struct Compile {
 }
 
 impl Compile {
-    fn begin(slot: usize, p: &Arc<Pending>, screens_only: bool) -> Compile {
+    fn begin(slot: usize, p: &Arc<Pending>, kind: Kind) -> Compile {
         if slot < MAX_SLOTS && guard_on() {
             let mut jobs = ACTIVE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
             if jobs.len() < MAX_SLOTS {
                 jobs.resize(MAX_SLOTS, None);
             }
-            jobs[slot] = Some((p.clone(), screens_only));
+            jobs[slot] = Some((p.clone(), kind));
             COMPILING.set(true);
         }
         Compile { slot }
@@ -283,7 +338,7 @@ fn lost(slot: usize) {
         let mut jobs = ACTIVE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
         jobs.get_mut(slot).and_then(Option::take)
     };
-    let Some((p, screens_only)) = job else {
+    let Some((p, kind)) = job else {
         return;
     };
     tracing::error!(
@@ -320,7 +375,7 @@ fn lost(slot: usize) {
     if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
         drained();
     }
-    if !spawn_worker(screens_only) {
+    if !spawn_worker(kind) {
         tracing::warn!("no worker to take the place of the one the compiler crashed under");
     }
 }
@@ -402,7 +457,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         start(p, REQUESTED);
-        wait(p, crate::frame::current());
+        if no_drop() {
+            wait_for(p, crate::frame::current());
+        } else {
+            wait(p, crate::frame::current());
+        }
     }
     p.made.get()?.as_ref()
 }
@@ -416,10 +475,79 @@ pub(crate) fn now(p: &Arc<Pending>) -> bool {
 
 /// At the title's creation of a pipeline: starts it at once if an earlier
 /// run drew with it (during loading, so the world's first frames find it).
+/// The first one holds the title's input with `MUD_PRELOAD_ALL` ([`hold`]).
 pub(crate) fn early(p: &Arc<Pending>) {
+    if preload_all() {
+        static HELD: std::sync::Once = std::sync::Once::new();
+        HELD.call_once(hold);
+    }
     if !p.shaders.is_empty() && super::library::wanted_early(&p.key) {
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
         start(p, EARLY);
+    }
+}
+
+/// `MUD_PRELOAD_ALL=1` (off by default; from larp, `make.rs` `listed` and
+/// `holding_input`, cnf-amd 2026.12.05-amd-4.2, GPL-3.0-or-later): the
+/// title gets no input from its first creation of a pipeline until no
+/// pipeline has been queued or made for [`HOLD_EMPTY`]. Its menu shows and
+/// the world cannot be started while the pipelines earlier runs drew with
+/// are still being made (the start-up card says so, with what is left), so
+/// none is compiled at its first draw in play or its draw dropped. The
+/// workers' policy is the same (the slow quarter, the passes over the
+/// screen, `mudskipper warm`'s cache); held once, at most [`HOLD_MOST`]:
+/// the pipelines the title creates later are made beside it as before.
+pub(crate) fn preload_all() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_PRELOAD_ALL").is_some_and(|v| v == "1"))
+}
+
+/// Whether the title's input is held ([`preload_all`]).
+static HOLD: AtomicBool = AtomicBool::new(false);
+
+/// How long the queue stays empty before the hold ends: the title creates
+/// its menu's pipelines in bursts a moment apart.
+const HOLD_EMPTY: Duration = Duration::from_secs(3);
+/// The longest hold, whatever is still queued.
+const HOLD_MOST: Duration = Duration::from_secs(600);
+
+/// Whether the title gets no input yet ([`preload_all`]).
+pub fn holding_input() -> bool {
+    HOLD.load(Ordering::Relaxed)
+}
+
+/// Holds the title's input and starts the thread that ends the hold.
+fn hold() {
+    HOLD.store(true, Ordering::Relaxed);
+    let spawned = std::thread::Builder::new().name("mudskipper-preload-hold".into()).spawn(|| {
+        let began = Instant::now();
+        let mut empty_since: Option<Instant> = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            let empty = WAITING.load(Ordering::Relaxed) == 0;
+            let since = if empty { *empty_since.get_or_insert_with(Instant::now) } else {
+                empty_since = None;
+                Instant::now()
+            };
+            let done = empty && since.elapsed() >= HOLD_EMPTY;
+            if done || began.elapsed() >= HOLD_MOST {
+                HOLD.store(false, Ordering::Relaxed);
+                tracing::info!(
+                    seconds = began.elapsed().as_secs(),
+                    still_queued = WAITING.load(Ordering::Relaxed),
+                    early = super::library::EARLY.load(Ordering::Relaxed),
+                    "pipelines (MUD_PRELOAD_ALL): the title gets its input, the pipelines of earlier runs made"
+                );
+                return;
+            }
+        }
+    });
+    match spawned {
+        Ok(_) => tracing::info!("pipelines (MUD_PRELOAD_ALL): the title's input is held until the pipelines of earlier runs are made"),
+        Err(e) => {
+            tracing::warn!(error = %e, "pipelines (MUD_PRELOAD_ALL): no thread to end the hold; the title's input is not held");
+            HOLD.store(false, Ordering::Relaxed);
+        }
     }
 }
 
@@ -437,7 +565,7 @@ fn shared_budget() -> bool {
 }
 
 /// Waits for `p` while frame `frame` has budget left.
-fn wait(p: &Pending, frame: u64) {
+fn wait(p: &Arc<Pending>, frame: u64) {
     let screen = p.screen && screens_first();
     let budget = if screen { screen_budget() } else { wait_budget() };
     if budget.is_zero() {
@@ -461,6 +589,9 @@ fn wait(p: &Pending, frame: u64) {
     };
     if left.is_zero() {
         return;
+    }
+    if !screen && make_here() {
+        hurry(p);
     }
     let waiting = crate::timeline::span("pipeline: first use waits for a host pipeline");
     let started = Instant::now();
@@ -521,7 +652,7 @@ fn slow_limit() -> usize {
         if std::env::var_os("MUD_PIPELINE_SLOW").is_some_and(|v| v == "0") {
             usize::MAX
         } else {
-            (worker_count(None, std::thread::available_parallelism().map_or(2, |n| n.get())) / 4).max(1)
+            (worker_count(None, std::thread::available_parallelism().map_or(2, |n| n.get()), small_cpu()) / 4).max(1)
         }
     })
 }
@@ -536,6 +667,9 @@ struct Queue {
     slow: VecDeque<Arc<Pending>>,
     slow_now: usize,
     requested: VecDeque<Arc<Pending>>,
+    /// Claimed for a title thread that waits ([`hurry`]): only
+    /// [`Kind::Rush`] workers take them.
+    rush: VecDeque<Arc<Pending>>,
 }
 
 impl Queue {
@@ -546,6 +680,7 @@ impl Queue {
             slow: VecDeque::new(),
             slow_now: 0,
             requested: VecDeque::new(),
+            rush: VecDeque::new(),
         }
     }
 
@@ -573,16 +708,21 @@ impl Queue {
         Some(prev == NOT_QUEUED)
     }
 
-    fn pop(&mut self, screens_only: bool, slow_limit: usize) -> Option<Arc<Pending>> {
-        // An early entry can have been promoted and claimed already.
-        let unclaimed = |list: &mut VecDeque<Arc<Pending>>| {
-            std::iter::from_fn(|| list.pop_front()).find(|p| p.queue_state.load(Ordering::Relaxed) == EARLY)
+    fn pop(&mut self, kind: Kind, slow_limit: usize) -> Option<Arc<Pending>> {
+        if kind == Kind::Rush {
+            return self.rush.pop_front();
+        }
+        // An early entry can have been promoted and claimed already; an
+        // asked-for one claimed for a rush worker ([`hurry`]), or put
+        // further forward as well ([`bump`]) and taken there.
+        let unclaimed = |list: &mut VecDeque<Arc<Pending>>, state: u8| {
+            std::iter::from_fn(|| list.pop_front()).find(|p| p.queue_state.load(Ordering::Relaxed) == state)
         };
-        let mut p = self.screen.pop_front();
-        if p.is_none() && !screens_only {
-            p = self.requested.pop_front().or_else(|| unclaimed(&mut self.early));
+        let mut p = unclaimed(&mut self.screen, REQUESTED);
+        if p.is_none() && kind == Kind::Any {
+            p = unclaimed(&mut self.requested, REQUESTED).or_else(|| unclaimed(&mut self.early, EARLY));
             if p.is_none() && self.slow_now < slow_limit {
-                p = unclaimed(&mut self.slow);
+                p = unclaimed(&mut self.slow, EARLY);
                 if let Some(p) = &p {
                     p.was_slow.store(true, Ordering::Relaxed);
                     self.slow_now += 1;
@@ -624,10 +764,22 @@ fn start(p: &Arc<Pending>, priority: u8) {
 /// Workers that make passes over the screen alone, besides the others.
 const SCREEN_WORKERS: usize = 2;
 
-fn next(screens_only: bool) -> Arc<Pending> {
+/// What a worker takes: anything, passes over the screen alone, or the
+/// pipelines title threads wait for ([`hurry`]) alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Any,
+    Screens,
+    Rush,
+}
+
+/// Rush workers ([`hurry`]).
+const RUSH_WORKERS: usize = 4;
+
+fn next(kind: Kind) -> Arc<Pending> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        if let Some(p) = queue.pop(screens_only, slow_limit()) {
+        if let Some(p) = queue.pop(kind, slow_limit()) {
             return p;
         }
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -636,12 +788,43 @@ fn next(screens_only: bool) -> Arc<Pending> {
 
 /// How many workers make pipelines: `asked` (`MUD_PIPELINE_WORKERS`, 1 to
 /// 64), else two thirds of the logical processors, 2 to 16. They run below the
-/// title's own threads, and a cold cache queues hundreds at once.
-fn worker_count(asked: Option<usize>, processors: usize) -> usize {
+/// title's own threads, and a cold cache queues hundreds at once. `small`:
+/// the physical cores of a processor of fewer than eight with
+/// `MUD_SMALL_CPU=1` ([`small_cpu`]): then at most one worker a core (at
+/// least two), never more than without it.
+fn worker_count(asked: Option<usize>, processors: usize, small: Option<usize>) -> usize {
     match asked {
         Some(n) => n.clamp(1, 64),
-        None => (processors * 2 / 3).clamp(2, 16),
+        None => {
+            let usual = (processors * 2 / 3).clamp(2, 16);
+            small.map_or(usual, |cores| usual.min(cores.max(2)))
+        }
     }
+}
+
+/// `MUD_SMALL_CPU=1` (off unless set; the master plan's S3.4, "fewer
+/// pipeline and subrender workers on CPUs under 8 cores", added 2026-12-06
+/// with larp's twin `LARP_SMALL_CPU`): the physical cores of this processor
+/// if they are fewer than eight, for [`worker_count`]. On six cores and
+/// twelve threads the workers were eight, beside the title's fourteen
+/// threads, each worker busy for the whole of a compile; one a core keeps
+/// them off the second thread of the cores the title's threads run on. The
+/// recording threads need nothing here: `MUD_RECORD_THREADS=auto` adds
+/// none under twenty logical processors already. `None`: as before.
+fn small_cpu() -> Option<usize> {
+    static SMALL: OnceLock<Option<usize>> = OnceLock::new();
+    *SMALL.get_or_init(|| {
+        if !std::env::var_os("MUD_SMALL_CPU").is_some_and(|v| v == "1") {
+            return None;
+        }
+        let cores = crate::cores::cores_and_threads().map(|(cores, _)| cores).filter(|&cores| cores < 8);
+        tracing::info!(
+            cores,
+            "MUD_SMALL_CPU=1: {}",
+            if cores.is_some() { "at most one pipeline worker a core" } else { "eight cores or more (or not known); nothing changes" }
+        );
+        cores
+    })
 }
 
 /// Starts the workers ([`worker_count`]) on first use.
@@ -654,12 +837,21 @@ fn workers() -> bool {
                 .ok()
                 .and_then(|v| v.trim().parse().ok()),
             std::thread::available_parallelism().map_or(2, |n| n.get()),
+            small_cpu(),
         );
         tracing::info!(workers, "pipeline workers");
         let screens = if screens_first() { SCREEN_WORKERS } else { 0 };
+        let rush = if make_here() { RUSH_WORKERS } else { 0 };
         guard_start();
-        for i in 0..workers + screens {
-            if spawn_worker(i >= workers) {
+        for i in 0..workers + screens + rush {
+            let kind = if i < workers {
+                Kind::Any
+            } else if i < workers + screens {
+                Kind::Screens
+            } else {
+                Kind::Rush
+            };
+            if spawn_worker(kind) {
                 running = true;
             }
         }
@@ -667,31 +859,39 @@ fn workers() -> bool {
     })
 }
 
-/// Starts one worker: one for passes over the screen alone, or one of the
-/// others.
-fn spawn_worker(screens_only: bool) -> bool {
+/// Starts one worker of `kind`.
+fn spawn_worker(kind: Kind) -> bool {
     let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
     let spawned = std::thread::Builder::new()
-        .name(format!("mudskipper-pipelines-{slot}"))
+        .name(match kind {
+            Kind::Rush => format!("mudskipper-pipelines-rush-{slot}"),
+            _ => format!("mudskipper-pipelines-{slot}"),
+        })
         .spawn(move || {
             WORKER_SLOT.set(slot);
             // Below the title's own threads (loading, recording),
             // and the streaming one, which is below normal itself
-            // (`MUD_PIPELINE_LOWEST=0`: level with it, as before).
-            let lowest = !screens_only && std::env::var_os("MUD_PIPELINE_LOWEST").is_none_or(|v| v != "0");
-            // SAFETY: a plain call on our own thread.
-            unsafe {
-                use windows::Win32::System::Threading::*;
-                let priority = if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
-                let _ = SetThreadPriority(GetCurrentThread(), priority);
+            // (`MUD_PIPELINE_LOWEST=0`: level with it, as before). Rush
+            // workers stay at normal: a title thread waits for each.
+            let lowest = kind == Kind::Any && std::env::var_os("MUD_PIPELINE_LOWEST").is_none_or(|v| v != "0");
+            if kind != Kind::Rush {
+                // SAFETY: a plain call on our own thread.
+                unsafe {
+                    use windows::Win32::System::Threading::*;
+                    let priority = if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
+                    let _ = SetThreadPriority(GetCurrentThread(), priority);
+                }
             }
             loop {
-                let p = next(screens_only);
+                let p = next(kind);
                 {
                     // (If the compiler crashes in here this thread never
                     // returns: `lost` does what follows for it.)
-                    let _compile = Compile::begin(slot, &p, screens_only);
+                    let _compile = Compile::begin(slot, &p, kind);
                     p.make();
+                }
+                if kind == Kind::Rush {
+                    MADE_RUSHED.fetch_add(1, Ordering::Relaxed);
                 }
                 if p.was_slow.load(Ordering::Relaxed) {
                     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -737,8 +937,192 @@ fn drained() {
             "host pipelines all made"
         );
         tracing::info!("{}", super::library::paths_line());
+        if feeds() || make_here() {
+            let line = format!(
+                "PIPELINES all made: made by rush workers {}, waits without a budget {} (longest {} ms), \
+                 watchdog fed {} times",
+                MADE_RUSHED.load(Ordering::Relaxed),
+                WAITS_FOR.load(Ordering::Relaxed),
+                LONGEST_WAIT_MS.load(Ordering::Relaxed),
+                FEEDS.load(Ordering::Relaxed),
+            );
+            tracing::info!("{line}");
+            crate::overlay::recording_line(&line);
+        }
     }
     super::library::save(false);
+}
+
+/// `MUD_PIPELINE_MAKE_HERE=1`: pipelines title threads wait for go ahead
+/// of the queue ([`hurry`]).
+fn make_here() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("MUD_PIPELINE_MAKE_HERE").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!(RUSH_WORKERS, "pipelines a title thread waits for go ahead of the queue (MUD_PIPELINE_MAKE_HERE)");
+        }
+        on
+    })
+}
+
+/// Pipelines made by rush workers ([`hurry`]).
+static MADE_RUSHED: AtomicU64 = AtomicU64::new(0);
+
+/// Puts `p`, which a title thread is about to wait for, ahead of the
+/// queue: a graphics pipeline no worker has taken is claimed for the rush
+/// workers; a compute one (a driver can take many seconds over one, and
+/// would hold a rush worker that long) goes to the front of the asked-for
+/// queue.
+fn hurry(p: &Arc<Pending>) {
+    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    let state = p.queue_state.load(Ordering::Relaxed);
+    if state != EARLY && state != REQUESTED {
+        return;
+    }
+    if p.graphics.is_some() || no_drop() {
+        // The entries in the other lists are passed over from now on.
+        p.queue_state.store(MAKING, Ordering::Relaxed);
+        queue.rush.push_back(p.clone());
+    } else if state == REQUESTED {
+        // The entry further back is passed over once a worker has taken it.
+        queue.requested.push_front(p.clone());
+    }
+    AVAILABLE.notify_all();
+}
+
+/// `MUD_PIPELINE_NO_DROP=1`: draws and dispatches wait for every pipeline
+/// being made ([`wait_for`]), where the title's watchdog can be fed.
+/// Mudskipper(1) had it on unless `0`; off unless set since the 2026-12-06
+/// evening merge (plan rule 1: on by default only after an A/B on an AMD
+/// and an NVIDIA card).
+fn no_drop() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        if !asked("MUD_PIPELINE_NO_DROP") {
+            return false;
+        }
+        let known = HEARTBEAT.load(Ordering::Relaxed) != 0;
+        if known {
+            tracing::info!("draws and dispatches wait for every pipeline being made, however long (MUD_PIPELINE_NO_DROP)");
+        } else {
+            tracing::warn!("MUD_PIPELINE_NO_DROP: the title's watchdog is not known for this build; the frame's budget is kept");
+        }
+        known
+    })
+}
+
+/// Whether the watchdog is fed ([`feeder`]): `MUD_WATCHDOG_FEED=1`, or
+/// `MUD_PIPELINE_NO_DROP=1`, which needs it. (Off unless set since the
+/// 2026-12-06 evening merge, plan rule 1; Mudskipper(1) had both on.)
+fn feeds() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| ["MUD_WATCHDOG_FEED", "MUD_PIPELINE_NO_DROP"].iter().any(|name| asked(name)))
+}
+
+/// A switch set to `1` (or `on`). Was Mudskipper(1)'s `on_unless_zero`
+/// (on unless `0`) until the 2026-12-06 evening merge (plan rule 1).
+fn asked(name: &str) -> bool {
+    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    std::env::var(name).map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+}
+
+/// The title's watchdog heartbeat (0: not known for this build).
+static HEARTBEAT: AtomicUsize = AtomicUsize::new(0);
+/// Times the watchdog was fed ([`feeder`]).
+static FEEDS: AtomicU64 = AtomicU64::new(0);
+/// Title threads waiting in [`wait_for`] now; the waits there so far, and
+/// the longest.
+static IN_WAIT: AtomicU64 = AtomicU64::new(0);
+static WAITS_FOR: AtomicU64 = AtomicU64::new(0);
+static LONGEST_WAIT_MS: AtomicU64 = AtomicU64::new(0);
+
+/// The title's watchdog heartbeat is at `at`: an aligned 8-byte time in
+/// the title's data that three of its functions store as it advances. The
+/// watchdog thread looks at it once a second and ends the process when it
+/// has not changed for 30 looks in a row; only it reads the value, and
+/// only to see whether it changed (larp-loader `hooks.rs`).
+pub(crate) fn feed_watchdog_at(at: usize) {
+    // (`is_multiple_of`, as CI's clippy asks, 2026-12-06.)
+    if at == 0 || !at.is_multiple_of(8) {
+        return;
+    }
+    HEARTBEAT.store(at, Ordering::Relaxed);
+    if feeds() {
+        feeder();
+    }
+}
+
+/// Starts, once, the thread that feeds the title's watchdog twice a
+/// second while pipelines are queued or being made ([`WAITING`]) or a title
+/// thread waits for one ([`IN_WAIT`]). While the queue is not empty, and
+/// not only while a title thread waits: at its start the title maps its
+/// memory pool for hundreds of frames' worth of time without ending a
+/// frame, and that stretch grows with what the workers compile beside it
+/// (larp: 88 s with every pipeline compiled anew; three runs were ended by
+/// the watchdog in it).
+fn feeder() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let spawned = std::thread::Builder::new().name("mudskipper-watchdog-feed".into()).spawn(|| {
+            let mut said = false;
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let at = HEARTBEAT.load(Ordering::Relaxed);
+                if at != 0 && (WAITING.load(Ordering::Relaxed) != 0 || IN_WAIT.load(Ordering::Relaxed) != 0) {
+                    // SAFETY: the heartbeat of this build of the title
+                    // (`mudskipper_game::watchdog_heartbeat`, checked to lie
+                    // in the image), an aligned 8-byte value in its mapped
+                    // data; the title only stores times there and compares
+                    // them.
+                    unsafe { (*(at as *const AtomicU64)).fetch_add(1, Ordering::Relaxed) };
+                    FEEDS.fetch_add(1, Ordering::Relaxed);
+                    if !said {
+                        said = true;
+                        tracing::info!("title's watchdog: fed while pipelines are being made (MUD_WATCHDOG_FEED)");
+                    }
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "title's watchdog: no thread to feed it");
+        }
+    });
+}
+
+/// Waits for `p` until it is made, however long that takes
+/// (`MUD_PIPELINE_NO_DROP`); the watchdog is fed meanwhile ([`feeder`]).
+/// With `MUD_PIPELINE_MAKE_HERE` it goes ahead of the queue first.
+fn wait_for(p: &Arc<Pending>, frame: u64) {
+    let _ = frame;
+    if make_here() {
+        hurry(p);
+    }
+    IN_WAIT.fetch_add(1, Ordering::Relaxed);
+    let span = crate::timeline::span("pipeline: first use waits until a host pipeline is made");
+    let started = Instant::now();
+    let (lock, done) = &DONE;
+    let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut said = Duration::from_secs(60);
+    while p.made.get().is_none() {
+        held = done.wait_timeout(held, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
+        if started.elapsed() >= said {
+            said *= 2;
+            tracing::warn!(
+                s = started.elapsed().as_secs(),
+                being_made = waiting(),
+                shaders = ?p.shaders,
+                "pipeline: a draw or dispatch is still waiting for it (MUD_PIPELINE_NO_DROP)"
+            );
+        }
+    }
+    drop(held);
+    span.end();
+    IN_WAIT.fetch_sub(1, Ordering::Relaxed);
+    WAITS_FOR.fetch_add(1, Ordering::Relaxed);
+    LONGEST_WAIT_MS.fetch_max(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+    #[cfg(feature = "diagnostics")]
+    crate::copystat::add(crate::copystat::C::PipelineWaitUs, started.elapsed().as_micros() as u64);
 }
 
 #[cfg(test)]
@@ -747,11 +1131,18 @@ mod tests {
 
     #[test]
     fn worker_count_follows_the_processors_and_the_switch() {
-        assert_eq!(worker_count(None, 1), 2);
-        assert_eq!(worker_count(None, 24), 16);
-        assert_eq!(worker_count(None, 64), 16);
-        assert_eq!(worker_count(Some(0), 24), 1);
-        assert_eq!(worker_count(Some(20), 24), 20);
+        assert_eq!(worker_count(None, 1, None), 2);
+        assert_eq!(worker_count(None, 24, None), 16);
+        assert_eq!(worker_count(None, 64, None), 16);
+        assert_eq!(worker_count(Some(0), 24, None), 1);
+        assert_eq!(worker_count(Some(20), 24, None), 20);
+        // `MUD_SMALL_CPU=1` (2026-12-06): one a core under eight cores,
+        // never more than before, at least two; a number asked for stands.
+        assert_eq!(worker_count(None, 12, Some(6)), 6);
+        assert_eq!(worker_count(None, 8, Some(4)), 4);
+        assert_eq!(worker_count(None, 4, Some(4)), 2);
+        assert_eq!(worker_count(None, 2, Some(1)), 2);
+        assert_eq!(worker_count(Some(10), 12, Some(6)), 10);
     }
 
     /// A first use queues the pipeline and, within the budget, gets the
@@ -766,6 +1157,20 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(matches!(p.made.get(), Some(None)));
+    }
+
+    /// `MUD_AMD_GLASS_PREPASS_SKIP` (2026-12-06, the plan's H3): a pipeline
+    /// with the glass pre-pass among its programs, and only one, when asked.
+    #[test]
+    fn the_glass_pre_pass_is_left_out_only_when_asked() {
+        let mut glass = super::super::made("ps", b"glass", &blake3::hash(b"glass"));
+        glass.hash = AMD_GLASS_PREPASS.to_owned();
+        let other = Arc::new(super::super::made("vs", b"other", &blake3::hash(b"other")));
+        let glass = Arc::new(glass);
+        assert!(glass_prepass_left_out(&[other.clone(), glass.clone()], true));
+        assert!(!glass_prepass_left_out(&[other.clone(), glass], false));
+        assert!(!glass_prepass_left_out(&[other], true));
+        assert!(!glass_prepass_left_out(&[], true));
     }
 
     /// A pipeline the compiler crashed on is not made again: no compile.
@@ -807,11 +1212,11 @@ mod tests {
         assert_eq!(queue.push(&promoted, REQUESTED), Some(false));
         assert_eq!(queue.push(&promoted, REQUESTED), None);
 
-        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &requested));
-        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &promoted));
+        assert!(Arc::ptr_eq(&queue.pop(Kind::Any, 1).unwrap(), &requested));
+        assert!(Arc::ptr_eq(&queue.pop(Kind::Any, 1).unwrap(), &promoted));
         assert_eq!(queue.push(&promoted, REQUESTED), None);
-        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &earlier));
-        assert!(queue.pop(false, 1).is_none());
+        assert!(Arc::ptr_eq(&queue.pop(Kind::Any, 1).unwrap(), &earlier));
+        assert!(queue.pop(Kind::Any, 1).is_none());
     }
 
     #[test]
@@ -825,16 +1230,16 @@ mod tests {
         assert_eq!(queue.push_as(&quick, EARLY, false), Some(true));
         // The quick one first, then one long one at a time; one a draw asks
         // for waits for nobody.
-        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &quick));
-        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &long));
-        assert!(queue.pop(false, 1).is_none());
+        assert!(Arc::ptr_eq(&queue.pop(Kind::Any, 1).unwrap(), &quick));
+        assert!(Arc::ptr_eq(&queue.pop(Kind::Any, 1).unwrap(), &long));
+        assert!(queue.pop(Kind::Any, 1).is_none());
         assert_eq!(queue.push_as(&asked, REQUESTED, true), Some(false));
-        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &asked));
+        assert!(Arc::ptr_eq(&queue.pop(Kind::Any, 1).unwrap(), &asked));
         assert!(!asked.was_slow.load(Ordering::Relaxed));
-        assert!(queue.pop(false, 1).is_none());
+        assert!(queue.pop(Kind::Any, 1).is_none());
         queue.slow_now -= 1;
-        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &longer));
-        assert!(queue.pop(false, 1).is_none());
+        assert!(Arc::ptr_eq(&queue.pop(Kind::Any, 1).unwrap(), &longer));
+        assert!(queue.pop(Kind::Any, 1).is_none());
     }
 
     /// Passes over the screen go before all others, and workers of their own
@@ -850,8 +1255,41 @@ mod tests {
         let mut queue = Queue::new();
         assert_eq!(queue.push(&world, REQUESTED), Some(true));
         assert_eq!(queue.push(&screen, REQUESTED), Some(true));
-        assert!(Arc::ptr_eq(&queue.pop(true, 1).unwrap(), &screen));
-        assert!(queue.pop(true, 1).is_none());
-        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &world));
+        assert!(Arc::ptr_eq(&queue.pop(Kind::Screens, 1).unwrap(), &screen));
+        assert!(queue.pop(Kind::Screens, 1).is_none());
+        assert!(Arc::ptr_eq(&queue.pop(Kind::Any, 1).unwrap(), &world));
+    }
+
+    /// One claimed for the rush workers is taken by them alone, and passed
+    /// over where it was queued before.
+    #[test]
+    fn a_claimed_pipeline_is_taken_by_rush_workers_alone() {
+        let new = || Arc::new(Pending::new(Vec::new(), None));
+        let (first, claimed) = (new(), new());
+        let mut queue = Queue::new();
+        assert_eq!(queue.push(&first, REQUESTED), Some(true));
+        assert_eq!(queue.push(&claimed, REQUESTED), Some(true));
+        // As `hurry` does under the lock.
+        claimed.queue_state.store(MAKING, Ordering::Relaxed);
+        queue.rush.push_back(claimed.clone());
+        assert!(Arc::ptr_eq(&queue.pop(Kind::Rush, 1).unwrap(), &claimed));
+        assert!(queue.pop(Kind::Rush, 1).is_none());
+        assert!(Arc::ptr_eq(&queue.pop(Kind::Any, 1).unwrap(), &first));
+        assert!(queue.pop(Kind::Any, 1).is_none());
+    }
+
+    /// One put at the front is made once: its entry further back is passed
+    /// over.
+    #[test]
+    fn a_pipeline_put_at_the_front_is_taken_once() {
+        let new = || Arc::new(Pending::new(Vec::new(), None));
+        let (first, later) = (new(), new());
+        let mut queue = Queue::new();
+        assert_eq!(queue.push(&first, REQUESTED), Some(true));
+        assert_eq!(queue.push(&later, REQUESTED), Some(true));
+        queue.requested.push_front(later.clone());
+        assert!(Arc::ptr_eq(&queue.pop(Kind::Any, 1).unwrap(), &later));
+        assert!(Arc::ptr_eq(&queue.pop(Kind::Any, 1).unwrap(), &first));
+        assert!(queue.pop(Kind::Any, 1).is_none());
     }
 }

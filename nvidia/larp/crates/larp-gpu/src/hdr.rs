@@ -1,11 +1,13 @@
-//! HDR10 presentation (`LARP_HDR=1`): queries the host display's HDR luminance
+//! HDR10 presentation, on by default where the Windows display is in HDR
+//! mode (`LARP_HDR=0` or the menu's `hdr = off` turns it off, for the next
+//! start): queries the host display's HDR luminance
 //! via `IDXGIOutput6::GetDesc1` for `XDisplayTryEnableHdrMode` and configures
 //! the swap chain color space (`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`).
 //!
 //! Ported from Darner (`host/hdr.rs`, GPL-3.0-or-later).
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
@@ -18,13 +20,31 @@ use windows::core::Interface;
 
 static HDR_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Whether HDR10 output was opted in via `LARP_HDR=1`.
+/// The menu's choice (`hdr` in `settings.ini`): 0 not given, 1 off, 2 on.
+static ASKED: AtomicU8 = AtomicU8::new(0);
+
+/// The menu's choice for this start (`larp_hle::settings`), before the
+/// title asks for HDR mode.
+pub fn ask(on: bool) {
+    ASKED.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+}
+
+/// Whether HDR10 is wanted where the display has it: `LARP_HDR` (or
+/// `DARNER_HDR`) `0`/`1` if set, else the menu's choice, else on.
 pub fn hdr_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("LARP_HDR").is_some_and(|v| v == "1")
-            || std::env::var_os("DARNER_HDR").is_some_and(|v| v == "1")
-    })
+    let var = |name| std::env::var(name).ok().map(|v| v.trim() != "0");
+    var("LARP_HDR").or_else(|| var("DARNER_HDR")).unwrap_or_else(|| ASKED.load(Ordering::Relaxed) != 1)
+}
+
+/// The menu's line for the option.
+pub fn status() -> String {
+    if hdr_active() {
+        "HDR10 is shown.".to_owned()
+    } else if !hdr_enabled() {
+        "Off: SDR.".to_owned()
+    } else {
+        "SDR now (the display is not in HDR mode, or the game started without it).".to_owned()
+    }
 }
 
 /// Whether the swap chain is currently presenting in HDR10 (PQ / BT.2020).
@@ -57,7 +77,7 @@ fn output_desc() -> Option<DXGI_OUTPUT_DESC1> {
 }
 
 /// Host display HDR luminance `[min, max, max_full_frame]` in nits when
-/// `LARP_HDR=1` and the Windows display is in HDR mode.
+/// HDR10 is wanted ([`hdr_enabled`]) and the Windows display is in HDR mode.
 pub fn display_info() -> Option<[f32; 3]> {
     static INFO: OnceLock<Option<[f32; 3]>> = OnceLock::new();
     *INFO.get_or_init(|| {
@@ -76,7 +96,7 @@ pub fn display_info() -> Option<[f32; 3]> {
             "HDR display output queried via DXGI"
         );
         if d.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 {
-            tracing::warn!(
+            tracing::info!(
                 color_space = d.ColorSpace.0,
                 "HDR: Windows display is not in HDR mode; falling back to SDR"
             );
@@ -110,7 +130,7 @@ pub fn display_info() -> Option<[f32; 3]> {
     })
 }
 
-/// Configures the swap chain color space for HDR10 when `LARP_HDR=1` is active
+/// Configures the swap chain color space for HDR10 when it is wanted
 /// and the back buffer is 10-bit (`DXGI_FORMAT_R10G10B10A2_UNORM`).
 pub(crate) fn apply_swap_chain(swap_chain: &IDXGISwapChain3, format: DXGI_FORMAT) {
     let want_hdr = display_info().is_some() && format == DXGI_FORMAT_R10G10B10A2_UNORM;

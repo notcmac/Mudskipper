@@ -903,12 +903,22 @@ pub(crate) fn report() {
         }
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Costs {
+        frames,
+        queues: [queues[0].0, queues[1].0],
+        heaviest: all
+            .iter()
+            .filter(|(_, _, _, name)| !name.starts_with(BETWEEN))
+            .take(COSTS_SHOWN)
+            .map(|(ms, n, _, name)| (name.clone(), *ms, *n))
+            .collect(),
+    });
     let heaviest: Vec<String> =
         all.iter().take(40).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
     let mut last_stage: Vec<(String, f64)> = last_stage.into_iter().collect();
     last_stage.sort_by(|a, b| b.1.total_cmp(&a.1));
     let draws: Vec<String> = last_stage.iter().take(30).map(|(name, ms)| format!("{name} {ms:.3}")).collect();
-    tracing::info!(
+    crate::overlay::record::logged("COSTS", format!(
         "the card's time by what ran (LARP_CARD_TIMES), per frame over {frames:.0} frames: graphics queue {:.2} ms in {} kinds, compute \
          queue {:.2} ms in {} kinds, {:.1} marks not taken (list full); the heaviest as ms a frame (stretches a \
          frame, the longest stretch in ms): {}; the draws of all pipelines by their last stage's program (the pixel \
@@ -921,17 +931,40 @@ pub(crate) fn report() {
         heaviest.join("; "),
         last_stage.len(),
         draws.join("; ")
-    );
+    ));
     crate::framewaits::report(frames);
     crate::tablefill::report(frames);
     crate::descriptor::stage::ways::report(frames);
     if !stood.is_empty() {
-        tracing::info!(
+        crate::overlay::record::logged("STOOD", format!(
             "the time submissions stood sent and not begun (LARP_CARD_TIMES), per frame over {frames:.0} frames, by the \
              waits put on their queue ahead of them: {}",
             stood.join("; ")
-        );
+        ));
     }
+}
+
+/// The kinds of work the performance page shows ([`last_costs`]).
+const COSTS_SHOWN: usize = 12;
+
+/// The last report's sums, for the settings menu's performance page
+/// (`crate::overlay::perfpage`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Costs {
+    /// The frames the report was over.
+    pub(crate) frames: f64,
+    /// Each host queue's time a frame, ms (graphics, compute).
+    pub(crate) queues: [f64; 2],
+    /// The heaviest kinds of work (the time between lists left out): name,
+    /// ms a frame, stretches a frame.
+    pub(crate) heaviest: Vec<(String, f64, f64)>,
+}
+
+static LAST: Mutex<Option<Costs>> = Mutex::new(None);
+
+/// The last report's sums, if the sums are on and one was made.
+pub(crate) fn last_costs() -> Option<Costs> {
+    LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// What the name of a graphics pipeline's work starts with ([`pipeline`];

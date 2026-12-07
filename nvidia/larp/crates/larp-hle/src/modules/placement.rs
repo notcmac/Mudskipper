@@ -50,6 +50,25 @@
 //!   traces.) A host that cannot give each console processor
 //!   a core of its own gets no placement.
 //! - `free`: nothing is bound and no mask is passed on.
+//!
+//! `LARP_CACHE_CORES=0` (2026-12-06, the twin of Mudskipper's
+//! `MUD_CACHE_CORES`): in `fast`, the better cores are every core of the
+//! fastest class, the largest cache not looked at ([`cache_cores`]).
+//!
+//! `LARP_TITLE_SLOW_CORES=2` (off unless set; from Mudskipper's
+//! `MUD_TITLE_SLOW_CORES=2`, plan-hardware-unlocks step 4.8), whatever
+//! `LARP_CORES` says: on a processor with two kinds of cores (Intel's
+//! hybrid ones), a thread the title places on fewer than all fourteen
+//! console processors (its job workers, the threads of 8 to 12, audio) runs
+//! on the slow cores instead, the console's processor `k` standing as the
+//! `k`-th slow processor ([`slow_mask`]); its main, render and submission
+//! threads (placed on all fourteen) stay where the mode puts them. A slow
+//! core of such a processor is about as fast as a console core; in
+//! Mudskipper on an i9-14900KF this took 15 to 22-33 frames a second.
+//! Nothing changes on an AMD processor or where all cores are of one kind,
+//! unless `LARP_AMD_HYBRID_CORES=1` (off unless set) and the AMD processor
+//! has two kinds of cores (the Zen 4c/5c cores of Ryzen 7040/8040 and Ryzen
+//! AI 300 laptop parts): then as on Intel's ([`slow_cores_allowed`]).
 #![allow(non_snake_case)]
 // Title code calls this through its import table, passing pointers the real
 // API would trust.
@@ -182,19 +201,54 @@ fn better() -> Option<u64> {
     /// mask at 40 and their group at 48.
     const ENTRY: usize = 56;
     let cores = classed_cores().ok()?;
-    let fastest = cores.iter().map(|core| core.0).max()?;
-    let fast = cores.iter().filter(|core| core.0 == fastest).fold(0, |all, core| all | core.1);
-    // (size, the processors under it) of each third-level cache over them.
+    // (size, the processors under it) of each third-level cache.
     let caches: Vec<(u64, u64)> = described(CACHE)
         .unwrap_or_default()
         .iter()
         .filter(|entry| entry.len() >= ENTRY && entry[8] == 3 && word(entry, 48, 2) == 0)
         .map(|entry| (word(entry, 12, 4), word(entry, 40, 8)))
-        .filter(|cache| cache.1 & fast != 0)
         .collect();
+    better_of(&cores, &caches, cache_cores())
+}
+
+/// [`better`] of `cores` (each one's class and processors) and `caches`
+/// (each third-level cache's size and processors): with `by_cache`, those of
+/// the fastest class under the largest cache, else all of that class.
+///
+/// Split out of [`better`] on 2026-12-06 (the master plan's S3.4 and S5,
+/// `CACHE_CORES`) so that [`cache_cores`] can be tested; with `by_cache`
+/// it is what [`better`] did before.
+fn better_of(cores: &[(u8, u64)], caches: &[(u64, u64)], by_cache: bool) -> Option<u64> {
+    let fastest = cores.iter().map(|core| core.0).max()?;
+    let fast = cores.iter().filter(|core| core.0 == fastest).fold(0, |all, core| all | core.1);
+    if !by_cache {
+        return Some(fast);
+    }
+    let caches: Vec<&(u64, u64)> = caches.iter().filter(|cache| cache.1 & fast != 0).collect();
     let largest = caches.iter().map(|cache| cache.0).max();
     let under = caches.iter().filter(|cache| Some(cache.0) == largest).fold(0, |all, cache| all | cache.1);
     Some(if under & fast != 0 { under & fast } else { fast })
+}
+
+/// Whether the cores under the largest third-level cache count as the better
+/// ones ([`better`]) where all cores are of one class (`LARP_CACHE_CORES=0`:
+/// not; on otherwise, as larp always did).
+///
+/// Added 2026-12-06 as the twin of Mudskipper's `MUD_CACHE_CORES` (the master
+/// plan's S3.4 and S5): the same name after the prefix, the same default (on)
+/// and the same `0` to turn it off, so the A/B of the stacked-cache placement
+/// on a Ryzen X3D part with two core complexes (7900X3D, 7950X3D, 9900X3D,
+/// 9950X3D) can be run on both engines by one switch name. Nothing changes
+/// unless it is set to `0`.
+fn cache_cores() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("LARP_CACHE_CORES").is_none_or(|v| v != "0");
+        if !on {
+            tracing::info!("thread placement: LARP_CACHE_CORES=0; the largest cache does not choose the better cores");
+        }
+        on
+    })
 }
 
 /// What `LARP_CORES` asks for (the module's text).
@@ -463,6 +517,105 @@ fn said(mask: u64, host: Option<u64>, done: bool) {
     }
 }
 
+/// Whether the title's named threads go to the slow cores
+/// (`LARP_TITLE_SLOW_CORES=2`, the module's text): not on an AMD
+/// processor unless [`slow_cores_allowed`]. Read once.
+fn title_slow() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var("LARP_TITLE_SLOW_CORES").is_ok_and(|v| v.trim() == "2");
+        if asked && amd_processor() {
+            let switch = std::env::var("LARP_AMD_HYBRID_CORES").ok();
+            let classes: Vec<u8> = match switch {
+                Some(_) => classed_cores().map_or_else(|_| Vec::new(), |cores| cores.iter().map(|core| core.0).collect()),
+                None => Vec::new(),
+            };
+            if !slow_cores_allowed(true, &classes, switch.as_deref()) {
+                tracing::info!(
+                    "thread placement: the title's threads stay off the slow cores on an AMD processor (LARP_TITLE_SLOW_CORES                      not used; LARP_AMD_HYBRID_CORES=1 lets one with two kinds of cores use them)"
+                );
+                return false;
+            }
+            tracing::info!("thread placement: an AMD processor with two kinds of cores, as an Intel one (LARP_AMD_HYBRID_CORES=1)");
+        }
+        if asked {
+            tracing::info!(
+                slow = listed(slow_processors().iter().fold(0, |m, &p| m | 1 << p)),
+                "thread placement: the title's threads placed on fewer than all of the console's processors run on the \
+                 slow cores (LARP_TITLE_SLOW_CORES=2){}",
+                if slow_processors().is_empty() { "; none here, all cores of one kind" } else { "" }
+            );
+        }
+        asked
+    })
+}
+
+/// Whether the title's threads may go to the slow cores of a processor
+/// (`amd`: AMD's) whose cores report the efficiency classes `classes`,
+/// `switch` being `LARP_AMD_HYBRID_CORES` (`None`: not set): always on any
+/// other maker's; on AMD's only with the switch at `1` and two or more
+/// classes among `classes`.
+fn slow_cores_allowed(amd: bool, classes: &[u8], switch: Option<&str>) -> bool {
+    if !amd {
+        return true;
+    }
+    let on = switch.is_some_and(|v| v.trim() == "1");
+    on && classes.first().is_some_and(|&first| classes.iter().any(|&c| c != first))
+}
+
+/// Whether the processor is AMD's (CPUID's vendor string).
+fn amd_processor() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[allow(unused_unsafe)]
+        // SAFETY: leaf 0 is on every x86-64 processor.
+        let id = unsafe { std::arch::x86_64::__cpuid(0) };
+        let vendor: Vec<u8> = [id.ebx, id.edx, id.ecx].iter().flat_map(|r| r.to_le_bytes()).collect();
+        vendor == b"AuthenticAMD"
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
+/// The processors of the cores below the fastest class (`cores`: each
+/// core's class and processors) within `allowed`, in order; none where all
+/// are of one class.
+fn slow_of(cores: &[(u8, u64)], allowed: u64) -> Vec<u32> {
+    let Some(fastest) = cores.iter().map(|core| core.0).max() else { return Vec::new() };
+    let slow = cores.iter().filter(|core| core.0 < fastest).fold(0, |all, core| all | core.1) & allowed;
+    (0..64).filter(|p| slow >> p & 1 == 1).collect()
+}
+
+/// [`slow_of`] this host, within the process's processors; read once.
+fn slow_processors() -> &'static [u32] {
+    static SLOW: OnceLock<Vec<u32>> = OnceLock::new();
+    SLOW.get_or_init(|| {
+        let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
+        let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
+        let (mut allowed, mut system) = (0usize, 0usize);
+        if get(process, &mut allowed, &mut system) == 0 {
+            return Vec::new();
+        }
+        classed_cores().map_or_else(|_| Vec::new(), |cores| slow_of(&cores, allowed as u64))
+    })
+}
+
+/// The host processors a thread the title places on console processors
+/// `named` of `group` runs on with `LARP_TITLE_SLOW_CORES=2`: the console's
+/// `k`-th as the `k`-th of `slow` (round again past the last), where it
+/// named fewer than all of them; `None` (the mode's placement) for all of
+/// them, no processor, a mask that is not of console processors, another
+/// group, or no slow processors.
+fn slow_mask(named: u64, group: u16, slow: &[u32]) -> Option<u64> {
+    if group != 0 || slow.is_empty() || named == 0 || named >> CONSOLE_PROCESSORS != 0 {
+        return None;
+    }
+    if named.count_ones() as usize >= CONSOLE_PROCESSORS {
+        return None;
+    }
+    Some((0..CONSOLE_PROCESSORS).filter(|&k| named >> k & 1 == 1).fold(0, |mask, k| mask | 1 << slow[k % slow.len()]))
+}
+
 /// The title's placement of a thread: not passed on, or translated from the
 /// console's processors to the host's, by the mode (the module's text).
 pub extern "system" fn SetThreadGroupAffinity(
@@ -476,6 +629,15 @@ pub extern "system" fn SetThreadGroupAffinity(
     }
     // SAFETY: the title passes a `GROUP_AFFINITY`.
     let asked = unsafe { affinity.read_unaligned() };
+    // On the slow cores (`LARP_TITLE_SLOW_CORES=2`, the module's text).
+    if title_slow()
+        && let Some(mask) = slow_mask(asked.mask as u64, asked.group, slow_processors())
+    {
+        let host = GroupAffinity { mask: mask as usize, ..asked };
+        let done = set(thread, &host, previous);
+        said(asked.mask as u64, Some(mask), done != 0);
+        return done;
+    }
     let placed = if mode() == Mode::Title { placed(asked.mask as u64) } else { Placed::Dropped };
     match placed {
         Placed::AsItIs => set(thread, affinity, previous),
@@ -509,5 +671,90 @@ pub(crate) fn module() -> HleModule {
             "api-ms-win-core-processthreads-*",
         ],
         exports: vec![hle_export!(SetThreadGroupAffinity), hle_export!(SetThreadAffinityMask), hle_export!(CreateThread)],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_threads_go_to_the_slow_cores_of_a_hybrid_processor() {
+        // An i9-14900K: eight fast cores of two threads (processors 0 to
+        // 15, class 1), sixteen slow ones of one (16 to 31, class 0).
+        let cores: Vec<(u8, u64)> =
+            (0..8).map(|c| (1, 0b11 << (2 * c))).chain((16..32).map(|p| (0, 1u64 << p))).collect();
+        let slow = slow_of(&cores, u64::from(u32::MAX));
+        assert_eq!(slow, (16..32).collect::<Vec<u32>>());
+        // Only within the process's processors.
+        assert_eq!(slow_of(&cores, 0xffff_ffff & !(1 << 16)), (17..32).collect::<Vec<u32>>());
+        // All of one class (a Ryzen, a plain Intel): none, nothing moves.
+        let ryzen: Vec<(u8, u64)> = (0..8).map(|c| (0, 0b11 << (2 * c))).collect();
+        assert!(slow_of(&ryzen, u64::MAX).is_empty());
+        assert!(slow_of(&[], u64::MAX).is_empty());
+        assert_eq!(slow_mask(0xff, 0, &[]), None);
+        // The console's processor k is the k-th slow one; sets stay apart.
+        assert_eq!(slow_mask(0xff, 0, &slow), Some(0xff << 16));
+        assert_eq!(slow_mask(0x1f00, 0, &slow), Some(0x1f00 << 16));
+        assert_eq!(slow_mask(0x2000, 0, &slow), Some(1 << 29));
+        // Fewer slow processors than the console's: round again.
+        assert_eq!(slow_mask(0b10_0001, 0, &[20, 21, 22, 23]), Some(1 << 20 | 1 << 21));
+        // All fourteen (main, render, submission): the mode's placement.
+        assert_eq!(slow_mask(0x3fff, 0, &slow), None);
+        // No processor, more than the console's, another group: as before.
+        assert_eq!(slow_mask(0, 0, &slow), None);
+        assert_eq!(slow_mask(0x1_0000, 0, &slow), None);
+        assert_eq!(slow_mask(0xff, 1, &slow), None);
+    }
+
+    /// `LARP_CACHE_CORES` (2026-12-06, the twin of `MUD_CACHE_CORES`): on, the
+    /// stacked cache's complex; `0`, every core of the fastest class.
+    #[test]
+    fn the_largest_cache_chooses_the_better_cores_unless_told_not_to() {
+        const MB: u64 = 1 << 20;
+        // A 9950X3D: sixteen cores of one class, two threads each; the first
+        // complex (processors 0 to 15) under 96 MB, the second under 32 MB.
+        let cores: Vec<(u8, u64)> = (0..16).map(|c| (0, 0b11 << (2 * c))).collect();
+        let caches = [(96 * MB, 0xffff), (32 * MB, 0xffff_0000)];
+        assert_eq!(better_of(&cores, &caches, true), Some(0xffff));
+        assert_eq!(better_of(&cores, &caches, false), Some(0xffff_ffff));
+        // The stacked cache on the second complex: that one.
+        let flipped = [(32 * MB, 0xffff), (96 * MB, 0xffff_0000)];
+        assert_eq!(better_of(&cores, &flipped, true), Some(0xffff_0000));
+        // Caches alike (9950X) or not known: every core, either way.
+        let even = [(32 * MB, 0xffff), (32 * MB, 0xffff_0000)];
+        for by_cache in [true, false] {
+            assert_eq!(better_of(&cores, &even, by_cache), Some(0xffff_ffff));
+            assert_eq!(better_of(&cores, &[], by_cache), Some(0xffff_ffff));
+        }
+        // Two kinds of cores: the class decides, either way.
+        let hybrid: Vec<(u8, u64)> = (0..8).map(|c| (1, 0b11 << (2 * c))).chain((16..32).map(|p| (0, 1u64 << p))).collect();
+        assert_eq!(better_of(&hybrid, &[(36 * MB, 0xffff_ffff)], true), Some(0xffff));
+        assert_eq!(better_of(&hybrid, &[], false), Some(0xffff));
+        assert_eq!(better_of(&[], &caches, true), None);
+    }
+
+    #[test]
+    fn an_amd_hybrid_uses_its_slow_cores_only_when_asked() {
+        // Ryzen AI 9 HX 370: four Zen 5 cores (class 1), eight Zen 5c (class 0).
+        let strix: Vec<u8> = [1u8; 4].into_iter().chain([0u8; 8]).collect();
+        // Ryzen 5 7545U (Phoenix 2): two Zen 4, four Zen 4c.
+        let phoenix2: Vec<u8> = [1u8; 2].into_iter().chain([0u8; 4]).collect();
+        let desktop = [0u8; 16];
+        for hybrid in [&strix[..], &phoenix2[..]] {
+            assert!(slow_cores_allowed(true, hybrid, Some("1")));
+            assert!(slow_cores_allowed(true, hybrid, Some(" 1")));
+            for off in [None, Some("0"), Some(""), Some("on"), Some("2")] {
+                assert!(!slow_cores_allowed(true, hybrid, off), "{off:?}");
+            }
+        }
+        // One class, or none known: nothing changes, switch or not; any
+        // other maker as before.
+        for switch in [None, Some("1")] {
+            assert!(!slow_cores_allowed(true, &desktop, switch));
+            assert!(!slow_cores_allowed(true, &[], switch));
+            assert!(slow_cores_allowed(false, &strix, switch));
+            assert!(slow_cores_allowed(false, &desktop, switch));
+        }
     }
 }

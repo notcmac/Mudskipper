@@ -93,11 +93,18 @@
 //!   It binds nothing.
 
 mod bitcode;
+/// Replaced code for single programs ([`by_hash::replace_code`]).
+pub(crate) mod by_hash;
 mod container;
+mod counted;
 #[cfg(all(test, windows))]
 mod cube_array_tests;
 #[cfg(all(test, windows))]
 mod cube_lod_tests;
+/// The same program gives the same DXIL bytes every time (2026-12-06, the
+/// master plan's S2.4: the driver's cache keys on those bytes). Tests only.
+#[cfg(test)]
+mod determinism_tests;
 #[cfg(all(test, windows))]
 mod diff_tests;
 #[cfg(test)]
@@ -112,6 +119,10 @@ mod isa_tests;
 mod gs_tests;
 #[cfg(all(windows, any(test, feature = "host")))]
 pub mod host;
+mod heap_first;
+pub mod lift;
+#[cfg(test)]
+mod lift_tests;
 mod lower;
 mod own_bits;
 #[cfg(all(test, windows))]
@@ -119,6 +130,8 @@ mod permlane_tests;
 mod rect;
 mod sampler;
 mod shader;
+/// The ray-query lifting's table and substitution ([`lift`]).
+pub(crate) mod sites;
 mod threading;
 #[cfg(windows)]
 pub mod validator;
@@ -146,6 +159,7 @@ pub use lower::{
     MESH_COUNTS_FORM, host_settings, legacy_mul_key, lds_front_on, exact_changes_key, mesh_counts_plans_key, mesh_lds_whole, mesh_quad_ops_on, legacy_ranges_key, legacy_ranges_on, legacy_proofs_key, legacy_proofs_on, mesh_real_counts, mesh_real_counts_on, set_host_max_wave, set_host_rdna,
     set_thread_max_wave,
 };
+pub use heap_first::{heap_first_lane, key as heap_first_lane_key, set_host_no_byte_views};
 pub use rect::rect_list_gs;
 pub use shader::{
     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
@@ -406,6 +420,32 @@ fn parse_set(value: Option<&str>, unset: u32, all: u32) -> u32 {
             None => v.parse().ok(),
         });
     parsed.map_or(unset, |n| n & all)
+}
+
+/// Whether lane guards are lowered from their form in the opposite variable
+/// order (`crate::structure::Reordered`: a nested guard is its parent's and
+/// one instruction; `MUD_REORDERED_GUARDS=1`, off by default). The same
+/// guards in the same lanes, smaller code. Engine exchange §3.4 T3. Part of
+/// the translation: the shader cache keys on it.
+pub fn reordered_guards() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_REORDERED_GUARDS").is_some_and(|v| v == "1"))
+}
+
+pub use by_hash::{mesh_record_fix, mesh_record_patched};
+
+/// Whether loops that count to a literal (`counted`) are lowered without
+/// the iteration limit (`MUD_COUNTED_LOOPS=1`, as `counted.rs` says). Exact:
+/// such a loop ends after the passes its code states, and the limit only cut
+/// it short (larp: three pixel programs taking 1,024 samples a pixel left
+/// after 128). Engine exchange §3.4 T2. Part of the translation: the shader
+/// cache keys on it. Mudskipper(1) had it on unless `0`; off unless set
+/// since the 2026-12-06 evening merge: a translator change waits for the
+/// user's yes and the translator parity check (plan rule 1, S0.2).
+pub fn counted_loops() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    *ON.get_or_init(|| std::env::var_os("MUD_COUNTED_LOOPS").is_none_or(|v| v != "0"))
 }
 
 /// Everything a translation depends on besides the container: the
@@ -1642,7 +1682,9 @@ mod tests {
         assert_eq!(parse_shader_opt(Some("0")), 0);
         assert_eq!(parse_shader_opt(Some(" 1 ")), 1);
         assert_eq!(parse_shader_opt(Some("0x1")), 1);
-        assert_eq!(parse_shader_opt(Some("127")), all);
+        assert_eq!(parse_shader_opt(Some("127")), 127, "the wide loads without the fixed reads");
+        assert_eq!(parse_shader_opt(Some("191")), usual | super::bitcode::opt::FIXED);
+        assert_eq!(parse_shader_opt(Some("255")), all);
         assert_eq!(parse_shader_opt(Some("0xffffffff")), all);
         assert_eq!(parse_shader_opt(Some("on")), usual);
     }

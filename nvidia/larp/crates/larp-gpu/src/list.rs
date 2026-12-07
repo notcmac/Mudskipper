@@ -287,6 +287,15 @@ const IDLE_MOST: (usize, u64) = (1024, 256 << 20);
 /// recording. At most [`IDLE_MOST`]'s count of them.
 static SPARE_STATES: std::sync::Mutex<Vec<crate::draw::State>> = std::sync::Mutex::new(Vec::new());
 
+/// Lets go of every host list and draw state kept idle (the commit valve,
+/// `crate::commit`): each is made again at its next need.
+pub(crate) fn let_go_idle_lists() {
+    let lists = std::mem::take(&mut *IDLE.lock().unwrap_or_else(|e| e.into_inner()));
+    drop(lists);
+    let states = std::mem::take(&mut *SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner()));
+    drop(states);
+}
+
 /// A cleared draw state ([`SPARE_STATES`]), or a new one.
 fn spare_state() -> crate::draw::State {
     SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_default()

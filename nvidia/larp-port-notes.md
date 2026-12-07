@@ -250,3 +250,23 @@ copied to `apps/larp/assets/mudskipper.ico`). The game's window gets that icon w
   three title DLLs, with a message saying what to pick. A game exe beside the launcher no longer replaces a whole
   game chosen elsewhere when it is a lone copy itself.
 - Copy to share: `Desktop\share-with-lads\mudskipper.exe` + `README.txt`.
+
+## 2026-12-06 evening: Mudskipper(1) merged in (branch r4/integrate)
+
+The friend's tree (`plan data\Mudskipper(1).zip`, newest files 18:04) changed larp's side too; where only it had
+touched a file since the first commit its version was taken:
+
+- **Panels**: `larp-gpu/src/overlay/glass.rs` (the GDI-painted panels above) is gone. Larp's own text panels are
+  drawn in Mudskipper's menu palette instead (`overlay.rs`), with new `perfpage`, `pictures` and `script`
+  modules.
+- **F1 menu**: translated (`locales/*.json`) and the menu style is a choice again: New (default) or Classic,
+  `M` switches (`settings/menu.rs` `classic`). The 02:00 change above had taken the switch out.
+- **Launcher**: `MUD_ENGINE=larp|mudskipper` picks the engine on any card (off by default); larp on a card that is
+  not NVIDIA RTX gets FSR and Reflex off; the launcher's cap now reaches larp as larp's own word `uncapped` (`none`
+  above was not one larp takes); sharpening, the game-graphics preset, the window and HDR are handed to larp's menu
+  files; `LARP_SMALL_CARD=1` on cards of 10 GB or less, only with `MUD_LARP_SMALL_CARD=1` since the 2026-12-06
+  evening merge (Mudskipper(1) had it on unless `0`; plan rule 1, `docs/intake/mudskipper-zip.md`). Larp's own new
+  `LARP_COMMIT_VALVE`, `LARP_COMPILER_GUARD`, `LARP_SKIP_EMPTY_LISTS` and `LARP_DSP_STEREO` are off unless `=1`,
+  `LARP_CARD_BUFFERS` is fixed unless `scaled`, and `LARP_DSTORAGE_WAKE` wakes every worker unless `one`.
+- Kept from this side: the routing (every card but AMD's plays larp), DLSS as a Series S, the ray tracing levels,
+  the preload marks by larp's hash and the blobs, larp packed into `mudskipper.exe`.

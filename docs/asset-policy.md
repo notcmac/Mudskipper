@@ -70,6 +70,11 @@ user's dump), `test_titles`, and `cache_dir` for everything derived
 4. Tests that need real files take their paths from environment variables
    and skip when unset. They assert on properties, never on snapshots.
 
+The embedded LARP source tree at `nvidia/larp/` is a separately maintained
+project marked by `.larp-root`; this policy deliberately does not audit files
+below that boundary. Keep that tree within its own project rules. This does
+not permit game-derived files in Mudskipper's tree.
+
 ## If something slips through
 
 A follow-up commit is not enough. Rewrite history

@@ -181,12 +181,24 @@ pub fn run(
     }
     larp_loader::report_crashes();
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
+    // A dump of every thread beside it when the frames stop, before the
+    // title's own watchdog (LARP_HANG_DUMP, LARP_DUMP; from Mudskipper).
+    larp_loader::write_dumps_to(temp.with_file_name("dumps"));
+    larp_loader::watch_for_hangs(larp_hle::frames_begun);
     larp_hle::modules::kernel::report_host_aborts();
     larp_hle::runtime::use_console_timers();
     // Every thread's stack when the title stops for good (the stall observer).
     larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
     #[cfg(feature = "diagnostics")]
     diagnostics();
+    // A ceiling on the working set (LARP_WORKING_SET_MB, off without it),
+    // before the title touches its memory: past it Windows trims the game's
+    // own pages, not the desktop's (16 GB PCs; the master plan's S3.4, from
+    // SmokinDoinkV1, 2026-12-06; the twin of MUD_WORKING_SET_MB).
+    #[cfg(windows)]
+    if execute {
+        larp_loader::working_set::apply_asked();
+    }
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
     crate::subrender::recording_threads(&hash, image.base());
     bvh_builder(&image, &hash)?;
@@ -225,6 +237,23 @@ pub fn run(
     // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::vehicle::install(&hash, image.base()) };
+    // Mudskipper's patches of the title's code (engine exchange §4.1-4.3), each off
+    // without its switch: a bigger constant ring (LARP_TITLE_RING_PAGES), the cache-flush
+    // list in the call around it (LARP_TITLE_SUBMIT_MERGE), the streaming batch ring and
+    // job caps (LARP_TITLE_STREAM_RING, LARP_TITLE_TEX_JOB_CAPS). After every hook of
+    // larp's: each compares the bytes first and leaves code a hook changed alone.
+    {
+        let size = image.info().size_of_image as usize;
+        // A 2 GB texture level pool on a card of 10 GB or less with
+        // LARP_SMALL_CARD=1, where LARP_TITLE_TEX_POOL_MB is unset.
+        larp_loader::title_patches::stream_limits::pool_when_unset(larp_hle::smallcard::texture_pool_mb());
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe {
+            larp_loader::title_patches::constant_ring::apply_asked(image.base(), size);
+            larp_loader::title_patches::submit_merge::apply_asked(image.base(), size);
+            larp_loader::title_patches::stream_limits::apply_asked(image.base(), size);
+        }
+    }
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
@@ -631,7 +660,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 8] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 12] = [
         // The F1 menu's ray tracing row (`larp_gpu::rt`, `LARP_RT=off`).
         ("ray_tracing", "LARP_RT", |v| (v == "0").then_some("off")),
         ("prompts", "LARP_PROMPTS", |v| match v {
@@ -651,6 +680,26 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         ("advisor", "LARP_NO_ADVISOR", |v| (v == "0").then_some("1")),
         ("stretch", "LARP_STRETCH", |v| (v == "1").then_some("1")),
         ("display_mode", "LARP_DISPLAY_MODE", |v| (v == "borderless").then_some("borderless")),
+        // Mudskipper's rows (2026-12-07, plan UI-7).
+        ("hdr_paper_white", "LARP_HDR_PAPER_WHITE", |v| match v {
+            "100" => Some("100"),
+            "160" => Some("160"),
+            "200" => Some("200"),
+            "250" => Some("250"),
+            "300" => Some("300"),
+            "400" => Some("400"),
+            _ => None,
+        }),
+        ("pipeline_wait", "LARP_PIPELINE_WAIT_MS", |v| match v {
+            "0" => Some("0"),
+            "100" => Some("100"),
+            "250" => Some("250"),
+            "500" => Some("500"),
+            "1000" => Some("1000"),
+            _ => None,
+        }),
+        ("rec_pictures", "LARP_REC_PICTURES", |v| (v == "1").then_some("1")),
+        ("fps_counter", "LARP_FPS_COUNTER", |v| (v == "1").then_some("1")),
     ];
     for (key, var, to) in vars {
         if std::env::var_os(var).is_some() {

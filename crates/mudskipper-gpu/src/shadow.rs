@@ -113,6 +113,17 @@ pub(crate) struct Shadow {
     /// title, and what shaders write is not snapshotted, compared, fetched
     /// or put back (as for a copy in place).
     gpu_only: bool,
+    /// What it holds of final ranges (`crate::finals`, `MUD_FINALS`).
+    held: crate::finals::Held,
+    /// A buffer the GPU has alone (`crate::wcheap`, `MUD_FINALS`): `gpu_only`
+    /// is set, and its title bytes go up whole when the title asked for that
+    /// more often than this copy sent them ([`Shadow::taken_due`]).
+    taken: Option<Arc<crate::wcheap::Taken>>,
+    /// Of `taken`: the sends made.
+    taken_sent: AtomicU64,
+    /// A readback object's copy (`crate::readbacks`, `MUD_READBACK_EVENTS`):
+    /// what shaders write is copied back behind the submission.
+    readback: Option<Arc<crate::readbacks::Readback>>,
     /// R2 early-copy vs active-flight coordination:
     /// - `0`: idle (no active flight or lane submission holds it, and no early
     ///   prep worker is copying into it).
@@ -265,6 +276,27 @@ fn card_min_bytes(local_vram_budget: Option<u64>, min_kib_override: Option<u64>,
     at_most_kib.filter(|&kib| kib > 0).map_or(least, |kib| least.min(kib << 10))
 }
 
+/// `MUD_CARD_BUFFERS_MID_KB` (plan-hardware-unlocks step 3.2; off unless set
+/// above 0): `(the budget the limits are chosen by, the least size of a card
+/// copy in bytes)` for a `local_vram_budget` and whether the card is a full
+/// one (`card_full`: 20 GB or more, `crate::fit`). On a budget between
+/// 12 and 20 GiB (16 GB cards) the least size is `mid_kib` KiB instead of
+/// 4 MiB; a 20 GB card, whose budget (about 18.5 GiB) never reaches 20 GiB,
+/// is taken as one of 20 GiB, as a 24 GB card is. Off, or on any other
+/// card: the budget as it is and no least size of its own.
+fn mid_card(local_vram_budget: Option<u64>, card_full: bool, mid_kib: Option<u64>) -> (Option<u64>, Option<u64>) {
+    const TWELVE_GIB_MB: u64 = 12 * 1024;
+    let Some(kib) = mid_kib.filter(|&kib| kib > 0) else {
+        return (local_vram_budget, None);
+    };
+    match local_vram_budget {
+        Some(budget) if budget >> 20 >= TWENTY_GIB_MB => (local_vram_budget, None),
+        Some(_) if card_full => (Some(TWENTY_GIB_MB << 20), None),
+        Some(budget) if budget >> 20 > TWELVE_GIB_MB => (local_vram_budget, Some(kib << 10)),
+        _ => (local_vram_budget, None),
+    }
+}
+
 /// Resolve `(min_bytes, max_bytes)` from the adapter's local VRAM budget and
 /// optional explicit MiB overrides from `MUD_CARD_BUFFERS_MIN_MB` /
 /// `MUD_CARD_BUFFERS_MB`.
@@ -291,12 +323,17 @@ fn card_limits() -> (u64, u64) {
     static LIMITS: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
     *LIMITS.get_or_init(|| {
         let env_mb = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok());
-        let vram_budget = crate::host::host().and_then(|h| h.video_memory()).map(|[budget, ..]| budget);
-        let (mut min_bytes, max_bytes) = resolve_card_limits(
-            vram_budget,
-            env_mb("MUD_CARD_BUFFERS_MIN_MB"),
-            env_mb("MUD_CARD_BUFFERS_MB"),
-        );
+        let given_budget = crate::host::host().and_then(|h| h.video_memory()).map(|[budget, ..]| budget);
+        let mid_kib = env_mb("MUD_CARD_BUFFERS_MID_KB").filter(|&kib| kib > 0);
+        let (vram_budget, mid_least) =
+            mid_card(given_budget, mid_kib.is_some() && crate::fit::card_is_full(), mid_kib);
+        let min_mb = env_mb("MUD_CARD_BUFFERS_MIN_MB");
+        let (mut min_bytes, max_bytes) = resolve_card_limits(vram_budget, min_mb, env_mb("MUD_CARD_BUFFERS_MB"));
+        if min_mb.is_none()
+            && let Some(least) = mid_least
+        {
+            min_bytes = least;
+        }
         // `MUD_CARD_BUFFERS_MIN_KB` (after fxceless c36971b2) says the
         // least size in KiB, so that it can go under 1 MiB: 64 is every title
         // buffer. Copies under 1 MiB are nearly all there are and few bytes;
@@ -314,7 +351,8 @@ fn card_limits() -> (u64, u64) {
             min_bytes = 0;
         }
         tracing::info!(
-            vram_budget_mb = vram_budget.map(|b| b >> 20),
+            vram_budget_mb = given_budget.map(|b| b >> 20),
+            tiered_as_mb = vram_budget.map(|b| b >> 20),
             card_buffers_min_kb = min_bytes >> 10,
             card_buffers_max_mb = max_bytes >> 20,
             "card buffer limits"
@@ -4055,6 +4093,11 @@ impl Shadow {
         shadow.window = window;
         shadow.place = Some((placed.heap, placed.bias));
         shadow.place_tells = tells;
+        // (The card reads and writes the title's memory itself: nothing goes
+        // up for a buffer the GPU has alone either.)
+        shadow.taken = None;
+        shadow.readback = None;
+        shadow.gpu_only = crate::watch::gpu_only(start as usize, (start + len) as usize);
         shadow
     }
 
@@ -4071,13 +4114,18 @@ impl Shadow {
         // Memory only the GPU uses (`crate::watch::gpu_only`): the title has
         // nothing to bring up; only kept alive with the list, as the step
         // would have kept it.
-        if self.gpu_only || crate::watch::gpu_only(address as usize, (address + len) as usize) {
+        if (self.gpu_only || crate::watch::gpu_only(address as usize, (address + len) as usize)) && self.taken_due() == 0 {
             if list.first_use(1 << 62 | Arc::as_ptr(self) as usize) {
                 list.keep(&self.buffer);
             }
             return;
         }
         list.defer_refresh(self, address as usize, len as usize);
+    }
+
+    /// The readback object it is the copy of (`crate::readbacks`).
+    pub(crate) fn readback(&self) -> Option<&Arc<crate::readbacks::Readback>> {
+        self.readback.as_ref()
     }
 
     /// Whether the copy is of title memory only the GPU uses
@@ -4094,6 +4142,14 @@ impl Shadow {
 
     fn new(buffer: ID3D12Resource, data: *mut u8, gpu: u64, start: u64, len: u64) -> Shadow {
         let pages = (start + len).div_ceil(PAGE as u64) - start / PAGE as u64;
+        // A buffer the GPU has alone (`crate::wcheap`, `MUD_FINALS`), whole.
+        let taken = if crate::finals::on() || crate::readbacks::on() {
+            crate::wcheap::taken_exact(start as usize, (start + len) as usize)
+        } else {
+            None
+        };
+        // (Readback objects are taken: `crate::readbacks`.)
+        let readback = taken.as_ref().and_then(|_| crate::readbacks::of(start as usize, len as usize));
         LIVE[0].fetch_add(1, Ordering::Relaxed);
         LIVE[1].fetch_add(len, Ordering::Relaxed);
         Shadow {
@@ -4127,9 +4183,33 @@ impl Shadow {
             mapped: false,
             place: None,
             place_tells: false,
-            gpu_only: crate::watch::gpu_only(start as usize, (start + len) as usize),
+            gpu_only: crate::watch::gpu_only(start as usize, (start + len) as usize) || taken.is_some(),
+            held: Default::default(),
+            taken,
+            taken_sent: AtomicU64::new(0),
+            readback,
             early_state: std::sync::atomic::AtomicI32::new(0),
         }
+    }
+
+    /// Of a buffer the GPU has alone (`crate::wcheap`): the sends the title
+    /// asked for since this copy last sent its bytes, 0 if none (or not
+    /// such a buffer).
+    fn taken_due(&self) -> u64 {
+        self.taken.as_ref().map_or(0, |t| t.sends.load(Ordering::Acquire).saturating_sub(self.taken_sent.load(Ordering::Acquire)))
+    }
+
+    /// Of a buffer the GPU has alone with a send due ([`Shadow::taken_due`]):
+    /// its whole title bytes go up into the copy. The bytes copied.
+    fn taken_send(&self) -> usize {
+        let Some(taken) = self.taken.as_ref() else { return 0 };
+        let asked = taken.sends.load(Ordering::Acquire);
+        if self.taken_sent.swap(asked, Ordering::AcqRel) >= asked {
+            return 0;
+        }
+        let (start, end) = (self.start as usize, (self.start + self.len) as usize);
+        self.copy(start, end);
+        end - start
     }
 
     /// Non-blocking attempt by an R2 early-prep worker to acquire exclusive
@@ -4227,6 +4307,10 @@ impl Shadow {
         // flights hold readers of it off, and it is noted written at landing
         // ([`in_place_written`]); nothing is snapshotted or compared.
         if self.gpu_only || (self.place.is_some() && !self.place_tells) {
+            // A readback object's: copied back behind the submission.
+            if self.readback.is_some() {
+                list.readback_written(self, address as usize, len.min(self.left(address)) as usize);
+            }
             return;
         }
         self.written.store(true, Ordering::Relaxed);
@@ -4925,6 +5009,12 @@ impl Shadow {
     /// since it was last copied (all of it if the memory is not
     /// write-watched). Returns the bytes copied.
     pub(crate) fn update(&self, address: usize, len: usize) -> usize {
+        // A buffer the GPU has alone (`crate::wcheap`): its title bytes go up
+        // whole where the title's write lock closed on it (or it was made
+        // with initial data), and nothing else ever does.
+        if self.place.is_none() && self.taken_due() > 0 {
+            return self.taken_send();
+        }
         // In place: the card reads title memory itself. Only the GPU's
         // memory: the title wrote nothing there.
         if self.place.is_some() || self.gpu_only || crate::watch::gpu_only(address, address + len) {
@@ -4977,6 +5067,41 @@ impl Shadow {
             .copied()
             .filter(|&(a, e)| a < to && e > from)
             .collect();
+        // Final ranges there (`crate::finals`, `MUD_FINALS`): taken once per
+        // generation, never asked about; the rest of each gap between
+        // ranges shaders are writing as below.
+        if crate::finals::touches(from, to) {
+            let mut gaps = Vec::new();
+            busy.sort_unstable();
+            let mut at = from;
+            for &(a, e) in &busy {
+                if a > at {
+                    gaps.push((at, a));
+                }
+                at = at.max(e);
+            }
+            if at < to {
+                gaps.push((at, to));
+            }
+            let mut any = false;
+            let mut bytes = 0;
+            let mut plain = Vec::new();
+            for (a, b) in gaps {
+                match crate::finals::refresh(&self.held, a, b, |x, y| {
+                    self.copy(x, y);
+                }) {
+                    Some((rest, copied)) => {
+                        any = true;
+                        bytes += copied;
+                        plain.extend(rest);
+                    }
+                    None => plain.push((a, b)),
+                }
+            }
+            if any {
+                return bytes + plain.into_iter().map(|(a, b)| self.update_free(a, b)).sum::<usize>();
+            }
+        }
         if !busy.is_empty() {
             // Around ranges shaders are writing: the gaps, each as below
             // (in the world most submissions have such ranges; copying the
@@ -5001,12 +5126,20 @@ impl Shadow {
     /// nothing, and knows it without asking anything
     /// (`crate::watch::nothing_new`). `false` if it would have to ask.
     pub(crate) fn nothing_new(&self, address: usize, len: usize) -> bool {
+        if self.place.is_none() && self.taken_due() > 0 {
+            return false;
+        }
         if self.place.is_some() || self.gpu_only || crate::watch::gpu_only(address, address + len) {
             return true;
         }
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (address.max(start), (address + len).min(end));
         if from >= to {
+            return true;
+        }
+        // All of it final ranges held at their generations (`crate::finals`):
+        // nothing there is new, nothing asked.
+        if self.held.holds_all(from, to) {
             return true;
         }
         // Ranges wholly covered by an in-flight shader write are skipped by
@@ -6583,6 +6716,29 @@ fn translating_held_left() -> bool {
     crate::list::thin::translating()
 }
 
+/// The buffer the GPU had alone at `[start, end)` (`crate::wcheap`) is not
+/// its any longer: the copies made of it while it was are taken out of the
+/// map (lists that hold them keep them), so the next ask makes a copy as
+/// for any buffer.
+pub(crate) fn let_go_taken(start: u64, end: u64) {
+    let mut gone: Vec<Arc<Shadow>> = Vec::new();
+    {
+        let mut map = buffers();
+        for (key, entry) in map.range_mut((start, 0)..(end, 0)) {
+            if entry.shadow.as_ref().is_some_and(|s| s.taken.is_some()) {
+                changed(key.0, entry.end);
+                gone.extend(entry.shadow.take());
+            }
+        }
+    }
+    if !gone.is_empty() {
+        let_go_held_everywhere();
+    }
+    for shadow in gone {
+        crate::host::retire(shadow);
+    }
+}
+
 /// Copies every translating thread holds go at its next lookup (memory is
 /// short, or title memory in place is let go).
 pub(crate) fn let_go_held_everywhere() {
@@ -6609,6 +6765,13 @@ fn buffers_read() -> std::sync::RwLockReadGuard<'static, BTreeMap<(u64, usize), 
 
 /// A title buffer exists at `start` (`len` bytes).
 pub(crate) fn register(resource: usize, start: u64, len: u64) {
+    // Inside a creation of the title's, a buffer the GPU writes may be the
+    // GPU's alone from now on (`crate::wcheap`, `MUD_FINALS`, and readback
+    // objects with `MUD_READBACK_EVENTS`): told before any copy of it can be
+    // made.
+    if crate::finals::on() || crate::readbacks::on() {
+        crate::wcheap::registering(start as usize, len as usize);
+    }
     let mut map = buffers();
     changed(start, start + len);
     map.insert(
@@ -7547,7 +7710,7 @@ pub(crate) fn exact_line(frames: f64) {
 #[cfg(test)]
 mod window_tests {
     use super::{
-        WINDOW, card_min_bytes, cover, default_card_limits_mb, grid, holder, longest_tail, resolve_card_limits,
+        WINDOW, card_min_bytes, cover, default_card_limits_mb, grid, holder, longest_tail, mid_card, resolve_card_limits,
         tail_of, trimmed, window_of, window_victims,
     };
 
@@ -7621,6 +7784,27 @@ mod window_tests {
         assert_eq!(resolve_card_limits(Some(12 * GIB), Some(0), Some(1024)), (MIB, 1024 * MIB));
         assert_eq!(resolve_card_limits(None, Some(u64::MAX), Some(u64::MAX)), (u64::MAX, u64::MAX));
         assert_eq!(resolve_card_limits(None, None, None), (16 * MIB, 512 * MIB));
+    }
+
+    /// `MUD_CARD_BUFFERS_MID_KB`: a 16 GB card's least size is its KiB, a
+    /// 20 GB card (budget about 18.5 GiB) is tiered as 20 GiB, a 24 GB card
+    /// and a 12 GB card are as before; unset or 0, every card as before.
+    #[test]
+    fn the_mid_kib_switch_changes_16_and_20_gb_cards_only() {
+        const GIB: u64 = 1 << 30;
+        let (b12, b16, b20, b24) = (11 * GIB, 14 * GIB, (37 * GIB) / 2, (43 * GIB) / 2);
+        for (budget, full) in [(b12, false), (b16, false), (b20, true), (b24, true)] {
+            assert_eq!(mid_card(Some(budget), full, None), (Some(budget), None));
+            assert_eq!(mid_card(Some(budget), full, Some(0)), (Some(budget), None));
+        }
+        assert_eq!(mid_card(Some(b16), false, Some(1024)), (Some(b16), Some(1 << 20)));
+        assert_eq!(mid_card(Some(b16), false, Some(256)), (Some(b16), Some(256 << 10)));
+        let (tiered, least) = mid_card(Some(b20), true, Some(1024));
+        assert_eq!((default_card_limits_mb(tiered), least), ((1, 8192), None));
+        assert_eq!(card_min_bytes(tiered, None, None, 1 << 20), 64 << 10);
+        assert_eq!(mid_card(Some(b24), true, Some(1024)), (Some(b24), None));
+        assert_eq!(mid_card(Some(b12), false, Some(1024)), (Some(b12), None));
+        assert_eq!(mid_card(None, false, Some(1024)), (None, None));
     }
 
     /// An ask that may take any window takes the longest that holds all of

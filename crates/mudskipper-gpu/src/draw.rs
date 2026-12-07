@@ -473,6 +473,24 @@ pub(crate) fn clamps_so_far() -> [u64; BATCH_ENDS + 5] {
     CLAMPS_SO_FAR.each_ref().map(|c| c.load(Ordering::Relaxed))
 }
 
+/// Whether [`State::heap_buffers`] keeps its answer for a list
+/// (`MUD_FAST_HEAP_TABLES=1`; off unless set since the 2026-12-06 evening
+/// merge, plan rule 1: on by default only after an A/B on an AMD and an
+/// NVIDIA card, and Mudskipper(1) had it on with none on record).
+fn fast_heap_tables() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+        let on = std::env::var_os("MUD_FAST_HEAP_TABLES").is_none_or(|v| v != "0");
+        if on {
+            tracing::info!("the heap's buffer table kept per list (MUD_FAST_HEAP_TABLES)");
+        }
+        on
+    })
+}
+
+// (2026-12-06 evening merge: this doc comment was under `fast_heap_tables`,
+// which Mudskipper(1) had put between it and its function.)
 /// Whether a clamp pass leaves out its full wait when the batch before
 /// ended only because its table was full or had no room for a copy, and
 /// nothing stored to a buffer or copied to one since the last pass, whose
@@ -554,6 +572,9 @@ pub(crate) struct State {
     heaps: [usize; 2],
     graphics: Vec<Root>,
     compute: Vec<Root>,
+    /// The engine's size of each root view (graphics, compute) by slot, 0
+    /// for none (`crate::rootsize`, `MUD_ROOT_SIZES`).
+    root_sizes: [Vec<u64>; 2],
     vertex: [VertexView; 32],
     index: IndexView,
     /// Bound render target and depth resources, for their host states.
@@ -653,7 +674,11 @@ pub(crate) struct State {
     /// Root views [`root_view`] brought up to date in this list: title
     /// address, whether a shader resource view, when, the host address and
     /// the bytes.
-    root_views: Vec<(u64, bool, MemoStamp, u64, u64)>,
+    /// (Last, the engine's size it was brought up to date for, 0 for none.)
+    root_views: Vec<(u64, bool, MemoStamp, u64, u64, u64)>,
+    /// [`State::heap_buffers`]' last answer (`MUD_FAST_HEAP_TABLES`): the
+    /// host list, the heaps, the list's epoch, the address (0: none).
+    heap_table: (usize, [usize; 2], u64, u64),
     /// What the host list holds in each root parameter of our root
     /// signatures, graphics and compute ([`HostArgs`]).
     host_args: [HostArgs; 2],
@@ -1678,7 +1703,9 @@ type TargetKey = (usize, (usize, [u32; 7]));
 /// triangles. `MUD_ROOT_VIEW_MB` sets a limit again.)
 /// With the host address, the bytes brought up to date in the buffer's
 /// copy, or 0 for a copy in upload memory.
-fn root_view(list: &HostList, address: u64, srv: bool) -> Option<(u64, u64)> {
+/// A shader resource view bound with the engine's `size` (not 0) is
+/// brought up to date for that many bytes (`crate::rootsize`).
+fn root_view(list: &HostList, address: u64, srv: bool, size: u64) -> Option<(u64, u64)> {
     static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let limit = *LIMIT.get_or_init(|| {
         std::env::var("MUD_ROOT_VIEW_MB")
@@ -1687,9 +1714,8 @@ fn root_view(list: &HostList, address: u64, srv: bool) -> Option<(u64, u64)> {
             .map_or(u64::MAX, |mb| mb << 20)
     });
     let shadow = crate::shadow::find(address, 1)?;
-    let len = shadow
-        .left(address)
-        .min(if srv { limit } else { 1 << 16 });
+    let left = shadow.left(address);
+    let len = if srv { crate::rootsize::span(size, left).min(limit) } else { left.min(1 << 16) };
     let gpu = shadow.gpu(address);
     if srv || gpu % 256 == 0 {
         shadow.refresh(list, address, len);
@@ -1992,7 +2018,22 @@ impl State {
     }
 
     pub(crate) fn set_view(&mut self, compute: bool, slot: u32, address: u64) {
+        let size = crate::rootsize::bound(compute, address);
+        let sizes = &mut self.root_sizes[usize::from(compute)];
+        let at = slot as usize;
+        if size != 0 || at < sizes.len() {
+            if sizes.len() <= at {
+                sizes.resize(at + 1, 0);
+            }
+            sizes[at] = size;
+        }
         set(self.roots(compute), slot, Root::View(address));
+    }
+
+    /// The engine's size of the root view in `slot` (`crate::rootsize`), 0
+    /// for none.
+    fn root_size(&self, compute: bool, slot: u8) -> u64 {
+        self.root_sizes[usize::from(compute)].get(usize::from(slot)).copied().unwrap_or(0)
     }
 
     pub(crate) fn set_constants(&mut self, compute: bool, slot: u32, values: &[u32], offset: u32) {
@@ -2312,6 +2353,12 @@ impl State {
                 _ => 0,
             };
         }
+        // Host ray tracing's (`crate::rt::contract`): a replacement does not
+        // read them. (Phase 6 binds the structure view's root SRV from the
+        // place the dword names, `crate::rt::contract::StagePlan`.)
+        if crate::rt::contract::is_ours(kind) {
+            return 0;
+        }
         if kind != USER_VIEW_ADDRESS && kind != USER_VIEW_ADDRESS + 1 {
             once!(kind, "a shader reads a host value this build does not know");
             return 0;
@@ -2565,8 +2612,10 @@ impl State {
             once!(mesh, "a draw or mesh dispatch with another kind of pipeline");
             return false;
         }
-        // NVIDIA only (`MUD_NV_LEAVE_OUT`, `crate::nv::leave_out`).
-        if crate::nv::leave_out::left_out(p) {
+        // NVIDIA only (`MUD_NV_LEAVE_OUT`, `crate::nv::leave_out`); and a
+        // program walking structures with no replacement, skipped and
+        // counted (`crate::rt::bind::skipped`).
+        if crate::nv::leave_out::left_out(p) || crate::rt::bind::skipped(p) {
             return false;
         }
         if p.rects && self.topology != RECTANGLES {
@@ -2896,6 +2945,8 @@ impl State {
                 }
             }
             parts.mark(Part::UserData);
+            // (Host ray tracing's own root views, `stage.rt`, are not in
+            // these lists: they are bound after them.)
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
                 for &(slot, param) in views {
                     if srv && slot == mudskipper_shader::emit::SLOT_MEMORY {
@@ -2923,7 +2974,7 @@ impl State {
                     else {
                         once!(slot, "a shader reads a root view the title did not set");
                         // A table left unset is undefined: a null view.
-                        if tabled && !self.root_srv_table(list, None, param, compute, false) {
+                        if tabled && !self.root_srv_table(list, (None, 0), param, compute, false) {
                             return false;
                         }
                         continue;
@@ -2934,13 +2985,14 @@ impl State {
                             u.slot == slot
                                 && u.root == RootType::Other(mudskipper_shader::emit::USER_VIEW_BIAS)
                         });
+                    let size = if srv { self.root_size(compute, slot) } else { 0 };
                     if tabled {
-                        if !self.root_srv_table(list, Some(address), param, compute, biased) {
+                        if !self.root_srv_table(list, (Some(address), size), param, compute, biased) {
                             return false;
                         }
                         continue;
                     }
-                    let Some(mut gpu) = self.root_view_ready(list, address, srv) else {
+                    let Some(mut gpu) = self.root_view_ready(list, address, srv, size) else {
                         continue;
                     };
                     if biased {
@@ -2975,6 +3027,27 @@ impl State {
                 };
                 if !self.root_uav(list, address, param, compute, writes) {
                     return false;
+                }
+            }
+            // Host ray tracing (`MUD_RT_HOST=1`): a replaced stage's own root
+            // views, the structures its views name and what it reads beside
+            // them (`crate::rt::bind::stage`); the draw is skipped and counted
+            // where they cannot be given. (No plan with it off.)
+            if let Some(plan) = stage.rt.as_ref().filter(|plan| plan.replaced) {
+                let heap = self
+                    .heaps
+                    .iter()
+                    .filter(|&&h| h != 0)
+                    .map(|&h| crate::descriptor::heap(h as This))
+                    .find(|h| !h.samplers())
+                    .and_then(|h| h.host());
+                let view = |slot: u8, dword: u32| self.view_address(compute, slot, dword);
+                let Some(views) = crate::rt::bind::stage(list, plan, &stage.shader.hash, heap, &view) else {
+                    return false;
+                };
+                for (param, uav, gpu) in views {
+                    // (The list holds what each names until it is reset.)
+                    self.set_root_view(list, compute, param, if uav { RootKind::Uav } else { RootKind::Srv }, gpu);
                 }
             }
             parts.mark(Part::RootViews);
@@ -3096,7 +3169,7 @@ impl State {
     fn root_srv_table(
         &mut self,
         list: &HostList,
-        address: Option<u64>,
+        (address, size): (Option<u64>, u64),
         param: u32,
         compute: bool,
         biased: bool,
@@ -3153,8 +3226,9 @@ impl State {
         // As for root descriptors (`root_view`): all that is left of the
         // buffer is brought up to date. The first 1 MiB only left what lay
         // past it stale (most mesh vertex streams reach further).
+        // (With the engine's size, that many bytes: `crate::rootsize`.)
         if let Some((a, s)) = &shadow {
-            s.refresh(list, *a, s.left(*a));
+            s.refresh(list, *a, crate::rootsize::span(size, s.left(*a)));
         }
         let handle = host.gpu_handle(index);
         // (The slot is in the bound view heap.)
@@ -3173,7 +3247,29 @@ impl State {
     /// writes through a picked unordered access view stays in the host
     /// copy. A list refreshes them where it first runs such a shader;
     /// title writes recorded later in the same list are not seen.
-    fn heap_buffers(&self, list: &HostList) -> Option<u64> {
+    ///
+    /// With `MUD_FAST_HEAP_TABLES=1` (larp's `LARP_FAST_HEAP_TABLES`, on
+    /// there; engine exchange §3.5) the answer is kept for the list, the
+    /// heaps and the list's epoch (which a reset and every change to what
+    /// draws depend on moves), and given again with no lookup of the heap
+    /// and no question to the list.
+    fn heap_buffers(&mut self, list: &HostList) -> Option<u64> {
+        let fast = fast_heap_tables();
+        if fast {
+            let (id, heaps, epoch, read) = self.heap_table;
+            if read != 0 && id == list.id() && heaps == self.heaps && epoch == list.epoch() {
+                return Some(read);
+            }
+        }
+        let read = self.heap_buffers_found(list)?;
+        if fast {
+            self.heap_table = (list.id(), self.heaps, list.epoch(), read);
+        }
+        Some(read)
+    }
+
+    /// [`State::heap_buffers`] looked up.
+    fn heap_buffers_found(&self, list: &HostList) -> Option<u64> {
         let heap = self
             .heaps
             .iter()
@@ -4388,6 +4484,7 @@ impl State {
             );
             DROPPED.fetch_add(1, Ordering::Relaxed);
             skipped_for(skip_of(false, false, self.pipeline));
+            crate::indirect::in_place::writer_dropped();
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_drop(self.pipeline as This);
@@ -4400,14 +4497,21 @@ impl State {
             return;
         }
         // Left out on purpose (`MUD_LEAVE_OUT`; the screen probes'
-        // front end while ours is in place, `crate::ambient::front`).
-        if crate::host::costs::left_out(p) || crate::ambient::front::left_out(p) || crate::nv::leave_out::left_out(p) {
+        // front end while ours is in place, `crate::ambient::front`; a
+        // program walking structures with no replacement,
+        // `crate::rt::bind::skipped`).
+        if crate::host::costs::left_out(p)
+            || crate::ambient::front::left_out(p)
+            || crate::nv::leave_out::left_out(p)
+            || crate::rt::bind::skipped(p)
+        {
             skipped_for(Skip::Other);
             return;
         }
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             skipped_for(Skip::Unbound);
+            crate::indirect::in_place::writer_dropped();
             // A stage of the structure builder that cannot be bound is a
             // dropped stage: the others stop too.
             if crate::pipeline::is_builder(self.pipeline as This) {
@@ -5729,11 +5833,11 @@ impl State {
     /// with nothing changed since ([`memo_on`]): the copy found is the one
     /// found before, and its range is noted already. A copy in upload
     /// memory is made every time.
-    fn root_view_ready(&mut self, list: &HostList, address: u64, srv: bool) -> Option<u64> {
+    fn root_view_ready(&mut self, list: &HostList, address: u64, srv: bool, size: u64) -> Option<u64> {
         let now = MemoStamp::now(list);
-        let known = self.root_views.iter().position(|r| (r.0, r.1) == (address, srv));
+        let known = self.root_views.iter().position(|r| (r.0, r.1, r.5) == (address, srv, size));
         if memo_on()
-            && let Some(&(_, _, stamp, gpu, _len)) = known.map(|at| &self.root_views[at])
+            && let Some(&(_, _, stamp, gpu, _len, _)) = known.map(|at| &self.root_views[at])
             && stamp == now
         {
             #[cfg(feature = "diagnostics")]
@@ -5741,9 +5845,11 @@ impl State {
             memo_count(Memo::RootView, true);
             return Some(gpu);
         }
-        let found = root_view(list, address, srv);
+        let found = root_view(list, address, srv, size);
         memo_count(Memo::RootView, false);
-        let kept = found.filter(|&(_, len)| len != 0).map(|(gpu, len)| (address, srv, MemoStamp { epoch: list.epoch(), ..now }, gpu, len));
+        let kept = found
+            .filter(|&(_, len)| len != 0)
+            .map(|(gpu, len)| (address, srv, MemoStamp { epoch: list.epoch(), ..now }, gpu, len, size));
         match (known, kept) {
             (Some(at), Some(kept)) => self.root_views[at] = kept,
             (Some(at), None) => {
@@ -6609,6 +6715,9 @@ impl State {
         let why = |_: &str| {};
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             skipped_for(skip_of(false, false, self.pipeline));
+            if kind == DISPATCH {
+                crate::indirect::in_place::writer_dropped();
+            }
             #[cfg(feature = "diagnostics")]
             crate::flashrec::left_out(list.list.as_raw() as usize, || format!("indirect {kind}: no host pipeline"));
             #[cfg(feature = "diagnostics")]
@@ -6646,10 +6755,12 @@ impl State {
             return false;
         }
         // Left out on purpose (`MUD_LEAVE_OUT`; the screen probes'
-        // front end while ours is in place, `crate::ambient::front`),
-        // before the clamp: not a drop.
+        // front end while ours is in place, `crate::ambient::front`; a
+        // program walking structures with no replacement,
+        // `crate::rt::bind::skipped`), before the clamp: not a drop.
         if kind == DISPATCH && (crate::host::costs::left_out(p) || crate::ambient::front::left_out(p))
             || crate::nv::leave_out::left_out(p)
+            || crate::rt::bind::skipped(p)
         {
             skipped_for(Skip::Other);
             return true;
@@ -6696,8 +6807,23 @@ impl State {
                 );
             });
         }
+        // The title's record executed where it is, with no clamp
+        // (`MUD_INDIRECT_CLAMP`, `crate::indirect::in_place`).
+        let offset = args.offset(arguments);
+        let in_place = crate::indirect::in_place::runs(
+            kind,
+            split,
+            (offset, counter.as_ref().map(|(s, at)| s.offset(*at))),
+        );
+        let placed = in_place.then(|| {
+            args.refresh(list, arguments, len);
+            if let Some((s, at)) = &counter {
+                s.refresh(list, *at, 4);
+            }
+            (args.buffer.clone(), offset)
+        });
         // One record without a count: clamped in a batch (`batches`).
-        let batch = if split == 1 && batches() > 0 && max == 1 && count.is_none() {
+        let batch = if !in_place && split == 1 && batches() > 0 && max == 1 && count.is_none() {
             args.refresh(list, arguments, len);
             self.batched(list, &args, arguments, kind)
         } else {
@@ -6712,8 +6838,8 @@ impl State {
         // buffer. Anything else ends the window: it uses the scratch buffer
         // or may write the arguments.
         const WINDOW_USE: usize = usize::MAX - 0x77;
-        let offset = args.offset(arguments);
-        let windowed = windows()
+        let windowed = !in_place
+            && windows()
             && split == 1
             && kind != DISPATCH
             && max == 1
@@ -6731,7 +6857,7 @@ impl State {
             .filter(|w| same(w) && offset >= w.base)
             .filter(|w| (offset - w.base) % u64::from(w.step) == 0 && (offset - w.base) / u64::from(w.step) < u64::from(w.records))
             .map(|w| (w.scratch.clone(), offset - w.base));
-        let (bounded, at) = match batch.or(hit) {
+        let (bounded, at) = match placed.or(batch).or(hit) {
             Some(hit) => hit,
             None => {
                 // A record a short step after the last window's last one
@@ -6799,6 +6925,9 @@ impl State {
         parts.mark(Part::Prepare);
         if !ran {
             why("prepare failed");
+            if kind == DISPATCH {
+                crate::indirect::in_place::writer_dropped();
+            }
             return false;
         }
         #[cfg(feature = "diagnostics")]
@@ -6841,8 +6970,9 @@ impl State {
             self.mesh_scissor(list, false);
         }
         parts.mark(Part::Record);
-        // What the execution ran, read back once the list has run.
-        if crate::flash::noting() {
+        // What the execution ran, read back once the list has run (from
+        // our scratch buffer: not for records run in place).
+        if crate::flash::noting() && !in_place {
             crate::flash::executed(list, p, (kind, stride, max), arguments, &args, (&bounded, at), from_batch);
         }
         if kind == DISPATCH {
@@ -7676,8 +7806,15 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
             // A view the title placed, in another format, in the memory of
             // a texture the host writes: that texture's texels, copied on
             // the host (title memory does not have them).
-            let aliased = crate::resource::alias_of(*resource as This)
-                .is_some_and(|source| crate::texture::alias(list, *resource as This, source));
+            // (`MUD_FORMAT_VIEWS=1`: or its slots view that texture itself,
+            // `crate::formatviews`, put in the read state below.)
+            let cast = match view {
+                View::Shader(_, desc) => crate::formatviews::read(*resource as This, desc.as_ref()),
+                _ => None,
+            };
+            let aliased = cast.is_some_and(|(_, copy)| !copy)
+                || crate::resource::alias_of(*resource as This)
+                    .is_some_and(|source| crate::texture::alias(list, *resource as This, source));
             // (Its flags looked at under the resource's lock, without a new
             // reference to the copy.)
             if !aliased && crate::resource::host_copy_with(*resource as This, |t| t.flags() & 0x7 == 0) == Some(true) {
@@ -7711,6 +7848,9 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
                 SHADER_RESOURCE
             };
             crate::list::ensure_state(list, *resource as This, state);
+            if let Some((source, _)) = cast {
+                crate::list::ensure_state(list, source, SHADER_RESOURCE);
+            }
             #[cfg(feature = "diagnostics")]
             if tracing::enabled!(tracing::Level::DEBUG)
                 && let Some(t) = crate::resource::host_resource(*resource as This)
@@ -8032,14 +8172,16 @@ fn frame_ms(frame: u64, now: u64) -> u64 {
 }
 
 /// Per-frame texture staging byte budget scaled from the adapter's local VRAM
-/// budget (`None` keeps the 192 MiB 12 GiB baseline).
+/// budget (`None` keeps the 192 MiB baseline). A 12 GB card's budget (about
+/// 10.5-11 GiB) takes 256 MiB since 2026-12-06 (plan-hardware-unlocks step
+/// 3.3, by estimate: the backlog drains sooner); 8 GB cards keep 192.
 fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
     match vram_budget {
         Some(budget) if budget <= 6 * GIB => 96 * MIB,
         Some(budget) if budget >= 20 * GIB => 384 * MIB,
-        Some(budget) if budget > 12 * GIB => 256 * MIB,
+        Some(budget) if budget > 10 * GIB => 256 * MIB,
         _ => 192 * MIB,
     }
 }
@@ -8150,7 +8292,9 @@ mod tests {
         assert_eq!(staging_budget_per_frame(Some(4 * GIB)), 96 * MIB);
         assert_eq!(staging_budget_per_frame(Some(6 * GIB)), 96 * MIB);
         assert_eq!(staging_budget_per_frame(Some(8 * GIB)), 192 * MIB);
-        assert_eq!(staging_budget_per_frame(Some(12 * GIB)), 192 * MIB);
+        assert_eq!(staging_budget_per_frame(Some(10 * GIB)), 192 * MIB);
+        assert_eq!(staging_budget_per_frame(Some(11 * GIB)), 256 * MIB);
+        assert_eq!(staging_budget_per_frame(Some(12 * GIB)), 256 * MIB);
         assert_eq!(staging_budget_per_frame(Some(13 * GIB)), 256 * MIB);
         assert_eq!(staging_budget_per_frame(Some(14 * GIB)), 256 * MIB);
         assert_eq!(staging_budget_per_frame(Some(16 * GIB)), 256 * MIB);

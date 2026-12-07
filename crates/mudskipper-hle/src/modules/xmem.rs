@@ -32,7 +32,12 @@ use windows_sys::core::BOOL;
 
 use crate::{HleModule, hle_export};
 
+mod aliasreserve;
 mod legacy;
+pub mod wcdemand;
+/// The layer's allocator in place of the title's streaming pager
+/// (`MUD_PAGER`, from larp).
+pub mod pager;
 mod soft;
 
 const MIB: usize = 1 << 20;
@@ -144,6 +149,23 @@ fn private_heap(size: usize) -> Option<usize> {
     Some(at)
 }
 
+thread_local! {
+    /// Set by [`reserve_unwatched`] for its one call.
+    static UNWATCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A reservation as [`XMemVirtualAlloc`] makes it for the title, but not
+/// write-watched: the pager's arena (`MUD_PAGER`, `pager`), which the GPU
+/// side guards as it guarded the title's page pool (`mudskipper_gpu::arena`)
+/// instead of asking the kernel about it. Only the arena's reservation comes
+/// here; without the switch nothing does.
+pub fn reserve_unwatched(size: usize, flags: u64, protect: u32) -> *mut c_void {
+    UNWATCHED.set(true);
+    let at = XMemVirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE, flags, protect);
+    UNWATCHED.set(false);
+    at
+}
+
 pub extern "system" fn XMemVirtualAlloc(
     base: *mut c_void,
     size: usize,
@@ -194,6 +216,7 @@ pub extern "system" fn XMemVirtualAlloc(
     if placeholder {
         if kind & MEM_REPLACE_PLACEHOLDER != 0 {
             // Part of a placeholder the title split: it stays one.
+            mudskipper_gpu::reservations::title_reserved(base as usize, size, asked);
             return base;
         }
         protect = PAGE_NOACCESS;
@@ -212,9 +235,20 @@ pub extern "system" fn XMemVirtualAlloc(
         // The GPU side copies only the pages the title wrote since its last
         // copy (`mudskipper_gpu`, decision 0007); placeholders cannot be
         // watched (their physical-page views are copied whole).
-        if kind & MEM_RESERVE_PLACEHOLDER == 0 {
+        // (The pager's arena, `MUD_PAGER`, is not: [`reserve_unwatched`].)
+        if kind & MEM_RESERVE_PLACEHOLDER == 0 && !UNWATCHED.get() {
             kind |= MEM_WRITE_WATCH;
         }
+    }
+    // The write-combined heap only reserved, its pages committed as the
+    // title allocates from it (`MUD_WC_DEMAND`, with its detours placed).
+    let on_demand = constrained
+        && wcdemand::armed()
+        && asked == WC_HEAP_PROTECTION
+        && asked_kind == WC_HEAP_KIND
+        && flags == WC_HEAP_FLAGS;
+    if on_demand {
+        kind &= !MEM_COMMIT;
     }
     // SAFETY: the title's own arguments, cleaned of console bits; the
     // parameter points at `requirements`, which outlives the call.
@@ -278,6 +312,21 @@ pub extern "system" fn XMemVirtualAlloc(
     // (`mudskipper_gpu::title_memory_gpu_only`, `MUD_GPU_ONLY`).
     if !at.is_null() && asked == GPU_ONLY_PROTECTION && asked_kind == GPU_ONLY_KIND && flags == GPU_ONLY_FLAGS {
         mudskipper_gpu::title_memory_gpu_only(at as usize, size);
+        // Its pages left reserved when mapped (`MUD_ALIAS_RESERVE`).
+        aliasreserve::reserved(at as usize, size);
+    } else if !at.is_null() && base.is_null() {
+        // A new reservation where a freed pool was: not the pool's now.
+        aliasreserve::gone(at as usize, size);
+    }
+    // The title's write-combined heap: its buffers are final
+    // between the title's write windows (`mudskipper_gpu::wcheap`,
+    // `MUD_FINALS`; nothing without it). Larp's reading of the title: this
+    // kind, flags and protection together are that heap's alone.
+    if on_demand && !at.is_null() {
+        wcdemand::reserved(at as usize, size, protect);
+    }
+    if !at.is_null() && asked == WC_HEAP_PROTECTION && asked_kind == WC_HEAP_KIND && flags == WC_HEAP_FLAGS {
+        mudskipper_gpu::wcheap::title_memory_wc_heap(at as usize, size);
     }
     // Write-combined memory (counted: how much of what is put back lies in
     // it, `mudskipper_gpu::title_memory_write_combined`).
@@ -297,6 +346,11 @@ pub extern "system" fn XMemVirtualAlloc(
 const GPU_ONLY_PROTECTION: u32 = 0x2404;
 const GPU_ONLY_KIND: u32 = 0x2040_2000;
 const GPU_ONLY_FLAGS: u64 = 0x23;
+/// What the title asks for its write-combined heap ([`XMemVirtualAlloc`]):
+/// protection, kind, flags.
+const WC_HEAP_PROTECTION: u32 = 0x2404;
+const WC_HEAP_KIND: u32 = 0x2000_3000;
+const WC_HEAP_FLAGS: u64 = 0x283;
 /// The console protection's bit for memory the CPU reaches write-combined.
 const WRITE_COMBINED: u32 = 0x400;
 
@@ -306,6 +360,9 @@ const WRITE_COMBINED: u32 = 0x400;
 /// each, with how much so far. (For placing it: memory the CPU reaches
 /// uncached or write-combined is memory it does not read.)
 fn note_protection(protect: u32, kind: u32, flags: u64, at: usize, size: usize) {
+    // By its labels, for the layer (readback objects in the coherent heaps,
+    // fills from the transient pool; nothing for a null address).
+    mudskipper_gpu::reservations::title_reserved(at, size, protect);
     type Seen = std::collections::HashMap<(u32, u32, u64), (u64, usize)>;
     static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
     let (n, bytes) = {
@@ -3138,6 +3195,12 @@ fn show(base: usize, len: usize, slice: &Slice, own: bool) -> bool {
         );
         return false;
     }
+    // A view in the alias pool stays reserved (`MUD_ALIAS_RESERVE`; its
+    // section's pages are not marked committed, so a view elsewhere commits
+    // them).
+    if aliasreserve::holds(base, len) {
+        return true;
+    }
     if !slice.section.commit_shown(slice.index, base, len) {
         // SAFETY: the view just mapped, back to a placeholder.
         unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER) };
@@ -3377,6 +3440,7 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
             soft::freed(address as usize, size);
         }
         mudskipper_gpu::title_memory_freed(address as usize, size);
+        aliasreserve::gone(address as usize, size);
     }
     // SAFETY: the title's own arguments.
     unsafe { VirtualFree(address, size, kind) }
@@ -3432,6 +3496,30 @@ mod tests {
         let p = XMemAlloc(4096, ALLOC_32BIT);
         assert!(!p.is_null() && (p as usize) < 1 << 32);
         XMemFree(p, ALLOC_32BIT);
+    }
+
+    #[test]
+    fn an_unwatched_reservation_is_not_write_watched() {
+        let p = reserve_unwatched(4 * MIB, 0x21, PAGE_READWRITE);
+        assert!(!p.is_null());
+        let (mut found, mut count, mut granularity) = ([0usize; 4], 4, 0);
+        // SAFETY: room for `count` addresses.
+        let watched = unsafe {
+            windows_sys::Win32::System::Memory::GetWriteWatch(0, p, 4 * MIB, found.as_mut_ptr().cast(), &mut count, &mut granularity)
+        };
+        assert_ne!(watched, 0);
+        // The next reservation is watched again.
+        let q = XMemVirtualAlloc(std::ptr::null_mut(), 4 * MIB, MEM_RESERVE, 0x21, PAGE_READWRITE);
+        assert!(!q.is_null());
+        // SAFETY: as above.
+        let watched = unsafe {
+            windows_sys::Win32::System::Memory::GetWriteWatch(0, q, 4 * MIB, found.as_mut_ptr().cast(), &mut count, &mut granularity)
+        };
+        assert_eq!(watched, 0);
+        // SAFETY: our own reservations.
+        assert_ne!(unsafe { VirtualFree(p, 0, MEM_RELEASE) }, 0);
+        // SAFETY: as above.
+        assert_ne!(unsafe { VirtualFree(q, 0, MEM_RELEASE) }, 0);
     }
 
     #[test]

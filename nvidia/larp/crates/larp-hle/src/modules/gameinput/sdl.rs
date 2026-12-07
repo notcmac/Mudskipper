@@ -135,17 +135,7 @@ api! {
     get_gamepad_button: c"SDL_GetGamepadButton" => unsafe extern "C" fn(Gamepad, c_int) -> bool,
     get_gamepad_axis: c"SDL_GetGamepadAxis" => unsafe extern "C" fn(Gamepad, c_int) -> i16,
     rumble_gamepad: c"SDL_RumbleGamepad" => unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
-    get_gamepad_type: c"SDL_GetGamepadType" => unsafe extern "C" fn(Gamepad) -> c_int,
-    send_gamepad_effect: c"SDL_SendGamepadEffect" => unsafe extern "C" fn(Gamepad, *const c_void, c_int) -> bool,
 }
-
-/// `SDL_GAMEPAD_TYPE_PS5`: the DualSense and the DualSense Edge.
-const SDL_GAMEPAD_TYPE_PS5: c_int = 6;
-/// The length of SDL's DualSense effects block (`DS5EffectsState_t`, as
-/// `SDL_SendGamepadEffect` takes it): enable bits at 0 (0x04 the right
-/// trigger's effect, 0x08 the left's), the right trigger's eleven bytes at
-/// 10, the left's at 21.
-const DS5_EFFECTS: usize = 47;
 
 impl Api {
     /// `SDL3.dll` from `LARP_SDL_PATH`'s folder or the executable's, and its
@@ -331,10 +321,6 @@ struct Pad {
     raw: Raw,
     /// The speeds being held, and when they were last sent.
     rumble: Option<((u16, u16), Instant)>,
-    /// A DualSense: it takes the title's adaptive-trigger effects.
-    dualsense: bool,
-    /// The trigger effects last given it.
-    triggers: super::playstation::Triggers,
 }
 
 /// A pad's state as SDL gives it: our button bits, the axes.
@@ -403,9 +389,6 @@ struct Thread<'a> {
     refused: Vec<u32>,
     /// SDL refused a rumble (said once).
     rumble_refused: bool,
-    /// A trigger effect was sent; SDL refused one (each said once).
-    triggers_said: bool,
-    effect_refused: bool,
 }
 
 /// The thread that owns SDL: starts it, tells `ready` how it went, then
@@ -425,8 +408,6 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
         changes: [0; PADS],
         refused: Vec::new(),
         rumble_refused: false,
-        triggers_said: false,
-        effect_refused: false,
     };
     // The first poll sees the pads there are.
     thread.tick();
@@ -448,7 +429,6 @@ impl Thread<'_> {
         self.plug();
         self.read();
         self.rumble();
-        self.triggers();
     }
 
     /// Closes the pads that went, opens those that came.
@@ -491,9 +471,7 @@ impl Thread<'_> {
             }
             // SAFETY: an open gamepad; its name or null.
             let name = unsafe { text((self.api.get_gamepad_name)(gamepad)) };
-            // SAFETY: an open gamepad.
-            let dualsense = unsafe { (self.api.get_gamepad_type)(gamepad) } == SDL_GAMEPAD_TYPE_PS5;
-            tracing::info!(slot, dualsense, "host pads: connected: {name}");
+            tracing::info!(slot, "host pads: connected: {name}");
             let raw = Raw::read(&self.api, gamepad);
             self.pads[slot] = Some(Pad {
                 id,
@@ -501,8 +479,6 @@ impl Thread<'_> {
                 name,
                 raw,
                 rumble: None,
-                dualsense,
-                triggers: super::playstation::Triggers::default(),
             });
             self.changes[slot] = self.changes[slot].wrapping_add(1);
             lock(&self.shared.pads)[slot] = Some(Snapshot {
@@ -575,44 +551,6 @@ impl Thread<'_> {
                 );
             }
             pad.rumble = (!stop).then(|| (speeds, Instant::now()));
-        }
-    }
-
-    /// The title's adaptive-trigger effects (`playstation::triggers`: those
-    /// its PlayStation code builds, else its trigger rumble) to the
-    /// DualSense pads when they change, as SDL's effects block
-    /// ([`DS5_EFFECTS`]); an effect that ends is released
-    /// (`playstation::resolve_trigger_transition`). SDL owns the pad, so
-    /// the HID reader's reports (which carry them otherwise) never reach
-    /// it; SDL's own rumble reports leave the triggers as they are.
-    fn triggers(&mut self) {
-        use super::playstation;
-        if !playstation::enabled() {
-            return;
-        }
-        let wanted = playstation::triggers();
-        for (slot, pad) in self.pads.iter_mut().enumerate() {
-            let Some(pad) = pad.as_mut().filter(|p| p.dualsense && p.triggers != wanted) else {
-                continue;
-            };
-            let out = playstation::resolve_trigger_transition(pad.triggers, wanted);
-            pad.triggers = wanted;
-            let mut block = [0u8; DS5_EFFECTS];
-            block[0] = if out.right[0] != 0 { 0x04 } else { 0 } | if out.left[0] != 0 { 0x08 } else { 0 };
-            if block[0] == 0 {
-                continue;
-            }
-            block[10..21].copy_from_slice(&out.right);
-            block[21..32].copy_from_slice(&out.left);
-            // SAFETY: an open gamepad and a block of the length given.
-            let sent = unsafe { (self.api.send_gamepad_effect)(pad.gamepad, block.as_ptr().cast(), DS5_EFFECTS as c_int) };
-            if sent && !self.triggers_said {
-                self.triggers_said = true;
-                tracing::info!(slot, "host pads: adaptive triggers: the title's effects go to the DualSense through SDL: {}", pad.name);
-            } else if !sent && !self.effect_refused {
-                self.effect_refused = true;
-                tracing::warn!(slot, "host pads: SDL refused a trigger effect, the triggers stay plain: {}", self.api.error());
-            }
         }
     }
 

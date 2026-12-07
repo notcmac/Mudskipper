@@ -36,10 +36,14 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-/// Whether it is on: an NVIDIA card and `MUD_NV_WC_NO_BACK=1`.
+/// Whether it is on: `MUD_WC_NO_BACK` on any card where it is set (off on
+/// all but NVIDIA's until then: an A/B on an AMD card first); else an
+/// NVIDIA card and `MUD_NV_WC_NO_BACK=1`.
 pub(crate) fn on() -> bool {
+    static ANY: OnceLock<Option<bool>> = OnceLock::new();
     static ON: OnceLock<bool> = OnceLock::new();
-    super::nvidia() && *ON.get_or_init(|| super::switch("MUD_NV_WC_NO_BACK", false))
+    ANY.get_or_init(|| super::any_card("MUD_WC_NO_BACK"))
+        .unwrap_or_else(|| super::nvidia() && *ON.get_or_init(|| super::switch("MUD_NV_WC_NO_BACK", false)))
 }
 
 /// The least size of a copy whose shader writes are left on the card.

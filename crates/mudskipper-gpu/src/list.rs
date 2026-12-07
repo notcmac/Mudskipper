@@ -287,6 +287,30 @@ fn fresh_list(kind: crate::host::cq::Kind) -> Option<crate::host::HostList> {
     }
 }
 
+/// Whether the title's reset leaves a list given back and untouched since
+/// as it is (`MUD_LIST_REUSE=1`; off unless set since the 2026-12-06
+/// evening merge, plan rule 1: on by default only after an A/B on an AMD
+/// and an NVIDIA card; `crate::host::HostList::reset_again`).
+/// A host list given back is reset then (below), and the title's reset of the
+/// list it is handed reset it again: what it keeps cleared twice and the
+/// list closed and opened twice.
+#[cfg(windows)]
+pub(crate) fn reuse() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+        let on = std::env::var_os("MUD_LIST_REUSE").is_none_or(|v| v != "0");
+        if on {
+            tracing::info!("host lists given back are not reset again at the title's reset (MUD_LIST_REUSE)");
+        }
+        on
+    })
+}
+
+/// Title resets that left their host list as it was ([`reuse`]).
+#[cfg(windows)]
+static REUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The host sides of lists whose submission has run (submissions are
 /// waited for; `ran` names the ones it ran, by their place in `lists`):
 /// what they held is let go, as before, and the host lists are reset and
@@ -308,6 +332,7 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         // As the title's reset does: what the list kept for its commands
         // goes, its allocators stay.
         host.reset();
+        host.recycled();
         let bytes = host.scratch_kept();
         let mut idle = pool.lock().unwrap_or_else(|e| e.into_inner());
         if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
@@ -849,7 +874,15 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     }
     #[cfg(windows)]
     with_state(this, |host, state| {
-        host.reset();
+        // (A list reset when it was given back, untouched since: as it is,
+        // `MUD_LIST_REUSE`.)
+        if host.reset_again() {
+            host.reset();
+        } else {
+            if REUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                tracing::info!("the first title reset that left its host list as it was (MUD_LIST_REUSE)");
+            }
+        }
         state.reset(pipeline);
     });
     crate::pipeline::bound(pipeline);
@@ -1043,6 +1076,11 @@ fn buffer_copy(this: This, list: &crate::host::HostList, to: *mut u8, from: *con
         return;
     }
     crate::bake::copied_into(to as usize, len);
+    // A compacted size host ray tracing promised (`MUD_RT_HOST`; one atomic
+    // otherwise).
+    if crate::rt::builds::size_copied(list, to as u64, from as u64, len) {
+        return;
+    }
     if list.place_copy(to as usize, from as usize, len) {
         with_state(this, |_, state| state.copied());
     } else {
@@ -2203,7 +2241,32 @@ mod state {
 }
 
 fn count_draw() {
-    DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // (Not with `MUD_QUIET_COUNTERS=1`: [`quiet_counters`].)
+    if !quiet_counters() {
+        DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    // Placed in the frame by the millisecond (MUD_FRAME_WAITS, R2-B1,
+    // 2026-12-06; one load when off).
+    crate::framewaits::happened(crate::framewaits::Then::Draw);
+}
+
+/// `MUD_QUIET_COUNTERS=1` (the master plan's A7f, added 2026-12-06; off
+/// unless set until the A/B on AMD and NVIDIA): the title's draws and
+/// dispatches are not counted as they are recorded. Each count was an
+/// atomic add on one cache line shared by every recording thread, for every
+/// draw, read only by the log's "frame presented" line ([`take_counts`],
+/// which then says 0). Larp counts them only in diagnostics builds (its
+/// `list.rs` `count_draw`, from cnf-amd). The host's own counts of what it
+/// ran (`crate::draw::drawn`, the stats line, the recorder) are not these.
+pub(crate) fn quiet_counters() -> bool {
+    static QUIET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *QUIET.get_or_init(|| {
+        let on = std::env::var_os("MUD_QUIET_COUNTERS").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("the title's draws and dispatches are not counted as recorded (MUD_QUIET_COUNTERS)");
+        }
+        on
+    })
 }
 
 /// Draws of the kinds the host does not run yet (indirect, mesh), and
@@ -2283,7 +2346,12 @@ pub(crate) fn take_indirect() -> u64 {
 }
 static INDIRECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn count_dispatch() {
-    DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // (As [`count_draw`]: not with `MUD_QUIET_COUNTERS=1`, A7f 2026-12-06.)
+    if !quiet_counters() {
+        DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    // (MUD_FRAME_WAITS, as in [`count_draw`].)
+    crate::framewaits::happened(crate::framewaits::Then::Draw);
 }
 #[cfg(not(windows))]
 extern "system" fn dispatch(_: This) {
@@ -2534,6 +2602,13 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     {
         list.note_between(crate::host::costs::BETWEEN_BARRIERS);
         use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
+        // Pool textures taken into use, first (`MUD_ALIAS_SHARE`).
+        if crate::poolheap::on()
+            // SAFETY: as below.
+            && let Some(items) = unsafe { groups::items(count, groups.cast()) }
+        {
+            crate::poolheap::fresh(list, &items);
+        }
         // SAFETY: the title's groups for this call, or ones carried
         // (`thin::rebuild`), or null.
         if !syncs::batch_pfp() || syncs::groups_hold_parser(unsafe { groups::items(count, groups.cast()) }.as_deref()) {

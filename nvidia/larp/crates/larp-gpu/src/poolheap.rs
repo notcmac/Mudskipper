@@ -45,8 +45,8 @@
 //! reservation the title freed is dropped here and its heap goes with the
 //! last resource in it.
 //!
-//! Sharing is for a card that has no room for a host copy each
-//! (`crate::cardmem::share_pool`); with room, nothing here is used.
+//! Sharing is on for every card (`crate::cardmem::share_pool`;
+//! `LARP_ALIAS_SHARE=0` turns it off).
 //!
 //! Lock order: [`STATE`] is taken under a texture's own lock
 //! (`crate::resource` `hosted`); a buffer's copy asks for its place with no

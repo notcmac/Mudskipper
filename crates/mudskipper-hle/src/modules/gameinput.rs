@@ -27,6 +27,11 @@ use crate::{HleExport, HleModule};
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod player_state;
 
+/// The PC-style keys as a file the player can change (`controls.ini`).
+mod controls;
+/// Short presses kept until the title reads them (`MUD_KBM_TAPS`).
+mod taps;
+
 /// PlayStation pads read from HID (DualSense, DualSense Edge, DualShock 4),
 /// their rumble and adaptive triggers; ported from larp
 /// (`playstation.rs` names its source). They take the slots XInput leaves
@@ -133,7 +138,7 @@ const FALLBACK_BUTTONS: [(u8, u32); 14] = [
 /// (`MUD_KBM_PC=1`), as they were before the keys followed the player:
 /// now only with `MUD_KBM_CONTEXT=0` (else [`FOOT`] and the vehicle
 /// tables, after the game's own controls screen). Left stick stays W/A/S/D; right stick is driven by
-/// mouse look (toggled with F2 or `` ` `` / `~`) plus I/J/K/L fallback;
+/// mouse look (toggled with `` ` `` / `~`) plus I/J/K/L fallback;
 /// triggers come from LMB (RT) and RMB (LT). `Host::keys()` reports specific
 /// left/right modifiers (`0xA0..=0xA5`) rather than generic `0x10..=0x12`.
 const PC_BUTTONS: [(u8, u32); 26] = [
@@ -302,13 +307,13 @@ const BICYCLE: KeyTable = KeyTable {
     ramped: true,
 };
 
-/// Whether PC-style mouse-look lock (`~` / `F2`) is currently active; read by
+/// Whether PC-style mouse-look lock (`~`) is currently active; read by
 /// `lifecycle` on `WM_SETCURSOR` to auto-hide the Windows cursor inside the
 /// game window's client area while locked.
 #[cfg(windows)]
 static CURSOR_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Returns true while PC-style mouse-look lock (`~` / `F2`) is active and the
+/// Returns true while PC-style mouse-look lock (`~`) is active and the
 /// cursor should be hidden inside the client area.
 #[cfg(windows)]
 pub(crate) fn cursor_locked() -> bool {
@@ -326,6 +331,131 @@ fn overlay_captured() -> bool {
     {
         false
     }
+}
+
+/// Whether the title's input waits for the pipelines of earlier runs
+/// (`mudskipper_gpu::pipeline::holding_input`, `MUD_PRELOAD_ALL`).
+fn pipelines_held() -> bool {
+    #[cfg(windows)]
+    {
+        mudskipper_gpu::pipeline::holding_input()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Whether the overlay's menu is open (`crate::mapmouse`).
+pub(crate) fn overlay_open() -> bool {
+    overlay_captured()
+}
+
+/// Whether the PC-style keys and the mouse are on (`MUD_KBM_PC`), for
+/// the map's mouse and the 1:1 camera (`crate::mapmouse`, `crate::mousehook`).
+pub(crate) fn kbm_on() -> bool {
+    pc_kbm()
+}
+
+/// The mouse-look sensitivity (`MUD_MOUSE_SENS`, 1 when unset), for the
+/// 1:1 camera.
+pub(crate) fn look_sensitivity() -> f32 {
+    mouse_sens_set().unwrap_or(1.0)
+}
+
+/// Whether mouse look is turned upside down (`MUD_MOUSE_INVERT_Y`).
+pub(crate) fn look_invert_y() -> bool {
+    mouse_invert_y()
+}
+
+/// Whether the game says its player is in a vehicle (`player_state`), for
+/// the vehicle camera (`crate::vehicle`).
+pub(crate) fn player_in_vehicle() -> bool {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        matches!(player_state::read(), PlayerState::InVehicle { .. })
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        false
+    }
+}
+
+/// The wheel's notches since the last poll (120 a notch), with the
+/// PC-style keys while mouse look is locked, turned as `controls.ini` says.
+static WHEEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The title's window messages, before the title's procedure (which still
+/// gets each of them), on the window's thread: the map's mouse, the 1:1
+/// camera's raw counts and the wheel.
+#[cfg(windows)]
+pub(crate) fn window_message(hwnd: windows_sys::Win32::Foundation::HWND, message: u32, wparam: usize, lparam: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    if !pc_kbm() {
+        return;
+    }
+    crate::mousehook::on_message(hwnd, message, lparam);
+    let lost = message == wm::WM_KILLFOCUS || (message == wm::WM_ACTIVATE && wparam & 0xFFFF == 0);
+    if lost {
+        crate::mapmouse::on_focus_lost();
+        WHEEL.store(0, Ordering::Relaxed);
+        return;
+    }
+    if crate::mapmouse::is_map_active() {
+        if matches!(
+            message,
+            wm::WM_MOUSEMOVE
+                | wm::WM_LBUTTONDOWN
+                | wm::WM_LBUTTONUP
+                | wm::WM_RBUTTONDOWN
+                | wm::WM_RBUTTONUP
+                | wm::WM_MBUTTONDOWN
+                | wm::WM_MBUTTONUP
+                | wm::WM_XBUTTONDOWN
+                | wm::WM_MOUSEWHEEL
+        ) {
+            crate::mapmouse::on_message(hwnd, message, wparam, lparam);
+        }
+        return;
+    }
+    if message == wm::WM_MOUSEWHEEL && cursor_locked() {
+        let c = controls::controls();
+        if c.wheel != [None, None] {
+            let delta = i32::from((wparam >> 16) as u16 as i16);
+            WHEEL.fetch_add(if c.wheel_invert { -delta } else { delta }, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The keys' pad's extras for one poll: the map's clicks
+/// (`crate::mapmouse`) and the wheel's turn (`controls.ini`).
+fn pad_extras() -> PadState {
+    let mut pad = PadState::default();
+    #[cfg(windows)]
+    {
+        let map = crate::mapmouse::pad();
+        for (pressed, bit) in [(map.a, A), (map.b, B), (map.x, X), (map.left_shoulder, LEFT_SHOULDER), (map.right_shoulder, RIGHT_SHOULDER)] {
+            if pressed {
+                pad.buttons |= bit;
+            }
+        }
+        if map.left_trigger {
+            pad.left_trigger = 1.0;
+        }
+        if map.right_trigger {
+            pad.right_trigger = 1.0;
+        }
+    }
+    let wheel = WHEEL.swap(0, Ordering::Relaxed);
+    let turned = match wheel {
+        0 => None,
+        w if w > 0 => controls::controls().wheel[0],
+        _ => controls::controls().wheel[1],
+    };
+    if let Some(b) = turned {
+        bind(&mut pad, b);
+    }
+    pad
 }
 
 /// Parses an opt-in boolean environment variable (`1`, `true`, `yes`, `on`,
@@ -481,8 +611,8 @@ fn mouse_invert_y() -> bool {
 
 /// Mouse look locks itself on a left click inside the game's window, as in
 /// PC games (`MUD_MOUSE_CLICK_LOCK`, on by default with
-/// `MUD_KBM_PC=1`; `0`: only F2 or `` ` `` lock it, as before). Esc, P
-/// and F2 free the cursor either way; the next click locks it again.
+/// `MUD_KBM_PC=1`; `0`: only `` ` `` locks it, as before). Esc, P
+/// and `` ` `` free the cursor either way; the next click locks it again.
 #[cfg(windows)]
 fn mouse_click_lock() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| {
@@ -909,13 +1039,10 @@ enum Context {
 }
 
 impl Context {
+    /// The context's keys, as `controls.ini` has them (built in: [`FOOT`],
+    /// [`LAND`], [`AIRCRAFT`], [`BICYCLE`]).
     fn table(self) -> &'static KeyTable {
-        match self {
-            Context::OnFoot => &FOOT,
-            Context::Land => &LAND,
-            Context::Aircraft => &AIRCRAFT,
-            Context::Bicycle => &BICYCLE,
-        }
+        controls::controls().table(self)
     }
 
     /// For the menu.
@@ -1456,6 +1583,8 @@ struct State {
     /// position.
     mouse_device: bool,
     mouse_position: (i64, i64),
+    /// Short presses of the keys' pad kept until read ([`taps`]).
+    taps: taps::Taps,
 }
 
 pub struct Hub {
@@ -1510,6 +1639,7 @@ impl Hub {
                 stand_in,
                 mouse_device,
                 mouse_position: (0, 0),
+                taps: taps::Taps::default(),
             }),
             returned: Condvar::new(),
         }));
@@ -1545,11 +1675,18 @@ impl Hub {
     /// (still connected), no key as held, and the mouse stand-in lets the
     /// cursor go.
     fn poll(&self) {
-        let captured = overlay_captured();
         let (pads, keys, mouse, player) = {
             let mut source = lock(&self.source);
-            let pads: [_; PADS] =
-                std::array::from_fn(|slot| source.pad(slot).map(|pad| if captured { PadState::default() } else { pad }));
+            let read: [Option<PadState>; PADS] = std::array::from_fn(|slot| source.pad(slot));
+            // The menu's pad keys (`mudskipper_gpu::overlay::input::pad`),
+            // before the title is given the pads: a chord that opens it
+            // already reads as at rest.
+            #[cfg(windows)]
+            mudskipper_gpu::overlay::input::pad(read.iter().flatten().fold(0, |b, p| b | p.buttons));
+            // (Also while the pipelines of earlier runs are made before play:
+            // `MUD_PRELOAD_ALL`.)
+            let captured = overlay_captured() || pipelines_held();
+            let pads = read.map(|p| p.map(|pad| if captured { PadState::default() } else { pad }));
             let keys = if captured { Vec::new() } else { source.keys() };
             let stand_in_active = self.one_pad || pads.iter().all(Option::is_none);
             let mouse = source.mouse(stand_in_active && !captured);
@@ -1646,7 +1783,15 @@ impl State {
         } else {
             mouse
         };
-        let stand_in = self.stand_in.pad(now, &keys, look, player);
+        let mut stand_in = self.stand_in.pad(now, &keys, look, player);
+        // With the PC-style keys: the map's clicks and the wheel
+        // (`pad_extras`), and short presses kept until the title reads them.
+        if matches!(self.stand_in.mapping, Mapping::Pc(_)) {
+            stand_in = merged(stand_in, pad_extras());
+            if taps::on() {
+                stand_in = self.taps.poll(stand_in, true, now, PAD_READS.load(Ordering::Relaxed));
+            }
+        }
         if self.mouse_device {
             self.mouse_position.0 += i64::from(mouse.moved.0);
             self.mouse_position.1 += i64::from(mouse.moved.1);
@@ -1802,6 +1947,10 @@ extern "system" fn current_reading(
     device: *const Device,
     out: Out,
 ) -> HRESULT {
+    // The title is about to take its input: AMD Anti-Lag 2's delay, once a
+    // frame, where it is on (`MUD_ANTILAG`).
+    #[cfg(windows)]
+    mudskipper_gpu::antilag::before_input();
     // A change of the title's settings the overlay's menu asked for may be
     // taken here, on the title's thread (one load while none waits).
     #[cfg(windows)]
@@ -2428,6 +2577,9 @@ mod host {
         xinput_seen: [bool; PADS],
         ps_pads: Vec<(u64, PadState)>,
         ps_slots: [Option<u64>; PADS],
+        /// Mouse look let the cursor go because the world map opened
+        /// (`crate::mapmouse`); it is locked again when the map closes.
+        map_released: bool,
     }
 
     impl Host {
@@ -2461,7 +2613,7 @@ mod host {
             CURSOR_LOCKED.store(locked, Ordering::Release);
             if let Some(hwnd) = hwnd {
                 // Prompt the window's UI thread to run WM_SETCURSOR right away
-                // so the cursor hides/reappears the instant `~`/`F2`/`Esc`/`P`
+                // so the cursor hides/reappears the instant `~`/`Esc`/`P`
                 // is pressed, even before moving the mouse.
                 let lparam = (HTCLIENT as isize) | ((WM_MOUSEMOVE as isize) << 16);
                 // SAFETY: asynchronous post to our own process's foreground window.
@@ -2592,9 +2744,10 @@ mod host {
                 unsafe { GetAsyncKeyState(vk) < 0 }
             };
 
-            // Toggle mouse-look lock with F2 (0x71, layout-independent) or
-            // VK_OEM_3 (0xC0, `` ` `` / `~` on US layouts).
-            let toggle_down = key_down(0x71) || key_down(0xC0);
+            // Toggle mouse-look lock with VK_OEM_3 (0xC0, `` ` `` / `~` on US
+            // layouts) alone: F2 also started the recording, so one press did
+            // both (master plan UI-0 and its decision UI-D5, 2026-12-07).
+            let toggle_down = key_down(0xC0);
             if toggle_down && !self.toggle_was_down {
                 let next = !self.mouse_locked;
                 self.set_mouse_locked(next, Some(hwnd));
@@ -2603,6 +2756,27 @@ mod host {
                 tracing::info!(locked = next, "mouse look toggled");
             }
             self.toggle_was_down = toggle_down;
+
+            // The world map with its mouse (`crate::mapmouse`,
+            // MUD_MAP_MOUSE): the cursor is let go and the map takes the
+            // mouse's messages; mouse look comes back when the map closes.
+            if crate::mapmouse::is_map_active() {
+                if self.mouse_locked {
+                    self.set_mouse_locked(false, Some(hwnd));
+                    self.reset_look();
+                    self.map_released = true;
+                    tracing::info!("mouse look unlocked (the world map is open)");
+                }
+                self.mouse_buttons.reset();
+                return MouseState::default();
+            }
+            if std::mem::take(&mut self.map_released) && !self.mouse_locked {
+                self.set_mouse_locked(true, Some(hwnd));
+                self.just_locked = true;
+                self.reset_look();
+                self.mouse_buttons.reset();
+                tracing::info!("mouse look locked again (the world map closed)");
+            }
 
             // Esc (0x1B) or P opens the pause menu and frees the mouse so the
             // user is never trapped in mouse-look mode.
@@ -2691,6 +2865,10 @@ mod host {
                 self.reset_look();
                 (0.0, 0.0)
             };
+            // The 1:1 camera (`crate::mousehook`, MUD_MOUSE_RAW) turns the
+            // view itself while the title asks for it: not the stick too.
+            let (right_x, right_y) =
+                if crate::mousehook::camera_live() { (0.0, 0.0) } else { (right_x, right_y) };
 
             // What each button does depends on where the player is
             // (`StandIn`'s tables, `mouse_on_foot`).

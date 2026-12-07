@@ -20,9 +20,9 @@ use windows::core::{PCSTR, s};
 
 use crate::host::{Host, HostList, transition};
 
-const SOURCE: &str = r#"
+const SOURCE: &str = concat!(crate::pq_hlsl!(), r#"
 #define RS "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), RootConstants(num32BitConstants=4, b0), DescriptorTable(SRV(t0), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP, visibility=SHADER_VISIBILITY_PIXEL)"
-cbuffer Screen : register(b0) { float2 size; uint linear_out; uint unused; };
+cbuffer Screen : register(b0) { float2 size; uint linear_out; float paper_white; };
 Texture2D<float4> image : register(t0);
 SamplerState smooth_ : register(s0);
 struct In { float2 at : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR0; };
@@ -41,10 +41,12 @@ float3 linear_from_gamma(float3 c) {
 [RootSignature(RS)]
 float4 ps(V v) : SV_Target {
     float4 c = v.color * image.Sample(smooth_, v.uv);
-    if (linear_out != 0 && c.a > 0.0) c.rgb = linear_from_gamma(saturate(c.rgb / c.a)) * c.a;
+    if (linear_out == 1 && c.a > 0.0) c.rgb = linear_from_gamma(saturate(c.rgb / c.a)) * c.a;
+    // HDR10 (`crate::hdr`): white at the paper white, PQ-encoded.
+    if (linear_out == 2 && c.a > 0.0) c.rgb = nits_to_pq(sdr_nits(c.rgb / c.a, paper_white)) * c.a;
     return c;
 }
-"#;
+"#);
 
 /// Views in our heap: egui's textures (it has one, the font atlas, unless
 /// images are shown).
@@ -470,7 +472,14 @@ impl Painter {
         }
         list.keep(&upload.buffer);
         let points = [width as f32 / pixels_per_point, height as f32 / pixels_per_point];
-        let constants = [points[0].to_bits(), points[1].to_bits(), u32::from(linear(format)), 0];
+        let out = if linear(format) {
+            1
+        } else if format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::active() {
+            2
+        } else {
+            0
+        };
+        let constants = [points[0].to_bits(), points[1].to_bits(), out, crate::hdr::paper_white().to_bits()];
         let l = &list.list;
         // SAFETY: an open list; live resources it keeps; views made for
         // textures we hold.
@@ -526,6 +535,12 @@ impl Painter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_painter_compiles_with_hdr10() {
+        compile(s!("vs"), s!("vs_5_1")).unwrap();
+        compile(s!("ps"), s!("ps_5_1")).unwrap();
+    }
 
     #[test]
     fn scissors_stay_on_the_target() {

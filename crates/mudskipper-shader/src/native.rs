@@ -203,9 +203,12 @@ impl NativeProgram {
     /// the console does at pipeline creation for that format).
     ///
     /// A geometry program ([`HwStage::Gs`]) is patched for running one
-    /// primitive per host invocation ([`gs_patches`]).
+    /// primitive per host invocation ([`gs_patches`]). A program with an
+    /// entry of its own that replaces code gets that code here too, while
+    /// the entry's switch is on ([`crate::emit::by_hash`]).
     pub fn patched_code(&self) -> Vec<u8> {
         let mut code = self.code.clone();
+        crate::emit::by_hash::replace_code(&mut code);
         if self.stage == HwStage::Gs {
             for (at, words) in gs_patches(&code, self.wave64) {
                 for (i, word) in words.iter().enumerate() {
@@ -772,6 +775,9 @@ pub fn native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
         } else {
             out.extend(programs(&unpack(blob)?)?);
         }
+    }
+    for p in &out {
+        crate::emit::by_hash::note_program(&p.code);
     }
     Ok(out)
 }

@@ -71,6 +71,20 @@ fn folder() -> Result<PathBuf> {
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
 }
 
+/// `bad` with the pipelines only ray tracing uses that earlier warms found
+/// (`known::RT_ONLY_FILE`) where `MUD_WARM_SKIP_RT=1` leaves them out with
+/// ray tracing off (`known::rt_left_out`; added 2026-12-06 from the port
+/// tracker): neither made nor counted as still to make, as the bad ones.
+fn with_rt_only(dir: &Path, fingerprint: &str, bad: &HashSet<String>) -> (HashSet<String>, usize) {
+    if !known::rt_left_out() {
+        return (bad.clone(), 0);
+    }
+    let listed = std::fs::read_to_string(dir.join(known::RT_ONLY_FILE)).unwrap_or_default();
+    let rt_only = known::parse_rt_only(&listed, fingerprint);
+    let count = rt_only.len();
+    (bad.union(&rt_only).cloned().collect(), count)
+}
+
 fn select_pipelines(
     keys: &[String],
     done: &HashSet<&str>,
@@ -92,6 +106,81 @@ fn select_pipelines(
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
     all.truncate(limit.unwrap_or(usize::MAX));
     all
+}
+
+/// The master plan's S1.3b (added 2026-12-06 evening): a graphics driver's
+/// cache of compiled pipelines lost without a driver update (cleared by
+/// hand, by a cleanup tool, or trimmed) leaves `warm-done.txt` saying the
+/// pipelines are made while the driver has to compile every one again in
+/// play. A driver update needs no check: its version is in the fingerprint,
+/// so every pipeline already counts as not made.
+///
+/// After each warm the size of AMD's and NVIDIA's cache folders is kept
+/// here with the fingerprint ([`record_driver_cache`]). With
+/// `MUD_DRIVER_CACHE_CHECK=1` (off by default until an A/B on an AMD and an
+/// NVIDIA card, the parity rule), a folder now under half the size it had
+/// ([`lost`]) makes the warms count nothing as made, and the launcher says
+/// so with the count and the time (`driver_cache_lost=1` in `CACHE_STATUS`).
+const DRIVER_CACHE_FILE: &str = "driver-cache.txt";
+
+/// The drivers' own caches, under `%LOCALAPPDATA%`, by the name kept.
+const DRIVER_CACHES: [(&str, &str); 2] = [("amd", "AMD\\DxcCache"), ("nvidia", "NVIDIA\\DXCache")];
+
+/// The bytes of the files under `dir` (0 where it is not there).
+fn dir_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_bytes(&e.path()),
+            Ok(_) => e.metadata().map_or(0, |m| m.len()),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// The size of each driver's cache now ([`DRIVER_CACHES`]).
+fn driver_cache_bytes() -> [u64; 2] {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return [0; 2] };
+    DRIVER_CACHES.map(|(_, sub)| dir_bytes(&Path::new(&local).join(sub)))
+}
+
+/// Keeps the drivers' cache sizes after a warm, with the fingerprint.
+fn record_driver_cache(dir: &Path, kept: &str) {
+    let [amd, nvidia] = driver_cache_bytes();
+    let _ = std::fs::write(dir.join(DRIVER_CACHE_FILE), format!("{kept} amd={amd} nvidia={nvidia}\n"));
+}
+
+/// The sizes a record keeps, where it is `kept`'s (another fingerprint's
+/// says nothing: its pipelines count as not made already).
+fn recorded_driver_cache(text: &str, kept: &str) -> Option<[u64; 2]> {
+    let mut parts = text.split_whitespace();
+    if parts.next()? != kept {
+        return None;
+    }
+    let mut out = [0u64; 2];
+    for part in parts {
+        if let Some((name, bytes)) = part.split_once('=')
+            && let Some(i) = DRIVER_CACHES.iter().position(|(n, _)| *n == name)
+        {
+            out[i] = bytes.parse().ok()?;
+        }
+    }
+    Some(out)
+}
+
+/// Whether a cache of `then` bytes after the last warm is lost at `now`:
+/// one of 64 MiB or more then, under half of it now.
+fn lost(then: [u64; 2], now: [u64; 2]) -> bool {
+    then.iter().zip(now).any(|(&then, now)| then >= 64 << 20 && now < then / 2)
+}
+
+/// Whether the driver's cache was lost since the last warm, where
+/// `MUD_DRIVER_CACHE_CHECK=1` asks (false otherwise).
+fn driver_cache_lost(dir: &Path, kept: &str) -> bool {
+    std::env::var_os("MUD_DRIVER_CACHE_CHECK").is_some_and(|v| v == "1")
+        && recorded_driver_cache(&std::fs::read_to_string(dir.join(DRIVER_CACHE_FILE)).unwrap_or_default(), kept)
+            .is_some_and(|then| lost(then, driver_cache_bytes()))
 }
 
 /// Reports shader translation & pipeline warm freshness for the current build
@@ -127,6 +216,11 @@ pub fn check_status() -> Result<()> {
             done.insert(key);
         }
     }
+    // (S1.3b, 2026-12-06: the driver's cache lost, nothing counts as made.)
+    let cache_lost = driver_cache_lost(&dir, &kept);
+    if cache_lost {
+        done.clear();
+    }
     let bad: HashSet<String> = if known::bad_list_disabled() {
         HashSet::new()
     } else {
@@ -135,6 +229,9 @@ pub fn check_status() -> Result<()> {
     };
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
+    // (MUD_WARM_SKIP_RT, 2026-12-06: those only ray tracing uses neither
+    // counted nor missing while it is off.)
+    let (bad, _) = with_rt_only(&dir, &fingerprint, &bad);
 
     let used_total = keys.iter().filter(|k| early.contains(k.as_str()) && !bad.contains(k.as_str())).count();
     let used_missing = select_pipelines(&keys, &done, &bad, &early, false, true, None).len();
@@ -142,7 +239,7 @@ pub fn check_status() -> Result<()> {
     let known_missing = select_pipelines(&keys, &done, &bad, &early, false, false, None).len();
 
     println!(
-        "CACHE_STATUS shaders_fresh={} shaders_any={} shaders_count={} used_total={} used_missing={} known_total={} known_missing={} fp={}",
+        "CACHE_STATUS shaders_fresh={} shaders_any={} shaders_count={} used_total={} used_missing={} known_total={} known_missing={} fp={} driver_cache_lost={}",
         u8::from(shaders_fresh),
         u8::from(shaders_any),
         shaders_count,
@@ -150,8 +247,86 @@ pub fn check_status() -> Result<()> {
         used_missing,
         known_total,
         known_missing,
-        fingerprint
+        fingerprint,
+        u8::from(cache_lost)
     );
+    Ok(())
+}
+
+/// The title's frames before the compile in play begins (about 10 s at 30
+/// a second): past the run's own start, whose early pipelines come first.
+const IN_PLAY_AFTER_FRAMES: u64 = 300;
+
+/// The master plan's S2.3 (2026-12-06 evening): with `MUD_PLAY_COMPILE=1`
+/// (off by default until an A/B on AMD and NVIDIA), the known pipelines no
+/// warm has made are made in this run once the title has run a while, those
+/// earlier runs drew with first, as `run` picks them for a warm, at
+/// `play_compile`'s pace (lowest priority, a quarter of the cores, waiting
+/// while the frames run over their target or the commit is high). Each one
+/// made is kept in `warm-done.txt` as a warm keeps it, so the launcher's
+/// count of those still to make goes down with it.
+pub fn in_play() {
+    use mudskipper_hle::play_compile;
+    if !play_compile::on() {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("mudskipper-play-compile".into()).spawn(|| {
+        while mudskipper_hle::frames_begun() < IN_PLAY_AFTER_FRAMES {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        if let Err(e) = compile_in_play() {
+            tracing::warn!(error = format!("{e:#}"), "pipelines compiled in play (MUD_PLAY_COMPILE): not started");
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "pipelines compiled in play (MUD_PLAY_COMPILE): no thread");
+    }
+}
+
+/// What [`in_play`]'s thread does once the title has run a while.
+fn compile_in_play() -> Result<()> {
+    let dir = folder()?;
+    let fingerprint = known::fingerprint();
+    let kept = format!("{fingerprint}{KEPT}");
+    let trust_old = std::env::var_os("MUD_WARM_TRUST_OLD").is_some_and(|v| v == "1");
+    let done_file = dir.join("warm-done.txt");
+    let keys = known::keys(&dir);
+    let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
+    // (Nothing counts as made where the driver's cache was lost, S1.3b.)
+    let cache_lost = driver_cache_lost(&dir, &kept);
+    let done: HashSet<&str> = listed
+        .lines()
+        .filter(|_| !cache_lost)
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(of, _)| *of == kept || (trust_old && *of == fingerprint))
+        .map(|(_, key)| key)
+        .collect();
+    let bad: HashSet<String> = if known::bad_list_disabled() {
+        HashSet::new()
+    } else {
+        known::parse_bad_keys(&std::fs::read_to_string(dir.join(known::WARM_BAD_FILE)).unwrap_or_default(), &fingerprint)
+    };
+    let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
+    let early: HashSet<&str> = early.lines().collect();
+    // (MUD_WARM_SKIP_RT, 2026-12-06.)
+    let (bad, _) = with_rt_only(&dir, &fingerprint, &bad);
+    let all = select_pipelines(&keys, &done, &bad, &early, false, false, None);
+    if all.is_empty() {
+        tracing::info!("pipelines compiled in play (MUD_PLAY_COMPILE): none to make");
+        return Ok(());
+    }
+    let done_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?);
+    let refused = mudskipper_hle::play_compile::run(&dir, &all, |n, came| {
+        if came.is_some() {
+            let _ = writeln!(lock(&done_out), "{kept} {}", keys[n]);
+        }
+    });
+    if !refused.is_empty() {
+        tracing::warn!(
+            refused = refused.len(),
+            "pipelines compiled in play: the host refused one with others to come; the rest are left to the title and warm"
+        );
+    }
     Ok(())
 }
 
@@ -188,6 +363,12 @@ pub fn run(
             }
         }
     }
+    // (S1.3b, 2026-12-06: the driver's cache lost since the last warm, every
+    // pipeline is made again.)
+    if driver_cache_lost(&dir, &kept) {
+        println!("the graphics driver's cache was lost since the last warm: every pipeline is made again");
+        done.clear();
+    }
     let old = old.difference(&done).count();
     let bad: HashSet<String> = if known::bad_list_disabled() {
         HashSet::new()
@@ -197,7 +378,9 @@ pub fn run(
     };
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
-    let all = select_pipelines(&keys, &done, &bad, &early, again, used, limit);
+    // (MUD_WARM_SKIP_RT, 2026-12-06: left out as the bad ones are.)
+    let (left_out, rt_only) = with_rt_only(&dir, &fingerprint, &bad);
+    let all = select_pipelines(&keys, &done, &left_out, &early, again, used, limit);
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
     let others = known::others_of_this_executable();
@@ -214,6 +397,12 @@ pub fn run(
             "warning: {processes} processes with this one and {others} others of this executable: past {} at once, AMD's \
              driver keeps what a process compiles where no run reads it",
             known::DRIVER_CACHE_PARTS
+        );
+    }
+    if known::rt_left_out() {
+        println!(
+            "{rt_only} pipelines only ray tracing uses are left out while it is off (MUD_WARM_SKIP_RT), and those this \
+             warm meets"
         );
     }
     println!(
@@ -313,6 +502,8 @@ pub fn run(
         times.last().copied().unwrap_or(0.0),
         times.iter().sum::<f64>() / 1e3
     );
+    // The drivers' cache sizes this warm leaves (S1.3b, 2026-12-06).
+    record_driver_cache(&dir, &kept);
     Ok(())
 }
 
@@ -503,7 +694,23 @@ fn make(dir: &Path, these: &str, threads: usize) -> Result<()> {
     let cfg = mudskipper_core::Config::load()?;
     mudskipper_hle::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
     let mut out = std::io::stdout();
-    let refused = known::make(dir, &these, threads, |n, came| {
+    // MUD_WARM_SKIP_RT (2026-12-06): a pipeline only ray tracing uses is not
+    // made while it is off, and its key goes in `known::RT_ONLY_FILE` (one
+    // whole line a write: the warm's processes append at once). The parent
+    // hears nothing of it: neither made nor bad.
+    let rt_out = known::rt_left_out()
+        .then(|| std::fs::OpenOptions::new().create(true).append(true).open(dir.join(known::RT_ONLY_FILE)).ok())
+        .flatten()
+        .map(Mutex::new);
+    let fingerprint = known::fingerprint();
+    let keys: OnceLock<Vec<String>> = OnceLock::new();
+    let left = |n: usize| {
+        if let (Some(file), Some(key)) = (&rt_out, keys.get_or_init(|| known::keys(dir)).get(n)) {
+            let _ = lock(file).write_all(format!("{fingerprint} {key}\n").as_bytes());
+        }
+    };
+    let pace = known::Pace { left_out: rt_out.as_ref().map(|_| &left as &(dyn Fn(usize) + Sync)), ..Default::default() };
+    let refused = known::make_paced(dir, &these, threads, &pace, |n, came| {
         let told = match came {
             None => writeln!(out, "at {n}"),
             Some((ms, there)) => writeln!(out, "made {n} {ms:.2} {}", u8::from(there)),
@@ -537,6 +744,25 @@ mod tests {
             .stdout(stdout)
             .stderr(Stdio::null())
             .spawn()?)
+    }
+
+    /// S1.3b (2026-12-06): a record is read back only for its own
+    /// fingerprint, and a cache counts as lost only where it was big enough
+    /// to tell and is under half of it now.
+    #[test]
+    fn a_driver_cache_under_half_its_size_after_the_warm_is_lost() {
+        let gib = 1u64 << 30;
+        let text = format!("fp-kept amd=0 nvidia={}\n", 2 * gib);
+        assert_eq!(recorded_driver_cache(&text, "fp-kept"), Some([0, 2 * gib]));
+        assert_eq!(recorded_driver_cache(&text, "fp-other"), None);
+        assert_eq!(recorded_driver_cache("", "fp-kept"), None);
+        // Cleared by hand: lost.
+        assert!(lost([0, 2 * gib], [0, 3 << 20]));
+        // Trimmed a little, or grown: not.
+        assert!(!lost([0, 2 * gib], [0, gib + 1]));
+        assert!(!lost([0, 2 * gib], [0, 3 * gib]));
+        // Too small after the warm to tell (another card's, or nothing made).
+        assert!(!lost([32 << 20, 0], [0, 0]));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Shared plumbing for every Mudskipper crate and tool.
 //!
 //! * [`config`]: where the user's files live (never inside the repository).
+//! * [`i18n`]: the display language of the F1 menu and the launcher.
 //! * [`policy`]: the runtime half of rule #1, refusing to write
 //!   game-derived data into the source tree.
 //! * [`logging`]: one tracing setup for all binaries.
@@ -8,6 +9,7 @@
 //! * [`names`]: the settings' old `VICTORY_*` names, still taken.
 
 pub mod config;
+pub mod i18n;
 pub mod last_words;
 pub mod logging;
 pub mod names;

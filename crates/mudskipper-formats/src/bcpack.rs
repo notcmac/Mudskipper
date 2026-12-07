@@ -45,6 +45,12 @@ const LOW: u32 = 1 << 24;
 /// Input bytes per schedule round.
 const ROUND_BYTES: usize = 8;
 
+/// What fixes a decode's bytes: this decoder's sources and its tables. The
+/// DirectStorage store (`mudskipper-hle`, `MUD_DSTORAGE_STORE`) starts
+/// afresh when they change.
+pub const IDENTITY: [&[u8]; 3] =
+    [include_bytes!("bcpack.rs"), include_bytes!("bcpack/avx2.rs"), include_bytes!("bcpack-tables.bin")];
+
 /// Bytes of the table file (see [`Tables::parse`]).
 pub const TABLES_SIZE: usize = MODELS * BUCKETS * 2
     + 256
@@ -1018,6 +1024,14 @@ pub(crate) fn rotation(ctrl: u16) -> usize {
 fn rotation_any_mode() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("MUD_BC7_ROTATION_ANY_MODE").is_some_and(|v| v == "1"))
+}
+
+/// The decoder's run-time switches that change what it writes, as bits (0:
+/// each as by default; bit 0 `MUD_BC7_ROTATION_ANY_MODE=1`). The
+/// DirectStorage store keys on them beside [`IDENTITY`], so that what was
+/// decoded with another setting is not served.
+pub fn switches() -> u8 {
+    u8::from(rotation_any_mode())
 }
 
 /// Channel precisions: the p-bit is red's lowest bit; rotation swaps alpha

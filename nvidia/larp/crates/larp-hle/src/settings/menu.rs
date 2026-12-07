@@ -105,11 +105,11 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     }
 }
 
-/// Whether the classic panel is chosen: never in this project's larp (the
-/// F1 menu has no style switch; the classic panel shows only when the new
-/// look cannot be painted, `show`).
-pub(super) fn classic(_s: &State) -> bool {
-    false
+/// Whether the classic panel is shown: only when the menu file asks for it
+/// (the new look, the F1 menu with Mudskipper's Cheats tab, is the default
+/// in this project's larp, the NVIDIA engine).
+pub(super) fn classic(s: &State) -> bool {
+    value(s, "style").as_deref() == Some("classic")
 }
 
 /// The console chosen for the next start (true: Series S).
@@ -128,9 +128,8 @@ pub(super) fn console_fixed() -> bool {
 
 /// The see-through choices of the new look's background, in percent.
 pub(super) const SEES: [u8; 9] = [0, 10, 20, 30, 40, 50, 60, 70, 80];
-/// A tenth of the game shows through (Darner's is a fifth): the text reads
-/// more easily over a busy scene.
-pub(super) const SEE_DEFAULT: u8 = 10;
+/// Darner's: a fifth of the game shows through.
+pub(super) const SEE_DEFAULT: u8 = 20;
 
 /// How much of the game shows through the new look, in percent.
 pub(super) fn see(s: &State) -> u8 {
@@ -149,13 +148,26 @@ pub(super) fn switch_console(s: &mut State) {
     println!("settings       menu: console at the next start -> {}", if to { "Series S" } else { "Series X" });
 }
 
+/// The other style, kept in its file.
+pub(super) fn switch_style(s: &mut State) {
+    let to = !classic(s);
+    set_value(s, "style", Some(if to { "classic" } else { "new" }));
+}
 
 const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
 
 /// The options of page `page`, by index into the state's.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
-    (0..s.opts.len()).filter(|&i| s.opts[i].def.page == PAGES[page] && !super::look::hidden(s.opts[i].def.key)).collect()
+    let mut list: Vec<usize> = (0..s.opts.len()).filter(|&i| s.opts[i].def.page == PAGES[page]).collect();
+    // The first page ends with the menu's style: the way to the new look.
+    if page == 0 {
+        list.push(STYLE_ROW);
+    }
+    list
 }
+
+/// The menu's style as a row of the classic panel (not one of the options).
+const STYLE_ROW: usize = usize::MAX;
 
 /// Where `pick` stands in an option's picks: the default first.
 pub(super) fn index(pick: Pick) -> usize {
@@ -226,12 +238,14 @@ pub fn input(held: u32, anything: bool) -> bool {
         if s.menu.open {
             show(s);
         }
+    } else if super::perftab::due() && super::look::on_performance(s) {
+        // The Performance tab's figures, drawn again once a second while it shows.
+        show(s);
     }
     true
 }
 
 pub(super) fn close(s: &mut State) {
-    super::look::closed();
     s.menu.open = false;
     s.menu.look.choosing = None;
     s.menu.edit = None;
@@ -251,7 +265,11 @@ fn act_on(s: &mut State, act: u32) {
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let Some(&o) = list.get(at) else { return };
     s.menu.note = None;
-    if let Some(e) = s.menu.edit {
+    if o == STYLE_ROW && act & CONFIRM != 0 {
+        switch_style(s);
+        return;
+    }
+    if let Some(e) = s.menu.edit.filter(|_| o != STYLE_ROW) {
         let n = s.opts[o].def.choices.len() + 1;
         if act & (UP | LEFT) != 0 {
             s.menu.edit = Some((e + n - 1) % n);
@@ -273,7 +291,7 @@ fn act_on(s: &mut State, act: u32) {
         s.menu.page = (page + PAGES.len() - 1) % PAGES.len();
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (page + 1) % PAGES.len();
-    } else if act & CONFIRM != 0 {
+    } else if act & CONFIRM != 0 && o != STYLE_ROW {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
                 s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var]));
@@ -331,6 +349,30 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         was,
         opt.text(to)
     );
+    // A graphics preset changes the levels it covers, each as the menu
+    // would (default: the console's own levels).
+    if def.target == Target::GraphicsPreset {
+        let v = to.map_or(2.0, |i| def.choices[i].value);
+        for (i, pick) in super::preset_picks(&s.opts, v) {
+            if s.opts[i].env.is_none() {
+                change(s, i, pick);
+            }
+        }
+    }
+    // With the TAA skip asked for (`LARP_SKIP_GAME_TAA`), an upscaler changed
+    // in play sends a TAA left at its default again, so it follows the new
+    // upscaler (larp upstream b76c36ced, 2026-12-07).
+    if def.target == Target::Upscaler
+        && s.live
+        && super::skip_game_taa()
+        && let Some(taa) = s.opts.iter_mut().find(|opt| opt.def.key == "taa")
+        && taa.wanted.is_none()
+        && taa.running.is_none()
+        && taa.env.is_none()
+    {
+        taa.queued = Some(None);
+        QUEUED.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// Words / characters of `text` in lines of at most `width` display columns.
@@ -484,6 +526,18 @@ fn show_classic(s: &State) {
             continue;
         };
         let selected = top + slot == at;
+        if o == STYLE_ROW {
+            let tone = if selected { Tone::Heading } else { Tone::Text };
+            rows.push(row(
+                if selected { Band::Selected } else { Band::Plain },
+                vec![
+                    span(LABEL_AT, larp_core::i18n::text("look.menu_style.label"), tone),
+                    span(VALUE_AT, larp_core::i18n::text("look.menu_style.classic"), Tone::Value),
+                    span(WHEN_AT, larp_core::i18n::text("menu.when.now"), Tone::Now),
+                ],
+            ));
+            continue;
+        }
         let opt = &s.opts[o];
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let mut spans = vec![span(LABEL_AT, setting_label(opt.def), label_tone)];
@@ -521,9 +575,11 @@ fn show_classic(s: &State) {
         ));
     }
     rows.push(rule());
-    let selected = list.get(at).map(|&o| &s.opts[o]);
+    let style_row = list.get(at) == Some(&STYLE_ROW);
+    let selected = list.get(at).filter(|&&o| o != STYLE_ROW).map(|&o| &s.opts[o]);
     let mut about = match selected {
         Some(o) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
+        None if style_row => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
         None => Vec::new(),
     };
     about.resize(ABOUT_ROWS, String::new());

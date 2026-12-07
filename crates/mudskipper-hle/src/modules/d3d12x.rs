@@ -94,6 +94,15 @@ pub fn translation_key() -> String {
     }
 }
 
+/// The title's watchdog heartbeat is at `at`; the pipeline makers feed it
+/// while they work, where asked (`mudskipper_gpu::pipeline::feed_watchdog_at`).
+pub fn feed_watchdog_at(at: usize) {
+    #[cfg(windows)]
+    mudskipper_gpu::pipeline::feed_watchdog_at(at);
+    #[cfg(not(windows))]
+    let _ = at;
+}
+
 /// Keeps the host's translations of the title's shaders in `dir` (a
 /// folder of the cache) across runs, and its compiled pipelines beside it
 /// (`pipelines`).

@@ -1,6 +1,8 @@
-//! Frame generation at three frames for one of the game's
-//! ([`crate::live::FRAMEGEN_TIMES`] 3): two in-between frames of ours,
-//! shown by a thread of ours a third of the game's frame time apart.
+//! Frame generation at three or four frames for one of the game's
+//! ([`crate::live::FRAMEGEN_TIMES`] 3 or 4): two or three in-between
+//! frames of ours, shown by a thread of ours a third (a quarter) of the
+//! game's frame time apart. Four as larp's `mvfg.rs` goes to (larp-github
+//! deb2a0d, GPL-3.0-or-later); below, "three" stands for either.
 //!
 //! FFX's frame-generation swap chain paces one generated frame a present
 //! and asks for no more (the SDK's frame generation is 2x). So at the
@@ -32,6 +34,11 @@
 //! frame (the card's work and the title's preparing no longer overlapping).
 //! The queue keeps them in order: the thread's presents go behind them, the
 //! title's next frame too.
+//!
+//! With our own pacer (`MUD_FG_OWN_PACER=1`, `crate::framegen::own_pacer`)
+//! there is no FFX swap chain: two frames for one go this way too (one
+//! in-between frame, at half the game's frame time), and a frame without
+//! one of ours is shown as it is.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex};
@@ -63,14 +70,29 @@ pub(crate) fn showing_between() -> Option<bool> {
     BETWEEN.with(std::cell::Cell::get)
 }
 
-/// Whether three frames for one are asked for and can be made: frame
-/// generation on with FFX's swap chain, our in-between frames, no debug view.
-fn wanted() -> bool {
-    crate::live::FRAMEGEN_TIMES.get().round() >= 3.0
-        && crate::live::FRAMEGEN.get()
+/// How many in-between frames of ours are asked for and can be made (2
+/// for three frames for one, 3 for four): frame generation on with FFX's
+/// swap chain, our in-between frames, no debug view. `None`: two for one,
+/// FFX's.
+fn wanted() -> Option<usize> {
+    let own = crate::framegen::status() == crate::framegen::Status::Own;
+    let between = between_for(crate::live::FRAMEGEN_TIMES.get(), own)?;
+    (crate::live::FRAMEGEN.get()
         && crate::interp::on()
         && crate::interp::view() == 0
-        && crate::framegen::status() == crate::framegen::Status::Ready
+        && (own || crate::framegen::status() == crate::framegen::Status::Ready))
+        .then_some(between)
+}
+
+/// The in-between frames of ours for `times` frames per game frame; with
+/// our own pacer (`own`), two for one too.
+fn between_for(times: f32, own: bool) -> Option<usize> {
+    match times.round() {
+        t if t >= 4.0 => Some(3),
+        t if t >= 3.0 => Some(2),
+        _ if own => Some(1),
+        _ => None,
+    }
 }
 
 /// The game's frame time as its presents come (an average), within these.
@@ -94,16 +116,47 @@ fn due(i: usize, n: usize, interval: Duration) -> Duration {
     if n <= 1 { Duration::ZERO } else { interval.mul_f64(i as f64 / n as f64) }
 }
 
-/// The textures of one game frame: its picture, and the two in-between
-/// frames before it.
+/// `MUD_FG_PACE_MADE=1`: the steps between the frames shown start when the
+/// card has made the in-between frames, not at the game's present. From
+/// larp (v1.1.2, its fix #186, `LARP_FG_PACE_MADE` in `larp-gpu\src\dlssfg.rs`,
+/// GPL-3.0-or-later). Timed from the present, the first frame shows only
+/// once the card has made it, and the next one follows it by a step less
+/// that time: short and long gaps in turn. Unset: from the present, as
+/// before. Mudskipper(1) had it on by default; off unless `1` since the
+/// 2026-12-06 evening merge (plan rule 1: on by default only after an A/B on
+/// an AMD and an NVIDIA card).
+fn pace_from_made() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+        let on = std::env::var_os("MUD_FG_PACE_MADE").is_none_or(|v| v != "0");
+        if on {
+            tracing::info!("frame generation: steps between frames from when the card made them (MUD_FG_PACE_MADE=1)");
+        }
+        on
+    })
+}
+
+/// How far the frames after the first of a job are moved when the card
+/// took `took` to make it, for a game frame time `interval`: by that time,
+/// at most a quarter of the frame (larp's bound), so the game's own picture
+/// stays ahead of its next present.
+fn moved_by(took: Duration, interval: Duration) -> Duration {
+    took.min(interval / 4)
+}
+
+/// The textures of one game frame: its picture, and the in-between frames
+/// before it (two or three).
 struct Set {
     picture: ID3D12Resource,
-    between: [ID3D12Resource; 2],
+    between: Vec<ID3D12Resource>,
 }
 
 struct Made {
     size: (u32, u32),
     format: DXGI_FORMAT,
+    /// In-between frames a set holds.
+    count: usize,
     /// Three, used in turn: the thread may still be showing the last two.
     sets: Vec<Set>,
     /// Lists with the number of their last flight (0: waited for, or none).
@@ -126,6 +179,10 @@ struct Job {
     at: Instant,
     /// The in-between frames were made with the HUD-less picture.
     hudless: bool,
+    /// With [`pace_from_made`] and the list sent ahead: the host fence's
+    /// value once the in-between frames are made. The frames after the
+    /// first are moved by the time that took ([`moved_by`]).
+    made: Option<u64>,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Job {}
@@ -170,17 +227,22 @@ fn texture(host: &Host, size: (u32, u32), format: DXGI_FORMAT, writable: bool) -
     made
 }
 
-fn make(host: &Host, size: (u32, u32), format: DXGI_FORMAT) -> Option<Made> {
+fn make(host: &Host, size: (u32, u32), format: DXGI_FORMAT, count: usize) -> Option<Made> {
     let mut sets = Vec::with_capacity(3);
     for _ in 0..3 {
         sets.push(Set {
             picture: texture(host, size, format, false)?,
-            between: [texture(host, size, format, true)?, texture(host, size, format, true)?],
+            between: (0..count).map(|_| texture(host, size, format, true)).collect::<Option<Vec<_>>>()?,
         });
     }
     let list = new_list(host)?;
-    tracing::info!(?size, format = format.0, "three frames for one: our two in-between frames, shown by a thread of ours");
-    Some(Made { size, format, sets, lists: vec![(list, 0)], next: 0, last_present: None, interval: None })
+    tracing::info!(
+        ?size,
+        format = format.0,
+        "{} frames for one: our {count} in-between frames, shown by a thread of ours",
+        count + 1
+    );
+    Some(Made { size, format, count, sets, lists: vec![(list, 0)], next: 0, last_present: None, interval: None })
 }
 
 fn new_list(host: &Host) -> Option<HostList> {
@@ -224,7 +286,7 @@ pub(super) fn taken(host: &Host, texture: &ID3D12Resource, state: u32, frame: u6
         return false;
     }
     static WAS: AtomicBool = AtomicBool::new(false);
-    if !wanted() {
+    let Some(count) = wanted() else {
         // (Switched off: what the thread has is shown before the usual way.)
         if WAS.swap(false, Relaxed) {
             wait_idle(MOST);
@@ -233,12 +295,12 @@ pub(super) fn taken(host: &Host, texture: &ID3D12Resource, state: u32, frame: u6
             }
         }
         return false;
-    }
+    };
     WAS.store(true, Relaxed);
-    record(host, texture, state, frame)
+    record(host, texture, state, frame, count)
 }
 
-fn record(host: &Host, texture: &ID3D12Resource, state: u32, frame: u64) -> bool {
+fn record(host: &Host, texture: &ID3D12Resource, state: u32, frame: u64, count: usize) -> bool {
     // SAFETY: a live resource's description.
     let desc = unsafe { texture.GetDesc() };
     if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.MipLevels != 1 || desc.DepthOrArraySize != 1 {
@@ -246,9 +308,9 @@ fn record(host: &Host, texture: &ID3D12Resource, state: u32, frame: u64) -> bool
     }
     let size = (desc.Width as u32, desc.Height);
     let mut guard = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.as_ref().is_none_or(|m| (m.size, m.format) != (size, desc.Format)) {
+    if guard.as_ref().is_none_or(|m| (m.size, m.format, m.count) != (size, desc.Format, count)) {
         // (A list or the thread may still hold the old ones: they keep them.)
-        *guard = make(host, size, desc.Format);
+        *guard = make(host, size, desc.Format, count);
     }
     let Some(m) = guard.as_mut() else {
         return false;
@@ -281,8 +343,9 @@ fn record(host: &Host, texture: &ID3D12Resource, state: u32, frame: u64) -> bool
     list.reset();
     list.keep(texture);
     list.keep(&set.picture);
-    list.keep(&set.between[0]);
-    list.keep(&set.between[1]);
+    for b in &set.between {
+        list.keep(b);
+    }
     let hudless = crate::framegen::hudless_picture(size);
     if let Some(h) = &hudless {
         list.keep(h);
@@ -308,10 +371,7 @@ fn record(host: &Host, texture: &ID3D12Resource, state: u32, frame: u64) -> bool
             list: l,
             frame: &set.picture,
             frame_state: D3D12_RESOURCE_STATE_COMMON,
-            outputs: vec![
-                (&set.between[0], D3D12_RESOURCE_STATE_COMMON),
-                (&set.between[1], D3D12_RESOURCE_STATE_COMMON),
-            ],
+            outputs: set.between.iter().map(|b| (b, D3D12_RESOURCE_STATE_COMMON)).collect(),
             reset: crate::framegen::take_reset(),
             game: Some(crate::framegen::prepared_for()),
             rect: None,
@@ -320,11 +380,15 @@ fn record(host: &Host, texture: &ID3D12Resource, state: u32, frame: u64) -> bool
     };
     list.close();
     // (The thread's presents copy from these behind it on the queue.)
-    if ahead {
+    let paced = pace_from_made();
+    let (handed, until_made) = if ahead {
         m.lists[at].1 = host.execute_own(list);
+        (now, paced.then(super::own_signal).filter(|&v| v != 0))
     } else {
+        // (Waited for: made by now.)
         host.execute(&[list]);
-    }
+        (if paced { Instant::now() } else { now }, None)
+    };
     // No in-between frames: the game's picture alone while the thread
     // shows frames; else the usual way (FFX's).
     if !made && !showing() {
@@ -332,7 +396,7 @@ fn record(host: &Host, texture: &ID3D12Resource, state: u32, frame: u64) -> bool
     }
     m.next = (k + 1) % m.sets.len();
     let frames = if made {
-        vec![set.between[0].clone(), set.between[1].clone(), set.picture.clone()]
+        set.between.iter().cloned().chain([set.picture.clone()]).collect()
     } else {
         vec![set.picture.clone()]
     };
@@ -340,8 +404,9 @@ fn record(host: &Host, texture: &ID3D12Resource, state: u32, frame: u64) -> bool
         frames,
         frame,
         interval: m.interval.unwrap_or(MOST),
-        at: now,
+        at: handed,
         hudless: hudless.is_some(),
+        made: if made { until_made } else { None },
     };
     drop(guard);
     start();
@@ -364,6 +429,23 @@ fn start() {
     });
 }
 
+/// Waits until the host fence reaches `value` (the in-between frames of a
+/// job handed over at `at` are made), or until [`moved_by`] would move the
+/// frames no further, or a newer job comes; how long after `at` that was.
+fn wait_made(host: &Host, value: u64, at: Instant, interval: Duration) -> Duration {
+    let most = interval / 4;
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        // SAFETY: the host's fence.
+        let done = unsafe { host.fence.GetCompletedValue() } >= value;
+        let took = at.elapsed();
+        if done || took >= most || pending.is_some() {
+            return took;
+        }
+        pending = MOVED.wait_timeout(pending, Duration::from_micros(500)).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
+
 /// The thread: each job's frames, evenly over the game's frame time.
 fn pace() {
     PACING.with(|p| p.set(true));
@@ -383,12 +465,20 @@ fn pace() {
             }
         };
         let n = job.frames.len();
+        // When the frames are due from: the handover, or (`pace_from_made`)
+        // that moved by the time the card took to make them.
+        let mut from = job.at;
         for (i, frame) in job.frames.iter().enumerate() {
             let last = i + 1 == n;
+            if i == 1
+                && let Some(value) = job.made
+            {
+                from += moved_by(wait_made(host, value, job.at, job.interval), job.interval);
+            }
             // Until it is due, unless the game's next frame came: then the
             // rest of the in-between frames are left out.
             let newer = {
-                let until = job.at + due(i, n, job.interval);
+                let until = from + due(i, n, job.interval);
                 let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
                     let now = Instant::now();
@@ -416,6 +506,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frames_move_by_the_making_time_at_most_a_quarter_frame() {
+        let frame = Duration::from_millis(40);
+        assert_eq!(moved_by(Duration::from_millis(3), frame), Duration::from_millis(3));
+        assert_eq!(moved_by(Duration::from_millis(30), frame), Duration::from_millis(10));
+        // Moved as far as it goes, the game's own picture is still shown by
+        // its next present, at two, three and four frames for one.
+        for n in 2..=4 {
+            assert!(due(n - 1, n, frame) + moved_by(frame, frame) <= frame, "{n} frames");
+        }
+    }
+
+    #[test]
     fn the_three_frames_are_evenly_over_the_game_frame() {
         let t = Duration::from_millis(90);
         assert_eq!(due(0, 3, t), Duration::ZERO);
@@ -423,6 +525,18 @@ mod tests {
         assert_eq!(due(2, 3, t), Duration::from_millis(60));
         // (The game's picture alone: at once.)
         assert_eq!(due(0, 1, t), Duration::ZERO);
+    }
+
+    #[test]
+    fn four_frames_are_a_quarter_apart_and_asked_by_number() {
+        let t = Duration::from_millis(100);
+        assert_eq!((0..4).map(|i| due(i, 4, t)).collect::<Vec<_>>(), [0, 25, 50, 75].map(Duration::from_millis));
+        assert_eq!(between_for(2.0, false), None);
+        assert_eq!(between_for(2.0, true), Some(1));
+        assert_eq!(between_for(3.0, false), Some(2));
+        assert_eq!(between_for(4.0, true), Some(3));
+        // The in-between times interp makes them at: thirds, quarters.
+        assert_eq!((0..3).map(|i| crate::interp::time_of(i, 3)).collect::<Vec<_>>(), [0.25, 0.5, 0.75]);
     }
 
     #[test]
@@ -441,6 +555,28 @@ mod tests {
         assert_eq!(average(None, ms(5000)), MOST);
         let a = average(Some(ms(100)), ms(50));
         assert_eq!(a, ms(90));
+    }
+
+    /// Every format a picture can be presented in (`super::swap_format`'s
+    /// families) gets its textures, sRGB ones too.
+    #[test]
+    fn the_textures_are_made_for_every_presented_format() {
+        let Some(host) = super::super::host() else {
+            return;
+        };
+        let formats = [
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+            DXGI_FORMAT_R8G8B8A8_TYPELESS,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+            DXGI_FORMAT_B8G8R8A8_TYPELESS,
+            DXGI_FORMAT_R10G10B10A2_UNORM,
+            DXGI_FORMAT_R16G16B16A16_FLOAT,
+        ];
+        for format in formats {
+            assert!(make(host, (64, 64), format, 2).is_some(), "format {}", format.0);
+        }
     }
 
     #[test]

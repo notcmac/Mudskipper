@@ -808,8 +808,12 @@ void look() {
                 // The debug layer, before the device is made: a call that
                 // is not well formed is then refused and named by the
                 // runtime, not handed to the driver.
+                // On the card, or with `MUD_TEST_DEBUG_LAYER=1`, only: turning
+                // it on removes every device the process already made, so
+                // the card tests run after these in the same run failed.
+                let asked = card || std::env::var_os("MUD_TEST_DEBUG_LAYER").is_some_and(|v| v == "1");
                 let mut layer: Option<ID3D12Debug> = None;
-                let layered = D3D12GetDebugInterface(&mut layer).is_ok() && layer.is_some();
+                let layered = asked && D3D12GetDebugInterface(&mut layer).is_ok() && layer.is_some();
                 layer.iter().for_each(|l| l.EnableDebugLayer());
                 if card && !layered {
                     eprintln!("no D3D12 debug layer (Windows optional feature \"Graphics Tools\"): not run on the card without it");

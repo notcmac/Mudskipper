@@ -739,6 +739,9 @@ pub(super) unsafe fn execute(host: &Host, lists: &[Option<ID3D12CommandList>], v
     // NVIDIA card's settings; nothing otherwise): what the title's CPU wrote
     // there goes up first.
     crate::port::twin::sync(value);
+    // Host ray tracing's structure memory mapped ahead of the lists that
+    // build into it (`MUD_RT_HOST`; one atomic otherwise).
+    crate::rt::builds::sent(&host.queue);
     let Some(Some(cq)) = CQ.get() else {
         // SAFETY: the caller's.
         return unsafe { host.queue.ExecuteCommandLists(lists) };

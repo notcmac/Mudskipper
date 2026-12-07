@@ -19,5 +19,10 @@ tracing.workspace = true
 larp-loader.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
 
+# The shared field table, checked against the settings' rows (2026-12-07,
+# plan UI-6).
+[dev-dependencies]
+mudskipper-menu.workspace = true
+
 [lints]
 workspace = true

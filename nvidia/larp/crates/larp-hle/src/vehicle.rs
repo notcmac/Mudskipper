@@ -19,6 +19,7 @@
 //! title's entity / component state, and the auto-center bypass.
 
 use std::cell::RefCell;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
 use larp_loader::callhook::{self, Regs};
@@ -81,6 +82,9 @@ pub enum Seat {
     None,
     Driver,
     AircraftPilot,
+    /// At the handlebars of a vehicle of a kind `LARP_KBM_BICYCLE_KINDS`
+    /// names (`crate::modules::gameinput` situations: the bicycle keys).
+    Rider,
     Passenger,
 }
 
@@ -103,7 +107,9 @@ pub fn keyboard_driving() -> bool {
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.
 pub unsafe fn install(blake3_hex: &str, base: usize) {
-    let driving = mouse::keyboard_driving_wanted();
+    // (Keys by situation, `LARP_KBM_SITUATIONS`: keyboard driving at the
+    // wheel too, and the seat for an aircraft's keys.)
+    let driving = mouse::keyboard_driving_wanted() || crate::modules::gameinput::situations_on();
     let no_auto_center = !mouse::vehicle_auto_center();
     if !driving && !no_auto_center {
         return;
@@ -276,6 +282,8 @@ pub fn seat() -> Seat {
                     Some(veh) if is_driver_of(base, veh, player) => {
                         if is_aircraft(veh) {
                             Seat::AircraftPilot
+                        } else if is_bicycle(veh) {
+                            Seat::Rider
                         } else {
                             Seat::Driver
                         }
@@ -453,6 +461,40 @@ unsafe fn is_driver_of(base: usize, veh: u64, player: u64) -> bool {
         let ped_ref = ((seat_mgr + 0x44 + (driver_seat * 4) as u64) as *const u32).read_unaligned();
         ped_from_pool_ref(base, ped_ref) == Some(player)
     }
+}
+
+/// A vehicle's kind, the byte at `+0xfa` (Mudskipper's `VEHICLE_KIND`,
+/// what the title's own cheats compare; build 1.0.2.1).
+const VEHICLE_KIND: u64 = 0xfa;
+
+/// The vehicle kinds that take the bicycle keys (`LARP_KBM_BICYCLE_KINDS`:
+/// numbers, comma separated, as Mudskipper's `MUD_KBM_BICYCLE_KINDS`; none
+/// by default, until the bicycles' kind is read in game).
+fn bicycle_kinds() -> &'static [u8] {
+    static KINDS: OnceLock<Vec<u8>> = OnceLock::new();
+    KINDS.get_or_init(|| {
+        let kinds: Vec<u8> = std::env::var("LARP_KBM_BICYCLE_KINDS")
+            .unwrap_or_default()
+            .split([',', ';', ' '])
+            .filter_map(|k| k.trim().parse::<u8>().ok())
+            .collect();
+        if !kinds.is_empty() {
+            tracing::info!(?kinds, "vehicle controls: these vehicle kinds take the bicycle keys (LARP_KBM_BICYCLE_KINDS)");
+        }
+        kinds
+    })
+}
+
+/// # Safety
+/// `veh` may be any value.
+unsafe fn is_bicycle(veh: u64) -> bool {
+    let kinds = bicycle_kinds();
+    let veh = veh & !0x0f;
+    if kinds.is_empty() || !ptr_ok(veh) {
+        return false;
+    }
+    // SAFETY: a byte of the pointer-checked vehicle.
+    kinds.contains(&unsafe { ((veh + VEHICLE_KIND) as *const u8).read() })
 }
 
 /// # Safety

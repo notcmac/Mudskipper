@@ -11,7 +11,11 @@
 //!
 //! Mono 1024-sample convolution streams are computed on the CPU using
 //! partitioned frequency-domain convolution with a 2048-point radix-2 FFT.
-//! Unsupported stream kinds, channel counts, or block sizes output silence.
+//! The other convolution streams (stereo, such as the speakers of the
+//! world's TVs and of phones, and 512-frame ones) go through Mudskipper's
+//! convolver ([`convolve`]; its blocks recognised, else the sound passes
+//! through unconvolved): `LARP_DSP_STEREO=0` leaves them silent, as before.
+//! Other stream kinds output silence.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
@@ -23,6 +27,12 @@ use super::xasync::E_INVALIDARG;
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleModule, hle_export};
 
+// (Mudskipper's analysis fields and counts for its log: not all read here.)
+#[allow(dead_code)]
+mod convolve;
+
+use convolve::{Convolver, Layout, Ramp};
+
 const E_POINTER: HRESULT = 0x8000_4003_u32 as i32;
 const E_OUTOFMEMORY: HRESULT = 0x8007_000E_u32 as i32;
 
@@ -30,6 +40,115 @@ const CONVOLUTION: u32 = 1;
 /// Option bits that need a stereo stream, and one convolution refuses.
 const STEREO_OPTIONS: u32 = 2 | 8;
 const NOT_FOR_CONVOLUTION: u32 = 4;
+/// Stereo blocks are one channel after the other (else interleaved).
+const DEINTERLEAVED: u32 = 2;
+/// The response has two channels.
+const STEREO_RESPONSE: u32 = 8;
+/// The DSP runs at 48 kHz.
+const RATE: f32 = 48_000.0;
+/// Longest response kept for [`Other`] streams: a block is convolved on the
+/// title's mixer thread (a 6 s stereo response takes about 0.6 ms per
+/// 1024-frame block).
+const MAX_IR_SECONDS: f32 = 6.0;
+
+/// Whether the convolution streams larp's mono path leaves are convolved
+/// (`LARP_DSP_STEREO=1`; Mudskipper(1) had it on unless `0`, off unless set
+/// since the 2026-12-06 evening merge, plan rule 1).
+fn other_streams() -> bool {
+    // The tests check the convolver itself, as they did while the switch was
+    // on by default (until the 2026-12-06 evening merge, plan rule 1).
+    if cfg!(test) {
+        return true;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    *ON.get_or_init(|| std::env::var_os("LARP_DSP_STEREO").is_none_or(|v| v != "0"))
+}
+
+/// A convolution stream larp's mono path does not take, through
+/// Mudskipper's convolver.
+struct Other {
+    /// `None`: its response's layout was not recognised; the sound passes
+    /// through unconvolved.
+    convolver: Option<Box<Convolver>>,
+    interleaved: bool,
+    inputs: Vec<f32>,
+    outputs: Vec<f32>,
+}
+
+impl Other {
+    fn from_desc(desc: &StreamDesc) -> Option<Other> {
+        let (kind, options, frames, channels, ir_floats, ir) =
+            (desc.kind, desc.options, desc.frames, desc.channels, desc.ir_floats, desc.ir);
+        // (Without a response: silence, as before.)
+        if kind != CONVOLUTION || ir.is_null() || ir_floats == 0 || !other_streams() {
+            return None;
+        }
+        let ir_channels = if options & STEREO_RESPONSE != 0 { 2 } else { 1 };
+        // SAFETY: the title's response: `ir_floats` floats per channel, a
+        // stereo response's channels one after the other.
+        let ir = unsafe { std::slice::from_raw_parts(ir, ir_floats as usize * ir_channels) };
+        let p = frames as usize;
+        let layout: Option<Layout> = convolve::analyse(ir, ir_channels, p).layout;
+        let convolver = layout.map(|layout| {
+            Box::new(Convolver::new(ir, ir_channels, layout, p, channels as usize, (MAX_IR_SECONDS * RATE) as usize))
+        });
+        tracing::debug!(
+            options,
+            frames,
+            channels,
+            ir_channels,
+            convolved = convolver.is_some(),
+            "audio DSP stream: Mudskipper's convolver (LARP_DSP_STEREO)"
+        );
+        let samples = frames as usize * channels as usize;
+        Some(Other {
+            convolver,
+            interleaved: channels == 2 && options & DEINTERLEAVED == 0,
+            inputs: vec![0.0; samples],
+            outputs: vec![0.0; samples],
+        })
+    }
+
+    /// A block's input, `frames` frames, kept before the output is written
+    /// (the title may convolve in place).
+    fn take(&mut self, input: &[f32], frames: usize) {
+        if self.interleaved {
+            let (left, right) = self.inputs.split_at_mut(frames);
+            for (i, pair) in input.chunks_exact(2).enumerate() {
+                left[i] = pair[0];
+                right[i] = pair[1];
+            }
+        } else {
+            self.inputs.copy_from_slice(input);
+        }
+    }
+
+    /// The block [`Self::take`] kept, into `output` (`frames` frames of
+    /// `channels` channels).
+    fn give(&mut self, output: &mut [f32], frames: usize, channels: usize, ramp: Ramp) {
+        match self.convolver.as_mut() {
+            Some(c) => c.process(&self.inputs, &mut self.outputs, ramp),
+            None => {
+                for ch in 0..channels {
+                    let at = ch * frames;
+                    for i in 0..frames {
+                        self.outputs[at + i] = self.inputs[at + i] * ramp.at(i, frames);
+                    }
+                }
+            }
+        }
+        if self.interleaved {
+            let (left, right) = self.outputs.split_at(frames);
+            for (i, pair) in output.chunks_exact_mut(2).enumerate() {
+                pair[0] = left[i];
+                pair[1] = right[i];
+            }
+        } else {
+            output.copy_from_slice(&self.outputs);
+        }
+    }
+}
 
 const BLOCK_SIZE: usize = 1024;
 const FFT_SIZE: usize = 2048;
@@ -269,6 +388,8 @@ pub struct Stream {
     channels: u32,
     status: Box<Status>,
     convolution: Option<ConvolutionState>,
+    /// The convolution streams the mono path does not take.
+    other: Option<Other>,
 }
 
 /// One block of work.
@@ -371,7 +492,7 @@ pub extern "system" fn XDspActivate(
         }
         *active += 1;
     }
-    let new = Box::new(Stream {
+    let mut new = Box::new(Stream {
         dsp,
         frames: desc.frames,
         channels: desc.channels,
@@ -382,7 +503,11 @@ pub extern "system" fn XDspActivate(
             result: S_OK,
         }),
         convolution: ConvolutionState::from_desc(desc),
+        other: None,
     });
+    if new.convolution.is_none() {
+        new.other = Other::from_desc(desc);
+    }
     // SAFETY: checked non-null.
     unsafe {
         status.write(&*new.status);
@@ -428,6 +553,17 @@ pub extern "system" fn XDspSubmitCommand(
                 )
             };
             conv.process(input, output, command.gains);
+        } else if let Some(other) = stream.other.as_mut()
+            && !command.input.is_null()
+        {
+            let (frames, channels) = (stream.frames as usize, stream.channels as usize);
+            // SAFETY: the title's input block of the stream (`frames` frames
+            // of `channels` channels), kept before the output (it may be the
+            // same block) is written.
+            other.take(unsafe { std::slice::from_raw_parts(command.input, frames * channels) }, frames);
+            // SAFETY: the title's output block, as large.
+            let output = unsafe { std::slice::from_raw_parts_mut(command.output, frames * channels) };
+            other.give(output, frames, channels, Ramp { begin: command.gains[0], end: command.gains[1] });
         } else {
             let samples = (stream.frames * stream.channels) as usize;
             // SAFETY: the title's output buffer holds one block of the stream.
@@ -619,6 +755,54 @@ mod tests {
             assert_eq!(XDspDeactivate(stream), S_OK);
         }
 
+        assert_eq!(XDspDisconnect(dsp), S_OK);
+    }
+    /// From Mudskipper: a stereo response in the DSP's blocks (the left
+    /// channel passes, the right delays by 2 and halves), on an interleaved
+    /// stereo stream convolved in place, with a fade over the block.
+    #[test]
+    fn interleaved_stereo_with_a_stereo_response_and_a_ramp() {
+        let mut base = vec![0u8; 0x10_0000];
+        let mut dsp = std::ptr::null_mut();
+        assert_eq!(XDspConnectWithMaximumStreamLimit(base.as_mut_ptr().cast(), 0x10_0000, 24, 8, 2, &mut dsp), S_OK);
+        let p = 0x200usize;
+        let blocks = 4;
+        let per = blocks * 2 * p;
+        let mut ir = vec![0f32; 2 * per];
+        let tau = 2.0 * std::f64::consts::PI;
+        for (c, (delay, gain)) in [(0usize, 1.0f64), (2, 0.5)].into_iter().enumerate() {
+            for b in 0..p {
+                // Block 0: the partition in its second half; block 1: first.
+                for (k, at) in [(0usize, p + delay), (1, delay)] {
+                    let a = -tau * (at * b) as f64 / (2 * p) as f64;
+                    ir[c * per + k * 2 * p + 2 * b] = (gain * a.cos()) as f32;
+                    ir[c * per + k * 2 * p + 2 * b + 1] = if b == 0 { 0.0 } else { (gain * a.sin()) as f32 };
+                }
+            }
+        }
+        let desc = StreamDesc {
+            kind: CONVOLUTION,
+            options: STEREO_RESPONSE,
+            frames: p as u32,
+            channels: 2,
+            ir_floats: per as u32,
+            ir: ir.as_ptr(),
+        };
+        let (mut status, mut stream) = (std::ptr::null(), std::ptr::null_mut());
+        assert_eq!(XDspActivate(dsp, &desc, &mut status, &mut stream), S_OK);
+        let left = |j: usize| 0.25 + (j % 5) as f32 / 10.0;
+        let right = |j: usize| (j % 7) as f32 / 7.0 - 0.5;
+        let mut block: Vec<f32> = (0..p).flat_map(|j| [left(j), right(j)]).collect();
+        let command = Command { gains: [1.0, 0.0], input: block.as_ptr(), output: block.as_mut_ptr(), reserved: 0 };
+        let mut ticket = 0;
+        assert_eq!(XDspSubmitCommand(stream, &command, &mut ticket), S_OK);
+        for j in 0..p {
+            let scale = 1.0 - j as f32 / p as f32;
+            let want_r = if j >= 2 { 0.5 * right(j - 2) } else { 0.0 };
+            assert!((block[2 * j] - left(j) * scale).abs() < 1e-3, "left {j}");
+            assert!((block[2 * j + 1] - want_r * scale).abs() < 1e-3, "right {j}");
+        }
+        assert_eq!(XDspDeactivate(stream), S_OK);
         assert_eq!(XDspDisconnect(dsp), S_OK);
     }
 }

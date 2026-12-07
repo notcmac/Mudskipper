@@ -23,6 +23,32 @@
 
 #[cfg(windows)]
 mod console_insn;
+#[cfg(windows)]
+mod after;
+/// Small register-keeping hooks in the title's code (a call site, a
+/// function's entry, a function's return), for the input hooks
+/// (`mudskipper_hle::vehicle`, `mousehook`, `mapmouse`).
+#[cfg(windows)]
+pub mod callhook;
+#[cfg(windows)]
+mod detour;
+mod relocate;
+#[cfg(windows)]
+mod replay;
+/// More recording threads than the title's build has (`MUD_RECORD_THREADS`,
+/// `apps/mudskipper` `subrender`): a call's follow-up, static data moved
+/// with room behind it, setters run again for added slots.
+#[cfg(windows)]
+pub use after::call_after;
+#[cfg(windows)]
+pub use relocate::{move_data, move_data_if};
+pub use relocate::{MoveError, Moved, function_ends};
+#[cfg(windows)]
+pub use replay::{MAX_ADDED, detour_found, detourable, replay_bytes, replay_dirty, replay_for, replay_install, replayed};
+/// Detours, replacements and patches of title code (`mudskipper_game::hooks`
+/// says where, for the builds it knows).
+#[cfg(windows)]
+pub use detour::{DetourError, call_site, call_stub, detour, near_data, patch, replace};
 pub mod constant_ring;
 mod crash;
 #[cfg(windows)]
@@ -42,6 +68,9 @@ pub mod settings_hook;
 pub mod stream_pump;
 pub mod submit_merge;
 pub mod title_quality;
+/// A ceiling on the process's working set (`MUD_WORKING_SET_MB`, off unless
+/// set; the master plan's S3.4, from SmokinDoinkV1, 2026-12-06).
+pub mod working_set;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod profile;
 #[cfg(all(windows, feature = "diagnostics"))]

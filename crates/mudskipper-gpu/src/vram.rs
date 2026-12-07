@@ -770,8 +770,9 @@ static KEPT_FIRST: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// of the last the system moves out of the card's memory when it has to
 /// (`ID3D12Device1::SetResidencyPriority`, high). Textures the title fills
 /// stay at the normal priority: they can be read over the bus a while, and
-/// the policy lets them go first.
-pub(crate) fn keep_first(device: &ID3D12Device, object: &ID3D12Resource) {
+/// the policy lets them go first. (Host ray tracing's heaps and buffers too,
+/// `crate::rt::sparse`: any pageable object.)
+pub(crate) fn keep_first(device: &ID3D12Device, object: &impl Interface) {
     if !on() || !priority_on() {
         return;
     }
@@ -809,8 +810,24 @@ fn rest_split(rest: u64, used: u64, noted: Option<u64>) -> String {
     )
 }
 
+/// How often [`tick`]'s line is written, in milliseconds: 5,000, or
+/// `MUD_MEMORY_EVERY_MS=<ms>` (at least 1,000, the sweep's second). Added
+/// 2026-12-06 for the master plan's R2-B3 (memory every second while a
+/// problem is chased; `1000`); the twin of larp's `LARP_MEMORY_EVERY_MS`.
+/// Unset, the line comes every five seconds as before.
+fn every_ms() -> u64 {
+    static EVERY: OnceLock<u64> = OnceLock::new();
+    *EVERY.get_or_init(|| parse_every_ms(std::env::var("MUD_MEMORY_EVERY_MS").ok().as_deref()))
+}
+
+/// [`every_ms`] from the variable's text (unset or not a number: 5,000).
+fn parse_every_ms(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).map_or(5_000, |ms| ms.max(1_000))
+}
+
 /// Once a second (the sweep): counts the looks over the budget and over the
-/// line, and every five seconds says where the card's memory goes.
+/// line, and every five seconds (or [`every_ms`]) says where the card's
+/// memory goes.
 pub(crate) fn tick(memory: Option<[u64; 4]>) {
     if !on() {
         return;
@@ -827,7 +844,8 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
     LOOKS[2].fetch_add(u64::from(used > line), Relaxed);
     let now = crate::host::now_ms();
     let last = BEFORE[0].load(Relaxed);
-    if now < last + 5_000 || BEFORE[0].compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+    // Every five seconds, or as `MUD_MEMORY_EVERY_MS` asks ([`every_ms`]).
+    if now < last + every_ms() || BEFORE[0].compare_exchange(last, now, Relaxed, Relaxed).is_err() {
         return;
     }
     let u = crate::pool::usage();
@@ -1000,6 +1018,17 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `MUD_MEMORY_EVERY_MS` (R2-B3, 2026-12-06): unset or bad, five
+    /// seconds as before; never under the sweep's second.
+    #[test]
+    fn the_memory_line_comes_as_often_as_asked() {
+        assert_eq!(parse_every_ms(None), 5_000);
+        assert_eq!(parse_every_ms(Some("x")), 5_000);
+        assert_eq!(parse_every_ms(Some("1000")), 1_000);
+        assert_eq!(parse_every_ms(Some(" 2500 ")), 2_500);
+        assert_eq!(parse_every_ms(Some("10")), 1_000);
+    }
 
     const MB: u64 = 1 << 20;
 

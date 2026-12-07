@@ -20,9 +20,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Raw {
     Moved([f32; 2]),
-    Button { at: [f32; 2], button: u8, pressed: bool },
+    Button {
+        at: [f32; 2],
+        button: u8,
+        pressed: bool,
+    },
     Wheel([f32; 2]),
-    Key { vk: u16, pressed: bool, repeat: bool },
+    Key {
+        vk: u16,
+        pressed: bool,
+        repeat: bool,
+    },
     Text(String),
     Gone,
 }
@@ -93,7 +101,11 @@ pub(crate) fn take() -> Vec<(Raw, Mods)> {
 fn mods() -> Mods {
     // SAFETY: plain queries of this thread's key state.
     let down = |vk: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(vk)) } < 0;
-    Mods { alt: down(VK_MENU), ctrl: down(VK_CONTROL), shift: down(VK_SHIFT) }
+    Mods {
+        alt: down(VK_MENU),
+        ctrl: down(VK_CONTROL),
+        shift: down(VK_SHIFT),
+    }
 }
 
 /// A point of the client area as shares of it.
@@ -107,7 +119,10 @@ fn share(hwnd: HWND, x: i32, y: i32) -> [f32; 2] {
 }
 
 fn point(lparam: isize) -> (i32, i32) {
-    (i32::from(lparam as u16 as i16), i32::from((lparam >> 16) as u16 as i16))
+    (
+        i32::from(lparam as u16 as i16),
+        i32::from((lparam >> 16) as u16 as i16),
+    )
 }
 
 /// What our window procedure does with `msg` before the title's: `Some`
@@ -125,42 +140,40 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
     if key_down || key_up {
         let vk = wparam as u16;
         let repeat = lparam & (1 << 30) != 0;
-        if vk == VK_F1 || vk == VK_F3 || vk == VK_F5 {
-            if key_down && !repeat {
-                match vk {
-                    VK_F1 => super::set_menu(!super::captured()),
-                    VK_F3 => super::toggle_hud(),
-                    _ => super::toggle_specs(),
-                }
+        // The shared hotkey table (`mudskipper_menu::keys`, plan UI-9,
+        // 2026-12-07): each key acts with exactly its modifiers, as in larp.
+        // F1 and F10 the menu; F3 and F9 the HUD; F5 the specs; F2 the
+        // recording and F4 its mark (Alt+F4 stays the window's); F7 the
+        // first-person view where its hook is placed; outside the menu `[`
+        // saves every frame generation debug view of the next in-between
+        // frame (`crate::interp::shoot`) and `]` runs or stops the timed
+        // test (`super::script`). Shift+F9 is the indirect-light stand-in's
+        // reset while its keys are on (`crate::ambient` reads it), else the
+        // HUD's as F9. F6, Shift+F6 and F8 are the stand-in's alone.
+        use mudskipper_menu::keys::Action;
+        let act = u8::try_from(vk).ok().and_then(|key| mudskipper_menu::keys::action(key, &held_modifiers()));
+        let now = key_down && !repeat;
+        // Acts on the press (not its repeats) and takes the key from the title.
+        let run = |act: fn()| {
+            if now {
+                act();
             }
-            return Some(0);
-        }
-        // F2 starts and stops the recording, F4 marks it (`super::record`);
-        // Alt+F4 stays the window's.
-        if vk == VK_F2 || (vk == VK_F4 && matches!(msg, WM_KEYDOWN | WM_KEYUP)) {
-            if key_down && !repeat {
-                if vk == VK_F2 {
-                    super::record::toggle();
-                } else {
-                    super::record::mark();
-                }
-            }
-            return Some(0);
-        }
-        // `[` (outside the menu): every frame generation debug view of the
-        // next in-between frame saved (`crate::interp::shoot`).
-        if vk == VK_OEM_4 && !super::captured() {
-            if key_down && !repeat {
-                crate::interp::shoot();
-            }
-            return Some(0);
-        }
-        // `]` (outside the menu): the timed test, run by itself with its
-        // recording (`super::script`); again: stopped.
-        if vk == VK_OEM_6 && !super::captured() {
-            if key_down && !repeat {
-                super::script::press();
-            }
+            true
+        };
+        let taken = match act {
+            Some(Action::Menu) => run(|| super::set_menu(!super::captured())),
+            Some(Action::Panel) => run(super::toggle_hud),
+            Some(Action::ResetLighting) if !crate::ambient::keys_taken() => run(super::toggle_hud),
+            Some(Action::Specs) => run(super::toggle_specs),
+            Some(Action::Recording) => run(super::record::toggle),
+            Some(Action::Mark) => run(super::record::mark),
+            Some(Action::FirstPerson) if crate::firstperson::available() => run(crate::firstperson::key),
+            // `MUD_TEST_KEYS=0` gives `[` back to the title (2026-12-07, plan UI-9).
+        Some(Action::TestKey) if !super::captured() && test_keys() => run(crate::interp::shoot),
+            Some(Action::TimedTest) if !super::captured() => run(super::script::press),
+            _ => false,
+        };
+        if taken {
             return Some(0);
         }
         if !super::captured() {
@@ -170,7 +183,14 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
             super::set_menu(false);
             return Some(0);
         }
-        push(Raw::Key { vk, pressed: key_down, repeat }, mods());
+        push(
+            Raw::Key {
+                vk,
+                pressed: key_down,
+                repeat,
+            },
+            mods(),
+        );
         return Some(0);
     }
     if !super::captured() {
@@ -182,8 +202,8 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
             push(Raw::Moved(share(window, x, y)), mods());
             Some(0)
         }
-        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK
-        | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK => {
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP
+        | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK => {
             let (x, y) = point(lparam);
             let button = match msg {
                 WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK => 0,
@@ -199,13 +219,24 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
                     ReleaseCapture();
                 }
             }
-            push(Raw::Button { at: share(window, x, y), button, pressed }, mods());
+            push(
+                Raw::Button {
+                    at: share(window, x, y),
+                    button,
+                    pressed,
+                },
+                mods(),
+            );
             Some(0)
         }
         WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK => Some(1),
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let notches = f32::from((wparam >> 16) as u16 as i16) / 120.0;
-            let delta = if msg == WM_MOUSEWHEEL { [0.0, notches] } else { [-notches, 0.0] };
+            let delta = if msg == WM_MOUSEWHEEL {
+                [0.0, notches]
+            } else {
+                [-notches, 0.0]
+            };
             push(Raw::Wheel(delta), mods());
             Some(0)
         }
@@ -223,13 +254,18 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
                 0 => vec![unit],
                 high => vec![high, unit],
             };
-            let text: String = char::decode_utf16(units).filter_map(Result::ok).filter(|c| !c.is_control()).collect();
+            let text: String = char::decode_utf16(units)
+                .filter_map(Result::ok)
+                .filter(|c| !c.is_control())
+                .collect();
             if !text.is_empty() {
                 push(Raw::Text(text), mods());
             }
             Some(0)
         }
-        WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR | WM_UNICHAR | WM_HOTKEY | WM_APPCOMMAND => Some(0),
+        WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR | WM_UNICHAR | WM_HOTKEY | WM_APPCOMMAND => {
+            Some(0)
+        }
         // Raw input must still be let go of by the system.
         // SAFETY: the window's own message, answered as the system would.
         WM_INPUT => Some(unsafe { DefWindowProcW(window, msg, wparam, lparam) }),
@@ -265,10 +301,10 @@ pub(crate) fn menu_changed(open: bool) {
 
 /// The presenting thread's look at the keys while no message came through
 /// [`message`] (no window procedure of ours in front of the title's): F1,
-/// F3, Esc, F2, F4, `[`, `]` and F5, and with the menu open the cursor and the
-/// left button.
+/// F3, Esc, F2, F4, `[`, `]`, F5, F7 and F9, and with the menu open the
+/// arrows, Enter, the cursor and the left button.
 pub(crate) fn poll() {
-    static DOWN: [AtomicBool; 9] = [const { AtomicBool::new(false) }; 9];
+    static DOWN: [AtomicBool; 16] = [const { AtomicBool::new(false) }; 16];
     static AT: Mutex<Option<(i32, i32)>> = Mutex::new(None);
     if SEEN.load(Relaxed) || !super::enabled() {
         return;
@@ -277,7 +313,13 @@ pub(crate) fn poll() {
     let Some(hwnd) = foreground else {
         return;
     };
-    for (i, vk) in [VK_F1, VK_F3, VK_ESCAPE, VK_LBUTTON, VK_F2, VK_F4, VK_OEM_4, VK_OEM_6, VK_F5].into_iter().enumerate() {
+    for (i, vk) in [
+        VK_F1, VK_F3, VK_ESCAPE, VK_LBUTTON, VK_F2, VK_F4, VK_OEM_4, VK_OEM_6, VK_F5, VK_F7, VK_F9,
+        VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN,
+    ]
+    .into_iter()
+    .enumerate()
+    {
         // SAFETY: a plain query.
         let down = unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
         if DOWN[i].swap(down, Relaxed) == down {
@@ -289,14 +331,34 @@ pub(crate) fn poll() {
             (4, true) => super::record::toggle(),
             // (Not with Alt: Alt+F4 is the window's.)
             // SAFETY: a plain query.
-            (5, true) if unsafe { GetAsyncKeyState(i32::from(VK_MENU)) } >= 0 => super::record::mark(),
+            (5, true) if unsafe { GetAsyncKeyState(i32::from(VK_MENU)) } >= 0 => {
+                super::record::mark()
+            }
             (2, true) if super::captured() => super::set_menu(false),
             (6, true) if !super::captured() => crate::interp::shoot(),
             (7, true) if !super::captured() => super::script::press(),
             (8, true) => super::toggle_specs(),
+            (9, true) => crate::firstperson::key(),
+            (10, true) if !(crate::ambient::keys_taken() && shift_down()) => super::toggle_hud(),
+            // The menu's rows by keys (`super::ui` navigation).
+            (11..=15, _) if super::captured() => push(
+                Raw::Key {
+                    vk,
+                    pressed: down,
+                    repeat: false,
+                },
+                mods_async(),
+            ),
             (3, _) if super::captured() => {
                 let at = cursor_share(hwnd);
-                push(Raw::Button { at, button: 0, pressed: down }, mods_async());
+                push(
+                    Raw::Button {
+                        at,
+                        button: 0,
+                        pressed: down,
+                    },
+                    mods_async(),
+                );
             }
             _ => {}
         }
@@ -314,10 +376,36 @@ pub(crate) fn poll() {
     }
 }
 
+/// Whether `[` saves the frame generation's debug views (`crate::interp`):
+/// on, as it always was, unless `MUD_TEST_KEYS=0` (2026-12-07, plan UI-9;
+/// larp has no such key, its `]` is behind `LARP_TIMED_TEST`).
+fn test_keys() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MUD_TEST_KEYS").map_or(true, |v| v.trim() != "0"))
+}
+
+/// Whether Shift is held now.
+/// The modifiers held now, as the shared hotkey table takes them
+/// (2026-12-07, plan UI-9).
+fn held_modifiers() -> Vec<u8> {
+    use mudskipper_menu::keys::vk;
+    // SAFETY: plain queries.
+    [vk::SHIFT, vk::CONTROL, vk::ALT].into_iter().filter(|&k| unsafe { GetKeyState(i32::from(k)) } < 0).collect()
+}
+
+fn shift_down() -> bool {
+    // SAFETY: a plain query.
+    unsafe { GetAsyncKeyState(i32::from(VK_SHIFT)) < 0 }
+}
+
 fn mods_async() -> Mods {
     // SAFETY: plain queries.
     let down = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
-    Mods { alt: down(VK_MENU), ctrl: down(VK_CONTROL), shift: down(VK_SHIFT) }
+    Mods {
+        alt: down(VK_MENU),
+        ctrl: down(VK_CONTROL),
+        shift: down(VK_SHIFT),
+    }
 }
 
 /// The foreground window if it is one of this process's.
@@ -343,10 +431,45 @@ fn cursor_share(hwnd: HWND) -> [f32; 2] {
 pub(crate) fn key(vk: u16) -> Option<egui::Key> {
     use egui::Key as K;
     const LETTERS: [K; 26] = [
-        K::A, K::B, K::C, K::D, K::E, K::F, K::G, K::H, K::I, K::J, K::K, K::L, K::M, K::N, K::O, K::P, K::Q,
-        K::R, K::S, K::T, K::U, K::V, K::W, K::X, K::Y, K::Z,
+        K::A,
+        K::B,
+        K::C,
+        K::D,
+        K::E,
+        K::F,
+        K::G,
+        K::H,
+        K::I,
+        K::J,
+        K::K,
+        K::L,
+        K::M,
+        K::N,
+        K::O,
+        K::P,
+        K::Q,
+        K::R,
+        K::S,
+        K::T,
+        K::U,
+        K::V,
+        K::W,
+        K::X,
+        K::Y,
+        K::Z,
     ];
-    const DIGITS: [K; 10] = [K::Num0, K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6, K::Num7, K::Num8, K::Num9];
+    const DIGITS: [K; 10] = [
+        K::Num0,
+        K::Num1,
+        K::Num2,
+        K::Num3,
+        K::Num4,
+        K::Num5,
+        K::Num6,
+        K::Num7,
+        K::Num8,
+        K::Num9,
+    ];
     Some(match vk {
         VK_LEFT => K::ArrowLeft,
         VK_RIGHT => K::ArrowRight,
@@ -372,6 +495,80 @@ pub(crate) fn key(vk: u16) -> Option<egui::Key> {
         0x41..=0x5A => LETTERS[usize::from(vk - 0x41)],
         _ => return None,
     })
+}
+
+/// The pads' buttons (the title's bits, `mudskipper_hle` gameinput), every
+/// poll of the pads: View + Menu, or LB + RB + View, opens and closes the
+/// menu (as on the NVIDIA engine); while it is open the D-pad moves and
+/// steps (held: repeats), A changes, B goes back, LB / RB change tabs.
+/// The title reads the pads at rest while the menu is open.
+pub fn pad(buttons: u32) {
+    const MENU: u32 = 0x1;
+    const VIEW: u32 = 0x2;
+    const A: u32 = 0x4;
+    const B: u32 = 0x8;
+    const UP: u32 = 0x40;
+    const DOWN: u32 = 0x80;
+    const LEFT: u32 = 0x100;
+    const RIGHT: u32 = 0x200;
+    const LB: u32 = 0x400;
+    const RB: u32 = 0x800;
+    const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
+    /// A direction held repeats after this, then this often (ms).
+    const REPEAT_AFTER: u64 = 350;
+    const REPEAT_EVERY: u64 = 90;
+    static HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static NEXT_REPEAT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if !super::enabled() {
+        return;
+    }
+    let before = HELD.swap(buttons, Relaxed);
+    let pressed = buttons & !before;
+    let chord = |c: u32| buttons & c == c && pressed & c != 0;
+    if chord(VIEW | MENU) || chord(LB | RB | VIEW) {
+        super::set_menu(!super::captured());
+        return;
+    }
+    if !super::captured() {
+        return;
+    }
+    let tap = |vk: u16, repeat: bool| {
+        push(Raw::Key { vk, pressed: true, repeat }, Mods::default());
+        push(Raw::Key { vk, pressed: false, repeat: false }, Mods::default());
+    };
+    let now = crate::host::now_ms();
+    let direction = |bit: u32| match bit {
+        UP => VK_UP,
+        DOWN => VK_DOWN,
+        LEFT => VK_LEFT,
+        _ => VK_RIGHT,
+    };
+    for bit in [UP, DOWN, LEFT, RIGHT] {
+        if pressed & bit != 0 {
+            tap(direction(bit), false);
+            NEXT_REPEAT.store(now + REPEAT_AFTER, Relaxed);
+        }
+    }
+    let held = buttons & DIRECTIONS & before;
+    if held != 0 && pressed & DIRECTIONS == 0 && now >= NEXT_REPEAT.load(Relaxed) {
+        NEXT_REPEAT.store(now + REPEAT_EVERY, Relaxed);
+        // One direction repeats: the first of those held.
+        if let Some(bit) = [UP, DOWN, LEFT, RIGHT].into_iter().find(|b| held & b != 0) {
+            tap(direction(bit), true);
+        }
+    }
+    if pressed & A != 0 {
+        tap(VK_RETURN, false);
+    }
+    if pressed & B != 0 && !super::ui::wants_keyboard() {
+        super::set_menu(false);
+    }
+    if pressed & LB != 0 {
+        tap(u16::from(b'Q'), false);
+    }
+    if pressed & RB != 0 {
+        tap(u16::from(b'E'), false);
+    }
 }
 
 #[cfg(test)]

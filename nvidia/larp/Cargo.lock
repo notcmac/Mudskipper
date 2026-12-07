@@ -230,6 +230,7 @@ name = "larp-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "mudskipper-menu",
  "thiserror",
  "tracing-subscriber",
 ]
@@ -246,6 +247,7 @@ dependencies = [
  "larp-formats",
  "larp-loader",
  "memchr",
+ "mudskipper-menu",
  "thiserror",
  "tracing",
  "windows-sys",
@@ -264,6 +266,7 @@ dependencies = [
  "larp-pipeline",
  "larp-shader",
  "larp-tracy",
+ "mudskipper-menu",
  "tracing",
  "windows",
  "windows-sys",
@@ -282,6 +285,7 @@ dependencies = [
  "larp-loader",
  "larp-pe",
  "larp-tracy",
+ "mudskipper-menu",
  "opus-pure",
  "tracing",
  "windows-sys",
@@ -388,6 +392,10 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "mudskipper-menu"
+version = "0.1.0"
 
 [[package]]
 name = "nu-ansi-term"

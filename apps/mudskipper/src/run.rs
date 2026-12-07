@@ -97,6 +97,10 @@ pub fn run(
 
     if execute {
         check_cpu_features()?;
+        // The start-up advisor (G3, 2026-12-06; larp's twin): memory below
+        // its rated speed, said once (`MUD_NO_ADVISOR=1`: not).
+        #[cfg(windows)]
+        crate::advisor::check();
     }
     // A title that relaunched itself: the old process must be gone first.
     mudskipper_hle::modules::lifecycle::wait_for_previous();
@@ -118,6 +122,10 @@ pub fn run(
 
     let images = cfg.cache_subdir("images")?;
     mudskipper_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    // The known pipelines compiled in play (`MUD_PLAY_COMPILE=1`, off by
+    // default; the master plan's S2.3, 2026-12-06): a thread that waits for
+    // the title's first frames.
+    crate::warm::in_play();
     let mut fsr_cache = None;
     if let Some(preset) = fsr {
         match use_fsr(&mut prepared, preset, console, &cfg, from_menu) {
@@ -137,8 +145,10 @@ pub fn run(
             Err(e) => return Err(e),
         }
     }
-    if fsr.is_none() {
-        mudskipper_hle::modules::fidelityfx::without_upscaler();
+    match fsr {
+        None => mudskipper_hle::modules::fidelityfx::without_upscaler(),
+        // The profile a live change starts from (MUD_LIVE_UPSCALER).
+        Some(preset) => mudskipper_hle::upscale_live::started_with(preset.render_scale()),
     }
     let image = mudskipper_loader::load(&prepared, fsr_cache.as_deref().unwrap_or(&images))?;
     // The program is mapped from the copy `load` wrote: the file's bytes
@@ -150,6 +160,13 @@ pub fn run(
     drop(original);
     mudskipper_hle::runtime::set_main_image(image.base());
     mudskipper_hle::runtime::set_image_path(image.base(), exe);
+    // The title's watchdog, fed while pipelines are being made where asked
+    // (`MUD_WATCHDOG_FEED`, `MUD_PIPELINE_NO_DROP`).
+    if let Some(rva) = mudskipper_game::watchdog_heartbeat(&hash)
+        && rva + 8 <= image.info().size_of_image as usize
+    {
+        mudskipper_hle::modules::d3d12x::feed_watchdog_at(image.base() + rva);
+    }
     println!(
         "mapped at      {:#x} (preferred {:#x})",
         image.base(),
@@ -244,8 +261,19 @@ pub fn run(
     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
     if execute {
         let size = image.info().size_of_image as usize;
+        // More recording threads (`crate::subrender`, MUD_RECORD_THREADS):
+        // before any other patch, as it moves data the code addresses.
+        #[cfg(windows)]
+        crate::subrender::recording_threads(&hash, image.base());
         // SAFETY: the image stays mapped, and nothing of it has run yet.
         unsafe { mudskipper_loader::write_sites::apply_asked(&image_name, image.base(), size) };
+        // Detours of the title's functions from the per-build table, for the
+        // switches that ask (`crate::hooks`: MUD_FINALS).
+        #[cfg(windows)]
+        // SAFETY: as above.
+        unsafe {
+            crate::hooks::install(&hash, image.base(), size)
+        };
     }
     // Renderer port #2 (MUD_PORT_DESCRIPTORS=1): the title's stores of
     // descriptor records tell the layer their slots.
@@ -253,12 +281,20 @@ pub fn run(
     if execute && mudskipper_hle::port_descriptors::on() {
         use mudskipper_loader::descriptor_sites::{Hooked, SITES, apply};
         let size = image.info().size_of_image as usize;
-        // SAFETY: the image stays mapped, nothing of it has run yet, and the
-        // marks are a static.
-        let done = unsafe { apply(image.base(), size, mudskipper_hle::port_descriptors::marks_address(), &SITES) };
-        let patched = done.iter().filter(|d| **d == Hooked::Done).count();
-        println!("renderer port 2: {patched} of {} descriptor record stores of the title patched", SITES.len());
-        tracing::info!(patched, of = SITES.len(), "renderer port 2: descriptor record stores of the title patched");
+        // With MUD_TABLE_FILL the two fills that hold the stores mark whole
+        // tables (`crate::tablefill`): the stores are left as they are.
+        let patched = if crate::tablefill::fills_placed() {
+            println!("renderer port 2: the title's table fills mark whole tables; its {} record stores left as they are", SITES.len());
+            SITES.len()
+        } else {
+            // SAFETY: the image stays mapped, nothing of it has run yet, and
+            // the marks are a static.
+            let done = unsafe { apply(image.base(), size, mudskipper_hle::port_descriptors::marks_address(), &SITES) };
+            let patched = done.iter().filter(|d| **d == Hooked::Done).count();
+            println!("renderer port 2: {patched} of {} descriptor record stores of the title patched", SITES.len());
+            tracing::info!(patched, of = SITES.len(), "renderer port 2: descriptor record stores of the title patched");
+            patched
+        };
         // All or nothing: a store left alone (another build) writes records
         // no mark tells of, and only the slow check would find them. With
         // fewer than all the port stays off (the patched stores mark nothing
@@ -273,6 +309,14 @@ pub fn run(
             0
         };
         mudskipper_hle::port_descriptors::hooked(image.base(), size, patched);
+    }
+    // A ceiling on the working set (MUD_WORKING_SET_MB, off without it),
+    // before the title touches its memory: past it Windows trims the game's
+    // own pages, not the desktop's (16 GB PCs; the master plan's S3.4, from
+    // SmokinDoinkV1, 2026-12-06; larp's twin LARP_WORKING_SET_MB).
+    #[cfg(windows)]
+    if execute {
+        mudskipper_loader::working_set::apply_asked();
     }
     // The frame rate (MUD_FRAME_INTERVAL_MS, off without it): our frame
     // clock ticks at that interval (mudskipper-gpu), and the title is given
@@ -344,7 +388,7 @@ pub fn run(
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { mudskipper_loader::stream_limits::apply_asked(image.base(), size) };
     }
-    // The title's quality levels settings.xml cannot hold (MUD_TITLE_QUALITY;
+    // The title's quality levels the settings file cannot hold (MUD_TITLE_QUALITY;
     // off without it): enum members of its settings put in place when they are
     // read or applied.
     #[cfg(windows)]
@@ -352,6 +396,9 @@ pub fn run(
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { mudskipper_loader::title_quality::apply_asked(image.base(), size) };
+        // The menu's start rows as their switches, before anything reads
+        // them (2026-12-07, plan UI-7).
+        mudskipper_hle::modules::fidelityfx::export_start_rows();
     }
     // The overlay's menu may change those levels the title's own way
     // (MUD_TITLE_SETTINGS_EDIT, on unless 0): its settings update

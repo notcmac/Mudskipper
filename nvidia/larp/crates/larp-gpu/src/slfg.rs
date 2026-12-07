@@ -312,6 +312,13 @@ fn requirements(sl: &Sl, feature: u32) -> String {
 }
 
 fn default_adapter() -> Option<(String, windows::Win32::Foundation::LUID)> {
+    // The adapter the host device is made on (`crate::adapter`).
+    if let Some((adapter, name)) = crate::adapter::preferred()
+        // SAFETY: a plain adapter query.
+        && let Ok(desc) = unsafe { adapter.GetDesc1() }
+    {
+        return Some((name, desc.AdapterLuid));
+    }
     // SAFETY: plain factory and adapter queries.
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;

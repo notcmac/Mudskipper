@@ -10,10 +10,21 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/mudskipper.ico");
+    // Kept in the Mudskipper(1) merge (2026-12-06), which had taken larp's
+    // pack out: friends get only `mudskipper.exe`, so larp and DLSS ride in it.
     larp_pack();
     dlss_pack();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
+    }
+    // The Agility SDK's two exports (`src/agility.rs`, `MUD_AGILITY`), which
+    // Direct3D 12 reads when `d3d12.dll` is loaded; and `d3d12.dll` loaded at
+    // its first use instead of before `main`, so that `main` sets them first.
+    // The version is 0 unless `MUD_AGILITY=1`: Windows' own runtime as before.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        for arg in ["/EXPORT:D3D12SDKVersion,DATA", "/EXPORT:D3D12SDKPath,DATA", "/DELAYLOAD:d3d12.dll", "delayimp.lib"] {
+            println!("cargo:rustc-link-arg-bins={arg}");
+        }
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));

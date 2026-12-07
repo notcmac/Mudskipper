@@ -14,10 +14,14 @@
 //! shown, the present reads one flag and nothing else is done; nothing runs
 //! on the recording threads.
 
-mod font;
-pub(crate) mod glass;
+// The overlay's letters moved to the shared menu crate on 2026-12-07 (plan
+// UI-1), so both engines' overlays use the same ones.
+use mudskipper_menu::font;
 pub mod perf;
+pub mod perfpage;
+pub(crate) mod pictures;
 pub mod record;
+pub mod script;
 pub mod specs;
 
 use std::sync::Mutex;
@@ -92,17 +96,20 @@ pub struct Panel {
 
 /// A place a panel is drawn at, each with a panel of its own: the middle
 /// of the output (the menu's, [`show`]), its top left corner
-/// ([`show_in_corner`]) and the middle of its top ([`show_at_top`]).
+/// ([`show_in_corner`]), the middle of its top ([`show_at_top`]) and its
+/// top right corner ([`show_at_right`]: the recording) and its bottom right
+/// corner ([`show_bottom_right`]: the specs, since 2026-12-07, plan UI-8b, as
+/// on Mudskipper: `mudskipper_menu::hud`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Middle = 0,
     Corner = 1,
     Top = 2,
-    /// The top right corner: the system's specs (F5) and the recording's mark (F2).
     Right = 3,
+    Bottom = 4,
 }
 
-const PLACES: [Place; 4] = [Place::Middle, Place::Corner, Place::Top, Place::Right];
+const PLACES: [Place; 5] = [Place::Middle, Place::Corner, Place::Top, Place::Right, Place::Bottom];
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -123,7 +130,7 @@ enum Content {
     Painted(Painter),
 }
 
-static SLOTS: [Slot; 4] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 4];
+static SLOTS: [Slot; 5] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 5];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -167,24 +174,8 @@ pub fn hide() {
     take_away(Place::Middle);
 }
 
-/// Shows the picture `painter` paints in the top left corner from the next
-/// present on, in place of what shows there (`glass`: Mudskipper's look).
-pub(crate) fn show_painted_in_corner(painter: Painter) {
-    put_content(Place::Corner, Content::Painted(painter));
-}
-
-/// [`show_painted_in_corner`] at the top, in the middle.
-pub(crate) fn show_painted_at_top(painter: Painter) {
-    put_content(Place::Top, Content::Painted(painter));
-}
-
-/// [`show_painted_in_corner`] at the top right.
-pub(crate) fn show_painted_at_right(painter: Painter) {
-    put_content(Place::Right, Content::Painted(painter));
-}
-
-/// A panel of text in the top left corner (painted ones: [`show_painted_in_corner`]).
-#[allow(dead_code)]
+/// Shows `panel` in the top left corner from the next present on, in place
+/// of the one shown there.
 pub(crate) fn show_in_corner(panel: Panel) {
     put(Place::Corner, panel);
 }
@@ -196,7 +187,6 @@ pub(crate) fn hide_corner() {
 
 /// Shows `panel` in the middle of the top from the next present on, in
 /// place of the one shown there.
-#[allow(dead_code)]
 pub(crate) fn show_at_top(panel: Panel) {
     put(Place::Top, panel);
 }
@@ -208,7 +198,6 @@ pub(crate) fn hide_top() {
 
 /// Shows `panel` in the top right corner from the next present on, in
 /// place of the one shown there.
-#[allow(dead_code)]
 pub(crate) fn show_at_right(panel: Panel) {
     put(Place::Right, panel);
 }
@@ -216,6 +205,17 @@ pub(crate) fn show_at_right(panel: Panel) {
 /// Shows no panel in the top right corner from the next present on.
 pub(crate) fn hide_right() {
     take_away(Place::Right);
+}
+
+/// Shows `panel` in the bottom right corner from the next present on (the
+/// specs; 2026-12-07, plan UI-8b).
+pub(crate) fn show_bottom_right(panel: Panel) {
+    put(Place::Bottom, panel);
+}
+
+/// Shows no panel in the bottom right corner from the next present on.
+pub(crate) fn hide_bottom_right() {
+    take_away(Place::Bottom);
 }
 
 /// Whether a panel is to be drawn.
@@ -264,22 +264,26 @@ impl Look {
     }
 }
 
-const BACKGROUND: [u8; 3] = [16, 18, 24];
-const BORDER: [u8; 3] = [58, 74, 102];
-const TITLE_BAND: [u8; 3] = [26, 32, 46];
-const SELECTED_BAND: [u8; 3] = [36, 54, 86];
-const RULE: [u8; 3] = [46, 54, 70];
-const MARK: [u8; 3] = [238, 241, 246];
+// The palette of Mudskipper's own menu (`mudskipper-gpu` `overlay/ui.rs`):
+// its dark plum, rose accent and text, amber, teal and orange. The panel and
+// the text from the one overlay look both engines share since 2026-12-07
+// (`mudskipper_menu::hud`, plan UI-8b).
+const BACKGROUND: [u8; 3] = mudskipper_menu::hud::PANEL;
+const BORDER: [u8; 3] = [102, 46, 90];
+const TITLE_BAND: [u8; 3] = [46, 26, 66];
+const SELECTED_BAND: [u8; 3] = [86, 40, 82];
+const RULE: [u8; 3] = [70, 32, 68];
+const MARK: [u8; 3] = mudskipper_menu::hud::TEXT;
 
 fn tone(tone: Tone) -> [u8; 3] {
     match tone {
-        Tone::Heading => [238, 241, 246],
-        Tone::Text => [214, 220, 230],
-        Tone::Dim => [128, 138, 152],
-        Tone::Value => [146, 210, 255],
-        Tone::Fixed => [228, 182, 100],
-        Tone::Now => [132, 204, 148],
-        Tone::Later => [212, 170, 112],
+        Tone::Heading => [246, 242, 250],
+        Tone::Text => [208, 196, 222],
+        Tone::Dim => [144, 130, 164],
+        Tone::Value => [246, 138, 178],
+        Tone::Fixed => [255, 198, 96],
+        Tone::Now => [68, 218, 202],
+        Tone::Later => [255, 158, 92],
         Tone::Rgb(colour) => colour,
     }
 }
@@ -919,7 +923,7 @@ mod copy {
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 4] = [const { Mutex::new(None) }; 4];
+    static DRAWN: [Mutex<Option<Drawn>>; 5] = [const { Mutex::new(None) }; 5];
 
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
@@ -980,7 +984,7 @@ mod copy {
                     (s > 0).then_some(())?;
                     (raster(panel, Look::menu(s)), 0)
                 }
-                Place::Corner | Place::Top | Place::Right => {
+                Place::Corner | Place::Top | Place::Right | Place::Bottom => {
                     let look = Look::corner(corner_scale(height));
                     let (w, h) = size(panel, &look);
                     (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(())?;
@@ -989,8 +993,6 @@ mod copy {
             };
             Some((squeeze(picture, fx, fy), inset))
         };
-        // A painted picture's distance from the output's edges (none in the middle).
-        let painted_inset = if matches!(place, Place::Middle) { 0 } else { super::glass::inset_for(height) };
         if let Some((number, picture, inset)) = picture(place, d.number, (width, height), (fx, fy), draw) {
             if let Some(rgba) = picture.rgba.as_ref().filter(|_| super::blend::ready(host, format)) {
                 let pitch = u64::from(picture.width) * 4;
@@ -1009,12 +1011,11 @@ mod copy {
                 };
                 d.buffer = Some((resource, footprint));
                 d.number = number;
-                d.inset = painted_inset;
+                d.inset = 0;
                 d.blend = true;
-                return blended(host, list, back, format, width, height, place, d);
+                return blended(host, list, back, format, width, height, d);
             }
             d.blend = false;
-            let inset = if picture.rgba.is_some() { painted_inset } else { inset };
             let pitch = (picture.width as u64 * texel.bytes() as u64)
                 .next_multiple_of(u64::from(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
             let (resource, data) = host.upload_buffer(crate::hostmem::Pool::Upload, pitch * u64::from(picture.height))?;
@@ -1036,7 +1037,7 @@ mod copy {
             d.inset = inset;
         }
         if d.blend {
-            return blended(host, list, back, format, width, height, place, d);
+            return blended(host, list, back, format, width, height, d);
         }
         let (buffer, footprint) = d.buffer.as_ref()?;
         let f = footprint.Footprint;
@@ -1044,11 +1045,15 @@ mod copy {
         if f.Width + inset > width || f.Height + inset > height {
             return None;
         }
+        // The corners by the one overlay look's places (2026-12-07, plan UI-8b).
+        use mudskipper_menu::hud::{Spot, at};
+        let corner = |spot| at(spot, (width, height), (f.Width, f.Height), inset);
         let (x, y) = match place {
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
-            Place::Corner => (inset, inset),
-            Place::Top => ((width - f.Width) / 2, inset),
-            Place::Right => (width - f.Width - inset, inset),
+            Place::Corner => corner(Spot::TopLeft)?,
+            Place::Top => corner(Spot::TopMiddle)?,
+            Place::Right => corner(Spot::TopRight)?,
+            Place::Bottom => corner(Spot::BottomRight)?,
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
@@ -1069,8 +1074,7 @@ mod copy {
         Some(buffer.clone())
     }
 
-    /// The painted picture in `d`, blended over the output at `place`.
-    #[allow(clippy::too_many_arguments)]
+    /// The painted picture in `d`, blended over the middle of the output.
     fn blended(
         host: &crate::host::Host,
         list: &ID3D12GraphicsCommandList,
@@ -1078,21 +1082,14 @@ mod copy {
         format: DXGI_FORMAT,
         width: u32,
         height: u32,
-        place: Place,
         d: &Drawn,
     ) -> Option<ID3D12Resource> {
         let (buffer, footprint) = d.buffer.as_ref()?;
         let f = footprint.Footprint;
-        let inset = d.inset;
-        if f.Width + inset > width || f.Height + inset > height {
+        if f.Width > width || f.Height > height {
             return None;
         }
-        let at = match place {
-            Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
-            Place::Corner => (inset, inset),
-            Place::Top => ((width - f.Width) / 2, inset),
-            Place::Right => (width - f.Width - inset, inset),
-        };
+        let at = ((width - f.Width) / 2, (height - f.Height) / 2);
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
             .then(|| buffer.clone())
     }

@@ -338,6 +338,35 @@ pub(crate) enum Status {
     Loaded,
     /// The swap chain is FFX's: generation switches from frame to frame.
     Ready,
+    /// The swap chain is a plain one: our in-between frames are shown by our
+    /// own thread ([`own_pacer`]).
+    Own,
+}
+
+/// `MUD_FG_OWN_PACER=1` (off by default): frame generation without FFX's
+/// swap chain (from larp, `fsrfg.rs` and `dlssfg.rs`). The swap chain is a
+/// plain DXGI one; our in-between frames (`crate::interp`, the game's
+/// motion) are made at the game's present and shown by our own thread,
+/// evenly over the game's frame time, at 2x as at 3x and 4x
+/// (`crate::host::multi`). FFX's prepare pass is not recorded and no FFX
+/// context is made: the game's motion is still stashed for our frames.
+/// With frame generation off, nothing of FFX's is in place. Frames our
+/// method cannot make (no game motion, as in menus) are shown as they are.
+pub(crate) fn own_pacer() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_FG_OWN_PACER").is_some_and(|v| v == "1"))
+}
+
+/// The presenter's swap chain is made or its buffers changed: with our own
+/// pacer ([`Status::Own`]), the size and format the game's motion is stashed
+/// for.
+pub(crate) fn presenting(size: (u32, u32), format: DXGI_FORMAT) {
+    if status() != Status::Own {
+        return;
+    }
+    if let Some(s) = state().as_mut() {
+        s.display = Some(Display { swap_chain: 0, size, format });
+    }
 }
 
 static STATUS: Mutex<Status> = Mutex::new(Status::Off);
@@ -576,7 +605,8 @@ fn create_flags(upscaler: u32, format: DXGI_FORMAT) -> u32 {
         | ffi::MOTION_VECTORS_JITTER_CANCELLATION
         | ffi::DEPTH_INVERTED
         | ffi::DEPTH_INFINITE;
-    let hdr = if format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+    // (And HDR10, PQ in 10 bits, while it is shown: `crate::hdr`.)
+    let hdr = if format == DXGI_FORMAT_R16G16B16A16_FLOAT || (format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::active()) {
         ffi::HIGH_DYNAMIC_RANGE
     } else {
         0
@@ -647,6 +677,33 @@ static PREPARED_FOR: AtomicU64 = AtomicU64::new(0);
 static PREPARES: AtomicU64 = AtomicU64::new(0);
 /// The number of the last pass recorded.
 static PREPARE_ID: AtomicU64 = AtomicU64::new(0);
+
+/// `MUD_FG_SKIP_PREPARE=1` (off by default): FSR's prepare pass is not run
+/// while our own in-between frames make them (`crate::interp::on`): its
+/// results feed FSR's interpolation alone, which then does not run. The
+/// pass is still numbered and its context made, so the presents go as
+/// before. An in-between frame ours leaves to FSR for a pass that was not
+/// run shows the real frame again ([`repeat`]), never FSR's work on
+/// stale inputs; the next pass that runs begins FSR's history anew.
+fn skip_prepare() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("MUD_FG_SKIP_PREPARE").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("frame generation: FSR's prepare pass is skipped while our own in-between frames are made (MUD_FG_SKIP_PREPARE)");
+        }
+        on
+    })
+}
+
+/// Which of the last 64 prepare passes were not run ([`skip_prepare`]): bit
+/// `id % 64`, set or cleared as each is numbered; whether FSR's history must
+/// begin anew at the next that runs; passes not run, and in-between frames
+/// shown as the real one for want of one.
+static SKIPPED_BITS: AtomicU64 = AtomicU64::new(0);
+static SKIPPED_SINCE: AtomicBool = AtomicBool::new(false);
+static SKIPPED: AtomicU64 = AtomicU64::new(0);
+static REPEATED: AtomicU64 = AtomicU64::new(0);
 
 /// The list with prepare pass `id` is being submitted. Lists are translated
 /// ahead of the presents before them: numbered by the present it was recorded
@@ -748,12 +805,74 @@ unsafe extern "C" fn generate(
                 }
                 return ffi::OK;
             }
+            // FSR's interpolation has no prepare pass for this frame
+            // (`skip_prepare`): the real frame again.
+            if SKIPPED_BITS.load(Relaxed) & (1u64 << ((*params).frame % 64)) != 0 && repeat(&*params) {
+                if let Some(p) = pictures {
+                    p.send();
+                }
+                return ffi::OK;
+            }
             if let Some(p) = pictures {
                 p.send();
             }
             (api.dispatch)(context.cast(), &raw mut (*params).header)
         }
     })
+}
+
+/// The in-between frames FFX asks for as copies of the real one (a prepare
+/// pass not run, [`skip_prepare`]): whether they were recorded.
+fn repeat(params: &ffi::DispatchFrameGeneration) -> bool {
+    let n = (params.generated as usize).clamp(1, params.outputs.len());
+    // SAFETY: FFX's live list and resources for the length of the call.
+    unsafe {
+        let Some(list) = ID3D12GraphicsCommandList::from_raw_borrowed(&params.list) else {
+            return false;
+        };
+        let Some(frame) = ID3D12Resource::from_raw_borrowed(&params.present_color.resource) else {
+            return false;
+        };
+        let frame_state = d3d12_state(params.present_color.state);
+        let desc = frame.GetDesc();
+        for out in &params.outputs[..n] {
+            let Some(r) = ID3D12Resource::from_raw_borrowed(&out.resource) else {
+                return false;
+            };
+            let d = r.GetDesc();
+            if (d.Width, d.Height, d.Format) != (desc.Width, desc.Height, desc.Format) {
+                return false;
+            }
+        }
+        for out in &params.outputs[..n] {
+            let Some(r) = ID3D12Resource::from_raw_borrowed(&out.resource) else { continue };
+            let state = d3d12_state(out.state);
+            let around = |before, after, to: &ID3D12Resource, to_before, to_after| {
+                let mut barriers = Vec::new();
+                if before != after {
+                    barriers.push(crate::host::transition(frame, before, after));
+                }
+                if to_before != to_after {
+                    barriers.push(crate::host::transition(to, to_before, to_after));
+                }
+                if !barriers.is_empty() {
+                    list.ResourceBarrier(&barriers);
+                }
+            };
+            around(frame_state, D3D12_RESOURCE_STATE_COPY_SOURCE, r, state, D3D12_RESOURCE_STATE_COPY_DEST);
+            list.CopyResource(r, frame);
+            around(D3D12_RESOURCE_STATE_COPY_SOURCE, frame_state, r, D3D12_RESOURCE_STATE_COPY_DEST, state);
+        }
+    }
+    let repeated = REPEATED.fetch_add(1, Relaxed) + 1;
+    if repeated == 1 || repeated.is_multiple_of(1000) {
+        tracing::info!(
+            repeated,
+            skipped = SKIPPED.load(Relaxed),
+            "frame generation: in-between frames shown as the real one, FSR's prepare pass not run for them (MUD_FG_SKIP_PREPARE)"
+        );
+    }
+    true
 }
 
 /// F2's pictures of the frames shown (`crate::overlay::pictures`), on FFX's
@@ -886,6 +1005,21 @@ pub fn prepare(list: &crate::external::Recording<'_>, inputs: &PrepareInputs) ->
     let Some(screen) = state.display else {
         return false;
     };
+    // Our own pacer: no FFX pass; the pass numbered and the game's motion
+    // stashed for our in-between frames ([`own_pacer`]).
+    if status() == Status::Own {
+        let frame = PREPARE_ID.load(Relaxed) + 1;
+        if inputs.reset {
+            RESET.store(true, Relaxed);
+        }
+        PREPARE_ID.store(frame, Relaxed);
+        list.prepared(frame);
+        if crate::interp::stash_wanted() {
+            stash_motion(list.commands(), frame, inputs, screen.size);
+        }
+        once!(info, frame, render = ?inputs.render_size, display = ?screen.size, "frame generation (MUD_FG_OWN_PACER): the game's motion first stashed");
+        return true;
+    }
     let Some(format) = surface_format(screen.format) else {
         once!(
             warn,
@@ -945,7 +1079,23 @@ pub fn prepare(list: &crate::external::Recording<'_>, inputs: &PrepareInputs) ->
         depth: inputs.depth,
         motion: inputs.motion,
     };
-    let code = if PREPARE_V2.load(Relaxed) {
+    let skip = skip_prepare() && crate::interp::on();
+    let mut v1 = v1;
+    let bit = 1u64 << (frame % 64);
+    if skip {
+        SKIPPED_BITS.fetch_or(bit, Relaxed);
+    } else {
+        SKIPPED_BITS.fetch_and(!bit, Relaxed);
+        if SKIPPED_SINCE.swap(false, Relaxed) {
+            // FSR's history ended at the passes not run: begun anew.
+            v1.reset = true;
+        }
+    }
+    let code = if skip {
+        SKIPPED_SINCE.store(true, Relaxed);
+        SKIPPED.fetch_add(1, Relaxed);
+        ffi::OK
+    } else if PREPARE_V2.load(Relaxed) {
         prepare_v2(api, generator, v1)
     } else {
         let mut v1 = v1;
@@ -1222,6 +1372,15 @@ impl Swap {
             return None;
         }
         let api = API.get()?;
+        if own_pacer() {
+            state().get_or_insert_with(State::default).display =
+                Some(Display { swap_chain: 0, size: (desc.Width, desc.Height), format: desc.Format });
+            set_status(Status::Own);
+            tracing::info!(
+                "frame generation: a plain swap chain, our in-between frames shown by our own thread (MUD_FG_OWN_PACER); FFX's swap chain is not made"
+            );
+            return None;
+        }
         let mut desc = *desc;
         let attempt = |desc: &mut DXGI_SWAP_CHAIN_DESC1,
                        with_version: bool|
@@ -1309,6 +1468,23 @@ impl Swap {
             },
             swap_chain,
         ))
+    }
+
+    /// With our own pacer ([`Status::Own`]): the rate meter alone, for the
+    /// plain swap chain (no FFX part), so our in-between frames are counted
+    /// as generated. `None` otherwise: nothing changes without the switch.
+    pub(crate) fn own_meter() -> Option<Swap> {
+        (status() == Status::Own).then(|| Swap {
+            ui: None,
+            registered: false,
+            since: Instant::now(),
+            real: 0,
+            generated: 0,
+            statistics: None,
+            rate: None,
+            with_hudless: 0,
+            hudless_full: None,
+        })
     }
 
     /// Before the swap chain's buffers are made again: generation off, the
@@ -1637,13 +1813,13 @@ impl Swap {
     ) -> Resource {
         // (The in-between frames shown by our thread have FFX generate none;
         // the game's present took the picture for them.)
-        if crate::host::multi::pacing() || CAPTURES.swap(0, Relaxed) == 0 || !hudless_on() {
+        if crate::host::multi::pacing() || !hudless_on() {
             return Resource::EMPTY;
         }
+        let title = taken_hudless();
         let Some(ffx_format) = surface_format(format) else {
             return Resource::EMPTY;
         };
-        let title = HUDLESS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         // (Without a place in the buffer the picture is the buffer.)
         let Some((title, size, _)) =
             title.filter(|(_, size, _)| *size == picture && (at.is_some() || picture == buffer))
@@ -1834,18 +2010,38 @@ static CAPTURES: AtomicU64 = AtomicU64::new(0);
 /// frame a copy is of is known only here, on the thread that presents too.
 /// (Counted as it was recorded, the next frame's copy was taken for this
 /// one's, or left out as a second one, and the UI was interpolated.)
-pub(crate) fn submitted_hudless() {
+pub(crate) fn submitted_hudless(list: usize) {
     CAPTURES.fetch_add(1, Relaxed);
+    if crate::hudfirst::on() {
+        crate::hudfirst::submitted(list);
+    }
+}
+
+/// At a present: the title's HUD-less picture for it, its size and format,
+/// if a copy was submitted since the present before (the first of them
+/// with `MUD_FRAMEGEN_HUD_FIRST`, the last otherwise); counted for the
+/// recording's HUDLESS line.
+fn taken_hudless() -> Option<(ID3D12Resource, (u32, u32), DXGI_FORMAT)> {
+    let copies = CAPTURES.swap(0, Relaxed);
+    let taken = if crate::hudfirst::on() {
+        crate::hudfirst::presented()
+    } else if copies == 0 {
+        None
+    } else {
+        HUDLESS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    };
+    crate::hudfirst::counted(copies, taken.is_some());
+    taken
 }
 
 /// For our own in-between frames shown three for one (`crate::host::multi`),
 /// at the game's present: the title's HUD-less picture of this frame (the
 /// common state), if one was taken for it and it is `picture`'s size.
 pub(crate) fn hudless_picture(picture: (u32, u32)) -> Option<ID3D12Resource> {
-    if CAPTURES.swap(0, Relaxed) == 0 || !hudless_on() {
+    if !hudless_on() {
         return None;
     }
-    let title = HUDLESS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let title = taken_hudless();
     title.filter(|(_, size, _)| *size == picture).map(|(t, ..)| t)
 }
 
@@ -1870,7 +2066,7 @@ pub(crate) fn capture_hudless(
     resource: crate::object::This,
     texture: &ID3D12Resource,
 ) {
-    if !crate::live::FRAMEGEN.get() || status() != Status::Ready {
+    if !crate::live::FRAMEGEN.get() || !matches!(status(), Status::Ready | Status::Own) {
         return;
     }
     // SAFETY: a plain query of a live texture.
@@ -1903,16 +2099,29 @@ pub(crate) fn capture_hudless(
         return;
     }
     let frame = crate::queue::title_presents() + 1;
+    // (MUD_FRAMEGEN_HUD_FIRST: each copy in a texture of its own, the
+    // present takes the first of its frame: `crate::hudfirst`.)
     let mut kept = HUDLESS.lock().unwrap_or_else(|e| e.into_inner());
-    if kept
-        .as_ref()
-        .is_none_or(|(_, s, f)| (*s, *f) != (size, desc.Format))
-    {
-        *kept = texture_made(size, desc.Format);
-    }
-    let Some((copy, ..)) = kept.as_ref() else {
-        return;
+    let copy = if crate::hudfirst::on() {
+        drop(kept);
+        let made = || texture_made(size, desc.Format).map(|(t, ..)| t);
+        let Some(copy) = crate::hudfirst::texture_for(list.id(), size, desc.Format, made) else {
+            return;
+        };
+        copy
+    } else {
+        if kept
+            .as_ref()
+            .is_none_or(|(_, s, f)| (*s, *f) != (size, desc.Format))
+        {
+            *kept = texture_made(size, desc.Format);
+        }
+        let Some((copy, ..)) = kept.as_ref() else {
+            return;
+        };
+        copy.clone()
     };
+    let copy = &copy;
     const RENDER_TARGET: u32 = 0x4;
     const COPY_SOURCE: u32 = 0x800;
     crate::list::ensure_state(list, resource, COPY_SOURCE);
@@ -2026,6 +2235,10 @@ pub(crate) fn status_line() -> (String, bool) {
         Status::Loaded => ("Loaded; waiting for the swap chain.".to_owned(), false),
         Status::Ready => (
             "Switches at the next frame (FFX's swap chain is in place).".to_owned(),
+            true,
+        ),
+        Status::Own => (
+            "Switches at the next frame (our own pacer, MUD_FG_OWN_PACER; FFX's swap chain is not in place).".to_owned(),
             true,
         ),
     }

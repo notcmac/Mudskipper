@@ -32,6 +32,8 @@ pub mod media;
 pub mod net;
 pub mod rpcrt4;
 pub mod speech;
+// The title bar's dark or light theme (MUD_DARK_TITLE).
+mod theme;
 pub mod storage;
 pub mod xasync;
 pub mod xg;
@@ -46,6 +48,9 @@ pub mod xpackage;
 pub mod xstore;
 pub mod xsystem;
 pub mod xuser;
+// The title's Sleep by its place (MUD_FRAME_WAITS; R2-B1, 2026-12-06).
+#[cfg(windows)]
+mod waits;
 
 use crate::HleModule;
 
@@ -79,6 +84,13 @@ pub(crate) fn all() -> Vec<HleModule> {
     #[cfg(windows)]
     if fidelityfx::serving() {
         all.push(fidelityfx::module());
+    }
+    // Only when the frame's waits are measured (`MUD_FRAME_WAITS=1`, off by
+    // default; R2-B1, 2026-12-06): otherwise the title's `Sleep` goes to
+    // the host as before.
+    #[cfg(windows)]
+    if mudskipper_gpu::framewaits::on() {
+        all.push(waits::module());
     }
     all
 }

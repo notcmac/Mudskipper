@@ -19,6 +19,7 @@ mod submitzones;
 pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
+mod adapter;
 mod allocators;
 mod askwhy;
 mod texheap;
@@ -29,6 +30,8 @@ mod made;
 mod heaps;
 mod sparse;
 pub mod cardmem;
+mod cardsend;
+mod commit;
 mod hostmem;
 mod poolheap;
 pub mod heapfeed;
@@ -56,6 +59,10 @@ pub mod fsr;
 mod fsrfg;
 mod mvfg;
 pub mod capture;
+/// Diagnostics: textures that pop (`LARP_POP_WATCH`), the twin of
+/// Mudskipper's (the master plan's S4.1, ported 2026-12-06).
+#[cfg(all(windows, feature = "diagnostics"))]
+mod popwatch;
 pub mod console;
 pub mod copyback;
 #[cfg(feature = "diagnostics")]
@@ -97,6 +104,7 @@ pub mod regions;
 pub mod resource;
 pub mod root;
 pub mod rootsize;
+mod rec;
 mod rt;
 // The light estimate for ray tracing Off (2026-12-06): Darner's stand-in for
 // the traced indirect light, so players without ray tracing keep lit rooms.
@@ -105,6 +113,10 @@ mod sampler;
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod sharpen;
+pub mod smallcard;
+/// Fewer workers on a processor of fewer than eight cores (`LARP_SMALL_CPU`,
+/// the twin of `MUD_SMALL_CPU`; the master plan's S3.4, 2026-12-06).
+pub mod smallcpu;
 mod memory;
 mod shadow;
 mod safecopy;
@@ -133,7 +145,7 @@ pub mod wcdemand;
 #[cfg(feature = "diagnostics")]
 mod writers;
 
-pub use host::{alt_enter, on_every_report, on_failure, on_frame_thread, on_report, set_borderless};
+pub use host::{alt_enter, on_alt_enter, on_every_report, on_failure, on_frame_thread, on_report, set_borderless};
 pub use output_mode::set_present_size;
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;

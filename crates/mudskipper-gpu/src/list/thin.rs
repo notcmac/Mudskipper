@@ -900,8 +900,20 @@ fn back_list(kind: u32, title: usize) -> This {
     list
 }
 
+/// How many translator threads `MUD_THIN_THREADS` asks for, on a PC of
+/// `logical` logical processors: a number, 1 to 32; `auto`, half the
+/// logical processors between 4 and 16 (16 on a 32-thread CPU, as the Fast
+/// set names; 4-8 on a 6- or 8-core one); not set or not read, 8, as before.
+fn thread_count(value: Option<&str>, logical: usize) -> usize {
+    match value.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("auto") => (logical / 2).clamp(4, 16),
+        v => v.and_then(|v| v.parse().ok()).unwrap_or(8usize).clamp(1, 32),
+    }
+}
+
 fn start() {
-    let threads = std::env::var("MUD_THIN_THREADS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8usize).clamp(1, 32);
+    let logical = std::thread::available_parallelism().map_or(8, std::num::NonZeroUsize::get);
+    let threads = thread_count(std::env::var("MUD_THIN_THREADS").ok().as_deref(), logical);
     for i in 0..threads {
         let worker = move || {
             crate::cores::translates();
@@ -1431,8 +1443,9 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
 /// their barriers ([`super::groups::blobs`]); without them the translator
 /// drains.
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
-    // SAFETY: the title passes `count` groups, or null.
-    let blobs = if super::groups::on() { unsafe { super::groups::blobs(count, groups.cast()) } } else { None };
+    // SAFETY: the title passes `count` groups, or null. (Carried too for
+    // the alias pool's textures taken into use, `MUD_ALIAS_SHARE`.)
+    let blobs = if super::groups::on() || crate::poolheap::on() { unsafe { super::groups::blobs(count, groups.cast()) } } else { None };
     match blobs {
         Some(blobs) => front(this).put_with(BARRIER_GROUPS, &[u64::from(count), 1], &blobs),
         None => front(this).put(BARRIER_GROUPS, &[u64::from(count), 0]),
@@ -1881,6 +1894,22 @@ mod tests {
 
     /// Every method of the tables that records is written down too: what is
     /// left in both tables alike records nothing.
+    #[test]
+    fn auto_translator_threads_are_half_the_processors_from_4_to_16() {
+        assert_eq!(thread_count(Some("auto"), 32), 16);
+        assert_eq!(thread_count(Some(" AUTO "), 64), 16);
+        assert_eq!(thread_count(Some("auto"), 16), 8);
+        assert_eq!(thread_count(Some("auto"), 12), 6);
+        assert_eq!(thread_count(Some("auto"), 4), 4);
+        assert_eq!(thread_count(Some("auto"), 1), 4);
+        // A number wins; nothing or a bad value: 8, as before.
+        assert_eq!(thread_count(Some("16"), 8), 16);
+        assert_eq!(thread_count(Some("99"), 8), 32);
+        assert_eq!(thread_count(Some("0"), 8), 1);
+        assert_eq!(thread_count(None, 32), 8);
+        assert_eq!(thread_count(Some("many"), 32), 8);
+    }
+
     #[test]
     fn every_recording_method_is_written_down() {
         const NOTHING: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 28, 29, 33, 34, 73, 99, 124];

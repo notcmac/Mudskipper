@@ -58,6 +58,12 @@ pub(crate) struct Pending {
     /// The quad mask variant of this one's pipeline ([`Pending::quad_of`]),
     /// made with its graphics state.
     base: Option<Arc<Pending>>,
+    /// Queued by the list of earlier runs with `LARP_PLAY_COMPILE=1` and not
+    /// created by the title or taken yet: made at the pace of
+    /// `super::play_compile` ([`Queue::listed`]). Added 2026-12-07, S2.3.
+    listed: AtomicBool,
+    /// Taken by a worker as one of those ([`listed_made`]; 2026-12-07).
+    in_play: AtomicBool,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -80,6 +86,8 @@ impl Pending {
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             base: None,
+            listed: AtomicBool::new(false),
+            in_play: AtomicBool::new(false),
         }
     }
 
@@ -98,6 +106,8 @@ impl Pending {
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             base: Some(base.clone()),
+            listed: AtomicBool::new(false),
+            in_play: AtomicBool::new(false),
         }
     }
 
@@ -117,7 +127,13 @@ impl Pending {
         if self.made.get().is_some() {
             return;
         }
-        if let Some(why) = left_out(&self.shaders) {
+        let why = left_out(&self.shaders).or_else(|| {
+            super::guard::is_bad(&self.key)
+                .then_some("the driver's compiler crashed or hung on it before (LARP_COMPILER_GUARD, warm-bad.txt)")
+        });
+        if let Some(why) = why {
+            // Counted for the stats line (R2-V1, 2026-12-06: [`left_out_count`]).
+            LEFT_OUT.fetch_add(1, Ordering::Relaxed);
             tracing::info!(pipeline = %self.key, reason = why, "pipeline: left out");
             let _ = self.made.set(None);
             let (lock, done) = &DONE;
@@ -125,10 +141,44 @@ impl Pending {
             done.notify_all();
             return;
         }
+        // `LARP_WARM_SKIP_RT=1` with `LARP_RT=off` (S2.5, 2026-12-07; the
+        // twin of Mudskipper's `MUD_WARM_SKIP_RT`, off unless set): a listed
+        // pipeline whose programs trace rays is not made while nothing has
+        // asked for it. It stands as not queued again, as a released one
+        // does: a draw or dispatch with it later queues and makes it, so
+        // nothing is dropped for good. The check translates its shaders here
+        // (the make would have), and only with the switch on.
+        if rt_left_out()
+            && self.asked.load(Ordering::Relaxed) == u64::MAX
+            && self.shaders.iter().any(|s| s.translated().is_some_and(|t| traces_rays(&t.host.dxil)))
+        {
+            let left = {
+                let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                let asked = self.asked.load(Ordering::Relaxed) != u64::MAX;
+                if !asked {
+                    self.warmed.store(true, Ordering::Relaxed);
+                    self.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
+                }
+                !asked
+            };
+            if left {
+                RT_LEFT_OUT.fetch_add(1, Ordering::Relaxed);
+                let (lock, done) = &DONE;
+                let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+                done.notify_all();
+                return;
+            }
+        }
         let host = || match &self.base {
-            None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
+            None => {
+                let _compile = super::guard::Compile::begin();
+                HostPipeline::new(&self.shaders, self.graphics.as_deref(), false)
+            }
             Some(base) => {
-                let made = HostPipeline::new(&self.shaders, base.graphics.as_deref(), true);
+                let made = {
+                    let _compile = super::guard::Compile::begin();
+                    HostPipeline::new(&self.shaders, base.graphics.as_deref(), true)
+                };
                 if let Some(p) = &made {
                     tracing::debug!(shaders = ?self.shaders, pixel_stage_added = p.quad_stage, "quad mask variant: made");
                     #[cfg(feature = "diagnostics")]
@@ -318,6 +368,52 @@ pub(crate) fn waiting() -> u64 {
     WAITING.load(Ordering::Relaxed)
 }
 
+/// Pipelines left out on purpose since the start (`left_out`, or on
+/// `warm-bad.txt`). Added 2026-12-06 for the master plan's R2-V1
+/// (safety-net census), the twin of Mudskipper's `pipeline::left_out`: each
+/// was logged one by one but never counted.
+static LEFT_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// [`LEFT_OUT`] so far, for the frame line.
+pub(crate) fn left_out_count() -> u64 {
+    LEFT_OUT.load(Ordering::Relaxed)
+}
+
+/// Listed pipelines whose programs trace rays, not made ahead while
+/// nothing asked for them ([`rt_left_out`]; S2.5, 2026-12-07).
+static RT_LEFT_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// `LARP_WARM_SKIP_RT=1` with `LARP_RT=off` (`crate::rt::off`): programs
+/// that trace rays are not made ahead of their first use. Added 2026-12-07
+/// for the master plan's S2.5, the twin of Mudskipper's `MUD_WARM_SKIP_RT`
+/// (there with `MUD_BVH_BUILDER` off). Off unless set, until the A/B: with
+/// ray tracing off the title's ray-tracing passes may still run (every ray
+/// misses), and a pipeline left out is then made at its first draw.
+fn rt_left_out() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("LARP_WARM_SKIP_RT").is_some_and(|v| v == "1") && crate::rt::off();
+        if on {
+            tracing::info!("pipelines: those whose programs trace rays are not made ahead (LARP_WARM_SKIP_RT, LARP_RT=off)");
+        }
+        on
+    })
+}
+
+/// Whether the host program `dxil` traces rays: its container's feature
+/// flags (`SFI0`) ask for ray tracing tier 1.1, which the translator sets
+/// whenever it lowers a ray query (`larp_shader::emit` `shader.rs`). As
+/// Mudskipper's `pipeline::known::traces_rays` (2026-12-07).
+fn traces_rays(dxil: &[u8]) -> bool {
+    use larp_shader::dxbc::{Container, FourCC};
+    /// `D3D_SHADER_REQUIRES_RAYTRACING_TIER_1_1`.
+    const TIER_1_1: u64 = 0x10_0000;
+    Container::parse(dxil)
+        .ok()
+        .and_then(|c| c.part(FourCC::SFI0).and_then(|p| p.data.first_chunk::<8>().copied()))
+        .is_some_and(|flags| u64::from_le_bytes(flags) & TIER_1_1 != 0)
+}
+
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
@@ -330,7 +426,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         super::created::note_quad(&base.key);
     }
     if p.made.get().is_none() {
-        start(p, REQUESTED);
+        start(p, REQUESTED, false);
         if !p.lasting()
             && let Some(budget) = pipeline_wait_budget()
         {
@@ -458,6 +554,9 @@ fn keep_all() -> bool {
 /// meanwhile (at most 300 lines a run), so that a hitch can be put down to
 /// its cause or ruled out from them.
 pub(crate) fn frame_presented(interval: Duration) {
+    // The pace of the listed pipelines made in play (`LARP_PLAY_COMPILE`,
+    // S2.3, 2026-12-07; nothing unless on).
+    super::play_compile::frame(interval);
     static LAST: Mutex<[u64; 6]> = Mutex::new([0; 6]);
     static SAID: AtomicU64 = AtomicU64::new(0);
     let now = [
@@ -755,6 +854,9 @@ fn claim(p: &Pending) -> bool {
         return false;
     }
     p.queue_state.store(MAKING, Ordering::Relaxed);
+    // A listed one a draw makes itself is no longer the pace's (S2.3,
+    // 2026-12-07).
+    unlist(p);
     true
 }
 
@@ -914,7 +1016,42 @@ fn queue(p: &Arc<Pending>) {
         return;
     }
     if super::skipped_shader(&p.shaders).is_none() && !p.shaders.is_empty() {
-        start(p, QUEUED);
+        start(p, QUEUED, false);
+    }
+}
+
+/// [`queue`] for one the list of earlier runs names ([`listed`]): with
+/// `LARP_PLAY_COMPILE=1` and a title running, on the paced list
+/// ([`Queue::listed`]). Added 2026-12-07, the master plan's S2.3.
+fn queue_listed(p: &Arc<Pending>) {
+    if p.warmed.load(Ordering::Relaxed) {
+        return;
+    }
+    if super::skipped_shader(&p.shaders).is_none() && !p.shaders.is_empty() {
+        let paced = super::play_compile::on() && !BEFORE_TITLE.load(Ordering::Relaxed);
+        start(p, QUEUED, paced);
+    }
+}
+
+/// Listed pipelines queued or being made in play, not yet made: the title's
+/// own wait for its pipelines ([`wait_until_all_made`]) passes over them
+/// (S2.3, 2026-12-07).
+static LISTED_LEFT: AtomicU64 = AtomicU64::new(0);
+
+/// `p` is no longer on the paced list: taken by a worker as the title's or
+/// a draw's, made by a title thread, or created by the title (S2.3).
+fn unlist(p: &Pending) {
+    if p.listed.swap(false, Ordering::Relaxed) {
+        LISTED_LEFT.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// A worker is done with `p` (made, or lost with the compiler): if it took
+/// it from the paced list, the pace is told (S2.3, 2026-12-07).
+fn listed_made(p: &Pending) {
+    if p.in_play.swap(false, Ordering::Relaxed) {
+        LISTED_LEFT.fetch_sub(1, Ordering::Relaxed);
+        super::play_compile::given_back();
     }
 }
 
@@ -924,6 +1061,18 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     LISTED.call_once(listed);
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
+    // One the paced list holds is the title's now: queued with its own, not
+    // at the pace (`LARP_PLAY_COMPILE`, S2.3, 2026-12-07).
+    if p.listed.load(Ordering::Relaxed) {
+        let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        if p.listed.load(Ordering::Relaxed) {
+            unlist(&p);
+            if p.queue_state.load(Ordering::Relaxed) == QUEUED {
+                queue.queued.push_back(p.clone());
+                AVAILABLE.notify_one();
+            }
+        }
+    }
     queue(&p);
     p
 }
@@ -953,7 +1102,9 @@ fn listed() {
     // Before the title (`preload_before_title`): no title to hold at its
     // menu and no picture for the bar; the launcher shows the count.
     let before_title = BEFORE_TITLE.load(Ordering::Relaxed);
-    if !before_title {
+    // With `LARP_PLAY_COMPILE=1` the title is not held: the listed ones are
+    // made beside it, at the pace of `super::play_compile` (S2.3, 2026-12-07).
+    if !before_title && !super::play_compile::on() {
         HOLD.store(true, Ordering::Relaxed);
     }
     let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(|| {
@@ -982,11 +1133,12 @@ fn listed() {
                 continue;
             };
             let p = shared(Pending::new(shaders, listed.graphics()));
-            queue(&p);
+            // (Paced in play with `LARP_PLAY_COMPILE=1`, S2.3, 2026-12-07.)
+            queue_listed(&p);
             queued += 1;
             let wider = p.graphics.as_ref().is_some_and(|g| target_sets.contains(&g.target_set()));
             if p.graphics.is_some() && (with_variant.contains(p.key()) || wider) {
-                queue(&shared(Pending::quad_of(&p)));
+                queue_listed(&shared(Pending::quad_of(&p)));
                 variants += 1;
             }
         }
@@ -1096,11 +1248,14 @@ pub fn wait_until_all_made() {
     let waiting = WAITING.load(Ordering::Relaxed);
     feeder();
     AT_PHASES.store(true, Ordering::Relaxed);
-    while WAITING.load(Ordering::Relaxed) > 0 {
+    // Not for the listed ones made in play (`LARP_PLAY_COMPILE`, S2.3,
+    // 2026-12-07): the title waits only for its own and those asked for.
+    while WAITING.load(Ordering::Relaxed).saturating_sub(LISTED_LEFT.load(Ordering::Relaxed)) > 0 {
         std::thread::sleep(Duration::from_millis(50));
     }
     AT_PHASES.store(false, Ordering::Relaxed);
     tracing::info!(
+        listed_left_for_play = LISTED_LEFT.load(Ordering::Relaxed),
         queued_at_its_start = waiting,
         ms = began.elapsed().as_millis() as u64,
         "pipelines: the title's render phases are built, it was held until every queued pipeline was made"
@@ -1130,7 +1285,9 @@ fn progress() {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
-        let mut shown: Option<(u64, u64)> = None;
+        // The count, and the line of the compile in play where there is one
+        // (`LARP_PLAY_COMPILE`, S2.3, 2026-12-07).
+        let mut shown: Option<(u64, u64, Option<String>)> = None;
         loop {
             std::thread::sleep(Duration::from_millis(250));
             let waiting = WAITING.load(Ordering::Relaxed);
@@ -1146,6 +1303,8 @@ fn progress() {
                         loaded_with_blob = super::blobs::LOADED.load(Ordering::Relaxed),
                         skipped_with_blob = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
                         created_without_blob = super::blobs::MADE.load(Ordering::Relaxed),
+                        // (LARP_WARM_SKIP_RT, S2.5, 2026-12-07.)
+                        tracing_rays_left_out = RT_LEFT_OUT.load(Ordering::Relaxed),
                         "pipelines: every queued one is made, the title gets its input"
                     );
                     if std::env::var_os("LARP_PRELOAD").is_some_and(|v| v != "0") {
@@ -1162,11 +1321,14 @@ fn progress() {
             } else {
                 empty_since = None;
             }
-            if (hold || of >= SHOWN_FROM) && shown != Some((made, of)) {
-                shown = Some((made, of));
-                // In Mudskipper's look (`overlay::glass`).
-                let title = larp_core::i18n::text("overlay.compiling_pipelines").to_string();
-                crate::overlay::show_painted_at_top(crate::overlay::glass::progress(title, made, of));
+            let line = (!hold && super::play_compile::on()).then(|| super::play_compile::text(made, of));
+            let now = (made, of, line);
+            if (hold || of >= SHOWN_FROM) && shown.as_ref() != Some(&now) {
+                crate::overlay::show_at_top(match &now.2 {
+                    Some(line) => play_panel(line, made, of),
+                    None => progress_panel(made, of),
+                });
+                shown = Some(now);
             }
         }
     });
@@ -1176,8 +1338,7 @@ fn progress() {
     }
 }
 
-/// The progress panel in larp's own text look: the count, and a bar under it.
-#[allow(dead_code)]
+/// The progress panel: the count, and a bar under it.
 fn progress_panel(made: u64, of: u64) -> crate::overlay::Panel {
     use crate::overlay::{Band, Panel, Row, Span, Tone};
     const COLUMNS: u16 = 40;
@@ -1195,6 +1356,22 @@ fn progress_panel(made: u64, of: u64) -> crate::overlay::Panel {
                     Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Value },
                 ],
             },
+            Row { band: Band::Meter { parts: vec![(filled, [120, 170, 255])], mark: None, thick: 4 }, spans: Vec::new() },
+        ],
+    }
+}
+
+/// The panel of the compile in play (`LARP_PLAY_COMPILE`): `line`
+/// ([`super::play_compile::text`]) as wide as it needs, and the bar under
+/// it. Added 2026-12-07, the master plan's S2.3, as Mudskipper's top line.
+fn play_panel(line: &str, made: u64, of: u64) -> crate::overlay::Panel {
+    use crate::overlay::{Band, Panel, Row, Span, Tone};
+    let columns = (larp_core::i18n::display_width(line) as u16).max(40);
+    let filled = made.saturating_mul(u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |f| f.min(u64::from(u16::MAX)) as u16);
+    Panel {
+        columns,
+        rows: vec![
+            Row { band: Band::Plain, spans: vec![Span { column: 0, text: line.to_owned(), tone: Tone::Text }] },
             Row { band: Band::Meter { parts: vec![(filled, [120, 170, 255])], mark: None, thick: 4 }, spans: Vec::new() },
         ],
     }
@@ -1284,6 +1461,10 @@ const MAKING: u8 = 3;
 struct Queue {
     queued: VecDeque<Arc<Pending>>,
     requested: VecDeque<Arc<Pending>>,
+    /// Those of earlier runs, made in play at the pace of
+    /// `super::play_compile` (`LARP_PLAY_COMPILE=1`; empty otherwise), after
+    /// the others. Added 2026-12-07, the master plan's S2.3.
+    listed: VecDeque<Arc<Pending>>,
 }
 
 impl Queue {
@@ -1291,12 +1472,14 @@ impl Queue {
         Self {
             queued: VecDeque::new(),
             requested: VecDeque::new(),
+            listed: VecDeque::new(),
         }
     }
 
-    /// Queues a pipeline, or puts a queued one among those asked for.
-    /// Returns whether it is new to the queue, or `None` if nothing changed.
-    fn push(&mut self, p: &Arc<Pending>, priority: u8) -> Option<bool> {
+    /// Queues a pipeline (on the paced list when `listed`), or puts a
+    /// queued one among those asked for. Returns whether it is new to the
+    /// queue, or `None` if nothing changed.
+    fn push(&mut self, p: &Arc<Pending>, priority: u8, listed: bool) -> Option<bool> {
         let prev = p.queue_state.load(Ordering::Relaxed);
         if prev >= priority {
             return None;
@@ -1304,21 +1487,46 @@ impl Queue {
         p.queue_state.store(priority, Ordering::Relaxed);
         if priority == REQUESTED {
             self.requested.push_back(p.clone());
+        } else if listed {
+            // (S2.3, 2026-12-07.)
+            p.listed.store(true, Ordering::Relaxed);
+            LISTED_LEFT.fetch_add(1, Ordering::Relaxed);
+            self.listed.push_back(p.clone());
         } else {
             self.queued.push_back(p.clone());
         }
         Some(prev == NOT_QUEUED)
     }
 
-    fn pop(&mut self) -> Option<Arc<Pending>> {
+    /// The next to make; one of the paced list only where `listed_now`
+    /// (`super::play_compile::may_take`, 2026-12-07).
+    fn pop(&mut self, listed_now: bool) -> Option<Arc<Pending>> {
         // A requested entry can have been claimed by a title thread ([`claim`]).
         let requested = std::iter::from_fn(|| self.requested.pop_front())
             .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED);
         // A queued entry can have been asked for since, and claimed.
-        let p = requested.or_else(|| {
+        let queued = || {
             std::iter::from_fn(|| self.queued.pop_front()).find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
-        })?;
+        };
+        let (p, from_list) = match requested.or_else(queued) {
+            Some(p) => (p, false),
+            None if listed_now => {
+                let p = std::iter::from_fn(|| self.listed.pop_front())
+                    .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)?;
+                (p, true)
+            }
+            None => return None,
+        };
         p.queue_state.store(MAKING, Ordering::Relaxed);
+        // Taken from the paced list, it counts against the pace until made
+        // ([`listed_made`]); one asked for or the title's is no longer the
+        // pace's ([`unlist`]).
+        if from_list && p.listed.swap(false, Ordering::Relaxed) {
+            p.in_play.store(true, Ordering::Relaxed);
+            super::play_compile::taken();
+        } else {
+            unlist(&p);
+        }
         Some(p)
     }
 }
@@ -1326,9 +1534,10 @@ impl Queue {
 static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
 static AVAILABLE: Condvar = Condvar::new();
 
-/// Queues `p`, or puts it ahead of the queued for a draw that asks. Queue
-/// changes and worker claims happen under the same lock.
-fn start(p: &Arc<Pending>, priority: u8) {
+/// Queues `p` (on the paced list when `listed`, S2.3, 2026-12-07), or puts
+/// it ahead of the queued for a draw that asks. Queue changes and worker
+/// claims happen under the same lock.
+fn start(p: &Arc<Pending>, priority: u8, listed: bool) {
     // An ask looks under the lock ([`Queue::push`]): a worker may be about
     // to release the pipeline it is making ([`Pending::make`]).
     if priority != REQUESTED && p.queue_state.load(Ordering::Relaxed) >= priority {
@@ -1341,7 +1550,7 @@ fn start(p: &Arc<Pending>, priority: u8) {
         return;
     }
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(new) = queue.push(p, priority) {
+    if let Some(new) = queue.push(p, priority, listed) {
         if new {
             PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
         }
@@ -1352,10 +1561,16 @@ fn start(p: &Arc<Pending>, priority: u8) {
 fn next() -> Arc<Pending> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        if let Some(p) = queue.pop() {
+        if let Some(p) = queue.pop(super::play_compile::may_take()) {
             return p;
         }
-        queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
+        queue = if queue.listed.is_empty() {
+            AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner())
+        } else {
+            // The paced list waits for its pace (`LARP_PLAY_COMPILE`, S2.3,
+            // 2026-12-07): looked at again in a tenth of a second.
+            AVAILABLE.wait_timeout(queue, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0
+        };
     }
 }
 
@@ -1382,7 +1597,11 @@ fn worker_count() -> usize {
         Some("high") => (logical * 3 / 4).clamp(2, 24),
         Some("max" | "full") => logical.clamp(2, 32),
         Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)).unwrap_or((logical * 3 / 4).clamp(2, 24)),
-        None => (logical * 3 / 4).clamp(2, 24),
+        // Four on a card of 10 GB or less with `LARP_SMALL_CARD=1`
+        // (`crate::smallcard`): fewer pipelines made in the driver at once.
+        // At most one a core under eight cores with `LARP_SMALL_CPU=1`
+        // (`crate::smallcpu`, 2026-12-06, the master plan's S3.4).
+        None => crate::smallcpu::fewer(crate::smallcard::workers().unwrap_or((logical * 3 / 4).clamp(2, 24))),
     };
     tracing::info!(workers, "host pipeline workers: started");
     workers
@@ -1405,6 +1624,24 @@ fn worker_stack() -> Option<usize> {
     }
 }
 
+/// `LARP_PIPELINE_LOWEST=1` (off by default until an A/B on an AMD and an
+/// NVIDIA card, the parity rule; added 2026-12-06 evening): the workers run
+/// at the lowest priority, not below normal, so a busy processor gives the
+/// title's threads and the streaming ones the time first. Mudskipper's twin
+/// is `MUD_PIPELINE_LOWEST` (on there since before the merge, `=0` turns it
+/// off); keylime made the same move (GPL-3.0, commit f9211c0, "background
+/// thread priority below normal to lowest").
+fn lowest() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("LARP_PIPELINE_LOWEST").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("host pipeline workers: at the lowest priority (LARP_PIPELINE_LOWEST)");
+        }
+        on
+    })
+}
+
 /// Starts the workers ([`worker_count`]) on first use.
 fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
@@ -1413,34 +1650,9 @@ fn workers() -> bool {
         let workers = worker_count();
         IN_HAND.lock().unwrap_or_else(|e| e.into_inner()).resize(workers, None);
         watch_slow();
+        super::guard::start(lost);
         for i in 0..workers {
-            let mut builder = std::thread::Builder::new().name(format!("larp-pipelines-{i}"));
-            if let Some(stack) = worker_stack() {
-                builder = builder.stack_size(stack);
-            }
-            let spawned = builder.spawn(move || {
-                    // Below the title's own threads (loading, recording).
-                    // SAFETY: a plain call on our own thread.
-                    unsafe {
-                        use windows::Win32::System::Threading::*;
-                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-                    }
-                    loop {
-                        let asked = Instant::now();
-                        let p = next();
-                        let began = Instant::now();
-                        BUSY.fetch_add(1, Ordering::Relaxed);
-                        making(i, Some((began, p.clone())));
-                        p.make();
-                        making(i, None);
-                        BUSY.fetch_sub(1, Ordering::Relaxed);
-                        let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-                        WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
-                        WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
-                        finished();
-                    }
-                });
-            if let Err(e) = spawned {
+            if let Err(e) = spawn_worker(i) {
                 tracing::warn!(error = %e, "host pipeline workers: one not started");
             } else {
                 WORKERS.fetch_add(1, Ordering::Relaxed);
@@ -1449,6 +1661,78 @@ fn workers() -> bool {
         }
         running
     })
+}
+
+/// Starts the worker `i` (also in place of one lost, [`lost`]).
+fn spawn_worker(i: usize) -> std::io::Result<()> {
+    let mut builder = std::thread::Builder::new().name(format!("larp-pipelines-{i}"));
+    if let Some(stack) = worker_stack() {
+        builder = builder.stack_size(stack);
+    }
+    builder
+        .spawn(move || {
+            // Below the title's own threads (loading, recording); the
+            // lowest priority with `LARP_PIPELINE_LOWEST=1` ([`lowest`]).
+            // SAFETY: a plain call on our own thread.
+            unsafe {
+                use windows::Win32::System::Threading::*;
+                let priority = if lowest() { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
+                let _ = SetThreadPriority(GetCurrentThread(), priority);
+            }
+            super::guard::worker(i);
+            loop {
+                let asked = Instant::now();
+                let p = next();
+                let began = Instant::now();
+                BUSY.fetch_add(1, Ordering::Relaxed);
+                making(i, Some((began, p.clone())));
+                p.make();
+                making(i, None);
+                // (The pace of `LARP_PLAY_COMPILE`, S2.3, 2026-12-07.)
+                listed_made(&p);
+                BUSY.fetch_sub(1, Ordering::Relaxed);
+                let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+                WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
+                WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
+                finished();
+            }
+        })
+        .map(drop)
+}
+
+/// The driver's compiler crashed under the worker at `slot` (at `rip`,
+/// reading or writing `address`), which sleeps for good now
+/// (`LARP_COMPILER_GUARD`, `super::guard`): its pipeline is left out and
+/// remembered, whoever waits for it is told, the counts it held are given
+/// back, and another worker takes its place.
+fn lost(slot: usize, rip: u64, address: u64) {
+    let job = IN_HAND.lock().unwrap_or_else(|e| e.into_inner()).get_mut(slot).and_then(Option::take);
+    let Some((_, p)) = job else {
+        return;
+    };
+    tracing::error!(
+        pipeline = %p.key,
+        shaders = ?p.shaders,
+        rip = format_args!("{rip:#x}"),
+        address = format_args!("{address:#x}"),
+        "pipeline: the driver's compiler crashed making it; it is left out from now on, the worker is replaced (LARP_COMPILER_GUARD)"
+    );
+    let _ = super::guard::note(&p.key, &format!("crashed the compiler: {:?}", p.shaders));
+    let _ = p.made.set(None);
+    {
+        let (lock, done) = &DONE;
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        done.notify_all();
+    }
+    // (The pace of `LARP_PLAY_COMPILE` is given its place back, S2.3,
+    // 2026-12-07.)
+    listed_made(&p);
+    BUSY.fetch_sub(1, Ordering::Relaxed);
+    finished();
+    if let Err(e) = spawn_worker(slot) {
+        WORKERS.fetch_sub(1, Ordering::Relaxed);
+        tracing::warn!(error = %e, "host pipeline workers: the lost one not replaced");
+    }
 }
 
 /// What each worker is making and since when ([`watch_slow`]).
@@ -1484,6 +1768,17 @@ fn watch_slow() {
                     *next = (*began, Duration::from_secs(30));
                 }
                 let age = began.elapsed();
+                if super::guard::on()
+                    && age >= super::guard::hang_limit()
+                    && super::guard::note(&p.key, &format!("hung the compiler for {} s: {:?}", age.as_secs(), p.shaders))
+                {
+                    tracing::error!(
+                        s = age.as_secs(),
+                        pipeline = %p.key,
+                        shaders = ?p.shaders,
+                        "pipeline: the driver's compiler is taken as hung on it; it is left out from the next start (LARP_COMPILER_GUARD)"
+                    );
+                }
                 if age >= next.1 {
                     next.1 *= 2;
                     tracing::warn!(
@@ -1542,12 +1837,15 @@ fn say_drained() {
             short_wait_episodes = SHORT[0].load(Ordering::Relaxed),
             short_wait_episode_ms = SHORT[1].load(Ordering::Relaxed),
             watchdog_feeds = FEEDS.load(Ordering::Relaxed),
+            left_out_as_crashed_before = super::guard::skipped(),
             resident_gb = format_args!("{:.1}", crate::host::private_resident() as f64 / 1e9),
             workers_waiting_s = WORKER_NS[0].load(Ordering::Relaxed) / 1_000_000_000,
             workers_making_s = WORKER_NS[1].load(Ordering::Relaxed) / 1_000_000_000,
             translating_s = super::TRANSLATION_NS[0].load(Ordering::Relaxed) / 1_000_000_000,
             waiting_for_translations_s =
                 super::TRANSLATION_NS[1].load(Ordering::Relaxed) / 1_000_000_000,
+            // (`LARP_PLAY_COMPILE`, S2.3, 2026-12-07: listed ones made in play, and over how long.)
+            made_in_play = ?super::play_compile::made_so_far(),
             "host pipelines: all made"
         );
     }
@@ -1609,6 +1907,30 @@ fn preload_done(made: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `LARP_WARM_SKIP_RT` (S2.5, 2026-12-07): a program is told as tracing
+    /// rays by its container's SFI0 ray tracing tier 1.1 bit alone.
+    #[test]
+    fn programs_that_trace_rays_are_told() {
+        // A container of one part, SFI0, with `flags`.
+        let container = |flags: u64| {
+            let mut c = b"DXBC".to_vec();
+            c.extend([0u8; 16]);
+            c.extend(1u16.to_le_bytes());
+            c.extend(0u16.to_le_bytes());
+            c.extend(52u32.to_le_bytes());
+            c.extend(1u32.to_le_bytes());
+            c.extend(36u32.to_le_bytes());
+            c.extend(b"SFI0");
+            c.extend(8u32.to_le_bytes());
+            c.extend(flags.to_le_bytes());
+            c
+        };
+        assert!(traces_rays(&container(0x10_0000)));
+        assert!(traces_rays(&container(0x10_0000 | 0x400_0000)));
+        assert!(!traces_rays(&container(0x400_0000)));
+        assert!(!traces_rays(b"not a container"));
+    }
 
     #[test]
     fn parse_wait_budget_handles_opt_in_values() {

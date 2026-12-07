@@ -57,7 +57,8 @@ pub const INTERFACES: &[Interface] = &[
 
 type This = *const Object;
 
-/// 1: enabled (HDR10 when `LARP_HDR=1` and the display is in HDR), 2: disabled (SDR).
+/// 1: enabled (HDR10 when the display is in HDR mode, unless `LARP_HDR=0` or
+/// the menu's `hdr = off`), 2: disabled (SDR).
 extern "system" fn try_enable_hdr(_: This, preference: u32, info: *mut c_void) -> u32 {
     if let Some([min, max, max_full]) = larp_gpu::hdr::display_info() {
         if !info.is_null() {

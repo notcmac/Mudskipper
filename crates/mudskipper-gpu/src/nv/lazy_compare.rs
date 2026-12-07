@@ -39,15 +39,20 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::shadow::{CardSpan, Shadow};
 
-/// The smallest copy (bytes) taken this way, if on: an NVIDIA card and
-/// `MUD_NV_LAZY_COMPARE_MB` above 0.
+/// The smallest copy (bytes) taken this way, if on: `MUD_LAZY_COMPARE_MB`
+/// above 0 on any card where it is set (`0`: off, on NVIDIA's too); else an
+/// NVIDIA card and `MUD_NV_LAZY_COMPARE_MB` above 0.
 pub(crate) fn min() -> Option<u64> {
     static MIN: OnceLock<Option<u64>> = OnceLock::new();
-    if !super::nvidia() {
+    // (Read once: this is asked for every copy of every submission.)
+    static ANY: OnceLock<Option<String>> = OnceLock::new();
+    let any = ANY.get_or_init(|| std::env::var("MUD_LAZY_COMPARE_MB").ok());
+    if any.is_none() && !super::nvidia() {
         return None;
     }
     *MIN.get_or_init(|| {
-        let mb = std::env::var("MUD_NV_LAZY_COMPARE_MB").ok()?.trim().parse::<u64>().ok().filter(|&mb| mb > 0)?;
+        let set = any.clone().or_else(|| std::env::var("MUD_NV_LAZY_COMPARE_MB").ok())?;
+        let mb = set.trim().parse::<u64>().ok().filter(|&mb| mb > 0)?;
         tracing::info!(
             mb,
             hot = hot_life(),

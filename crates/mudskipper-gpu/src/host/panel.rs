@@ -325,7 +325,9 @@ impl StartupState {
         info.compiled = paths[1][0] + paths[3][0];
         info.data = data;
         info.draws = draws;
-        if self.ended.is_some() {
+        info.held = crate::pipeline::holding_input();
+        // (Shown for as long as the title's input waits: `MUD_PRELOAD_ALL`.)
+        if self.ended.is_some() || info.held {
             return;
         }
         if draws >= WORLD_DRAWS {
@@ -406,6 +408,9 @@ pub(super) struct Panel {
     generation: Option<ui::Generation>,
     /// The frame recording's mark drawn (`crate::flashrec`).
     mark: Option<String>,
+    /// The compile in play's line drawn (2026-12-06, the master plan's
+    /// S2.3, `crate::pipeline::play_compile`).
+    play_line: Option<String>,
 }
 
 /// What the frame recording's mark says now (diagnostics builds).
@@ -434,11 +439,19 @@ impl Panel {
         if self.startup.as_ref().is_some_and(|s| !s.shown()) {
             self.startup = None;
         }
+        // The compile in play's line, drawn again when its text changes
+        // (2026-12-06, S2.3; none unless `MUD_PLAY_COMPILE=1`).
+        let play_line = crate::pipeline::play_compile::status().map(|s| ui::play_compile_text(&s));
+        if play_line != self.play_line {
+            self.play_line = play_line;
+            self.fresh = true;
+        }
         let shown = overlay::menu_open()
             || overlay::hud_shown()
             || overlay::counter_shown()
             || overlay::specs_shown()
             || self.startup.is_some()
+            || self.play_line.is_some()
             || rec_mark().is_some();
         if !shown {
             self.primitives.clear();
@@ -471,6 +484,7 @@ impl Panel {
             startup: overlay::startup_card().then(|| StartupState::new(now)),
             generation: None,
             mark: None,
+            play_line: None,
         }
     }
 
@@ -556,7 +570,9 @@ impl Panel {
         let pool_bytes = crate::pool::memory()[0] << 20;
         let tex_bytes = filled_tex.max(pool_bytes) + crate::tiles::given_total();
         let [buf_bytes, bvh_bytes] = crate::shadow::vram_breakdown();
-        let known = rt_bytes + tex_bytes + buf_bytes + bvh_bytes;
+        // (Host ray tracing's structure memory, `MUD_RT_HOST=1`; 0 with it off.)
+        let structures = crate::rt::sparse::card_bytes();
+        let known = rt_bytes + tex_bytes + buf_bytes + bvh_bytes + structures;
         let (ram_used, ram_total, commit_used, commit_total) = system_memory();
         let (gpu_name, dedicated) = gpu_info(host);
         let (counts, paths) = crate::pipeline::library_counts();
@@ -589,6 +605,7 @@ impl Panel {
         s.vram_dedicated = dedicated;
         s.vram_shared = shared.map(|v| v.CurrentUsage);
         s.vram_parts = [rt_bytes, tex_bytes, buf_bytes, bvh_bytes];
+        s.vram_rt_structures = structures;
         s.vram_windows = crate::shadow::window_card_bytes();
         s.vram_windows_refused = crate::shadow::windows_refused();
         s.vram_other = local.map(|v| v.CurrentUsage.saturating_sub(known));
@@ -712,6 +729,7 @@ impl Panel {
         let state = &mut self.menu;
         let actions = &mut self.actions;
         let mark = self.mark.as_deref();
+        let play_line = self.play_line.as_deref();
         let ambient_on = crate::ambient::standing_in();
         let mut closed = false;
         let output = ctx.run(raw, |ctx| {
@@ -731,6 +749,10 @@ impl Panel {
             }
             if let Some((notes, opacity)) = crate::hardware::shown() {
                 ui::hardware_notes(ctx, notes, opacity);
+            }
+            // (S2.3's line, top middle, 2026-12-06.)
+            if let Some(text) = play_line {
+                ui::play_compile(ctx, text);
             }
             if let Some(text) = mark {
                 ui::rec_mark(ctx, text);

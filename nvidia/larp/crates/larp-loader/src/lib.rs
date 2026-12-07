@@ -25,12 +25,18 @@ mod console_insn;
 mod crash;
 mod detour;
 mod hooks;
+mod minidump;
 pub mod prepare;
 mod after;
 pub mod callhook;
 mod relocate;
 mod replay;
 pub mod resolve;
+pub mod title_patches;
+/// A ceiling on the process's working set (`LARP_WORKING_SET_MB`, off unless
+/// set; the twin of `MUD_WORKING_SET_MB`, the master plan's S3.4, from
+/// SmokinDoinkV1, 2026-12-06).
+pub mod working_set;
 mod stacks;
 mod threads;
 mod thunks;
@@ -48,6 +54,7 @@ pub use prepare::{PrepareError, PreparedImage, prepare};
 pub use relocate::{MoveError, Moved, function_ends, move_data};
 pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for, replay_install, replayed};
 pub use hooks::watchdog_heartbeat;
+pub use minidump::{watch_for_hangs, write_dumps_to};
 pub use resolve::{ImportResolver, Provenance, Resolution};
 pub use stacks::{dump_stacks, dump_stacks_on_schedule};
 pub use threads::disable_thread_calls;

@@ -226,7 +226,7 @@ pub(super) fn copied_read(copies: &[Writer], runs: &[&HostList]) -> bool {
 /// Whether reads through another host copy of bytes that a copy at its
 /// place in a flight put ([`early::read_elsewhere`]) are done on the card
 /// instead of waited for ([`early::moves`]): the F1 switch Reads elsewhere
-/// on the card (`crate::live::CARD_REFRESH`, `MUD_CARD_REFRESH=1`; off).
+/// on the card (`crate::live::CARD_REFRESH`, `MUD_CARD_REFRESH=1`; on by default again since 2026-12-07 at the user's word, as in the previous build; off from the 2026-12-06 evening merge, plan rule 1).
 ///
 /// Why: the title copies a block of constants at its place in a list
 /// ([`place`]); title memory takes it only when its flight lands, as flights

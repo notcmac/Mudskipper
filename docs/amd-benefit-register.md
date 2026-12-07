@@ -4,8 +4,8 @@ Rule 14 of the round-2 prompt: anything found during the NVIDIA work that would 
 the AMD build (a CNF win that applies to AMD, a bug that also exists on AMD, a faster path that
 does not depend on the card) is recorded here and **not built**. No AMD code, no AMD switch, no
 AMD default changes. You review the whole list at H4 and decide build, park or drop for each
-entry. An entry you agree to gets its own `MUD_AMD_<NAME>` switch, off by default, and the AMD
-rig's owner proves it before and after.
+entry. An entry you agree to gets its own off-by-default runtime switch, and the AMD rig's
+owner proves it before and after.
 
 Each entry records:
 - What it is, and where it would live in the AMD tree (`current_mud_amd_build`).

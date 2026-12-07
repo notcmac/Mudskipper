@@ -45,7 +45,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
@@ -225,6 +225,74 @@ const CARD_LEAST: u64 = 1 << 20;
 /// counted: a copy shaders write takes its size twice).
 const CARD_MOST: u64 = 1024 << 20;
 
+/// The card's own memory in bytes (0 if not known yet).
+fn card_memory() -> u64 {
+    host()
+        .and_then(|h| h.adapter())
+        // SAFETY: a plain query.
+        .and_then(|a| unsafe { a.GetDesc1() }.ok())
+        .map_or(0, |d| d.DedicatedVideoMemory as u64)
+}
+
+/// The smallest title buffer whose copy goes to the card's memory and the
+/// most bytes of such copies, by the card (engine exchange §4.8, ported
+/// from Mudskipper's limits by card; read once the host is up):
+/// - unset (or any value but `scaled`): [`CARD_LEAST`] and [`CARD_MOST`],
+///   1 MiB and 1 GB, as before (the default again since the 2026-12-06
+///   evening merge, plan rule 1; Mudskipper(1) had made `scaled` the
+///   default);
+/// - `LARP_CARD_BUFFERS=scaled`: 1 MiB still (Mudskipper's 64 KiB on an RTX
+///   5070 Ti, a 16 GB card, broke geometry in long runs), and in all 1 GB
+///   under 12 GB of card memory, 2 GB from 12 GB, 8 GB from 20 GB;
+/// - `LARP_CARD_BUFFERS_MB=<n>` and `LARP_CARD_BUFFERS_LEAST_KB=<n>` (64
+///   or more) name either outright, over the above.
+///
+/// The layer's budget still decides each copy (`crate::cardmem::may_place`,
+/// four fifths of it).
+fn card_limits() -> (u64, u64) {
+    static LIMITS: OnceLock<(u64, u64)> = OnceLock::new();
+    if let Some(&limits) = LIMITS.get() {
+        return limits;
+    }
+    let number = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok());
+    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
+    let scaled = std::env::var("LARP_CARD_BUFFERS").ok().is_none_or(|v| v.trim().eq_ignore_ascii_case("scaled"));
+    let (most_mb, least_kb) = (number("LARP_CARD_BUFFERS_MB"), number("LARP_CARD_BUFFERS_LEAST_KB"));
+    if !scaled && most_mb.is_none() && least_kb.is_none() {
+        return *LIMITS.get_or_init(|| (CARD_LEAST, CARD_MOST));
+    }
+    let card = card_memory();
+    if card == 0 && most_mb.is_none() {
+        // The host is not up: the defaults until it is.
+        return (CARD_LEAST, CARD_MOST);
+    }
+    let gb = card >> 30;
+    let most = match most_mb {
+        Some(mb) => mb.max(1) << 20,
+        None if scaled && gb >= 20 => 8192 << 20,
+        None if scaled && gb >= 12 => 2048 << 20,
+        None => CARD_MOST,
+    };
+    let least = least_kb.map_or(CARD_LEAST, |kb| kb.max(64) << 10);
+    *LIMITS.get_or_init(|| {
+        tracing::info!(
+            least_kb = least >> 10,
+            most_mb = most >> 20,
+            card_gb = gb,
+            "copies in the card's memory: title buffers from {} KiB, {} MB in all (LARP_CARD_BUFFERS)",
+            least >> 10,
+            most >> 20
+        );
+        (least, most)
+    })
+}
+
+/// The smallest title buffer whose copy goes to the card's memory
+/// ([`card_limits`]).
+fn card_least() -> u64 {
+    card_limits().0
+}
+
 /// Bytes alive of copies' card sides, and of their "before" twins.
 static CARD_BYTES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
@@ -261,7 +329,7 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
 /// and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`).
 fn card_for(size: u64) -> Option<ID3D12Resource> {
-    let (least, most) = (CARD_LEAST, CARD_MOST);
+    let (least, most) = card_limits();
     if size < least || size >= 1 << 30 {
         return None;
     }
@@ -308,6 +376,98 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
 /// A window is mapped while the bytes are under this number and the card
 /// has room by the layer's budget, as for title buffers (`card_for`).
 const WINDOW_MAPPED_MOST: u64 = 4096 << 20;
+
+/// The most bytes of mapped windows: [`WINDOW_MAPPED_MOST`], or
+/// `LARP_WINDOWS_BAR_MB=<n>` (engine exchange §4.7; unset: as before).
+fn window_mapped_most() -> u64 {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    *MOST.get_or_init(|| {
+        std::env::var("LARP_WINDOWS_BAR_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(WINDOW_MAPPED_MOST, |mb| mb << 20)
+    })
+}
+
+/// The most bytes of windows given a copy in the card's memory when they
+/// cannot be mapped there (no `GPU_UPLOAD`: no resizable BAR, or Windows
+/// before 11 24H2; or past [`window_mapped_most`]):
+/// `LARP_CARD_WINDOWS_MB=<n>`; unset (the default since 2026-12-06): a
+/// third of the card's own memory; `0`: none, such windows stay in the
+/// PC's memory, read over the bus by every draw, as before. Engine
+/// exchange §4.7, ported from Mudskipper (`MUD_CARD_WINDOWS_MB`, its
+/// `loose`). Such a window is a copy with two sides as a big title
+/// buffer's ([`card_for`]): the refresh writes its CPU side, the changed
+/// ranges go to the card's side before each submission, and shaders read
+/// the card's. Each also needs the layer's budget to have room
+/// (`crate::cardmem::may_place`, four fifths of it), and counts among the
+/// card copies' bytes.
+fn card_windows_most() -> u64 {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    if let Some(&most) = MOST.get() {
+        return most;
+    }
+    let mb = match std::env::var("LARP_CARD_WINDOWS_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(mb) => mb,
+        None => {
+            let card = card_memory();
+            if card == 0 {
+                // The host is not up: none until it is.
+                return 0;
+            }
+            // 512 MB on a card of 10 GB or less with `LARP_SMALL_CARD=1`
+            // (`crate::smallcard`, Mudskipper's small-card `MUD_CARD_WINDOWS_MB`).
+            crate::smallcard::card_windows_mb().unwrap_or((card / 3) >> 20)
+        }
+    };
+    *MOST.get_or_init(|| {
+        if mb > 0 {
+            tracing::info!(mb, "windows that cannot be mapped in the card's memory get a copy there (LARP_CARD_WINDOWS_MB)");
+        }
+        mb << 20
+    })
+}
+
+/// Windows with a copy in the card's memory ([`card_windows_most`]):
+/// bytes alive, windows made, windows left in the PC's memory at the limit
+/// or for room.
+pub(crate) static CARD_WINDOWS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// A buffer of `size` bytes in the card's memory for a window that could
+/// not be mapped there, if it is to have one ([`card_windows_most`]).
+fn card_window_for(size: u64) -> Option<ID3D12Resource> {
+    let most = card_windows_most();
+    if most == 0 || size >= 1 << 30 {
+        return None;
+    }
+    let host = host()?;
+    if !host.card_ready() {
+        return None;
+    }
+    if !crate::cardmem::may_place(size) {
+        CARD_WINDOWS[2].fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    if CARD_WINDOWS[0].fetch_add(size, Ordering::Relaxed) + size > most {
+        CARD_WINDOWS[0].fetch_sub(size, Ordering::Relaxed);
+        CARD_WINDOWS[2].fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    CARD_BYTES[0].fetch_add(size, Ordering::Relaxed);
+    let buffer = host.uav_buffer(crate::hostmem::Pool::Copies, size);
+    match buffer {
+        Some(_) => {
+            if CARD_WINDOWS[1].fetch_add(1, Ordering::Relaxed) == 0 {
+                tracing::info!(size, "windows: the first not mapped in the card's memory given a copy there (LARP_CARD_WINDOWS_MB)");
+            }
+        }
+        None => {
+            CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
+            CARD_WINDOWS[0].fetch_sub(size, Ordering::Relaxed);
+        }
+    }
+    buffer
+}
 
 /// Mapped windows ([`WINDOW_MAPPED_MOST`]): bytes alive, windows made,
 /// windows left in the PC's memory for room, and declarations of shader
@@ -371,7 +531,7 @@ pub(crate) fn race(kind: usize, what: impl FnOnce() -> String) {
 fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     let host = host()?;
     let room = crate::cardmem::may_place(size);
-    if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > WINDOW_MAPPED_MOST {
+    if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > window_mapped_most() {
         if room {
             MAPPED[0].fetch_sub(size, Ordering::Relaxed);
         }
@@ -1373,11 +1533,14 @@ impl Drop for Shadow {
                 TAKEN_LIVE[0].fetch_sub(1, Ordering::Relaxed);
                 TAKEN_LIVE[1].fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
             }
-        } else if self.card.is_none() && !window && !self.mapped && self.len.next_multiple_of(1 << 16) < CARD_LEAST {
+        } else if self.card.is_none() && !window && !self.mapped && self.len.next_multiple_of(1 << 16) < card_least() {
             SMALL[0].fetch_sub(1, Ordering::Relaxed);
         }
         if let Some(card) = &mut self.card {
             CARD_BYTES[0].fetch_sub(card.size, Ordering::Relaxed);
+            if window {
+                CARD_WINDOWS[0].fetch_sub(card.size, Ordering::Relaxed);
+            }
             if card.before.get_mut().unwrap_or_else(|e| e.into_inner()).is_some() {
                 CARD_BYTES[1].fetch_sub(card_hash_bytes(card.size), Ordering::Relaxed);
             }
@@ -1480,6 +1643,8 @@ pub(crate) fn let_go_idle() {
             return;
         }
         let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+        // Under the commit valve's floor: after 2 s (`crate::commit`).
+        let idle_ms = if crate::commit::pressed() { idle_ms.min(2_000) } else { idle_ms };
         let idle: Vec<(u64, u64)> = map
             .iter()
             .filter(|(_, s)| {
@@ -2948,6 +3113,12 @@ impl Shadow {
         }
     }
 
+    /// Of a copy in the card's memory: where its CPU side is mapped
+    /// (`crate::cardsend`).
+    pub(crate) fn card_cpu_side(&self) -> Option<*const u8> {
+        self.card.as_ref().map(|_| self.data.cast_const())
+    }
+
     /// Of a copy in the card's memory: the CPU's side (PC memory), the
     /// card side's bytes from before if made yet, and their size.
     pub(crate) fn card_sides(&self) -> Option<(&ID3D12Resource, Option<ID3D12Resource>, u64)> {
@@ -4146,7 +4317,7 @@ fn windows_in_heaps() -> (u64, u64) {
 
 /// Small copies asked for this frame, by placement ([`SMALL`]).
 fn note_small(shadow: &Shadow) {
-    if !shadow.owned && !shadow.mapped && shadow.len.next_multiple_of(1 << 16) < CARD_LEAST {
+    if !shadow.owned && !shadow.mapped && shadow.len.next_multiple_of(1 << 16) < card_least() {
         // Read first: most asks find it noted (a store each time made
         // every binding thread write the copy's line).
         let frame = crate::frame::current();
@@ -4465,7 +4636,7 @@ fn mirrored(start: u64, len: u64) -> Option<Shadow> {
     }
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     // A small one in the PC's memory alone: counted alive until its drop.
-    if card.is_none() && size < CARD_LEAST {
+    if card.is_none() && size < card_least() {
         SMALL[0].fetch_add(1, Ordering::Relaxed);
     }
     shadow.card = card;
@@ -4612,12 +4783,31 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
             std::panic::Location::caller(),
         );
     }
-    // Mapped in the card's memory, with room (`WINDOW_MAPPED_MOST`).
+    // Mapped in the card's memory, with room (`WINDOW_MAPPED_MOST`); else
+    // with a copy there (`LARP_CARD_WINDOWS_MB`); else in the PC's memory.
     let mapped = window_mapped_for(len);
     let is_mapped = mapped.is_some();
+    let mut card = None;
     let (buffer, data) = match mapped {
         Some(made) => made,
-        None => host()?.shared_buffer(crate::hostmem::Pool::Copies, len)?,
+        None => {
+            let size = len.next_multiple_of(1 << 16);
+            let (staging, data) = host()?.shared_buffer(crate::hostmem::Pool::Copies, size)?;
+            match card_window_for(size) {
+                Some(on_card) => {
+                    crate::host::name(&staging, || format!("title memory {start:#x}+{len:#x}, the CPU's side"));
+                    card = Some(Card {
+                        staging,
+                        before: Mutex::default(),
+                        dirty: Mutex::default(),
+                        sent: Mutex::default(),
+                        size,
+                    });
+                    (on_card, data)
+                }
+                None => (staging, data),
+            }
+        }
     };
     crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
     // SAFETY: a live buffer.
@@ -4634,7 +4824,12 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
     shadow.mapped = is_mapped;
+    let carded = card.is_some();
+    shadow.card = card;
     let shadow = Arc::new(shadow);
+    if carded {
+        CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&shadow));
+    }
     note(&shadow);
     map.insert((start, len), shadow.clone());
     crate::descriptor::stage::changed(start, start + len);

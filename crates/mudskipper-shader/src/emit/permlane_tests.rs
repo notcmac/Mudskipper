@@ -294,6 +294,11 @@ fn quad_read_in_a_branch_reads_the_left_lanes_register() {
             eprintln!("no SM 6.6 {backend}; skipped");
             continue;
         };
+        // The hardware leg on an AMD card only (`Host::is_amd`, 2026-12-07).
+        if !warp && !host.is_amd() {
+            eprintln!("{backend}: not an AMD card; skipped");
+            continue;
+        }
         if !host.runs_wave32() {
             // (WARP's waves are of 4 lanes: no console wave fits one.)
             eprintln!("{backend}: no 32-lane waves, skipped");

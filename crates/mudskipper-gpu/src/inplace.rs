@@ -645,6 +645,30 @@ pub(crate) fn pages_of(page: usize) -> Vec<usize> {
     v.pages.get(&(section, offset + within as u64)).cloned().unwrap_or_default()
 }
 
+/// The physical page under every 64 KiB page of title views in
+/// `[from, to)`, in address order: (address, (section, byte offset)).
+/// `None`: the census is being changed (asked again later; a wait here
+/// could hold up the runtime's mapping).
+pub(crate) fn pool_pages(from: usize, to: usize) -> Option<Vec<(usize, (usize, u64))>> {
+    let v = match VIEWS.try_read() {
+        Ok(v) => v,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    let mut out = Vec::new();
+    let first = v.views.range(..=from).next_back().map_or(from, |(&at, _)| at);
+    for (&base, &(bytes, section, offset)) in v.views.range(first..to) {
+        let start = base.max(from & !(K64 - 1));
+        let end = (base + bytes).min(to);
+        let mut page = base + (start - base) / K64 * K64;
+        while page < end {
+            out.push((page, (section, offset + (page - base) as u64)));
+            page += K64;
+        }
+    }
+    Some(out)
+}
+
 /// Shared read cursor over the title-views census that caches the last matched
 /// view span so sequential `Alias::Many` page lookups take a single
 /// `RwLock::read()`, skip repeated `BTreeMap` searches, and append directly

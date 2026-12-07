@@ -21,6 +21,9 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+mod destinations;
+mod store;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
@@ -149,8 +152,10 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     tracing::info!(path = name, iid = iid_text(iid), "dstorage: file opened");
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
+    store::start();
+    let id = store::FileId::of(&kept, &file);
     let files = Files::new(file, Io::chosen());
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { files });
+    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { files, id });
     if stream_log::on() {
         stream_log::line(format_args!("F\t{:x}\t{kept}", file as usize));
     }
@@ -284,6 +289,8 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 struct File {
     files: Files,
+    /// The store's name for the file (`store`, `MUD_DSTORAGE_STORE`).
+    id: Option<store::FileId>,
 }
 
 /// How files are read (`MUD_DSTORAGE_IO`).
@@ -612,6 +619,9 @@ struct Lanes {
     /// Since the last summary: the request that took longest, the part of it
     /// spent reading its file (ns), its options and destination size.
     longest: Option<(std::time::Duration, u64, u64, u32)>,
+    /// The address destinations of the reads enqueued and not finished,
+    /// while the pager is live (`MUD_PAGER`, [`destination_in_flight`]).
+    destinations: destinations::Destinations,
 }
 
 /// A queue's requests in the scheduler.
@@ -679,6 +689,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     since: None,
                     oldest: order_oldest(),
                     longest: None,
+                    destinations: Default::default(),
                 }),
                 work: Condvar::new(),
                 finished: Condvar::new(),
@@ -1223,6 +1234,10 @@ impl Lanes {
 
     fn finish(&mut self, job: &Job, result: Result<(), HRESULT>) {
         self.tick();
+        // Its destination is written (`MUD_PAGER`'s index; nothing with it off).
+        if super::xmem::pager::live() {
+            self.destinations.remove(job.request.address_destination());
+        }
         self.staged -= job.staging;
         if let Some(lane) = self.lanes.get_mut(&job.lane) {
             lane.running.remove(&job.seq);
@@ -1397,6 +1412,23 @@ fn close_lane(id: u64) {
         return;
     };
     lane.closed = true;
+    // What is dropped unstarted writes nothing (`MUD_PAGER`'s index).
+    if super::xmem::pager::live() {
+        let Lanes { lanes: queues, destinations, .. } = &mut *lanes;
+        if let Some(lane) = queues.get(&id) {
+            for command in &lane.unsubmitted {
+                if let Command::Read(r) = command {
+                    destinations.remove(r.request.address_destination());
+                }
+            }
+            for (_, r) in &lane.reads {
+                destinations.remove(r.request.address_destination());
+            }
+        }
+    }
+    let Some(lane) = lanes.lanes.get_mut(&id) else {
+        return;
+    };
     lane.unsubmitted.clear();
     lane.reads.clear();
     lane.statuses.clear(); // releases their arrays
@@ -1431,6 +1463,25 @@ struct Request {
     /// Matched by cancellation; the title leaves it 0.
     tag: u64,
     name: *const c_char,
+}
+
+impl Request {
+    /// The range of title memory the read writes, if it names it by address
+    /// (not with `PAGE_DESTINATION`).
+    fn address_destination(&self) -> Option<(usize, usize)> {
+        (self.options & PAGE_DESTINATION == 0).then_some((self.destination as usize, self.destination_size as usize))
+    }
+}
+
+/// Whether a read enqueued and not finished or dropped writes title memory in
+/// `[at, at + len)` by address: the pager's question before it hands a
+/// released block out again (`MUD_PAGER`, `super::xmem::pager`). Always false
+/// while the pager is not live (no index is kept).
+pub fn destination_in_flight(at: usize, len: usize) -> bool {
+    let Some(scheduler) = scheduler() else {
+        return false;
+    };
+    scheduler.lock().destinations.meets(at, len)
 }
 
 // Request options.
@@ -1787,6 +1838,13 @@ fn queue(this: QueueRef, command: Command) {
             .wait(lanes)
             .unwrap_or_else(|e| e.into_inner());
     }
+    // Its destination is indexed (`MUD_PAGER`; nothing with it off).
+    if super::xmem::pager::live()
+        && let Command::Read(r) = &command
+        && lanes.lanes.contains_key(&id)
+    {
+        lanes.destinations.add(r.request.address_destination());
+    }
     let Some(lane) = lanes.lanes.get_mut(&id) else {
         return;
     };
@@ -1857,6 +1915,27 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
             .map_err(|hr| fail(hr, "copying"));
     }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
+    // The store (`MUD_DSTORAGE_STORE`): a BCPack request from a file it
+    // holds is written from there, through the same destination path as a
+    // decode.
+    let wanted = store::wanted(request, file_id(request));
+    if let Some(wanted) = &wanted
+        && let Some(stored) = wanted.get()
+    {
+        let bytes = stored.bytes();
+        #[cfg(feature = "diagnostics")]
+        if store::check() {
+            let decoded = decoded_copy(request, bc, tables);
+            wanted.checked(request, bytes, decoded.as_deref());
+        }
+        let n = bytes.len().min(size);
+        into_destination(request, size, |out| {
+            out[..n].copy_from_slice(&bytes[..n]);
+            Ok(n)
+        })
+        .map_err(|hr| fail(hr, "writing a stored result"))?;
+        return Ok(());
+    }
     if super::xmem::streaming_1155() {
         // As at 11:55: the source and the inflated bytes in buffers made for
         // the request (`read_source_1155`).
@@ -1888,15 +1967,26 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
         static SOURCE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
         static PACKED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     }
+    // Decoded bytes for the store, taken once (a destination may be
+    // written more than once).
+    let mut kept = None;
     with_source(request, &SOURCE, |source| {
         let source = source.map_err(|hr| fail(hr, "reading the source"))?;
         // The console's order: zlib first, then BCPack.
-        let unpack = |source: &[u8]| {
-            into_destination(request, size, |out| match tables {
-                Some(tables) => bcpack::decode(bc, source, out, tables)
-                    .map(|()| out.len())
-                    .map_err(|e| fail(INVALID_DATA, &e.to_string())),
-                None => inflate(source, out).map_err(|hr| fail(hr, "zlib")),
+        let mut unpack = |source: &[u8]| {
+            into_destination(request, size, |out| {
+                let n = match tables {
+                    Some(tables) => bcpack::decode(bc, source, out, tables)
+                        .map(|()| out.len())
+                        .map_err(|e| fail(INVALID_DATA, &e.to_string())),
+                    None => inflate(source, out).map_err(|hr| fail(hr, "zlib")),
+                }?;
+                if kept.is_none()
+                    && let Some(wanted) = &wanted
+                {
+                    kept = wanted.keep(&out[..n]);
+                }
+                Ok(n)
             })
         };
         if bc != 0 && options & ZLIB != 0 {
@@ -1908,6 +1998,9 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
             unpack(source)
         }
     })?;
+    if let (Some(wanted), Some(kept)) = (wanted, kept) {
+        wanted.put(kept);
+    }
     tracing::trace!(
         options = format_args!("{options:#x}"),
         offset = request.offset,
@@ -1915,6 +2008,38 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
         "dstorage: request done"
     );
     Ok(())
+}
+
+/// The store's name for a request's file (none for a memory source).
+fn file_id(request: &Request) -> Option<&store::FileId> {
+    if request.options & MEMORY_SOURCE != 0 {
+        return None;
+    }
+    // SAFETY: a file object we created; the title keeps it open until the
+    // request completes.
+    unsafe { &*request.source.cast::<Instance<File>>() }.state.id.as_ref()
+}
+
+/// A compressed request decoded into a buffer of its own, for the store's
+/// check (`MUD_DSTORAGE_STORE_CHECK`); `None` if it fails.
+#[cfg(feature = "diagnostics")]
+fn decoded_copy(request: &Request, bc: u8, tables: Option<&Tables>) -> Option<Vec<u8>> {
+    let source = read_source_1155(request).ok()?;
+    let source = if bc != 0 && request.options & ZLIB != 0 {
+        let mut packed = vec![0; request.intermediate_size as usize];
+        let n = inflate(&source, &mut packed).ok()?;
+        packed.truncate(n);
+        std::borrow::Cow::Owned(packed)
+    } else {
+        source
+    };
+    let mut out = vec![0; request.destination_size as usize];
+    let n = match tables {
+        Some(tables) => bcpack::decode(bc, &source, &mut out, tables).ok().map(|()| out.len())?,
+        None => inflate(&source, &mut out).ok()?,
+    };
+    out.truncate(n);
+    Some(out)
 }
 
 /// Inflates a zlib stream into `out`, returning the bytes written. A stream
@@ -2811,6 +2936,7 @@ mod tests {
             since: None,
             oldest: false,
             longest: None,
+            destinations: Default::default(),
         }
     }
 
@@ -2820,6 +2946,31 @@ mod tests {
         let lane = lanes.lanes.get_mut(&id).unwrap();
         let note = Note::default();
         lane.unsubmitted.push(Command::Read(Read { request: r, note }));
+    }
+
+    /// `MUD_PAGER`'s index: a read's address destination stays in flight
+    /// from its enqueue until it finishes; a page-list read has none.
+    #[test]
+    fn a_read_destination_is_in_flight_until_it_finishes() {
+        // Only the index's bookkeeping follows the switch; nothing else here.
+        super::super::xmem::pager::set_live();
+        let mut l = lanes(STAGING);
+        l.lanes.insert(0, Lane::new(1, 4096));
+        let at = 0x7_0000_0000usize;
+        let r = request(0, at as *mut c_void, 0x2_0000, std::ptr::null(), 0, 0x2_0000);
+        assert_eq!(r.address_destination(), Some((at, 0x2_0000)));
+        let paged = request(PAGE_DESTINATION, at as *mut c_void, 0x2_0000, std::ptr::null(), 0, 0x2_0000);
+        assert_eq!(paged.address_destination(), None);
+        // As `queue` does.
+        l.destinations.add(r.address_destination());
+        l.lanes.get_mut(&0).unwrap().unsubmitted.push(Command::Read(Read { request: r, note: Note::default() }));
+        assert!(l.destinations.meets(at + 0x1_FFFF, 1));
+        assert!(!l.destinations.meets(at + 0x2_0000, 0x1_0000));
+        l.submit(0, false);
+        let job = l.start().unwrap();
+        assert!(l.destinations.meets(at, 0x1_0000), "running");
+        l.finish(&job, Ok(()));
+        assert!(!l.destinations.meets(at, 0x2_0000), "finished");
     }
 
     #[test]

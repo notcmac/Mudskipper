@@ -21,6 +21,8 @@ larp-formats = { path = "crates/larp-formats" }
 larp-pipeline = { path = "crates/larp-pipeline" }
 larp-game = { path = "crates/larp-game" }
 larp-tracy = { path = "crates/larp-tracy" }
+# The menu shared with Mudskipper (2026-12-07, plan UI-1).
+mudskipper-menu = { path = "../../crates/mudskipper-menu" }
 
 # External crates
 anyhow = "1.0.104"

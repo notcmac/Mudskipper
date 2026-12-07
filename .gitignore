@@ -11,6 +11,8 @@
 /target/
 /target-diag/
 /tests/fixtures/*/target/
+# Commit-stamped executables downloaded from CI, if saved in the repository root.
+/mudskipper-*.exe
 
 # Local configuration (contains paths to YOUR files; victory.toml: its name until 2026-12-03)
 /mudskipper.toml
@@ -69,6 +71,18 @@
 *.zip
 *.7z
 *.rar
+
+# larp, the NVIDIA engine (nvidia/larp-port-notes.md), built from its GPL source
+# in this repository. Only its build output and its one binary table stay out
+# (the asset policy keeps the repository text-only).
+#
+# Changed 2026-12-07: the whole folder was ignored here, so the larp sources
+# added after the first integration commit (play while compiling, the commit
+# guard, the overlays' pages and 20 more) never reached GitHub, and its tests
+# failed there on switches whose larp twins it could not see. Its sources are
+# tracked now, new ones included.
+/nvidia/larp/target/
+/nvidia/larp/crates/larp-formats/src/bcpack-tables.bin
 
 # Editor / OS noise
 .vs/

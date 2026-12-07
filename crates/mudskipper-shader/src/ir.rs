@@ -21,6 +21,11 @@ use std::collections::{HashMap, HashSet};
 use crate::ShaderError;
 use crate::gfx10::{self, Fields, Flow, Instruction, Operand};
 
+/// The ray-query lifting's IR helpers (`crate::emit::sites`).
+#[path = "ir_lift.rs"]
+mod lift;
+pub(crate) use lift::{UNSET, inst_of, rebuilt};
+
 /// One register dword. Scalar codes as in [`Operand::Scalar`]: 0-105 SGPRs,
 /// 106/107 VCC, 108-123 trap temporaries, 124 M0, 126/127 EXEC. Codes from
 /// [`PARKED`] up are scalars the compiler parked in VGPR lanes (`unspill`):
@@ -1416,6 +1421,11 @@ type Effects = (Vec<Reg>, Vec<Reg>);
 /// value of a VGPR it only writes.
 pub(crate) fn operand_reads(p: &Program, inst: &Inst) -> Vec<Reg> {
     let lanes = 1 + u8::from(p.wave64);
+    // (A synthetic instruction of the ray-query lifting, `crate::emit::sites`:
+    // never one decoded from code.)
+    if let Some(s) = crate::emit::sites::Synthetic::of(&inst.machine) {
+        return s.operand_reads(lanes);
+    }
     effects(&inst.machine, &inst.fields, inst.name(), lanes, p.vgprs)
         .ok()
         .flatten()

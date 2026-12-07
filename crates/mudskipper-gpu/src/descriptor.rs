@@ -781,6 +781,10 @@ static SYNC_SPLIT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomi
 #[cfg(windows)]
 pub(crate) fn sync_line(frames: f64) {
     crate::port_descriptors::line(frames);
+    if let Some(text) = crate::host::fillclose::line(frames) {
+        tracing::info!("{text}");
+        crate::overlay::recording_line(&text);
+    }
     let [twins, moved, lost] = [0, 1, 2].map(|i| host::TWINS[i].swap(0, std::sync::atomic::Ordering::Relaxed));
     if twins > 0 {
         tracing::info!(
@@ -1403,6 +1407,37 @@ fn placed_words(shape: u32, address: u64) -> [u32; 2] {
     kind_words(PLACED, u64::from(shape) << PLACED_ADDRESS_BITS | address)
 }
 
+/// Says the count of placed views' shapes at 65,536 and at each doubling
+/// after, in every build ([`say_shapes`] says what they differ in, in a
+/// diagnostics build). Added 2026-12-07 for the master plan's Appendix C,
+/// item C6 ("check both engines for the growth"), with larp's twin: with
+/// the words that mean nothing left out ([`meaningful`]) the shapes stay
+/// few, and this shows they do; past the [`SHAPES`] that have numbers every
+/// placed view is a table entry kept for the run ([`shapes_full`]), the
+/// growth SmokinDoinkV1 caps.
+fn shapes_said(n: usize) {
+    if n >= 1 << 16 && n.is_power_of_two() {
+        tracing::info!(
+            shapes = n,
+            of = SHAPES,
+            "placed views: their shapes doubled (past {SHAPES} each new one is a table entry kept for the run)"
+        );
+    }
+}
+
+/// The shapes are full (once): from now on each placed view of a new shape
+/// is a table entry kept for the run ([`shapes_said`]; 2026-12-07, C6).
+fn shapes_full() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::warn!(
+            shapes = SHAPES,
+            "placed views: their shapes are full; from now on each new one is a table entry kept for the run, \
+             and the views' memory grows with them"
+        );
+    });
+}
+
 impl Views {
     /// The number of `shape`, a new one if it is not there yet; `None` when
     /// the shapes are full (the view is then a table entry).
@@ -1411,11 +1446,14 @@ impl Views {
             return Some(at);
         }
         if self.shapes.len() >= SHAPES {
+            shapes_full();
             return None;
         }
         let at = self.shapes.len() as u32;
         self.shapes.push(shape);
         self.shape_index.insert(shape, at);
+        // (The plan's C6 check, 2026-12-07: [`shapes_said`].)
+        shapes_said(self.shapes.len());
         Some(at)
     }
 

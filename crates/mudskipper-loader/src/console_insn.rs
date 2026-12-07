@@ -596,13 +596,17 @@ mod tests {
     /// and the pointer, the scratch register and the flags come out as from the loop.
     #[test]
     fn a_clzero_loop_becomes_plain_stores() {
-        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree};
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, PAGE_EXECUTE_READWRITE, VirtualFree};
         // Against rdx (rm rax, reg rdx) and against rcx, the scratch register.
         for (cmp, by) in [([0x48, 0x39, 0xd0], 2), ([0x48, 0x39, 0xc8], 1), ([0x4c, 0x39, 0xc0], 8)] {
             // SAFETY: memory of our own, written and run inside it.
             unsafe {
-                let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
-                assert_ne!(page, 0);
+                // Near this code, as title code is near the image: the stubs' memory
+                // (made near the first loop patched) stays in a jump's reach of each.
+                let page = crate::tls::near(a_clzero_loop_becomes_plain_stores as *const () as usize, 0)
+                    .expect("a page near the code") as usize;
+                let mut was = 0;
+                assert_ne!(windows_sys::Win32::System::Memory::VirtualProtect(page as *const _, 4096, PAGE_EXECUTE_READWRITE, &mut was), 0);
                 // A function of (start, end): the start in rax, the end in its register, the
                 // loop at 16, and what rax became.
                 let mut head = vec![0x48, 0x89, 0xc8]; // mov rax, rcx

@@ -77,6 +77,11 @@ pub(crate) struct Shader {
     pub(crate) watched: bool,
     #[cfg(windows)]
     translated: OnceLock<Option<Translated>>,
+    /// Its translation with its structure walks lifted to ray queries
+    /// (`crate::rt::lift`, `MUD_RT_LIFT`), made on first ask: only for a
+    /// program of the lifting's table whose replacement was refused.
+    #[cfg(windows)]
+    lifted: OnceLock<Option<Translated>>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -121,25 +126,40 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
         .or_insert_with(|| {
             KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
-            Arc::new(Shader {
-                stage,
-                hash: full.to_hex()[..16].to_owned(),
-                container: bytes.to_vec(),
-                // (Only `draw` reads it, and only while the stand-in is on:
-                // with `MUD_AMBIENT` off nothing is searched for.)
-                #[cfg(windows)]
-                ambient: (stage == "compute" && crate::ambient::asked()).then(|| crate::ambient::role(bytes)).flatten(),
-                #[cfg(windows)]
-                probe: crate::lightprobe::on().then(|| crate::lightprobe::role(bytes)).flatten(),
-                #[cfg(windows)]
-                ui_part: crate::framegen::ui_part(stage, bytes),
-                #[cfg(all(windows, feature = "diagnostics"))]
-                watched: crate::watchdraw::watched(bytes, stage, &full.to_hex()[..16]),
-                #[cfg(windows)]
-                translated: OnceLock::new(),
-            })
+            Arc::new(made(stage, bytes, &full))
         })
         .clone()
+}
+
+/// A container for `bytes` of its own, not shared with any other and not
+/// counted: for tests that translate a container under settings of their
+/// own (`crate::rt::contract`).
+#[cfg(test)]
+pub(crate) fn unshared(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
+    Arc::new(made(stage, bytes, &blake3::hash(bytes)))
+}
+
+/// The container `bytes` of `stage`, whose BLAKE3 is `full`.
+fn made(stage: &'static str, bytes: &[u8], full: &blake3::Hash) -> Shader {
+    Shader {
+        stage,
+        hash: full.to_hex()[..16].to_owned(),
+        container: bytes.to_vec(),
+        // (Only `draw` reads it, and only while the stand-in is on:
+        // with `MUD_AMBIENT` off nothing is searched for.)
+        #[cfg(windows)]
+        ambient: (stage == "compute" && crate::ambient::asked()).then(|| crate::ambient::role(bytes)).flatten(),
+        #[cfg(windows)]
+        probe: crate::lightprobe::on().then(|| crate::lightprobe::role(bytes)).flatten(),
+        #[cfg(windows)]
+        ui_part: crate::framegen::ui_part(stage, bytes),
+        #[cfg(all(windows, feature = "diagnostics"))]
+        watched: crate::watchdraw::watched(bytes, stage, &full.to_hex()[..16]),
+        #[cfg(windows)]
+        translated: OnceLock::new(),
+        #[cfg(windows)]
+        lifted: OnceLock::new(),
+    }
 }
 
 /// A translated shader and the console resources its code reads.
@@ -161,6 +181,10 @@ pub(crate) struct Translated {
     /// Whether it stores through a view it picks from the heap by an index,
     /// once asked (`crate::picked`).
     pub(crate) picks: std::sync::atomic::AtomicU8,
+    /// Host ray tracing (`MUD_RT_HOST=1`): the replacement whose code `host`
+    /// holds in place of the translation's, and whose bindings `host` was
+    /// made to offer (`crate::rt::contract`). `None` everywhere else.
+    pub(crate) rt: Option<crate::rt::contract::Applied>,
 }
 
 #[cfg(windows)]
@@ -185,6 +209,11 @@ impl Shader {
                         let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
                     }
                 }
+                // Host ray tracing (`MUD_RT_HOST=1`): a replacement's code in
+                // place of the translation's, after the save, which keeps the
+                // translator's own (`crate::rt::contract`; nothing without a
+                // replacement for this program).
+                let done = crate::rt::contract::apply(&self.hash, self.stage, &self.container, done);
                 if let Ok(t) = &done {
                     KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
@@ -206,6 +235,18 @@ impl Shader {
                 }
                 done.ok()
             })
+            .as_ref()
+    }
+}
+
+#[cfg(windows)]
+impl Shader {
+    /// The translation with its structure walks lifted to ray queries, made
+    /// on first ask (`crate::rt::lift`); `None` where it cannot be made (said
+    /// once, with why).
+    pub(crate) fn lifted(&self) -> Option<&Translated> {
+        self.lifted
+            .get_or_init(|| crate::rt::lift::translate(&self.hash, self.stage, &self.container))
             .as_ref()
     }
 }
@@ -263,7 +304,7 @@ impl Shader {
 
 #[cfg(windows)]
 fn translate(container: &[u8]) -> Result<Translated, String> {
-    use mudskipper_shader::{Container, FourCC, HwStage};
+    use mudskipper_shader::{Container, FourCC};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
     let c = Container::parse(container).map_err(|e| e.to_string())?;
@@ -272,6 +313,17 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         None => Vec::new(),
     };
     let host = crate::shader_cache::host_shader(container)?;
+    Ok(translated_from(programs, host))
+}
+
+/// The translation `host` of a container whose console programs are
+/// `programs`, with what the host reads of those programs.
+#[cfg(windows)]
+pub(crate) fn translated_from(
+    programs: Vec<mudskipper_shader::NativeProgram>,
+    host: mudskipper_shader::emit::HostShader,
+) -> Translated {
+    use mudskipper_shader::HwStage;
     let stores = programs.is_empty() || programs.iter().any(stores);
     let threads = programs.iter().find_map(|p| match &p.io {
         mudskipper_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => Some(cs.threads),
@@ -290,7 +342,7 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         .map(|p| p.used)
         .unwrap_or_default();
     let tables = crate::draw::TablePlan::new(&used, &host.root_indexed_views);
-    Ok(Translated {
+    Translated {
         host,
         threads,
         used,
@@ -299,7 +351,8 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         stores_by_address,
         image_stores,
         picks: Default::default(),
-    })
+        rt: None,
+    }
 }
 
 /// The compute pipelines of the console's ray-tracing structure builder
@@ -442,6 +495,11 @@ pub(crate) fn builder_text() -> String {
 /// [`Builder`]).
 #[cfg(windows)]
 pub(crate) fn builder_runs() -> bool {
+    // Host ray tracing builds the structures instead (`MUD_RT_HOST`): the
+    // title's builder programs never run.
+    if crate::rt::builds::taken() {
+        return false;
+    }
     static ALLOWED: OnceLock<bool> = OnceLock::new();
     if !*ALLOWED.get_or_init(|| std::env::var_os("MUD_BVH_BUILDER").is_some_and(|v| v == "1")) {
         return false;
@@ -682,6 +740,15 @@ pub(crate) fn making() -> u64 {
     make::waiting()
 }
 
+/// Host pipelines left out on purpose since the start: on `warm-bad.txt`,
+/// or the glass pre-pass (`MUD_AMD_GLASS_PREPASS_SKIP`). Added 2026-12-06
+/// for the master plan's R2-V1 (safety-net census): the count was kept but
+/// never told; the stats line now says it, as larp's does.
+#[cfg(windows)]
+pub(crate) fn left_out() -> u64 {
+    make::left_out()
+}
+
 /// Draws and dispatches dropped since the last [`take_drops`], by reason
 /// (diagnostics).
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -788,9 +855,13 @@ fn hand_out(
     #[cfg(windows)]
     known::note(host.key(), &shaders, host.graphics.as_deref());
     #[cfg(windows)]
-    make::early(&host);
-    #[cfg(windows)]
     let builder = of_builder(&shaders);
+    // (The title's builder programs are not made ahead with host ray
+    // tracing building the structures: they never run.)
+    #[cfg(windows)]
+    if !(builder && crate::rt::builds::taken()) {
+        make::early(&host);
+    }
     #[cfg(windows)]
     if builder {
         // Another stage: the group is looked at again at its next dispatch.
@@ -985,6 +1056,11 @@ static FUNCTIONS: Table<24> = {
 pub(crate) mod host;
 #[cfg(windows)]
 pub mod known;
+/// Compiling the known pipelines in play (`MUD_PLAY_COMPILE`, off by
+/// default; the master plan's S2.3, 2026-12-06).
+pub mod play_compile;
+#[cfg(windows)]
+mod blobs;
 #[cfg(windows)]
 mod library;
 #[cfg(windows)]
@@ -1030,8 +1106,23 @@ pub(crate) fn library_folder() -> Option<std::path::PathBuf> {
     library::folder()
 }
 
+/// The title's watchdog heartbeat is at `at` (`mudskipper_game::watchdog_heartbeat`):
+/// fed while pipelines are being made with `MUD_WATCHDOG_FEED=1` or
+/// `MUD_PIPELINE_NO_DROP=1` (`make`).
+#[cfg(windows)]
+pub fn feed_watchdog_at(at: usize) {
+    make::feed_watchdog_at(at);
+}
+
 /// Saves the pipeline cache now if anything was added (at the end of a run).
 #[cfg(windows)]
+/// Whether the title's input is held while the pipelines of earlier runs
+/// are made (`MUD_PRELOAD_ALL`, `make::holding_input`).
+#[cfg(windows)]
+pub fn holding_input() -> bool {
+    make::holding_input()
+}
+
 pub fn save_pipeline_cache() {
     library::save(true);
     known::flush();

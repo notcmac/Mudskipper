@@ -83,6 +83,12 @@ fn run_typed(
             eprintln!("no SM 6.6 {label} device; skipped");
             continue;
         };
+        // RDNA's results are what is checked: the hardware leg only on an
+        // AMD card (`Host::is_amd`, 2026-12-07).
+        if !warp && !host.is_amd() {
+            eprintln!("{label}: not an AMD card; skipped");
+            continue;
+        }
         let (root, pso) = host
             .compute_pipeline(shader)
             .unwrap_or_else(|e| panic!("{label}: compute_pipeline failed: {e}"));
