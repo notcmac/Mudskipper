@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1180 rows: twin 119, counterpart 51, hardware-only 55, engine-specific 812, diagnostic 142, unclassified 0.
+1185 rows: twin 119, counterpart 51, hardware-only 55, engine-specific 817, diagnostic 142, unclassified 0.
 
 | Mudskipper | Larp | Class |
 |---|---|---|
@@ -174,6 +174,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_COPY_MEMO` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_COPY_MODE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/copystat.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_COPY_OVER_TITLE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/list.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_COPY_UPLOADS` | - | engine-specific: the new AMD engine (crates/mudskipper-amd) uploads copy sources and first-written copy destinations from title memory, on by default (2026-12-08 rebuild, stage 5) |
 | - | `LARP_CORES` | counterpart: MUD_TITLE_FREE and MUD_FAST_CORES, where the title's and the engine's threads run (S5, checked 2026-12-06) |
 | `MUD_COUNTED_LOOPS` | - | engine-specific: read in Mudskipper's shader translator (crates/mudskipper-shader/src/emit/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_CRASH_SAVE` | - | engine-specific: read in Mudskipper's runner (apps/mudskipper/src/run.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1003,8 +1004,11 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_TEXTURE_AT_CACHE` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_TEXTURE_AWAY_MS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TEXTURE_BACK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texback.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_TEXTURE_BLOCKS` | - | engine-specific: the new AMD engine (crates/mudskipper-amd) cuts title-filled textures from 32 MiB blocks, on by default (2026-12-08 rebuild, stage 5); the old engine's pool is its own |
+| `MUD_TEXTURE_BUDGET` | - | engine-specific: the new AMD engine (crates/mudskipper-amd) lets idle title-filled textures go over 85 % of the card budget, on by default (2026-12-08 rebuild, stage 5); the old engine's VRAM policy is its own |
 | `MUD_TEXTURE_BUDGET_MB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TEXTURE_CATCHUP` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_TEXTURE_CHECK_ONCE` | - | engine-specific: the new AMD engine (crates/mudskipper-amd) reads and hashes unwatched texture memory at most once a frame per texture, on by default (2026-12-08 rebuild, stage 5) |
 | `MUD_TEXTURE_COPY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texture.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_TEXTURE_DETAIL` | engine-specific: larp's own (stretch to window, texture detail, DittoSR); nothing to port (plan V-3, checked 2026-12-07) |
 | `MUD_TEXTURE_DISTANCE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texdistance.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1013,6 +1017,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_TEXTURE_GUARD` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texture.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TEXTURE_HOT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TEXTURE_KEEP` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs, crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_TEXTURE_LEVELS` | - | engine-specific: the new AMD engine (crates/mudskipper-amd) uploads title textures from the first level a view shows and holds slots on the levels the card has, on by default (2026-12-08 rebuild, stage 5); the old engine's held levels work differently |
 | `MUD_TEXTURE_LOOK_CAP` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TEXTURE_LOOK_MS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TEXTURE_MAX` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |

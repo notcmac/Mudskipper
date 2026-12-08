@@ -71,7 +71,7 @@ pub(crate) struct Rec<'a> {
     /// Textures the list holds (every one its slots show).
     held: HashSet<usize>,
     seen: HashSet<(usize, u64, u64, bool)>,
-    uploads: HashSet<usize>,
+    uploads: HashSet<(usize, u32)>,
     /// Heaps whose every buffer view was made ready (computed indices).
     heap_wide: HashSet<usize>,
     arena: Arena,
@@ -133,9 +133,9 @@ impl<'a> Rec<'a> {
         for (c, a, l) in needs.writes {
             self.written(&c, a, l);
         }
-        for (address, desc, side) in needs.uploads {
-            if self.uploads.insert(Arc::as_ptr(&side) as usize)
-                && let Some(step) = crate::resource::host::upload_step(address, &desc, &side)
+        for (address, desc, side, first) in needs.uploads {
+            if self.uploads.insert((Arc::as_ptr(&side) as usize, first))
+                && let Some(step) = crate::resource::host::upload_step(address, &desc, &side, first, false)
             {
                 self.out.before.push(step);
             }
@@ -724,6 +724,22 @@ impl<'a> Rec<'a> {
 
     // -------------------------------------------------------- copies
 
+    /// Title texture `resource` brought up to date before the list runs:
+    /// a copy's source, or (`before_card`) a destination the card writes
+    /// for the first time, so the parts it does not write keep the title's
+    /// picture (`MUD_COPY_UPLOADS`, on).
+    fn upload_whole(&mut self, resource: usize, side: &Arc<HostSide>, before_card: bool) {
+        if !copy_uploads() || (before_card && side.card_written.load(Relaxed)) {
+            return;
+        }
+        let r = crate::resource::Resource::of(resource as This);
+        if self.uploads.insert((Arc::as_ptr(side) as usize, 0))
+            && let Some(step) = crate::resource::host::upload_step(r.address, &r.desc, side, 0, before_card)
+        {
+            self.out.before.push(step);
+        }
+    }
+
     /// A copy of title memory to title memory, on the card.
     pub(crate) fn copy_memory(&mut self, dst: u64, src: u64, bytes: u64) {
         if bytes == 0 {
@@ -766,6 +782,7 @@ impl<'a> Rec<'a> {
         if ds.format != ss.format && crate::resource::family(ds.format) != crate::resource::family(ss.format) {
             return dropped();
         }
+        self.upload_whole(src, &ss, false);
         ds.card_written.store(true, Relaxed);
         self.states(&[(ds.clone(), D3D12_RESOURCE_STATE_COPY_DEST), (ss.clone(), D3D12_RESOURCE_STATE_COPY_SOURCE)]);
         // SAFETY: an open list; both held.
@@ -790,6 +807,8 @@ impl<'a> Rec<'a> {
             _ => return dropped(),
         }
         let (Some(ds), Some(ss)) = (crate::resource::host::side(dr as This), crate::resource::host::side(sr as This)) else { return dropped() };
+        self.upload_whole(sr, &ss, false);
+        self.upload_whole(dr, &ds, true);
         ds.card_written.store(true, Relaxed);
         self.states(&[(ds.clone(), D3D12_RESOURCE_STATE_COPY_DEST), (ss.clone(), D3D12_RESOURCE_STATE_COPY_SOURCE)]);
         let to = location(&ds.resource, dst[4]);
@@ -841,6 +860,7 @@ impl<'a> Rec<'a> {
     fn texture_to_buffer(&mut self, buffer: usize, dst: &[u32], texture: usize, sub: u32, at: &[u32], b: Option<D3D12_BOX>) {
         let Some(side) = crate::resource::host::side(texture as This) else { return dropped() };
         let Some((copy, to, address, bytes)) = self.footprint(buffer, dst, side.format) else { return dropped() };
+        self.upload_whole(texture, &side, false);
         self.states(&[(side.clone(), D3D12_RESOURCE_STATE_COPY_SOURCE)]);
         self.written(&copy, address, bytes);
         let from = location(&side.resource, sub);
@@ -853,6 +873,7 @@ impl<'a> Rec<'a> {
     fn buffer_to_texture(&mut self, texture: usize, sub: u32, at: &[u32], buffer: usize, src: &[u32], b: Option<D3D12_BOX>) {
         let Some(side) = crate::resource::host::side(texture as This) else { return dropped() };
         let Some((copy, from, address, bytes)) = self.footprint(buffer, src, side.format) else { return dropped() };
+        self.upload_whole(texture, &side, true);
         side.card_written.store(true, Relaxed);
         self.refresh(&copy, address, bytes);
         self.states(&[(side.clone(), D3D12_RESOURCE_STATE_COPY_DEST)]);
@@ -868,6 +889,7 @@ impl<'a> Rec<'a> {
         }
         let (Some(ds), Some(ss)) = (crate::resource::host::side(dst as This), crate::resource::host::side(src as This)) else { return dropped() };
         let format = crate::descriptor::host::srv_format(format, ds.format, false);
+        self.upload_whole(src, &ss, false);
         ds.card_written.store(true, Relaxed);
         self.states(&[(ds.clone(), D3D12_RESOURCE_STATE_RESOLVE_DEST), (ss.clone(), D3D12_RESOURCE_STATE_RESOLVE_SOURCE)]);
         // SAFETY: an open list; both held.
@@ -1384,6 +1406,15 @@ fn host_signature(kind: u32, stride: u32) -> Option<&'static ID3D12CommandSignat
     Some(sig)
 }
 
+/// Copies and resolves bring title textures up to date first
+/// (`MUD_COPY_UPLOADS`, on; `=0` off): a source the title filled but no
+/// draw showed yet, and a destination's first card write, read the
+/// title's picture, not the card's empty memory.
+fn copy_uploads() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_COPY_UPLOADS").is_none_or(|v| v != "0"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1410,3 +1441,4 @@ mod tests {
         assert_eq!(target_view_format(28, 29, true), 28);
     }
 }
+

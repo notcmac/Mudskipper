@@ -72,11 +72,12 @@ fn engine_line() -> String {
     let [buffer_bytes, window_bytes] = crate::copies::bytes();
     let [card_held, card_up, card_down, kept_title] = crate::copies::card_counts();
     let (block_count, block_bytes) = crate::descriptor::blocks::counts();
+    let (texture_blocks, texture_block_bytes, texture_pieces) = crate::resource::blocks::counts();
     let memory = crate::host::host().and_then(|h| h.video_memory()).map_or_else(String::new, |[budget, used, shared_budget, shared]| {
         format!(" | card memory {} of {} MiB ({:.0}%), PC memory {} of {} MiB", used >> 20, budget >> 20, 100.0 * used as f64 / budget.max(1) as f64, shared >> 20, shared_budget >> 20)
     });
     format!(
-        "ENGINE copies {buffers} buffers ({} MiB) + {windows} windows ({} MiB), card sides {} MiB (up {} MiB, read back {} MiB, {} KiB kept for the title's own writes), {} MiB taken, {} MiB back, {} KiB unreadable, {} KiB unwatched, {} forgotten ranges | textures {textures}, uploads {uploads} ({} MiB), not detiled {not_detiled}, put off mid-stream {} | pipelines {}, shaders {containers} ({cached} cached, {translated} translated), {} views kept, {} slots made again, {} constant blocks ({} MiB){memory}",
+        "ENGINE copies {buffers} buffers ({} MiB) + {windows} windows ({} MiB), card sides {} MiB (up {} MiB, read back {} MiB, {} KiB kept for the title's own writes), {} MiB taken, {} MiB back, {} KiB unreadable, {} KiB unwatched, {} forgotten ranges | textures {textures}, uploads {uploads} ({} MiB), not detiled {not_detiled}, put off mid-stream {}, views held on fewer levels {}, blocks {} ({} MiB in {} pieces), let go for room {} | pipelines {}, shaders {containers} ({cached} cached, {translated} translated), {} views kept, {} slots made again, {} constant blocks ({} MiB){memory}",
         buffer_bytes >> 20,
         window_bytes >> 20,
         card_held >> 20,
@@ -90,6 +91,11 @@ fn engine_line() -> String {
         super::pages::forgotten_ranges(),
         uploaded >> 20,
         crate::resource::host::partial_reads(),
+        crate::descriptor::host::held_views(),
+        texture_blocks,
+        texture_block_bytes >> 20,
+        texture_pieces,
+        crate::resource::host::let_go(),
         crate::pipeline::made(),
         crate::descriptor::views_kept(),
         crate::descriptor::host::remade(),
