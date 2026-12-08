@@ -12665,7 +12665,8 @@ impl Host {
             let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
             // SAFETY: DXGI writes the result to the live structure.
             unsafe { self.adapter.as_ref()?.QueryVideoMemoryInfo(0, segment, &mut info) }.ok()?;
-            // At most 5 GB of an 8 GB card's own (`crate::fit::card_budget`).
+            // As the system gives it (`crate::fit::card_budget`; at most 5 GB
+            // of an 8 GB card's own until 2026-12-08, taken out at the user's word).
             if segment == DXGI_MEMORY_SEGMENT_GROUP_LOCAL {
                 info.Budget = crate::fit::card_budget(info.Budget);
             }
