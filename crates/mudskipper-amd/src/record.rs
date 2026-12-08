@@ -55,6 +55,41 @@ pub(crate) fn transition(resource: &windows::Win32::Graphics::Direct3D12::ID3D12
     }
 }
 
+/// The part of `state` a list of `kind` may name (0 direct, 2 compute, 3
+/// copy): compute lists know no pixel, target, depth or input states, copy
+/// lists only the copy states. A resource resting in a state the list
+/// cannot name is moved from and back to what it can (as the old engine's
+/// `legal_for` did on this card).
+pub(crate) fn legal(kind: u32, state: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES) -> windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES {
+    use windows::Win32::Graphics::Direct3D12::*;
+    match kind {
+        2 => {
+            state
+                & !(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                    | D3D12_RESOURCE_STATE_RENDER_TARGET
+                    | D3D12_RESOURCE_STATE_DEPTH_WRITE
+                    | D3D12_RESOURCE_STATE_DEPTH_READ
+                    | D3D12_RESOURCE_STATE_INDEX_BUFFER
+                    | D3D12_RESOURCE_STATE_STREAM_OUT
+                    | D3D12_RESOURCE_STATE_RESOLVE_DEST
+                    | D3D12_RESOURCE_STATE_RESOLVE_SOURCE)
+        }
+        3 => state & (D3D12_RESOURCE_STATE_COPY_DEST | D3D12_RESOURCE_STATE_COPY_SOURCE),
+        _ => state,
+    }
+}
+
+/// A transition a list of `kind` may record, if it changes anything.
+pub(crate) fn transition_on(
+    kind: u32,
+    resource: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    from: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES,
+    to: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES,
+) -> Option<windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER> {
+    let (from, to) = (legal(kind, from), legal(kind, to));
+    (from != to).then(|| transition(resource, from, to))
+}
+
 /// What recording a piece leaves besides the host list: the CPU steps
 /// around its submission and what the list must hold until it ran.
 #[derive(Default)]
@@ -62,6 +97,8 @@ pub(crate) struct Out {
     pub(crate) before: Vec<crate::timeline::Before>,
     pub(crate) after: Vec<crate::timeline::After>,
     pub(crate) keep: Vec<Box<dyn std::any::Any + Send>>,
+    /// Lists sent right after (read-backs of card sides).
+    pub(crate) post: Vec<windows::Win32::Graphics::Direct3D12::ID3D12CommandList>,
 }
 
 /// Whether a piece has anything for the card (state alone does not).
@@ -168,8 +205,8 @@ impl MapF32 for [u32] {
 }
 
 /// Records a piece into `list`.
-pub(crate) fn record(tape: &Tape, range: Range<usize>, list: &ID3D12GraphicsCommandList, state: &mut State, out: &mut Out) {
-    let mut rec = crate::draw::Rec::new(list, out);
+pub(crate) fn record(tape: &Tape, range: Range<usize>, list: &ID3D12GraphicsCommandList, kind: u32, state: &mut State, out: &mut Out) {
+    let mut rec = crate::draw::Rec::new(list, kind, out);
     for cmd in &tape.cmds[range] {
         if is_state(cmd) {
             keep(tape, cmd, state);

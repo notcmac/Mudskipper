@@ -179,6 +179,9 @@ struct Made {
 
 const STRIPES: usize = 256;
 
+/// Slots past the title's for views named by address.
+const DYNAMIC_SLOTS: u32 = 1 << 18;
+
 pub(crate) struct HostHeap {
     pub(crate) heap: ID3D12DescriptorHeap,
     pub(crate) sampler: bool,
@@ -429,15 +432,17 @@ impl HostHeap {
         if let Some(&slot) = d.slots.get(&key) {
             return Some(slot);
         }
-        let (first, end) = (self.count, self.null);
+        // 2^18 slots round and round (the old engine's dynamic run: 2^16 ran
+        // out in the world). Lists hold the copies they bound, so letting
+        // the slots' hold go at each round frees copies nothing uses.
+        let (first, end) = (self.count, self.null.min(self.count.saturating_add(DYNAMIC_SLOTS)));
         if end.saturating_sub(first) < 64 {
             return None;
         }
         if d.next < first || d.next >= end {
-            // Round again: the oldest views were made long ago (lists that
-            // read them ran).
             d.next = first;
             d.slots.clear();
+            d.held.clear();
         }
         let slot = d.next;
         d.next += 1;
@@ -457,7 +462,7 @@ impl HostHeap {
                                 Buffer: D3D12_BUFFER_UAV { FirstElement: first_el, NumElements: n, StructureByteStride: 0, CounterOffsetInBytes: 0, Flags: D3D12_BUFFER_UAV_FLAG_RAW },
                             },
                         };
-                        device.CreateUnorderedAccessView(&copy.resource, None, Some(&desc), staging);
+                        device.CreateUnorderedAccessView(copy.target(), None, Some(&desc), staging);
                     } else {
                         raw_view(device, copy, a, b, staging);
                     }
@@ -709,7 +714,7 @@ fn buffer_view(
                     },
                 },
             };
-            device.CreateUnorderedAccessView(&copy.resource, None, Some(&desc), staging);
+            device.CreateUnorderedAccessView(copy.target(), None, Some(&desc), staging);
         } else {
             let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
                 Format: DXGI_FORMAT(if raw { 1 } else if stride > 0 { 0 } else { format as i32 }),
@@ -725,7 +730,7 @@ fn buffer_view(
                     },
                 },
             };
-            device.CreateShaderResourceView(&copy.resource, Some(&desc), staging);
+            device.CreateShaderResourceView(copy.target(), Some(&desc), staging);
         }
     }
     made.range = Some((copy.clone(), start, bytes, unordered));
@@ -961,7 +966,7 @@ fn raw_view(device: &ID3D12Device, copy: &Copy, first_byte: u64, bytes: u64, at:
         },
     };
     // SAFETY: a view inside the copy, into a slot of ours.
-    unsafe { device.CreateShaderResourceView(&copy.resource, Some(&desc), at) };
+    unsafe { device.CreateShaderResourceView(copy.target(), Some(&desc), at) };
 }
 
 /// This thread's CPU-only staging slots (views, samplers, twins), where

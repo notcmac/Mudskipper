@@ -81,15 +81,15 @@ fn make(tape: &Arc<Tape>, range: std::ops::Range<usize>, queue_kind: u32, state:
     let keep_tape: Box<dyn std::any::Any + Send> = Box::new(tape.clone());
     if !crate::record::needs_card(&tape.cmds[range.clone()]) {
         crate::record::follow(tape, range, state);
-        return Ok(Built { lists: Vec::new(), keep: keep_tape, before: Vec::new(), after: Vec::new() });
+        return Ok(Built { lists: Vec::new(), keep: keep_tape, before: Vec::new(), after: Vec::new(), post: Vec::new() });
     }
     let recorder = Recorder::take(queue_kind).map_err(|e| format!("no host list: {e}"))?;
     let mut out = crate::record::Out::default();
-    crate::record::record(tape, range, &recorder.list, state, &mut out);
+    crate::record::record(tape, range, &recorder.list, queue_kind, state, &mut out);
     // SAFETY: our own open list.
     unsafe { recorder.list.Close() }.map_err(|e| format!("a host list did not close: {e}"))?;
     let list: ID3D12CommandList = recorder.list.cast().map_err(|e| e.to_string())?;
-    Ok(Built { lists: vec![list], keep: Box::new((Kept(Some(recorder)), keep_tape, out.keep)), before: out.before, after: out.after })
+    Ok(Built { lists: vec![list], keep: Box::new((Kept(Some(recorder)), keep_tape, out.keep)), before: out.before, after: out.after, post: out.post })
 }
 
 /// A host allocator and list, open for recording.

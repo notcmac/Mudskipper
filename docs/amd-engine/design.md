@@ -86,6 +86,24 @@ earlier measured one. Each report says which rung decided it and why.
 7 pipelines · 8 speed · 8b shader speed · 9 extras · 10 soak · 11 switch over.
 Each ends at a gate in the plan.
 
+### Frame generation in stage 9 (changed 2026-12-08, the user's call)
+
+No FSR frame generation in the new engine: no FFX frame-generation swap chain, no FSR
+interpolation fallback, no `amd_fidelityfx_framegeneration_dx12.dll`. Stage 9 ports our
+own motion-vector frame generation (MVFG) from the old engine instead:
+
+- From `mudskipper-gpu/src/interp.rs` (the motion-vector path, `generate`, the motion and
+  depth stash at the upscaler's prepare, the keep pass) plus the path, stencil-class and
+  reactive-mask work in stash `c2cba45` (feature/framegen-path-stencil-masks, 2026-12-07,
+  applied by SHA, never popped).
+- Not ported: the "Playstation Window" block-matching search (`MUD_FRAMEGEN_MOTION`).
+- What FFX's swap chain did for it, the new engine does itself: a plain DXGI flip swap chain,
+  our own present thread that shows the in-between frame then the held real frame, frame
+  pacing to the display, and the overlay drawn on both frames.
+- Still one F1 entry ("In-between frames"); its own `MUD_*` switch; floor of 45 counted with
+  it off, as before. The FSR upscaler stays (MVFG reads the motion vectors and depth it is
+  given).
+
 ## Stage 2 design: lists, queues, fences, pacing, present
 
 Specs (read from the old engine's source, slot by slot): `abi-device.md`,
@@ -196,3 +214,35 @@ back); list layout offsets; both table layouts.
   that needs one, whichever comes first; the other waits for that one.
 - **The shader cache folder is shared with the old engine.** Entries are keyed
   by the translator's settings, so each engine is only served what fits it.
+
+## Stage 3 decisions taken while building (2026-12-08)
+
+- **Memory events reach both engines** through one hle wrapper
+  (`mudskipper-hle/src/engine_memory.rs`): remapping, remapped, unmapping,
+  freed, written and kernel writes. The new engine acts only when it is the
+  chosen engine. A remap takes a write lock; every read of title memory holds
+  the read side, so no read sees a half-changed mapping.
+- **Forgotten ranges** (unmapped or freed memory) are kept as a disjoint map of
+  page ranges, newest wins, so a later ask for those pages always counts as
+  changed and is read again.
+- **Card sides for buffers (`MUD_CARD_BUFFERS`, on).** A host copy of a title
+  buffer above a size floor gets a DEFAULT-heap twin, within a budget set by
+  card memory (20 GiB and up: 64 KiB floor, 8 GiB budget; 12-20 GiB: 4 MiB and
+  2 GiB; smaller: 16 MiB and 512 MiB). Changed ranges are copied up in a
+  prelude list before the work; ranges the card may have written are copied
+  back in a list sent right after it, through pooled read-back buffers.
+- **Write-back is three-way.** A word goes back to title memory only if the
+  card changed it and the title's word still equals the snapshot taken before
+  the work, so a title write in between always wins.
+- **Textures the card writes** (copy, resolve and clear destinations) are never
+  uploaded again from title memory. A texture whose memory is partly unmapped
+  is put off, never uploaded with zeros over its picture.
+- **Prelude lists take their queue's list type**, and state changes are masked
+  to what that list type allows (compute lists drop pixel, target and depth
+  states; copy lists keep only copy states).
+- **Dynamic view slots** are a ring of 2^18 slots after the title's own, with
+  their holds cleared when the ring wraps.
+- **Growth check:** copy windows idle for 900 presents are let go (checked every
+  60 presents), and the per-second ENGINE line reports copy memory, card
+  sides, forgotten ranges, put-off uploads and card/PC memory use, so a
+  20-minute run shows any growth without extra tools.

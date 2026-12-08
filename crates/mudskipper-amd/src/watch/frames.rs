@@ -69,13 +69,26 @@ fn engine_line() -> String {
     let [textures, uploads, uploaded, not_detiled] = crate::resource::host::counts();
     let (cached, translated) = crate::shader_cache::counts();
     let [containers, _] = crate::pipeline::kept();
+    let [buffer_bytes, window_bytes] = crate::copies::bytes();
+    let [card_held, card_up, card_down, kept_title] = crate::copies::card_counts();
+    let memory = crate::host::host().and_then(|h| h.video_memory()).map_or_else(String::new, |[budget, used, shared_budget, shared]| {
+        format!(" | card memory {} of {} MiB ({:.0}%), PC memory {} of {} MiB", used >> 20, budget >> 20, 100.0 * used as f64 / budget.max(1) as f64, shared >> 20, shared_budget >> 20)
+    });
     format!(
-        "ENGINE copies {buffers} buffers + {windows} windows, {} MiB taken, {} MiB back, {} KiB unreadable, {} KiB unwatched | textures {textures}, uploads {uploads} ({} MiB), not detiled {not_detiled} | pipelines {}, shaders {containers} ({cached} cached, {translated} translated), {} views kept",
+        "ENGINE copies {buffers} buffers ({} MiB) + {windows} windows ({} MiB), card sides {} MiB (up {} MiB, read back {} MiB, {} KiB kept for the title's own writes), {} MiB taken, {} MiB back, {} KiB unreadable, {} KiB unwatched, {} forgotten ranges | textures {textures}, uploads {uploads} ({} MiB), not detiled {not_detiled}, put off mid-stream {} | pipelines {}, shaders {containers} ({cached} cached, {translated} translated), {} views kept{memory}",
+        buffer_bytes >> 20,
+        window_bytes >> 20,
+        card_held >> 20,
+        card_up >> 20,
+        card_down >> 20,
+        kept_title >> 10,
         taken >> 20,
         back >> 20,
         unreadable >> 10,
         super::pages::unwatched_bytes() >> 10,
+        super::pages::forgotten_ranges(),
         uploaded >> 20,
+        crate::resource::host::partial_reads(),
         crate::pipeline::made(),
         crate::descriptor::views_kept(),
     )

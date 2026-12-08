@@ -58,6 +58,9 @@ pub(crate) struct Built {
     /// Work once the card ran them (what shaders wrote, back to title
     /// memory), before anything signalled after them is published.
     pub(crate) after: Vec<After>,
+    /// Lists sent after them in a submission of their own (read-backs):
+    /// what they read has decayed to the common state by then.
+    pub(crate) post: Vec<ID3D12CommandList>,
 }
 
 /// A step before a submission ([`Built::before`]).
@@ -69,6 +72,8 @@ pub(crate) type Before = Box<dyn FnOnce(&mut Prelude) + Send>;
 pub(crate) struct Prelude {
     pub(crate) lists: Vec<ID3D12CommandList>,
     pub(crate) keep: Vec<Box<dyn Any + Send>>,
+    /// The queue's list type: lists sent first are of it.
+    pub(crate) kind: u32,
 }
 /// A step after it ran ([`Built::after`]).
 pub(crate) type After = Box<dyn FnOnce() + Send>;
@@ -357,13 +362,20 @@ impl Timeline {
                 for made in parts {
                     match made.take() {
                         Ok(built) => {
-                            let mut first = Prelude::default();
+                            // SAFETY: a plain query.
+                            let kind = unsafe { self.queue.GetDesc() }.Type.0 as u32;
+                            let mut first = Prelude { lists: Vec::new(), keep: Vec::new(), kind };
                             for step in built.before {
                                 step(&mut first);
                             }
                             let lists: Vec<Option<ID3D12CommandList>> = first.lists.into_iter().chain(built.lists.iter().cloned()).map(Some).collect();
                             // SAFETY: closed lists made on this device.
                             unsafe { self.queue.ExecuteCommandLists(&lists) };
+                            if !built.post.is_empty() {
+                                let post: Vec<Option<ID3D12CommandList>> = built.post.iter().cloned().map(Some).collect();
+                                // SAFETY: as above.
+                                unsafe { self.queue.ExecuteCommandLists(&post) };
+                            }
                             let mut marks: Vec<Publish> = built.after.into_iter().map(Publish::After).collect();
                             marks.push(Publish::Keep(Box::new((built.keep, first.keep))));
                             self.mark(marks);

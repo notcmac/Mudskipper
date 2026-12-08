@@ -36,6 +36,10 @@ pub(crate) struct HostSide {
     pub(crate) slices: u32,
     /// The title fills it (no target, depth or unordered use).
     pub(crate) fills: bool,
+    /// The card wrote it (a copy, resolve or clear destination): from then
+    /// on it is not taken from title memory again, which no longer holds
+    /// its picture.
+    pub(crate) card_written: std::sync::atomic::AtomicBool,
     /// What its last upload took: the page asking, and the digest of
     /// memory the kernel does not watch.
     upload: Mutex<(u64, Option<[u8; 32]>)>,
@@ -78,6 +82,12 @@ static MADE: AtomicU64 = AtomicU64::new(0);
 static UPLOADS: AtomicU64 = AtomicU64::new(0);
 static UPLOADED_BYTES: AtomicU64 = AtomicU64::new(0);
 static NOT_DETILED: AtomicU64 = AtomicU64::new(0);
+/// Uploads put off because part of the texture's memory was not mapped.
+static PARTIAL: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn partial_reads() -> u64 {
+    PARTIAL.load(Relaxed)
+}
 
 /// Textures made, uploads, bytes uploaded, uploads that could not be
 /// detiled.
@@ -143,6 +153,7 @@ fn make(desc: &ResourceDesc) -> Result<HostSide, String> {
         mips,
         slices,
         fills: flags == 0,
+        card_written: std::sync::atomic::AtomicBool::new(false),
         upload: Mutex::new((0, None)),
     })
 }
@@ -151,7 +162,7 @@ fn make(desc: &ResourceDesc) -> Result<HostSide, String> {
 /// date on the card before a submission that reads it, if the title fills
 /// it: run on the submit thread, it records the upload in a list sent first.
 pub(crate) fn upload_step(address: u64, desc: &ResourceDesc, side: &Arc<HostSide>) -> Option<crate::timeline::Before> {
-    if !side.fills || address == 0 {
+    if !side.fills || address == 0 || side.card_written.load(Relaxed) {
         return None;
     }
     let (desc, side) = (*desc, side.clone());
@@ -185,6 +196,20 @@ pub(crate) fn placed(address: u64, words: &[u32; 14]) -> Option<(Arc<HostSide>, 
     }
 }
 
+/// The title freed `[at, at + len)`: placed textures in it are not those
+/// made there next (slots and lists that hold one keep it).
+pub(crate) fn freed(at: u64, len: u64) {
+    if let Some(map) = PLACED.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        map.retain(|(address, _), side| {
+            let gone = *address >= at && *address < at + len;
+            if gone {
+                linger(side.clone());
+            }
+            !gone
+        });
+    }
+}
+
 /// A resource description from its 14 words (as the title lays it out).
 pub(crate) fn desc_of(w: &[u32; 14]) -> ResourceDesc {
     ResourceDesc {
@@ -203,6 +228,9 @@ pub(crate) fn desc_of(w: &[u32; 14]) -> ResourceDesc {
 }
 
 fn upload(address: u64, desc: &ResourceDesc, side: &Arc<HostSide>, prelude: &mut crate::timeline::Prelude) {
+    if side.card_written.load(Relaxed) {
+        return;
+    }
     let Some(layout) = super::texture_layout(desc) else { return };
     let plane = &layout.planes[0].layout;
     let size = plane.size;
@@ -216,7 +244,13 @@ fn upload(address: u64, desc: &ResourceDesc, side: &Arc<HostSide>, prelude: &mut
         return;
     }
     let mut tiled = vec![0u8; size as usize];
-    read(address, &mut tiled);
+    if !read(address, &mut tiled) {
+        // Part of it is not mapped (mid-stream): the texture keeps what it
+        // shows, and the next submission that reads it tries again. Zeros
+        // never go over a picture.
+        PARTIAL.fetch_add(1, Relaxed);
+        return;
+    }
     let digest = unwatched.then(|| *blake3::hash(&tiled).as_bytes());
     if last.0 != 0 && unwatched && digest == last.1 {
         last.0 = n;
@@ -233,14 +267,18 @@ fn upload(address: u64, desc: &ResourceDesc, side: &Arc<HostSide>, prelude: &mut
     }
 }
 
-fn read(at: u64, into: &mut [u8]) {
+/// Reads title memory under the remap lock; false if any page could not be
+/// read (zeros there, counted).
+fn read(at: u64, into: &mut [u8]) -> bool {
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let _reading = crate::memory::reading();
     let mut done = 0usize;
     // SAFETY: our own process; the destination is ours.
     if unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, into.as_mut_ptr().cast(), into.len(), &mut done) } != 0 {
-        return;
+        return true;
     }
+    let mut whole = true;
     let page = crate::watch::pages::PAGE as usize;
     let mut off = 0;
     while off < into.len() {
@@ -250,9 +288,11 @@ fn read(at: u64, into: &mut [u8]) {
         if !ok {
             into[off..off + step].fill(0);
             faults::note(Fault::ReadUnmapped);
+            whole = false;
         }
         off += step;
     }
+    whole
 }
 
 /// Detiles every subresource into an upload buffer and records the copies
@@ -286,11 +326,13 @@ fn record_upload(tiled: &[u8], layout: &mudskipper_formats::texture::Layout, sid
     }
     // SAFETY: done writing.
     unsafe { upload.Unmap(0, None) };
-    let recorder = crate::translate::Recorder::take(0).map_err(|e| e.to_string())?;
+    let recorder = crate::translate::Recorder::take(prelude.kind).map_err(|e| e.to_string())?;
     let list = &recorder.list;
     // SAFETY: recording into our own open list; the resources live until it ran.
     unsafe {
-        list.ResourceBarrier(&[crate::record::transition(&side.resource, side.rest, D3D12_RESOURCE_STATE_COPY_DEST)]);
+        if let Some(b) = crate::record::transition_on(prelude.kind, &side.resource, side.rest, D3D12_RESOURCE_STATE_COPY_DEST) {
+            list.ResourceBarrier(&[b]);
+        }
         for (k, f) in footprints.iter().enumerate() {
             let dst = D3D12_TEXTURE_COPY_LOCATION {
                 pResource: std::mem::transmute_copy(&side.resource),
@@ -304,7 +346,9 @@ fn record_upload(tiled: &[u8], layout: &mudskipper_formats::texture::Layout, sid
             };
             list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
         }
-        list.ResourceBarrier(&[crate::record::transition(&side.resource, D3D12_RESOURCE_STATE_COPY_DEST, side.rest)]);
+        if let Some(b) = crate::record::transition_on(prelude.kind, &side.resource, D3D12_RESOURCE_STATE_COPY_DEST, side.rest) {
+            list.ResourceBarrier(&[b]);
+        }
         list.Close().map_err(|e| e.to_string())?;
     }
     use windows::core::Interface;

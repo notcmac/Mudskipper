@@ -20,6 +20,8 @@ pub(crate) struct Host {
     pub(crate) vendor: u32,
     #[allow(dead_code)]
     pub(crate) device_id: u32,
+    /// The adapter, for its memory budget and use.
+    memory: Option<IDXGIAdapter3>,
 }
 
 // SAFETY: D3D12 devices and queues are free-threaded.
@@ -45,7 +47,23 @@ impl Host {
         let compute = queue(D3D12_COMMAND_LIST_TYPE_COMPUTE, "mudskipper-amd compute")?;
         let copy = queue(D3D12_COMMAND_LIST_TYPE_COPY, "mudskipper-amd copy")?;
         let (adapter, vendor, device_id) = adapter_name(&device).unwrap_or_else(|| ("unknown".into(), 0, 0));
-        Ok(Self { device, direct, compute, copy, adapter, vendor, device_id })
+        let memory = adapter_of(&device);
+        Ok(Self { device, direct, compute, copy, adapter, vendor, device_id, memory })
+    }
+
+    /// The card's memory as Windows gives it to this process: budget and
+    /// use of its own memory, then of the PC's memory it reaches (bytes).
+    /// The budget is not the card: it moves with what other programs use.
+    pub(crate) fn video_memory(&self) -> Option<[u64; 4]> {
+        let adapter = self.memory.as_ref()?;
+        let mut local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        let mut shared = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: plain queries into our structures.
+        unsafe {
+            adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut local).ok()?;
+            adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared).ok()?;
+        }
+        Some([local.Budget, local.CurrentUsage, shared.Budget, shared.CurrentUsage])
     }
 
     /// Why the device was removed, with the page fault and breadcrumbs, or
@@ -149,6 +167,14 @@ fn adapter_name(device: &ID3D12Device) -> Option<(String, u32, u32)> {
         let adapter: IDXGIAdapter1 = factory.EnumAdapterByLuid(luid).ok()?;
         let desc = adapter.GetDesc1().ok()?;
         Some((String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned(), desc.VendorId, desc.DeviceId))
+    }
+}
+
+fn adapter_of(device: &ID3D12Device) -> Option<IDXGIAdapter3> {
+    // SAFETY: plain queries.
+    unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
+        factory.EnumAdapterByLuid(device.GetAdapterLuid()).ok()
     }
 }
 

@@ -61,3 +61,56 @@ pub(crate) fn map(ranges: &[(u64, u64, u64)]) -> bool {
 pub(crate) fn have_mapper() -> bool {
     PAGE_MAPPER.get().is_some() || MANY_PAGE_MAPPER.get().is_some()
 }
+
+// ------------------------------------------------------------ memory events
+
+/// Held while the game side changes what title memory shows (maps, unmaps,
+/// frees); our reads of title memory hold [`reading`], so a read never sees
+/// half a remap.
+static REMAP: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// The game side is changing what title memory shows until this drops.
+pub struct Remapping(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>);
+
+pub fn remapping() -> Remapping {
+    Remapping(REMAP.write().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
+/// Held by our reads of title memory.
+pub(crate) fn reading() -> std::sync::RwLockReadGuard<'static, ()> {
+    REMAP.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Other pages show at `[at, at + len)` now (streaming, page mappings): no
+/// write the kernel saw, so copies and textures of it take it again.
+pub fn remapped(at: usize, len: usize) {
+    if crate::chosen() {
+        #[cfg(windows)]
+        crate::watch::pages::forget(at as u64, len as u64);
+    }
+}
+
+/// `[at, at + len)` is being unmapped: what comes there next is new.
+pub fn unmapping(at: usize, len: usize) {
+    remapped(at, len);
+}
+
+/// The title freed `[at, at + len)`: nothing noted of it holds for what is
+/// made there next, and copies of loose memory wholly in it go (lists and
+/// slots that hold one keep it until they are done).
+pub fn freed(at: usize, len: usize) {
+    if crate::chosen() {
+        #[cfg(windows)]
+        {
+            crate::watch::pages::forget(at as u64, len as u64);
+            crate::copies::freed(at as u64, len as u64);
+            crate::resource::host::freed(at as u64, len as u64);
+        }
+    }
+}
+
+/// Something other than the title's threads wrote `[at, at + len)` (file
+/// reads landing in its pages).
+pub fn written(at: usize, len: usize) {
+    remapped(at, len);
+}

@@ -1283,11 +1283,11 @@ fn tell_written(shown: Vec<(usize, usize)>) {
     TOLD.with_borrow_mut(|told| told.extend(&shown));
     for (at, bytes) in shown {
         #[cfg(all(windows, feature = "diagnostics"))]
-        mudskipper_gpu::title_memory_landed(at, bytes);
+        crate::engine_memory::landed(at, bytes);
         if stream_notice() {
-            mudskipper_gpu::kernel_will_write(at, bytes);
+            crate::engine_memory::kernel_will_write(at, bytes);
         } else {
-            mudskipper_gpu::title_memory_written(at, bytes, true);
+            crate::engine_memory::written(at, bytes, true);
         }
     }
 }
@@ -1606,7 +1606,7 @@ pub extern "system" fn XMemMapPhysicalPages(
         SAME_MAPS.fetch_add(1, Ordering::Relaxed);
         return address;
     }
-    let _changing = mudskipper_gpu::title_memory_remapping();
+    let _changing = crate::engine_memory::remapping();
     // (Pages the table of streamed pages shows there: shown by it no longer.)
     soft::take(&mut physical, base, n * PAGE);
     unmap(&mut physical, base, n * PAGE);
@@ -1742,7 +1742,7 @@ pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
     let _busy = Busy::begin();
     let mut physical = physical();
     // As in `XMemMapPhysicalPages`: no read in place meets the gap.
-    let _changing = mudskipper_gpu::title_memory_remapping();
+    let _changing = crate::engine_memory::remapping();
     // The sources first: the table may show them, and stops showing `to`.
     let sources: Vec<Option<Slice>> =
         (0..len).step_by(PAGE).map(|k| (from != 0).then(|| physical.shown_at(from + k)).flatten()).collect();
@@ -1805,7 +1805,7 @@ pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
             ops.push(Op::new(to, slice.flatten()));
             at += 1;
         }
-        let _changing = mudskipper_gpu::title_memory_remapping();
+        let _changing = crate::engine_memory::remapping();
         ok &= change(&mut physical, ops);
     }
     ok
@@ -2535,7 +2535,7 @@ fn alias_mapper() {
             let mut physical = physical();
             COPIER[9].fetch_add(timed_us(asked), Ordering::Relaxed);
             let asked = std::time::Instant::now();
-            let _changing = mudskipper_gpu::title_memory_remapping();
+            let _changing = crate::engine_memory::remapping();
             COPIER[10].fetch_add(timed_us(asked), Ordering::Relaxed);
             let calls = std::time::Instant::now();
             ok &= if copy_outside_on() {
@@ -2605,7 +2605,7 @@ fn scatter(wanted: &[(usize, usize)]) -> bool {
         if let Some(costed) = &mut costed {
             costed.pages = Some(ops.len());
         }
-        let _changing = mudskipper_gpu::title_memory_remapping();
+        let _changing = crate::engine_memory::remapping();
         ok &= change(&mut physical, ops);
     }
     ok
@@ -2876,7 +2876,7 @@ fn map_run(physical: &mut Physical, run: Vec<Op>) -> Result<(), Vec<Op>> {
         if let Some((size, shown)) = physical.views.remove(&at) {
             shown_mut().forget(at, size, &shown);
         }
-        mudskipper_gpu::title_memory_unmapping(at, size);
+        crate::engine_memory::unmapping(at, size);
         // SAFETY: a view we mapped; it becomes a placeholder again.
         let gone = counted(Call::Unmap, || unsafe {
             UnmapViewOfFile2(GetCurrentProcess(), MEMORY_MAPPED_VIEW_ADDRESS { Value: at as *mut c_void }, MEM_PRESERVE_PLACEHOLDER)
@@ -2916,7 +2916,7 @@ fn map_run(physical: &mut Physical, run: Vec<Op>) -> Result<(), Vec<Op>> {
     }
     // As in `map`.
     shown_mut().note(base, len, &slice);
-    mudskipper_gpu::title_memory_remapped(base, len);
+    crate::engine_memory::remapped(base, len);
     mudskipper_gpu::title_memory_view(base, len, slice.section.handle as usize, (slice.index * PAGE) as u64);
     physical.views.insert(base, (len, slice));
     Ok(())
@@ -3020,7 +3020,7 @@ fn prepare(physical: &mut Physical, ops: Vec<Op>) -> Vec<Op> {
                 if let Some((size, slice)) = physical.views.remove(&op.at) {
                     shown_mut().forget(op.at, size, &slice);
                 }
-                mudskipper_gpu::title_memory_unmapping(op.at, PAGE);
+                crate::engine_memory::unmapping(op.at, PAGE);
                 physical.holes.remove(&op.at);
                 (op.had, op.own) = (true, lean());
             }
@@ -3051,7 +3051,7 @@ fn tell(done: &[(Op, bool)]) {
     for (op, done) in done {
         if let (Some(slice), true) = (&op.slice, *done) {
             shown_mut().note(op.at, PAGE, slice);
-            mudskipper_gpu::title_memory_remapped(op.at, PAGE);
+            crate::engine_memory::remapped(op.at, PAGE);
             mudskipper_gpu::title_memory_view(op.at, PAGE, slice.section.handle as usize, (slice.index * PAGE) as u64);
         }
     }
@@ -3207,7 +3207,7 @@ fn map(physical: &mut Physical, base: usize, len: usize, slice: Slice) -> bool {
     // the time the copies of them go.
     shown_mut().note(base, len, &slice);
     // New contents, read-write: the GPU side's copies no longer guard it.
-    mudskipper_gpu::title_memory_remapped(base, len);
+    crate::engine_memory::remapped(base, len);
     // What the range shows now, for the GPU side's in-place census.
     mudskipper_gpu::title_memory_view(base, len, slice.section.handle as usize, (slice.index * PAGE) as u64);
     physical.views.insert(base, (len, slice));
@@ -3370,7 +3370,7 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
             // Parts of it stay, and are mapped again below.
             mudskipper_gpu::title_memory_splitting(at, size);
         }
-        mudskipper_gpu::title_memory_unmapping(at, size);
+        crate::engine_memory::unmapping(at, size);
         // SAFETY: a view we mapped; it becomes a placeholder again.
         let gone = counted(Call::Unmap, || unsafe {
             UnmapViewOfFile2(
@@ -3509,7 +3509,7 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
         if !legacy::on() {
             soft::freed(address as usize, size);
         }
-        mudskipper_gpu::title_memory_freed(address as usize, size);
+        crate::engine_memory::freed(address as usize, size);
         aliasreserve::gone(address as usize, size);
     }
     // SAFETY: the title's own arguments.
