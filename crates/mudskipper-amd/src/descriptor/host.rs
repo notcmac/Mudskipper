@@ -101,6 +101,36 @@ pub(crate) fn written(handle: u64, count: u32) {
     side_of(heap).marks.mark(first, count);
 }
 
+/// Slots that show a placed texture the title's memory no longer holds
+/// (another texture was made over it, or it was freed) get a null view of
+/// their kind, and what they held goes once the card ran the work queued
+/// (`MUD_SLOT_RELEASE`, on; `=0` off). On the console a stale slot is only
+/// a pointer; here it held a card texture for as long as nothing read the
+/// slot again: 29,000 such textures filled the card in a loading screen
+/// (2026-12-08). A slot read again is made anew from its record.
+pub(crate) fn release_retired() -> u64 {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("MUD_SLOT_RELEASE").is_none_or(|v| v != "0")) {
+        return 0;
+    }
+    let heaps: Vec<Arc<HostHeap>> = SIDES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|m| m.values().filter_map(|s| s.host.get().cloned().flatten()).collect())
+        .unwrap_or_default();
+    let released: u64 = heaps.iter().map(|h| h.release_retired()).sum();
+    RELEASED.fetch_add(released, Relaxed);
+    released
+}
+
+static RELEASED: AtomicU64 = AtomicU64::new(0);
+
+/// Slots let go of a texture the title's memory no longer holds, for the log.
+pub(crate) fn released_slots() -> u64 {
+    RELEASED.load(Relaxed)
+}
+
 /// The host heaps made last (views, samplers): bound for work whose list set
 /// no heap of that kind (directly indexed root signatures need both).
 static LAST: Mutex<[Option<Arc<HostHeap>>; 2]> = Mutex::new([None, None]);
@@ -165,6 +195,9 @@ pub(crate) struct Needs {
     /// Constants copied into a slot's aligned block at submission: copy,
     /// title address, bytes, block.
     pub(crate) fills: Vec<(Arc<Copy>, u64, u64, Arc<Block>)>,
+    /// Targets whose texels a view texture of another format takes before
+    /// the list's work: target, view texture.
+    pub(crate) aliases: Vec<(Arc<HostSide>, Arc<HostSide>)>,
 }
 
 // ------------------------------------------------------------ switches
@@ -228,6 +261,9 @@ struct Made {
     texture: Option<(Arc<HostSide>, bool)>,
     /// A constant view in an aligned block: copy, title address, bytes.
     block: Option<(Arc<Copy>, u64, u64, Arc<Block>)>,
+    /// A view of a target's memory in another format: the target, and the
+    /// texture its texels are copied into for each list that reads it.
+    alias: Option<(Arc<HostSide>, Arc<HostSide>)>,
     /// Made at all (a record of zeros is a record too).
     done: bool,
     /// The epoch it was last checked at, and what it named then.
@@ -382,6 +418,34 @@ impl HostHeap {
         Ok(())
     }
 
+    /// [`release_retired`] for this heap.
+    fn release_retired(&self) -> u64 {
+        if self.sampler {
+            return 0;
+        }
+        let Some(host) = crate::host::host() else { return 0 };
+        let mut released = 0;
+        for stripe in &self.made {
+            let mut stripe = stripe.lock().unwrap_or_else(PoisonError::into_inner);
+            let gone: Vec<u32> = stripe.iter().filter(|(_, m)| m.texture.as_ref().is_some_and(|(s, _)| s.retired.load(Relaxed))).map(|(&i, _)| i).collect();
+            for i in gone {
+                // A null view of the kind the record describes; a record
+                // the title wrote since is made at its next read.
+                let at = self.title_start + u64::from(i) * self.title_stride;
+                if let Some(Named::Placed { unordered, shape, .. }) = Record::read(at).named() {
+                    null_like(&host.device, unordered, &shape.view, self.cpu_at(i));
+                } else {
+                    continue;
+                }
+                if let Some(old) = stripe.remove(&i) {
+                    crate::resource::host::linger_any(Box::new(old));
+                    released += 1;
+                }
+            }
+        }
+        released
+    }
+
     fn cpu_at(&self, i: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.cpu + i as usize * self.step as usize }
     }
@@ -402,6 +466,7 @@ impl HostHeap {
         p.uploads.extend(needs.uploads);
         p.textures.extend(needs.textures);
         p.fills.extend(needs.fills);
+        p.aliases.extend(needs.aliases);
     }
 
     /// Takes the needs of slots made outside a list.
@@ -412,6 +477,7 @@ impl HostHeap {
         into.uploads.append(&mut p.uploads);
         into.textures.append(&mut p.textures);
         into.fills.append(&mut p.fills);
+        into.aliases.append(&mut p.aliases);
     }
 
     /// Makes slot `i` from what the title wrote there, if that changed, and
@@ -453,6 +519,9 @@ impl HostHeap {
         }
         if let Some((copy, a, len, block)) = &made.block {
             needs.fills.push((copy.clone(), *a, *len, block.clone()));
+        }
+        if let Some((target, view)) = &made.alias {
+            needs.aliases.push((target.clone(), view.clone()));
         }
         if let Some((copy, a, len, writes)) = &made.range {
             needs.refresh.push((copy.clone(), *a, *len));
@@ -548,7 +617,7 @@ impl HostHeap {
         let device = &crate::host::host()?.device;
         let staging = staging(false);
         match view {
-            Some((copy, a, b)) => {
+            Some((copy, a, b)) if inside(copy, a, b.max(4)) => {
                 let first_el = (a - copy.start) / 4;
                 let n = (b / 4).max(1) as u32;
                 // SAFETY: views inside the copy, into our staging slot.
@@ -571,7 +640,7 @@ impl HostHeap {
                 }
                 d.held.insert(slot, copy.clone());
             }
-            None => {
+            _ => {
                 if unordered {
                     let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
                         Format: DXGI_FORMAT_R32_TYPELESS,
@@ -733,7 +802,17 @@ impl HostHeap {
             null_like(device, v.unordered, &v.desc, staging);
             return None;
         };
-        let first = texture_view(device, &side, v.unordered, v.described.then_some(&v.desc), staging);
+        let first = if v.unordered && side.rest.contains(D3D12_RESOURCE_STATE_DEPTH_READ) {
+            // Depth written through an unordered view: its colour twin.
+            let Some(twin) = side.twin.clone() else {
+                null_like(device, true, &v.desc, staging);
+                crate::watch::faults::note(crate::watch::faults::Fault::DrawDropped);
+                return None;
+            };
+            texture_view(device, &twin, true, v.described.then_some(&v.desc), staging)
+        } else {
+            texture_view(device, &side, v.unordered, v.described.then_some(&v.desc), staging)
+        };
         made.upload = Some((r.address, r.desc, side.clone(), first));
         made.texture = Some((side.clone(), v.unordered));
         made.held = Some(side);
@@ -751,16 +830,51 @@ impl HostHeap {
         }
         if shape.resource[0] == crate::resource::BUFFER {
             let width = u64::from(shape.resource[4]) | u64::from(shape.resource[5]) << 32;
-            let Some(copy) = (width > 0).then(|| crate::copies::find(address)).flatten() else {
+            let Some(copy) = (width > 0).then(|| crate::copies::find_span(address, width)).flatten() else {
                 null_like(device, unordered, &words, staging);
                 return None;
             };
             return buffer_view(device, &copy, address, width, unordered, Some(&words), staging, made);
         }
+        if crate::resource::host::aliases()
+            && let Some(target) = target_at(address, &shape.resource)
+        {
+            // A view placed in a render target's (or depth or unordered
+            // texture's) memory: its picture is the target's, which lives on
+            // the card alone.
+            let view = crate::resource::pc_format(words[0]);
+            let family = crate::resource::family;
+            let same = family(view) == family(target.format) || family(crate::resource::target_format(view)) == family(target.format);
+            if same {
+                let shows = if unordered && target.rest.contains(D3D12_RESOURCE_STATE_DEPTH_READ) { target.twin.clone() } else { Some(target.clone()) };
+                if let Some(shows) = shows {
+                    texture_view(device, &shows, unordered, Some(&words), staging);
+                    made.texture = Some((target.clone(), unordered));
+                    made.held = Some(target);
+                    ALIASED.fetch_add(1, Relaxed);
+                    return None;
+                }
+            } else if !unordered
+                && crate::resource::element(view).is_some()
+                && crate::resource::element(view) == crate::resource::element(target_member(target.format))
+                && let Some((side, _)) = crate::resource::host::placed(address, &shape.resource)
+            {
+                // Another format of the same element size (light packed as
+                // R9G9B9E5 in R32_UINT targets): a texture of the view's
+                // format the target's texels are copied into per list.
+                side.card_written.store(true, Relaxed);
+                texture_view(device, &side, false, Some(&words), staging);
+                made.alias = Some((target, side.clone()));
+                made.texture = Some((side.clone(), false));
+                made.held = Some(side);
+                ALIASED.fetch_add(1, Relaxed);
+                return None;
+            }
+            NOT_ALIASED.fetch_add(1, Relaxed);
+        }
         if unordered {
-            // A texture written through a placed view: the host side of
-            // that memory is the title's target texture's, which a later
-            // stage resolves; null for now (counted).
+            // A texture written through a placed view of memory no target
+            // holds: nothing on the host takes those writes (counted).
             null_like(device, true, &words, staging);
             crate::watch::faults::note(crate::watch::faults::Fault::DrawDropped);
             return None;
@@ -789,6 +903,14 @@ fn not_aligned() {
     if SEEN.fetch_add(1, Relaxed) == 0 {
         tracing::warn!("a constant buffer view not on 256 bytes on the host and no block for it: it reads zeros");
     }
+}
+
+/// Whether `format` may describe a raw buffer view: none, or a typeless
+/// one (the title writes R32_TYPELESS, the one format D3D12 takes for raw
+/// views; until 2026-12-08 only 0 and 1 passed, so every raw view the title
+/// made was a null view and full-screen rectangles drew nothing).
+fn raw_format_ok(format: u32) -> bool {
+    matches!(format, 0 | 1 | 39)
 }
 
 /// A buffer view of `copy` for a title buffer at `base` of `width` bytes.
@@ -828,7 +950,8 @@ fn buffer_view(
         && stride <= 2048
         && stride % 4 == 0
         && (!raw || (start - copy.start).is_multiple_of(16))
-        && !(raw && format != 1 && format != 0);
+        && (!raw || raw_format_ok(format))
+        && inside(copy, start, bytes);
     if !fits {
         null_like(device, unordered, words.unwrap_or(&[0; 10]), staging);
         return None;
@@ -838,7 +961,7 @@ fn buffer_view(
     unsafe {
         if unordered {
             let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
-                Format: DXGI_FORMAT(if raw { 1 } else if stride > 0 { 0 } else { format as i32 }),
+                Format: if raw { DXGI_FORMAT_R32_TYPELESS } else { DXGI_FORMAT(if stride > 0 { 0 } else { format as i32 }) },
                 ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
                 Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
                     Buffer: D3D12_BUFFER_UAV {
@@ -853,7 +976,7 @@ fn buffer_view(
             device.CreateUnorderedAccessView(copy.target(), None, Some(&desc), staging);
         } else {
             let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
-                Format: DXGI_FORMAT(if raw { 1 } else if stride > 0 { 0 } else { format as i32 }),
+                Format: if raw { DXGI_FORMAT_R32_TYPELESS } else { DXGI_FORMAT(if stride > 0 { 0 } else { format as i32 }) },
                 ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
                 // The console has no component mapping.
                 Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -949,17 +1072,19 @@ fn texture_view(device: &ID3D12Device, side: &HostSide, unordered: bool, words: 
                     }
                 }
                 let mut desc: D3D12_SHADER_RESOURCE_VIEW_DESC = std::mem::transmute_copy(&w);
-                desc.Format = DXGI_FORMAT(srv_format(w[0], side.format, false) as i32);
+                let view = if crate::resource::pc_format(w[0]) == 0 { side.default_view_format() } else { w[0] };
+                desc.Format = DXGI_FORMAT(srv_format(view, side.format, false) as i32);
                 desc.Shader4ComponentMapping = if w[2] == 0 { D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING } else { w[2] };
                 device.CreateShaderResourceView(&side.resource, Some(&desc), staging);
             }
             (true, Some(w)) => {
                 let mut desc: D3D12_UNORDERED_ACCESS_VIEW_DESC = std::mem::transmute_copy(w);
-                desc.Format = DXGI_FORMAT(srv_format(w[0], side.format, true) as i32);
+                let view = if crate::resource::pc_format(w[0]) == 0 { side.default_view_format() } else { w[0] };
+                desc.Format = DXGI_FORMAT(srv_format(view, side.format, true) as i32);
                 device.CreateUnorderedAccessView(&side.resource, None, Some(&desc), staging);
             }
             (false, None) => {
-                let typed = srv_format(0, side.format, false);
+                let typed = srv_format(side.default_view_format(), side.format, false);
                 if typed == side.format && show == 0 {
                     device.CreateShaderResourceView(&side.resource, None, staging);
                 } else {
@@ -974,6 +1099,39 @@ fn texture_view(device: &ID3D12Device, side: &HostSide, unordered: bool, words: 
 }
 
 static HELD: AtomicU64 = AtomicU64::new(0);
+static ALIASED: AtomicU64 = AtomicU64::new(0);
+static NOT_ALIASED: AtomicU64 = AtomicU64::new(0);
+
+/// Views made over targets' memory, and those whose format could not be
+/// matched (they read the title's memory, which the target never reached).
+pub(crate) fn alias_counts() -> (u64, u64) {
+    (ALIASED.load(Relaxed), NOT_ALIASED.load(Relaxed))
+}
+
+/// The host side of a target (render target, depth or unordered texture)
+/// that starts at `address` with the same size as resource words `words`.
+fn target_at(address: u64, words: &[u32; 14]) -> Option<Arc<HostSide>> {
+    let (r, offset) = crate::resource::at(address)?;
+    let res = crate::resource::Resource::of(r);
+    let d = crate::resource::host::desc_of(words);
+    let fits = offset == 0
+        && !res.is_buffer()
+        && res.desc.flags & 7 != 0
+        && res.desc.width == d.width
+        && res.desc.height == d.height
+        && res.desc.depth_or_array_size == d.depth_or_array_size;
+    fits.then(|| crate::resource::host::side(r)).flatten()
+}
+
+/// A typed member of a typeless family, for element sizes.
+fn target_member(format: u32) -> u32 {
+    match format {
+        39 => 41,
+        53 => 54,
+        27 => 28,
+        f => f,
+    }
+}
 
 /// Views made on fewer levels than asked (the larger ones not up yet).
 pub(crate) fn held_views() -> u64 {
@@ -1142,8 +1300,32 @@ fn null_like(device: &ID3D12Device, unordered: bool, words: &[u32; 10], at: D3D1
     }
 }
 
+/// Whether `bytes` from title address `at` lie inside `copy`. A buffer
+/// view past its buffer's end makes the runtime remove the device (the new
+/// engine's first run, 2026-12-08: a placed view ran 236 KiB past the end
+/// of a 4 MiB window); one that does not fit is made null and counted.
+fn inside(copy: &Copy, at: u64, bytes: u64) -> bool {
+    let ok = at >= copy.start && at.checked_add(bytes).is_some_and(|end| end <= copy.start + copy.len);
+    if !ok {
+        OUTSIDE.fetch_add(1, Relaxed);
+        crate::watch::faults::note(crate::watch::faults::Fault::DrawDropped);
+    }
+    ok
+}
+
+static OUTSIDE: AtomicU64 = AtomicU64::new(0);
+
+/// Buffer views made null because they ran past their host copy.
+pub(crate) fn outside_views() -> u64 {
+    OUTSIDE.load(Relaxed)
+}
+
 /// A raw view of `bytes` of `copy` from title address `first_byte`.
 fn raw_view(device: &ID3D12Device, copy: &Copy, first_byte: u64, bytes: u64, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
+    if !inside(copy, first_byte, bytes.max(4)) {
+        null_view(device, at);
+        return;
+    }
     let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: DXGI_FORMAT_R32_TYPELESS,
         ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
@@ -1196,6 +1378,13 @@ fn staging_twin() -> D3D12_CPU_DESCRIPTOR_HANDLE {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_views_take_r32_typeless() {
+        assert!(raw_format_ok(39));
+        assert!(raw_format_ok(0));
+        assert!(!raw_format_ok(41));
+    }
 
     #[test]
     fn views_name_their_first_level() {

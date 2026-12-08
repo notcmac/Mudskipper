@@ -331,6 +331,13 @@ fn main() -> Result<()> {
     // Agility SDK's where `MUD_AGILITY=1` and it is there (`agility`).
     #[cfg(windows)]
     agility::choose();
+    // The new AMD engine's D3D12 debug layer (`MUD_D3D12_DEBUG=1`) before
+    // any device is made: turned on later, it resets those already made.
+    #[cfg(windows)]
+    if std::env::args_os().len() > 1 {
+        mudskipper_hle::amd_debug_layer();
+        mudskipper_hle::amd_hang_watch();
+    }
     // The audio recorder `run` starts for `MUD_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if mudskipper_hle::modules::audio::capture::child() {

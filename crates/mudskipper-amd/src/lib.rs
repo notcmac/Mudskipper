@@ -45,6 +45,11 @@ use object::{HRESULT, Iid, Object};
 
 /// Whether the new engine is asked for (`MUD_AMD_ENGINE=new`; anything else,
 /// or nothing, keeps the old engine). Read once.
+/// Presents shown so far (a hang watch sees them stop).
+pub fn presents_shown() -> u64 {
+    watch::frames::presents()
+}
+
 pub fn chosen() -> bool {
     static CHOSEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CHOSEN.get_or_init(|| choose(std::env::var("MUD_AMD_ENGINE").ok().as_deref()))

@@ -73,11 +73,18 @@ fn engine_line() -> String {
     let [card_held, card_up, card_down, kept_title] = crate::copies::card_counts();
     let (block_count, block_bytes) = crate::descriptor::blocks::counts();
     let (texture_blocks, texture_block_bytes, texture_pieces) = crate::resource::blocks::counts();
+    let (twin_copies, twin_missed) = crate::draw::twin_counts();
+    let (placed_replaced, placed_held) = crate::resource::host::placed_counts();
+    let (aliased, not_aliased) = crate::descriptor::host::alias_counts();
+    let (staged, own_staging, staging_buffers) = crate::resource::staging::counts();
+    let [would_keep, would_keep_bytes] = crate::resource::host::would_keep_counts();
     let memory = crate::host::host().and_then(|h| h.video_memory()).map_or_else(String::new, |[budget, used, shared_budget, shared]| {
         format!(" | card memory {} of {} MiB ({:.0}%), PC memory {} of {} MiB", used >> 20, budget >> 20, 100.0 * used as f64 / budget.max(1) as f64, shared >> 20, shared_budget >> 20)
     });
     format!(
-        "ENGINE copies {buffers} buffers ({} MiB) + {windows} windows ({} MiB), card sides {} MiB (up {} MiB, read back {} MiB, {} KiB kept for the title's own writes), {} MiB taken, {} MiB back, {} KiB unreadable, {} KiB unwatched, {} forgotten ranges | textures {textures}, uploads {uploads} ({} MiB), not detiled {not_detiled}, put off mid-stream {}, views held on fewer levels {}, blocks {} ({} MiB in {} pieces), let go for room {} | pipelines {}, shaders {containers} ({cached} cached, {translated} translated), {} views kept, {} slots made again, {} constant blocks ({} MiB){memory}",
+        "ENGINE texture checks put off {} (while memory settled {}) | copies {buffers} buffers ({} MiB) + {windows} windows ({} MiB), card sides {} MiB (up {} MiB, read back {} MiB, {} KiB kept for the title's own writes), {} MiB taken, {} MiB back, {} KiB unreadable, {} KiB unwatched, {} forgotten ranges | textures {textures} (placed {placed_held}, {placed_replaced} replaced, {} slots let go of them), uploads {uploads} ({} MiB; {} put off to a later frame, {} shown as zeros meanwhile), not detiled {not_detiled}, put off mid-stream {}, views held on fewer levels {}, blocks {} ({} MiB in {} pieces), let go for room {}, staging rooms {staged} (own buffers {own_staging}, {staging_buffers} staging buffers), a kept cache would have saved {} uploads ({} MiB) | targets: depth twin copies {} ({} not made off the direct queue), views over targets {} ({} not matched), target copies into views {} | pipelines {}, shaders {containers} ({cached} cached, {translated} translated), {} views kept, {} slots made again, buffer views past their copy {} (windows made longer {}), {} constant blocks ({} MiB) | {}{memory}",
+        crate::resource::host::rechecks_put_off(),
+        crate::resource::host::settled_put_off(),
         buffer_bytes >> 20,
         window_bytes >> 20,
         card_held >> 20,
@@ -89,19 +96,43 @@ fn engine_line() -> String {
         unreadable >> 10,
         super::pages::unwatched_bytes() >> 10,
         super::pages::forgotten_ranges(),
+        crate::descriptor::host::released_slots(),
         uploaded >> 20,
+        crate::resource::host::upload_counts().0,
+        crate::resource::host::upload_counts().1,
         crate::resource::host::partial_reads(),
         crate::descriptor::host::held_views(),
         texture_blocks,
         texture_block_bytes >> 20,
         texture_pieces,
         crate::resource::host::let_go(),
+        would_keep,
+        would_keep_bytes >> 20,
+        twin_copies,
+        twin_missed,
+        aliased,
+        not_aliased,
+        crate::draw::alias_copies(),
         crate::pipeline::made(),
         crate::descriptor::views_kept(),
         crate::descriptor::host::remade(),
+        crate::descriptor::host::outside_views(),
+        crate::copies::longer_windows(),
         block_count,
         block_bytes >> 20,
+        crate::pipeline::book::line(),
     )
+}
+
+/// The PARTS line (after a line break), over the second's frames.
+#[cfg(windows)]
+fn parts_line(frames: usize) -> String {
+    format!("\n{}", super::parts::second_line(frames))
+}
+
+#[cfg(not(windows))]
+fn parts_line(_: usize) -> String {
+    String::new()
 }
 
 #[cfg(not(windows))]
@@ -161,13 +192,19 @@ pub(crate) fn start() {
 
 static PRESENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Milliseconds since the engine first asked (idle times, settling).
+pub(crate) fn millis() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
 /// Presents shown since the start.
 pub(crate) fn presents() -> u64 {
     PRESENTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// A present was shown: the frame's time is since the last one. (Card and
-/// submit times come with stage 8's measuring.)
+/// A present was shown: the frame's time is since the last one, with the
+/// card's and our submitting's time in it (`parts`).
 #[cfg(windows)]
 pub(crate) fn presented() {
     PRESENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -175,7 +212,8 @@ pub(crate) fn presented() {
     let now = std::time::Instant::now();
     let last = LAST.lock().unwrap_or_else(|e| e.into_inner()).replace(now);
     if let Some(last) = last {
-        frame(Frame { ms: now.duration_since(last).as_secs_f32() * 1000.0, card_ms: 0.0, submit_ms: 0.0 });
+        let (card_ms, submit_ms) = super::parts::take_frame();
+        frame(Frame { ms: now.duration_since(last).as_secs_f32() * 1000.0, card_ms, submit_ms });
     }
 }
 
@@ -189,6 +227,10 @@ pub(crate) fn frame(f: Frame) {
     log.count += 1;
     let _ = writeln!(log.text, "frame {} {:.2} ms | card {:.2} ms | submit {:.2} ms", log.count, f.ms, f.card_ms, f.submit_ms);
     log.second.push(f);
+    if let Some(half) = super::ab::frame(f.ms, f.card_ms) {
+        tracing::info!("{half}");
+        let _ = writeln!(log.text, "{half}");
+    }
     let now = std::time::Instant::now();
     let began = *log.second_began.get_or_insert(now);
     if now.duration_since(began).as_secs_f32() < 1.0 {
@@ -203,7 +245,7 @@ pub(crate) fn frame(f: Frame) {
     let line = summary_line(&s, summary(&all).low_1);
     let faults = super::faults::line();
     let engine = engine_line();
-    let _ = writeln!(log.text, "{line}\n{faults}\n{engine}");
+    let _ = writeln!(log.text, "{line}\n{faults}\n{engine}{}", parts_line(s.frames));
     tracing::info!("{line}; {faults}");
     log.second_began = Some(now);
     if let Some(file) = log.file.as_mut() {

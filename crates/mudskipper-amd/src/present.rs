@@ -82,6 +82,7 @@ fn show(timeline: &Timeline, scene: Option<usize>, _submitted: Instant) {
     crate::resource::host::presented();
     crate::copies::presented();
     crate::descriptor::host::presented();
+    crate::pipeline::book::presented();
 }
 
 fn title_window() -> Option<HWND> {

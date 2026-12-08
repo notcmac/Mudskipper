@@ -18,8 +18,10 @@ pub(crate) struct Host {
     pub(crate) adapter: String,
     /// Its PCI vendor (0x1002 AMD, 0x10de NVIDIA) and device ids.
     pub(crate) vendor: u32,
-    #[allow(dead_code)]
     pub(crate) device_id: u32,
+    /// The driver's user-mode version: kept pipeline files name it, so
+    /// another driver is never handed bytes it did not make.
+    pub(crate) driver: u64,
     /// The adapter, for its memory budget and use.
     memory: Option<IDXGIAdapter3>,
 }
@@ -32,7 +34,11 @@ unsafe impl Sync for Host {}
 impl Host {
     pub(crate) fn new() -> Result<Self> {
         dred_on();
+        let debug = DEBUG.get().copied().unwrap_or(false);
         let device = mudskipper_shader::emit::host::create_preferred_device()?;
+        if debug {
+            debug_messages(&device);
+        }
         let queue = |kind: D3D12_COMMAND_LIST_TYPE, name: &str| -> Result<ID3D12CommandQueue> {
             // SAFETY: plain creation on a live device.
             let queue: ID3D12CommandQueue = unsafe {
@@ -46,9 +52,9 @@ impl Host {
         let direct = queue(D3D12_COMMAND_LIST_TYPE_DIRECT, "mudskipper-amd graphics")?;
         let compute = queue(D3D12_COMMAND_LIST_TYPE_COMPUTE, "mudskipper-amd compute")?;
         let copy = queue(D3D12_COMMAND_LIST_TYPE_COPY, "mudskipper-amd copy")?;
-        let (adapter, vendor, device_id) = adapter_name(&device).unwrap_or_else(|| ("unknown".into(), 0, 0));
+        let (adapter, vendor, device_id, driver) = adapter_name(&device).unwrap_or_else(|| ("unknown".into(), 0, 0, 0));
         let memory = adapter_of(&device);
-        Ok(Self { device, direct, compute, copy, adapter, vendor, device_id, memory })
+        Ok(Self { device, direct, compute, copy, adapter, vendor, device_id, driver, memory })
     }
 
     /// The card's memory as Windows gives it to this process: budget and
@@ -76,9 +82,108 @@ impl Host {
             return None;
         }
         let mut text = format!("device removed: {reason:?}");
+        text.push_str(&stored_messages(&self.device));
         text.push_str(&removal_data(&self.device));
         Some(text)
     }
+}
+
+static DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// The D3D12 debug layer (`MUD_D3D12_DEBUG=1`, the old engine's switch;
+/// diagnostics only, slow): every call is checked and what is wrong is
+/// written to the play log, so a removal by an invalid call names the call.
+/// Needs Windows' Graphics Tools; without them, said and left off. Turned
+/// on at the process's start, before any D3D12 device: turned on later, it
+/// resets the devices already made (the first try, 2026-12-08: our device
+/// was refused with DXGI_ERROR_DEVICE_RESET).
+pub fn debug_layer() -> bool {
+    *DEBUG.get_or_init(debug_layer_now)
+}
+
+fn debug_layer_now() -> bool {
+    if std::env::var_os("MUD_D3D12_DEBUG").is_none_or(|v| v != "1") {
+        return false;
+    }
+    let mut layer: Option<ID3D12Debug> = None;
+    // SAFETY: a runtime query; the layer applies to devices made after.
+    match unsafe { D3D12GetDebugInterface(&mut layer) } {
+        Ok(()) if layer.is_some() => {
+            // SAFETY: as above.
+            unsafe { layer.iter().for_each(|l| l.EnableDebugLayer()) };
+            tracing::warn!("the D3D12 debug layer is on (MUD_D3D12_DEBUG=1): slow, for finding a failure only");
+            true
+        }
+        r => {
+            tracing::warn!(result = ?r, "MUD_D3D12_DEBUG=1 but no D3D12 debug layer here (Windows' optional feature Graphics Tools)");
+            false
+        }
+    }
+}
+
+/// Sends the debug layer's messages (warnings and worse) to the play log.
+fn debug_messages(device: &ID3D12Device) {
+    unsafe extern "system" fn told(
+        _category: D3D12_MESSAGE_CATEGORY,
+        severity: D3D12_MESSAGE_SEVERITY,
+        id: D3D12_MESSAGE_ID,
+        description: windows::core::PCSTR,
+        _context: *mut core::ffi::c_void,
+    ) {
+        if severity.0 > D3D12_MESSAGE_SEVERITY_WARNING.0 {
+            return;
+        }
+        // SAFETY: the layer passes a null-terminated text for the call.
+        let text = unsafe { description.to_string() }.unwrap_or_default();
+        // Each kind of message: its first 20 in full, then a count at every
+        // power of two, so a common harmless one does not hide the rest.
+        static SEEN: std::sync::Mutex<Option<std::collections::HashMap<i32, u64>>> = std::sync::Mutex::new(None);
+        let n = {
+            let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let n = seen.get_or_insert_with(Default::default).entry(id.0).or_insert(0);
+            *n += 1;
+            *n
+        };
+        if n <= 20 {
+            tracing::error!(severity = severity.0, id = id.0, "D3D12: {text}");
+        } else if n.is_power_of_two() {
+            tracing::error!(severity = severity.0, id = id.0, times = n, "D3D12: the message above again");
+        }
+    }
+    let Ok(queue) = device.cast::<ID3D12InfoQueue1>() else {
+        tracing::warn!("the debug layer gives no message callback here: messages are read at a removal only");
+        return;
+    };
+    let mut cookie = 0u32;
+    // SAFETY: a plain function the layer calls while the device lives.
+    if let Err(e) = unsafe { queue.RegisterMessageCallback(Some(told), D3D12_MESSAGE_CALLBACK_FLAG_NONE, std::ptr::null_mut(), &mut cookie) } {
+        tracing::warn!(error = %e, "no debug message callback");
+    }
+}
+
+/// The debug layer's stored messages, last 20 (empty without the layer).
+fn stored_messages(device: &ID3D12Device) -> String {
+    let Ok(queue) = device.cast::<ID3D12InfoQueue>() else {
+        return String::new();
+    };
+    let mut out = String::new();
+    // SAFETY: each message is read into a buffer of the size it gives.
+    unsafe {
+        let n = queue.GetNumStoredMessages();
+        for k in n.saturating_sub(20)..n {
+            let mut len = 0usize;
+            if queue.GetMessage(k, None, &mut len).is_err() || len == 0 {
+                continue;
+            }
+            let mut buf = vec![0u64; len.div_ceil(8)];
+            let msg = buf.as_mut_ptr().cast::<D3D12_MESSAGE>();
+            if queue.GetMessage(k, Some(msg), &mut len).is_ok() {
+                let text = std::ffi::CStr::from_ptr((*msg).pDescription.cast()).to_string_lossy();
+                out.push_str(&format!("; D3D12 message: {text}"));
+            }
+        }
+    }
+    out
 }
 
 /// Turns device-removed data on for every device made after it: breadcrumbs
@@ -158,15 +263,17 @@ fn removal_data(device: &ID3D12Device) -> String {
     text
 }
 
-/// The adapter the device was made on: its name, vendor and device ids.
-fn adapter_name(device: &ID3D12Device) -> Option<(String, u32, u32)> {
+/// The adapter the device was made on: its name, vendor and device ids, and
+/// the driver's user-mode version (0 if not known).
+fn adapter_name(device: &ID3D12Device) -> Option<(String, u32, u32, u64)> {
     // SAFETY: plain queries.
     unsafe {
         let luid = device.GetAdapterLuid();
         let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
         let adapter: IDXGIAdapter1 = factory.EnumAdapterByLuid(luid).ok()?;
         let desc = adapter.GetDesc1().ok()?;
-        Some((String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned(), desc.VendorId, desc.DeviceId))
+        let driver = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).map_or(0, |v| v as u64);
+        Some((String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned(), desc.VendorId, desc.DeviceId, driver))
     }
 }
 

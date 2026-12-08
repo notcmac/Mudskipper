@@ -37,8 +37,19 @@ fn pool() -> &'static Pool {
     })
 }
 
+/// Says so if a worker ever leaves its loop (2026-12-08: one of six was
+/// gone from a frozen run's threads, with nothing logged).
+struct Leaving;
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        tracing::error!(thread = ?std::thread::current().name(), panicking = std::thread::panicking(), "a translation worker ended");
+    }
+}
+
 fn work() {
     let pool = pool();
+    let _leaving = Leaving;
     loop {
         let job = {
             let mut jobs = pool.jobs.lock().unwrap_or_else(PoisonError::into_inner);
@@ -49,7 +60,22 @@ fn work() {
                 jobs = pool.ready.wait(jobs).unwrap_or_else(PoisonError::into_inner);
             }
         };
-        job();
+        // A job that panics fails its own results (below), not the worker.
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+            tracing::error!("a translation job panicked; its submissions' work did not run");
+        }
+    }
+}
+
+/// The results of a job not given yet: failed when the job ends without
+/// giving them (a panic), so the submit thread never waits for them.
+struct Owed(Vec<Arc<Made>>);
+
+impl Drop for Owed {
+    fn drop(&mut self) {
+        for made in self.0.drain(..) {
+            made.give(Err("its translation job ended before making it".into()));
+        }
     }
 }
 
@@ -67,8 +93,13 @@ pub(crate) fn start(tape: Arc<Tape>, pieces: &[Piece], queue_kind: u32, _list_ki
     let give = made.clone();
     let job: Job = Box::new(move || {
         let mut state = crate::record::State::default();
-        for (range, made) in work.into_iter().zip(give) {
-            made.give(make(&tape, range, queue_kind, &mut state));
+        let mut owed = Owed(give);
+        owed.0.reverse();
+        for range in work {
+            let built = make(&tape, range, queue_kind, &mut state);
+            if let Some(made) = owed.0.pop() {
+                made.give(built);
+            }
         }
     });
     let pool = pool();
@@ -83,12 +114,14 @@ fn make(tape: &Arc<Tape>, range: std::ops::Range<usize>, queue_kind: u32, state:
         crate::record::follow(tape, range, state);
         return Ok(Built { lists: Vec::new(), keep: keep_tape, before: Vec::new(), after: Vec::new(), post: Vec::new() });
     }
+    let began = std::time::Instant::now();
     let recorder = Recorder::take(queue_kind).map_err(|e| format!("no host list: {e}"))?;
     let mut out = crate::record::Out::default();
     crate::record::record(tape, range, &recorder.list, queue_kind, state, &mut out);
     // SAFETY: our own open list.
     unsafe { recorder.list.Close() }.map_err(|e| format!("a host list did not close: {e}"))?;
     let list: ID3D12CommandList = recorder.list.cast().map_err(|e| e.to_string())?;
+    crate::watch::parts::add(crate::watch::parts::RECORD, began.elapsed());
     Ok(Built { lists: vec![list], keep: Box::new((Kept(Some(recorder)), keep_tape, out.keep)), before: out.before, after: out.after, post: out.post })
 }
 

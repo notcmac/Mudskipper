@@ -91,9 +91,10 @@ pub(crate) fn wrote(start: u64, len: u64) {
 /// The title freed or remapped `[start, start + len)`: what was noted of it
 /// is not true of what comes there next.
 pub(crate) fn forget(start: u64, len: u64) {
-    let n = ASKING.fetch_add(1, Relaxed) + 1;
     let (a, b) = (start / PAGE, (start + len.max(1)).div_ceil(PAGE));
     let mut f = FORGOTTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    // Numbered under the lock: forget times stay in order.
+    let n = ASKING.fetch_add(1, Relaxed) + 1;
     // Older ranges lose what the new one covers (it is newer everywhere).
     let from = f.range(..a).next_back().map_or(a, |(&s, _)| s);
     let met: Vec<(u64, (u64, u64))> = f.range(from..b).map(|(&s, &e)| (s, e)).collect();
@@ -110,6 +111,34 @@ pub(crate) fn forget(start: u64, len: u64) {
         }
     }
     f.insert(a, (b, n));
+    let mut times = FORGET_TIMES.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = super::frames::millis();
+    if times.len() >= FORGET_TIMES_MAX {
+        times.drain(..FORGET_TIMES_MAX / 2);
+    }
+    times.push((n, now));
+}
+
+/// When forgets happened: (asking, milliseconds), in order; the oldest half
+/// goes when full (a range forgotten that long ago has settled anyway).
+static FORGET_TIMES: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+const FORGET_TIMES_MAX: usize = 1 << 16;
+
+/// The time of the forget at asking `n` (0 if too old to be kept).
+fn forget_time(n: u64) -> u64 {
+    let times = FORGET_TIMES.lock().unwrap_or_else(PoisonError::into_inner);
+    times.binary_search_by_key(&n, |t| t.0).map_or(0, |i| times[i].1)
+}
+
+/// The newest forget of part of `[start, start + len)` after asking
+/// `since`, as (asking, milliseconds), if any.
+pub(crate) fn newest_forget_since(start: u64, len: u64, since: u64) -> Option<(u64, u64)> {
+    let (first, last) = (start / PAGE, (start + len.max(1)).div_ceil(PAGE));
+    let f = FORGOTTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let from = f.range(..first).next_back().map_or(first, |(&a, _)| a);
+    let newest = f.range(from..last).filter(|(_, (end, at))| *end > first && *at > since).map(|(_, (_, at))| *at).max()?;
+    drop(f);
+    Some((newest, forget_time(newest)))
 }
 
 /// Ranges kept for forgotten memory (for the log: stays small).
@@ -178,6 +207,19 @@ mod tests {
     const MEM_WRITE_WATCH: u32 = 0x0020_0000;
 
     #[test]
+    fn a_remap_after_an_asking_is_seen() {
+        // Far from any real memory: these page numbers are this test's own.
+        let base = 0x7f00_0000_0000u64;
+        let before = ASKING.load(Relaxed);
+        assert!(newest_forget_since(base, PAGE, before).is_none());
+        forget(base + PAGE, PAGE);
+        assert!(newest_forget_since(base, 4 * PAGE, before).is_some());
+        // Outside the range, or before the asking: not seen.
+        assert!(newest_forget_since(base + 8 * PAGE, PAGE, before).is_none());
+        assert!(newest_forget_since(base, 4 * PAGE, ASKING.load(Relaxed)).is_none());
+    }
+
+    #[test]
     fn watched_writes_are_seen_once_and_kept_for_every_copy() {
         // SAFETY: a fresh watched allocation, freed at the end.
         let base = unsafe { VirtualAlloc(std::ptr::null(), 16 * PAGE as usize, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) } as u64;
@@ -220,6 +262,18 @@ mod tests {
         let f = FORGOTTEN.lock().unwrap();
         let found = (first..first + pages).map(|p| f.range(..=p).next_back().filter(|(_, (e, _))| *e > p).map_or(0, |(_, (_, n))| *n)).collect();
         (0, found)
+    }
+
+    #[test]
+    fn the_newest_forget_has_its_time() {
+        let base = 0x7e00_0000_0000u64;
+        let before = ASKING.load(Relaxed);
+        forget(base, 4 * PAGE);
+        let (n, ms) = newest_forget_since(base, PAGE, before).expect("forgotten");
+        assert!(n > before);
+        assert!(ms <= super::super::frames::millis());
+        assert_eq!(newest_forget_since(base, PAGE, n), None, "nothing newer");
+        assert_eq!(newest_forget_since(base + 4 * PAGE, PAGE, before), None, "past the range");
     }
 
     #[test]

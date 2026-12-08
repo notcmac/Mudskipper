@@ -14,6 +14,8 @@ use std::sync::OnceLock;
 
 #[cfg(windows)]
 pub(crate) use card::{Host, blob_text};
+#[cfg(windows)]
+pub use card::debug_layer;
 
 /// What ends the run when the card fails: the game side's handler (the crash
 /// log, then the process ends as a console title ends), given at device
