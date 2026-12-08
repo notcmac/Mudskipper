@@ -272,3 +272,41 @@ back); list layout offsets; both table layouts.
   and "emptied while read" when the dynamic ring comes round within 3
   presents of its last round. The ENGINE line adds slots made again and
   constant blocks (count and MiB).
+
+## Stage 5 decisions taken while building (2026-12-08)
+
+- **Uploads start at the first level a view shows (`MUD_TEXTURE_LEVELS`, on).**
+  The title holds a texture's levels from the one it views down; the memory of
+  the larger ones is the next texture's, or nothing. An upload reads only
+  `bytes_from(first)` (the mip tail counts as one block) and copies only those
+  levels. The host copy keeps every level (no smaller copy from a base
+  level, unlike the old engine); the budget below keeps memory in check.
+- **Mid-stream memory uploads what is there.** When part of a texture's
+  memory is unmapped, the largest level whose bytes are all mapped goes up and
+  the rest keep what they show; never zeros over a picture. Retried once a
+  frame while a picture is shown.
+- **Slots hold the old picture at less detail.** Each host texture records
+  the first level the card holds the title's picture from. A read view of a
+  texture the title fills shows no larger level than that (MostDetailedMip
+  raised, MipLevels cut to match); when the larger levels come up the
+  slot's check (stage 4) makes it again. So a level change shows lower
+  detail for a frame, not gray, black or another texture.
+- **Event-driven change checks.** Watched memory is still asked by page;
+  memory nothing watches is read and hashed at most once a frame per texture
+  (`MUD_TEXTURE_CHECK_ONCE`, on), not at every submission.
+- **Texture blocks (`MUD_TEXTURE_BLOCKS`, on).** Textures the title fills, up
+  to 8 MiB, are placed in 32 MiB heaps (fullest block first, 4 KiB alignment
+  where the card allows, one empty block made ahead); first use gets an
+  aliasing barrier. Bigger ones get their own allocation.
+- **Budget (`MUD_TEXTURE_BUDGET`, on).** Every 30 presents: over 85 % of the
+  card budget, title-filled textures nothing but their owner holds and
+  unasked for 120 presents go, least recently asked first, down to 80 %.
+  The next use makes them anew. Textures the card wrote never go.
+- **Copies read the title's picture (`MUD_COPY_UPLOADS`, on).** A copy or
+  resolve source the title filled is uploaded first, and a destination's
+  first card write starts from the title's picture.
+- **Not done in stage 5:** the kept cache (re-using a released texture's
+  card copy when the same bytes come back) and staging reuse (each upload
+  still makes its own upload buffer); both are speed work for stage 8.
+- The ENGINE line adds views held on fewer levels, texture blocks (count,
+  MiB, pieces) and textures let go for room.

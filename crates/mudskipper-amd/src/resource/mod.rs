@@ -9,6 +9,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 #![allow(clippy::too_many_arguments)]
 
+pub(crate) mod blocks;
 pub(crate) mod host;
 pub(crate) mod layout;
 
@@ -187,6 +188,16 @@ impl Resource {
 /// Every resource by its address: start → (end, resource). The title names
 /// memory by address; this finds what it lies in.
 static BY_ADDRESS: RwLock<BTreeMap<u64, (u64, usize)>> = RwLock::new(BTreeMap::new());
+
+/// Every listed resource, for `f` (the budget's walk over textures).
+pub(crate) fn each(mut f: impl FnMut(&Resource)) {
+    let map = BY_ADDRESS.read().unwrap_or_else(PoisonError::into_inner);
+    for &(_, r) in map.values() {
+        // SAFETY: listed resources are live until they leave the list,
+        // which takes the write lock.
+        f(unsafe { &*(r as *const Resource) });
+    }
+}
 
 fn listed(r: &Resource) {
     BY_ADDRESS.write().unwrap_or_else(PoisonError::into_inner).insert(r.address, (r.address + r.size, std::ptr::from_ref(r) as usize));

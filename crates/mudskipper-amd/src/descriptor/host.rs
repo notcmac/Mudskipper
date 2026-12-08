@@ -159,7 +159,7 @@ pub(crate) struct Needs {
     pub(crate) refresh: Vec<(Arc<Copy>, u64, u64)>,
     /// Ranges shaders may write: snapshot before, back to title memory after.
     pub(crate) writes: Vec<(Arc<Copy>, u64, u64)>,
-    pub(crate) uploads: Vec<(u64, crate::resource::ResourceDesc, Arc<HostSide>)>,
+    pub(crate) uploads: Vec<(u64, crate::resource::ResourceDesc, Arc<HostSide>, u32)>,
     /// Textures read (false) or written through unordered views (true).
     pub(crate) textures: Vec<(Arc<HostSide>, bool)>,
     /// Constants copied into a slot's aligned block at submission: copy,
@@ -224,7 +224,7 @@ struct Made {
     /// For a buffer view: its range, brought up to date for each list that
     /// reads the slot.
     range: Option<(Arc<Copy>, u64, u64, bool)>,
-    upload: Option<(u64, crate::resource::ResourceDesc, Arc<HostSide>)>,
+    upload: Option<(u64, crate::resource::ResourceDesc, Arc<HostSide>, u32)>,
     texture: Option<(Arc<HostSide>, bool)>,
     /// A constant view in an aligned block: copy, title address, bytes.
     block: Option<(Arc<Copy>, u64, u64, Arc<Block>)>,
@@ -692,7 +692,7 @@ impl HostHeap {
                 if r.desc.dimension == crate::resource::BUFFER {
                     copy(crate::copies::find(r.address))
                 } else {
-                    crate::resource::host::side(v.resource as This).map_or(0, |s| Arc::as_ptr(&s) as usize)
+                    crate::resource::host::side(v.resource as This).map_or(0, |s| shown(&s))
                 }
             }
             Some(Named::Placed { unordered, shape, address }) if address != 0 => {
@@ -702,7 +702,7 @@ impl HostHeap {
                 } else if unordered {
                     0
                 } else {
-                    crate::resource::host::placed(address, &shape.resource).map_or(0, |(s, _)| Arc::as_ptr(&s) as usize)
+                    crate::resource::host::placed(address, &shape.resource).map_or(0, |(s, _)| shown(&s))
                 }
             }
             _ => 0,
@@ -733,8 +733,8 @@ impl HostHeap {
             null_like(device, v.unordered, &v.desc, staging);
             return None;
         };
-        texture_view(device, &side, v.unordered, v.described.then_some(&v.desc), staging);
-        made.upload = Some((r.address, r.desc, side.clone()));
+        let first = texture_view(device, &side, v.unordered, v.described.then_some(&v.desc), staging);
+        made.upload = Some((r.address, r.desc, side.clone(), first));
         made.texture = Some((side.clone(), v.unordered));
         made.held = Some(side);
         None
@@ -769,8 +769,8 @@ impl HostHeap {
             null_like(device, false, &words, staging);
             return None;
         };
-        texture_view(device, &side, false, Some(&words), staging);
-        made.upload = Some((address, desc, side.clone()));
+        let first = texture_view(device, &side, false, Some(&words), staging);
+        made.upload = Some((address, desc, side.clone(), first));
         made.texture = Some((side.clone(), false));
         made.held = Some(side);
         None
@@ -899,13 +899,56 @@ pub(crate) fn srv_format(view: u32, copy: u32, unordered: bool) -> u32 {
 }
 
 /// A view of a host texture.
-fn texture_view(device: &ID3D12Device, side: &HostSide, unordered: bool, words: Option<&[u32; 10]>, staging: D3D12_CPU_DESCRIPTOR_HANDLE) {
+/// A texture and the first level the card holds its picture from, as one
+/// value (pointers stay under 2^48): a slot named by it is made again when
+/// larger levels come up.
+fn shown(side: &Arc<HostSide>) -> usize {
+    Arc::as_ptr(side) as usize ^ ((side.from() as usize & 0xffff) << 48)
+}
+
+/// The first level a shader view of `words` shows (texture views: word 4,
+/// MostDetailedMip in every dimension that has levels).
+fn first_level(words: Option<&[u32; 10]>) -> u32 {
+    match words {
+        Some(w) if matches!(w[1], 2..=5 | 8..=10) => w[4],
+        _ => 0,
+    }
+}
+
+/// Makes a view of `side`; returns the first level the view asks for (the
+/// level uploads start from). A read view of a texture the title fills
+/// shows no larger level than the card holds the title's picture of: until
+/// those come up it shows the old picture at less detail, never another
+/// texture's bytes or nothing.
+fn texture_view(device: &ID3D12Device, side: &HostSide, unordered: bool, words: Option<&[u32; 10]>, staging: D3D12_CPU_DESCRIPTOR_HANDLE) -> u32 {
+    let asked = if unordered { 0 } else { first_level(words) };
+    let held = side.from();
+    let show = if !unordered
+        && crate::resource::host::levels()
+        && side.fills
+        && !side.card_written.load(Relaxed)
+        && held != crate::resource::host::NONE
+        && held > asked
+        && held < side.mips
+    {
+        HELD.fetch_add(1, Relaxed);
+        held
+    } else {
+        asked
+    };
     // SAFETY: into our staging slot, of a live texture; the descriptions
     // are PC's layouts, word for word.
     unsafe {
         match (unordered, words) {
             (false, Some(w)) => {
-                let mut desc: D3D12_SHADER_RESOURCE_VIEW_DESC = std::mem::transmute_copy(w);
+                let mut w = *w;
+                if show > asked {
+                    w[4] = show;
+                    if w[5] != u32::MAX {
+                        w[5] = w[5].saturating_sub(show - asked).max(1);
+                    }
+                }
+                let mut desc: D3D12_SHADER_RESOURCE_VIEW_DESC = std::mem::transmute_copy(&w);
                 desc.Format = DXGI_FORMAT(srv_format(w[0], side.format, false) as i32);
                 desc.Shader4ComponentMapping = if w[2] == 0 { D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING } else { w[2] };
                 device.CreateShaderResourceView(&side.resource, Some(&desc), staging);
@@ -917,34 +960,42 @@ fn texture_view(device: &ID3D12Device, side: &HostSide, unordered: bool, words: 
             }
             (false, None) => {
                 let typed = srv_format(0, side.format, false);
-                if typed == side.format {
+                if typed == side.format && show == 0 {
                     device.CreateShaderResourceView(&side.resource, None, staging);
                 } else {
-                    let desc = default_srv(side, typed);
+                    let desc = default_srv(side, typed, show);
                     device.CreateShaderResourceView(&side.resource, Some(&desc), staging);
                 }
             }
             (true, None) => device.CreateUnorderedAccessView(&side.resource, None, None, staging),
         }
     }
+    asked
 }
 
-fn default_srv(side: &HostSide, format: u32) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+static HELD: AtomicU64 = AtomicU64::new(0);
+
+/// Views made on fewer levels than asked (the larger ones not up yet).
+pub(crate) fn held_views() -> u64 {
+    HELD.load(Relaxed)
+}
+
+fn default_srv(side: &HostSide, format: u32, first: u32) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
     // SAFETY: a plain query.
     let d = unsafe { side.resource.GetDesc() };
     let mut desc = D3D12_SHADER_RESOURCE_VIEW_DESC { Format: DXGI_FORMAT(format as i32), Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, ..Default::default() };
     match d.Dimension {
         D3D12_RESOURCE_DIMENSION_TEXTURE3D => {
             desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
-            desc.Anonymous.Texture3D = D3D12_TEX3D_SRV { MipLevels: u32::MAX, ..Default::default() };
+            desc.Anonymous.Texture3D = D3D12_TEX3D_SRV { MostDetailedMip: first, MipLevels: u32::MAX, ..Default::default() };
         }
         _ if d.DepthOrArraySize > 1 => {
             desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-            desc.Anonymous.Texture2DArray = D3D12_TEX2D_ARRAY_SRV { MipLevels: u32::MAX, ArraySize: u32::from(d.DepthOrArraySize), ..Default::default() };
+            desc.Anonymous.Texture2DArray = D3D12_TEX2D_ARRAY_SRV { MostDetailedMip: first, MipLevels: u32::MAX, ArraySize: u32::from(d.DepthOrArraySize), ..Default::default() };
         }
         _ => {
             desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-            desc.Anonymous.Texture2D = D3D12_TEX2D_SRV { MipLevels: u32::MAX, ..Default::default() };
+            desc.Anonymous.Texture2D = D3D12_TEX2D_SRV { MostDetailedMip: first, MipLevels: u32::MAX, ..Default::default() };
         }
     }
     desc
@@ -1145,6 +1196,25 @@ fn staging_twin() -> D3D12_CPU_DESCRIPTOR_HANDLE {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn views_name_their_first_level() {
+        let view = |dimension: u32, first: u32| {
+            let mut w = [0u32; 10];
+            w[1] = dimension;
+            w[4] = first;
+            w
+        };
+        // 2D, 2D array, cube and 3D views start at MostDetailedMip.
+        for d in [4, 5, 8, 9] {
+            assert_eq!(first_level(Some(&view(d, 3))), 3, "dimension {d}");
+        }
+        // Buffers and multisampled views have no levels; no description:
+        // the whole texture.
+        assert_eq!(first_level(Some(&view(1, 3))), 0);
+        assert_eq!(first_level(Some(&view(6, 3))), 0);
+        assert_eq!(first_level(None), 0);
+    }
 
     #[test]
     fn changes_move_the_epoch_once_a_present() {
