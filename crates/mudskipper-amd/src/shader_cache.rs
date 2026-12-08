@@ -59,12 +59,21 @@ fn refresh_in_runs() -> bool {
 
 /// Keeps translated shaders in `dir` from now on.
 pub fn use_shader_cache(dir: PathBuf) {
+    let _ = FOLDER.set(dir.clone());
     match Cache::open(dir) {
         Ok(cache) => {
             let _ = CACHE.set(cache);
         }
         Err(e) => tracing::warn!(error = %e, "no shader cache"),
     }
+}
+
+static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+
+/// The cache folder, once given (host pipelines are kept beside it).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn folder() -> Option<&'static std::path::Path> {
+    FOLDER.get().map(PathBuf::as_path)
 }
 
 /// Shaders found in the cache and translated since the start.

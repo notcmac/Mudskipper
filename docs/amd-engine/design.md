@@ -310,3 +310,169 @@ back); list layout offsets; both table layouts.
   still makes its own upload buffer); both are speed work for stage 8.
 - The ENGINE line adds views held on fewer levels, texture blocks (count,
   MiB, pieces) and textures let go for room.
+
+## Stage 6 decisions taken while building (2026-12-08)
+
+- **Depth twins (`MUD_DEPTH_TWINS`, on; the old engine's switch, same
+  meaning).** The host refuses depth targets that are also unordered-access,
+  so the unordered flag is dropped from the depth texture and a colour twin
+  of the same size and typeless format (32- and 16-bit depth) takes the
+  unordered writes. Each depth texture records which side is newer; work
+  that uses one side after the other was written copies the newer whole
+  (direct lists only: depth states are the direct queue's; a missed copy on
+  another queue is counted). Depth with stencil (24-bit planes) has no colour
+  twin: its unordered views are null and counted as dropped work.
+- **Views over target memory (`MUD_TARGET_ALIASES`, on).** A view placed at
+  the start of a render target's, depth texture's or unordered texture's
+  memory, of the same size, shows the target itself when its format is of
+  the target's family; when only the element size matches (light packed as
+  R9G9B9E5 in R32_UINT targets), a texture of the view's format gets the
+  target's texels copied in through a pooled scratch buffer, once per list
+  between the title's barriers. Placed unordered views over targets write the
+  target (or its twin). Other mismatches are counted.
+- **Alias pool moved to stage 8.** The title packs its render targets onto
+  shared physical pages through the runtime's page record, which the new
+  engine does not receive yet; mirroring title heaps alone would not reach
+  them. It saves memory only (the old engine measured 1,072 MiB to 387 MiB)
+  and needs aliasing barriers and discards from the title's UNDEFINED
+  layouts to be safe, so it is built with the speed work.
+- The ENGINE line adds depth twin copies (and those not made off the direct
+  queue), views over targets (and those not matched), and target copies.
+
+## Stage 7 decisions taken while building (2026-12-08)
+
+- **Only pipelines earlier runs drew with are made at creation.** The title
+  creates some 84,000 pipelines while loading and draws with a few thousand.
+  The stage 0-6 engine queued every one to two background threads; the old
+  engine found that making all of them in the running title ended it inside
+  AMD's compiler. Now the drawn book (`pipelines-amd/drawn.txt`,
+  `MUD_PIPELINE_DRAWN`, on) lists the title pipelines draws and dispatches
+  used, keyed at creation by their shaders' hashes and graphics state; those
+  go to the workers, the rest are made by the first draw. `MUD_EARLY_ALL=1`
+  (the old engine's switch) still queues every one.
+- **Workers: `MUD_PIPELINE_WORKERS`** (the old engine's switch, same meaning;
+  the launcher asks 4 on small cards), else two thirds of the logical
+  processors, 2 to 16, below normal priority.
+- **One file per host pipeline (`MUD_PIPELINE_FILES`, on), never a mapped
+  library.** Each compiled form (`GetCachedBlob`) is written by a writer
+  thread to `pipelines-amd/blobs/<hash>.bin` (temporary file renamed over),
+  named by a hash of the root signature's bytes, every shader's code and the
+  graphics state, and handed back as `CachedPSO` (or a stream's cached
+  subobject) the next time. The old engine's mapped library read as zeros
+  after a save, and AMD's driver, handed a pipeline of zeros, removed the
+  device.
+- **AMD guard on those files.** A file carries the card's vendor and device
+  ids, the driver's user-mode version, its length and a BLAKE3 of its bytes;
+  any mismatch deletes it before the driver sees it. A file the driver
+  refuses anyway is deleted and the pipeline compiled and written again.
+  Checked on this PC's card by a test: a compiled form kept this way is
+  accepted by the driver.
+- **Draws never drop for a pipeline being made: they wait** (as before, the
+  first maker makes it, the other waits). Waits are counted with their time,
+  before and after "warm": nothing from the book left to make and none asked
+  for in the last 300 presents. The gate reads the waits after warm.
+- The ENGINE line adds the pipeline part: workers, booked and made early,
+  warm, compiled and from files (count, mean and longest ms), files refused
+  by the driver and by the guard, written, and draws that waited before and
+  after warm.
+- Not done here: the old engine's `mudskipper warm` (making every booked
+  pipeline in child processes ahead of a run) reads the old engine's book;
+  whether the new engine gets one is for stage 8 or 9, after a run shows
+  how long first-run compiles take.
+
+## Stage 8 decisions taken while building, part 1 (2026-12-08)
+
+- **Card time measured (`MUD_CARD_STAMPS`, on).** Each graphics and compute
+  submission is bracketed by timestamps (small lists, made at a slot's first
+  use, ring of 4,096 per queue), split after the lists our steps add first:
+  card time on our uploads and on the title's lists, per queue. The frame
+  log's per-frame card time (0 until now) is the graphics queue's busy time.
+  Copy queues are not stamped.
+- **CPU time per part:** recording (all workers summed), the steps before
+  sending (refreshes, uploads) and the submit threads' whole work; the
+  frame's submit time is the latter. A `PARTS` line each second gives every
+  part in ms a frame.
+- **In-run A/B phases (`MUD_AB=<seconds>,<switch>[,..]`)** with the old
+  engine's format and meaning: switch number n is on in phases whose number
+  has bit n; a line per phase (its first second left out). Only switches
+  read through `watch::ab::flip` at use time can change; `MUD_STAGING_RING`
+  is the first.
+- **Staging reuse (`MUD_STAGING_RING`, on).** Texture uploads take room in
+  32 MiB upload buffers mapped once (up to 16), freed for reuse once every
+  list that read them ran; bigger uploads, or with all 16 busy, make their
+  own as before. The submit thread's buffer for title bytes is kept between
+  uploads (up to 64 MiB) instead of a zeroed allocation each.
+- **Kept cache: measured before it is built (`MUD_KEPT_ESTIMATE`, on,
+  measuring only).** Each upload's content (description, first level, bytes)
+  is hashed; a new texture whose first upload matches one of the last 8,192
+  released is counted with its bytes on the ENGINE line ("a kept cache would
+  have saved"). If that is small, the cache is not built and the estimate
+  goes (it costs a hash per upload).
+- **Alias pool moved to stage 10.** It saves card memory only (the old
+  engine's `poolheap.rs`, 1,072 to 387 MiB) and needs the runtime's page
+  record and aliasing barriers from the title's UNDEFINED layouts; stage 10
+  is the memory stage.
+- Still to do in stage 8, from the user's runs: which part costs most
+  (PARTS line), then speedups one at a time, each measured with `MUD_AB`.
+
+## The first run in the game (2026-12-08)
+
+- The first run of the new engine (earlier "runs" had been the old engine:
+  the launcher's Extra box was empty) ended 1.3 s in: the runtime removed
+  the device for an invalid call. `MUD_D3D12_DEBUG=1` (the old engine's
+  switch, now also the new engine's; turned on at the process's start, as
+  turned on later it resets the devices the process already has) named
+  it: a buffer view placed in title memory ran 236 KiB past the end of the
+  4 MiB window copy it was made on.
+- Fixed: a placed buffer view gets a window as long as its range (up to
+  256 MiB, taking the shorter one's place), and every buffer view is
+  checked against its copy's real bounds; one that does not fit is null
+  and counted ("buffer views past their copy" on the ENGINE line).
+
+### No picture on the second run (2026-12-08)
+
+The start-up crash fix held: the new engine ran ~40 s at 45-52 fps but showed nothing. Card time was 0.3 ms a frame, so the game drew very little. The debug layer named 277+ draws whose pipeline says R8G8B8A8_UNORM into an R8G8B8A8_UNORM_SRGB target. That makes colours wrong, not black, so it is noted, not fixed. The frame log now has a PRESENT line each second: presents shown with the picture, black with no plane, black with a picture we hold no copy of, the last picture size and format, and five read-back pixels every 30 pictures. One run says whether the picture is missing or drawn black.
+
+Third run: 968 presents, every one with the title picture (two 3840x2160 R8G8B8A8_UNORM textures in turn), every sampled pixel 00000000, alpha included: nothing ever wrote them. Every mismatched draw went into one sRGB target. First guess: the title draws into an sRGB texture and presents a linear texture placed on the same memory. A switch to share one card texture between textures on the same memory was tried on the fourth run and removed: nothing shared, and the card did write the picture (bound as a target) every frame, yet every sampled pixel stayed 0. The PRESENT line now counts what goes into the pictures each second: draws, dropped draws, clears (with the last colour), copies, and unordered-view uses. The debug layer now logs the first 20 of each kind of message, then a count at every power of two, instead of stopping after 2000 in all. Before, ~1000 harmless clear warnings used up that 2000-message limit.
+
+### The cause of the black picture (2026-12-08)
+
+Each frame the title draws a full-screen rectangle into its picture. The vertex shader reads that rectangle through a raw buffer view the title places at an address (format 39, R32_TYPELESS). buffer_view took only formats 0 and 1 for raw views, so every raw view the title made became a null view. The shader read zeros, the rectangle collapsed to a point, and no pixel was shaded (pipeline statistics: 2 primitives after clipping, 0 pixel shader runs). Raw views now take 0, 1 or 39 and are made as R32_TYPELESS. The diagnostics added while tracing it (PRESENT line, picture draw state, statistics query, slot explanations) were stripped once a run showed a picture.
+
+### The third run: picture shown, three faults (2026-12-08)
+
+- **Washed out.** The title's pictures are sRGB-family textures it writes through linear (UNORM) targets and pipelines. Our copies were made sRGB, so each write was encoded twice. Render targets of the sRGB families are now made typeless (`MUD_SRGB_TARGET_VIEWS`, on), and views with no format of their own take the title's texture format.
+- **Loading screens slowing to a stop.** Textures in memory the kernel does not watch (page pool and physical-page views) were read and hashed again every frame: 26 GB asked across 53,676 textures. They are now checked again only after a remap or free, or at most every 16 presents within 256 MiB a present (`MUD_TEXTURE_RECHECK`, on).
+- **Glitches and the card filling (20,288 of 20,388 MiB).** Textures placed by address were kept per address and description. The title's streaming reuses its pools without freeing them, so each new texture over old memory added one and none went: 45,856 pieces, 12 GB of blocks. A placed texture made over memory an older one of another shape covers now lets the older go (`MUD_PLACED_REPLACE`, on); the same shape in another format is an alias and stays. With the card full, uploads were put off and textures shown before their upload, which is the likely source of the glitches.
+
+### The fourth run: the old engine's memory rules, upgraded (2026-12-08)
+
+Replacing placed textures worked (45,792 replaced), but the card still filled and frames took up to 2.8 s of CPU before sending. The old engine's memory system (spec-memory.md 3.3, 5.2, 5.4) is not one mirror of title memory either: it keeps a copy per texture, and holds it in check with lifetimes by card completion, an idle sweep before each submission, and rare re-reads of memory the kernel does not watch. Ported, with changes:
+
+- **Lifetimes by the card (`MUD_LINGER_BY_CARD`, on).** What the title lets go goes on every queue's line as a keep entry and is freed once the card ran everything queued before it. This is exact, where the old engine waited a lag of 64 submissions, and the new engine waited 3 presents (seconds in a loading screen).
+- **The sweep before submissions.** Idle textures go by 2 s and 2 presents unasked, not 120 presents. The sweep runs every 250 ms before a submission, and before every submission once memory is past the old engine's admit line (93 %).
+- **Settling (`MUD_TEXTURE_SETTLE`, on).** The title streams a texture in over many page-mapping calls; each made us read, hash and upload the whole texture again. A texture already up now waits until no remap touched its memory for 100 ms (1 s after its last upload at most). The old engine's read-only guards on physical-page views are not ported: the re-check limit (`MUD_TEXTURE_RECHECK`) covers what they did for memory that is not being remapped.
+
+### The fifth run: stale slots, and uploads without a limit (2026-12-08)
+
+The run crashed in the world at 1 min 54 s (the title's own crash report, no exception named; PC memory 91 % used) after a stuttering loading screen. Card memory reached 107 %: 68,659 placed textures were replaced, but blocks still held 50,508 pieces against 21,000 placed textures. Slots the title never read again kept the replaced textures; on the console a stale slot is only a pointer.
+
+- **Slots let go (`MUD_SLOT_RELEASE`, on).** A replaced or freed placed texture is marked retired. The sweep gives every slot that still shows one a null view of its kind and lets the texture go once the card ran the work queued. A slot read again is made anew from its record.
+- **An upload limit (`MUD_UPLOAD_MS`, 12).** Every texture a submission named went up before it was sent: 99,000 textures (9 GB) in the loading screen, frames up to 4 s of CPU. Upload work is now limited to 12 ms a present (the first upload, and textures a card copy reads, always go). A texture never uploaded that waits is filled with zeros from a buffer nobody writes, so it shows nothing rather than the texels its block memory held before (likely the loading-screen garbage).
+
+### The sixth run: card memory in hand, a freeze at world entry (2026-12-08)
+
+Card memory stayed at 76 % at most (61,915 slots let go of retired textures). The loading screen still ran at 2 to 4 fps: the steps before sending took 200 to 270 ms a frame though uploads were limited to 12 ms. Each texture put off still asked the kernel about its pages first, and each zero fill was a command list of its own (54,000). Now a texture is put off before any look at memory, and a submission's zero fills share one list. The PARTS line shows the textures' share of the steps.
+
+The process froze 1 min 36 s in: frames, the pager and DirectStorage logs all stopped at once, and Windows closed it as not responding. The earlier run ended at about the same point. Nothing logged names the cause, so `MUD_HANG_STACKS` (10 s, on) writes every thread's stack to the play log when presents stop.
+
+### The seventh run: a lost translation job (2026-12-08)
+
+The hang watch caught the freeze. Submit thread 0 waited in `Made::take` for a submission's command lists; the present thread waited behind it; and translation worker 1 of 6 was gone. The job it ran never handed over its results, so the submission waited forever and the title blocked on the present. No panic, exception or dump names why the worker ended.
+
+- A translation job now runs under `catch_unwind`; a panic is logged and the worker carries on.
+- Results a job never gave are handed over as failures when the job ends, however it ends, so no submission waits on them.
+- A worker that ends logs it ("a translation worker ended"), with whether it was panicking.
+- `Made::take` gives up after 10 s ("its lists did not come"), so a lost job costs that submission's work, not the process.
+
+Loading speed is still open: in this run the steps before sending took up to 250 ms a frame at 3.5 fps, and textures were only 11 ms of it.

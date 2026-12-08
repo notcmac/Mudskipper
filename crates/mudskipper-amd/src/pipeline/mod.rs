@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 use crate::object::{self, E_INVALIDARG, HRESULT, Iid, Object, PIPELINE, Table, This, guid};
 
 #[cfg(windows)]
+pub(crate) mod book;
+#[cfg(windows)]
 pub(crate) mod host;
 #[cfg(windows)]
 pub(crate) mod shaders;
@@ -120,8 +122,39 @@ pub(crate) struct Pending {
     /// Each used stage's container.
     pub(crate) shaders: Vec<Arc<Shader>>,
     pub(crate) kind: Kind,
+    /// Its key in the drawn book: its shaders and graphics state.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) key: [u8; 16],
+    /// A draw or dispatch used it (noted in the book once).
+    #[cfg(windows)]
+    drawn: std::sync::atomic::AtomicBool,
     #[cfg(windows)]
     host: std::sync::OnceLock<Option<Arc<host::HostPipeline>>>,
+}
+
+/// The key of a title pipeline made of `shaders` and `kind`.
+fn key(shaders: &[Arc<Shader>], kind: &Kind) -> [u8; 16] {
+    let mut h = blake3::Hasher::new();
+    let mut part = |bytes: &[u8]| {
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    };
+    part(match kind {
+        Kind::Compute => b"compute",
+        Kind::Graphics(None) => b"plain graphics",
+        Kind::Graphics(Some(_)) => b"graphics",
+    });
+    for s in shaders {
+        part(s.stage.as_bytes());
+        part(s.hash.as_bytes());
+    }
+    #[cfg(windows)]
+    if let Kind::Graphics(Some(g)) = kind {
+        part(g.key_text().as_bytes());
+    }
+    let mut key = [0; 16];
+    key.copy_from_slice(&h.finalize().as_bytes()[..16]);
+    key
 }
 
 #[repr(C)]
@@ -171,8 +204,11 @@ fn hand_out(root: This, shaders: Vec<Arc<Shader>>, kind: Kind, iid: *const Iid, 
     tracing::trace!(?shaders, "pipeline state");
     MADE.fetch_add(1, Relaxed);
     let pending = Arc::new(Pending {
+        key: key(&shaders, &kind),
         shaders,
         kind,
+        #[cfg(windows)]
+        drawn: std::sync::atomic::AtomicBool::new(false),
         #[cfg(windows)]
         host: std::sync::OnceLock::new(),
     });

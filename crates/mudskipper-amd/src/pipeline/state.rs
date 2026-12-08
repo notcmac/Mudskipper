@@ -174,6 +174,35 @@ impl GraphicsState {
         }
     }
 
+    /// Everything the state holds, as text (input element names by value,
+    /// not by pointer): part of the keys pipelines are kept by on disk.
+    pub(crate) fn key_text(&self) -> String {
+        let inputs: Vec<String> = self
+            .inputs
+            .iter()
+            .zip(&self.names)
+            .map(|(e, name)| {
+                format!(
+                    "{name:?} {} {} {} {} {} {}",
+                    e.SemanticIndex, e.Format.0, e.InputSlot, e.AlignedByteOffset, e.InputSlotClass.0, e.InstanceDataStepRate
+                )
+            })
+            .collect();
+        format!(
+            "{:?}|{}|{:?}|{:?}|{}|{inputs:?}|{}|{}|{:?}|{}|{:?}",
+            self.blend,
+            self.sample_mask,
+            self.rasterizer,
+            self.depth,
+            self.depth_bounds,
+            self.strip_cut.0,
+            self.topology.0,
+            self.targets,
+            self.depth_format.0,
+            self.samples
+        )
+    }
+
     /// The vertex buffer slots the input layout reads, one bit each.
     pub(crate) fn slots(&self) -> u32 {
         self.inputs.iter().fold(0, |m, e| m | 1 << e.InputSlot.min(31))

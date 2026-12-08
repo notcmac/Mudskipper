@@ -17,7 +17,7 @@
 //! the list ran only the words the card changed go back to title memory.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use mudskipper_shader::RootType;
@@ -34,7 +34,7 @@ use crate::descriptor::host::{HostHeap, Needs};
 use crate::list::{Cmd, Tape};
 use crate::object::This;
 use crate::pipeline::host::HostPipeline;
-use crate::record::{Out, State, transition_on};
+use crate::record::{Out, State, transition, transition_on};
 use crate::resource::host::HostSide;
 use crate::watch::faults::{self, Fault};
 
@@ -70,6 +70,8 @@ pub(crate) struct Rec<'a> {
     filled: HashSet<usize>,
     /// Textures the list holds (every one its slots show).
     held: HashSet<usize>,
+    /// View textures given their targets' texels since the last barrier.
+    aliased: HashSet<usize>,
     seen: HashSet<(usize, u64, u64, bool)>,
     uploads: HashSet<(usize, u32)>,
     /// Heaps whose every buffer view was made ready (computed indices).
@@ -98,6 +100,7 @@ impl<'a> Rec<'a> {
             blocks: Vec::new(),
             filled: HashSet::new(),
             held: HashSet::new(),
+            aliased: HashSet::new(),
             seen: HashSet::new(),
             uploads: HashSet::new(),
             heap_wide: HashSet::new(),
@@ -146,6 +149,53 @@ impl<'a> Rec<'a> {
                 self.blocks.push((copy, at, len, block));
             }
         }
+        for (target, view) in needs.aliases {
+            // Once between the title's barriers: targets change only across
+            // them.
+            if self.aliased.insert(Arc::as_ptr(&view) as usize) {
+                self.alias_copy(&target, &view);
+            }
+        }
+    }
+
+    /// The texels of `target` copied into `view`, a texture of another
+    /// format with the same element size, through a buffer: the card copies
+    /// textures only within a format family.
+    fn alias_copy(&mut self, target: &Arc<HostSide>, view: &Arc<HostSide>) {
+        let Some(host) = crate::host::host() else { return };
+        // SAFETY: plain queries of live resources.
+        let (td, vd) = unsafe { (target.resource.GetDesc(), view.resource.GetDesc()) };
+        let subs = target.mips.min(view.mips) * target.slices.min(view.slices);
+        if subs == 0 || td.Width != vd.Width || td.Height != vd.Height {
+            return;
+        }
+        let mut feet = vec![D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(); (target.mips * target.slices) as usize];
+        let mut total = 0u64;
+        // SAFETY: the output holds every subresource of the target.
+        unsafe { host.device.GetCopyableFootprints(&td, 0, target.mips * target.slices, 0, Some(feet.as_mut_ptr()), None, None, Some(&mut total)) };
+        let Some(scratch) = Scratch::take(total) else { return dropped() };
+        self.states(&[(target.clone(), D3D12_RESOURCE_STATE_COPY_SOURCE), (view.clone(), D3D12_RESOURCE_STATE_COPY_DEST)]);
+        let pairs: Vec<(u32, u32)> = (0..target.slices.min(view.slices))
+            .flat_map(|s| (0..target.mips.min(view.mips)).map(move |m| (m + s * target.mips, m + s * view.mips)))
+            .collect();
+        // SAFETY: an open list; the target, the view texture and the
+        // scratch buffer are held by the list.
+        unsafe {
+            for &(t, _) in &pairs {
+                let f = feet[t as usize];
+                let to = D3D12_TEXTURE_COPY_LOCATION { pResource: std::mem::transmute_copy(&scratch.0), Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: f } };
+                self.list.CopyTextureRegion(&to, 0, 0, 0, &location(&target.resource, t), None);
+            }
+            self.list.ResourceBarrier(&[transition(&scratch.0, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            for &(t, v) in &pairs {
+                let mut f = feet[t as usize];
+                f.Footprint.Format = vd.Format;
+                let from = D3D12_TEXTURE_COPY_LOCATION { pResource: std::mem::transmute_copy(&scratch.0), Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: f } };
+                self.list.CopyTextureRegion(&location(&view.resource, v), 0, 0, 0, &from, None);
+            }
+        }
+        ALIAS_COPIES.fetch_add(1, Relaxed);
+        self.out.keep.push(Box::new((target.clone(), view.clone(), scratch)));
     }
 
     // -------------------------------------------------------- states
@@ -196,6 +246,7 @@ impl<'a> Rec<'a> {
         unsafe { self.list.ResourceBarrier(&barriers) };
         // Targets bound were moved: bound again (and moved) at the next draw.
         self.targets = None;
+        self.aliased.clear();
     }
 
     // -------------------------------------------------------- binding
@@ -204,7 +255,7 @@ impl<'a> Rec<'a> {
     fn bind(&mut self, tape: &Tape, s: &State, compute: bool) -> Option<Arc<HostPipeline>> {
         let _ = tape;
         let title = crate::pipeline::pipeline(s.pipeline as This)?;
-        let p = title.pending.host()?.clone();
+        let p = title.pending.host_at_draw()?.clone();
         if p.compute != compute {
             once(&WRONG_KIND, &format!("work met a pipeline of the other kind ({}); such work is dropped", p.name));
             return None;
@@ -415,10 +466,12 @@ impl<'a> Rec<'a> {
             }
         }
         // Textures read rest; textures written through unordered views are
-        // moved for the work (and back at the title's next barrier).
+        // moved for the work (and back at the title's next barrier). A depth
+        // texture's unordered writes go to its colour twin.
         let wanted: Vec<_> = textures
             .into_iter()
             .map(|(side, unordered)| {
+                let side = self.twin_use(&side, unordered);
                 let want = if unordered { D3D12_RESOURCE_STATE_UNORDERED_ACCESS } else { side.rest };
                 (side, want)
             })
@@ -431,6 +484,38 @@ impl<'a> Rec<'a> {
             self.states(&wanted);
         }
         Some(p)
+    }
+
+    /// The side work uses of `side` (its twin for unordered writes to a
+    /// depth texture), the newer side's picture copied into it first.
+    fn twin_use(&mut self, side: &Arc<HostSide>, unordered: bool) -> Arc<HostSide> {
+        use crate::resource::host::{DEPTH_NEWER, SAME, TWIN_NEWER};
+        let Some(twin) = side.twin.clone() else { return side.clone() };
+        let newer = side.newer.load(Relaxed);
+        let (from, to, need) = if unordered { (side, &twin, newer == DEPTH_NEWER) } else { (&twin, side, newer == TWIN_NEWER) };
+        if need {
+            if self.kind == D3D12_COMMAND_LIST_TYPE_DIRECT.0 as u32 {
+                let (from, to) = (from.clone(), to.clone());
+                self.states(&[(to.clone(), D3D12_RESOURCE_STATE_COPY_DEST), (from.clone(), D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                // SAFETY: an open list; both held.
+                unsafe { self.list.CopyResource(&to.resource, &from.resource) };
+                self.out.keep.push(Box::new((to, from)));
+                TWIN_COPIES.fetch_add(1, Relaxed);
+            } else {
+                // Depth states are the direct queue's: the other side's
+                // picture is not brought over here (counted).
+                TWIN_MISSED.fetch_add(1, Relaxed);
+            }
+        }
+        if unordered {
+            side.newer.store(TWIN_NEWER, Relaxed);
+            twin
+        } else {
+            if need {
+                side.newer.store(SAME, Relaxed);
+            }
+            side.clone()
+        }
     }
 
     /// A root constant buffer at title `address`: the copy's own memory
@@ -468,6 +553,7 @@ impl<'a> Rec<'a> {
             let words = &records[k * rtv_step..(k + 1) * rtv_step];
             let made = target_view(words, false, k as u32);
             if let Some((side, _)) = &made.1 {
+                side.card_written.store(true, Relaxed);
                 wanted.push((side.clone(), D3D12_RESOURCE_STATE_RENDER_TARGET));
             }
             rtvs.push(made.0);
@@ -477,8 +563,12 @@ impl<'a> Rec<'a> {
             let words = &records[k * rtv_step..(k + 1) * rtv_step];
             let made = target_view(words, true, 0);
             if let Some((side, read_only)) = &made.1 {
+                let side = self.twin_use(side, false);
                 let state = if *read_only { side.rest } else { D3D12_RESOURCE_STATE_DEPTH_WRITE };
-                wanted.push((side.clone(), state));
+                if !*read_only && side.twin.is_some() {
+                    side.newer.store(crate::resource::host::DEPTH_NEWER, Relaxed);
+                }
+                wanted.push((side, state));
             }
             made.0
         });
@@ -715,6 +805,9 @@ impl<'a> Rec<'a> {
     pub(crate) fn clear_depth(&mut self, words: &[u32], flags: u32, depth: f32, stencil: u8, rects: &[u32]) {
         let (handle, side) = target_view(words, true, 1);
         let Some((side, _)) = side else { return };
+        if side.twin.is_some() {
+            side.newer.store(crate::resource::host::DEPTH_NEWER, Relaxed);
+        }
         self.states(&[(side.clone(), D3D12_RESOURCE_STATE_DEPTH_WRITE)]);
         let rects = rects_of(rects);
         // SAFETY: as above.
@@ -1231,7 +1324,7 @@ fn target_view(words: &[u32], depth: bool, k: u32) -> (D3D12_CPU_DESCRIPTOR_HAND
                 d.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
             }
             let format = match &side {
-                Some(s) => target_view_format(s.format, desc[0], described),
+                Some(s) => target_view_format(s.format, desc[0], described, s.default_view_format()),
                 None => crate::resource::target_format(crate::resource::pc_format(desc[0])),
             };
             d.Format = DXGI_FORMAT(format as i32);
@@ -1263,11 +1356,15 @@ fn depth_format(copy: u32, view: u32, described: bool) -> u32 {
 }
 
 /// The format a target view of a host copy in `copy` writes it with.
-fn target_view_format(copy: u32, view: u32, described: bool) -> u32 {
+fn target_view_format(copy: u32, view: u32, described: bool, title: u32) -> u32 {
     let view = crate::resource::target_format(crate::resource::pc_format(view));
     let copy_typeless = crate::resource::family(copy) == copy;
     if described && view != 0 && copy_typeless && crate::resource::family(view) == copy {
         return view;
+    }
+    if copy_typeless && title != 0 {
+        // No format of its own: the title's texture format.
+        return title;
     }
     if copy_typeless {
         // A typeless copy with no typed view: its sRGB-free reading.
@@ -1406,6 +1503,53 @@ fn host_signature(kind: u32, stride: u32) -> Option<&'static ID3D12CommandSignat
     Some(sig)
 }
 
+static TWIN_COPIES: AtomicU64 = AtomicU64::new(0);
+static ALIAS_COPIES: AtomicU64 = AtomicU64::new(0);
+
+/// Copies of targets into views of another format, for the log.
+pub(crate) fn alias_copies() -> u64 {
+    ALIAS_COPIES.load(Relaxed)
+}
+
+/// A card buffer for copies through memory, back to its pool once the
+/// list that used it ran.
+struct Scratch(ID3D12Resource, u64);
+// SAFETY: D3D12 resources are free-threaded.
+unsafe impl Send for Scratch {}
+
+static SCRATCH: Mutex<Vec<(u64, ID3D12Resource)>> = Mutex::new(Vec::new());
+
+impl Scratch {
+    fn take(bytes: u64) -> Option<Scratch> {
+        let bytes = bytes.max(65536).next_power_of_two();
+        let pooled = {
+            let mut pool = SCRATCH.lock().unwrap_or_else(PoisonError::into_inner);
+            pool.iter().position(|(b, _)| *b == bytes).map(|i| pool.swap_remove(i).1)
+        };
+        let r = match pooled {
+            Some(r) => r,
+            None => buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON)?,
+        };
+        Some(Scratch(r, bytes))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let mut pool = SCRATCH.lock().unwrap_or_else(PoisonError::into_inner);
+        if pool.len() < 16 {
+            pool.push((self.1, self.0.clone()));
+        }
+    }
+}
+static TWIN_MISSED: AtomicU64 = AtomicU64::new(0);
+
+/// Copies between depth textures and their twins, and those a compute or
+/// copy list could not make, for the log.
+pub(crate) fn twin_counts() -> (u64, u64) {
+    (TWIN_COPIES.load(Relaxed), TWIN_MISSED.load(Relaxed))
+}
+
 /// Copies and resolves bring title textures up to date first
 /// (`MUD_COPY_UPLOADS`, on; `=0` off): a source the title filled but no
 /// draw showed yet, and a destination's first card write, read the
@@ -1434,11 +1578,15 @@ mod tests {
     #[test]
     fn target_views_of_typeless_copies_are_typed() {
         // An sRGB view of a typeless (unordered) copy keeps sRGB.
-        assert_eq!(target_view_format(27, 29, true), 29);
+        assert_eq!(target_view_format(27, 29, true, 0), 29);
+        // A linear view of a typeless copy of an sRGB target: linear.
+        assert_eq!(target_view_format(27, 28, true, 29), 28);
+        // No description: the title's own format.
+        assert_eq!(target_view_format(27, 0, false, 29), 29);
         // No description: linear.
-        assert_eq!(target_view_format(27, 0, false), 28);
+        assert_eq!(target_view_format(27, 0, false, 0), 28);
         // A typed copy keeps its format.
-        assert_eq!(target_view_format(28, 29, true), 28);
+        assert_eq!(target_view_format(28, 29, true, 0), 28);
     }
 }
 

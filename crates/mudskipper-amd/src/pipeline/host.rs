@@ -5,9 +5,10 @@
 //! strides table at `t255, space1`, immediate samplers as static samplers,
 //! and every table read straight from the directly indexed heaps.
 //!
-//! Made once per title pipeline: early, in the background, when the title
-//! creates it, or at its first draw if that comes first (whoever comes
-//! first makes it; the other waits for it).
+//! Made once per title pipeline: early, by the workers, when the title
+//! creates one that earlier runs drew with (`book`), or at its first draw
+//! if that comes first (whoever comes first makes it; the other waits for
+//! it). Compiled forms are kept on disk and used again (`book::create`).
 
 use std::sync::{Arc, OnceLock};
 
@@ -128,6 +129,24 @@ impl Pending {
             })
             .as_ref()
     }
+
+    /// The host pipeline for a draw or dispatch: the first use goes into
+    /// the drawn book, and a wait for one not yet made is counted.
+    pub(crate) fn host_at_draw(&self) -> Option<&Arc<HostPipeline>> {
+        let p = match self.host.get() {
+            Some(made) => made.as_ref(),
+            None => {
+                let began = std::time::Instant::now();
+                let p = self.host();
+                super::book::waited(began.elapsed());
+                p
+            }
+        };
+        if p.is_some() && !self.drawn.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            super::book::note_drawn(&self.key);
+        }
+        p
+    }
 }
 
 /// Pipelines waiting to be made in the background.
@@ -135,21 +154,24 @@ static EARLY: std::sync::Mutex<Vec<std::sync::Weak<Pending>>> = std::sync::Mutex
 static EARLY_READY: std::sync::Condvar = std::sync::Condvar::new();
 
 /// Whether pipelines are made ahead, at creation (`MUD_PIPELINES_EARLY`, on;
-/// `=0`: at first draw only).
+/// `=0`: at first draw only): those in the drawn book (every one with
+/// `MUD_EARLY_ALL=1`).
 fn early_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("MUD_PIPELINES_EARLY").is_none_or(|v| v != "0"))
 }
 
-/// Queues `p` to be made ahead by the background makers (two threads, below
-/// normal priority: the title's own threads come first).
+/// Queues `p` to be made ahead by the workers (`book::workers`, below
+/// normal priority: the title's own threads come first) if earlier runs
+/// drew with it.
 pub(crate) fn early(p: &Arc<Pending>) {
-    if !early_on() || crate::host::host().is_none() {
+    if !early_on() || crate::host::host().is_none() || !super::book::wanted_early(&p.key) {
         return;
     }
+    super::book::queued();
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        for n in 0..2 {
+        for n in 0..super::book::workers() {
             let _ = std::thread::Builder::new().name(format!("mudskipper-amd pipelines {n}")).spawn(early_loop);
         }
     });
@@ -173,6 +195,7 @@ fn early_loop() {
         if let Some(p) = next.and_then(|w| w.upgrade()) {
             let _ = p.host();
         }
+        super::book::early_made();
     }
 }
 
@@ -300,8 +323,17 @@ fn make(shaders: &[Arc<Shader>], kind: &Kind) -> Result<HostPipeline, String> {
         .flat_map(|t| t.host.user_data.iter())
         .find(|u| u.root == RootType::Other(USER_MESH_SPLIT))
         .map_or(1, |u| u.dword.max(1));
-    let root = root_signature(device, &params, &samplers, compute).map_err(|e| format!("root signature refused: {e}"))?;
+    let (root, root_bytes) = root_signature(device, &params, &samplers, compute).map_err(|e| format!("root signature refused: {e}"))?;
     drop(ranges);
+    // A host pipeline's file name: everything its description holds.
+    let file_name = |parts: &[&[u8]]| {
+        let mut h = blake3::Hasher::new();
+        for part in std::iter::once(&root_bytes[..]).chain(parts.iter().copied()) {
+            h.update(&(part.len() as u64).to_le_bytes());
+            h.update(part);
+        }
+        h.finalize().to_hex()[..32].to_owned()
+    };
     let code = |t: &Translated| D3D12_SHADER_BYTECODE { pShaderBytecode: t.host.dxil.as_ptr().cast(), BytecodeLength: t.host.dxil.len() };
     let of = |v: D3D12_SHADER_VISIBILITY| stages.iter().position(|(_, s)| *s == v).map(|k| &*translated[k]);
     let pipeline = |pso, slots, rect_stage, rectangles| HostPipeline {
@@ -318,14 +350,18 @@ fn make(shaders: &[Arc<Shader>], kind: &Kind) -> Result<HostPipeline, String> {
         name: name.clone(),
     };
     let mut made = if compute {
-        let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-            // SAFETY: a borrowed pointer the description never releases.
-            pRootSignature: unsafe { std::mem::transmute_copy(&root) },
-            CS: code(&translated[0]),
-            ..Default::default()
-        };
-        // SAFETY: the description points at live code.
-        let pso = unsafe { device.CreateComputePipelineState(&desc) }.map_err(|e| format!("the driver refuses it: {e}"))?;
+        let pso = super::book::create(&file_name(&[b"compute", &translated[0].host.dxil]), |cached| {
+            let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                // SAFETY: a borrowed pointer the description never releases.
+                pRootSignature: unsafe { std::mem::transmute_copy(&root) },
+                CS: code(&translated[0]),
+                CachedPSO: cached,
+                ..Default::default()
+            };
+            // SAFETY: the description points at live code (and cached bytes).
+            unsafe { device.CreateComputePipelineState(&desc) }
+        })
+        .map_err(|e| format!("the driver refuses it: {e}"))?;
         pipeline(pso, 0, false, false)
     } else {
         let Kind::Graphics(Some(g)) = kind else {
@@ -336,9 +372,12 @@ fn make(shaders: &[Arc<Shader>], kind: &Kind) -> Result<HostPipeline, String> {
             tracing::warn!(%name, "the host has no depth bounds test: this pipeline's draws pass at every depth");
         }
         let ps = of(D3D12_SHADER_VISIBILITY_PIXEL).map(code).unwrap_or_default();
-        if let Some(ms) = mesh {
-            let _ = ms;
-            let pso = mesh_pipeline(device, &root, code(&translated[0]), ps, g, depth_bounds).map_err(|e| format!("the driver refuses its mesh pipeline: {e}"))?;
+        let ps_dxil = of(D3D12_SHADER_VISIBILITY_PIXEL).map_or(&[][..], |t| &t.host.dxil[..]);
+        let state = g.key_text();
+        if mesh.is_some() {
+            let name = file_name(&[b"mesh", &translated[0].host.dxil, ps_dxil, state.as_bytes(), &[u8::from(depth_bounds)]]);
+            let pso = super::book::create(&name, |cached| mesh_pipeline(device, &root, code(&translated[0]), ps, g, depth_bounds, cached))
+                .map_err(|e| format!("the driver refuses its mesh pipeline: {e}"))?;
             pipeline(pso, 0, false, false)
         } else {
             let title_gs = of(D3D12_SHADER_VISIBILITY_GEOMETRY);
@@ -376,20 +415,33 @@ fn make(shaders: &[Arc<Shader>], kind: &Kind) -> Result<HostPipeline, String> {
                 SampleDesc: g.samples,
                 ..Default::default()
             };
-            let create = |desc: &D3D12_GRAPHICS_PIPELINE_STATE_DESC| {
-                if depth_bounds {
-                    graphics_depth_bounds(device, &root, desc, g.depth1())
-                } else {
-                    // SAFETY: the description points at live code and state.
-                    unsafe { device.CreateGraphicsPipelineState(desc) }
-                }
+            let vs_dxil = &translated[0].host.dxil[..];
+            let create = |desc: &D3D12_GRAPHICS_PIPELINE_STATE_DESC, gs: &[u8]| {
+                let name = file_name(&[b"graphics", vs_dxil, ps_dxil, gs, state.as_bytes(), &[u8::from(depth_bounds)]]);
+                super::book::create(&name, |cached| {
+                    // SAFETY: a bitwise copy; its root signature is a borrowed
+                    // pointer neither copy releases.
+                    let mut desc: D3D12_GRAPHICS_PIPELINE_STATE_DESC = unsafe { std::mem::transmute_copy(desc) };
+                    desc.CachedPSO = cached;
+                    if depth_bounds {
+                        graphics_depth_bounds(device, &root, &desc, g.depth1())
+                    } else {
+                        // SAFETY: the description points at live code and state.
+                        unsafe { device.CreateGraphicsPipelineState(&desc) }
+                    }
+                })
             };
-            let mut pso = create(&desc);
+            let gs_dxil: &[u8] = match (title_gs, rect_gs.as_ref()) {
+                (Some(t), _) => &t.host.dxil,
+                (None, Some(gs)) => gs,
+                (None, None) => &[],
+            };
+            let mut pso = create(&desc, gs_dxil);
             if pso.is_err() && rect_gs.is_some() {
                 tracing::warn!(%name, "host pipeline refused with the rectangle geometry stage; made without");
                 desc.GS = D3D12_SHADER_BYTECODE::default();
                 rect_gs = None;
-                pso = create(&desc);
+                pso = create(&desc, &[]);
             }
             let pso = pso.map_err(|e| format!("the driver refuses it: {e}"))?;
             pipeline(pso, g.slots(), rect_gs.is_some(), rectangles)
@@ -443,6 +495,7 @@ fn graphics_depth_bounds(
         targets: Sub<D3D12_RT_FORMAT_ARRAY>,
         dsv: Sub<DXGI_FORMAT>,
         samples: Sub<DXGI_SAMPLE_DESC>,
+        cached: Sub<D3D12_CACHED_PIPELINE_STATE>,
     }
     let mut stream = Stream {
         root: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, root.as_raw()),
@@ -459,6 +512,7 @@ fn graphics_depth_bounds(
         targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, D3D12_RT_FORMAT_ARRAY { RTFormats: d.RTVFormats, NumRenderTargets: d.NumRenderTargets }),
         dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, d.DSVFormat),
         samples: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, d.SampleDesc),
+        cached: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO, d.CachedPSO),
     };
     stream_pipeline(device, &mut stream)
 }
@@ -472,6 +526,7 @@ fn mesh_pipeline(
     ps: D3D12_SHADER_BYTECODE,
     g: &GraphicsState,
     depth_bounds: bool,
+    cached: D3D12_CACHED_PIPELINE_STATE,
 ) -> windows::core::Result<ID3D12PipelineState> {
     #[repr(C)]
     struct Stream {
@@ -486,6 +541,7 @@ fn mesh_pipeline(
         dsv: Sub<DXGI_FORMAT>,
         samples: Sub<DXGI_SAMPLE_DESC>,
         topology: Sub<D3D12_PRIMITIVE_TOPOLOGY_TYPE>,
+        cached: Sub<D3D12_CACHED_PIPELINE_STATE>,
     }
     let mut depth = g.depth1();
     depth.DepthBoundsTestEnable = depth_bounds.into();
@@ -501,6 +557,7 @@ fn mesh_pipeline(
         dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),
         samples: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, g.samples),
         topology: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE),
+        cached: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO, cached),
     };
     stream_pipeline(device, &mut stream)
 }
@@ -513,7 +570,7 @@ fn root_signature(
     params: &[D3D12_ROOT_PARAMETER1],
     samplers: &[D3D12_STATIC_SAMPLER_DESC],
     compute: bool,
-) -> windows::core::Result<ID3D12RootSignature> {
+) -> windows::core::Result<(ID3D12RootSignature, Vec<u8>)> {
     let input = if compute { D3D12_ROOT_SIGNATURE_FLAG_NONE } else { D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT };
     let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
         Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
@@ -539,6 +596,60 @@ fn root_signature(
         }
         let blob = blob.ok_or_else(windows::core::Error::empty)?;
         let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
-        device.CreateRootSignature(0, bytes)
+        Ok((device.CreateRootSignature(0, bytes)?, bytes.to_vec()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs on this PC's card: a pipeline's compiled form, kept in a file
+    /// as `book` writes it, reads back and the driver makes the pipeline
+    /// from it.
+    #[test]
+    fn a_kept_pipeline_is_made_again_from_its_file() {
+        if crate::host::start().is_err() {
+            eprintln!("no card: skipped");
+            return;
+        }
+        let device = &crate::host::host().expect("a host").device;
+        let ps = mudskipper_shader::emit::host::stub_ps();
+        let vs = mudskipper_shader::emit::host::stub_vs(&ps).expect("a vertex stub");
+        let (root, _) = root_signature(device, &[], &[], false).expect("a root signature");
+        let make = |cached: D3D12_CACHED_PIPELINE_STATE| {
+            let mut targets = [DXGI_FORMAT_UNKNOWN; 8];
+            targets[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+            let state = GraphicsState::default();
+            let desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+                // SAFETY: a borrowed pointer the description never releases.
+                pRootSignature: unsafe { std::mem::transmute_copy(&root) },
+                VS: D3D12_SHADER_BYTECODE { pShaderBytecode: vs.dxil.as_ptr().cast(), BytecodeLength: vs.dxil.len() },
+                PS: D3D12_SHADER_BYTECODE { pShaderBytecode: ps.dxil.as_ptr().cast(), BytecodeLength: ps.dxil.len() },
+                BlendState: state.blend,
+                SampleMask: u32::MAX,
+                RasterizerState: state.rasterizer,
+                DepthStencilState: D3D12_DEPTH_STENCIL_DESC::default(),
+                PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+                NumRenderTargets: 1,
+                RTVFormats: targets,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                CachedPSO: cached,
+                ..Default::default()
+            };
+            // SAFETY: the description points at live code (and bytes).
+            unsafe { device.CreateGraphicsPipelineState::<ID3D12PipelineState>(&desc) }
+        };
+        let first = make(D3D12_CACHED_PIPELINE_STATE::default()).expect("a pipeline");
+        // SAFETY: a live pipeline; the bytes are copied while the blob lives.
+        let bytes = unsafe {
+            let blob = first.GetCachedBlob().expect("a compiled form");
+            std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()).to_vec()
+        };
+        let card = super::super::book::card();
+        let file = super::super::book::encode(card, &bytes);
+        let kept = super::super::book::decode(card, &file).expect("the file reads back");
+        make(D3D12_CACHED_PIPELINE_STATE { pCachedBlob: kept.as_ptr().cast(), CachedBlobSizeInBytes: kept.len() })
+            .expect("the driver makes it from the kept bytes");
     }
 }

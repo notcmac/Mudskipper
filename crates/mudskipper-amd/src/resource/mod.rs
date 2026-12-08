@@ -10,6 +10,8 @@
 #![allow(clippy::too_many_arguments)]
 
 pub(crate) mod blocks;
+#[cfg(windows)]
+pub(crate) mod staging;
 pub(crate) mod host;
 pub(crate) mod layout;
 

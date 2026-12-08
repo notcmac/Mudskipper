@@ -383,6 +383,54 @@ pub(crate) fn find(at: u64) -> Option<Arc<Copy>> {
     window(at)
 }
 
+/// The host copy holding the `len` bytes from `at`: as [`find`]; where that
+/// is a window the range runs past, a window from the same start long
+/// enough for it (up to [`SPAN_MAX`]), which takes the shorter one's place.
+/// A title buffer's copy is its whole buffer: a range past it is the
+/// caller's to refuse.
+pub(crate) fn find_span(at: u64, len: u64) -> Option<Arc<Copy>> {
+    let c = find(at)?;
+    let end = at.checked_add(len)?;
+    if end <= c.start + c.len || crate::resource::at(at).is_some_and(|(r, _)| crate::resource::Resource::of(r).desc.dimension == 1) {
+        return Some(c);
+    }
+    let start = at & !(WINDOW - 1);
+    let need = (end - start).next_multiple_of(WINDOW);
+    if need > SPAN_MAX {
+        return Some(c);
+    }
+    if let Some(w) = WINDOWS.read().unwrap_or_else(PoisonError::into_inner).get(&start)
+        && w.len >= need
+    {
+        return Some(w.clone());
+    }
+    let made = match Copy::new(start, need, false) {
+        Ok(c) => Arc::new(c),
+        Err(why) => {
+            tracing::error!(%why, "title memory has no host copy");
+            return Some(c);
+        }
+    };
+    LONGER.fetch_add(1, Relaxed);
+    let mut windows = WINDOWS.write().unwrap_or_else(PoisonError::into_inner);
+    match windows.get(&start) {
+        Some(w) if w.len >= need => Some(w.clone()),
+        _ => {
+            windows.insert(start, made.clone());
+            Some(made)
+        }
+    }
+}
+
+/// The longest window [`find_span`] makes.
+const SPAN_MAX: u64 = 256 << 20;
+static LONGER: AtomicU64 = AtomicU64::new(0);
+
+/// Windows made longer for a view that ran past one.
+pub(crate) fn longer_windows() -> u64 {
+    LONGER.load(Relaxed)
+}
+
 fn buffer(key: usize, start: u64, len: u64) -> Option<Arc<Copy>> {
     if let Some(c) = BUFFERS.read().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|m| m.get(&key)) {
         return Some(c.clone());
@@ -551,6 +599,32 @@ mod tests {
             assert_eq!(carded.mapped.cast::<u32>().read(), 0x1234_5678);
         }
         // SAFETY: ours.
+        unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
+    }
+
+    /// Runs on this PC's card (the new engine's first run, 2026-12-08): a
+    /// range that starts near a window's end gets a copy that holds all of
+    /// it, so its view never runs past the copy.
+    #[test]
+    fn a_range_past_a_windows_end_gets_a_longer_window() {
+        if crate::host::start().is_err() {
+            eprintln!("no card: skipped");
+            return;
+        }
+        let len = 3 * WINDOW;
+        // SAFETY: fresh memory standing in for title memory.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), len as usize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as u64;
+        assert_ne!(base, 0);
+        let window_start = base.next_multiple_of(WINDOW);
+        let at = window_start + WINDOW - 0x10000;
+        let short = find(at).expect("a window");
+        assert_eq!(short.start + short.len, window_start + WINDOW);
+        let long = find_span(at, 0x4b000).expect("a longer window");
+        assert!(long.start <= at && at + 0x4b000 <= long.start + long.len, "{:#x}+{:#x}", long.start, long.len);
+        // The longer one is the window from then on.
+        assert!(Arc::ptr_eq(&find(at).expect("a window"), &long));
+        drop((short, long));
+        // SAFETY: our own allocation.
         unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
     }
 }

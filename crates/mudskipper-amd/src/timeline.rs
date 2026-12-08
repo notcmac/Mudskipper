@@ -74,11 +74,16 @@ pub(crate) struct Prelude {
     pub(crate) keep: Vec<Box<dyn Any + Send>>,
     /// The queue's list type: lists sent first are of it.
     pub(crate) kind: u32,
+    /// One open list the steps' zero fills share, sent before the rest.
+    pub(crate) zeros: Option<crate::translate::Recorder>,
 }
 /// A step after it ran ([`Built::after`]).
 pub(crate) type After = Box<dyn FnOnce() + Send>;
 // SAFETY: D3D12 command lists may be submitted from any thread once closed.
 unsafe impl Send for Built {}
+
+/// How long the submit thread waits for a submission's lists.
+const MADE_PATIENCE: Duration = Duration::from_secs(10);
 
 /// A worker's result, waited for by the submit thread.
 #[derive(Default)]
@@ -94,13 +99,21 @@ impl Made {
         self.ready.notify_all();
     }
 
+    /// Waits for the result; past [`MADE_PATIENCE`] the work is given up
+    /// (dropped, counted) rather than holding the queue, and every present
+    /// after it, for ever.
     fn take(&self) -> Result<Built, String> {
+        let began = Instant::now();
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if let Some(built) = slot.take() {
                 return built;
             }
-            slot = self.ready.wait(slot).unwrap_or_else(PoisonError::into_inner);
+            let waited = began.elapsed();
+            if waited >= MADE_PATIENCE {
+                return Err(format!("its lists did not come in {} s", waited.as_secs()));
+            }
+            slot = self.ready.wait_timeout(slot, MADE_PATIENCE - waited).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 }
@@ -165,6 +178,9 @@ pub(crate) enum Entry {
     /// Processor work at this place, once everything before it was made
     /// (page mapping copies).
     Cpu(Box<dyn FnOnce() + Send>),
+    /// Things the title let go: kept until the card ran everything on the
+    /// line before them ([`keep_after_all`]).
+    Keep(Vec<Box<dyn Any + Send>>),
 }
 
 enum Publish {
@@ -195,6 +211,8 @@ pub(crate) struct Timeline {
     landed: Condvar,
     /// The landing thread is publishing points it took off `landing`.
     publishing: std::sync::atomic::AtomicBool,
+    /// Timestamps around submissions (graphics and compute queues).
+    stamps: Option<Arc<crate::watch::parts::Stamps>>,
 }
 // SAFETY: D3D12 queues and fences are free-threaded.
 unsafe impl Send for Timeline {}
@@ -205,6 +223,27 @@ static TIMELINES: RwLock<Vec<Arc<Timeline>>> = RwLock::new(Vec::new());
 
 fn timeline(id: u32) -> Option<Arc<Timeline>> {
     TIMELINES.read().unwrap_or_else(PoisonError::into_inner).get(id as usize).cloned()
+}
+
+/// Keeps `held` until every queue's card ran all the work on its line now
+/// (`MUD_LINGER_BY_CARD`, on; `=0`: for a number of presents, as before):
+/// what the title let go lives exactly as long as work that may name it.
+/// Back if there is no queue yet, or the switch is off.
+pub(crate) fn keep_after_all(held: Box<dyn Any + Send + Sync>) -> Result<(), Box<dyn Any + Send + Sync>> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("MUD_LINGER_BY_CARD").is_none_or(|v| v != "0")) {
+        return Err(held);
+    }
+    let all = TIMELINES.read().unwrap_or_else(PoisonError::into_inner);
+    if all.is_empty() {
+        return Err(held);
+    }
+    // Each queue holds a share; the last share to go lets it go.
+    let shared: Arc<Box<dyn Any + Send + Sync>> = Arc::new(held);
+    for t in all.iter() {
+        t.push_keep(Box::new(shared.clone()));
+    }
+    Ok(())
 }
 
 /// Bumped at every present: held waits nothing announced then run.
@@ -242,6 +281,7 @@ impl Timeline {
         let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&desc)? };
         // SAFETY: as above.
         let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
+        let stamps = crate::watch::parts::Stamps::new(device, &queue).map(Arc::new);
         let mut all = TIMELINES.write().unwrap_or_else(PoisonError::into_inner);
         let id = u32::try_from(all.len()).unwrap_or(u32::MAX);
         let name: Vec<u16> = format!("mudskipper-amd queue {id}").encode_utf16().chain([0]).collect();
@@ -257,6 +297,7 @@ impl Timeline {
             landing: Mutex::default(),
             landed: Condvar::new(),
             publishing: std::sync::atomic::AtomicBool::new(false),
+            stamps,
         });
         all.push(t.clone());
         drop(all);
@@ -281,6 +322,18 @@ impl Timeline {
     /// timeline's own thread, after sending work of ours).
     pub(crate) fn keep(&self, keep: Box<dyn Any + Send>) {
         self.mark(vec![Publish::Keep(keep)]);
+    }
+
+    /// Puts `held` at the end of the line without waiting for room (the
+    /// submit thread lets things go too): joined to a keep already last.
+    fn push_keep(&self, held: Box<dyn Any + Send>) {
+        let mut line = self.line.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(Entry::Keep(last)) = line.entries.back_mut() {
+            last.push(held);
+        } else {
+            line.entries.push_back(Entry::Keep(vec![held]));
+        }
+        self.wake.notify_all();
     }
 
     /// Blocks until the card ran everything sent so far (the timeline's own
@@ -359,16 +412,42 @@ impl Timeline {
     fn run(&self, entry: Entry) {
         match entry {
             Entry::Run(parts) => {
+                // The budget's sweep, before each submission (as the old
+                // engine), not only at presents.
+                crate::resource::host::sweep();
                 for made in parts {
                     match made.take() {
                         Ok(built) => {
+                            use crate::watch::parts;
+                            let began = Instant::now();
                             // SAFETY: a plain query.
                             let kind = unsafe { self.queue.GetDesc() }.Type.0 as u32;
-                            let mut first = Prelude { lists: Vec::new(), keep: Vec::new(), kind };
+                            let mut first = Prelude { lists: Vec::new(), keep: Vec::new(), kind, zeros: None };
                             for step in built.before {
                                 step(&mut first);
                             }
-                            let lists: Vec<Option<ID3D12CommandList>> = first.lists.into_iter().chain(built.lists.iter().cloned()).map(Some).collect();
+                            crate::resource::host::close_zeros(&mut first);
+                            parts::add(parts::BEFORE, began.elapsed());
+                            // Stamped: before our uploads, before the
+                            // title's lists, after them.
+                            let stamps = self.stamps.as_ref().filter(|_| !built.lists.is_empty() || !first.lists.is_empty());
+                            let mut stamped = None;
+                            let mut lists: Vec<Option<ID3D12CommandList>> = Vec::with_capacity(first.lists.len() + built.lists.len() + 3);
+                            let stamp = |lists: &mut Vec<Option<ID3D12CommandList>>| {
+                                stamps.and_then(|s| {
+                                    let (slot, list) = s.stamp()?;
+                                    lists.push(Some(list));
+                                    Some(slot)
+                                })
+                            };
+                            let start = stamp(&mut lists);
+                            lists.extend(first.lists.into_iter().map(Some));
+                            let split = stamp(&mut lists);
+                            lists.extend(built.lists.iter().cloned().map(Some));
+                            let end = stamp(&mut lists);
+                            if let (Some(s), Some(a), Some(b), Some(c)) = (stamps, start, split, end) {
+                                stamped = Some((s.clone(), a, b, c));
+                            }
                             // SAFETY: closed lists made on this device.
                             unsafe { self.queue.ExecuteCommandLists(&lists) };
                             if !built.post.is_empty() {
@@ -377,8 +456,12 @@ impl Timeline {
                                 unsafe { self.queue.ExecuteCommandLists(&post) };
                             }
                             let mut marks: Vec<Publish> = built.after.into_iter().map(Publish::After).collect();
+                            if let Some((s, a, b, c)) = stamped {
+                                marks.push(Publish::After(Box::new(move || s.landed(a, b, c))));
+                            }
                             marks.push(Publish::Keep(Box::new((built.keep, first.keep))));
                             self.mark(marks);
+                            parts::add(parts::SUBMIT, began.elapsed());
                         }
                         Err(why) => {
                             faults::note(Fault::DrawDropped);
@@ -421,6 +504,7 @@ impl Timeline {
             }
             Entry::Host(job) => job(self),
             Entry::Cpu(job) => job(),
+            Entry::Keep(held) => self.keep(Box::new(held)),
         }
     }
 
