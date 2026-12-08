@@ -27,6 +27,9 @@ pub(crate) enum Face {
     #[default]
     Plain,
     Names,
+    /// Segoe UI, the body face of Mudskipper's menu and launcher (2026-12-08: the panels' labels
+    /// in Mudskipper's fonts, the user's word; `super::super::mud`).
+    Body,
 }
 
 impl Face {
@@ -35,6 +38,7 @@ impl Face {
         match self {
             Face::Plain => "Verdana",
             Face::Names => "Bahnschrift SemiBold Condensed",
+            Face::Body => "Segoe UI",
         }
     }
 }
@@ -51,13 +55,16 @@ impl Canvas {
             w,
             h,
             px: vec![0; (w * h * 4) as usize],
-            face: Face::Plain,
+            // Segoe UI, Mudskipper's menu's body face, for the small panel's labels too (was
+            // Verdana, larp's; 2026-12-08, the user: the F3 menu's font "too similar to larp").
+            face: Face::Body,
             k: 1.0,
         }
     }
 
-    /// `color` at `alpha` over what is there, at one pixel.
-    fn put(&mut self, x: i32, y: i32, [r, g, b]: [u8; 3], alpha: f32) {
+    /// `color` at `alpha` over what is there, at one pixel. (`pub(crate)` since 2026-12-08:
+    /// Mudskipper's panels draw their shapes with it, `super::super::mud`.)
+    pub(crate) fn put(&mut self, x: i32, y: i32, [r, g, b]: [u8; 3], alpha: f32) {
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 || alpha <= 0.0 {
             return;
         }
@@ -147,11 +154,66 @@ impl Canvas {
         }
         w as f32
     }
+
+    /// Mudskipper's panels' text (2026-12-08, `super::super::mud`): `text` in `face` (Bahnschrift
+    /// or Segoe UI, as Mudskipper's menu has them) of `size` pixels and `weight`, its cell's top at
+    /// `y`, over a soft shadow (no halo all round, as on larp's: these sit on a card); returns its
+    /// width.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write(
+        &mut self,
+        face: Face,
+        x: f32,
+        y: f32,
+        size: f32,
+        weight: i32,
+        color: [u8; 3],
+        alpha: f32,
+        text: &str,
+    ) -> f32 {
+        let Some(found) = drawn(face, size, weight, text) else {
+            return 0.0;
+        };
+        let (w, h, mask) = (found.0, found.1, &found.2);
+        // (Bahnschrift's letters sit higher in their cell: lowered to Segoe UI's middle.)
+        let lower = if narrow_here(face) { size * 0.08 } else { 0.0 };
+        let (x0, y0) = (x.round() as i32, (y + lower).round() as i32);
+        let off = (size / 16.0).round().max(1.0) as i32;
+        for (dx, dy, c, a) in [(off, off, [0u8, 0, 0], 0.45 * alpha), (0, 0, color, alpha)] {
+            for yy in 0..h {
+                for xx in 0..w {
+                    let m = mask[(yy * w + xx) as usize];
+                    if m > 0 {
+                        self.put(x0 + xx as i32 + dx, y0 + yy as i32 + dy, c, a * f32::from(m) / 255.0);
+                    }
+                }
+            }
+        }
+        w.saturating_sub(4) as f32
+    }
 }
 
-/// Whether this thread's GDI draws `face` in one of Bahnschrift's.
+/// `text` drawn in `face` at `size` and `weight` on this thread (kept): its picture's size and
+/// coverage (2026-12-08, for [`Canvas::write`] and [`measure`]).
+fn drawn(face: Face, size: f32, weight: i32, text: &str) -> Option<std::rc::Rc<(u32, u32, Vec<u8>)>> {
+    GDI.with(|g| {
+        let mut g = g.borrow_mut();
+        let g = g.get_or_insert_with(Gdi::new);
+        g.choose(face);
+        g.cached(size, weight, text)
+    })
+}
+
+/// How wide and how high `text` is drawn in `face` at `size` and `weight` (its cell's height):
+/// Mudskipper's panels lay their rows out with it before painting (2026-12-08).
+pub(crate) fn measure(face: Face, size: f32, weight: i32, text: &str) -> (f32, f32) {
+    drawn(face, size, weight, text).map_or((0.0, size * 1.3), |d| (d.0.saturating_sub(4) as f32, d.1 as f32))
+}
+
+/// Whether this thread's GDI draws `face` in one of Bahnschrift's. (Segoe UI, Mudskipper's body
+/// face, is not one: 2026-12-08.)
 fn narrow_here(face: Face) -> bool {
-    face != Face::Plain
+    face == Face::Names
         && GDI.with(|g| {
             g.borrow()
                 .as_ref()
@@ -364,8 +426,13 @@ impl Gdi {
         // SAFETY: our DC, its DIB's memory (bw x bh x 4 bytes), the string and its length.
         unsafe {
             GetTextExtentPoint32W(self.dc, wide.as_ptr(), wide.len() as i32, &mut sz);
-            let places =
-                (self.face == Face::Plain && tabular(weight, &wide)).then(|| self.places(&wide));
+            // (Mudskipper's faces lay every figure out digit by digit, 2026-12-08: a live number
+            // keeps its width whatever the face's own digits do.)
+            let places = (match self.face {
+                Face::Plain => tabular(weight, &wide),
+                Face::Body | Face::Names => tabular(600, &wide),
+            })
+            .then(|| self.places(&wide));
             if let Some((_, total)) = &places {
                 sz.cx = *total as i32;
             }

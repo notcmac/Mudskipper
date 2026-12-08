@@ -2112,34 +2112,52 @@ fn progress_panel(made: u64, of: u64, loading_cache: bool) -> crate::overlay::Pa
     let count_w = larp_core::i18n::display_width(&count) as u16;
     // (Tidied for the code checker, 2026-12-07: same behaviour.)
     let filled = (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |f| f as u16);
+    // Mudskipper's look (2026-12-08, the user: "the compling pipelines at
+    // the top of the screen on game launch looks to similar to larp, make it
+    // looks like mudskipper"): the name in rose on a title band, the count
+    // beside it, then what is done and a rose bar ([`MUD_BAR`]).
     Panel {
         columns: COLUMNS,
         rows: vec![
             Row {
-                band: Band::Plain,
+                band: Band::Title,
                 spans: vec![
-                    Span { column: 0, text: title.into(), tone: Tone::Text },
-                    Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Value },
+                    Span { column: 0, text: "MUDSKIPPER".into(), tone: Tone::Value },
+                    Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Heading },
                 ],
             },
-            Row { band: Band::Meter { parts: vec![(filled, [120, 170, 255])], mark: None, thick: 4 }, spans: Vec::new() },
+            Row { band: Band::Plain, spans: vec![Span { column: 0, text: title.into(), tone: Tone::Text }] },
+            Row { band: Band::Meter { parts: vec![(filled, MUD_BAR)], mark: None, thick: 4 }, spans: Vec::new() },
         ],
     }
     .fit(COLUMNS)
 }
+
+/// The compile bars' colour: Mudskipper's rose (its launcher's and HUD's),
+/// in place of larp's blue. 2026-12-08.
+const MUD_BAR: [u8; 3] = [255, 112, 166];
 
 /// The panel of the compile in play (`LARP_PLAY_COMPILE`): `line`
 /// ([`super::play_compile::text`]) as wide as it needs, and the bar under
 /// it. Added 2026-12-07, the master plan's S2.3, as Mudskipper's top line.
 fn play_panel(line: &str, made: u64, of: u64) -> crate::overlay::Panel {
     use crate::overlay::{Band, Panel, Row, Span, Tone};
-    let columns = (larp_core::i18n::display_width(line) as u16).max(40);
+    // (Room for the name before it, 2026-12-08.)
+    let columns = (larp_core::i18n::display_width(line) as u16 + 12).max(40);
     let filled = made.saturating_mul(u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |f| f.min(u64::from(u16::MAX)) as u16);
     Panel {
         columns,
+        // (Mudskipper's look, 2026-12-08: its name in rose before the line,
+        // and the rose bar, [`MUD_BAR`].)
         rows: vec![
-            Row { band: Band::Plain, spans: vec![Span { column: 0, text: line.to_owned(), tone: Tone::Text }] },
-            Row { band: Band::Meter { parts: vec![(filled, [120, 170, 255])], mark: None, thick: 4 }, spans: Vec::new() },
+            Row {
+                band: Band::Plain,
+                spans: vec![
+                    Span { column: 0, text: "MUDSKIPPER".into(), tone: Tone::Value },
+                    Span { column: 12, text: line.to_owned(), tone: Tone::Text },
+                ],
+            },
+            Row { band: Band::Meter { parts: vec![(filled, MUD_BAR)], mark: None, thick: 4 }, spans: Vec::new() },
         ],
     }
 }

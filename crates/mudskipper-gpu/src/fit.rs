@@ -193,24 +193,16 @@ pub(crate) fn retried<T>(make: impl Fn() -> windows::core::Result<T>) -> windows
     made
 }
 
-/// A card under this much memory is an 8 GB one (they report 7.8 to 8 GB).
-const EIGHT_GB_CARD: u64 = 9 << 30;
-/// The most of the card's memory a run on an 8 GB card counts on.
-const EIGHT_GB_BUDGET: u64 = 5 << 30;
-
 /// The budget of the card's own memory the system gave this process, for
-/// all that follows it (what is kept, made and let go on the card): as
-/// given, but at most 5 GB on an 8 GB card ([`EIGHT_GB_CARD`]), so that
-/// the driver's own (pipelines being made), the game's and the PC's other
-/// programs keep the rest. On an RTX 3070 the system's budget fell from
-/// 7,249 MB to 5,808 MB, the run used 97 % of it, pipelines ran out of
-/// memory in the driver and the card hung (2026-12-05). Reads the card only
-/// once it is known (never makes the device: called while it is made).
+/// all that follows it (what is kept, made and let go on the card), as
+/// given on every card since 2026-12-08. It was at most 5 GB on an 8 GB
+/// card (from an RTX 3070 whose system budget fell to 5,808 MB and which
+/// hung, 2026-12-05); taken out at the user's word, "remove the card safety
+/// feature and the tier system, looks like it might starve game and ruin
+/// textures" (a friend's RTX 3060 Ti of 8 GB on larp, whose same cap left
+/// every texture flat), on both engines as the parity rule has it.
 pub(crate) fn card_budget(budget: u64) -> u64 {
-    match CARD.get() {
-        Some(&card) if card < EIGHT_GB_CARD && on() => budget.min(EIGHT_GB_BUDGET),
-        _ => budget,
-    }
+    budget
 }
 
 /// The memory of the card a run draws on (`crate::maker::pc`: the first in
@@ -333,13 +325,5 @@ mod tests {
         assert!(fitted(512 << 20, Some((32 * GIB) - (300 << 20)), FULL_RAM, SET_RAM) < 512 << 20);
     }
 
-    #[test]
-    fn eight_gb_cards_count_on_five() {
-        use super::{EIGHT_GB_BUDGET, EIGHT_GB_CARD};
-        let budget = |card: u64, given: u64| if card < EIGHT_GB_CARD { given.min(EIGHT_GB_BUDGET) } else { given };
-        assert_eq!(budget(8017 << 20, 7249 << 20), 5 << 30);
-        assert_eq!(budget(8017 << 20, 4000 << 20), 4000 << 20);
-        assert_eq!(budget(10_240 << 20, 9000 << 20), 9000 << 20);
-        assert_eq!(budget(25_753_026_560, 23 << 30), 23 << 30);
-    }
+    // (`eight_gb_cards_count_on_five` went with the 5 GB cap, 2026-12-08.)
 }

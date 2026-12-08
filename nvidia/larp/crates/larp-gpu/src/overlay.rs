@@ -25,6 +25,8 @@ pub mod script;
 pub mod specs;
 mod painted;
 pub mod panels;
+// Mudskipper's look for the corner's, the top's and the top right's panels (2026-12-08).
+mod mud;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -72,6 +74,19 @@ pub enum Band {
     /// scale). The row is three pixels higher than the bar. Its spans are
     /// not drawn.
     Meter { parts: Vec<(u16, [u8; 3])>, mark: Option<u16>, thick: u8 },
+    /// Figures side by side, each in a tile of its own: its label above, its value large and a
+    /// note under it (the performance panel's average and lows; 2026-12-08, the user: the F3
+    /// menu "make more mudskipper"). Its spans are not drawn.
+    Tiles(Vec<Tile>),
+}
+
+/// One of [`Band::Tiles`]' figures (2026-12-08).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tile {
+    pub label: String,
+    pub value: String,
+    pub note: String,
+    pub tone: Tone,
 }
 
 /// Text at a column of the panel's grid.
@@ -117,7 +132,7 @@ impl Panel {
         };
         let mut wanted = edge.max(least);
         for row in &self.rows {
-            if matches!(row.band, Band::Bars(_) | Band::Meter { .. } | Band::Rule) {
+            if matches!(row.band, Band::Bars(_) | Band::Meter { .. } | Band::Rule | Band::Tiles(_)) {
                 continue;
             }
             let mut spans: Vec<(u16, u16)> =
@@ -194,7 +209,32 @@ static CHANGING: Mutex<()> = Mutex::new(());
 static NUMBER: AtomicU64 = AtomicU64::new(0);
 
 fn put(place: Place, panel: Panel) {
+    // The corner's, the top's and the top right's panels are painted in Mudskipper's look on a
+    // thread of their own, which shows them ([`put_since`]); the grid draws them only where it
+    // cannot start (2026-12-08, the user: the F3 and F5 menus "too similar to larp").
+    let panel = if place == Place::Middle {
+        panel
+    } else {
+        match mud::submit(place, panel) {
+            Ok(()) => return,
+            Err(panel) => panel,
+        }
+    };
     put_content(place, Content::Panel(panel));
+}
+
+/// [`put_content`] for what `mud` painted of the panel shown at `place` at `epoch`
+/// (`mud::epoch`): dropped if the place's panel was taken away since (2026-12-08).
+fn put_since(place: Place, epoch: u64, content: Content) {
+    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    if mud::epoch(place) != epoch {
+        return;
+    }
+    let slot = &SLOTS[place as usize];
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
+    *slot.panel.lock().unwrap_or_else(|e| e.into_inner()) = Some((number, content));
+    slot.shown.store(true, Ordering::Release);
+    SHOWN.store(true, Ordering::Release);
 }
 
 fn put_content(place: Place, panel: Content) {
@@ -208,6 +248,8 @@ fn put_content(place: Place, panel: Content) {
 
 fn take_away(place: Place) {
     let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    // A picture still being painted for it is not shown after (2026-12-08, `mud`).
+    mud::forget(place);
     SLOTS[place as usize].shown.store(false, Ordering::Release);
     SHOWN.store(SLOTS.iter().any(|s| s.shown.load(Ordering::Acquire)), Ordering::Release);
 }
@@ -344,6 +386,7 @@ fn row_height(band: &Band, look: &Look) -> u32 {
         Band::Rule => RULE_H,
         Band::Bars(_) | Band::Head => 2 * look.row,
         Band::Meter { thick, .. } => u32::from(*thick) + 3,
+        Band::Tiles(_) => 2 * look.row,
         Band::Plain | Band::Selected => look.row,
     }
 }
@@ -453,6 +496,18 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 if let Some(mark) = mark {
                     let x = along(u64::from(*mark)).min(right - one);
                     fill(x, y0, x + one, y1, MARK);
+                }
+                y += rh;
+                continue;
+            }
+            Band::Tiles(tiles) => {
+                // (The grid's own drawing, where Mudskipper's painter cannot run: each tile's
+                // label over its value and note, in columns of equal width. 2026-12-08.)
+                let each = u32::from(panel.columns) / tiles.len().max(1) as u32;
+                for (i, tile) in tiles.iter().enumerate() {
+                    let column = i as u32 * each;
+                    texts.push((column, y + 1, 1, tile.label.as_str(), tone(Tone::Dim)));
+                    texts.push((column, y + look.row, 1, tile.value.as_str(), tone(tile.tone)));
                 }
                 y += rh;
                 continue;
@@ -1139,9 +1194,13 @@ mod copy {
         if f.Width > width || f.Height > height {
             return None;
         }
+        // (The top's and the top right's too since 2026-12-08: Mudskipper's look paints them.)
+        let inset = (14 * height).div_ceil(941);
         let at = match place {
-            Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
-            _ => ((width - f.Width) / 2, (height - f.Height) / 2),
+            Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
+            Place::Top => ((width - f.Width) / 2, inset.min(height - f.Height)),
+            Place::Right => (width - f.Width - inset.min(width - f.Width), inset.min(height - f.Height)),
+            Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
         };
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
             .then(|| buffer.clone())

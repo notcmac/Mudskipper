@@ -145,11 +145,19 @@ pub const PRESET_KEYS: [&str; 10] = [
 /// Each preset's levels, in the order of [`PRESET_KEYS`]: `None` the
 /// title's own (the console's). Low: everything at 0 but the sun's
 /// shadows at 1 (its levels go 1536, 1280, 2048, 4096 a cascade: 1 is the
-/// smallest); medium: 1; console: the title's own; high: 3 where the
-/// console has 2, volumetrics and water as the console has them.
+/// smallest); medium: 1, but the textures the title's own; console: the
+/// title's own; high: 3 where the console has 2, volumetrics and water as
+/// the console has them.
+///
+/// Medium's textures at the title's own since 2026-12-08 (they were 1), as
+/// Mudskipper's launcher already gives its Medium the console's textures
+/// (`console_textures`): the launcher's default preset must not lower the
+/// textures (a friend's RTX 3060 Ti, "game looks like ps1"; the user: "make
+/// sure this will never happen again, needs to be like larp and better").
+/// Only Low, chosen, lowers them.
 pub const GRAPHICS_PRESETS: [[Option<u32>; 10]; 4] = [
     [Some(1), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0)],
-    [Some(1), Some(1), Some(1), Some(1), Some(1), Some(1), Some(1), Some(1), Some(1), Some(1)],
+    [Some(1), Some(1), Some(1), Some(1), None, Some(1), Some(1), Some(1), Some(1), Some(1)],
     [None; 10],
     [Some(3), Some(3), Some(3), Some(3), Some(3), None, None, Some(3), Some(3), Some(3)],
 ];
@@ -341,7 +349,10 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
-        about: "Frames a second the title aims for: the frame interval it asks for and the least step of its game clock. Above 60 and uncapped, larp's frame clock follows the cap too (`larp_gpu::frame::cap`).",
+        // (Frame generation counts in the cap since 2026-12-08: the user's
+        // "if the cap is 60 and frame gen is on 2x then we can only get 30
+        // real and rest fake, same for 3x and 4x".)
+        about: "Frames a second shown. With frame generation the generated frames count in it: 60 with 2x renders 30, with 3x 20, with 4x 15, so choose a higher cap or uncapped with it. Also the least step of the title's game clock. Larp's frame clock holds it (`larp_gpu::frame::cap`).",
         // video.frameRateLimit: frame_settings_apply_display_q makes the
         // target interval and the game timer's least step from it at
         // every apply; 0 (as 1000 or more) is the title's own "no limit"
@@ -743,6 +754,18 @@ mod tests {
         }
         let p = SETTINGS.iter().find(|s| s.key == "graphics_preset").unwrap();
         assert_eq!(p.choices.len(), GRAPHICS_PRESETS.len());
+    }
+
+    /// Only Low, chosen by the player, lowers the textures: Medium (the
+    /// launcher's default), Console and High leave them at the title's own
+    /// or raise them (2026-12-08: a friend's RTX 3060 Ti showed flat
+    /// textures; the user, "make sure this will never happen again").
+    #[test]
+    fn no_preset_but_low_lowers_the_textures() {
+        let at = PRESET_KEYS.iter().position(|k| *k == "texture_quality").expect("texture_quality is a preset key");
+        for (n, preset) in GRAPHICS_PRESETS.iter().enumerate().skip(1) {
+            assert!(preset[at].is_none_or(|l| l >= 2), "preset {n} lowers the textures to {:?}", preset[at]);
+        }
     }
 
     /// The shared field table (`mudskipper_menu::fields`, plan UI-6,

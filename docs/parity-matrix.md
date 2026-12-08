@@ -544,7 +544,6 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_MEMORY_CATEGORIES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/copystat.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MEMORY_DUMP` | - | diagnostic |
 | `MUD_MEMORY_EVERY_MS` | `LARP_MEMORY_EVERY_MS` | twin |
-| - | `LARP_MEMORY_GUARD` | engine-specific: read in larp's GPU host (nvidia/larp/crates/larp-gpu/src/cardmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MEMORY_MAP` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/copystat.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_MEMORY_ORPHANS` | diagnostic |
 | `MUD_MEMORY_SWEEP` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/memory.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -904,6 +903,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_SHARPENING` | counterpart: MUD_SHARPEN (Mudskipper's is ported from larp's sharpen.rs; checked 2026-12-07) |
 | `MUD_SHOWN_STANDIN` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SHOW_AFTER` | - | diagnostic |
+| - | `LARP_SHOW_CURSOR` | engine-specific: the Windows cursor hidden over the game in front (larp-hle gameinput/mouse.rs, 2026-12-08, the user's word); NVIDIA only: the AMD engine is being rebuilt by another developer and is left alone (the user's word, 2026-12-08) |
 | `MUD_SHOW_KNOWN` | - | diagnostic |
 | `MUD_SHOW_NEW_LATER` | - | diagnostic |
 | - | `LARP_SIM_STEP` | counterpart: MUD_FRAME_INTERVAL_MS (Mudskipper patches the same read of the title, its timers' shortest step, as part of it: mudskipper-loader frame_rate.rs Kind::SimRate; larp's uncapped left the step at 1/30 s, the game ran fast above 30 frames a second, the user's word 2026-12-08) |

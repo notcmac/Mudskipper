@@ -904,6 +904,8 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
     if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM {
         state.on = on;
         state.generated = generated;
+        // For the frame clock's cap (`crate::frame`, 2026-12-08).
+        GENERATING.store(if on { generated } else { 0 }, Relaxed);
         if !on {
             FG_PER.store(1, Relaxed);
         }
@@ -961,6 +963,7 @@ pub(crate) fn resizing() {
         s.generated = 0;
         s.previous_sizes = None;
         FG_PER.store(1, Relaxed);
+        GENERATING.store(0, Relaxed);
     }
 }
 
@@ -968,6 +971,19 @@ pub(crate) fn resizing() {
 /// generated).
 pub fn shown_per_frame() -> u32 {
     if live() { FG_PER.load(Relaxed) } else { 1 }
+}
+
+/// The frames DLSS-G was set to generate to each of the title's (0: off),
+/// kept beside the state's `generated` for readers that must not wait on
+/// its lock. Added 2026-12-08 for the frame clock (`crate::frame`): the cap
+/// counts the frames shown, so it needs the steady count it was set to,
+/// not [`shown_per_frame`], which says 1 for a frame DLSS-G did not make.
+static GENERATING: AtomicU32 = AtomicU32::new(0);
+
+/// Frames DLSS-G generates to each of the title's as it was set (0: off or
+/// not through Streamline). 2026-12-08, for `crate::frame`'s cap.
+pub(crate) fn generated_each() -> u32 {
+    if live() { GENERATING.load(Relaxed) } else { 0 }
 }
 
 /// For the layer's menu: what Streamline does, or why it does not.

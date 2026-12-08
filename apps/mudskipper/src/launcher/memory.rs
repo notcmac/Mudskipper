@@ -14,10 +14,12 @@
 //! card less a tenth, less what other programs hold), the aim of 85% of
 //! that, what the game needs at the chosen output, ray tracing and frame
 //! generation, and from those the texture budget and the highest ray
-//! tracing level that fit. On NVIDIA (larp) the launcher sets the texture
-//! budget itself on cards under 10.5 GB (`larp::stream_budget`) and larp's
-//! guard keeps the use under 85% while playing (`larp_gpu::cardmem::guard`);
-//! on AMD (Mudskipper, whose engine is not changed) the plan is advice.
+//! tracing level that fit. Advice on both engines since 2026-12-08: until
+//! then on NVIDIA (larp) the launcher set the texture budget itself on cards
+//! under 10.5 GB (`larp::stream_budget`) and larp's guard held the use under
+//! 85% while playing (`larp_gpu::cardmem::guard`); both were taken out at
+//! the user's word ("remove the card safety feature and the tier system,
+//! looks like it might starve game and ruin textures").
 //!
 //! The figures are from play logs, rounded up: larp at 1080p with DLSS
 //! Quality and ray tracing held 6.4 to 6.8 GB with a texture budget of
@@ -156,9 +158,13 @@ pub(super) fn advice(c: &Choices, p: &Plan) -> String {
     );
     let rt = RT_LEVELS[p.rt_fits.min(RT_LEVELS.len() - 1)].1;
     match p.textures_mb {
+        // Advice only since 2026-12-08: the launcher no longer sets the
+        // texture budget and larp no longer steps textures down by itself
+        // (the card safety feature, taken out at the user's word: it starved
+        // an 8 GB card's textures). The game streams by its own budget.
         Some(textures) => s.push_str(&format!(
-            "Recommended here: ray tracing {rt}{}, texture memory {} (set by the launcher on cards under 10.5 GB); \
-             while playing, textures step down by themselves if the game passes {AIM_PERCENT}%.",
+            "Recommended here: ray tracing {rt}{}; about {} is left for textures. If the game stutters or runs out \
+             of card memory, lower Texture detail in the game's F10 menu or choose a lower output.",
             if p.rt_fits == 0 && c.ray_tracing { " (it does not fit with the output chosen)" } else { "" },
             gb(textures)
         )),

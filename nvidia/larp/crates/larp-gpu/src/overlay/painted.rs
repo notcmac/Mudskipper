@@ -3,7 +3,8 @@
 //! overlay blends over the output. The drawing is the author's own, ported from his panels for
 //! VIctory and Darner (`painted/*`).
 
-mod canvas;
+// (Seen by the overlay since 2026-12-08: Mudskipper's panels, `super::mud`, paint with it.)
+pub(super) mod canvas;
 mod paint;
 mod small;
 
@@ -90,6 +91,9 @@ pub(super) fn sized(size: super::perf::Size) {
     if size != super::perf::Size::Small {
         *held = None;
     }
+    // A medium panel still being painted for the corner is not shown after the change
+    // (2026-12-08: Mudskipper's panels are painted on a thread of their own, `super::mud`).
+    super::mud::forget(super::Place::Corner);
     if size == super::perf::Size::Off {
         super::hide_corner();
     }
@@ -155,7 +159,9 @@ fn paint_loop(from: Receiver<Snapshot>) {
             continue;
         }
         let mut canvas = small::paint(&s, s.height);
-        shade(&mut canvas.px, canvas.w, |_| 0.9 * super::panels::opacity());
+        // On Mudskipper's card, as the medium panel and the specs (2026-12-08, the user: the F3
+        // menu "too similar to larp make more mudskipper"; was a flat shade).
+        super::mud::card_under(&mut canvas.px, canvas.w, canvas.h, canvas.k);
         let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
         // Under the record's lock, which a change of size takes: a picture made as the panel is
         // hidden is not shown after.
@@ -166,36 +172,9 @@ fn paint_loop(from: Receiver<Snapshot>) {
     }
 }
 
-/// The background's colour gradient under a premultiplied picture `w` wide, `strength(row)` (0 to
-/// 1) at each row.
-fn shade(px: &mut [u8], w: u32, strength: impl Fn(usize) -> f32) {
-    // The colour chosen in the menu, at the picture's corners (top left, top right, bottom left,
-    // bottom right).
-    let colour = super::panels::background();
-    let rows = px.len() / (w as usize * 4).max(1);
-    for (y, row) in px.chunks_exact_mut((w * 4) as usize).enumerate() {
-        let s = strength(y).clamp(0.0, 1.0);
-        if s <= 0.0 {
-            continue;
-        }
-        let fy = y as f32 / rows.max(2).saturating_sub(1) as f32;
-        for (x, p) in row.chunks_exact_mut(4).enumerate() {
-            let fx = x as f32 / w.max(2).saturating_sub(1) as f32;
-            let a = f32::from(p[3]) / 255.0;
-            let under = s * (1.0 - a);
-            for i in 0..3 {
-                let top = colour[0][i] + (colour[1][i] - colour[0][i]) * fx;
-                let bottom = colour[2][i] + (colour[3][i] - colour[2][i]) * fx;
-                let at = top + (bottom - top) * fy;
-                p[i] = (f32::from(p[i]) + under * at).round().min(255.0) as u8;
-            }
-            p[3] = ((a + under) * 255.0).round() as u8;
-        }
-    }
-}
-
-/// Premultiplied RGBA bytes as straight-alpha pixels.
-fn straight(px: &[u8]) -> Vec<[u8; 4]> {
+/// Premultiplied RGBA bytes as straight-alpha pixels. (`pub(super)` since 2026-12-08, for
+/// Mudskipper's panels, `super::mud`.)
+pub(super) fn straight(px: &[u8]) -> Vec<[u8; 4]> {
     px.chunks_exact(4)
         .map(|p| {
             let a = p[3];
@@ -273,9 +252,8 @@ mod tests {
                 height: h,
             };
             let mut canvas = small::paint(&s, h);
-            shade(&mut canvas.px, canvas.w, |_| {
-                0.9 * super::super::panels::opacity()
-            });
+            // (On Mudskipper's card, as in the game since 2026-12-08.)
+            super::super::mud::card_under(&mut canvas.px, canvas.w, canvas.h, canvas.k);
             let shown = straight(&canvas.px);
             let mut px = vec![[70u8, 80, 90]; (w * h) as usize];
             let (x0, y0) =

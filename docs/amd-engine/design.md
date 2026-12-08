@@ -1,6 +1,6 @@
 # The new AMD engine (`crates/mudskipper-amd`)
 
-Plan: `C:\Game\changes-2026-12-08\amd-engine-rebuild-plan.pdf` (approved 2026-12-08).
+Plan: `amd-engine-rebuild-plan.pdf`, kept outside the repository (approved 2026-12-08; its folder path was taken out on 2026-12-08 because it named the game).
 Targets: 45 fps floor at 1440p render (frame generation off), no frame over 33 ms,
 video memory under 90% and flat, the game's intended picture with no placeholder or
 borrowed texture ever shown, zero crashes.

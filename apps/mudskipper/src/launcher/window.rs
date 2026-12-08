@@ -36,7 +36,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use mudskipper_core::i18n::{format as tf, text as t};
 
 use super::choices::{
-    CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, OUTPUTS, PROFILES, RT_LEVELS, SHARPEN, extra, fsr_label, profiles_for, screen, share_rate_ms, shown,
+    CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, NV_LADDER, OUTPUTS, PERF_OVERLAY, PROFILES, REFLEX, RT_LEVELS, SHARPEN, extra, fsr_label,
+    profiles_for, screen, share_rate_ms, shown,
 };
 use super::{
     BUSY, CANCELLED_CODE, CacheHealth, Job, PLAY_NOW, PLAY_NOW_FITS, Progress, TITLE, cancel, compile, compile_question,
@@ -96,6 +97,109 @@ const HEADINGS: &[(Tab, &str, i32)] = &[
     (Tab::Tools, "launcher.heading.diagnostics", 376),
     (Tab::Tools, "launcher.heading.dlss", DLSS_Y),
 ];
+
+// Where larp plays (an NVIDIA card's, or any but AMD's), 2026-12-08, the
+// user: "for the launcher on the nvidia side any setting that is not used
+// by the nvidia engine ... remove whats not used by nvidia", "lets tailor
+// it to nvidia". The rows Mudskipper's own engine alone takes are not
+// shown there ([`mudskipper_engine_only`]), larp's own are added
+// ([`larp_engine_only`]), and the rest move up to close the gaps
+// ([`NV_AT`], [`NV_HEADINGS`]).
+/// The NVIDIA engine's presets and launch overrides, under its two rows.
+const NV_PRESETS_Y: i32 = PERF_A + 2 * ROW_STEP + 13;
+const NV_OVERRIDES_Y: i32 = NV_PRESETS_Y + HEADING_ABOVE + 40 + 14;
+/// The NVIDIA engine's Game & Tools diagnostics and DLSS files, moved up
+/// where the shader cache's section was (Mudskipper's engine's alone).
+const NV_DIAGNOSTICS_Y: i32 = 262;
+const NV_DLSS_Y: i32 = NV_DIAGNOSTICS_Y + 98;
+
+/// [`HEADINGS`] where larp plays.
+const NV_HEADINGS: &[(Tab, &str, i32)] = &[
+    (Tab::Graphics, "launcher.heading.upscaling", GFX_A - HEADING_ABOVE),
+    (Tab::Graphics, "launcher.heading.display", GFX_B - HEADING_ABOVE),
+    (Tab::Performance, "launcher.heading.nvidia_engine", PERF_A - HEADING_ABOVE),
+    (Tab::Performance, "launcher.heading.presets", NV_PRESETS_Y),
+    (Tab::Performance, "launcher.heading.overrides", NV_OVERRIDES_Y),
+    (Tab::Tools, "launcher.heading.executable", 74),
+    (Tab::Tools, "launcher.heading.before", 174),
+    (Tab::Tools, "launcher.heading.diagnostics", NV_DIAGNOSTICS_Y),
+    (Tab::Tools, "launcher.heading.dlss", NV_DLSS_Y),
+];
+
+/// The section headings for the engine the next run plays.
+fn headings(larp: bool) -> &'static [(Tab, &'static str, i32)] {
+    if larp { NV_HEADINGS } else { HEADINGS }
+}
+
+/// Where the widgets that move stand where larp plays (the others stand
+/// where [`WIDGETS`] has them). Graphics: the upscaler, what upscales, the
+/// sharpening, frame generation (Off to 4x), the frame cap beside it (they
+/// work together: the cap counts the frames shown) and Reflex; then the
+/// output, console, window, ray tracing and graphics levels.
+const NV_AT: &[(What, [i32; 4])] = &[
+    (What::Sharpen, [42, GFX_A + 2 * GFX_STEP, 640, GFX_H]),
+    (What::Cap, [42, GFX_A + 4 * GFX_STEP, 640, GFX_H]),
+    (What::Console, [42, GFX_B + GFX_STEP, 640, GFX_H]),
+    (What::Borderless, [42, GFX_B + 2 * GFX_STEP, 640, GFX_H]),
+    (What::RayTracing, [42, GFX_B + 3 * GFX_STEP, 640, GFX_H]),
+    (What::MediumGraphics, [42, GFX_B + 4 * GFX_STEP, 640, GFX_H]),
+    (What::Log, [42, PERF_A + ROW_STEP, 640, ROW_H]),
+    (What::Defaults, [42, NV_PRESETS_Y + HEADING_ABOVE, 640, 40]),
+    (What::CompileFirst, [42, 204, 640, ROW_H]),
+    (What::ToolsLogs, [42, NV_DIAGNOSTICS_Y + 32, 240, 40]),
+    (What::BugReport, [296, NV_DIAGNOSTICS_Y + 32, 240, 40]),
+    (What::DlssFiles, [42, NV_DLSS_Y + 26, 240, 40]),
+    // Home: the two panels sized to larp's eight rows at most, a little
+    // apart ([`NV_HOME_STEP`]), and the summary under the logo.
+    (What::HomeHardware, [34, 80, 318, NV_HOME_H]),
+    (What::HomeSettings, [800, 80, 318, NV_HOME_H]),
+    (What::HomeSummary, [266, 440, 620, 40]),
+];
+
+/// The Home panels' rows' step where larp plays, and the panels' height
+/// for eight rows (2026-12-08).
+const NV_HOME_STEP: i32 = 32;
+const NV_HOME_H: i32 = 48 + 8 * NV_HOME_STEP + 8;
+
+/// Rows and buttons only Mudskipper's own engine takes (its renderer,
+/// shader translation and warming, its frame generation's switch, count and
+/// target): not shown where larp plays (2026-12-08).
+fn mudskipper_engine_only(what: What) -> bool {
+    matches!(
+        what,
+        What::Framegen
+            | What::FramegenTimes
+            | What::FramegenTarget
+            | What::Fast
+            | What::Stream
+            | What::Soft
+            | What::GpuOpt
+            | What::SlowCores
+            | What::Safe
+            | What::Prepare
+            | What::Shaders
+            | What::Warm
+            | What::WarmAll
+    )
+}
+
+/// Rows only larp takes: frame generation as one row (Off, 2x, 3x, 4x),
+/// Reflex and the performance panel at the start (2026-12-08).
+fn larp_engine_only(what: What) -> bool {
+    matches!(what, What::FramegenLevel | What::Reflex | What::PerfOverlay)
+}
+
+/// Where `w` stands for the choices `c` with the engine the next run plays
+/// (`larp`: larp's); `None` where it is not shown. ADD DLSS FILES is shown
+/// on an NVIDIA RTX card alone (2026-12-07, plan UI-11).
+fn rect_of(w: &Widget, c: &Choices, larp: bool) -> Option<[i32; 4]> {
+    let mine = if larp { mudskipper_engine_only(w.what) } else { larp_engine_only(w.what) };
+    if mine || (w.what == What::DlssFiles && c.maker != Maker::NvidiaRtx) {
+        return None;
+    }
+    let moved = NV_AT.iter().find(|(what, _)| *what == w.what).filter(|_| larp);
+    Some(moved.map_or(w.at, |&(_, at)| at))
+}
 
 /// Mudskipper's logo (`apps/mudskipper/assets/mudskipper.png`: the project's
 /// own picture, 1024 x 1024 with rounded corners; docs/asset-policy.md),
@@ -219,6 +323,11 @@ enum What {
     Framegen,
     FramegenTimes,
     FramegenTarget,
+    /// Frame generation as one row, Off, 2x, 3x or 4x, where larp plays
+    /// (2026-12-08): in place of the switch and the count.
+    FramegenLevel,
+    /// NVIDIA Reflex, Off, On or On + Boost, where larp plays (2026-12-08).
+    Reflex,
     Sharpen,
     // (HDR's row removed: Round 5 R5-5, 2026-12-07; both engines show SDR.)
     Output,
@@ -233,11 +342,13 @@ enum What {
     Log,
     GpuOpt,
     SlowCores,
+    /// Larp's performance panel at the start, where larp plays (2026-12-08).
+    PerfOverlay,
     MediumGraphics,
     Safe,
     Defaults,
-    /// "FIT MY CARD": the card-memory tier's preset (2026-12-07, plan UI-11).
-    Tier,
+    // (`Tier`, "FIT MY CARD", the card-memory tier's preset, gone
+    // 2026-12-08 with the tier system, at the user's word.)
     // Game & Tools tab
     Browse,
     Prepare,
@@ -300,8 +411,9 @@ const fn button(what: What, scope: Scope, label: &'static str, at: [i32; 4], hel
 }
 
 // 41 since SEND A BUG REPORT (S3.7, 2026-12-06); 42 with FIT MY CARD (UI-11, 2026-12-07);
-// 41 again without the HDR row (Round 5 R5-5, 2026-12-07).
-const WIDGETS: [Widget; 41] = [
+// 41 again without the HDR row (Round 5 R5-5, 2026-12-07); 40 without FIT MY CARD (2026-12-08);
+// 43 with larp's frame generation, Reflex and performance overlay rows (2026-12-08).
+const WIDGETS: [Widget; 43] = [
     // --- Global top bar ---
     Widget { what: What::TabHome, scope: Scope::Global, kind: Kind::Tab, label: "HOME", help: "Launcher home screen.", at: [331, 12, 96, 28] },
     Widget { what: What::TabGraphics, scope: Scope::Global, kind: Kind::Tab, label: "GRAPHICS", help: "Upscaling, frame generation, frame cap, and display options.", at: [429, 12, 116, 28] },
@@ -321,7 +433,8 @@ const WIDGETS: [Widget; 41] = [
     gfx_row(What::FramegenTarget, Kind::Field, "Target frame rate", GFX_A + 4 * GFX_STEP, "With frame generation: the frame rate shown. The game is held at half of it with 2x (60 holds it at 30), a third with 3x (90 holds it at 30), a quarter with 4x (120 holds it at 30). Empty: the frame cap below."),
     gfx_row(What::Sharpen, Kind::Step, "Sharpening", GFX_A + 5 * GFX_STEP, "Sharpens the upscaled picture: FSR's own sharpening under FSR, NVIDIA Image Scaling's under DLSS. 0.2 to 0.5 brings back detail at Performance and Balanced. Off is the game's own picture. Needs the upscaler. Shared with the in-game menu (F1 \u{2192} Graphics: Sharpening), which can change it while playing."),
     gfx_row(What::Output, Kind::Step, "Output resolution", GFX_B, "The game's output size: what it renders for, upscales to and generates frames at. Lower is lighter for the graphics card; the screen scales it up. Game default: 4K on a Series X."),
-    gfx_row(What::Cap, Kind::Step, "Frame cap", GFX_B + GFX_STEP, "The game's frame rate. Can be changed in game (F1), and is kept."),
+    // The frames shown since 2026-12-08: generated ones count in the cap.
+    gfx_row(What::Cap, Kind::Step, "Frame cap", GFX_B + GFX_STEP, "The frame rate shown. With frame generation the generated frames count in it: 60 with 2x renders 30, with 3x 20, with 4x 15, so choose a higher cap or Uncapped with it. Can be changed in game (F1), and is kept."),
     gfx_row(What::Console, Kind::Step, "Console", GFX_B + 2 * GFX_STEP, "The console the game believes it runs on: it picks its resolution and memory by it."),
     gfx_row(What::Borderless, Kind::Switch, "Borderless full screen", GFX_B + 3 * GFX_STEP, "The picture over the whole screen, without a window frame."),
     // A stepper of levels since 2026-12-06 (the user: "rt profiles so like
@@ -333,17 +446,25 @@ const WIDGETS: [Widget; 41] = [
     gfx_row(What::RayTracing, Kind::Step, "Ray tracing", GFX_B + 4 * GFX_STEP, "The game's own ray-traced light and shadows. NVIDIA: Low (sun and local shadows at low, no distant-light or moving-object rays), Medium, or High (the console's own levels); Off is lightest and takes about 0.8 GB less of the card's memory, and a light estimate stands in for the traced light so rooms and shade stay lit. 8 GB cards: Off is recommended (Home shows what fits). AMD: Off or On."),
     gfx_row(What::MediumGraphics, Kind::Step, "Game graphics", GFX_B + 5 * GFX_STEP, "The game's own quality levels for shadows, hair, mirrors, tessellation, textures, decals, volumetrics and water. Low and Medium are lighter for the graphics card; Console is the Series X's own levels; High is above them (sharper shadows and textures, heavier). They start there; F1 → Game Settings can still change them while playing."),
     // (The HDR row, here until 2026-12-07, removed by Round 5's R5-5.)
+    // Larp's own rows (2026-12-08; shown where larp plays alone): frame
+    // generation in one row, where the switch and its count stand for
+    // Mudskipper's engine, and Reflex under the frame cap ([`NV_AT`]).
+    gfx_row(What::FramegenLevel, Kind::Step, "Frame generation", GFX_A + 3 * GFX_STEP, "Frames made between the game's own: NVIDIA's DLSS frame generation on RTX 40 and 50 cards (3x and 4x on RTX 50), FSR's on any other card, which makes one (2x). Needs the upscaler. The frame cap counts the frames shown: with 2x a cap of 60 renders 30. Can be switched in game (F1)."),
+    gfx_row(What::Reflex, Kind::Step, "NVIDIA Reflex", GFX_A + 5 * GFX_STEP, "Starts each game frame as late as the card can take it, so what the pad or mouse does shows sooner. On + Boost also keeps the card at its highest clock. NVIDIA RTX cards; DLSS frame generation works best with it on. Can be changed in game (F1)."),
     // --- Performance tab ---
+    // Larp's performance panel at the start (2026-12-08; where larp plays).
+    row(What::PerfOverlay, Tab::Performance, Kind::Step, "Performance overlay", PERF_A, "Shows the performance panel from the start: Small is one line (frame rate, frame time and 1% low), Full the whole panel with frame times, average and lows. F3 or F9 switches it in the game either way."),
     row(What::Fast, Tab::Performance, Kind::Switch, "Fast renderer", PERF_A, "The renderer settings measured to save time. Recommended."),
     row(What::Stream, Tab::Performance, Kind::Switch, "Larger streaming limits", PERF_A + ROW_STEP, "The game's streaming limits raised from the console's. Recommended."),
     row(What::Soft, Tab::Performance, Kind::Switch, "Software page table", PERF_A + 2 * ROW_STEP, "Streams through a page table of ours: no freezes while driving. Recommended."),
     row(What::Log, Tab::Performance, Kind::Switch, "Write a log", PERF_A + 3 * ROW_STEP, "A log of each run in the logs folder."),
     row(What::GpuOpt, Tab::Performance, Kind::Switch, "Extra GPU optimizations", PERF_A + 4 * ROW_STEP, "VRAM buffer placement from 256 KiB, or 64 KiB on 24 GB cards (needs Translate and Warm used, under Game & Tools). The faster shader math it used to add is on for everyone now, and the barrier joining is part of the fast renderer."),
     row(What::SlowCores, Tab::Performance, Kind::Switch, "Game threads on E-cores", PERF_A + 5 * ROW_STEP, "Intel CPUs with P- and E-cores: the game's worker threads run on the E-cores, leaving the P-cores to the renderer. On by default; no change on CPUs with one kind of core. Always off on AMD CPUs."),
-    // Three presets since 2026-12-07 (plan UI-11): the card's tier beside them.
-    button(What::Safe, Scope::Tab(Tab::Performance), "SAFE SETTINGS", [42, PRESETS_Y + HEADING_ABOVE, 203, 40], "Turns the newer, faster ways off: the first thing to try when something is wrong."),
-    button(What::Defaults, Scope::Tab(Tab::Performance), "RESTORE DEFAULTS", [260, PRESETS_Y + HEADING_ABOVE, 203, 40], "Everything as it is recommended. The game's place stays."),
-    button(What::Tier, Scope::Tab(Tab::Performance), "FIT MY CARD", [478, PRESETS_Y + HEADING_ABOVE, 204, 40], "Sets the output, game graphics, upscaling and ray tracing to the standard preset for this card's video memory: T6, T8, T10, T12, T16 or T20. Kept like any change."),
+    // Two presets since 2026-12-08: FIT MY CARD, the card's tier beside them
+    // from 2026-12-07 (plan UI-11), went with the tier system at the user's word.
+    button(What::Safe, Scope::Tab(Tab::Performance), "SAFE SETTINGS", [42, PRESETS_Y + HEADING_ABOVE, 313, 40], "Turns the newer, faster ways off: the first thing to try when something is wrong."),
+    button(What::Defaults, Scope::Tab(Tab::Performance), "RESTORE DEFAULTS", [369, PRESETS_Y + HEADING_ABOVE, 313, 40], "Everything as it is recommended. The game's place stays."),
+
     // --- Game & Tools tab ---
     button(What::Browse, Scope::Tab(Tab::Tools), "BROWSE", [572, 106, 110, 40], "Where the game is. Found by itself if this program is in the game's folder."),
     row(What::Prepare, Tab::Tools, Kind::Switch, "Translate and warm before playing", 204, "Does both before every start. Quick when there is nothing new."),
@@ -490,9 +611,11 @@ fn colour(rgb: u32) -> COLORREF {
     (rgb & 0xff) << 16 | rgb & 0xff00 | rgb >> 16
 }
 
-fn first_inspectable(tab: Tab) -> Option<usize> {
+fn first_inspectable(tab: Tab, c: &Choices) -> Option<usize> {
+    // (Of the widgets shown for the engine the next run plays, 2026-12-08.)
+    let larp = super::larp::chosen(c);
     WIDGETS.iter().position(|w| {
-        w.scope == Scope::Tab(tab) && matches!(w.kind, Kind::Step | Kind::Switch | Kind::Button)
+        w.scope == Scope::Tab(tab) && matches!(w.kind, Kind::Step | Kind::Switch | Kind::Button) && rect_of(w, c, larp).is_some()
     })
 }
 
@@ -500,6 +623,21 @@ fn first_inspectable(tab: Tab) -> Option<usize> {
 fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
     let fixed = |names: &[&'static str], at: usize| (names.iter().map(|n| shown(n).to_owned()).collect(), at);
     match what {
+        // Where larp plays, from native down ([`NV_LADDER`], 2026-12-08, the
+        // user: "make the upscaler say this, 1 is naitive, 2 is performace 3
+        // is balanced etc etc").
+        What::Fsr if !c.maker.plays_mudskipper() => (
+            NV_LADDER.iter().map(|&p| fsr_label(p, c.output_in_effect(), c.uses_dlss())).collect(),
+            NV_LADDER.iter().position(|&p| p == c.fsr).unwrap_or(NV_LADDER.len() - 1),
+        ),
+        // Frame generation in one row, the frames shown to each of the
+        // game's; Reflex; the performance panel (2026-12-08, larp's).
+        What::FramegenLevel => fixed(
+            &["Off", "2x", "3x", "4x"],
+            if c.framegen && c.fsr != 0 { usize::from(c.framegen_times.clamp(2, 4) - 1) } else { 0 },
+        ),
+        What::Reflex => fixed(&REFLEX.map(|(_, name)| name), c.reflex.min(REFLEX.len() - 1)),
+        What::PerfOverlay => fixed(&PERF_OVERLAY.map(|(.., name)| name), c.perf_overlay.min(PERF_OVERLAY.len() - 1)),
         // Ultra Quality where larp plays; DLSS's names where it upscales (2026-12-07, the user's word).
         What::Fsr => {
             let n = profiles_for(c.maker);
@@ -552,7 +690,18 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
 
 fn choose(what: What, at: usize, c: &mut Choices) {
     match what {
+        // (Larp's order, [`NV_LADDER`], 2026-12-08.)
+        What::Fsr if !c.maker.plays_mudskipper() => c.fsr = NV_LADDER[at.min(NV_LADDER.len() - 1)],
         What::Fsr => c.fsr = at.min(profiles_for(c.maker) - 1),
+        // Off, or the frames shown to each of the game's (2026-12-08).
+        What::FramegenLevel => {
+            c.framegen = at > 0;
+            if at > 0 {
+                c.framegen_times = (at.min(3) + 1) as u8;
+            }
+        }
+        What::Reflex => c.reflex = at.min(REFLEX.len() - 1),
+        What::PerfOverlay => c.perf_overlay = at.min(PERF_OVERLAY.len() - 1),
         What::FsrVersion => match c.maker {
             Maker::Amd => c.fsr4 = at == 0,
             Maker::NvidiaRtx => c.dlss = at == 0,
@@ -603,7 +752,9 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
 fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
     match what {
         What::Fsr => !c.series_s,
-        What::FsrVersion | What::Framegen | What::Sharpen => !c.series_s && c.fsr != 0,
+        What::FsrVersion | What::Framegen | What::FramegenLevel | What::Sharpen => !c.series_s && c.fsr != 0,
+        // (Reflex is NVIDIA's: an RTX card's alone, 2026-12-08.)
+        What::Reflex => c.maker == Maker::NvidiaRtx,
         What::FramegenTimes | What::FramegenTarget => !c.series_s && c.fsr != 0 && c.framegen,
         What::Play => !BUSY.load(Ordering::Acquire) || has_progress,
         What::Shaders | What::Warm | What::WarmAll => !BUSY.load(Ordering::Acquire),
@@ -651,31 +802,35 @@ fn found_line() -> String {
 
 /// The Home screen's "Detected hardware" rows: name, value, colour (in the
 /// display language, made when drawn).
-fn found_rows() -> Vec<(String, String, u32)> {
+///
+/// Where larp plays (2026-12-08, the user: "the home tab looks very
+/// cluttered ... make it cleaner and nicer"): the card, its memory, the
+/// processor, its cores, the memory, the screen and the DLSS files (an RTX
+/// card's) or the upscaler; not the makers (the names say them) nor the
+/// E-cores, which Mudskipper's engine's thread placement alone reads.
+fn found_rows(c: &Choices) -> Vec<(String, String, u32)> {
     use mudskipper_hle::maker::{self, gigabytes};
     let pc = maker::pc();
+    let larp = super::larp::chosen(c);
         let mut rows: Vec<(String, String, u32)> = Vec::new();
         match &pc.card {
             Some((vendor, name, memory)) => {
                 let known = *vendor == maker::NVIDIA_VENDOR || *vendor == 0x1002;
                 rows.push((t("launcher.row.graphics_card").into(), name.clone(), INK));
-                rows.push((t("launcher.row.card_maker").into(), maker::card_maker(*vendor).to_owned(), if known { TEAL } else { AMBER }));
-                // With what the game should stay under on it (2026-12-06:
-                // the user asked that players be told what to allocate):
-                // 85% of what Windows gives a game (`memory::plan`). The
-                // label translated since the Mudskipper(1) merge; "game aim"
-                // is English until the locales have it.
-                let aim = super::memory::plan(&Choices::default(), *memory >> 20, 0).aim_mb;
-                rows.push((
-                    t("launcher.row.video_memory").into(),
-                    format!("{} GB, game aim {}", gigabytes(*memory), super::memory::gb(aim)),
-                    INK,
-                ));
+                if !larp {
+                    rows.push((t("launcher.row.card_maker").into(), maker::card_maker(*vendor).to_owned(), if known { TEAL } else { AMBER }));
+                }
+                // The card's memory alone since 2026-12-08: the "game aim"
+                // beside it (85% of what Windows gives a game) was the card
+                // safety feature's figure, taken out at the user's word.
+                rows.push((t("launcher.row.video_memory").into(), format!("{} GB", gigabytes(*memory)), INK));
             }
             None => rows.push((t("launcher.row.graphics_card").into(), t("launcher.found.none").into(), AMBER)),
         }
         rows.push((t("launcher.row.processor").into(), short_cpu(&pc.cpu_name), INK));
-        rows.push((t("launcher.row.cpu_maker").into(), pc.cpu.word().to_owned(), TEAL));
+        if !larp {
+            rows.push((t("launcher.row.cpu_maker").into(), pc.cpu.word().to_owned(), TEAL));
+        }
         if let Some((cores, threads)) = pc.cores {
             rows.push((t("launcher.row.cores").into(), tf("launcher.found.cores", &[&cores, &threads]), INK));
         }
@@ -691,9 +846,23 @@ fn found_rows() -> Vec<(String, String, u32)> {
             Maker::NvidiaRtx => "DLSS, FSR 3.1",
             Maker::Other => "FSR 3.1",
         };
-        rows.push((t("launcher.row.upscalers").into(), upscalers.into(), INK));
-        if !pc.cpu.may_use_e_cores() {
+        // (Where larp plays on an RTX card, whether DLSS's files are in
+        // place says more: in place of the list, 2026-12-08.)
+        if larp && c.maker == Maker::NvidiaRtx {
+            let (ready, _, _) = dlss_files();
+            let (state, colour) = if ready { (t("launcher.dlss.in_place"), TEAL) } else { (t("launcher.dlss.missing_tools"), AMBER) };
+            rows.push((t("launcher.row.dlss_files").into(), state.into(), colour));
+        } else {
+            rows.push((t("launcher.row.upscalers").into(), upscalers.into(), INK));
+        }
+        if !larp && !pc.cpu.may_use_e_cores() {
             rows.push((t("launcher.row.e_cores").into(), t("launcher.found.e_cores_off").into(), DIM));
+        }
+        // (An RTX card's DLSS files on Mudskipper's engine too, as before.)
+        if !larp && c.maker == Maker::NvidiaRtx {
+            let (ready, _, _) = dlss_files();
+            let (state, colour) = if ready { (t("launcher.dlss.in_place"), TEAL) } else { (t("launcher.dlss.missing_tools"), AMBER) };
+            rows.push((t("launcher.row.dlss_files").into(), state.into(), colour));
         }
     rows
 }
@@ -727,6 +896,44 @@ fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
     let fsr_on = c.fsr != 0 && !c.series_s;
     let on_off = |on: bool| if on { (t("launcher.value.on").to_owned(), ROSE) } else { (t("launcher.value.off").to_owned(), DIM) };
     let mut rows: Vec<(String, String, u32)> = Vec::new();
+    // Where larp plays (2026-12-08, the user: "the home tab looks very
+    // cluttered ... make it cleaner"): the upscaler with what upscales in one
+    // ("DLSS Balanced"), frame generation, the cap, Reflex on an RTX card,
+    // the output, ray tracing and the graphics; the console only when it is
+    // the Series S. Not the renderer's mode nor the game's threads, which
+    // Mudskipper's engine alone takes.
+    if super::larp::chosen(c) {
+        let name = shown(PROFILES[c.fsr.min(PROFILES.len() - 1)].1);
+        let upscaler = if !fsr_on {
+            t("launcher.value.game_own").to_owned()
+        } else if c.uses_dlss() {
+            name.replacen("FSR", "DLSS", 1)
+        } else {
+            name.to_owned()
+        };
+        rows.push((t("launcher.row.upscaler").into(), upscaler, if c.uses_dlss() && fsr_on { TEAL } else { INK }));
+        let framegen = c.framegen && fsr_on;
+        let times = c.framegen_times.clamp(2, 4);
+        rows.push((t("launcher.row.frame_generation").into(), if framegen { tf("launcher.value.framegen_on", &[&times]) } else { t("launcher.value.off").into() }, if framegen { ROSE } else { DIM }));
+        let (caps, at) = values(What::Cap, c);
+        rows.push((t("launcher.row.frame_cap").into(), caps.get(at).cloned().unwrap_or_default(), INK));
+        if c.maker == Maker::NvidiaRtx {
+            let (levels, at) = values(What::Reflex, c);
+            let on = c.reflex > 0;
+            rows.push((t("launcher.row.reflex").into(), levels.get(at).cloned().unwrap_or_default(), if on { ROSE } else { DIM }));
+        }
+        let (outputs, at) = values(What::Output, c);
+        rows.push((t("launcher.row.output").into(), outputs.get(at).cloned().unwrap_or_default(), INK));
+        let (rt, _) = on_off(c.ray_tracing);
+        let (levels, at) = values(What::RayTracing, c);
+        rows.push((t("launcher.row.ray_tracing").into(), if c.ray_tracing { levels.get(at).cloned().unwrap_or(rt) } else { rt }, if c.ray_tracing { ROSE } else { DIM }));
+        let (levels, at) = values(What::MediumGraphics, c);
+        rows.push((t("launcher.row.game_graphics").into(), levels.get(at).cloned().unwrap_or_default(), INK));
+        if c.series_s {
+            rows.push((t("launcher.row.console").into(), "Xbox Series S".into(), AMBER));
+        }
+        return rows;
+    }
     let profile = shown(PROFILES[c.fsr.min(PROFILES.len() - 1)].1).trim_start_matches("FSR ").to_owned();
     rows.push((t("launcher.row.upscaler").into(), if fsr_on { profile } else { t("launcher.value.game_own").into() }, INK));
     if fsr_on {
@@ -802,8 +1009,12 @@ fn cache_summary(health: CacheHealth) -> (String, u32) {
 }
 
 fn short_profile_summary(c: &Choices) -> String {
+    let larp = super::larp::chosen(c);
     let mut parts: Vec<String> = Vec::new();
-    parts.push(if c.series_s { "SERIES S".into() } else { "SERIES X".into() });
+    // (Where larp plays the Series X, the default, goes unsaid, 2026-12-08.)
+    if c.series_s || !larp {
+        parts.push(if c.series_s { "SERIES S".into() } else { "SERIES X".into() });
+    }
     let fsr_on = c.fsr != 0 && !c.series_s;
     if !fsr_on {
         parts.push(t("launcher.summary.native").into());
@@ -815,10 +1026,14 @@ fn short_profile_summary(c: &Choices) -> String {
         } else {
             "FSR 3.1"
         };
+        // (Each profile by its own name since 2026-12-08: Ultra Quality,
+        // the fourth, read as Performance; larp's Native AA and Ultra
+        // Performance too.)
         let tier = match c.fsr {
-            1 => t("launcher.summary.quality"),
-            2 => t("launcher.summary.balanced"),
-            _ => t("launcher.summary.performance"),
+            1 => t("launcher.summary.quality").to_owned(),
+            2 => t("launcher.summary.balanced").to_owned(),
+            3 => t("launcher.summary.performance").to_owned(),
+            other => lang::upper(shown(PROFILES[other.min(PROFILES.len() - 1)].1).trim_start_matches("FSR ")),
         };
         parts.push(format!("{ver} {tier}"));
     }
@@ -832,7 +1047,13 @@ fn short_profile_summary(c: &Choices) -> String {
     if c.ray_tracing {
         parts.push(if c.maker.plays_mudskipper() { "RT".into() } else { format!("RT {}", RT_LEVELS[c.rt_level.min(3)].1.to_ascii_uppercase()) });
     }
-    parts.push(if c.safe() { t("launcher.bar.safe").into() } else { t("launcher.summary.fast").into() });
+    // (The renderer's mode is Mudskipper's engine's; where larp plays,
+    // Reflex on an RTX card, 2026-12-08.)
+    if !larp {
+        parts.push(if c.safe() { t("launcher.bar.safe").into() } else { t("launcher.summary.fast").into() });
+    } else if c.maker == Maker::NvidiaRtx && c.reflex > 0 {
+        parts.push(if c.reflex == 2 { "REFLEX + BOOST".into() } else { "REFLEX".into() });
+    }
     parts.join("  \u{00b7}  ")
 }
 
@@ -1104,7 +1325,7 @@ fn draw_top_bar(c: &Canvas, s: &State) {
     // run plays (an NVIDIA RTX card plays larp's: `larp::chosen`).
     c.heading("MUDSKIPPER", [56, 8, 160, 22], 16, INK, LINE);
     c.text(engine_tag(&s.choices), [56, 29, 90, 16], 10, 700, ROSE, LINE);
-    c.text(concat!("v", env!("CARGO_PKG_VERSION")), [146, 29, 80, 16], 10, 400, FAINT, LINE);
+    c.text(VERSION, [146, 29, 80, 16], 10, 400, FAINT, LINE);
 
     // Top-bar widgets (the game tab strip and window controls).
     for (n, w) in WIDGETS.iter().enumerate() {
@@ -1141,8 +1362,10 @@ fn draw_top_bar(c: &Canvas, s: &State) {
     }
 }
 
-/// A Home screen panel: a heading and rows of name and value.
-fn draw_panel(c: &Canvas, at: [i32; 4], title: &str, rows: &[(String, String, u32)], hot: bool) {
+/// A Home screen panel: a heading and rows of name and value, `step` apart
+/// (where larp plays a little more apart, with a faint line between them:
+/// 2026-12-08, the user's "make it cleaner and nicer").
+fn draw_panel(c: &Canvas, at: [i32; 4], title: &str, rows: &[(String, String, u32)], hot: bool, step: i32) {
     let [x, y, w, _] = at;
     c.round_argb(at, 6, if hot { 0xd81c1230 } else { 0xc8160d26 });
     c.stroke_round_argb(at, 6, 1.0, if hot { 0xa000_0000 | ROSE } else { BORDER_CRISP_ARGB });
@@ -1150,10 +1373,14 @@ fn draw_panel(c: &Canvas, at: [i32; 4], title: &str, rows: &[(String, String, u3
     c.heading(title, [x + 16, y + 12, w - 32, 22], 13, INK, LINE);
     c.gradient_h_argb([x + 16, y + 39, w - 32, 1], 0, 0xb000_0000 | ROSE_TOGGLE, ROSE_TOGGLE);
     let mut ry = y + 48;
-    for (name, value, colour) in rows {
-        c.text(name, [x + 16, ry, 112, 22], 10, 700, DIM, LINE);
-        c.text(value, [x + 128, ry, w - 144, 22], 12, 600, *colour, LINE | DT_RIGHT);
-        ry += 26;
+    for (i, (name, value, colour)) in rows.iter().enumerate() {
+        let top = ry + (step - 22) / 2;
+        if step > 26 && i > 0 {
+            c.line_argb(x + 16, ry, x + w - 16, ry, 1.0, 0x12ff_ffff);
+        }
+        c.text(name, [x + 16, top, 112, 22], 10, 700, DIM, LINE);
+        c.text(value, [x + 128, top, w - 144, 22], 12, 600, *colour, LINE | DT_RIGHT);
+        ry += step;
     }
 }
 
@@ -1164,8 +1391,10 @@ fn draw_home(c: &Canvas, s: &State, a: &Assets) {
 
     // The logo in the middle, between the two panels: a halo and a shadow
     // behind it, the picture's own rounded corners, a thin edge, the name.
-    let side = 300;
-    let (lx, ly) = ((WIDTH - side) / 2, 76);
+    // (248 a side since 2026-12-08, was 300: the screen less crowded, the
+    // user's "make it cleaner and nicer".)
+    let side = 248;
+    let (lx, ly) = ((WIDTH - side) / 2, 84);
     let corner = (f64::from(side) * LOGO_CORNER).round() as i32;
     c.radial_glow(WIDTH / 2, ly + side / 2, side / 2 + 70, side / 2 + 70, 0x5a2a1444);
     c.round_argb([lx + 2, ly + 10, side, side], corner, 0x6600_0000);
@@ -1178,7 +1407,7 @@ fn draw_home(c: &Canvas, s: &State, a: &Assets) {
     c.stroke_round_argb([lx, ly, side, side], corner, 1.0, 0x48ffffff);
     c.heading("MUDSKIPPER", [lx - 74, ly + side + 8, side + 148, 30], 24, INK, LINE | DT_CENTER);
     c.text(
-        &tf("launcher.home.cards", &[&engine_tag(&s.choices), &env!("CARGO_PKG_VERSION")]),
+        &tf("launcher.home.cards", &[&engine_tag(&s.choices), &VERSION.trim_start_matches('v')]),
         [lx - 74, ly + side + 38, side + 148, 22],
         11,
         400,
@@ -1186,24 +1415,25 @@ fn draw_home(c: &Canvas, s: &State, a: &Assets) {
         LINE | DT_CENTER,
     );
 
-    // Left: what was detected. Right: what the next run gets.
-    let mut hardware = found_rows();
-    if s.choices.maker == Maker::NvidiaRtx {
-        let (ready, _, _) = dlss_files();
-        let (state, colour) = if ready { (t("launcher.dlss.in_place"), TEAL) } else { (t("launcher.dlss.missing_tools"), AMBER) };
-        hardware.push((t("launcher.row.dlss_files").into(), state.into(), colour));
-    }
+    // Left: what was detected. Right: what the next run gets. (The DLSS
+    // files' row is `found_rows`' own since 2026-12-08; where larp plays the
+    // panels are sized to its fewer rows, a little apart, [`NV_AT`].)
+    let hardware = found_rows(&s.choices);
     let settings = settings_rows(&s.choices);
+    let larp = super::larp::chosen(&s.choices);
     for (n, w) in WIDGETS.iter().enumerate() {
         if w.scope != Scope::Tab(Tab::Home) || w.kind != Kind::Panel {
             continue;
         }
         let rows = if w.what == What::HomeHardware { &hardware } else { &settings };
-        draw_panel(c, w.at, lang::label(w), rows, s.hot == Some(n));
+        let at = rect_of(w, &s.choices, larp).unwrap_or(w.at);
+        draw_panel(c, at, lang::label(w), rows, s.hot == Some(n), if larp { NV_HOME_STEP } else { 26 });
     }
 
     // Sleek floating launch-profile pill below the logo.
-    if let Some((n, pill)) = WIDGETS.iter().enumerate().find(|(_, w)| w.what == What::HomeSummary) {
+    if let Some((n, w)) = WIDGETS.iter().enumerate().find(|(_, w)| w.what == What::HomeSummary) {
+        // (Where it stands for the engine, 2026-12-08.)
+        let pill = &Widget { at: rect_of(w, &s.choices, larp).unwrap_or(w.at), ..*w };
         let hot = s.hot == Some(n);
         let missing_exe = !Path::new(&s.choices.exe).is_file();
         let bg = if hot { 0xdc241638 } else { 0xc6180f28 };
@@ -1250,7 +1480,8 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
     let larp = super::larp::chosen(&s.choices);
     let mut meta: Vec<(&str, String, u32)> = Vec::new();
     match wgt.what {
-        What::Fsr | What::FsrVersion | What::Framegen => {
+        // (Larp's frame generation row too, 2026-12-08.)
+        What::Fsr | What::FsrVersion | What::Framegen | What::FramegenLevel => {
             if s.choices.series_s {
                 meta.push((t("launcher.meta.requires"), t("launcher.meta.series_x").into(), AMBER));
             } else {
@@ -1276,9 +1507,20 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
             let folder = dir.file_name().map_or_else(|| "dlss".to_owned(), |n| n.to_string_lossy().into_owned());
             meta.push((t("launcher.meta.folder"), tf("launcher.dlss.beside", &[&folder]), SUBTEXT));
         }
+        // (Reflex is in larp's F1 menu too, 2026-12-08; on an RTX card alone.)
         What::Cap => {
             meta.push((t("launcher.meta.in_game_sync"), t("launcher.meta.shared_f1").into(), ROSE));
         }
+        What::Reflex => {
+            if s.choices.maker == Maker::NvidiaRtx {
+                meta.push((t("launcher.meta.in_game_sync"), t("launcher.meta.shared_f1").into(), ROSE));
+            } else {
+                meta.push((t("launcher.meta.this_card"), t("launcher.meta.rtx_only").into(), AMBER));
+            }
+        }
+        // (Restore defaults where larp plays: no renderer mode, which is
+        // Mudskipper's engine's, 2026-12-08.)
+        What::Defaults if larp => {}
         What::FramegenTimes => {
             if s.choices.series_s {
                 meta.push((t("launcher.meta.requires"), t("launcher.meta.series_x").into(), AMBER));
@@ -1286,7 +1528,7 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
                 meta.push((t("launcher.meta.requires"), t("launcher.meta.needs_fg").into(), SUBTEXT));
             }
         }
-        What::Fast | What::Stream | What::Soft | What::GpuOpt | What::Safe | What::Defaults | What::Tier => {
+        What::Fast | What::Stream | What::Soft | What::GpuOpt | What::Safe | What::Defaults => {
             let mode = if s.choices.safe() { (t("launcher.value.safe"), AMBER) } else { (t("launcher.value.fast"), TEAL) };
             meta.push((t("launcher.meta.renderer_mode"), mode.0.into(), mode.1));
             // An NVIDIA RTX card runs the title's graphics memory on its twin,
@@ -1302,7 +1544,10 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
         What::Browse | What::Prepare | What::CompileFirst | What::Shaders | What::Warm | What::WarmAll | What::ToolsLogs | What::BugReport => {
             let found = Path::new(&s.choices.exe).is_file();
             meta.push((t("launcher.meta.game_binary"), if found { t("launcher.meta.located").into() } else { t("launcher.meta.not_selected").into() }, if found { TEAL } else { AMBER }));
+            // (The shader cache's lines are Mudskipper's engine's: where larp
+            // plays its pipelines are its own, 2026-12-08.)
             match s.cache {
+                _ if larp => {}
                 CacheHealth::Checking => {
                     meta.push((t("launcher.meta.shaders"), t("launcher.meta.checking").into(), SUBTEXT));
                 }
@@ -1392,14 +1637,19 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
 /// The keys, the same on every tab (`keys` below): the catalog key.
 const KEYS_HINT: &str = "launcher.hint.keys";
 
+/// The launcher's version as shown: "v1.0" for 1.0.0 (2026-12-08, the user:
+/// "change launcher to v1.0").
+const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
+
 /// Rows that set Mudskipper's own renderer, which the NVIDIA engine (larp,
 /// its own renderer) does not take.
 fn mudskipper_only(what: What) -> bool {
     matches!(
         what,
-        What::Fast | What::Stream | What::Soft | What::GpuOpt | What::SlowCores | What::Safe | What::Defaults | What::FramegenTarget
+        What::Fast | What::Stream | What::Soft | What::GpuOpt | What::SlowCores | What::Safe | What::FramegenTarget
     )
 }
+// (Restore defaults left the list 2026-12-08: it sets larp's choices too.)
 
 /// The variable a row sets, for the inspector's Advanced line: Mudskipper's
 /// (`choices.rs`), or the NVIDIA engine's (`larp.rs`).
@@ -1408,7 +1658,10 @@ fn advanced(what: What, larp: bool) -> Option<&'static str> {
         return match what {
             What::Fsr => Some("LARP_UPSCALER_SCALE"),
             What::FsrVersion => Some("LARP_UPSCALER"),
-            What::Framegen | What::FramegenTimes => Some("LARP_FRAME_GENERATION"),
+            What::Framegen | What::FramegenTimes | What::FramegenLevel => Some("LARP_FRAME_GENERATION"),
+            // (Larp's own rows, 2026-12-08.)
+            What::Reflex => Some("LARP_REFLEX"),
+            What::PerfOverlay => Some("LARP_PERF_OVERLAY"),
             What::Output => Some("LARP_RESOLUTION"),
             What::Cap => Some("LARP_FRAME_RATE"),
             What::Console => Some("--console series-s"),
@@ -1469,14 +1722,16 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
     if s.tab == Tab::Home {
         return;
     }
-    for &(tab, title, y) in HEADINGS {
+    // (The engine the next run plays has its own headings and places, 2026-12-08.)
+    let larp = super::larp::chosen(&s.choices);
+    for &(tab, title, y) in headings(larp) {
         if tab == s.tab {
             c.heading(t(title), [42, y, 640, HEADING_H], 14, INK, LINE);
         }
     }
     match s.tab {
         Tab::Performance => {
-            let field = [42, OVERRIDES_Y + HEADING_ABOVE, 640, 38];
+            let field = [42, if larp { NV_OVERRIDES_Y } else { OVERRIDES_Y } + HEADING_ABOVE, 640, 38];
             c.round_argb(field, 3, 0xff00_0000 | FIELD_RGB);
             c.stroke_round_argb(field, 3, 1.0, BORDER_CRISP_ARGB);
             c.text(t("launcher.overrides_about"), [42, field[1] + 44, 640, 22], 11, 400, DIM, LINE);
@@ -1484,9 +1739,12 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
         Tab::Tools => {
             c.round_argb([42, 106, 518, 40], 3, 0xff00_0000 | FIELD_RGB);
             c.stroke_round_argb([42, 106, 518, 40], 3, 1.0, BORDER_CRISP_ARGB);
-            let (summary, scol) = cache_summary(s.cache);
-            // (On the cache heading's line, 284 since 2026-12-06.)
-            c.text(&summary, [306, 284, 376, HEADING_H], 12, 600, scol, LINE | DT_RIGHT);
+            // (On the cache heading's line, 284 since 2026-12-06; Mudskipper's
+            // engine's alone, whose shader cache it is, 2026-12-08.)
+            if !larp {
+                let (summary, scol) = cache_summary(s.cache);
+                c.text(&summary, [306, 284, 376, HEADING_H], 12, 600, scol, LINE | DT_RIGHT);
+            }
             // NVIDIA's DLSS files: whether they are in place (the button beside copies them).
             let (note, col) = match s.choices.maker {
                 Maker::NvidiaRtx => {
@@ -1496,7 +1754,7 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
                 Maker::Amd => (t("launcher.dlss.amd").to_owned(), SUBTEXT),
                 Maker::Other => (t("launcher.dlss.other").to_owned(), SUBTEXT),
             };
-            c.text(&note, [296, DLSS_Y + 26, 386, 40], 11, 600, col, LINE);
+            c.text(&note, [296, if larp { NV_DLSS_Y } else { DLSS_Y } + 26, 386, 40], 11, 600, col, LINE);
         }
         Tab::Graphics | Tab::Home => {}
     }
@@ -1506,24 +1764,27 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
         .hot
         .filter(|&i| WIDGETS[i].scope == Scope::Tab(s.tab))
         .or_else(|| s.selected.filter(|&i| WIDGETS[i].scope == Scope::Tab(s.tab)))
-        .or_else(|| first_inspectable(s.tab));
+        .or_else(|| first_inspectable(s.tab, &s.choices));
 
     let mut choices = s.choices.clone();
     let has_progress = s.progress.is_some();
     for (n, w) in WIDGETS.iter().enumerate() {
-        // A hidden widget is not drawn (2026-12-07, plan UI-11).
-        if w.scope != Scope::Tab(s.tab) || hidden(w.what, &s.choices) {
+        // A hidden widget is not drawn (2026-12-07, plan UI-11), nor one of
+        // the engine the next run does not play; larp's stand where it has
+        // them ([`rect_of`], 2026-12-08).
+        if w.scope != Scope::Tab(s.tab) {
             continue;
         }
+        let Some(area) = rect_of(w, &s.choices, larp) else { continue };
         let on = usable(w.what, &s.choices, has_progress);
         let highlighted = active_idx == Some(n);
         let hot = on && s.hot == Some(n);
-        let [x, y, wide, h] = w.at;
+        let [x, y, wide, h] = area;
 
         match w.kind {
             Kind::Step => {
                 if highlighted {
-                    c.selection_bar(w.at);
+                    c.selection_bar(area);
                 } else {
                     c.line_argb(x, y + h, x + wide, y + h, 1.0, HAIRLINE_ARGB);
                 }
@@ -1549,7 +1810,7 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
                 };
                 let idx_col = if highlighted { INK_DARK_DIM } else { DIM };
                 // The value, its place in the list, then the two arrow buttons.
-                let (back, forward) = arrows(w.at);
+                let (back, forward) = arrows(area);
                 let value_right = back[0] - 56;
                 c.text(value, [x + 216, y, value_right - (x + 216), h], 13, 600, val_col, LINE | DT_RIGHT);
                 c.text(&count, [value_right + 4, y, 44, h], 11, 400, idx_col, LINE | DT_RIGHT);
@@ -1568,7 +1829,7 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
             }
             Kind::Switch => {
                 if highlighted {
-                    c.selection_bar(w.at);
+                    c.selection_bar(area);
                 } else {
                     c.line_argb(x, y + h, x + wide, y + h, 1.0, HAIRLINE_ARGB);
                 }
@@ -1623,7 +1884,7 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
             }
             Kind::Field => {
                 if highlighted {
-                    c.selection_bar(w.at);
+                    c.selection_bar(area);
                 } else {
                     c.line_argb(x, y + h, x + wide, y + h, 1.0, HAIRLINE_ARGB);
                 }
@@ -1657,9 +1918,9 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
                 } else {
                     (0x1effffff, BORDER_CRISP_ARGB, INK)
                 };
-                c.round_argb(w.at, 3, fill);
-                c.stroke_round_argb(w.at, 3, 1.0, border);
-                c.text(lang::label(w), w.at, 12, 700, fg, LINE | DT_CENTER);
+                c.round_argb(area, 3, fill);
+                c.stroke_round_argb(area, 3, 1.0, border);
+                c.text(lang::label(w), area, 12, 700, fg, LINE | DT_CENTER);
             }
             _ => {}
         }
@@ -1744,19 +2005,34 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
             };
             // What was detected: the card's maker and the processor's.
             let pc = found();
-            let badges: [(&str, u32, i32); 5] = [
-                cache_badge,
-                if s.choices.safe() { (t("launcher.bar.safe"), AMBER, 80) } else { (t("launcher.bar.fast"), TEAL, 80) },
-                if s.choices.prepare {
-                    (t("launcher.bar.auto_warm"), ROSE, 84)
-                } else if s.choices.log {
-                    (t("launcher.bar.logs_on"), SUBTEXT, 68)
-                } else {
-                    (t("launcher.bar.logs_off"), FAINT, 72)
-                },
-                (pc.card.as_str(), TEAL, 90),
-                (pc.cpu.as_str(), TEAL, 76),
-            ];
+            let logs = if s.choices.log { (t("launcher.bar.logs_on"), SUBTEXT, 68) } else { (t("launcher.bar.logs_off"), FAINT, 72) };
+            // Where larp plays (2026-12-08, the user: "the bottom like safe
+            // mode and auto warm like is that needed what is that, lets
+            // tailor it to nvidia"): the shader cache, Safe/Fast and
+            // auto-warm are Mudskipper's engine's; there, whether DLSS's
+            // files are in place (or FSR on a card without DLSS) and Reflex.
+            let badges: [(&str, u32, i32); 5] = if super::larp::chosen(&s.choices) {
+                let rtx = s.choices.maker == Maker::NvidiaRtx;
+                [
+                    match (rtx, rtx && dlss_files().0) {
+                        (true, true) => (t("launcher.bar.dlss_ready"), TEAL, 96),
+                        (true, false) => (t("launcher.bar.dlss_missing"), AMBER, 104),
+                        _ => ("FSR 3.1", SUBTEXT, 72),
+                    },
+                    if rtx && s.choices.reflex > 0 { (t("launcher.bar.reflex_on"), ROSE, 88) } else { (t("launcher.bar.reflex_off"), FAINT, 92) },
+                    logs,
+                    (pc.card.as_str(), TEAL, 90),
+                    (pc.cpu.as_str(), TEAL, 76),
+                ]
+            } else {
+                [
+                    cache_badge,
+                    if s.choices.safe() { (t("launcher.bar.safe"), AMBER, 80) } else { (t("launcher.bar.fast"), TEAL, 80) },
+                    if s.choices.prepare { (t("launcher.bar.auto_warm"), ROSE, 84) } else { logs },
+                    (pc.card.as_str(), TEAL, 90),
+                    (pc.cpu.as_str(), TEAL, 76),
+                ]
+            };
             for (label, col, bw) in badges {
                 let chip = [cx, row1_y + 1, bw, 20];
                 c.round_argb(chip, 3, 0x2200_0000 | col);
@@ -1783,7 +2059,8 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
                 (s.status.clone(), TEAL)
             } else if !exe_ok {
                 (tf("launcher.bar.locate", &[&TITLE]), AMBER)
-            } else if matches!(s.cache, CacheHealth::Cold | CacheHealth::NeedsWork(_)) {
+            // (The shader cache's warning is Mudskipper's engine's alone, 2026-12-08.)
+            } else if !super::larp::chosen(&s.choices) && matches!(s.cache, CacheHealth::Cold | CacheHealth::NeedsWork(_)) {
                 let (msg, col) = cache_summary(s.cache);
                 (tf("launcher.bar.open_tools", &[&msg]), col)
             } else {
@@ -2022,6 +2299,11 @@ fn again(window: HWND) {
 }
 
 fn sync_edits(window: HWND, tab: Tab) {
+    // Where larp plays the target box is not shown (Mudskipper's engine's
+    // frame generation alone takes it) and the overrides box stands under
+    // its two rows (2026-12-08, [`NV_OVERRIDES_Y`]).
+    let larp = with(|s| super::larp::chosen(&s.choices)).unwrap_or(false);
+    let overrides_y = if larp { NV_OVERRIDES_Y } else { OVERRIDES_Y } + HEADING_ABOVE + 10;
     // SAFETY: child EDIT controls of our window; only shown on the tab that hosts them.
     unsafe {
         let exe = GetDlgItem(window, EXE);
@@ -2031,9 +2313,10 @@ fn sync_edits(window: HWND, tab: Tab) {
             ShowWindow(exe, if tab == Tab::Tools { SW_SHOW } else { SW_HIDE });
         }
         if !target.is_null() {
-            ShowWindow(target, if tab == Tab::Graphics { SW_SHOW } else { SW_HIDE });
+            ShowWindow(target, if tab == Tab::Graphics && !larp { SW_SHOW } else { SW_HIDE });
         }
         if !extra.is_null() {
+            SetWindowPos(extra, null_mut(), px(54), px(overrides_y), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             ShowWindow(extra, if tab == Tab::Performance { SW_SHOW } else { SW_HIDE });
         }
     }
@@ -2047,7 +2330,7 @@ fn switch_tab(window: HWND, tab: Tab) {
         }
         s.tab = tab;
         s.hot = None;
-        s.selected = first_inspectable(tab);
+        s.selected = first_inspectable(tab, &s.choices);
         true
     })
     .unwrap_or(false);
@@ -2144,18 +2427,14 @@ const DECLINED: &str = "checks-declined.txt";
 /// same ones) or going back (Cancel: `None`).
 fn checked(window: HWND, c: Choices) -> Option<Choices> {
     let card = mudskipper_hle::maker::pc().card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
-    let (mut found, mut fixed) = doctor::before_play(&c, card);
+    // (`fixed` no longer changed here since the RAM tier's check went, 2026-12-08.)
+    let (mut found, fixed) = doctor::before_play(&c, card);
     // Other programs holding the card's memory (2026-12-06: Discord and its
     // Clips recorder on an RX 9070 XT, a black, broken picture in play).
     let users = mudskipper_hle::card_users().unwrap_or_default();
     found.extend(doctor::sharing(&c, card, &users));
-    // 4K on 16 GB of memory, with the RAM tier asked for (Round 5 R5-1.3,
-    // 2026-12-07).
-    if super::choices::ram_tier_asked(&c)
-        && let Some(ram) = mudskipper_hle::maker::pc().ram
-    {
-        found.extend(doctor::ram_output(&c, &mut fixed, ram));
-    }
+    // (4K on 16 GB of memory with the RAM tier asked for was told here until
+    // 2026-12-08: the tier system, taken out at the user's word.)
     // The page file and the disk (S3.6, 2026-12-06), where asked for.
     if doctor::system_checks(&c) {
         found.extend(doctor::system_now());
@@ -2326,18 +2605,18 @@ fn browse(window: HWND) {
     again(window);
 }
 
-/// Widgets not shown at all for the choices `c`: ADD DLSS FILES off an
-/// NVIDIA RTX card (2026-12-07, plan UI-11: hidden, not greyed out).
-fn hidden(what: What, c: &Choices) -> bool {
-    what == What::DlssFiles && c.maker != Maker::NvidiaRtx
-}
+// (`hidden`, ADD DLSS FILES off an NVIDIA RTX card, 2026-12-07, plan UI-11:
+// [`rect_of`] since 2026-12-08, which also leaves out the rows of the engine
+// the next run does not play and moves larp's up.)
 
-/// The visible widget at `(x, y)` (96-DPI logical coordinates) for `tab`.
-fn under(tab: Tab, x: i32, y: i32) -> Option<usize> {
+/// The widget shown at `(x, y)` (96-DPI logical coordinates) for `tab` and
+/// the choices `c` (where it stands for the engine the next run plays,
+/// [`rect_of`], 2026-12-08).
+fn under(tab: Tab, x: i32, y: i32, c: &Choices) -> Option<usize> {
+    let larp = super::larp::chosen(c);
     WIDGETS.iter().position(|w| {
         (w.scope == Scope::Global || w.scope == Scope::Tab(tab))
-            && (w.at[0]..w.at[0] + w.at[2]).contains(&x)
-            && (w.at[1]..w.at[1] + w.at[3]).contains(&y)
+            && rect_of(w, c, larp).is_some_and(|at| (at[0]..at[0] + at[2]).contains(&x) && (at[1]..at[1] + at[3]).contains(&y))
     })
 }
 
@@ -2409,7 +2688,9 @@ fn pressed(window: HWND, n: usize, x: i32, back: bool) {
         }
         Kind::Step => {
             // Clicking the back arrow (`‹`) steps back; the forward arrow (`›`) or the value steps forward.
-            let (back_arrow, _) = arrows(w.at);
+            // (Where it stands for the engine the next run plays, 2026-12-08.)
+            let at = with(|s| rect_of(w, &s.choices, super::larp::chosen(&s.choices))).flatten().unwrap_or(w.at);
+            let (back_arrow, _) = arrows(at);
             let back = back || (back_arrow[0]..back_arrow[0] + back_arrow[2] + 2).contains(&x);
             with(|s| {
                 s.selected = Some(n);
@@ -2553,18 +2834,7 @@ fn act(window: HWND, what: What) {
             refresh_cache(window);
             return;
         }
-        // The card-memory tier's preset (2026-12-07, plan S3.1 / UI-11), kept
-        // as any change is (in the one settings store with MUD_SETTINGS_STORE=1).
-        What::Tier => {
-            let Some(card_mb) = mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20) else {
-                return status(window, t("launcher.status.tier_unknown"));
-            };
-            let tier = super::choices::tier_preset(card_mb);
-            with(|s| tier.apply(&mut s.choices));
-            refresh_cache(window);
-            status(window, &tf("launcher.status.tier", &[&super::memory::gb(card_mb), &tier.name]));
-            return;
-        }
+        // (What::Tier, FIT MY CARD's tier preset, gone 2026-12-08 with the tier system.)
         What::ToolsLogs => return open_logs(window),
         What::BugReport => return bug_report(window),
         What::DlssFiles => {
@@ -2740,7 +3010,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 })
             })
             .flatten();
-            let now = if asked.is_some() { None } else { with(|s| under(s.tab, x, y).filter(|&n| !hidden(WIDGETS[n].what, &s.choices))).flatten() };
+            let now = if asked.is_some() { None } else { with(|s| under(s.tab, x, y, &s.choices)).flatten() };
             let changed = asked.unwrap_or(false)
                 || with(|s| {
                     let prev = std::mem::replace(&mut s.hot, now);
@@ -2795,7 +3065,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 }
                 return 0;
             }
-            let hit = with(|s| under(s.tab, x, y).filter(|&n| !hidden(WIDGETS[n].what, &s.choices))).flatten();
+            let hit = with(|s| under(s.tab, x, y, &s.choices)).flatten();
             if let Some(n) = hit {
                 let back = message == WM_RBUTTONDOWN;
                 if !back || WIDGETS[n].kind == Kind::Step {
@@ -2828,7 +3098,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     if s.compile.asking.is_some() {
                         return ask_button(&s.compile, cx, cy).is_some();
                     }
-                    under(s.tab, cx, cy).filter(|&n| !hidden(WIDGETS[n].what, &s.choices)).is_some_and(|n| {
+                    under(s.tab, cx, cy, &s.choices).is_some_and(|n| {
                         let w = &WIDGETS[n];
                         if w.what == What::StatusArea && s.progress.is_some() {
                             return false;
@@ -3125,25 +3395,31 @@ mod tests {
         assert!(!closes_with_the_game(true, false, 0), "a compile job, not the game");
     }
 
+    /// Each engine's own layout (2026-12-08: larp's rows move up where
+    /// Mudskipper's engine's alone are not shown, [`rect_of`]).
+    fn both_engines() -> [Choices; 2] {
+        [Choices { maker: Maker::Amd, ..Choices::default() }, Choices { maker: Maker::NvidiaRtx, ..Choices::default() }]
+    }
+
     #[test]
     fn nothing_lies_over_anything_else_or_outside() {
-        for tab in Tab::ALL {
-            let visible: Vec<(usize, &Widget)> = WIDGETS
-                .iter()
-                .enumerate()
-                .filter(|(_, w)| w.scope == Scope::Global || w.scope == Scope::Tab(tab))
-                .collect();
-            for (pos, &(n, a)) in visible.iter().enumerate() {
-                let [x, y, w, h] = a.at;
-                assert!(x >= 0 && y >= 0 && x + w <= WIDTH && y + h <= HEIGHT, "{tab:?} {:?}", a.what);
-                for &(_, b) in &visible[pos + 1..] {
-                    let apart = x + w <= b.at[0]
-                        || b.at[0] + b.at[2] <= x
-                        || y + h <= b.at[1]
-                        || b.at[1] + b.at[3] <= y;
-                    assert!(apart, "{tab:?}: {:?} and {:?}", a.what, b.what);
+        for c in both_engines() {
+            let larp = super::super::larp::chosen(&c);
+            for tab in Tab::ALL {
+                let visible: Vec<(usize, &Widget, [i32; 4])> = WIDGETS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| w.scope == Scope::Global || w.scope == Scope::Tab(tab))
+                    .filter_map(|(n, w)| rect_of(w, &c, larp).map(|at| (n, w, at)))
+                    .collect();
+                for (pos, &(n, a, [x, y, w, h])) in visible.iter().enumerate() {
+                    assert!(x >= 0 && y >= 0 && x + w <= WIDTH && y + h <= HEIGHT, "{larp} {tab:?} {:?}", a.what);
+                    for &(_, b, bt) in &visible[pos + 1..] {
+                        let apart = x + w <= bt[0] || bt[0] + bt[2] <= x || y + h <= bt[1] || bt[1] + bt[3] <= y;
+                        assert!(apart, "{larp} {tab:?}: {:?} and {:?}", a.what, b.what);
+                    }
+                    assert_eq!(under(tab, x + w / 2, y + h / 2, &c), Some(n), "{larp} {tab:?} {:?}", a.what);
                 }
-                assert_eq!(under(tab, x + w / 2, y + h / 2), Some(n), "{tab:?} {:?}", a.what);
             }
         }
     }
@@ -3182,6 +3458,22 @@ mod tests {
 
     #[test]
     fn values_are_gone_through() {
+        // (Larp's own rows and its upscaler ladder too, 2026-12-08.)
+        for maker in [Maker::Amd, Maker::NvidiaRtx] {
+            let mut c = Choices { maker, ..Choices::default() };
+            // (The upscaler last: its last is the game's own, which frame generation needs not to be.)
+            for what in [What::FramegenLevel, What::Reflex, What::PerfOverlay, What::Fsr] {
+                let all = values(what, &c).0.len();
+                for at in 0..all {
+                    choose(what, at, &mut c);
+                    assert_eq!(values(what, &c).1, at, "{maker:?} {what:?}");
+                }
+            }
+        }
+        // Where larp plays the upscaler reads from native down, the game's own last.
+        let nv = Choices { maker: Maker::NvidiaRtx, fsr: 5, ..Choices::default() };
+        assert_eq!(values(What::Fsr, &nv).1, 0);
+        assert!(values(What::Fsr, &nv).0[0].contains("Native AA"), "{:?}", values(What::Fsr, &nv).0);
         let mut c = Choices::default();
         for what in [What::Fsr, What::FsrVersion, What::FramegenTimes, What::Cap, What::Console] {
             let all = values(what, &c).0.len();
@@ -3200,11 +3492,15 @@ mod tests {
     /// stepper's arrow buttons sit inside their row, apart from each other.
     #[test]
     fn rows_stand_clear_of_their_headings() {
-        for &(tab, title, hy) in HEADINGS {
-            assert!(hy >= TOP_H && hy + HEADING_H <= BOTTOM_Y, "{title}");
-            for w in WIDGETS.iter().filter(|w| w.scope == Scope::Tab(tab) && w.at[0] < 682) {
-                let clear = w.at[1] >= hy + HEADING_H || w.at[1] + w.at[3] <= hy;
-                assert!(clear, "{tab:?}: {title} over {:?}", w.what);
+        // (Each engine's headings and rows, 2026-12-08.)
+        for c in both_engines() {
+            let larp = super::super::larp::chosen(&c);
+            for &(tab, title, hy) in headings(larp) {
+                assert!(hy >= TOP_H && hy + HEADING_H <= BOTTOM_Y, "{title}");
+                for at in WIDGETS.iter().filter(|w| w.scope == Scope::Tab(tab)).filter_map(|w| rect_of(w, &c, larp)).filter(|at| at[0] < 682) {
+                    let clear = at[1] >= hy + HEADING_H || at[1] + at[3] <= hy;
+                    assert!(clear, "{larp} {tab:?}: {title} over {at:?}");
+                }
             }
         }
         let at = [42, 100, 640, ROW_H];
@@ -3228,8 +3524,20 @@ mod tests {
         assert_eq!(own.iter().find(|r| r.0 == "UPSCALER").unwrap().1, "Game's own");
         assert!(own.iter().all(|r| r.0 != "UPSCALED BY"));
         // This PC's rows: a card or none, a processor, and nothing empty.
-        let rows = found_rows();
+        let rows = found_rows(&Choices::default());
         assert!(rows.iter().any(|r| r.0 == "PROCESSOR") && rows.iter().all(|r| !r.1.is_empty()));
+        // Where larp plays (2026-12-08): DLSS's name with the profile, Reflex,
+        // no renderer or threads, the console only on the Series S; eight
+        // rows at most, as its panels hold.
+        let nv = Choices { maker: Maker::NvidiaRtx, fsr: 2, framegen: true, dlss: true, ..Choices::default() };
+        let rows = settings_rows(&nv);
+        let value = |name: &str| rows.iter().find(|r| r.0 == name).map(|r| r.1.clone()).unwrap_or_default();
+        assert_eq!((value("UPSCALER").as_str(), value("REFLEX").as_str()), ("DLSS Balanced", "On"));
+        assert!(rows.iter().all(|r| r.0 != "RENDERER" && r.0 != "GAME THREADS" && r.0 != "CONSOLE"));
+        assert!(settings_rows(&Choices { series_s: true, ..nv.clone() }).len() <= 8);
+        assert!(found_rows(&nv).len() <= 8);
+        // (Ultra Quality, the fourth, read as Performance before 2026-12-08.)
+        assert!(!short_profile_summary(&Choices { fsr: 4, maker: Maker::NvidiaRtx, ..Choices::default() }).contains(" PERFORMANCE"));
     }
 
     #[test]
@@ -3261,13 +3569,16 @@ mod tests {
             cap: "16.667".into(),
             ..Choices::default()
         };
-
+        // An NVIDIA RTX card's too, where larp plays (2026-12-08), its
+        // pictures named "nv-..."; then the AMD sample's.
+        let nv_sample = Choices { maker: Maker::NvidiaRtx, fsr: 2, dlss: true, cap: "8.333".into(), ..sample.clone() };
+        for (prefix, sample) in [("nv-", &nv_sample), ("", &sample)] {
         for tab in Tab::ALL {
             let state = State {
                 choices: sample.clone(),
                 tab,
                 hot: None,
-                selected: first_inspectable(tab),
+                selected: first_inspectable(tab, sample),
                 status: "Ready.".into(),
                 cache: CacheHealth::Warm(crate::launcher::CacheCounts {
                     shaders_fresh: true,
@@ -3317,7 +3628,7 @@ mod tests {
                     let _ = std::fs::create_dir_all(dir);
                     let len = (WIDTH * HEIGHT * 4) as usize;
                     let raw = std::slice::from_raw_parts(bits as *const u8, len);
-                    let name = format!("{tab:?}.bgra").to_ascii_lowercase();
+                    let name = format!("{prefix}{tab:?}.bgra").to_ascii_lowercase();
                     let _ = std::fs::write(dir.join(name), raw);
                 }
 
@@ -3326,6 +3637,7 @@ mod tests {
                 DeleteDC(dc);
                 ReleaseDC(null_mut(), screen);
             }
+        }
         }
 
         // Also exercise the stale-cache alert and live progress bar + CANCEL button paths.
@@ -3342,7 +3654,7 @@ mod tests {
                 choices: sample.clone(),
                 tab: Tab::Tools,
                 hot: None,
-                selected: first_inspectable(Tab::Tools),
+                selected: first_inspectable(Tab::Tools, &sample),
                 status: "Ready.".into(),
                 cache: CacheHealth::NeedsWork(crate::launcher::CacheCounts {
                     shaders_fresh: false,

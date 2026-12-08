@@ -40,7 +40,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result};
 use windows_sys::Win32::Foundation::HWND;
 
-use super::choices::{CAPS, Choices, GRAPHICS, Maker, OUTPUTS, PROFILE_SCALES, SHARPEN};
+use super::choices::{Choices, GRAPHICS, Maker, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, SHARPEN};
 
 /// What larp needs to start: its program, beside it `D3D12\D3D12Core.dll`
 /// (the Agility SDK runtime its exports name, `nvidia/larp/apps/larp/src/
@@ -159,11 +159,18 @@ fn complete(exe: PathBuf) -> Result<Larp, String> {
 /// both sides: Mudskipper(1)'s function with larp's own word `uncapped`
 /// (ours wrote `none`, which larp's settings do not take, so the title's own
 /// cap stayed), and ours' default of no cap where Mudskipper(1) had 60.
+/// By the cap's rate since 2026-12-08, when 90, 120 and 144 came in
+/// (`choices::CAPS`): larp's own choices, which count the frames shown with frame
+/// generation (`larp_gpu::frame::cap`).
 fn frame_rate(cap: &str) -> (&'static str, &'static str) {
-    match CAPS.iter().position(|(ms, _)| *ms == cap) {
-        Some(0) => ("30", "a cap of 30 fps chosen"),
-        Some(1) => ("40", "a cap of 40 fps chosen"),
-        Some(2) => ("60", "a cap of 60 fps chosen"),
+    let rate = cap.trim().parse::<f64>().ok().filter(|ms| ms.is_finite() && *ms > 0.0).map(|ms| (1000.0 / ms).round() as u32);
+    match rate {
+        Some(30) => ("30", "a cap of 30 fps chosen"),
+        Some(40) => ("40", "a cap of 40 fps chosen"),
+        Some(60) => ("60", "a cap of 60 fps chosen"),
+        Some(90) => ("90", "a cap of 90 fps chosen"),
+        Some(120) => ("120", "a cap of 120 fps chosen"),
+        Some(144) => ("144", "a cap of 144 fps chosen"),
         _ => ("uncapped", "no frame cap"),
     }
 }
@@ -206,6 +213,9 @@ fn upscaler_mode(fsr: usize) -> &'static str {
         1 => "quality",
         2 => "balanced",
         3 => "performance",
+        // Larp's native and ultra performance (2026-12-08, `choices::NV_LADDER`).
+        5 => "native",
+        6 => "ultra performance",
         _ => "ultra quality",
     }
 }
@@ -347,7 +357,10 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             },
         );
     }
-    to_menu("reflex", if rtx { "on" } else { "off" }, "LARP_REFLEX", if rtx { "NVIDIA Reflex" } else { "Reflex: not an NVIDIA RTX card" });
+    // Reflex as chosen on an RTX card (Off, On, On + Boost: a row of its own
+    // since 2026-12-08; it was always On); off on any other.
+    let reflex = REFLEX[c.reflex.min(REFLEX.len() - 1)].0;
+    to_menu("reflex", if rtx { reflex } else { "off" }, "LARP_REFLEX", if rtx { "NVIDIA Reflex as chosen" } else { "Reflex: not an NVIDIA RTX card" });
     // Sharpening of the upscaled picture: larp's F1 Picture row, by the
     // same names ("off", "0.1" to "1"). (Mudskipper(1), merged 2026-12-06.)
     let sharpen = SHARPEN[c.sharpen.min(SHARPEN.len() - 1)].0;
@@ -432,6 +445,13 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             });
         }
     }
+    // Darner's scrub of the acid-green specks stale light probes leave on the
+    // edges of leaves and hair (2026-12-08, the user's screenshots at sunset
+    // with ray tracing on: "fix this green shit"). Larp's own switch, off by
+    // default there; on for every larp run here, with rays on too since
+    // larp's scrub pass of that day (`larp-gpu` `light::scrub_after`).
+    // `LARP_LIGHT_AMBIENT_CHROMA_SCRUB=0` in Extra turns it off.
+    set("LARP_LIGHT_AMBIENT_CHROMA_SCRUB", "1".to_owned(), "Darner's scrub of the green specks on leaves and hair");
     // The window, which larp takes at its start from its menu's own file
     // (each with its switch's own words). (Mudskipper(1).)
     let window = if c.borderless { "borderless" } else { "windowed" };
@@ -443,31 +463,32 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         why: if c.borderless { "borderless full screen chosen" } else { "a window chosen" },
         file: MenuFile::Menu,
     });
+    // The performance panel from the start, larp's own HUD-tab start row
+    // (`perf_overlay`: 0, mini or 1; `LARP_PERF_OVERLAY`). A launcher row
+    // since 2026-12-08; Off unless chosen. F3 or F9 shows it in the game.
+    let (_, panel, _) = PERF_OVERLAY[c.perf_overlay.min(PERF_OVERLAY.len() - 1)];
+    menu.push(ForMenu {
+        key: "perf_overlay",
+        value: panel.to_owned(),
+        switch: "LARP_PERF_OVERLAY",
+        switch_value: panel.to_owned(),
+        why: "the performance overlay chosen",
+        file: MenuFile::Menu,
+    });
     // (HDR is no longer handed to larp: Round 5 R5-5, 2026-12-07. Its lines
     // in larp's files are dropped, [`hand_to_menu`].)
     // The upscaler mode's switch takes the render share itself.
     for m in menu.iter_mut().filter(|m| m.key == "upscaler_mode") {
         m.switch_value = format!("{:.3}", PROFILE_SCALES[c.fsr.min(PROFILE_SCALES.len() - 1)]);
     }
-    // Larp's small-card protection (plan-hardware-unlocks step 4.1): four
-    // pipeline workers, pipelines made again after the driver ran out of
-    // memory, at most 5 GB counted on of an 8 GB card, a 2 GB texture level
-    // pool. Only on a card of 10 GB or less, and only with
-    // MUD_LARP_SMALL_CARD=1 since the 2026-12-06 evening merge (plan rule 1:
-    // Mudskipper(1) had it on there by default, with no A/B on record; the
-    // launcher's own small-card choices of 2026-12-06 still apply).
-    let asked = c.settings(false).get("MUD_LARP_SMALL_CARD").cloned().or_else(|| std::env::var("MUD_LARP_SMALL_CARD").ok());
-    let protected = small_card_asked(asked.as_deref(), small_card());
-    if protected {
-        set("LARP_SMALL_CARD", "1".to_owned(), "a card of 10 GB or less (MUD_LARP_SMALL_CARD=0 turns it off)");
-    }
-    // The RAM tier, where asked for (Round 5 R5-1.3, 2026-12-07): larp's
-    // side of Mudskipper's (`choices::SMALL_RAM`).
-    if super::choices::small_ram() && super::choices::ram_tier_asked(c) {
-        for (k, v) in small_ram(protected) {
-            set(k, v.to_owned(), "16 GB of memory or less (MUD_RAM_TIER=1)");
-        }
-    }
+    // (Larp's small-card protection, `LARP_SMALL_CARD=1` on a card of 10 GB
+    // or less unless `MUD_LARP_SMALL_CARD=0`, and the RAM tier's settings,
+    // `MUD_RAM_TIER=1` on 16 GB of memory or less, are no longer handed to
+    // larp since 2026-12-08, the user's word: "remove the card safety feature
+    // and the tier system, looks like it might starve game and ruin
+    // textures". A friend's RTX 3060 Ti of 8 GB showed every texture flat;
+    // the protection's 2 GB texture level pool and its 5 GB of the card
+    // counted on held the textures down. Typed in Extra, they still go.)
     for (k, v) in typed(&c.extra) {
         set(&k, v, "typed in the launcher");
     }
@@ -528,56 +549,12 @@ fn small_card_mb() -> Option<u64> {
     mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20).filter(|&mb| mb < 10_752)
 }
 
-/// The title's budget for streamed memory (texture levels, geometry) in MB
-/// on a small card: 2,500, or 2,000 under 7.5 GB (larp's guide's figures
-/// for 8 GB and smaller cards). The title drops texture levels to fit,
-/// rather than the system moving what is over the card's budget to the
-/// PC's memory, which made an RTX 4060 run at 3 fps (2026-12-06).
-/// `MUD_LARP_STREAM_BUDGET=<MB>` in Extra sets another (0: the title's own).
-fn stream_budget(c: &Choices) -> Option<u64> {
-    let typed = c.settings(false).get("MUD_LARP_STREAM_BUDGET").cloned().or_else(|| std::env::var("MUD_LARP_STREAM_BUDGET").ok());
-    if let Some(v) = typed {
-        return v.trim().parse::<u64>().ok().filter(|&mb| mb > 0);
-    }
-    // From the card memory plan since 2026-12-06 (was 2,500, or 2,000 under
-    // 7.5 GB): what keeps the game at 85% of what Windows gives it, with
-    // the output, ray tracing and frame generation chosen and what other
-    // programs hold now (`memory::plan`); at least 1,500.
-    small_card_mb()?;
-    let users = mudskipper_hle::card_users().unwrap_or_default();
-    super::memory::this_pc(c, &users).and_then(|p| p.textures_mb).or(Some(2_000))
-}
-
-/// Whether this PC's card has 10 GB or less (`mudskipper_gpu::pc_card_is_small`,
-/// as the launcher's own small-card choices go by); never in the tests.
-fn small_card() -> bool {
-    static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !cfg!(test) && *SMALL.get_or_init(mudskipper_hle::pc_card_is_small)
-}
-
-/// What larp gets on a PC of 16 GB of memory or less with the RAM tier asked
-/// for (Round 5 R5-1.3, 2026-12-07), as Mudskipper gets `choices::SMALL_RAM`:
-/// the title's texture level pool at 4 GB and four DirectStorage workers;
-/// with them the kept mip levels' ceiling (a twenty-fourth of the card's
-/// target, 128 to 512 MB: larp upstream's own default), as larp keeps mip
-/// levels and Mudskipper does not. With the small card's protection on
-/// (`protected`) its 2 GB pool stands: it is larp's only where
-/// `LARP_TITLE_TEX_POOL_MB` is not set.
-fn small_ram(protected: bool) -> Vec<(&'static str, &'static str)> {
-    let mut out = vec![("LARP_DSTORAGE_WORKERS", "4"), ("LARP_KEPT_MIPS_CEILING", "1")];
-    if !protected {
-        out.push(("LARP_TITLE_TEX_POOL_MB", "4096"));
-    }
-    out
-}
-
-/// Whether larp gets `LARP_SMALL_CARD=1`: the card is a small one and
-/// `MUD_LARP_SMALL_CARD` (`asked`) is `1` (Mudskipper(1)'s "not `0`" until
-/// the 2026-12-06 evening merge, plan rule 1).
-fn small_card_asked(asked: Option<&str>, small: bool) -> bool {
-    // On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
-    small && !asked.is_some_and(|v| matches!(v.trim(), "0" | "off"))
-}
+// (`stream_budget`, the title's streamed memory lowered on the command line
+// on a card under 10.5 GB to what the memory plan found, 1.5 to 2.5 GB, and
+// `MUD_LARP_STREAM_BUDGET`; `small_card`, `small_ram` and
+// `small_card_asked`: taken out 2026-12-08 with the card safety feature
+// and the tier system, at the user's word. The game streams by its own
+// budget on every card; larp's own `stream_budget` option still sets one.)
 
 /// What the launcher last wrote into larp's settings files, in larp's own
 /// folder (`key = value` lines).
@@ -868,9 +845,8 @@ fn command(larp: &Larp, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<Str
     if c.series_s {
         cmd.args(["--console", "series-s"]);
     }
-    if let Some(mb) = stream_budget(c) {
-        cmd.arg("--stream-budget").arg(mb.to_string());
-    }
+    // (`--stream-budget` from the memory plan on a small card: gone
+    // 2026-12-08, the card safety feature removed at the user's word.)
     // `-- -skipToIIS` (larp's own package passes it) sends the title straight
     // to loading. Since 2026-12-07, at the user's word ("keep it as intended
     // so when you click x on ps5 controller it loads the video instead of
@@ -1508,6 +1484,15 @@ mod tests {
         assert_eq!(frame_rate("0.000").0, "uncapped");
         // No cap by default where larp plays (the user, 2026-12-06).
         assert_eq!(frame_rate("12").0, "uncapped");
+        // 90, 120 and 144 too (2026-12-08): every cap the launcher offers
+        // is one of larp's, by its rate.
+        assert_eq!(frame_rate("11.111").0, "90");
+        assert_eq!(frame_rate("8.333").0, "120");
+        assert_eq!(frame_rate("6.944").0, "144");
+        for (ms, name) in super::super::choices::CAPS {
+            let rate = frame_rate(ms).0;
+            assert!(name.starts_with(rate) || (rate == "uncapped" && name == "Uncapped"), "{ms} {name} {rate}");
+        }
     }
 
     #[test]
@@ -1593,48 +1578,42 @@ mod tests {
         assert_eq!(menu.iter().find(|m| m.key == "ray_tracing").unwrap().switch_value, "hardware");
     }
 
-    /// Round 5 R5-1.3 (2026-12-07): larp's side of the RAM tier, its pool
-    /// left to the small card's protection where that is on.
+    /// No card safety and no tier is handed to larp (2026-12-08, the user's
+    /// word: "remove the card safety feature and the tier system"): no
+    /// small-card protection, no RAM tier's pool, no lowered stream budget.
     #[test]
-    fn the_ram_tier_leaves_the_small_cards_pool_alone() {
-        let has = |set: &[(&str, &str)], k: &str| set.iter().find(|&&(n, _)| n == k).map(|&(_, v)| v.to_owned());
-        let plain = small_ram(false);
-        assert_eq!(has(&plain, "LARP_TITLE_TEX_POOL_MB").as_deref(), Some("4096"));
-        assert_eq!(has(&plain, "LARP_DSTORAGE_WORKERS").as_deref(), Some("4"));
-        assert_eq!(has(&plain, "LARP_KEPT_MIPS_CEILING").as_deref(), Some("1"));
-        let protected = small_ram(true);
-        assert_eq!(has(&protected, "LARP_TITLE_TEX_POOL_MB"), None);
-        assert_eq!(has(&protected, "LARP_DSTORAGE_WORKERS").as_deref(), Some("4"));
-        // Mudskipper's side holds the same pool and workers.
-        let mud: std::collections::BTreeMap<_, _> = super::super::choices::small_ram_set().iter().copied().collect();
-        assert_eq!(mud.get("MUD_TITLE_TEX_POOL_MB"), Some(&"4096"));
-        assert_eq!(mud.get("MUD_DSTORAGE_WORKERS"), Some(&"4"));
-        // Asked for only with MUD_RAM_TIER=1 (off by default, rule 1).
-        use super::super::choices::{Choices, ram_tier_asked};
-        if std::env::var_os("MUD_RAM_TIER").is_none() {
-            assert!(!ram_tier_asked(&Choices::default()));
-        }
-        assert!(ram_tier_asked(&Choices { extra: "MUD_RAM_TIER=1".into(), ..Choices::default() }));
-        // Extra's word wins over the environment's.
-        assert!(!ram_tier_asked(&Choices { extra: "MUD_RAM_TIER=0".into(), ..Choices::default() }));
-    }
-
-    #[test]
-    fn small_card_protection_only_when_asked_on_a_small_card() {
-        assert!(small_card_asked(Some("1"), true));
-        assert!(small_card_asked(Some(" 1 "), true));
-        assert!(!small_card_asked(Some("1"), false));
-        // Off unless asked since the 2026-12-06 evening merge (plan rule 1).
-        assert!(small_card_asked(None, true));
-        assert!(!small_card_asked(Some("0"), true));
-        assert!(!small_card_asked(None, false));
-        // The defaults hand larp nothing of it.
+    fn no_card_safety_is_handed_to_larp() {
         let mut c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
-        c.extra.clear();
+        // The switches that asked for it went with it (2026-12-08): typed
+        // in Extra they do nothing, so an old note to a friend cannot bring
+        // the starved textures, animations, sound and menus back.
+        c.extra = ["MUD_LARP_SMALL_CARD", "MUD_LARP_STREAM_BUDGET", "MUD_RAM_TIER"].map(|k| format!("{k}=1")).join(";");
         let dir = std::env::temp_dir();
         let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders") };
-        let (env, _, _) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
-        assert!(!env.contains_key("LARP_SMALL_CARD"));
+        // Every graphics level and output the launcher offers, at its default
+        // and at each other: nothing that holds the textures or the card's
+        // memory down goes to larp unless typed in Extra (the user: "make
+        // sure this will never happen again, needs to be like larp").
+        for graphics in 0..GRAPHICS.len() {
+            for output in 0..OUTPUTS.len() {
+                let c = Choices { graphics, output, ..c.clone() };
+                let (env, _, menu) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
+                for gone in [
+                    "LARP_SMALL_CARD",
+                    "LARP_TITLE_TEX_POOL_MB",
+                    "LARP_KEPT_MIPS_CEILING",
+                    "LARP_DSTORAGE_WORKERS",
+                    "LARP_TEXTURE_DETAIL",
+                    "LARP_MEMORY_GUARD",
+                    "LARP_CARD_WINDOWS_MB",
+                ] {
+                    assert!(!env.contains_key(gone), "{gone}");
+                }
+                assert!(!menu.iter().any(|m| m.key == "texture_detail" || m.key == "texture_quality"), "a texture setting handed to larp");
+                let args: Vec<String> = command(&larp, &c, &dir, &dir, &env).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+                assert!(!args.iter().any(|a| a == "--stream-budget" || a == "--card-budget"), "{args:?}");
+            }
+        }
     }
 
     #[test]

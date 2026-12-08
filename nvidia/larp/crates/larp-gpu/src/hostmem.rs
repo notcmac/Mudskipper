@@ -403,12 +403,17 @@ const EVERY_SHORT: Duration = Duration::from_secs(300);
 /// When [`short_line`] was last written (as [`WRITTEN`]; 0: not yet).
 static SHORT_WRITTEN: AtomicU64 = AtomicU64::new(0);
 
+/// How often [`pools_line`] is written in a log without the account's line, and when it was last
+/// (as [`WRITTEN`]; 0: not yet). 2026-12-08.
+const EVERY_POOLS: Duration = Duration::from_secs(60);
+static POOLS_WRITTEN: AtomicU64 = AtomicU64::new(0);
+
 /// Once a second (the frame line's): writes the account's line every
 /// [`EVERY`], and at once when the card's use first passes its budget.
 pub(crate) fn second() {
-    // The card memory guard (`crate::cardmem::guard`, 2026-12-06): keeps
-    // the use under 85% of the budget by the title's texture detail.
-    crate::cardmem::guard();
+    // (The card memory guard, `crate::cardmem::guard`, called here from
+    // 2026-12-06, taken out 2026-12-08 at the user's word: it starved 8 GB
+    // cards' textures.)
     let start = *START.get_or_init(Instant::now);
     let now = start.elapsed().as_millis() as u64;
     if !tracing::enabled!(tracing::Level::DEBUG) {
@@ -443,6 +448,14 @@ fn short_line(now: u64) {
     let mb = |b: u64| b >> 20;
     let (used_mb, budget_mb, shared_mb) = (mb(own[1]), mb(own[0]), mb(shared[1]));
     let over = own[1] > own[0];
+    let was_over = OVER.load(Ordering::Relaxed);
+    // The card's memory by pool, once a minute and when the use passes its budget (2026-12-08,
+    // [`pools_line`]).
+    let pools_last = POOLS_WRITTEN.load(Ordering::Relaxed);
+    if (over && !was_over) || pools_last == 0 || now >= pools_last + every_ms(EVERY_POOLS) {
+        POOLS_WRITTEN.store(now.max(1), Ordering::Relaxed);
+        pools_line(own, shared);
+    }
     match (OVER.swap(over, Ordering::Relaxed), over) {
         (false, true) => tracing::warn!(
             used_mb,
@@ -460,6 +473,34 @@ fn short_line(now: u64) {
         SHORT_WRITTEN.store(now.max(1), Ordering::Relaxed);
         tracing::info!(used_mb, budget_mb, shared_mb, "card memory: the card's own in use, its budget, the PC's shared with it in use (MB)");
     }
+}
+
+/// The card's memory by the layer's pools in a release log (which logs at info, so it has no
+/// account's line, [`line`]): what the system counts in use, its budget and the PC's memory shared
+/// with the card, what is on the card in no pool (the runtime's and the driver's, DLSS's,
+/// pipelines, descriptor heaps), the free space of the layer's heaps, the kept mip textures, the
+/// pipelines made so far, and each pool's size, largest first. Added 2026-12-08 for 8 GB cards
+/// that lock at a few frames a second once the card's use passes its budget in a long session
+/// (the user: "long vram session growth right after crossing the dxgi vram budget games locks at
+/// 7fps"; an RTX 4060's release log of 2026-12-06 had only the totals, 6.4 to 6.8 GB of 6.3, and
+/// could not say what grew). The kept mip textures' bytes are read under the mip handles' lock,
+/// once a line.
+fn pools_line(own: [u64; 4], shared: [u64; 4]) {
+    let mb = |b: u64| b >> 20;
+    let a = now();
+    let card = a.total(Place::Card);
+    let pools = a.largest(Place::Card).iter().map(|&(p, b)| format!("{} {}", p.name(), mb(b))).collect::<Vec<_>>().join(", ");
+    let [made, loaded, _, _] = crate::pipeline::host_counts();
+    tracing::info!(
+        used_mb = mb(own[1]),
+        budget_mb = mb(own[0]),
+        shared_mb = mb(shared[1]),
+        no_pool_mb = (own[1] as i64 - card as i64) / (1 << 20),
+        heaps_free_mb = mb(a.free[Place::Card as usize]),
+        kept_mips_mb = mb(crate::mips::kept_bytes()),
+        pipelines = made + loaded,
+        "card memory by pool (MB): {pools}"
+    );
 }
 
 /// The account's line. The kept mip textures' bytes in it are read under

@@ -26,8 +26,7 @@ const HIGH: usize = 3;
 const LOW: usize = 0;
 /// The 1080p output ([`OUTPUTS`]).
 const OUTPUT_1080P: usize = 1;
-/// The 1440p output ([`OUTPUTS`]; [`ram_output`], Round 5 R5-1.3, 2026-12-07).
-const OUTPUT_1440P: usize = 2;
+// (`OUTPUT_1440P` went with `ram_output`, 2026-12-08.)
 
 /// The output's height in lines for an index of [`OUTPUTS`] (the game's
 /// own: 4K).
@@ -237,27 +236,8 @@ pub(super) fn blocking(found: &[Finding]) -> bool {
     found.iter().any(|f| f.key == "disk_full")
 }
 
-/// 4K output on a PC of 16 GB of memory or less (Round 5 R5-1.3,
-/// 2026-12-07; asked for with the RAM tier, `choices::ram_tier_asked`):
-/// told, and `fixed` set to 1440p where it is above it. `ram` is the PC's
-/// memory in bytes. A Series S renders at its own lower size: nothing told.
-pub(super) fn ram_output(c: &Choices, fixed: &mut Choices, ram: u64) -> Option<Finding> {
-    if !super::choices::ram_is_small(ram) || c.series_s || height(c.output_in_effect()) < 2160 {
-        return None;
-    }
-    if height(fixed.output_in_effect()) > 1440 {
-        fixed.output = OUTPUT_1440P;
-    }
-    Some(Finding {
-        key: "ram_output",
-        issue: format!(
-            "Output 4K with {} GB of memory. At 4K the game keeps more in the PC's memory than that leaves it: Windows \
-             takes the game's caches back, and textures load again and again (pop-in and flicker).",
-            (ram + (1 << 29)) >> 30
-        ),
-        fix: "Output 2560 \u{d7} 1440".to_owned(),
-    })
-}
+// (`ram_output`, 4K on 16 GB of memory told before play with the RAM tier
+// asked for: gone 2026-12-08 with the tier system, at the user's word.)
 
 /// [`system`] for this PC (S3.6, 2026-12-06): its memory, the page file
 /// setting from the registry, and the free space of the drive of the
@@ -731,34 +711,6 @@ mod tests {
         assert!(!blocking(&grows), "20 GB free: told, not waited on");
         assert!(grows[0].fix.contains("24 GB on drive C:"), "{}", grows[0].fix);
         assert!(blocking(&system(32 * GB, Some("C:\\pagefile.sys 0 0"), &[('C', 19 * GB)])));
-    }
-
-    /// Round 5 R5-1.3 (2026-12-07): 4K on 16 GB of memory is told and
-    /// offered 1440p; 32 GB, 1440p or a Series S: nothing.
-    #[test]
-    fn four_k_on_16_gb_of_memory_is_told_and_offered_1440p() {
-        const GB: u64 = 1 << 30;
-        // A 16 GB PC as Windows counts it (the 7 Dec report's: 15 GiB and more).
-        let sixteen = 15 * GB + 900 * (1 << 20);
-        let c = Choices { output: 3, ..Choices::default() };
-        let mut fixed = c.clone();
-        let f = ram_output(&c, &mut fixed, sixteen).expect("told");
-        assert_eq!(f.key, "ram_output");
-        assert!(f.issue.contains("with 16 GB of memory"), "{}", f.issue);
-        assert_eq!(fixed.output, OUTPUT_1440P);
-        // The game's own output is 4K too.
-        assert!(ram_output(&Choices { output: 0, ..Choices::default() }, &mut c.clone(), sixteen).is_some());
-        // An 8 GB card's 1080p fix stands (lower than 1440p).
-        let mut small = Choices { output: OUTPUT_1080P, ..c.clone() };
-        assert!(ram_output(&c, &mut small, sixteen).is_some());
-        assert_eq!(small.output, OUTPUT_1080P);
-        for (c, ram) in [
-            (Choices { output: 3, ..Choices::default() }, 32 * GB),
-            (Choices { output: 2, ..Choices::default() }, sixteen),
-            (Choices { output: 3, series_s: true, ..Choices::default() }, sixteen),
-        ] {
-            assert_eq!(ram_output(&c, &mut c.clone(), ram), None, "{c:?} {ram}");
-        }
     }
 
     #[test]

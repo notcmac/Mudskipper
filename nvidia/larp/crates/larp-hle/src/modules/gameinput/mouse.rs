@@ -2540,6 +2540,57 @@ fn should_hide_pad_cursor(message: u32, lparam: isize, foreground: bool) -> bool
     message == wm::WM_SETCURSOR && foreground && (lparam as u16) == wm::HTCLIENT as u16
 }
 
+/// Whether the Windows cursor is shown over the game as before (`LARP_SHOW_CURSOR=1`; off).
+/// NVIDIA's engine only: the AMD engine is another developer's, left alone (the user's word,
+/// 2026-12-08). See [`should_hide_play_cursor`].
+#[cfg(windows)]
+fn show_cursor() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_SHOW_CURSOR").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Whether `message` asks for the cursor over the game's picture while it plays with mouse and
+/// keyboard: hidden over the client area of the foreground window, the map's included (its own
+/// cursor follows the hidden one, `crate::mapmouse`), but not while Mudskipper's menu is open
+/// (`menu_open`: it is pointed at), nor with `LARP_SHOW_CURSOR=1` (`shown`). Over another
+/// window, the title bar or the edges, and once the game is not in front (Alt+Tab), Windows'
+/// own cursor shows.
+///
+/// 2026-12-08, the user: "make it so the cursor ... doesnt appear on the screen when the game is
+/// open ... when i open the map and i click the cursor is there and its really annoying and
+/// takes away the feel like its a console game ... obvs when i alt tab i want it there". Before,
+/// the cursor showed whenever the mouse was let go: before the first click, on the map and in
+/// the menu.
+#[cfg(windows)]
+fn should_hide_play_cursor(message: u32, lparam: isize, foreground: bool, menu_open: bool, shown: bool) -> bool {
+    should_hide_pad_cursor(message, lparam, foreground) && !menu_open && !shown
+}
+
+/// Hides the cursor at once when it is over `hwnd`'s client area (the window just came to the
+/// front: Windows sends `WM_SETCURSOR` only once the mouse moves). 2026-12-08, with
+/// [`should_hide_play_cursor`].
+#[cfg(windows)]
+fn hide_cursor_if_over(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: plain queries of the cursor and the window under it, on the window's own thread;
+    // the cursor is set to none only while it is over this window's client area.
+    unsafe {
+        if wm::GetCursorPos(&mut at) == 0 || wm::WindowFromPoint(at) != hwnd {
+            return;
+        }
+        let mut client = std::mem::zeroed();
+        if wm::GetClientRect(hwnd, &mut client) == 0 || ScreenToClient(hwnd, &mut at) == 0 {
+            return;
+        }
+        if at.x >= client.left && at.x < client.right && at.y >= client.top && at.y < client.bottom {
+            wm::SetCursor(std::ptr::null_mut());
+        }
+    }
+}
+
 #[cfg(windows)]
 pub fn handle_window_message(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -2625,6 +2676,19 @@ pub fn handle_window_message(
         MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
     }
 
+    // No cursor over the game while it is in front, the map's and the start's included, but
+    // Mudskipper's menu's (2026-12-08, the user's word; `should_hide_play_cursor`). Asked of the
+    // foreground only for `WM_SETCURSOR`, not at each of the mouse's raw packets.
+    if message == wm::WM_SETCURSOR && !show_cursor() {
+        let foreground = !hwnd.is_null() && unsafe { wm::GetForegroundWindow() == hwnd };
+        let pointed = menu_open || REBIND_CAPTURING.load(Ordering::Relaxed);
+        if should_hide_play_cursor(message, lparam, foreground, pointed, false) {
+            // SAFETY: the cursor of this window's own thread, over its client area.
+            unsafe { wm::SetCursor(std::ptr::null_mut()) };
+            return true;
+        }
+    }
+
     match message {
         wm::WM_SIZE | wm::WM_MOVE => {
             if owns_capture(target) {
@@ -2664,6 +2728,11 @@ pub fn handle_window_message(
                 }
                 if owns_capture(target) {
                     os_clip_center(hwnd);
+                }
+                // Back in front (the start, or Alt+Tab back): no cursor over the game until
+                // the mouse moves (2026-12-08, with `should_hide_play_cursor`).
+                if !show_cursor() && !menu_open && !REBIND_CAPTURING.load(Ordering::Relaxed) {
+                    hide_cursor_if_over(hwnd);
                 }
             }
             false
@@ -3429,6 +3498,22 @@ mod tests {
         assert!(!should_hide_pad_cursor(wm::WM_SETCURSOR, wm::HTLEFT as isize, true));
         assert!(!should_hide_pad_cursor(wm::WM_SETCURSOR, wm::HTCLIENT as isize, false));
         assert!(!should_hide_pad_cursor(wm::WM_MOUSEMOVE, wm::HTCLIENT as isize, true));
+    }
+
+    /// 2026-12-08: with mouse and keyboard the cursor is hidden over the game in front, map
+    /// included, but shows in Mudskipper's menu, over the title bar, out of focus and with
+    /// `LARP_SHOW_CURSOR=1`.
+    #[test]
+    #[cfg(windows)]
+    fn play_cursor_hides_over_the_game_but_not_in_the_menu() {
+        use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+        let client = wm::HTCLIENT as isize;
+        assert!(should_hide_play_cursor(wm::WM_SETCURSOR, client, true, false, false));
+        assert!(!should_hide_play_cursor(wm::WM_SETCURSOR, client, true, true, false));
+        assert!(!should_hide_play_cursor(wm::WM_SETCURSOR, client, true, false, true));
+        assert!(!should_hide_play_cursor(wm::WM_SETCURSOR, client, false, false, false));
+        assert!(!should_hide_play_cursor(wm::WM_SETCURSOR, wm::HTCAPTION as isize, true, false, false));
+        assert!(!should_hide_play_cursor(wm::WM_MOUSEMOVE, client, true, false, false));
     }
 
     fn ks(vk: u8) -> KeyState {

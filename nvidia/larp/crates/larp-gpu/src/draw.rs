@@ -4265,7 +4265,8 @@ impl State {
         // probes' resolve, surfaces' radiance, the air, the see-through
         // volume) Darner's stand-in writes their images instead. It binds
         // its own root signature, pipeline and heap, so the title's are set
-        // again at the next bind. Ray tracing on: nothing here runs.
+        // again at the next bind. Ray tracing on: none of it runs (only the
+        // green speck scrub below, 2026-12-08).
         if crate::rt::off() {
             let roots = self.roots_ref(true);
             let table = |param: u8| match roots.get(usize::from(param)) {
@@ -4273,6 +4274,19 @@ impl State {
                 _ => None,
             };
             if crate::light::after_dispatch(list, p, table) {
+                self.after_foreign(list);
+            }
+        } else {
+            // Ray tracing on (2026-12-08, the user's screenshots: "fix this
+            // green shit", acid-green specks on leaf edges and hair): only the
+            // scrub of those specks after the diffuse resolve, when asked for
+            // (`crate::light::scrub_after`, `LARP_LIGHT_AMBIENT_CHROMA_SCRUB`).
+            let roots = self.roots_ref(true);
+            let table = |param: u8| match roots.get(usize::from(param)) {
+                Some(&Root::Table(t)) => Some(t),
+                _ => None,
+            };
+            if crate::light::scrub_after(list, p, table) {
                 self.after_foreign(list);
             }
         }

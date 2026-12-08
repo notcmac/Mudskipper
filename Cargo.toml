@@ -5,7 +5,9 @@ members = ["crates/*", "apps/*", "xtask"]
 exclude = ["tests/fixtures"]
 
 [workspace.package]
-version = "0.1.0"
+# 1.1.0 since 2026-12-08 (the user: "release 1.1"); the launcher shows v1.1. (1.0.0 earlier that day: "change
+# launcher to v1.0".)
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"

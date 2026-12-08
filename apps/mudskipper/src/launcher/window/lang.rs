@@ -25,6 +25,10 @@ fn keys(what: What) -> (&'static str, &'static str) {
         What::Framegen => ("launcher.framegen.label", "launcher.framegen.help"),
         What::FramegenTimes => ("launcher.framegen_times.label", "launcher.framegen_times.help"),
         What::FramegenTarget => ("launcher.framegen_target.label", "launcher.framegen_target.help"),
+        // Larp's own rows (2026-12-08).
+        What::FramegenLevel => ("launcher.framegen_level.label", "launcher.framegen_level.help"),
+        What::Reflex => ("launcher.reflex.label", "launcher.reflex.help"),
+        What::PerfOverlay => ("launcher.perf_overlay.label", "launcher.perf_overlay.help"),
         What::Sharpen => ("launcher.sharpen.label", "launcher.sharpen.help"),
         What::Output => ("launcher.output.label", "launcher.output.help"),
         What::Cap => ("launcher.cap.label", "launcher.cap.help"),
@@ -41,7 +45,6 @@ fn keys(what: What) -> (&'static str, &'static str) {
         What::Safe => ("launcher.safe.label", "launcher.safe.help"),
         What::Defaults => ("launcher.defaults.label", "launcher.defaults.help"),
         // 2026-12-07, plan UI-11.
-        What::Tier => ("launcher.tier.label", "launcher.tier.help"),
         What::Browse => ("launcher.browse.label", "launcher.browse.help"),
         What::Prepare => ("launcher.prepare.label", "launcher.prepare.help"),
         // The compile-before-play question's "Always do this" (2026-12-06).

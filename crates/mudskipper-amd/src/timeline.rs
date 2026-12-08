@@ -711,9 +711,17 @@ mod tests {
     /// run one at a time.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-    fn host() -> &'static crate::host::Host {
-        crate::host::start().expect("a host device");
-        crate::host::host().expect("a host device")
+    /// The host device, or none on a PC without a card for it: the tests
+    /// that need one then pass without running (2026-12-08: under CI's
+    /// `MUD_D3D12_ADAPTER=__ci_no_hardware__` they panicked "a host device",
+    /// which stopped the workspace's test run; the other crates' card tests
+    /// skip the same way).
+    fn host() -> Option<&'static crate::host::Host> {
+        if let Err(e) = crate::host::start() {
+            eprintln!("skipped: no host device ({e})");
+            return None;
+        }
+        crate::host::host()
     }
 
     fn fence() -> &'static Fence {
@@ -730,7 +738,7 @@ mod tests {
     #[test]
     fn a_signal_lands_after_the_card_ran_the_work() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let h = host();
+        let Some(h) = host() else { return };
         let t = Timeline::new(&h.device, D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
         let f = fence();
         signal(&t, f, 5);
@@ -741,7 +749,7 @@ mod tests {
     #[test]
     fn a_wait_before_its_signal_on_another_queue_holds_then_runs() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let h = host();
+        let Some(h) = host() else { return };
         let a = Timeline::new(&h.device, D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
         let b = Timeline::new(&h.device, D3D12_COMMAND_LIST_TYPE_COMPUTE).unwrap();
         let (f, g) = (fence(), fence());
@@ -759,7 +767,7 @@ mod tests {
     #[test]
     fn a_wait_nothing_announced_runs_at_a_present_and_is_counted() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let h = host();
+        let Some(h) = host() else { return };
         let t = Timeline::new(&h.device, D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
         let (f, g) = (fence(), fence());
         let before = faults::count(Fault::WaitForced);
@@ -776,7 +784,7 @@ mod tests {
     #[test]
     fn a_memory_wait_on_a_write_another_queue_sends_goes_through_the_card() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let h = host();
+        let Some(h) = host() else { return };
         let a = Timeline::new(&h.device, D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
         let b = Timeline::new(&h.device, D3D12_COMMAND_LIST_TYPE_COMPUTE).unwrap();
         let cell = Box::leak(Box::new(0u64));

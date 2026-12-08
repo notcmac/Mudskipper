@@ -166,8 +166,12 @@ fn look() -> (Option<Figures>, u64) {
     }
     let asked = ASKED.load(Relaxed);
     l.figures = host.video_memory().map(|[system, used, ..]| Figures {
-        // (At most 5 GB on an 8 GB card with `LARP_SMALL_CARD=1`, `crate::smallcard`.)
-        budget: crate::smallcard::card_budget(if asked == 0 { system } else { system.min(asked) }),
+        // The system's budget, or the launch's where lower, on every card
+        // since 2026-12-08: an 8 GB card with `LARP_SMALL_CARD=1` was held
+        // to 5 GB here, so the guard and the caches went by 4.25 to 4.7 GB
+        // and the textures were starved ("game looks like ps1", an RTX
+        // 3060 Ti; `crate::smallcard`'s comment).
+        budget: if asked == 0 { system } else { system.min(asked) },
         system,
         used,
     });
@@ -212,104 +216,17 @@ pub fn ask_texture_drop(levels: u32) {
 const MOST_TEXTURE_DROP: u32 = 2;
 
 /// The levels below the title's choice; read at every band the title
-/// chooses. The player's choice or the memory guard's ([`guard`]), the
-/// coarser of the two.
+/// chooses. The player's choice alone since 2026-12-08: the card memory
+/// guard that took levels off by itself (`guard`, `AUTO_DROP`,
+/// `LARP_MEMORY_GUARD`, added 2026-12-06 after an RTX 4060 of 8 GB ran past
+/// its budget with ray tracing on) was taken out at the user's word, "remove
+/// the card safety feature and the tier system, looks like it might starve
+/// game and ruin textures": on a friend's RTX 3060 Ti of 8 GB it held every
+/// streamed texture two levels coarser for good (flat, "looks like ps1").
+/// The texture detail row (`larp_game` settings, F10) still lowers them
+/// when a player chooses to.
 pub fn texture_drop() -> u32 {
-    TEXTURE_DROP.load(Relaxed).max(AUTO_DROP.load(Relaxed)) as u32
-}
-
-/// Levels the memory guard took off ([`guard`]), 0 to [`MOST_TEXTURE_DROP`].
-static AUTO_DROP: AtomicU64 = AtomicU64::new(0);
-/// Seconds in a row the guard saw the use over its high mark, and under its
-/// low mark.
-static GUARD_OVER: AtomicU64 = AtomicU64::new(0);
-static GUARD_UNDER: AtomicU64 = AtomicU64::new(0);
-
-/// The guard's marks, in hundredths of the budget: over [`GUARD_HIGH`] for
-/// [`GUARD_OVER_SECS`] takes a level off, under [`GUARD_LOW`] for
-/// [`GUARD_UNDER_SECS`] gives one back. The gap and the long wait keep it
-/// from going back and forth.
-const GUARD_HIGH: u64 = 85;
-const GUARD_LOW: u64 = 70;
-const GUARD_OVER_SECS: u64 = 3;
-const GUARD_UNDER_SECS: u64 = 30;
-
-/// The card memory guard, once a second (`crate::hostmem::second`; added
-/// 2026-12-06). An RTX 4060 of 8 GB (32 GB, i7-13700KF) was given a budget
-/// of 6.3 GB by the system once the run was going, held 6.4 to 6.8 GB with
-/// ray tracing on (107%), and ran at 16 to 20 fps for six minutes while the
-/// system moved the excess to the PC's memory, then the title stopped at
-/// its own check with the PC's memory 93% used. The user asked that such
-/// cards keep to 80 to 85% of what they are given.
-///
-/// When the card's use, less the kept mip textures (a cache [`look`]'s
-/// callers drop first near the target), is over [`GUARD_HIGH`] of the
-/// budget for [`GUARD_OVER_SECS`], the streamed textures are asked one
-/// level coarser, as the player's texture detail does ([`texture_drop`]):
-/// the title drops the levels by its own jobs, the one way the module's
-/// comment found that sheds memory without the title retrying refused
-/// loads. Given back a level at a time when the use is under
-/// [`GUARD_LOW`] for [`GUARD_UNDER_SECS`]. Never finer than the player
-/// asked. `LARP_MEMORY_GUARD=0` turns it off; a number 50 to 95 is its
-/// high mark in percent.
-pub(crate) fn guard() {
-    static HIGH: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    let Some(high_pct) = *HIGH.get_or_init(|| match std::env::var("LARP_MEMORY_GUARD").ok().map(|v| v.trim().to_owned()) {
-        Some(v) if v == "0" || v.eq_ignore_ascii_case("off") => {
-            tracing::info!("card memory guard: off (LARP_MEMORY_GUARD=0)");
-            None
-        }
-        Some(v) => Some(v.parse::<u64>().ok().filter(|p| (50..=95).contains(p)).unwrap_or(GUARD_HIGH)),
-        None => Some(GUARD_HIGH),
-    }) else {
-        return;
-    };
-    let Some(f) = figures() else { return };
-    if f.budget == 0 {
-        return;
-    }
-    let used = f.used.saturating_sub(crate::mips::kept_bytes());
-    let pct = used * 100 / f.budget;
-    let low_pct = GUARD_LOW.min(high_pct.saturating_sub(10));
-    let auto = AUTO_DROP.load(Relaxed);
-    if pct > high_pct {
-        GUARD_UNDER.store(0, Relaxed);
-        let over = GUARD_OVER.fetch_add(1, Relaxed) + 1;
-        if over >= GUARD_OVER_SECS && u64::from(MOST_TEXTURE_DROP) > auto {
-            AUTO_DROP.store(auto + 1, Relaxed);
-            GUARD_OVER.store(0, Relaxed);
-            tracing::warn!(
-                used_mb = used >> 20,
-                budget_mb = f.budget >> 20,
-                percent = pct,
-                levels = auto + 1,
-                "card memory guard: over {high_pct}% of the budget, streamed textures one level coarser so the card's \
-                 memory is not moved to the PC's (frames would stall)"
-            );
-        }
-    } else if pct < low_pct && auto > 0 {
-        GUARD_OVER.store(0, Relaxed);
-        let under = GUARD_UNDER.fetch_add(1, Relaxed) + 1;
-        if under >= GUARD_UNDER_SECS {
-            AUTO_DROP.store(auto - 1, Relaxed);
-            GUARD_UNDER.store(0, Relaxed);
-            tracing::info!(
-                used_mb = used >> 20,
-                budget_mb = f.budget >> 20,
-                percent = pct,
-                levels = auto - 1,
-                "card memory guard: under {low_pct}% of the budget, streamed textures a level finer again"
-            );
-        }
-    } else {
-        GUARD_OVER.store(0, Relaxed);
-        GUARD_UNDER.store(0, Relaxed);
-    }
-}
-
-/// The levels the guard has taken off now (the stats panel, the menu).
-pub fn guard_levels() -> u32 {
-    AUTO_DROP.load(Relaxed) as u32
+    TEXTURE_DROP.load(Relaxed) as u32
 }
 
 /// The title's band choice is the layer's: [`ask_texture_drop`] reaches it.

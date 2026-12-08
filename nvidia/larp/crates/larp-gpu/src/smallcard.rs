@@ -7,8 +7,19 @@
 //!   (`pipeline::make` `worker_count`; `LARP_PRELOAD_THREADS` still wins);
 //! - a pipeline the driver refused for want of memory (`E_OUTOFMEMORY`) is
 //!   made again up to three times, 200 ms apart ([`retried`]);
-//! - at most 5 GB of the card's own memory counted on, on an 8 GB card
-//!   ([`card_budget`], `crate::cardmem`);
+//! - (no longer: at most 5 GB of the card's own memory counted on, on an
+//!   8 GB card. Taken out 2026-12-08 for a friend's RTX 3060 Ti of 8 GB,
+//!   whose game looked "like ps1": every texture flat and coarse, the card
+//!   5% busy, 1% lows of 5 fps. Every pool of `crate::cardmem` went by the
+//!   5 GB, so its target was 4.7 GB and the memory guard's 85% mark 4.25 GB,
+//!   while the game needs about 3.9 GB at 1080p before any texture: the
+//!   guard took the streamed textures two levels coarser for good, the kept
+//!   mip textures were trimmed at every look and windows' copies let go
+//!   after 2 s. The cap came from Mudskipper's engine (an RTX 3070 that hung
+//!   with no guard). The guard went the same day, and Mudskipper's launcher
+//!   no longer passes LARP_SMALL_CARD at all: the user, "remove the card
+//!   safety feature and the tier system, looks like it might starve game and
+//!   ruin textures". The switch stays, off, for whoever sets it.)
 //! - the game's texture level pool at 2 GB ([`texture_pool_mb`]; a
 //!   `LARP_TITLE_TEX_POOL_MB` of its own still wins);
 //! - at most 512 MB of windows' copies in the card's memory, not a third of
@@ -27,10 +38,8 @@ use std::sync::OnceLock;
 
 /// A card under this much memory is a small one (10 GB or less).
 const SMALL_CARD: u64 = 10_752 << 20;
-/// A card under this much memory is an 8 GB one (they report 7.8 to 8 GB).
-const EIGHT_GB_CARD: u64 = 9 << 30;
-/// The most of the card's own memory a run on an 8 GB card counts on.
-const EIGHT_GB_BUDGET: u64 = 5 << 30;
+// (`EIGHT_GB_CARD` and `EIGHT_GB_BUDGET`, the 5 GB counted on of an 8 GB
+// card, taken out 2026-12-08: see the module's comment.)
 /// Pipeline workers on a small card.
 const WORKERS: usize = 4;
 /// Windows' copies in the card's memory on a small card, in MB (else a
@@ -62,11 +71,6 @@ fn small(card: Option<u64>) -> bool {
     card.is_some_and(|c| c < SMALL_CARD)
 }
 
-/// The budget counted on for a card of `card` bytes the system gave `budget`.
-fn budget_of(card: Option<u64>, budget: u64) -> u64 {
-    if card.is_some_and(|c| c < EIGHT_GB_CARD) { budget.min(EIGHT_GB_BUDGET) } else { budget }
-}
-
 /// Pipeline workers for a card of `card` bytes, where the protection is on
 /// (`None`: as larp counts them).
 fn workers_of(asked: bool, card: Option<u64>) -> Option<usize> {
@@ -84,12 +88,12 @@ pub(crate) fn on() -> bool {
         let on = small(card);
         let mb = card.map_or(0, |c| c >> 20);
         if on {
+            // (The "at most 5 GB of the card counted on" part gone, 2026-12-08.)
             tracing::info!(
                 card_mb = mb,
                 "small card (LARP_SMALL_CARD): {WORKERS} pipeline workers, pipelines made again after the driver ran out \
-                 of memory, at most {} MB of the card counted on, a texture level pool of {POOL_MB} MB, \
-                 {CARD_WINDOWS_MB} MB of windows' copies on the card",
-                budget_of(card, u64::MAX) >> 20
+                 of memory, a texture level pool of {POOL_MB} MB, {CARD_WINDOWS_MB} MB of windows' copies on the card; \
+                 the card's memory as the system gives it"
             );
         } else {
             tracing::info!(card_mb = mb, "LARP_SMALL_CARD=1: the card is not one of 10 GB or less (or not known); nothing changes");
@@ -107,11 +111,8 @@ pub(crate) fn workers() -> Option<usize> {
     workers_of(on(), card())
 }
 
-/// The budget of the card's own memory the layer goes by: as the system
-/// gave it, but at most 5 GB on an 8 GB card with the protection on.
-pub(crate) fn card_budget(budget: u64) -> u64 {
-    if asked() && on() { budget_of(card(), budget) } else { budget }
-}
+// (`card_budget`, the 5 GB counted on of an 8 GB card, taken out
+// 2026-12-08: `crate::cardmem` goes by the system's budget on every card.)
 
 /// Windows given a copy in the card's memory, in MB, on a small card with
 /// the protection on, where `LARP_CARD_WINDOWS_MB` is unset (`crate::shadow`
@@ -171,22 +172,13 @@ mod tests {
         assert_eq!(workers_of(true, None), None);
     }
 
-    #[test]
-    fn eight_gb_cards_count_on_five() {
-        assert_eq!(budget_of(Some(8_017 * MB), 7_249 * MB), 5 << 30);
-        assert_eq!(budget_of(Some(8_017 * MB), 4_000 * MB), 4_000 * MB);
-        // A 10 GB card keeps the system's budget (it still gets the rest).
-        assert_eq!(budget_of(Some(10_240 * MB), 9_000 * MB), 9_000 * MB);
-        assert_eq!(budget_of(Some(25_753_026_560), 23 << 30), 23 << 30);
-        assert_eq!(budget_of(None, 7_249 * MB), 7_249 * MB);
-    }
+    // (`eight_gb_cards_count_on_five` went with the 5 GB cap, 2026-12-08.)
 
     #[test]
     fn off_unless_asked() {
         // The tests run without LARP_SMALL_CARD: nothing changes.
         if std::env::var_os("LARP_SMALL_CARD").is_none() {
             assert_eq!(workers(), None);
-            assert_eq!(card_budget(7_249 * MB), 7_249 * MB);
             assert_eq!(texture_pool_mb(), None);
             assert_eq!(card_windows_mb(), None);
             let calls = std::cell::Cell::new(0);

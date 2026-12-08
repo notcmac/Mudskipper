@@ -274,9 +274,27 @@ pub(super) struct Choices {
     /// playing"). Off by default: Play asks when many are to be made
     /// (`super::compile`). Added 2026-12-06 evening, both engines.
     pub compile_first: bool,
+    /// NVIDIA Reflex where larp plays: an index of [`REFLEX`] (Off, On, On +
+    /// Boost). On by default, as the launcher always set it on an RTX card;
+    /// a row of its own since 2026-12-08 (the user: "anything else we can
+    /// put in performace from the nvidia side").
+    pub reflex: usize,
+    /// Larp's performance panel shown from the start: an index of
+    /// [`PERF_OVERLAY`] (Off, Small, Full). Off by default (a new choice
+    /// starts off); F3 or F9 still shows it in the game. 2026-12-08, as
+    /// `reflex`.
+    pub perf_overlay: usize,
     /// `NAME=value` settings with `;` between them, over all others.
     pub extra: String,
 }
+
+/// NVIDIA Reflex's levels where larp plays: larp's own word (saved as it
+/// is) and the shown name. 2026-12-08.
+pub(super) const REFLEX: [(&str, &str); 3] = [("off", "Off"), ("on", "On"), ("boost", "On + Boost")];
+
+/// Larp's performance panel at the start: the saved word, larp's own word
+/// (`perf_overlay` in its menu file) and the shown name. 2026-12-08.
+pub(super) const PERF_OVERLAY: [(&str, &str, &str); 3] = [("off", "0", "Off"), ("small", "mini", "Small"), ("full", "1", "Full")];
 
 /// The maker of the PC's graphics card, as far as the upscalers go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,23 +347,38 @@ impl Maker {
 /// evening where larp plays, the last of the list ([`profiles_for`]), at the
 /// user's word: "it doesnt crash nvidia, keep it there". On an AMD card a
 /// saved one reads as the game's own.)
-pub(super) const PROFILES: [(&str, &str); 5] = [
+/// (Native AA and Ultra Performance since 2026-12-08, where larp plays
+/// alone: its own `upscaler_mode` has them, and the user asked for the
+/// upscaler's list to read from native down, "1 is naitive, 2 is
+/// performace 3 is balanced etc etc"; [`NV_LADDER`].)
+pub(super) const PROFILES: [(&str, &str); 7] = [
     ("off", "Game's own upscaler"),
     ("quality", "FSR Quality"),
     ("balanced", "FSR Balanced"),
     ("performance", "FSR Performance"),
     ("ultra_quality", "FSR Ultra Quality"),
+    ("native", "FSR Native AA"),
+    ("ultra_performance", "FSR Ultra Performance"),
 ];
 
 /// Each profile's share of the output a side (FSR's render size), in
-/// [`PROFILES`] order (0: the game's own; Ultra Quality larp's 0.77).
-pub(super) const PROFILE_SCALES: [f64; 5] = [0.0, 2.0 / 3.0, 1.0 / 1.7, 0.5, 0.77];
+/// [`PROFILES`] order (0: the game's own; Ultra Quality larp's 0.77;
+/// Native AA the whole output, Ultra Performance a third, as larp's).
+pub(super) const PROFILE_SCALES: [f64; 7] = [0.0, 2.0 / 3.0, 1.0 / 1.7, 0.5, 0.77, 1.0, 1.0 / 3.0];
+
+/// The profiles where larp plays, in the order its row goes through them:
+/// from native down to the most performance, then the game's own
+/// (2026-12-08, the user's "1 is naitive, 2 is performace 3 is balanced etc
+/// etc"). Indexes of [`PROFILES`]; an AMD card keeps their saved order.
+pub(super) const NV_LADDER: [usize; 7] = [5, 4, 1, 2, 3, 6, 0];
 
 /// How many of [`PROFILES`] a card of `maker` is offered: all where larp
-/// plays; on an AMD card (Mudskipper's engine) all but Ultra Quality, the
-/// last, which crashed the game there (2026-12-07, the user's word).
+/// plays; on an AMD card (Mudskipper's engine) the first four, the game's
+/// own to Performance: not Ultra Quality, which crashed the game there
+/// (2026-12-07, the user's word), nor larp's Native AA and Ultra
+/// Performance (2026-12-08).
 pub(super) fn profiles_for(maker: Maker) -> usize {
-    if maker.plays_mudskipper() { PROFILES.len() - 1 } else { PROFILES.len() }
+    if maker.plays_mudskipper() { 4 } else { PROFILES.len() }
 }
 
 /// The label of profile `at` with the size it renders at for output `output`
@@ -365,6 +398,10 @@ pub(super) fn fsr_label(at: usize, output: usize, dlss: bool) -> String {
     let out = if height == 2160 { "4K".to_owned() } else { format!("{height}p") };
     let render = (f64::from(height) * PROFILE_SCALES[at.min(PROFILE_SCALES.len() - 1)]) as u32;
     let name = if dlss { shown(name).replacen("FSR", "DLSS", 1) } else { shown(name).to_owned() };
+    // Native AA renders at the output itself: its size once (2026-12-08).
+    if key == "native" {
+        return format!("{name} ({out})");
+    }
     mudskipper_core::i18n::format("launcher.profile.sizes", &[&name, &render, &out])
 }
 
@@ -379,6 +416,14 @@ pub(super) fn shown(name: &'static str) -> &'static str {
         "FSR Balanced" => t("launcher.profile.balanced"),
         "FSR Performance" => t("launcher.profile.performance"),
         "FSR Ultra Quality" => t("launcher.profile.ultra_quality"),
+        // Larp's two more profiles, Reflex's and the performance panel's
+        // levels, and "On" (shown in English before), 2026-12-08.
+        "FSR Native AA" => t("launcher.profile.native"),
+        "FSR Ultra Performance" => t("launcher.profile.ultra_performance"),
+        "On" => t("launcher.value.on"),
+        "On + Boost" => t("launcher.value.on_boost"),
+        "Small" => t("launcher.value.small"),
+        "Full" => t("launcher.value.full"),
         "Low" => t("launcher.graphics.low"),
         "Medium" => t("launcher.graphics.medium"),
         "Console (Series X)" => t("launcher.graphics.console"),
@@ -389,6 +434,12 @@ pub(super) fn shown(name: &'static str) -> &'static str {
         other => other,
     }
 }
+
+// (The card-memory tiers, T6 to T20, that FIT MY CARD set, 2026-12-07,
+// plan S3.1 / UI-11: taken out 2026-12-08 at the user's word, "remove the
+// card safety feature and the tier system, looks like it might starve game
+// and ruin textures". Every card is given the same choices.)
+
 /// Output sizes (`MUD_OUTPUT`; the first: the game's own, 4K on a
 /// Series X).
 /// (Saved by size; a saved size not listed here is the game default. Only
@@ -397,47 +448,6 @@ pub(super) fn shown(name: &'static str) -> &'static str {
 /// profiles so like low medium high"). Larp sets the game's own ray tracing
 /// settings by them (`larp::rt_settings`); Mudskipper (an AMD card) has
 /// ray tracing on or off, any level above Off being on, as before.
-/// A card-memory tier's standard preset (2026-12-07, plan S3.1 / UI-11):
-/// its name and the output, game graphics, upscaling and ray tracing level
-/// it sets ([`OUTPUTS`], [`GRAPHICS`], [`PROFILES`], [`RT_LEVELS`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Tier {
-    pub name: &'static str,
-    pub output: usize,
-    pub graphics: usize,
-    pub fsr: usize,
-    pub rt_level: usize,
-}
-
-/// The tiers by the card's memory: each for cards under its MB (the last
-/// for any larger). 1080p, 1440p and 4K outputs; Low, Medium and the
-/// console's graphics; ray tracing from 12 GB up, as `memory::plan` finds
-/// room for it at those outputs.
-pub(super) const TIERS: [(u64, Tier); 6] = [
-    (7 * 1024, Tier { name: "T6", output: 1, graphics: 0, fsr: 3, rt_level: 0 }),
-    (9 * 1024, Tier { name: "T8", output: 1, graphics: 1, fsr: 1, rt_level: 0 }),
-    (11 * 1024, Tier { name: "T10", output: 2, graphics: 1, fsr: 2, rt_level: 0 }),
-    (14 * 1024, Tier { name: "T12", output: 2, graphics: 1, fsr: 1, rt_level: 1 }),
-    (18 * 1024, Tier { name: "T16", output: 3, graphics: 2, fsr: 3, rt_level: 2 }),
-    (u64::MAX, Tier { name: "T20", output: 3, graphics: 2, fsr: 2, rt_level: 3 }),
-];
-
-/// The tier of a card of `card_mb`.
-pub(super) fn tier_preset(card_mb: u64) -> Tier {
-    TIERS.iter().find(|(below, _)| card_mb < *below).map_or(TIERS[TIERS.len() - 1].1, |(_, t)| *t)
-}
-
-impl Tier {
-    /// `c` set to the tier's preset; the rest of `c` stays.
-    pub(super) fn apply(&self, c: &mut Choices) {
-        c.output = self.output;
-        c.graphics = self.graphics;
-        c.fsr = self.fsr;
-        c.rt_level = self.rt_level;
-        c.ray_tracing = self.rt_level > 0;
-    }
-}
-
 pub(super) const RT_LEVELS: [(&str, &str); 4] = [("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
 
 pub(super) const OUTPUTS: [(&str, &str); 4] = [
@@ -454,8 +464,19 @@ pub(super) fn share_rate_ms(target: &str, times: u32) -> Option<String> {
     (fps.is_finite() && (10.0..=480.0).contains(&fps)).then(|| format!("{:.3}", 1000.0 * f64::from(times) / fps))
 }
 
-pub(super) const CAPS: [(&str, &str); 4] =
-    [("33.333", "30 fps"), ("25.000", "40 fps"), ("16.667", "60 fps"), (UNCAPPED, "Uncapped")];
+/// The frame caps offered. 90, 120 and 144 since 2026-12-08: larp's own
+/// menu had them, and with frame generation the cap counts the frames shown
+/// (60 with 2x renders 30), so a higher cap is what keeps the game's own
+/// rate up then. Uncapped stays last (the default where larp plays).
+pub(super) const CAPS: [(&str, &str); 7] = [
+    ("33.333", "30 fps"),
+    ("25.000", "40 fps"),
+    ("16.667", "60 fps"),
+    ("11.111", "90 fps"),
+    ("8.333", "120 fps"),
+    ("6.944", "144 fps"),
+    (UNCAPPED, "Uncapped"),
+];
 /// No frame cap: larp's default (every card but AMD's), 2026-12-06.
 pub(super) const UNCAPPED: &str = "0.000";
 
@@ -482,7 +503,13 @@ impl Default for Choices {
             target_fps: String::new(),
             output: 0,
             sharpen: 0,
-            cap: CAPS[3].0.into(),
+            // (By name since [`CAPS`] grew past four, 2026-12-08: it was
+            // `CAPS[3]`, which is now 90 fps.)
+            cap: UNCAPPED.into(),
+            // Reflex on, as the launcher always set it on an RTX card; the
+            // performance panel off at the start (2026-12-08).
+            reflex: 1,
+            perf_overlay: 0,
             series_s: false,
             borderless: false,
             ray_tracing: false,
@@ -506,7 +533,7 @@ impl Choices {
     pub(super) fn for_this_pc() -> Choices {
         static LIKE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let like = *LIKE.get_or_init(mudskipper_hle::pc_like_the_tuned_one);
-        Choices { cpu: mudskipper_hle::maker::this_cpu().0, ..Choices::for_pc(like, small_card(), Maker::of_this_pc()) }
+        Choices { cpu: mudskipper_hle::maker::this_cpu().0, ..Choices::for_pc(like, Maker::of_this_pc()) }
     }
 
     /// Whether the game's threads go on the E-cores in a run: chosen, and
@@ -517,31 +544,21 @@ impl Choices {
 
     /// The defaults for a PC like the one Mudskipper is tuned on (`like`: a
     /// card of 20 GB or more, 48 GB of RAM or more:
-    /// `mudskipper_gpu::pc_like_the_tuned_one`) with an AMD or an NVIDIA RTX
-    /// card, that PC's own choices ([`Choices::tuned`], measured on an RX
-    /// 7900 XTX alone; an NVIDIA card of 20 GB or more gets them too, as the
-    /// user asked on 2026-12-05); with a `small` card (10 GB or less),
-    /// [`Choices::small_card`]; else [`Choices::default`]. (Mudskipper(1)
-    /// gave the tuned choices to any maker's card; back to AMD and NVIDIA RTX
-    /// since the 2026-12-06 evening merge, plan rule 1.)
+    /// `mudskipper_gpu::pc_like_the_tuned_one`), that PC's own choices
+    /// ([`Choices::tuned`], measured on an RX 7900 XTX alone; an NVIDIA card
+    /// of 20 GB or more gets them too, as the user asked on 2026-12-05); else
+    /// [`Choices::default`]. The upscaler follows the card's maker
+    /// ([`Choices::for_maker`]).
     ///
-    /// The upscaler follows the card's maker ([`Choices::for_maker`]).
-    pub(super) fn for_pc(like: bool, small: bool, maker: Maker) -> Choices {
+    /// (A card of 10 GB or less had choices of its own until 2026-12-08: the
+    /// game as on a Series S, its graphics low, its own upscaler, and on
+    /// NVIDIA DLSS Quality with frame generation. Taken out with the tier
+    /// system at the user's word: "remove the card safety feature and the
+    /// tier system, looks like it might starve game and ruin textures".)
+    pub(super) fn for_pc(like: bool, maker: Maker) -> Choices {
         // Any maker's card, as in Mudskipper(1) (the user's word, 2026-12-07: keep the previous build's switch settings on both engines).
-        let c = if like {
-            Choices::tuned()
-        } else if small {
-            Choices::small_card()
-        } else {
-            Choices::default()
-        };
-        let c = c.for_maker(maker);
-        // A small card that plays larp (every card but AMD's; an RTX 4060 of
-        // 8 GB, 2026-12-06): the Series S's memory as above, with DLSS
-        // Quality and DLSS frame generation on it (larp's own advice for 8 GB
-        // cards; the user's rule, DLSS-G on NVIDIA). AMD's small-card
-        // choices stay as they are.
-        if small && !like && !maker.plays_mudskipper() { Choices { fsr: 1, framegen: true, ..c } } else { c }
+        let c = if like { Choices::tuned() } else { Choices::default() };
+        c.for_maker(maker)
     }
 
     /// These choices on a card of `maker`: DLSS on an NVIDIA RTX card, FSR
@@ -554,26 +571,6 @@ impl Choices {
         Choices { maker, dlss: maker == Maker::NvidiaRtx, fsr4: self.fsr4 && maker == Maker::Amd, cap, fsr, ..self }
     }
 
-    /// The choices for a card of 10 GB or less (`mudskipper_gpu::pc_card_is_small`):
-    /// the game as on a Series S (its own mode for less memory: 7.8 GB for
-    /// the title, 3,977 MB of texture levels, a lower render size; the
-    /// game's own upscaler, so no FSR or frame generation), the game's
-    /// graphics low, 1080p, no ray tracing. An RTX 3070 (8 GB) ran out of
-    /// card memory at the defaults and stood at the loading screen with the
-    /// Series X's (2026-12-05).
-    pub(super) fn small_card() -> Choices {
-        Choices {
-            series_s: true,
-            fsr: 3,
-            fsr4: false,
-            framegen: false,
-            output: 1,
-            ray_tracing: false,
-            graphics: 0,
-            ..Choices::default()
-        }
-    }
-
     /// The choices on the PC Mudskipper is tuned on (RX 7900 XTX 24 GB,
     /// 64 GB of RAM), as saved there on 2026-12-05: FSR 3.1 Performance
     /// with frame generation (the user's word, 2026-12-05), uncapped, borderless, the extra GPU
@@ -583,7 +580,7 @@ impl Choices {
             fsr: 3,
             fsr4: false,
             framegen: true,
-            cap: CAPS[3].0.into(),
+            cap: UNCAPPED.into(),
             borderless: true,
             gpu_opt: true,
             graphics: 1,
@@ -599,44 +596,13 @@ fn small_card() -> bool {
     !cfg!(test) && *SMALL.get_or_init(mudskipper_hle::pc_card_is_small)
 }
 
-/// What a card of 10 GB or less runs with besides its choices: the game
-/// holds at most 2 GB of texture levels instead of its own 6.2 (3.9 on a
-/// Series S; at 1 GB the RTX 3070 stood at the loading screen; blurrier
-/// far textures, room on the card); none of our copies of title memory in
-/// card memory the CPU writes and at most 512 MB of them on the card (the
-/// rest in the PC's memory: slower, but room); four pipeline workers, so
-/// fewer pipelines are made in the driver at once. An RTX 3070 (8 GB, a
-/// budget of 5.8 GB with the PC's other programs) ran out of memory making
-/// pipelines at 2048 and the card hung (2026-12-05). Settings named in
-/// Extra win.
-const SMALL_CARD: Set = &[
-    ("MUD_TITLE_TEX_POOL_MB", "2048"),
-    ("MUD_WINDOWS_BAR_MB", "0"),
-    ("MUD_CARD_WINDOWS_MB", "512"),
-    ("MUD_PIPELINE_WORKERS", "4"),
-];
-
-/// Whether this PC has 16 GB of memory or less (Round 5 R5-1.3,
-/// 2026-12-07): under 18 GiB as Windows counts it (a 16 GB PC shows 15 to
-/// 16, the firmware's share taken out; a 24 or 32 GB one is past it).
-pub(super) fn ram_is_small(bytes: u64) -> bool {
-    bytes < 18 << 30
-}
-
-/// [`ram_is_small`] for this PC; never in the tests, which read against the
-/// plain defaults.
-pub(super) fn small_ram() -> bool {
-    static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !cfg!(test) && *SMALL.get_or_init(|| mudskipper_hle::maker::pc().ram.is_some_and(ram_is_small))
-}
-
-/// Whether the RAM tier is asked for (Round 5 R5-1.3, 2026-12-07):
-/// `MUD_RAM_TIER=1` in Extra settings or the environment. Off until it has
-/// been A/B tested on an AMD and an NVIDIA PC (the plan's rule 1). Read from
-/// Extra itself, as [`Choices::settings`] asks it.
-pub(super) fn ram_tier_asked(c: &Choices) -> bool {
-    extra(&c.extra).get("MUD_RAM_TIER").cloned().or_else(|| std::env::var("MUD_RAM_TIER").ok()).is_some_and(|v| v.trim() == "1")
-}
+// (`SMALL_CARD`, what a card of 10 GB or less ran Mudskipper with besides
+// its choices, a 2 GB texture level pool, no windows' copies in card memory
+// the CPU writes, at most 512 MB of them on the card, four pipeline workers;
+// and the RAM tier, `MUD_RAM_TIER=1` on 16 GB of memory or less, a 4 GB
+// pool and four DirectStorage workers: taken out 2026-12-08 with the card
+// safety feature and the tier system, at the user's word. Typed in Extra,
+// those settings still go.)
 
 /// Whether the game is sent straight to loading (`-skipToIIS`), its start
 /// screen and intro video left out: `MUD_SKIP_INTRO=1` in Extra settings or
@@ -644,27 +610,9 @@ pub(super) fn ram_tier_asked(c: &Choices) -> bool {
 /// it as intended so when you click x on ps5 controller it loads the video
 /// instead of cutting straight to loading"): the game starts at its start
 /// screen, X (PlayStation), A (Xbox) or Enter plays the intro video, then it
-/// loads. Read from Extra itself, as [`ram_tier_asked`].
+/// loads. Read from Extra itself.
 pub(super) fn skip_intro(c: &Choices) -> bool {
     extra(&c.extra).get("MUD_SKIP_INTRO").cloned().or_else(|| std::env::var("MUD_SKIP_INTRO").ok()).is_some_and(|v| v.trim() == "1")
-}
-
-/// What a PC of 16 GB of memory or less runs Mudskipper with besides its
-/// choices, with the RAM tier asked for ([`ram_tier_asked`]; Round 5 R5-1.3,
-/// 2026-12-07). A 16 GB PC in the 7 Dec report stood at 14.2 of 15 GiB with
-/// 1.5 GiB of commit left: its caches were let go and uploaded again (pop-in
-/// and flicker), and 341 to 492 windows were refused for room. So: the
-/// title's texture level pool at 4 GB, not its own 6.2, and four
-/// DirectStorage workers, not one per logical processor, each holding its
-/// reads and their inflating. (Mudskipper keeps no mip levels, and its
-/// upload ahead is off by default: nothing to cap there.) A small card's
-/// 2 GB pool stands ([`SMALL_CARD`] comes after); Extra wins.
-const SMALL_RAM: Set = &[("MUD_TITLE_TEX_POOL_MB", "4096"), ("MUD_DSTORAGE_WORKERS", "4")];
-
-/// [`SMALL_RAM`], for the test that holds larp's side to it (2026-12-07).
-#[cfg(test)]
-pub(super) fn small_ram_set() -> Set {
-    SMALL_RAM
 }
 
 /// Whether this PC's card has 20 GB or more, whatever its RAM
@@ -769,6 +717,10 @@ impl Choices {
         // The compile-before-play question's "Always do this" (2026-12-06).
         c.compile_first = on("compile_first", c.compile_first);
         c.dlss = on("dlss", c.dlss);
+        // Reflex and the performance panel at the start where larp plays
+        // (2026-12-08); unsaved, their defaults.
+        c.reflex = own.get("nv_reflex").and_then(|v| REFLEX.iter().position(|(k, _)| k == v)).unwrap_or(c.reflex);
+        c.perf_overlay = own.get("nv_perf_overlay").and_then(|v| PERF_OVERLAY.iter().position(|(k, ..)| k == v)).unwrap_or(c.perf_overlay);
         if let Some(profile) = menu.get("fsr_profile") {
             c.fsr = PROFILES.iter().position(|(k, _)| k == profile).unwrap_or(0);
             // (Ultra Quality is not one of an AMD card's: the game's own
@@ -841,6 +793,10 @@ impl Choices {
             ("nv_cap", self.cap.as_str()),
             // Ray tracing's level where larp plays (2026-12-06).
             ("nv_rt", RT_LEVELS[self.rt_level.min(RT_LEVELS.len() - 1)].0),
+            // Reflex and the performance panel at the start where larp
+            // plays (2026-12-08).
+            ("nv_reflex", REFLEX[self.reflex.min(REFLEX.len() - 1)].0),
+            ("nv_perf_overlay", PERF_OVERLAY[self.perf_overlay.min(PERF_OVERLAY.len() - 1)].0),
             ("extra", self.extra.as_str()),
         ];
         all.iter().map(|(k, v)| format!("{k}={}\n", v.replace(['\r', '\n'], " "))).collect()
@@ -934,8 +890,18 @@ impl Choices {
             set("MUD_FRAMEGEN_TIMES", &times.to_string());
         }
         // With frame generation, a target frame rate holds the game at a
-        // half, a third or a quarter of it; otherwise the frame cap.
-        let interval = share_rate_ms(&self.target_fps, times).filter(|_| framegen).unwrap_or_else(|| self.cap.clone());
+        // half, a third or a quarter of it; otherwise the frame cap, which
+        // counts the frames shown since 2026-12-08, as larp's does (the
+        // user: "if the cap is 60 and frame gen is on 2x then we can only
+        // get 30 real and rest fake, same for 3x and 4x"): 60 with 2x holds
+        // the game at 30. Uncapped stays uncapped.
+        let cap = self
+            .cap
+            .parse::<f64>()
+            .ok()
+            .filter(|ms| framegen && ms.is_finite() && *ms > 0.0)
+            .map_or_else(|| self.cap.clone(), |ms| format!("{:.3}", (ms * f64::from(times)).min(1000.0)));
+        let interval = share_rate_ms(&self.target_fps, times).filter(|_| framegen).unwrap_or(cap);
         set("MUD_FRAME_INTERVAL_MS", &interval);
         if let Some(&(size, _)) = OUTPUTS.get(self.output_in_effect()).filter(|o| !o.0.is_empty()) {
             set("MUD_OUTPUT", size);
@@ -949,16 +915,15 @@ impl Choices {
         if full_card() {
             out.extend(LIKE_THE_TUNED_PC.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
         }
-        if !small_card() && let Some(quality) = out.get_mut("MUD_TITLE_QUALITY") {
+        // The console's textures on every card since 2026-12-08 (a card of
+        // 10 GB or less kept the lower ones: the tier system, taken out at
+        // the user's word).
+        if let Some(quality) = out.get_mut("MUD_TITLE_QUALITY") {
             *quality = console_textures(quality);
         }
-        // The RAM tier, where asked for (Round 5 R5-1.3, 2026-12-07): before
-        // the small card's, whose smaller pool then stands.
-        if small_ram() && ram_tier_asked(self) {
-            out.extend(SMALL_RAM.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
-        }
+        // (The RAM tier's and the small card's settings went here until
+        // 2026-12-08; see `skip_intro`'s neighbours.)
         if small_card() {
-            out.extend(SMALL_CARD.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
             // The game's own output is 4K: the title was told 3840 x 2160 on
             // the RTX 3070 of 2026-12-05 with the output left at its default.
             // A size chosen in the launcher stands.
@@ -1065,21 +1030,6 @@ pub(super) fn extra(text: &str) -> BTreeMap<String, String> {
 mod tests {
     use super::*;
 
-    /// Each card size gets its tier (2026-12-07, plan S3.1 / UI-11).
-    #[test]
-    fn cards_get_their_memory_tier() {
-        assert_eq!(tier_preset(6 * 1024).name, "T6");
-        assert_eq!(tier_preset(8188).name, "T8");
-        assert_eq!(tier_preset(12 * 1024 - 1).name, "T12");
-        assert_eq!(tier_preset(16 * 1024 - 8).name, "T16");
-        assert_eq!(tier_preset(24 * 1024).name, "T20");
-        let mut c = Choices::default();
-        tier_preset(8188).apply(&mut c);
-        assert!(!c.ray_tracing && c.output == 1);
-        tier_preset(24 * 1024).apply(&mut c);
-        assert!(c.ray_tracing && c.rt_level == 3 && c.output == 3);
-    }
-
     /// Every `MUD_NAME = 'value'` of play.ps1's code.
     fn script() -> std::collections::BTreeSet<(String, String)> {
         let text = include_str!("../../../../scripts/play.ps1");
@@ -1148,6 +1098,16 @@ mod tests {
         // Kept between runs.
         let back = Choices::read(&c.own(), &c.menu(""));
         assert_eq!((back.target_fps.as_str(), back.output), ("60", 2));
+        // No target: the cap counts the frames shown (2026-12-08, as larp's
+        // `frame::cap`): 60 with 2x holds the game at 30, with 4x at 15;
+        // uncapped stays uncapped; without frame generation, the cap as is.
+        let capped = Choices { target_fps: String::new(), cap: "16.667".into(), ..c.clone() };
+        assert_eq!(capped.settings(false)["MUD_FRAME_INTERVAL_MS"], "33.334");
+        assert_eq!(Choices { framegen_times: 4, ..capped.clone() }.settings(false)["MUD_FRAME_INTERVAL_MS"], "66.668");
+        assert_eq!(Choices { cap: UNCAPPED.into(), ..capped.clone() }.settings(false)["MUD_FRAME_INTERVAL_MS"], UNCAPPED);
+        assert_eq!(Choices { framegen: false, ..capped.clone() }.settings(false)["MUD_FRAME_INTERVAL_MS"], "16.667");
+        // What is kept is the cap chosen, not the stretched interval.
+        assert_eq!(Choices::read(&capped.own(), &capped.menu("")).cap, "16.667");
     }
 
     #[test]
@@ -1202,8 +1162,14 @@ mod tests {
         // game's own (the user, 2026-12-07: "it doesnt crash nvidia").
         assert_eq!(PROFILES[4].0, "ultra_quality");
         assert_eq!(profiles_for(Maker::Amd), 4);
-        assert_eq!(profiles_for(Maker::NvidiaRtx), 5);
-        assert_eq!(profiles_for(Maker::Other), 5);
+        // Larp's Native AA and Ultra Performance too (2026-12-08), in the
+        // order of its row, native first and the game's own last.
+        assert_eq!(profiles_for(Maker::NvidiaRtx), 7);
+        assert_eq!(profiles_for(Maker::Other), 7);
+        assert_eq!(fsr_label(5, 2, true), "DLSS Native AA (1440p)");
+        assert_eq!(fsr_label(6, 0, true), "DLSS Ultra Performance (720p to 4K)");
+        assert_eq!(NV_LADDER.map(|p| PROFILES[p].0), ["native", "ultra_quality", "quality", "balanced", "performance", "ultra_performance", "off"]);
+        assert_eq!(Choices { fsr: 5, ..Choices::default() }.for_maker(Maker::Amd).fsr, 0);
         assert_eq!(Choices { fsr: 4, ..Choices::default() }.for_maker(Maker::Amd).fsr, 0);
         assert_eq!(Choices { fsr: 4, ..Choices::default() }.for_maker(Maker::NvidiaRtx).fsr, 4);
     }
@@ -1404,12 +1370,11 @@ mod tests {
         let s = |c: Choices| c.settings(false);
         // Like the tuned PC (20 GB+, 48 GB+ of RAM), whoever made the card: its choices.
         for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
-            assert_eq!(s(Choices::for_pc(true, false, maker)), s(Choices::tuned().for_maker(maker)));
+            assert_eq!(s(Choices::for_pc(true, maker)), s(Choices::tuned().for_maker(maker)));
         }
-        // Small cards keep theirs, whoever made them.
+        // Every other PC, small card or not (no tier since 2026-12-08): the defaults.
         for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
-            assert_eq!(s(Choices::for_pc(false, true, maker)), s(Choices::small_card().for_maker(maker)));
-            assert_eq!(s(Choices::for_pc(false, false, maker)), s(Choices::default().for_maker(maker)));
+            assert_eq!(s(Choices::for_pc(false, maker)), s(Choices::default().for_maker(maker)));
         }
     }
 
@@ -1441,6 +1406,9 @@ mod tests {
             log: false,
             prepare: true,
             compile_first: true,
+            // Larp's Reflex and performance panel at the start, kept (2026-12-08).
+            reflex: 2,
+            perf_overlay: 1,
             extra: "MUD_A=1; MUD_B=2=3".into(),
         };
         let menu = c.menu("cheats=1\nfsr_profile=quality\n");

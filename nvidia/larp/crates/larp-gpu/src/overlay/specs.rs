@@ -225,7 +225,13 @@ fn line(label: &str, value: &str, tone: Tone) -> Row {
 
 /// The specs' rows.
 fn rows() -> Vec<Row> {
-    let mut rows = vec![Row { band: Band::Plain, spans: vec![span(0, "SYSTEM SPECS", Tone::Heading)] }];
+    // Mudskipper's title band, as the performance panel's (2026-12-08, the user: the F5 menu
+    // "too similar to larp"; was a plain heading row).
+    let heading = "SYSTEM SPECS";
+    let mut rows = vec![Row {
+        band: Band::Title,
+        spans: vec![span(0, "MUDSKIPPER", Tone::Value), span(COLUMNS - heading.len() as u16, heading, Tone::Dim)],
+    }];
     match info() {
         Some(i) => {
             rows.push(line("GPU", &short_gpu(&i.gpu), Tone::Text));

@@ -1503,3 +1503,158 @@ pub(crate) fn after_dispatch(list: &HostList, p: &crate::pipeline::host::HostPip
     true
 }
 
+// ---------------------------------------------------------------------------
+// The green specks with ray tracing on (2026-12-08).
+// ---------------------------------------------------------------------------
+//
+// The user's screenshots (RTX 5070 Ti, 1440p, ray tracing on, sunset by the
+// water), "fix this green shit": acid-green specks along the edges of leaves
+// and on the edge of the player's hair. That is what Darner's scrub above is
+// for (`LARP_LIGHT_AMBIENT_CHROMA_SCRUB`, "acid-green and electric-cyan spikes
+// left by unbuilt or stale screen probes on thin foliage edges"), but the
+// scrub sits in the stand-in's raise, which runs only with rays off
+// (`crate::draw` follows the light programs only then): with rays on, as the
+// user plays, nothing took the specks out. Here, with rays on and the scrub
+// asked for, a pass of its own follows the title's diffuse resolve and does
+// only that: a texel of the resolve's light that is acid green or electric
+// cyan by the scrub's own ratios takes the mean of its neighbours that are
+// not (5x5), or none where all are. Nothing else of the title's traced light
+// changes; Darner's stand-in and its scrub with rays off are as they were.
+
+const SCRUB_SOURCE: &str = r#"
+#define RS "RootConstants(num32BitConstants=2, b0), DescriptorTable(UAV(u0))"
+cbuffer Params : register(b0) { uint width; uint height; };
+RWTexture2D<uint> light : register(u0);
+// R9G9B9E5 in a uint, as the raise above reads and writes it.
+float3 unpack(uint v) {
+    return float3(v & 511, (v >> 9) & 511, (v >> 18) & 511) * exp2(float(v >> 27) - 24.0);
+}
+uint pack(float3 c) {
+    c = clamp(c, 0.0, 65408.0);
+    float top = max(c.r, max(c.g, c.b));
+    int e = clamp(int(floor(log2(max(top, 1e-9)))) + 16, 0, 31);
+    float scale = exp2(float(24 - e));
+    if (top * scale >= 511.5) { e = min(e + 1, 31); scale = exp2(float(24 - e)); }
+    uint3 m = min(uint3(c * scale + 0.5), 511u);
+    return m.r | (m.g << 9) | (m.b << 18) | (uint(e) << 27);
+}
+// The scrub's own ratios (the raise's `chroma_scrub`): acid green, electric cyan.
+bool garbage(float3 c) {
+    return (c.g > 2.5 * max(c.r, c.b) && c.g > 0.02) || (c.r < 0.35 * min(c.g, c.b) && max(c.g, c.b) > 0.02);
+}
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void scrub(uint3 at : SV_DispatchThreadID) {
+    if (at.x >= width || at.y >= height) return;
+    if (!garbage(unpack(light[at.xy]))) return;
+    float3 sum = 0;
+    float n = 0;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            int2 q = clamp(int2(at.xy) + int2(x, y), int2(0, 0), int2(width, height) - 1);
+            float3 o = unpack(light[q]);
+            if (any(isnan(o)) || any(isinf(o)) || garbage(o)) continue;
+            sum += o;
+            n += 1;
+        }
+    }
+    light[at.xy] = pack(n > 0 ? sum / n : 0.0);
+}
+"#;
+
+fn make_scrub(device: &ID3D12Device) -> windows::core::Result<NeutralPass> {
+    let code = crate::host::compile(SCRUB_SOURCE, s!("scrub"), s!("cs_5_1"))?;
+    // SAFETY: the shader contains its root signature; the code lives through creation.
+    unsafe {
+        let root: ID3D12RootSignature = device.CreateRootSignature(0, &code)?;
+        let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            pRootSignature: std::mem::transmute_copy(&root),
+            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+            ..Default::default()
+        };
+        Ok(NeutralPass { root, pipeline: device.CreateComputePipelineState(&desc)? })
+    }
+}
+
+/// Says each reason the scrub with rays on was not put in, once.
+fn scrub_said(why: &'static str) {
+    static SAID: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.contains(&why) {
+        said.push(why);
+        tracing::info!(why, "green speck scrub (ray tracing on)");
+    }
+}
+
+/// With rays on, after the title's compute dispatch of host pipeline `p` (as
+/// [`after_dispatch`], its tables as `table` gives them): the scrub of the
+/// green specks after the title's diffuse resolve, when
+/// `LARP_LIGHT_AMBIENT_CHROMA_SCRUB=1` (the launcher sets it, 2026-12-08). Our
+/// heap, root signature and pipeline are the list's afterwards: true then, and
+/// the caller has the title's set again (`after_foreign`).
+pub(crate) fn scrub_after(list: &HostList, p: &crate::pipeline::host::HostPipeline, table: impl Fn(u8) -> Option<u64>) -> bool {
+    if !chroma_scrub() {
+        return false;
+    }
+    let Some((Role::Resolve, at)) = *p.light_role.get_or_init(|| p.stages.first().and_then(|s| seen(s.shader.container()))) else {
+        return false;
+    };
+    static PASS: OnceLock<Option<NeutralPass>> = OnceLock::new();
+    let Some(pass) = PASS
+        .get_or_init(|| make_scrub(&host()?.device).inspect_err(|error| tracing::warn!(%error, "green speck scrub unavailable")).ok())
+        .as_ref()
+    else {
+        return false;
+    };
+    let Some(heap) = heap() else { return false };
+    let slot = (heap.next.fetch_add(1, AtomicOrdering::Relaxed) % u64::from(VIEWS / 2)) as u32 * 2;
+    let cpu = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: heap.cpu + ((slot + 1) * heap.step) as usize };
+    let gpu = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: heap.gpu + u64::from((slot + 1) * heap.step) };
+    let Some(view) = table(at.0).map(|t| t + u64::from(at.1) * 4).and_then(crate::descriptor::view) else {
+        scrub_said("the resolve's image is not in its table");
+        return false;
+    };
+    let Some(image) = crate::descriptor::host_view(&view, cpu) else {
+        scrub_said("no host view of the resolve's image");
+        return false;
+    };
+    // SAFETY: a live resource.
+    let of = unsafe { image.GetDesc() };
+    // R32_UINT holding R9G9B9E5 (or R32_TYPELESS, larp's for its casts), 2D.
+    if !matches!(of.Format.0, 39 | 42) || of.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || of.Width > u64::from(u32::MAX) {
+        scrub_said("the resolve's image is another (format or shape)");
+        return false;
+    }
+    list.keep(&image);
+    let words = [of.Width as u32, of.Height];
+    let l = &list.list;
+    // SAFETY: an open list; our heap lives for the run; the title's program
+    // has just written the image through this view, so it is in the state an
+    // unordered access needs.
+    unsafe {
+        l.SetDescriptorHeaps(&[Some(heap.views.clone())]);
+        uav_barrier(l);
+        l.SetComputeRootSignature(&pass.root);
+        l.SetComputeRoot32BitConstants(0, 2, words.as_ptr().cast(), 0);
+        l.SetComputeRootDescriptorTable(1, gpu);
+        l.SetPipelineState(&pass.pipeline);
+        l.Dispatch(words[0].div_ceil(8), words[1].div_ceil(8), 1);
+        uav_barrier(l);
+    }
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| tracing::info!(size = ?words, "green speck scrub after the diffuse resolve (ray tracing on, LARP_LIGHT_AMBIENT_CHROMA_SCRUB)"));
+    true
+}
+
+#[cfg(test)]
+mod scrub_tests {
+    use super::*;
+
+    /// The green speck scrub's program compiles (2026-12-08): it is compiled at its first use, in
+    /// the game, where a fault would only show as the scrub missing.
+    #[test]
+    fn the_scrub_compiles() {
+        let code = crate::host::compile(SCRUB_SOURCE, s!("scrub"), s!("cs_5_1")).expect("compiled");
+        assert!(!code.is_empty());
+    }
+}
