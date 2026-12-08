@@ -1325,7 +1325,7 @@ fn draw_top_bar(c: &Canvas, s: &State) {
     // run plays (an NVIDIA RTX card plays larp's: `larp::chosen`).
     c.heading("MUDSKIPPER", [56, 8, 160, 22], 16, INK, LINE);
     c.text(engine_tag(&s.choices), [56, 29, 90, 16], 10, 700, ROSE, LINE);
-    c.text(VERSION, [146, 29, 80, 16], 10, 400, FAINT, LINE);
+    c.text(version(), [146, 29, 80, 16], 10, 400, FAINT, LINE);
 
     // Top-bar widgets (the game tab strip and window controls).
     for (n, w) in WIDGETS.iter().enumerate() {
@@ -1407,7 +1407,7 @@ fn draw_home(c: &Canvas, s: &State, a: &Assets) {
     c.stroke_round_argb([lx, ly, side, side], corner, 1.0, 0x48ffffff);
     c.heading("MUDSKIPPER", [lx - 74, ly + side + 8, side + 148, 30], 24, INK, LINE | DT_CENTER);
     c.text(
-        &tf("launcher.home.cards", &[&engine_tag(&s.choices), &VERSION.trim_start_matches('v')]),
+        &tf("launcher.home.cards", &[&engine_tag(&s.choices), &version().trim_start_matches('v')]),
         [lx - 74, ly + side + 38, side + 148, 22],
         11,
         400,
@@ -1638,8 +1638,21 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
 const KEYS_HINT: &str = "launcher.hint.keys";
 
 /// The launcher's version as shown: "v1.0" for 1.0.0 (2026-12-08, the user:
-/// "change launcher to v1.0").
-const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
+/// "change launcher to v1.0"), and the third number too once it is not 0:
+/// "v1.1.1" for 1.1.1 (2026-12-08 evening, the user: "change launcher to
+/// v1.1.1"; before, a patch release still read "v1.1").
+fn version() -> &'static str {
+    const SHORT: &str = concat!("v", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
+    const FULL: &str = concat!(
+        "v",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        ".",
+        env!("CARGO_PKG_VERSION_MINOR"),
+        ".",
+        env!("CARGO_PKG_VERSION_PATCH")
+    );
+    if env!("CARGO_PKG_VERSION_PATCH") == "0" { SHORT } else { FULL }
+}
 
 /// Rows that set Mudskipper's own renderer, which the NVIDIA engine (larp,
 /// its own renderer) does not take.
@@ -2431,7 +2444,8 @@ fn checked(window: HWND, c: Choices) -> Option<Choices> {
     let (mut found, fixed) = doctor::before_play(&c, card);
     // Other programs holding the card's memory (2026-12-06: Discord and its
     // Clips recorder on an RX 9070 XT, a black, broken picture in play).
-    let users = mudskipper_hle::card_users().unwrap_or_default();
+    // (Readings larger than the card left out, 2026-12-08: memory::card_users.)
+    let users = super::memory::card_users().unwrap_or_default();
     found.extend(doctor::sharing(&c, card, &users));
     // (4K on 16 GB of memory with the RAM tier asked for was told here until
     // 2026-12-08: the tier system, taken out at the user's word.)
@@ -3373,6 +3387,16 @@ pub(super) fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shown version is the package's with a trailing ".0" left off:
+    /// "v1.1.1" for 1.1.1, "v1.1" for 1.1.0 (2026-12-08 evening, the user:
+    /// "change launcher to v1.1.1").
+    #[test]
+    fn the_version_shows_the_third_number_unless_it_is_zero() {
+        let full = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let shown = full.strip_suffix(".0").unwrap_or(&full);
+        assert_eq!(version(), shown);
+    }
 
     /// One bug report a minute, however often the button is clicked (Round 5
     /// R5-1.7, 2026-12-07: two to four identical zips within a minute).

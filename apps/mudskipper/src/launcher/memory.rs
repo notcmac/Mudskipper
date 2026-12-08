@@ -129,6 +129,25 @@ pub(super) fn this_pc(c: &Choices, users: &[(String, u64)]) -> Option<Plan> {
     Some(plan(c, card_mb, others(users)))
 }
 
+/// The programs holding the card's memory now (`mudskipper_hle::card_users`),
+/// any reading larger than the card itself left out. Added 2026-12-08: a
+/// friend's RTX 5080 (16 GB) listed "NVIDIA Overlay.exe 129373 MB", so the
+/// doctor said the game had 0 GB, told him to turn ray tracing off and to
+/// close a program holding 126 GB of a 16 GB card. A reading past the card
+/// is the system's counter gone wrong, not memory anyone holds.
+pub(super) fn card_users() -> Option<Vec<(String, u64)>> {
+    let card = mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes);
+    mudskipper_hle::card_users().map(|users| believable(users, card))
+}
+
+/// Of `users`, those whose reading fits a card of `card` bytes (all where
+/// the card's size is not known).
+fn believable(users: Vec<(String, u64)>, card: Option<u64>) -> Vec<(String, u64)> {
+    match card.filter(|&c| c > 0) {
+        Some(card) => users.into_iter().filter(|(_, bytes)| *bytes <= card).collect(),
+        None => users,
+    }
+}
 /// What other programs hold of the card (MB): named ones of 256 MB or more,
 /// not the game's own engines (as `doctor::sharing` counts them).
 pub(super) fn others(users: &[(String, u64)]) -> u64 {
@@ -211,6 +230,10 @@ mod tests {
     fn other_programs_come_off_what_the_game_is_given() {
         let users = [("Discord.exe".to_owned(), 5u64 << 30), ("pid 1460".to_owned(), 1 << 30), ("larp.exe".to_owned(), 6 << 30)];
         assert_eq!(others(&users), 5_120);
+        // A reading past the card is dropped (2026-12-08, "NVIDIA Overlay.exe 129373 MB" on 16 GB).
+        let odd = vec![("NVIDIA Overlay.exe".to_owned(), 129_373u64 << 20), ("Discord.exe".to_owned(), 850u64 << 20)];
+        assert_eq!(believable(odd.clone(), Some(16_303u64 << 20)), vec![("Discord.exe".to_owned(), 850u64 << 20)]);
+        assert_eq!(believable(odd.clone(), None), odd);
         let p = plan(&nvidia(1, 0), 16_303, others(&users));
         assert_eq!(p.usable_mb, 16_303 * 90 / 100 - 5_120 - 400);
     }

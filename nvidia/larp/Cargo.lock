@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "mudskipper-menu"
-version = "1.1.0"
+version = "1.1.1"
 
 [[package]]
 name = "nu-ansi-term"

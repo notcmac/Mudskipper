@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use super::Shader;
+use super::{PipelineKey, Shader};
 use super::host::{GraphicsState, HostPipeline};
 
 /// What a host pipeline is made from, and the host pipeline once made.
@@ -49,7 +49,7 @@ pub(crate) struct Pending {
     maker: AtomicU32,
     made: OnceLock<Option<HostPipeline>>,
     /// What identifies it across runs (shader containers and state).
-    key: String,
+    key: PipelineKey,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
     asked: AtomicU64,
     /// It was made with nothing asking for it and released
@@ -132,7 +132,7 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             maker: AtomicU32::new(0),
             made: OnceLock::new(),
-            key: quad_key(&base.key),
+            key: base.key.quad_key(),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
             world: AtomicBool::new(false),
@@ -147,8 +147,8 @@ impl Pending {
     }
 
     /// What identifies it across runs ([`key_of`]).
-    pub(crate) fn key(&self) -> &str {
-        &self.key
+    pub(crate) fn key(&self) -> PipelineKey {
+        self.key
     }
 
     /// Makes the host pipeline, and keeps it if it is a compute pipeline,
@@ -163,7 +163,9 @@ impl Pending {
             return;
         }
         let why = left_out(&self.shaders).or_else(|| {
-            super::guard::is_bad(&self.key)
+            // (The guard's file keeps keys as text; larp's keys are 16 bytes
+            // since its leak fixes, so they are written out here, 2026-12-08.)
+            super::guard::is_bad(&self.key.to_string())
                 .then_some("the driver's compiler crashed or hung on it before (LARP_COMPILER_GUARD, warm-bad.txt)")
         });
         if let Some(why) = why {
@@ -234,7 +236,7 @@ impl Pending {
         // pipelines that draws asked for in earlier runs (`drawn-pipelines.txt`)
         // are also kept resident unless opted out or Windows commit headroom is low.
         let compute = self.computes();
-        let keep_drawn = !compute && keep_drawn_pipeline(&self.key);
+        let keep_drawn = !compute && keep_drawn_pipeline(self.key);
         // A quad mask variant is kept once made, under the same commit
         // guard as the drawn ones: the runs list a few hundred
         // (`super::created::note_quad`) and make them while the title is
@@ -254,7 +256,7 @@ impl Pending {
         // A pipeline made only for its blob, whose blob the warm manifest
         // names and is on disk, is passed over without being described
         // (`super::manifest`): no translation, no root signature.
-        let expected = if warming { super::manifest::expected(&self.key) } else { None };
+        let expected = if warming { super::manifest::expected(self.key) } else { None };
         let decision = super::manifest::warm_decision(
             super::manifest::mode(),
             warming,
@@ -270,14 +272,14 @@ impl Pending {
                 let name = super::blobs::take_last_name();
                 let checked = match (decision, expected.as_deref()) {
                     (super::manifest::Warm::Verify, Some(expected)) => {
-                        super::manifest::verified(&self.key, expected, name.as_deref())
+                        super::manifest::verified(self.key, expected, name.as_deref())
                     }
                     _ => true,
                 };
                 if made.is_some() || passed {
-                    super::manifest::note(&self.key, name, super::samplers::take_run_own());
+                    super::manifest::note(self.key, name, super::samplers::take_run_own());
                 } else if !checked {
-                    super::manifest::forget(&self.key);
+                    super::manifest::forget(self.key);
                 }
                 (made, passed)
             },
@@ -287,7 +289,7 @@ impl Pending {
                 let made = host();
                 if made.is_some() {
                     let name = super::blobs::take_last_name();
-                    super::manifest::note(&self.key, name, super::samplers::take_run_own());
+                    super::manifest::note(self.key, name, super::samplers::take_run_own());
                 }
                 made
             },
@@ -378,7 +380,7 @@ impl Pending {
         let named: Vec<String> = self
             .shaders
             .iter()
-            .map(|s| format!("{} {} {}", s.stage, s.hash, entry_name(&s.container).unwrap_or("?")))
+            .map(|s| format!("{} {} {}", s.stage, s.hash, s.entry_name().unwrap_or("?")))
             .collect();
         named.join(", ")
     }
@@ -389,35 +391,27 @@ impl Pending {
 pub(crate) fn key_of_described<'a>(
     shaders: impl Iterator<Item = (&'a str, &'a str)>,
     described: &str,
-) -> String {
+) -> PipelineKey {
     let mut key = blake3::Hasher::new();
     for (stage, hash) in shaders {
         key.update(stage.as_bytes());
         key.update(hash.as_bytes());
     }
     key.update(described.as_bytes());
-    key.finalize().to_hex()[..32].to_owned()
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&key.finalize().as_bytes()[..16]);
+    PipelineKey(out)
 }
 
 /// What identifies a title pipeline across runs: its shaders, by stage and
 /// container hash, and all its graphics state holds.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn key_of<'a>(shaders: impl Iterator<Item = (&'a str, &'a str)>, graphics: Option<&GraphicsState>) -> String {
+pub(crate) fn key_of<'a>(
+    shaders: impl Iterator<Item = (&'a str, &'a str)>,
+    graphics: Option<&GraphicsState>,
+) -> PipelineKey {
     let described = graphics.map(GraphicsState::describe);
     key_of_described(shaders, described.as_deref().unwrap_or(""))
-}
-
-/// The title's name of a shader (`PS_<name>_<hash>_Wrapped`), as its
-/// container holds it (diagnostics).
-#[cfg(feature = "diagnostics")]
-fn entry_name(container: &[u8]) -> Option<&str> {
-    const END: &[u8] = b"_Wrapped";
-    let end = container.windows(END.len()).position(|w| w == END)? + END.len();
-    let start = container[..end]
-        .iter()
-        .rposition(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
-        .map_or(0, |i| i + 1);
-    std::str::from_utf8(&container[start..end]).ok()
 }
 
 /// A draw or dispatch with `p` was dropped while it was being made
@@ -521,8 +515,8 @@ fn refresh_drawn_commit_guard() {
     }
 }
 
-fn drawn_before(key: &str) -> bool {
-    static DRAWN: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+fn drawn_before(key: PipelineKey) -> bool {
+    static DRAWN: OnceLock<std::collections::HashSet<PipelineKey>> = OnceLock::new();
     DRAWN
         .get_or_init(|| {
             refresh_drawn_commit_guard();
@@ -533,7 +527,7 @@ fn drawn_before(key: &str) -> bool {
             );
             drawn
         })
-        .contains(key)
+        .contains(&key)
 }
 
 /// The host pipeline [`Pending::make`] ends with for a pipeline, or `None`
@@ -596,7 +590,7 @@ fn kept_under_commit_guard(wanted: bool, commit_low: bool) -> bool {
     wanted && !commit_low
 }
 
-fn keep_drawn_pipeline(key: &str) -> bool {
+fn keep_drawn_pipeline(key: PipelineKey) -> bool {
     keep_drawn_pipelines_enabled() && !DRAWN_COMMIT_LOW.load(Ordering::Relaxed) && drawn_before(key)
 }
 
@@ -737,11 +731,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     {
         if let Some(base) = &p.base {
             // The next start makes the variant with its pipeline ([`listed`]).
-            super::created::note_quad(&base.key);
+            super::created::note_quad(base.key);
         }
         if !p.computes() {
             // The next start keeps it resident once made ([`drawn_before`]).
-            super::created::note_drawn(&p.key);
+            super::created::note_drawn(p.key);
         }
     }
     if p.made.get().is_none() {
@@ -945,7 +939,8 @@ static GAVE_UP: AtomicU64 = AtomicU64::new(0);
 /// 6 minutes in the world had 29 hitches of 0.25 to 4.7 s with no pipeline
 /// being compiled, the first draws of released pipelines making them again
 /// from their blobs. Kept, they cost about their blobs' size in memory
-/// (larp's own measure: 11.7 GB resident for 95,000).
+/// (larp's own measure: 11.7 GB resident for 95,000). Since 2026-12-08 by
+/// default only with 64 GB of memory or more ([`keeps_all_by_default`]).
 fn keep_all() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -955,11 +950,50 @@ fn keep_all() -> bool {
         let on = match std::env::var("LARP_KEEP_PIPELINES").ok().as_deref().map(str::trim) {
             Some("1") => true,
             Some("0") => false,
-            _ => crate::host::host().is_some_and(|h| h.is_discrete_nvidia()),
+            _ => keeps_all_by_default(crate::host::host().is_some_and(|h| h.is_discrete_nvidia()), total_ram_gib()),
         };
-        tracing::info!(on, "pipelines: every one kept once made (LARP_KEEP_PIPELINES; by default on an NVIDIA card)");
+        tracing::info!(
+            on,
+            ram_gib = ?total_ram_gib(),
+            "pipelines: every one kept once made (LARP_KEEP_PIPELINES; by default on an NVIDIA card with 64 GB of \
+             memory or more, else the ones earlier runs drew)"
+        );
         on
     })
+}
+
+/// Whether every pipeline is kept by default: on a discrete NVIDIA card in
+/// a PC with 64 GB of memory or more (Windows counts 64 GB as a little
+/// under 64 GiB, so 60 is the line). Added 2026-12-08 for the user's "there
+/// was severe ram issues, which caused texture glitching ... try to see why
+/// memory leaks are happening and if there is a permanent fix": kept on a
+/// 32 GB PC, the ~95,000 pipelines held up to ~12 GB beside the game. An
+/// RTX 5070 Ti run that day (31 GB of memory) had 37 GB committed and the
+/// game's memory paged out (15.4 GB resident at the start, 7.5 GB in play),
+/// with textures glitching. Below 64 GB larp's own way stands: the
+/// pipelines earlier runs drew (`LARP_KEEP_DRAWN_PIPELINES`), the quad mask
+/// variants and the world's load are kept, under its commit guard; larp's
+/// own note asks 64 GB for keeping them all (`LARP_KEEP_GRAPHICS_PIPELINES`).
+/// `LARP_KEEP_PIPELINES=1` still keeps them all on any PC.
+fn keeps_all_by_default(nvidia: bool, ram_gib: Option<u64>) -> bool {
+    nvidia && ram_gib.is_some_and(|gib| gib >= 60)
+}
+
+#[cfg(test)]
+mod keeps_all_tests {
+    use super::keeps_all_by_default;
+
+    /// 64 GB PCs (63 GiB as Windows counts) keep them all on NVIDIA; 32 GB
+    /// (31 GiB) and unknown do not, nor any other card (2026-12-08).
+    #[test]
+    fn every_pipeline_is_kept_only_with_64_gb_on_nvidia() {
+        assert!(keeps_all_by_default(true, Some(63)));
+        assert!(keeps_all_by_default(true, Some(127)));
+        assert!(!keeps_all_by_default(true, Some(31)));
+        assert!(!keeps_all_by_default(true, Some(47)));
+        assert!(!keeps_all_by_default(true, None));
+        assert!(!keeps_all_by_default(false, Some(127)));
+    }
 }
 
 /// Called at each presented frame with the time since the one before: a
@@ -1135,7 +1169,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
                 frame,
                 pso = %p.key(),
                 quad = p.base.is_some(),
-                base_pso = p.base.as_ref().map(|base| base.key()),
+                base_pso = ?p.base.as_ref().map(|base| base.key()),
                 created_in_play = from_blob.n + compiled.n,
                 created_in_play_from_blob = from_blob.n,
                 from_blob_driver_ms = format_args!("{:.1}", from_blob.total_ms),
@@ -1501,20 +1535,15 @@ fn until_made(p: &Pending, left: Duration) {
     }
 }
 
-/// The key of the quad mask variant of the pipeline with `key`.
-fn quad_key(key: &str) -> String {
-    blake3::hash(format!("{key} quad mask").as_bytes()).to_hex()[..32].to_owned()
-}
-
 /// Title pipelines by key: the title's creation of one the list named
 /// gets the one queued or made already, and so does a second creation of
 /// the same.
-static SHARED: Mutex<Option<HashMap<String, Arc<Pending>>>> = Mutex::new(None);
+static SHARED: Mutex<Option<HashMap<PipelineKey, Arc<Pending>>>> = Mutex::new(None);
 
 /// The one pipeline with `p`'s key.
 pub(crate) fn shared(p: Pending) -> Arc<Pending> {
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    shared.get_or_insert_with(HashMap::new).entry(p.key.clone()).or_insert_with(|| Arc::new(p)).clone()
+    shared.get_or_insert_with(HashMap::new).entry(p.key).or_insert_with(|| Arc::new(p)).clone()
 }
 
 /// Hands `p` to the workers unless it is queued or made, or one of its
@@ -1779,14 +1808,14 @@ fn listed() {
             let variant = p
                 .graphics
                 .as_deref()
-                .is_some_and(|g| with_variant.contains(p.key()) || (quad_prewarm() && g.takes_quad_mask()));
+                .is_some_and(|g| with_variant.contains(&p.key()) || (quad_prewarm() && g.takes_quad_mask()));
             if keep_all() && !variant && p.graphics.is_some() {
                 wider.push(p.clone());
             }
             if let Some(g) = p.graphics.as_deref()
                 && variant
             {
-                if keep_all() && with_variant.contains(p.key()) {
+                if keep_all() && with_variant.contains(&p.key()) {
                     variant_sets.insert(g.target_set());
                 }
                 queue_listed(&shared(Pending::quad_of(&p)));
@@ -2400,16 +2429,14 @@ fn worker_count() -> (usize, usize) {
     let env_val = std::env::var("LARP_PRELOAD_THREADS")
         .or_else(|_| std::env::var("LARP_PRELOAD_CPU"))
         .ok();
-    let asked = match env_val.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("low") => Some((logical / 4).max(1)),
-        Some("medium" | "med") => Some((logical / 2).max(2)),
-        Some("high") => Some((logical * 3 / 4).clamp(2, 24)),
-        Some("max" | "full") => Some(logical.clamp(2, 32)),
-        Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
-        None => None,
-    };
+    // Named modes capped by the PC's memory, a number as asked (larp's
+    // test branch memory-capped-preload-presets, taken 2026-12-08 for the
+    // RAM reports); our small-card and small-CPU limits kept as they were.
+    let asked = env_val
+        .as_deref()
+        .and_then(|value| requested_workers(value, logical, ram_gib));
     let (workers, while_held) = match asked {
-        Some(n) => (n, n),
+        Some(both) => both,
         // Four on a card of 10 GB or less with `LARP_SMALL_CARD=1`
         // (`crate::smallcard`): fewer pipelines made in the driver at once.
         // At most one a core under eight cores with `LARP_SMALL_CPU=1`
@@ -2422,6 +2449,28 @@ fn worker_count() -> (usize, usize) {
     };
     tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
     (workers, while_held)
+}
+
+/// Parses an explicit preload setting. Named presets respect the installed-RAM
+/// cap; a numeric value is the deliberate escape hatch for advanced overrides.
+fn requested_workers(
+    value: &str,
+    logical: usize,
+    ram_gib: Option<u64>,
+) -> Option<(usize, usize)> {
+    let normalized = value.trim().to_ascii_lowercase();
+    let preset = match normalized.as_str() {
+        "low" => Some((logical / 4).max(1)),
+        "medium" | "med" => Some((logical / 2).max(2)),
+        "high" => Some((logical * 3 / 4).clamp(2, 24)),
+        "max" | "full" => Some(logical.clamp(2, 32)),
+        _ => None,
+    };
+    let workers = match preset {
+        Some(n) => n.min(memory_cap(ram_gib)),
+        None => normalized.parse::<usize>().ok()?.clamp(1, 32),
+    };
+    Some((workers, workers))
 }
 
 /// Installed physical RAM in GiB (rounded down), or `None` if unavailable.
@@ -2623,7 +2672,7 @@ fn lost(slot: usize, rip: u64, address: u64) {
         address = format_args!("{address:#x}"),
         "pipeline: the driver's compiler crashed making it; it is left out from now on, the worker is replaced (LARP_COMPILER_GUARD)"
     );
-    let _ = super::guard::note(&p.key, &format!("crashed the compiler: {:?}", p.shaders));
+    let _ = super::guard::note(&p.key.to_string(), &format!("crashed the compiler: {:?}", p.shaders));
     let _ = p.made.set(None);
     {
         let (lock, done) = &DONE;
@@ -2676,7 +2725,7 @@ fn watch_slow() {
                 let age = began.elapsed();
                 if super::guard::on()
                     && age >= super::guard::hang_limit()
-                    && super::guard::note(&p.key, &format!("hung the compiler for {} s: {:?}", age.as_secs(), p.shaders))
+                    && super::guard::note(&p.key.to_string(), &format!("hung the compiler for {} s: {:?}", age.as_secs(), p.shaders))
                 {
                     tracing::error!(
                         s = age.as_secs(),
@@ -3312,14 +3361,31 @@ mod tests {
         assert_eq!(default_workers_for(4, Some(127)), 3);
     }
 
+    #[test]
+    fn named_preload_modes_are_memory_capped_but_numeric_overrides_are_not() {
+        assert_eq!(requested_workers("low", 32, Some(15)), Some((4, 4)));
+        assert_eq!(requested_workers("medium", 32, Some(31)), Some((12, 12)));
+        assert_eq!(requested_workers("med", 32, Some(31)), Some((12, 12)));
+        assert_eq!(requested_workers("high", 32, Some(15)), Some((4, 4)));
+        assert_eq!(requested_workers("max", 32, Some(15)), Some((4, 4)));
+        assert_eq!(requested_workers("full", 32, Some(15)), Some((4, 4)));
+        assert_eq!(requested_workers("high", 32, Some(31)), Some((12, 12)));
+        assert_eq!(requested_workers("high", 32, None), Some((8, 8)));
+        assert_eq!(requested_workers("24", 32, Some(15)), Some((24, 24)));
+        assert_eq!(requested_workers("invalid", 32, Some(15)), None);
+
+        // Synthetic A/B: at 32 logical CPUs and 16 GiB RAM, the old high
+        // preset selected 24 workers; the capped preset selects 4. At the
+        // documented ~512 MiB per worker, that is ~12 GiB vs ~2 GiB.
+        let old_high = (32usize * 3 / 4).clamp(2, 24);
+        let new_high = requested_workers("high", 32, Some(15)).unwrap().0;
+        assert_eq!(old_high, 24);
+        assert_eq!(new_high, 4);
+        assert_eq!((old_high - new_high) * 512, 10 * 1024);
+    }
+
     fn pending(stage: &'static str, name: &str) -> Arc<Pending> {
-        let shader = Arc::new(Shader {
-            stage,
-            hash: name.to_owned(),
-            container: Default::default(),
-            translated: OnceLock::new(),
-            quad: OnceLock::new(),
-        });
+        let shader = Arc::new(Shader::for_test(stage, name));
         Arc::new(Pending::new(vec![shader], None))
     }
 
