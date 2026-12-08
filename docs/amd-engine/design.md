@@ -246,3 +246,29 @@ back); list layout offsets; both table layouts.
   60 presents), and the per-second ENGINE line reports copy memory, card
   sides, forgotten ranges, put-off uploads and card/PC memory use, so a
   20-minute run shows any growth without extra tools.
+
+## Stage 4 decisions taken while building (2026-12-08)
+
+- **Constant views not on 256 bytes get an aligned block (`MUD_CBV_BLOCKS`,
+  on)** instead of the planned per-draw table remake. Each such slot points
+  at a 256-byte-aligned block of upload memory (nine sizes, 256 B to 64 KiB,
+  cut from 4 MiB chunks), filled from the host copy for each list that reads
+  the slot when it is sent. Tables stay as the title wrote them, so
+  index-picked reads of the slot work too, and no dynamic slots are spent
+  per draw.
+- **Delayed free (`MUD_SLOT_LINGER`, on).** What a slot showed before it was
+  made again lingers for 3 presents, the dynamic ring's holds linger when it
+  wraps, and every list holds each texture its slots show (not only those it
+  moves between states).
+- **Remake on change (`MUD_SLOT_RECHECK`, on).** Making or releasing a
+  resource, freeing memory, or letting a copy go marks a change; at the next
+  present the epoch moves on, and each slot is checked once at its next read:
+  if its record now names another copy or texture (made since, released,
+  moved), it is made again from the same record. At most one check per slot
+  per frame.
+- **A record of zeros is made once**, not at every read.
+- **Slot fault counters now count:** "shown before upload" when a texture
+  that was never uploaded is asked for while its memory is partly unmapped,
+  and "emptied while read" when the dynamic ring comes round within 3
+  presents of its last round. The ENGINE line adds slots made again and
+  constant blocks (count and MiB).

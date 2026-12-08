@@ -190,6 +190,7 @@ static BY_ADDRESS: RwLock<BTreeMap<u64, (u64, usize)>> = RwLock::new(BTreeMap::n
 
 fn listed(r: &Resource) {
     BY_ADDRESS.write().unwrap_or_else(PoisonError::into_inner).insert(r.address, (r.address + r.size, std::ptr::from_ref(r) as usize));
+    crate::descriptor::host::changed();
 }
 
 fn unlisted(r: &Resource) {
@@ -197,6 +198,8 @@ fn unlisted(r: &Resource) {
     if map.get(&r.address).is_some_and(|&(_, p)| p == std::ptr::from_ref(r) as usize) {
         map.remove(&r.address);
     }
+    drop(map);
+    crate::descriptor::host::changed();
 }
 
 /// The resource `address` lies in, and the offset into it (the latest made

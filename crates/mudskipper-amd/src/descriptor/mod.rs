@@ -620,6 +620,8 @@ pub(crate) extern "system" fn copy(
 }
 
 #[cfg(windows)]
+pub(crate) mod blocks;
+#[cfg(windows)]
 pub(crate) mod host;
 
 #[cfg(test)]

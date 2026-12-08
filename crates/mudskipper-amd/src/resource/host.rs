@@ -249,6 +249,10 @@ fn upload(address: u64, desc: &ResourceDesc, side: &Arc<HostSide>, prelude: &mut
         // shows, and the next submission that reads it tries again. Zeros
         // never go over a picture.
         PARTIAL.fetch_add(1, Relaxed);
+        if last.0 == 0 {
+            // Never uploaded: the list that asked shows it empty.
+            faults::note(Fault::ShownBeforeUpload);
+        }
         return;
     }
     let digest = unwatched.then(|| *blake3::hash(&tiled).as_bytes());
