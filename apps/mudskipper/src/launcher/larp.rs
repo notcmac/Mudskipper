@@ -808,6 +808,10 @@ pub(super) fn play(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path:
     for line in &seeded {
         writeln!(out, "saves          copied from Mudskipper's for larp's first start: {line}")?;
     }
+    // NVIDIA's shader heap raised before larp's first pipeline (2026-12-08).
+    if c.maker == Maker::NvidiaRtx {
+        shader_heap(larp, &mut out, window);
+    }
     let prepared = preload(larp, c, game, &own, &env, &mut out, window);
     // The passes' bar is taken down, whatever they came to.
     super::window::progress(window, None);
@@ -870,6 +874,121 @@ fn command(larp: &Larp, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<Str
     cmd.current_dir(own);
     cmd.stdin(Stdio::null()).creation_flags(super::CREATE_NO_WINDOW);
     cmd
+}
+
+/// The shader heap was asked for once this time the launcher runs: a
+/// player who says No to Windows' prompt is not asked again until the
+/// launcher is started again.
+static HEAP_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Raises NVIDIA's shader heap for larp where it is still the driver's
+/// 512 MiB: `larp.exe nv-profile --mb 2048` (1024 on a card under 10 GB, as
+/// larp's own notes say), run with an administrator's rights, so Windows
+/// asks the player once; the driver keeps it in its profile for `larp.exe`
+/// from then on. Added 2026-12-08: a friend's RTX 5080 run ended at 7.5
+/// minutes with the device removed (`0x887A0005`, card memory 13.1 of
+/// 14.7 GB) with the heap at 512 MiB; larp's log said so and its own
+/// release notes name that crash and that fix (its v1.2.6-rc.2). The doctor
+/// already told players the launcher would offer this at the next start,
+/// and nothing did. Said in the run's output either way.
+fn shader_heap(larp: &Larp, out: &mut std::fs::File, window: HWND) {
+    let Some(now) = heap_now(&larp.exe) else {
+        let _ = writeln!(out, "nvidia         shader heap: the driver's profiles cannot be read; left as it is");
+        return;
+    };
+    if let Some(mb) = now.filter(|&mb| mb >= 1024) {
+        let _ = writeln!(out, "nvidia         shader heap: {mb} MiB (the driver's profile for larp.exe)");
+        return;
+    }
+    if HEAP_ASKED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        let _ = writeln!(out, "nvidia         shader heap: still the driver's 512 MiB (No was said to Windows' prompt this time)");
+        return;
+    }
+    let card_mb = mudskipper_hle::maker::pc().card.as_ref().map_or(0, |&(_, _, bytes)| bytes >> 20);
+    let want = heap_for(card_mb);
+    super::window::status(window, "Windows asks once: let Mudskipper raise NVIDIA's shader heap (stops device-lost crashes)");
+    let said = match elevated(&larp.exe, &format!("nv-profile --mb {want}"), window) {
+        Ok(0) => match heap_now(&larp.exe).flatten() {
+            Some(mb) => format!("raised from the driver's 512 MiB to {mb} MiB (larp.exe nv-profile --mb {want})"),
+            None => format!("larp.exe nv-profile --mb {want} ran, but the profile still reads 512 MiB"),
+        },
+        Ok(code) => format!("larp.exe nv-profile --mb {want} failed (exit {code}); still the driver's 512 MiB"),
+        Err(why) => format!("not raised ({why}); still the driver's 512 MiB, asked again at the launcher's next start"),
+    };
+    tracing::info!("shader heap: {said}");
+    let _ = writeln!(out, "nvidia         shader heap: {said}");
+}
+
+/// The shader heap to set for a card of `card_mb`: 2048 MiB, 1024 under
+/// 10 GB (larp's notes: "`--mb 2048` (1024 on 8 GB cards)").
+fn heap_for(card_mb: u64) -> u32 {
+    if card_mb > 0 && card_mb < 10 * 1024 { 1024 } else { 2048 }
+}
+
+/// The shader heap the driver's profile gives `larp.exe`: `Some(Some(mb))`
+/// where it is set, `Some(None)` at the driver's 512 MiB, `None` where it
+/// cannot be read (larp's `nv-profile` status, run without a window).
+fn heap_now(exe: &Path) -> Option<Option<u32>> {
+    let output = Command::new(exe)
+        .arg("nv-profile")
+        .stdin(Stdio::null())
+        .creation_flags(super::CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    heap_in(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// [`heap_now`] from `larp nv-profile`'s text: the `larp.exe:` line says
+/// `shader heap not set (the driver's 512 MiB)` or `shader heap 2048 MiB
+/// (0x80000000)`.
+fn heap_in(text: &str) -> Option<Option<u32>> {
+    let line = text.lines().find(|l| l.trim_start().to_ascii_lowercase().starts_with("larp.exe:"))?;
+    if line.contains("not set") {
+        return Some(None);
+    }
+    let after = &line[line.find("shader heap ")? + "shader heap ".len()..];
+    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok().map(Some)
+}
+
+/// Runs `exe` with `args` as an administrator, hidden, and waits for it: its
+/// exit code, or why it did not run (Windows' prompt answered No).
+fn elevated(exe: &Path, args: &str, window: HWND) -> std::result::Result<u32, String> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (verb, file, params) = (wide("runas".as_ref()), wide(exe.as_os_str()), wide(args.as_ref()));
+    // SAFETY: plain data, zero is each field's empty value; the strings
+    // live until the call returns.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    info.hwnd = window;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = params.as_ptr();
+    info.nShow = SW_HIDE;
+    // SAFETY: `info` is filled in as above.
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        // SAFETY: no arguments.
+        let error = unsafe { GetLastError() };
+        return Err(if error == 1223 { "No was said to Windows' prompt".to_owned() } else { format!("Windows error {error}") });
+    }
+    if info.hProcess.is_null() {
+        return Err("no process to wait for".to_owned());
+    }
+    let mut code = 1u32;
+    // SAFETY: the process handle Windows gave us, closed once.
+    unsafe {
+        WaitForSingleObject(info.hProcess, INFINITE);
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+    }
+    Ok(code)
 }
 
 /// The mark of finished preload passes, in larp's pipeline cache: which
@@ -1476,6 +1595,19 @@ pub(super) fn not_found(why: &str) {
 mod tests {
     use super::*;
 
+    /// larp's `nv-profile` text read for the shader heap, and the size asked
+    /// for by card (2026-12-08: an RTX 5080's run removed at the driver's 512).
+    #[test]
+    fn the_shader_heap_is_read_from_larps_text_and_asked_by_card() {
+        assert_eq!(heap_in("larp.exe: in no profile, shader heap not set (the driver's 512 MiB)\n"), Some(None));
+        assert_eq!(heap_in("larp.exe: profile \"Larp (shader heap)\", shader heap 2048 MiB (0x80000000)\r\n"), Some(Some(2048)));
+        assert_eq!(heap_in("Larp.exe: profile \"x\", shader heap 1024 MiB (0x40000000)"), Some(Some(1024)));
+        assert_eq!(heap_in("Error: NVAPI not found\n"), None);
+        assert_eq!(heap_for(16_303), 2048);
+        assert_eq!(heap_for(12_282), 2048);
+        assert_eq!(heap_for(7_956), 1024);
+        assert_eq!(heap_for(0), 2048);
+    }
     #[test]
     fn caps_map_to_larps_rates() {
         assert_eq!(frame_rate("33.333").0, "30");

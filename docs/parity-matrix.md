@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1199 rows: twin 119, counterpart 51, hardware-only 55, engine-specific 830, diagnostic 143, unclassified 0.
+1200 rows: twin 119, counterpart 51, hardware-only 55, engine-specific 831, diagnostic 143, unclassified 0.
 
 | Mudskipper | Larp | Class |
 |---|---|---|
@@ -220,6 +220,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_DRIVER_CACHE_CHECK` | - | counterpart: the same switch, read by the launcher for larp (launcher/larp.rs Mark::blobs_lost; S1.3b) |
 | `MUD_DSP_CONVOLUTION` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/dsp.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_DSP_IR_S` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/dsp.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_DSP_REVERB` | engine-specific: bypasses larp's own CPU convolution reverb (its DSP module, larp main |
 | - | `LARP_DSP_STEREO` | counterpart: Mudskipper's own convolver, always on there; larp's stereo streams go through a copy of it (S5, checked 2026-12-06) |
 | - | `LARP_DSTORAGE_CACHE_CHECK` | engine-specific: read in larp's system layer (nvidia/larp/crates/larp-hle/src/modules/dstorage/store.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_DSTORAGE_CACHE_GB` | counterpart: MUD_DSTORAGE_STORE_GB, the store's cap; Mudskipper's store opens only with MUD_DSTORAGE_STORE=1 (S5, checked 2026-12-06) |
@@ -429,7 +430,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_KEEP_MOVED_HELD` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_KEEP_OTHER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_KEEP_OTHER_MS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
-| - | `LARP_KEEP_PIPELINES` | counterpart: none needed; Mudskipper never lets a made pipeline go (S2.5, docs/pipelines.md; checked 2026-12-06) |
+| - | `LARP_KEEP_PIPELINES` | counterpart: none needed; Mudskipper never lets a made pipeline go (S2.5, docs/pipelines.md; checked 2026-12-06; larp keeps them all by default only with 64 GB of memory since 2026-12-08) |
 | `MUD_KEEP_SHOWN` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_KEEP_SHOWN_FULL` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_KEEP_SIZED_CHECKED` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |

@@ -1439,7 +1439,7 @@ fn reads_depth(v: &crate::descriptor::View) -> bool {
 /// ours afterwards: true then, and the caller has the title's set again
 /// (`after_foreign`).
 pub(crate) fn after_dispatch(list: &HostList, p: &crate::pipeline::host::HostPipeline, table: impl Fn(u8) -> Option<u64>) -> bool {
-    let Some((role, at)) = *p.light_role.get_or_init(|| p.stages.first().and_then(|s| seen(s.shader.container()))) else {
+    let Some((role, at)) = *p.light_role.get_or_init(|| p.stages.first().and_then(|s| s.shader.with_container(seen).flatten())) else {
         return false;
     };
     if !on(role) {
@@ -1596,7 +1596,7 @@ pub(crate) fn scrub_after(list: &HostList, p: &crate::pipeline::host::HostPipeli
     if !chroma_scrub() {
         return false;
     }
-    let Some((Role::Resolve, at)) = *p.light_role.get_or_init(|| p.stages.first().and_then(|s| seen(s.shader.container()))) else {
+    let Some((Role::Resolve, at)) = *p.light_role.get_or_init(|| p.stages.first().and_then(|s| s.shader.with_container(seen).flatten())) else {
         return false;
     };
     static PASS: OnceLock<Option<NeutralPass>> = OnceLock::new();

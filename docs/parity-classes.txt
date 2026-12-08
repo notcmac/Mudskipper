@@ -43,7 +43,7 @@ MUD_RECORD_THREADS counterpart: LARP_SUBRENDER_WORKERS, more recording threads t
 LARP_SUBRENDER_WORKERS counterpart: MUD_RECORD_THREADS (S5, checked 2026-12-06)
 MUD_ANTILAG counterpart: LARP_REFLEX, NVIDIA's latency reduction where this is AMD's Anti-Lag 2; Reflex for Mudskipper is U8 (S5, checked 2026-12-06)
 LARP_REFLEX counterpart: MUD_ANTILAG on AMD; Mudskipper has no Reflex yet (U8) (S5, checked 2026-12-06)
-LARP_KEEP_PIPELINES counterpart: none needed; Mudskipper never lets a made pipeline go (S2.5, docs/pipelines.md; checked 2026-12-06)
+LARP_KEEP_PIPELINES counterpart: none needed; Mudskipper never lets a made pipeline go (S2.5, docs/pipelines.md; checked 2026-12-06; larp keeps them all by default only with 64 GB of memory since 2026-12-08)
 LARP_DSP_STEREO counterpart: Mudskipper's own convolver, always on there; larp's stereo streams go through a copy of it (S5, checked 2026-12-06)
 LARP_CORES counterpart: MUD_TITLE_FREE and MUD_FAST_CORES, where the title's and the engine's threads run (S5, checked 2026-12-06)
 MUD_AMD_GLASS_PREPASS_SKIP counterpart: LARP_AMD_GLASS_PREPASS (larp leaves the same program out on AMD by default, =1 makes it; here off unless set, the plan's H3 name; checked 2026-12-06)
@@ -1021,3 +1021,4 @@ MUD_SLOT_RELEASE engine-specific: the new AMD engine (crates/mudskipper-amd) giv
 MUD_UPLOAD_MS engine-specific: the new AMD engine (crates/mudskipper-amd) spends at most this many ms of texture upload work per present (12; 0 no limit), never-uploaded textures put off showing zeros, on by default (2026-12-08, loading-screen frames up to 4 s)
 MUD_HANG_STACKS engine-specific: with the new AMD engine (crates/mudskipper-hle), every thread's stack goes to the play log when no present came for this many seconds (10; 0 off), on by default (2026-12-08, two runs froze at world entry with nothing logged)
 MUD_SRGB_TARGET_VIEWS engine-specific: the new AMD engine (crates/mudskipper-amd) makes targets of the sRGB families typeless so each target view writes in its own format, and views with no format use the title texture format, on by default (2026-12-08, the washed-out picture)
+LARP_DSP_REVERB engine-specific: bypasses larp's own CPU convolution reverb (its DSP module, larp main #2023, merged 2026-12-08), off by default, for comparing audio stutter; Mudskipper's audio has no such pass

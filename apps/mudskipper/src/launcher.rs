@@ -1287,7 +1287,8 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     let card = pc.card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
     let c = Choices { exe: game_to_play(&saved.exe, &here).map(|g| g.to_string_lossy().into_owned()).unwrap_or_default(), ..c };
     // Other programs holding the card's memory (2026-12-06), as at Play.
-    let users = mudskipper_hle::card_users();
+    // (Readings larger than the card left out, 2026-12-08: memory::card_users.)
+    let users = memory::card_users();
     match &users {
         Some(users) => {
             let top: Vec<String> = users.iter().take(4).map(|(who, b)| format!("{who} {} MB", b >> 20)).collect();

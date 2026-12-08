@@ -39,6 +39,7 @@ pub mod runtime;
 pub mod mapmouse;
 pub mod settings;
 pub mod title_cheats;
+pub mod spatial_fallback;
 pub mod vehicle;
 
 pub use host::HostPolicy;
