@@ -1,4 +1,5 @@
-# Starts the title with the settings this fork is played with (README.md, "How to run it").
+# Starts the title with the settings this fork is played with (docs/reference.md, "Script options";
+# the long README moved there on 2026-12-08).
 #   scripts\play.ps1 -Exe <path of your own copy's executable>
 # The frame rate is capped at 30 (MUD_FRAME_INTERVAL_MS=33.333; 0 uncaps); intro movies play (MUD_SKIP_BINK=1 skips them).
 # -Fast, -Stream, -SoftPages and -SlowCores (below) are on by default; -NoFast, -NoStream, -NoSoftPages and
@@ -15,7 +16,7 @@
 # -Fsr4K        the same profiles; -FsrVersion 3 (the default: FSR 3.1) or 4 (FSR 4.1.2 where AMD's SDK offers it
 #               for the card, FSR 3.1 otherwise). -Fsr3 <profile> is -Fsr4K <profile> -FsrVersion 3.
 # -FrameGen     with -Fsr3/-Fsr4K: AMD's FSR frame generation, a frame made between each two of the title's
-#               (MUD_FSR_FRAMEGEN=1; README.md, "Frame generation"). Needs amd_fidelityfx_framegeneration_dx12.dll
+#               (MUD_FSR_FRAMEGEN=1; docs/reference.md, "AMD FSR upscaling"). Needs amd_fidelityfx_framegeneration_dx12.dll
 #               next to the upscaler's DLL, from the same AMD FSR SDK 2.4.0 (Kits\FidelityFX\signedbin); without
 #               it the log says which file to copy and the run upscales only. The menu's Game settings tab (F1)
 #               turns generation on and off while playing. The title's HUD is kept out of interpolation (a copy of

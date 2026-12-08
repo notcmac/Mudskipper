@@ -38,6 +38,11 @@ windows-sys = "0.61.2"
 windows = "0.62.2"
 windows-core = "0.62.2"
 blake3 = "1.8.7"
+# LZMA2 for the files `mudskipper.exe` carries (larp, DLSS, FidelityFX), packed
+# small by `apps/mudskipper/build.rs` and unpacked once by the launcher
+# (2026-12-08: the user asked to make the 214 MB exe much smaller). Pure Rust,
+# Apache-2.0. The decoder only here; the build script adds `encoder`.
+lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "optimization"] }
 memchr = "2.8.3"
 # SIMD-accelerated pure-Rust zlib/deflate (Zlib license, runtime AVX2/SSE4.2 dispatch).
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
@@ -81,6 +86,15 @@ opt-level = 2
 debug = "line-tables-only"
 lto = "thin"
 codegen-units = 1
+
+# The packing in `apps/mudskipper/build.rs` (2026-12-08): build scripts are
+# built unoptimised by default, which would make LZMA2 at preset 9 over the
+# ~190 MB of packed files take many minutes; only these two are optimised.
+[profile.release.package.lzma-rust2]
+opt-level = 3
+
+[profile.release.package.blake3]
+opt-level = 3
 
 # The development build: release code generation plus the `diagnostics`
 # feature (`cargo build --profile diag -p mudskipper --features diagnostics`),

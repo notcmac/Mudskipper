@@ -18,6 +18,8 @@ MUD_MENU counterpart: larp's F1 menu has been the shared menu since UI-1 (its pa
 MUD_MENU_SHOT diagnostic: a test writes the shared menu's picture, as larp's LARP_MENU_SHOT (2026-12-07)
 MUD_MENU_LAUNCHER_FREE engine-specific: the shared menu's rows the Mudskipper launcher chose stay free in Mudskipper's menu; larp's launcher and menu hold no rows by their start settings (2026-12-07)
 MUD_LAUNCHER_SET engine-specific: the Mudskipper launcher's list of the settings it chose, read by Mudskipper's F1 menu; larp's menu needs none (2026-12-07)
+MUD_PIPELINE_CRASHED_NO_WAIT counterpart: larp's `make` (larp-gpu pipeline/make.rs) tests the crashed-or-hung list first and is run on the title's thread when no worker has the pipeline, so a listed one is left out at once there by default (Round 5 R5-1.5, 2026-12-07)
+MUD_TITLE_PUMP_PRISTINE engine-specific: the stream pump's check of what its calls of ours call sees past Mudskipper's own pager jump (mudskipper-loader stream_pump.rs); larp patches no level pump (its stream_limits.rs only caps the ring and pool) (Round 5 R5-1.1, 2026-12-07)
 LARP_SKIP_GAME_TAA hardware-only: sets a field of the title's settings that only larp writes; Mudskipper gets the title's fields in the plan's UI-6 (larp upstream b76c36ced, 2026-12-07)
 LARP_KEPT_MIPS_MB hardware-only: larp's own store of unused mip levels (larp-gpu mips.rs); Mudskipper keeps none, so there is nothing to bound (larp upstream #1256, 2026-12-07)
 LARP_KEPT_MIPS_CEILING hardware-only: larp's own store of unused mip levels (larp-gpu mips.rs); Mudskipper keeps none (larp upstream #1256, 2026-12-07)
@@ -927,3 +929,70 @@ MUD_STAGE_POOL_MB engine-specific: larp has no pool of staging blocks to cap (it
 MUD_TYPED_SRGB_VIEWS counterpart: larp's castable formats (larp-gpu descriptor/host.rs fits takes the texture's casts), which give sRGB/linear views the same way; SmokinDoinkV1's typed sRGB views, plan C12, off until measured (2026-12-07)
 LARP_MENU_VARS counterpart: Mudskipper's menu shows the variable names with its Advanced details row (kept in overlay.txt as menu_advanced; 2026-12-07, plan UI-7)
 MUD_TEST_KEYS engine-specific: the `[` key that saves frame generation's debug views is Mudskipper's only; larp has no such views, and its `]` timed test is behind LARP_TIMED_TEST (2026-12-07, plan UI-9)
+
+# The R5-3 merge of larp upstream (v1.2.4 and main to f541e3e), 2026-12-07: switches only larp reads.
+LARP_ADS_SENS engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_ALLOW_NO_RT engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_AUDIO_LOCK engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_BORDERLESS_COMPOSED engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_BORDERLESS_EXACT engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_BUILD diagnostic
+LARP_COPY_MEMO engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_DESCRIPTOR_STRIPES engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_DS_HAPTICS engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_DS_TOUCHPAD engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_DS_TRIGGER_STRENGTH engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_DXC_JOBS engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_EXPERIMENTAL_VIRTUAL_HUD engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_FLIGHT_MOUSE engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_FSR_AUTO_EXPOSURE engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_FSR_PRE_EXPOSURE engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_HAPTICS_GAIN_DB engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_HOST_RAM_FLOOR_MB engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_HUD_PLACEMENT engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_HUD_SCALE engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_IME_DETACH engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_KEEP_DRAWN_PIPELINES engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_KEEP_GRAPHICS_PIPELINES engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_KEEP_WORLD_LOAD engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_LIST_BENCH_MODE diagnostic
+LARP_LMB_MELEE engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_MEMORY_ORPHANS diagnostic
+LARP_METER_TEST_ALONE diagnostic
+LARP_METER_TEST_UNCREATED_CHILD diagnostic
+LARP_NATIVE_OUTPUT engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_NATIVE_SIZE engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_NO_TEARING engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_NVIDIA_SHADOW_REPLACE engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_OPT_SKIP_UNTOUCHED_LISTS engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_OWNERLESS_VIEWS engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_PANEL_COLOR engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_PANEL_CORNER engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_PANEL_OPACITY engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_PANEL_PICTURES engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_PANEL_SCALE engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_PANEL_SMALL_DETAIL engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_PIPELINE_BLOBS_MEMORY_MB engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_PIPELINE_CACHE_DIR engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_PIPELINE_HOLD_PRIORITY engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_PRELOADX diagnostic
+LARP_QUAD_PREWARM engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_QUAD_VARIANT_WAIT engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_REFLEX_SLEEP engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_RESIDENCY_PRIORITY engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_STACKS_AT_KILL diagnostic
+LARP_STICK_DRAG_RANGE engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_SWITCH_TEST_EXPECT diagnostic
+LARP_TEST diagnostic
+LARP_TEST_663_UPSCALER_SCALE diagnostic
+LARP_TEST_GBV diagnostic
+LARP_TEXTURE_AT_CACHE engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_TITLE_MEMORY engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_TITLE_WATCHDOG engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_WAIT_SPIN_US engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_WALK_KEY engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_WALK_SCALE engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_WARM_MANIFEST engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
+LARP_X diagnostic
+LARP_X1 diagnostic
+LARP_SIM_STEP counterpart: MUD_FRAME_INTERVAL_MS (Mudskipper patches the same read of the title, its timers' shortest step, as part of it: mudskipper-loader frame_rate.rs Kind::SimRate; larp's uncapped left the step at 1/30 s, the game ran fast above 30 frames a second, the user's word 2026-12-08)

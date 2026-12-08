@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static MFG_LOADED: AtomicBool = AtomicBool::new(false);
 
+/// (Nothing asks it yet: 2026-12-07, the code checker; kept with the
+/// flag it reads.)
+#[allow(dead_code)]
 pub fn mfg_loaded() -> bool {
     MFG_LOADED.load(Ordering::Relaxed)
 }
@@ -54,14 +57,14 @@ fn find_mfg_dll() -> Option<PathBuf> {
         return None;
     }
     let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bin_dir) = exe.parent() {
+    // (Tidied for the code checker, 2026-12-07: same behaviour.)
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin_dir) = exe.parent() {
             candidates.push(bin_dir.join("mfg").join("winmm.dll"));
             if let Some(root) = bin_dir.parent() {
                 candidates.push(root.join("mfg").join("winmm.dll"));
             }
         }
-    }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         candidates.push(local.join("larp").join("mfg").join("winmm.dll"));
         candidates.push(local.join("darner").join("mfg").join("winmm.dll"));
@@ -98,14 +101,14 @@ pub fn load_mods() {
         return;
     }
     let mut dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bin_dir) = exe.parent() {
+    // (Tidied for the code checker, 2026-12-07: same behaviour.)
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin_dir) = exe.parent() {
             if let Some(root) = bin_dir.parent() {
                 dirs.push(root.join("mods"));
             }
             dirs.push(bin_dir.join("mods"));
         }
-    }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         dirs.push(local.join("larp").join("mods"));
     }
@@ -129,11 +132,11 @@ pub fn load_mods() {
             .collect();
         found.sort();
         for path in found {
-            if let Some(file_name) = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()) {
-                if seen_names.insert(file_name) {
+            // (Tidied for the code checker, 2026-12-07: same behaviour.)
+            if let Some(file_name) = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase())
+                && seen_names.insert(file_name) {
                     dlls.push(path);
                 }
-            }
         }
     }
 

@@ -154,7 +154,9 @@ pub(crate) fn say_pick(program: &str, table: u64, offset: u32, slot: u32, holds:
 /// they are all 1 or more again.
 pub(crate) fn floats(program: &str, table: u64, values: [f32; 4]) {
     let bits = values.map(f32::to_bits);
-    let below = values.iter().any(|v| !(*v >= 1.0));
+    // Below 1 or not a number, as `!(v >= 1.0)` said (tidied for the code
+    // checker, 2026-12-07: same behaviour).
+    let below = values.iter().any(|v| v.is_nan() || *v < 1.0);
     let mut said = FLOATS.lock().unwrap_or_else(|e| e.into_inner());
     let said = said.get_or_insert_with(HashMap::new);
     let changed = match (below, said.get(&table)) {

@@ -158,8 +158,10 @@ impl Drop for Opened {
         }
         // Its last stage, then itself, then the stage it interrupted
         // goes on: zones end in the order they began.
-        drop(STAGE.with(|s| s.take()));
-        drop(self.zone.take());
+        // (`let _ =` drops at the same point `drop` did: tidied for the code
+        // checker, 2026-12-07.)
+        let _ = STAGE.with(|s| s.take());
+        let _ = self.zone.take();
         let outer = self.outer.take();
         STAGE.with(|s| *s.borrow_mut() = outer);
     }
@@ -170,7 +172,8 @@ pub(crate) fn to(place: Place) {
     if !larp_tracy::ON {
         return;
     }
-    drop(STAGE.with(|s| s.take()));
+    // (Tidied for the code checker, 2026-12-07: same behaviour.)
+    let _ = STAGE.with(|s| s.take());
     let next = of(place);
     STAGE.with(|s| *s.borrow_mut() = Some(next));
 }

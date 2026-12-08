@@ -100,7 +100,10 @@ fn stats(line: &str) -> Option<[f64; 5]> {
     const WITHOUT: &str = " without a host pipeline (";
     let without_at = line.find(WITHOUT)?;
     let after = &line[without_at + WITHOUT.len()..];
-    let making_end = after.find(" being made)")?;
+    // "(N being made)" or, since the left-out count joined it, "(N being
+    // made, M left out so far)": the 7 Dec AMD report's fps table was empty
+    // because only the first was read (Round 5 R5-1.7, 2026-12-07).
+    let making_end = after.find(" being made")?;
     Some([
         number_before(line, fps_at)?,
         number_before(line, ms_at)?,
@@ -110,19 +113,57 @@ fn stats(line: &str) -> Option<[f64; 5]> {
     ])
 }
 
+/// Whether a log line tells of a real out-of-memory error: `E_OUTOFMEMORY`
+/// (`0x8007000E`), an allocation or `VirtualAlloc` that failed, or the
+/// pager's commit refused. Not every line with the words "out of memory":
+/// the 7 Dec AMD report counted 576, all of them a per-frame status line
+/// (`MUD_COPIES_IN_PLACE`) and none an error (Round 5 R5-1.7, 2026-12-07).
+fn out_of_memory(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("e_outofmemory")
+        || lower.contains("0x8007000e")
+        || (lower.contains("memory allocation") && lower.contains("failed"))
+        || (lower.contains("virtualalloc") && lower.contains("failed"))
+        || lower.contains("refused to commit")
+}
+
+/// What a log line shows of the run, in the words a player marks with
+/// (Round 5 R5-1.7, 2026-12-07: the observations table was empty, as no
+/// player marks while playing): a hang dump is a `hitch`, a texture found
+/// changed since its upload a `flicker` (R5-1.4's warning; Mudskipper's,
+/// larp has no such look).
+fn seen_in_log(line: &str) -> Option<&'static str> {
+    if line.contains("no frame begun for") {
+        Some("hitch")
+    } else if line.contains("was found changed since its upload") {
+        Some("flicker")
+    } else {
+        None
+    }
+}
+
 /// The report for the run whose output is `log`, with the markers kept in
 /// `observations` (`<Unix second>,<what>` a line).
 pub fn report(log: &str, observations: &str) -> String {
     let keys = ["warnings", "errors", "device_removed", "pipeline_failures", "panics", "out_of_memory"];
     let mut totals = [0usize; 6];
     let mut frames: Vec<String> = Vec::new();
+    // What the log shows, by Unix second: one of a kind a second (R5-1.7).
+    let mut seen: Vec<(i64, &'static str)> = Vec::new();
     let (mut first, mut last) = (None::<i64>, None::<i64>);
     let (mut mudskipper, mut larp) = (false, false);
     for raw in log.lines() {
         let line = plain(raw);
-        if let Some(at) = stamp(&line) {
+        let at = stamp(&line);
+        if let Some(at) = at {
             first = first.or(Some(at));
             last = Some(at);
+        }
+        if let (Some(at), Some(what)) = (at, seen_in_log(&line))
+            && seen.len() < MOST_ROWS
+            && !seen.contains(&(at, what))
+        {
+            seen.push((at, what));
         }
         let level = line.split_whitespace().nth(1).unwrap_or_default();
         totals[0] += usize::from(level == "WARN");
@@ -132,10 +173,7 @@ pub fn report(log: &str, observations: &str) -> String {
             line.contains("host pipeline") && ["failed", "could not", "not implemented"].iter().any(|w| line.contains(w)),
         );
         totals[4] += usize::from(line.contains("panicked at"));
-        let lower = line.to_ascii_lowercase();
-        totals[5] += usize::from(
-            lower.contains("out of memory") || lower.contains("0x8007000e") || (lower.contains("memory allocation") && lower.contains("failed")),
-        );
+        totals[5] += usize::from(out_of_memory(&line));
         mudskipper |= line.contains("mudskipper_gpu::");
         larp |= line.contains("larp_gpu::");
         if let Some([fps, ms, draws, dropped, making]) = stats(&line)
@@ -164,17 +202,22 @@ pub fn report(log: &str, observations: &str) -> String {
     }
     out.push("elapsed_s,render_fps,frame_ms,draws,missing_pipeline_draws,pipelines_building".to_owned());
     out.extend(frames);
-    out.push("elapsed_s,observation".to_owned());
+    // Who said it: the player's marker, or the log (R5-1.7, 2026-12-07).
+    out.push("elapsed_s,observation,from".to_owned());
     // Markers inside the run (a minute's grace at its end) only: an earlier
-    // run's are left out.
+    // run's are left out. With what the log shows, in time order.
     if let (Some(first), Some(last)) = (first, last) {
+        let mut rows: Vec<(i64, &str, &str)> = Vec::new();
         for line in observations.lines().take(MOST_ROWS) {
             let Some((at, what)) = line.trim().split_once(',') else { continue };
             let Some(at) = at.parse::<i64>().ok().filter(|&at| at >= first && at <= last + 60) else { continue };
             if let Some(what) = OBSERVATIONS.iter().find(|&&o| o == what) {
-                out.push(format!("{},{what}", at - first));
+                rows.push((at - first, what, "player"));
             }
         }
+        rows.extend(seen.iter().map(|&(at, what)| ((at - first).max(0), what, "log")));
+        rows.sort_by_key(|&(at, _, from)| (at, from));
+        out.extend(rows.into_iter().map(|(at, what, from)| format!("{at},{what},{from}")));
     }
     out.join("\n") + "\n"
 }
@@ -234,11 +277,41 @@ mod tests {
         assert!(r.contains("warnings=1\nerrors=1\ndevice_removed=1\n"), "{r}");
         assert!(r.contains("\n0,306.4,3.3,1,0,919\n5,59.9,16.7,2400,3,12\n"), "{r}");
         // A marker before the run, and ones not on the list, are left out.
-        assert!(r.ends_with("elapsed_s,observation\n5,flicker\n"), "{r}");
+        assert!(r.ends_with("elapsed_s,observation,from\n5,flicker,player\n"), "{r}");
         // Nothing of the log's own text.
         for word in ["Pat", "secret", "Users", "rm -rf", "opened"] {
             assert!(!r.contains(word), "{word} in {r}");
         }
+    }
+
+    /// The 7 Dec AMD report (Round 5 R5-1.7, 2026-12-07): its stats lines
+    /// say "(N being made, M left out so far)", its per-frame status lines
+    /// hold the words "out of memory" without being errors, and its hang
+    /// dumps and changed textures were in no table. (Numbers made up; the
+    /// lines' shape is the run's.)
+    #[test]
+    fn the_7_dec_report_has_its_rows_and_counts_only_real_out_of_memory() {
+        let log = "2026-12-07T19:58:37.9Z  INFO mudskipper_gpu::host: 164.9 fps, 6.1 ms/frame (0.0 preparing), 3 \
+                   draws/frame, dropped 2 without a host pipeline (7 being made, 1 left out so far) and 0 indirect\n\
+                   2026-12-07T19:58:38Z  INFO mudskipper_gpu::host: title buffer copies at their place in the lists, \
+                   per frame (MUD_COPIES_IN_PLACE): 1.0 of 2.0 KB, 0.5 of them out of memory in place\n\
+                   2026-12-07T19:58:39Z  WARN mudskipper_gpu::draw: a texture picked by index was found changed since \
+                   its upload by a look at its bytes\n\
+                   2026-12-07T19:58:39Z  WARN mudskipper_gpu::draw: a texture picked by index was found changed since \
+                   its upload by a look at its bytes\n\
+                   2026-12-07T19:58:40Z ERROR mudskipper_gpu::host: CreateHeap failed: (0x8007000E)\n\
+                   2026-12-07T19:58:41Z ERROR mudskipper: memory allocation of 1048576 bytes failed\n\
+                   2026-12-07T19:58:42Z  WARN mudskipper_hle::pager: pager (MUD_PAGER): the host refused to commit \
+                   pages of the arena; the hand-out is refused\n\
+                   2026-12-07T19:59:02Z  WARN mudskipper_loader::minidump: Mudskipper: no frame begun for 20 s (still \
+                   frame 16808): every thread's stack in a file\n";
+        let r = report(log, "");
+        assert!(r.contains("\n0,164.9,6.1,3,2,7\n"), "{r}");
+        assert!(r.contains("out_of_memory=3\n"), "{r}");
+        // The two changed textures in one second are one row.
+        assert!(r.ends_with("elapsed_s,observation,from\n2,flicker,log\n25,hitch,log\n"), "{r}");
+        assert!(!out_of_memory("per frame (MUD_COPIES_IN_PLACE): 0.5 of them out of memory in place"));
+        assert!(out_of_memory("E_OUTOFMEMORY") && out_of_memory("VirtualAlloc for import stubs failed: 8"));
     }
 
     #[test]

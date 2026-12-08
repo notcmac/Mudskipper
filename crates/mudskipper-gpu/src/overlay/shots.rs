@@ -267,8 +267,12 @@ fn the_startup_card_is_drawn_and_written() {
         };
         assert_eq!(at(10, 10), [0, 0, 0], "the rest of the screen is left");
         assert_eq!(at(width / 2, height - 10), [0, 0, 0], "nothing in the lower middle");
-        let lit = (width * 3 / 4..width).flat_map(|x| (0..height / 4).map(move |y| (x, y))).filter(|&(x, y)| at(x, y)[0] > 120).count();
-        assert!(lit > 300, "the card is drawn in the top right corner: {lit} bright pixels");
+        // At the top in the middle since plan UI-8b moved it there (it was
+        // top right; this test still looked there and failed in the
+        // diagnostics build's tests: found 2026-12-07, Round 5 checks).
+        let lit = (width * 3 / 8..width * 5 / 8).flat_map(|x| (0..height / 4).map(move |y| (x, y))).filter(|&(x, y)| at(x, y)[0] > 120).count();
+        assert!(lit > 300, "the card is drawn at the top in the middle: {lit} bright pixels");
+        assert_eq!(at(width - 10, 10), [0, 0, 0], "nothing in the top right corner now");
         if let Some(folder) = &folder {
             std::fs::create_dir_all(folder).unwrap();
             let path = folder.join(format!("overlay-{name}.png"));

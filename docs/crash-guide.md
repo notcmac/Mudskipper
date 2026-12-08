@@ -7,7 +7,7 @@ Mudskipper's source (the file is named with it). The game's own crash offsets
 title, so a table of them would be wrong on another build, and they are not
 something Mudskipper can fix.
 
-Where to look (see the README's "Logs, profiles, captures and troubleshooting"):
+Where to look (see [the reference](reference.md#logs-profiles-captures-and-troubleshooting), "Logs, profiles, captures and troubleshooting"; moved there from the README on 2026-12-08):
 
 | What | Where |
 |---|---|
