@@ -54,6 +54,9 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 /// What memory is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
+// `AliasPool` is the title's own name for that pool (2026-12-07, for the
+// code checker).
+#[allow(clippy::enum_variant_names)]
 pub(crate) enum Pool {
     /// The textures the title places in its memory and streams: pieces of
     /// D3D12 Memory Allocator's heaps (`crate::texheap`), the kept mip
@@ -412,7 +415,7 @@ pub(crate) fn second() {
         short_line(now);
         return;
     }
-    let groups = crate::host::host().and_then(|h| h.video_memory_groups());
+    let groups = crate::host::host_if_initialized().and_then(|h| h.video_memory_groups());
     let over = groups.is_some_and(|[own, _]| own[1] > own[0]);
     let was_over = OVER.swap(over, Ordering::Relaxed);
     let passed = over && !was_over;

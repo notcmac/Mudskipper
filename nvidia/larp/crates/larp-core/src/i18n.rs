@@ -257,6 +257,8 @@ mod tests {
     #[test]
     fn every_catalog_is_sorted_unique_complete_and_keeps_english_placeholders() {
         let english = &CATALOGS[ENGLISH];
+        // Nine here: the shared catalogs (UI-10) have no Italian or Russian
+        // (the R5-3 merge left upstream's two out, 2026-12-07).
         assert_eq!(CATALOGS.len(), 9, "expected 9 bundled languages");
         let mut seen_names = Vec::<&str>::new();
         for locale in CATALOGS {

@@ -66,8 +66,9 @@ fn rename_main_module(_name: &str) -> Option<()> {
 
 /// Keeps the main module under `LARP_HOST_NAME` until dropped (see `apply`).
 pub struct Guard {
+    /// Held for its drop, which restores the main module's name.
     #[cfg(windows)]
-    renamed: Option<imp::Renamed>,
+    _renamed: Option<imp::Renamed>,
     name: Option<String>,
 }
 
@@ -81,14 +82,14 @@ impl Guard {
 /// Shows the main module as `LARP_HOST_NAME` when that is set and usable.
 ///
 /// Call this before anything that can load a mod: a library loaded early (the
-/// NVIDIA API in `advisor::check`, for one) can pull in a `winmm.dll` proxy
-/// beside `larp.exe` as its own dependency, and the proxy reads the host's
-/// name once, when it loads.
+/// NVIDIA API, queried at startup, for one)
+/// can pull in a `winmm.dll` proxy beside `larp.exe` as its own dependency,
+/// and the proxy reads the host's name once, when it loads.
 pub fn apply() -> Guard {
     let Some(name) = configured() else {
         return Guard {
             #[cfg(windows)]
-            renamed: None,
+            _renamed: None,
             name: None,
         };
     };
@@ -101,7 +102,7 @@ pub fn apply() -> Guard {
     Guard {
         name: renamed.is_some().then_some(name),
         #[cfg(windows)]
-        renamed,
+        _renamed: renamed,
     }
 }
 
@@ -128,6 +129,9 @@ mod imp {
 
     type LockFn = unsafe extern "system" fn(u32, *mut u32, *mut usize) -> i32;
     type UnlockFn = unsafe extern "system" fn(u32, usize) -> i32;
+/// What `GetProcAddress` gives (tidied for the code checker, 2026-12-07:
+/// the transmutes below name both of their types).
+type Export = unsafe extern "system" fn() -> isize;
 
     /// The loader lock, held while the entry's names are swapped, so that no
     /// other thread's loader call reads a half-written pair.
@@ -153,7 +157,8 @@ mod imp {
             };
             // SAFETY: the two have the signatures above.
             let (lock, unlock): (LockFn, UnlockFn) =
-                unsafe { (std::mem::transmute(lock), std::mem::transmute(unlock)) };
+                // (Tidied for the code checker, 2026-12-07: same behaviour.)
+                unsafe { (std::mem::transmute::<Export, LockFn>(lock), std::mem::transmute::<Export, UnlockFn>(unlock)) };
             let mut cookie = 0usize;
             // SAFETY: flags 0 (wait, return status), no state out.
             let status = unsafe { lock(0, std::ptr::null_mut(), &mut cookie) };
@@ -302,10 +307,13 @@ mod tests {
     #[test]
     fn module_file_name_follows_and_comes_back() {
         let before = module_file_name();
+        let profile = crate::nvprofile::own_name();
         let folder = &before[..before.rfind('\\').map_or(0, |i| i + 1)];
         {
             let _renamed = rename_main_module("larp-host-test.exe").expect("main module entry");
             assert_eq!(module_file_name(), format!("{folder}larp-host-test.exe"));
+            assert_eq!(profile, &before[folder.len()..]);
+            assert_ne!(profile, crate::nvprofile::own_name());
         }
         assert_eq!(module_file_name(), before);
     }

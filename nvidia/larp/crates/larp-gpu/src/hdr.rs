@@ -29,11 +29,22 @@ pub fn ask(on: bool) {
     ASKED.store(if on { 2 } else { 1 }, Ordering::Relaxed);
 }
 
-/// Whether HDR10 is wanted where the display has it: `LARP_HDR` (or
-/// `DARNER_HDR`) `0`/`1` if set, else the menu's choice, else on.
+/// Whether HDR10 is wanted where the display has it. HDR removed as an option
+/// (Round 5 R5-5, 2026-12-07, with Mudskipper's `MUD_HDR`): off, and the
+/// menu's choice no longer reaches it; `LARP_HDR=1` (or `DARNER_HDR=1`) is
+/// read only in diagnostics builds, so the code stays compiled but no player
+/// reaches it until the user decides on deleting it. (Before: `LARP_HDR`
+/// `0`/`1` if set, else the menu's choice, else on.)
 pub fn hdr_enabled() -> bool {
-    let var = |name| std::env::var(name).ok().map(|v| v.trim() != "0");
-    var("LARP_HDR").or_else(|| var("DARNER_HDR")).unwrap_or_else(|| ASKED.load(Ordering::Relaxed) != 1)
+    let var = |name| std::env::var(name).ok();
+    hdr_asked(cfg!(feature = "diagnostics"), var("LARP_HDR").or_else(|| var("DARNER_HDR")).as_deref())
+}
+
+/// Whether HDR10 is asked for: only in a diagnostics build, and only by `1`
+/// (R5-5, 2026-12-07; the twin of Mudskipper's `live::hdr_asked`).
+fn hdr_asked(diagnostics: bool, said: Option<&str>) -> bool {
+    // (Upstream's `asked_on` reads the value since the R5-3 merge, 2026-12-07.)
+    diagnostics && said.is_some_and(asked_on)
 }
 
 /// The menu's line for the option.
@@ -47,6 +58,29 @@ pub fn status() -> String {
         "Off: SDR.".to_owned()
     } else {
         "SDR now (the display is not in HDR mode, or the game started without it).".to_owned()
+    }
+}
+
+/// Whether a `LARP_HDR` value asks for HDR10: `1`, the spaces around it
+/// left out (a cmd line's `set LARP_HDR=1 && ...` leaves `1 `, which kept
+/// HDR off with nothing said), as `LARP_HDR_PAPER_WHITE` is read.
+fn asked_on(value: &str) -> bool {
+    value.trim() == "1"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::asked_on;
+
+    #[test]
+    fn hdr_is_asked_for_by_1_with_spaces_around_it() {
+        // `set LARP_HDR=1 && larp.exe ...` in cmd leaves `1 `.
+        for v in ["1", "1 ", " 1", "\t1\r\n"] {
+            assert!(asked_on(v), "{v:?} asks for HDR");
+        }
+        for v in ["", "0", " 0 ", "10", "on"] {
+            assert!(!asked_on(v), "{v:?} does not");
+        }
     }
 }
 
@@ -246,8 +280,20 @@ pub(crate) fn apply_swap_chain(swap_chain: &IDXGISwapChain3, format: DXGI_FORMAT
 }
 
 #[cfg(test)]
-mod tests {
+// (Named apart from upstream's `tests` in the R5-3 merge, 2026-12-07.)
+mod our_tests {
     use super::*;
+
+    /// HDR is no option (Round 5 R5-5, 2026-12-07): off, whatever the menu
+    /// said; only a diagnostics build with `LARP_HDR=1` asks for it.
+    #[test]
+    fn hdr_is_asked_for_only_in_a_diagnostics_build() {
+        assert!(!hdr_asked(false, None));
+        assert!(!hdr_asked(false, Some("1")), "a player's build never shows HDR");
+        assert!(!hdr_asked(true, None));
+        assert!(!hdr_asked(true, Some("0")));
+        assert!(hdr_asked(true, Some(" 1 ")));
+    }
 
     /// A title told HDR gets SDR once its pictures have stayed 8-bit for
     /// [`SDR_FOR`]; a 10-bit picture starts the count again (2026-12-07).

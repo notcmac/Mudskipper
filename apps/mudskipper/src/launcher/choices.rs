@@ -247,11 +247,8 @@ pub(super) struct Choices {
     pub cap: String,
     pub series_s: bool,
     pub borderless: bool,
-    /// HDR10 where the Windows display is in HDR mode (`MUD_HDR`, kept in
-    /// the menu's file and shared with F1 Display: HDR; the NVIDIA engine's
-    /// `hdr`). Off by default since the 2026-12-06 evening merge (plan rule
-    /// 1, until its A/B on an AMD and an NVIDIA card; Mudskipper(1) had it on).
-    pub hdr: bool,
+    // (HDR is no choice since 2026-12-07, Round 5 R5-5: both engines show
+    // SDR; the menu file's `MUD_HDR` lines are dropped, [`Choices::menu`].)
     pub ray_tracing: bool,
     /// An index of [`RT_LEVELS`]; on larp's cards the launcher's ray
     /// tracing choice ([`Choices::ray_tracing`] is whether it is above Off).
@@ -327,23 +324,35 @@ impl Maker {
 
 /// The upscalers: saved name and label (shown with the render size for the
 /// chosen output: [`fsr_label`]). (Saved by name; the last added last.)
-/// (FSR Ultra Quality, 3/4 a side, 1620p at 4K, crashed the game: taken
-/// out on 2026-12-07, the user's word; a saved one reads as the game's own.)
-pub(super) const PROFILES: [(&str, &str); 4] = [
+/// (FSR Ultra Quality, 3/4 a side, 1620p at 4K, crashed the game on the
+/// AMD engine: taken out on 2026-12-07, the user's word. Back the same
+/// evening where larp plays, the last of the list ([`profiles_for`]), at the
+/// user's word: "it doesnt crash nvidia, keep it there". On an AMD card a
+/// saved one reads as the game's own.)
+pub(super) const PROFILES: [(&str, &str); 5] = [
     ("off", "Game's own upscaler"),
     ("quality", "FSR Quality"),
     ("balanced", "FSR Balanced"),
     ("performance", "FSR Performance"),
+    ("ultra_quality", "FSR Ultra Quality"),
 ];
 
 /// Each profile's share of the output a side (FSR's render size), in
-/// [`PROFILES`] order (0: the game's own).
-pub(super) const PROFILE_SCALES: [f64; 4] = [0.0, 2.0 / 3.0, 1.0 / 1.7, 0.5];
+/// [`PROFILES`] order (0: the game's own; Ultra Quality larp's 0.77).
+pub(super) const PROFILE_SCALES: [f64; 5] = [0.0, 2.0 / 3.0, 1.0 / 1.7, 0.5, 0.77];
+
+/// How many of [`PROFILES`] a card of `maker` is offered: all where larp
+/// plays; on an AMD card (Mudskipper's engine) all but Ultra Quality, the
+/// last, which crashed the game there (2026-12-07, the user's word).
+pub(super) fn profiles_for(maker: Maker) -> usize {
+    if maker.plays_mudskipper() { PROFILES.len() - 1 } else { PROFILES.len() }
+}
 
 /// The label of profile `at` with the size it renders at for output `output`
 /// (an index of [`OUTPUTS`]; the game's own is 4K): "FSR Quality (1440p to
-/// 4K)".
-pub(super) fn fsr_label(at: usize, output: usize) -> String {
+/// 4K)"; "DLSS Quality ..." where DLSS upscales (`dlss`, [`Choices::uses_dlss`]:
+/// the user, 2026-12-07, "why is it called fsr if im on nvidia engine").
+pub(super) fn fsr_label(at: usize, output: usize, dlss: bool) -> String {
     let (key, name) = PROFILES[at.min(PROFILES.len() - 1)];
     if key == "off" {
         return shown(name).to_owned();
@@ -355,7 +364,8 @@ pub(super) fn fsr_label(at: usize, output: usize) -> String {
         .unwrap_or(2160);
     let out = if height == 2160 { "4K".to_owned() } else { format!("{height}p") };
     let render = (f64::from(height) * PROFILE_SCALES[at.min(PROFILE_SCALES.len() - 1)]) as u32;
-    mudskipper_core::i18n::format("launcher.profile.sizes", &[&shown(name), &render, &out])
+    let name = if dlss { shown(name).replacen("FSR", "DLSS", 1) } else { shown(name).to_owned() };
+    mudskipper_core::i18n::format("launcher.profile.sizes", &[&name, &render, &out])
 }
 
 /// A choice's name in the display language (`mudskipper_core::i18n`): the
@@ -368,6 +378,7 @@ pub(super) fn shown(name: &'static str) -> &'static str {
         "FSR Quality" => t("launcher.profile.quality"),
         "FSR Balanced" => t("launcher.profile.balanced"),
         "FSR Performance" => t("launcher.profile.performance"),
+        "FSR Ultra Quality" => t("launcher.profile.ultra_quality"),
         "Low" => t("launcher.graphics.low"),
         "Medium" => t("launcher.graphics.medium"),
         "Console (Series X)" => t("launcher.graphics.console"),
@@ -454,11 +465,13 @@ impl Default for Choices {
             exe: String::new(),
             // FSR Balanced with frame generation from the game's motion
             // vectors and the console's own graphics levels: the user's
-            // choice as the defaults, 2026-12-04. Uncapped, the game's
-            // graphics at medium and HDR on, as Mudskipper(1) made them for
-            // every PC: the 30 fps cap, the console's levels and HDR off from
-            // the 2026-12-06 evening merge (plan rule 1) are undone by
-            // the user's word, 2026-12-07: keep the previous build's switch settings on both engines.
+            // choice as the defaults, 2026-12-04. Uncapped and the game's
+            // graphics at medium, as Mudskipper(1) made them for every PC:
+            // the 30 fps cap and the console's levels from the 2026-12-06
+            // evening merge (plan rule 1) are undone by the user's word,
+            // 2026-12-07: keep the previous build's switch settings on both
+            // engines. (HDR, on there too, is no choice since Round 5's R5-5,
+            // 2026-12-07.)
             fsr: 2,
             fsr4: true,
             dlss: false,
@@ -472,7 +485,6 @@ impl Default for Choices {
             cap: CAPS[3].0.into(),
             series_s: false,
             borderless: false,
-            hdr: true,
             ray_tracing: false,
             rt_level: 0,
             fast: true,
@@ -537,7 +549,9 @@ impl Choices {
     /// larp plays (2026-12-06: the user's "no frame cap on NVIDIA").
     pub(super) fn for_maker(self, maker: Maker) -> Choices {
         let cap = if maker.plays_mudskipper() { self.cap } else { UNCAPPED.into() };
-        Choices { maker, dlss: maker == Maker::NvidiaRtx, fsr4: self.fsr4 && maker == Maker::Amd, cap, ..self }
+        // Ultra Quality only where larp plays ([`profiles_for`], 2026-12-07).
+        let fsr = if self.fsr >= profiles_for(maker) { 0 } else { self.fsr };
+        Choices { maker, dlss: maker == Maker::NvidiaRtx, fsr4: self.fsr4 && maker == Maker::Amd, cap, fsr, ..self }
     }
 
     /// The choices for a card of 10 GB or less (`mudskipper_gpu::pc_card_is_small`):
@@ -602,6 +616,57 @@ const SMALL_CARD: Set = &[
     ("MUD_PIPELINE_WORKERS", "4"),
 ];
 
+/// Whether this PC has 16 GB of memory or less (Round 5 R5-1.3,
+/// 2026-12-07): under 18 GiB as Windows counts it (a 16 GB PC shows 15 to
+/// 16, the firmware's share taken out; a 24 or 32 GB one is past it).
+pub(super) fn ram_is_small(bytes: u64) -> bool {
+    bytes < 18 << 30
+}
+
+/// [`ram_is_small`] for this PC; never in the tests, which read against the
+/// plain defaults.
+pub(super) fn small_ram() -> bool {
+    static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !cfg!(test) && *SMALL.get_or_init(|| mudskipper_hle::maker::pc().ram.is_some_and(ram_is_small))
+}
+
+/// Whether the RAM tier is asked for (Round 5 R5-1.3, 2026-12-07):
+/// `MUD_RAM_TIER=1` in Extra settings or the environment. Off until it has
+/// been A/B tested on an AMD and an NVIDIA PC (the plan's rule 1). Read from
+/// Extra itself, as [`Choices::settings`] asks it.
+pub(super) fn ram_tier_asked(c: &Choices) -> bool {
+    extra(&c.extra).get("MUD_RAM_TIER").cloned().or_else(|| std::env::var("MUD_RAM_TIER").ok()).is_some_and(|v| v.trim() == "1")
+}
+
+/// Whether the game is sent straight to loading (`-skipToIIS`), its start
+/// screen and intro video left out: `MUD_SKIP_INTRO=1` in Extra settings or
+/// the environment, on both engines. Off (2026-12-07, the user's word: "keep
+/// it as intended so when you click x on ps5 controller it loads the video
+/// instead of cutting straight to loading"): the game starts at its start
+/// screen, X (PlayStation), A (Xbox) or Enter plays the intro video, then it
+/// loads. Read from Extra itself, as [`ram_tier_asked`].
+pub(super) fn skip_intro(c: &Choices) -> bool {
+    extra(&c.extra).get("MUD_SKIP_INTRO").cloned().or_else(|| std::env::var("MUD_SKIP_INTRO").ok()).is_some_and(|v| v.trim() == "1")
+}
+
+/// What a PC of 16 GB of memory or less runs Mudskipper with besides its
+/// choices, with the RAM tier asked for ([`ram_tier_asked`]; Round 5 R5-1.3,
+/// 2026-12-07). A 16 GB PC in the 7 Dec report stood at 14.2 of 15 GiB with
+/// 1.5 GiB of commit left: its caches were let go and uploaded again (pop-in
+/// and flicker), and 341 to 492 windows were refused for room. So: the
+/// title's texture level pool at 4 GB, not its own 6.2, and four
+/// DirectStorage workers, not one per logical processor, each holding its
+/// reads and their inflating. (Mudskipper keeps no mip levels, and its
+/// upload ahead is off by default: nothing to cap there.) A small card's
+/// 2 GB pool stands ([`SMALL_CARD`] comes after); Extra wins.
+const SMALL_RAM: Set = &[("MUD_TITLE_TEX_POOL_MB", "4096"), ("MUD_DSTORAGE_WORKERS", "4")];
+
+/// [`SMALL_RAM`], for the test that holds larp's side to it (2026-12-07).
+#[cfg(test)]
+pub(super) fn small_ram_set() -> Set {
+    SMALL_RAM
+}
+
 /// Whether this PC's card has 20 GB or more, whatever its RAM
 /// (`mudskipper_gpu::pc_card_is_full`; until 2026-12-06 it also took 48 GB
 /// of RAM, which has nothing to do with the card's room); never in the
@@ -645,6 +710,17 @@ pub(super) fn lines(text: &str) -> BTreeMap<String, String> {
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .collect()
+}
+
+/// The menu file's lines HDR left (Round 5 R5-5, 2026-12-07): dropped when
+/// the launcher writes the file ([`Choices::menu`]).
+pub(super) const HDR_KEYS: [&str; 2] = ["MUD_HDR", "MUD_HDR_PAPER_WHITE"];
+
+/// `text` without `key`'s lines, its other lines as they are (R5-5,
+/// 2026-12-07).
+pub(super) fn without_line(text: &str, key: &str) -> String {
+    let out: Vec<&str> = text.lines().filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim() != key)).collect();
+    if out.is_empty() { String::new() } else { out.join("\n") + "\n" }
 }
 
 /// `text` with `key` set to `value`, its other lines as they are.
@@ -695,6 +771,11 @@ impl Choices {
         c.dlss = on("dlss", c.dlss);
         if let Some(profile) = menu.get("fsr_profile") {
             c.fsr = PROFILES.iter().position(|(k, _)| k == profile).unwrap_or(0);
+            // (Ultra Quality is not one of an AMD card's: the game's own
+            // there, [`profiles_for`], 2026-12-07.)
+            if c.fsr >= profiles_for(c.maker) {
+                c.fsr = 0;
+            }
         }
         c.fsr4 = menu.get("fsr_version").map_or(c.fsr4, |v| v == "4");
         c.framegen = menu.get("fsr_framegen").map_or(c.framegen, |v| v == "1");
@@ -702,7 +783,7 @@ impl Choices {
         if let Some(v) = menu.get("MUD_SHARPEN").and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()) {
             c.sharpen = ((v.clamp(0.0, 1.0) * 10.0).round() as usize).min(SHARPEN.len() - 1);
         }
-        c.hdr = menu.get("MUD_HDR").map_or(c.hdr, |v| v.trim() != "0");
+        // (`MUD_HDR` is no longer read: R5-5, 2026-12-07.)
         if let Some(cap) = menu.get("frame_interval_ms").filter(|v| v.parse::<f64>().is_ok()) {
             c.cap = cap.clone();
         }
@@ -771,7 +852,11 @@ impl Choices {
         text = with_line(&text, "fsr_version", if self.fsr4 { "4" } else { "3" });
         text = with_line(&text, "fsr_framegen", if self.framegen { "1" } else { "0" });
         text = with_line(&text, "MUD_SHARPEN", SHARPEN[self.sharpen.min(SHARPEN.len() - 1)].0);
-        text = with_line(&text, "MUD_HDR", if self.hdr { "1" } else { "0" });
+        // HDR removed as an option (Round 5 R5-5, 2026-12-07): the lines an
+        // earlier launcher or F1 kept are dropped, so the next start is SDR.
+        for gone in HDR_KEYS {
+            text = without_line(&text, gone);
+        }
         with_line(&text, "frame_interval_ms", &self.cap)
     }
 
@@ -866,6 +951,11 @@ impl Choices {
         }
         if !small_card() && let Some(quality) = out.get_mut("MUD_TITLE_QUALITY") {
             *quality = console_textures(quality);
+        }
+        // The RAM tier, where asked for (Round 5 R5-1.3, 2026-12-07): before
+        // the small card's, whose smaller pool then stands.
+        if small_ram() && ram_tier_asked(self) {
+            out.extend(SMALL_RAM.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
         }
         if small_card() {
             out.extend(SMALL_CARD.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
@@ -1092,19 +1182,30 @@ mod tests {
     /// The labels give the render size for the chosen output.
     #[test]
     fn fsr_labels_follow_the_output() {
-        assert_eq!(fsr_label(0, 0), "Game's own upscaler");
-        assert_eq!(fsr_label(1, 0), "FSR Quality (1440p to 4K)");
-        assert_eq!(fsr_label(2, 0), "FSR Balanced (1270p to 4K)");
-        assert_eq!(fsr_label(3, 0), "FSR Performance (1080p to 4K)");
+        assert_eq!(fsr_label(0, 0, false), "Game's own upscaler");
+        assert_eq!(fsr_label(1, 0, false), "FSR Quality (1440p to 4K)");
+        assert_eq!(fsr_label(2, 0, false), "FSR Balanced (1270p to 4K)");
+        assert_eq!(fsr_label(3, 0, false), "FSR Performance (1080p to 4K)");
         // 2560x1440 out.
-        assert_eq!(fsr_label(1, 2), "FSR Quality (960p to 1440p)");
-        assert_eq!(fsr_label(3, 2), "FSR Performance (720p to 1440p)");
+        assert_eq!(fsr_label(1, 2, false), "FSR Quality (960p to 1440p)");
+        assert_eq!(fsr_label(3, 2, false), "FSR Performance (720p to 1440p)");
         assert_eq!(PROFILES.len(), PROFILE_SCALES.len());
-        // Its name goes to MUD_FSR_4K; Ultra Quality (1620p at 4K, which
-        // crashed the game) is not offered.
+        // DLSS's names where DLSS upscales, and its Ultra Quality (2026-12-07).
+        assert_eq!(fsr_label(0, 2, true), "Game's own upscaler");
+        assert_eq!(fsr_label(1, 2, true), "DLSS Quality (960p to 1440p)");
+        assert_eq!(fsr_label(4, 2, true), "DLSS Ultra Quality (1108p to 1440p)");
+        // Its name goes to MUD_FSR_4K.
         let c = Choices { fsr: 3, ..Choices::default() };
         assert_eq!(c.settings(false)["MUD_FSR_4K"], "performance");
-        assert!(PROFILES.iter().all(|(k, _)| *k != "ultra_quality"));
+        // Ultra Quality (1620p at 4K crashed the game on the AMD engine) is
+        // offered where larp plays alone; an AMD card's saved one is the
+        // game's own (the user, 2026-12-07: "it doesnt crash nvidia").
+        assert_eq!(PROFILES[4].0, "ultra_quality");
+        assert_eq!(profiles_for(Maker::Amd), 4);
+        assert_eq!(profiles_for(Maker::NvidiaRtx), 5);
+        assert_eq!(profiles_for(Maker::Other), 5);
+        assert_eq!(Choices { fsr: 4, ..Choices::default() }.for_maker(Maker::Amd).fsr, 0);
+        assert_eq!(Choices { fsr: 4, ..Choices::default() }.for_maker(Maker::NvidiaRtx).fsr, 4);
     }
 
     #[test]
@@ -1329,7 +1430,6 @@ mod tests {
             cap: "16.667".into(),
             series_s: true,
             borderless: true,
-            hdr: false,
             ray_tracing: true,
             rt_level: 3,
             fast: false,
@@ -1403,11 +1503,17 @@ mod tests {
         assert_eq!(intel.settings(false)["MUD_TITLE_SLOW_CORES"], "2");
         // The upload queue off with the fast renderer.
         assert_eq!(s["MUD_UP_QUEUE"], "0");
-        // Medium by default, uncapped and HDR on, as in Mudskipper(1) (the user's word, 2026-12-07: keep the previous build's switch settings on both engines).
+        // Medium by default and uncapped, as in Mudskipper(1) (the user's word, 2026-12-07: keep the previous build's switch settings on both engines).
         let d = Choices::default().settings(false);
         assert!(d.contains_key("MUD_TITLE_QUALITY"));
         assert_eq!(Choices::default().cap, UNCAPPED);
-        assert!(Choices::default().hdr);
+        // HDR is no option (Round 5 R5-5, 2026-12-07): never passed, and the
+        // menu file's HDR lines go when the launcher writes it.
+        assert!(!d.keys().any(|k| k.starts_with("MUD_HDR")));
+        let menu = Choices::default().menu("MUD_HDR=1\nMUD_EXPOSURE=0.5\nMUD_HDR_PAPER_WHITE=300\n");
+        assert!(!menu.contains("MUD_HDR"), "{menu}");
+        assert!(menu.contains("MUD_EXPOSURE=0.5"), "{menu}");
+        assert_eq!(without_line("MUD_HDR=1\n", "MUD_HDR"), "");
         let console = Choices { graphics: CONSOLE_GRAPHICS, ..Choices::default() }.settings(false);
         assert!(!console.contains_key("MUD_TITLE_QUALITY"));
         let medium = Choices { graphics: 1, ..Choices::default() }.settings(false);
@@ -1456,5 +1562,18 @@ mod tests {
         assert_eq!((s["MUD_AMBIENT"].as_str(), s["MUD_RELAY"].as_str()), ("0", "1"));
         assert!(s.keys().all(|k| k.starts_with("MUD_")));
         assert_eq!(extra(&old.extra).len(), 2);
+    }
+
+    /// The game starts at its start screen and plays its intro video unless
+    /// `MUD_SKIP_INTRO=1` is typed in Extra (2026-12-07, the user's word).
+    /// (The environment is not set by the tests, so only Extra is checked.)
+    #[test]
+    fn the_intro_is_skipped_only_when_asked() {
+        if std::env::var_os("MUD_SKIP_INTRO").is_some() {
+            return;
+        }
+        assert!(!skip_intro(&Choices::default()));
+        assert!(skip_intro(&Choices { extra: "mud_skip_intro = 1".into(), ..Choices::default() }));
+        assert!(!skip_intro(&Choices { extra: "MUD_SKIP_INTRO=0".into(), ..Choices::default() }));
     }
 }

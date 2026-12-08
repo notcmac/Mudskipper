@@ -53,6 +53,55 @@ const REACH: usize = 0x6000_0000;
 /// Our pages and how much of each is used.
 static PAGES: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
+/// The title code a [`detour`] or [`replace`] of ours wrote its jump over:
+/// where, and the bytes as they were. Added 2026-12-07 (Round 5, R5-1.1): the
+/// mip pager's replacement of a title function made a later check of the same
+/// function's first bytes (the stream pump's) take our own jump for another
+/// build of the title; a check can now see the bytes as the title had them
+/// ([`bytes_before_ours`]) or say that ours are there ([`ours_within`]).
+static OURS: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+
+/// Notes the bytes at `target` a jump of ours was written over.
+fn note_ours(target: usize, was: &[u8]) {
+    OURS.lock().unwrap_or_else(|e| e.into_inner()).push((target, was.to_vec()));
+}
+
+/// Puts the bytes each of `ours` was written over back into `bytes`, which
+/// hold the code at `at` as it is now (2026-12-07, R5-1.1).
+fn put_back(bytes: &mut [u8], at: usize, ours: &[(usize, Vec<u8>)]) {
+    let end = at + bytes.len();
+    for (target, was) in ours {
+        for (i, &b) in was.iter().enumerate() {
+            let a = target + i;
+            if (at..end).contains(&a) {
+                bytes[a - at] = b;
+            }
+        }
+    }
+}
+
+/// `len` bytes of title code at `at` as the title had them before any jump of
+/// ours was written there (2026-12-07, R5-1.1): what is there now, with what
+/// our detours and replacements wrote over put back.
+///
+/// # Safety
+/// `at..at + len` is mapped.
+pub unsafe fn bytes_before_ours(at: usize, len: usize) -> Vec<u8> {
+    // SAFETY: mapped, by contract.
+    let mut bytes = unsafe { std::slice::from_raw_parts(at as *const u8, len) }.to_vec();
+    put_back(&mut bytes, at, &OURS.lock().unwrap_or_else(|e| e.into_inner()));
+    bytes
+}
+
+/// Whether a jump of ours was written over any of `at..at + len`
+/// (2026-12-07, R5-1.1: said in the stream pump's warning).
+pub fn ours_within(at: usize, len: usize) -> bool {
+    OURS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|(target, was)| *target < at + len && at < target + was.len())
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DetourError {
     #[error("a detour displaces 5 to {MAX_DISPLACED} bytes and a patch as many as it replaces, not {0}")]
@@ -157,6 +206,8 @@ pub unsafe fn detour(
         VirtualProtect(target as *const _, len, old, &mut old);
         FlushInstructionCache(GetCurrentProcess(), target as *const _, len);
     }
+    // What the jump went over, for later checks of these bytes (R5-1.1).
+    note_ours(target, displaced);
     tracing::trace!(
         target = format_args!("{target:#x}"),
         relay = format_args!("{relay:#x}"),
@@ -249,6 +300,8 @@ pub unsafe fn replace(target: usize, entry: &[u8], hook: usize) -> Result<(), De
         VirtualProtect(target as *const _, len, old, &mut old);
         FlushInstructionCache(GetCurrentProcess(), target as *const _, len);
     }
+    // What the jump went over, for later checks of these bytes (R5-1.1).
+    note_ours(target, entry);
     tracing::trace!(
         target = format_args!("{target:#x}"),
         hook = format_args!("{hook:#x}"),
@@ -316,6 +369,9 @@ pub unsafe fn patch(target: usize, old: &[u8], new: &[u8]) -> Result<(), DetourE
         VirtualProtect(target as *const _, len, before, &mut before);
         FlushInstructionCache(GetCurrentProcess(), target as *const _, len);
     }
+    // A jump of ours taken back (the pager's all-or-none, `replace_all`): it
+    // is no longer ours there (2026-12-07, R5-1.1).
+    OURS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(at, was)| !(*at == target && was.as_slice() == new));
     Ok(())
 }
 
@@ -472,5 +528,43 @@ mod tests {
         // SAFETY: our function.
         let f: extern "system" fn(u32) -> u32 = unsafe { std::mem::transmute(page) };
         assert_eq!(f(5), 15);
+    }
+
+    // 2026-12-07 (Round 5, R5-1.1): what our jumps went over is kept, so a
+    // later check of the same bytes (the stream pump's) sees the title's own.
+    #[test]
+    fn the_bytes_under_ours_are_put_back_where_asked() {
+        let ours = vec![(0x100, vec![1, 2, 3, 4, 5]), (0x200, vec![9, 9])];
+        // A window over the end of the first and none of the second.
+        let mut bytes = [0xE9, 0xAA, 0xBB, 0xCC, 0xDD, 0x77];
+        put_back(&mut bytes[2..], 0x102, &ours);
+        assert_eq!(bytes, [0xE9, 0xAA, 3, 4, 5, 0x77]);
+        let mut whole = [0u8; 8];
+        put_back(&mut whole, 0xFE, &ours);
+        assert_eq!(whole, [0, 0, 1, 2, 3, 4, 5, 0]);
+    }
+
+    #[test]
+    fn a_replacement_is_seen_past_until_it_is_taken_back() {
+        // lea eax, [rcx + 1]; nop; nop; ret
+        let code = [0x8D, 0x41, 0x01, 0x90, 0x90, 0xC3];
+        let page = code_page(&code);
+        assert!(!ours_within(page, code.len()));
+        extern "system" fn quadrupled(x: u32) -> u32 {
+            x * 4
+        }
+        // SAFETY: the function's first five bytes, nothing running them.
+        unsafe { replace(page, &code[..5], quadrupled as *const () as usize) }.unwrap();
+        // SAFETY: our page, mapped.
+        let now = unsafe { std::slice::from_raw_parts(page as *const u8, code.len()) }.to_vec();
+        assert_eq!(now[0], 0xE9, "our jump is there");
+        // SAFETY: as above.
+        assert_eq!(unsafe { bytes_before_ours(page, code.len()) }, code, "the function's own bytes");
+        assert!(ours_within(page + 4, 4));
+        assert!(!ours_within(page + 5, 4), "the ret after it is the function's");
+        // Taken back, as the pager does when one of its twelve fails.
+        // SAFETY: the jump of ours, five bytes, nothing running them.
+        unsafe { patch(page, &now[..5], &code[..5]) }.unwrap();
+        assert!(!ours_within(page, code.len()));
     }
 }

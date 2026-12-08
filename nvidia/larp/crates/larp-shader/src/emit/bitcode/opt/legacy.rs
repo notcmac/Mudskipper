@@ -23,7 +23,7 @@ use super::super::{Bin, Cast, Const, Module, Op, TypeDef, V, pred};
 impl Module {
     /// A float constant's value: a float constant, or the bitcast of an
     /// integer constant.
-    pub(crate) fn float_k(&self, v: V) -> Option<f32> {
+    pub(crate) fn legacy_float_k(&self, v: V) -> Option<f32> {
         let (v, cast) = match v {
             V::Inst(i) => match self.insts[i as usize].op {
                 Op::Cast(Cast::Bitcast, x) => (x, true),
@@ -51,7 +51,7 @@ impl Module {
     /// [`Module::bounded`]; `joins`: through joins (a register's join is of
     /// integers, read as a float by a cast).
     fn bounded_in(&self, v: V, depth: u32, joins: bool) -> Option<f32> {
-        if let Some(k) = self.float_k(v) {
+        if let Some(k) = self.legacy_float_k(v) {
             return k.is_finite().then(|| k.abs().max(1e-30).log2().ceil());
         }
         let V::Inst(i) = v else { return None };
@@ -104,7 +104,7 @@ impl Module {
             Op::Bin(Bin::Mul, a, b) => held(of(*a)? + of(*b)?),
             Op::Bin(Bin::Add | Bin::Sub, a, b) => held(of(*a)?.max(of(*b)?) + 1.0),
             Op::Bin(Bin::SDiv | Bin::UDiv, a, b) => {
-                let k = self.float_k(*b).filter(|k| k.is_finite() && *k != 0.0)?;
+                let k = self.legacy_float_k(*b).filter(|k| k.is_finite() && *k != 0.0)?;
                 held(of(*a)? - k.abs().log2().floor() + 1.0)
             }
             Op::Select(_, a, b) => Some(of(*a)?.max(of(*b)?)),
@@ -127,12 +127,12 @@ impl Module {
                         (Some(x), Some(y)) => Some(x.max(y)),
                         _ => {
                             let other = if code == 35 { 36 } else { 35 };
-                            let (inner, k) = if self.float_k(*b).is_some() { (*a, *b) } else { (*b, *a) };
-                            let k = self.float_k(k).and_then(|_| of(k))?;
+                            let (inner, k) = if self.legacy_float_k(*b).is_some() { (*a, *b) } else { (*b, *a) };
+                            let k = self.legacy_float_k(k).and_then(|_| of(k))?;
                             let V::Inst(j) = self.strip(inner) else { return None };
                             let Op::Call(_, inner) = &self.insts[j as usize].op else { return None };
                             let (_, code) = self.int_k(*inner.first()?)?;
-                            let low = inner[1..].iter().find(|x| self.float_k(**x).is_some())?;
+                            let low = inner[1..].iter().find(|x| self.legacy_float_k(**x).is_some())?;
                             (code == other).then_some(())?;
                             Some(k.max(of(*low)?))
                         }
@@ -148,7 +148,7 @@ impl Module {
     /// Whether `v` (already known finite by [`Module::bounded_in`]) is
     /// guaranteed `>= 0.0` (exact, no approximations).
     fn exact_nonneg(&self, v: V, depth: u32, joins: bool) -> bool {
-        if let Some(k) = self.float_k(v) {
+        if let Some(k) = self.legacy_float_k(v) {
             return k.is_finite() && k >= 0.0;
         }
         let Some(depth) = depth.checked_sub(1) else { return false };
@@ -200,14 +200,14 @@ impl Module {
     /// [`Module::finite_reads`] also [`Module::finite_data`].
     pub(super) fn legacy_product(&mut self, i: u32, changed: &mut bool) -> Option<V> {
         let Op::Select(cond, zero, m) = self.insts[i as usize].op else { return None };
-        if self.float_k(zero) != Some(0.0) {
+        if self.legacy_float_k(zero) != Some(0.0) {
             return None;
         }
         let V::Inst(mi) = m else { return None };
         let Op::Bin(Bin::Mul, a, b) = self.insts[mi as usize].op else { return None };
         let test_of = |s: &Self, c: V, x: V| match c {
             V::Inst(ci) => matches!(s.insts[ci as usize].op,
-                Op::Cmp(p, y, k) if p == pred::OEQ && y == x && s.float_k(k) == Some(0.0)),
+                Op::Cmp(p, y, k) if p == pred::OEQ && y == x && s.legacy_float_k(k) == Some(0.0)),
             _ => false,
         };
         // (Only the form the lowering makes, or one test left of it.)
@@ -269,7 +269,7 @@ impl Module {
 
     /// A constant's value, or its bits read as a float, is finite.
     fn const_finite(&self, v: V) -> bool {
-        if let Some(k) = self.float_k(v) {
+        if let Some(k) = self.legacy_float_k(v) {
             return k.is_finite();
         }
         self.int_k(v).is_some_and(|(bits, x)| bits != 32 || f32::from_bits(x as u32).is_finite())
@@ -308,7 +308,7 @@ impl Module {
             Op::Bin(Bin::SDiv | Bin::UDiv, a, b) if float => {
                 // (A quotient by a constant that is not zero, or by a value
                 // kept above 0, of a number.)
-                let by = self.float_k(*b).is_some_and(|k| k != 0.0 && k.is_finite())
+                let by = self.legacy_float_k(*b).is_some_and(|k| k != 0.0 && k.is_finite())
                     || self.floor(*b, nf).is_some_and(|f| f > 0.0);
                 !by || bad(*a)
             }
@@ -409,7 +409,7 @@ impl Module {
     /// Whether `s` is a sum of squares of finite values (and finite constants
     /// not below 0); the values squared go to `out`.
     fn sum_of_squares(&self, s: V, nf: &[bool], out: &mut Vec<V>, depth: u32) -> bool {
-        if let Some(k) = self.float_k(s) {
+        if let Some(k) = self.legacy_float_k(s) {
             return k.is_finite() && k >= 0.0;
         }
         let Some(depth) = depth.checked_sub(1) else { return false };
@@ -441,7 +441,7 @@ impl Module {
     }
 
     fn floor_in(&self, v: V, nf: &[bool], depth: u32) -> Option<f32> {
-        if let Some(k) = self.float_k(v) {
+        if let Some(k) = self.legacy_float_k(v) {
             return k.is_finite().then_some(k);
         }
         let V::Inst(i) = v else { return None };
@@ -458,7 +458,7 @@ impl Module {
                 s.is_finite().then_some(s)
             }
             Op::Bin(Bin::Sub, a, b) if float => {
-                let k = self.float_k(*b).filter(|k| k.is_finite())?;
+                let k = self.legacy_float_k(*b).filter(|k| k.is_finite())?;
                 let d = of(*a)? - k;
                 d.is_finite().then_some(d)
             }
@@ -490,7 +490,7 @@ impl Module {
                 if fa < 0.0 {
                     return None;
                 }
-                if let Some(k) = self.float_k(*b)
+                if let Some(k) = self.legacy_float_k(*b)
                     && k.is_finite()
                     && k > 0.0
                 {
@@ -594,7 +594,7 @@ mod tests {
         let out = m.legacy_product(i, &mut changed);
         // The plain product: both factors are data.
         assert!(matches!(out, Some(V::Inst(_))));
-        assert!(m.float_k(out.unwrap()).is_none());
+        assert!(m.legacy_float_k(out.unwrap()).is_none());
     }
 
     #[test]

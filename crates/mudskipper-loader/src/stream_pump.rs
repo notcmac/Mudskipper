@@ -349,20 +349,85 @@ pub fn retire_asked() -> bool {
     std::env::var_os("MUD_TITLE_PUMP_RETIRE").is_some_and(|v| v != "0")
 }
 
+/// Whether the check of what a callback calls sees past jumps of ours
+/// (`MUD_TITLE_PUMP_PRISTINE=1`; off without it). Added 2026-12-07 (Round 5,
+/// R5-1.1): the mip pager (`MUD_PAGER`, on by default) replaces the busy test
+/// at +0x4fd26e0 before this patch goes in, so the check found our own jump
+/// there, took it for another build of the title and put no call of ours in:
+/// `MUD_TITLE_PUMP_POLL`, `MUD_TITLE_PUMP_WAIT_US` and `MUD_TITLE_POLL_MID`,
+/// all in the launcher's fast set, never ran on an AMD card (all three AMD
+/// runs of 7 Dec). With it the bytes are compared as the title had them,
+/// what our jumps went over put back (`crate::detour::bytes_before_ours`).
+/// Off until the A/B on AMD and NVIDIA (master plan rule 1).
+pub fn pristine_asked() -> bool {
+    std::env::var_os("MUD_TITLE_PUMP_PRISTINE").is_some_and(|v| v != "0")
+}
+
+/// A piece of [`CALLED`] whose first bytes are not the expected ones
+/// (2026-12-07, R5-1.1: the log says what was found against what was
+/// expected, and whether a jump of ours lies there).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unlike {
+    at: usize,
+    expected: &'static [u8],
+    found: Vec<u8>,
+    ours: bool,
+}
+
+/// The first of `called` whose bytes, as `read` gives them (`None`: outside
+/// the image), are not the expected ones.
+fn first_unlike(called: &[(usize, &'static [u8])], read: impl Fn(usize, usize) -> Option<Vec<u8>>, ours: impl Fn(usize, usize) -> bool) -> Option<Unlike> {
+    called.iter().find_map(|&(at, expected)| {
+        let found = read(at, expected.len()).unwrap_or_default();
+        (found != expected).then(|| Unlike { at, expected, found, ours: ours(at, expected.len()) })
+    })
+}
+
+/// Bytes as `aa bb cc`, for the log.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
+}
+
 /// Whether what a callback calls is there: else the first piece that is not.
+/// With `past_ours` the bytes are compared as the title had them before any
+/// jump of ours ([`pristine_asked`], R5-1.1).
 ///
 /// # Safety
 /// The image of `size` bytes at `base` is mapped.
 #[cfg(windows)]
-unsafe fn called_there(base: usize, size: usize) -> Result<(), usize> {
-    match CALLED.iter().find(|(at, head)| {
-        // SAFETY: as the caller says.
-        let same = unsafe { crate::constant_ring::matches(base, size, *at, head) };
-        same != Ok(true)
-    }) {
-        Some((at, _)) => Err(*at),
+unsafe fn called_there(base: usize, size: usize, past_ours: bool) -> Result<(), Unlike> {
+    let inside = |at: usize, len: usize| at.checked_add(len).is_some_and(|end| end <= size);
+    let read = |at: usize, len: usize| {
+        inside(at, len).then(|| {
+            if past_ours {
+                // SAFETY: inside the mapped image (checked above).
+                unsafe { crate::detour::bytes_before_ours(base + at, len) }
+            } else {
+                // SAFETY: as above.
+                unsafe { std::slice::from_raw_parts((base + at) as *const u8, len) }.to_vec()
+            }
+        })
+    };
+    // What is there now, for the log (the bytes compared may be the title's
+    // own under a jump of ours).
+    let now = |at: usize, len: usize| crate::detour::ours_within(base + at, len);
+    match first_unlike(&CALLED, read, now) {
+        Some(mut unlike) => {
+            if past_ours && inside(unlike.at, unlike.expected.len()) {
+                // SAFETY: inside the mapped image (checked above).
+                unlike.found = unsafe { crate::detour::bytes_before_ours(base + unlike.at, unlike.expected.len()) };
+            }
+            Err(unlike)
+        }
         None => Ok(()),
     }
+}
+
+/// Whether a jump of ours lies over any piece of [`CALLED`] (R5-1.1: said
+/// when the check is passed by seeing past it).
+#[cfg(windows)]
+fn ours_over_called(base: usize) -> Option<usize> {
+    CALLED.iter().find(|(at, head)| crate::detour::ours_within(base + at, head.len())).map(|(at, _)| *at)
 }
 
 /// Applies what `asked` names and the switch asks for, saying what was done.
@@ -374,11 +439,28 @@ unsafe fn called_there(base: usize, size: usize) -> Result<(), usize> {
 pub unsafe fn apply_asked(base: usize, size: usize, asked: Asked) {
     let mut asked = asked;
     if asked.pump.is_some() || asked.maker.is_some() || asked.issued.is_some() {
+        // 2026-12-07 (R5-1.1): with MUD_TITLE_PUMP_PRISTINE the bytes are
+        // compared as the title had them, under our own jumps; the log says
+        // the bytes found and expected, and whether a jump of ours is there.
+        let past_ours = pristine_asked();
         // SAFETY: as the caller says.
-        if let Err(at) = unsafe { called_there(base, size) } {
-            let site = format_args!("{at:#x}");
-            tracing::warn!(%site, "texture streaming: no calls of ours put in the title's level pump, its bytes at title+site are not the ones expected (another build?)");
-            asked = Asked::default();
+        match unsafe { called_there(base, size, past_ours) } {
+            Err(unlike) => {
+                let site = format_args!("{:#x}", unlike.at);
+                let (found, expected) = (hex(&unlike.found), hex(unlike.expected));
+                if unlike.ours && !past_ours {
+                    tracing::warn!(%site, found, expected, "texture streaming: no calls of ours put in the title's level pump, a jump of ours (MUD_PAGER's replacement) lies at title+site; MUD_TITLE_PUMP_PRISTINE=1 compares the title's own bytes under it");
+                } else {
+                    tracing::warn!(%site, found, expected, past_ours, "texture streaming: no calls of ours put in the title's level pump, its bytes at title+site are not the ones expected (another build?)");
+                }
+                asked = Asked::default();
+            }
+            Ok(()) => {
+                if let Some(at) = ours_over_called(base).filter(|_| past_ours) {
+                    let site = format_args!("{at:#x}");
+                    tracing::info!(%site, "texture streaming: what the level pump's calls of ours call compared as the title had it, under a jump of ours at title+site (MUD_TITLE_PUMP_PRISTINE)");
+                }
+            }
         }
     }
     if let Some(maker) = asked.maker {
@@ -523,11 +605,49 @@ mod tests {
         }
         // SAFETY: the vector's own bytes.
         unsafe {
-            assert_eq!(called_there(image.as_ptr() as usize, image.len()), Ok(()));
+            assert_eq!(called_there(image.as_ptr() as usize, image.len(), false), Ok(()));
             image[CALLED[3].0 + 2] ^= 1;
-            assert_eq!(called_there(image.as_ptr() as usize, image.len()), Err(CALLED[3].0));
-            assert_eq!(called_there(image.as_ptr() as usize, 0x1000), Err(CALLED[0].0));
+            let unlike = called_there(image.as_ptr() as usize, image.len(), false).unwrap_err();
+            // 2026-12-07 (R5-1.1): the log is given the bytes found and expected.
+            assert_eq!((unlike.at, unlike.expected), CALLED[3]);
+            assert_eq!(unlike.found[2], CALLED[3].1[2] ^ 1);
+            // Nothing of ours lies in the vector: seeing past ours changes
+            // nothing.
+            assert_eq!(called_there(image.as_ptr() as usize, image.len(), true).unwrap_err().at, CALLED[3].0);
+            assert_eq!(called_there(image.as_ptr() as usize, 0x1000, false).unwrap_err().at, CALLED[0].0);
         }
+    }
+
+    // 2026-12-07 (Round 5, R5-1.1): the mip pager's jump over the busy test
+    // (+0x4fd26e0) was taken for another build in all three AMD runs of 7 Dec.
+    // Read as the title had them, the bytes are the expected ones; read as
+    // they are now, the piece is named with what was found there and that the
+    // jump is ours.
+    #[test]
+    fn our_own_jump_is_not_another_build() {
+        let busy = CALLED[3];
+        assert_eq!(busy.0, 0x4fd_26e0);
+        // The pager's replacement: a jump and traps over its eight bytes.
+        let mut jumped = busy.1.to_vec();
+        jumped[..8].copy_from_slice(&[0xe9, 0x10, 0x20, 0x30, 0x40, 0xcc, 0xcc, 0xcc]);
+        let now = |at: usize, len: usize| {
+            let (_, head) = CALLED.iter().find(|(a, _)| *a == at)?;
+            let mut bytes = head.to_vec();
+            if at == busy.0 {
+                bytes.copy_from_slice(&jumped[..len]);
+            }
+            Some(bytes)
+        };
+        let ours = |at: usize, _: usize| at == busy.0;
+        let unlike = first_unlike(&CALLED, now, ours).expect("our jump is seen as it is");
+        assert_eq!((unlike.at, unlike.ours, unlike.found[0]), (busy.0, true, 0xe9));
+        assert_eq!(hex(&unlike.found[..6]), "e9 10 20 30 40 cc");
+        // As the title had them (what the jump went over put back).
+        let before = |at: usize, len: usize| CALLED.iter().find(|(a, _)| *a == at).map(|(_, head)| head[..len].to_vec());
+        assert_eq!(first_unlike(&CALLED, before, ours), None);
+        // Outside the image: found nothing, still named.
+        let none = |_: usize, _: usize| None;
+        assert_eq!(first_unlike(&CALLED, none, |_, _| false).map(|u| (u.at, u.found.len())), Some((CALLED[0].0, 0)));
     }
 
     #[cfg(windows)]

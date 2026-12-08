@@ -10,6 +10,7 @@ mod copyback;
 mod heap_events;
 mod hooks;
 mod host_name;
+mod hud_virtual;
 mod inspect;
 mod mips;
 mod mods;
@@ -31,6 +32,35 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 
+/// The process's allocator: mimalloc v3 (3.3.2, as the `mimalloc` crate
+/// bundles it with its default features), whose per-thread heaps keep the
+/// translation workers and the recording threads from queueing on the
+/// system heap's locks. It replaces no `malloc`: only what goes through
+/// Rust's global allocator comes from mimalloc (ours, and the blocks
+/// `XMemAllocDefault` takes with `std::alloc::alloc`), while the title's
+/// CRT `malloc`, `XMemVirtualAlloc`, the graphics runtime and the driver
+/// keep the system's heaps and `VirtualAlloc`, and no block is freed by an
+/// allocator other than its own. Its memory comes from `VirtualAlloc` with
+/// no fixed address, only a hint from 2 TiB up that falls back to an
+/// address the OS picks when that range is taken, so its blocks normally
+/// lie above 2^40 as the system heap's do: the same exposure, not a
+/// guarantee. Freed pages are scheduled for decommit once
+/// `MIMALLOC_PURGE_DELAY` (1000 ms by default) has passed, and that expiry
+/// is checked while the allocator runs or collects, so idle time alone
+/// does not promise the memory back.
+#[cfg(not(feature = "diagnostics"))]
+#[global_allocator]
+static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// In diagnostics builds every block of ours is counted on its way to
+/// mimalloc (`larp_gpu` `copystat`'s memory lines). Only this binary's own
+/// `diagnostics` feature selects it: other binaries and the tests, and a
+/// build that turns on just `larp-gpu/diagnostics` (feature unification
+/// included), leave their allocator uncounted and those counters at zero.
+#[cfg(feature = "diagnostics")]
+#[global_allocator]
+static HEAP: larp_gpu::Counting<mimalloc::MiMalloc> = larp_gpu::Counting(mimalloc::MiMalloc);
+
 #[derive(Parser)]
 #[command(
     name = "larp",
@@ -38,7 +68,7 @@ use clap::{Parser, Subcommand, ValueEnum};
     about = "Run an Xbox Series title natively on Windows"
 )]
 struct Cli {
-    /// Display language (e.g. en, de, fr, es, pl, pt-BR, tr, zh-CN, zh-TW, auto).
+    /// Display language (e.g. en, de, fr, es, pl, pt-BR, ru, tr, zh-CN, zh-TW, auto).
     #[arg(long, global = true, value_name = "TAG")]
     lang: Option<String>,
     #[command(subcommand)]
@@ -103,7 +133,7 @@ enum Command {
         list: bool,
         /// Worker threads (default: every logical core).
         #[arg(long)]
-        jobs: Option<usize>,
+        jobs: Option<std::num::NonZeroUsize>,
     },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
@@ -125,12 +155,12 @@ enum Command {
         /// geometry) in MB, in place of the one it sets for the console it
         /// sees: for a card with less memory than that console. Lower
         /// only; the title drops levels to fit.
-        #[arg(long, value_name = "MB")]
+        #[arg(long, value_name = "MB", value_parser = parse_budget_mb)]
         stream_budget: Option<u64>,
         /// The budget of the card's memory the layer goes by, in MB, in
         /// place of the system's where it is lower: for a card other
         /// programs share, or to run as a smaller card.
-        #[arg(long, value_name = "MB")]
+        #[arg(long, value_name = "MB", value_parser = parse_budget_mb)]
         card_budget: Option<u64>,
         /// Arguments for the title, after `--` (it reads the whole command
         /// line; a title that relaunches itself passes some).
@@ -140,8 +170,7 @@ enum Command {
     /// Show the paths the environment gives (`LARP_GAME_DIR`,
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
     Config,
-    /// Bundle the latest logs and settings into a `.zip` with the Windows
-    /// username stripped out for safe bug reports.
+    /// Bundle the latest logs and settings into a ZIP. Review it for personal information before sharing.
     ZipLogs,
     /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
     /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
@@ -151,7 +180,7 @@ enum Command {
         #[arg(long, value_name = "MB")]
         mb: Option<u32>,
         /// Remove the "Larp (shader heap)" profile (requires Administrator).
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["mb", "exes"])]
         remove: bool,
         /// Extra executable names to include alongside `larp.exe`.
         #[arg(long = "exe", value_name = "EXE")]
@@ -171,7 +200,23 @@ enum Console {
     SeriesS,
 }
 
+const MAX_BUDGET_MB: u64 = 1_048_576;
+
+fn parse_budget_mb(value: &str) -> Result<u64, String> {
+    let mb = value
+        .parse::<u64>()
+        .map_err(|_| format!("budget must be a positive integer in MB (1..={MAX_BUDGET_MB})"))?;
+    if (1..=MAX_BUDGET_MB).contains(&mb) {
+        Ok(mb)
+    } else {
+        Err(format!(
+            "budget must be a positive integer in MB (1..={MAX_BUDGET_MB})"
+        ))
+    }
+}
+
 fn main() -> Result<()> {
+    agility::choose();
     larp_core::logging::init();
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
@@ -203,10 +248,10 @@ fn main() -> Result<()> {
         } => {
             // `LARP_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
-            if let Some(n) = std::env::var("LARP_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
+            if let Some(n) = view_limit_from_env(std::env::var("LARP_VIEW_LIMIT").ok().as_deref()) {
                 larp_hle::translate_as_host(n);
             }
-            translate::run(paths, validate, pipelines, list, jobs)
+            translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get))
         }
         Command::Run {
             exe,
@@ -218,6 +263,14 @@ fn main() -> Result<()> {
             card_budget,
             title_args,
         } => {
+            // The real profile name, for the NVIDIA heap query below.
+            #[cfg(windows)]
+            let own = nvprofile::own_name();
+            #[cfg(windows)]
+            let heap = nvprofile::query_heap_mb(&own);
+            #[cfg(not(windows))]
+            let heap = None;
+            larp_hle::settings::shader_heap_is(heap);
             // The start options chosen in the settings menu, where the
             // environment and the command line leave them.
             let (stream_budget, card_budget) = run::menu_choices(&exe, stream_budget, card_budget);
@@ -228,8 +281,11 @@ fn main() -> Result<()> {
             }
             if execute {
                 // Before anything that can pull a mod in (see `host_name::apply`).
+                // Applied here, after the NVIDIA queries, as before: upstream's
+                // earlier place for it (bf53ca5) is not ported (Round 5 R5-3,
+                // 2026-12-07); upstream's heap check (`heap`) is.
                 let host = host_name::apply();
-                advisor::check();
+                advisor::check(heap);
                 mods::load_all(host);
             }
             run::run(
@@ -247,10 +303,7 @@ fn main() -> Result<()> {
         Command::ZipLogs => ziplogs::run(),
         #[cfg(windows)]
         Command::NvProfile { mb, remove, exes } => {
-            let own = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-            let names = nvprofile::exe_names(own.as_deref(), &exes);
+            let names = nvprofile::exe_names(Some(&nvprofile::own_name()), &exes);
             if remove {
                 nvprofile::remove()
             } else if let Some(mb) = mb {
@@ -262,13 +315,77 @@ fn main() -> Result<()> {
     }
 }
 
-fn show_config() -> Result<()> {
-    let cfg = larp_core::Config::load()?;
-    let game = match &cfg.game_dir {
-        Some(p) if p.exists() => format!("{}", p.display()),
+#[cfg(test)]
+mod tests {
+    use super::{describe_game_dir, parse_budget_mb, Cli};
+    use clap::Parser;
+
+    #[test]
+    fn budget_parser_accepts_positive_values_without_shift_overflow() {
+        assert_eq!(parse_budget_mb("1").unwrap(), 1);
+        assert_eq!(parse_budget_mb("1048576").unwrap(), 1_048_576);
+        assert!(parse_budget_mb("0").is_err());
+        assert!(parse_budget_mb("1048577").is_err());
+        assert!(parse_budget_mb("18446744073709551615").is_err());
+    }
+
+    #[test]
+    fn run_budgets_reject_zero_and_values_above_one_tib() {
+        for option in ["--stream-budget", "--card-budget"] {
+            for value in ["0", "1048577"] {
+                let parsed = Cli::try_parse_from(["larp", "run", "game.exe", option, value]);
+                assert!(parsed.is_err(), "{option} {value} should be rejected");
+            }
+        }
+        assert!(Cli::try_parse_from([
+            "larp",
+            "run",
+            "game.exe",
+            "--stream-budget",
+            "1048576",
+            "--card-budget",
+            "1"
+        ])
+        .is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nv_profile_remove_rejects_install_and_executable_arguments() {
+        for args in [["--mb", "1024"], ["--exe", "other.exe"]] {
+            let parsed = Cli::try_parse_from(["larp", "nv-profile", "--remove", args[0], args[1]]);
+            assert_eq!(
+                parsed.err().unwrap().kind(),
+                clap::error::ErrorKind::ArgumentConflict
+            );
+        }
+        assert!(Cli::try_parse_from(["larp", "nv-profile", "--remove"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["larp", "nv-profile", "--mb", "1024", "--exe", "other.exe"])
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn config_distinguishes_a_game_file_from_its_directory() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(describe_game_dir(Some(dir)), dir.display().to_string());
+        assert!(describe_game_dir(Some(&dir.join("Cargo.toml"))).contains("expected a directory"));
+    }
+}
+
+fn describe_game_dir(path: Option<&std::path::Path>) -> String {
+    match path {
+        Some(p) if p.is_dir() => p.display().to_string(),
+        Some(p) if p.is_file() => format!("{}  (expected a directory, got a file)", p.display()),
         Some(p) => format!("{}  (does not exist)", p.display()),
         None => "(not set)".to_owned(),
-    };
+    }
+}
+
+fn show_config() -> Result<()> {
+    let cfg = larp_core::Config::load()?;
+    let game = describe_game_dir(cfg.game_dir.as_deref());
     let tag = larp_core::i18n::language();
     let lang_name = larp_core::i18n::language_name(tag).unwrap_or(tag);
     println!("language    : {tag} ({lang_name})");
@@ -283,12 +400,60 @@ fn show_config() -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+#[test]
+fn translate_requires_a_positive_worker_count() {
+    let zero = Cli::try_parse_from(["larp", "translate", "--jobs", "0"]);
+    assert_eq!(zero.err().unwrap().kind(), clap::error::ErrorKind::ValueValidation);
+    assert!(Cli::try_parse_from(["larp", "translate", "--jobs", "1"]).is_ok());
+    assert!(Cli::try_parse_from(["larp", "translate"]).is_ok());
+}
+
 /// Paths given on the command line, or the game directory (`LARP_GAME_DIR`).
 pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
-    if !paths.is_empty() {
-        return Ok(paths);
+    use anyhow::Context;
+
+    let paths = if paths.is_empty() {
+        vec![larp_core::Config::load()?.game_dir.context("no paths given and LARP_GAME_DIR is not set")?]
+    } else {
+        paths
+    };
+    for root in &paths {
+        std::fs::metadata(root).with_context(|| format!("opening scan root {}", root.display()))?;
     }
-    let game = larp_core::Config::load()?.game_dir;
-    anyhow::ensure!(game.is_some(), "no paths given and LARP_GAME_DIR is not set");
-    Ok(game.into_iter().collect())
+    Ok(paths)
+}
+
+#[cfg(test)]
+#[test]
+fn scans_report_a_missing_root_even_when_another_exists() {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let missing = file.join("missing");
+    assert!(default_paths(vec![file.clone()]).is_ok());
+    let err = default_paths(vec![file, missing.clone()]).unwrap_err();
+    assert!(err.to_string().contains(&*missing.to_string_lossy()));
+}
+
+/// Parses the diagnostic null-slot override. Trim shell-added whitespace, as other LARP switches do.
+fn view_limit_from_env(value: Option<&str>) -> Option<u32> {
+    value.and_then(|value| value.trim().parse().ok())
+}
+
+#[cfg(test)]
+mod view_limit_tests {
+    use super::view_limit_from_env;
+
+    #[test]
+    fn view_limit_accepts_shell_whitespace() {
+        assert_eq!(view_limit_from_env(Some(" 1024 ")), Some(1024));
+        assert_eq!(view_limit_from_env(Some("1024 ")), Some(1024));
+        assert_eq!(view_limit_from_env(Some("\t1024\n")), Some(1024));
+    }
+
+    #[test]
+    fn view_limit_ignores_missing_or_invalid_values() {
+        for value in [None, Some(""), Some("   "), Some("abc"), Some("4294967296")] {
+            assert_eq!(view_limit_from_env(value), None, "{value:?}");
+        }
+    }
 }

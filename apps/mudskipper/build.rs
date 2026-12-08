@@ -12,8 +12,14 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/mudskipper.ico");
     // Kept in the Mudskipper(1) merge (2026-12-06), which had taken larp's
     // pack out: friends get only `mudskipper.exe`, so larp and DLSS ride in it.
-    larp_pack();
-    dlss_pack();
+    // AMD's FidelityFX files join them as a pack (2026-12-08), and the three
+    // are compressed side by side (`write_pack`): the exe went from 214 MB to
+    // about a third of that.
+    std::thread::scope(|s| {
+        s.spawn(larp_pack);
+        s.spawn(dlss_pack);
+        s.spawn(fsr_pack);
+    });
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -75,9 +81,24 @@ fn larp_pack() {
     }
     println!("cargo:rerun-if-changed={}", shaders.display());
     let off = std::env::var("MUD_LARP_PACK").is_ok_and(|v| v.trim() == "0");
-    let mut listed: Vec<PathBuf> = std::fs::read_dir(&shaders)
-        .map(|d| d.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_file()).collect())
-        .unwrap_or_default();
+    // Every file under the folder, its subfolders' too (2026-12-07): larp's
+    // build puts variants in `heap-2097152`, `nvidia-od` and
+    // `nvidia-od/heap-2097152`. Only the top level was packed, so on an
+    // NVIDIA card of driver 616-620 larp skipped its shadow-cascade fix
+    // ("nvidia-od sidecar missing": the blocky shadows the user saw), and its
+    // view heap stayed at 1,000,000 views ("missing_wide_variants=86").
+    let mut listed: Vec<PathBuf> = Vec::new();
+    let mut folders = vec![shaders.clone()];
+    while let Some(folder) = folders.pop() {
+        println!("cargo:rerun-if-changed={}", folder.display());
+        for path in std::fs::read_dir(&folder).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()) {
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.is_file() {
+                listed.push(path);
+            }
+        }
+    }
     listed.sort();
     let complete = files.iter().all(|(_, p)| p.is_file()) && !listed.is_empty();
     if off || !complete {
@@ -91,7 +112,15 @@ fn larp_pack() {
         listed.clear();
     }
     for path in listed {
-        let name = path.file_name().expect("a file's name").to_string_lossy().into_owned();
+        // Its path under the folder, with `/` (the pack's separator; the
+        // unpacker makes the subfolders, 2026-12-07).
+        let name = path
+            .strip_prefix(&shaders)
+            .expect("listed under the folder")
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
         files.push((format!("shader-replace/{name}"), path));
     }
     write_pack(&out, &files);
@@ -142,10 +171,45 @@ fn dlss_pack() {
     write_pack(&out, &files);
 }
 
+/// AMD's FidelityFX files (MIT licence, `bin/fidelityfx-2.4.0`) packed into
+/// `OUT_DIR/fsr-pack.bin` (2026-12-08). They were four `include_bytes!` in
+/// `src/launcher.rs`, 83 MB carried uncompressed; as a pack they are
+/// compressed like the others and unpacked once (`launcher::fidelityfx`).
+fn fsr_pack() {
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("fsr-pack.bin");
+    let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let dir = here.join("..").join("..").join("bin").join("fidelityfx-2.4.0");
+    let files: Vec<(String, PathBuf)> = [
+        "LICENSE.txt",
+        "amd_fidelityfx_loader_dx12.dll",
+        "amd_fidelityfx_upscaler_dx12.dll",
+        "amd_fidelityfx_framegeneration_dx12.dll",
+    ]
+    .into_iter()
+    .map(|name| (name.to_owned(), dir.join(name)))
+    .collect();
+    for (_, path) in &files {
+        println!("cargo:rerun-if-changed={}", path.display());
+        // As `include_bytes!` was: the build stops without them.
+        assert!(path.is_file(), "{} is missing (AMD's FidelityFX files)", path.display());
+    }
+    write_pack(&out, &files);
+}
+
+/// A compressed pack begins with this (2026-12-08); `LARPPACK` is a plain one.
+const PACKED: &[u8; 8] = b"MUDPACKZ";
+
 /// Writes a pack of `files` (their names in the pack, their paths here) to
 /// `out`. The format: `LARPPACK`, the number of files (u32), then for each
 /// its path with `/` (u16 length, UTF-8) and its bytes (u64 length);
 /// little-endian. Shared by larp's pack and the DLSS pack (2026-12-06).
+///
+/// A pack with files is written compressed (2026-12-08, the user: "can we
+/// dramatically lower" the 219 MB exe, keeping the DLSS and AMD files):
+/// `MUDPACKZ`, the plain pack's length (u64), the LZMA2 dictionary size
+/// (u32), then the plain pack in LZMA2 (preset 9). The launcher unpacks it
+/// the first time it needs it, as before (`src/launcher/larp/pack.rs`). An
+/// empty pack stays plain.
 fn write_pack(out: &std::path::Path, files: &[(String, PathBuf)]) {
     let mut pack = Vec::new();
     pack.extend_from_slice(b"LARPPACK");
@@ -157,9 +221,74 @@ fn write_pack(out: &std::path::Path, files: &[(String, PathBuf)]) {
         pack.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
         pack.extend_from_slice(&bytes);
     }
+    let pack = if files.is_empty() { pack } else { compressed(&pack) };
     // Written only when it differs, so an unchanged pack does not rebuild the launcher.
     if std::fs::read(out).ok().as_deref() != Some(pack.as_slice()) {
         std::fs::write(out, &pack).unwrap_or_else(|e| panic!("writing {}: {e}", out.display()));
+    }
+}
+
+/// `plain` compressed as `write_pack` says (2026-12-08). Preset 9 takes a
+/// while on the ~190 MB of files, so the result is kept by the plain pack's
+/// hash in `target/pack-cache`: every build profile, and a build whose
+/// files have not changed, takes it from there. The newest few are kept.
+fn compressed(plain: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let key = blake3::hash(plain).to_hex();
+    let cache = cache_dir().map(|dir| dir.join(format!("{}.lzma2", &key.as_str()[..32])));
+    if let Some(path) = &cache
+        && let Ok(bytes) = std::fs::read(path)
+        && bytes.starts_with(PACKED)
+    {
+        // Used now: the newest, so the trim below keeps it.
+        let _ = std::fs::File::options().write(true).open(path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        return bytes;
+    }
+    let mut options = lzma_rust2::Lzma2Options::with_preset(9);
+    // No bigger than the pack (a smaller dictionary is less memory to unpack
+    // it), and not over preset 9's 64 MiB.
+    let dict = u32::try_from(plain.len()).unwrap_or(u32::MAX).clamp(1 << 20, 64 << 20);
+    options.lzma_options.dict_size = dict;
+    let mut head = PACKED.to_vec();
+    head.extend_from_slice(&(plain.len() as u64).to_le_bytes());
+    head.extend_from_slice(&dict.to_le_bytes());
+    let mut writer = lzma_rust2::Lzma2Writer::new(head, options);
+    writer.write_all(plain).expect("compressing a pack");
+    let packed = writer.finish().expect("compressing a pack");
+    if let Some(path) = &cache {
+        let fresh = path.with_extension(format!("part-{}", std::process::id()));
+        if std::fs::write(&fresh, &packed).is_ok() && std::fs::rename(&fresh, path).is_err() {
+            let _ = std::fs::remove_file(&fresh);
+        }
+        trim_cache(path.parent().expect("the cache folder"));
+    }
+    packed
+}
+
+/// `target/pack-cache` (OUT_DIR is `target/<profile>/build/<package>/out`),
+/// made if need be; `None` where it cannot be.
+fn cache_dir() -> Option<PathBuf> {
+    let out = PathBuf::from(std::env::var_os("OUT_DIR")?);
+    let dir = out.ancestors().nth(4)?.join("pack-cache");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// Keeps the eight newest packs in the cache (each pack's latest version,
+/// with room for an older larp build); the rest are only build output.
+fn trim_cache(dir: &std::path::Path) {
+    let mut kept: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "lzma2"))
+        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .collect();
+    // Newest first.
+    kept.sort_by_key(|k| std::cmp::Reverse(k.0));
+    for (_, old) in kept.into_iter().skip(8) {
+        let _ = std::fs::remove_file(old);
     }
 }
 

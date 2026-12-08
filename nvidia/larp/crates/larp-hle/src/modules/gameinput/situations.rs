@@ -112,6 +112,9 @@ pub(super) fn smooth(pad: &mut PadState, vehicle: bool) {
 
 /// At an aircraft's controls: the keys' pad, `held` telling whether a key
 /// is down; `up`, `down`, `left`, `right` the move keys (`controls.ini`).
+// Upstream's keyboard flight keys (`mouse.rs`) took this one's place in the
+// R5-3 merge (2026-12-07); kept for `LARP_SITUATIONS`' own tests.
+#[allow(dead_code)]
 pub(super) fn aircraft(held: impl Fn(u8) -> bool, [up, down, left, right]: [u8; 4], pad: &mut PadState) {
     let on = |vk: u8| if held(vk) { 1.0 } else { 0.0 };
     pad.right_trigger = pad.right_trigger.max(on(up));
@@ -135,6 +138,9 @@ pub(super) fn aircraft(held: impl Fn(u8) -> bool, [up, down, left, right]: [u8; 
 
 /// Keys a bicycle takes for its own ([`bicycle`]): Space, E and R (Shift
 /// and Ctrl are the lean keys, left out already).
+// Not read since the R5-3 merge (2026-12-07): upstream's key reader
+// passes the keys; kept for the bicycle's own row.
+#[allow(dead_code)]
 pub(super) fn bicycle_key(vk: u8) -> bool {
     matches!(vk, 0x20 | b'E' | b'R')
 }
@@ -189,7 +195,8 @@ mod tests {
     #[test]
     fn an_aircraft_flies_on_the_move_keys_and_the_number_pad() {
         let held = |keys: &'static [u8]| move |vk: u8| keys.contains(&vk);
-        let moves = [b'W', b'S', b'A', b'D'];
+        // (Tidied for the code checker, 2026-12-07: same behaviour.)
+        let moves = *b"WSAD";
         let mut pad = PadState::default();
         aircraft(held(&[b'W', b'A', 0x66, 0xA0]), moves, &mut pad);
         assert_eq!((pad.right_trigger, pad.left_trigger), (1.0, 0.0));

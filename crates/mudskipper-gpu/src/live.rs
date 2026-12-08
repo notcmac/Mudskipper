@@ -193,18 +193,11 @@ impl LiveLanguage {
 /// test and lighting switches are not, so a switch turned on for an A/B
 /// test never stays on by itself. A variable set at the start wins over
 /// the kept value. (Numbers kept lie within their range: -2 and 2 unless
-/// [`LiveF32::ranged`] says other; Sharpening 0 to 1, Exposure -2 to 2,
-/// HDR paper white 80 to 500.) Also the display language ([`LANGUAGE`]).
-const KEPT: [&str; 8] = [
-    "MUD_BORDERLESS",
-    "MUD_FIRST_PERSON",
-    "MUD_NO_AUTO_CENTER",
-    "MUD_SHARPEN",
-    "MUD_EXPOSURE",
-    "MUD_HDR",
-    "MUD_HDR_PAPER_WHITE",
-    "MUD_LANGUAGE",
-];
+/// [`LiveF32::ranged`] says other; Sharpening 0 to 1, Exposure -2 to 2.)
+/// Also the display language ([`LANGUAGE`]). `MUD_HDR` and
+/// `MUD_HDR_PAPER_WHITE` are no longer kept, so a run is SDR whatever an
+/// earlier menu left (Round 5 R5-5, 2026-12-07).
+const KEPT: [&str; 6] = ["MUD_BORDERLESS", "MUD_FIRST_PERSON", "MUD_NO_AUTO_CENTER", "MUD_SHARPEN", "MUD_EXPOSURE", "MUD_LANGUAGE"];
 
 /// The value kept for `name`, if it is one of [`KEPT`] and its variable is
 /// not set.
@@ -583,8 +576,18 @@ pub(crate) static HDR_PAPER_WHITE: LiveF32 =
 /// Mudskipper(1) had it on unless `0`; off unless set since the 2026-12-06
 /// evening merge (plan rule 1: on by default only after an A/B on an AMD
 /// and an NVIDIA card; the launcher's HDR row and F1 still turn it on).
-// On by default again, as in the previous build (Mudskipper(1)), at the user's word: keep the previous build's switch settings on both engines (2026-12-07).
-pub(crate) static HDR: LiveBool = LiveBool::new("MUD_HDR", || std::env::var_os("MUD_HDR").is_none_or(|v| v != "0"));
+// HDR removed as an option (Round 5 R5-5, 2026-12-07): off, and no menu row,
+// launcher choice or kept value reaches it; `MUD_HDR=1` is read only in
+// diagnostics builds, so the code stays compiled but no player reaches it
+// until the user decides on deleting it (UI-12). (Before: on by default again
+// at the user's word of the same morning, as in Mudskipper(1).)
+pub(crate) static HDR: LiveBool = LiveBool::new("MUD_HDR", || hdr_asked(cfg!(feature = "diagnostics"), std::env::var("MUD_HDR").ok().as_deref()));
+
+/// Whether HDR10 is asked for: only in a diagnostics build, and only by
+/// `MUD_HDR=1` (R5-5, 2026-12-07).
+fn hdr_asked(diagnostics: bool, said: Option<&str>) -> bool {
+    diagnostics && said.is_some_and(|v| v.trim() == "1")
+}
 /// The card's time by shader for the overlay (`crate::host::costs`,
 /// `MUD_SHADER_COSTS=1`; off; the panel's button turns it on and off).
 pub(crate) static SHADER_COSTS: LiveBool =
@@ -1029,7 +1032,8 @@ const fn number(value: &'static LiveF32, min: f32, max: f32, decimals: usize, un
 
 /// The switches the menu can change, in the order shown.
 pub(crate) fn entries() -> &'static [Entry] {
-    static ENTRIES: [Entry; 84] = [
+    // (82: HDR's two rows removed, Round 5 R5-5, 2026-12-07.)
+    static ENTRIES: [Entry; 82] = [
         // Larp's start rows (2026-12-07, plan UI-7): taken at the next start.
         Entry {
             group: "Controls",
@@ -1586,20 +1590,8 @@ pub(crate) fn entries() -> &'static [Entry] {
             kind: number(&EXPOSURE, -2.0, 2.0, 1, "EV"),
             apply: None,
         },
-        Entry {
-            group: "Display",
-            label: "HDR",
-            description: "On a display in HDR mode (Windows Settings, Display, Use HDR), the game renders and shows HDR10: brighter highlights and deeper colour. Off by default (SDR as before) until it has been tried on AMD and NVIDIA cards alike; on, a display in HDR mode gets HDR10. A display not in HDR mode always gets SDR. MUD_HDR=1 turns it on. From the next start (the game picks HDR or SDR as it starts). Remembered for the next runs.",
-            kind: Kind::Bool(&HDR),
-            apply: None,
-        },
-        Entry {
-            group: "Display",
-            label: "HDR paper white",
-            description: "While HDR is shown (the row above, on a display in HDR mode): how bright white of this menu and of a second interface plane is on the HDR screen, in nits. The game's own picture and HUD are not changed by it. The display's peak is in the log (\"HDR (MUD_HDR)\"). MUD_HDR_PAPER_WHITE. Live.",
-            kind: number(&HDR_PAPER_WHITE, 80.0, 500.0, 0, "nits"),
-            apply: None,
-        },
+        // (The HDR and HDR paper white rows, here until 2026-12-07, removed
+        // by Round 5's R5-5: both engines show SDR.)
         Entry {
             group: "Frame generation",
             label: "Frame generation",
@@ -1645,6 +1637,18 @@ pub(crate) fn environment() -> &'static [(String, String)] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// HDR is no option (Round 5 R5-5, 2026-12-07): off, never kept from an
+    /// earlier run, no F1 row; only a diagnostics build with `MUD_HDR=1` asks.
+    #[test]
+    fn hdr_is_no_option() {
+        assert!(!hdr_asked(false, None));
+        assert!(!hdr_asked(false, Some("1")), "a player's build never shows HDR");
+        assert!(!hdr_asked(true, Some("0")));
+        assert!(hdr_asked(true, Some("1")));
+        assert!(!KEPT.iter().any(|k| k.starts_with("MUD_HDR")));
+        assert!(!entries().iter().any(|e| e.label.contains("HDR")), "no F1 row");
+    }
 
     /// The rows kept between runs are the game settings' Display and
     /// Upscaling rows, and only those.

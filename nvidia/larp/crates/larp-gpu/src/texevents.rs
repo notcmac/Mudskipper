@@ -2369,14 +2369,20 @@ pub(crate) fn slot_freed(handle: u64) {
         let showed = shows.or(lingering);
         // Under the registry's lock: a making judges the slot under it too.
         let mut freed = freed();
-        if freed.contains_key(&handle) {
+        // One look-up through the map's entry, where a look then an insert
+        // were two (tidied for the code checker, 2026-12-07: same
+        // behaviour; its own suggested rewrite did not build).
+        match freed.entry(handle) {
             // Freed again while held back from the pool: the title freed
             // it twice (must be 0).
-            add(FREED_RENEWED, 1);
-        } else if let Some(hosted) = &showed {
-            freed.insert(handle, Freed { began, frame, showed: hosted.clone() });
-            FREED_COUNT.fetch_add(1, Relaxed);
-            add(FREED_BEGUN, 1);
+            std::collections::btree_map::Entry::Occupied(_) => add(FREED_RENEWED, 1),
+            std::collections::btree_map::Entry::Vacant(place) => {
+                if let Some(hosted) = &showed {
+                    place.insert(Freed { began, frame, showed: hosted.clone() });
+                    FREED_COUNT.fetch_add(1, Relaxed);
+                    add(FREED_BEGUN, 1);
+                }
+            }
         }
         showed.is_some()
     });
@@ -2810,14 +2816,14 @@ const KEPT_OPEN: u64 = 2;
 struct Objects {
     filled: BTreeMap<u64, Filled>,
     /// By resource.
-    fed: std::collections::HashMap<usize, Fed>,
+    fed: crate::host::FastMap<usize, Fed>,
     /// By resource: Maps not yet closed by an Unmap.
-    open: std::collections::HashMap<usize, Open>,
+    open: crate::host::FastMap<usize, Open>,
     /// Each video player's set at its last write-back.
-    last_set: std::collections::HashMap<usize, u32>,
+    last_set: crate::host::FastMap<usize, u32>,
     /// With diagnostics: what is known of each title texture, by resource.
     #[cfg(feature = "diagnostics")]
-    seen: std::collections::HashMap<usize, Seen>,
+    seen: crate::host::FastMap<usize, Seen>,
 }
 
 static OBJECTS: Mutex<Option<Objects>> = Mutex::new(None);
@@ -2900,13 +2906,13 @@ pub(crate) fn object_created(resource: crate::object::This, kind: crate::resourc
     // events said of the bytes there says nothing of this one's (seen in a run:
     // streamed textures created where another object had been filled by an
     // event were taken as filled at their making).
-    if kind != crate::resource::Creation::PlacedView {
-        if let Some((memory, _)) = crate::resource::texture_memory(resource) {
+    // (Tidied for the code checker, 2026-12-07: same behaviour.)
+    if kind != crate::resource::Creation::PlacedView
+        && let Some((memory, _)) = crate::resource::texture_memory(resource) {
             with_objects(|o| {
                 o.filled.remove(&(memory as u64));
             });
         }
-    }
     #[cfg(feature = "diagnostics")]
     {
         let chain = crate::writers::title_chain();

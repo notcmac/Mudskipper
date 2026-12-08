@@ -77,7 +77,9 @@ fn decide(maker: Maker, engine: Option<&str>, nv_engine: Option<&str>) -> bool {
     !maker.plays_mudskipper() && !is(nv_engine, "mudskipper")
 }
 
-mod pack;
+// Seen by the launcher too, for AMD's FidelityFX files it now carries in a
+// pack (`launcher::fidelityfx`, 2026-12-08).
+pub(super) mod pack;
 
 /// Larp's files: `MUD_LARP_EXE`, else the ones built into this program,
 /// unpacked under `%LOCALAPPDATA%\mudskipper\larp-engine` ([`pack`]), else
@@ -197,7 +199,8 @@ pub(super) fn packed_dlss(home: &Path) -> Result<Option<PathBuf>> {
 /// Larp's upscaler mode (its `upscaler_mode` values) for the launcher's
 /// upscaler profile `fsr` (an index into `PROFILES`): Quality, Balanced,
 /// Performance, Ultra Quality by name (larp's Ultra Quality renders at 0.77
-/// of each side where the launcher's shows 0.75).
+/// of each side; offered again where larp plays since 2026-12-07, the user's
+/// word, `choices::profiles_for`).
 fn upscaler_mode(fsr: usize) -> &'static str {
     match fsr {
         1 => "quality",
@@ -383,18 +386,54 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     });
     if c.ray_tracing {
         for (key, value) in rt_settings(c.rt_level) {
+            // On an NVIDIA RTX card the sun's and local lights' ray-traced
+            // shadows stay at the console's own low whatever the level
+            // (2026-12-08, the user's screenshots: square blocks along every
+            // shadow edge, sunlit floor and body, at medium and at high; the
+            // shadow-cascade fix loaded and the screen-space and soft shadow
+            // settings changed nothing). Larp's guide's fix for "coarse
+            // square shadow blocks on sunlit surfaces" on NVIDIA and for
+            // blocky shadows above 1080p: both at low ([`NVIDIA_RT_SHADOWS`]).
+            // Cheaper too: the frame rate the user also asked for. The level
+            // still sets moving objects' and distant lights' shadows, and the
+            // game's F1 menu can raise them after.
+            let (value, why) = match NVIDIA_RT_SHADOWS.iter().find(|&&(k, _)| k == key) {
+                Some(&(_, low)) if c.maker == Maker::NvidiaRtx => (low, "larp's fix for blocky shadows on NVIDIA: the console's own"),
+                _ => (value, "the Ray tracing level chosen"),
+            };
             menu.push(ForMenu {
                 key,
                 value: value.to_owned(),
                 switch: "",
                 switch_value: String::new(),
-                why: "the Ray tracing level chosen",
+                why,
+                file: MenuFile::Settings,
+            });
+        }
+    }
+    // The sun's shadows on an NVIDIA card (2026-12-08, the user: "all shadows
+    // were blocky like it was pretty bad, had the issue earlier but it fixed
+    // itself"): larp's own documented workaround for coarse square shadow
+    // blocks on sunlit surfaces on NVIDIA cards (its troubleshooting guide,
+    // upstream #1003), [`SUN_SHADOW_FIX`]. The run's log showed every other
+    // cause it lists already ruled out: the shadow-cascade fix loaded (its
+    // `-Od` variant on this driver), ray-traced shadows at high, no pipeline
+    // left to make. Written once as the launcher's choice; the game's F1
+    // menu can change them after, as for the rest.
+    if c.maker == Maker::NvidiaRtx {
+        for (key, value) in SUN_SHADOW_FIX {
+            menu.push(ForMenu {
+                key,
+                value: value.to_owned(),
+                switch: "",
+                switch_value: String::new(),
+                why: "larp's fix for blocky sun shadows on NVIDIA",
                 file: MenuFile::Settings,
             });
         }
     }
     // The window, which larp takes at its start from its menu's own file
-    // (each with its switch's own words), and HDR. (Mudskipper(1).)
+    // (each with its switch's own words). (Mudskipper(1).)
     let window = if c.borderless { "borderless" } else { "windowed" };
     menu.push(ForMenu {
         key: "display_mode",
@@ -404,16 +443,8 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         why: if c.borderless { "borderless full screen chosen" } else { "a window chosen" },
         file: MenuFile::Menu,
     });
-    // HDR10 where the display is in HDR mode: larp's F1 Picture row ("on",
-    // "off"); its switch takes 1 or 0.
-    menu.push(ForMenu {
-        key: "hdr",
-        value: if c.hdr { "on" } else { "off" }.to_owned(),
-        switch: "LARP_HDR",
-        switch_value: if c.hdr { "1" } else { "0" }.to_owned(),
-        why: if c.hdr { "HDR chosen" } else { "HDR off" },
-        file: MenuFile::Settings,
-    });
+    // (HDR is no longer handed to larp: Round 5 R5-5, 2026-12-07. Its lines
+    // in larp's files are dropped, [`hand_to_menu`].)
     // The upscaler mode's switch takes the render share itself.
     for m in menu.iter_mut().filter(|m| m.key == "upscaler_mode") {
         m.switch_value = format!("{:.3}", PROFILE_SCALES[c.fsr.min(PROFILE_SCALES.len() - 1)]);
@@ -426,8 +457,16 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // Mudskipper(1) had it on there by default, with no A/B on record; the
     // launcher's own small-card choices of 2026-12-06 still apply).
     let asked = c.settings(false).get("MUD_LARP_SMALL_CARD").cloned().or_else(|| std::env::var("MUD_LARP_SMALL_CARD").ok());
-    if small_card_asked(asked.as_deref(), small_card()) {
+    let protected = small_card_asked(asked.as_deref(), small_card());
+    if protected {
         set("LARP_SMALL_CARD", "1".to_owned(), "a card of 10 GB or less (MUD_LARP_SMALL_CARD=0 turns it off)");
+    }
+    // The RAM tier, where asked for (Round 5 R5-1.3, 2026-12-07): larp's
+    // side of Mudskipper's (`choices::SMALL_RAM`).
+    if super::choices::small_ram() && super::choices::ram_tier_asked(c) {
+        for (k, v) in small_ram(protected) {
+            set(k, v.to_owned(), "16 GB of memory or less (MUD_RAM_TIER=1)");
+        }
     }
     for (k, v) in typed(&c.extra) {
         set(&k, v, "typed in the launcher");
@@ -440,10 +479,31 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
 /// The game's own ray tracing settings for a level of `RT_LEVELS` above Off
 /// (2026-12-06): Low, the sun's and local lights' ray-traced shadows at the
 /// game's low and no rays for distant lights or moving objects; Medium,
-/// both at medium with moving objects; High, the console's own (`default`
-/// leaves the game's value). The keys are larp's settings file's (its
-/// "untested" section: larp writes them where the game reads them, while
-/// it runs; their look has not been compared yet).
+/// both at medium with moving objects; High, both at high with moving
+/// objects. The keys are larp's settings file's (its "untested" section:
+/// larp writes them where the game reads them, while it runs).
+///
+/// (High was `default`, the game's own value, until 2026-12-08: on the
+/// console graphics that is the sun's and local lights' shadows at low,
+/// lower than Medium, so High gave the blockiest shadows ("rt_directional_
+/// shadows medium (the title's low)" in the run's log). The user: "blocky
+/// shadows is from the medium ray tracing setting so set to high". Distant
+/// lights stay off, the console's own, for the frame rate.)
+/// Larp's workaround for blocky sun shadows on NVIDIA cards, from its
+/// troubleshooting guide (upstream #1003, 2026-12-06): the sun's screen-space
+/// shadows off and soft shadows at low (2026-12-08, the user's blocky
+/// shadows). Its third step, ray-traced sun shadows at low, is left to the
+/// launcher's Ray tracing level: the user chose High.
+const SUN_SHADOW_FIX: [(&str, &str); 2] = [("directional_screen_space_shadow_quality", "0"), ("shadow_soft_shadows", "low")];
+
+/// The ray-traced shadows an NVIDIA RTX card keeps at the console's own low
+/// at any Ray tracing level (2026-12-08): above it they are drawn in square
+/// blocks on NVIDIA (the user's screenshots at medium and high). The third
+/// step of larp's fix above, and its first for blocky shadows above 1080p.
+/// It replaces, on NVIDIA, the user's earlier "set to high" (2026-12-08,
+/// given while the blocks were taken to come from Medium).
+const NVIDIA_RT_SHADOWS: [(&str, &str); 2] = [("rt_directional_shadows", "low"), ("rt_local_shadows", "low")];
+
 fn rt_settings(level: usize) -> [(&'static str, &'static str); 4] {
     match level {
         1 => [("rt_directional_shadows", "low"), ("rt_local_shadows", "low"), ("rt_lod_light_shadows", "off"), ("rt_dynamic_shadows", "off")],
@@ -454,10 +514,10 @@ fn rt_settings(level: usize) -> [(&'static str, &'static str); 4] {
             ("rt_dynamic_shadows", "on"),
         ],
         _ => [
-            ("rt_directional_shadows", "default"),
-            ("rt_local_shadows", "default"),
-            ("rt_lod_light_shadows", "default"),
-            ("rt_dynamic_shadows", "default"),
+            ("rt_directional_shadows", "high"),
+            ("rt_local_shadows", "high"),
+            ("rt_lod_light_shadows", "off"),
+            ("rt_dynamic_shadows", "on"),
         ],
     }
 }
@@ -493,6 +553,22 @@ fn stream_budget(c: &Choices) -> Option<u64> {
 fn small_card() -> bool {
     static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     !cfg!(test) && *SMALL.get_or_init(mudskipper_hle::pc_card_is_small)
+}
+
+/// What larp gets on a PC of 16 GB of memory or less with the RAM tier asked
+/// for (Round 5 R5-1.3, 2026-12-07), as Mudskipper gets `choices::SMALL_RAM`:
+/// the title's texture level pool at 4 GB and four DirectStorage workers;
+/// with them the kept mip levels' ceiling (a twenty-fourth of the card's
+/// target, 128 to 512 MB: larp upstream's own default), as larp keeps mip
+/// levels and Mudskipper does not. With the small card's protection on
+/// (`protected`) its 2 GB pool stands: it is larp's only where
+/// `LARP_TITLE_TEX_POOL_MB` is not set.
+fn small_ram(protected: bool) -> Vec<(&'static str, &'static str)> {
+    let mut out = vec![("LARP_DSTORAGE_WORKERS", "4"), ("LARP_KEPT_MIPS_CEILING", "1")];
+    if !protected {
+        out.push(("LARP_TITLE_TEX_POOL_MB", "4096"));
+    }
+    out
 }
 
 /// Whether larp gets `LARP_SMALL_CARD=1`: the card is a small one and
@@ -593,11 +669,54 @@ fn hand_to_menu(own: &Path, menu: &[ForMenu], env: &mut BTreeMap<String, String>
         said.push(format!("{} = {} ({}) written to larp's {}", m.key, m.value, m.why, m.file.name()));
         last.insert(m.key.to_owned(), m.value.clone());
     }
+    // HDR removed as an option (Round 5 R5-5, 2026-12-07): the lines an
+    // earlier launcher or larp's F1 left are dropped, so larp starts in SDR.
+    for (file, key) in LARP_HDR_KEYS {
+        last.remove(key);
+        if let Some(store) = &store {
+            use mudskipper_menu::store::{LARP, LARP_MENU};
+            let ns = match file {
+                MenuFile::Settings => LARP,
+                MenuFile::Menu => LARP_MENU,
+            };
+            let old: Vec<PathBuf> = files.iter().map(|f| f.with_file_name(file.name())).collect();
+            if let Some(new) = without_key(&store.read_or_take(ns, &old), key) {
+                match store.write(ns, &new) {
+                    Ok(()) => said.push(format!("{key} dropped from the settings store's [{ns}] (HDR is no option)")),
+                    Err(e) => said.push(format!("{key} not dropped from {} ({e})", store.path().display())),
+                }
+            }
+            continue;
+        }
+        for settings in &files {
+            let path = settings.with_file_name(file.name());
+            let Some(new) = std::fs::read_to_string(&path).ok().and_then(|t| without_key(&t, key)) else { continue };
+            match std::fs::write(&path, new) {
+                Ok(()) => said.push(format!("{key} dropped from larp's {} (HDR is no option)", file.name())),
+                Err(e) => said.push(format!("{key} not dropped from {} ({e})", path.display())),
+            }
+        }
+    }
     let text: String = last.iter().map(|(k, v)| format!("{k} = {v}\r\n")).collect();
     if let Err(e) = std::fs::write(&mark, text) {
         said.push(format!("{} not written ({e})", mark.display()));
     }
     said
+}
+
+/// Larp's lines HDR left, by file (Round 5 R5-5, 2026-12-07): its F1
+/// Picture row and its paper white start row.
+const LARP_HDR_KEYS: [(MenuFile, &str); 2] = [(MenuFile::Settings, "hdr"), (MenuFile::Menu, "hdr_paper_white")];
+
+/// `text` (larp's settings or menu file) without `key`'s lines, if it had
+/// one; its other lines, line ends included, as they are (R5-5, 2026-12-07).
+fn without_key(text: &str, key: &str) -> Option<String> {
+    let is_key = |l: &str| {
+        let body = l.split([';', '#']).next().unwrap_or("");
+        body.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+    };
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    lines.iter().any(|l| is_key(l)).then(|| lines.into_iter().filter(|l| !is_key(l)).collect())
 }
 
 /// `text` (larp's menu file: `key = value` lines, as larp writes them) with
@@ -752,14 +871,18 @@ fn command(larp: &Larp, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<Str
     if let Some(mb) = stream_budget(c) {
         cmd.arg("--stream-budget").arg(mb.to_string());
     }
-    // `-- -skipToIIS` as larp's own package passes it: the title goes
-    // straight to loading. Left out for a while on 2026-12-06 so the start-up
-    // video would play ("can we keep the launcher video thing"); back the
-    // same day: without it the title stopped at its start screen waiting for
-    // a press, and on a friend's RTX 4060 the game sat there (one draw a
-    // frame, nothing loading) until he closed it ("he cant even launch").
-    // The video can come back as a choice once that screen is handled.
-    cmd.args(["--", "-skipToIIS"]);
+    // `-- -skipToIIS` (larp's own package passes it) sends the title straight
+    // to loading. Since 2026-12-07, at the user's word ("keep it as intended
+    // so when you click x on ps5 controller it loads the video instead of
+    // cutting straight to loading"), only with `MUD_SKIP_INTRO=1`: the game
+    // starts at its start screen, a press plays its intro video, then it
+    // loads, as on Mudskipper's engine, which never passed it. On 6 Dec a
+    // friend's RTX 4060 sat at that screen waiting for a press ("he cant even
+    // launch"), so the launcher now says to press X, A or Enter there
+    // (`launcher.status.press_start`).
+    if super::choices::skip_intro(c) {
+        cmd.args(["--", "-skipToIIS"]);
+    }
     cmd.env_clear();
     for (k, v) in std::env::vars_os() {
         let upper = k.to_string_lossy().to_ascii_uppercase();
@@ -1016,6 +1139,56 @@ pub(super) fn to_compile(larp: &Larp, c: &Choices, home: &Path) -> u64 {
         return 0;
     }
     (listed / LISTED_EACH).saturating_sub(blobs)
+}
+
+/// Larp's own cache for the launcher's cache line on NVIDIA (2026-12-08, the
+/// user: "launcher said cache is cold and when i click translate or any of
+/// those buttons it just does nothing"). The line read Mudskipper's cache,
+/// which larp never uses (cleared that day as unused), so it said cold while
+/// larp's own was full. Now: larp's translated shaders, the title's listed
+/// pipelines (about one a [`LISTED_EACH`]) and how many are still to make
+/// ([`to_compile`]).
+pub(super) fn cache_health(larp: &Larp, c: &Choices, home: &Path) -> super::CacheHealth {
+    let cache = home.join("larp").join("cache");
+    let pipelines = cache.join("pipelines");
+    let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len()) / LISTED_EACH;
+    let shaders = files_under(&cache.join("shaders"));
+    let blobs = files_under(&pipelines.join("blobs"));
+    let missing = to_compile(larp, c, home);
+    super::CacheHealth::from_counts(super::CacheCounts {
+        shaders_fresh: true,
+        shaders_any: shaders > 0 || blobs > 0,
+        shaders_count: shaders as usize,
+        used_total: listed as usize,
+        used_missing: missing as usize,
+        known_total: listed as usize,
+        known_missing: missing as usize,
+        driver_cache_lost: false,
+    })
+}
+
+/// Larp's pipelines made ahead without the game: the launcher's Warm Used
+/// and Warm All on NVIDIA (2026-12-08, the user's buttons that "did
+/// nothing": larp's run passed them over). The same preload passes Play runs
+/// first ([`preload`]), with the same switches and settings as a start.
+pub(super) fn warm(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path: &Path, window: HWND) -> Result<u32> {
+    let own = home.join("larp");
+    std::fs::create_dir_all(own.join("cache"))?;
+    std::fs::create_dir_all(own.join("data"))?;
+    let fsr = super::fidelityfx(home)?;
+    let (mut env, _, menu) = larp_env(c, larp, home, &fsr);
+    let handed = hand_to_menu(&own, &menu, &mut env);
+    let mut out = std::fs::File::create(log_path)?;
+    writeln!(out, "{}", super::window::found().line)?;
+    writeln!(out, "warm           larp's pipelines made ahead, without the game: {}", larp.exe.display())?;
+    for line in &handed {
+        writeln!(out, "larp settings  {line}")?;
+    }
+    let prepared = preload(larp, c, game, &own, &env, &mut out, window);
+    super::window::progress(window, None);
+    // (A PLAY NOW here only ends the passes: no game follows a warm.)
+    MADE_IN_GAME.store(false, std::sync::atomic::Ordering::Release);
+    Ok(if prepared? { 0 } else { super::CANCELLED_CODE })
 }
 
 /// The commit a pipeline compiled fresh keeps in a larp process until it
@@ -1350,6 +1523,17 @@ mod tests {
         assert_eq!(set_ini("", "reflex", "on"), "[picture]\r\nreflex = on\r\n");
     }
 
+    // Round 5 R5-5 (2026-12-07): HDR's lines go from larp's files, the rest
+    // as it was; a file without one is not rewritten.
+    #[test]
+    fn hdrs_lines_are_dropped_from_larps_files() {
+        let file = "[picture]\r\nhdr = on\r\nreflex = on ; note\r\nHDR_extra = 1\r\n";
+        assert_eq!(without_key(file, "hdr").as_deref(), Some("[picture]\r\nreflex = on ; note\r\nHDR_extra = 1\r\n"));
+        assert_eq!(without_key("reflex = on\r\n", "hdr"), None);
+        assert_eq!(without_key("display_mode = borderless\nhdr_paper_white = 300\n", "hdr_paper_white").as_deref(), Some("display_mode = borderless\n"));
+        assert_eq!(LARP_HDR_KEYS.map(|(_, k)| k), ["hdr", "hdr_paper_white"]);
+    }
+
     #[test]
     fn the_launcher_writes_a_setting_only_when_its_own_choice_changes() {
         let own = std::env::temp_dir().join(format!("mud-larp-menu-{}", std::process::id()));
@@ -1407,6 +1591,32 @@ mod tests {
         c.ray_tracing = true;
         let (_, _, menu) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
         assert_eq!(menu.iter().find(|m| m.key == "ray_tracing").unwrap().switch_value, "hardware");
+    }
+
+    /// Round 5 R5-1.3 (2026-12-07): larp's side of the RAM tier, its pool
+    /// left to the small card's protection where that is on.
+    #[test]
+    fn the_ram_tier_leaves_the_small_cards_pool_alone() {
+        let has = |set: &[(&str, &str)], k: &str| set.iter().find(|&&(n, _)| n == k).map(|&(_, v)| v.to_owned());
+        let plain = small_ram(false);
+        assert_eq!(has(&plain, "LARP_TITLE_TEX_POOL_MB").as_deref(), Some("4096"));
+        assert_eq!(has(&plain, "LARP_DSTORAGE_WORKERS").as_deref(), Some("4"));
+        assert_eq!(has(&plain, "LARP_KEPT_MIPS_CEILING").as_deref(), Some("1"));
+        let protected = small_ram(true);
+        assert_eq!(has(&protected, "LARP_TITLE_TEX_POOL_MB"), None);
+        assert_eq!(has(&protected, "LARP_DSTORAGE_WORKERS").as_deref(), Some("4"));
+        // Mudskipper's side holds the same pool and workers.
+        let mud: std::collections::BTreeMap<_, _> = super::super::choices::small_ram_set().iter().copied().collect();
+        assert_eq!(mud.get("MUD_TITLE_TEX_POOL_MB"), Some(&"4096"));
+        assert_eq!(mud.get("MUD_DSTORAGE_WORKERS"), Some(&"4"));
+        // Asked for only with MUD_RAM_TIER=1 (off by default, rule 1).
+        use super::super::choices::{Choices, ram_tier_asked};
+        if std::env::var_os("MUD_RAM_TIER").is_none() {
+            assert!(!ram_tier_asked(&Choices::default()));
+        }
+        assert!(ram_tier_asked(&Choices { extra: "MUD_RAM_TIER=1".into(), ..Choices::default() }));
+        // Extra's word wins over the environment's.
+        assert!(!ram_tier_asked(&Choices { extra: "MUD_RAM_TIER=0".into(), ..Choices::default() }));
     }
 
     #[test]
@@ -1527,6 +1737,61 @@ mod tests {
         let mark = Mark::now(&larp, c.maker, LISTED_EACH * 1000, 10);
         std::fs::write(pipelines.join(PRELOAD_MARK), mark.text()).unwrap();
         assert_eq!(to_compile(&larp, &c, home.path()), 0, "covered by finished passes");
+    }
+
+    /// The launcher's cache line on NVIDIA reads larp's own cache (2026-12-08,
+    /// the user's "cache is cold" with larp's full): cold with nothing, to
+    /// make while pipelines are left, warm when finished passes cover the list.
+    #[test]
+    fn the_cache_line_reads_larps_own_cache() {
+        use super::super::CacheHealth;
+        let home = tempfile::tempdir().unwrap();
+        let larp = Larp { exe: home.path().join("larp.exe"), shaders: home.path().join("shaders") };
+        let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        assert_eq!(cache_health(&larp, &c, home.path()), CacheHealth::Cold, "a first start");
+        let cache = home.path().join("larp").join("cache");
+        let pipelines = cache.join("pipelines");
+        std::fs::create_dir_all(cache.join("shaders").join("fa")).unwrap();
+        std::fs::write(cache.join("shaders").join("fa").join("1"), b"x").unwrap();
+        std::fs::create_dir_all(pipelines.join("blobs")).unwrap();
+        std::fs::write(pipelines.join("created-pipelines.bin"), vec![0u8; (LISTED_EACH * 100) as usize]).unwrap();
+        std::fs::write(pipelines.join("blobs").join("1"), b"x").unwrap();
+        let CacheHealth::NeedsWork(left) = cache_health(&larp, &c, home.path()) else { panic!("pipelines left to make") };
+        assert_eq!((left.used_total, left.used_missing, left.shaders_count), (100, 99, 1));
+        let mark = Mark::now(&larp, c.maker, LISTED_EACH * 100, 1);
+        std::fs::write(pipelines.join(PRELOAD_MARK), mark.text()).unwrap();
+        let CacheHealth::Warm(all) = cache_health(&larp, &c, home.path()) else { panic!("all made") };
+        assert_eq!((all.used_total, all.used_missing), (100, 0));
+    }
+
+    /// Larp's fix for blocky sun shadows goes to its settings file on an
+    /// NVIDIA RTX card, and only there (2026-12-08).
+    #[test]
+    fn an_nvidia_card_gets_larps_sun_shadow_fix() {
+        let dir = std::env::temp_dir();
+        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders") };
+        for (maker, fixed) in [(Maker::NvidiaRtx, true), (Maker::Other, false), (Maker::Amd, false)] {
+            let mut c = Choices { maker, ..Choices::default() };
+            c.extra.clear();
+            let (_, _, menu) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
+            for (key, value) in SUN_SHADOW_FIX {
+                let found = menu.iter().find(|m| m.key == key);
+                assert_eq!(found.map(|m| m.value.as_str()), fixed.then_some(value), "{maker:?} {key}");
+                assert!(found.is_none_or(|m| matches!(m.file, MenuFile::Settings)), "{key}: larp's settings file");
+            }
+        }
+        // Ray-traced sun and local shadows at the console's low on an NVIDIA
+        // RTX card at any level (2026-12-08); as the level has them elsewhere.
+        assert_eq!(rt_settings(3)[0], ("rt_directional_shadows", "high"));
+        for (maker, sun) in [(Maker::NvidiaRtx, "low"), (Maker::Other, "high")] {
+            let mut c = Choices { maker, ray_tracing: true, rt_level: 3, ..Choices::default() };
+            c.extra.clear();
+            let (_, _, menu) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
+            let value = |k: &str| menu.iter().find(|m| m.key == k).map(|m| m.value.clone());
+            assert_eq!(value("rt_directional_shadows").as_deref(), Some(sun), "{maker:?}");
+            assert_eq!(value("rt_local_shadows").as_deref(), Some(sun), "{maker:?}");
+            assert_eq!(value("rt_dynamic_shadows").as_deref(), Some("on"), "{maker:?}: the level's own");
+        }
     }
 
     /// Play now's memory check: room for the pipelines at [`FRESH_COMMIT`]

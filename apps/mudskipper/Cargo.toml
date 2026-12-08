@@ -18,6 +18,9 @@ mudskipper-shader = { workspace = true, features = ["host"] }
 mudskipper-game.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
+# Unpacks the files this program carries (`src/launcher/larp/pack.rs`,
+# 2026-12-08: packed small so the exe is about a third of its 214 MB).
+lzma-rust2.workspace = true
 memchr.workspace = true
 clap.workspace = true
 walkdir.workspace = true
@@ -52,6 +55,12 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+# `build.rs` compresses the packs (LZMA2) and keeps them by their hash in
+# `target/pack-cache`, so an unchanged pack is not compressed again (2026-12-08).
+blake3.workspace = true
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 
 [dev-dependencies]
 tempfile.workspace = true

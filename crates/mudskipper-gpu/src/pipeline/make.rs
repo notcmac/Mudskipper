@@ -63,6 +63,10 @@ pub(crate) struct Pending {
     used: AtomicBool,
     /// A pass over the screen ([`GraphicsState::screen_pass`]).
     screen: bool,
+    /// A wait without a budget for it reached `MUD_PIPELINE_WAIT_MOST_S`
+    /// ([`wait_for`]): its later draws wait within the frame's budget only
+    /// (2026-12-07, Round 5 R5-1.5).
+    gave_up: AtomicBool,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -88,6 +92,7 @@ impl Pending {
             made: OnceLock::new(),
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
+            gave_up: AtomicBool::new(false),
         }
     }
 
@@ -456,8 +461,19 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         super::library::note_used(&p.key);
     }
     if p.made.get().is_none() {
+        // 2026-12-07 (Round 5, R5-1.5): a pipeline the driver's compiler
+        // crashed or hung on before is left out here at once, not queued
+        // behind the others and waited for (`MUD_PIPELINE_CRASHED_NO_WAIT`).
+        if crashed_no_wait(crashed_no_wait_asked(), is_bad_key(&p.key)) {
+            // The make's first test is that list: nothing is compiled.
+            p.make();
+            NOT_WAITED.fetch_add(1, Ordering::Relaxed);
+            return p.made.get()?.as_ref();
+        }
         start(p, REQUESTED);
-        if no_drop() {
+        // One whose wait without a budget gave up (`MUD_PIPELINE_WAIT_MOST_S`)
+        // waits within the frame's budget from then on (R5-1.5).
+        if no_drop() && !p.gave_up.load(Ordering::Relaxed) {
             wait_for(p, crate::frame::current());
         } else {
             wait(p, crate::frame::current());
@@ -465,6 +481,52 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     p.made.get()?.as_ref()
 }
+
+/// `MUD_PIPELINE_CRASHED_NO_WAIT=1` (off unless set; Round 5 R5-1.5,
+/// 2026-12-07): a pipeline on the list of those the driver's compiler crashed
+/// or hung on (`warm-bad.txt`) is left out at its first use, on the title's
+/// thread: never queued, never waited for, counted ([`NOT_WAITED`]). Without
+/// it such a pipeline is queued like any other and left out only when a worker
+/// reaches it; under `MUD_PIPELINE_NO_DROP` the draw waits that long (on an
+/// RX 7900 XTX, 7 Dec: compute `39f0e9aeb156a61c` 60 s behind 2,497 being
+/// made, two hang dumps). larp's twin is its `make` (`larp-gpu`
+/// `pipeline/make.rs`), which tests the list first and is run on the title's
+/// thread when no worker has the pipeline.
+fn crashed_no_wait_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MUD_PIPELINE_CRASHED_NO_WAIT").is_ok_and(|v| matches!(v.trim(), "1" | "on")))
+}
+
+/// Whether a pipeline is left out at once: the switch is on (`asked`) and it is
+/// on the list (`listed`).
+fn crashed_no_wait(asked: bool, listed: bool) -> bool {
+    asked && listed
+}
+
+/// Pipelines left out at their first use by [`crashed_no_wait`].
+static NOT_WAITED: AtomicU64 = AtomicU64::new(0);
+
+/// `MUD_PIPELINE_WAIT_MOST_S=<s>` (unset: no bound, as before; Round 5
+/// R5-1.5, 2026-12-07): a wait without a budget (`MUD_PIPELINE_NO_DROP`) ends
+/// after `s` seconds; that draw or dispatch goes without the pipeline, and
+/// later ones wait within the frame's budget only, until it is made. A
+/// compile the driver hangs in never ends, and without a bound the frame
+/// waited for it until the hang dump (no frame begun for 20 s) and the player
+/// closed the game: 19:39 run of 7 Dec. Below 20 for no hang dump; 0 or not a
+/// number: unbounded. The twin is larp's `LARP_PIPELINE_WAIT_MOST_S`.
+fn wait_most() -> Option<Duration> {
+    static MOST: OnceLock<Option<Duration>> = OnceLock::new();
+    *MOST.get_or_init(|| parse_wait_most(std::env::var("MUD_PIPELINE_WAIT_MOST_S").ok().as_deref()))
+}
+
+/// The bound of [`wait_most`] from the switch's text.
+fn parse_wait_most(said: Option<&str>) -> Option<Duration> {
+    let s: u64 = said?.trim().parse().ok()?;
+    (s > 0).then(|| Duration::from_secs(s))
+}
+
+/// Waits without a budget that reached [`wait_most`].
+static GAVE_UP: AtomicU64 = AtomicU64::new(0);
 
 /// Makes `p` on this thread if it is not made yet (waiting for a worker
 /// that is making it); whether it has a host pipeline.
@@ -938,12 +1000,17 @@ fn drained() {
         );
         tracing::info!("{}", super::library::paths_line());
         if feeds() || make_here() {
+            // With the two counts of Round 5's R5-1.5 (2026-12-07): waits
+            // that reached their bound, pipelines left out without a wait.
             let line = format!(
-                "PIPELINES all made: made by rush workers {}, waits without a budget {} (longest {} ms), \
+                "PIPELINES all made: made by rush workers {}, waits without a budget {} (longest {} ms, \
+                 {} stopped at MUD_PIPELINE_WAIT_MOST_S), crashed-list pipelines left out without a wait {}, \
                  watchdog fed {} times",
                 MADE_RUSHED.load(Ordering::Relaxed),
                 WAITS_FOR.load(Ordering::Relaxed),
                 LONGEST_WAIT_MS.load(Ordering::Relaxed),
+                GAVE_UP.load(Ordering::Relaxed),
+                NOT_WAITED.load(Ordering::Relaxed),
                 FEEDS.load(Ordering::Relaxed),
             );
             tracing::info!("{line}");
@@ -1104,8 +1171,22 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     let (lock, done) = &DONE;
     let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut said = Duration::from_secs(60);
+    // The bound (`MUD_PIPELINE_WAIT_MOST_S`, R5-1.5, 2026-12-07).
+    let most = wait_most();
     while p.made.get().is_none() {
-        held = done.wait_timeout(held, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
+        let tick = most.map_or(Duration::from_secs(1), |m| m.saturating_sub(started.elapsed()).min(Duration::from_secs(1)));
+        held = done.wait_timeout(held, tick).unwrap_or_else(|e| e.into_inner()).0;
+        if p.made.get().is_none() && most.is_some_and(|m| started.elapsed() >= m) {
+            p.gave_up.store(true, Ordering::Relaxed);
+            GAVE_UP.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(
+                s = started.elapsed().as_secs(),
+                being_made = waiting(),
+                shaders = ?p.shaders,
+                "pipeline: a draw or dispatch stopped waiting for it (MUD_PIPELINE_WAIT_MOST_S): it goes without it, and later ones wait within the frame's budget until it is made"
+            );
+            break;
+        }
         if started.elapsed() >= said {
             said *= 2;
             tracing::warn!(
@@ -1128,6 +1209,31 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 2026-12-07 (Round 5, R5-1.5): the bound of a wait without a budget,
+    // from the switch's text; none unless a whole number of seconds above 0.
+    #[test]
+    fn a_wait_without_a_budget_is_bounded_only_when_asked() {
+        assert_eq!(parse_wait_most(None), None, "unbounded without the switch, as before");
+        assert_eq!(parse_wait_most(Some("15")), Some(Duration::from_secs(15)));
+        assert_eq!(parse_wait_most(Some(" 8 ")), Some(Duration::from_secs(8)));
+        assert_eq!(parse_wait_most(Some("0")), None);
+        assert_eq!(parse_wait_most(Some("soon")), None);
+        assert_eq!(parse_wait_most(Some("-3")), None);
+    }
+
+    // 2026-12-07 (R5-1.5): a listed pipeline is left out at once only with the
+    // switch on; one not on the list is queued and waited for as before.
+    #[test]
+    fn a_crashed_pipeline_is_left_out_at_once_only_when_asked() {
+        assert!(crashed_no_wait(true, true));
+        assert!(!crashed_no_wait(false, true), "off by default (master plan rule 1)");
+        assert!(!crashed_no_wait(true, false));
+        // Left out by the make itself, without a compile: the bad list is
+        // the make's first test (`a_pipeline_on_the_bad_list_is_not_compiled`).
+        let p = Pending::new(Vec::new(), None);
+        assert!(!p.gave_up.load(Ordering::Relaxed), "a new pipeline has not given up a wait");
+    }
 
     #[test]
     fn worker_count_follows_the_processors_and_the_switch() {

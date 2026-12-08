@@ -26,7 +26,6 @@ fn keys(what: What) -> (&'static str, &'static str) {
         What::FramegenTimes => ("launcher.framegen_times.label", "launcher.framegen_times.help"),
         What::FramegenTarget => ("launcher.framegen_target.label", "launcher.framegen_target.help"),
         What::Sharpen => ("launcher.sharpen.label", "launcher.sharpen.help"),
-        What::Hdr => ("launcher.hdr.label", "launcher.hdr.help"),
         What::Output => ("launcher.output.label", "launcher.output.help"),
         What::Cap => ("launcher.cap.label", "launcher.cap.help"),
         What::Console => ("launcher.console.label", "launcher.console.help"),

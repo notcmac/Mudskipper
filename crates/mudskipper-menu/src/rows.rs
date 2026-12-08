@@ -84,11 +84,13 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
         Tab::Display,
         &[
             ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval"]),
-            ("look.section.image", &["gamma", "exposure", "hdr", "+hdr_paper_white"]),
+            // (HDR and its paper white removed: Round 5 R5-5, 2026-12-07.)
+            ("look.section.image", &["gamma", "exposure"]),
             ("look.section.language", &["language"]),
             ("look.section.output", &["+stretch"]),
             // larp's Cheats tab and variable-name rows (2026-12-07, plan UI-7).
-            ("look.section.menu", &["*style", "*see", "*text", "*restart", "+cheats", "+show_vars"]),
+            // Upstream larp's settings export and import (the R5-3 merge, 2026-12-07).
+            ("look.section.menu", &["*style", "*see", "*text", "*export", "*import", "*restart", "+cheats", "+show_vars"]),
         ],
     ),
     (
@@ -96,10 +98,22 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
         &[
             ("look.section.mouse", &["+sensitivity", "+invert_y", "+wheel_invert"]),
             ("look.section.camera", &["first_person", "+vehicle_auto_center"]),
-            ("look.section.pad", &["+prompts", "+ds_triggers"]),
+            // Upstream larp's keyboard driving, controls choice and DualSense
+            // rows (trigger strength, light bar, haptics; the R5-3 merge,
+            // 2026-12-07). A row the engine does not have is passed over.
+            ("look.section.vehicle", &["*keyboard_driving"]),
+            ("look.section.pad", &["+controls", "+prompts", "+ds_triggers", "+ds_trigger_strength", "+ds_lightbar", "+ds_haptics", "+haptics_gain"]),
         ],
     ),
-    (Tab::Hud, &[("look.section.indicators", &["+perf_overlay", "+fps_counter", "+advisor"])]),
+    (
+        Tab::Hud,
+        &[
+            ("look.section.indicators", &["+perf_overlay", "+fps_counter", "+advisor"]),
+            // Upstream larp's panel rows (the R5-3 merge, 2026-12-07).
+            ("look.section.panels", &["+panel_shown", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"]),
+            ("look.section.panel_small", &["+panel_small_detail"]),
+        ],
+    ),
     // Mudskipper's rows on larp as start rows (2026-12-07, plan UI-7): the
     // pipeline wait and F2's pictures.
     (Tab::Engine, &[("look.section.perf_pipelines", &["+pipeline_wait"])]),
@@ -116,7 +130,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
     (
         Tab::Frames,
         &[
-            ("look.section.generation", &["frame_generation", "frame_generator"]),
+            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend"]),
             ("look.section.compat", &["+mfg_unlocker"]),
             ("look.section.latency", &["reflex"]),
             ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
@@ -141,6 +155,8 @@ pub fn untested_tab(key: &str) -> Tab {
         || key.contains("mip")
         || key.contains("cull")
         || key.contains("decoration")
+        // (Upstream larp's object detail row, the R5-3 merge, 2026-12-07.)
+        || key == "object_detail_distance"
     {
         Tab::Textures
     } else {

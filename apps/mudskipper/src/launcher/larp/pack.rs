@@ -23,7 +23,15 @@ use anyhow::{Context, Result, bail};
 static PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/larp-pack.bin"));
 /// NVIDIA's DLSS files, in the same format (`build.rs`'s `dlss_pack`).
 static DLSS_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dlss-pack.bin"));
+/// AMD's FidelityFX files, in the same format (`build.rs`'s `fsr_pack`,
+/// 2026-12-08; they were four `include_bytes!` in `launcher.rs`).
+static FSR_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fsr-pack.bin"));
 const MAGIC: &[u8; 8] = b"LARPPACK";
+/// A compressed pack (`build.rs`'s `write_pack`, 2026-12-08): `MUDPACKZ`,
+/// the plain pack's length (u64), the LZMA2 dictionary size (u32), then the
+/// plain pack in LZMA2. Packs with files are built this way, which took the
+/// exe from 214 MB to about a third of that.
+const PACKED: &[u8; 8] = b"MUDPACKZ";
 /// Written last in an unpacked folder: its files are all there.
 const DONE: &str = "unpacked.txt";
 
@@ -44,6 +52,37 @@ pub(in crate::launcher) fn unpacked(home: &Path) -> Result<Option<PathBuf>> {
 pub(in crate::launcher) fn dlss_unpacked(home: &Path) -> Result<Option<PathBuf>> {
     static NAME: OnceLock<String> = OnceLock::new();
     unpack(DLSS_PACK, name_of(DLSS_PACK, &NAME), &home.join("dlss-files"))
+}
+
+/// The folder of AMD's FidelityFX files unpacked from this program into
+/// `home\fidelityfx-files` (2026-12-08; written to `home\fidelityfx-2.4.0`
+/// on every start before, and compared byte by byte).
+pub(in crate::launcher) fn fsr_unpacked(home: &Path) -> Result<Option<PathBuf>> {
+    static NAME: OnceLock<String> = OnceLock::new();
+    unpack(FSR_PACK, name_of(FSR_PACK, &NAME), &home.join("fidelityfx-files"))
+}
+
+/// The plain pack of `pack`: itself, or unpacked where it is compressed
+/// (2026-12-08).
+fn plain(pack: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
+    use std::io::Read as _;
+    let Some(mut at) = pack.strip_prefix(PACKED.as_slice()) else {
+        return Ok(std::borrow::Cow::Borrowed(pack));
+    };
+    let len = u64::from_le_bytes(take(&mut at, 8)?.try_into()?);
+    let dict = u32::from_le_bytes(take(&mut at, 4)?.try_into()?);
+    // This program's own packs are a few hundred MB at most.
+    if len > 1 << 31 {
+        bail!("mudskipper.exe's packed files say {len} bytes");
+    }
+    let mut out = Vec::with_capacity(usize::try_from(len)?);
+    lzma_rust2::Lzma2Reader::new(at, dict, None)
+        .read_to_end(&mut out)
+        .context("unpacking mudskipper.exe's packed files")?;
+    if out.len() as u64 != len {
+        bail!("mudskipper.exe's packed files are cut short ({} of {len} bytes)", out.len());
+    }
+    Ok(std::borrow::Cow::Owned(out))
 }
 
 fn take<'a>(at: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
@@ -77,13 +116,20 @@ fn entries(pack: &[u8]) -> Result<Vec<(Vec<&str>, &[u8])>> {
 /// Unpacks `pack` into `root\name` (through a folder of its own, renamed
 /// when complete) unless it is there already; that folder.
 fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
-    let files = entries(pack)?;
-    if files.is_empty() {
+    // A plain pack is read first (an empty one is no folder, a bad one an
+    // error); a compressed one always has files (`build.rs`), and is only
+    // unpacked when its folder is not there yet (2026-12-08).
+    if !pack.starts_with(PACKED) && entries(pack)?.is_empty() {
         return Ok(None);
     }
     let dir = root.join(name);
     if dir.join(DONE).is_file() {
         return Ok(Some(dir));
+    }
+    let plain = plain(pack)?;
+    let files = entries(&plain)?;
+    if files.is_empty() {
+        return Ok(None);
     }
     let part = root.join(format!("{name}.part-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&part);
@@ -152,7 +198,9 @@ mod tests {
 
     #[test]
     fn this_launchers_dlss_pack_reads() {
-        let files = entries(DLSS_PACK).unwrap();
+        // Unpacked first where compressed (2026-12-08).
+        let plain = plain(DLSS_PACK).unwrap();
+        let files = entries(&plain).unwrap();
         if !files.is_empty() {
             let names: Vec<String> = files.iter().map(|(p, _)| p.join("/")).collect();
             assert!(names.iter().any(|n| n.eq_ignore_ascii_case("nvngx_dlss.dll")), "the DLSS model in the pack");
@@ -168,9 +216,44 @@ mod tests {
         assert!(unpack(b"nonsense", "x", home.path()).is_err());
     }
 
+    /// AMD's files are always in this program, compressed, and unpack whole
+    /// into their own folder (2026-12-08).
+    #[test]
+    fn this_launchers_fsr_pack_reads_and_unpacks() {
+        assert!(FSR_PACK.starts_with(PACKED), "AMD's files are compressed");
+        let plain = plain(FSR_PACK).unwrap();
+        let files = entries(&plain).unwrap();
+        let names: Vec<String> = files.iter().map(|(p, _)| p.join("/")).collect();
+        for needed in ["LICENSE.txt", "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll"] {
+            assert!(names.iter().any(|n| n == needed), "{needed} in the pack");
+        }
+        let upscaler = files.iter().find(|(p, _)| p.join("/") == "amd_fidelityfx_upscaler_dx12.dll").unwrap().1;
+        let home = tempfile::tempdir().unwrap();
+        let dir = fsr_unpacked(home.path()).unwrap().unwrap();
+        assert_eq!(std::fs::read(dir.join("amd_fidelityfx_upscaler_dx12.dll")).unwrap(), upscaler);
+        assert!(dir.join(DONE).is_file());
+    }
+
+    /// A compressed pack cut short or holding nothing is an error, not a
+    /// half-written folder (2026-12-08).
+    #[test]
+    fn a_bad_compressed_pack_is_an_error() {
+        let home = tempfile::tempdir().unwrap();
+        let mut short = PACKED.to_vec();
+        short.extend_from_slice(&[1, 2, 3]);
+        assert!(unpack(&short, "x", home.path()).is_err());
+        let mut empty = PACKED.to_vec();
+        empty.extend_from_slice(&10u64.to_le_bytes());
+        empty.extend_from_slice(&(1u32 << 20).to_le_bytes());
+        assert!(unpack(&empty, "y", home.path()).is_err());
+        assert!(!home.path().join("x").join(DONE).exists() && !home.path().join("y").join(DONE).exists());
+    }
+
     #[test]
     fn this_launchers_pack_reads() {
-        let files = entries(PACK).unwrap();
+        // Unpacked first where compressed (2026-12-08).
+        let plain = plain(PACK).unwrap();
+        let files = entries(&plain).unwrap();
         if !files.is_empty() {
             let names: Vec<String> = files.iter().map(|(p, _)| p.join("/")).collect();
             for needed in ["larp.exe", "D3D12/D3D12Core.dll"] {

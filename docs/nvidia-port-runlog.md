@@ -522,7 +522,7 @@ the bus (A2: 45-75 ms a frame).
 
 ## Round 2, Stage E: Darner's speed on this card (2026-12-05, from 19:40)
 
-The Darner-derived engine's reference run at the same save (17:4x, `cmac-play-…-2628.log`,
+The Darner-derived engine's reference run at the same save (17:4x, the play log `…-2628.log`,
 its switches in that log's first line) rendered about 31 fps with 18 ms preparing, 1.2 ms
 waiting for the card and 8 ms copying back; Mudskipper at S0 rendered 11-12 with 33-41 ms
 preparing, 20-30 ms on the card and 28-30 ms copying back. Of Darner's 113 switches, 54 have

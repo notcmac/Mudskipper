@@ -82,6 +82,13 @@ impl Rec {
         Ok(Self { list, list7, work: AtomicBool::new(false), left: AtomicBool::new(false) })
     }
 
+    /// A list from both its interfaces, for upstream's test list with no
+    /// device (`crate::host` tests, the R5-3 merge, 2026-12-07).
+    #[cfg(test)]
+    pub(crate) fn from_parts(list: ID3D12GraphicsCommandList, list7: ID3D12GraphicsCommandList7) -> Self {
+        Self { list, list7, work: AtomicBool::new(false), left: AtomicBool::new(false) }
+    }
+
     /// The list for state no work goes with ([`Rec`]'s module): not counted
     /// as work.
     pub(crate) fn quiet(&self) -> &ID3D12GraphicsCommandList {

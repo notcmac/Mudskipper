@@ -157,6 +157,9 @@ fn said(result: u32) -> String {
 /// Loads the library and enables crash dumps, if the switch is set; says
 /// why not. Before the host device is made: the library takes no device
 /// made earlier.
+// `export!` gives each export the type of the place it goes to, so its
+// transmute cannot name one target (2026-12-07, for the code checker).
+#[allow(clippy::missing_transmute_annotations)]
 pub(crate) fn enable() {
     let Some(folder) = folder() else { return };
     if let Err(error) = std::fs::create_dir_all(folder) {

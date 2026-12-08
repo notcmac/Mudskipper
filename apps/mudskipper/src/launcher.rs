@@ -286,6 +286,14 @@ fn probe_cache(window: HWND, c: Choices) {
 
 fn probe_cache_sync(c: &Choices) -> Result<CacheHealth> {
     let here = here();
+    // NVIDIA's engine (larp): its own cache, not Mudskipper's, which it never
+    // reads (2026-12-08, the user's "cache is cold" with larp's full;
+    // `larp::cache_health`).
+    if larp::chosen(c)
+        && let Ok(engine) = larp::find(&here)
+    {
+        return Ok(larp::cache_health(&engine, c, &home()?));
+    }
     let dir = Path::new(&c.exe).parent().filter(|p| p.is_dir()).unwrap_or(&here);
     let home = home()?;
     let env = job_env(Job::Warm, c, dir, &home, &here, 0)?;
@@ -399,45 +407,27 @@ fn write_kept(home: &Path, name: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// AMD's DLLs (MIT licence, as in `bin/fidelityfx-2.4.0`), so that the
-/// executable alone is enough.
-const FIDELITYFX: [(&str, &[u8]); 4] = [
-    ("LICENSE.txt", include_bytes!("../../../bin/fidelityfx-2.4.0/LICENSE.txt")),
-    (
-        "amd_fidelityfx_loader_dx12.dll",
-        include_bytes!("../../../bin/fidelityfx-2.4.0/amd_fidelityfx_loader_dx12.dll"),
-    ),
-    (
-        "amd_fidelityfx_upscaler_dx12.dll",
-        include_bytes!("../../../bin/fidelityfx-2.4.0/amd_fidelityfx_upscaler_dx12.dll"),
-    ),
-    (
-        "amd_fidelityfx_framegeneration_dx12.dll",
-        include_bytes!("../../../bin/fidelityfx-2.4.0/amd_fidelityfx_framegeneration_dx12.dll"),
-    ),
-];
-
 /// The folder of AMD's DLLs: one named in the environment, a `fidelityfx`
-/// folder next to us, or our own copies, written out where they are not yet.
+/// folder next to us, or our own copies (MIT licence, as in
+/// `bin/fidelityfx-2.4.0`), so that the executable alone is enough.
+///
+/// Our copies ride in a compressed pack since 2026-12-08 (`build.rs`'s
+/// `fsr_pack`; the user asked for a much smaller exe), unpacked once into
+/// `home\fidelityfx-files\<hash>` like larp's and DLSS's. They were four
+/// uncompressed `include_bytes!` (83 MB) written to `home\fidelityfx-2.4.0`
+/// and compared byte by byte on every start; that old folder is cleared.
 fn fidelityfx(home: &Path) -> Result<PathBuf> {
+    const UPSCALER: &str = "amd_fidelityfx_upscaler_dx12.dll";
     if let Some(named) = std::env::var_os("MUD_FIDELITYFX_DIR").filter(|v| !v.is_empty()) {
         return Ok(named.into());
     }
     let beside = here().join("fidelityfx");
-    if beside.join(FIDELITYFX[2].0).is_file() {
+    if beside.join(UPSCALER).is_file() {
         return Ok(beside);
     }
-    let own = home.join("fidelityfx-2.4.0");
-    std::fs::create_dir_all(&own)?;
-    for (name, bytes) in FIDELITYFX {
-        let path = own.join(name);
-        if std::fs::read(&path).is_ok_and(|there| there == bytes) {
-            continue;
-        }
-        let fresh = own.join(format!("{name}.new"));
-        std::fs::write(&fresh, bytes).with_context(|| format!("writing {}", fresh.display()))?;
-        std::fs::rename(&fresh, &path).with_context(|| format!("writing {}", path.display()))?;
-    }
+    let own = larp::pack::fsr_unpacked(home)?.context("this launcher was built without AMD's FidelityFX files")?;
+    // An older launcher's copies; left where a running game still holds them.
+    let _ = std::fs::remove_dir_all(home.join("fidelityfx-2.4.0"));
     Ok(own)
 }
 
@@ -647,6 +637,12 @@ fn play_command(c: &Choices, game: &Path, env: &BTreeMap<String, (String, String
     if c.series_s {
         cmd.args(["--console", "series-s"]);
     }
+    // Straight to loading only with `MUD_SKIP_INTRO=1`, as for larp
+    // (2026-12-07, the user: the start screen and intro video as intended;
+    // `choices::skip_intro`). Without it, as before: no title arguments.
+    if choices::skip_intro(c) {
+        cmd.args(["--", "-skipToIIS"]);
+    }
     cmd.env_clear();
     for (k, v) in env.values() {
         cmd.env(k, v);
@@ -822,7 +818,14 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
             } else {
                 window::progress(target as HWND, None);
             }
-            window::status(target as HWND, &mudskipper_core::i18n::format("launcher.status.running", &[&job.title()]));
+            let mut said = mudskipper_core::i18n::format("launcher.status.running", &[&job.title()]);
+            // The game waits at its start screen for a press (2026-12-07: no
+            // longer skipped, `choices::skip_intro`); said, so that it is not
+            // taken for a hang as on a friend's PC on 6 Dec.
+            if job == Job::Play && !choices::skip_intro(&c) {
+                said = format!("{said} {}", mudskipper_core::i18n::format("launcher.status.press_start", &[]));
+            }
+            window::status(target as HWND, &said);
             match one(job, prep_idx, prep_steps, &c, target as HWND) {
                 Ok(0) => {}
                 // Ended by PLAY NOW (2026-12-06): on to the game.
@@ -875,6 +878,12 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
     if larp::chosen(c) {
         match larp::find(&here) {
             Ok(engine) if job == Job::Play => return larp::play(&engine, c, game, &home, &log_path, window),
+            // Warm Used and Warm All make larp's own pipelines ahead (its
+            // preload passes, without the game) since 2026-12-08: they were
+            // passed over, and the user's buttons "did nothing". Translate
+            // stays passed over: larp translates as the game asks (the
+            // window says so, `window::larp_translates`).
+            Ok(engine) if matches!(job, Job::Warm | Job::WarmAll) => return larp::warm(&engine, c, game, &home, &log_path, window),
             Ok(_) => return Ok(0),
             Err(why) => larp::not_found(&why),
         }

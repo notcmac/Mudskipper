@@ -36,7 +36,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use mudskipper_core::i18n::{format as tf, text as t};
 
 use super::choices::{
-    CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, OUTPUTS, PROFILES, RT_LEVELS, SHARPEN, extra, fsr_label, screen, share_rate_ms, shown,
+    CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, OUTPUTS, PROFILES, RT_LEVELS, SHARPEN, extra, fsr_label, profiles_for, screen, share_rate_ms, shown,
 };
 use super::{
     BUSY, CANCELLED_CODE, CacheHealth, Job, PLAY_NOW, PLAY_NOW_FITS, Progress, TITLE, cancel, compile, compile_question,
@@ -220,7 +220,7 @@ enum What {
     FramegenTimes,
     FramegenTarget,
     Sharpen,
-    Hdr,
+    // (HDR's row removed: Round 5 R5-5, 2026-12-07; both engines show SDR.)
     Output,
     Cap,
     Console,
@@ -299,8 +299,9 @@ const fn button(what: What, scope: Scope, label: &'static str, at: [i32; 4], hel
     Widget { what, scope, kind: Kind::Button, label, help, at }
 }
 
-// 41 since SEND A BUG REPORT (S3.7, 2026-12-06); 42 with FIT MY CARD (UI-11, 2026-12-07).
-const WIDGETS: [Widget; 42] = [
+// 41 since SEND A BUG REPORT (S3.7, 2026-12-06); 42 with FIT MY CARD (UI-11, 2026-12-07);
+// 41 again without the HDR row (Round 5 R5-5, 2026-12-07).
+const WIDGETS: [Widget; 41] = [
     // --- Global top bar ---
     Widget { what: What::TabHome, scope: Scope::Global, kind: Kind::Tab, label: "HOME", help: "Launcher home screen.", at: [331, 12, 96, 28] },
     Widget { what: What::TabGraphics, scope: Scope::Global, kind: Kind::Tab, label: "GRAPHICS", help: "Upscaling, frame generation, frame cap, and display options.", at: [429, 12, 116, 28] },
@@ -331,7 +332,7 @@ const WIDGETS: [Widget; 42] = [
     // its `gfx_row` layout.
     gfx_row(What::RayTracing, Kind::Step, "Ray tracing", GFX_B + 4 * GFX_STEP, "The game's own ray-traced light and shadows. NVIDIA: Low (sun and local shadows at low, no distant-light or moving-object rays), Medium, or High (the console's own levels); Off is lightest and takes about 0.8 GB less of the card's memory, and a light estimate stands in for the traced light so rooms and shade stay lit. 8 GB cards: Off is recommended (Home shows what fits). AMD: Off or On."),
     gfx_row(What::MediumGraphics, Kind::Step, "Game graphics", GFX_B + 5 * GFX_STEP, "The game's own quality levels for shadows, hair, mirrors, tessellation, textures, decals, volumetrics and water. Low and Medium are lighter for the graphics card; Console is the Series X's own levels; High is above them (sharper shadows and textures, heavier). They start there; F1 → Game Settings can still change them while playing."),
-    gfx_row(What::Hdr, Kind::Switch, "HDR", GFX_B + 6 * GFX_STEP, "HDR10 on a display in HDR mode (Windows Settings, Display, Use HDR): brighter highlights and deeper colour. Off shows SDR. A display not in HDR mode always gets SDR. Shared with the in-game menu (F1), from the next start."),
+    // (The HDR row, here until 2026-12-07, removed by Round 5's R5-5.)
     // --- Performance tab ---
     row(What::Fast, Tab::Performance, Kind::Switch, "Fast renderer", PERF_A, "The renderer settings measured to save time. Recommended."),
     row(What::Stream, Tab::Performance, Kind::Switch, "Larger streaming limits", PERF_A + ROW_STEP, "The game's streaming limits raised from the console's. Recommended."),
@@ -499,7 +500,11 @@ fn first_inspectable(tab: Tab) -> Option<usize> {
 fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
     let fixed = |names: &[&'static str], at: usize| (names.iter().map(|n| shown(n).to_owned()).collect(), at);
     match what {
-        What::Fsr => ((0..PROFILES.len()).map(|at| fsr_label(at, c.output_in_effect())).collect(), c.fsr.min(PROFILES.len() - 1)),
+        // Ultra Quality where larp plays; DLSS's names where it upscales (2026-12-07, the user's word).
+        What::Fsr => {
+            let n = profiles_for(c.maker);
+            ((0..n).map(|at| fsr_label(at, c.output_in_effect(), c.uses_dlss())).collect(), c.fsr.min(n - 1))
+        }
         What::FsrVersion => match c.maker {
             Maker::Amd => fixed(&["FSR 4", "FSR 3.1"], usize::from(!c.fsr4)),
             Maker::NvidiaRtx => {
@@ -547,7 +552,7 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
 
 fn choose(what: What, at: usize, c: &mut Choices) {
     match what {
-        What::Fsr => c.fsr = at.min(PROFILES.len() - 1),
+        What::Fsr => c.fsr = at.min(profiles_for(c.maker) - 1),
         What::FsrVersion => match c.maker {
             Maker::Amd => c.fsr4 = at == 0,
             Maker::NvidiaRtx => c.dlss = at == 0,
@@ -581,7 +586,6 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
         What::Borderless => &mut c.borderless,
         // (Ray tracing is a stepper of levels here, not Mudskipper(1)'s
         // switch: merged 2026-12-06.)
-        What::Hdr => &mut c.hdr,
         What::Fast => &mut c.fast,
         What::Stream => &mut c.stream,
         What::Soft => &mut c.soft,
@@ -1412,7 +1416,6 @@ fn advanced(what: What, larp: bool) -> Option<&'static str> {
             What::RayTracing => Some("LARP_RT"),
             What::MediumGraphics => Some("LARP_GRAPHICS_PRESET"),
             What::Sharpen => Some("LARP_SHARPENING"),
-            What::Hdr => Some("LARP_HDR"),
             _ => None,
         };
     }
@@ -1427,7 +1430,6 @@ fn advanced(what: What, larp: bool) -> Option<&'static str> {
         What::RayTracing => Some("MUD_BVH_BUILDER"),
         What::MediumGraphics => Some("MUD_TITLE_QUALITY"),
         What::Sharpen => Some("MUD_SHARPEN"),
-        What::Hdr => Some("MUD_HDR"),
         What::SlowCores => Some("MUD_TITLE_SLOW_CORES"),
         What::Stream => Some("MUD_TITLE_STREAM_RING"),
         What::Soft => Some("MUD_SOFT_PAGES"),
@@ -2099,6 +2101,27 @@ pub(super) fn cache_updated(window: HWND, health: CacheHealth) {
     again(window);
 }
 
+/// Whether the game plays on larp's engine with the choices shown (every
+/// card but an AMD one, `larp::chosen`; 2026-12-08).
+fn larp_plays(window: HWND) -> bool {
+    super::larp::chosen(&chosen(window))
+}
+
+/// What Translate says on larp's engine (2026-12-08): it has nothing to do.
+fn larp_translates() -> &'static str {
+    "Nothing to translate on the NVIDIA engine: it translates the game's shaders itself as the game asks for them, \
+     and keeps them. Warm Used makes its pipelines ahead."
+}
+
+/// Larp's listed pipelines when the cache line has them all made (the
+/// probe's `larp::cache_health`), else `None` (2026-12-08).
+fn larp_all_made() -> Option<String> {
+    match with(|s| s.cache)? {
+        CacheHealth::Warm(c) if c.used_total > 0 => Some(fmt_num(c.used_total)),
+        _ => None,
+    }
+}
+
 fn refresh_cache(window: HWND) {
     with(|s| s.cache = CacheHealth::Checking);
     again(window);
@@ -2121,17 +2144,31 @@ const DECLINED: &str = "checks-declined.txt";
 /// same ones) or going back (Cancel: `None`).
 fn checked(window: HWND, c: Choices) -> Option<Choices> {
     let card = mudskipper_hle::maker::pc().card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
-    let (mut found, fixed) = doctor::before_play(&c, card);
+    let (mut found, mut fixed) = doctor::before_play(&c, card);
     // Other programs holding the card's memory (2026-12-06: Discord and its
     // Clips recorder on an RX 9070 XT, a black, broken picture in play).
     let users = mudskipper_hle::card_users().unwrap_or_default();
     found.extend(doctor::sharing(&c, card, &users));
+    // 4K on 16 GB of memory, with the RAM tier asked for (Round 5 R5-1.3,
+    // 2026-12-07).
+    if super::choices::ram_tier_asked(&c)
+        && let Some(ram) = mudskipper_hle::maker::pc().ram
+    {
+        found.extend(doctor::ram_output(&c, &mut fixed, ram));
+    }
     // The page file and the disk (S3.6, 2026-12-06), where asked for.
     if doctor::system_checks(&c) {
         found.extend(doctor::system_now());
     }
     if found.is_empty() {
         return Some(c);
+    }
+    // A drive with under 20 GB free: Play waits until it is fixed, whatever
+    // was answered before (Round 5 R5-1.3, 2026-12-07).
+    if doctor::blocking(&found) {
+        status(window, "Play waits: free space on the drive first.");
+        say(window, &format!("The game cannot start yet:\n\n{}\n\nPlay again once this is fixed.", doctor::message(&found)));
+        return None;
     }
     let keys = doctor::keys(&found);
     let declined = home().ok().and_then(|h| std::fs::read_to_string(h.join(DECLINED)).ok()).unwrap_or_default();
@@ -2203,19 +2240,25 @@ static PLAYING: AtomicBool = AtomicBool::new(false);
 /// the user's word: "keep launcher open when game opens"). It was hidden
 /// until the game ended and then shown again; now it closes with the game
 /// instead (`DONE`), and closing it meanwhile only hides it (`WM_CLOSE`).
-/// The same on both engines.
+/// The same on both engines. (Since 2026-12-08 it no longer closes with
+/// the game: it stays open and comes back to the front when the game ends.)
 pub(super) fn playing(window: HWND) {
     PLAYING.store(true, Ordering::Release);
-    status(window, "The game is running. Closing the game closes the launcher too.");
+    // (2026-12-08: the launcher no longer closes with the game; see
+    // `closes_with_the_game`.)
+    status(window, "The game is running. The launcher stays open after you close the game.");
 }
 
 /// Whether the launcher closes when a run of `job` ends with `code`, the
-/// game having been played (2026-12-07): when the game ended as it should,
-/// a player closing it (Alt+F4 or its window: exit code 0 on both engines),
-/// so the launcher does not come back. A game that failed keeps the
-/// launcher open with what went wrong and its fix.
-fn closes_with_the_game(was_playing: bool, play: bool, code: u32) -> bool {
-    was_playing && play && code == 0
+/// game having been played. Never since 2026-12-08, the user's word: "not
+/// close the launcher after you close game but keep the launcher open when
+/// the game is open". From 2026-12-07 it closed when the game ended as a
+/// player closing it ends it (Alt+F4 or its window: exit code 0); now the
+/// launcher stays open and comes to the front, saying the game ended, ready
+/// to play again. Closing the launcher itself while the game runs still
+/// closes it once the game has ended (`CLOSE_WHEN_DONE`). Both engines.
+fn closes_with_the_game(_was_playing: bool, _play: bool, _code: u32) -> bool {
+    false
 }
 
 pub(super) fn done(window: HWND, code: u32, job: Job) {
@@ -2437,7 +2480,30 @@ fn open_logs(window: HWND) {
 /// (`crate::ziplogs::bug_report`), then shown selected in File Explorer.
 /// Off the window's thread: the card's memory counters can take a moment.
 /// Nothing is sent anywhere; the player sends the zip.
+/// When the last bug report was begun, while one is made and for a minute
+/// after (Round 5 R5-1.7, 2026-12-07: the 7 Dec reports came as two to four
+/// identical zips made within a minute, one a click).
+static BUG_REPORT_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// How long after a bug report is begun another click makes no new one.
+const BUG_REPORT_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether a click at `now` makes a new bug report, the last begun at `last`.
+fn bug_report_due(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_none_or(|at| now.saturating_duration_since(at) >= BUG_REPORT_AGAIN_AFTER)
+}
+
 fn bug_report(window: HWND) {
+    {
+        let mut last = BUG_REPORT_AT.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        if !bug_report_due(*last, now) {
+            // The one made already is the report (R5-1.7, 2026-12-07).
+            status(window, "A bug report was made less than a minute ago; send that one.");
+            return;
+        }
+        *last = Some(now);
+    }
     status(window, "Making the bug report...");
     let target = window as usize;
     std::thread::spawn(move || {
@@ -2514,6 +2580,16 @@ fn act(window: HWND, what: What) {
             }
             return;
         }
+        // NVIDIA's engine (larp), 2026-12-08, the user: "when i click
+        // translate or any of those buttons it just does nothing". Translate
+        // has nothing to do there (larp translates as the game asks), which
+        // is now said; Warm makes larp's pipelines ahead (`larp::warm`), or
+        // says they are all made.
+        What::Shaders if larp_plays(window) => return status(window, larp_translates()),
+        What::Warm | What::WarmAll if larp_plays(window) && larp_all_made().is_some() => {
+            let all = larp_all_made().unwrap_or_default();
+            return status(window, &format!("All {all} of the game's pipelines are made on this PC: nothing to warm."));
+        }
         What::Shaders => vec![Job::Shaders],
         What::Warm => vec![Job::Warm],
         What::WarmAll => vec![Job::WarmAll],
@@ -2522,7 +2598,10 @@ fn act(window: HWND, what: What) {
             status(window, t("launcher.status.cancelling"));
             return;
         }
-        What::Play if with(|s| s.choices.prepare).unwrap_or(false) => vec![Job::Shaders, Job::Warm, Job::Play],
+        // (On larp, Play alone: its start makes the pipelines first, and the
+        // translate and warm steps before it were passed over anyway,
+        // 2026-12-08.)
+        What::Play if with(|s| s.choices.prepare).unwrap_or(false) && !larp_plays(window) => vec![Job::Shaders, Job::Warm, Job::Play],
         What::Play => vec![Job::Play],
         _ => return,
     };
@@ -3025,11 +3104,22 @@ pub(super) fn run() -> Result<()> {
 mod tests {
     use super::*;
 
-    /// The launcher closes with the game only when a played game ended as a
-    /// player closing it ends it (2026-12-07).
+    /// One bug report a minute, however often the button is clicked (Round 5
+    /// R5-1.7, 2026-12-07: two to four identical zips within a minute).
     #[test]
-    fn the_launcher_closes_when_the_played_game_is_closed() {
-        assert!(closes_with_the_game(true, true, 0), "Alt+F4: the launcher closes too");
+    fn a_bug_report_is_made_once_a_minute_at_most() {
+        let t = std::time::Instant::now();
+        assert!(bug_report_due(None, t));
+        assert!(!bug_report_due(Some(t), t));
+        assert!(!bug_report_due(Some(t), t + std::time::Duration::from_secs(59)));
+        assert!(bug_report_due(Some(t), t + BUG_REPORT_AGAIN_AFTER));
+    }
+
+    /// The launcher stays open when the game ends, however it ends
+    /// (2026-12-08, the user's word; it closed on Alt+F4 from 2026-12-07).
+    #[test]
+    fn the_launcher_stays_open_when_the_played_game_is_closed() {
+        assert!(!closes_with_the_game(true, true, 0), "Alt+F4: the launcher stays open");
         assert!(!closes_with_the_game(true, true, 0xC000_0005), "a crash: the launcher shows what went wrong");
         assert!(!closes_with_the_game(false, true, 0), "the game never started");
         assert!(!closes_with_the_game(true, false, 0), "a compile job, not the game");

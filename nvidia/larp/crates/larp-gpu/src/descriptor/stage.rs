@@ -272,7 +272,7 @@ impl Drop for Staged {
         }
         // A running submission may still read it.
         if let Some(resource) = self.resource.take() {
-            crate::host::retire(resource);
+            crate::host::retire_release(0, resource);
         }
     }
 }
@@ -460,7 +460,7 @@ impl Drop for Ended {
         drop(framed);
         // A running submission may still read them.
         for resource in resources {
-            crate::host::retire(resource);
+            crate::host::retire_release(0, resource);
         }
     }
 }
@@ -504,8 +504,22 @@ fn retire_all(ended: impl IntoIterator<Item = Ended>) {
         }
         ready
     };
-    drop(ready);
+    let_go(ready);
 }
+
+/// Lets go the ended views and sets no live list can find any more: a
+/// burst (a sweep's, #889: 65,537 waited at once) on the releasing thread,
+/// not on the thread that records or submits.
+fn let_go(ready: Vec<Ended>) {
+    if ready.len() >= REAPED_FROM {
+        crate::host::reap_now(0, ready);
+    } else {
+        drop(ready);
+    }
+}
+
+/// From this many at once the ended are released by the reaper ([`let_go`]).
+const REAPED_FROM: usize = 32;
 
 /// Ended views and sets waiting past which [`retire`] says so once.
 const WAITING_MOST: usize = 1 << 16;
@@ -550,7 +564,7 @@ impl Live {
             order.ready()
         };
         self.0 = 0;
-        drop(ready);
+        let_go(ready);
     }
 }
 
@@ -1709,6 +1723,9 @@ fn take_placed(i: u32, generation: u32, make: bool) -> Got {
 
 /// Makes `view`'s host view in a staging slot, as a kept view of record
 /// words `key`; what the list's entry is instead if it cannot.
+// `Got` is returned once per view made, not on a hot path; boxing it
+// would change every caller (2026-12-07, for the code checker).
+#[allow(clippy::result_large_err)]
 fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
     let Some(heap) = heap() else {
         count(N::Direct);
@@ -1962,6 +1979,9 @@ impl Mine {
     /// Makes `view`, a placed buffer view of per-frame memory `range`, in a
     /// slot of the thread's set: it and its place in the set; what the
     /// list's entry is instead if it cannot.
+    // `Got` is returned once per view made, not on a hot path; boxing it
+    // would change every caller (2026-12-07, for the code checker).
+    #[allow(clippy::result_large_err)]
     fn frame(&mut self, heap: &Heap, view: View, range: (u64, u64)) -> Result<(Arc<Framed>, u32), Got> {
         let Some(slot) = self.slot(heap) else {
             count(N::Direct);

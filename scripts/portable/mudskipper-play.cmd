@@ -1,7 +1,9 @@
 @echo off
 rem Starts the game through Mudskipper with the settings of scripts\play.ps1 -Fast -Stream.
 rem Put mudskipper.exe and the mudskipper-*.cmd files in the game's folder (next to
-rem the game's executable) and run this. A log is written to mudskipper-logs\.
+rem MicrosoftGame.config and the game's executable) and run this. A log is written to
+rem mudskipper-logs\. (2026-12-08: the executable is read from the package manifest,
+rem MicrosoftGame.config, no longer named here: the repo names no game file.)
 rem   mudskipper-play.cmd raytracing    also turns the title's ray tracing on (slower)
 rem   mudskipper-play.cmd fsr3          AMD's PC upscaler, FSR 3.1, in place of the title's own
 rem                                  (3840x2160 out; add balanced or performance for less in
@@ -29,8 +31,16 @@ if not exist "%~dp0mudskipper.exe" (
     pause
     exit /b 1
 )
-if not exist "%~dp0game.exe" (
-    echo the game's executable is not in this folder: put these files in the game's folder.
+rem The game's executable, as the package manifest names it (2026-12-08).
+set "GAME_EXE="
+if exist "%~dp0MicrosoftGame.config" for /f "usebackq delims=" %%e in (`powershell -NoProfile -Command "$n = ([xml](Get-Content -LiteralPath '%~dp0MicrosoftGame.config')).SelectSingleNode('//*[local-name()=''Executable'']'); if ($n) { $n.GetAttribute('Name') }"`) do set "GAME_EXE=%%e"
+if not defined GAME_EXE (
+    echo MicrosoftGame.config is not in this folder: put these files in the game's folder.
+    pause
+    exit /b 1
+)
+if not exist "%~dp0%GAME_EXE%" (
+    echo The game's executable, %GAME_EXE%, is not in this folder: put these files in the game's folder.
     pause
     exit /b 1
 )
@@ -84,7 +94,7 @@ if defined SOFT_PAGES set "MUD_LOG_FILE=%~dp0mudskipper-logs\play-%STAMP%-softpa
 echo Log: %MUD_LOG_FILE%
 
 pushd "%~dp0"
-"%~dp0mudskipper.exe" run "%~dp0game.exe" --execute
+"%~dp0mudskipper.exe" run "%~dp0%GAME_EXE%" --execute
 set "CODE=%ERRORLEVEL%"
 popd
 echo mudskipper.exe ended with code %CODE% (0 is normal).
