@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1175 rows: twin 119, counterpart 51, hardware-only 55, engine-specific 807, diagnostic 142, unclassified 0.
+1177 rows: twin 119, counterpart 51, hardware-only 55, engine-specific 809, diagnostic 142, unclassified 0.
 
 | Mudskipper | Larp | Class |
 |---|---|---|
@@ -51,6 +51,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_AMBIENT_SHADE_OUTDOORS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/ui.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_AMBIENT_SKY_MEMORY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/ui.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_AMBIENT_STEADY` | - | hardware-only: the lighting stand-in's fix for the AMD engine only (the user's word, 2026-12-07); larp, NVIDIA's engine, has no such stand-in: lights pulsing with movement |
+| `MUD_AMD_ENGINE` | - | engine-specific: chooses the new AMD engine (crates/mudskipper-amd, 2026-12-08 rebuild) in the game side's d3d12x module; Larp has no such engine choice |
 | `MUD_AMD_GEN_BY_ID` | - | hardware-only: an AMD card's generation by its PCI device id for Mudskipper's RX 6000 workarounds (larp-amd 9e3068f, |
 | - | `LARP_AMD_GLASS_PREPASS` | counterpart: MUD_AMD_GLASS_PREPASS_SKIP (the plan's H3; Mudskipper's compiler guard catches the crash without it; checked 2026-12-06) |
 | `MUD_AMD_GLASS_PREPASS_SKIP` | - | counterpart: LARP_AMD_GLASS_PREPASS (larp leaves the same program out on AMD by default, =1 makes it; here off unless set, the plan's H3 name; checked 2026-12-06) |
@@ -672,6 +673,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_PERF_OVERLAY` | counterpart: MUD_PANEL, the performance panel shown from the start (larp F9, Mudskipper F3; both menus have the start row since UI-7, 2026-12-07) |
 | `MUD_PICKED_MB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/picked.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PICKED_WRITES` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/overlay/record.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_PIPELINES_EARLY` | - | engine-specific: the new AMD engine (crates/mudskipper-amd) makes host pipelines ahead of first draw on two background threads, on by default (2026-12-08 rebuild); Larp makes its pipelines its own way |
 | `MUD_PIPELINE_BLOBS` | `LARP_PIPELINE_BLOBS` | twin |
 | - | `LARP_PIPELINE_BLOBS_MEMORY_MB` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_PIPELINE_BOOK` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/pipeline/known.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |

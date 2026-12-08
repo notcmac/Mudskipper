@@ -18,6 +18,8 @@ mudskipper-pe = { path = "crates/mudskipper-pe" }
 mudskipper-loader = { path = "crates/mudskipper-loader" }
 mudskipper-hle = { path = "crates/mudskipper-hle" }
 mudskipper-gpu = { path = "crates/mudskipper-gpu" }
+# The new AMD engine (2026-12-08 rebuild), chosen with MUD_AMD_ENGINE=new.
+mudskipper-amd = { path = "crates/mudskipper-amd" }
 # One menu and settings store for both engines (2026-12-07, plan UI-1 and UI-2).
 mudskipper-menu = { path = "crates/mudskipper-menu" }
 mudskipper-shader = { path = "crates/mudskipper-shader" }

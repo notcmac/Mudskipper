@@ -1,0 +1,13 @@
+//! Interface ids the title asks objects for, shared by several kinds.
+// The title's interface, carried over whole: its parts are used as the stages land.
+#![allow(dead_code)]
+
+use crate::object::{Iid, guid};
+
+/// `ID3D12Pageable`, `ID3D12DeviceChild`, `ID3D12Object`: every resource,
+/// heap and root signature answers for them.
+pub(crate) const PAGEABLE_IIDS: [Iid; 3] = [
+    guid(0x63ee58fb, 0x1268, 0x4835, [0x86, 0xda, 0xf0, 0x08, 0xce, 0x62, 0xf0, 0xd6]),
+    guid(0x905db94b, 0xa00c, 0x4140, [0x9d, 0xf5, 0x2b, 0x64, 0xca, 0x9e, 0xa3, 0x57]),
+    guid(0xc4fec28f, 0x7966, 0x4e95, [0x9f, 0x94, 0xf4, 0x31, 0xcb, 0x56, 0xc3, 0xb8]),
+];

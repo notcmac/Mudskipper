@@ -425,6 +425,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mudskipper-amd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "mudskipper-core",
+ "mudskipper-formats",
+ "mudskipper-pipeline",
+ "mudskipper-shader",
+ "tempfile",
+ "tracing",
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
 name = "mudskipper-core"
 version = "0.1.0"
 dependencies = [
@@ -476,6 +492,7 @@ name = "mudskipper-hle"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "mudskipper-amd",
  "mudskipper-core",
  "mudskipper-formats",
  "mudskipper-gpu",
