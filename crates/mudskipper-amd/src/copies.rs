@@ -37,6 +37,12 @@ pub(crate) struct Copy {
     /// Per page of the span: the asking at which the copy last took it
     /// (0: never).
     taken: Mutex<Vec<u64>>,
+    /// The present at which it was last looked up (windows).
+    used: AtomicU64,
+    /// Its side in the card's own memory, which shaders use (big buffers,
+    /// `MUD_CARD_BUFFERS`): the mapped copy above is then the CPU's side,
+    /// taken from title memory and copied up before the lists that read it.
+    card: Option<(ID3D12Resource, u64)>,
 }
 
 // SAFETY: the mapping is persistent and its writers take `taken`'s lock or
@@ -53,6 +59,99 @@ static WINDOWS: RwLock<BTreeMap<u64, Arc<Copy>>> = RwLock::new(BTreeMap::new());
 static BYTES_TAKEN: AtomicU64 = AtomicU64::new(0);
 static BYTES_BACK: AtomicU64 = AtomicU64::new(0);
 static UNREADABLE: AtomicU64 = AtomicU64::new(0);
+/// Bytes the card wrote that were not put back, the title having written
+/// them meanwhile.
+static KEPT_TITLE: AtomicU64 = AtomicU64::new(0);
+/// Bytes held on the card's own memory by card sides.
+static CARD_BYTES: AtomicU64 = AtomicU64::new(0);
+static CARD_UP: AtomicU64 = AtomicU64::new(0);
+static CARD_DOWN: AtomicU64 = AtomicU64::new(0);
+
+/// Card sides: bytes held, bytes copied up, bytes read back; bytes the
+/// title's own writes kept from a write-back.
+pub(crate) fn card_counts() -> [u64; 4] {
+    [CARD_BYTES.load(Relaxed), CARD_UP.load(Relaxed), CARD_DOWN.load(Relaxed), KEPT_TITLE.load(Relaxed)]
+}
+
+pub(crate) fn card_moved(up: u64, down: u64) {
+    CARD_UP.fetch_add(up, Relaxed);
+    CARD_DOWN.fetch_add(down, Relaxed);
+}
+
+/// Whether big buffers get a side in the card's own memory
+/// (`MUD_CARD_BUFFERS`, on; `=0` off). Shaders reading the PC's memory
+/// through the bus are slow: in the old engine a skinning list went from
+/// 50.5 to 4.5 ms on the card with it.
+fn card_buffers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_CARD_BUFFERS").is_none_or(|v| v != "0"))
+}
+
+/// The smallest buffer that gets a card side, and the most bytes card
+/// sides hold, for a card budget of `budget` bytes (the old engine's
+/// measured lines: from 64 KiB up to 8 GiB on 20 GB and more).
+fn card_limits(budget: u64) -> (u64, u64) {
+    const GIB: u64 = 1 << 30;
+    match budget {
+        b if b >= 20 * GIB => (64 << 10, 8 * GIB),
+        b if b >= 12 * GIB => (4 << 20, 2 * GIB),
+        _ => (16 << 20, 512 << 20),
+    }
+}
+
+/// Whether a buffer of `len` bytes gets a card side now (and its bytes are
+/// counted as held if so).
+fn wants_card(len: u64) -> bool {
+    if !card_buffers() {
+        return false;
+    }
+    let budget = crate::host::host().and_then(|h| h.video_memory()).map_or(0, |m| m[0]);
+    let (least, most) = card_limits(budget);
+    if len < least {
+        return false;
+    }
+    let size = len.next_multiple_of(1 << 16);
+    let held = CARD_BYTES.fetch_add(size, Relaxed);
+    if held + size > most {
+        CARD_BYTES.fetch_sub(size, Relaxed);
+        return false;
+    }
+    true
+}
+
+fn card_side(device: &ID3D12Device, size: u64) -> Option<(ID3D12Resource, u64)> {
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: size,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        ..Default::default()
+    };
+    let mut made: Option<ID3D12Resource> = None;
+    // SAFETY: plain creation on a live device.
+    if let Err(e) = unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made) } {
+        CARD_BYTES.fetch_sub(size, Relaxed);
+        tracing::warn!(error = %e, size, "no card side for a buffer: it is read from the PC's memory");
+        return None;
+    }
+    let r = made?;
+    // SAFETY: a plain query.
+    let gpu = unsafe { r.GetGPUVirtualAddress() };
+    Some((r, gpu))
+}
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        if self.card.is_some() {
+            CARD_BYTES.fetch_sub(self.len.next_multiple_of(1 << 16), Relaxed);
+        }
+    }
+}
 
 /// Bytes taken from title memory, written back to it, and bytes that could
 /// not be read (zeros in the copy), since the start.
@@ -61,7 +160,7 @@ pub(crate) fn counts() -> [u64; 3] {
 }
 
 impl Copy {
-    fn new(start: u64, len: u64) -> Result<Copy, String> {
+    fn new(start: u64, len: u64, card: bool) -> Result<Copy, String> {
         let host = crate::host::host().ok_or("no host device")?;
         let size = len.next_multiple_of(1 << 16);
         let heap = D3D12_HEAP_PROPERTIES {
@@ -97,12 +196,23 @@ impl Copy {
         // SAFETY: a live buffer.
         let gpu = unsafe { resource.GetGPUVirtualAddress() };
         let pages = (start + len).div_ceil(PAGE) - start / PAGE;
-        Ok(Copy { start, len, resource, gpu, mapped: mapped.cast(), taken: Mutex::new(vec![0; pages as usize]) })
+        let card = card.then(|| card_side(&host.device, size)).flatten();
+        Ok(Copy { start, len, resource, gpu, mapped: mapped.cast(), taken: Mutex::new(vec![0; pages as usize]), used: AtomicU64::new(crate::watch::frames::presents()), card })
     }
 
-    /// The card address of title address `at`.
+    /// The card address of title address `at` (its card side's, if any).
     pub(crate) fn gpu_at(&self, at: u64) -> u64 {
-        self.gpu + (at - self.start)
+        self.card.as_ref().map_or(self.gpu, |(_, g)| *g) + (at - self.start)
+    }
+
+    /// The buffer shaders use: the card side, else the mapped copy.
+    pub(crate) fn target(&self) -> &ID3D12Resource {
+        self.card.as_ref().map_or(&self.resource, |(r, _)| r)
+    }
+
+    /// The card side, if the copy has one.
+    pub(crate) fn card(&self) -> Option<&ID3D12Resource> {
+        self.card.as_ref().map(|(r, _)| r)
     }
 
     /// Bytes of the span from `at` to its end.
@@ -112,7 +222,8 @@ impl Copy {
 
     /// Brings `[at, at + len)` of the copy up to date with title memory:
     /// the pages written since the copy took them. Submit thread only.
-    pub(crate) fn refresh(&self, at: u64, len: u64) {
+    /// Adds the title ranges it took to `took` (for the card side).
+    pub(crate) fn refresh(&self, at: u64, len: u64, took: &mut Vec<(u64, u64)>) {
         let at = at.max(self.start);
         let end = (at + len.max(1)).min(self.start + self.len);
         if at >= end {
@@ -130,6 +241,7 @@ impl Copy {
             let dst = unsafe { self.mapped.add((a - self.start) as usize) };
             read_title(a, dst, (b - a) as usize);
             BYTES_TAKEN.fetch_add(b - a, Relaxed);
+            (a, b)
         };
         for (k, &w) in written.iter().enumerate() {
             let p = first + k as u64;
@@ -139,11 +251,11 @@ impl Copy {
                 *slot = n;
                 run.get_or_insert(p);
             } else if let Some(from) = run.take() {
-                take(from, p);
+                took.push(take(from, p));
             }
         }
         if let Some(from) = run {
-            take(from, first + written.len() as u64);
+            took.push(take(from, first + written.len() as u64));
         }
     }
 
@@ -155,24 +267,49 @@ impl Copy {
         unsafe { std::slice::from_raw_parts(self.mapped.add((a - self.start) as usize), (b - a) as usize) }.to_vec()
     }
 
-    /// After the card ran: the words of `[at, ..)` that differ from
-    /// `before` go back to title memory, and nothing else.
-    pub(crate) fn write_back(&self, at: u64, before: &[u8]) {
+    /// After the card ran: the words of `[at, ..)` the card changed (they
+    /// differ from `before`) go back to title memory, but only where the
+    /// title's own word is still what it was before (`before`): a word the
+    /// title wrote meanwhile is the title's (it writes the same buffers
+    /// while the card runs; putting older bytes there broke its records in
+    /// the old engine). `card` is what the card side holds after the run,
+    /// read back; without it the mapped copy is what the card wrote. With
+    /// it, the mapped copy takes the card's words too.
+    pub(crate) fn write_back(&self, at: u64, before: &[u8], card: Option<&[u8]>) {
         let (a, b) = self.clamp(at, before.len() as u64);
+        let n = (b - a) as usize;
         // SAFETY: inside the mapping; the card is done with it.
-        let now = unsafe { std::slice::from_raw_parts(self.mapped.add((a - self.start) as usize), (b - a) as usize) };
+        let mapped = unsafe { std::slice::from_raw_parts_mut(self.mapped.add((a - self.start) as usize), n) };
+        let now: &[u8] = card.map_or(&*mapped, |c| &c[..n.min(c.len())]);
+        let n = now.len();
+        let mut title: Option<Vec<u8>> = None;
         let mut k = 0;
-        while k + 4 <= now.len() {
-            if now[k..k + 4] != before[k..k + 4] {
-                let from = k;
-                while k + 4 <= now.len() && now[k..k + 4] != before[k..k + 4] {
-                    k += 4;
-                }
+        while k + 4 <= n {
+            if now[k..k + 4] == before[k..k + 4] {
+                k += 4;
+                continue;
+            }
+            let title = title.get_or_insert_with(|| {
+                let mut t = vec![0u8; n];
+                read_title(a, t.as_mut_ptr(), n);
+                t
+            });
+            let from = k;
+            while k + 4 <= n && now[k..k + 4] != before[k..k + 4] && title[k..k + 4] == before[k..k + 4] {
+                k += 4;
+            }
+            if k > from {
                 write_title(a + from as u64, &now[from..k]);
                 BYTES_BACK.fetch_add((k - from) as u64, Relaxed);
             } else {
+                // The title wrote this word meanwhile: its own stands.
+                KEPT_TITLE.fetch_add(4, Relaxed);
                 k += 4;
             }
+        }
+        if let Some(c) = card {
+            let m = c.len().min(mapped.len());
+            mapped[..m].copy_from_slice(&c[..m]);
         }
     }
 
@@ -198,6 +335,7 @@ impl Copy {
 fn read_title(at: u64, dst: *mut u8, len: usize) {
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let _reading = crate::memory::reading();
     let mut done = 0usize;
     // SAFETY: our own process; the destination holds `len` bytes.
     let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, dst.cast(), len, &mut done) } != 0;
@@ -251,7 +389,7 @@ fn buffer(key: usize, start: u64, len: u64) -> Option<Arc<Copy>> {
     }
     // Made outside the lock: creation takes milliseconds, and every
     // recording worker looks copies up.
-    let made = match Copy::new(start, len) {
+    let made = match Copy::new(start, len, wants_card(len)) {
         Ok(c) => Arc::new(c),
         Err(why) => {
             tracing::error!(%why, "a title buffer has no host copy");
@@ -266,9 +404,10 @@ fn buffer(key: usize, start: u64, len: u64) -> Option<Arc<Copy>> {
 fn window(at: u64) -> Option<Arc<Copy>> {
     let start = at & !(WINDOW - 1);
     if let Some(c) = WINDOWS.read().unwrap_or_else(PoisonError::into_inner).get(&start) {
+        c.used.store(crate::watch::frames::presents(), Relaxed);
         return Some(c.clone());
     }
-    let made = match Copy::new(start, WINDOW) {
+    let made = match Copy::new(start, WINDOW, false) {
         Ok(c) => Arc::new(c),
         Err(why) => {
             tracing::error!(%why, "title memory has no host copy");
@@ -284,6 +423,38 @@ pub(crate) fn released(key: usize) {
     if let Some(map) = BUFFERS.write().unwrap_or_else(PoisonError::into_inner).as_mut() {
         map.remove(&key);
     }
+}
+
+/// The title freed `[at, at + len)`: windows wholly inside go (whoever
+/// holds one keeps it until done).
+pub(crate) fn freed(at: u64, len: u64) {
+    let mut windows = WINDOWS.write().unwrap_or_else(PoisonError::into_inner);
+    let gone: Vec<u64> = windows.range(at..(at + len).saturating_sub(WINDOW - 1).max(at)).map(|(&s, _)| s).filter(|&s| s + WINDOW <= at + len).collect();
+    for s in gone {
+        windows.remove(&s);
+    }
+}
+
+/// Presents a window may go unused before it is let go (its next use
+/// copies it anew): some 20 s of play.
+const WINDOW_IDLE_PRESENTS: u64 = 900;
+
+/// At each present: windows unused for a while go, so loose memory the
+/// title stopped using does not stay copied (the old engine's windows
+/// grew to 4.3 GB without this).
+pub(crate) fn presented() {
+    let now = crate::watch::frames::presents();
+    if !now.is_multiple_of(60) {
+        return;
+    }
+    let mut windows = WINDOWS.write().unwrap_or_else(PoisonError::into_inner);
+    windows.retain(|_, c| c.used.load(Relaxed) + WINDOW_IDLE_PRESENTS > now);
+}
+
+/// Bytes held in copies: buffers, windows.
+pub(crate) fn bytes() -> [u64; 2] {
+    let b = BUFFERS.read().unwrap_or_else(PoisonError::into_inner).as_ref().map_or(0, |m| m.values().map(|c| c.len).sum());
+    [b, WINDOWS.read().unwrap_or_else(PoisonError::into_inner).len() as u64 * WINDOW]
 }
 
 /// Copies made: buffers, windows.
@@ -318,9 +489,11 @@ mod tests {
             std::ptr::write_bytes(base as *mut u8, 0, len as usize);
             title(8).write(0x1111);
         }
-        let copy = Copy::new(base, len).expect("a host copy");
+        let copy = Copy::new(base, len, false).expect("a host copy");
         let host = |off: u64| copy.mapped.wrapping_add(off as usize).cast::<u32>();
-        copy.refresh(base, len);
+        let mut took = Vec::new();
+        copy.refresh(base, len, &mut took);
+        assert_eq!(took, [(base, base + len)]);
         // SAFETY: inside the mapping.
         assert_eq!(unsafe { host(8).read() }, 0x1111);
         // A write on a page the copy took: taken again; a page untouched
@@ -331,8 +504,10 @@ mod tests {
             title(5 * PAGE).write(0x2222);
             host(9 * PAGE).write(0x7777);
         }
-        copy.refresh(base, len);
+        let mut took = Vec::new();
+        copy.refresh(base, len, &mut took);
         assert_eq!(BYTES_TAKEN.load(Relaxed) - before, PAGE);
+        assert_eq!(took, [(base + 5 * PAGE, base + 6 * PAGE)]);
         // SAFETY: inside the mapping.
         unsafe {
             assert_eq!(host(5 * PAGE).read(), 0x2222);
@@ -345,12 +520,30 @@ mod tests {
         unsafe {
             host(PAGE + 16).write(0xabcd);
             title(PAGE + 32).write(0x5555);
+            // Both wrote this one: the title's stands.
+            host(PAGE + 48).write(0x9999);
+            title(PAGE + 48).write(0x4444);
         }
-        copy.write_back(base, &snapshot);
+        copy.write_back(base, &snapshot, None);
         // SAFETY: inside the allocation.
         unsafe {
             assert_eq!(title(PAGE + 16).read(), 0xabcd);
             assert_eq!(title(PAGE + 32).read(), 0x5555);
+            assert_eq!(title(PAGE + 48).read(), 0x4444);
+        }
+        // A card side: what the card holds after the run (read back) goes
+        // to title memory and to the mapped side.
+        let carded = Copy::new(base, len, true).expect("a host copy with a card side");
+        assert!(carded.card().is_some());
+        assert_ne!(carded.gpu_at(base), carded.gpu);
+        let snapshot = carded.snapshot(base, 64);
+        let mut card = snapshot.clone();
+        card[0..4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+        carded.write_back(base, &snapshot, Some(&card));
+        // SAFETY: inside the allocation and the mapping.
+        unsafe {
+            assert_eq!(title(0).read(), 0x1234_5678);
+            assert_eq!(carded.mapped.cast::<u32>().read(), 0x1234_5678);
         }
         // SAFETY: ours.
         unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };

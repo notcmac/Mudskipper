@@ -24,6 +24,11 @@ static ASKING: AtomicU64 = AtomicU64::new(1);
 /// Page (address / PAGE) to the asking it was last seen written at.
 static WRITTEN: Mutex<Option<HashMap<u64, u64>>> = Mutex::new(None);
 
+/// Ranges forgotten (freed, remapped, written by the kernel), as page
+/// ranges `start -> (end, asking)`, kept apart and disjoint: a free of a
+/// gigabyte is one entry, not a quarter of a million.
+static FORGOTTEN: Mutex<std::collections::BTreeMap<u64, (u64, u64)>> = Mutex::new(std::collections::BTreeMap::new());
+
 /// Bytes asked about in memory the kernel does not watch (taken whole).
 static UNWATCHED: AtomicU64 = AtomicU64::new(0);
 
@@ -51,6 +56,17 @@ pub(crate) fn ask(start: u64, len: u64) -> (u64, Vec<u64>) {
     for (k, slot) in found.iter_mut().enumerate() {
         *slot = map.get(&(first + k as u64)).copied().unwrap_or(0);
     }
+
+    {
+        let forgotten = FORGOTTEN.lock().unwrap_or_else(PoisonError::into_inner);
+        let from = forgotten.range(..first).next_back().map_or(first, |(&a, _)| a);
+        for (&a, &(b, at)) in forgotten.range(from..last) {
+            for p in a.max(first)..b.min(last) {
+                let slot = &mut found[(p - first) as usize];
+                *slot = (*slot).max(at);
+            }
+        }
+    }
     for (a, b) in unwatched {
         UNWATCHED.fetch_add((b - a) * PAGE, Relaxed);
         for p in a.max(first)..b.min(last) {
@@ -76,11 +92,29 @@ pub(crate) fn wrote(start: u64, len: u64) {
 /// is not true of what comes there next.
 pub(crate) fn forget(start: u64, len: u64) {
     let n = ASKING.fetch_add(1, Relaxed) + 1;
-    let mut map = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
-    let map = map.get_or_insert_with(HashMap::new);
-    for p in start / PAGE..(start + len.max(1)).div_ceil(PAGE) {
-        map.insert(p, n);
+    let (a, b) = (start / PAGE, (start + len.max(1)).div_ceil(PAGE));
+    let mut f = FORGOTTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    // Older ranges lose what the new one covers (it is newer everywhere).
+    let from = f.range(..a).next_back().map_or(a, |(&s, _)| s);
+    let met: Vec<(u64, (u64, u64))> = f.range(from..b).map(|(&s, &e)| (s, e)).collect();
+    for (s, (e, at)) in met {
+        if e <= a {
+            continue;
+        }
+        f.remove(&s);
+        if s < a {
+            f.insert(s, (a, at));
+        }
+        if e > b {
+            f.insert(b, (e, at));
+        }
     }
+    f.insert(a, (b, n));
+}
+
+/// Ranges kept for forgotten memory (for the log: stays small).
+pub(crate) fn forgotten_ranges() -> usize {
+    FORGOTTEN.lock().unwrap_or_else(PoisonError::into_inner).len()
 }
 
 /// The pages the kernel saw written in `[start, start + len)` (page
@@ -163,6 +197,29 @@ mod tests {
         assert!(ask(base, 16 * PAGE).1[5] > m);
         // SAFETY: our allocation.
         unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
+    }
+
+    #[test]
+    fn forgotten_ranges_stay_disjoint_and_newest_wins() {
+        let base = 0x7f00_0000_0000u64;
+        forget(base, 16 * PAGE);
+        let (_, first) = ask_forgotten(base, 16);
+        forget(base + 4 * PAGE, 4 * PAGE);
+        let (_, second) = ask_forgotten(base, 16);
+        assert!(second[4] > first[4] && second[7] > first[7]);
+        assert_eq!(second[3], first[3]);
+        assert_eq!(second[8], first[8]);
+        let f = FORGOTTEN.lock().unwrap();
+        let mine: Vec<_> = f.range(base / PAGE..(base / PAGE + 16)).map(|(&a, &(b, _))| (a - base / PAGE, b - base / PAGE)).collect();
+        assert_eq!(mine, [(0, 4), (4, 8), (8, 16)]);
+    }
+
+    /// What `ask` reports from the forgotten ranges alone (no kernel).
+    fn ask_forgotten(start: u64, pages: u64) -> (u64, Vec<u64>) {
+        let first = start / PAGE;
+        let f = FORGOTTEN.lock().unwrap();
+        let found = (first..first + pages).map(|p| f.range(..=p).next_back().filter(|(_, (e, _))| *e > p).map_or(0, |(_, (_, n))| *n)).collect();
+        (0, found)
     }
 
     #[test]

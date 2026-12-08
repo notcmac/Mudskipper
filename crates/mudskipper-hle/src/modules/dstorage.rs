@@ -2240,7 +2240,7 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
         }
         std::thread::sleep(std::time::Duration::from_millis(1 << tries));
         tries += 1;
-        mudskipper_gpu::kernel_will_write(out.as_ptr() as usize + done, out.len() - done);
+        crate::engine_memory::kernel_will_write(out.as_ptr() as usize + done, out.len() - done);
     };
     let ns = started.elapsed().as_nanos() as u64;
     READING.fetch_add(ns, Ordering::Relaxed);
@@ -2288,13 +2288,13 @@ fn into_destination(
         let filled = fill(out).map(drop);
         drop(writing);
         #[cfg(feature = "diagnostics")]
-        mudskipper_gpu::title_memory_landed(request.destination as usize, len);
+        crate::engine_memory::landed(request.destination as usize, len);
         // Again now that the bytes are there: a texture looked at in between
         // was uploaded without them (`xmem::pages_written`).
         if super::xmem::stream_notice() {
-            mudskipper_gpu::kernel_will_write(request.destination as usize, len);
+            crate::engine_memory::kernel_will_write(request.destination as usize, len);
         } else {
-            mudskipper_gpu::title_memory_written(request.destination as usize, len, false);
+            crate::engine_memory::written(request.destination as usize, len, false);
         }
         return filled;
     }

@@ -11,6 +11,7 @@
 //! Resolution order for every import: an implementation in [`modules`],
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
+mod engine_memory;
 mod host;
 mod image_watch;
 #[cfg(windows)]

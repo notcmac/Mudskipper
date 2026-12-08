@@ -33,7 +33,7 @@ use crate::descriptor::host::{HostHeap, Needs};
 use crate::list::{Cmd, Tape};
 use crate::object::This;
 use crate::pipeline::host::HostPipeline;
-use crate::record::{Out, State, transition};
+use crate::record::{Out, State, transition_on};
 use crate::resource::host::HostSide;
 use crate::watch::faults::{self, Fault};
 
@@ -44,6 +44,8 @@ const ROOT_WRITE_MOST: u64 = 16 << 20;
 /// A list being recorded.
 pub(crate) struct Rec<'a> {
     list: &'a ID3D12GraphicsCommandList,
+    /// The list's type (0 direct, 2 compute).
+    kind: u32,
     list1: Option<ID3D12GraphicsCommandList1>,
     list6: Option<ID3D12GraphicsCommandList6>,
     /// Host heaps bound (views, samplers).
@@ -71,9 +73,10 @@ pub(crate) struct Rec<'a> {
 }
 
 impl<'a> Rec<'a> {
-    pub(crate) fn new(list: &'a ID3D12GraphicsCommandList, out: &'a mut Out) -> Rec<'a> {
+    pub(crate) fn new(list: &'a ID3D12GraphicsCommandList, kind: u32, out: &'a mut Out) -> Rec<'a> {
         Rec {
             list,
+            kind,
             list1: list.cast().ok(),
             list6: list.cast().ok(),
             heaps: None,
@@ -145,7 +148,7 @@ impl<'a> Rec<'a> {
             }
             let now = self.states.get(&key).map_or(side.rest, |(_, s)| *s);
             if now != *want {
-                barriers.push(transition(&side.resource, now, *want));
+                barriers.extend(transition_on(self.kind, &side.resource, now, *want));
                 if *want == side.rest {
                     self.states.remove(&key);
                 } else {
@@ -172,7 +175,7 @@ impl<'a> Rec<'a> {
     pub(crate) fn barrier(&mut self) {
         let mut barriers = vec![uav_barrier(None)];
         for (_, (side, now)) in self.states.drain() {
-            barriers.push(transition(&side.resource, now, side.rest));
+            barriers.extend(transition_on(self.kind, &side.resource, now, side.rest));
             self.out.keep.push(Box::new(side));
         }
         // SAFETY: an open list.
@@ -663,9 +666,9 @@ impl<'a> Rec<'a> {
             self.list.ExecuteIndirect(
                 host_sig,
                 max,
-                &arg_copy.resource,
+                arg_copy.target(),
                 address - arg_copy.start,
-                counter.as_ref().map(|(c, _)| &c.resource),
+                counter.as_ref().map(|(c, _)| c.target()),
                 counter.as_ref().map_or(0, |(c, at)| at - c.start),
             )
         };
@@ -680,6 +683,7 @@ impl<'a> Rec<'a> {
     pub(crate) fn clear_target(&mut self, words: &[u32], color: &[f32; 4], rects: &[u32]) {
         let (handle, side) = target_view(words, false, 8);
         let Some((side, _)) = side else { return };
+        side.card_written.store(true, Relaxed);
         self.states(&[(side.clone(), D3D12_RESOURCE_STATE_RENDER_TARGET)]);
         let rects = rects_of(rects);
         // SAFETY: an open list; a view just made.
@@ -716,7 +720,7 @@ impl<'a> Rec<'a> {
             return dropped();
         }
         // SAFETY: an open list; both ranges inside their copies, held.
-        unsafe { self.list.CopyBufferRegion(&d.resource, dst - d.start, &sc.resource, src - sc.start, bytes) };
+        unsafe { self.list.CopyBufferRegion(d.target(), dst - d.start, sc.target(), src - sc.start, bytes) };
         self.out.keep.push(Box::new((d, sc)));
     }
 
@@ -741,6 +745,7 @@ impl<'a> Rec<'a> {
         if ds.format != ss.format && crate::resource::family(ds.format) != crate::resource::family(ss.format) {
             return dropped();
         }
+        ds.card_written.store(true, Relaxed);
         self.states(&[(ds.clone(), D3D12_RESOURCE_STATE_COPY_DEST), (ss.clone(), D3D12_RESOURCE_STATE_COPY_SOURCE)]);
         // SAFETY: an open list; both held.
         unsafe { self.list.CopyResource(&ds.resource, &ss.resource) };
@@ -753,19 +758,87 @@ impl<'a> Rec<'a> {
         let (src, rest) = rest.split_at(12);
         let r = |w: &[u32]| (u64::from(w[0]) | u64::from(w[1]) << 32) as usize;
         let (dr, sr) = (r(dst), r(src));
-        if dr == 0 || sr == 0 || dst[2] != 0 || src[2] != 0 {
-            // Copies to or from buffer footprints are not carried out yet
-            // (counted).
-            return dropped();
+        if dr == 0 || sr == 0 {
+            return;
+        }
+        let b = (boxed && rest.len() >= 6).then(|| D3D12_BOX { left: rest[0], top: rest[1], front: rest[2], right: rest[3], bottom: rest[4], back: rest[5] });
+        match (dst[2], src[2]) {
+            (0, 0) => {}
+            (1, 0) => return self.texture_to_buffer(dr, dst, sr, src[4], at, b),
+            (0, 1) => return self.buffer_to_texture(dr, dst[4], at, sr, src, b),
+            _ => return dropped(),
         }
         let (Some(ds), Some(ss)) = (crate::resource::host::side(dr as This), crate::resource::host::side(sr as This)) else { return dropped() };
+        ds.card_written.store(true, Relaxed);
         self.states(&[(ds.clone(), D3D12_RESOURCE_STATE_COPY_DEST), (ss.clone(), D3D12_RESOURCE_STATE_COPY_SOURCE)]);
         let to = location(&ds.resource, dst[4]);
         let from = location(&ss.resource, src[4]);
-        let b = (boxed && rest.len() >= 6).then(|| D3D12_BOX { left: rest[0], top: rest[1], front: rest[2], right: rest[3], bottom: rest[4], back: rest[5] });
         // SAFETY: an open list; both held.
         unsafe { self.list.CopyTextureRegion(&to, at[0], at[1], at[2], &from, b.as_ref().map(std::ptr::from_ref)) };
         self.out.keep.push(Box::new((ds, ss)));
+    }
+
+    /// A buffer footprint of title buffer `buffer` (location words), on its
+    /// host copy, for a texture in `format`: the copy, the location, and
+    /// the title range it spans. `None` where the host cannot take it.
+    fn footprint(&self, buffer: usize, w: &[u32], format: u32) -> Option<(Arc<Copy>, D3D12_TEXTURE_COPY_LOCATION, u64, u64)> {
+        let r = crate::resource::Resource::of(buffer as This);
+        if !r.is_buffer() {
+            return None;
+        }
+        let offset = u64::from(w[4]) | u64::from(w[5]) << 32;
+        let (title_format, width, height, depth, pitch) = (crate::resource::pc_format(w[6]), w[7], w[8], w[9].max(1), w[10]);
+        // The host copy's format must lay its texels out as the title's.
+        if crate::resource::family(title_format) != crate::resource::family(format) || crate::resource::element(title_format) != crate::resource::element(format) {
+            return None;
+        }
+        let address = r.address + offset;
+        let copy = crate::copies::find(address)?;
+        let at = address - copy.start;
+        let (_, block) = crate::resource::element(format)?;
+        let rows = u64::from(height).div_ceil(block.max(1));
+        let bytes = u64::from(pitch) * rows * u64::from(depth);
+        if !at.is_multiple_of(512) || !pitch.is_multiple_of(256) || copy.left(address) < bytes {
+            return None;
+        }
+        let location = D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: a borrowed pointer the location never releases.
+            pResource: unsafe { std::mem::transmute_copy(copy.target()) },
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: at,
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: DXGI_FORMAT(format as i32), Width: width, Height: height, Depth: depth, RowPitch: pitch },
+                },
+            },
+        };
+        Some((copy, location, address, bytes))
+    }
+
+    /// A texture read back into a title buffer: on the card into its host
+    /// copy, then into title memory once the list ran.
+    fn texture_to_buffer(&mut self, buffer: usize, dst: &[u32], texture: usize, sub: u32, at: &[u32], b: Option<D3D12_BOX>) {
+        let Some(side) = crate::resource::host::side(texture as This) else { return dropped() };
+        let Some((copy, to, address, bytes)) = self.footprint(buffer, dst, side.format) else { return dropped() };
+        self.states(&[(side.clone(), D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+        self.written(&copy, address, bytes);
+        let from = location(&side.resource, sub);
+        // SAFETY: an open list; both held.
+        unsafe { self.list.CopyTextureRegion(&to, at[0], at[1], at[2], &from, b.as_ref().map(std::ptr::from_ref)) };
+        self.out.keep.push(Box::new((side, copy)));
+    }
+
+    /// A title buffer copied into a texture.
+    fn buffer_to_texture(&mut self, texture: usize, sub: u32, at: &[u32], buffer: usize, src: &[u32], b: Option<D3D12_BOX>) {
+        let Some(side) = crate::resource::host::side(texture as This) else { return dropped() };
+        let Some((copy, from, address, bytes)) = self.footprint(buffer, src, side.format) else { return dropped() };
+        side.card_written.store(true, Relaxed);
+        self.refresh(&copy, address, bytes);
+        self.states(&[(side.clone(), D3D12_RESOURCE_STATE_COPY_DEST)]);
+        let to = location(&side.resource, sub);
+        // SAFETY: an open list; both held.
+        unsafe { self.list.CopyTextureRegion(&to, at[0], at[1], at[2], &from, b.as_ref().map(std::ptr::from_ref)) };
+        self.out.keep.push(Box::new((side, copy)));
     }
 
     pub(crate) fn resolve(&mut self, dst: usize, dst_sub: u32, src: usize, src_sub: u32, format: u32) {
@@ -774,6 +847,7 @@ impl<'a> Rec<'a> {
         }
         let (Some(ds), Some(ss)) = (crate::resource::host::side(dst as This), crate::resource::host::side(src as This)) else { return dropped() };
         let format = crate::descriptor::host::srv_format(format, ds.format, false);
+        ds.card_written.store(true, Relaxed);
         self.states(&[(ds.clone(), D3D12_RESOURCE_STATE_RESOLVE_DEST), (ss.clone(), D3D12_RESOURCE_STATE_RESOLVE_SOURCE)]);
         // SAFETY: an open list; both held.
         unsafe { self.list.ResolveSubresource(&ds.resource, dst_sub, &ss.resource, src_sub, DXGI_FORMAT(format as i32)) };
@@ -787,11 +861,13 @@ impl<'a> Rec<'a> {
         if !self.states.is_empty() {
             let mut barriers = Vec::new();
             for (_, (side, now)) in self.states.drain() {
-                barriers.push(transition(&side.resource, now, side.rest));
+                barriers.extend(transition_on(self.kind, &side.resource, now, side.rest));
                 self.out.keep.push(Box::new(side));
             }
-            // SAFETY: an open list.
-            unsafe { self.list.ResourceBarrier(&barriers) };
+            if !barriers.is_empty() {
+                // SAFETY: an open list.
+                unsafe { self.list.ResourceBarrier(&barriers) };
+            }
         }
         let refresh = std::mem::take(&mut self.refresh);
         let writes = std::mem::take(&mut self.writes);
@@ -802,15 +878,46 @@ impl<'a> Rec<'a> {
             self.out.keep.push(Box::new(chunks));
             return;
         }
-        let snapshots: Arc<Mutex<Vec<(Arc<Copy>, u64, Vec<u8>)>>> = Arc::default();
+        // What shaders write on card sides is read back after the lists ran,
+        // in lists of their own sent next (the card side has decayed to
+        // the common state by then, so no state of ours is guessed).
+        let mut readback: Vec<(usize, u64)> = Vec::new();
+        let mut back_bytes = 0u64;
+        for (copy, at, len) in &writes {
+            if copy.card().is_some() {
+                let len = (*len).min(copy.left(*at));
+                readback.push((back_bytes as usize, len));
+                back_bytes += len.next_multiple_of(256);
+            } else {
+                readback.push((usize::MAX, 0));
+            }
+            let _ = at;
+        }
+        let back = (back_bytes > 0).then(|| self.read_back(&writes, &readback, back_bytes)).flatten();
+        let back_mapped = back.as_ref().map_or(0, |b| b.mapped);
+        if back_bytes > 0 && back.is_none() {
+            // No read-back memory: what shaders wrote on card sides stays
+            // on the card (counted).
+            dropped();
+        }
+        let snapshots: Arc<Mutex<Vec<(Arc<Copy>, u64, Vec<u8>, usize)>>> = Arc::default();
         let taken = snapshots.clone();
+        let kind = self.kind;
         // Runs ahead of earlier-made steps' uploads: order among them does
         // not matter (they touch different memory).
         self.out.before.insert(
             0,
-            Box::new(move |_: &mut crate::timeline::Prelude| {
+            Box::new(move |prelude: &mut crate::timeline::Prelude| {
+                let mut up: Vec<(Arc<Copy>, u64, u64)> = Vec::new();
                 for (copy, at, len) in &refresh {
-                    copy.refresh(*at, *len);
+                    let mut took = Vec::new();
+                    copy.refresh(*at, *len, &mut took);
+                    if copy.card().is_some() {
+                        up.extend(took.into_iter().map(|(a, b)| (copy.clone(), a, b)));
+                    }
+                }
+                if !up.is_empty() {
+                    card_up(&up, kind, prelude);
                 }
                 for (copy, at, chunk, offset) in &fills {
                     let len = copy.left(*at).min(65536) as usize;
@@ -820,18 +927,129 @@ impl<'a> Rec<'a> {
                     copy.read_into(*at, dst);
                 }
                 let mut s = taken.lock().unwrap_or_else(PoisonError::into_inner);
-                for (copy, at, len) in writes {
+                for ((copy, at, len), &(offset, _)) in writes.into_iter().zip(&readback) {
                     let before = copy.snapshot(at, len);
-                    s.push((copy, at, before));
+                    s.push((copy, at, before, offset));
                 }
             }),
         );
         self.out.after.push(Box::new(move || {
-            for (copy, at, before) in snapshots.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
-                copy.write_back(at, &before);
+            for (copy, at, before, offset) in snapshots.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
+                if offset == usize::MAX {
+                    copy.write_back(at, &before, None);
+                } else if back_mapped != 0 {
+                    // SAFETY: our read-back buffer's mapping, filled by the
+                    // lists that ran; `before.len()` bytes from `offset`.
+                    let card = unsafe { std::slice::from_raw_parts((back_mapped as *const u8).add(offset), before.len()) };
+                    copy.write_back(at, &before, Some(card));
+                }
             }
         }));
         self.out.keep.push(Box::new(chunks));
+        if let Some(b) = back {
+            self.out.keep.push(Box::new(b));
+        }
+    }
+
+    /// A list sent after this one that copies the card sides' written
+    /// ranges into read-back memory.
+    fn read_back(&mut self, writes: &[(Arc<Copy>, u64, u64)], at: &[(usize, u64)], bytes: u64) -> Option<Pooled> {
+        let buffer = Pooled::take(bytes)?;
+        let recorder = crate::translate::Recorder::take(self.kind).ok()?;
+        for ((copy, address, _), &(offset, len)) in writes.iter().zip(at) {
+            if offset == usize::MAX || len == 0 {
+                continue;
+            }
+            let Some(card) = copy.card() else { continue };
+            // SAFETY: an open list of ours; both buffers held until it ran.
+            unsafe { recorder.list.CopyBufferRegion(&buffer.resource, offset as u64, card, address - copy.start, len) };
+            crate::copies::card_moved(0, len);
+        }
+        // SAFETY: our own open list.
+        unsafe { recorder.list.Close() }.ok()?;
+        self.out.post.push(recorder.list.cast().ok()?);
+        self.out.keep.push(Box::new(crate::translate::Kept(Some(recorder))));
+        Some(buffer)
+    }
+}
+
+/// A list sent first that copies what was taken from title memory up to
+/// the card sides.
+fn card_up(up: &[(Arc<Copy>, u64, u64)], kind: u32, prelude: &mut crate::timeline::Prelude) {
+    let Ok(recorder) = crate::translate::Recorder::take(kind) else {
+        dropped();
+        return;
+    };
+    let mut bytes = 0;
+    for (copy, a, b) in up {
+        let Some(card) = copy.card() else { continue };
+        let (a, b) = (*a, (*b).min(copy.start + copy.len));
+        if b <= a {
+            continue;
+        }
+        // SAFETY: an open list of ours; both sides of the copy held.
+        unsafe { recorder.list.CopyBufferRegion(card, a - copy.start, &copy.resource, a - copy.start, b - a) };
+        bytes += b - a;
+    }
+    // Back to the common state the lists after it start from.
+    let mut seen = HashSet::new();
+    let barriers: Vec<_> = up
+        .iter()
+        .filter(|(c, _, _)| seen.insert(Arc::as_ptr(c) as usize))
+        .filter_map(|(c, _, _)| c.card())
+        .map(|card| crate::record::transition(card, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON))
+        .collect();
+    // SAFETY: our own open list.
+    unsafe {
+        if !barriers.is_empty() {
+            recorder.list.ResourceBarrier(&barriers);
+        }
+        if recorder.list.Close().is_err() {
+            dropped();
+            return;
+        }
+    }
+    let Ok(list) = recorder.list.cast() else { return };
+    prelude.lists.push(list);
+    prelude.keep.push(Box::new((crate::translate::Kept(Some(recorder)), up.iter().map(|(c, _, _)| c.clone()).collect::<Vec<_>>())));
+    crate::copies::card_moved(bytes, 0);
+}
+
+/// Read-back memory, pooled by size (powers of two from 64 KiB): making
+/// one takes milliseconds.
+struct Pooled {
+    resource: ID3D12Resource,
+    mapped: usize,
+    size: u64,
+}
+// SAFETY: the mapping is persistent; one submission uses a buffer at a time.
+unsafe impl Send for Pooled {}
+
+static READBACKS: Mutex<Vec<(u64, ID3D12Resource, usize)>> = Mutex::new(Vec::new());
+
+impl Pooled {
+    fn take(bytes: u64) -> Option<Pooled> {
+        let size = bytes.next_power_of_two().max(64 << 10);
+        let mut pool = READBACKS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(i) = pool.iter().position(|(s, _, _)| *s == size) {
+            let (size, resource, mapped) = pool.swap_remove(i);
+            return Some(Pooled { resource, mapped, size });
+        }
+        drop(pool);
+        let resource = buffer(size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST)?;
+        let mut mapped = std::ptr::null_mut();
+        // SAFETY: mapped once for its life; read only after the card ran.
+        unsafe { resource.Map(0, None, Some(&mut mapped)) }.ok()?;
+        Some(Pooled { resource, mapped: mapped as usize, size })
+    }
+}
+
+impl Drop for Pooled {
+    fn drop(&mut self) {
+        let mut pool = READBACKS.lock().unwrap_or_else(PoisonError::into_inner);
+        if pool.len() < 32 {
+            pool.push((self.size, self.resource.clone(), self.mapped));
+        }
     }
 }
 
