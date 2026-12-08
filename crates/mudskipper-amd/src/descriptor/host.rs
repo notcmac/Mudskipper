@@ -26,13 +26,14 @@
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use mudskipper_shader::emit::{SLOT_STRIDES_BYTES, SLOT_STRIDES_COUNT, VIEW_ADDRESSES, VIEW_SIZES};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
+use super::blocks::{self, Block};
 use super::{Heap, Named, Record, SamplerRecord, Shape, View};
 use crate::copies::Copy;
 use crate::object::This;
@@ -161,6 +162,56 @@ pub(crate) struct Needs {
     pub(crate) uploads: Vec<(u64, crate::resource::ResourceDesc, Arc<HostSide>)>,
     /// Textures read (false) or written through unordered views (true).
     pub(crate) textures: Vec<(Arc<HostSide>, bool)>,
+    /// Constants copied into a slot's aligned block at submission: copy,
+    /// title address, bytes, block.
+    pub(crate) fills: Vec<(Arc<Copy>, u64, u64, Arc<Block>)>,
+}
+
+// ------------------------------------------------------------ switches
+
+/// Slots are checked again when memory or resources change
+/// (`MUD_SLOT_RECHECK`, on; `=0` off): a slot made before the buffer or
+/// texture it names existed, or naming one since released or moved, is made
+/// again from the same record, which the title need not write again.
+fn recheck() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_SLOT_RECHECK").is_none_or(|v| v != "0"))
+}
+
+/// What a slot showed before it was made again is kept until lists sent
+/// before have run, and lists hold every texture their slots show
+/// (`MUD_SLOT_LINGER`, on; `=0` off): shaders index heaps directly, so a
+/// slot's old texture may still be read by work in flight, and a freed one
+/// read there is a page fault.
+pub(crate) fn linger() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_SLOT_LINGER").is_none_or(|v| v != "0"))
+}
+
+/// Moved on at a present when what a record can name changed since (a
+/// resource made or released, memory freed, a copy let go): each slot is
+/// checked at most once a frame, however many resources the title makes.
+static EPOCH: AtomicU64 = AtomicU64::new(1);
+static CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// What records name may have changed: slots are checked again at their
+/// first read after the next present.
+pub(crate) fn changed() {
+    CHANGED.store(true, Relaxed);
+}
+
+/// At each present.
+pub(crate) fn presented() {
+    if CHANGED.swap(false, Relaxed) {
+        EPOCH.fetch_add(1, Relaxed);
+    }
+}
+
+static REMADE: AtomicU64 = AtomicU64::new(0);
+
+/// Slots made again because what they name changed, for the log.
+pub(crate) fn remade() -> u64 {
+    REMADE.load(Relaxed)
 }
 
 // ------------------------------------------------------------ the heap
@@ -175,12 +226,23 @@ struct Made {
     range: Option<(Arc<Copy>, u64, u64, bool)>,
     upload: Option<(u64, crate::resource::ResourceDesc, Arc<HostSide>)>,
     texture: Option<(Arc<HostSide>, bool)>,
+    /// A constant view in an aligned block: copy, title address, bytes.
+    block: Option<(Arc<Copy>, u64, u64, Arc<Block>)>,
+    /// Made at all (a record of zeros is a record too).
+    done: bool,
+    /// The epoch it was last checked at, and what it named then.
+    epoch: u64,
+    names: usize,
 }
 
 const STRIPES: usize = 256;
 
 /// Slots past the title's for views named by address.
 const DYNAMIC_SLOTS: u32 = 1 << 18;
+
+/// Presents lists may lag behind the title (the linger time of what they
+/// read).
+const LAG_PRESENTS: u64 = 3;
 
 pub(crate) struct HostHeap {
     pub(crate) heap: ID3D12DescriptorHeap,
@@ -218,6 +280,8 @@ struct Dynamic {
     slots: HashMap<(usize, u64, u64, bool), u32>,
     held: HashMap<u32, Arc<Copy>>,
     next: u32,
+    /// The present count at the last time round.
+    wrapped: Option<u64>,
 }
 
 /// The strides table of a view heap.
@@ -337,6 +401,7 @@ impl HostHeap {
         p.writes.extend(needs.writes);
         p.uploads.extend(needs.uploads);
         p.textures.extend(needs.textures);
+        p.fills.extend(needs.fills);
     }
 
     /// Takes the needs of slots made outside a list.
@@ -346,6 +411,7 @@ impl HostHeap {
         into.writes.append(&mut p.writes);
         into.uploads.append(&mut p.uploads);
         into.textures.append(&mut p.textures);
+        into.fills.append(&mut p.fills);
     }
 
     /// Makes slot `i` from what the title wrote there, if that changed, and
@@ -364,9 +430,29 @@ impl HostHeap {
         };
         let mut stripe = self.made[i as usize % STRIPES].lock().unwrap_or_else(PoisonError::into_inner);
         let made = stripe.entry(i).or_default();
-        if made.key != key || made.key == [0; 4] {
-            made.key = key;
-            *made = self.make(i, at, key);
+        let check = !self.sampler && recheck();
+        let epoch = EPOCH.load(Relaxed);
+        let mut again = !made.done || made.key != key;
+        if !again && check && made.epoch != epoch {
+            made.epoch = epoch;
+            if self.names(at) != made.names {
+                again = true;
+                REMADE.fetch_add(1, Relaxed);
+            }
+        }
+        if again {
+            let mut fresh = self.make(i, at, key);
+            if check {
+                fresh.epoch = epoch;
+                fresh.names = self.names(at);
+            }
+            let old = std::mem::replace(made, fresh);
+            if linger() && (old.held.is_some() || old.block.is_some()) {
+                crate::resource::host::linger_any(Box::new(old));
+            }
+        }
+        if let Some((copy, a, len, block)) = &made.block {
+            needs.fills.push((copy.clone(), *a, *len, block.clone()));
         }
         if let Some((copy, a, len, writes)) = &made.range {
             needs.refresh.push((copy.clone(), *a, *len));
@@ -395,6 +481,9 @@ impl HostHeap {
         for stripe in &self.made {
             let stripe = stripe.lock().unwrap_or_else(PoisonError::into_inner);
             for made in stripe.values() {
+                if let Some((copy, a, len, block)) = &made.block {
+                    needs.fills.push((copy.clone(), *a, *len, block.clone()));
+                }
                 if let Some((copy, a, len, writes)) = &made.range {
                     needs.refresh.push((copy.clone(), *a, *len));
                     if *writes {
@@ -442,7 +531,17 @@ impl HostHeap {
         if d.next < first || d.next >= end {
             d.next = first;
             d.slots.clear();
-            d.held.clear();
+            let held = std::mem::take(&mut d.held);
+            let now = crate::watch::frames::presents();
+            if linger() {
+                crate::resource::host::linger_any(Box::new(held));
+            }
+            // Round again within the lists' lag: slots lists in flight may
+            // still read are made anew.
+            if d.wrapped.is_some_and(|w| now < w + LAG_PRESENTS) {
+                crate::watch::faults::note(crate::watch::faults::Fault::EmptiedWhileRead);
+            }
+            d.wrapped = Some(now);
         }
         let slot = d.next;
         d.next += 1;
@@ -494,10 +593,10 @@ impl HostHeap {
 
     /// Makes slot `i` (title record at `at`, bytes `key`).
     fn make(&self, i: u32, at: u64, key: [u64; 4]) -> Made {
-        let Some(host) = crate::host::host() else { return Made { key, ..Made::default() } };
+        let Some(host) = crate::host::host() else { return Made { key, done: true, ..Made::default() } };
         let device = &host.device;
         let staging = staging(self.sampler);
-        let mut made = Made { key, ..Made::default() };
+        let mut made = Made { key, done: true, ..Made::default() };
         if self.sampler {
             match SamplerRecord::read(at).named() {
                 Some(s) => {
@@ -535,9 +634,18 @@ impl HostHeap {
                         twin = Some(TwinOf::Constant(desc));
                         made.range = Some((copy.clone(), address, u64::from(size).min(copy.left(address)), false));
                         made.held = Some(copy);
+                    } else if let Some(block) = (blocks::on() && len > 0).then(|| blocks::take(len)).flatten() {
+                        // Not on 256 bytes on the host: a block that is,
+                        // filled for each list that reads the slot.
+                        let desc = D3D12_CONSTANT_BUFFER_VIEW_DESC { BufferLocation: block.gpu(), SizeInBytes: len as u32 };
+                        // SAFETY: into our staging slot.
+                        unsafe { device.CreateConstantBufferView(Some(&desc), staging) };
+                        twin = Some(TwinOf::Constant(desc));
+                        let bytes = u64::from(size).min(copy.left(address)).min(len);
+                        made.range = Some((copy.clone(), address, bytes, false));
+                        made.block = Some((copy.clone(), address, bytes, block));
+                        made.held = Some(copy);
                     } else {
-                        // Not on 256 bytes on the host: the draws that read
-                        // it remake their table with the constants copied.
                         null_cbv(device, staging);
                         not_aligned();
                     }
@@ -571,6 +679,34 @@ impl HostHeap {
             s.set(i, made.range.as_ref().map(|(_, a, len, _)| (*a, *len)), stride_of(&view));
         }
         made
+    }
+
+    /// What the view record at `at` names now (the copy or host texture it
+    /// would show; 0 for none), to tell whether a made slot is still right.
+    fn names(&self, at: u64) -> usize {
+        let copy = |c: Option<Arc<Copy>>| c.map_or(0, |c| Arc::as_ptr(&c) as usize);
+        match Record::read(at).named() {
+            Some(Named::Constant { address, .. }) => copy(crate::copies::find(address)),
+            Some(Named::Entry(v)) if v.resource != 0 => {
+                let r = crate::resource::Resource::of(v.resource as This);
+                if r.desc.dimension == crate::resource::BUFFER {
+                    copy(crate::copies::find(r.address))
+                } else {
+                    crate::resource::host::side(v.resource as This).map_or(0, |s| Arc::as_ptr(&s) as usize)
+                }
+            }
+            Some(Named::Placed { unordered, shape, address }) if address != 0 => {
+                if shape.resource[0] == crate::resource::BUFFER {
+                    let width = u64::from(shape.resource[4]) | u64::from(shape.resource[5]) << 32;
+                    if width > 0 { copy(crate::copies::find(address)) } else { 0 }
+                } else if unordered {
+                    0
+                } else {
+                    crate::resource::host::placed(address, &shape.resource).map_or(0, |(s, _)| Arc::as_ptr(&s) as usize)
+                }
+            }
+            _ => 0,
+        }
     }
 
     fn put(&self, device: &ID3D12Device, i: u32, from: D3D12_CPU_DESCRIPTOR_HANDLE, views: bool) {
@@ -651,7 +787,7 @@ enum TwinOf {
 fn not_aligned() {
     static SEEN: AtomicU64 = AtomicU64::new(0);
     if SEEN.fetch_add(1, Relaxed) == 0 {
-        tracing::warn!("a constant buffer view not on 256 bytes on the host: its tables are remade per draw");
+        tracing::warn!("a constant buffer view not on 256 bytes on the host and no block for it: it reads zeros");
     }
 }
 
@@ -1009,6 +1145,19 @@ fn staging_twin() -> D3D12_CPU_DESCRIPTOR_HANDLE {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_move_the_epoch_once_a_present() {
+        presented();
+        let start = EPOCH.load(Relaxed);
+        presented();
+        assert_eq!(EPOCH.load(Relaxed), start, "no change, no new epoch");
+        changed();
+        changed();
+        assert_eq!(EPOCH.load(Relaxed), start, "changes wait for the present");
+        presented();
+        assert_eq!(EPOCH.load(Relaxed), start + 1, "many changes, one epoch");
+    }
 
     #[test]
     fn marks_come_back_once_in_order() {

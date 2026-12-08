@@ -105,6 +105,7 @@ pub fn freed(at: usize, len: usize) {
             crate::watch::pages::forget(at as u64, len as u64);
             crate::copies::freed(at as u64, len as u64);
             crate::resource::host::freed(at as u64, len as u64);
+            crate::descriptor::host::changed();
         }
     }
 }

@@ -448,7 +448,12 @@ pub(crate) fn presented() {
         return;
     }
     let mut windows = WINDOWS.write().unwrap_or_else(PoisonError::into_inner);
+    let before = windows.len();
     windows.retain(|_, c| c.used.load(Relaxed) + WINDOW_IDLE_PRESENTS > now);
+    if windows.len() != before {
+        drop(windows);
+        crate::descriptor::host::changed();
+    }
 }
 
 /// Bytes held in copies: buffers, windows.

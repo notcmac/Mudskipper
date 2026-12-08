@@ -29,6 +29,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::Interface;
 
 use crate::copies::Copy;
+use crate::descriptor::blocks::Block;
 use crate::descriptor::host::{HostHeap, Needs};
 use crate::list::{Cmd, Tape};
 use crate::object::This;
@@ -64,6 +65,11 @@ pub(crate) struct Rec<'a> {
     refresh: Vec<(Arc<Copy>, u64, u64)>,
     writes: Vec<(Arc<Copy>, u64, u64)>,
     fills: Vec<(Arc<Copy>, u64, usize, usize)>,
+    /// Slots' aligned blocks, filled at submission (one fill per block).
+    blocks: Vec<(Arc<Copy>, u64, u64, Arc<Block>)>,
+    filled: HashSet<usize>,
+    /// Textures the list holds (every one its slots show).
+    held: HashSet<usize>,
     seen: HashSet<(usize, u64, u64, bool)>,
     uploads: HashSet<usize>,
     /// Heaps whose every buffer view was made ready (computed indices).
@@ -89,6 +95,9 @@ impl<'a> Rec<'a> {
             refresh: Vec::new(),
             writes: Vec::new(),
             fills: Vec::new(),
+            blocks: Vec::new(),
+            filled: HashSet::new(),
+            held: HashSet::new(),
             seen: HashSet::new(),
             uploads: HashSet::new(),
             heap_wide: HashSet::new(),
@@ -132,6 +141,11 @@ impl<'a> Rec<'a> {
             }
         }
         textures.extend(needs.textures);
+        for (copy, at, len, block) in needs.fills {
+            if self.filled.insert(Arc::as_ptr(&block) as usize) {
+                self.blocks.push((copy, at, len, block));
+            }
+        }
     }
 
     // -------------------------------------------------------- states
@@ -393,6 +407,13 @@ impl<'a> Rec<'a> {
             }
         }
         self.take(needs, &mut textures);
+        if crate::descriptor::host::linger() {
+            for (side, _) in &textures {
+                if self.held.insert(Arc::as_ptr(side) as usize) {
+                    self.out.keep.push(Box::new(side.clone()));
+                }
+            }
+        }
         // Textures read rest; textures written through unordered views are
         // moved for the work (and back at the title's next barrier).
         let wanted: Vec<_> = textures
@@ -872,9 +893,13 @@ impl<'a> Rec<'a> {
         let refresh = std::mem::take(&mut self.refresh);
         let writes = std::mem::take(&mut self.writes);
         let fills = std::mem::take(&mut self.fills);
+        let blocks = std::mem::take(&mut self.blocks);
         let chunks = std::mem::take(&mut self.arena.chunks);
         let mapped: Vec<usize> = chunks.iter().map(|c| c.mapped).collect();
-        if refresh.is_empty() && writes.is_empty() && fills.is_empty() {
+        if !blocks.is_empty() {
+            self.out.keep.push(Box::new(blocks.iter().map(|b| b.3.clone()).collect::<Vec<_>>()));
+        }
+        if refresh.is_empty() && writes.is_empty() && fills.is_empty() && blocks.is_empty() {
             self.out.keep.push(Box::new(chunks));
             return;
         }
@@ -925,6 +950,9 @@ impl<'a> Rec<'a> {
                     // `offset` (taken for at least that).
                     let dst = unsafe { std::slice::from_raw_parts_mut((mapped[*chunk] as *mut u8).add(*offset), len) };
                     copy.read_into(*at, dst);
+                }
+                for (copy, at, len, block) in &blocks {
+                    block.fill(copy, *at, *len);
                 }
                 let mut s = taken.lock().unwrap_or_else(PoisonError::into_inner);
                 for ((copy, at, len), &(offset, _)) in writes.into_iter().zip(&readback) {

@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1177 rows: twin 119, counterpart 51, hardware-only 55, engine-specific 809, diagnostic 142, unclassified 0.
+1180 rows: twin 119, counterpart 51, hardware-only 55, engine-specific 812, diagnostic 142, unclassified 0.
 
 | Mudskipper | Larp | Class |
 |---|---|---|
@@ -145,6 +145,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_CARD_STEPS` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/host/card_steps.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_CARD_TIMES` | counterpart: MUD_FRAME_WAITS (its frame waits; its card-zone times have no Mudskipper twin yet; R2-B1, checked 2026-12-06) |
 | `MUD_CARD_WINDOWS_MB` | `LARP_CARD_WINDOWS_MB` | twin |
+| `MUD_CBV_BLOCKS` | - | engine-specific: the new AMD engine (crates/mudskipper-amd) gives constant views not on 256 bytes an aligned block filled per list, on by default (2026-12-08 rebuild, stage 4); the old engine and Larp remake tables per draw |
 | `MUD_CBV_DIRECT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_CHEATS` | `LARP_CHEATS` | twin |
 | `MUD_CHEATS_ON_UPDATE` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/title_cheats.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -911,6 +912,8 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_SLOT_CHECK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/book.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SLOT_HOLD` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/slotfree.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SLOT_HOLDS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_SLOT_LINGER` | - | engine-specific: the new AMD engine (crates/mudskipper-amd) keeps what a remade slot showed until lists in flight ran and lists hold every texture their slots show, on by default (2026-12-08 rebuild, stage 4); Larp holds resources its own way |
+| `MUD_SLOT_RECHECK` | - | engine-specific: the new AMD engine (crates/mudskipper-amd) checks made slots again once a frame when resources or memory change, on by default (2026-12-08 rebuild, stage 4); Larp mirrors slots its own way |
 | - | `LARP_SL_BUFFERS` | hardware-only: NVIDIA's DLSS and Streamline, on larp only (plan V-3: hidden on the other card maker; checked 2026-12-07) |
 | `MUD_SMALL_ASKS_ROOM` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_SMALL_CARD` | engine-specific: read in larp's GPU host (apps/mudskipper/src/launcher/larp.rs, nvidia/larp/crates/larp-gpu/src/smallcard.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
