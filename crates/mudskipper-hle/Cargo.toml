@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 mudskipper-core.workspace = true
 mudskipper-gpu.workspace = true
+# The new AMD engine (2026-12-08 rebuild), chosen with MUD_AMD_ENGINE=new.
+mudskipper-amd.workspace = true
 mudskipper-loader.workspace = true
 mudskipper-pe.workspace = true
 mudskipper-formats.workspace = true

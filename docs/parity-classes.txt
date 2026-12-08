@@ -996,3 +996,5 @@ LARP_WARM_MANIFEST engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 
 LARP_X diagnostic
 LARP_X1 diagnostic
 LARP_SIM_STEP counterpart: MUD_FRAME_INTERVAL_MS (Mudskipper patches the same read of the title, its timers' shortest step, as part of it: mudskipper-loader frame_rate.rs Kind::SimRate; larp's uncapped left the step at 1/30 s, the game ran fast above 30 frames a second, the user's word 2026-12-08)
+MUD_AMD_ENGINE engine-specific: chooses the new AMD engine (crates/mudskipper-amd, 2026-12-08 rebuild) in the game side's d3d12x module; Larp has no such engine choice
+MUD_PIPELINES_EARLY engine-specific: the new AMD engine (crates/mudskipper-amd) makes host pipelines ahead of first draw on two background threads, on by default (2026-12-08 rebuild); Larp makes its pipelines its own way

@@ -1,0 +1,174 @@
+//! Which pages of title memory were written, and when (spec:
+//! `spec-memory.md` 1.2, 3.3).
+//!
+//! The kernel's write watch is a single dirty bit per page that asking
+//! clears, so one copy's asking would hide a write from every other copy of
+//! the same bytes. So every asking is numbered, and what it found is kept
+//! here: page `p` was last seen written at asking `WRITTEN[p]`. A copy that
+//! took a page at asking `c` takes it again when `WRITTEN[p] > c`.
+//!
+//! Memory the kernel does not watch (physical-page views, the page pool,
+//! memory of our own) is always taken as written, and counted: correct,
+//! only slower.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, PoisonError};
+
+/// Pages are the kernel's: 4 KiB.
+pub(crate) const PAGE: u64 = 4096;
+
+/// The number of the last asking.
+static ASKING: AtomicU64 = AtomicU64::new(1);
+
+/// Page (address / PAGE) to the asking it was last seen written at.
+static WRITTEN: Mutex<Option<HashMap<u64, u64>>> = Mutex::new(None);
+
+/// Bytes asked about in memory the kernel does not watch (taken whole).
+static UNWATCHED: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn unwatched_bytes() -> u64 {
+    UNWATCHED.load(Relaxed)
+}
+
+/// Asks the kernel which pages of `[start, start + len)` were written since
+/// the last asking, notes them, and returns this asking's number and, for
+/// each page of the range, the asking it was last seen written at
+/// (`u64::MAX` where the kernel does not watch the memory: always new).
+pub(crate) fn ask(start: u64, len: u64) -> (u64, Vec<u64>) {
+    let first = start / PAGE;
+    let last = (start + len.max(1)).div_ceil(PAGE);
+    let n = ASKING.fetch_add(1, Relaxed) + 1;
+    let mut found = vec![0u64; (last - first) as usize];
+    let mut written = Vec::new();
+    let mut unwatched = Vec::new();
+    kernel_written(first * PAGE, (last - first) * PAGE, &mut written, &mut unwatched);
+    let mut map = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = map.get_or_insert_with(HashMap::new);
+    for p in written {
+        map.insert(p, n);
+    }
+    for (k, slot) in found.iter_mut().enumerate() {
+        *slot = map.get(&(first + k as u64)).copied().unwrap_or(0);
+    }
+    for (a, b) in unwatched {
+        UNWATCHED.fetch_add((b - a) * PAGE, Relaxed);
+        for p in a.max(first)..b.min(last) {
+            found[(p - first) as usize] = u64::MAX;
+        }
+    }
+    (n, found)
+}
+
+/// Our own write of `[start, start + len)` (a copy back from the card, a
+/// title buffer copy done on the CPU): every copy of those bytes takes them
+/// again.
+pub(crate) fn wrote(start: u64, len: u64) {
+    let n = ASKING.fetch_add(1, Relaxed) + 1;
+    let mut map = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = map.get_or_insert_with(HashMap::new);
+    for p in start / PAGE..(start + len.max(1)).div_ceil(PAGE) {
+        map.insert(p, n);
+    }
+}
+
+/// The title freed or remapped `[start, start + len)`: what was noted of it
+/// is not true of what comes there next.
+pub(crate) fn forget(start: u64, len: u64) {
+    let n = ASKING.fetch_add(1, Relaxed) + 1;
+    let mut map = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = map.get_or_insert_with(HashMap::new);
+    for p in start / PAGE..(start + len.max(1)).div_ceil(PAGE) {
+        map.insert(p, n);
+    }
+}
+
+/// The pages the kernel saw written in `[start, start + len)` (page
+/// numbers, their bits cleared), and the page ranges it does not watch.
+#[cfg(windows)]
+fn kernel_written(start: u64, len: u64, written: &mut Vec<u64>, unwatched: &mut Vec<(u64, u64)>) {
+    use windows_sys::Win32::System::Memory::{GetWriteWatch, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    const WRITE_WATCH_FLAG_RESET: u32 = 1;
+    let end = start + len;
+    let mut at = start;
+    let mut addresses = vec![std::ptr::null_mut::<core::ffi::c_void>(); 4096];
+    while at < end {
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a query of our own process's address space.
+        let got = unsafe { VirtualQuery(at as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        if got == 0 {
+            unwatched.push((at / PAGE, end.div_ceil(PAGE)));
+            return;
+        }
+        let region_end = (info.BaseAddress as u64 + info.RegionSize as u64).min(end);
+        let piece = region_end.max(at + PAGE) - at;
+        let mut from = at;
+        let mut ok = true;
+        // Asked in turns: the kernel returns at most `addresses.len()` at a time.
+        loop {
+            let mut count = addresses.len();
+            let mut granularity = 0u32;
+            // SAFETY: the range lies in one region; the buffer holds `count`.
+            let r = unsafe {
+                GetWriteWatch(WRITE_WATCH_FLAG_RESET, from as *const _, (at + piece - from) as usize, addresses.as_mut_ptr(), &mut count, &mut granularity)
+            };
+            if r != 0 {
+                ok = false;
+                break;
+            }
+            written.extend(addresses[..count].iter().map(|&a| a as u64 / PAGE));
+            if count < addresses.len() {
+                break;
+            }
+            from = addresses[count - 1] as u64 + PAGE;
+            if from >= at + piece {
+                break;
+            }
+        }
+        if !ok {
+            unwatched.push((at / PAGE, (at + piece).div_ceil(PAGE)));
+        }
+        at += piece;
+    }
+}
+
+#[cfg(not(windows))]
+fn kernel_written(start: u64, len: u64, _: &mut Vec<u64>, unwatched: &mut Vec<(u64, u64)>) {
+    unwatched.push((start / PAGE, (start + len).div_ceil(PAGE)));
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+    const MEM_WRITE_WATCH: u32 = 0x0020_0000;
+
+    #[test]
+    fn watched_writes_are_seen_once_and_kept_for_every_copy() {
+        // SAFETY: a fresh watched allocation, freed at the end.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 16 * PAGE as usize, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) } as u64;
+        assert_ne!(base, 0);
+        let (first, _) = ask(base, 16 * PAGE);
+        // SAFETY: inside the allocation.
+        unsafe { ((base + 3 * PAGE + 8) as *mut u8).write(1) };
+        let (n, pages) = ask(base, 16 * PAGE);
+        assert!(n > first);
+        assert_eq!(pages[3], n);
+        assert!(pages[2] < n && pages[4] < n);
+        // Asking again: the kernel has nothing new, but the page keeps its
+        // number for a copy that took it before.
+        let (m, pages) = ask(base, 16 * PAGE);
+        assert!(m > n && pages[3] == n);
+        wrote(base + 5 * PAGE, 1);
+        assert!(ask(base, 16 * PAGE).1[5] > m);
+        // SAFETY: our allocation.
+        unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
+    }
+
+    #[test]
+    fn unwatched_memory_is_always_new() {
+        let v = vec![0u8; 3 * PAGE as usize];
+        let (_, pages) = ask(v.as_ptr() as u64, v.len() as u64);
+        assert!(pages.iter().all(|&p| p == u64::MAX));
+    }
+}

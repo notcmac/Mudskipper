@@ -170,6 +170,11 @@ fn collect(home: &Path, user: Option<&str>, computer: Option<&str>) -> (Vec<(Str
     for p in newest(&logs, "play-", 3) {
         wanted.push((format!("logs/{}", p.file_name().unwrap_or_default().to_string_lossy()), p));
     }
+    // The new AMD engine's own frame logs (MUD_AMD_ENGINE=new, 2026-12-08):
+    // a normal run is a test run without F2.
+    for p in newest(&logs, "frames-", 3) {
+        wanted.push((format!("logs/{}", p.file_name().unwrap_or_default().to_string_lossy()), p));
+    }
     for p in newest(&home.join("recordings"), "recording-", 2) {
         wanted.push((format!("recordings/{}", p.file_name().unwrap_or_default().to_string_lossy()), p));
     }
