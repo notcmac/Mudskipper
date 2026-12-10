@@ -8,9 +8,10 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
 
 | Exit Code (Decimal) | Hex Code | Meaning | Primary Fix |
 |---|---|---|---|
-| **`-2005270523`** | `0x887A0005` | `DXGI_ERROR_DEVICE_REMOVED` (GPU hung / driver reset) | **NVIDIA:** Run `larp.exe nv-profile --mb 2048` (or `1024`) as Admin.<br>**AMD / Low VRAM:** Use `series-s.cmd`, lower `stream_budget`, delete `Larp\cache`. |
+| **`-2005270523`** | `0x887A0005` | `DXGI_ERROR_DEVICE_REMOVED` (GPU hung / driver reset) | **NVIDIA:** Run `larp.exe nv-profile --mb 2048` (or `1024`) as Admin.<br>**AMD / Low VRAM:** Use `series-s.cmd`, lower Texture Detail in `F10`, delete `Larp\cache`; leave `stream_budget` at default or 2500 on 8–12 GB cards (not lower, see `+0x2279daa` in section 3). |
 | **`-1073741819`** | `0xC0000005` | Access Violation (most common during shader compile on **AMD RX 9060 XT / 9070 / 9070 XT**) | Update to **Enhanced v2+** (`SHA-256: 19FC9199...`), **delete `Larp\cache`**, and relaunch. |
 | **`-1073740791`** | `0xC0000409` | Intentional abort (`WaterTarget: no host copy of the texture; stopping`) | **Laptops/Dual-GPU:** Force `Larp\bin\larp.exe` to **High Performance GPU** in Windows Graphics Settings.<br>**8 GB GPUs:** Use `series-s.cmd` and set `stream_budget = 2500` in `options.ini`. |
+| **`78`** | `0x4E` | larp's own stop: the GPU lacks a capability larp needs (`host device: unsupported GPU` in `play.log`). Either it does not support `SV_Barycentrics` or mesh shaders (SM 6.6), or it has no DirectX ray tracing | Not supported (see the GTX 10-Series entry in section 4). If the log line names `SV_Barycentrics` or mesh shaders, nothing bypasses it: there is no fallback. Only for the ray tracing stop does `LARP_ALLOW_NO_RT=1` run anyway; expect a crash in 3D scenes. Under Wine/Proton these answers come from vkd3d-proton: keep it and the Vulkan driver current, and check `VKD3D_CONFIG` for `nodxr`. |
 | **`-2147483645`** | `0x80000003` | Engine breakpoint / assertion (`int3`) | Check the `+0x...` offset in `Larp\data\<title id>\crashes.log` against **Section 3** below! (Usually missing a texture database file or custom `resolution` in `settings.ini`). |
 
 ---
@@ -52,7 +53,7 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
   - Go to **Windows Settings > System > Display > Graphics**, click **Add desktop app**, browse to `Larp\bin\larp.exe`, and set it to **High Performance**.
 - **Fix 2 (Tight VRAM on 6–8 GB GPUs):**
   - Use **`series-s.cmd`** (not `series-x.cmd`).
-  - Edit `Larp\options.ini` and set `stream_budget = 2000` (or `2500`).
+  - Keep `stream_budget = default` in `Larp\options.ini` (on cards with less than 10 GiB of dedicated VRAM, automatic sizing picks one-third of the smaller of dedicated VRAM and the process's current card budget), or set `stream_budget = 2500` for 8–12 GB cards. Never set it below the automatic value: that starves streaming and can crash at `+0x2279daa` (section 3). On 6 GB cards lower **Texture Detail** in `F10` instead.
   - Close VRAM-heavy background apps (web browsers, Wallpaper Engine, hardware-accelerated overlays).
 
 ### D. `Error: no replacement shaders: none of these folders exists`
@@ -62,6 +63,11 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
 ### E. Command Prompt Opens and Closes Immediately
 - **Cause:** Either `configure.cmd` was never run (`no game-dir.txt`), `game-dir.txt` points to the wrong folder (no the title's executable), `options.ini` has an invalid value (`frame_rate` only accepts `30`, `40`, or `60`), or you double-clicked `larp.exe` directly.
 - **Fix:** Run `configure.cmd` first, check `Larp\options.ini`, and run `series-s.cmd` from an open Command Prompt window to read any error message printed.
+
+### F. High Memory Use: Commit and the Page File
+- **Why larp's commit is so high:** Windows counts all of the graphics card's memory that larp uses in the process's commit, besides the PC memory it uses. So larp's commit is about **RAM in use + VRAM in use**: on an 8 GB card that is full, about 8 GB more than Task Manager's memory column; at 4K on a 24–32 GB card it can pass 30 GB. This is how Windows counts video memory, not a leak, and a bigger card raises it.
+- **What the log says:** the once-a-minute `memory:` line in `play.log` ends with `process commit N MB; system commit N of N MB`: larp's own commit, and the whole PC's commit against its limit (RAM + page file). When the system commit reaches the limit, allocations fail and the game can crash or stop with an out-of-memory error.
+- **Fix:** keep the page file at **System managed size** on an SSD with free space (`Win+R`, `SystemPropertiesPerformance.exe`, **Advanced > Virtual memory**), or at least **16 GB** on PCs with 16 GB of RAM, and close other memory-heavy apps.
 
 ---
 
@@ -75,7 +81,7 @@ Match the **`+0x...`** offset after `dll` to the table below:
 
 ### `+0x3e42541` — Crashes a Few Seconds After the Title Screen
 - **Registers:** `rcx = 0x1f31873945e`, `rsi = 0xf98c39ca2f0cd62a`, `rdi = 0x29db39a8e9fc1f17`
-- **Exact Cause:** Your game folder is missing **a texture database file** (exact size **`34,411,776` bytes**). Certain repacks/downloads only have a texture database file, a texture database file, and a texture database file inside `data\texdb\` with no `graphics\` subfolder. When the game looks up a graphics texture database key while entering the world, it hits this exact breakpoint.
+- **Exact Cause:** Your game folder is missing **a texture database file** (exact size **`34,411,776` bytes**). Incomplete game dumps sometimes only have a texture database file, a texture database file, and a texture database file inside `data\texdb\` with no `graphics\` subfolder. When the game looks up a graphics texture database key while entering the world, it hits this exact breakpoint.
 - **Fix:** Check `<game_dir>\a texture database file. Restore/recheck that file from a complete game package, and verify `Larp\game-dir.txt` points to the complete game directory.
 
 ### `+0x247af2d` — Crashes Immediately at Startup (`System Init, Frame 0`) After Changing Resolution
@@ -84,6 +90,15 @@ Match the **`+0x...`** offset after `dll` to the table below:
   1. Open `Larp\data\<title id>\settings.ini` and **delete the `resolution = ...` line** so the game boots cleanly again.
   2. Keep Output Resolution at default (`3840x2160` on Series X, `1920x1080` on Series S) and use **`Upscaler Scale`** in the `F10` menu (`DLSS Quality` / `Balanced` / `Performance`) to adjust internal rendering resolution!
   3. For **21:9 / 32:9 Ultrawide**, install the [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) mod rather than editing `settings.ini` alone.
+
+### `+0x2473e88` — Crashes Seconds After the First Frame, at a High Render Size
+- **Registers:** `rcx = 0x80000000`, `rax` above it (for example `0x975d0000`)
+- **Exact Cause:** The title's render-target alias pool is full: the render targets it needs at one step (`rax`) are more than the pool larp gives it (`rcx`, 2 GiB in larp v1.3.0 and v1.3.1-rc.2). Seen on Series X at `3840x2160` with `upscaler_mode = native` and every `[untested]` quality option at `ultra`.
+- **Fix:** Fixed in this build: the pool is now as large as the title can count (4 GiB less 64 KiB; addresses only, no memory). On an older build, lower the render size (`upscaler_mode = quality` or `balanced`) or set the `[untested]` quality options in `settings.ini` back to `default`.
+
+### Green/Red Fringes Along Water Edges or Colored Blocks in Focus (≤10 GB Cards)
+- **Cause:** On cards whose DXGI local budget is under 10 GiB, larp automatically enables shared memory for the render-target alias pool (`LARP_ALIAS_SHARE`) to save ~1–1.5 GiB of VRAM. Discarded render targets read without a fresh write can sample leftover data from other pool members, causing green/red fringes along water/object edges ([#5320](https://github.com/larpcity/larp/issues/5320)) or green/yellow blocks in Focus on Series S ([#4307](https://github.com/larpcity/larp/pull/4307)).
+- **Workaround:** Set `LARP_ALIAS_SHARE=0` (in `launch.ps1` / `user.env` or your shell) to give each alias-pool target its own backing memory.
 
 ### `+0x2219650` — Crashes During Boot Screens on Series S
 - **Registers:** `rdx = rdi = 0x882000`, `r8 = rsi = 0x10000`
@@ -95,13 +110,22 @@ Match the **`+0x...`** offset after `dll` to the table below:
 - **Fix:** Keep the title's executable in the exact same directory as a package archive and the other archive archives, and re-run `configure.cmd`.
 
 ### `+0x1ce6e13` or `+0x29defb1` — Crashes During Boot or 1–4 Minutes Into Loading Screen
-- **Exact Cause:** Truncated or zero-filled archive files (often `pack\world\a package archive or a package archive from a paused/resumed torrent download that still shows the right file size).
-- **Fix:** Run a **Force Recheck** in your torrent client on the game folder to repair corrupted blocks.
+- **Exact Cause:** Truncated or zero-filled archive files (often `pack\world\a package archive or a package archive from an interrupted copy/extraction that still shows the expected file size).
+- **Fix:** Re-verify file integrity and re-copy any corrupted archive files from your original backup.
 
 ### `+0x4dcbc9d` — Crashes About 15 Seconds After Launch (`Frame: 82`)
 - **Registers:** `rax = 0x17fb0`, `rbx = 0x50`, `rsi = r8 = 0x6c0`
 - **Exact Cause:** The game could not set up your default playback device (it uses Windows spatial audio, `ISpatialAudioClient`, on it) and went on without an audio output. In that mode its audio mix takes the audio stream lock and returns without giving it back (a bug in the game that a console never reaches). The audio thread then waits on that lock forever, nothing empties the effect command buffers the game fills every tick, and the game breaks when one is full.
 - **Fix:** Fixed in larp: the game's early return now goes through its own unlocking exit, so the game keeps running. It has no sound while it has no output, and the log says so (`audio: the title found no audio output it could use`); it may stay silent until the playback device changes or you restart the game. What may help: on the one PC where this was seen, the default playback device had never had its spatial sound set, and setting it once (**Settings → System → Sound → your device → Spatial sound → Windows Sonic for Headphones**, then back to **Off** if you like) made the game's setup succeed from then on. Which step of the setup failed there is not known.
+
+### `+0x2279daa` — Crashes Minutes Into Play at a Scripted Streaming Wait (Prologue, Prison → Heist, Bank Heist)
+- **Seen on:** 6 GB and 8 GB cards, with the streaming budget lowered well below the title's (one report also ran `series-x.cmd` on an 8 GB card).
+- **Exact Cause:** The title's own streaming deadlock check. The game is paused for a scripted prestream while its stream pool is full, the queued requests stop moving, and the title breaks. The pool is full because its budget is far below what the title is sized for: the title's own budget is just under 4000 MB with `series-s.cmd` and just under 6000 MB with `series-x.cmd`. On cards with less than 10 GiB of dedicated VRAM, larp lowers it automatically to a third of the card's memory (`play.log`: `streamed memory: the title's pool budget lowered from N MB to M MB`), and a manual `stream_budget` can lower it further. There is no fix in larp yet.
+- **What helps (likely, not certain):**
+  1. Remove any low manual `stream_budget` from `Larp\options.ini` (set it to `default`). Never set it below the automatic value.
+  2. On 6–8 GB cards use `series-s.cmd` (not `series-x.cmd`) and lower **Texture Detail** in `F10` to save VRAM, rather than lowering `stream_budget`.
+  3. If it still happens and the card has room (the `card memory` line in `play.log` shows its use below its budget), raise `stream_budget` a few hundred MB above the automatic value at a time.
+  4. On 16 GB RAM PCs, give Windows a page file of 16 GB or more on an SSD (one report was nearly out of commit at the crash).
 
 ### `+0x2215c35` or `+0x23cf683` — Freeze for 30 Seconds Followed by Crash
 - **Exact Cause:** The title's 30-second hang watchdog fired because the main loop stalled (usually heavy first-time shader compilation or disk I/O stall).
@@ -122,8 +146,13 @@ Match the **`+0x...`** offset after `dll` to the table below:
   - *(Note: if the caller icon or subtitles shimmer/flicker while FSR Frame Generation is enabled, try toggling **Frame Generation: Off** in `F10`.)*
 - **Windows Defender Flagging `larp.exe` / `larp.zip`:**
   - False positive: `larp.exe` is an unsigned Rust compatibility layer that maps and patches an Xbox PE executable in memory, which triggers generic heuristic detections. Full GPL-3.0 source is in this repository if you prefer to audit and run `cargo build --release -p larp` yourself.
+- **AMD RDNA 1 (RX 5500 / 5600 / 5700, 5700 XT): not supported:**
+  - RDNA 1 lacks three things the title's translated pipelines need: `SV_Barycentrics`, DirectX 12 mesh shaders and DXR. larp stops when it makes its GPU device, with exit code 78 and `host device: unsupported GPU: it does not support SV_Barycentrics and mesh shaders (SM 6.6)` in `play.log`. larp has no fallback for either on `main`, and `LARP_ALLOW_NO_RT=1` does not get past this stop: it only bypasses the DXR check. The stop is larp's own, made on purpose before anything is drawn, and it is the same under `series-s` and `series-x`. Of the three missing features, `SV_Barycentrics` is the one most of the title's pipelines depend on (see the counts in [#2943](https://github.com/larpcity/larp/issues/2943)).
+  - This stop is in `v1.2.5` and later. `v1.2.4` and `v1.2.4-amd` (the AMD build) check only DXR, so `LARP_ALLOW_NO_RT=1` reaches the world there. It is then drawn without its geometry (sky and HUD only, with a white haze), and `play.log` has a few hundred `host pipeline: refused error=E_INVALIDARG` lines: pixel shaders that use barycentrics and compute shaders that use ray tracing, which the card cannot build. A newer driver, a newer Agility SDK or a cleared cache does not change this; it is the card's hardware. Evidence and tracking: [#2943](https://github.com/larpcity/larp/issues/2943) (earlier reports: [#769](https://github.com/larpcity/larp/issues/769), [#659](https://github.com/larpcity/larp/issues/659), [#1030](https://github.com/larpcity/larp/issues/1030)). RDNA 2 (RX 6000 series) or newer is the minimum on AMD.
 - **GTX 10-Series (Pascal, e.g., GTX 1080 Ti) / Older GPUs Without DXR or Mesh Shaders:**
-  - The game heavily uses DirectX 12 Ultimate features (Shader Model 6.6, hardware ray tracing / DXR, tiled resources). Cards without DXR / SM 6.6 (GTX 10-series, GTX 16-series) are not supported by Larp's GPU layer.
+  - The game uses DirectX 12 Ultimate features (Shader Model 6.6 mesh shaders, `SV_Barycentrics`, hardware ray tracing / DXR, tiled resources). When larp makes its GPU device it checks two separate gates, and either one stops it with exit code 78: first the shader capabilities, then the DXR tier. Which gate a card fails depends on the card and driver, not on its product family, so read the `host device:` line in `logs/play.log`. If the capability query itself fails, larp continues; a later `host GPU has no mesh shaders (or no shader model 6.6)` line then means the affected translated pipelines cannot be created, and missing geometry or black areas are a hardware-capability limit, not damaged game textures. Reinstalling the game or clearing its texture cache cannot add these D3D12 features.
+  - **Shader-capability gate:** on a card without `SV_Barycentrics` or SM 6.6 mesh shaders (e.g. GTX 10-series, RX 5000 / RDNA 1, Vega, many integrated GPUs) larp stops when it makes its GPU device: `play.log` shows `host device: unsupported GPU: it does not support ...`, and larp exits with code 78. `LARP_ALLOW_NO_RT` does not bypass this: translated pipelines cannot be built without these capabilities.
+  - **DXR gate** (checked only after the shader-capability gate passes): on a card with no DXR at all (tier 0.0, e.g. GTX 1650) larp stops when it makes its GPU device: `play.log` shows `host device: unsupported GPU`, and larp exits with code 78. `LARP_ALLOW_NO_RT=1` starts the title anyway, without host ray tracing; it is expected to stall or crash once 3D gameplay begins. A tier 1.0 card (e.g. GTX 1660) runs with a `host device: DXR tier 1.0` warning: host ray tracing stays off, so indirectly lit places are dark. Under Wine/Proton the tier comes from vkd3d-proton: make sure `VKD3D_CONFIG` has no `nodxr`.
 - **Linux / Proton (`vkd3d-proton`):**
   - Larp targets Windows 10/11 x64 D3D12 + NGX directly. For Linux/Proton, **Darner** currently includes dedicated Wine/Proton `/dev/shm` memory and compiler workarounds.
 

@@ -16,6 +16,8 @@
 //! `present` (swap chain).
 
 mod submitzones;
+// AMD Anti-Lag 2 (upstream larp's AMD releases, 2026-12-10).
+pub mod antilag;
 pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
@@ -33,8 +35,12 @@ pub mod cardmem;
 mod cardsend;
 mod commit;
 mod hostmem;
+/// NVIDIA's mapped shader cache out of the working set (`LARP_DRIVER_CACHE_TRIM`; from
+/// DropItLikeItsHot 46fd9740, ported 2026-12-10).
+mod drivercache;
 mod poolheap;
 mod ownedslab;
+mod copyheaps;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
@@ -82,6 +88,12 @@ pub mod descriptor;
 pub mod device;
 mod draw;
 mod perf_flags;
+/// The layer's sends ahead of a graphics submission in its own call (`LARP_FOLD_SENDS`;
+/// from wizardslop ca05808, ported 2026-12-10).
+mod foldsends;
+/// The title's culling chain waits for its pipelines and is never skipped
+/// (`LARP_CULL_FIRST`; from vodka 64253c8 / DropItLikeItsHot, ported 2026-12-10).
+mod cullfirst;
 pub use perf_flags::opt_fence_wait;
 pub mod dxgi;
 pub mod fence;

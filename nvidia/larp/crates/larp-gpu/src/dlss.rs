@@ -162,8 +162,32 @@ fn asked_upscaler() -> u32 {
 }
 
 fn asked_for() -> u64 {
-    u64::from(ASKED_SCALE.load(Relaxed)) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
+    // The scale as the console can take it ([`asked_scale`]; from vodka, 2026-12-10).
+    u64::from(asked_scale().to_bits()) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
 }
+
+/// The scale asked for, as the console can take it: the title asserts
+/// (`+0x2219650`) on a Series S rendering at the output's size (Native /
+/// DLAA), so there a native scale is answered as Quality (0.667), with one
+/// warning; `settings.ini`, the F1 menu and `LARP_UPSCALER_SCALE` alike.
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 5fc8088, by Dal Cerro Enzo
+/// (endcerro), vodka PR #46 (2026-12-10). No switch: it only keeps the
+/// title from its assert.
+fn asked_scale() -> f32 {
+    let scale = f32::from_bits(ASKED_SCALE.load(Relaxed));
+    if scale >= NATIVE && crate::console::current() == crate::console::Console::SeriesS {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!("upscaler: Native / DLAA is not supported on Series S; Quality (0.667) is used instead");
+        }
+        return 2.0 / 3.0;
+    }
+    scale
+}
+
+/// A render-to-output ratio at or above this is native (DLAA): as
+/// [`perf_quality`] tells it. (From vodka 5fc8088, Dal Cerro Enzo; 2026-12-10.)
+const NATIVE: f32 = 0.98;
 
 /// Asks for an upscaler: [`OWN`], [`DLSS`] or [`FSR`]; `None` (or any other
 /// number) for the default. From any thread, taken at the title's frame
@@ -847,10 +871,13 @@ pub(crate) fn model_folder() -> Option<String> {
     })
 }
 
-/// The folder a variable of the value `value` names: none where it is not
-/// set, empty or blank.
+/// The folder a variable of the value `value` names, without the spaces
+/// and quotes cmd keeps (`set LARP_DLSS_PATH="D:\My Games\dlss"`): none where
+/// it is not set or nothing is left.
 fn folder_of(value: Option<String>) -> Option<String> {
-    value.filter(|folder| !folder.trim().is_empty())
+    value
+        .and_then(|v| larp_core::config::env_path_value(std::ffi::OsStr::new(&v)))
+        .map(|p| p.display().to_string())
 }
 
 #[cfg(test)]
@@ -861,6 +888,10 @@ fn a_variable_that_is_unset_empty_or_blank_names_no_folder() {
     }
     let named = Some(r"C:\Larp\bin\dlss".to_owned());
     assert_eq!(folder_of(named.clone()), named);
+    for value in [r#""C:\Larp\bin\dlss""#, r"C:\Larp\bin\dlss ", r#" "C:\Larp\bin\dlss" "#] {
+        assert_eq!(folder_of(Some(value.to_owned())), named, "{value:?}");
+    }
+    assert_eq!(folder_of(Some(r#""""#.to_owned())), None);
 }
 
 /// NGX's own log lines (`LARP_DLSS_LOG=1`).
@@ -1437,7 +1468,7 @@ fn once_failed(what: &str, result: u32) {
 /// ratio.
 fn perf_quality(ratio: f32) -> i32 {
     match ratio {
-        r if r >= 0.98 => 5,  // DLAA
+        r if r >= NATIVE => 5, // DLAA ([`NATIVE`], from vodka 5fc8088; 2026-12-10)
         r if r >= 0.65 => 2,  // MaxQuality (0.667)
         r if r >= 0.57 => 1,  // Balanced (0.58)
         r if r >= 0.49 => 0,  // MaxPerf (0.5)

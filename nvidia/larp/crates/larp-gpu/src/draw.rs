@@ -488,6 +488,13 @@ pub(crate) struct State {
     /// slot that reads zeros for null constant views
     /// ([`State::null_constants`]).
     list_views: crate::host::FastMap<(usize, usize), u32>,
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2d1dc51: the single
+    /// slots [`State::view_entry`] made for entries named by their bytes'
+    /// place, by title heap, record and class, with where they were made
+    /// ([`ByteViewStamp`]): a bind under the same stamp takes the slot
+    /// again. Given up with the single slots (`LARP_BYTE_VIEW_CACHE`)
+    /// (2026-12-10).
+    byte_views: crate::host::FastMap<(usize, [u64; 4], u8), (u32, ByteViewStamp)>,
     /// The list ran and its dynamic slots were given back.
     tables_gone: bool,
     /// The blocks the list handed out to the title (`list.rs`,
@@ -507,6 +514,9 @@ pub(crate) struct State {
     /// the copy, the address and bytes asked): a draw that records nothing
     /// again still notes its use of each ([`crate::shadow::Shadow::used_by`]).
     input_copies: Vec<(bool, std::sync::Arc<crate::shadow::Shadow>, u64, u64)>,
+    /// True only right after [`State::clear_for_recycle`], so [`State::reset`]
+    /// on an untouched spare state can skip a redundant [`State::clear`].
+    recycled_clean: bool,
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -834,6 +844,7 @@ impl State {
     /// shortcut: a list the title runs a second time without a reset then
     /// reads slots others may have taken (logged once).
     pub(crate) fn tables_done(&mut self) {
+        self.mark_used();
         self.memo.clear();
         self.input_vertex = None;
         self.input_index = None;
@@ -864,8 +875,49 @@ impl State {
         crate::host::Reuse::reuse(&mut self.persistent);
         self.singles.1.clear();
         self.list_views.clear();
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2d1dc51: with the
+        // single slots they name (2026-12-10).
+        self.byte_views.clear();
         self.tables_gone = true;
     }
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2d1dc51: where a byte
+/// view's single slot was made ([`State::view_entry`]): the part of the
+/// title's list, the host list, the live serial and the counts, as a
+/// standing list's (2026-12-10).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ByteViewStamp {
+    part: u64,
+    list: u64,
+    live: u64,
+    counts: Counts,
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2d1dc51: whether byte
+/// views' single slots are taken again ([`State::view_entry`];
+/// `LARP_BYTE_VIEW_CACHE`, on unless `0`/`off`/`false`/`no`, as vodka)
+/// (2026-12-10).
+fn byte_view_cache() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_BYTE_VIEW_CACHE")
+            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+            .unwrap_or(true)
+    })
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: whether a
+/// standing list that owes nothing is placed without the full bind's steps
+/// ([`State::stage_lists`]; `LARP_STANDING_FAST`, on unless
+/// `0`/`off`/`false`/`no`, as vodka) (2026-12-10).
+fn standing_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_STANDING_FAST")
+            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+            .unwrap_or(true)
+    })
 }
 
 /// A table slot index. `tablefill::INDEX` is the complete index field in
@@ -1764,13 +1816,51 @@ struct Span<T = crate::shadow::Shadow> {
 }
 
 /// Monotonic per-frame gate for [`State::heap_buffers`]: `0` means no pass has
-/// run yet and `frame + 1` stamps `frame`, so out-of-order recorder arrivals
-/// (`11, 10, 11`) cannot regress the gate and re-admit a frame.
+/// been claimed yet and `frame + 1` stamps `frame`, so out-of-order recorder
+/// arrivals (`11, 10, 11`) cannot regress the gate and re-admit a frame.
 /// `saturating_add(1)` gives both `u64::MAX - 1` and `u64::MAX` the stamp
 /// `u64::MAX`, which is admitted once.
-fn admit_heap_pass_frame(last_stamp: &AtomicU64, frame: u64) -> bool {
-    let stamp = frame.saturating_add(1);
-    last_stamp.fetch_max(stamp, Ordering::AcqRel) < stamp
+///
+/// The winning recorder claims `frame` atomically before acquiring
+/// `WHOLE_PASS`, so same-frame sibling recording threads return immediately
+/// instead of stalling on `WHOLE_PASS` while the pass sweeps descriptors and
+/// queues refreshes on the winning list. `WHOLE_PASS` still serializes
+/// overlapping passes from different frames, and `completed` lets a delayed
+/// earlier frame skip if a newer frame already finished while it waited.
+struct HeapPass<'a> {
+    completed: &'a AtomicU64,
+    stamp: u64,
+    _lock: std::sync::MutexGuard<'a, ()>,
+}
+
+impl<'a> HeapPass<'a> {
+    fn begin(
+        claimed: &AtomicU64,
+        completed: &'a AtomicU64,
+        lock: &'a Mutex<()>,
+        frame: u64,
+    ) -> Option<Self> {
+        let stamp = frame.saturating_add(1);
+        if claimed.load(Ordering::Acquire) >= stamp {
+            return None;
+        }
+        if claimed.fetch_max(stamp, Ordering::AcqRel) >= stamp {
+            return None;
+        }
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        // A strictly newer frame may have claimed and finished while we waited
+        // for `lock`; skip the obsolete earlier frame rather than running it
+        // after a newer pass.
+        (completed.load(Ordering::Relaxed) < stamp).then_some(Self {
+            completed,
+            stamp,
+            _lock: guard,
+        })
+    }
+
+    fn finish(self) {
+        self.completed.fetch_max(self.stamp, Ordering::Release);
+    }
 }
 
 /// Per host view heap: what each slot's buffer view reads, kept from pass to
@@ -2451,8 +2541,24 @@ impl State {
     }
 
     pub(crate) fn reset(&mut self, pipeline: This) {
-        self.clear();
+        if !std::mem::take(&mut self.recycled_clean) {
+            self.clear();
+        }
         self.pipeline = pipeline as usize;
+    }
+
+    /// Marks this draw state dirty so the next [`Self::reset`] runs a full
+    /// [`Self::clear`] instead of skipping it.
+    #[inline]
+    pub(crate) fn mark_used(&mut self) {
+        self.recycled_clean = false;
+    }
+
+    /// Clears this state for `SPARE_STATES` reuse and marks it clean so an
+    /// untouched [`Self::reset`] avoids a duplicate [`Self::clear`].
+    pub(crate) fn clear_for_recycle(&mut self) {
+        self.clear();
+        self.recycled_clean = true;
     }
 
     /// What dropping it and taking `State::default()` did, keeping the
@@ -2512,6 +2618,7 @@ impl State {
             lent,
             singles,
             list_views,
+            byte_views,
             tables_gone,
             upload_blocks,
             part,
@@ -2520,6 +2627,7 @@ impl State {
             input_vertex,
             input_index,
             input_copies,
+            recycled_clean,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -2582,6 +2690,9 @@ impl State {
         singles.0 = 0;
         singles.1.reuse();
         list_views.reuse();
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2d1dc51: with the
+        // single slots they name (2026-12-10).
+        byte_views.reuse();
         *tables_gone = false;
         upload_blocks.reuse();
         *part = 0;
@@ -2590,6 +2701,7 @@ impl State {
         *input_vertex = None;
         *input_index = None;
         input_copies.reuse();
+        *recycled_clean = false;
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -3050,6 +3162,7 @@ impl State {
     /// them stay: the parts before the cut have not run yet, and they are
     /// given back when the title's list has run or is reset.
     pub(crate) fn replay(&mut self, list: &HostList) {
+        self.mark_used();
         crate::cardzones::own(list, crate::cardzones::START);
         self.part += 1;
         for block in &mut self.upload_blocks {
@@ -3991,18 +4104,13 @@ impl State {
         // frame.
         // shortcut: what the title writes into such buffers between lists
         // of one frame is seen a frame late.
-        static FRAME: AtomicU64 = AtomicU64::new(0);
+        static CLAIMED: AtomicU64 = AtomicU64::new(0);
+        static COMPLETED: AtomicU64 = AtomicU64::new(0);
         static WHOLE_PASS: Mutex<()> = Mutex::new(());
         let frame = crate::frame::current();
-        if FRAME.load(Ordering::Acquire) >= frame.saturating_add(1) {
+        let Some(pass) = HeapPass::begin(&CLAIMED, &COMPLETED, &WHOLE_PASS, frame) else {
             return Some(gpu);
-        }
-        // Serialize admitted passes through refresh so a later frame cannot
-        // overtake an earlier frame's copies.
-        let _pass = WHOLE_PASS.lock().unwrap_or_else(|e| e.into_inner());
-        if !admit_heap_pass_frame(&FRAME, frame) {
-            return Some(gpu);
-        }
+        };
         let started = std::time::Instant::now();
         // Diagnostics: the pass is a phase of its own (`crate::vmcalls`).
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::HeapPass);
@@ -4196,7 +4304,7 @@ impl State {
             }
             shadow.refresh(list, *from, to - from, Ask::sized(Who::HeapViews, to - from));
         }
-        drop(_pass);
+        pass.finish();
         HEAP_PASS_VIEWS[0].fetch_add(slots.len() as u64, Ordering::Relaxed);
         HEAP_PASS_VIEWS[1].fetch_add(spans.len() as u64, Ordering::Relaxed);
         HEAP_BUFFER_PASSES.fetch_add(1, Ordering::Relaxed);
@@ -5543,6 +5651,57 @@ impl State {
                 }
                 &selected[..]
             };
+            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: a list
+            // that stands (same part, host list, live serial, heap and
+            // writes), under the counts it stood under, owing no work, with
+            // no twin and no view by bytes' place to make and room for every
+            // entry the stage reads, is placed as it is, read in place:
+            // [`State::stand`] would only count it found and skipped (its
+            // `found` is empty after every bind), and the rest below would
+            // place it so. No lending of the list and no copies of it
+            // (`LARP_STANDING_FAST`) (2026-12-10).
+            if standing_fast() {
+                let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
+                let writes = match described {
+                    Described::Persistent(i) => crate::tablefill::writes(i),
+                    _ => 0,
+                };
+                if let Some(built) = self.built_ref_opt(compute, at)
+                    && built.made
+                    && built.part == self.part
+                    && built.list == list.id()
+                    && built.live == self.live.serial()
+                    && built.heap == heap_key
+                    && built.writes == writes
+                    && built.counts == now
+                    && built.owed == 0
+                    && table_plan.half_dwords.is_empty()
+                    && reach as usize <= built.words.len()
+                    && (built.bytes.is_empty() || !(table_plan.every_slot || table_plan.slot_bits.iter().any(|&w| w != 0)))
+                {
+                    crate::tablefill::add(crate::tablefill::N::Found, 1);
+                    crate::tablefill::add(crate::tablefill::N::Skipped, 1);
+                    starts.push(Placed {
+                        slot,
+                        source: Source::Table(at),
+                        len: built.words.len(),
+                        chunk: built.chunk,
+                        offset: built.offset,
+                    });
+                    #[cfg(feature = "diagnostics")]
+                    for &(dword, end, computed) in &table_plan.constant_reads {
+                        let k = (dword / 8) as usize;
+                        let word = built.words.get(k).copied();
+                        if word.is_some_and(|w| w & larp_shader::emit::CONSTANTS_IN_HEAP != 0)
+                            && let Some(View::Constant(address, size)) = crate::descriptor::view(table + k as u64 * 32)
+                        {
+                            let place = (std::ptr::from_ref(t) as usize, slot, dword);
+                            crate::constcheck::read_past(place, address, size, end, computed, || program_of(self.pipeline, t));
+                        }
+                    }
+                    continue;
+                }
+            }
             let reads = Reads { named: &table_plan.named, bits: &table_plan.named_bits, picks };
             let lent = self.lent.take().unwrap_or_default();
             let mut built = std::mem::replace(self.built_mut(compute, at), lent);
@@ -5610,7 +5769,7 @@ impl State {
                     crate::tablefill::add(crate::tablefill::N::ByteViewsEvery, viewed.len() as u64);
                 }
                 for (k, kind) in viewed {
-                    let word = self.view_entry(list, host, heap_key, table + u64::from(k) * 32, kind)?;
+                    let word = self.view_entry(list, host, heap_key, table + u64::from(k) * 32, kind, now)?;
                     if let Some(w) = words.get_mut(start + k as usize) {
                         *w = word;
                     }
@@ -6121,6 +6280,15 @@ impl State {
         }
     }
 
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: the list at
+    /// `at` if there is one, borrowed, without making one (2026-12-10).
+    fn built_ref_opt(&self, compute: bool, at: At) -> Option<&Built> {
+        match at {
+            At::Slot(slot) => self.table_slots[usize::from(compute)].get(usize::from(slot)).map(|s| &*s.built),
+            At::Persistent(i) => self.persistent.get(&i).map(|b| &**b),
+        }
+    }
+
     /// The list at `at`, which [`State::built_mut`] has made.
     fn built_ref(&self, compute: bool, at: At) -> &Built {
         match at {
@@ -6441,7 +6609,29 @@ impl State {
         heap_key: usize,
         handle: u64,
         kind: ResourceType,
+        now: Counts,
     ) -> Option<u32> {
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2d1dc51, made
+        // narrower here: the slot made for the same record, heap and class
+        // in this part of the list, host list and live serial, under the
+        // same counts, and whose memory was steady there, is taken again
+        // without a new view or a look at its memory. Under those a
+        // standing list's entry is not looked at again either
+        // ([`State::stand`] works only owed entries). Vodka keys it by the
+        // record alone for the list (2026-12-10).
+        // SAFETY: the record of an entry in the view heap, 32 bytes.
+        let record = unsafe { (handle as *const [u64; 4]).read_unaligned() };
+        let class = match kind {
+            ResourceType::Srv => 0u8,
+            ResourceType::Uav => 1,
+            ResourceType::Cbv => 2,
+            _ => 3,
+        };
+        let stamp = ByteViewStamp { part: self.part, list: list.id(), live: self.live.serial(), counts: now };
+        let cache = byte_view_cache();
+        if cache && let Some(&(index, made)) = self.byte_views.get(&(heap_key, record, class)) && made == stamp {
+            return Some(index);
+        }
         let Some(view) = crate::descriptor::view(handle) else {
             return Some(host.title_null());
         };
@@ -6449,8 +6639,11 @@ impl State {
         if let Some(resource) = host.make_held(index, &view) {
             self.held.push(HeldResource(resource));
         }
-        readable(list, kind, &view, None);
+        let steady = readable(list, kind, &view, None);
         crate::tablefill::add(crate::tablefill::N::ByteViews, 1);
+        if cache && steady.is_some() {
+            self.byte_views.insert((heap_key, record, class), (index, stamp));
+        }
         Some(index)
     }
 
@@ -7306,7 +7499,7 @@ fn split_report(frames: f64) {
         "  indirect dispatches of programs that take their first group's number, per frame: {:.1} executed as the \
          title made them ({cpu:.1} bounded by the CPU's caps, {writer:.1} by their writer's groups, {screen:.1} by \
          the screen's tiles, {unread:.1} with no bound read and nothing read that passes the limit); {split:.1} \
-         executed in two parts through our clamp pass ({} programs), by program, most first: {}",
+         executed in parts through our clamp pass ({} programs), by program, most first: {}",
         cpu + writer + screen + unread,
         by.len(),
         most.join(", "),
@@ -8219,6 +8412,93 @@ mod tests {
         drop(guard);
         forget_heap_at(kept);
     }
+
+    #[test]
+    fn recycled_clean_skips_redundant_clear_only_when_untouched() {
+        use super::State;
+
+        let mut state = Box::<State>::default();
+        state.set_pipeline(0x1234 as crate::object::This);
+        state.upload_block(0x1000, 64);
+        state.clear_for_recycle();
+        assert!(state.recycled_clean);
+        assert!(state.upload_blocks.is_empty());
+
+        // Inject a test-only probe into `upload_blocks` without calling `mark_used`
+        // to prove an untouched `reset()` genuinely skips the duplicate `clear()`.
+        state.upload_block(0x2000, 128);
+        state.reset(0x5678 as crate::object::This);
+        assert!(!state.recycled_clean);
+        assert_eq!(state.pipeline, 0x5678);
+        assert_eq!(state.upload_blocks.len(), 1);
+
+        // `mark_used()` must force a full `clear()` on the following `reset()`.
+        state.clear_for_recycle();
+        state.upload_block(0x3000, 64);
+        state.mark_used();
+        assert!(!state.recycled_clean);
+        state.reset(std::ptr::null());
+        assert!(!state.recycled_clean);
+        assert!(state.upload_blocks.is_empty());
+
+        // `tables_done()` must also clear `recycled_clean` so `tables_gone` is reset.
+        state.clear_for_recycle();
+        state.tables_done();
+        assert!(!state.recycled_clean);
+        assert!(state.tables_gone);
+        state.reset(std::ptr::null());
+        assert!(!state.tables_gone);
+    }
+
+    #[test]
+    #[ignore = "microbenchmark: compares State::clear + reset vs clear_for_recycle + reset in release"]
+    fn bench_recycled_clean_reset() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        use super::{Built, State};
+
+        const ITERS: usize = 50_000;
+        let pipe = 0x1234_usize as crate::object::This;
+
+        let make_warm_state = || {
+            let mut s = Box::<State>::default();
+            for slot in 0..8u32 {
+                s.set_table(true, slot, 0x1000 + u64::from(slot) * 0x100);
+                s.set_constants(true, slot, &[slot, slot + 1, slot + 2, slot + 3], 0);
+            }
+            for _ in 0..4 {
+                s.built_pool.push(Box::new(Built::default()));
+            }
+            s.clear();
+            s
+        };
+
+        let mut s_base = make_warm_state();
+        let t0 = Instant::now();
+        for _ in 0..ITERS {
+            s_base.clear();
+            s_base.reset(pipe);
+        }
+        let base_dt = t0.elapsed();
+        black_box(&s_base);
+
+        let mut s_opt = make_warm_state();
+        let t1 = Instant::now();
+        for _ in 0..ITERS {
+            s_opt.clear_for_recycle();
+            s_opt.reset(pipe);
+        }
+        let opt_dt = t1.elapsed();
+        black_box(&s_opt);
+
+        eprintln!(
+            "recycled_clean benchmark ({ITERS} cycles): baseline (2x clear)={:.2} us ({:.1} ns/cycle) | recycled_clean (1x clear)={:.2} us ({:.1} ns/cycle)",
+            base_dt.as_secs_f64() * 1e6,
+            base_dt.as_secs_f64() * 1e9 / ITERS as f64,
+            opt_dt.as_secs_f64() * 1e6,
+            opt_dt.as_secs_f64() * 1e9 / ITERS as f64,
+        );
+    }
 }
 
 fn map_hud_scissors_into(
@@ -8274,7 +8554,7 @@ mod picks_tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{Picked, Picks, admit_heap_pass_frame};
+    use super::{HeapPass, Mutex, Picked, Picks};
 
     fn snap_sorted(picks: &mut Picks<u32>) -> Vec<(u32, u64, u64)> {
         let mut out: Vec<(u32, u64, u64)> =
@@ -8398,36 +8678,149 @@ mod picks_tests {
     }
 
     #[test]
-    fn heap_pass_frame_gate_rejects_out_of_order_and_duplicate_frames() {
-        let gate = AtomicU64::new(0);
-        let frames = [0u64, 0, 11, 10, 11, 12];
-        let admitted: Vec<bool> = frames.iter().map(|&f| admit_heap_pass_frame(&gate, f)).collect();
-        assert_eq!(admitted, vec![true, false, true, false, false, true]);
-        assert_eq!(gate.load(Ordering::Relaxed), 13);
+    fn heap_pass_eight_thread_burst_admits_exactly_one_without_blocking_siblings() {
+        use std::sync::Barrier;
+        use std::sync::atomic::AtomicUsize;
 
-        assert!(admit_heap_pass_frame(&gate, u64::MAX - 2));
-        assert_eq!(gate.load(Ordering::Acquire), u64::MAX - 1);
-        assert!(admit_heap_pass_frame(&gate, u64::MAX - 1));
-        assert_eq!(gate.load(Ordering::Acquire), u64::MAX);
-        assert!(!admit_heap_pass_frame(&gate, u64::MAX));
-        assert!(!admit_heap_pass_frame(&gate, 0));
+        const THREADS: usize = 8;
+        let claimed = Arc::new(AtomicU64::new(0));
+        let completed = Arc::new(AtomicU64::new(0));
+        let lock = Arc::new(Mutex::new(()));
+        let start = Arc::new(Barrier::new(THREADS));
+        let winners = Arc::new(AtomicUsize::new(0));
+        let skipped = Arc::new(AtomicUsize::new(0));
+
+        let mut handles = Vec::with_capacity(THREADS);
+        for _ in 0..THREADS {
+            let claimed = Arc::clone(&claimed);
+            let completed = Arc::clone(&completed);
+            let lock = Arc::clone(&lock);
+            let start = Arc::clone(&start);
+            let winners = Arc::clone(&winners);
+            let skipped = Arc::clone(&skipped);
+            handles.push(std::thread::spawn(move || {
+                start.wait();
+                if let Some(pass) = HeapPass::begin(&claimed, &completed, &lock, 42) {
+                    winners.fetch_add(1, Ordering::Relaxed);
+                    // Hold `WHOLE_PASS` until every same-frame sibling has already
+                    // returned `None`; if any sibling blocked on `lock`, this
+                    // loop would never terminate.
+                    while skipped.load(Ordering::Acquire) < THREADS - 1 {
+                        std::thread::yield_now();
+                    }
+                    assert_eq!(claimed.load(Ordering::Acquire), 43);
+                    assert_eq!(completed.load(Ordering::Acquire), 0);
+                    pass.finish();
+                } else {
+                    skipped.fetch_add(1, Ordering::Release);
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(winners.load(Ordering::Relaxed), 1);
+        assert_eq!(skipped.load(Ordering::Relaxed), THREADS - 1);
+        assert_eq!(claimed.load(Ordering::Acquire), 43);
+        assert_eq!(completed.load(Ordering::Acquire), 43);
+    }
+
+    #[test]
+    fn heap_pass_serializes_overlapping_different_frames_and_skips_stale() {
+        use std::sync::atomic::AtomicBool;
+
+        let claimed = Arc::new(AtomicU64::new(0));
+        let completed = Arc::new(AtomicU64::new(0));
+        let lock = Arc::new(Mutex::new(()));
+
+        let pass10 = HeapPass::begin(&claimed, &completed, &lock, 10).unwrap();
+        assert_eq!(claimed.load(Ordering::Acquire), 11);
+        assert_eq!(completed.load(Ordering::Acquire), 0);
+
+        // Next frame's first recorder claims frame 11 and serializes behind
+        // frame 10 on `WHOLE_PASS`.
+        let t2_entered = Arc::new(AtomicBool::new(false));
+        let t2 = {
+            let claimed = Arc::clone(&claimed);
+            let completed = Arc::clone(&completed);
+            let lock = Arc::clone(&lock);
+            let t2_entered = Arc::clone(&t2_entered);
+            std::thread::spawn(move || {
+                let pass11 = HeapPass::begin(&claimed, &completed, &lock, 11).unwrap();
+                assert_eq!(completed.load(Ordering::Acquire), 11);
+                t2_entered.store(true, Ordering::Release);
+                pass11.finish();
+            })
+        };
+
+        while claimed.load(Ordering::Acquire) < 12 {
+            std::thread::yield_now();
+        }
+        // While frame 10 still holds `WHOLE_PASS` and frame 11's winner waits
+        // on it, sibling recorders for both frames return immediately.
+        assert!(HeapPass::begin(&claimed, &completed, &lock, 10).is_none());
+        assert!(HeapPass::begin(&claimed, &completed, &lock, 11).is_none());
+        assert!(!t2_entered.load(Ordering::Acquire));
+
+        pass10.finish();
+        t2.join().unwrap();
+        assert!(t2_entered.load(Ordering::Acquire));
+        assert_eq!(completed.load(Ordering::Acquire), 12);
+
+        // If a delayed earlier frame reaches `lock` after a strictly newer
+        // frame already completed, it is skipped without regressing `completed`.
+        let stale_claimed = AtomicU64::new(10);
+        let stale_completed = AtomicU64::new(12);
+        let stale_lock = Mutex::new(());
+        assert!(HeapPass::begin(&stale_claimed, &stale_completed, &stale_lock, 10).is_none());
+        assert_eq!(stale_completed.load(Ordering::Acquire), 12);
+    }
+
+    fn run_heap_pass(claimed: &AtomicU64, completed: &AtomicU64, lock: &Mutex<()>, frame: u64) -> bool {
+        let Some(pass) = HeapPass::begin(claimed, completed, lock, frame) else { return false };
+        pass.finish();
+        true
+    }
+
+    #[test]
+    fn heap_pass_frame_gate_rejects_out_of_order_and_duplicate_frames() {
+        let claimed = AtomicU64::new(0);
+        let completed = AtomicU64::new(0);
+        let lock = Mutex::new(());
+        let frames = [0u64, 0, 11, 10, 11, 12];
+        let admitted: Vec<bool> =
+            frames.iter().map(|&f| run_heap_pass(&claimed, &completed, &lock, f)).collect();
+        assert_eq!(admitted, vec![true, false, true, false, false, true]);
+        assert_eq!(claimed.load(Ordering::Relaxed), 13);
+        assert_eq!(completed.load(Ordering::Relaxed), 13);
+
+        assert!(run_heap_pass(&claimed, &completed, &lock, u64::MAX - 2));
+        assert_eq!(claimed.load(Ordering::Acquire), u64::MAX - 1);
+        assert_eq!(completed.load(Ordering::Acquire), u64::MAX - 1);
+        assert!(run_heap_pass(&claimed, &completed, &lock, u64::MAX - 1));
+        assert_eq!(claimed.load(Ordering::Acquire), u64::MAX);
+        assert_eq!(completed.load(Ordering::Acquire), u64::MAX);
+        assert!(!run_heap_pass(&claimed, &completed, &lock, u64::MAX));
+        assert!(!run_heap_pass(&claimed, &completed, &lock, 0));
     }
 
     #[test]
     fn heap_pass_fast_path_and_gate_agree_at_saturation() {
-        let gate = AtomicU64::new(0);
-        let fast_path = |frame: u64| gate.load(Ordering::Acquire) >= frame.saturating_add(1);
+        let claimed = AtomicU64::new(0);
+        let completed = AtomicU64::new(0);
+        let lock = Mutex::new(());
+        let fast_path = |frame: u64| claimed.load(Ordering::Acquire) >= frame.saturating_add(1);
 
         assert!(!fast_path(u64::MAX - 2));
-        assert!(admit_heap_pass_frame(&gate, u64::MAX - 2));
+        assert!(run_heap_pass(&claimed, &completed, &lock, u64::MAX - 2));
         assert!(fast_path(u64::MAX - 2));
 
         // Both recorders miss the fast path. By the time the earlier frame
-        // acquires the mutex, the later frame has already been admitted.
+        // tries to claim, the later frame has already claimed and finished.
         assert!(!fast_path(u64::MAX - 1));
         assert!(!fast_path(u64::MAX));
-        assert!(admit_heap_pass_frame(&gate, u64::MAX));
-        assert!(!admit_heap_pass_frame(&gate, u64::MAX - 1));
+        assert!(run_heap_pass(&claimed, &completed, &lock, u64::MAX));
+        assert!(!run_heap_pass(&claimed, &completed, &lock, u64::MAX - 1));
 
         assert!(fast_path(u64::MAX - 2));
         assert!(fast_path(u64::MAX - 1));

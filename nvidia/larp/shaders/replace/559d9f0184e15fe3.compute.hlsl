@@ -12,6 +12,11 @@
 //   read is not bound;
 // - group-shared bytes 2036-2051, which only the walk wrote, are set at the start.
 // The rest is the translation as it came: every name is a number of the decompile.
+// 2026-12-10, from vodka (skuza-oss/vodka, GPL-3.0-or-later), merged onto this file (its `precise` and
+// view_heap_layout.hlsli constants kept):
+// - d582f18, c446437: every RayQuery also carries RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES. The host builds
+//   triangle geometry only (crates/larp-gpu/src/rt.rs), so no hit changes and the traversal skips the
+//   procedural test.
 
 #include "view_heap_layout.hlsli"
 
@@ -1824,7 +1829,7 @@ void comp_main()
                 float rq_t = 0.0f;
                 if ((0.0f < rq_tmax) && !any(isnan(rq_origin)) && !any(isnan(rq_direction)))
                 {
-                    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES> rq;
+                    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                     RayDesc rq_ray = { rq_origin, 0.0f, rq_direction, rq_tmax };
                     rq.TraceRayInline(scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xC0u, rq_ray);
                     while (rq.Proceed())

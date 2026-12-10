@@ -31,6 +31,8 @@
 //! EXPRESS OR IMPLIED.
 
 use std::sync::LazyLock;
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b: the helper budget (2026-12-10).
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A swizzle mode, by its hardware number (addrlib's `ADDR_SW_*` order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -979,7 +981,12 @@ impl Layout {
         let tile_rows = (m.height as usize).div_ceil(bh);
         let tile_cols = (m.width as usize).div_ceil(bw);
 
-        for z in 0..depth {
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b and 9b6eecb,
+        // after larpcity/larp #3635: one row of macro-tiles (`by`) of slice
+        // `z`, into or out of `dst`, whose first byte is linear offset
+        // `dst_at` (0: all of it), so a large detile can hand row bands of
+        // its linear rows to helper threads (2026-12-10).
+        let tile_row = |src: &[u8], dst: &mut [u8], dst_at: usize, z: u32, by: usize| {
             let (s, inner) = self.split(first + z);
             let base = if self.thick {
                 m.offset + u64::from(s) * slab
@@ -988,32 +995,139 @@ impl Layout {
             } as usize;
             let z_off = table.axes[2][inner as usize] as usize;
             let linear_z = z as usize * depth_pitch;
+            let y0 = by * bh;
+            let tile_h = (m.height as usize - y0).min(bh);
+            let tile_row_base = base + ((by * blocks_per_row) << block_log2);
 
-            for by in 0..tile_rows {
-                let y0 = by * bh;
-                let tile_h = (m.height as usize - y0).min(bh);
-                let tile_row_base = base + ((by * blocks_per_row) << block_log2);
+            for bx in 0..tile_cols {
+                let x0 = bx * bw;
+                let tile_w = (m.width as usize - x0).min(bw);
+                let block_start = tile_row_base + (bx << block_log2);
+                let lin_base = linear_z + y0 * row_pitch + x0 * n - dst_at;
 
-                for bx in 0..tile_cols {
-                    let x0 = bx * bw;
-                    let tile_w = (m.width as usize - x0).min(bw);
-                    let block_start = tile_row_base + (bx << block_log2);
-                    let lin_base = linear_z + y0 * row_pitch + x0 * n;
+                let block = BlockCopy {
+                    block_start,
+                    block_bytes,
+                    lin_base,
+                    row_pitch,
+                    elem_bytes: n,
+                    z_off,
+                    table,
+                };
+                copy_block::<DETILE>(src, dst, &block, tile_w, tile_h, block_log2);
+            }
+        };
 
-                    let block = BlockCopy {
-                        block_start,
-                        block_bytes,
-                        lin_base,
-                        row_pitch,
-                        elem_bytes: n,
-                        z_off,
-                        table,
-                    };
-                    copy_block::<DETILE>(src, dst, &block, tile_w, tile_h, block_log2);
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b, after
+        // larpcity/larp #3635: a detile of 16 MiB or more of linear rows is
+        // split into bands of whole tile rows, each band written by one
+        // thread into its own part of `dst` (bands follow each other in
+        // `dst` only when each depth slice ends before the next begins:
+        // `ordered`). Up to 4 threads, at least 2 MiB each, with at most 3
+        // helpers at once over the process ([`DETILE_HELPERS`]). Tiling the
+        // other way, and smaller mips, run on the calling thread as before.
+        // `LARP_DETILE_THREADS=0` turns it off (2026-12-10).
+        const PARALLEL_MIN_BYTES: usize = 16 << 20;
+        let units = depth as usize * tile_rows;
+        let unit_at = |u: usize| (u / tile_rows) * depth_pitch + (u % tile_rows) * bh * row_pitch;
+        let total = depth as usize * m.height as usize * bytes;
+        let ordered = depth == 1 || depth_pitch >= (m.height as usize - 1) * row_pitch + bytes;
+        let wanted = if DETILE && ordered && units >= 8 && total >= PARALLEL_MIN_BYTES && detile_threads() {
+            std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(4)
+                .min(total / (2 << 20))
+                .min(units)
+        } else {
+            1
+        };
+        let helpers = Helpers::take(&DETILE_HELPERS_BUSY, wanted.saturating_sub(1));
+        let workers = 1 + helpers.0;
+        if workers <= 1 {
+            for u in 0..units {
+                tile_row(src, dst, 0, (u / tile_rows) as u32, u % tile_rows);
+            }
+            return Ok(());
+        }
+        let per_band = units.div_ceil(workers);
+        let end = need;
+        let tile_row = &tile_row;
+        std::thread::scope(|scope| {
+            let mut rest = &mut dst[..end];
+            let mut at = 0usize;
+            let mut u0 = 0usize;
+            while u0 < units {
+                let u1 = (u0 + per_band).min(units);
+                let band_end = if u1 < units { unit_at(u1) } else { end };
+                let (band, tail) = std::mem::take(&mut rest).split_at_mut(band_end - at);
+                rest = tail;
+                let band_start = at;
+                at = band_end;
+                let mut run = move || {
+                    for u in u0..u1 {
+                        tile_row(src, band, band_start, (u / tile_rows) as u32, u % tile_rows);
+                    }
+                };
+                if u1 < units {
+                    scope.spawn(run);
+                } else {
+                    run();
                 }
+                u0 = u1;
+            }
+        });
+        drop(helpers);
+        Ok(())
+    }
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b: whether a large
+/// detile hands row bands to helper threads (`LARP_DETILE_THREADS`, on
+/// unless `0`/`off`/`false`/`no`, as vodka, which has it always on)
+/// (2026-12-10).
+fn detile_threads() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| {
+        std::env::var("LARP_DETILE_THREADS")
+            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+            .unwrap_or(true)
+    });
+    *ON
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b: helper threads
+/// all large detiles at once may use together, and how many are taken
+/// (2026-12-10).
+const DETILE_HELPERS: usize = 3;
+static DETILE_HELPERS_BUSY: AtomicUsize = AtomicUsize::new(0);
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b: helpers taken
+/// from a budget, given back when dropped (2026-12-10).
+struct Helpers<'a>(usize, &'a AtomicUsize);
+
+impl<'a> Helpers<'a> {
+    fn take(busy: &'a AtomicUsize, want: usize) -> Self {
+        if want == 0 {
+            return Helpers(0, busy);
+        }
+        let mut now = busy.load(Ordering::Relaxed);
+        loop {
+            let n = want.min(DETILE_HELPERS.saturating_sub(now));
+            if n == 0 {
+                return Helpers(0, busy);
+            }
+            match busy.compare_exchange_weak(now, now + n, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => return Helpers(n, busy),
+                Err(seen) => now = seen,
             }
         }
-        Ok(())
+    }
+}
+
+impl Drop for Helpers<'_> {
+    fn drop(&mut self) {
+        if self.0 > 0 {
+            self.1.fetch_sub(self.0, Ordering::AcqRel);
+        }
     }
 }
 
@@ -1542,6 +1656,129 @@ impl Texture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) bcda79b: tests of the
+    // row-band detile: large 2D and 3D mips with and without padded rows
+    // come out as the tiled bytes say and tile back the same, the helper
+    // budget holds over callers, and four large detiles at once share it
+    // (2026-12-10).
+    fn verify_roundtrip(desc: Desc, mip: u32, slice: u32, extra_pitch: usize) {
+        verify_roundtrip_after(desc, mip, slice, extra_pitch, &|| {});
+    }
+
+    fn verify_roundtrip_after(desc: Desc, mip: u32, slice: u32, extra_pitch: usize, ready: &dyn Fn()) {
+        let layout = Layout::new(&desc).expect("valid layout");
+        let m = &layout.mips[mip as usize];
+        let n = desc.element_bytes as usize;
+        let row_bytes = m.width as usize * n;
+        let row_pitch = row_bytes + extra_pitch;
+        let depth_pitch = row_pitch * m.height as usize;
+
+        let mut tiled = vec![0u8; layout.size as usize];
+        for (i, b) in tiled.iter_mut().enumerate() {
+            *b = ((i.wrapping_mul(131) ^ (i >> 7)) & 0xFF) as u8;
+        }
+        let mut linear = vec![0xAAu8; depth_pitch * m.depth as usize];
+        ready();
+        layout.detile(&tiled, mip, slice, &mut linear, row_pitch, depth_pitch).expect("detile");
+
+        let step_x = (m.width / 17).max(1);
+        let step_y = (m.height / 17).max(1);
+        for z in 0..m.depth {
+            let z_coord = if desc.dimension == Dimension::Tex3d { z } else { slice };
+            for y in (0..m.height).step_by(step_y as usize) {
+                for x in (0..m.width).step_by(step_x as usize) {
+                    let off = layout.offset(mip, x, y, z_coord).unwrap() as usize;
+                    let lin = z as usize * depth_pitch + y as usize * row_pitch + x as usize * n;
+                    assert_eq!(&linear[lin..lin + n], &tiled[off..off + n]);
+                }
+            }
+        }
+
+        let mut retiled = vec![0u8; layout.size as usize];
+        layout.tile(&mut retiled, mip, slice, &linear, row_pitch, depth_pitch).expect("tile");
+        let mut redetiled = vec![0x55u8; depth_pitch * m.depth as usize];
+        layout.detile(&retiled, mip, slice, &mut redetiled, row_pitch, depth_pitch).expect("re-detile");
+        for z in 0..m.depth as usize {
+            for y in 0..m.height as usize {
+                let off = z * depth_pitch + y * row_pitch;
+                assert_eq!(&redetiled[off..off + row_bytes], &linear[off..off + row_bytes]);
+            }
+        }
+    }
+
+    fn large(dimension: Dimension, [width, height, depth]: [u32; 3]) -> Desc {
+        Desc {
+            dimension,
+            width,
+            height,
+            depth,
+            mips: 1,
+            element_bytes: 4,
+            block: 1,
+            samples: 1,
+            swizzle: Swizzle::SW_64KB_S,
+        }
+    }
+
+    #[test]
+    fn detile_of_a_large_mip_bands_its_tile_rows() {
+        for extra_pitch in [0, 64] {
+            verify_roundtrip(large(Dimension::Tex2d, [2048, 2048, 1]), 0, 0, extra_pitch);
+        }
+    }
+
+    #[test]
+    fn detile_of_a_3d_mip_bands_rows_across_its_slices() {
+        for extra_pitch in [0, 64] {
+            verify_roundtrip(large(Dimension::Tex3d, [256, 256, 64]), 0, 0, extra_pitch);
+        }
+    }
+
+    #[test]
+    fn detile_helpers_are_bounded_across_callers() {
+        let busy = AtomicUsize::new(0);
+        let a = Helpers::take(&busy, 3);
+        assert_eq!(a.0, 3);
+        let b = Helpers::take(&busy, 3);
+        assert_eq!(b.0, 0);
+        drop(a);
+        let c = Helpers::take(&busy, 2);
+        let d = Helpers::take(&busy, 3);
+        assert_eq!((c.0, d.0), (2, 1));
+        drop((b, c, d));
+        assert_eq!(busy.load(Ordering::SeqCst), 0);
+
+        let peak = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..2000 {
+                        let h = Helpers::take(&busy, 3);
+                        peak.fetch_max(busy.load(Ordering::SeqCst), Ordering::SeqCst);
+                        drop(h);
+                    }
+                });
+            }
+        });
+        assert!(peak.load(Ordering::SeqCst) <= DETILE_HELPERS);
+        assert_eq!(busy.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn large_detiles_at_once_share_the_helpers() {
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            for extra_pitch in [0, 64, 0, 64] {
+                let start = &start;
+                s.spawn(move || {
+                    verify_roundtrip_after(large(Dimension::Tex2d, [2048, 2048, 1]), 0, 0, extra_pitch, &|| {
+                        start.wait();
+                    });
+                });
+            }
+        });
+    }
 
     #[test]
     fn volume_depth_pitch_must_cover_the_last_active_row() {

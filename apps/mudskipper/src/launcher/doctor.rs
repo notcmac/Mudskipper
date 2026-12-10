@@ -111,7 +111,7 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
         // Larp's levels are checked against the plan; an AMD card is told
         // as before, ray tracing being on or off there.
         let plan = super::memory::plan(c, memory >> 20, 0);
-        if c.ray_tracing && (c.maker.plays_mudskipper() || plan.rt_fits == 0) {
+        if c.ray_tracing && (c.plays_mudskipper() || plan.rt_fits == 0) {
             found.push(Finding {
                 key: "ray_tracing",
                 issue: format!(
@@ -333,7 +333,7 @@ pub(super) fn sharing(c: &Choices, card: Card, users: &[(String, u64)]) -> Optio
         users.iter().filter(|(who, b)| *b >= 256 * MB && !who.starts_with("pid ") && !ours(who)).collect();
     let total: u64 = named.iter().map(|(_, b)| b).sum();
     let left = (memory / MB).saturating_sub(total / MB).saturating_sub(800);
-    let need = needs_mb(height(c.output_in_effect()), c.maker.plays_mudskipper());
+    let need = needs_mb(height(c.output_in_effect()), c.plays_mudskipper());
     // S1.3d (2026-12-06): also against the tier's aim, where asked for.
     let past = sharing_aim(c) && past_the_aim(c, memory / MB, total / MB);
     if !past && (total < 768 * MB || (total < 3072 * MB && left >= need)) {

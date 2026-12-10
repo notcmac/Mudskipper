@@ -70,6 +70,79 @@ std::arch::global_asm!(
     "pop rdi",
     "ret",
     ".seh_endproc",
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: the
+    // same read as above with 128-byte unrolled AVX2 moves (four 32-byte
+    // loads, then four stores), then 32-byte moves, then `rep movsq` and
+    // `rep movsb` for the last 31 bytes. Every instruction from
+    // `larp_read_in_place_avx2_at` to `larp_read_in_place_avx2_end` may
+    // fault on the source; the handler sends such a fault to
+    // `larp_read_in_place_avx2_fault`, which clears the upper vector halves
+    // as the normal return does. `LARP_SAFECOPY_AVX2` (2026-12-10).
+    ".p2align 4",
+    ".globl larp_read_in_place_avx2",
+    ".def larp_read_in_place_avx2; .scl 2; .type 32; .endef",
+    ".seh_proc larp_read_in_place_avx2",
+    "larp_read_in_place_avx2:",
+    "push rdi",
+    ".seh_pushreg rdi",
+    "push rsi",
+    ".seh_pushreg rsi",
+    ".seh_endprologue",
+    "mov rdi, rcx",
+    "mov rsi, rdx",
+    "mov rcx, r8",
+    "shr rcx, 7",
+    "jz 3f",
+    ".globl larp_read_in_place_avx2_at",
+    "larp_read_in_place_avx2_at:",
+    "4:",
+    "vmovdqu ymm0, ymmword ptr [rsi]",
+    "vmovdqu ymm1, ymmword ptr [rsi + 32]",
+    "vmovdqu ymm2, ymmword ptr [rsi + 64]",
+    "vmovdqu ymm3, ymmword ptr [rsi + 96]",
+    "vmovdqu ymmword ptr [rdi], ymm0",
+    "vmovdqu ymmword ptr [rdi + 32], ymm1",
+    "vmovdqu ymmword ptr [rdi + 64], ymm2",
+    "vmovdqu ymmword ptr [rdi + 96], ymm3",
+    "add rsi, 128",
+    "add rdi, 128",
+    "dec rcx",
+    "jnz 4b",
+    "3:",
+    "mov rcx, r8",
+    "and rcx, 127",
+    "shr rcx, 5",
+    "jz 5f",
+    "1:",
+    "vmovdqu ymm0, ymmword ptr [rsi]",
+    "vmovdqu ymmword ptr [rdi], ymm0",
+    "add rsi, 32",
+    "add rdi, 32",
+    "dec rcx",
+    "jnz 1b",
+    "5:",
+    "vzeroupper",
+    "mov rcx, r8",
+    "and rcx, 31",
+    "shr rcx, 3",
+    "rep movsq",
+    "mov rcx, r8",
+    "and rcx, 7",
+    "rep movsb",
+    ".globl larp_read_in_place_avx2_end",
+    "larp_read_in_place_avx2_end:",
+    "xor eax, eax",
+    "pop rsi",
+    "pop rdi",
+    "ret",
+    ".globl larp_read_in_place_avx2_fault",
+    "larp_read_in_place_avx2_fault:",
+    "vzeroupper",
+    "mov eax, 1",
+    "pop rsi",
+    "pop rdi",
+    "ret",
+    ".seh_endproc",
 );
 
 #[cfg(target_arch = "x86_64")]
@@ -80,6 +153,49 @@ unsafe extern "C" {
     /// The copy instruction, and where a fault in it goes on.
     static larp_read_in_place_at: u8;
     static larp_read_in_place_fault: u8;
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: the
+    // AVX2 read, as `larp_read_in_place` answers, and the range of its
+    // instructions that may fault with where such a fault goes on
+    // (2026-12-10).
+    fn larp_read_in_place_avx2(dst: *mut u8, src: *const u8, len: usize) -> u32;
+    static larp_read_in_place_avx2_at: u8;
+    static larp_read_in_place_avx2_end: u8;
+    static larp_read_in_place_avx2_fault: u8;
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: whether
+/// reads in place of 64 bytes or more use the AVX2 routine
+/// (`LARP_SAFECOPY_AVX2`, on unless `0`/`off`/`false`/`no`, and only on a
+/// processor with AVX2). Vodka always uses it; the switch is ours, to
+/// compare (2026-12-10).
+#[cfg(target_arch = "x86_64")]
+fn avx2_reads() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var("LARP_SAFECOPY_AVX2")
+            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+            .unwrap_or(true);
+        asked && std::arch::is_x86_feature_detected!("avx2")
+    })
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: a read
+/// in place by the AVX2 routine where it is on and the read is 64 bytes or
+/// more, else by `rep movsb` as before (2026-12-10).
+///
+/// # Safety
+/// As [`larp_read_in_place`]: `dst` writable for `len` bytes, the handler
+/// installed.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn read_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32 {
+    if len >= 64 && avx2_reads() {
+        // SAFETY: the caller's.
+        unsafe { larp_read_in_place_avx2(dst, src, len) }
+    } else {
+        // SAFETY: the caller's.
+        unsafe { larp_read_in_place(dst, src, len) }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -98,6 +214,16 @@ fn install() {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             let context = &mut *(*info).ContextRecord;
+            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: a
+            // fault anywhere in the AVX2 routine's copy goes to its own
+            // failure return (2026-12-10).
+            let rip = context.Rip as usize;
+            let avx2_at = std::ptr::addr_of!(larp_read_in_place_avx2_at) as usize;
+            let avx2_end = std::ptr::addr_of!(larp_read_in_place_avx2_end) as usize;
+            if (avx2_at..avx2_end).contains(&rip) {
+                context.Rip = std::ptr::addr_of!(larp_read_in_place_avx2_fault) as u64;
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
             if context.Rip as usize != std::ptr::addr_of!(larp_read_in_place_at) as usize {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
@@ -276,7 +402,7 @@ pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
         install();
         // SAFETY: `dst` is the caller's mapped writable memory of `len`
         // bytes; a fault reading the source goes to the failure return.
-        unsafe { larp_read_in_place(dst, src, len) == 0 }
+        unsafe { read_in_place(dst, src, len) == 0 }
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
@@ -321,7 +447,7 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
             // bytes; the source is committed readable memory of the
             // title's for the run (a fault goes to the failure return).
             let done = crate::vmcalls::timed(
-                || unsafe { larp_read_in_place(dst, src, len) } == 0,
+                || unsafe { read_in_place(dst, src, len) } == 0,
                 |_| crate::vmcalls::Vm::ReadInPlace,
             );
             step_read(if done { how::HEAPS } else { how::FAULTED });
@@ -354,7 +480,7 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
         // hand, or shown by views the runtime mapped committed, and stay
         // committed while `_held` is held.
         let done = crate::vmcalls::timed(
-            || unsafe { larp_read_in_place(dst, src, len) } == 0,
+            || unsafe { read_in_place(dst, src, len) } == 0,
             |_| crate::vmcalls::Vm::ReadInPlace,
         );
         step_read(if done { taken } else { how::FAULTED });
@@ -364,5 +490,70 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     {
         let _ = (src, dst, len);
         false
+    }
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a6ec222: tests of the
+/// AVX2 read in place, ours (vodka has none): every length and alignment
+/// copies the same bytes as the `rep movsb` routine, and a source that runs
+/// into a page with no memory behind it gives the failure return
+/// (2026-12-10).
+#[cfg(all(test, target_arch = "x86_64"))]
+mod avx2_tests {
+    use super::*;
+
+    #[test]
+    fn avx2_read_copies_every_length_and_alignment() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        install();
+        let src: Vec<u8> = (0..1024u32).map(|i| (i.wrapping_mul(37) ^ (i >> 3)) as u8).collect();
+        for offset in [0usize, 1, 7, 31, 33] {
+            for len in (0..520).chain([640, 777, 1000 - 33]) {
+                if offset + len > src.len() {
+                    continue;
+                }
+                let mut plain = vec![0xEEu8; len + 8];
+                let mut wide = vec![0xEEu8; len + 8];
+                // SAFETY: both destinations hold `len` bytes and more; the
+                // source is ours and readable.
+                unsafe {
+                    assert_eq!(larp_read_in_place(plain.as_mut_ptr(), src[offset..].as_ptr(), len), 0);
+                    assert_eq!(larp_read_in_place_avx2(wide.as_mut_ptr(), src[offset..].as_ptr(), len), 0);
+                }
+                assert_eq!(&wide[..len], &src[offset..offset + len], "offset {offset} len {len}");
+                assert_eq!(plain, wide, "offset {offset} len {len}");
+                assert!(wide[len..].iter().all(|&b| b == 0xEE), "wrote past the end: offset {offset} len {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn avx2_read_into_a_missing_page_fails() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        install();
+        // SAFETY: two pages reserved, the first committed; the second has
+        // no memory behind it.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 0x2000, MEM_RESERVE, PAGE_READWRITE) }.cast::<u8>();
+        assert!(!base.is_null());
+        // SAFETY: as above.
+        assert!(!unsafe { VirtualAlloc(base.cast(), 0x1000, MEM_COMMIT, PAGE_READWRITE) }.is_null());
+        let mut dst = vec![0u8; 0x400];
+        for start in [0x1000 - 0x200, 0x1000 - 40, 0x1000 - 1] {
+            // SAFETY: `dst` holds the length; the source runs past the
+            // committed page, which the routine's handler catches.
+            let failed = unsafe { larp_read_in_place_avx2(dst.as_mut_ptr(), base.add(start), 0x400) };
+            assert_eq!(failed, 1, "start {start:#x}");
+        }
+        // SAFETY: inside the two reserved pages.
+        let late = unsafe { base.add(0x1000 - 0x80) };
+        assert!(!copy_known(late, dst.as_mut_ptr(), 0x100));
+        assert!(copy_known(base, dst.as_mut_ptr(), 0x400));
+        // SAFETY: ours, released whole.
+        unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
     }
 }

@@ -1386,6 +1386,12 @@ pub struct Hooks {
     /// earlier is followed by a new one. With 100h the constants lie on
     /// 256 bytes, which a constant buffer view on the PC must.
     pub constant_alignments: &'static [usize],
+    /// The aim and speed vignette's two blocks (`apps/larp` `hooks.rs` `aim_vignette`). From
+    /// vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10).
+    pub aim_vignette: Option<AimVignette>,
+    /// The title's population density getters (`apps/larp` `hooks.rs` `population`). From
+    /// vodka 225e47f (2026-12-10).
+    pub population: Option<Population>,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -2119,7 +2125,97 @@ const HOOKS: &[Hooks] = &[Hooks {
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
     }),
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1, after Darner's vi_patch (TrustNo1)
+    // and ZiZc3's VI-Patch by way of VIda (2026-12-10).
+    aim_vignette: Some(AimVignette {
+        guards: [
+            // cmp byte [rip+7700FF6h], 1; jne +27h: SPOTMETER_aiming's block.
+            (0x49_6aaf, &[0x80, 0x3d, 0xf6, 0x0f, 0x70, 0x07, 0x01, 0x75, 0x27]),
+            // test al, 40h; sete cl; or cl, bl; test cl, 1; jne +43h: SPOTMETER_fast's block.
+            (0x49_6b47, &[0xa8, 0x40, 0x0f, 0x94, 0xc1, 0x08, 0xd9, 0xf6, 0xc1, 0x01, 0x75, 0x43]),
+        ],
+    }),
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563
+    // (2026-12-10).
+    population: Some(Population {
+        // sub rsp, 48h; vmovaps [rsp+30h], xmm7.
+        ped_desired_scale: Function {
+            rva: 0x4_0580,
+            entry: &[0x48, 0x83, 0xEC, 0x48, 0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x30],
+            rip_relative: &[],
+        },
+        // vmovss xmm0, [rip+disp32] (leaf returning density multiplier in xmm0).
+        ped_density: Function {
+            rva: 0x4ED_4F00,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x09, 0xF0, 0x01],
+            rip_relative: &[4],
+        },
+        // vmovss xmm0, [rip+disp32] (leaf returning scenario density multiplier in xmm0).
+        ped_scenario_density: Function {
+            rva: 0xE_9F40,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x3C, 0xB9, 0xCE, 0x06],
+            rip_relative: &[4],
+        },
+        // vmovss xmm0, [rip+disp32] (leaf returning road vehicle density multiplier in xmm0).
+        vehicle_density: Function {
+            rva: 0x513_F300,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x0C, 0x8A, 0x36, 0x05],
+            rip_relative: &[4],
+        },
+        // vmovss xmm0, [rip+disp32] (leaf returning parked vehicle density multiplier in xmm0).
+        vehicle_parked_density: Function {
+            rva: 0x4F5_66A0,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x16, 0x55, 0x05],
+            rip_relative: &[4],
+        },
+    }),
 }];
+
+/// The darker vignette when aiming or moving fast (the `aim_vignette` option, `apps/larp`
+/// `hooks.rs` `aim_vignette`). title+0x49_6970 applies the exposure spot meter's modifiers by
+/// the camera's state: `SPOTMETER_aiming` when aiming and `SPOTMETER_fast` (or
+/// `_vignettefix`) when moving fast. Each brings a black vignette and moves the spot the
+/// exposure is metered on. With the option off both blocks are skipped: the `jne rel8` ahead
+/// of each becomes a `jmp rel8` with the same displacement.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10), which took it from
+/// Darner's vi_patch (crates/darner-loader/src/vi_patch.rs, GPL-3.0, TrustNo1, release
+/// v2026.12.04.01), one of ZiZc3's VI-Patch effects for the PS5 build, by way of VIda, per
+/// Darner's notes.
+#[derive(Debug, Clone, Copy)]
+pub struct AimVignette {
+    /// Offsets in the image of the two blocks' guards, with their bytes, each ending in the
+    /// `jne rel8` (`75 xx`) that skips its block when not taken.
+    pub guards: [(usize, &'static [u8]); 2],
+}
+
+impl AimVignette {
+    /// Offsets in the image of the two guards' `jne rel8`.
+    pub const fn jumps(&self) -> [usize; 2] {
+        let [(aim, a), (fast, f)] = self.guards;
+        [aim + a.len() - 2, fast + f.len() - 2]
+    }
+}
+
+/// The title's population density getters (`larp_hle::population`), scaled on return to
+/// adjust ambient pedestrian crowds and road and parked traffic live. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563 (2026-12-10).
+#[derive(Debug, Clone, Copy)]
+pub struct Population {
+    /// The pedestrian population's desired active count fraction (`0..=1.0` returned in `xmm0`).
+    pub ped_desired_scale: Function,
+    /// The pedestrian population's ambient and zone density multiplier (a leaf returning an
+    /// `f32` in `xmm0`).
+    pub ped_density: Function,
+    /// The pedestrian population's scenario cluster density multiplier (a leaf returning an
+    /// `f32` in `xmm0`).
+    pub ped_scenario_density: Function,
+    /// The vehicle population's road density multiplier (a leaf returning an `f32` in `xmm0`).
+    pub vehicle_density: Function,
+    /// The vehicle population's parked and ambient density multiplier (a leaf returning an
+    /// `f32` in `xmm0`).
+    pub vehicle_parked_density: Function,
+}
 
 /// The title's first-person view, which no control of its reaches
 /// (`larp_hle::firstperson`). Seen working in this build on foot and in a
@@ -2200,5 +2296,33 @@ mod tests {
             &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53]
         );
         assert_eq!(s.force_stereo_rva, 0x9AE_A534);
+    }
+
+    /// Each aim vignette guard ends in the short `jne` that becomes a `jmp`. From vodka
+    /// (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10).
+    #[test]
+    fn the_aim_vignette_guards_end_in_a_short_jne() {
+        let p = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.aim_vignette)
+            .expect("the build's entry");
+        assert_eq!(p.jumps(), [0x49_6ab6, 0x49_6b51]);
+        for ((rva, bytes), jump) in p.guards.into_iter().zip(p.jumps()) {
+            assert_eq!(bytes[bytes.len() - 2], 0x75, "a jne rel8");
+            assert!(bytes[bytes.len() - 1] < 0x80, "a jump forward, over the block");
+            assert_eq!(rva + bytes.len() - 2, jump);
+        }
+    }
+
+    /// The density getters' prologues fit a detour: five bytes or more, the RIP-relative
+    /// displacements inside them (vodka 225e47f; 2026-12-10).
+    #[test]
+    fn the_population_getters_meet_detour_invariants() {
+        let p = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.population)
+            .expect("the build's entry");
+        for f in [p.ped_desired_scale, p.ped_density, p.ped_scenario_density, p.vehicle_density, p.vehicle_parked_density] {
+            assert!((5..=19).contains(&f.entry.len()), "{:#x}", f.rva);
+            assert!(f.rip_relative.iter().all(|&at| at + 4 <= f.entry.len()), "{:#x}", f.rva);
+        }
     }
 }

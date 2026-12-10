@@ -1,3 +1,8 @@
+// 2026-12-10, from vodka (skuza-oss/vodka, GPL-3.0-or-later), merged onto this file (its `precise` and
+// view_heap_layout.hlsli constants kept):
+// - d582f18, c446437: every RayQuery also carries RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES. The host builds
+//   triangle geometry only (crates/larp-gpu/src/rt.rs), so no hit changes and the traversal skips the
+//   procedural test.
 
 // 02737aba304c298a, compute: ComputeClosestDepth. Per thread eight rays from a record's position (or a point
 // offset along its frame) along directions spread around its normal; the thread stores the largest t of the rays
@@ -347,7 +352,7 @@ void comp_main()
             if ((_687 <= site1_tmax) && !any(isnan(site1_origin)) && !any(isnan(site1_direction)))
             {
                 RayDesc site1_ray = {site1_origin, _687, site1_direction, site1_tmax};
-                RayQuery<RAY_FLAG_CULL_NON_OPAQUE> site1_q;
+                RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> site1_q;
                 site1_q.TraceRayInline(scene0, 128u, 213u, site1_ray);
                 while (site1_q.Proceed())
                 {

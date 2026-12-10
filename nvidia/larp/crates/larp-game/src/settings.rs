@@ -33,6 +33,10 @@ pub enum Target {
     /// The driver's low latency mode (`larp_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
+    /// AMD Radeon Anti-Lag 2 (`larp_gpu::antilag`): 0 off, 1 on. Taken in
+    /// from upstream larp's AMD releases (`release/amd-v1.3.1`, 2026-12-10)
+    /// for larp on an AMD card (the Mudskipper launcher's Engine choice).
+    AntiLag2,
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
@@ -95,6 +99,44 @@ pub enum Target {
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
     OutputSize { width_at: usize, height_at: usize },
+    /// One of the screen effects left out by a strip of the title's shaders
+    /// (`larp_gpu::shader_cache`) or a patch of its code (`apps/larp` `hooks.rs`
+    /// `aim_vignette`), read once at the start: 0 left out, 1 as the title
+    /// draws it. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and
+    /// c8f4ca2 (2026-12-10).
+    ScreenEffect(ScreenEffect),
+    /// Composite draw distance scale (`object_detail_distance`, `grass_lod`,
+    /// and the inverse of `small_cull_threshold` below 100%) applied to the
+    /// fields left at the title's own (`larp_hle::settings`). From vodka
+    /// (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563
+    /// (2026-12-10).
+    DrawScale,
+    /// Live ambient and scenario pedestrian density multiplier
+    /// (`larp_hle::population`). From vodka 225e47f (2026-12-10).
+    CrowdDensity,
+    /// Live road and parked vehicle density multiplier
+    /// (`larp_hle::population`). From vodka 225e47f (2026-12-10).
+    TrafficDensity,
+}
+
+/// A screen effect of the title's that a strip of its shaders or a patch of
+/// its code leaves out ([`Target::ScreenEffect`]). From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and c8f4ca2, after Darner
+/// (TrustNo1), VIda and ZiZc3's VI-Patch (2026-12-10). Our `vignette` row
+/// stays the live one ([`Target::Vignette`]); vodka's shader vignette strip
+/// has no row here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenEffect {
+    /// The depth of field blur (`larp_gpu::shader_cache::ask_depth_of_field`).
+    DepthOfField,
+    /// The darker vignette when aiming or moving fast (`apps/larp` `hooks.rs`
+    /// `aim_vignette`; game build 1.0.2.1 only).
+    AimVignette,
+    /// The screen gradient that darkens the top, bottom and sides
+    /// (`larp_gpu::shader_cache::ask_dark_edges`).
+    DarkEdges,
+    /// The heat shimmer distortion (`larp_gpu::shader_cache::ask_heat_haze`).
+    HeatHaze,
 }
 
 impl Target {
@@ -114,6 +156,7 @@ impl Target {
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
+            Target::AntiLag2 => Some("off"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
@@ -125,6 +168,10 @@ impl Target {
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::Fov(_) => Some("the title's own"),
             Target::WeatherFix => Some("off"),
+            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and 225e47f: the
+            // effects kept, the world at the title's own density (2026-12-10).
+            Target::ScreenEffect(_) => Some("on"),
+            Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
         }
     }
 
@@ -132,9 +179,12 @@ impl Target {
     /// of the layer's own options).
     pub const fn in_block(self) -> bool {
         match self {
-            Target::Field { .. } | Target::OutputSize { .. } => true,
+            // The draw distance scale writes fields of the block (from vodka,
+            // skuza-oss/vodka, GPL-3.0-or-later, 225e47f; 2026-12-10).
+            Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => true,
             Target::UpscalerScale
             | Target::Reflex
+            | Target::AntiLag2
             | Target::Upscaler
             | Target::Sharpening
             | Target::HudPlacement
@@ -155,7 +205,11 @@ impl Target {
             | Target::FilmGrain
             | Target::LensFlares
             | Target::Fov(_)
-            | Target::Language => false,
+            | Target::Language
+            // (From vodka 16cf2f1 and 225e47f, 2026-12-10.)
+            | Target::ScreenEffect(_)
+            | Target::CrowdDensity
+            | Target::TrafficDensity => false,
         }
     }
 }
@@ -289,6 +343,35 @@ const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
+/// The draw distance scale's steps. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 225e47f (2026-12-10).
+const DRAW_SCALE: &[Choice] = &[
+    c("20%", 0.20),
+    c("30%", 0.30),
+    c("40%", 0.40),
+    c("50%", 0.50),
+    c("60%", 0.60),
+    c("70%", 0.70),
+    c("80%", 0.80),
+    c("90%", 0.90),
+    c("100%", 1.0),
+    c("125%", 1.25),
+    c("150%", 1.50),
+];
+/// The crowd and traffic density steps. From vodka 225e47f (2026-12-10).
+const DENSITY_SCALE: &[Choice] = &[
+    c("0%", 0.0),
+    c("10%", 0.10),
+    c("25%", 0.25),
+    c("40%", 0.40),
+    c("50%", 0.50),
+    c("65%", 0.65),
+    c("75%", 0.75),
+    c("85%", 0.85),
+    c("100%", 1.0),
+    c("125%", 1.25),
+    c("150%", 1.50),
+];
 
 /// Horizontal degrees at 16:9; `default` (the title's own, about 79) is the
 /// narrowest.
@@ -402,6 +485,7 @@ pub const SETTINGS: &[Setting] = &[
             c("3840x2160", size(3840, 2160)),
             c("5120x1440", size(5120, 1440)),
             c("3440x1440", size(3440, 1440)),
+            c("3840x1200", size(3840, 1200)),
             c("2560x1440", size(2560, 1440)),
             c("1920x1080", size(1920, 1080)),
             c("1664x936", size(1664, 936)),
@@ -424,6 +508,9 @@ pub const SETTINGS: &[Setting] = &[
         // (a frame time of 1 ms).
         target: field(0x660, Kind::U32),
         choices: &[
+            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 968eb93, issue #144: a 20 FPS
+            // cap for the slowest machines (2026-12-10).
+            c("20", 20.0),
             c("30", 30.0),
             c("40", 40.0),
             c("60", 60.0),
@@ -561,6 +648,18 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("LARP_REFLEX"),
     },
+    // AMD Anti-Lag 2 (upstream larp's AMD releases, 2026-12-10): off by
+    // default; on an NVIDIA card or a driver without it, a no-op that says so.
+    Setting {
+        key: "antilag2",
+        page: Page::Picture,
+        label: "AMD Anti-Lag 2",
+        about: "The driver starts each frame's game tick as late as the card can take the frame, so what the pad does shows sooner. AMD cards. Off by itself while frame generation runs.",
+        target: Target::AntiLag2,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("LARP_ANTILAG2"),
+    },
     Setting {
         key: "texture_detail",
         page: Page::Picture,
@@ -628,6 +727,49 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: None,
     },
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and c8f4ca2, after Darner
+    // (TrustNo1), VIda, ZiZc3's VI-Patch and gamingwithhomie/larp PR #591: four more screen
+    // effects, each kept unless asked, read once at the start (2026-12-10).
+    Setting {
+        key: "depth_of_field",
+        page: Page::Picture,
+        label: "Depth of field",
+        about: "Experimental. Off: no depth-of-field blur, everything stays in focus.",
+        target: Target::ScreenEffect(ScreenEffect::DepthOfField),
+        choices: SWITCH,
+        when: When::Start("the title's shaders are translated with it once, at start"),
+        env: Some("LARP_DEPTH_OF_FIELD"),
+    },
+    Setting {
+        key: "aim_vignette",
+        page: Page::Picture,
+        label: "Aim and speed vignette",
+        about: "Experimental, game build 1.0.2.1 only. Off: no dark vignette when aiming or moving fast; the exposure then stays as it is too.",
+        target: Target::ScreenEffect(ScreenEffect::AimVignette),
+        choices: SWITCH,
+        when: When::Start("the title's code is patched for it once, before it runs"),
+        env: Some("LARP_AIM_VIGNETTE"),
+    },
+    Setting {
+        key: "dark_edges",
+        page: Page::Picture,
+        label: "Dark screen edges",
+        about: "Experimental, partial: if square blocks show, turn it back on. Off: the top, bottom and sides are not darkened.",
+        target: Target::ScreenEffect(ScreenEffect::DarkEdges),
+        choices: SWITCH,
+        when: When::Start("the title's shaders are translated with it once, at start"),
+        env: Some("LARP_DARK_EDGES"),
+    },
+    Setting {
+        key: "heat_haze",
+        page: Page::Picture,
+        label: "Heat haze",
+        about: "Experimental. Off: skips the heat shimmer distortion while keeping the sky and atmosphere intact.",
+        target: Target::ScreenEffect(ScreenEffect::HeatHaze),
+        choices: SWITCH,
+        when: When::Start("the title's shaders are translated with it once, at start"),
+        env: Some("LARP_HEAT_HAZE"),
+    },
     Setting {
         key: "weather_fix",
         page: Page::Picture,
@@ -647,6 +789,38 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("low", 0.0), c("medium", 1.0), c("console", 2.0), c("high", 3.0)],
         when: When::Now,
         env: Some("LARP_GRAPHICS_PRESET"),
+    },
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563: the
+    // world's draw distance, crowds and traffic, live (2026-12-10).
+    Setting {
+        key: "draw_scale",
+        page: Page::Picture,
+        label: "Draw distance scale",
+        about: "Scales object and grass detail distances, and below 100% raises small-object culling, to cut CPU draw calls. Fields set on their own keep their values.",
+        target: Target::DrawScale,
+        choices: DRAW_SCALE,
+        when: When::Now,
+        env: Some("LARP_DRAW_SCALE"),
+    },
+    Setting {
+        key: "crowd_density",
+        page: Page::Picture,
+        label: "Crowd density",
+        about: "Scales ambient pedestrian and scenario spawn density (0% to 150%) to cut CPU AI and draw load. Game build 1.0.2.1 only.",
+        target: Target::CrowdDensity,
+        choices: DENSITY_SCALE,
+        when: When::Now,
+        env: Some("LARP_CROWD_DENSITY"),
+    },
+    Setting {
+        key: "traffic_density",
+        page: Page::Picture,
+        label: "Traffic density",
+        about: "Scales road and parked vehicle spawn density (0% to 150%) to cut CPU simulation and draw load. Game build 1.0.2.1 only.",
+        target: Target::TrafficDensity,
+        choices: DENSITY_SCALE,
+        when: When::Now,
+        env: Some("LARP_TRAFFIC_DENSITY"),
     },
     Setting {
         key: "scaling_mode",
@@ -803,7 +977,13 @@ pub const SETTINGS: &[Setting] = &[
     untested("people_props_texture_limit", "People props texture limit", "Highest texture quality of people's props.", 0x580, Kind::I32, QUALITY, When::Now),
     untested("pom_quality", "Parallax occlusion quality", "Quality of parallax occlusion mapping.", 0x584, Kind::I32, QUALITY, When::Now),
     untested("rt_directional_shadows", "Ray-traced sun shadows", "Ray-traced shadows of the sun.", 0x588, Kind::I32, QUALITY, When::Now),
-    untested("rt_local_shadows", "Ray-traced local shadows", "Ray-traced shadows of local lights.", 0x58c, Kind::I32, QUALITY, When::Now),
+    // Not When::Now: the title's set takes the field (it is not on the
+    // title's restart list, so no frame reset is asked for), but the
+    // picture keeps the old level until the renderer's resources are
+    // made again. Seen on an RTX 5080: ultra set in the menu left the
+    // shadows as they were, ultra from the start drew them blocky.
+    // (Upstream #5260, ported 2026-12-10.)
+    untested("rt_local_shadows", "Ray-traced local shadows", "Ray-traced shadows of local lights.", 0x58c, Kind::I32, QUALITY, When::Start("the title takes the value while it runs, but draws with it only once its renderer's resources are made again")),
     untested("rt_lod_light_shadows", "Ray-traced distant lights", "Ray-traced shadows of distant lights.", 0x590, Kind::Bool, SWITCH, When::Now),
     untested("rt_dynamic_shadows", "Ray-traced moving shadows", "Ray-traced shadows of moving objects.", 0x591, Kind::Bool, SWITCH, When::Now),
     // From Mudskipper's levels (the shared field table, 2026-12-07, plan UI-6).
@@ -932,6 +1112,55 @@ mod picture_effect_tests {
         }
     }
 
+    /// vodka's screen effects (skuza-oss/vodka, GPL-3.0-or-later, 16cf2f1 and c8f4ca2;
+    /// 2026-12-10): switches with a variable each, kept by default, read at the start.
+    #[test]
+    fn vodkas_screen_effects_are_switches_read_at_start_with_a_variable() {
+        use super::ScreenEffect;
+        for (key, effect, var) in [
+            ("depth_of_field", ScreenEffect::DepthOfField, "LARP_DEPTH_OF_FIELD"),
+            ("aim_vignette", ScreenEffect::AimVignette, "LARP_AIM_VIGNETTE"),
+            ("dark_edges", ScreenEffect::DarkEdges, "LARP_DARK_EDGES"),
+            ("heat_haze", ScreenEffect::HeatHaze, "LARP_HEAT_HAZE"),
+        ] {
+            let s = option(key);
+            assert_eq!(s.target, Target::ScreenEffect(effect), "{key}");
+            assert_eq!(s.env, Some(var), "{key}");
+            assert!(matches!(s.when, When::Start(_)), "{key}");
+            assert_eq!(s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
+            assert_eq!(s.target.layer_default(), Some("on"));
+            assert!(!s.target.in_block());
+        }
+    }
+
+    /// vodka's world sliders (225e47f, 2026-12-10): live, 100% by default; only
+    /// the draw distance writes the block.
+    #[test]
+    fn the_world_sliders_are_live_and_at_the_titles_own_by_default() {
+        for (key, target, var, least, most) in [
+            ("draw_scale", Target::DrawScale, "LARP_DRAW_SCALE", 0.2, 1.5),
+            ("crowd_density", Target::CrowdDensity, "LARP_CROWD_DENSITY", 0.0, 1.5),
+            ("traffic_density", Target::TrafficDensity, "LARP_TRAFFIC_DENSITY", 0.0, 1.5),
+        ] {
+            let s = option(key);
+            assert_eq!(s.target, target);
+            assert_eq!(s.env, Some(var));
+            assert_eq!(s.when, When::Now);
+            assert_eq!(s.target.layer_default(), Some("100%"));
+            assert_eq!(s.target.in_block(), target == Target::DrawScale);
+            assert_eq!(s.choices.first().map(|c| c.value), Some(least));
+            assert_eq!(s.choices.last().map(|c| c.value), Some(most));
+            assert!(s.choices.iter().any(|c| c.text == "100%" && c.value == 1.0));
+        }
+    }
+
+    /// The 20 FPS cap (vodka 968eb93, issue #144; 2026-12-10) is the lowest choice.
+    #[test]
+    fn the_frame_rate_cap_offers_twenty() {
+        let s = option("frame_rate");
+        assert_eq!(s.choices.first().map(|c| (c.text, c.value)), Some(("20", 20.0)));
+    }
+
     #[test]
     fn motion_blur_is_the_titles_own_field_and_has_no_variable() {
         let s = option("motion_blur");
@@ -956,6 +1185,20 @@ mod weather_fix_tests {
         // The layer's own: nothing of it goes into the title's settings block.
         assert!(!s.target.in_block());
         assert!(s.target.layer_default().is_some());
+    }
+}
+
+#[cfg(test)]
+mod when_tests {
+    use super::{SETTINGS, When};
+
+    #[test]
+    fn ray_traced_local_shadows_do_not_claim_to_take_effect_at_once() {
+        // A change made in the menu did not reach the picture until a
+        // restart (or another row's frame reset), so the menu must not
+        // say "at once" for it.
+        let s = SETTINGS.iter().find(|s| s.key == "rt_local_shadows").expect("the option is there");
+        assert!(matches!(s.when, When::Start(_)), "{:?}", s.when);
     }
 }
 

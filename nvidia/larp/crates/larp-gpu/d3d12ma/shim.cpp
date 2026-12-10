@@ -21,6 +21,16 @@
 //
 // The piece is the texture's private data, so it goes back to the allocator when the host destroys
 // the texture, whoever held it last.
+//
+// Size-segregated pools (`segregated`, `LARP_TEX_POOLS`, default on): from vodka (skuza-oss/vodka,
+// GPL-3.0-or-later) ed07de8, its "8 GB VRAM size-segregated heaps", ported 2026-12-10. The textures
+// that are no targets are split further by size into pools of their own heap sizes, so pieces of a
+// few hundred KiB coming and going do not leave holes in the heaps that megabyte textures need: on
+// an 8 GB card a heap was made for a large texture while the heaps there were had hundreds of MB
+// free in pieces too small for it. Pieces are taken best-fit (`ALLOCATION_FLAG_STRATEGY_MIN_MEMORY`),
+// textures of several samples always get a heap of their own (the allocator's recommended pool flag
+// for them), and with heaps over 32 MiB a texture over 16 MiB that is no target gets a heap of its
+// own rather than most of a pool's heap. Off: the three pools of one heap size, as before.
 #include "D3D12MemAlloc.h"
 
 // {5C2E8E1B-93F4-4B0C-A6D1-3E7F0B2A9C44}
@@ -28,17 +38,34 @@ static const GUID PIECE = { 0x5c2e8e1b, 0x93f4, 0x4b0c, { 0xa6, 0xd1, 0x3e, 0x7f
 
 struct Heaps {
     D3D12MA::Allocator* allocator;
-    // [0] textures that are no targets, [1] targets, [2] textures placed on 4 KiB (no targets).
-    D3D12MA::Pool* pools[3];
+    // Not segregated: [0] textures that are no targets, [1] targets, [2] textures placed on 4 KiB (no
+    // targets); [3] and [4] none.
+    // Segregated (vodka ed07de8, 2026-12-10), heap sizes for `block` (the largest) of 64 MiB, and of
+    // 32 MiB (vodka's compact size for a card under 10 GiB):
+    // [0] no targets, 1 MiB or less             -> block / 2 (32 MiB; 16 MiB)
+    // [1] targets, `block` or less                -> block     (64 MiB; 32 MiB)
+    // [2] no targets, placed on 4 KiB (128 KiB or less) -> block / 4 (16 MiB; 8 MiB)
+    // [3] no targets, over 1 MiB up to 4 MiB     -> block / 2 (32 MiB; 16 MiB)
+    // [4] no targets, over 4 MiB                 -> block     (64 MiB; 32 MiB)
+    D3D12MA::Pool* pools[5];
     UINT64 block;
+    int segregated;
 };
+
+// The bounds of the segregated pools [0], [3] and [4] (vodka ed07de8, 2026-12-10).
+static const UINT64 MEDIUM_MOST = 1ULL << 20;
+static const UINT64 LARGE_MOST = 4ULL << 20;
+static const UINT64 XLARGE_MOST = 16ULL << 20;
+// Heaps of this or less: vodka's compact size, where a texture up to the heap's size stays pooled.
+static const UINT64 COMPACT_BLOCK = 32ULL << 20;
 
 static D3D12_HEAP_FLAGS holds(int target) {
     return target ? D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES : D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
 }
 
-// The allocator and its pools of heaps of `block` bytes.
-extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block, Heaps** heaps) {
+// The allocator and its pools of heaps of `block` bytes (`segregated`: of the sizes above).
+extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block, int segregated,
+                                       Heaps** heaps) {
     *heaps = nullptr;
     D3D12MA::ALLOCATOR_DESC desc = {};
     desc.pDevice = device;
@@ -47,12 +74,20 @@ extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
     desc.Flags = D3D12MA::ALLOCATOR_FLAG_DEFAULT_POOLS_NOT_ZEROED;
     Heaps made = {};
     made.block = block;
+    made.segregated = segregated;
+    // (vodka ed07de8, 2026-12-10: the smaller pools' heaps are a quarter and a half of the largest,
+    // where that is 16 MiB or more.)
+    const UINT64 tiny = block >= (16ULL << 20) ? block / 4 : block;
+    const UINT64 medium = block >= (16ULL << 20) ? block / 2 : block;
+    const UINT64 sizes[5] = { medium, block, tiny, medium, block };
+    const int count = segregated ? 5 : 3;
     HRESULT hr = D3D12MA::CreateAllocator(&desc, &made.allocator);
-    for (int i = 0; SUCCEEDED(hr) && i < 3; ++i) {
+    for (int i = 0; SUCCEEDED(hr) && i < count; ++i) {
         D3D12MA::POOL_DESC pool = {};
+        if (segregated) pool.Flags = D3D12MA_RECOMMENDED_POOL_FLAGS;
         pool.HeapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
         pool.HeapFlags = holds(i == 1) | D3D12MA_RECOMMENDED_HEAP_FLAGS;
-        pool.BlockSize = block;
+        pool.BlockSize = segregated ? sizes[i] : block;
         hr = made.allocator->CreatePool(&pool, &made.pools[i]);
     }
     if (FAILED(hr)) {
@@ -113,7 +148,11 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
     const int target = (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
     D3D12MA::Allocation* piece = nullptr;
     HRESULT hr;
-    if (info->SizeInBytes > heaps->block) {
+    // (Segregated, vodka ed07de8, 2026-12-10: with heaps over 32 MiB a texture over 16 MiB that is no
+    // target, and any texture of several samples, gets a heap of its own.)
+    const UINT64 own_over =
+        !heaps->segregated || target || heaps->block <= COMPACT_BLOCK ? heaps->block : XLARGE_MOST;
+    if (info->SizeInBytes > own_over || (heaps->segregated && desc->SampleDesc.Count > 1)) {
         D3D12MA::ALLOCATION_DESC own = {};
         own.HeapType = D3D12_HEAP_TYPE_DEFAULT;
         own.ExtraHeapFlags = holds(target);
@@ -121,12 +160,20 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
         hr = heaps->allocator->AllocateMemory(&own, info, &piece);
         *how = 2;
     } else {
+        int pool = on_small ? 2 : target;
+        // (Segregated, vodka ed07de8, 2026-12-10: no targets by size, the best fit taken.)
+        D3D12MA::ALLOCATION_FLAGS strategy = D3D12MA::ALLOCATION_FLAG_NONE;
+        if (heaps->segregated) {
+            if (!target && !on_small)
+                pool = info->SizeInBytes <= MEDIUM_MOST ? 0 : info->SizeInBytes <= LARGE_MOST ? 3 : 4;
+            strategy = D3D12MA::ALLOCATION_FLAG_STRATEGY_MIN_MEMORY;
+        }
         D3D12MA::ALLOCATION_DESC in = {};
-        in.CustomPool = heaps->pools[on_small ? 2 : target];
-        in.Flags = grow ? D3D12MA::ALLOCATION_FLAG_NONE : D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
+        in.CustomPool = heaps->pools[pool];
+        in.Flags = grow ? strategy : (D3D12MA::ALLOCATION_FLAGS)(strategy | D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE);
         hr = heaps->allocator->AllocateMemory(&in, info, &piece);
         if (FAILED(hr) && !grow) {
-            in.Flags = D3D12MA::ALLOCATION_FLAG_NONE;
+            in.Flags = strategy;
             hr = heaps->allocator->AllocateMemory(&in, info, &piece);
             *how = 1;
         }
@@ -187,6 +234,8 @@ extern "C" void larp_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes) 
     *count = 0;
     *bytes = 0;
     for (D3D12MA::Pool* pool : heaps->pools) {
+        // (Two of the five are none when not segregated: vodka ed07de8, 2026-12-10.)
+        if (!pool) continue;
         D3D12MA::Statistics s = {};
         pool->GetStatistics(&s);
         *count += s.BlockCount;

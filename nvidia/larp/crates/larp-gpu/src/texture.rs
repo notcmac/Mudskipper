@@ -11,9 +11,12 @@
 //! such a texture that neither has reached ([`used`]).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: the formats
+// [`typeless_family`] groups (2026-12-10).
+use windows::Win32::Graphics::Dxgi::Common::*;
 
 use crate::host::{HostList, host};
 use crate::object::This;
@@ -46,8 +49,121 @@ unsafe impl Send for Through {}
 // SAFETY: as above.
 unsafe impl Sync for Through {}
 
-/// The copy buffers of [`alias`], by the placed view's texture.
-static THROUGH: Mutex<Option<HashMap<usize, Arc<Through>>>> = Mutex::new(None);
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: whether
+/// [`alias`] copies texture to texture with one `CopyResource` where the
+/// two textures have the same shape and formats of one typeless family, in
+/// place of two copies through a buffer (`LARP_ALIAS_DIRECT`, on unless
+/// `0`/`off`/`false`/`no`, as vodka). The texels are copied bit for bit
+/// either way (2026-12-10).
+fn alias_direct() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_ALIAS_DIRECT")
+            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+            .unwrap_or(true)
+    })
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: the typeless
+/// family of `f` among the formats a copy may cast between (one family, one
+/// texel layout), `None` for one not listed (2026-12-10).
+fn typeless_family(f: DXGI_FORMAT) -> Option<u8> {
+    match f {
+        DXGI_FORMAT_R32G32B32A32_TYPELESS
+        | DXGI_FORMAT_R32G32B32A32_FLOAT
+        | DXGI_FORMAT_R32G32B32A32_UINT
+        | DXGI_FORMAT_R32G32B32A32_SINT => Some(1),
+        DXGI_FORMAT_R32G32B32_TYPELESS
+        | DXGI_FORMAT_R32G32B32_FLOAT
+        | DXGI_FORMAT_R32G32B32_UINT
+        | DXGI_FORMAT_R32G32B32_SINT => Some(2),
+        DXGI_FORMAT_R16G16B16A16_TYPELESS
+        | DXGI_FORMAT_R16G16B16A16_FLOAT
+        | DXGI_FORMAT_R16G16B16A16_UNORM
+        | DXGI_FORMAT_R16G16B16A16_UINT
+        | DXGI_FORMAT_R16G16B16A16_SNORM
+        | DXGI_FORMAT_R16G16B16A16_SINT => Some(3),
+        DXGI_FORMAT_R32G32_TYPELESS | DXGI_FORMAT_R32G32_FLOAT | DXGI_FORMAT_R32G32_UINT | DXGI_FORMAT_R32G32_SINT => {
+            Some(4)
+        }
+        DXGI_FORMAT_R10G10B10A2_TYPELESS | DXGI_FORMAT_R10G10B10A2_UNORM | DXGI_FORMAT_R10G10B10A2_UINT => Some(5),
+        DXGI_FORMAT_R8G8B8A8_TYPELESS
+        | DXGI_FORMAT_R8G8B8A8_UNORM
+        | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+        | DXGI_FORMAT_R8G8B8A8_UINT
+        | DXGI_FORMAT_R8G8B8A8_SNORM
+        | DXGI_FORMAT_R8G8B8A8_SINT => Some(6),
+        DXGI_FORMAT_R16G16_TYPELESS
+        | DXGI_FORMAT_R16G16_FLOAT
+        | DXGI_FORMAT_R16G16_UNORM
+        | DXGI_FORMAT_R16G16_UINT
+        | DXGI_FORMAT_R16G16_SNORM
+        | DXGI_FORMAT_R16G16_SINT => Some(7),
+        DXGI_FORMAT_R32_TYPELESS
+        | DXGI_FORMAT_D32_FLOAT
+        | DXGI_FORMAT_R32_FLOAT
+        | DXGI_FORMAT_R32_UINT
+        | DXGI_FORMAT_R32_SINT => Some(8),
+        DXGI_FORMAT_R8G8_TYPELESS
+        | DXGI_FORMAT_R8G8_UNORM
+        | DXGI_FORMAT_R8G8_UINT
+        | DXGI_FORMAT_R8G8_SNORM
+        | DXGI_FORMAT_R8G8_SINT => Some(9),
+        DXGI_FORMAT_R16_TYPELESS
+        | DXGI_FORMAT_R16_FLOAT
+        | DXGI_FORMAT_D16_UNORM
+        | DXGI_FORMAT_R16_UNORM
+        | DXGI_FORMAT_R16_UINT
+        | DXGI_FORMAT_R16_SNORM
+        | DXGI_FORMAT_R16_SINT => Some(10),
+        DXGI_FORMAT_R8_TYPELESS
+        | DXGI_FORMAT_R8_UNORM
+        | DXGI_FORMAT_R8_UINT
+        | DXGI_FORMAT_R8_SNORM
+        | DXGI_FORMAT_R8_SINT => Some(11),
+        DXGI_FORMAT_B8G8R8A8_TYPELESS | DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => Some(12),
+        DXGI_FORMAT_BC1_TYPELESS | DXGI_FORMAT_BC1_UNORM | DXGI_FORMAT_BC1_UNORM_SRGB => Some(13),
+        DXGI_FORMAT_BC2_TYPELESS | DXGI_FORMAT_BC2_UNORM | DXGI_FORMAT_BC2_UNORM_SRGB => Some(14),
+        DXGI_FORMAT_BC3_TYPELESS | DXGI_FORMAT_BC3_UNORM | DXGI_FORMAT_BC3_UNORM_SRGB => Some(15),
+        DXGI_FORMAT_BC4_TYPELESS | DXGI_FORMAT_BC4_UNORM | DXGI_FORMAT_BC4_SNORM => Some(16),
+        DXGI_FORMAT_BC5_TYPELESS | DXGI_FORMAT_BC5_UNORM | DXGI_FORMAT_BC5_SNORM => Some(17),
+        DXGI_FORMAT_BC6H_TYPELESS | DXGI_FORMAT_BC6H_UF16 | DXGI_FORMAT_BC6H_SF16 => Some(18),
+        DXGI_FORMAT_BC7_TYPELESS | DXGI_FORMAT_BC7_UNORM | DXGI_FORMAT_BC7_UNORM_SRGB => Some(19),
+        _ => None,
+    }
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: whether one
+/// `CopyResource` copies `a` into `b`: one shape, sample count and layout,
+/// and one format or formats of one family. Ours: no depth texture on
+/// either side (those keep the copies through a buffer, whose rules for a
+/// depth texture are known to hold here) (2026-12-10).
+fn direct_copy_compatible(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
+    a.Dimension == b.Dimension
+        && a.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER
+        && a.Width == b.Width
+        && a.Height == b.Height
+        && a.DepthOrArraySize == b.DepthOrArraySize
+        && a.MipLevels == b.MipLevels
+        && a.SampleDesc.Count == b.SampleDesc.Count
+        && a.SampleDesc.Quality == b.SampleDesc.Quality
+        && a.Layout == b.Layout
+        && ((a.Flags | b.Flags) & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL).0 == 0
+        && (a.Format == b.Format || typeless_family(a.Format).is_some_and(|fa| typeless_family(b.Format) == Some(fa)))
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: how [`alias`]
+/// copies a placed view's texture: by one `CopyResource`, or through a
+/// buffer (2026-12-10).
+enum AliasPlan {
+    Direct,
+    Through(Through),
+}
+
+/// The copy plans of [`alias`], by the placed view's texture. (From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: plans in place of buffers
+/// only, 2026-12-10.)
+static THROUGH: Mutex<Option<HashMap<usize, Arc<AliasPlan>>>> = Mutex::new(None);
 
 /// Brings `placed`, the texture of a view the title placed in the memory
 /// of `source` in another format (`crate::resource::alias_of`), up to date
@@ -60,8 +176,6 @@ static THROUGH: Mutex<Option<HashMap<usize, Arc<Through>>>> = Mutex::new(None);
 /// False if the copy cannot be made: the view shows what `placed`'s own
 /// host copy holds.
 pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
-    const COPY_DEST: u32 = 0x400;
-    const COPY_SOURCE: u32 = 0x800;
     let (Some(to), Some(from)) = (
         crate::resource::host_resource(placed),
         crate::resource::host_resource(source),
@@ -69,14 +183,31 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
         return false;
     };
     let Some(host) = host() else { return false };
-    let through = {
+    let plan = 'plan: {
         let mut map = THROUGH.lock().unwrap_or_else(|e| e.into_inner());
         let map = map.get_or_insert_with(HashMap::new);
         match map.get(&(placed as usize)) {
-            Some(through) => through.clone(),
+            Some(plan) => plan.clone(),
             None => {
                 // SAFETY: live textures.
                 let (of_from, of_to) = unsafe { (from.GetDesc(), to.GetDesc()) };
+                // From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548:
+                // one `CopyResource` where it copies the same bits
+                // (`LARP_ALIAS_DIRECT`) (2026-12-10).
+                if alias_direct() && direct_copy_compatible(&of_from, &of_to) {
+                    tracing::debug!(
+                        view = ?placed,
+                        texture = ?source,
+                        width = of_from.Width,
+                        height = of_from.Height,
+                        written_as = of_from.Format.0,
+                        read_as = of_to.Format.0,
+                        "alias copies: copied texture to texture in one copy (LARP_ALIAS_DIRECT)"
+                    );
+                    let plan = Arc::new(AliasPlan::Direct);
+                    map.insert(placed as usize, plan.clone());
+                    break 'plan plan;
+                }
                 // Levels times layers (a volume's slices are one part).
                 let count = |d: &D3D12_RESOURCE_DESC| {
                     let layers = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
@@ -146,15 +277,31 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                     "alias copies: a view placed in the memory of a texture the host writes, in another format, is read from that texture by a copy on the host"
                 );
                 let [of_written, of_read] = rows;
-                let through = Arc::new(Through {
+                let plan = Arc::new(AliasPlan::Through(Through {
                     buffer,
                     parts: of_written.into_iter().zip(of_read).collect(),
-                });
-                map.insert(placed as usize, through.clone());
-                through
+                }));
+                map.insert(placed as usize, plan.clone());
+                plan
             }
         }
     };
+    alias_copy(list, placed, source, from, to, &plan)
+}
+
+/// [`alias`]'s copy by `plan`, once there is one. (From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: split out of [`alias`] so
+/// the one-copy plan records its copy, 2026-12-10.)
+fn alias_copy(
+    list: &HostList,
+    placed: This,
+    source: This,
+    from: &ID3D12Resource,
+    to: &ID3D12Resource,
+    plan: &AliasPlan,
+) -> bool {
+    const COPY_DEST: u32 = 0x400;
+    const COPY_SOURCE: u32 = 0x800;
     let first = list.first_use(placed as usize);
     // Copied at the list's first use of the view and again after a write
     // of the source in the list (its last use is then another than this
@@ -167,6 +314,22 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
         return true;
     }
     crate::list::uses(list, placed, COPY_DEST);
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: one copy of
+    // the whole texture, in the same states the copies through the buffer
+    // need (the source readable by a copy, the view's texture in the
+    // common layout) (2026-12-10).
+    let through = match plan {
+        AliasPlan::Direct => {
+            crate::formatviews::add(crate::formatviews::N::Copies, 1);
+            #[cfg(feature = "diagnostics")]
+            list.note_op(|| format!("alias copy of {source:?} into {placed:?} in one copy"));
+            // SAFETY: an open list and live textures of one shape and
+            // format family (`direct_copy_compatible`).
+            unsafe { list.list.CopyResource(to, from) };
+            return true;
+        }
+        AliasPlan::Through(through) => through,
+    };
     let part = |texture: &ID3D12Resource, index: usize| D3D12_TEXTURE_COPY_LOCATION {
         // SAFETY: a borrowed pointer the location never releases.
         pResource: unsafe { std::mem::transmute_copy(texture) },
@@ -490,7 +653,8 @@ fn readable(at: usize, len: usize, all: bool) -> (usize, usize) {
 /// at the start of its memory, and their pages are mapped first), none of
 /// one not there. With neither the first nor the last page committed the
 /// answer is none without a look at the pages between (two queries).
-#[cfg(feature = "diagnostics")]
+/// (Every build: `LARP_FILLED_LEVELS`, `crate::texevents`; from vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) 840466e, 2026-12-10.)
 pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
     use windows_sys::Win32::System::ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;

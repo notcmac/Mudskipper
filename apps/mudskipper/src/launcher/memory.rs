@@ -108,7 +108,7 @@ pub(super) fn plan(c: &Choices, card_mb: u64, others_mb: u64) -> Plan {
     let aim_mb = usable_mb * AIM_PERCENT / 100;
     let lines = lines(c.output_in_effect());
     let framegen = c.framegen && c.fsr != 0;
-    if c.maker.plays_mudskipper() {
+    if c.plays_mudskipper() {
         let need_mb = mudskipper_need(lines, c.ray_tracing);
         let rt_fits = usize::from(mudskipper_need(lines, true) <= aim_mb) * (RT_LEVELS.len() - 1);
         return Plan { card_mb, others_mb, usable_mb, aim_mb, need_mb, textures_mb: None, rt_fits, fits: need_mb <= aim_mb };

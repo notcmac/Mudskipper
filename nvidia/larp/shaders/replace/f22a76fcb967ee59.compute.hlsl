@@ -175,6 +175,11 @@
 //   counter-clockwise bit v54 into the kind from the denominator's sign v52 itself.
 //   Committed: triangle pointer v33, t max v28, cap flag v51. The candidate: t v48, the
 //   kind v52, the bit v54 (0), triangle pointer v31.
+// 2026-12-10, from vodka (skuza-oss/vodka, GPL-3.0-or-later), merged onto this file (its `precise` and
+// view_heap_layout.hlsli constants kept):
+// - d582f18, c446437: every RayQuery also carries RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES. The host builds
+//   triangle geometry only (crates/larp-gpu/src/rt.rs), so no hit changes and the traversal skips the
+//   procedural test.
 
 #include "view_heap_layout.hlsli"
 
@@ -209,11 +214,11 @@ struct SPIRV_Cross_Input
 };
 
 groupshared uint _48[512];
-static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> _1183;
-static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> _1492;
-static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> _1618;
-static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> _1984;
-static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> _2174;
+static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1183;
+static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1492;
+static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1618;
+static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1984;
+static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _2174;
 
 void comp_main()
 {

@@ -21,6 +21,11 @@ larp-formats = { path = "crates/larp-formats" }
 larp-pipeline = { path = "crates/larp-pipeline" }
 larp-game = { path = "crates/larp-game" }
 larp-tracy = { path = "crates/larp-tracy" }
+# From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, from the Bandaid larp
+# fork's Tier 1 CPU pack: libdeflate 1.27 and libopus 1.5.2, built from the
+# sources in `third-party/` (2026-12-10).
+larp-deflate = { path = "crates/larp-deflate" }
+larp-opus = { path = "crates/larp-opus" }
 # The menu shared with Mudskipper (2026-12-07, plan UI-1).
 mudskipper-menu = { path = "../../crates/mudskipper-menu" }
 

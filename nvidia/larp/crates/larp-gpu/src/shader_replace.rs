@@ -260,8 +260,51 @@ struct Interface {
 
 fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later): its own compute replacements, on an NVIDIA
+    // host only (see `NATIVE`), 2026-12-10.
+    if !native_allowed(hash, stage) {
+        return None;
+    }
     let hash = ReplacementHash::parse(hash)?;
     files().get(&(hash, stage))
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 491d131, ff9ebc0, 7cc0980, 5ffa8f6 and efcd2ae: the
+/// compute replacements vodka wrote itself (no translation's decompile), which this tree takes on its
+/// view_heap_layout.hlsli. Seven run `[WaveSize(32)]` groups sized for one NVIDIA wave and all eight
+/// were measured on NVIDIA only, so they are used on an NVIDIA host (`larp_shader::emit::host_nvidia`)
+/// and nowhere else: larp on AMD keeps the translation for these programs, as before.
+/// `LARP_NATIVE_REPLACE=0` (or `off`, `none`) leaves them out on NVIDIA too; on by default, as vodka
+/// ships them (2026-12-10).
+const NATIVE: [&str; 8] = [
+    "0908c3a85098c08c",
+    "2dc364df5d3278b8",
+    "34fb51b8a0312e82",
+    "940c2635dc1312f4",
+    "a25ed0e3d4d521ba",
+    "b1317a69b11072be",
+    "eae3498e6553afa8",
+    "f0c91b4d2578f5bf",
+];
+
+/// Whether the folder's replacement for program `hash` of `stage` may be used on this host: every
+/// one but the [`NATIVE`] set always; those on an NVIDIA host without `LARP_NATIVE_REPLACE` off
+/// (2026-12-10).
+fn native_allowed(hash: &str, stage: &str) -> bool {
+    native_allowed_for(
+        hash,
+        stage,
+        larp_shader::emit::host_nvidia(),
+        std::env::var("LARP_NATIVE_REPLACE").ok().as_deref(),
+    )
+}
+
+/// [`native_allowed`] with the host's vendor and the switch given, for the tests (2026-12-10).
+fn native_allowed_for(hash: &str, stage: &str, nvidia: bool, switch: Option<&str>) -> bool {
+    if stage != "compute" || !NATIVE.iter().any(|n| n.eq_ignore_ascii_case(hash)) {
+        return true;
+    }
+    nvidia && !switch.is_some_and(off_value)
 }
 
 fn pick_heap_variant(file: &File) -> Option<&File> {
@@ -307,23 +350,22 @@ fn switched_off() -> bool {
 }
 
 /// Whether a `LARP_SHADER_REPLACE` value is an off value: `0`, `off` or
-/// `none`, in any case, the spaces around it left out. (`OFF` was taken
-/// for a folder of that name, and `larp run` stopped at the start.)
+/// `none`, in any case, the spaces and quotes around it left out. (`OFF`
+/// was taken for a folder of that name, and `larp run` stopped at the start.)
 fn off_value(value: &str) -> bool {
-    let value = value.trim();
+    let value = value.trim().trim_matches('"').trim();
     ["0", "off", "none"].iter().any(|off| value.eq_ignore_ascii_case(off))
 }
 
-/// The folder a `LARP_SHADER_REPLACE` value names, the spaces around it
-/// left out: a cmd line's `set X=<folder> && ...` keeps the one before
-/// `&&`, no Windows name ends in a space, and the folder with it could not
-/// be read, which stopped `larp run` at the start. Spaces alone name none
-/// (the default folders are looked for, as when it is unset).
+/// The folder a `LARP_SHADER_REPLACE` value names, the spaces and quotes
+/// around it left out as for the other folder variables
+/// ([`larp_core::config::env_path_value`]): a cmd line's `set X=<folder> &&
+/// ...` keeps the space before `&&`, `set X="<folder>"` keeps the quotes, and
+/// the folder with either could not be read, which stopped `larp run` at the
+/// start. Nothing left names none (the default folders are looked for, as
+/// when it is unset).
 fn named_folder(value: &std::ffi::OsStr) -> Option<PathBuf> {
-    match value.to_str() {
-        Some(text) => Some(text.trim()).filter(|t| !t.is_empty()).map(PathBuf::from),
-        None => Some(PathBuf::from(value)),
-    }
+    larp_core::config::env_path_value(value)
 }
 
 /// The usable files, read by [`open`] at the start.
@@ -1116,6 +1158,13 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     Some(&file.path)
 }
 
+/// Whether the folder has a usable replacement for program `hash` of `stage`. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1: a program with screen effects left out keeps
+/// its translation instead (`pipeline`) (2026-12-10).
+pub fn has(hash: &str, stage: &str) -> bool {
+    file(hash, stage).is_some()
+}
+
 /// Program `hash` of `stage` does not translate: said if the folder has a
 /// replacement for it, which then is not used.
 pub fn untranslated(hash: &str, stage: &str) {
@@ -1409,6 +1458,33 @@ mod tests {
         assert_eq!(nvidia_shadow_policy("07c93bfb77fecebb", "compute", Some("0"), Some(61664), true, true), NvidiaShadowPolicy::UseO3);
     }
 
+    /// vodka's own compute replacements (2026-12-10): on an NVIDIA host unless `LARP_NATIVE_REPLACE`
+    /// is off, never on another; every other replacement as before.
+    #[test]
+    fn vodka_native_replacements_are_nvidia_only_and_switchable() {
+        use super::native_allowed_for;
+        for hash in super::NATIVE {
+            assert!(native_allowed_for(hash, "compute", true, None));
+            assert!(native_allowed_for(hash, "compute", true, Some("1")));
+            assert!(!native_allowed_for(hash, "compute", false, None));
+            assert!(!native_allowed_for(hash, "compute", false, Some("1")));
+            for off in ["0", "off", " NONE "] {
+                assert!(!native_allowed_for(hash, "compute", true, Some(off)));
+            }
+        }
+        // Not one of them, or another stage: untouched by vendor and switch.
+        for nvidia in [false, true] {
+            assert!(native_allowed_for("191ecaed66eea3b1", "compute", nvidia, Some("0")));
+            assert!(native_allowed_for("7c649c422f6208e4", "pixel", nvidia, Some("0")));
+            assert!(native_allowed_for("f0c91b4d2578f5bf", "pixel", nvidia, Some("0")));
+        }
+        // Each is a file in the sources, a compute program.
+        let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+        for hash in super::NATIVE {
+            assert!(sources.join(format!("{hash}.compute.hlsl")).is_file(), "{hash}");
+        }
+    }
+
     #[test]
     fn nvidia_shadow_info_skips_uninitialized_host_without_creating_device() {
         use std::sync::OnceLock;
@@ -1451,7 +1527,7 @@ mod env_tests {
 
     #[test]
     fn the_off_values_are_read_whatever_their_case_and_spaces() {
-        for v in ["0", "off", "none", "OFF", "Off", " None ", "0 "] {
+        for v in ["0", "off", "none", "OFF", "Off", " None ", "0 ", "\"off\""] {
             assert!(off_value(v), "{v:?} turns the replacements off");
         }
         for v in ["1", r"D:\shaders", "offline"] {
@@ -1465,7 +1541,13 @@ mod env_tests {
         // before `&&`; Windows names never end in a space.
         assert_eq!(named_folder(OsStr::new(r"D:\larp\shader-replace ")), Some(PathBuf::from(r"D:\larp\shader-replace")));
         assert_eq!(named_folder(OsStr::new(r"D:\larp\shader-replace")), Some(PathBuf::from(r"D:\larp\shader-replace")));
-        // Only spaces: as if unset, the default folders are looked for.
+        // cmd keeps the quotes of `set X="D:\My Games\shader-replace"`.
+        assert_eq!(
+            named_folder(OsStr::new(r#""D:\My Games\shader-replace" "#)),
+            Some(PathBuf::from(r"D:\My Games\shader-replace"))
+        );
+        // Only spaces or quotes: as if unset, the default folders are looked for.
         assert_eq!(named_folder(OsStr::new("  ")), None);
+        assert_eq!(named_folder(OsStr::new(r#""""#)), None);
     }
 }

@@ -127,6 +127,11 @@
 //   triangle's +48 (0x2a9c) as for site 1; v20 = v22 + 1e-4 + v23, the sphere distance plus t (0x2abc, 0x2ac4).
 // - Then (0x2ad4-0x2ae8) v17 = -1.0 where the index is 0x3ff or v21 == -1, else v20; a hit with v17 > 0 is projected
 //   to the screen and an image read there (0x2af8 onward) [I: screen-space colour of the reflected point].
+// 2026-12-10, from vodka (skuza-oss/vodka, GPL-3.0-or-later), merged onto this file (its `precise` and
+// view_heap_layout.hlsli constants kept):
+// - d582f18, c446437: every RayQuery also carries RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES. The host builds
+//   triangle geometry only (crates/larp-gpu/src/rt.rs), so no hit changes and the traversal skips the
+//   procedural test.
 
 #include "view_heap_layout.hlsli"
 
@@ -161,9 +166,9 @@ struct SPIRV_Cross_Input
 };
 
 groupshared uint _50[512];
-static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> _1538;
-static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> _1868;
-static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> _1956;
+static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1538;
+static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1868;
+static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1956;
 
 void comp_main()
 {

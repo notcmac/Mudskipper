@@ -2432,8 +2432,11 @@ fn loops_kept(native: &crate::NativeProgram, p: &Program, q: &Program) -> bool {
     })
 }
 
-/// One line about program `hash` in the log.
+/// One line about program `hash` in the log: on stdout, the log's, not
+/// stderr. From vodka (skuza-oss/vodka, GPL-3.0-or-later) f12cd37, issue #42:
+/// these notes on stderr read as errors where stderr is shown apart
+/// (2026-12-10).
 pub(crate) fn note(hash: u64, what: &str) {
-    eprintln!("RT-HOST {hash:016x}: {what}");
+    println!("RT-HOST {hash:016x}: {what}");
 }
 

@@ -251,6 +251,24 @@ fn parse_stall_s(value: Option<&str>) -> u64 {
     value.and_then(|v| v.trim().parse().ok()).unwrap_or(20)
 }
 
+/// The report of a stall that prints every thread's stack ([`stacks`]): the
+/// first (`LARP_STALL_STACKS_FIRST`, on by default), else the second. From
+/// vodka (skuza-oss/vodka, GPL-3.0-or-later) 968eb93, issue #122: a stall
+/// the title's own 30 s watchdog ends is never reported twice (2026-12-10).
+fn stacks_at_report() -> u32 {
+    static AT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| stacks_report(std::env::var("LARP_STALL_STACKS_FIRST").ok().as_deref()))
+}
+
+/// `LARP_STALL_STACKS_FIRST`'s report: 1 unless it is `0`, `off`, `false`
+/// or `no` (then 2, as before). (vodka 968eb93; 2026-12-10.)
+fn stacks_report(value: Option<&str>) -> u32 {
+    let off = value.map(str::trim).is_some_and(|v| {
+        v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no")
+    });
+    if off { 2 } else { 1 }
+}
+
 /// Starts the thread that watches for stalls, once.
 pub(crate) fn start() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -278,8 +296,12 @@ pub(crate) fn start() {
                 if (said == 0 && s >= after_s()) || (said == 1 && s >= 3 * after_s()) {
                     said += 1;
                     say(&format!("no frame begun for {s} s (frame {frame})"));
-                    if said == 2 {
-                        stacks("still no frame");
+                    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 968eb93, issue #122: the
+                    // stacks at the first report (20 s by default), before the title's own
+                    // 30 s watchdog ends the process and the second report never comes;
+                    // `LARP_STALL_STACKS_FIRST=0` keeps them at the second (2026-12-10).
+                    if said == stacks_at_report() {
+                        stacks(if said == 1 { "no frame begun" } else { "still no frame" });
                     }
                 }
             }
@@ -297,11 +319,12 @@ pub(crate) fn stacks_with(dump: fn()) {
 }
 
 /// Every thread's stack, once per run: where each thread waits during a
-/// stall (at a lock of ours, the title's, or in the system). At the second
-/// report of a stall, three times `LARP_STALL_S` without a frame: a
-/// title that has stopped for good says nothing else, and no debugger
-/// attaches from outside under Proton. `LARP_STACKS` (diagnostics
-/// builds) prints them at set times instead.
+/// stall (at a lock of ours, the title's, or in the system). At the first
+/// report of a stall, `LARP_STALL_S` without a frame (from vodka 968eb93,
+/// issue #122, 2026-12-10; at the second, three times it, with
+/// `LARP_STALL_STACKS_FIRST=0`): a title that has stopped for good says
+/// nothing else, and no debugger attaches from outside under Proton.
+/// `LARP_STACKS` (diagnostics builds) prints them at set times instead.
 fn stacks(why: &str) {
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let Some(dump) = STACKS.get() else { return };
@@ -386,7 +409,7 @@ pub(crate) fn say(why: &str) {
     // Into a file of its own first (`stalls.log` in `LARP_DATA_DIR`):
     // if what stopped the title is the log itself (a writer that no
     // longer reads the output), the lines below never come out.
-    if let Some(dir) = std::env::var_os("LARP_DATA_DIR") {
+    if let Some(dir) = larp_core::config::env_path("LARP_DATA_DIR") {
         use std::io::Write;
         if let Ok(mut file) =
             std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("stalls.log"))
@@ -406,7 +429,7 @@ pub(crate) fn say(why: &str) {
 // The tests last in the file (clippy's own fix, the same behaviour; 2026-12-08).
 #[cfg(test)]
 mod tests {
-    use super::parse_stall_s;
+    use super::{parse_stall_s, stacks_report};
 
     #[test]
     fn parse_stall_s_reads_a_padded_number_and_defaults_to_20() {
@@ -416,5 +439,17 @@ mod tests {
         assert_eq!(parse_stall_s(Some("0 ")), 0); // padded 0 still disables: start() checks == 0
         assert_eq!(parse_stall_s(Some("soon")), 20);
         assert_eq!(parse_stall_s(Some("-1")), 20);
+    }
+
+    /// The stacks at the first report by default, at the second when the
+    /// switch is off (vodka 968eb93, issue #122; 2026-12-10).
+    #[test]
+    fn the_stacks_come_at_the_first_report_unless_switched_off() {
+        assert_eq!(stacks_report(None), 1);
+        assert_eq!(stacks_report(Some("1")), 1);
+        assert_eq!(stacks_report(Some(" on ")), 1);
+        assert_eq!(stacks_report(Some("0")), 2);
+        assert_eq!(stacks_report(Some(" Off")), 2);
+        assert_eq!(stacks_report(Some("no")), 2);
     }
 }

@@ -11,7 +11,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
@@ -45,6 +45,38 @@ static FRAME: AtomicU64 = AtomicU64::new(0);
 
 fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The title's frame-rate cap as its settings last had it, in frames a
+/// second (0: none seen, or no cap). Read and written with the clock locked.
+/// From upstream larp #3563 (release/v1.3.1 rc.4, #3556), taken 2026-12-10
+/// into this tree's clock: after a change of the cap in a run, the title goes
+/// on asking for the interval it had, so the clock paces by the cap the
+/// title's settings hold ([`paced`], in [`effective`]); a cap of ours above
+/// 60 or uncapped ([`cap`]) still goes first.
+static CAP: AtomicU32 = AtomicU32::new(0);
+
+/// The interval to pace by: the cap's where there is one, else `asked`.
+/// After a change of the cap in a run, the title goes on asking for the
+/// interval it had (#3556).
+fn paced(asked: Duration, cap: u32) -> Duration {
+    match cap {
+        0 => asked,
+        fps => Duration::from_nanos(1_000_000_000 / u64::from(fps)),
+    }
+}
+
+/// The title's settings are about to be applied with this cap (the block's,
+/// ours or the title's). A change sets the clock's interval again from now.
+pub fn set_cap(fps: u32) {
+    let mut c = clock();
+    if CAP.swap(fps, Ordering::Relaxed) == fps {
+        return;
+    }
+    if let Some(asked) = c.as_ref().map(|c| c.asked) {
+        tracing::info!(fps, "frame interval: the title's new cap");
+        rebase(&mut c, asked);
+    }
 }
 
 /// Device method: a frame every `length` microseconds. The period is how
@@ -137,10 +169,11 @@ pub(crate) fn cap_text() -> String {
     }
 }
 
-/// The interval to tick at for the title's `asked`.
+/// The interval to tick at for the title's `asked`: paced by the cap the
+/// title's settings hold ([`set_cap`], upstream #3563, 2026-12-10), then ours.
 fn effective(asked: Duration, shown: u32) -> Duration {
     effective_for(
-        asked,
+        paced(asked, CAP.load(Ordering::Relaxed)),
         CAP_US.load(Ordering::Relaxed),
         CAP_RATE.load(Ordering::Relaxed),
         shown,
@@ -184,7 +217,7 @@ fn rebase(clock: &mut Option<Clock>, asked: Duration) {
     let shown = shown_each();
     let interval = effective(asked, shown);
     // (Said when frame generation stretches it, 2026-12-08.)
-    if shown > 1 && interval != effective_for(asked, CAP_US.load(Ordering::Relaxed), CAP_RATE.load(Ordering::Relaxed), 1) {
+    if shown > 1 && interval != effective(asked, 1) {
         tracing::info!(
             ?interval,
             shown,
@@ -266,6 +299,202 @@ fn next_tick(kind: u32) -> (u64, Duration, Duration) {
         interval,
     )
 }
+
+// The frame wait's sleep on a high-resolution waitable timer with a short
+// spin at its end (from larpcity/larp zeref/perf-streaming-dstorage-texevents-overlay-frame
+// 6f93247b, PR #3906, open, its `frame.rs` part only, ported 2026-12-10). The PR's
+// reason: `thread::sleep` wakes on the system timer's quantum, up to ~15.6 ms
+// late, which jitters the frame clock. (Rust's own sleep has used a
+// high-resolution waitable timer on Windows 10 1803 and later since Rust 1.75,
+// so what this adds here is mostly the spin's sub-millisecond end and one timer
+// per thread instead of one per sleep.) The PR has no switch (always on);
+// `LARP_FRAME_TIMER=0` is ours, to turn it off for the A/B ([`timer_on`]).
+
+/// Spin window at the tail of a paced wait, by default: 1.5 ms (was 450 us).
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) f57e5a4, ported 2026-12-10:
+/// vodka's frame wait is the same sleep-then-spin (`sleep_then_spin`, its
+/// sleep `thread::sleep`, which since Rust 1.75 is a high-resolution waitable
+/// timer too, as ours here). It had cut its spin margin to 250 us in a6ec222
+/// and found micro-stutter at 30/40/60 FPS caps and on 8-core and larger
+/// processors, the timer waking 0.5 to 1.5 ms late, and went back to
+/// `SPIN_MARGIN` = 1.5 ms in 0.5.1. Our 450 us sits in the range it found to
+/// stutter, so ours takes its 1.5 ms (`LARP_FRAME_SPIN_US`, [`spin_finish`]).
+/// Cost: up to 1.5 ms of one core per paced wait.
+#[cfg_attr(not(windows), allow(dead_code))]
+const SPIN_FINISH_DEFAULT_US: u64 = 1500;
+
+/// `LARP_FRAME_SPIN_US`: the spin window in microseconds, 0 to 5000 (unset or
+/// not a number: [`SPIN_FINISH_DEFAULT_US`]; `450` the window before vodka's
+/// lesson). The switch is ours, for an A/B (2026-12-10).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn spin_finish_for(value: Option<&str>) -> Duration {
+    let us = value.and_then(|v| v.trim().parse::<u64>().ok()).map_or(SPIN_FINISH_DEFAULT_US, |us| us.min(5000));
+    Duration::from_micros(us)
+}
+
+/// The spin window, read once ([`spin_finish_for`]; 2026-12-10).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn spin_finish() -> Duration {
+    static SPIN: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *SPIN.get_or_init(|| spin_finish_for(std::env::var("LARP_FRAME_SPIN_US").ok().as_deref()))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn split_wait(now: Instant, wait: Duration) -> Option<(Option<Duration>, Instant)> {
+    split_wait_with(now, wait, spin_finish())
+}
+
+/// [`split_wait`] with the spin window `spin` (2026-12-10: the window is a
+/// switch now, [`spin_finish`]).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn split_wait_with(now: Instant, wait: Duration, spin: Duration) -> Option<(Option<Duration>, Instant)> {
+    let target = now.checked_add(wait)?;
+    let timer = wait.checked_sub(spin).filter(|d| !d.is_zero());
+    Some((timer, target))
+}
+
+/// Whether a `LARP_FRAME_TIMER` value leaves the timer on: all but `0`
+/// (on when unset, as the PR has it with no switch; ours, 2026-12-10).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn timer_on_for(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_none_or(|v| v.to_str().map(str::trim) != Some("0"))
+}
+
+/// `LARP_FRAME_TIMER`, read once and said once (ours, 2026-12-10).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn timer_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = timer_on_for(std::env::var_os("LARP_FRAME_TIMER").as_deref());
+        if on {
+            // (The spin's length said: 1.5 ms since vodka's lesson, `LARP_FRAME_SPIN_US`, 2026-12-10.)
+            tracing::info!(
+                spin_us = spin_finish().as_micros() as u64,
+                "frame waits: a high-resolution timer and a spin at the end (LARP_FRAME_TIMER=0 turns it off, \
+                 LARP_FRAME_SPIN_US sets the spin)"
+            );
+        } else {
+            tracing::info!("frame waits: thread sleep, as before (LARP_FRAME_TIMER=0)");
+        }
+        on
+    })
+}
+
+#[cfg(windows)]
+mod timer {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE, SetWaitableTimer,
+        TIMER_ALL_ACCESS, WaitForSingleObject,
+    };
+
+    struct WaitableTimer(HANDLE);
+
+    impl Drop for WaitableTimer {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is an exclusively owned valid timer handle.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    impl WaitableTimer {
+        fn create() -> Option<Self> {
+            // SAFETY: anonymous high-resolution waitable timer; null return is handled by caller.
+            let handle = unsafe {
+                CreateWaitableTimerExW(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS,
+                )
+            };
+            if handle.is_null() { None } else { Some(Self(handle)) }
+        }
+
+        #[cfg(test)]
+        fn raw(&self) -> usize {
+            self.0 as usize
+        }
+
+        fn wait_for(&self, duration: Duration) -> bool {
+            let ticks_100ns = (duration.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64;
+            let due = -ticks_100ns;
+            // SAFETY: valid timer handle and non-null `due` pointer.
+            let armed = unsafe { SetWaitableTimer(self.0, &due, 0, None, std::ptr::null(), 0) } != 0;
+            if !armed {
+                return false;
+            }
+            // SAFETY: valid timer handle armed above.
+            unsafe { WaitForSingleObject(self.0, INFINITE) == WAIT_OBJECT_0 }
+        }
+    }
+
+    thread_local! {
+        static TIMER: RefCell<Option<Option<WaitableTimer>>> = const { RefCell::new(None) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn current_handle() -> Option<usize> {
+        TIMER.with(|cell| cell.borrow().as_ref().and_then(|opt| opt.as_ref().map(WaitableTimer::raw)))
+    }
+
+    pub(super) fn pace_sleep(wait: Duration) {
+        if wait.is_zero() {
+            return;
+        }
+        // (`LARP_FRAME_TIMER=0`: the sleep as before; ours, 2026-12-10.)
+        if !super::timer_on() {
+            std::thread::sleep(wait);
+            return;
+        }
+        let now = Instant::now();
+        let Some((timer_wait, target)) = super::split_wait(now, wait) else {
+            std::thread::sleep(wait);
+            return;
+        };
+        let ok = TIMER
+            .try_with(|cell| {
+                let mut slot = cell.borrow_mut();
+                let timer = slot.get_or_insert_with(WaitableTimer::create);
+                let Some(timer) = timer.as_ref() else {
+                    return false;
+                };
+                if let Some(d) = timer_wait
+                    && !timer.wait_for(d)
+                {
+                    return false;
+                }
+                while Instant::now() < target {
+                    std::hint::spin_loop();
+                }
+                true
+            })
+            .unwrap_or(false);
+        if !ok {
+            let remaining = target.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                std::thread::sleep(remaining);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+use timer::pace_sleep;
+
+#[cfg(not(windows))]
+fn pace_sleep(wait: Duration) {
+    if !wait.is_zero() {
+        std::thread::sleep(wait);
+    }
+}
+
 /// Device method: blocks until the next tick (or the time-out); an origin
 /// wait then hands out the new frame's token. Other events keep the token
 /// the title passes. Ticks are absolute (start plus whole intervals), so
@@ -299,11 +528,13 @@ pub(crate) extern "system" fn wait(
         wait = Duration::ZERO;
     }
     crate::framewaits::slept(wait.min(limit).as_micros() as u64);
+    // (On the high-resolution timer, [`pace_sleep`]: from larpcity/larp
+    // 6f93247b, ported 2026-12-10; `LARP_FRAME_TIMER=0` sleeps as before.)
     let hr = if wait > limit {
-        std::thread::sleep(limit);
+        pace_sleep(limit);
         TIMEOUT
     } else {
-        std::thread::sleep(wait);
+        pace_sleep(wait);
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
     };
@@ -320,6 +551,7 @@ pub(crate) extern "system" fn wait(
         // The title's frame as it begins one: the origin event's new token.
         larp_tracy::frame_mark_named!("title frame (origin event)");
         crate::host::tick();
+        crate::cardmem::pressure_tick(frame);
         crate::stall::start();
         crate::reflex::submit_begin();
         if !token.is_null() {
@@ -392,5 +624,110 @@ mod cap_tests {
         assert_eq!(effective_for(us(33_333), 8_333, 120, 2), us(33_333));
         // No frame generation: as before.
         assert_eq!(effective_for(SIXTIETH, 0, 60, 1), SIXTIETH);
+    }
+}
+
+/// The frame wait's timer (from larpcity/larp 6f93247b, its tests, ported
+/// 2026-12-10; the switch's test is ours).
+#[cfg(test)]
+mod timer_tests {
+    use super::*;
+
+    // (The window is 1.5 ms by default since vodka's lesson, f57e5a4, and a
+    // switch, `LARP_FRAME_SPIN_US`: the test takes it as an argument;
+    // 2026-12-10.)
+    #[test]
+    fn split_wait_reserves_the_spin_finish() {
+        let spin = spin_finish_for(None);
+        assert_eq!(spin, Duration::from_micros(1500));
+        let now = Instant::now();
+
+        let (timer, target) = split_wait_with(now, Duration::from_micros(16_667), spin).unwrap();
+        assert_eq!(timer, Some(Duration::from_micros(16_667) - spin));
+        assert_eq!(target.duration_since(now), Duration::from_micros(16_667));
+
+        let (short_timer, short_target) = split_wait_with(now, Duration::from_micros(1_200), spin).unwrap();
+        assert_eq!(short_timer, None);
+        assert_eq!(short_target.duration_since(now), Duration::from_micros(1_200));
+
+        // The window before the port: a 300 us wait is all spin, a longer one sleeps first.
+        let old = Duration::from_micros(450);
+        assert_eq!(split_wait_with(now, Duration::from_micros(300), old).unwrap().0, None);
+        assert_eq!(split_wait_with(now, Duration::from_micros(1_200), old).unwrap().0, Some(Duration::from_micros(750)));
+    }
+
+    /// `LARP_FRAME_SPIN_US` (ours, 2026-12-10).
+    #[test]
+    fn the_spin_is_1500_us_unless_set() {
+        let us = Duration::from_micros;
+        assert_eq!(spin_finish_for(None), us(1500));
+        assert_eq!(spin_finish_for(Some("")), us(1500));
+        assert_eq!(spin_finish_for(Some("fast")), us(1500));
+        assert_eq!(spin_finish_for(Some(" 450 ")), us(450));
+        assert_eq!(spin_finish_for(Some("0")), Duration::ZERO);
+        assert_eq!(spin_finish_for(Some("90000")), us(5000));
+    }
+
+    #[test]
+    fn pace_sleep_handles_zero_and_reuses_tls_timer() {
+        pace_sleep(Duration::ZERO);
+
+        let before = Instant::now();
+        pace_sleep(Duration::from_millis(2));
+        assert!(before.elapsed() >= Duration::from_millis(2));
+
+        #[cfg(windows)]
+        let first = timer::current_handle();
+
+        let second_start = Instant::now();
+        pace_sleep(Duration::from_millis(2));
+        assert!(second_start.elapsed() >= Duration::from_millis(2));
+
+        #[cfg(windows)]
+        {
+            let second = timer::current_handle();
+            assert_eq!(first, second);
+        }
+    }
+
+    #[test]
+    fn the_timer_is_on_unless_the_switch_is_0() {
+        use std::ffi::OsStr;
+        assert!(timer_on_for(None), "on when unset, as the PR has it");
+        assert!(timer_on_for(Some(OsStr::new("1"))));
+        assert!(timer_on_for(Some(OsStr::new(""))));
+        assert!(!timer_on_for(Some(OsStr::new("0"))));
+        assert!(!timer_on_for(Some(OsStr::new(" 0 "))));
+    }
+}
+
+// Upstream #3563's tests (release/v1.3.1 rc.4, taken 2026-12-10).
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cap_paces_in_place_of_a_stale_interval() {
+        let sixtieth = SIXTIETH;
+        assert_eq!(paced(sixtieth, 30), Duration::from_nanos(33_333_333));
+        assert_eq!(paced(sixtieth, 40), Duration::from_millis(25));
+        // No cap seen: the title's own.
+        assert_eq!(paced(sixtieth, 0), sixtieth);
+    }
+
+    #[test]
+    fn the_clock_keeps_to_the_cap_and_to_the_title_without_one() {
+        let interval = || clock().as_ref().map(|c| c.interval);
+        // A cap seen before the clock is made by a wait.
+        set_cap(40);
+        next_tick(ORIGIN);
+        assert_eq!(interval(), Some(Duration::from_millis(25)));
+        // The title asking for another interval does not undo it.
+        set_interval(std::ptr::null_mut(), std::ptr::null_mut(), 33_333, 0, 0);
+        assert_eq!(interval(), Some(Duration::from_millis(25)));
+        // The cap taken away: the title's last interval again.
+        set_cap(0);
+        assert_eq!(interval(), Some(Duration::from_micros(33_333)));
+        *clock() = None;
     }
 }

@@ -32,6 +32,12 @@ windows-sys = { workspace = true, features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_GdiPlus",
+    # The launcher's own updates from GitHub Releases (`launcher\update.rs`,
+    # from vodka's updater, 2026-12-10): WinHTTP for the download and
+    # Windows' SHA-256 (BCrypt) to check it, as no HTTP or hash crate is in
+    # the lock file.
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
     # GetDiskFreeSpaceExW: the disk checked before play (`launcher\doctor.rs`
     # `system_now`, the master plan's S3.6, 2026-12-06).
     "Win32_Storage_FileSystem",

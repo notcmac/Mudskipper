@@ -54,11 +54,13 @@
 //! **The budget.** The title's counter `g_mem_stream_pool_used` is kept as
 //! the title's pager keeps it, under the title's own lock
 //! (`g_xmem_pager_lock`, through the title's lock functions): a block adds
-//! its chunk's size rounded to 64 KiB at the map's success, a new small
-//! page adds 64 KiB, a small page emptied takes it back. A map whose
-//! estimate does not fit under `g_mem_stream_pool_budget` is refused and
-//! sets `g_mem_stream_starved`; a new small page is refused when the
-//! counter stands at the budget. The peak is kept. This module keeps its
+//! its chunk's size rounded to 64 KiB, a new small page adds 64 KiB, a
+//! small page emptied takes it back. A map's blocks are reserved before any
+//! hand-out and a new small page asks for its own 64 KiB; one that does not
+//! fit under `g_mem_stream_pool_budget` is refused and sets
+//! `g_mem_stream_starved` (from vodka (skuza-oss/vodka, GPL-3.0-or-later)
+//! 7bb2154, #2411, 2026-12-10; it was an estimate of the whole map, the
+//! blocks counted at its success). The peak is kept. This module keeps its
 //! own count from what it holds, for the frame line beside the title's.
 //!
 //! **The GPU side.** Nothing of the arena is on the card: a buffer whose
@@ -177,7 +179,16 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 /// streams past what the card can hold beside the title's other memory
 /// and the layer's own heaps; a third leaves that memory its room while
 /// staying near the 2500 MB the setup guide recommends there.
-/// [`lower_budget`] still only ever lowers.
+///
+/// The third is held at [`AUTO_FLOOR`] at least: on a 6 GB card (a process
+/// budget of about 5.1 GB) it is about 1.7 GB, and the title cannot fit
+/// what it must show in that. It retries the refused loads without end
+/// (50 to 125 million refusals a minute on an RTX 3060 Laptop 6 GB, #3080),
+/// which burns the CPU and leaves roads, faces and lights unloaded, and
+/// the run then ends at `larp-image+0x2279daa`. The same card at 2200 and
+/// 2500 MB ran 14 and 31 minutes without that crash, with the card's use
+/// past its budget by some hundreds of MB, which the system places in the
+/// PC's memory. [`lower_budget`] still only ever lowers.
 fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if asked != 0 {
         return asked;
@@ -185,8 +196,16 @@ fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if physical == 0 || physical >= (10 << 30) {
         return 0;
     }
-    (process_budget.min(physical) / 3) & !0xFFFF
+    let third = (process_budget.min(physical) / 3) & !0xFFFF;
+    if third == 0 {
+        return 0;
+    }
+    third.max(AUTO_FLOOR)
 }
+
+/// The least pool budget [`auto_stream_budget`] lowers the title's to
+/// (a multiple of 64 KiB).
+const AUTO_FLOOR: u64 = 2400 << 20;
 
 /// Where the title's pool budget came from: [`BUDGET_TITLES`] until
 /// [`lower_budget`] lowers it.
@@ -249,6 +268,68 @@ fn lower_budget() {
         );
         return;
     }
+    // SAFETY: the title's init thread is in the pager's init, before any
+    // hand-out; the resolved counters and ten categories are live title memory.
+    let Some(categories) = (unsafe { scale_categories(t, asked) }) else { return };
+    let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154, the phone/map/shirt
+    // streaming fix (#2411): keep the title's native total pool and lower only the
+    // category budgets. The total pool also admits loads the category fit cannot
+    // thin (what a map or the phone needs to finish opening); lowered to a third of
+    // an 8 GB card, those loads were refused and retried for good, and textures
+    // stayed low or missing. The pool is the title's bookkeeping of the arena, not
+    // the card's memory: the card's allocations still answer to the card's own
+    // budget. `LARP_STREAM_NATIVE_POOL=0` lowers the pool too, as before (2026-12-10).
+    if native_pool() {
+        tracing::info!(
+            "streamed memory: the title's native total pool stays {} MB; category target {} MB ({}), its category \
+             budgets from {} MB to {} MB (LARP_STREAM_NATIVE_POOL)",
+            own >> 20,
+            asked >> 20,
+            source,
+            mb(0),
+            mb(1)
+        );
+        return;
+    }
+    // SAFETY: the title's pool budget, as above.
+    unsafe { (t.budget as *mut u64).write_volatile(asked) };
+    BUDGET_FROM.store(from, Relaxed);
+    tracing::info!(
+        "streamed memory: the title's pool budget lowered from {} MB to {} MB ({}), its category budgets from {} MB to {} MB",
+        own >> 20,
+        asked >> 20,
+        source,
+        mb(0),
+        mb(1)
+    );
+}
+
+/// `LARP_STREAM_NATIVE_POOL` (default on): [`lower_budget`] lowers only the
+/// category budgets and leaves the title's total pool as it set it; `0` or
+/// `off` lowers the pool as well, as before. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 7bb2154 (#2411), ported 2026-12-10.
+fn native_pool() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_STREAM_NATIVE_POOL", "streamed memory keeps the title's native total pool")
+}
+
+/// Lowers the title's ten category budgets in the ratio of `asked` to its
+/// total pool; returns each one's old and new budget, or `None` where
+/// nothing is lowered (`asked` 0, the pool 0, or `asked` not below it). The
+/// total pool itself is not written here. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 7bb2154 (#2411): split out of [`lower_budget`] so the
+/// categories can be lowered alone, and tested (2026-12-10).
+///
+/// # Safety
+/// The title's counters and category array are live, and its init is in the
+/// pager's init, before any streaming worker can use them.
+unsafe fn scale_categories(t: &Title, asked: u64) -> Option<[[u64; 2]; CATEGORIES]> {
+    // SAFETY: the caller's live total pool counter.
+    let own = unsafe { (t.budget as *const u64).read_volatile() };
+    if asked == 0 || own == 0 || asked >= own {
+        return None;
+    }
     let mut categories = [[0u64; 2]; CATEGORIES];
     for (i, c) in categories.iter_mut().enumerate() {
         let at = (t.categories + i * 8) as *mut u64;
@@ -261,18 +342,7 @@ fn lower_budget() {
             at.write_volatile(c[1]);
         }
     }
-    // SAFETY: the title's pool budget, as above.
-    unsafe { (t.budget as *mut u64).write_volatile(asked) };
-    BUDGET_FROM.store(from, Relaxed);
-    let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
-    tracing::info!(
-        "streamed memory: the title's pool budget lowered from {} MB to {} MB ({}), its category budgets from {} MB to {} MB",
-        own >> 20,
-        asked >> 20,
-        source,
-        mb(0),
-        mb(1)
-    );
+    Some(categories)
 }
 
 /// The arena `[base, base + len)` was reserved (in place of
@@ -307,11 +377,13 @@ fn title() -> &'static Title {
     TITLE.get().expect("the allocator is installed before the title runs")
 }
 
-/// The title's lock, held while this lives.
-struct Locked(&'static Title);
+/// The title's lock, held while this lives. (A lifetime in place of
+/// `'static` from vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154 (#2411),
+/// so the tests can hold one over counters of their own; 2026-12-10.)
+struct Locked<'a>(&'a Title);
 
-impl Locked {
-    fn take() -> Locked {
+impl Locked<'static> {
+    fn take() -> Self {
         let t = title();
         // SAFETY: the title's lock function on its lock, as its pager calls it.
         let lock: extern "system" fn(usize) = unsafe { std::mem::transmute(t.lock_fn) };
@@ -320,7 +392,7 @@ impl Locked {
     }
 }
 
-impl Drop for Locked {
+impl Drop for Locked<'_> {
     fn drop(&mut self) {
         // SAFETY: as above.
         let unlock: extern "system" fn(usize) = unsafe { std::mem::transmute(self.0.unlock_fn) };
@@ -328,7 +400,23 @@ impl Drop for Locked {
     }
 }
 
-impl Locked {
+impl Locked<'_> {
+    /// Whether `bytes` more of the title's count fit under its budget; if
+    /// not, the title's starved flag is set and the refusal counted (as
+    /// `said` bytes for the log). It checks bytes newly charged, not slots
+    /// reused in a small page already counted. From vodka (skuza-oss/vodka,
+    /// GPL-3.0-or-later) 7bb2154 (#2411): a new small page used to be refused
+    /// only where the count stood exactly at the budget, and a map's blocks
+    /// were counted after its hand-outs, so a map could pass the budget; now
+    /// both ask this first (2026-12-10).
+    fn allows(&self, bytes: u64, said: u64) -> bool {
+        if self.used().checked_add(bytes).is_some_and(|used| used <= self.budget()) {
+            return true;
+        }
+        self.starve();
+        refuse(REFUSED_BUDGET, said);
+        false
+    }
     fn used(&self) -> u64 {
         // SAFETY: the title's counter, eight bytes in its image; written
         // under the lock this holds.
@@ -484,6 +572,39 @@ struct State {
     /// What is handed out, by the allocator's own count: blocks of chunks
     /// (their chunks' bytes rounded to 64 KiB), small pages (64 KiB each).
     counted: u64,
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b: the free
+    /// pages that stayed committed when they went back ([`keep_pages`]),
+    /// one bit per arena page, and how many there are. They stay counted
+    /// in [`COMMITTED`] (2026-12-10).
+    kept_bits: Vec<u64>,
+    kept: u32,
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b: up to this many
+/// arena pages that go back to the free ones stay committed, in place of a
+/// decommit now and a commit at their next hand-out (two calls into the
+/// system and fresh zeroed pages each time). `LARP_ARENA_KEEP` in MB,
+/// 256 by default as vodka, 0 decommits every page as before. A page kept
+/// holds its last owner's bytes until the next owner writes it, as a pool
+/// page the title's pager maps again does on the console; a read of it
+/// after its release reads those bytes where it would have failed
+/// (2026-12-10).
+fn keep_pages() -> u32 {
+    static PAGES: OnceLock<u32> = OnceLock::new();
+    *PAGES.get_or_init(|| {
+        let mb: u64 = std::env::var("LARP_ARENA_KEEP")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(256);
+        let pages = (mb.min(1 << 20) << 20) / PAGE as u64;
+        if pages > 0 {
+            tracing::info!(
+                mb,
+                "streamed memory: up to {mb} MB of arena pages given back stay committed (LARP_ARENA_KEEP=0 to decommit them)"
+            );
+        }
+        pages.min(u64::from(u32::MAX)) as u32
+    })
 }
 
 /// Settles resting blocks in place, keeping the vector's allocation for later waits.
@@ -522,7 +643,62 @@ impl State {
             runs: std::array::from_fn(|_| std::array::from_fn(|_| BTreeSet::new())),
             resting: Vec::new(),
             counted: 0,
+            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b
+            // (2026-12-10).
+            kept_bits: vec![0; (pages as usize).div_ceil(64)],
+            kept: 0,
         }
+    }
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b: the
+    /// `pages` committed pages from `page`, of a block that goes back to
+    /// the free ones, stay committed while fewer than [`keep_pages`] are
+    /// kept, else go back to the system (2026-12-10).
+    fn let_go_at(base: usize, kept_bits: &mut [u64], kept: &mut u32, page: u32, pages: u32) {
+        let limit = keep_pages();
+        if limit > 0 && kept.saturating_add(pages) <= limit {
+            for p in page..page + pages {
+                let (w, b) = ((p / 64) as usize, p % 64);
+                if let Some(word) = kept_bits.get_mut(w)
+                    && *word & (1 << b) == 0
+                {
+                    *word |= 1 << b;
+                    *kept += 1;
+                }
+            }
+            return;
+        }
+        Self::decommit_at(base, page, pages);
+    }
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b: whether all
+    /// `pages` pages from `page` are kept committed (2026-12-10).
+    fn all_kept(&self, page: u32, pages: u32) -> bool {
+        if self.kept < pages {
+            return false;
+        }
+        (page..page + pages).all(|p| self.kept_bits.get((p / 64) as usize).is_some_and(|word| *word & (1 << (p % 64)) != 0))
+    }
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b: the kept
+    /// pages among `pages` from `page` are handed out again; how many
+    /// there were (2026-12-10).
+    fn unkeep(&mut self, page: u32, pages: u32) -> u32 {
+        if self.kept == 0 {
+            return 0;
+        }
+        let mut taken = 0u32;
+        for p in page..page + pages {
+            let (w, b) = ((p / 64) as usize, p % 64);
+            if let Some(word) = self.kept_bits.get_mut(w)
+                && *word & (1 << b) != 0
+            {
+                *word &= !(1 << b);
+                self.kept -= 1;
+                taken += 1;
+            }
+        }
+        taken
     }
 
     fn address(&self, page: u32) -> usize {
@@ -560,7 +736,9 @@ impl State {
             self.resting.push((page, order, committed));
             add(RESTED, 1);
         } else {
-            self.decommit(page, committed);
+            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b: kept
+            // committed while there is room (2026-12-10).
+            Self::let_go_at(self.base, &mut self.kept_bits, &mut self.kept, page, committed);
             self.buddy.give(page, order);
         }
     }
@@ -568,12 +746,14 @@ impl State {
     /// The resting blocks whose reads are done go back to the free ones.
     fn settle(&mut self) {
         let base = self.base;
-        let (resting, buddy) = (&mut self.resting, &mut self.buddy);
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b: kept
+        // committed while there is room (2026-12-10).
+        let (resting, buddy, kept_bits, kept) = (&mut self.resting, &mut self.buddy, &mut self.kept_bits, &mut self.kept);
         settle_resting(
             resting,
             |page, order| Self::written_at(base, page, order),
             |page, order, committed| {
-                Self::decommit_at(base, page, committed);
+                Self::let_go_at(base, kept_bits, kept, page, committed);
                 buddy.give(page, order);
             },
         );
@@ -581,7 +761,13 @@ impl State {
 
     /// Commits `pages` pages from `page`, which a hand-out takes from the
     /// free ones (none of them committed); false if the host refused.
-    fn commit(&self, page: u32, pages: u32) -> bool {
+    fn commit(&mut self, page: u32, pages: u32) -> bool {
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b: pages
+        // all kept committed are handed out as they are (2026-12-10).
+        if self.all_kept(page, pages) {
+            self.unkeep(page, pages);
+            return true;
+        }
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
         let _zone = larp_tracy::zone_fine!("streamed: arena pages committed");
         let started = std::time::Instant::now();
@@ -599,18 +785,19 @@ impl State {
             return false;
         }
         add(COMMITS, 1);
-        COMMITTED.fetch_add(len as u64, Relaxed);
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b: pages
+        // kept among them were counted committed already (2026-12-10).
+        let kept_taken = self.unkeep(page, pages);
+        COMMITTED.fetch_add(len as u64 - u64::from(kept_taken) * PAGE as u64, Relaxed);
         true
     }
 
     /// The `pages` committed pages from `page`, of a block that goes back
     /// to the free ones, go back to the system. Refused (said): they stay
     /// committed and counted, a later hand-out's commit finds them so, and
-    /// the count of committed bytes runs high by them from then on.
-    fn decommit(&self, page: u32, pages: u32) {
-        Self::decommit_at(self.base, page, pages);
-    }
-
+    /// the count of committed bytes runs high by them from then on. (From
+    /// vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b: called by
+    /// [`State::let_go_at`] only, 2026-12-10.)
     fn decommit_at(base: usize, page: u32, pages: u32) {
         use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
         let _zone = larp_tracy::zone_fine!("streamed: arena pages decommitted");
@@ -717,8 +904,11 @@ impl State {
             }
         }
         let asked = u64::from(n) * SLOT as u64;
-        if t.used() == t.budget() {
-            refuse(REFUSED_BUDGET, asked);
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154 (#2411): the new
+        // page's 64 KiB must fit under the budget (was: refused only at exactly
+        // the budget), so a map's small pages cannot take the count past it
+        // (2026-12-10).
+        if !t.allows(PAGE as u64, asked) {
             return None;
         }
         self.settle();
@@ -1074,42 +1264,71 @@ fn backoff_refusal(kind: RefusalKind) {
 /// the caller's for the call.
 pub unsafe fn alloc_map(map: *mut u8) -> bool {
     let t = Locked::take();
-    // SAFETY: the map's header and chunks, by the contract.
-    let (virtuals, physicals) = unsafe { (usize::from(map.read()), usize::from(map.add(1).read())) };
-    let count = virtuals + physicals;
-    // SAFETY: as above.
-    let size = |i: usize| unsafe { chunk(map, i).add(2).read_unaligned() };
-    // The title's estimate before any hand-out: blocks by their 64 KiB, the
-    // slots of the small chunks (4 KiB each, summed in 32 bits) by the 64
-    // KiB pages they would fill together.
-    let (mut slots, mut blocks) = (0u32, 0u64);
-    for i in 0..count {
-        let s = size(i);
-        if s.wrapping_add(4095) < 0x10000 {
-            slots = slots.wrapping_add((s.wrapping_add(4095) & 0xF000) as u32);
-        } else {
-            blocks = blocks.wrapping_add(round64k(s));
-        }
-    }
-    let total = blocks.wrapping_add(u64::from(slots.wrapping_add(0xFFFF) & 0xFFFF_0000));
-    if t.used().wrapping_add(total) > t.budget() {
-        t.starve();
-        refuse(REFUSED_BUDGET, total);
-        drop(t);
-        backoff_refusal(RefusalKind::Budget);
-        return false;
-    }
     let mut g = state();
     let Some(st) = g.as_mut() else {
         breach(format_args!("a resource map's hand-out before the arena was opened; it is refused"));
         return false;
     };
+    // SAFETY: the caller's map, with the title's lock held.
+    let result = unsafe { alloc_map_locked(&t, st, map) };
+    // The back-off below waits with no lock held.
+    drop(g);
+    drop(t);
+    match result {
+        Ok(()) => {
+            reset_refusal_spin();
+            true
+        }
+        Err(kind) => {
+            backoff_refusal(kind);
+            false
+        }
+    }
+}
+
+/// [`alloc_map`]'s work with the title's lock and the allocator's state held:
+/// the refusal's kind on failure, for the back-off [`alloc_map`] makes once
+/// both are let go. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154
+/// (#2411), merged with this tree's refusal back-off as vodka's present
+/// version has it (2026-12-10): the map's blocks are reserved under the
+/// budget before any hand-out (the sum checked for overflow) and given back
+/// if the map is refused, and each new small page asks the budget for its
+/// own 64 KiB ([`State::slots`]). The old estimate summed the small chunks'
+/// slots as if they shared pages, and counted the blocks after the hand-outs,
+/// so a map whose CPU and GPU slots need separate pages could pass the budget.
+///
+/// # Safety
+/// As [`alloc_map`].
+unsafe fn alloc_map_locked(t: &Locked, st: &mut State, map: *mut u8) -> Result<(), RefusalKind> {
+    // SAFETY: the map's header and chunks, by the contract.
+    let (virtuals, physicals) = unsafe { (usize::from(map.read()), usize::from(map.add(1).read())) };
+    let count = virtuals + physicals;
+    // SAFETY: as above.
+    let size = |i: usize| unsafe { chunk(map, i).add(2).read_unaligned() };
+    let mut blocks = 0u64;
+    for i in 0..count {
+        let s = size(i);
+        if s >= BIG {
+            let Some(total) = s.checked_add(0xFFFF).and_then(|rounded| blocks.checked_add(rounded & !0xFFFF)) else {
+                // A size no budget can hold: refused before any hand-out (no
+                // bytes summed for the log, which they would overflow).
+                t.starve();
+                refuse(REFUSED_BUDGET, 0);
+                return Err(RefusalKind::Budget);
+            };
+            blocks = total;
+        }
+    }
+    if !t.allows(blocks, blocks) {
+        return Err(RefusalKind::Budget);
+    }
+    t.set_used(t.used() + blocks);
     let mut done = 0;
     for i in 0..count {
         let s = size(i);
         let gpu = i >= virtuals;
         let at = if s < BIG {
-            st.slots(&t, slots_for(s), gpu)
+            st.slots(t, slots_for(s), gpu)
         } else {
             st.block(round64k(s), if gpu { Kind::Gpu } else { Kind::Cpu })
         };
@@ -1121,29 +1340,26 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
     if done < count {
         let refusal_kind = RefusalKind::for_failed_chunk(size(done), done >= virtuals);
         // What was handed out goes back, the last first; the title's count
-        // keeps only what its small pages did.
+        // keeps only what its small pages did, and the blocks' reservation
+        // goes back.
         for i in (0..done).rev() {
             let s = size(i);
             // SAFETY: as above.
             let at = unsafe { chunk(map, i).add(1).read_unaligned() } as usize;
             if s < BIG {
-                let _ = st.unslot(&t, at, slots_for(s), "a refused map's hand-out back");
+                let _ = st.unslot(t, at, slots_for(s), "a refused map's hand-out back");
             } else {
                 let kind = if i >= virtuals { Kind::Gpu } else { Kind::Cpu };
                 let _ = st.unblock(at, round64k(s), kind, "a refused map's hand-out back");
             }
         }
+        t.set_used(t.used() - blocks);
         add(REFUSED_MAPS, 1);
-        drop(g);
-        drop(t);
-        backoff_refusal(refusal_kind);
-        return false;
+        return Err(refusal_kind);
     }
     for i in 0..count {
-        let s = size(i);
         let gpu = i >= virtuals;
-        if s >= BIG {
-            t.set_used(t.used().wrapping_add(round64k(s)));
+        if size(i) >= BIG {
             add(if gpu { BLOCKS_GPU } else { BLOCKS_CPU }, 1);
         } else {
             add(if gpu { SLOTS_GPU } else { SLOTS_CPU }, 1);
@@ -1153,10 +1369,7 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
     // SAFETY: as above; the title's map takes its first chunk's address as
     // its base (whatever +24 holds when the map is empty).
     unsafe { map.add(8).cast::<u64>().write_unaligned(map.add(24).cast::<u64>().read_unaligned()) };
-    drop(g);
-    drop(t);
-    reset_refusal_spin();
-    true
+    Ok(())
 }
 
 /// The slots of a small chunk of `size` bytes; a chunk of no bytes takes
@@ -1332,7 +1545,23 @@ fn add(i: usize, n: u64) {
 /// [`REFUSED_ROOM`]): counted, and its bytes summed.
 fn refuse(i: usize, bytes: u64) {
     add(i, 1);
+    REFUSED_TOTAL.fetch_add(1, Relaxed);
     add(if i == REFUSED_BUDGET { REFUSED_BUDGET_BYTES } else { REFUSED_ROOM_BYTES }, bytes);
+}
+
+/// Hand-outs refused since the start, for any reason: never reset, so a
+/// reader takes differences (`crate::cardmem`'s streaming pressure).
+static REFUSED_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+/// The streamed pool as the streaming pressure reads it: hand-outs refused
+/// since the start, and the title's pool use and budget in bytes. `None`
+/// before the arena is open (the title's counters are not known yet).
+pub(crate) fn pressure_sample() -> Option<(u64, u64, u64)> {
+    if ARENA[1].load(Relaxed) == 0 {
+        return None;
+    }
+    let (used, budget) = title_use();
+    Some((REFUSED_TOTAL.load(Relaxed), used, budget))
 }
 
 /// The shortest time between two INFO lines of refused hand-outs.
@@ -1568,6 +1797,33 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, a test of
+    /// ours: pages let go are kept while the budget lasts, found all kept
+    /// only when every one is, and taken out of the kept count once
+    /// handed out (2026-12-10).
+    #[test]
+    fn arena_pages_let_go_are_kept_and_handed_out_again() {
+        if keep_pages() < 8 {
+            return;
+        }
+        let mut st = State::new(0, 256);
+        let (mut bits, mut kept) = (std::mem::take(&mut st.kept_bits), st.kept);
+        State::let_go_at(0, &mut bits, &mut kept, 62, 4);
+        (st.kept_bits, st.kept) = (bits, kept);
+        assert_eq!(st.kept, 4);
+        assert!(st.all_kept(62, 4));
+        assert!(st.all_kept(63, 2));
+        assert!(!st.all_kept(61, 2));
+        assert!(!st.all_kept(62, 5));
+        assert_eq!(st.unkeep(60, 3), 1);
+        assert_eq!(st.kept, 3);
+        assert!(!st.all_kept(62, 4));
+        assert!(st.all_kept(63, 3));
+        assert_eq!(st.unkeep(63, 3), 3);
+        assert_eq!(st.kept, 0);
+        assert!(st.kept_bits.iter().all(|&w| w == 0));
+    }
     use std::time::{Duration, Instant};
 
     #[test]
@@ -1579,7 +1835,13 @@ mod tests {
         // No ask: a third of the smaller of process budget and the adapter's
         // physical memory, gated on the physical size being under 10 GiB.
         assert_eq!(auto_stream_budget(0, 8 << 30, 8 << 30), ((8 << 30) / 3) & !0xFFFF);
-        assert_eq!(auto_stream_budget(0, 6 << 30, 8 << 30), 2 << 30);
+        // A third under the floor is raised to it: a 6 GB card's process
+        // budget (5226 MB) would give 1742 MB, which the title cannot fit
+        // in (#3080); an asked-for budget under it still stands.
+        assert_eq!(auto_stream_budget(0, 6 << 30, 8 << 30), AUTO_FLOOR);
+        assert_eq!(auto_stream_budget(0, 5226 * MIB, 6 << 30), AUTO_FLOOR);
+        assert_eq!(auto_stream_budget(1500 * MIB, 5226 * MIB, 6 << 30), 1500 * MIB);
+        assert_eq!(AUTO_FLOOR & 0xFFFF, 0);
         // A larger adapter whose process budget currently sits below the
         // gate (pressure, or a low --card-budget) is not a small card.
         assert_eq!(auto_stream_budget(0, 8 << 30, 16 << 30), 0);
@@ -1594,6 +1856,227 @@ mod tests {
 
     fn refused(budget: u64, budget_bytes: u64, room: u64, room_bytes: u64) -> Refused {
         Refused { budget, budget_bytes, room, room_bytes }
+    }
+
+    // The tests below are from vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154
+    // (#2411), adapted to this tree's refusal counts (2026-12-10): an allocator
+    // over an arena of its own and title counters of its own, with no title lock.
+
+    /// Runs `test` over a fresh allocator of `pages` pages and a title budget of
+    /// `budget` bytes, then checks the title's count stayed under the budget and
+    /// matches the allocator's own.
+    fn with_map_pool(budget: u64, pages: u32, test: impl FnOnce(&Locked, &mut State)) {
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+
+        struct Arena(*mut std::ffi::c_void);
+        impl Drop for Arena {
+            fn drop(&mut self) {
+                // SAFETY: the reservation made below, no longer in use.
+                assert_ne!(unsafe { VirtualFree(self.0, 0, MEM_RELEASE) }, 0);
+            }
+        }
+        // SAFETY: reserves a private arena; State commits only its pages.
+        let arena = Arena(unsafe { VirtualAlloc(std::ptr::null(), pages as usize * PAGE, MEM_RESERVE, PAGE_READWRITE) });
+        assert!(!arena.0.is_null());
+        let (mut used, mut peak, mut starved) = (0u64, 0u64, 0u8);
+        extern "system" fn unlock(_: usize) {}
+        let title = Title {
+            lock: 0,
+            lock_fn: 0,
+            unlock_fn: unlock as *const () as usize,
+            used: (&raw mut used) as usize,
+            budget: (&raw const budget) as usize,
+            starved: (&raw mut starved) as usize,
+            peak: (&raw mut peak) as usize,
+            categories: 0,
+        };
+        // This pool has no other users and needs no title lock.
+        let t = Locked(&title);
+        let mut st = State::new(arena.0 as usize, pages);
+        test(&t, &mut st);
+        assert!(t.used() <= t.budget());
+        assert_eq!(t.used(), st.counted);
+    }
+
+    /// A resource map of `sizes`, the first `virtuals` the CPU's, as `u64`s:
+    /// the counts at +0 and +1, the base at +8, the chunks from +16.
+    fn resource_map(virtuals: u8, sizes: &[u64]) -> Vec<u64> {
+        let mut map = vec![0; 2 + 3 * sizes.len()];
+        map[0] = u64::from(virtuals) | ((sizes.len() as u64 - u64::from(virtuals)) << 8);
+        for (i, &size) in sizes.iter().enumerate() {
+            map[4 + 3 * i] = size;
+        }
+        map
+    }
+
+    /// [`alloc_map_locked`] over a test map: whether it was handed out.
+    fn alloc(t: &Locked, st: &mut State, map: &mut [u64]) -> bool {
+        // SAFETY: a live map and an isolated pool, the test's own.
+        unsafe { alloc_map_locked(t, st, map.as_mut_ptr().cast()) }.is_ok()
+    }
+
+    /// The test pool's starved flag.
+    fn starved(t: &Locked) -> u8 {
+        // SAFETY: the fixture's live flag.
+        unsafe { (t.0.starved as *const u8).read() }
+    }
+
+    #[test]
+    fn category_scaling_preserves_the_native_pool_for_required_loads() {
+        const MIB: u64 = 1 << 20;
+        with_map_pool(3977 * MIB, 2, |t, _| {
+            // Captured from a Series S session that stalled at a 2500 MiB total
+            // pool and recovered with only that total restored.
+            let mut categories = [1029, 96, 100, 80, 100, 16, 8, 16, 1, 0].map(|mb| mb * MIB);
+            let title = Title { categories: (&raw mut categories) as usize, ..*t.0 };
+            // SAFETY: isolated live counters and category array, no workers.
+            let changed = unsafe { scale_categories(&title, 2500 * MIB) }.unwrap();
+            assert_eq!(categories, [678232064, 63242240, 65863680, 52690944, 65863680, 10485760, 5242880, 10485760, 655360, 0]);
+            assert_eq!(changed[0], [1029 * MIB, categories[0]]);
+            assert_eq!(t.budget(), 3977 * MIB);
+            // The recovered session needed about 3799 MiB despite those lowered
+            // category targets: its required loads must still fit.
+            assert!(t.allows(3799 * MIB, 3799 * MIB));
+        });
+    }
+
+    #[test]
+    fn category_scaling_leaves_default_and_nonreducing_targets_alone() {
+        const MIB: u64 = 1 << 20;
+        for (native, target) in [(3977 * MIB, 0), (3977 * MIB, 3977 * MIB), (3977 * MIB, 6000 * MIB), (0, 2500 * MIB)] {
+            with_map_pool(native, 1, |t, _| {
+                let original = [1029, 96, 100, 80, 100, 16, 8, 16, 1, 0].map(|mb| mb * MIB);
+                let mut categories = original;
+                let title = Title { categories: (&raw mut categories) as usize, ..*t.0 };
+                // SAFETY: isolated live counters and category array.
+                assert_eq!(unsafe { scale_categories(&title, target) }, None);
+                assert_eq!(categories, original);
+                assert_eq!(t.budget(), native);
+            });
+        }
+    }
+
+    #[test]
+    fn map_reuses_both_small_page_classes_at_the_budget() {
+        with_map_pool(2 * PAGE as u64, 4, |t, st| {
+            let cpu = st.slots(t, 1, false).unwrap();
+            let gpu = st.slots(t, 1, true).unwrap();
+            assert_eq!(t.used(), t.budget());
+            let mut map = resource_map(1, &[SLOT as u64, SLOT as u64]);
+            assert!(alloc(t, st, &mut map));
+            assert_eq!(map[3] as usize, cpu + SLOT);
+            assert_eq!(map[6] as usize, gpu + SLOT);
+            assert_eq!(t.used(), 2 * PAGE as u64);
+        });
+    }
+
+    #[test]
+    fn map_reserves_blocks_before_charging_small_pages() {
+        with_map_pool(2 * PAGE as u64, 4, |t, st| {
+            // One block and separate CPU and GPU small pages need three pages.
+            let mut map = resource_map(2, &[PAGE as u64, SLOT as u64, SLOT as u64]);
+            assert!(!alloc(t, st, &mut map));
+            assert_eq!(t.used(), 0);
+            assert!(st.blocks.is_empty());
+            assert!(st.small.is_empty());
+        });
+        with_map_pool(3 * PAGE as u64, 4, |t, st| {
+            let mut map = resource_map(2, &[PAGE as u64, SLOT as u64, SLOT as u64]);
+            // The same map fits when all three pages can be charged.
+            assert!(alloc(t, st, &mut map));
+            assert_eq!(t.used(), 3 * PAGE as u64);
+            assert_eq!(st.blocks.len(), 1);
+            assert_eq!(st.small.len(), 2);
+        });
+    }
+
+    #[test]
+    fn map_signals_pressure_when_separate_small_pages_exhaust_the_budget() {
+        with_map_pool(PAGE as u64, 4, |t, st| {
+            let mut map = resource_map(1, &[SLOT as u64, SLOT as u64]);
+            assert!(!alloc(t, st, &mut map));
+            assert_eq!(t.used(), 0);
+            assert!(st.small.is_empty());
+            assert_eq!(starved(t), 1);
+        });
+    }
+
+    #[test]
+    fn map_does_not_treat_fragmented_slots_as_a_free_page() {
+        with_map_pool(PAGE as u64, 4, |t, st| {
+            let live = st.slots(t, 15, false).unwrap();
+            let mut map = resource_map(1, &[2 * SLOT as u64]);
+            assert!(!alloc(t, st, &mut map));
+            assert_eq!(t.used(), PAGE as u64);
+            assert_eq!(st.small[&st.page_of(live).unwrap()].used, 0x7fff);
+        });
+    }
+
+    #[test]
+    fn map_rollback_preserves_slots_owned_by_an_earlier_map() {
+        with_map_pool(PAGE as u64, 4, |t, st| {
+            let live = st.slots(t, 1, false).unwrap();
+            let mut map = resource_map(1, &[SLOT as u64, SLOT as u64]);
+            // The CPU slots fit, but the GPU chunk needs another page.
+            assert!(!alloc(t, st, &mut map));
+            assert_eq!(t.used(), PAGE as u64);
+            assert_eq!(st.small.len(), 1);
+            assert_eq!(st.small[&st.page_of(live).unwrap()].used, 1);
+        });
+    }
+
+    #[test]
+    fn map_returns_reserved_block_budget_after_arena_exhaustion() {
+        with_map_pool(4 * PAGE as u64, 2, |t, st| {
+            let mut map = resource_map(1, &[PAGE as u64; 3]);
+            assert!(!alloc(t, st, &mut map));
+            assert_eq!(t.used(), 0);
+            assert!(st.blocks.is_empty());
+        });
+    }
+
+    fn assert_overflowing_map_refused_before_allocation(sizes: &[u64]) {
+        with_map_pool(u64::MAX, 4, |t, st| {
+            let mut map = resource_map(1, sizes);
+            let before = map.clone();
+            // Sizes refused must not reach the arena's allocator, even with a
+            // budget that holds anything.
+            assert!(!alloc(t, st, &mut map));
+            assert_eq!(t.used(), 0);
+            assert!(st.blocks.is_empty());
+            assert!(st.small.is_empty());
+            assert_eq!(starved(t), 1);
+            assert_eq!(map, before, "even an earlier valid chunk must stay untouched");
+        });
+    }
+
+    #[test]
+    fn map_refuses_chunk_rounding_overflow_before_allocating() {
+        for size in [u64::MAX, u64::MAX - 4095, u64::MAX - 0xFFFE] {
+            assert_overflowing_map_refused_before_allocation(&[PAGE as u64, size]);
+        }
+    }
+
+    #[test]
+    fn map_refuses_block_reservation_sum_overflow_before_allocating() {
+        // Each chunk can be rounded alone, but their sum cannot.
+        assert_overflowing_map_refused_before_allocation(&[1 << 63, 1 << 63]);
+        assert_overflowing_map_refused_before_allocation(&[PAGE as u64, u64::MAX - 0xFFFF]);
+    }
+
+    #[test]
+    fn map_accepts_largest_roundable_size_before_checking_arena_capacity() {
+        with_map_pool(u64::MAX, 2, |t, st| {
+            let mut map = resource_map(1, &[u64::MAX - 0xFFFF]);
+            let before = map.clone();
+            // The size can be rounded and reserved; the two-page arena refuses
+            // it for room, which is no budget refusal.
+            assert!(!alloc(t, st, &mut map));
+            assert_eq!(t.used(), 0);
+            assert!(st.blocks.is_empty());
+            assert_eq!(starved(t), 0);
+            assert_eq!(map, before);
+        });
     }
 
     #[test]

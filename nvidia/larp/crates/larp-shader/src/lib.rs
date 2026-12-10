@@ -82,6 +82,9 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/lower.rs"),
         include_str!("emit/made.rs"),
         include_str!("emit/mod.rs"),
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1: the screen-effect strips run
+        // in every translation, so they key every kept one (2026-12-10).
+        include_str!("emit/postfx.rs"),
         include_str!("emit/sampler.rs"),
         include_str!("emit/shader.rs"),
         include_str!("emit/sites.rs"),
@@ -132,7 +135,16 @@ pub fn aux_sources() -> &'static [&'static str] {
 
 /// The switches the translation of a shader reads (`LARP_...`): part of
 /// what a kept translation was made with.
+///
+/// The screen effects' switches (`LARP_DEPTH_OF_FIELD`, `LARP_DARK_EDGES`, `LARP_HEAT_HAZE`, and
+/// their settings rows) are not among them: the translator reads none of them, `larp-gpu`'s
+/// `shader_cache` takes them from the settings and keys only the programs they change
+/// ([`emit::with_postfx_strips`]). (From vodka, skuza-oss/vodka, GPL-3.0-or-later, 16cf2f1;
+/// 2026-12-10.)
 pub const SWITCHES: &[&str] = &[
+    "LARP_BVH_FENCES",
+    "LARP_COHERENT_VIEWS",
+    "LARP_HEAP_FIRST_LANE",
     "LARP_LEGACY_MUL",
     "LARP_LOOP_REPORT",
     "LARP_MESH_EDGE_FLAGS",

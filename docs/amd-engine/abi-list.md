@@ -335,7 +335,8 @@ Quirks:
 - DispatchMeshX: `indirect != 0` -> **dropped** ("make them ExecuteIndirect
   when the title uses them"); flags and payload ignored.
 - Before a dispatch the compute-queue router may cut (`drawing_next`).
-- Draws/dispatches are counted per frame (unless `MUD_QUIET_COUNTERS=1`).
+- Draws/dispatches are counted per frame only in a diagnostics build or with
+  `MUD_QUIET_COUNTERS=0` (uncounted by default since 2026-12-10).
 
 ### 4.5 Copies
 
