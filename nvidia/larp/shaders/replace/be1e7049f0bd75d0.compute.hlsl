@@ -54,6 +54,11 @@
 //
 // Not established: the value of the title's cap, and so whether any ray of this pass reached it; what the
 // program that reads the records does with the cap's geometry 0x3ff.
+// 2026-12-10, from vodka (skuza-oss/vodka, GPL-3.0-or-later), merged onto this file (its `precise` and
+// view_heap_layout.hlsli constants kept):
+// - d582f18, c446437: every RayQuery also carries RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES. The host builds
+//   triangle geometry only (crates/larp-gpu/src/rt.rs), so no hit changes and the traversal skips the
+//   procedural test.
 
 #include "view_heap_layout.hlsli"
 
@@ -74,7 +79,7 @@ Texture2D<float4> heap_Texture2D_float4(uint i) { Texture2D<float4> r = Resource
 
 // The host top level of structure view 0 (table at root parameter 1, dword 8: console table +0x20; site 1).
 RaytracingAccelerationStructure _scene0 : register(t248, space1);
-static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES> _q1;
+static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _q1;
 // The committed hit's fields the code after site 1 reads (set on a hit only; read only then).
 static uint _geometry1;
 static uint _instance1;

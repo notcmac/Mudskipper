@@ -88,6 +88,11 @@
 // - Site 1: the committed instance's +52, +60 (three times), +112 and the triangle's +48 (twice) and +52 or +56, with
 //   hit kind and barycentrics [I: the hit's alpha material for the cell].
 // - Site 2: whether a triangle was committed and its t; no structure memory is read.
+// 2026-12-10, from vodka (skuza-oss/vodka, GPL-3.0-or-later), merged onto this file (its `precise` and
+// view_heap_layout.hlsli constants kept):
+// - d582f18, c446437: every RayQuery also carries RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES. The host builds
+//   triangle geometry only (crates/larp-gpu/src/rt.rs), so no hit changes and the traversal skips the
+//   procedural test.
 
 #include "view_heap_layout.hlsli"
 
@@ -123,8 +128,8 @@ struct SPIRV_Cross_Input
 };
 
 groupshared uint _65[512];
-static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> _736;
-static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> _2265;
+static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _736;
+static RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _2265;
 
 uint spvTextureSize(Texture1D<float4> Tex, uint Level, out uint Param)
 {

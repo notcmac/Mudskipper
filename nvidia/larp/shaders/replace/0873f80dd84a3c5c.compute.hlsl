@@ -54,6 +54,11 @@
 //   v7 (0x1c10). The committed pointer is v14. This walk writes registers the first
 //   one writes, among them v15; the lanes that hit at the first site skip this one
 //   and read the first site's v15 after it.
+// 2026-12-10, from vodka (skuza-oss/vodka, GPL-3.0-or-later), merged onto this file (its `precise` and
+// view_heap_layout.hlsli constants kept):
+// - d582f18, c446437: every RayQuery also carries RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES. The host builds
+//   triangle geometry only (crates/larp-gpu/src/rt.rs), so no hit changes and the traversal skips the
+//   procedural test.
 
 #include "view_heap_layout.hlsli"
 
@@ -86,9 +91,9 @@ struct SPIRV_Cross_Input
 };
 
 groupshared uint _50[512];
-static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> _1226;
-static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES> _1240;
-static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES> _1353;
+static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1226;
+static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1240;
+static RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1353;
 
 uint spvPackHalf2x16(float2 value)
 {

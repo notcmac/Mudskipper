@@ -174,9 +174,9 @@ impl Pending {
             LEFT_OUT.fetch_add(1, Ordering::Relaxed);
             tracing::info!(pipeline = %self.key, reason = why, "pipeline: left out");
             let _ = self.made.set(None);
-            let (lock, done) = &DONE;
-            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-            done.notify_all();
+            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b199bad (#4037): no
+            // lock taken when no thread waits (2026-12-10).
+            notify_done();
             return;
         }
         // `LARP_WARM_SKIP_RT=1` with `LARP_RT=off` (S2.5, 2026-12-07; the
@@ -201,9 +201,9 @@ impl Pending {
             };
             if left {
                 RT_LEFT_OUT.fetch_add(1, Ordering::Relaxed);
-                let (lock, done) = &DONE;
-                let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-                done.notify_all();
+                // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b199bad (#4037): no
+            // lock taken when no thread waits (2026-12-10).
+                notify_done();
                 return;
             }
         }
@@ -238,21 +238,26 @@ impl Pending {
         // are also kept resident unless opted out or Windows commit headroom is low.
         let compute = self.computes();
         let keep_drawn = !compute && keep_drawn_pipeline(self.key);
+        // Loading draw history for the first time can publish a commit pause.
+        let commit_low = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
         // A quad mask variant is kept once made, under the same commit
         // guard as the drawn ones: the runs list a few hundred
         // (`super::created::note_quad`) and make them while the title is
         // held; released there, each was made again at its first draw, and
         // drawn whole with its base pipeline until then ([`ready`]), which
         // shows (dithered clouds flickering).
-        let keep_quad = !compute && keeps_quad_variant(self.base.is_some(), DRAWN_COMMIT_LOW.load(Ordering::Relaxed));
+        let keep_quad = !compute && keeps_quad_variant(self.base.is_some(), commit_low);
         // One the title created during its world's load (`LARP_KEEP_WORLD_LOAD`)
         // is made and kept too, as if a draw had asked for it, under the same
         // commit guard as the drawn ones and the quad mask variants.
-        let world = !compute
-            && kept_under_commit_guard(self.world.load(Ordering::Relaxed), DRAWN_COMMIT_LOW.load(Ordering::Relaxed));
+        let world = !compute && kept_under_commit_guard(self.world.load(Ordering::Relaxed), commit_low);
         // (Ours: every one kept on an NVIDIA card, [`keep_all`],
         // `LARP_KEEP_PIPELINES`; kept in the R5-3 merge, 2026-12-07.)
-        let keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn || world || keep_all();
+        // The guarded keeps are checked again against the headroom sampled
+        // here (upstream #4499, ported 2026-12-10); `keep_all` is not guarded.
+        let always_keep = compute || keep_graphics_pipelines() || keep_all();
+        let guarded = keep_drawn || keep_quad || world;
+        let keep_resident = always_keep || kept_under_commit_guard(guarded, commit_low);
         let warming = self.needs_blob_only(keep_resident);
         // A pipeline made only for its blob, whose blob the warm manifest
         // names and is on disk, is passed over without being described
@@ -304,29 +309,31 @@ impl Pending {
             super::manifest::SKIPPED.fetch_add(1, Ordering::Relaxed);
         }
         let Some(made) = warmed else {
-            let (lock, done) = &DONE;
-            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-            done.notify_all();
+            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b199bad (#4037): no
+            // lock taken when no thread waits (2026-12-10).
+            notify_done();
             return;
         };
-        if made.is_none() || !self.release_if_unasked(keep_resident) {
-            if world && made.is_some() {
+        // A worker or the progress thread can pause retention while the driver builds.
+        // A draw that asked meanwhile still wins under the queue lock in release_if_unasked.
+        let keep_finished = always_keep
+            || (made.is_some()
+                && retain_built_graphics(guarded, &GUARDED_BUILDS, &DRAWN_COMMIT_LOW, refresh_drawn_commit_guard));
+        if made.is_none() || !self.release_if_unasked(keep_finished) {
+            if world && keep_finished && made.is_some() {
                 WORLD_LOAD_KEPT.fetch_add(1, Ordering::Relaxed);
             }
             let kept = if compute { &KEPT_COMPUTE } else { &KEPT_FOR_DRAWS };
-            let prev = kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
-            if (keep_drawn || keep_quad || world) && made.is_some() && (prev + 1).is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
-                refresh_drawn_commit_guard();
-            }
+            kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
             let _ = self.made.set(made);
         } else {
             RELEASED.fetch_add(1, Ordering::Relaxed);
             drop(made);
         }
         {
-            let (lock, done) = &DONE;
-            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-            done.notify_all();
+            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b199bad (#4037): no
+            // lock taken when no thread waits (2026-12-10).
+            notify_done();
         }
         #[cfg(feature = "diagnostics")]
         if let Some((count, first, last)) = self.dropped.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -362,6 +369,13 @@ impl Pending {
     /// Whether it is a compute pipeline.
     fn computes(&self) -> bool {
         matches!(self.shaders.as_slice(), [only] if only.stage == "compute")
+    }
+
+    /// Whether one of its programs is in the title's culling chain: waited
+    /// for in full ([`ready`]; `LARP_CULL_FIRST`, from vodka 64253c8, ported
+    /// 2026-12-10).
+    fn culls(&self) -> bool {
+        self.shaders.iter().any(|s| s.cull)
     }
 
     /// What the host driver compiles for it, one key per shader ([`Queue::pop`]):
@@ -480,9 +494,14 @@ const LOW_COMMIT_HEADROOM_BYTES: u64 = 8 << 30;
 /// Stop retaining additional previously-drawn graphics pipelines once Windows
 /// commit headroom drops below 4 GiB so 16-32 GiB PCs cannot OOM.
 const DRAWN_LOW_COMMIT_HEADROOM_BYTES: u64 = 4 << 30;
+/// Resume that retention once the headroom is back to 6 GiB or more: 2 GiB
+/// above the floor, so a reading near it does not switch the pause on and
+/// off every sample (#2446).
+const DRAWN_RESUME_COMMIT_HEADROOM_BYTES: u64 = 6 << 30;
 const DRAWN_COMMIT_CHECK_STRIDE: u64 = 64;
 const COMMIT_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 
+static GUARDED_BUILDS: AtomicU64 = AtomicU64::new(0);
 static DRAWN_COMMIT_LOW: AtomicBool = AtomicBool::new(false);
 static DRAWN_COMMIT_WARNED: AtomicBool = AtomicBool::new(false);
 
@@ -506,23 +525,92 @@ fn drawn_commit_headroom_low(headroom_bytes: u64) -> bool {
     headroom_bytes < DRAWN_LOW_COMMIT_HEADROOM_BYTES
 }
 
+/// Count only candidates subject to the commit guard. An ordinary draw on every
+/// stride boundary of the overall graphics counter used to suppress every sample.
+fn retain_built_graphics(
+    guarded: bool,
+    builds: &AtomicU64,
+    low: &AtomicBool,
+    refresh: impl FnOnce(),
+) -> bool {
+    if !guarded || low.load(Ordering::Relaxed) {
+        return false;
+    }
+    let previous = builds.fetch_add(1, Ordering::Relaxed);
+    if previous % DRAWN_COMMIT_CHECK_STRIDE == DRAWN_COMMIT_CHECK_STRIDE - 1 {
+        refresh();
+    }
+    !low.load(Ordering::Relaxed)
+}
+
+/// Whether the progress thread samples the system commit: for the
+/// warnings of full graphics retention, for drawn-pipeline retention's
+/// guard, and while the guard is paused whatever the settings (a quad mask
+/// variant's worker pauses it with both off, and only a sample resumes it).
+fn commit_sample_wanted(keep_graphics: bool, keep_drawn: bool, paused: bool) -> bool {
+    keep_graphics || keep_drawn || paused
+}
+
+/// Whether the drawn-pipeline retention is paused after a reading of
+/// `headroom_bytes`, given whether it was (`paused`): it pauses below the
+/// floor, and resumes only from [`DRAWN_RESUME_COMMIT_HEADROOM_BYTES`] up.
+/// A pause used to last the rest of the run, so one low reading (a browser
+/// opening, or a page file Windows had not grown yet) stopped retention for
+/// the whole session (#2446).
+fn drawn_commit_paused(paused: bool, headroom_bytes: u64) -> bool {
+    match paused {
+        true => headroom_bytes < DRAWN_RESUME_COMMIT_HEADROOM_BYTES,
+        false => drawn_commit_headroom_low(headroom_bytes),
+    }
+}
+
+/// Reads the system commit and pauses or resumes the drawn-pipeline and
+/// quad mask variant retention ([`drawn_commit_paused`]).
 fn refresh_drawn_commit_guard() {
-    if DRAWN_COMMIT_LOW.load(Ordering::Relaxed) {
+    // One refresh at a time, the sample taken under the lock: two callers
+    // (workers, the progress thread) could otherwise store readings of
+    // different moments out of order, and an older one clear a newer pause.
+    let _one = GUARD_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(commit) = SystemCommit::sample() else {
+        return;
+    };
+    apply_drawn_commit_guard(&commit);
+}
+
+/// Serializes [`refresh_drawn_commit_guard`].
+static GUARD_REFRESH: Mutex<()> = Mutex::new(());
+
+/// The pause or resume [`drawn_commit_paused`] gives for `commit`, said in
+/// the log when it changes. Called with [`GUARD_REFRESH`] held.
+fn apply_drawn_commit_guard(commit: &SystemCommit) {
+    let was = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
+    let paused = drawn_commit_paused(was, commit.headroom());
+    if paused == was {
         return;
     }
-    if let Some(commit) = SystemCommit::sample()
-        && drawn_commit_headroom_low(commit.headroom())
-    {
-        DRAWN_COMMIT_LOW.store(true, Ordering::Relaxed);
-        if !DRAWN_COMMIT_WARNED.swap(true, Ordering::Relaxed) {
-            tracing::warn!(
-                used_mib = commit.used >> 20,
-                limit_mib = commit.limit >> 20,
-                headroom_mib = commit.headroom() >> 20,
-                floor_mib = DRAWN_LOW_COMMIT_HEADROOM_BYTES >> 20,
-                "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline and quad mask variant retention to avoid OOM"
-            );
-        }
+    DRAWN_COMMIT_LOW.store(paused, Ordering::Relaxed);
+    if paused && !DRAWN_COMMIT_WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            used_mib = commit.used >> 20,
+            limit_mib = commit.limit >> 20,
+            page_file_can_grow_mib = commit.growable() >> 20,
+            headroom_mib = commit.headroom() >> 20,
+            floor_mib = DRAWN_LOW_COMMIT_HEADROOM_BYTES >> 20,
+            resume_mib = DRAWN_RESUME_COMMIT_HEADROOM_BYTES >> 20,
+            "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline and quad mask variant retention to avoid OOM until it is back to 6 GiB"
+        );
+    } else {
+        tracing::info!(
+            used_mib = commit.used >> 20,
+            limit_mib = commit.limit >> 20,
+            headroom_mib = commit.headroom() >> 20,
+            "pipelines: drawn-pipeline and quad mask variant retention {}",
+            if paused {
+                "paused again (Windows commit headroom below 4 GiB)"
+            } else {
+                "resumed (Windows commit headroom back to 6 GiB or more)"
+            }
+        );
     }
 }
 
@@ -626,32 +714,346 @@ fn keep_graphics_pipelines() -> bool {
 struct SystemCommit {
     used: u64,
     limit: u64,
+    /// The commit limit the page files can grow to: the limit and what
+    /// they can still grow ([`page_file_growth`]), read at one moment.
+    /// Windows extends a page file below its maximum on demand, so part of
+    /// it is commit the limit does not show yet (#2446); and as a file
+    /// grows, the limit takes what the growth gives up, so the sum stays
+    /// what it was and an older reading of it holds against a fresh limit.
+    ceiling: u64,
+}
+
+/// One page file: its size now, the most Windows may grow it to, and the
+/// free space on its volume (all bytes).
+#[derive(Clone, Copy, Debug)]
+struct PageFile {
+    size: u64,
+    most: u64,
+    volume_free: u64,
+}
+
+/// How much `files` can still grow: per file, its maximum less its size
+/// now, never more than its volume's free space (a volume shared by two
+/// files is counted once).
+fn growth_of(files: &[(PageFile, char)]) -> u64 {
+    let mut per_volume: Vec<(char, u64, u64)> = Vec::new();
+    for &(f, volume) in files {
+        let grows = f.most.saturating_sub(f.size);
+        match per_volume.iter_mut().find(|v| v.0 == volume) {
+            Some(v) => v.1 = v.1.saturating_add(grows),
+            None => per_volume.push((volume, grows, f.volume_free)),
+        }
+    }
+    per_volume.iter().fold(0u64, |sum, &(_, grows, free)| {
+        sum.saturating_add(grows.min(free))
+    })
+}
+
+/// The drive letter of a page file named as the system names it
+/// (`\??\C:\pagefile.sys`).
+fn page_file_volume(name: &str) -> Option<char> {
+    let path = name.strip_prefix("\\??\\").unwrap_or(name);
+    let mut chars = path.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => {
+            Some(letter.to_ascii_uppercase())
+        }
+        _ => None,
+    }
+}
+
+/// [`SystemCommit::ceiling`], `limit` (read now) and [`page_file_growth`]
+/// added, read at most once every [`COMMIT_SAMPLE_INTERVAL`]: the guard is
+/// refreshed from pipeline workers every [`DRAWN_COMMIT_CHECK_STRIDE`]
+/// pipelines kept, and the page files' query with a free-space query per
+/// volume is not for every one of those. The sum, not the growth, is kept:
+/// a page file that grows after the reading moves commit from the growth
+/// to the limit, and a kept growth added to the fresh limit would count it
+/// twice.
+fn commit_ceiling_cached(limit: u64) -> u64 {
+    static LAST: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
+    cached(&LAST, Instant::now(), COMMIT_SAMPLE_INTERVAL, || {
+        limit.saturating_add(page_file_growth())
+    })
+}
+
+/// The value in `cell` if it was read less than `every` before `now`, else
+/// `read()`, kept with `now`. Readers that find it due at once wait on the
+/// lock and take the one fresh reading.
+fn cached<T: Copy>(
+    cell: &Mutex<Option<(Instant, T)>>,
+    now: Instant,
+    every: Duration,
+    read: impl FnOnce() -> T,
+) -> T {
+    let mut last = cell.lock().unwrap_or_else(|e| e.into_inner());
+    match *last {
+        Some((at, value)) if now.saturating_duration_since(at) < every => value,
+        _ => {
+            let value = read();
+            *last = Some((now, value));
+            value
+        }
+    }
+}
+
+/// How much the system's page files can still grow (`SystemPageFileInformationEx`:
+/// each file's size now and maximum, a system-managed one's included),
+/// capped by its volume's free space. 0 if it cannot be read: the reading
+/// without it, the safe side.
+fn page_file_growth() -> u64 {
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *const u16,
+    }
+    #[repr(C)]
+    struct PageFileInformationEx {
+        next_entry_offset: u32,
+        total_size: u32,
+        total_in_use: u32,
+        peak_usage: u32,
+        page_file_name: UnicodeString,
+        minimum_size: u32,
+        maximum_size: u32,
+    }
+    const SYSTEM_PAGE_FILE_INFORMATION_EX: u32 = 144;
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQuerySystemInformation(
+            class: u32,
+            info: *mut std::ffi::c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            root: *const u16,
+            free_to_caller: *mut u64,
+            total: *mut u64,
+            free: *mut u64,
+        ) -> i32;
+    }
+    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+    // SAFETY: a plain query into a local.
+    let page = unsafe {
+        let mut info: SYSTEM_INFO = std::mem::zeroed();
+        GetSystemInfo(&mut info);
+        u64::from(info.dwPageSize)
+    };
+    /// `STATUS_INFO_LENGTH_MISMATCH`: the buffer is too small for the list.
+    const LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+    // u64s keep the entries (pointers inside) aligned. 4 KiB holds about a
+    // hundred files; a longer list is asked for again in a buffer its size.
+    let mut buffer = vec![0u64; 512];
+    let mut returned = 0u32;
+    let mut status = 0;
+    for _ in 0..3 {
+        // SAFETY: the buffer and its byte length describe writable memory.
+        status = unsafe {
+            NtQuerySystemInformation(
+                SYSTEM_PAGE_FILE_INFORMATION_EX,
+                buffer.as_mut_ptr().cast(),
+                (buffer.len() * 8) as u32,
+                &mut returned,
+            )
+        };
+        if status != LENGTH_MISMATCH {
+            break;
+        }
+        let wanted = (returned as usize).div_ceil(8).max(buffer.len() * 2);
+        buffer = vec![0u64; wanted];
+    }
+    if status < 0 || returned == 0 || page == 0 {
+        tracing::debug!(
+            status = format_args!("{status:#x}"),
+            returned,
+            "pipelines: the page files' sizes are not read; the commit guard counts no growth"
+        );
+        return 0;
+    }
+    let bytes = (returned as usize).min(buffer.len() * 8);
+    let base = buffer.as_ptr().cast::<u8>();
+    let mut files = Vec::new();
+    let entries = entry_offsets(bytes, size_of::<PageFileInformationEx>(), |at| {
+        // SAFETY: inside the buffer: `entry_offsets` asks only where a whole
+        // entry fits; its first field, 8-aligned.
+        unsafe { base.add(at).cast::<u32>().read() }
+    });
+    for at in entries {
+        // SAFETY: an entry the system wrote inside the buffer, 8-aligned.
+        let entry = unsafe { &*base.add(at).cast::<PageFileInformationEx>() };
+        // SAFETY: the name the system points the entry at, `length` bytes.
+        let name = unsafe {
+            String::from_utf16_lossy(std::slice::from_raw_parts(
+                entry.page_file_name.buffer,
+                usize::from(entry.page_file_name.length) / 2,
+            ))
+        };
+        if let Some(volume) = page_file_volume(&name) {
+            let root: Vec<u16> = format!("{volume}:\\").encode_utf16().chain([0]).collect();
+            let mut free = 0u64;
+            // SAFETY: a NUL-terminated root and a local to write.
+            let known = unsafe {
+                GetDiskFreeSpaceExW(
+                    root.as_ptr(),
+                    &mut free,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            } != 0;
+            let file = PageFile {
+                size: u64::from(entry.total_size) * page,
+                most: u64::from(entry.maximum_size) * page,
+                volume_free: if known { free } else { 0 },
+            };
+            files.push((file, volume));
+        } else if !UNNAMED_SAID.swap(true, Ordering::Relaxed) {
+            // The system names page files `\??\X:\...`; one named another
+            // way (a volume device path) has its growth not counted.
+            tracing::debug!(name = %name, "pipelines: a page file named without a drive letter; its growth is not counted");
+        }
+    }
+    growth_of(&files)
+}
+
+static UNNAMED_SAID: AtomicBool = AtomicBool::new(false);
+
+/// Where the entries of a list the system wrote lie: `bytes` long, entries
+/// of `entry` bytes, each giving (`next`, from its place) how far on the
+/// next one begins (0: the last). Only entries that fit whole are given;
+/// an offset that would not move past the entry (a loop or an overlap)
+/// ends the walk.
+fn entry_offsets(bytes: usize, entry: usize, next: impl Fn(usize) -> u32) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at.checked_add(entry).is_some_and(|end| end <= bytes) {
+        out.push(at);
+        let step = next(at) as usize;
+        if step < entry {
+            break;
+        }
+        at += step;
+    }
+    out
 }
 
 impl SystemCommit {
     fn sample() -> Option<Self> {
+        // This tree's shared query, with upstream #2469's ceiling (the room the
+        // page files can grow) beside it (release/v1.3.1 rc.4, taken 2026-12-10).
         let (used, limit) = crate::host::system_commit()?;
-        Some(Self { used, limit })
+        Some(Self { used, limit, ceiling: commit_ceiling_cached(limit) })
     }
 
+    /// What the page files can still grow by, as of [`Self::ceiling`].
+    fn growable(&self) -> u64 {
+        self.ceiling.saturating_sub(self.limit)
+    }
+
+    /// The commit still to be had: up to the limit the page files can grow
+    /// to (Windows grows them as commit nears the limit); never less than
+    /// up to the limit now.
     fn headroom(&self) -> u64 {
-        self.limit.saturating_sub(self.used)
+        self.ceiling.max(self.limit).saturating_sub(self.used)
     }
 
     fn report(&self, threshold: u64, phase: &str) {
         let used_mib = self.used >> 20;
         let limit_mib = self.limit >> 20;
+        let page_file_can_grow_mib = self.growable() >> 20;
         let headroom_mib = self.headroom() >> 20;
         if self.headroom() < threshold {
             tracing::warn!(
-                phase, used_mib, limit_mib, headroom_mib,
+                phase,
+                used_mib,
+                limit_mib,
+                page_file_can_grow_mib,
+                headroom_mib,
                 warning_below_mib = threshold >> 20,
                 "resident graphics pipelines: Windows commit headroom is low. Close other apps, check the Windows page file, or disable pipeline retention and restart."
             );
         } else {
-            tracing::info!(phase, used_mib, limit_mib, headroom_mib, "resident graphics pipelines: Windows system commit");
+            tracing::info!(
+                phase,
+                used_mib,
+                limit_mib,
+                page_file_can_grow_mib,
+                headroom_mib,
+                "resident graphics pipelines: Windows system commit"
+            );
         }
     }
+}
+
+/// `LARP_PIPELINE_COMMIT_WAIT` (default on): [`wait_for_commit_headroom`];
+/// `0` or `off` lets every worker go on whatever the headroom. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) 5120b1b (#129), ported 2026-12-10.
+fn commit_wait_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_PIPELINE_COMMIT_WAIT", "pipeline workers wait for Windows commit headroom")
+}
+
+/// Windows' commit headroom under which the workers past the first two wait
+/// while the bulk of the pipelines is made, and over which they go on.
+const BULK_COMMIT_LOW: u64 = 4 << 30;
+const BULK_COMMIT_RESUME: u64 = 6 << 30;
+/// One look at the headroom in this many worker turns while it is not low.
+const BULK_COMMIT_STRIDE: u64 = 16;
+
+/// Whether `worker` waits for the headroom ([`wait_for_commit_headroom`]):
+/// not the first two, and only once it has fallen under [`BULK_COMMIT_LOW`]
+/// (a worker that waits keeps waiting until [`BULK_COMMIT_RESUME`]).
+fn waits_for_commit(worker: usize, headroom: u64, waiting: bool) -> bool {
+    worker >= 2 && headroom < if waiting { BULK_COMMIT_RESUME } else { BULK_COMMIT_LOW }
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 5120b1b, its issue #129
+/// (2026-12-10): while the bulk of the pipelines is made, each driver compile
+/// takes hundreds of MB of commit, and on a PC of many cores the workers took
+/// Windows' commit to its limit. A worker past the first two waits, a tenth
+/// of a second at a time, while the headroom is under 4 GiB, until it is back
+/// over 6 GiB; the first two go on, so the making never stops. The headroom
+/// is this tree's figure (`crate::host::system_commit`, as the drawn-pipeline
+/// guard of upstream #4499 reads it); vodka reads the same through
+/// `GlobalMemoryStatusEx`. Vodka waits with the next pipeline taken; here the
+/// worker waits before it takes one, so no draw waits on a worker that waits.
+fn wait_for_commit_headroom(worker: usize) {
+    static TURNS: AtomicU64 = AtomicU64::new(0);
+    static LOW: AtomicBool = AtomicBool::new(false);
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if worker < 2 || !commit_wait_on() {
+        return;
+    }
+    let low = LOW.load(Ordering::Relaxed);
+    if !low && !TURNS.fetch_add(1, Ordering::Relaxed).is_multiple_of(BULK_COMMIT_STRIDE) {
+        return;
+    }
+    let Some(mut commit) = SystemCommit::sample() else { return };
+    if !waits_for_commit(worker, commit.headroom(), low) {
+        return;
+    }
+    LOW.store(true, Ordering::Relaxed);
+    if !SAID.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            headroom_mib = commit.headroom() >> 20,
+            limit_mib = commit.limit >> 20,
+            "host pipeline workers: Windows commit headroom is low; the workers past the first two wait while it \
+             stays under {} MB (LARP_PIPELINE_COMMIT_WAIT; said once)",
+            BULK_COMMIT_RESUME >> 20
+        );
+    }
+    while waits_for_commit(worker, commit.headroom(), true) {
+        std::thread::sleep(Duration::from_millis(100));
+        match SystemCommit::sample() {
+            Some(next) => commit = next,
+            None => break,
+        }
+    }
+    LOW.store(false, Ordering::Relaxed);
 }
 
 /// Graphics pipelines kept for draws, including those retained at warmup, compute
@@ -663,6 +1065,64 @@ static RELEASED: AtomicU64 = AtomicU64::new(0);
 
 /// Signalled whenever a worker has made a pipeline.
 static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b199bad, larpcity/larp
+/// #4037: how many threads wait on [`DONE`] (or are about to), so a
+/// worker that made, left out or released a pipeline takes `DONE`'s lock to
+/// wake them only when one does. Many workers finish pipelines at a load
+/// with no thread waiting; each used to take the lock (2026-12-10).
+static DONE_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b199bad: a thread that
+/// waits on [`DONE`] counts itself in [`DONE_WAITERS`] for as long as it
+/// may wait. The count goes up, then a full fence, before the thread looks
+/// at what it waits for; [`notify_done`] puts a full fence between what it
+/// changed and its look at the count. So either the waiter sees the change
+/// or the notifier sees the waiter (2026-12-10; the waiter's fence is ours,
+/// vodka relies on the locked add being one on x86).
+struct DoneWaiter;
+
+impl DoneWaiter {
+    fn enter() -> Self {
+        DONE_WAITERS.fetch_add(1, Ordering::SeqCst);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for DoneWaiter {
+    fn drop(&mut self) {
+        DONE_WAITERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b199bad: whether a
+/// notification on [`DONE`] is skipped when no thread waits
+/// (`LARP_DONE_WAITERS`, on unless `0`/`off`/`false`/`no`, as vodka;
+/// off takes the lock at every notification as before) (2026-12-10).
+fn done_waiters_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_DONE_WAITERS")
+            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+            .unwrap_or(true)
+    })
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b199bad: wakes the
+/// threads waiting on [`DONE`], after what they wait for was changed;
+/// without taking the lock when none waits (2026-12-10).
+fn notify_done() {
+    if done_waiters_on() {
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if DONE_WAITERS.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+    }
+    let (lock, done) = &DONE;
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    done.notify_all();
+}
 
 /// Waiting allowed per title frame, over all threads.
 const WAIT_BUDGET: Duration = Duration::from_millis(500);
@@ -739,6 +1199,16 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         start(p, REQUESTED, false);
+        // The culling chain (depth pyramid, count resets, culls): waited for
+        // in full, past the opt-in frame budget, so its indirect draws never
+        // read another frame's counts; a compile given up on
+        // (`LARP_PIPELINE_WAIT_MOST_S`) goes the usual way below.
+        // `LARP_CULL_FIRST`, from vodka 64253c8 (DropItLikeItsHot's
+        // `cullwatch`), ported 2026-12-10.
+        if p.culls() && !p.gave_up.load(Ordering::Relaxed) {
+            wait_for(p, frame);
+            return p.made.get()?.as_ref();
+        }
         match budgeted_wait(
             p.lasting(),
             p.base.is_some(),
@@ -905,8 +1375,9 @@ static IN_WAIT: AtomicU64 = AtomicU64::new(0);
 /// Title threads' time in [`wait_for`] since the start, in ns.
 static WAIT_NS: AtomicU64 = AtomicU64::new(0);
 
-/// `LARP_PIPELINE_WAIT_MOST_S=<s>` (unset: no bound, as before; Round 5
-/// R5-1.5, 2026-12-07, the twin of Mudskipper's `MUD_PIPELINE_WAIT_MOST_S`):
+/// `LARP_PIPELINE_WAIT_MOST_S=<s>` (Round 5 R5-1.5, 2026-12-07, the twin of
+/// Mudskipper's `MUD_PIPELINE_WAIT_MOST_S`; unset is [`WAIT_MOST_DEFAULT_S`]
+/// since 2026-12-10, no bound before):
 /// a wait for a worker in [`wait_for`] ends after `s` seconds; that draw or
 /// dispatch goes without the pipeline, and later ones wait as without the
 /// watchdog's feed until it is made. A compile the driver hangs in never
@@ -919,9 +1390,18 @@ fn wait_most() -> Option<Duration> {
     *MOST.get_or_init(|| parse_wait_most(std::env::var("LARP_PIPELINE_WAIT_MOST_S").ok().as_deref()))
 }
 
+/// The bound of [`wait_most`] when the switch is not set (ours, 2026-12-10,
+/// the user's "less hitches"; upstream has no bound unless set): a compile
+/// the driver hangs in costs one draw after 15 s instead of a freeze, below
+/// the 20 s of the hang dump.
+const WAIT_MOST_DEFAULT_S: u64 = 15;
+
 /// The bound of [`wait_most`] from the switch's text.
 fn parse_wait_most(said: Option<&str>) -> Option<Duration> {
-    let s: u64 = said?.trim().parse().ok()?;
+    let s: u64 = match said {
+        None => WAIT_MOST_DEFAULT_S,
+        Some(text) => text.trim().parse().ok()?,
+    };
     (s > 0).then(|| Duration::from_secs(s))
 }
 
@@ -1117,6 +1597,9 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         // its maker under the same lock): it runs below normal, this thread
         // does not, so it is raised for as long as it makes it.
         boost_maker(p);
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b199bad: counted as
+        // waiting before `made` is looked at ([`DoneWaiter`]) (2026-12-10).
+        let _waiter = DoneWaiter::enter();
         let (lock, done) = &DONE;
         let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut said = Duration::from_secs(60);
@@ -1519,6 +2002,9 @@ static KEPT_MS: AtomicU64 = AtomicU64::new(0);
 /// ([`boost_on_pop`]).
 fn until_made(p: &Pending, left: Duration) {
     let started = Instant::now();
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b199bad: counted as
+    // waiting before `made` is looked at ([`DoneWaiter`]) (2026-12-10).
+    let _waiter = DoneWaiter::enter();
     let (lock, done) = &DONE;
     loop {
         boost_maker(p);
@@ -1619,7 +2105,8 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
         }
     }
     // The world's load (after the menu's hold, before the render phases):
-    // kept once made (`LARP_KEEP_WORLD_LOAD=1`, opt-in). Otherwise these
+    // kept once made (`LARP_KEEP_WORLD_LOAD`, on by default here since
+    // 2026-12-10, opt-in upstream). Otherwise these
     // are made and let go with nothing asking, and the world's first frames
     // make them again at their draws (139 in the first second of one run, a
     // 1.6 s frame).
@@ -1681,6 +2168,14 @@ fn world_load_admits(p: &Pending) -> bool {
         return true;
     }
     let marked = WORLD_LOAD_MARKED.load(Ordering::Relaxed);
+    // Past the cap nothing more is marked. Return before the commit sample:
+    // the count stays at 256, a multiple of the stride, so every later
+    // creation of the world's load would otherwise call
+    // `GetPerformanceInfo` (upstream's code too, where the switch is off by
+    // default; ours is on since 2026-12-10).
+    if marked >= WORLD_LOAD_MAX {
+        return false;
+    }
     if marked.is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
         refresh_drawn_commit_guard();
     }
@@ -1696,9 +2191,13 @@ fn world_load_may_mark(marked: u64, commit_low: bool) -> bool {
 }
 
 /// Whether `LARP_KEEP_WORLD_LOAD` keeps the pipelines made for the world's
-/// load: opt-in, only when it is `1`.
+/// load: opt-in upstream (#967, only when `1`); ours keeps them unless `0`
+/// since 2026-12-10, at the user's word ("turn on all reccomened switches
+/// ... less hitches"): upstream's run made 139 of them again in the world's
+/// first second, a 1.6 s frame. Still under the commit guard
+/// ([`kept_under_commit_guard`]).
 fn parse_keep_world_load(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v.trim() == "1")
+    value.is_none_or(|v| v.trim() != "0")
 }
 
 fn keep_world_load() -> bool {
@@ -1981,12 +2480,16 @@ pub fn wait_until_all_made() {
     let waiting = WAITING.load(Ordering::Relaxed);
     feeder();
     AT_PHASES.store(true, Ordering::Relaxed);
+    // The driver's compiler at normal while the phases are built, below
+    // after (`LARP_THROTTLE_NV_COMPILER=1`; vodka abd2817/9ac7af7, 2026-12-10).
+    sync_driver_compiler_priority(true);
     // Not for the listed ones made in play (`LARP_PLAY_COMPILE`, S2.3,
     // 2026-12-07): the title waits only for its own and those asked for.
     while WAITING.load(Ordering::Relaxed).saturating_sub(LISTED_LEFT.load(Ordering::Relaxed)) > 0 {
         std::thread::sleep(Duration::from_millis(50));
     }
     AT_PHASES.store(false, Ordering::Relaxed);
+    sync_driver_compiler_priority(false);
     PHASES_DONE.store(true, Ordering::Relaxed);
     tracing::info!(
         listed_left_for_play = LISTED_LEFT.load(Ordering::Relaxed),
@@ -2035,10 +2538,12 @@ fn progress() {
         let mut commit_warning_active = false;
         loop {
             std::thread::sleep(Duration::from_millis(250));
-            if (keep_graphics_pipelines() || keep_drawn_pipelines_enabled())
+            let paused = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
+            if commit_sample_wanted(keep_graphics_pipelines(), keep_drawn_pipelines_enabled(), paused)
                 && last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL
             {
                 last_commit_sample = Instant::now();
+                let _one = GUARD_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(commit) = SystemCommit::sample() {
                     if keep_graphics_pipelines() {
                         let low = commit.headroom() < LOW_COMMIT_HEADROOM_BYTES;
@@ -2047,8 +2552,12 @@ fn progress() {
                         }
                         commit_warning_active = low;
                     }
-                    if keep_drawn_pipelines_enabled() && drawn_commit_headroom_low(commit.headroom()) {
-                        refresh_drawn_commit_guard();
+                    // Every sample, not only a low one: a pause ends once
+                    // the headroom is back (#2446). A paused guard is
+                    // looked at whatever the settings: a quad mask variant's
+                    // worker pauses it with drawn-pipeline retention off.
+                    if keep_drawn_pipelines_enabled() || DRAWN_COMMIT_LOW.load(Ordering::Relaxed) {
+                        apply_drawn_commit_guard(&commit);
                     }
                 }
             }
@@ -2064,6 +2573,9 @@ fn progress() {
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
                     note_hold_ended();
                     HOLD.store(false, Ordering::Relaxed);
+                    // The driver's compiler below normal from now on
+                    // (`LARP_THROTTLE_NV_COMPILER=1`; vodka abd2817, 2026-12-10).
+                    sync_driver_compiler_priority(false);
                     let (shader_cache_hits, shader_cache_misses) = crate::shader_cache::counts();
                     // The `_s` times are thread-seconds summed over every
                     // thread since the start, as in the "host pipelines: all
@@ -2477,14 +2989,19 @@ fn next(worker: usize) -> Arc<Pending> {
 /// Fewer on a PC with less memory ([`default_workers_for`]), and more
 /// while the title is held at its menu ([`hold_workers_for`]): the second
 /// count, of which those past the first leave when the hold ends.
-/// `LARP_PRELOAD_THREADS` (or `LARP_PRELOAD_CPU`) sets one count for both:
-/// `low`, `medium`, `high`, `max` or a number.
+/// `LARP_PRELOAD_THREADS` (or `LARP_PRELOAD_CPU`, or vodka's
+/// `LARP_PIPELINE_WORKERS`) sets one count for both: `low`, `medium`,
+/// `high`, `max` or a number.
 fn worker_count() -> (usize, usize) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let ram_gib = total_ram_gib();
     let default = default_workers_for(logical, ram_gib);
+    // (`LARP_PIPELINE_WORKERS`, a number, as vodka (skuza-oss/vodka,
+    // GPL-3.0-or-later) 5120b1b names it: read last, after this tree's two
+    // names, 2026-12-10.)
     let env_val = std::env::var("LARP_PRELOAD_THREADS")
         .or_else(|_| std::env::var("LARP_PRELOAD_CPU"))
+        .or_else(|_| std::env::var("LARP_PIPELINE_WORKERS"))
         .ok();
     // Named modes capped by the PC's memory, a number as asked (larp's
     // test branch memory-capped-preload-presets, taken 2026-12-08 for the
@@ -2620,6 +3137,237 @@ fn lowest() -> bool {
     })
 }
 
+// The driver's own shader compiler threads below normal once the title plays
+// (`LARP_THROTTLE_NV_COMPILER=1`, off by default). From vodka (skuza-oss/vodka,
+// GPL-3.0-or-later): abd2817 found D3D12's "D3D Background Thread"s and
+// NVIDIA's compiler pool (threads started in `nvgpucomp64.dll`, or three or
+// more from one start address in `nvwgf2umx.dll`) taking processor time from
+// the title's threads for minutes after the pipelines were made, and set
+// them below normal in play; 2d1dc51 kept that; 9ac7af7 made it opt-in after
+// a 3.9 s stall: a thread of the title waiting in pipeline creation stood
+// behind a compiler thread held below normal. Off by default here as there;
+// on an NVIDIA card only (the modules are NVIDIA's). Ported 2026-12-10.
+
+/// Whether a `LARP_THROTTLE_NV_COMPILER` value turns it on: `1` or `on`
+/// (vodka 9ac7af7, 2026-12-10).
+fn throttle_nv_compiler_for(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("on"))
+}
+
+/// `LARP_NV_COMPILER_PRIO`: the priority in play, -15 to 0 (unset or not a
+/// number: below normal, -1; vodka 2d1dc51, 2026-12-10).
+fn nv_compiler_priority_for(value: Option<&str>) -> i32 {
+    value.and_then(|v| v.trim().parse::<i32>().ok()).map_or(-1, |p| p.clamp(-15, 0))
+}
+
+/// Whether the title builds pipelines in bulk now (held at its menu, or
+/// building its render phases): the driver's compiler at normal then.
+fn bulk_building() -> bool {
+    holding_input() || AT_PHASES.load(Ordering::Relaxed)
+}
+
+/// Sets the driver's compiler threads to normal (`bulk`) or to the priority
+/// in play (`LARP_NV_COMPILER_PRIO`), with `LARP_THROTTLE_NV_COMPILER=1` on
+/// an NVIDIA card; looks again at most every 5 s while nothing changes.
+/// From vodka abd2817/2d1dc51/9ac7af7, ported 2026-12-10.
+fn sync_driver_compiler_priority(bulk: bool) {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
+    use windows_sys::Win32::System::ProcessStatus::{K32GetModuleInformation, MODULEINFO};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, GetThreadDescription, OpenThread, SetThreadPriority,
+        THREAD_PRIORITY_NORMAL, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_LIMITED_INFORMATION,
+    };
+
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn NtQueryInformationThread(
+            thread: *mut std::ffi::c_void,
+            class: u32,
+            info: *mut std::ffi::c_void,
+            len: u32,
+            returned: *mut u32,
+        ) -> i32;
+    }
+
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = throttle_nv_compiler_for(std::env::var("LARP_THROTTLE_NV_COMPILER").ok().as_deref());
+        if on {
+            tracing::info!("pipelines: the driver's compiler threads below normal in play (LARP_THROTTLE_NV_COMPILER)");
+        }
+        on
+    });
+    if !on {
+        return;
+    }
+    // At most once every 5 s while the state is the same (vodka's).
+    static LAST_STATE: AtomicU8 = AtomicU8::new(u8::MAX);
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    static LAST_CHANGED: AtomicUsize = AtomicUsize::new(0);
+    static START: OnceLock<Instant> = OnceLock::new();
+    let now_ms = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    let state = u8::from(bulk);
+    let before = LAST_STATE.load(Ordering::Relaxed);
+    if before == state && now_ms.saturating_sub(LAST_MS.load(Ordering::Relaxed)) < 5_000 {
+        return;
+    }
+    LAST_MS.store(now_ms, Ordering::Relaxed);
+    LAST_STATE.store(state, Ordering::Relaxed);
+    // NVIDIA's modules only (the parity rule: nothing changes on another card).
+    if !crate::host::host().is_some_and(|h| h.is_discrete_nvidia()) {
+        return;
+    }
+    let module_range = |name: &std::ffi::CStr| -> Option<(usize, usize)> {
+        // SAFETY: a module of this process, looked up by name; a sized record.
+        unsafe {
+            let module = GetModuleHandleA(name.as_ptr().cast());
+            if module.is_null() {
+                return None;
+            }
+            let mut info: MODULEINFO = std::mem::zeroed();
+            if K32GetModuleInformation(GetCurrentProcess(), module, &mut info, size_of::<MODULEINFO>() as u32) == 0 {
+                return None;
+            }
+            let base = info.lpBaseOfDll as usize;
+            Some((base, base.saturating_add(info.SizeOfImage as usize)))
+        }
+    };
+    let compiler = module_range(c"nvgpucomp64.dll");
+    let driver = module_range(c"nvwgf2umx.dll");
+    // This process's threads.
+    // SAFETY: a snapshot of threads, closed below; a sized record.
+    let ids: Vec<u32> = unsafe {
+        let me = GetCurrentProcessId();
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+            return;
+        }
+        let mut ids = Vec::with_capacity(128);
+        let mut entry: THREADENTRY32 = std::mem::zeroed();
+        entry.dwSize = size_of::<THREADENTRY32>() as u32;
+        let mut more = Thread32First(snapshot, &mut entry) != 0;
+        while more {
+            if entry.th32OwnerProcessID == me && entry.th32ThreadID != 0 {
+                ids.push(entry.th32ThreadID);
+            }
+            entry.dwSize = size_of::<THREADENTRY32>() as u32;
+            more = Thread32Next(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        ids
+    };
+    // D3D12's background compiler threads, by the name D3D12 gives them.
+    const BACKGROUND: &str = "D3D Background Thread";
+    /// `ThreadQuerySetWin32StartAddress`.
+    const START_ADDRESS: u32 = 9;
+    let mut targets: Vec<u32> = Vec::new();
+    let mut background = 0usize;
+    let mut by_start: HashMap<usize, Vec<u32>> = HashMap::new();
+    for id in ids {
+        // SAFETY: a handle opened and closed here; the description is the
+        // system's string, freed with `LocalFree`; a sized out value.
+        unsafe {
+            let handle = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id);
+            if handle.is_null() {
+                continue;
+            }
+            let mut text: *mut u16 = std::ptr::null_mut();
+            let mut named = false;
+            if GetThreadDescription(handle, &mut text) >= 0 && !text.is_null() {
+                let mut n = 0;
+                while n < BACKGROUND.len() && *text.add(n) != 0 {
+                    n += 1;
+                }
+                named = n == BACKGROUND.len()
+                    && std::slice::from_raw_parts(text, n).iter().copied().eq(BACKGROUND.encode_utf16());
+                LocalFree(text.cast());
+            }
+            if named {
+                CloseHandle(handle);
+                targets.push(id);
+                background += 1;
+                continue;
+            }
+            let mut start = 0usize;
+            let status = NtQueryInformationThread(
+                handle,
+                START_ADDRESS,
+                (&raw mut start).cast(),
+                size_of::<usize>() as u32,
+                std::ptr::null_mut(),
+            );
+            CloseHandle(handle);
+            if status < 0 || start == 0 {
+                continue;
+            }
+            if compiler.is_some_and(|(lo, hi)| (lo..hi).contains(&start)) {
+                targets.push(id);
+            } else if driver.is_some_and(|(lo, hi)| (lo..hi).contains(&start)) {
+                by_start.entry(start).or_default().push(id);
+            }
+        }
+    }
+    // A pool: three or more threads from one start address in the driver.
+    targets.extend(by_start.into_values().filter(|group| group.len() >= 3).flatten());
+    if targets.is_empty() {
+        return;
+    }
+    static IN_PLAY: OnceLock<i32> = OnceLock::new();
+    let in_play = *IN_PLAY.get_or_init(|| nv_compiler_priority_for(std::env::var("LARP_NV_COMPILER_PRIO").ok().as_deref()));
+    let priority = if bulk { THREAD_PRIORITY_NORMAL } else { in_play };
+    let mut changed = 0usize;
+    for id in targets {
+        // SAFETY: a handle opened and closed here, with the right to set the priority.
+        unsafe {
+            let handle = OpenThread(THREAD_SET_LIMITED_INFORMATION, 0, id);
+            if !handle.is_null() {
+                if SetThreadPriority(handle, priority) != 0 {
+                    changed += 1;
+                }
+                CloseHandle(handle);
+            }
+        }
+    }
+    if changed > 0 && (before != state || LAST_CHANGED.swap(changed, Ordering::Relaxed) != changed) {
+        tracing::info!(
+            threads = changed,
+            d3d_background = background,
+            bulk,
+            priority,
+            "pipelines: the driver's compiler threads' priority set (LARP_THROTTLE_NV_COMPILER)"
+        );
+    }
+}
+
+/// `LARP_THROTTLE_NV_COMPILER` and `LARP_NV_COMPILER_PRIO` (vodka's values;
+/// 2026-12-10).
+#[cfg(test)]
+mod nv_compiler_tests {
+    use super::{nv_compiler_priority_for, throttle_nv_compiler_for};
+
+    #[test]
+    fn off_unless_1_or_on() {
+        assert!(!throttle_nv_compiler_for(None));
+        assert!(!throttle_nv_compiler_for(Some("0")));
+        assert!(!throttle_nv_compiler_for(Some("")));
+        assert!(throttle_nv_compiler_for(Some(" 1 ")));
+        assert!(throttle_nv_compiler_for(Some("ON")));
+    }
+
+    #[test]
+    fn below_normal_in_play_unless_set() {
+        assert_eq!(nv_compiler_priority_for(None), -1);
+        assert_eq!(nv_compiler_priority_for(Some("x")), -1);
+        assert_eq!(nv_compiler_priority_for(Some("-2")), -2);
+        assert_eq!(nv_compiler_priority_for(Some("3")), 0);
+        assert_eq!(nv_compiler_priority_for(Some("-99")), -15);
+    }
+}
+
 /// Starts the workers ([`worker_count`]) on first use.
 fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
@@ -2678,6 +3426,14 @@ fn spawn_worker(i: usize, steady: usize) -> std::io::Result<()> {
                     WORKERS.fetch_sub(1, Ordering::Relaxed);
                     return;
                 }
+                // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 5120b1b (#129): while
+                // the bulk of the pipelines is made (the menu's hold, the render phases'
+                // wait), workers past the first two wait here, with no pipeline in hand,
+                // while Windows' commit headroom is low (`LARP_PIPELINE_COMMIT_WAIT`,
+                // [`wait_for_commit_headroom`]) (2026-12-10).
+                if holding_input() || AT_PHASES.load(Ordering::Relaxed) {
+                    wait_for_commit_headroom(i);
+                }
                 let asked = Instant::now();
                 let p = next(i);
                 // A draw asked for it before this worker took it: raised
@@ -2692,6 +3448,12 @@ fn spawn_worker(i: usize, steady: usize) -> std::io::Result<()> {
                 raised = set_own_priority(lock, mark, raised, want, |normal| {
                     set_own_thread_priority(normal);
                 });
+                // In play, the driver's compiler threads it made below normal
+                // too (`LARP_THROTTLE_NV_COMPILER=1`, looked at every 5 s at
+                // most; vodka abd2817, 2026-12-10).
+                if !bulk_building() {
+                    sync_driver_compiler_priority(false);
+                }
                 let began = Instant::now();
                 BUSY.fetch_add(1, Ordering::Relaxed);
                 making(i, Some((began, p.clone())));
@@ -2735,9 +3497,9 @@ fn lost(slot: usize, rip: u64, address: u64) {
     let _ = super::guard::note(&p.key.to_string(), &format!("crashed the compiler: {:?}", p.shaders));
     let _ = p.made.set(None);
     {
-        let (lock, done) = &DONE;
-        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        done.notify_all();
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b199bad (#4037): no
+        // lock taken when no thread waits (2026-12-10).
+        notify_done();
     }
     // (The pace of `LARP_PLAY_COMPILE` is given its place back, S2.3,
     // 2026-12-07.)
@@ -3250,6 +4012,24 @@ fn flushed(queued: u64, waited: Duration, limit: Duration) -> bool {
 mod tests {
     use super::*;
 
+    /// `LARP_PIPELINE_COMMIT_WAIT` (from vodka (skuza-oss/vodka,
+    /// GPL-3.0-or-later) 5120b1b, #129; 2026-12-10): the first two workers
+    /// never wait; the others start under 4 GiB of headroom and go on over 6.
+    #[test]
+    fn workers_past_two_wait_for_commit_headroom_with_a_gap() {
+        const GIB: u64 = 1 << 30;
+        for worker in [0, 1] {
+            assert!(!waits_for_commit(worker, 0, false));
+            assert!(!waits_for_commit(worker, 0, true));
+        }
+        assert!(waits_for_commit(2, 3 * GIB, false));
+        assert!(!waits_for_commit(2, 4 * GIB, false));
+        assert!(!waits_for_commit(5, 5 * GIB, false));
+        // Once waiting, until the headroom is back over 6 GiB.
+        assert!(waits_for_commit(5, 5 * GIB, true));
+        assert!(!waits_for_commit(5, 6 * GIB, true));
+    }
+
     /// `LARP_WARM_SKIP_RT` (S2.5, 2026-12-07): a program is told as tracing
     /// rays by its container's SFI0 ray tracing tier 1.1 bit alone.
     #[test]
@@ -3272,6 +4052,41 @@ mod tests {
         assert!(traces_rays(&container(0x10_0000 | 0x400_0000)));
         assert!(!traces_rays(&container(0x400_0000)));
         assert!(!traces_rays(b"not a container"));
+    }
+
+    #[test]
+    fn a_paused_guard_is_sampled_with_every_retention_setting_off() {
+        assert!(commit_sample_wanted(false, false, true));
+        assert!(!commit_sample_wanted(false, false, false));
+        assert!(commit_sample_wanted(true, false, false));
+        assert!(commit_sample_wanted(false, true, false));
+    }
+
+    #[test]
+    fn the_page_file_query_runs_once_per_interval_however_often_it_is_asked() {
+        let cell = Mutex::new(None);
+        let reads = std::cell::Cell::new(0u32);
+        let read = || {
+            reads.set(reads.get() + 1);
+            u64::from(reads.get()) << 30
+        };
+        let start = Instant::now();
+        let every = Duration::from_secs(30);
+        // 1,000 stride checks inside one interval: one query.
+        for k in 0..1000u64 {
+            assert_eq!(
+                cached(&cell, start + Duration::from_millis(k * 20), every, read),
+                1 << 30
+            );
+        }
+        assert_eq!(reads.get(), 1);
+        // Due again at the interval: read once more, then kept.
+        assert_eq!(cached(&cell, start + every, every, read), 2 << 30);
+        assert_eq!(
+            cached(&cell, start + every + Duration::from_secs(1), every, read),
+            2 << 30
+        );
+        assert_eq!(reads.get(), 2);
     }
 
     #[test]
@@ -3308,22 +4123,157 @@ mod tests {
     }
 
     #[test]
-    fn keep_world_load_is_off_unless_one() {
-        assert!(!parse_keep_world_load(None));
+    fn keep_world_load_is_on_unless_zero() {
+        // Ours since 2026-12-10: on unless `0` (upstream: off unless `1`).
+        assert!(parse_keep_world_load(None));
         assert!(parse_keep_world_load(Some("1")));
         assert!(parse_keep_world_load(Some(" 1 ")));
-        assert!(!parse_keep_world_load(Some("")));
-        assert!(!parse_keep_world_load(Some("junk")));
+        assert!(parse_keep_world_load(Some("")));
+        assert!(parse_keep_world_load(Some("junk")));
         assert!(!parse_keep_world_load(Some("0")));
         assert!(!parse_keep_world_load(Some(" 0 ")));
     }
 
     #[test]
     fn commit_headroom_saturates_at_zero() {
-        let commit = SystemCommit { used: 60 << 30, limit: 64 << 30 };
+        let commit = SystemCommit {
+            used: 60 << 30,
+            limit: 64 << 30,
+            ceiling: 64 << 30,
+        };
         assert_eq!(commit.headroom(), 4 << 30);
         let over_limit = SystemCommit { used: 65 << 30, ..commit };
         assert_eq!(over_limit.headroom(), 0);
+    }
+
+    #[test]
+    fn headroom_counts_what_the_page_file_can_still_grow() {
+        const GIB: u64 = 1 << 30;
+        // #2446: 32 GB RAM, page file 8 GB now of 24 GB at most, 37.4 of 40.1 GB committed.
+        let pf = PageFile {
+            size: 8 * GIB,
+            most: 24 * GIB,
+            volume_free: 500 * GIB,
+        };
+        let growable = growth_of(&[(pf, 'C')]);
+        assert_eq!(growable, 16 * GIB);
+        let commit = SystemCommit {
+            used: 37_387 << 20,
+            limit: 40_084 << 20,
+            ceiling: (40_084 << 20) + growable,
+        };
+        assert!(commit.headroom() > 18 * GIB);
+        assert!(!drawn_commit_headroom_low(commit.headroom()));
+        assert_eq!(commit.growable(), 16 * GIB);
+
+        // A fixed page file (maximum = size) adds nothing; a full volume caps the growth.
+        assert_eq!(
+            growth_of(&[(
+                PageFile {
+                    most: 8 * GIB,
+                    ..pf
+                },
+                'C'
+            )]),
+            0
+        );
+        assert_eq!(
+            growth_of(&[(
+                PageFile {
+                    volume_free: 3 * GIB,
+                    ..pf
+                },
+                'C'
+            )]),
+            3 * GIB
+        );
+        // Two files on one volume share its free space; another volume adds its own.
+        let d = PageFile {
+            size: GIB,
+            most: 5 * GIB,
+            volume_free: 2 * GIB,
+        };
+        assert_eq!(
+            growth_of(&[
+                (
+                    PageFile {
+                        volume_free: 10 * GIB,
+                        ..pf
+                    },
+                    'C'
+                ),
+                (d, 'C')
+            ]),
+            10 * GIB
+        );
+        assert_eq!(growth_of(&[(pf, 'C'), (d, 'D')]), 18 * GIB);
+        // Nothing read: nothing added.
+        assert_eq!(growth_of(&[]), 0);
+    }
+
+    #[test]
+    fn page_file_names_give_their_drive() {
+        assert_eq!(page_file_volume("\\??\\C:\\pagefile.sys"), Some('C'));
+        assert_eq!(page_file_volume("d:\\pagefile.sys"), Some('D'));
+        assert_eq!(
+            page_file_volume("\\Device\\HarddiskVolume3\\pagefile.sys"),
+            None
+        );
+        assert_eq!(page_file_volume(""), None);
+    }
+
+    #[test]
+    fn a_page_file_grown_after_the_reading_is_not_counted_twice() {
+        const GIB: u64 = 1 << 30;
+        // Read: limit 40 GiB, the page file can grow 16 GiB more.
+        let ceiling = 40 * GIB + 16 * GIB;
+        // Windows then grows the file by 4 GiB: a fresh limit of 44 GiB,
+        // 50 GiB in use. The kept ceiling still holds: 6 GiB left, not 10.
+        let grown = SystemCommit {
+            used: 50 * GIB,
+            limit: 44 * GIB,
+            ceiling,
+        };
+        assert_eq!(grown.headroom(), 6 * GIB);
+        assert_eq!(grown.growable(), 12 * GIB);
+        // A limit past the kept ceiling (a page file made larger since)
+        // counts as it is.
+        let raised = SystemCommit {
+            used: 50 * GIB,
+            limit: 60 * GIB,
+            ceiling,
+        };
+        assert_eq!(raised.headroom(), 10 * GIB);
+        assert_eq!(raised.growable(), 0);
+    }
+
+    #[test]
+    fn the_page_file_list_is_walked_only_over_whole_entries() {
+        // Entries of 48 bytes; `next` gives each entry's offset to the next.
+        let chain = |nexts: &'static [(usize, u32)]| {
+            move |at: usize| nexts.iter().find(|n| n.0 == at).map_or(0, |n| n.1)
+        };
+        // Nothing written.
+        assert_eq!(entry_offsets(0, 48, chain(&[])), Vec::<usize>::new());
+        // Less than one entry.
+        assert_eq!(entry_offsets(40, 48, chain(&[])), Vec::<usize>::new());
+        // One entry, the last.
+        assert_eq!(entry_offsets(48, 48, chain(&[(0, 0)])), vec![0]);
+        // Three chained.
+        assert_eq!(entry_offsets(160, 48, chain(&[(0, 56), (56, 56), (112, 0)])), vec![0, 56, 112]);
+        // The second entry is cut off by the end of what was written.
+        assert_eq!(entry_offsets(80, 48, chain(&[(0, 56)])), vec![0]);
+        // An offset that does not move past its entry (a loop, an overlap).
+        assert_eq!(entry_offsets(200, 48, chain(&[(0, 8)])), vec![0]);
+        // An offset far past the end.
+        assert_eq!(entry_offsets(100, 48, chain(&[(0, u32::MAX)])), vec![0]);
+    }
+
+    #[test]
+    fn the_page_file_query_reads_on_this_machine() {
+        // Whatever the setup, the query answers without fault; a system with
+        // a page file below its maximum reports some growth.
+        let _ = page_file_growth();
     }
 
     #[test]
@@ -3380,10 +4330,11 @@ mod tests {
     }
 
     // 2026-12-07 (Round 5, R5-1.5): the twin of Mudskipper's
-    // `a_wait_without_a_budget_is_bounded_only_when_asked`.
+    // `a_wait_without_a_budget_is_bounded_unless_asked_not_to_be`.
     #[test]
-    fn a_wait_for_a_worker_is_bounded_only_when_asked() {
-        assert_eq!(parse_wait_most(None), None, "unbounded without the switch, as before");
+    fn a_wait_for_a_worker_is_bounded_unless_asked_not_to_be() {
+        // Unset: 15 s since 2026-12-10.
+        assert_eq!(parse_wait_most(None), Some(Duration::from_secs(WAIT_MOST_DEFAULT_S)), "15 s without the switch");
         assert_eq!(parse_wait_most(Some("15")), Some(Duration::from_secs(15)));
         assert_eq!(parse_wait_most(Some(" 8 ")), Some(Duration::from_secs(8)));
         assert_eq!(parse_wait_most(Some("0")), None);
@@ -3586,6 +4537,28 @@ mod tests {
     }
 
     #[test]
+    fn guarded_pipeline_completions_sample_even_with_interleaved_demand_and_honor_a_pause() {
+        let builds = AtomicU64::new(0);
+        let low = AtomicBool::new(false);
+        // Guarded builds take the odd slots, ordinary draws all even slots.
+        // The last guarded completion samples low headroom before retaining its PSO.
+        for i in 1..=DRAWN_COMMIT_CHECK_STRIDE {
+            let keep = retain_built_graphics(true, &builds, &low, || low.store(true, Ordering::Relaxed));
+            assert_eq!(keep, i < DRAWN_COMMIT_CHECK_STRIDE);
+            assert!(!retain_built_graphics(false, &builds, &low, || panic!("ordinary draw sampled")));
+        }
+        assert_eq!(builds.load(Ordering::Relaxed), DRAWN_COMMIT_CHECK_STRIDE);
+
+        // A second speculative build already in flight sees the pause at completion.
+        let keep = retain_built_graphics(true, &builds, &low, || panic!("already paused"));
+        let unasked = pending("pixel", "background");
+        assert!(unasked.release_if_unasked(keep));
+        let demanded = pending("pixel", "a draw asked during the build");
+        demanded.asked.store(1, Ordering::Relaxed);
+        assert!(!demanded.release_if_unasked(keep));
+    }
+
+    #[test]
     fn drawn_pipeline_residency_defaults_on_with_opt_out_and_commit_guard() {
         assert!(parse_keep_drawn_pipelines(None));
         assert!(parse_keep_drawn_pipelines(Some("")));
@@ -3599,6 +4572,30 @@ mod tests {
         assert!(drawn_commit_headroom_low(DRAWN_LOW_COMMIT_HEADROOM_BYTES - 1));
         assert!(!drawn_commit_headroom_low(DRAWN_LOW_COMMIT_HEADROOM_BYTES));
         assert!(!drawn_commit_headroom_low(16 << 30));
+    }
+
+    #[test]
+    fn the_commit_pause_ends_once_headroom_is_back_above_the_band() {
+        const GIB: u64 = 1 << 30;
+        // Running: pauses below 4 GiB only.
+        assert!(!drawn_commit_paused(false, 5 * GIB));
+        assert!(!drawn_commit_paused(false, 4 * GIB));
+        assert!(drawn_commit_paused(false, 4 * GIB - 1));
+        // Paused: stays paused inside the band, resumes from 6 GiB.
+        assert!(drawn_commit_paused(true, 2 * GIB));
+        assert!(drawn_commit_paused(true, 5 * GIB));
+        assert!(drawn_commit_paused(true, 6 * GIB - 1));
+        assert!(!drawn_commit_paused(true, 6 * GIB));
+        assert!(!drawn_commit_paused(true, 16 * GIB));
+
+        // #2446's run: one sample at 2.6 GiB, then the page file grows.
+        let mut paused = false;
+        let mut seen = Vec::new();
+        for headroom_mib in [9000u64, 2696, 3500, 5000, 7000, 7500, 4500, 3000] {
+            paused = drawn_commit_paused(paused, headroom_mib << 20);
+            seen.push(paused);
+        }
+        assert_eq!(seen, [false, true, true, true, false, false, false, true]);
     }
 
     #[test]

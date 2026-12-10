@@ -404,7 +404,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "mudskipper"
-version = "1.1.1"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "mudskipper-amd"
-version = "1.1.1"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "mudskipper-core"
-version = "1.1.1"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -455,11 +455,11 @@ dependencies = [
 
 [[package]]
 name = "mudskipper-formats"
-version = "1.1.1"
+version = "1.3.0"
 
 [[package]]
 name = "mudskipper-game"
-version = "1.1.1"
+version = "1.3.0"
 dependencies = [
  "memchr",
  "thiserror",
@@ -470,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "mudskipper-gpu"
-version = "1.1.1"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "mudskipper-hle"
-version = "1.1.1"
+version = "1.3.0"
 dependencies = [
  "blake3",
  "mudskipper-amd",
@@ -509,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "mudskipper-loader"
-version = "1.1.1"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -525,11 +525,11 @@ dependencies = [
 
 [[package]]
 name = "mudskipper-menu"
-version = "1.1.1"
+version = "1.3.0"
 
 [[package]]
 name = "mudskipper-pe"
-version = "1.1.1"
+version = "1.3.0"
 dependencies = [
  "object",
  "thiserror",
@@ -537,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "mudskipper-pipeline"
-version = "1.1.1"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "mudskipper-shader"
-version = "1.1.1"
+version = "1.3.0"
 dependencies = [
  "blake3",
  "thiserror",
@@ -1183,7 +1183,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "xtask"
-version = "1.1.1"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "clap",

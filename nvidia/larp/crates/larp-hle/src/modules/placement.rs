@@ -397,9 +397,72 @@ fn current_thread() -> *mut c_void {
 }
 
 /// Binds the calling thread, one that runs title code, where the title's
-/// threads run (the module's text). Called first by such a thread.
+/// threads run (the module's text), and sets the console's floating-point
+/// mode ([`console_float_mode`]). Called first by such a thread.
 pub fn title_thread() {
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY v3.0.0:
+    // denormals flushed on the threads that run title code (2026-12-10).
+    console_float_mode();
     bind(current_thread(), Side::Title);
+}
+
+/// MXCSR's flush-to-zero (results) and denormals-are-zero (inputs) bits.
+#[cfg(target_arch = "x86_64")]
+const FTZ_DAZ: u32 = 0x8000 | 0x0040;
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY v3.0.0
+/// (2026-12-10): whether title threads and the audio threads get
+/// [`FTZ_DAZ`] (`LARP_DENORMALS`, on unless `keep`). Arithmetic on denormal
+/// floats (the quiet tails of reverbs, filters and fades in the title's
+/// mixer) is many times slower on x86, and a mixer block full of them
+/// misses its deadline, which is heard as crackle. Read once.
+fn flush_denormals() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let keep = std::env::var("LARP_DENORMALS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("keep"));
+        tracing::info!(
+            flush = !keep,
+            "title and audio threads: denormal floats flushed to zero (LARP_DENORMALS=keep turns it off)"
+        );
+        !keep
+    })
+}
+
+/// Sets FTZ and DAZ in the calling thread's MXCSR, unless
+/// `LARP_DENORMALS=keep` (vodka b766927, GIMZZY v3.0.0, 2026-12-10).
+pub(crate) fn console_float_mode() {
+    if !flush_denormals() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut csr = 0u32;
+        // SAFETY: reads and writes this thread's SSE control word; only the
+        // two denormal bits change.
+        unsafe {
+            std::arch::asm!("stmxcsr [{}]", in(reg) &raw mut csr, options(nostack));
+            csr |= FTZ_DAZ;
+            std::arch::asm!("ldmxcsr [{}]", in(reg) &raw const csr, options(nostack));
+        }
+    }
+}
+
+/// A title thread's start routine and its parameter, for [`title_start`]
+/// (vodka b766927, GIMZZY v3.0.0, 2026-12-10).
+struct Start {
+    start: extern "system" fn(*mut c_void) -> u32,
+    parameter: *mut c_void,
+}
+
+/// Where a title image's new thread starts: the console's floating-point
+/// mode first, then the title's own start routine (vodka b766927, GIMZZY
+/// v3.0.0, 2026-12-10).
+extern "system" fn title_start(start: *mut c_void) -> u32 {
+    // SAFETY: made by `CreateThread` below with `Box::into_raw`, for this
+    // thread alone.
+    let Start { start, parameter } = *unsafe { Box::from_raw(start.cast::<Start>()) };
+    console_float_mode();
+    start(parameter)
 }
 
 /// [`title_thread`] for a thread of the layer's that does a frame's work
@@ -430,9 +493,27 @@ fn report() {
 /// `CREATE_SUSPENDED`.
 const CREATE_SUSPENDED: u32 = 4;
 
+fn resume_created_thread(
+    thread: *mut c_void,
+    flags: u32,
+    resume: impl FnOnce(*mut c_void) -> u32,
+    close: impl FnOnce(*mut c_void),
+) -> bool {
+    if flags & CREATE_SUSPENDED != 0 {
+        return true;
+    }
+    if resume(thread) == u32::MAX {
+        close(thread);
+        false
+    } else {
+        true
+    }
+}
+
 /// A title image's new thread, bound where the title's threads run (the
 /// module's text) before it runs: created suspended, bound, then let go
-/// unless the title asked for it suspended.
+/// unless the title asked for it suspended. It starts in the console's
+/// floating-point mode ([`title_start`], `LARP_DENORMALS`).
 pub extern "system" fn CreateThread(
     attributes: *const c_void,
     stack: usize,
@@ -442,18 +523,120 @@ pub extern "system" fn CreateThread(
     id: *mut u32,
 ) -> *mut c_void {
     let create = host!("kernel32.dll", "CreateThread": extern "system" fn(*const c_void, usize, *const c_void, *mut c_void, u32, *mut u32) -> *mut c_void);
-    if bound_to().is_none() {
-        return create(attributes, stack, start, parameter, flags, id);
-    }
-    let thread = create(attributes, stack, start, parameter, flags | CREATE_SUSPENDED, id);
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY v3.0.0
+    // (2026-12-10): the thread starts at `title_start`, which flushes
+    // denormals (the title's mixer runs on such a thread) and then calls the
+    // title's routine; whether or not it is bound.
+    let (start, parameter, wrapped) = if !start.is_null() && flush_denormals() {
+        // SAFETY: the title passes a thread start routine with this signature.
+        let routine = unsafe { std::mem::transmute::<*const c_void, extern "system" fn(*mut c_void) -> u32>(start) };
+        let wrapped = Box::into_raw(Box::new(Start { start: routine, parameter }));
+        (title_start as *const c_void, wrapped.cast::<c_void>(), Some(wrapped))
+    } else {
+        (start, parameter, None)
+    };
+    let bind_first = bound_to().is_some();
+    let thread = create(attributes, stack, start, parameter, if bind_first { flags | CREATE_SUSPENDED } else { flags }, id);
     if thread.is_null() {
+        if let Some(wrapped) = wrapped {
+            // SAFETY: no thread was made to take it.
+            drop(unsafe { Box::from_raw(wrapped) });
+        }
         return thread;
     }
-    bind(thread, Side::Title);
-    if flags & CREATE_SUSPENDED == 0 {
-        host!("kernel32.dll", "ResumeThread": extern "system" fn(*mut c_void) -> u32)(thread);
+    // Merged 2026-12-10: the vodka audio port creates the thread suspended
+    // and binds it only when placement is on (`bind_first`), and upstream
+    // larp (rc.4 line) closes a suspended title thread it could not resume
+    // instead of leaving it stuck. A thread not bound was made with the
+    // title's own flags and needs neither.
+    if bind_first {
+        bind(thread, Side::Title);
+        if !resume_created_thread(
+            thread,
+            flags,
+            |thread| host!("kernel32.dll", "ResumeThread": extern "system" fn(*mut c_void) -> u32)(thread),
+            |thread| {
+                host!("kernel32.dll", "CloseHandle": extern "system" fn(*mut c_void) -> i32)(thread);
+            },
+        ) {
+            tracing::warn!("thread placement: ResumeThread failed; closing the suspended title thread");
+            if let Some(wrapped) = wrapped {
+                // SAFETY: the thread never ran, so `title_start` never took it
+                // (2026-12-10).
+                drop(unsafe { Box::from_raw(wrapped) });
+            }
+            return std::ptr::null_mut();
+        }
     }
     thread
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a89d025 (MiniXS #501)
+/// and f57e5a4 (v0.5.1) (2026-12-10): the highest priority a title thread
+/// is given (`LARP_TITLE_PRIORITY_MAX`: a level from -2 to 15, or `off`;
+/// not set: `ABOVE_NORMAL` (1) on a processor of 12 threads or fewer, so
+/// the title's busy workers at `HIGHEST` do not starve the layer's submission
+/// and audio threads there, and no cap on a larger one). Read once.
+fn title_priority_max() -> Option<i32> {
+    static MAX: OnceLock<Option<i32>> = OnceLock::new();
+    *MAX.get_or_init(|| {
+        let logical = std::thread::available_parallelism().map_or(8, |n| n.get());
+        let max = title_priority_max_value(std::env::var("LARP_TITLE_PRIORITY_MAX").ok().as_deref(), logical);
+        tracing::info!(?max, logical, "title threads: highest priority given (LARP_TITLE_PRIORITY_MAX; the mixer's time-critical one is kept)");
+        max
+    })
+}
+
+/// [`title_priority_max`] for the switch's value and `logical` processors.
+fn title_priority_max_value(value: Option<&str>, logical: usize) -> Option<i32> {
+    if let Some(value) = value.map(str::trim) {
+        if value.eq_ignore_ascii_case("off") || value.eq_ignore_ascii_case("none") {
+            return None;
+        }
+        if let Ok(level) = value.parse::<i32>() {
+            return Some(level.clamp(-2, 15));
+        }
+    }
+    (logical <= 12).then_some(1)
+}
+
+/// `THREAD_PRIORITY_TIME_CRITICAL`.
+const TIME_CRITICAL: i32 = 15;
+
+/// The priority a title's `SetThreadPriority` gets: capped at
+/// [`title_priority_max`], except `THREAD_PRIORITY_TIME_CRITICAL` (15),
+/// which the title's real-time audio mixer asks for and always keeps (vodka
+/// f57e5a4, v0.5.1: capping it too crackled; 2026-12-10).
+fn title_priority(asked: i32, max: Option<i32>) -> i32 {
+    match max {
+        Some(max) if asked < TIME_CRITICAL && asked > max => max,
+        _ => asked,
+    }
+}
+
+/// A title image's thread priority, as [`title_priority`] gives it (vodka
+/// a89d025, MiniXS #501, and f57e5a4, 2026-12-10).
+pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
+    let given = title_priority(priority, title_priority_max());
+    host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, given)
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, GIMZZY v3.0.0
+/// (2026-12-10): a title that turns Windows' priority boosts off for the
+/// process keeps them (`LARP_PRIORITY_BOOST`, kept unless `0` or `allow`):
+/// a thread woken from a wait (the mixer, by its device's event) runs at
+/// once instead of after the threads already running at its level.
+pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i32) -> i32 {
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    let keep = *KEEP.get_or_init(|| {
+        let keep = !std::env::var("LARP_PRIORITY_BOOST").is_ok_and(|v| v.trim() == "0" || v.trim().eq_ignore_ascii_case("allow"));
+        tracing::info!(keep, "process: Windows' priority boosts kept when the title turns them off (LARP_PRIORITY_BOOST)");
+        keep
+    });
+    if keep && disable != 0 {
+        return 1;
+    }
+    host!("kernel32.dll", "SetProcessPriorityBoost": extern "system" fn(*mut c_void, i32) -> i32)(process, disable)
 }
 
 /// A title image's mask for a thread: in [`Mode::Fast`] not passed on (the
@@ -705,7 +888,15 @@ pub(crate) fn module() -> HleModule {
             "api-ms-win-core-processtopology-*",
             "api-ms-win-core-processthreads-*",
         ],
-        exports: vec![hle_export!(SetThreadGroupAffinity), hle_export!(SetThreadAffinityMask), hle_export!(CreateThread)],
+        // (`SetThreadPriority` and `SetProcessPriorityBoost` from vodka
+        // b766927, a89d025 and f57e5a4, 2026-12-10.)
+        exports: vec![
+            hle_export!(SetThreadGroupAffinity),
+            hle_export!(SetThreadAffinityMask),
+            hle_export!(CreateThread),
+            hle_export!(SetThreadPriority),
+            hle_export!(SetProcessPriorityBoost),
+        ],
     }
 }
 
@@ -713,6 +904,50 @@ pub(crate) fn module() -> HleModule {
 // (Named apart from upstream's `tests` in the R5-3 merge, 2026-12-07.)
 mod our_tests {
     use super::*;
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) a89d025 (MiniXS #501)
+    /// and f57e5a4 (v0.5.1) (2026-12-10): title threads are capped at
+    /// `ABOVE_NORMAL` on 12 threads or fewer, but the mixer's
+    /// `TIME_CRITICAL` is always kept.
+    #[test]
+    fn title_priorities_are_capped_but_the_mixer_keeps_time_critical() {
+        assert_eq!(title_priority_max_value(None, 8), Some(1));
+        assert_eq!(title_priority_max_value(None, 12), Some(1));
+        assert_eq!(title_priority_max_value(None, 16), None);
+        assert_eq!(title_priority_max_value(Some(" off "), 8), None);
+        assert_eq!(title_priority_max_value(Some("NONE"), 8), None);
+        assert_eq!(title_priority_max_value(Some("2"), 32), Some(2));
+        assert_eq!(title_priority_max_value(Some("99"), 8), Some(15));
+        assert_eq!(title_priority_max_value(Some("-9"), 8), Some(-2));
+        // Not a number: the default for the processor.
+        assert_eq!(title_priority_max_value(Some("high"), 8), Some(1));
+        // HIGHEST (2) capped at ABOVE_NORMAL; TIME_CRITICAL kept; lower
+        // ones untouched; no cap, nothing changes.
+        assert_eq!(title_priority(2, Some(1)), 1);
+        assert_eq!(title_priority(TIME_CRITICAL, Some(1)), TIME_CRITICAL);
+        assert_eq!(title_priority(0, Some(1)), 0);
+        assert_eq!(title_priority(-15, Some(1)), -15);
+        assert_eq!(title_priority(2, None), 2);
+    }
+
+    /// FTZ and DAZ are set on the calling thread unless
+    /// `LARP_DENORMALS=keep` (vodka b766927, GIMZZY v3.0.0, 2026-12-10).
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn console_float_mode_flushes_denormals() {
+        std::thread::spawn(|| {
+            console_float_mode();
+            let tiny = std::hint::black_box(f32::MIN_POSITIVE);
+            let half = std::hint::black_box(tiny) / std::hint::black_box(2.0f32);
+            if flush_denormals() {
+                assert_eq!(half, 0.0, "a denormal result is flushed to zero");
+            } else {
+                assert!(half > 0.0);
+            }
+        })
+        .join()
+        .unwrap();
+    }
 
     #[test]
     fn named_threads_go_to_the_slow_cores_of_a_hybrid_processor() {
@@ -800,7 +1035,11 @@ mod our_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONSOLE_PROCESSORS, Mode, largest_cache_mask, parse_mode};
+    use super::{
+        CONSOLE_PROCESSORS, CREATE_SUSPENDED, Mode, largest_cache_mask, parse_mode,
+        resume_created_thread,
+    };
+    use std::ffi::c_void;
     use std::ffi::OsStr;
 
     #[test]
@@ -820,6 +1059,30 @@ mod tests {
         for value in ["", " ", "fre", "freely", "1"] {
             assert_eq!(mode(value), Mode::Fast, "{value:?}");
         }
+    }
+
+    #[test]
+    fn failed_resume_closes_the_new_thread() {
+        let thread = std::ptr::NonNull::<c_void>::dangling().as_ptr();
+        let mut closed = std::ptr::null_mut();
+        assert!(!resume_created_thread(
+            thread,
+            0,
+            |_| u32::MAX,
+            |handle| closed = handle,
+        ));
+        assert_eq!(closed, thread);
+    }
+
+    #[test]
+    fn caller_suspended_threads_are_not_resumed_or_closed() {
+        let thread = std::ptr::NonNull::<c_void>::dangling().as_ptr();
+        assert!(resume_created_thread(
+            thread,
+            CREATE_SUSPENDED,
+            |_| panic!("a caller-suspended thread must stay suspended"),
+            |_| panic!("a caller-suspended thread must stay open"),
+        ));
     }
 
     #[test]

@@ -195,6 +195,11 @@
 //   as site 5, t max v29. The candidate: t v46, hit kind v56, triangle pointer v32, instance
 //   pointer v33. The body reads the candidate instance's +52, +60 and +48 and its triangle's
 //   +48.
+// 2026-12-10, from vodka (skuza-oss/vodka, GPL-3.0-or-later), merged onto this file (its `precise` and
+// view_heap_layout.hlsli constants kept):
+// - d582f18, c446437: every RayQuery also carries RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES. The host builds
+//   triangle geometry only (crates/larp-gpu/src/rt.rs), so no hit changes and the traversal skips the
+//   procedural test.
 
 #include "view_heap_layout.hlsli"
 
@@ -234,14 +239,14 @@ struct SPIRV_Cross_Input
 };
 
 groupshared uint _67[512];
-static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> _1133;
-static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> _1274;
-static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> _1919;
-static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> _2350;
-static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> _2986;
-static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> _3510;
-static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> _3647;
-static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> _6502;
+static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1133;
+static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1274;
+static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1919;
+static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _2350;
+static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _2986;
+static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _3510;
+static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _3647;
+static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _6502;
 
 uint spvTextureSize(Texture1D<float4> Tex, uint Level, out uint Param)
 {

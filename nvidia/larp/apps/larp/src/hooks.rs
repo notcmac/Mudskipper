@@ -3,9 +3,14 @@
 //! what a hook learns goes to the graphics side.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 static FENCE_WAIT_ORIG: AtomicUsize = AtomicUsize::new(0);
+// The fence wait's `WaitOnAddress` safety-net timeout in ms, set once when the
+// hook is installed ([`fence_wait_timeout_ms`]). From vodka (skuza-oss/vodka,
+// GPL-3.0-or-later) f57e5a4, porting larpcity/larp #5602: 25 ms, was 1 ms
+// (2026-12-10).
+static FENCE_WAIT_TIMEOUT_MS: AtomicU32 = AtomicU32::new(FENCE_WAIT_TIMEOUT_DEFAULT_MS);
 static DEFAULT_COMPARE: AtomicUsize = AtomicUsize::new(0);
 static FALLBACKS: AtomicU64 = AtomicU64::new(0);
 static FAST_HITS: AtomicU64 = AtomicU64::new(0);
@@ -24,6 +29,13 @@ pub fn fence_wait(blake3_hex: &str, base: usize) {
         return;
     };
     DEFAULT_COMPARE.store(base + hook.default_compare, Ordering::Relaxed);
+    // The safety-net timeout, read once here (`LARP_FENCE_WAIT_MS`; from vodka
+    // f57e5a4 / larpcity/larp #5602, ported 2026-12-10).
+    let timeout_ms = fence_wait_timeout_ms(std::env::var("LARP_FENCE_WAIT_MS").ok().as_deref());
+    FENCE_WAIT_TIMEOUT_MS.store(timeout_ms, Ordering::Relaxed);
+    if timeout_ms != FENCE_WAIT_TIMEOUT_DEFAULT_MS {
+        tracing::info!(timeout_ms, "hook: title fence wait's safety-net timeout (LARP_FENCE_WAIT_MS)");
+    }
     let f = hook.wait;
     // SAFETY: this build's entry and signature are known, and the title
     // has not started yet.
@@ -41,6 +53,26 @@ pub fn fence_wait(blake3_hex: &str, base: usize) {
 struct FenceDesc {
     context: usize,
     compare: usize,
+}
+
+/// The fence wait's `WaitOnAddress` safety-net timeout by default, in ms.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) f57e5a4, its port of
+/// larpcity/larp #5602 (2026-12-10): `crate::fence::set` in `larp-gpu` (the
+/// only writer of the value this waits on, the address the fence object's
+/// slot 12 gives) wakes the waiters at once (`WakeByAddressAll`), so the
+/// timeout only guards against a lost wake. At 1 ms it woke the waiting
+/// thread every millisecond of a 16 to 35 ms GPU-bound frame, tens of
+/// thousands of spurious timer wakes a session.
+const FENCE_WAIT_TIMEOUT_DEFAULT_MS: u32 = 25;
+
+/// `LARP_FENCE_WAIT_MS`: the timeout in ms, 1 to 1000 (unset, empty or not
+/// a number: [`FENCE_WAIT_TIMEOUT_DEFAULT_MS`]; `1` is the timeout before
+/// the port). The switch is ours, for an A/B (2026-12-10).
+fn fence_wait_timeout_ms(value: Option<&str>) -> u32 {
+    value
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map_or(FENCE_WAIT_TIMEOUT_DEFAULT_MS, |ms| ms.clamp(1, 1000))
 }
 
 fn fence_reached(observed: u64, expected: u64) -> bool {
@@ -94,9 +126,13 @@ extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *c
             return;
         }
     }
+    // 25 ms by default, was 1 ms (from vodka f57e5a4 / larpcity/larp #5602,
+    // ported 2026-12-10; [`FENCE_WAIT_TIMEOUT_DEFAULT_MS`]).
+    let timeout_ms = FENCE_WAIT_TIMEOUT_MS.load(Ordering::Relaxed);
     loop {
         // SAFETY: `addr` is an aligned live fence qword and `observed` is a local u64.
-        let woken = unsafe { larp_hle::wait_on_address(addr as *const c_void, (&raw const observed).cast(), 8, 1) };
+        let woken =
+            unsafe { larp_hle::wait_on_address(addr as *const c_void, (&raw const observed).cast(), 8, timeout_ms) };
         observed = value.load(Ordering::Acquire);
         if observed == u64::MAX {
             return fallback();
@@ -540,6 +576,12 @@ mod ui_pool_tests {
         assert_eq!(ui_pool_bytes_for_layout((3840, 2160), (3440, 1440)), 106 << 20);
         assert_eq!(ui_pool_bytes_for_layout((7680, 2160), (5120, 1440)), 188 << 20);
         assert_eq!(ui_pool_bytes_for_layout((3840, 2160), (5120, 1440)), 124 << 20);
+    }
+
+    #[test]
+    fn ui_pool_for_3840x1200_keeps_the_authored_and_virtual_hud_layouts() {
+        assert_eq!(ui_pool_bytes_for(3840, 1200), 102 << 20);
+        assert_eq!(ui_pool_bytes_for_layout((6912, 2160), (3840, 1200)), 154 << 20);
     }
 }
 
@@ -1490,12 +1532,21 @@ pub fn render_phases_create(blake3_hex: &str, base: usize) {
 /// `frame_game_state_ingame_tick_q` as it was.
 static INGAME_TICK: AtomicUsize = AtomicUsize::new(0);
 
-/// In place of `frame_game_state_ingame_tick_q(state)`: the function,
+/// In place of `frame_game_state_ingame_tick_q(state)`: the driver's Anti-Lag
+/// 2 update just before the tick reads the pad (`larp_gpu::antilag`, taken in
+/// from upstream larp's AMD releases on 2026-12-10), then the function,
 /// between the driver's sleep with the start of a frame's simulation and
 /// that simulation's end (`larp_gpu::reflex`).
+///
+/// Anti-Lag 2 goes first, as the SDK asks for its `Update` immediately
+/// before the input is read. The two are never on together on one card (a
+/// card has NVIDIA's driver or AMD's, not both); without the option a tick
+/// costs Anti-Lag 2 one atomic load.
 extern "system" fn ingame_ticking(state: usize) -> usize {
     // SAFETY: the function as it was; its caller passes the state alone.
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(INGAME_TICK.load(Ordering::Acquire)) };
+    #[cfg(windows)]
+    larp_hle::antilag::tick_start();
     larp_hle::reflex::tick_begin();
     let result = original(state);
     larp_hle::reflex::tick_end();
@@ -2404,8 +2455,8 @@ pub fn view_pool_free(blake3_hex: &str, base: usize) {
 
 /// In place of `tex_stream_band_from_thresholds(d2, thresholds, n, scale)`:
 /// the title's band (`larp_game::hooks` `Hooks::stream_band` has its
-/// rule), less the levels the texture detail asks for
-/// (`larp_hle::cardmem::texture_drop`), at least 0.
+/// rule), less the levels the texture detail or the streaming pressure asks
+/// for (`larp_hle::cardmem::band_drop`), at least 0.
 ///
 /// The title asks for a texture's levels by band, one mip level a band, 3
 /// the finest, from its distance against thresholds four times apart (two
@@ -2430,7 +2481,9 @@ extern "system" fn stream_band(d2: f32, thresholds: *const f32, n: u32, scale: f
         thresholds.iter().position(|&t| t > x).unwrap_or(n as usize)
     };
     let band = 3u32.saturating_sub(i as u32);
-    band.saturating_sub(larp_hle::cardmem::texture_drop())
+    // The player's texture detail, or the streaming pressure's thinning by
+    // distance where that asks for more (`larp_hle::cardmem::band_drop`).
+    band.saturating_sub(larp_hle::cardmem::band_drop(band))
 }
 
 /// Replaces the title's band choice of streamed textures in the image at
@@ -2755,6 +2808,161 @@ pub fn first_person(blake3_hex: &str, base: usize) {
         Ok(()) => tracing::debug!("hook: the camera selector at title+{:#x} (first-person view, F7 or the menu)", f.rva),
         Err(e) => tracing::warn!("hook: the camera selector at title+{:#x} not placed: {e}; the first-person option does nothing", f.rva),
     }
+}
+
+/// Leaves out the darker vignette when aiming or moving fast in the image at `base` when the
+/// `aim_vignette` option asks (`larp_game::hooks::AimVignette`, `LARP_AIM_VIGNETTE=0`), if it
+/// is a build we have it for: the `jne rel8` ahead of each of the exposure spot meter's two
+/// blocks becomes a `jmp rel8`. Both guards are compared before either is written. Call
+/// before the title runs.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10), which took it from
+/// Darner's vi_patch (crates/darner-loader/src/vi_patch.rs, GPL-3.0, TrustNo1, release
+/// v2026.12.04.01), one of ZiZc3's VI-Patch effects. Nothing is patched with the option at
+/// its default (on).
+pub fn aim_vignette(blake3_hex: &str, base: usize) {
+    use larp_game::settings::ScreenEffect;
+    if larp_hle::settings::screen_effect_kept(ScreenEffect::AimVignette) {
+        return;
+    }
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.aim_vignette.as_ref()) else {
+        tracing::warn!("hook: none for this build (aim and speed vignette): the aim_vignette option does nothing");
+        return;
+    };
+    for (rva, bytes) in p.guards {
+        // SAFETY: the table is for this exact image (its hash), mapped at `base`; a read of
+        // its code.
+        let found = unsafe { std::slice::from_raw_parts((base + rva) as *const u8, bytes.len()) };
+        if found != bytes {
+            tracing::warn!(
+                "hook: aim and speed vignette not left out: title+{rva:#x} is {found:02x?}, expected {bytes:02x?}"
+            );
+            return;
+        }
+    }
+    let [aim, fast] = p.jumps();
+    let [(_, a), (_, f)] = p.guards;
+    let jne = |g: &[u8]| [g[g.len() - 2], g[g.len() - 1]];
+    let jmp = |g: &[u8]| [0xEB, g[g.len() - 1]];
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, both guards
+    // compared above, and no title code runs yet; each write is a whole `jne rel8` made a
+    // `jmp rel8` with the same displacement, and the second's failure puts the first back.
+    let done = unsafe {
+        larp_loader::patch(base + aim, &jne(a), &jmp(a)).and_then(|()| {
+            larp_loader::patch(base + fast, &jne(f), &jmp(f)).inspect_err(|_| {
+                let _ = larp_loader::patch(base + aim, &jmp(a), &jne(a));
+            })
+        })
+    };
+    match done {
+        Ok(()) => tracing::info!(
+            "hook: aim and speed vignette left out (aim_vignette): jne -> jmp at title+{aim:#x} and title+{fast:#x}"
+        ),
+        Err(e) => tracing::warn!("hook: aim and speed vignette not left out: {e}"),
+    }
+}
+
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563: the
+// crowd and traffic density rows, live (2026-12-10). Each getter returns its multiplier in
+// `xmm0`; its detour calls it as it was and multiplies that by the row's scale. The scales
+// start at 1.0 (the title's own) and are set by `larp_hle::population`.
+static ORIG_PED_DESIRED_SCALE: AtomicUsize = AtomicUsize::new(0);
+static ORIG_PED_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_PED_SCENARIO_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_VEHICLE_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_VEHICLE_PARKED_DENSITY: AtomicUsize = AtomicUsize::new(0);
+
+static HOOK_CROWD_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
+static HOOK_CROWD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
+static HOOK_TRAFFIC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
+
+/// A density getter's detour: the flags kept, the getter as it was called with the caller's
+/// registers and its shadow space (the stack on 16 bytes), its `xmm0` multiplied by the scale.
+/// (vodka 225e47f; 2026-12-10.)
+macro_rules! pop_density_hook {
+    ($name:ident, $orig:ident, $scale:ident) => {
+        #[unsafe(naked)]
+        extern "C" fn $name() {
+            core::arch::naked_asm!(
+                "pushfq",
+                "sub rsp, 0x20",
+                "call qword ptr [rip + {orig}]",
+                "vmulss xmm0, xmm0, dword ptr [rip + {scale}]",
+                "add rsp, 0x20",
+                "popfq",
+                "ret",
+                orig = sym $orig,
+                scale = sym $scale,
+            )
+        }
+    };
+}
+
+pop_density_hook!(ped_desired_scale_hook, ORIG_PED_DESIRED_SCALE, HOOK_CROWD_CAP);
+pop_density_hook!(ped_density_hook, ORIG_PED_DENSITY, HOOK_CROWD);
+pop_density_hook!(ped_scenario_density_hook, ORIG_PED_SCENARIO_DENSITY, HOOK_CROWD);
+pop_density_hook!(vehicle_density_hook, ORIG_VEHICLE_DENSITY, HOOK_TRAFFIC);
+pop_density_hook!(vehicle_parked_density_hook, ORIG_VEHICLE_PARKED_DENSITY, HOOK_TRAFFIC);
+
+/// Places a group's detours in order and stops at the first that is not placed: how many were.
+/// (vodka 225e47f; 2026-12-10.)
+fn install_population_group(
+    specs: &[(&str, &larp_game::hooks::Function, usize, &AtomicUsize)],
+    mut place: impl FnMut(&str, &larp_game::hooks::Function, usize, &AtomicUsize) -> bool,
+) -> usize {
+    specs.iter().take_while(|&&(name, f, hook, slot)| place(name, f, hook, slot)).count()
+}
+
+/// Detours the title's population density getters in the image at `base` so the
+/// `crowd_density` and `traffic_density` rows scale ambient spawns live. A group not
+/// placed whole stays at the title's own (1.0). Call before the title runs. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563 (2026-12-10).
+pub fn population(blake3_hex: &str, base: usize) {
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.population.as_ref()) else {
+        tracing::warn!("hook: none for this build (population): the crowd and traffic density options do nothing");
+        larp_hle::population::mark_hooked(false, false);
+        return;
+    };
+    let mut place = |name: &str, f: &larp_game::hooks::Function, hook: usize, slot: &AtomicUsize| -> bool {
+        // SAFETY: the table is for this exact image (its hash), mapped at `base`, its prologue
+        // compared by the detour before it writes, and no title code runs yet.
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, slot) } {
+            Ok(()) => {
+                tracing::debug!("hook: {name} at title+{:#x}", f.rva);
+                true
+            }
+            Err(e) => {
+                tracing::warn!("hook: {name} at title+{:#x} not placed: {e}", f.rva);
+                false
+            }
+        }
+    };
+    let crowd_specs = [
+        ("pedestrian desired scale", &p.ped_desired_scale, ped_desired_scale_hook as *const () as usize, &ORIG_PED_DESIRED_SCALE),
+        ("pedestrian density", &p.ped_density, ped_density_hook as *const () as usize, &ORIG_PED_DENSITY),
+        ("pedestrian scenario density", &p.ped_scenario_density, ped_scenario_density_hook as *const () as usize, &ORIG_PED_SCENARIO_DENSITY),
+    ];
+    let traffic_specs = [
+        ("vehicle density", &p.vehicle_density, vehicle_density_hook as *const () as usize, &ORIG_VEHICLE_DENSITY),
+        ("parked vehicle density", &p.vehicle_parked_density, vehicle_parked_density_hook as *const () as usize, &ORIG_VEHICLE_PARKED_DENSITY),
+    ];
+    let crowd_placed = install_population_group(&crowd_specs, &mut place);
+    let traffic_placed = install_population_group(&traffic_specs, &mut place);
+    let (crowd_ok, traffic_ok) = (crowd_placed == crowd_specs.len(), traffic_placed == traffic_specs.len());
+    if !crowd_ok {
+        tracing::warn!(
+            "hook: crowd population hooks incomplete ({crowd_placed} of {} placed); crowd_density stays at 100%",
+            crowd_specs.len()
+        );
+    }
+    if !traffic_ok {
+        tracing::warn!(
+            "hook: traffic population hooks incomplete ({traffic_placed} of {} placed); traffic_density stays at 100%",
+            traffic_specs.len()
+        );
+    }
+    larp_hle::population::mark_hooked(crowd_ok, traffic_ok);
+    larp_hle::population::set_hook_targets(&HOOK_CROWD_CAP, &HOOK_CROWD, &HOOK_TRAFFIC);
 }
 
 /// Mip streaming's decisions as they were, for the diagnostics counts
@@ -3144,7 +3352,7 @@ pub fn speech(blake3_hex: &str, base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{fence_reached, map_upscaler_mode, should_report_audio_change};
+    use super::{fence_reached, fence_wait_timeout_ms, map_upscaler_mode, should_report_audio_change};
     use std::sync::atomic::AtomicBool;
 
     #[test]
@@ -3153,6 +3361,28 @@ mod tests {
         assert!(!fence_reached(41, 42));
         assert!(fence_reached(1, u64::MAX - 1));
         assert!(!fence_reached(0x0080_0000_0000_0000, 0));
+    }
+
+    /// `LARP_FENCE_WAIT_MS`: 25 ms unless set (vodka f57e5a4, larpcity/larp
+    /// #5602; the switch is ours, 2026-12-10).
+    #[test]
+    fn fence_wait_timeout_is_25_ms_unless_set() {
+        assert_eq!(fence_wait_timeout_ms(None), 25);
+        assert_eq!(fence_wait_timeout_ms(Some("")), 25);
+        assert_eq!(fence_wait_timeout_ms(Some("soon")), 25);
+        assert_eq!(fence_wait_timeout_ms(Some(" 1 ")), 1);
+        assert_eq!(fence_wait_timeout_ms(Some("0")), 1);
+        assert_eq!(fence_wait_timeout_ms(Some("5000")), 1000);
+    }
+
+    /// Upstream larp's test of its fixed timeout (rc.4 line), held to our
+    /// default now that `LARP_FENCE_WAIT_MS` can set it (merged 2026-12-10).
+    #[test]
+    fn fence_wait_timeout_avoids_1ms_timer_polling_and_stays_bounded() {
+        const {
+            assert!(super::FENCE_WAIT_TIMEOUT_DEFAULT_MS >= 16);
+            assert!(super::FENCE_WAIT_TIMEOUT_DEFAULT_MS <= 100);
+        }
     }
 
     #[test]

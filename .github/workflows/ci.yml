@@ -260,6 +260,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
+          # The launcher's updater installs a release only when its SHA256SUMS.txt
+          # lists the executable (apps/mudskipper launcher/update.rs, 2026-12-10).
+          $sum = (Get-FileHash $env:RELEASE_ASSET -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sum  $env:RELEASE_ASSET" | Out-File SHA256SUMS.txt -Encoding ascii
           $existingTags = gh release list --limit 1000 --json tagName --jq '.[].tagName'
           if ($LASTEXITCODE -ne 0) {
             throw 'Could not list existing GitHub Releases.'
@@ -268,7 +272,8 @@ jobs:
             if ($env:EVENT_NAME -eq 'workflow_dispatch') {
               throw "Release $env:RELEASE_VERSION already exists."
             }
-            gh release upload "$env:RELEASE_VERSION" "$env:RELEASE_ASSET" --clobber
+            gh release upload "$env:RELEASE_VERSION" "$env:RELEASE_ASSET" docs/BEST-SETTINGS.txt SHA256SUMS.txt --clobber
           } else {
-            gh release create "$env:RELEASE_VERSION" "$env:RELEASE_ASSET" --title "$env:RELEASE_NAME" --target "$env:GITHUB_SHA" --generate-notes
+            # The best settings by graphics card ship beside the executable (2026-12-10).
+            gh release create "$env:RELEASE_VERSION" "$env:RELEASE_ASSET" docs/BEST-SETTINGS.txt SHA256SUMS.txt --title "$env:RELEASE_NAME" --target "$env:GITHUB_SHA" --generate-notes
           }

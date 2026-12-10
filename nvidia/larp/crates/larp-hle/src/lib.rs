@@ -32,6 +32,9 @@ pub mod firstperson;
 pub mod fov;
 mod host;
 pub mod mousehook;
+// The crowd and traffic density rows (from vodka, skuza-oss/vodka, GPL-3.0-or-later, 225e47f;
+// 2026-12-10).
+pub mod population;
 pub mod screenfx;
 pub mod modules;
 pub mod inputnames;
@@ -65,6 +68,9 @@ pub use larp_gpu::console;
 pub use larp_gpu::copyback;
 pub use larp_gpu::descriptor::translate_as_host;
 pub use larp_gpu::reflex;
+// AMD Anti-Lag 2 (2026-12-10): its game-tick call in `apps/larp` hooks.
+#[cfg(windows)]
+pub use larp_gpu::antilag;
 pub use larp_gpu::{fence::wait_on_address, opt_fence_wait};
 pub use modules::xmem::alias_pool_pages;
 pub use larp_gpu::title_wc_heap;

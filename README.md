@@ -2,12 +2,16 @@
 
 Mudskipper runs an Xbox Series title on a Windows PC, from your own copy of the game.
 It works on **NVIDIA** and **AMD** graphics cards. The launcher picks the right engine
-for your card by itself:
+for your card by itself; on an AMD card you can also pick Larp+, the engine NVIDIA cards
+play, on the launcher's Home screen (**Engine**: Mudskipper or Larp+). Larp+ is our own
+build of larp, not a copy of it: upstream larp's newest fixes plus ours, extra speed
+switches, AMD support, our F1 menu and F11 mod menu. The launcher's **Info** tab says more.
 
 | Your graphics card | Engine it plays with | Upscaling and frame generation |
 |---|---|---|
-| **NVIDIA RTX** (and any card that is not AMD) | **larp**, packed inside `mudskipper.exe` | DLSS, DLSS frame generation, Reflex |
-| **AMD Radeon** | **Mudskipper**'s own engine | FSR 4 (RX 9000 cards) or FSR 3.1, FSR frame generation |
+| **NVIDIA RTX** (and any card that is not AMD) | **Larp+**, packed inside `mudskipper.exe` | DLSS, DLSS frame generation, Reflex |
+| **AMD Radeon** | **Mudskipper**'s own engine (the default) | FSR 4 (RX 9000 cards) or FSR 3.1, FSR frame generation |
+| **AMD Radeon**, Engine: **Larp+** (new, still being tested on AMD) | **Larp+**, as on NVIDIA: the same F1 and F11 menus | FSR 4 or FSR 3.1, FSR frame generation (2x), AMD Anti-Lag 2 |
 
 **Status:** NVIDIA 1.0 is out. AMD plays too and is still being tuned; its 1.0 follows.
 
@@ -37,7 +41,12 @@ for your card by itself:
 5. In the game, press **F1** for the settings menu.
 
 The launcher stays open while you play and after the game closes. Your saves, settings
-and logs are kept in `%LOCALAPPDATA%\mudskipper`.
+and logs are kept in `%LOCALAPPDATA%\mudskipper`; before every Play the launcher backs up
+the saves to `save-backups` there (the newest 10).
+
+**Best settings for your card:** `BEST-SETTINGS.txt` on each release (also
+[docs/best-settings-by-card.md](docs/best-settings-by-card.md)) lists, for every RTX 20 to 50
+and Radeon RX 6000 to 9000 card, what to choose for the best picture or the most frames.
 
 **Before playing,** close programs that use the graphics card or a lot of memory
 (browsers with many tabs, Discord, screen recorders). Windows gives the game less
@@ -51,8 +60,14 @@ video memory while they run.
 | `F3` or `F9` | Performance panel (frame rate, card and memory use) |
 | `F5` | Your PC's specs |
 | `F7` | First person |
-| `F2` | Start or stop recording |
+| `F2` | Start or stop recording (the frame numbers, to a file) |
 | `F4` | Mark this moment in the log (handy for bug reports) |
+| `F6` | Free or lock the mouse (Larp+) |
+| `F8` | Car camera centring (Larp+) |
+| `F11` | Mod menu (Larp+): Player, Vehicle, World and Teleport |
+
+**Mod menu on a controller:** hold `RB` and press left on the d-pad. The key and the buttons
+can be changed in F1 > Controls > Mod menu. The launcher's **Info** tab lists these keys too.
 
 A PlayStation controller works too, with its buttons, light bar and adaptive triggers.
 
@@ -108,7 +123,8 @@ Before sending changes: `cargo test --workspace --locked` and `cargo xtask polic
 
 ## Credits
 
-Built on other people's work; commits taken from elsewhere name their source and author.
+Mudskipper is made by **Mud** and **Cmac**. It is built on other people's work; commits taken
+from elsewhere name their source and author.
 
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors: the
   loader, runtime services, Direct3D 12 back end and shader recompiler.

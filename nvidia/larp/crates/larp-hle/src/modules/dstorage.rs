@@ -509,7 +509,7 @@ struct Lane {
     /// Submitted, by sequence number: reads not started (with when they
     /// were submitted, and their destination: [`Command::Read`]), status
     /// entries not written, reads running, and failures not yet reported.
-    reads: VecDeque<(u64, Request, Stamp, Option<Destination>)>,
+    reads: VecDeque<(u64, QueuedRequest, Stamp, Option<Destination>)>,
     statuses: VecDeque<(u64, Status)>,
     /// Reads running, each with its destination range if it names an
     /// address ([`Request::address_destination`]).
@@ -518,16 +518,16 @@ struct Lane {
     closed: bool,
 }
 
-// SAFETY: requests point into title memory and our own objects, which stay
-// valid until the title has seen them complete; status arrays count their
-// references atomically.
+// SAFETY: requests point into title memory and our own objects; file sources
+// and status arrays count their references atomically, and title buffers stay
+// valid until the title has seen them complete.
 unsafe impl Send for Lane {}
 
 /// A read a worker runs.
 struct Job {
     lane: u64,
     seq: u64,
-    request: Request,
+    request: QueuedRequest,
     /// Its destination ([`Command::Read`]), taken when it has run.
     into: Option<Destination>,
     staging: u64,
@@ -740,6 +740,9 @@ fn work(scheduler: &'static Scheduler) {
             larp_gpu::mips::landed(into, result.is_ok());
         }
         stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
+        // Release the file handle before taking the scheduler lock and before
+        // `Lanes::finish` publishes status completion.
+        job.request.release_file();
         lanes = scheduler.lock();
         lanes.finish(&job, result.map(drop));
         if std::mem::take(&mut lanes.starved) {
@@ -749,7 +752,10 @@ fn work(scheduler: &'static Scheduler) {
     }
 }
 
-/// `LARP_DSTORAGE_ORDER=oldest` (off by default; from Mudskipper's
+/// `LARP_DSTORAGE_ORDER=oldest` (the default since 2026-12-10, as Mudskipper's
+/// is, at the user's word: "turn on all reccomened switches ... less
+/// hitches"; `fair` or `0`: the lane that started the fewest bytes first,
+/// as before and upstream; from Mudskipper's
 /// `MUD_DSTORAGE_ORDER`, engine exchange §4.3): the workers start the reads
 /// of queues of one priority oldest submitted first, not the queue that has
 /// started the fewest bytes first. The title's sixteen to thirty-two queues
@@ -762,12 +768,18 @@ fn work(scheduler: &'static Scheduler) {
 fn order_oldest() -> bool {
     static OLDEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OLDEST.get_or_init(|| {
-        let on = std::env::var("LARP_DSTORAGE_ORDER").is_ok_and(|v| v.trim() == "oldest");
+        let on = order_oldest_by(std::env::var("LARP_DSTORAGE_ORDER").ok().as_deref());
         if on {
             tracing::info!("DirectStorage: reads start oldest submitted first (LARP_DSTORAGE_ORDER=oldest)");
         }
         on
     })
+}
+
+/// [`order_oldest`] from the switch's text: oldest first unless `fair` or
+/// `0` (2026-12-10).
+fn order_oldest_by(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("fair" | "0"))
 }
 
 impl Lanes {
@@ -794,8 +806,8 @@ impl Lanes {
         let clock = self.clock;
         let staged = self.staged;
         let staging = self.staging;
-        // With `LARP_DSTORAGE_ORDER=oldest` ([`order_oldest`], ours, off by
-        // default): within the class, the oldest submitted read first, not
+        // With `LARP_DSTORAGE_ORDER=oldest` ([`order_oldest`], ours, the
+        // default since 2026-12-10): within the class, the oldest submitted read first, not
         // the lane that started the fewest bytes (kept in the R5-3 merge,
         // 2026-12-07).
         let oldest = order_oldest();
@@ -1029,6 +1041,7 @@ fn close_lane(id: u64) {
         return;
     };
     let mut dropped = Vec::new();
+    let mut dropped_requests = Vec::new();
     let mut lanes = scheduler.lock();
     let Lanes { lanes: queues, destinations, .. } = &mut *lanes;
     let Some(lane) = queues.get_mut(&id) else {
@@ -1038,6 +1051,7 @@ fn close_lane(id: u64) {
     for command in lane.unsubmitted.drain(..) {
         if let Command::Read(r, into) = command {
             destinations.remove(r.address_destination());
+            dropped_requests.push(r);
             if let Some(into) = into {
                 dropped.push(into);
             }
@@ -1045,6 +1059,7 @@ fn close_lane(id: u64) {
     }
     for (_, r, _, into) in lane.reads.drain(..) {
         destinations.remove(r.address_destination());
+        dropped_requests.push(r);
         if let Some(into) = into {
             dropped.push(into);
         }
@@ -1059,6 +1074,7 @@ fn close_lane(id: u64) {
     lanes.lanes.remove(&id);
     scheduler.finished.notify_all();
     drop(lanes);
+    drop(dropped_requests);
     for into in dropped {
         larp_gpu::mips::landed(into, false);
     }
@@ -1092,6 +1108,52 @@ impl Request {
     /// (not with `PAGE_DESTINATION`).
     fn address_destination(&self) -> Option<(usize, usize)> {
         (self.options & PAGE_DESTINATION == 0).then_some((self.destination as usize, self.destination_size as usize))
+    }
+
+    /// Our file object for a file-backed request (`None` for memory sources,
+    /// unsupported options that never dereference `source`, or null).
+    fn file_source(&self) -> Option<*mut Instance<File>> {
+        (self.options & !(ZLIB | BCPACK) == 0 && !self.source.is_null())
+            .then(|| self.source.cast_mut().cast())
+    }
+}
+
+/// A queued read request, holding a reference on its file source (if any) so
+/// releasing an `IDStorageFile` after enqueueing cannot free it while the
+/// request is still queued or running.
+struct QueuedRequest {
+    request: Request,
+}
+
+impl QueuedRequest {
+    fn new(request: Request) -> Self {
+        if let Some(file) = request.file_source() {
+            add_ref_instance(file);
+        }
+        Self { request }
+    }
+
+    /// Releases the held file reference early (outside the scheduler lock and
+    /// before status completion is published).
+    fn release_file(&mut self) {
+        if let Some(file) = self.request.file_source() {
+            self.request.source = std::ptr::null();
+            release(file);
+        }
+    }
+}
+
+impl Drop for QueuedRequest {
+    fn drop(&mut self) {
+        self.release_file();
+    }
+}
+
+impl std::ops::Deref for QueuedRequest {
+    type Target = Request;
+
+    fn deref(&self) -> &Request {
+        &self.request
     }
 }
 
@@ -1127,7 +1189,7 @@ enum Command {
     /// in a mip handle's transient buffer holds the buffer's memory until
     /// the request has run (`larp_gpu::mips::landed`) or is dropped
     /// unrun (a queue closed).
-    Read(Request, Option<Destination>),
+    Read(QueuedRequest, Option<Destination>),
     Status(Status),
 }
 
@@ -1161,7 +1223,7 @@ extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
     let into = request
         .address_destination()
         .map(|(at, len)| larp_gpu::mips::destination(at, len));
-    queue(this, Command::Read(request, into));
+    queue(this, Command::Read(QueuedRequest::new(request), into));
 }
 
 extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
@@ -1412,8 +1474,8 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
     if request.options & MEMORY_SOURCE != 0 {
         return None;
     }
-    // SAFETY: a file object we created; the title keeps it open until the
-    // request completes.
+    // SAFETY: a file object we created; `QueuedRequest` holds a reference on
+    // it until the request finishes.
     unsafe { &*request.source.cast::<Instance<File>>() }
         .state
         .id
@@ -1452,7 +1514,60 @@ fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     stats::timed(Phase::Inflate, || inflate_into(source, out))
 }
 
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, from the Bandaid
+/// larp fork's Tier 1 CPU pack (2026-12-10): whether zlib streams are
+/// inflated with libdeflate 1.27 (`third-party/libdeflate-1.27`), about three
+/// times faster than zlib-rs, which shortens loading and streaming stalls
+/// (`LARP_INFLATE`, on unless `zlib`, `zlib-rs` or `0`). Read once.
+fn use_libdeflate() -> bool {
+    static USE: OnceLock<bool> = OnceLock::new();
+    *USE.get_or_init(|| {
+        let on = !matches!(std::env::var("LARP_INFLATE").as_deref().map(str::trim), Ok("zlib" | "zlib-rs" | "0"));
+        tracing::info!(libdeflate = on, "dstorage: zlib streams inflated with libdeflate 1.27 (LARP_INFLATE=zlib: zlib-rs)");
+        on
+    })
+}
+
+/// [`inflate`] with libdeflate or zlib-rs ([`use_libdeflate`], vodka
+/// 682324b, 2026-12-10).
 fn inflate_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    if use_libdeflate() {
+        return inflate_libdeflate(source, out);
+    }
+    inflate_zlib(source, out)
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b (2026-12-10): a
+/// zlib stream inflated by libdeflate in one call (one decompressor per
+/// thread; zlib-rs if one cannot be made). As with zlib-rs, a stream that
+/// ends short of `out` passes and one longer than `out` fails. (What is
+/// left in `out` past a short stream need not be the same: zlib-rs's fast
+/// copies write scratch there. The title's chunks fill `out` exactly.)
+fn inflate_libdeflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    thread_local! {
+        static DECOMPRESSOR: std::cell::RefCell<Option<larp_deflate::Decompressor>> =
+            std::cell::RefCell::new(larp_deflate::Decompressor::new());
+    }
+    DECOMPRESSOR.with_borrow_mut(|slot| {
+        let Some(d) = slot.as_mut() else {
+            return inflate_zlib(source, out);
+        };
+        let out_len = out.len();
+        let mut scratch = [0u8; 1];
+        let dest = if out_len == 0 { &mut scratch[..] } else { out };
+        match d.zlib(source, dest) {
+            Ok(written) if written <= out_len => Ok(written),
+            other => {
+                tracing::debug!(?other, "dstorage: libdeflate zlib stream");
+                Err(INVALID_DATA)
+            }
+        }
+    })
+}
+
+/// A zlib stream inflated by zlib-rs (`LARP_INFLATE=zlib`; what
+/// `inflate_into` was before vodka 682324b, 2026-12-10).
+fn inflate_zlib(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     thread_local! {
         static INFLATE: std::cell::RefCell<zlib_rs::Inflate> =
             std::cell::RefCell::new(zlib_rs::Inflate::new(true, 15));
@@ -1546,7 +1661,8 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
         out.copy_from_slice(unsafe { std::slice::from_raw_parts(request.source.cast(), out.len()) });
         return Ok(());
     }
-    // SAFETY: a file object we created; the title keeps it open.
+    // SAFETY: a file object we created; `QueuedRequest` holds a reference on
+    // it until the request finishes.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
     let reader = state.reader();
     let file = reader.as_ref().unwrap_or(&state.file);
@@ -1644,6 +1760,56 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    /// Oldest submitted first unless `fair` or `0` (ours, 2026-12-10).
+    #[test]
+    fn reads_start_oldest_first_unless_fair() {
+        assert!(order_oldest_by(None));
+        assert!(order_oldest_by(Some("oldest")));
+        assert!(!order_oldest_by(Some(" fair ")));
+        assert!(!order_oldest_by(Some("0")));
+    }
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b (2026-12-10):
+    /// libdeflate inflates as zlib-rs does: the same bytes, a stream short of
+    /// the destination passing, one longer than it or with a bad checksum
+    /// failing, and an empty stream into an empty destination passing.
+    #[test]
+    fn libdeflate_inflates_as_zlib_rs_does() {
+        let deflate = |data: &[u8], level: i32| -> Vec<u8> {
+            let mut buf = vec![0u8; zlib_rs::compress_bound(data.len())];
+            let (packed, _) = zlib_rs::compress_slice(&mut buf, data, zlib_rs::DeflateConfig::new(level));
+            packed.to_vec()
+        };
+        // Text-like repeats (dynamic blocks), noise (stored blocks), nothing.
+        let text: Vec<u8> = (0..200_000u32).map(|i| b"the quick brown fox "[(i % 20) as usize] ^ ((i / 997) as u8 & 3)).collect();
+        let noise: Vec<u8> = (0..70_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        for (data, level) in [(&text[..], 6), (&text[..], 1), (&noise[..], 9), (&[][..], 6)] {
+            let packed = deflate(data, level);
+            for room in [data.len(), data.len() + 64] {
+                let (mut a, mut b) = (vec![0u8; room], vec![0u8; room]);
+                assert_eq!(inflate_libdeflate(&packed, &mut a), Ok(data.len()));
+                assert_eq!(inflate_zlib(&packed, &mut b), Ok(data.len()));
+                assert_eq!(&a[..data.len()], data);
+                assert_eq!(&b[..data.len()], data);
+                // (Past a stream that ends short of the destination the two
+                // need not agree: zlib-rs's fast copies write scratch there,
+                // within the destination. Not compared.)
+            }
+            if !data.is_empty() {
+                let short = data.len() - 1;
+                assert_eq!(inflate_libdeflate(&packed, &mut vec![0u8; short]), Err(INVALID_DATA));
+                assert_eq!(inflate_zlib(&packed, &mut vec![0u8; short]), Err(INVALID_DATA));
+            }
+            let mut bad = packed.clone();
+            *bad.last_mut().unwrap() ^= 0x5a;
+            let mut out = vec![0u8; data.len()];
+            assert_eq!(inflate_libdeflate(&bad, &mut out), Err(INVALID_DATA));
+            assert_eq!(inflate_zlib(&bad, &mut out), Err(INVALID_DATA));
+        }
+        // Not zlib at all.
+        assert_eq!(inflate_libdeflate(&[1, 2, 3, 4], &mut [0u8; 16]), Err(INVALID_DATA));
+    }
 
     #[test]
     fn invalid_source_errors_include_a_repair_hint() {
@@ -1961,7 +2127,7 @@ mod queue_tests {
             for item in 0..4 {
                 let mut request = test_req(16, 0);
                 request.tag = (batch * 4 + item) as u64;
-                lane.unsubmitted.push(Command::Read(request, None));
+                lane.unsubmitted.push(Command::Read(QueuedRequest::new(request), None));
             }
             if id == 1 {
                 let held = *capacity.get_or_insert(lane.unsubmitted.capacity());
@@ -2007,9 +2173,9 @@ mod queue_tests {
         lanes.lanes.insert(1, Lane::new(0, 8));
         for _ in 0..3 {
             let lane = lanes.lanes.get_mut(&1).unwrap();
-            lane.unsubmitted.push(Command::Read(test_req(16, 0), None));
+            lane.unsubmitted.push(Command::Read(QueuedRequest::new(test_req(16, 0)), None));
             lane.unsubmitted.push(test_status(array, 0));
-            lane.unsubmitted.push(Command::Read(test_req(16, 0), None));
+            lane.unsubmitted.push(Command::Read(QueuedRequest::new(test_req(16, 0)), None));
             lane.unsubmitted.push(test_status(array, 1));
             lanes.submit(1);
             assert_eq!(unsafe { &*array }.refs.load(Ordering::Acquire), 3);
@@ -2049,7 +2215,7 @@ mod queue_tests {
             .get_mut(&id)
             .unwrap()
             .unsubmitted
-            .push(Command::Read(test_req(source_size, 0), None));
+            .push(Command::Read(QueuedRequest::new(test_req(source_size, 0)), None));
         lanes.submit(id);
     }
 
@@ -2395,5 +2561,138 @@ mod queue_tests {
         );
         larp_gpu::mips::release(handle);
         release(q);
+    }
+
+    fn open_file_for_test(path: &std::path::Path) -> *mut Instance<File> {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut raw = std::ptr::null_mut();
+        assert_eq!(open_file(std::ptr::null(), wide.as_ptr(), std::ptr::null(), &mut raw), S_OK);
+        raw.cast()
+    }
+
+    #[test]
+    fn file_read_completes_after_title_releases_file_handle() {
+        let path = std::env::temp_dir().join(format!("larp-dstorage-file-addref-{}", std::process::id()));
+        let expected: Vec<u8> = (0..64u8).map(|b| b.wrapping_mul(3).wrapping_add(7)).collect();
+        std::fs::write(&path, &expected).unwrap();
+
+        let file = open_file_for_test(&path);
+        // SAFETY: newly created file with refcount 1.
+        assert_eq!(unsafe { &*file }.refs.load(Ordering::Acquire), 1);
+
+        let q = queue_for_test();
+        let array = status_array_for_test(1);
+        let mut out = [0u8; 32];
+        let req = Request {
+            options: 0,
+            destination: out.as_mut_ptr().cast(),
+            _page_offset: 0,
+            destination_size: out.len() as u32,
+            source: file.cast(),
+            offset: 16,
+            source_size: out.len() as u32,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        enqueue_request(q, &req);
+        // SAFETY: queue now holds a second reference on `file`.
+        assert_eq!(unsafe { &*file }.refs.load(Ordering::Acquire), 2);
+
+        // Title drops its own reference immediately after enqueueing, before Submit.
+        assert_eq!(release::<File>(file), 1);
+
+        enqueue_status(q, array, 0);
+        submit(q);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !is_complete(array, 0) {
+            assert!(std::time::Instant::now() < deadline, "file read did not complete in time");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        assert_eq!(status_result(array, 0), S_OK);
+        assert_eq!(&out[..], &expected[16..48]);
+        // `open_file` opens without `FILE_SHARE_DELETE`; immediate removal proves
+        // the worker released the last `IDStorageFile` reference and closed its
+        // OS handles before publishing status completion.
+        std::fs::remove_file(&path).unwrap();
+
+        release(array);
+        release(q);
+    }
+
+    #[test]
+    fn closing_queue_and_closed_enqueue_release_file_reference() {
+        let path = std::env::temp_dir().join(format!("larp-dstorage-file-close-{}", std::process::id()));
+        std::fs::write(&path, [0x5Au8; 64]).unwrap();
+        let file = open_file_for_test(&path);
+
+        let make_req = |options: u64, source_size: u32| Request {
+            options,
+            destination: std::ptr::null_mut(),
+            _page_offset: 0,
+            destination_size: source_size,
+            source: file.cast(),
+            offset: 0,
+            source_size,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+
+        // 1. Unsubmitted file read dropped by `close(q)` releases its reference.
+        let q1 = queue_for_test();
+        enqueue_request(q1, &make_req(0, 16));
+        assert_eq!(unsafe { &*file }.refs.load(Ordering::Acquire), 2);
+        close(q1);
+        assert_eq!(unsafe { &*file }.refs.load(Ordering::Acquire), 1);
+        release(q1);
+
+        // 2. Submitted-but-unstarted file read dropped by `close(q)` releases its reference.
+        let q2 = queue_for_test();
+        let scheduler = scheduler().unwrap();
+        let source_size = {
+            let mut lanes = scheduler.lock();
+            lanes.staged += 1;
+            u32::try_from(lanes.staging.max(1)).unwrap_or(u32::MAX)
+        };
+        enqueue_request(q2, &make_req(0, source_size));
+        assert_eq!(unsafe { &*file }.refs.load(Ordering::Acquire), 2);
+        {
+            let mut lanes = scheduler.lock();
+            // SAFETY: test holds `q2` until `release(q2)`.
+            let q_id = unsafe { (*q2).state.id };
+            lanes.submit(q_id);
+            assert_eq!(lanes.lanes[&q_id].reads.len(), 1);
+        }
+        close(q2);
+        {
+            let mut lanes = scheduler.lock();
+            lanes.staged -= 1;
+            scheduler.work.notify_all();
+        }
+        assert_eq!(unsafe { &*file }.refs.load(Ordering::Acquire), 1);
+        release(q2);
+
+        // 3. Enqueueing onto an already-closed queue releases its reference immediately.
+        let q3 = queue_for_test();
+        close(q3);
+        enqueue_request(q3, &make_req(0, 16));
+        assert_eq!(unsafe { &*file }.refs.load(Ordering::Acquire), 1);
+
+        // 4. Memory-source and unsupported-option requests do not touch `file`'s refcount.
+        let q4 = queue_for_test();
+        enqueue_request(q4, &make_req(MEMORY_SOURCE, 16));
+        enqueue_request(q4, &make_req(PAGE_DESTINATION, 16));
+        enqueue_request(q4, &make_req(1 << 23, 16));
+        assert_eq!(unsafe { &*file }.refs.load(Ordering::Acquire), 1);
+        close(q4);
+        release(q3);
+        release(q4);
+
+        assert_eq!(release::<File>(file), 0);
+        std::fs::remove_file(&path).unwrap();
     }
 }

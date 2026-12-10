@@ -167,16 +167,32 @@ const _: () = assert!(offset_of!(List, put) == 0x18);
 const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
 
 /// Runs `f` with the host list and draw state of a title list, if there
-/// is a host GPU.
-pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
+/// is a host GPU, marking the draw state dirty unless `reset` is skipping
+/// a redundant clear on a recycled spare.
+#[inline]
+fn with_state_raw(
+    this: This,
+    mark_used: bool,
+    f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State),
+) {
     let Some(list) = host_list(this) else { return };
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
     // SAFETY: the title passes one of our lists.
     let state = unsafe { &(*this.cast::<List>()).state };
-    f(list, &mut state.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+    if mark_used {
+        guard.mark_used();
+    }
+    f(list, &mut guard);
     #[cfg(feature = "diagnostics")]
     crate::copystat::recorded(started);
+}
+
+/// Runs `f` with the host list and draw state of a title list, if there
+/// is a host GPU.
+pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
+    with_state_raw(this, true, f);
 }
 
 /// The submission of `lists` has run: each gives its descriptor tables'
@@ -234,6 +250,15 @@ pub(crate) fn host_lists_of<'a>(this: This) -> Vec<&'a crate::host::HostList> {
     list.earlier.iter().map(|p| &p.host).chain(list.host.as_ref()).collect()
 }
 
+/// Whether submission of this title list orders the whole batch behind
+/// earlier work on the other host queue: such a list stays in the first
+/// group of a submission sent in groups (`crate::host::sendprep`; from vodka,
+/// skuza-oss/vodka, GPL-3.0-or-later, 64253c8, ported 2026-12-10).
+pub(crate) fn has_setup_sync(this: This) -> bool {
+    // SAFETY: the submitter passes a closed title list or null.
+    !this.is_null() && unsafe { &*this.cast::<List>() }.syncs.load(std::sync::atomic::Ordering::Relaxed) != 0
+}
+
 /// Runs `f` on the host list and draw state of the title's list `this`, if it is one of
 /// ours (its function table is ours) and has a host list: for work of the layer's that a
 /// hooked call of the title records in the middle of the list (`crate::rt`).
@@ -254,6 +279,7 @@ pub(crate) fn with_recording<R>(
     let list = unsafe { &*this.cast::<List>() };
     let host = list.host.as_ref()?;
     let mut state = list.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.mark_used();
     Some(f(host, &mut state))
 }
 
@@ -388,7 +414,7 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         let mut projected = idle_len;
         for (i, Detached { host, _uploads, _state }) in lists.into_iter().enumerate() {
             if let Some(mut state) = _state {
-                state.clear();
+                state.clear_for_recycle();
                 states.push(state);
             }
             drop(_uploads);
@@ -433,7 +459,7 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         // The descriptor slots and the upload memory its commands named
         // (the state cleared as dropping it did, and kept for another).
         if let Some(mut state) = _state {
-            state.clear();
+            state.clear_for_recycle();
             let mut spare = SPARE_STATES.lock().unwrap_or_else(|e| e.into_inner());
             let _ = keep_spare_state(&mut spare, state);
         }
@@ -1010,7 +1036,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
             .unwrap_or_else(|e| e.into_inner())
             .clear();
     }
-    with_state(this, |host, state| {
+    with_state_raw(this, false, |host, state| {
         crate::descriptor::host::clear_list_memo(std::ptr::from_ref(host) as usize);
         host.reset();
         crate::cardzones::own(host, crate::cardzones::START);

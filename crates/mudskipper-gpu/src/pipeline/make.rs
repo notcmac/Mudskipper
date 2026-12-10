@@ -22,8 +22,9 @@
 //! 18e57db8 found the same).
 //!
 //! Three switches from larp (cnf-amd 2026.12.05-amd-4.2,
-//! `larp-gpu/src/pipeline/make.rs`, GPL-3.0-or-later); since 2026-12-06 the
-//! first two are on by default (`0` turns each off), the third off:
+//! `larp-gpu/src/pipeline/make.rs`, GPL-3.0-or-later); the first two are on
+//! by default since 2026-12-06, the third since 2026-12-10 (`0` turns each
+//! off):
 //!
 //! - `MUD_WATCHDOG_FEED=1`: the title's watchdog is fed twice a second while
 //!   pipelines are queued or a title thread waits for one ([`feeder`]), on
@@ -482,8 +483,8 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     p.made.get()?.as_ref()
 }
 
-/// `MUD_PIPELINE_CRASHED_NO_WAIT=1` (off unless set; Round 5 R5-1.5,
-/// 2026-12-07): a pipeline on the list of those the driver's compiler crashed
+/// `MUD_PIPELINE_CRASHED_NO_WAIT` (Round 5 R5-1.5, 2026-12-07; on by default
+/// since 2026-12-10, `0` or `off` turns it off): a pipeline on the list of those the driver's compiler crashed
 /// or hung on (`warm-bad.txt`) is left out at its first use, on the title's
 /// thread: never queued, never waited for, counted ([`NOT_WAITED`]). Without
 /// it such a pipeline is queued like any other and left out only when a worker
@@ -494,7 +495,16 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
 /// thread when no worker has the pipeline.
 fn crashed_no_wait_asked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("MUD_PIPELINE_CRASHED_NO_WAIT").is_ok_and(|v| matches!(v.trim(), "1" | "on")))
+    // On by default (2026-12-10), at the user's word: "turn on all
+    // reccomened switches ... to speed up game and make faster quicker, more
+    // fps, less hitches". larp's `make` does the same unasked.
+    *ON.get_or_init(|| crashed_no_wait_on(std::env::var("MUD_PIPELINE_CRASHED_NO_WAIT").ok().as_deref()))
+}
+
+/// Whether the switch's text leaves [`crashed_no_wait_asked`] on: unset or
+/// anything but `0`/`off`.
+fn crashed_no_wait_on(said: Option<&str>) -> bool {
+    said.is_none_or(|v| !matches!(v.trim(), "0" | "off"))
 }
 
 /// Whether a pipeline is left out at once: the switch is on (`asked`) and it is
@@ -506,8 +516,8 @@ fn crashed_no_wait(asked: bool, listed: bool) -> bool {
 /// Pipelines left out at their first use by [`crashed_no_wait`].
 static NOT_WAITED: AtomicU64 = AtomicU64::new(0);
 
-/// `MUD_PIPELINE_WAIT_MOST_S=<s>` (unset: no bound, as before; Round 5
-/// R5-1.5, 2026-12-07): a wait without a budget (`MUD_PIPELINE_NO_DROP`) ends
+/// `MUD_PIPELINE_WAIT_MOST_S=<s>` (Round 5 R5-1.5, 2026-12-07; unset is
+/// [`WAIT_MOST_DEFAULT_S`] since 2026-12-10, no bound before): a wait without a budget (`MUD_PIPELINE_NO_DROP`) ends
 /// after `s` seconds; that draw or dispatch goes without the pipeline, and
 /// later ones wait within the frame's budget only, until it is made. A
 /// compile the driver hangs in never ends, and without a bound the frame
@@ -519,9 +529,17 @@ fn wait_most() -> Option<Duration> {
     *MOST.get_or_init(|| parse_wait_most(std::env::var("MUD_PIPELINE_WAIT_MOST_S").ok().as_deref()))
 }
 
+/// The bound of [`wait_most`] when the switch is not set (2026-12-10, the
+/// user's "less hitches"): a compile the driver hangs in costs one draw
+/// after 15 s instead of a freeze, below the 20 s of the hang dump.
+const WAIT_MOST_DEFAULT_S: u64 = 15;
+
 /// The bound of [`wait_most`] from the switch's text.
 fn parse_wait_most(said: Option<&str>) -> Option<Duration> {
-    let s: u64 = said?.trim().parse().ok()?;
+    let s: u64 = match said {
+        None => WAIT_MOST_DEFAULT_S,
+        Some(text) => text.trim().parse().ok()?,
+    };
     (s > 0).then(|| Duration::from_secs(s))
 }
 
@@ -1020,12 +1038,14 @@ fn drained() {
     super::library::save(false);
 }
 
-/// `MUD_PIPELINE_MAKE_HERE=1`: pipelines title threads wait for go ahead
-/// of the queue ([`hurry`]).
+/// `MUD_PIPELINE_MAKE_HERE`: pipelines title threads wait for go ahead
+/// of the queue ([`hurry`]). On by default since 2026-12-10, at the user's
+/// word ("turn on all reccomened switches ... less hitches"): larp puts a
+/// pipeline it waits for ahead of the queue by design. `0` turns it off.
 fn make_here() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("MUD_PIPELINE_MAKE_HERE").is_ok_and(|v| v.trim() == "1");
+        let on = std::env::var("MUD_PIPELINE_MAKE_HERE").ok().is_none_or(|v| v.trim() != "0");
         if on {
             tracing::info!(RUSH_WORKERS, "pipelines a title thread waits for go ahead of the queue (MUD_PIPELINE_MAKE_HERE)");
         }
@@ -1212,9 +1232,10 @@ mod tests {
 
     // 2026-12-07 (Round 5, R5-1.5): the bound of a wait without a budget,
     // from the switch's text; none unless a whole number of seconds above 0.
+    // Unset: 15 s since 2026-12-10.
     #[test]
-    fn a_wait_without_a_budget_is_bounded_only_when_asked() {
-        assert_eq!(parse_wait_most(None), None, "unbounded without the switch, as before");
+    fn a_wait_without_a_budget_is_bounded_unless_asked_not_to_be() {
+        assert_eq!(parse_wait_most(None), Some(Duration::from_secs(WAIT_MOST_DEFAULT_S)), "15 s without the switch");
         assert_eq!(parse_wait_most(Some("15")), Some(Duration::from_secs(15)));
         assert_eq!(parse_wait_most(Some(" 8 ")), Some(Duration::from_secs(8)));
         assert_eq!(parse_wait_most(Some("0")), None);
@@ -1227,8 +1248,13 @@ mod tests {
     #[test]
     fn a_crashed_pipeline_is_left_out_at_once_only_when_asked() {
         assert!(crashed_no_wait(true, true));
-        assert!(!crashed_no_wait(false, true), "off by default (master plan rule 1)");
+        assert!(!crashed_no_wait(false, true), "off when switched off");
         assert!(!crashed_no_wait(true, false));
+        // On by default since 2026-12-10; `0` or `off` turns it off.
+        assert!(crashed_no_wait_on(None));
+        assert!(crashed_no_wait_on(Some("1")));
+        assert!(!crashed_no_wait_on(Some(" 0 ")));
+        assert!(!crashed_no_wait_on(Some("off")));
         // Left out by the make itself, without a compile: the bad list is
         // the make's first test (`a_pipeline_on_the_bad_list_is_not_compiled`).
         let p = Pending::new(Vec::new(), None);

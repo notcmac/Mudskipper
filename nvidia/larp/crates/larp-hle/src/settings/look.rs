@@ -173,7 +173,7 @@ pub(super) enum Item {
     /// A figure of the Performance group: its section and its row there
     /// (`super::perftab`). Only shown, never changed.
     Stat(usize, usize),
-    /// Keyboard driving (takes effect after a restart).
+    /// Keyboard driving (applies at once since upstream #1893, 2026-12-10).
     KeyboardDriving,
     /// The key and the pad chord that open the mod menu (2026-12-09).
     ModKey,
@@ -296,27 +296,42 @@ pub(super) fn on_performance(s: &State) -> bool {
 
 /// Whether a start row takes effect only at the next start: all but those
 /// changed at once (the panels', the display mode, the preset, the
-/// DualSense's, as the help notes say).
+/// DualSense's, as the help notes say). The mouse's sensitivity, its Y and
+/// wheel inversion, and the vehicle camera's auto-center with its hook, go
+/// through the live controls store at once (upstream #4570, release/v1.3.1
+/// rc.4, taken 2026-12-10).
 fn waits_for_restart(key: &str) -> bool {
-    !(matches!(key, "display_mode" | "graphics_preset" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain")
-        || key.starts_with("panel_")
-        || (key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live()))
+    !(matches!(
+        key,
+        "display_mode"
+            | "graphics_preset"
+            | "ds_trigger_strength"
+            | "ds_lightbar"
+            | "haptics_gain"
+            | "sensitivity"
+            | "invert_y"
+            | "wheel_invert"
+    ) || key.starts_with("panel_")
+        || (key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live())
+        || (key == "vehicle_auto_center" && crate::vehicle::auto_center_hook_active()))
 }
 
 /// Whether a row is shown: not one the menu no longer shows (the shared
 /// table's `HIDDEN`), and not the FSR version on an NVIDIA card (2026-12-09,
-/// the user: "remove fsr version if on nvidia").
+/// the user: "remove fsr version if on nvidia"), nor AMD Anti-Lag 2 there
+/// (2026-12-10: an AMD card's, so NVIDIA's menu stays as it was).
 fn shown_key(key: &str) -> bool {
-    !rows::HIDDEN.contains(&key) && !(key == "+fsr_version" && larp_gpu::card_is_nvidia())
+    !rows::HIDDEN.contains(&key) && !(matches!(key, "+fsr_version" | "antilag2") && larp_gpu::card_is_nvidia())
 }
 
 /// The parts of options and cheats, every option shown in one of them.
 fn other_parts(s: &State) -> Vec<Part> {
     let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
     let mut placed = vec![false; s.opts.len()];
-    // A row no longer shown is not put under "Other" either.
-    for k in rows::HIDDEN {
-        if let Some(o) = find(k) {
+    // A row not shown is not put under "Other" either: one the menu no
+    // longer shows, and AMD Anti-Lag 2 on an NVIDIA card ([`shown_key`]).
+    for (o, opt) in s.opts.iter().enumerate() {
+        if !shown_key(opt.def.key) {
             placed[o] = true;
         }
     }
@@ -1098,8 +1113,9 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
         Item::Restart => plain(t("look.restart.label").to_owned(), t("look.restart.value").to_owned()),
         Item::KeyboardDriving => {
             let on = mouse::keyboard_driving_wanted();
-            let pending = on != crate::vehicle::keyboard_driving();
-            *pending_any |= pending;
+            // Never pending a restart: it applies at once (upstream #1893,
+            // release/v1.3.1 rc.4, taken 2026-12-10).
+            let pending = false;
             SideLine::Row {
                 label: t("controls.keyboard_driving.label").to_owned(),
                 value: t(if on { "menu.choice.on" } else { "menu.choice.off" }).to_owned(),
@@ -1804,6 +1820,29 @@ mod tests {
         }
     }
 
+    /// vodka's rows (skuza-oss/vodka, GPL-3.0-or-later, 16cf2f1, c8f4ca2 and
+    /// 225e47f; 2026-12-10): the screen effects in the Display page's Screen
+    /// effects section, the world rows in the Graphics page's Quality group,
+    /// every one an option with its strings in the catalog.
+    #[test]
+    fn vodkas_rows_are_placed_and_named() {
+        for key in ["depth_of_field", "aim_vignette", "dark_edges", "heat_haze"] {
+            assert!(larp_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key} is no option");
+            assert_eq!(rows::place(key), Some((rows::Tab::Display, "look.section.effects")), "{key}");
+        }
+        for key in ["draw_scale", "crowd_density", "traffic_density"] {
+            assert!(larp_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key} is no option");
+            assert_eq!(rows::place(key), Some((rows::Tab::Quality, "look.section.world_detail")), "{key}");
+        }
+        for key in ["depth_of_field", "aim_vignette", "dark_edges", "heat_haze", "draw_scale", "crowd_density", "traffic_density"] {
+            for part in ["label", "about"] {
+                let message = format!("setting.{key}.{part}");
+                assert_ne!(larp_core::i18n::text(&message), message, "{message} has no text");
+            }
+        }
+        assert_ne!(t("look.section.world_detail"), "look.section.world_detail");
+    }
+
     /// Keyboard driving is in the Controls page's Mouse & Keyboard section
     /// (2026-12-09, the user: "move keyboard driving to mouse and rename
     /// mouse to Mouse & Keyboard").
@@ -1850,10 +1889,11 @@ mod tests {
     /// Only start rows changed at once are left out of the restart question.
     #[test]
     fn start_rows_that_change_at_once_need_no_restart() {
-        for key in ["display_mode", "graphics_preset", "panel_scale", "ds_lightbar"] {
+        // The mouse's rows are live since upstream #4570 (taken 2026-12-10).
+        for key in ["display_mode", "graphics_preset", "panel_scale", "ds_lightbar", "sensitivity", "invert_y", "wheel_invert"] {
             assert!(!waits_for_restart(key), "{key}");
         }
-        for key in ["sensitivity", "fg_backend", "stream_budget", "ray_tracing"] {
+        for key in ["fg_backend", "stream_budget", "ray_tracing"] {
             assert!(waits_for_restart(key), "{key}");
         }
     }

@@ -4,9 +4,15 @@
 //!
 //! Ported from XCL (github.com/ivall/xcl, GPL-2.0-only): `insn.rs` (decoder, as
 //! `console_insn_decode.rs`, unchanged) and `eh.rs` `emulate_console_only`.
+//!
+//! `insertq` with immediates is not emulated past its first execution at a
+//! site: it becomes a call to native code ([`insertq_thunk`], larp upstream
+//! #5559's, ported 2026-12-10; `MUD_PATCH_INSERTQ=0` emulates every one).
 
 #[path = "console_insn_decode.rs"]
 mod decode;
+#[path = "console_insn_insertq_thunk.rs"]
+mod insertq_thunk;
 
 use decode::ConsoleOnly;
 use std::cell::Cell;
@@ -171,8 +177,14 @@ fn with_patch(word: u128, at: usize, patch: &[u8]) -> Option<u128> {
 }
 
 /// One thread at a time changes code: a second one would take the first one's loosened
-/// protection for the page's own.
+/// protection for the page's own. ([`insertq_thunk`] only tries it: larp's `REPLACING`.)
 static PATCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Reads this module's switches that are read before title code runs (`MUD_PATCH_INSERTQ`);
+/// `crash::report_crashes` calls it before it installs the handler that reaches [`emulate`].
+pub(crate) fn configure() {
+    insertq_thunk::configure();
+}
 
 /// Replaces the bytes at `at`, which are `was`, by `patch`, in one store that other threads
 /// see whole: whether they are replaced now (not where they cross 16 aligned bytes, or the page
@@ -378,7 +390,10 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
     };
     // SAFETY: `n` bytes at `rip` are readable.
     let code = unsafe { std::slice::from_raw_parts(rip as *const u8, n) };
-    let Some((what, len)) = decode::decode(code) else { return 0 };
+    let Some((what, len)) = decode::decode(code) else {
+        // An `insertq` this thread faulted on became a call meanwhile: run it.
+        return if insertq_thunk::resumes(rip as u64, code) { CONTINUE_EXECUTION } else { 0 };
+    };
     static SEEN: std::sync::Mutex<Vec<std::mem::Discriminant<ConsoleOnly>>> = std::sync::Mutex::new(Vec::new());
     if let Ok(mut seen) = SEEN.lock()
         && !seen.contains(&std::mem::discriminant(&what))
@@ -511,11 +526,20 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
             d.Low = decode::extrq(d.Low, len, idx);
             d.High = 0;
         }
-        ConsoleOnly::Insertq { dst, src, reg, len, idx } => {
+        ConsoleOnly::Insertq { dst, src, reg, len: bits, idx } => {
+            // The immediate form, where it first faults, becomes a call to native code; this
+            // execution is still emulated below.
+            if !reg
+                // SAFETY: the instruction the processor ran at `rip`, `len` bytes long.
+                && unsafe { insertq_thunk::patch(rip as u64, (rip + len) as u64, usize::from(dst), usize::from(src), bits, idx) }
+            {
+                #[cfg(feature = "diagnostics")]
+                sites::patched();
+            }
             // SAFETY: as above.
             let x = unsafe { &mut ctx.Anonymous.FltSave.XmmRegisters };
             let s = x[src as usize & 15];
-            let (len, idx) = if reg { (s.High as u8, (s.High >> 8) as u8) } else { (len, idx) };
+            let (len, idx) = if reg { (s.High as u8, (s.High >> 8) as u8) } else { (bits, idx) };
             let d = &mut x[dst as usize & 15];
             d.Low = decode::insertq(d.Low, s.Low, len, idx);
             d.High = 0;

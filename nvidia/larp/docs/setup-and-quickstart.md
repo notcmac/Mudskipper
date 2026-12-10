@@ -71,8 +71,11 @@ If your PC has both an Intel/AMD integrated GPU and a dedicated NVIDIA/AMD GPU, 
 |---|---|---|---|
 | **16–32 GB** (RTX 4080/4090/5070 Ti/5080/5090, RX 7900/9070 XT) | `series-x.cmd` | `stream_budget = default` | DLSS/FSR Quality, Frame Gen 2x–4x, Reflex On |
 | **12 GB** (RTX 3060 12GB, 4070, 5070, RX 6700 XT / 9060 XT) | `series-s.cmd` *(or `series-x.cmd` w/ budget)* | `stream_budget = 3000` (if Series X) | DLSS/FSR Quality or Balanced, Frame Gen 2x |
-| **8–10 GB** (RTX 3070, 3070 Ti, 3080 10GB, 4060 Ti 8GB) | **`series-s.cmd`** | `stream_budget = 2500` | DLSS Quality or Balanced, Frame Gen 2x, Texture Detail Default/-1 |
-| **6 GB** (RTX 2060, 3060 Laptop, 4050 Laptop — *tight!*) | **`series-s.cmd`** | `stream_budget = 1500` | DLSS Performance, Texture Detail -2, close browsers/overlays |
+| **8–10 GB** (RTX 3070, 3070 Ti, 3080 10GB, 4060 Ti 8GB) | **`series-s.cmd`** | `stream_budget = 2500` (8 GB cards: auto ≈2500 if unset) | DLSS Quality or Balanced, Frame Gen 2x, Texture Detail Default/-1 |
+| **6 GB** (RTX 2060, 3060 Laptop, 4050 Laptop — *tight!*) | **`series-s.cmd`** | leave `stream_budget` unset (auto: 2400; below about 2200 the game misses roads and faces and may crash, #3080) | DLSS Performance, Texture Detail -2, close browsers/overlays |
+
+> [!WARNING]
+> **Don't slash `stream_budget` on small cards.** Left at `default`, the title keeps its own streaming budget (just under 4000 MB with `series-s.cmd`, just under 6000 MB with `series-x.cmd`). On cards with less than 10 GiB of dedicated VRAM, larp lowers it automatically to a third of the card's memory (or of the process's current card budget, whichever is smaller), but never below 2400 MB, and `play.log` says so: `streamed memory: the title's pool budget lowered from N MB to M MB`. A manual value far below that starves streaming. Textures and models stay low-detail, missing, or pop in late, and during a scripted streaming wait (prologue, prison → heist, bank heist) the title's own deadlock check can end the run with `0x80000003` at `+0x2279daa` (see [Troubleshooting](troubleshooting-and-crashes.md#3-diagnosing-exit--2147483645-0x80000003-by-exact-crash-offset)). To save VRAM on a 6 GB card, use `series-s.cmd`, lower **Texture Detail** in `F10`, and close other GPU-heavy apps instead.
 
 > [!NOTE]
 > **Do I always launch via `series-s.cmd` or `series-x.cmd`?**
@@ -95,23 +98,23 @@ Whenever you:
 
 **delete the `Larp\cache` folder** before launching! Old cached DXIL/pipeline blobs will otherwise continue to be loaded and can cause stutters or repeat crashes. *(Deleting `Larp\cache` never touches your saves — saves live in `Larp\data`.)*
 
+A folder in `settings.ini` whose name has a `;` or `#` goes in double quotes (`pipeline_cache_dir = "D:\My #1 games\pipelines"`); unquoted, a `;` or `#` starts a comment.
+
 ---
 
 ## 4. Migrating Game Saves (Darner / VIctory / FoxHound ↔ Larp)
 
-Saves are **100% compatible** across Darner, VIctory, FoxHound, and Larp because they all use the same Xbox save container format — **as long as you copy BOTH `saves` and `storage` into the exact folder level**:
-
-1. **Close the game completely.**
-2. Open your source save directory:
+1. Close the game. Find the source profile containing **both** `saves\` and `storage\`. If either folder is missing, stop before moving anything at the destination. Keep the source intact. Common source locations include
    - **Darner:** `%LOCALAPPDATA%\darner\data\<title id>\`
    - **VIctory / FoxHound:** `%LOCALAPPDATA%\victory\data\<title id>\`
-3. Copy **both** the **`saves`** folder and the **`storage`** folder.
-4. Paste them directly into **`Larp\data\<title id>\`** so the final paths are:
-   - `Larp\data\<title id>\saves\`
-   - `Larp\data\<title id>\storage\`
+   - If an earlier copy created `<title id>\<title id>\saves\`, the inner `<title id>\` is a separate profile. Choose it as the source only if it contains the saves you want and both folders are present.
+2. Locate the destination profile using the launcher you normally use.
+   - With the packaged Windows `series-s.cmd` or `series-x.cmd`, open `data\<title id>\` in the `Larp\` folder containing that launcher. If the launcher prints a `log:` path ending in `logs\play.log`, the folder containing `logs` is the package root.
+   - With a custom launcher, run `larp.exe config` in its environment and open `<title id>\` under the reported `data_dir`.
+3. If both paths name the same profile, stop here. If the destination already contains `saves\` or `storage\`, move those destination folders to a new backup folder outside both profiles. Leave the destination’s other files in place.
+4. Create the destination `<title id>\` folder if needed. Once neither destination folder exists, copy `saves\` and `storage\` from the chosen source directly into the destination. For a nested source, this copies both folders up one level and leaves the originals intact. Wait for both copies to finish without errors before starting the game. If either copy fails, keep the game closed and move the partial copies aside before retrying or restoring the backup.
 
-> [!IMPORTANT]
-> If you only copy `saves` without `storage`, or accidentally create an extra nested folder (`Larp\data\<title id>\<title id>\saves`), the game will treat the profile as empty, start from scratch, and overwrite it! Always keep a backup copy first.
+A folder merge can leave two versions of the same save slot together. LARP opens the highest complete numbered version and can remove older versions, including the one just copied. To restore the backup, close the game, move the imported folders aside, and return the backed-up folders to the destination profile.
 
 ---
 

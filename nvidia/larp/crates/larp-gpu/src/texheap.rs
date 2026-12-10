@@ -13,7 +13,11 @@
 //! bytes in two pools of the layer's, by what they may hold
 //! (`d3d12ma/shim.cpp` has why the pools are the layer's and their heaps of
 //! one size), and a piece taken back when the host destroys the texture
-//! placed in it (the piece is the texture's private data).
+//! placed in it (the piece is the texture's private data). With
+//! `LARP_TEX_POOLS` (default on) the textures that are no targets are split
+//! further by size into pools of their own heap sizes, 32 MiB at most on a
+//! card under 10 GiB ([`segregated`], [`block_size`]; from vodka
+//! (skuza-oss/vodka, GPL-3.0-or-later) ed07de8, 2026-12-10).
 //!
 //! Whether a heap may be made for a texture is the budget's word
 //! (`crate::cardmem::may_grow`): while the card's use with one more heap is
@@ -45,7 +49,14 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLA
 use windows::core::{HRESULT, Interface};
 
 unsafe extern "C" {
-    fn larp_d3d12ma_create(device: *mut c_void, adapter: *mut c_void, block: u64, heaps: *mut *mut c_void) -> HRESULT;
+    // (`segregated`: the size-segregated pools, `LARP_TEX_POOLS`; vodka ed07de8, 2026-12-10.)
+    fn larp_d3d12ma_create(
+        device: *mut c_void,
+        adapter: *mut c_void,
+        block: u64,
+        segregated: i32,
+        heaps: *mut *mut c_void,
+    ) -> HRESULT;
     fn larp_d3d12ma_texture(
         heaps: *mut c_void,
         device: *mut c_void,
@@ -61,12 +72,69 @@ unsafe extern "C" {
     fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
 }
 
-/// The size of a heap of the pools': textures of up to this are cut from
-/// such heaps (the allocator's own default size for its heaps).
+/// The size of a heap of the pools' on a card of 10 GiB or more: textures of
+/// up to this are cut from such heaps (the allocator's own default size for
+/// its heaps).
 pub(crate) const BLOCK: u64 = 64 << 20;
+/// The size of a heap on a smaller card. A heap goes back only when it is
+/// empty, and the title's streamed textures come and go in pieces of a few
+/// megabytes: on a 6 GB card in a drive, 20 heaps of 64 MB held 506 MB of
+/// textures and 773 MB of free space, with the card past its budget by
+/// 820 MB. Half the size leaves half as much stranded in a heap with one
+/// texture left, and lets a heap empty twice as soon (upstream larp #5690).
+/// Vodka (skuza-oss/vodka, GPL-3.0-or-later) ed07de8 came to the same size
+/// for its "8 GB VRAM size-segregated heaps" on a card whose budget is under
+/// 10 GiB (`crate::cardmem::tight_budget`). No texture is placed coarser for
+/// it. (Merged 2026-12-10: upstream's card-size test and vodka's budget test
+/// both choose it.)
+pub(crate) const SMALL_CARD_BLOCK: u64 = 32 << 20;
+/// Cards under this have heaps of [`SMALL_CARD_BLOCK`].
+const SMALL_CARD: u64 = 10 << 30;
 
-/// The allocator and its pools (the shim's `Heaps`), kept for the run.
-struct Allocator(*mut c_void);
+/// The heap size for a card of `dedicated` bytes of its own memory (0:
+/// unknown, the default) (upstream larp #5690).
+pub(crate) fn block_for(dedicated: u64) -> u64 {
+    if dedicated != 0 && dedicated < SMALL_CARD { SMALL_CARD_BLOCK } else { BLOCK }
+}
+
+/// `LARP_TEX_POOLS` (default on): the textures that are no targets are
+/// placed in pools of their own by size, best fit (`d3d12ma/shim.cpp`); `0`
+/// or `off`: the three pools of one heap size, as before. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) ed07de8, ported 2026-12-10.
+fn segregated() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_TEX_POOLS", "placed textures in size-segregated heap pools")
+}
+
+/// The largest heap of the pools: `LARP_TEX_BLOCK_MB` where that is a number
+/// of MB from 8 to 256, else [`SMALL_CARD_BLOCK`] on a card of under 10 GiB
+/// of its own memory (`dedicated`, upstream larp #5690's [`block_for`]) or,
+/// with the size-segregated pools, a budget under 10 GiB (`tight_budget`,
+/// vodka's test), else [`BLOCK`]. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) ed07de8 (`select_block_size`), ported 2026-12-10, with
+/// upstream's card-size test added in the merge the same day: the card's own
+/// memory is known when the allocator is made, where the budget may not be
+/// yet.
+fn block_size(asked_mb: Option<&str>, segregated: bool, tight_budget: bool, dedicated: u64) -> u64 {
+    if let Some(mb) = asked_mb.and_then(|v| v.trim().parse::<u64>().ok()).filter(|mb| (8..=256).contains(mb)) {
+        return mb << 20;
+    }
+    if block_for(dedicated) == SMALL_CARD_BLOCK || (segregated && tight_budget) { SMALL_CARD_BLOCK } else { BLOCK }
+}
+
+/// The largest heap size of the pools, for the budget's line
+/// (`crate::cardmem`); [`BLOCK`] before the first texture. (vodka ed07de8,
+/// 2026-12-10: the size is chosen at the first texture now.)
+pub(crate) fn block() -> u64 {
+    ALLOCATOR.get().and_then(Option::as_ref).map_or(BLOCK, |a| a.block)
+}
+
+/// The allocator and its pools (the shim's `Heaps`), kept for the run, and
+/// its largest heap size ([`block_size`]; vodka ed07de8, 2026-12-10).
+struct Allocator {
+    raw: *mut c_void,
+    block: u64,
+}
 // SAFETY: D3D12 Memory Allocator's allocator is made for use from any
 // thread (its own locks).
 unsafe impl Send for Allocator {}
@@ -76,6 +144,15 @@ unsafe impl Sync for Allocator {}
 static ALLOCATOR: OnceLock<Option<Allocator>> = OnceLock::new();
 
 fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
+    if let Some(a) = ALLOCATOR.get() {
+        return a.as_ref();
+    }
+    // The heap size and the card's budget are asked before the allocator is
+    // made, not inside its making: the budget's look asks this module for
+    // its heaps' bytes (`crate::cardmem` `look`). (vodka ed07de8, 2026-12-10.)
+    let segregated = segregated();
+    let asked_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
+    let tight = segregated && crate::cardmem::tight_budget();
     ALLOCATOR
         .get_or_init(|| {
             // SAFETY: plain queries and object creation; the allocator
@@ -84,17 +161,30 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                 (|| -> windows::core::Result<Allocator> {
                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
+                    // The card's own memory (upstream larp #5690), with vodka's
+                    // budget test and size override ([`block_size`], merged
+                    // 2026-12-10).
+                    let dedicated = adapter.GetDesc().map_or(0, |d| d.DedicatedVideoMemory as u64);
+                    let block = block_size(asked_mb.as_deref(), segregated, tight, dedicated);
                     let mut allocator = std::ptr::null_mut();
-                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), BLOCK, &mut allocator).ok()?;
-                    Ok(Allocator(allocator))
+                    larp_d3d12ma_create(
+                        host.device.as_raw(),
+                        adapter.as_raw(),
+                        block,
+                        segregated.into(),
+                        &mut allocator,
+                    )
+                    .ok()?;
+                    Ok(Allocator { raw: allocator, block })
                 })()
             };
             match made {
                 Ok(allocator) => {
                     tracing::info!(
-                        "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the \
-                         layer's pools, a heap made while the card's budget allows",
-                        BLOCK >> 20
+                        "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB at most in \
+                         the layer's pools{}, a heap made while the card's budget allows",
+                        allocator.block >> 20,
+                        if segregated { ", by size (LARP_TEX_POOLS)" } else { "" }
                     );
                     Some(allocator)
                 }
@@ -120,12 +210,13 @@ pub(crate) fn texture(
     let allocator = allocator(host)?;
     let mut texture = std::ptr::null_mut();
     let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
-    let grow = crate::cardmem::may_grow(BLOCK);
+    // (The allocator's largest heap: vodka ed07de8, 2026-12-10.)
+    let grow = crate::cardmem::may_grow(allocator.block);
     // SAFETY: the allocator and the device are live; `desc` is a whole
     // description the caller holds; the out pointers are ours.
     let made = unsafe {
         larp_d3d12ma_texture(
-            allocator.0,
+            allocator.raw,
             host.device.as_raw(),
             desc,
             state.0,
@@ -172,7 +263,7 @@ pub(crate) fn bytes() -> Option<[u64; 2]> {
     let allocator = ALLOCATOR.get()?.as_ref()?;
     let (mut heaps, mut taken) = (0u64, 0u64);
     // SAFETY: the allocator is live for the run; the out pointers are ours.
-    unsafe { larp_d3d12ma_bytes(allocator.0, &mut heaps, &mut taken) };
+    unsafe { larp_d3d12ma_bytes(allocator.raw, &mut heaps, &mut taken) };
     Some([heaps, taken])
 }
 
@@ -184,8 +275,43 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
     let (mut count, mut pooled, mut all, mut taken) = (0u64, 0u64, 0u64, 0u64);
     // SAFETY: the allocator is live for the run; the out pointers are ours.
     unsafe {
-        larp_d3d12ma_blocks(allocator.0, &mut count, &mut pooled);
-        larp_d3d12ma_bytes(allocator.0, &mut all, &mut taken);
+        larp_d3d12ma_blocks(allocator.raw, &mut count, &mut pooled);
+        larp_d3d12ma_bytes(allocator.raw, &mut all, &mut taken);
     }
     Some([count, pooled, all])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Upstream larp #5690 (taken 2026-12-10).
+    #[test]
+    fn small_cards_get_smaller_heaps() {
+        assert_eq!(block_for(6 << 30), SMALL_CARD_BLOCK);
+        assert_eq!(block_for(8 << 30), SMALL_CARD_BLOCK);
+        assert_eq!(block_for(12 << 30), BLOCK);
+        assert_eq!(block_for(0), BLOCK);
+        assert_eq!(SMALL_CARD_BLOCK & 0xFFFF, 0);
+    }
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) ed07de8, with the pools'
+    /// switch added and upstream's card-size test merged in (2026-12-10).
+    #[test]
+    fn heap_block_override_is_bounded() {
+        const BIG: u64 = 16 << 30;
+        assert_eq!(block_size(None, true, true, BIG), SMALL_CARD_BLOCK);
+        assert_eq!(block_size(None, true, false, BIG), BLOCK);
+        assert_eq!(block_size(Some(" 8 "), true, false, BIG), 8 << 20);
+        assert_eq!(block_size(Some("256"), true, true, BIG), 256 << 20);
+        assert_eq!(block_size(Some("7"), true, true, BIG), SMALL_CARD_BLOCK);
+        assert_eq!(block_size(Some("257"), true, false, BIG), BLOCK);
+        // Without the pools, the budget test does not pick the size; a card's
+        // own memory under 10 GiB still does (upstream #5690).
+        assert_eq!(block_size(None, false, true, BIG), BLOCK);
+        assert_eq!(block_size(None, false, false, 8 << 30), SMALL_CARD_BLOCK);
+        assert_eq!(block_size(Some("16"), false, true, 8 << 30), 16 << 20);
+        // An unknown card size (0) leaves it to the budget test.
+        assert_eq!(block_size(None, true, false, 0), BLOCK);
+    }
 }

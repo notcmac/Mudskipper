@@ -33,7 +33,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use larp_game::hooks::SettingsManager;
-use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
+// `ScreenEffect` from vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10).
+use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, MOD_MENU, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
@@ -174,10 +175,18 @@ static QUEUED: AtomicBool = AtomicBool::new(false);
 /// made while the title runs takes effect at once, and [`asking`] runs
 /// every frame (the LOD scale's hold rides on it).
 static LIVE: AtomicBool = AtomicBool::new(false);
-/// The world LOD scale the `lod_scale` option asked for, as f32 bits (`0` =
+/// The key of the option whose value the world LOD scale is held at
+/// ([`lod_scale_once`]): `object_detail_distance`, `lod_scale` before #2309
+/// renamed it (the file's old key is read as this one,
+/// `larp_game::settings`).
+const LOD_KEY: &str = "object_detail_distance";
+/// The world LOD scale the [`LOD_KEY`] option asked for, as f32 bits (`0` =
 /// nothing asked): the title's LOD start-up stores 1.0 over it and a
 /// subsystem init 0.0, and its per-frame consumer divides by it, so
-/// [`lod_scale_once`] puts the asked value back.
+/// [`lod_scale_once`] puts the asked value back. Set at each of the title's
+/// applies ([`applying`]) and when a live change is handed over
+/// ([`asking`]), which the title's set may take as no change (no apply
+/// follows then).
 static LOD_WANT: AtomicU32 = AtomicU32::new(0);
 /// Where the title keeps that scale in the image (the table's global; `0`
 /// until `apps/larp` `hooks.rs` `lod_scale` installed it).
@@ -203,8 +212,24 @@ pub(crate) fn set_menu_open_for_test(open: bool) {
     set_menu_open(open);
 }
 
+/// The settings of this run, locked.
+///
+/// For test authors: a test that installs or changes [`STATE`] (through this,
+/// or through [`applying`], [`asking`] or the menu's input), or reads or writes
+/// [`LOD_WANT`], [`LOD_SCALE_AT`] or [`QUEUED`], must hold `test_globals()`
+/// for its whole run. The harness runs tests on parallel threads, and this
+/// lock alone does not keep another test's state from replacing its own.
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Held by every test that installs [`STATE`] or reads or writes the LOD
+/// hold's globals ([`LOD_WANT`], [`LOD_SCALE_AT`], [`QUEUED`]): the test
+/// harness runs tests on parallel threads, and these are the process's.
+#[cfg(test)]
+pub(crate) fn test_globals() -> std::sync::MutexGuard<'static, ()> {
+    static HELD: Mutex<()> = Mutex::new(());
+    HELD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn output_size_alias(text: &str) -> &str {
@@ -350,6 +375,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         },
         // One of the option's own values, by its text.
         Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        // Also the switch's numbers, which upstream's documented variable
+        // takes: 0 off, 1 on (AMD Anti-Lag 2, 2026-12-10).
+        Target::AntiLag2 => match text.trim() {
+            "0" => Some(0.0),
+            "1" => Some(1.0),
+            t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
+        },
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
         // to each frame, 3 two, 4 three.
         Target::FrameGeneration => match text.trim() {
@@ -389,7 +421,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::Vignette
         | Target::FilmGrain
         | Target::LensFlares
-        | Target::WeatherFix => switch_value(&text),
+        | Target::WeatherFix
+        // vodka's screen effects' variables (16cf2f1, 2026-12-10).
+        | Target::ScreenEffect(_) => switch_value(&text),
+        // A part, by its percent (`75%`) or as a number (`0.75`), in the row's
+        // range: from vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f (2026-12-10).
+        Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
+        Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
         // Nits, any number of the variable's range (`larp_gpu::hdr`).
         Target::HdrPaperWhite => nits_value(&text, 80.0, 500.0),
         Target::HdrPeakNits => nits_value(&text, 200.0, 10_000.0),
@@ -411,6 +449,19 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             None
         }
     }
+}
+
+/// A scale a variable gives: `75%` or `0.75`, within `min` to `max`. From
+/// vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, for the draw distance,
+/// crowd and traffic rows (2026-12-10).
+fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
+    let t = text.trim();
+    let v = if let Some(pct) = t.strip_suffix('%') {
+        pct.trim().parse::<f64>().ok()? / 100.0
+    } else {
+        t.parse::<f64>().ok()?
+    };
+    (v.is_finite() && (min..=max).contains(&v)).then_some(v)
 }
 
 /// A switch's value as a variable gives it: `0`, `off`, `false`, `no` or
@@ -439,6 +490,7 @@ fn ours(target: Target, value: Option<f64>) {
             Some(2.0) => Mode::Boost,
             _ => Mode::On,
         }),
+        Target::AntiLag2 => larp_gpu::antilag::set(value == Some(1.0)),
         Target::FrameGeneration => {
             larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
         }
@@ -472,7 +524,23 @@ fn ours(target: Target, value: Option<f64>) {
             };
             larp_core::i18n::set_language(tag);
         }
-        Target::Field { .. } | Target::OutputSize { .. } => {}
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and c8f4ca2 (2026-12-10):
+        // read once, at the first translation; the aim vignette by `apps/larp` through
+        // [`screen_effect_kept`], before the title runs.
+        Target::ScreenEffect(effect) => {
+            let kept = value.is_none_or(|v| v >= 0.5);
+            match effect {
+                ScreenEffect::DepthOfField => larp_gpu::shader_cache::ask_depth_of_field(kept),
+                ScreenEffect::DarkEdges => larp_gpu::shader_cache::ask_dark_edges(kept),
+                ScreenEffect::HeatHaze => larp_gpu::shader_cache::ask_heat_haze(kept),
+                ScreenEffect::AimVignette => {}
+            }
+        }
+        // From vodka 225e47f (2026-12-10): the density getters' scales, live.
+        Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
+        Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
+        // (The draw distance scale goes into the block: [`apply_draw_scale`].)
+        Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
 
@@ -517,6 +585,7 @@ fn display_choice(target: Target, text: &str) -> String {
 fn ours_status(target: Target) -> String {
     match target {
         Target::Reflex => larp_gpu::reflex::status(),
+        Target::AntiLag2 => larp_gpu::antilag::status(),
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
         Target::Sharpening => larp_gpu::sharpen::status(),
@@ -527,6 +596,10 @@ fn ours_status(target: Target) -> String {
         Target::NvapiCvv => larp_gpu::nvapi::status(),
         Target::Hdr => larp_gpu::hdr::status(),
         Target::WeatherFix => crate::weather::status(),
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f (2026-12-10).
+        Target::CrowdDensity => crate::population::crowd_status(),
+        Target::TrafficDensity => crate::population::traffic_status(),
+        Target::ScreenEffect(_) | Target::DrawScale => String::new(),
         Target::Language
         | Target::FirstPerson
         | Target::GraphicsPreset
@@ -542,7 +615,7 @@ fn ours_status(target: Target) -> String {
     }
 }
 
-pub use extra::{set_by_menu, shader_heap_is};
+pub use extra::{env_chooses, set_by_menu, shader_heap_is};
 
 /// The settings' rows as the shared menu sees them (plan UI-3, 2026-12-07;
 /// `look::LarpRows`): for the menus' parity test and Mudskipper's menu
@@ -785,6 +858,20 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
     None
 }
 
+/// Whether this run keeps one of the title's screen effects (the variable's
+/// value, else the file's at the start; kept at default and before the
+/// settings are loaded): for `apps/larp`'s patch before the title runs. From
+/// vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10).
+pub fn screen_effect_kept(effect: ScreenEffect) -> bool {
+    let guard = state();
+    let Some(s) = guard.as_ref() else { return true };
+    s.opts
+        .iter()
+        .find(|o| o.def.target == Target::ScreenEffect(effect))
+        .and_then(Opt::written)
+        .is_none_or(|v| v >= 0.5)
+}
+
 pub fn load(path: PathBuf) {
     // Alt+Enter's window mode kept for the next start (2026-12-07, plan UI-9).
     larp_gpu::on_alt_enter(keep_display_mode);
@@ -987,7 +1074,7 @@ pub fn lod_scale_at(at: usize) {
     LOD_SCALE_AT.store(at, Ordering::Relaxed);
 }
 
-/// The value the `lod_scale` option asks this run for, `None` for the
+/// The value the [`LOD_KEY`] option asks this run for, `None` for the
 /// title's own: as much of it as the hold needs (`0` = nothing asked).
 fn lod_want(want: Option<f64>) {
     LOD_WANT.store(want.map_or(0, |v| (v as f32).to_bits()), Ordering::Relaxed);
@@ -1023,7 +1110,7 @@ fn lod_say(said: &AtomicU8) -> bool {
     true
 }
 
-/// One hold of the title's world LOD scale: what the `lod_scale` option
+/// One hold of the title's world LOD scale: what the [`LOD_KEY`] option
 /// asked for is put back whenever the title has replaced it (its LOD
 /// start-up stores 1.0 at +0x1df504d, a subsystem init 0.0 at +0x5c7c855,
 /// and the per-frame consumer divides by it, so 0.0 is worse than 1.0).
@@ -1179,6 +1266,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             )),
             Target::UpscalerScale
             | Target::Reflex
+            | Target::AntiLag2
             | Target::Upscaler
             | Target::Sharpening
             | Target::HudPlacement
@@ -1199,7 +1287,13 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
             | Target::Fov(_)
-            | Target::Language => None,
+            | Target::Language
+            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 and 225e47f; the draw
+            // distance scale is no field of its own ([`apply_draw_scale`]) (2026-12-10).
+            | Target::ScreenEffect(_)
+            | Target::DrawScale
+            | Target::CrowdDensity
+            | Target::TrafficDensity => None,
         }
     }
 }
@@ -1235,6 +1329,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             }
             Target::UpscalerScale
             | Target::Reflex
+            | Target::AntiLag2
             | Target::Upscaler
             | Target::Sharpening
             | Target::HudPlacement
@@ -1255,8 +1350,64 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
             | Target::Fov(_)
-            | Target::Language => {}
+            | Target::Language
+            // From vodka 16cf2f1 and 225e47f (2026-12-10), as in [`get`].
+            | Target::ScreenEffect(_)
+            | Target::DrawScale
+            | Target::CrowdDensity
+            | Target::TrafficDensity => {}
         }
+    }
+}
+
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f, after larpcity/larp #2563: the draw
+// distance scale, over the fields left at the title's own (2026-12-10). vodka's `lod_scale` is
+// our `object_detail_distance` (`larp_game::settings::RENAMED_KEYS`).
+
+/// Whether the draw distance scale sets `key` when it is left at the title's own.
+fn is_draw_scale_controlled(key: &str) -> bool {
+    matches!(key, "object_detail_distance" | "grass_lod" | "small_cull_threshold")
+}
+
+/// The draw distance scale this run writes, if any.
+fn draw_scale_value(opts: &[Opt]) -> Option<f64> {
+    opts.iter().find(|o| o.def.target == Target::DrawScale).and_then(Opt::written)
+}
+
+/// The value the draw distance scale gives field `key` of the title's own
+/// `base`: object and grass distances scaled (within 0.15 or 0.10 to 4),
+/// below 100% the small-object cull size raised inversely (a cull of 0 then
+/// grows from 0 to 2 at the lowest scale); `base` with no scale.
+fn draw_scaled(key: &str, base: f64, scale: Option<f64>) -> f64 {
+    let Some(s) = scale else { return base };
+    match key {
+        "object_detail_distance" if base > 0.0 => (base * s).clamp(0.15, 4.0),
+        "grass_lod" if base > 0.0 => (base * s).clamp(0.10, 4.0),
+        "small_cull_threshold" if s < 1.0 => {
+            if base > 0.0 {
+                (base / s).min(4.0)
+            } else {
+                ((1.0 - s) * 2.5).clamp(0.0, 4.0)
+            }
+        }
+        _ => base,
+    }
+}
+
+/// Scales the draw distance fields left at the title's own from the title's
+/// value read at its first apply (`o.title`), or puts that value back when
+/// `scale` is `None`.
+///
+/// # Safety
+/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
+unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
+    for o in opts {
+        if !is_draw_scale_controlled(o.def.key) || o.written().is_some() {
+            continue;
+        }
+        let Some(base) = o.title else { continue };
+        // SAFETY: `o.def.target` is a field within `BLOCK_SIZE` bytes of `block` (the caller's).
+        unsafe { put(block, o.def.target, draw_scaled(o.def.key, base, scale)) };
     }
 }
 
@@ -1310,9 +1461,15 @@ pub unsafe fn applying(block: *mut u8) {
     // (For the TAA skip, 2026-12-07.)
     let external_upscaler = larp_gpu::dlss::external_active();
     let skip_taa = skip_game_taa();
+    // The draw distance scale (from vodka, skuza-oss/vodka, GPL-3.0-or-later, 225e47f;
+    // 2026-12-10).
+    let draw_scale = draw_scale_value(&s.opts);
     let mut ours = Vec::new();
     for o in &mut s.opts {
-        if o.def.key == "lod_scale" {
+        // The hold follows `object_detail_distance` (upstream #4079's
+        // `LOD_KEY`; taken 2026-12-10 in place of our own fix of the same
+        // slip, which matched the old `lod_scale` name too).
+        if o.def.key == LOD_KEY {
             lod_want(o.written());
         }
         // SAFETY: the caller's block.
@@ -1325,6 +1482,12 @@ pub unsafe fn applying(block: *mut u8) {
             larp_gpu::frame::cap(o.written().map(|v| v as u32));
         }
         match effective_block_value(o.def.key, o.written(), external_upscaler, skip_taa) {
+            // A field the draw distance scale sets keeps the title's value read before
+            // the scale was first written in (from vodka 225e47f, 2026-12-10).
+            None if !first
+                && o.title.is_some()
+                && draw_scale.is_some()
+                && is_draw_scale_controlled(o.def.key) => {}
             None => o.title = Some(was),
             Some(v) => {
                 if first {
@@ -1346,6 +1509,24 @@ pub unsafe fn applying(block: *mut u8) {
                     );
                 }
             }
+        }
+    }
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 225e47f (2026-12-10): the draw distance
+    // scale over the fields left at the title's own.
+    if let Some(scale) = draw_scale {
+        // SAFETY: the caller's block, writable, BLOCK_SIZE bytes.
+        unsafe { apply_draw_scale(block, &s.opts, Some(scale)) };
+        if first {
+            ours.push(format!("draw_scale {}%", (scale * 100.0).round() as u32));
+        }
+    }
+    // The cap now in the block, ours or the title's: the frame clock's
+    // (upstream #3563, rc.4 line; kept beside the draw scale above in the
+    // 2026-12-10 merge).
+    for o in s.opts.iter().filter(|o| o.def.key == "frame_rate") {
+        // SAFETY: the caller's block.
+        if let Some(cap) = unsafe { get(block, o.def.target) } {
+            larp_gpu::frame::set_cap(cap as u32);
         }
     }
     if first {
@@ -1388,9 +1569,11 @@ pub unsafe fn updating(manager: usize) {
 /// restart list needs no update (`larp_game::settings::When::Reset`).
 ///
 /// The frame's ask is also where the world LOD scale is held
-/// ([`lod_scale_once`]): before any return, so a frame that hands nothing
-/// over still corrects the scale the title's LOD start-up or its
-/// subsystem init has replaced.
+/// ([`lod_scale_once`]): every frame, whichever way the hand-over ends, so
+/// a frame that hands nothing over still corrects the scale the title's
+/// LOD start-up or its subsystem init has replaced; and after it, so the
+/// frame that hands over a change of [`LOD_KEY`] holds the new value, not
+/// the one it replaces.
 ///
 /// # Safety
 /// `manager` must be the title's settings manager, at the entry of its
@@ -1399,7 +1582,18 @@ pub unsafe fn asking(manager: usize) {
     // The F1 menu's cheats, made here on the game's update thread
     // (`crate::title_cheats`): two atomic loads when none waits.
     crate::title_cheats::update_point();
+    // The hand-over first, then the hold, so the frame that hands over a
+    // change holds the new value (upstream #4079, rc.4, taken 2026-12-10).
+    // SAFETY: the caller's.
+    unsafe { hand_over(manager) };
     lod_scale_once();
+}
+
+/// [`asking`]'s hand-over of a waiting change to the manager's set.
+///
+/// # Safety
+/// As [`asking`].
+unsafe fn hand_over(manager: usize) {
     #[cfg(feature = "diagnostics")]
     count::asked();
     if !QUEUED.load(Ordering::Acquire) {
@@ -1432,12 +1626,27 @@ pub unsafe fn asking(manager: usize) {
     // (For the TAA skip, 2026-12-07.)
     let external_upscaler = larp_gpu::dlss::external_active();
     let skip_taa = skip_game_taa();
+    // A change of the draw distance scale, or of a field it sets put back to
+    // the title's own, works the scale out again (from vodka, skuza-oss/vodka,
+    // GPL-3.0-or-later, 225e47f; 2026-12-10).
+    let mut recalc_draw_scale = false;
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
             continue;
         };
         o.running = pick;
-        if o.def.target.in_block()
+        // The hold follows the change now: the set may take it as no change
+        // (the title's block already held that value), and then no apply
+        // ([`applying`]) follows to update it, e.g. `1` to `default` with the
+        // title's own `1` (upstream #4079; kept beside the draw scale below in
+        // the 2026-12-10 merge).
+        if o.def.key == LOD_KEY {
+            lod_want(o.written());
+        }
+        if o.def.target == Target::DrawScale {
+            recalc_draw_scale = true;
+            given.push(format!("draw_scale={}", pick.map_or("default", |i| o.def.choices[i].text)));
+        } else if o.def.target.in_block()
             && let Some(v) =
                 effective_block_value(o.def.key, pick.map(|i| o.def.choices[i].value), external_upscaler, skip_taa)
                     .or(o.title)
@@ -1445,7 +1654,15 @@ pub unsafe fn asking(manager: usize) {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
             given.push(format!("{}={}", o.def.key, o.number(v)));
+            if is_draw_scale_controlled(o.def.key) && pick.is_none() {
+                recalc_draw_scale = true;
+            }
         }
+    }
+    if recalc_draw_scale {
+        let scale = draw_scale_value(&s.opts);
+        // SAFETY: our copy, BLOCK_SIZE bytes.
+        unsafe { apply_draw_scale(block, &s.opts, scale) };
     }
     QUEUED.store(false, Ordering::Release);
     drop(guard);
@@ -1507,6 +1724,39 @@ mod our_tests {
         assert_eq!(effective_block_value("sharpen", None, true, true), None);
     }
 
+    /// vodka's scale variables (skuza-oss/vodka, GPL-3.0-or-later, 225e47f;
+    /// 2026-12-10): a percent or a number, in range only.
+    #[test]
+    fn a_scale_variable_takes_a_percent_or_a_number_in_range() {
+        assert_eq!(parse_scale_env("75%", 0.2, 1.5), Some(0.75));
+        assert_eq!(parse_scale_env(" 125 % ", 0.2, 1.5), Some(1.25));
+        assert_eq!(parse_scale_env("0.5", 0.2, 1.5), Some(0.5));
+        assert_eq!(parse_scale_env("10%", 0.2, 1.5), None);
+        assert_eq!(parse_scale_env("0", 0.0, 1.5), Some(0.0));
+        assert_eq!(parse_scale_env("200%", 0.0, 1.5), None);
+        assert_eq!(parse_scale_env("lots", 0.0, 1.5), None);
+        assert_eq!(parse_scale_env("NaN", 0.0, 1.5), None);
+    }
+
+    /// The draw distance scale's fields (vodka 225e47f, 2026-12-10): distances
+    /// scaled and clamped, the cull size raised below 100% only, nothing
+    /// without a scale.
+    #[test]
+    fn the_draw_scale_scales_distances_and_raises_the_cull_below_full() {
+        assert_eq!(draw_scaled("object_detail_distance", 2.0, Some(0.5)), 1.0);
+        assert_eq!(draw_scaled("object_detail_distance", 2.0, Some(1.5)), 3.0);
+        assert_eq!(draw_scaled("object_detail_distance", 0.5, Some(0.2)), 0.15);
+        assert_eq!(draw_scaled("grass_lod", 1.0, Some(0.2)), 0.2);
+        assert_eq!(draw_scaled("grass_lod", 0.0, Some(0.5)), 0.0);
+        assert_eq!(draw_scaled("small_cull_threshold", 1.0, Some(0.5)), 2.0);
+        assert_eq!(draw_scaled("small_cull_threshold", 0.0, Some(0.2)), 2.0);
+        assert_eq!(draw_scaled("small_cull_threshold", 1.0, Some(1.5)), 1.0);
+        assert_eq!(draw_scaled("object_detail_distance", 2.0, None), 2.0);
+        assert_eq!(draw_scaled("taa", 1.0, Some(0.5)), 1.0);
+        assert!(is_draw_scale_controlled("object_detail_distance"));
+        assert!(!is_draw_scale_controlled("lod_scale"));
+    }
+
     #[test]
     fn any_size_takes_even_sizes_in_range_only() {
         assert_eq!(parse_any_size("3440x1440").map(size_of), Some((3440, 1440)));
@@ -1541,8 +1791,9 @@ mod tests {
     use larp_game::settings::{BLOCK_SIZE, SETTINGS, Setting, Target, size_of};
 
     use super::{
-        Opt, Pick, State, applying, env, file, get, legacy_ui_size, lod_hold, lod_say, menu,
-        parse, put, state,
+        // (LOD_KEY to test_globals: upstream #4079's tests, 2026-12-10.)
+        LOD_KEY, LOD_SCALE_AT, LOD_WANT, Opt, Pick, QUEUED, State, applying, asking, env, file, get,
+        legacy_ui_size, lod_hold, lod_say, menu, parse, put, state, test_globals,
     };
 
     #[test]
@@ -1600,13 +1851,203 @@ mod tests {
         assert_eq!(said.load(Ordering::Relaxed), 16);
     }
 
+    // Upstream #4079's tests (release/v1.3.1 rc.4, taken 2026-12-10): the hold
+    // follows `object_detail_distance`, at each apply and each live change.
+    /// The option the LOD hold follows, and the index of its choice `text`.
+    fn lod_setting() -> &'static Setting {
+        SETTINGS.iter().find(|s| s.key == LOD_KEY).expect("the LOD hold's option exists")
+    }
+
+    fn lod_choice(text: &str) -> usize {
+        lod_setting().choices.iter().position(|c| c.text == text).expect("a choice of it")
+    }
+
+    fn lod_opt(pick: Pick) -> Opt {
+        Opt {
+            def: lod_setting(),
+            wanted: pick,
+            running: pick,
+            queued: None,
+            title: None,
+            env: None,
+        }
+    }
+
+    fn install(opts: Vec<Opt>, manager: Option<&'static larp_game::hooks::SettingsManager>) {
+        *state() = Some(State {
+            path: PathBuf::new(),
+            file: file::File::parse(""),
+            opts,
+            menu: menu::Menu::default(),
+            manager,
+            live: manager.is_some(),
+            applied: false,
+        });
+    }
+
+    /// The LOD hold's globals as a test found them, put back however it
+    /// ends (a panic included), so no other test sees its values.
+    struct LodGlobals(u32, usize, bool);
+
+    impl LodGlobals {
+        fn save() -> Self {
+            Self(
+                LOD_WANT.load(Ordering::Relaxed),
+                LOD_SCALE_AT.load(Ordering::Relaxed),
+                QUEUED.load(Ordering::Relaxed),
+            )
+        }
+    }
+
+    impl Drop for LodGlobals {
+        fn drop(&mut self) {
+            LOD_WANT.store(self.0, Ordering::Relaxed);
+            LOD_SCALE_AT.store(self.1, Ordering::Relaxed);
+            QUEUED.store(self.2, Ordering::Relaxed);
+            state().take();
+        }
+    }
+
+    /// #2309 renamed `lod_scale` to `object_detail_distance`: the hold
+    /// follows the option by that key, so the key must name an option of
+    /// the title's block that carries a scale.
+    #[test]
+    fn the_lod_hold_follows_an_option_that_exists() {
+        let s = lod_setting();
+        assert_eq!(s.key, "object_detail_distance");
+        assert!(s.target.in_block());
+        for text in ["0.5", "0.75", "1"] {
+            let _ = lod_choice(text);
+        }
+        assert!(SETTINGS.iter().all(|s| s.key != "lod_scale"), "the old key is back as an option");
+    }
+
+    /// The title's apply sets what the hold wants: the option's value when
+    /// one is configured, nothing (`0`) at default.
+    #[test]
+    fn applying_sets_the_lod_want_from_object_detail_distance() {
+        let _globals = test_globals();
+        let _saved = LodGlobals::save();
+        let want_after_apply = |pick: Pick| {
+            install(vec![lod_opt(pick)], None);
+            let mut copy = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+            // SAFETY: our copy, BLOCK_SIZE bytes, on this thread only.
+            unsafe { applying(copy.as_mut_ptr().cast::<u8>()) };
+            state().take();
+            LOD_WANT.load(Ordering::Relaxed)
+        };
+        LOD_WANT.store(0, Ordering::Relaxed);
+        assert_eq!(want_after_apply(Some(lod_choice("0.75"))), 0.75f32.to_bits());
+        assert_eq!(want_after_apply(None), 0, "default asks for nothing");
+        assert_eq!(want_after_apply(Some(lod_choice("1"))), 1.0f32.to_bits());
+    }
+
+    /// Sets made by the fake manager's set ([`fake_set`]).
+    static SETS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// The title's set as it answers when the block equals its current one:
+    /// no change, so no apply follows.
+    extern "system" fn fake_set(_manager: usize, _block: usize) -> u8 {
+        SETS.fetch_add(1, Ordering::Relaxed);
+        0
+    }
+
+    /// A live change of the option in the F10 menu, handed over at the
+    /// manager's condition ([`asking`]), moves the hold at once and in the
+    /// same frame, even when the title's set takes it as no change (no
+    /// apply follows): 0.75 to 0.5, then 1 to default with the title's own
+    /// value 1, which left the hold stuck at 1 before. A frame whose
+    /// hand-over waits (the manager busy) still holds the value it had.
+    #[test]
+    fn a_live_change_moves_the_lod_hold_in_its_own_frame() {
+        use larp_game::hooks::{Function, SettingsManager};
+        let _globals = test_globals();
+        let _saved = LodGlobals::save();
+        const NONE: Function = Function { rva: 0, entry: &[], rip_relative: &[] };
+        let m: &'static SettingsManager = Box::leak(Box::new(SettingsManager {
+            apply: NONE,
+            update: NONE,
+            needs_update: NONE,
+            current_at: 16,
+            pending_flag_at: 8,
+            restart_flag_at: 9,
+            set_slot: 0,
+        }));
+        // The manager: its vtable at +0, its flags at +8 and +9, its current
+        // block from +16. Leaked, as the title's is never freed.
+        type Set = extern "system" fn(usize, usize) -> u8;
+        let vtable: &'static [usize; 1] = Box::leak(Box::new([fake_set as Set as usize]));
+        let at = Box::leak(vec![0u128; 1 + BLOCK_SIZE.div_ceil(16)].into_boxed_slice()).as_mut_ptr()
+            as usize;
+        // SAFETY: the first word of our manager, aligned (u128s).
+        unsafe { (at as *mut usize).write(vtable.as_ptr() as usize) };
+        // SAFETY: the pending flag's byte of our manager.
+        let busy = |on: bool| unsafe { ((at + 8) as *mut u8).write(u8::from(on)) };
+        // The title's global, leaked: the hold may write it from any frame.
+        let scale: &'static std::sync::atomic::AtomicU32 =
+            Box::leak(Box::new(std::sync::atomic::AtomicU32::new(1.0f32.to_bits())));
+        LOD_SCALE_AT.store(scale.as_ptr() as usize, Ordering::Relaxed);
+        let held = || f32::from_bits(scale.load(Ordering::Relaxed));
+        let want = || LOD_WANT.load(Ordering::Relaxed);
+        let queue = |pick: Pick| {
+            state().as_mut().unwrap().opts[0].queued = Some(pick);
+            QUEUED.store(true, Ordering::Release);
+        };
+        let running = || state().as_ref().unwrap().opts[0].running;
+        // SAFETY: our manager, laid out as `m` says.
+        let frame = || unsafe { asking(at) };
+
+        let mut opt = lod_opt(Some(lod_choice("0.75")));
+        opt.title = Some(1.0);
+        install(vec![opt], Some(m));
+        QUEUED.store(false, Ordering::Release);
+        super::lod_want(Some(0.75));
+        // A frame with nothing to hand over still holds the scale.
+        frame();
+        assert_eq!(held(), 0.75);
+
+        // 0.75 to 0.5 while the manager is busy: nothing handed over, the
+        // old value held.
+        queue(Some(lod_choice("0.5")));
+        busy(true);
+        scale.store(1.0f32.to_bits(), Ordering::Relaxed);
+        frame();
+        assert_eq!(held(), 0.75, "the hold runs on the frame that waits");
+        assert_eq!(want(), 0.75f32.to_bits());
+        assert!(QUEUED.load(Ordering::Acquire));
+        // Then handed over: the new value held in that frame.
+        busy(false);
+        let sets = SETS.load(Ordering::Relaxed);
+        frame();
+        assert_eq!(SETS.load(Ordering::Relaxed), sets + 1, "handed to the set");
+        assert!(!QUEUED.load(Ordering::Acquire));
+        assert_eq!(running(), Some(lod_choice("0.5")));
+        assert_eq!(want(), 0.5f32.to_bits());
+        assert_eq!(held(), 0.5, "the transition frame holds the new value");
+
+        // 0.5 to 1, then 1 to default, the title's own value 1: the set sees
+        // no change, no apply follows, and the hold lets go.
+        queue(Some(lod_choice("1")));
+        frame();
+        assert_eq!(want(), 1.0f32.to_bits());
+        assert_eq!(held(), 1.0);
+        queue(None);
+        frame();
+        assert_eq!(running(), None);
+        assert_eq!(want(), 0, "default asks for nothing");
+        // The title's own LOD start-up or init now has its way.
+        scale.store(0.25f32.to_bits(), Ordering::Relaxed);
+        frame();
+        assert_eq!(held(), 0.25);
+    }
+
     /// The title's first [`applying`] of a block holding its own `taa`:
     /// with `taa` at default the block keeps the title's value (nothing of
     /// ours goes in); an explicit 0, 1 or 2 is written over it. Either way
-    /// the title's value is read first. The only test of this module that
-    /// sets [`super::STATE`].
+    /// the title's value is read first.
     #[test]
     fn taa_at_default_leaves_the_titles_value_untouched() {
+        let _held = test_globals();
         let taa = SETTINGS
             .iter()
             .find(|s| s.key == "taa")
@@ -1651,6 +2092,20 @@ mod tests {
         }
     }
 
+    /// AMD Anti-Lag 2's row (upstream larp's AMD releases, 2026-12-10): its
+    /// two values by their text and by the documented variable's numbers.
+    #[test]
+    fn antilag2_takes_its_two_values_by_text_or_number() {
+        let s = SETTINGS.iter().find(|s| s.key == "antilag2").expect("the anti-lag option");
+        assert_eq!(s.target, Target::AntiLag2);
+        assert_eq!(s.env, Some("LARP_ANTILAG2"));
+        assert_eq!(parse(s, "off"), Some(Some(0)));
+        assert_eq!(parse(s, "on"), Some(Some(1)));
+        assert_eq!(parse(s, "0"), Some(Some(0)));
+        assert_eq!(parse(s, "1"), Some(Some(1)));
+        assert_eq!(parse(s, "boost"), None);
+    }
+
     /// `upscaler_mode` read from a variable of its own, so no other test
     /// or the user's environment can race it.
     fn scale_from_env(value: &str) -> Option<(String, f64)> {
@@ -1691,6 +2146,22 @@ mod tests {
             assert_eq!(def.env, None, "{key}");
             assert!(env(def).is_none(), "{key}");
         }
+    }
+
+    /// vodka's rows' variables (skuza-oss/vodka, GPL-3.0-or-later, 16cf2f1,
+    /// c8f4ca2 and 225e47f; 2026-12-10): the effects as switches, the world
+    /// sliders as a percent or a number in their range, the cap's 20 (968eb93).
+    #[test]
+    fn vodkas_rows_read_their_variables() {
+        assert_eq!(from_env("depth_of_field", "LARP_TEST_VODKA_DOF", "0"), Some(0.0));
+        assert_eq!(from_env("aim_vignette", "LARP_TEST_VODKA_AIM", "off"), Some(0.0));
+        assert_eq!(from_env("dark_edges", "LARP_TEST_VODKA_EDGES", "on"), Some(1.0));
+        assert_eq!(from_env("heat_haze", "LARP_TEST_VODKA_HAZE", "maybe"), None);
+        assert_eq!(from_env("draw_scale", "LARP_TEST_VODKA_DRAW", "60%"), Some(0.6));
+        assert_eq!(from_env("draw_scale", "LARP_TEST_VODKA_DRAW_LOW", "0.1"), None);
+        assert_eq!(from_env("crowd_density", "LARP_TEST_VODKA_CROWD", "0"), Some(0.0));
+        assert_eq!(from_env("traffic_density", "LARP_TEST_VODKA_TRAFFIC", "1.25"), Some(1.25));
+        assert_eq!(from_env("frame_rate", "LARP_TEST_VODKA_RATE", "20"), Some(20.0));
     }
 
     // (larp's two HDR row tests are left out with the rows, 2026-12-09.)

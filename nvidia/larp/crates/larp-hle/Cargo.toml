@@ -16,6 +16,12 @@ larp-loader.workspace = true
 larp-pe.workspace = true
 larp-formats.workspace = true
 larp-game.workspace = true
+# From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, from the Bandaid larp
+# fork: libdeflate for the storage emulation's zlib streams (`LARP_INFLATE`)
+# and libopus for the Opus decoder (`LARP_OPUS`), opus-pure kept as the
+# fallback (2026-12-10).
+larp-deflate.workspace = true
+larp-opus.workspace = true
 opus-pure.workspace = true
 zlib-rs.workspace = true
 blake3.workspace = true

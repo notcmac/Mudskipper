@@ -273,9 +273,27 @@ pub(crate) fn remake(handle: u64, by: host::By) {
     let Some((heap, index)) = shader_slot(handle) else {
         return;
     };
-    if let Some(Some(host)) = heap.host.get() {
-        host.remake(index, handle, by);
+    match heap.host.get() {
+        Some(Some(host)) => host.remake(index, handle, by),
+        Some(None) => {}
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 840466e, larpcity/larp #939
+        // and MiniXS #469/#471: a slot made again before its host heap is made was
+        // dropped; it waits with the heap's other writes and is made with them
+        // ([`mirror`]'s queue; the new heap has made no slot yet, so the replay's
+        // mirror makes it) (2026-12-10).
+        None => mirror(handle, by),
     }
+}
+
+/// `LARP_DRAIN_REMAKE` (default on): a submission's drain makes the slots
+/// the texture events wrote again whatever their record, not only where it
+/// changed (`crate::host` `texture_drain`); `0` or `off` mirrors them as
+/// before. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 840466e,
+/// larpcity/larp #939 and MiniXS #469/#471 (black squares where a texture of
+/// the same shape was placed at the same address), ported 2026-12-10.
+pub(crate) fn drain_remake() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_DRAIN_REMAKE", "the drain makes its slots again whatever their record")
 }
 
 /// The title address of the top level that the structure view at `handle`

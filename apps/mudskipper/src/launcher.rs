@@ -4,13 +4,21 @@
 //! each of these is this same executable with the arguments
 //! `scripts/play.ps1` gives it.
 
+/// The saves, backed up before every Play (2026-12-10).
+mod backup;
 mod choices;
 /// The compile-before-play question (the master plan's S2.2, 2026-12-06).
 mod compile;
+/// A failed run's likely cause in plain words, from its exit code and the
+/// engine's crash log (2026-12-10, from vodka's launcher).
+mod crash;
 mod doctor;
 mod larp;
 /// The card memory plan: what the game should take on this PC (2026-12-06).
 mod memory;
+/// The launcher's own updates from GitHub Releases, asked first (2026-12-10,
+/// from vodka's launcher).
+mod update;
 mod window;
 
 use std::collections::BTreeMap;
@@ -877,7 +885,10 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
     // passed over. Mudskipper where larp's files are not found.
     if larp::chosen(c) {
         match larp::find(&here) {
-            Ok(engine) if job == Job::Play => return larp::play(&engine, c, game, &home, &log_path, window),
+            Ok(engine) if job == Job::Play => {
+                back_up_saves(c, &home, true);
+                return larp::play(&engine, c, game, &home, &log_path, window);
+            }
             // Warm Used and Warm All make larp's own pipelines ahead (its
             // preload passes, without the game) since 2026-12-08: they were
             // passed over, and the user's buttons "did nothing". Translate
@@ -889,10 +900,14 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
         }
     }
     if job == Job::Play {
+        let backed_up = back_up_saves(c, &home, false);
         let mut cmd = play_command(c, game, &env, &here)?;
         let mut out = std::fs::File::create(&log_path)?;
         // What the launcher detected, first in the run's output.
         writeln!(out, "{}", window::found().line)?;
+        if let Some(line) = backed_up {
+            writeln!(out, "saves backup   {line}")?;
+        }
         cmd.stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out).creation_flags(CREATE_NO_WINDOW);
         let mut child = cmd.spawn().with_context(|| format!("{} could not be started", job.name()))?;
         // The launcher stays open while the game runs, and closes when the
@@ -905,6 +920,27 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
         let exe = std::env::current_exe()?;
         run_with_progress(job, step, steps, &exe, &env, &here, &log_path, step > 1, window)
     }
+}
+
+/// Backs up the saves of the engine about to play ([`backup`]; `larp_plays`:
+/// larp's own, else Mudskipper's, where `MUD_DATA_DIR` puts them). What was
+/// done, for the run's output; `None` when switched off or there were none.
+fn back_up_saves(c: &Choices, home: &Path, larp_plays: bool) -> Option<String> {
+    let settings = c.settings(false);
+    if !backup::enabled(&settings) {
+        return None;
+    }
+    let (engine, data) = if larp_plays {
+        ("larp", home.join("larp").join("data"))
+    } else {
+        let named = settings.get("MUD_DATA_DIR").cloned().or_else(|| std::env::var("MUD_DATA_DIR").ok());
+        ("mudskipper", named.filter(|v| !v.trim().is_empty()).map_or_else(|| home.join("data"), PathBuf::from))
+    };
+    let done = backup::before_play(engine, &data, home, &local_stamp(std::time::SystemTime::now()));
+    if let Some(line) = &done {
+        tracing::info!("saves backup: {line}");
+    }
+    done
 }
 
 /// How many earlier runs' outputs the logs folder keeps (`run-*.txt`).
@@ -1250,9 +1286,12 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     let saved = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
     let c = Choices { maker: choices::Maker::of_this_pc(), ..saved.clone() };
     let card = pc.card.as_ref().map_or_else(|| "none found".to_owned(), |(_, name, _)| name.clone());
-    let engine = if larp::chosen(&c) {
+    // (An AMD card's Engine choice, 2026-12-10.)
+    let engine = if larp::chosen(&c) && c.larp_on_amd() {
+        "larp (an AMD card: Home's Engine choice is Larp+)"
+    } else if larp::chosen(&c) {
         "larp (every card but AMD's)"
-    } else if c.maker.plays_mudskipper() {
+    } else if c.plays_mudskipper() {
         "Mudskipper (an AMD card)"
     } else {
         "Mudskipper (MUD_NV_ENGINE=mudskipper)"

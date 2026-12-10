@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1211 rows: twin 118, counterpart 51, hardware-only 57, engine-specific 837, diagnostic 147, unclassified 0.
+1290 rows: twin 123, counterpart 54, hardware-only 62, engine-specific 888, diagnostic 162, unclassified 0.
 
 | Mudskipper | Larp | Class |
 |---|---|---|
@@ -13,7 +13,9 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_AFTERMATH` | `LARP_AFTERMATH` | twin |
 | `MUD_AFTERMATH_PATH` | `LARP_AFTERMATH_PATH` | twin |
 | `MUD_AGILITY` | `LARP_AGILITY` | twin |
+| - | `LARP_AIM_VIGNETTE` | engine-specific: off patches the title's aim and speed vignette guards (larp-game hooks.rs, vodka); larp only (2026-12-10) |
 | `MUD_ALIAS_COPY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_ALIAS_DIRECT` | engine-specific: larp copies same-family alias textures in one CopyResource (larp-gpu texture.rs, vodka); larp only (2026-12-10) |
 | `MUD_ALIAS_FOLD` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ALIAS_GROUP` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ALIAS_OUTSIDE` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -59,8 +61,10 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_AMD_LARP_LIGHT` | - | counterpart: LARP_LIGHT_AMBIENT (larp's light estimate for ray tracing off, larp-gpu light.rs, run on an AMD card in the AMD engine through nv/darner_light, which it was taken from; the lighting stand-in's change for the AMD engine only, on by default there, the user's word, 2026-12-07) |
 | `MUD_AMD_LEAVE_OUT` | - | hardware-only: the RX 9000 mesh program left out on the AMD engine (larp-amd a8ec6b5, LARP_AMD_LEAVE_OUT); larp here runs on NVIDIA cards only (2026-12-07) |
 | `MUD_ANISO` | `LARP_ANISO` | twin |
-| `MUD_ANTILAG` | - | counterpart: LARP_REFLEX, NVIDIA's latency reduction where this is AMD's Anti-Lag 2; Reflex for Mudskipper is U8 (S5, checked 2026-12-06) |
+| `MUD_ANTILAG` | - | counterpart: LARP_ANTILAG2, the same AMD Anti-Lag 2 in larp where it plays on an AMD card (the launcher's Engine choice; larp-gpu antilag.rs from upstream larp's AMD releases, 2026-12-10); LARP_REFLEX is NVIDIA's latency reduction, and Reflex for Mudskipper is U8 (S5, checked 2026-12-06) |
+| - | `LARP_ANTILAG2` | counterpart: MUD_ANTILAG, the same AMD Anti-Lag 2 in Mudskipper's engine (larp-gpu antilag.rs from upstream larp's AMD releases, release/amd-v1.3.1; larp plays on an AMD card by the launcher's Engine choice, 2026-12-10) |
 | `MUD_APU_SRC` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/apu.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_ARENA_KEEP` | engine-specific: up to this many MB of larp's streamed-memory arena pages stay committed when given back, 256 by default (larp-gpu pager.rs, vodka 682324b); Mudskipper has no such arena (2026-12-10) |
 | `MUD_ASK_EARLY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/watch.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ASK_NEAR` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/watch.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ASK_NORESET` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/watch.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -69,9 +73,12 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_ASK_WHY` | diagnostic |
 | `MUD_ASYNC_ALIAS` | - | engine-specific: read in Mudskipper's system layer (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ASYNC_SUBMIT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/queue.rs, crates/mudskipper-gpu/src/queue/behind.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_AUDIO_ASYNC` | engine-specific: larp runs Opus decoding and DSP convolution on its own audio threads (larp-hle apu.rs, dsp.rs, vodka, larpcity |
+| - | `LARP_AUDIO_BUFFER_MS` | engine-specific: how far ahead larp's XMA decoder decodes, 60 ms by default (larp-hle audio.rs, vodka from GIMZZY); larp only (2026-12-10) |
 | `MUD_AUDIO_CAPTURE` | - | diagnostic |
 | `MUD_AUDIO_CAPTURE_OF` | - | diagnostic |
 | - | `LARP_AUDIO_LOCK` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
+| - | `LARP_AUDIO_PRIORITY` | engine-specific: larp's XMA decoder thread runs time-critical in MMCSS Pro Audio (larp-hle audio.rs, vodka from GIMZZY); larp only (2026-12-10) |
 | `MUD_B` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/ab.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_BAKE_EXACT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_BAKE_MORE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -109,13 +116,14 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_BURY_LAG` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_BVH_BOUNDS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shader_cache.rs, crates/mudskipper-shader/src/emit/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_BVH_BUILDER` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, apps/mudskipper/src/launcher/window.rs and 6 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
-| `MUD_BVH_FENCES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shader_cache.rs, crates/mudskipper-shader/src/emit/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_BVH_FENCES` | `LARP_BVH_FENCES` | twin |
 | `MUD_BVH_PAGE_REUSE` | - | engine-specific: read in Mudskipper's shader translator (crates/mudskipper-shader/src/emit/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_BVH_PROBE` | - | diagnostic |
 | `MUD_BVH_QUARANTINE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/pipeline.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_BVH_SIZES_WAIT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/memory.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_BVH_TRACE` | - | diagnostic |
 | - | `LARP_BYTE_VIEWS` | engine-specific: read in larp's GPU host (nvidia/larp/crates/larp-gpu/src/byteviews.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_BYTE_VIEW_CACHE` | engine-specific: larp reuses byte-view single slots under a narrower test than vodka's (larp-gpu host.rs, vodka); larp only (2026-12-10) |
 | `MUD_CACHE_CORES` | `LARP_CACHE_CORES` | twin |
 | `MUD_CACHE_DIR` | `LARP_CACHE_DIR` | twin |
 | `MUD_CAPTURE` | `LARP_CAPTURE` | twin |
@@ -154,6 +162,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_CLAMP_SKIP_WAIT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_CLAMP_TABLES_ON_CARD` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_CLZERO_ASK` | - | engine-specific: read in Mudskipper's loader (crates/mudskipper-loader/src/console_insn.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_COHERENT_VIEWS` | engine-specific: read in larp's shader translator (nvidia/larp/crates/larp-shader/src/emit/lower.rs, from upstream larp's AMD releases, release/amd-v1.3.1, 2026-12-10): on an AMD card a compute program that hands data between its threads through views across group barriers gets globally coherent views (a WGP's two CUs have separate caches; upstream issue 1119); Mudskipper has no switch for it |
 | `MUD_COMING_AT_SUBMIT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_COMING_WAITS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/soft.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_COMMIT` | engine-specific: larp's build stamp of its source revision (apps/larp build.rs); Mudskipper's launcher stamps its own build (2026-12-09) |
@@ -181,8 +190,10 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_CORES` | counterpart: MUD_TITLE_FREE and MUD_FAST_CORES, where the title's and the engine's threads run (S5, checked 2026-12-06) |
 | `MUD_COUNTED_LOOPS` | - | engine-specific: read in Mudskipper's shader translator (crates/mudskipper-shader/src/emit/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_CRASH_SAVE` | - | engine-specific: read in Mudskipper's runner (apps/mudskipper/src/run.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_CROWD_DENSITY` | engine-specific: scales the title's pedestrian population through detoured getters (larp-hle population.rs, vodka); larp only (2026-12-10) |
 | `MUD_CS_DERIVATIVES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shader_cache.rs, crates/mudskipper-shader/src/emit/lower.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_CUBE_ARRAYS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shader_cache.rs, crates/mudskipper-shader/src/emit/cube.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_CULL_FIRST` | engine-specific: larp waits in full for the title's culling pipelines (vodka 64253c8, from DropItLikeItsHot); larp's pipeline maker only (2026-12-10) |
 | `MUD_CUT_READS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/early.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_CUT_TABLES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_CUT_WAITS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/queue.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -194,15 +205,20 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_D3D12_DRED` | `LARP_D3D12_DRED` | twin |
 | `MUD_D3D12_GBV` | `LARP_D3D12_GBV` | twin |
 | `MUD_D3D12_WARP` | - | engine-specific: read in Mudskipper's runner (apps/mudskipper/tests/warm_bad.rs, crates/mudskipper-gpu/src/host.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_DARK_EDGES` | engine-specific: off strips the dark screen-edge gradient in larp's translated shaders (larp-shader emit/postfx.rs, vodka); larp only (2026-12-10) |
 | `MUD_DARK_TITLE` | `LARP_DARK_TITLE` | twin |
 | `MUD_DATA_DIR` | `LARP_DATA_DIR` | twin |
 | `MUD_DATA_LAND_US` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-gpu/src/texture/ahead.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_DECLARE_ONCE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_DEFAULT_STANDIN` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_DEFLATE_SRC` | diagnostic: a build-script path to libdeflate's sources for larp-deflate, the vendored copy by default (crates/larp-deflate build.rs, 2026-12-10) |
+| - | `LARP_DENORMALS` | engine-specific: larp flushes denormals (FTZ+DAZ) on title and audio threads, keep to turn it off (larp-hle placement.rs, vodka from DropItLikeItsHot and GIMZZY); larp only (2026-12-10) |
+| - | `LARP_DEPTH_OF_FIELD` | engine-specific: off strips depth of field in larp's translated shaders (larp-shader emit/postfx.rs, vodka); larp only, Mudskipper's shader path not compared yet (2026-12-10) |
 | `MUD_DEPTH_READ_BOTH` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_DEPTH_TWINS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_DESCRIPTOR_STRIPES` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_DESC_WHY` | - | diagnostic |
+| - | `LARP_DETILE_THREADS` | engine-specific: larp detiles large mips in row bands on helper threads (larp-formats texture.rs, vodka, larpcity |
 | `MUD_DIFF_ONLY` | - | engine-specific: read in Mudskipper's shader translator (crates/mudskipper-shader/src/emit/diff_tests.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_DIRECT_WRITES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_DISPLAY_MODE` | `LARP_DISPLAY_MODE` | twin |
@@ -217,9 +233,14 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_DLSS_PACK_DIR` | - | hardware-only: NVIDIA's path only (read in apps/mudskipper/build.rs; by rule, 2026-12-07, S0.3b) |
 | - | `LARP_DLSS_PATH` | hardware-only: NVIDIA's DLSS and Streamline, on larp only (plan V-3: hidden on the other card maker; checked 2026-12-07) |
 | - | `LARP_DLSS_PRESET` | hardware-only: NVIDIA's DLSS and Streamline, on larp only (plan V-3: hidden on the other card maker; checked 2026-12-07) |
+| - | `LARP_DONE_WAITERS` | engine-specific: larp's pipeline-done lock is taken only when a thread waits (larp-gpu pipeline/make.rs, vodka abd2817); larp only (2026-12-10) |
+| - | `LARP_DRAIN_REMAKE` | engine-specific: larp's texture drain remakes views instead of mirroring them (larp-gpu host.rs, vodka); larp only (2026-12-10) |
 | `MUD_DRAW_MEMO` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_DRAW_SCALE` | engine-specific: scales the title's object and grass detail distance at its settings apply (larp-game settings.rs, vodka); larp only (2026-12-10) |
 | `MUD_DRAW_STATS` | - | diagnostic |
 | `MUD_DRIVER_CACHE_CHECK` | - | counterpart: the same switch, read by the launcher for larp (launcher/larp.rs Mark::blobs_lost; S1.3b) |
+| - | `LARP_DRIVER_CACHE_PRESSURE_MB` | engine-specific: with LARP_DRIVER_CACHE_TRIM, larp takes the driver cache views out again while the PC has less memory available than this (larp-gpu drivercache.rs, from DropItLikeItsHot 84779706), 0 never by default; NVIDIA only (2026-12-10) |
+| - | `LARP_DRIVER_CACHE_TRIM` | engine-specific: larp takes NVIDIA's mapped shader cache files (DXCache) out of its working set once per view (larp-gpu drivercache.rs, from DropItLikeItsHot 46fd9740), seconds between looks, 60 by default, 0 off; NVIDIA only, the AMD engine left alone (2026-12-10) |
 | `MUD_DSP_CONVOLUTION` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/dsp.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_DSP_IR_S` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/dsp.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_DSP_REVERB` | engine-specific: bypasses larp's own CPU convolution reverb (its DSP module, larp main |
@@ -268,6 +289,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_EVICT_FOR_ROOM` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/vram.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_EXACT_BACK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shadow.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_EXIT_CHILD` | - | engine-specific: read in Mudskipper's loader (crates/mudskipper-loader/src/threads.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_EXIT_ON_LOST_WINDOW` | engine-specific: larp exits when the title's window is destroyed and none comes back in 5 s (apps/larp hooks.rs, vodka |
 | - | `LARP_EXPERIMENTAL_VIRTUAL_HUD` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_EXPOSURE` | `LARP_EXPOSURE` | twin |
 | `MUD_F16_MODE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shader_cache.rs, crates/mudskipper-shader/src/emit/lower.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -282,14 +304,17 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_FAULT_BOOK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/faultbook.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FAULT_BOOK_AT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/faultbook.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FAULT_NOTES_LATE` | - | diagnostic |
+| - | `LARP_FENCE_WAIT_MS` | engine-specific: the safety-net timeout of larp's fence-wait detour, 25 ms by default (larpcity/larp |
 | `MUD_FETCH_CHECK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/torn.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FFX_SCALE` | - | engine-specific: read in Mudskipper's loader (crates/mudskipper-loader/src/resolution.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_FG_BACKEND` | engine-specific: read in larp's GPU host (nvidia/larp/crates/larp-gpu/src/slfg.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_FG_HUDLESS` | engine-specific: read in larp's GPU host (nvidia/larp/crates/larp-gpu/src/hudless.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_FG_MIDFRAME` | engine-specific: larp's 2x frame generation pacing, on under Wine and off on Windows by default (larp-gpu dlssfg.rs, upstream larp |
 | `MUD_FG_OWN_PACER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/framegen.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FG_PACE_MADE` | `LARP_FG_PACE_MADE` | twin |
 | `MUD_FG_SKIP_PREPARE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/framegen.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FIDELITYFX_DIR` | - | engine-specific: read in Mudskipper (apps/mudskipper/src/launcher.rs, crates/mudskipper-core/src/config.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_FILLED_LEVELS` | engine-specific: larp starts a placed texture's views at the first level with bytes (larp-gpu texlevels.rs, vodka |
 | `MUD_FILL_CLOSE` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/live.rs and 2 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FILL_CLOSE_CHECK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/fillclose.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FILL_TITLE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -306,6 +331,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_FLASH_WATCH` | - | diagnostic |
 | - | `LARP_FLIGHT_MOUSE` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_FOLD_DUMP` | - | diagnostic |
+| - | `LARP_FOLD_SENDS` | engine-specific: larp's own lists sent ahead of a graphics submission go in the title's ExecuteCommandLists call instead of one call each (larp-gpu foldsends.rs and host.rs, from wizardslop ca05808), on unless 0; larp's host submission only, Mudskipper's not compared yet (2026-12-10) |
 | `MUD_FORMAT_VIEWS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/formatviews.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FOUND_HELD` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shadow.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FOUND_SCOPED` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shadow.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -328,9 +354,12 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_FRAME_GENERATOR` | engine-specific: read in larp (apps/mudskipper/src/launcher/larp.rs, nvidia/larp/crates/larp-game/src/settings.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FRAME_INTERVAL_MS` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, apps/mudskipper/src/launcher/window.rs and 5 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_FRAME_RATE` | engine-specific: read in larp (apps/mudskipper/src/launcher/larp.rs, apps/mudskipper/src/launcher/window.rs and 2 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_FRAME_SPIN_US` | engine-specific: the spin at the end of LARP_FRAME_TIMER's paced wait, 1500 us by default (vodka a6ec222, f57e5a4); larp's frame clock only (2026-12-10) |
+| - | `LARP_FRAME_TIMER` | engine-specific: larp's frame clock waits on a high-resolution waitable timer with a 450 us spin at its end (larp-gpu frame.rs, from larpcity/larp PR 3906 commit 6f93247b, its frame.rs part), on unless 0; larp only for now, Mudskipper's twin frame clock (mudskipper-gpu frame.rs) still sleeps until the A/B (2026-12-10) |
 | `MUD_FRAME_WAITS` | - | counterpart: LARP_CARD_TIMES (the frame-waits part of it, larp-gpu framewaits.rs, ported 2026-12-06 for R2-B1; Mudskipper has no card-zone times) |
 | `MUD_FSR_4K` | - | engine-specific: read in Mudskipper's runner (apps/mudskipper/src/fsr_4k.rs, apps/mudskipper/src/launcher/choices.rs and 3 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_FSR_AUTO_EXPOSURE` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
+| - | `LARP_FSR_FG_VERSION` | hardware-only: picks the FSR frame generation provider version larp loads, newest with fallback by default (upstream larp |
 | `MUD_FSR_FRAMEGEN` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, apps/mudskipper/src/launcher/window.rs and 3 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_FSR_PATH` | engine-specific: read in larp's GPU host (apps/mudskipper/src/launcher/larp.rs, nvidia/larp/crates/larp-gpu/src/ffx.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_FSR_PRE_EXPOSURE` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
@@ -361,10 +390,12 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_HDR_MAX_NITS` | `LARP_HDR_MAX_NITS` | twin |
 | `MUD_HDR_PAPER_WHITE` | `LARP_HDR_PAPER_WHITE` | twin |
 | - | `LARP_HEAP_CHECK` | engine-specific: read in larp's GPU host (nvidia/larp/crates/larp-gpu/src/heapfeed.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_HEAP_COALESCE` | engine-specific: larp upstream's own rollback switch for its coalescing of small fed-heap writes before upload staging (larp-gpu heapfeed.rs, upstream 936, taken 2026-12-10); Mudskipper's fed heap (MUD_HEAP_FEED) stages no such small writes |
 | `MUD_HEAP_FEED` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/heapfeed.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_HEAP_FEED_CHECK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/heapfeed.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
-| `MUD_HEAP_FIRST_LANE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-shader/src/emit/heap_first.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
-| `MUD_HEAP_FIRST_LANE_PIXEL` | - | hardware-only: MUD_HEAP_FIRST_LANE kept to pixel programs on RX 6000 (larp-amd 5d7f95f); larp here runs on NVIDIA cards only (2026-12-07) |
+| `MUD_HEAP_FIRST_LANE` | `LARP_HEAP_FIRST_LANE` | twin |
+| `MUD_HEAP_FIRST_LANE_PIXEL` | - | hardware-only: MUD_HEAP_FIRST_LANE kept to pixel programs on RX 6000 (larp-amd 5d7f95f); larp's twin LARP_HEAP_FIRST_LANE (from upstream larp's AMD releases, 2026-12-10) only ever takes pixel programs, so larp needs no such switch |
+| - | `LARP_HEAP_GAP` | engine-specific: the gap in bytes larp bridges between small fed-heap writes, 2048 by default as vodka (larp-gpu heapfeed.rs); Mudskipper's fed heap stages no such writes (2026-12-10) |
 | `MUD_HEAP_NONUNIFORM` | - | hardware-only: RX 6000 compute programs whose heap indices are marked non-uniform (larp-amd 39da78c, LARP_HEAP_NONUNIFORM); larp here runs on NVIDIA cards only (2026-12-07) |
 | `MUD_HEAP_PASS_ASIDE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/aside.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_HEAP_RECHECK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -376,6 +407,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_HEAP_TEXTURES_ASIDE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/aside.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_HEAP_TEXTURES_HANDED_MS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_HEAP_TEXTURES_PIECE_MS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_HEAT_HAZE` | engine-specific: off strips heat haze in larp's translated shaders (larp-shader emit/postfx.rs, vodka); larp only (2026-12-10) |
 | `MUD_HELD_LEVELS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_HELPER_OWN` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shader_cache.rs, crates/mudskipper-shader/src/emit/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_HOST_FLOAT` | hardware-only: NVIDIA shader float fast paths (FMax/FMin, med3, legacy_mul; larp main |
@@ -400,6 +432,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_INDIRECT_WIDE_INTEL` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/indirect.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_INDIRECT_WIDE_NVIDIA` | - | hardware-only: NVIDIA's path only (read in crates/mudskipper-gpu/src/indirect.rs, crates/mudskipper-gpu/src/maker.rs; by rule, 2026-12-07, S0.3b) |
 | `MUD_INDIRECT_WINDOW` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/draw.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_INFLATE` | engine-specific: larp inflates zlib streams with vendored libdeflate 1.27, zlib to go back to zlib-rs (larp-hle dstorage.rs, vodka); larp only (2026-12-10) |
 | `MUD_INPLACE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/inplace.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_INPLACE_MB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/inplace.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_INPLACE_PROBE` | - | diagnostic |
@@ -425,6 +458,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_KBM_SITUATIONS` | engine-specific: read in larp's system layer (nvidia/larp/crates/larp-hle/src/modules/gameinput/situations.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_KBM_STEER_MS` | `LARP_KBM_STEER_MS` | twin |
 | `MUD_KBM_TAPS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-hle/src/modules/gameinput/taps.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_KEEP_AWAKE` | engine-specific: keeps the display and system awake while larp runs the title (apps/larp run.rs, vodka |
 | - | `LARP_KEEP_DRAWN_PIPELINES` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_KEEP_FREED` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_KEEP_GRAPHICS_PIPELINES` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
@@ -534,6 +568,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_LOOP_REPORT` | diagnostic |
 | `MUD_LOW4G_CUSHION` | - | engine-specific: address space below 4 GiB kept for the title's 32-bit reservations in Mudskipper's xmem before the host device is made, AMD cards by default (larp-amd 29f5236); larp's own xmem has its own handling (2026-12-07) |
 | `MUD_MADE_PADDED` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_MAKE_FROM_FAST` | engine-specific: a draw's look at a made descriptor slot takes no stripe lock (larp-gpu descriptor/host.rs, vodka); larp only (2026-12-10) |
 | `MUD_MAPPED_BY_PAGE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texture.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MAPPED_BY_VIEWS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texture.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MAPPED_CACHE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texture.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -576,8 +611,10 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_METER_THREAD` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_MFG_UNLOCKER` | hardware-only: the RTX 30/40 multi-frame-generation unlocker; never ported (plan rule 7, V-3; checked 2026-12-07) |
 | - | `LARP_MFG_UNLOCKER_DLL` | hardware-only: the RTX 30/40 multi-frame-generation unlocker; never ported (plan rule 7, V-3; checked 2026-12-07) |
+| - | `LARP_MIPS_WAVES` | engine-specific: larp's mips_send batches the barriers of a run of copies (larp-gpu texture.rs, vodka); larp only (2026-12-10) |
 | `MUD_MIP_BIAS` | `LARP_MIP_BIAS` | twin |
 | `MUD_MIRROR_CACHE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_MMCSS_RELAY` | engine-specific: larp's relay and lander threads raised by processor count (vodka 7bb2154, a89d025, f57e5a4); Mudskipper has no such threads (2026-12-10) |
 | - | `LARP_MOUSE_CAMERA` | engine-specific: read in larp's system layer (nvidia/larp/crates/larp-hle/src/mousehook.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_MOUSE_CAMERA_SENS` | engine-specific: read in larp's system layer (nvidia/larp/crates/larp-hle/src/mousehook.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_MOUSE_CLICK_LOCK` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/gameinput.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -593,6 +630,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_MVFG_OFF` | engine-specific: read in larp's GPU host (nvidia/larp/crates/larp-gpu/src/mvfg.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_NAME_OBJECTS` | engine-specific: read in larp's GPU host (nvidia/larp/crates/larp-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_NATIVE_OUTPUT` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
+| - | `LARP_NATIVE_REPLACE` | hardware-only: vodka's eight own compute replacements, on NVIDIA cards only (larp-gpu shader_replace.rs, vodka 5ffa8f6 and others, 2026-12-10) |
 | - | `LARP_NATIVE_SIZE` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_NEUTRAL_KINDS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_NONCOHERENT_NO_BACK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/nv/noncoherent.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -600,11 +638,13 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_NOTE_BUFFERS` | diagnostic |
 | `MUD_NO_ADVISOR` | `LARP_NO_ADVISOR` | twin |
 | `MUD_NO_AUTO_CENTER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/record.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_NO_LIVE_QUADS` | engine-specific: read in larp's shader translator (nvidia/larp/crates/larp-shader/src/emit/mod.rs, from upstream larp's AMD releases, release/amd-v1.3.1, 2026-12-10): on an AMD card under Windows a pixel program's killed lanes leave at the kill (device removals 0x887A0006, upstream issues 353 and 430); Mudskipper's translator has no such form of a kill |
 | - | `LARP_NO_MODS` | engine-specific: read in larp (nvidia/larp/apps/larp/src/mods.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_NO_TEARING` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_NULL_COPY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_NULL_RELEASED` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_NVIDIA_SHADOW_REPLACE` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
+| - | `LARP_NV_COMPILER_PRIO` | hardware-only: the priority LARP_THROTTLE_NV_COMPILER uses (vodka 9ac7af7); NVIDIA cards only (2026-12-10) |
 | `MUD_NV_DARNER_AMBIENT` | - | hardware-only: Mudskipper's NVIDIA path, read only in mudskipper-gpu nv\ (an NVIDIA card plays larp unless MUD_NV_ENGINE=mudskipper; S0.3, checked 2026-12-06) |
 | `MUD_NV_DARNER_AMBIENT_AIR` | - | hardware-only: Mudskipper's NVIDIA path, read only in mudskipper-gpu nv\ (an NVIDIA card plays larp unless MUD_NV_ENGINE=mudskipper; S0.3, checked 2026-12-06) |
 | `MUD_NV_DARNER_AMBIENT_ALPHA` | - | hardware-only: Mudskipper's NVIDIA path, read only in mudskipper-gpu nv\ (an NVIDIA card plays larp unless MUD_NV_ENGINE=mudskipper; S0.3, checked 2026-12-06) |
@@ -648,6 +688,8 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_OPT_RELEASE_HELD` | counterpart: MUD_RELEASE_NO_WAIT (S5, checked 2026-12-06) |
 | - | `LARP_OPT_SKIP_UNTOUCHED_LISTS` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | - | `LARP_OPT_VIEW_MIRROR` | counterpart: MUD_VIEW_MIRROR (S5, checked 2026-12-06) |
+| - | `LARP_OPUS` | engine-specific: larp decodes Opus with vendored libopus 1.5.2, pure to go back to opus-pure (larp-hle apu.rs, vodka); larp only (2026-12-10) |
+| - | `LARP_OPUS_SRC` | diagnostic: a build-script path to libopus' sources for larp-opus, the vendored copy by default (crates/larp-opus build.rs, 2026-12-10) |
 | `MUD_OUR_LIGHT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/ambient/gi.rs, crates/mudskipper-gpu/src/live.rs and 2 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_OUR_LIGHT_EVERY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/ambient/front.rs, crates/mudskipper-gpu/src/live.rs and 2 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_OUR_LIGHT_FAST_TRACE` | - | diagnostic |
@@ -663,6 +705,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_OVERLAY_SCALE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_OVERLAY_SHOTS` | - | diagnostic |
 | - | `LARP_OWNERLESS_VIEWS` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
+| - | `LARP_PACK_COPIES` | hardware-only: larp packs small host copies four to a heap on an AMD card under a 10 GB budget (larp-gpu copyheaps.rs, upstream larp |
 | - | `LARP_PAD_EFFECTS_LOG` | diagnostic |
 | `MUD_PAD_SECONDS` | `LARP_PAD_SECONDS` | twin |
 | `MUD_PAGER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/cardcache.rs, crates/mudskipper-gpu/src/overlay/record.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -680,6 +723,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_PARTICLE_DEPTH` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/live.rs, crates/mudskipper-gpu/src/overlay/ui.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PARTLY_LOOK_FRAMES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PATCH_CLZERO` | - | engine-specific: read in Mudskipper's loader (crates/mudskipper-loader/src/console_insn.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_PATCH_INSERTQ` | `LARP_PATCH_INSERTQ` | twin |
 | `MUD_PATCH_WAITS` | - | engine-specific: read in Mudskipper's loader (crates/mudskipper-loader/src/console_insn.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PC_DXC` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/pipeline/host.rs, crates/mudskipper-shader/src/emit/diff_tests.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_PERF_OVERLAY` | counterpart: MUD_PANEL, the performance panel shown from the start (larp F9, Mudskipper F3; both menus have the start row since UI-7, 2026-12-07) |
@@ -691,6 +735,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_PIPELINE_BOOK` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/pipeline/known.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PIPELINE_CACHED_MS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/pipeline/library.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_PIPELINE_CACHE_DIR` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
+| - | `LARP_PIPELINE_COMMIT_WAIT` | engine-specific: larp's pipeline workers past two wait while Windows commit headroom is low (larp-gpu pipeline/make.rs, vodka 5120b1b, |
 | `MUD_PIPELINE_CRASHED_NO_WAIT` | - | counterpart: larp's `make` (larp-gpu pipeline/make.rs) tests the crashed-or-hung list first and is run on the title's thread when no worker has the pipeline, so a listed one is left out at once there by default (Round 5 R5-1.5, 2026-12-07) |
 | `MUD_PIPELINE_DRAWN` | - | engine-specific: the new AMD engine (crates/mudskipper-amd) keeps a book of the title pipelines draws used (pipelines-amd/drawn.txt) and makes those at creation the next run, on by default (2026-12-08 rebuild, stage 7); the old engine's early list is its own |
 | `MUD_PIPELINE_FILES` | - | engine-specific: the new AMD engine (crates/mudskipper-amd) keeps each host pipeline's compiled form in a file of its own, checked against the card and driver before use, on by default (2026-12-08 rebuild, stage 7); the old engine has its library and MUD_PIPELINE_BLOBS |
@@ -702,7 +747,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_PIPELINE_WAIT_MOST_S` | `LARP_PIPELINE_WAIT_MOST_S` | twin |
 | `MUD_PIPELINE_WAIT_MS` | `LARP_PIPELINE_WAIT_MS` | twin |
 | `MUD_PIPELINE_WAIT_SHARED` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/pipeline/make.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
-| `MUD_PIPELINE_WORKERS` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/pipeline/make.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_PIPELINE_WORKERS` | `LARP_PIPELINE_WORKERS` | twin |
 | - | `LARP_PIX` | diagnostic |
 | - | `LARP_PIX_MARKERS` | diagnostic |
 | `MUD_PLACED_FILLER` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -759,6 +804,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_PRELUDE_POOL` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/preludes.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PREPLAY_SYSTEM` | - | counterpart: the launcher (both engines) |
 | `MUD_PRESENT_ALONE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_PRIORITY_BOOST` | engine-specific: Windows' wake boosts stay on when the title turns them off (larp-hle placement.rs, vodka); larp only (2026-12-10) |
 | `MUD_PROBE` | - | diagnostic |
 | `MUD_PROCESS_PRIORITY` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/runtime.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_PROFILE` | - | diagnostic |
@@ -858,12 +904,15 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_REUPLOAD_WHEN_FULL` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_RIPE_BLOCKS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/pool.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ROOM_HOLES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_ROOT_CONSTANTS_FIRST` | engine-specific: larp upstream's own A/B switch for its AMD root signatures, every stage's user-data constants ahead of the root views (larp-gpu pipeline/host.rs, upstream 5401, taken 2026-12-10); on AMD cards only, and Mudskipper's AMD engine builds its root signatures its own way |
+| - | `LARP_ROOT_DENY_UNUSED` | engine-specific: larp upstream's own A/B switch for its AMD root signatures, root access denied to the graphics stages a pipeline does not run (larp-gpu pipeline/host.rs, upstream 5401, taken 2026-12-10); on AMD cards only, and Mudskipper's AMD engine builds its root signatures its own way |
 | `MUD_ROOT_SIZES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/rootsize.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ROOT_SRV_DIRECT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/pipeline/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ROOT_UAV_MB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ROOT_VIEW_MB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_RT` | engine-specific: read in larp (apps/mudskipper/src/launcher/larp.rs, apps/mudskipper/src/launcher/window.rs and 3 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_RT_BOOK_TESTS` | - | diagnostic |
+| - | `LARP_RT_COUNTS` | diagnostic: a build-time variable of larp's build script that keeps the RaytraceVBuffer counters in its replacements (apps/larp build.rs, vodka d582f18, 2026-12-10) |
 | `MUD_RT_HOST` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-gpu/src/rt/bind/tests.rs and 4 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_RT_KNOWN_DIR` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/rt/titles.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_RT_LIFT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-gpu/src/rt/lift.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -877,10 +926,12 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_RT_WALK_OFF` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-shader/src/emit/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_RT_WHOLE` | engine-specific: read in larp's GPU host (nvidia/larp/crates/larp-gpu/src/sparse.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_RUN_GUARD` | `LARP_RUN_GUARD` | twin |
+| - | `LARP_SAFECOPY_AVX2` | engine-specific: larp reads title memory in place of 64 bytes or more with a 128-byte AVX2 routine (larp-gpu safecopy.rs, vodka); larp's safe copy only (2026-12-10) |
 | `MUD_SAFE_COPY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/safecopy.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SAME_CHECKED` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SAME_RECORDS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/titlewrite.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_SAMPLER_ORDER` | engine-specific: read in larp's GPU host (nvidia/larp/crates/larp-gpu/src/pipeline/static_samplers.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_SAVE_BACKUP` | - | counterpart: the launcher (both engines) |
 | `MUD_SAVE_CHILD` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xgamesave.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SAVE_OP` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xgamesave.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SAVE_STOP` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xgamesave.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -889,6 +940,9 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_SCREEN_WAIT_MS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/pipeline/make.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_SDL_PATH` | engine-specific: read in larp's system layer (nvidia/larp/crates/larp-hle/src/modules/gameinput/sdl.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SECTION_WINDOW` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_SEND_AS_PREPARED` | engine-specific: larp sends a heavy title submission in groups as each is prepared (vodka 64253c8 by GIMZZY, 0208882, 9ac7af7), on unless 0; larp's host submission only (2026-12-10) |
+| - | `LARP_SEND_AS_PREPARED_MIN_WEIGHT` | engine-specific: the weight below which LARP_SEND_AS_PREPARED leaves a call whole (vodka 9ac7af7); larp only (2026-12-10) |
+| - | `LARP_SEND_AS_PREPARED_PARTS` | engine-specific: the most groups LARP_SEND_AS_PREPARED cuts a call into (vodka 9ac7af7); larp only (2026-12-10) |
 | `MUD_SEND_BAR` | `LARP_SEND_BAR` | twin |
 | `MUD_SEND_CHANGED` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/refresh_tests.rs, crates/mudskipper-gpu/src/shadow.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SEND_OWN` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/send.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -952,6 +1006,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_SOFT_TOLD` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/soft.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SOFT_WRITE_PAGES` | - | engine-specific: read in Mudskipper's system layer (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-hle/src/modules/xmem/soft.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SPANS_QUICK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_SPARE_TRIM` | engine-specific: larp releases its idle spare card buffer heap on cards under 10 GiB (larp-gpu heaps.rs, vodka 4880fc4); larp only (2026-12-10) |
 | `MUD_SPLIT_WAITS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/queue.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SRGB_TARGET_VIEWS` | - | engine-specific: the new AMD engine (crates/mudskipper-amd) makes targets of the sRGB families typeless so each target view writes in its own format, and views with no format use the title texture format, on by default (2026-12-08, the washed-out picture) |
 | `MUD_STACKS` | `LARP_STACKS` | twin |
@@ -962,6 +1017,8 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_STALE_DRAW_KB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/watchdraw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_STALE_TEXTURES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_STALL_S` | counterpart: MUD_HANG_DUMP (itself twinned with LARP_HANG_DUMP): no frame begun for 20 s by default, larp says what its threads wait for, Mudskipper writes a hang dump of every thread (R2-B1, checked 2026-12-06) |
+| - | `LARP_STALL_STACKS_FIRST` | diagnostic: larp's stall report gives thread stacks at its first report (larp-gpu stall.rs, vodka |
+| - | `LARP_STANDING_FAST` | engine-specific: a standing table list that owes nothing is placed without rework (larp-gpu host.rs, vodka); larp only (2026-12-10) |
 | `MUD_STANDIN_LAND_US` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-gpu/src/texture/ahead.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_STANDIN_OPAQUE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_STANDIN_PICTURES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -974,7 +1031,9 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_STREAMLINE_DIR` | hardware-only: NVIDIA's DLSS and Streamline, on larp only (plan V-3: hidden on the other card maker; checked 2026-12-07) |
 | - | `LARP_STREAMLINE_LOG` | diagnostic |
 | - | `LARP_STREAMLINE_VERIFY` | diagnostic |
+| - | `LARP_STREAM_NATIVE_POOL` | engine-specific: larp keeps the title's native stream pool and lowers only its category budgets (larp-gpu pager.rs, vodka); larp's pager only (2026-12-10) |
 | `MUD_STREAM_NOTICE` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_STREAM_PRESSURE` | engine-specific: upstream larp |
 | `MUD_STREAM_PRIORITY` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/xmem.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_STRETCH` | engine-specific: larp's own (stretch to window, texture detail, DittoSR); nothing to port (plan V-3, checked 2026-12-07) |
 | `MUD_STRICT_JOINS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shader_cache.rs, crates/mudskipper-shader/src/emit/lower.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1014,10 +1073,21 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_TEST_DEBUG_LAYER` | - | diagnostic |
 | - | `LARP_TEST_DEBUG_LAYER_CHILD` | diagnostic |
 | - | `LARP_TEST_GBV` | diagnostic |
+| - | `LARP_TEST_HEATHAZE_DIR` | diagnostic: a folder of an ignored larp-shader test of the heat haze strip (emit/postfx.rs, 2026-12-10) |
 | `MUD_TEST_KEYS` | - | engine-specific: the `[` key that saves frame generation's debug views is Mudskipper's only; larp has no such views, and its `]` timed test is behind LARP_TIMED_TEST (2026-12-07, plan UI-9) |
 | `MUD_TEST_OPS` | - | diagnostic |
+| - | `LARP_TEST_RESET_CAMERA_EXPECTED` | diagnostic: a made-up variable of a larp-hle mouse test (gameinput/mouse.rs, upstream larp, 2026-12-10) |
 | `MUD_TEST_ROUNDS` | - | diagnostic |
 | `MUD_TEST_TITLES` | - | diagnostic |
+| - | `LARP_TEST_VODKA_AIM` | diagnostic: a made-up variable of a larp-hle settings test of the vodka rows (settings.rs, 2026-12-10) |
+| - | `LARP_TEST_VODKA_CROWD` | diagnostic: a made-up variable of a larp-hle settings test of the vodka rows (settings.rs, 2026-12-10) |
+| - | `LARP_TEST_VODKA_DOF` | diagnostic: a made-up variable of a larp-hle settings test of the vodka rows (settings.rs, 2026-12-10) |
+| - | `LARP_TEST_VODKA_DRAW` | diagnostic: a made-up variable of a larp-hle settings test of the vodka rows (settings.rs, 2026-12-10) |
+| - | `LARP_TEST_VODKA_DRAW_LOW` | diagnostic: a made-up variable of a larp-hle settings test of the vodka rows (settings.rs, 2026-12-10) |
+| - | `LARP_TEST_VODKA_EDGES` | diagnostic: a made-up variable of a larp-hle settings test of the vodka rows (settings.rs, 2026-12-10) |
+| - | `LARP_TEST_VODKA_HAZE` | diagnostic: a made-up variable of a larp-hle settings test of the vodka rows (settings.rs, 2026-12-10) |
+| - | `LARP_TEST_VODKA_RATE` | diagnostic: a made-up variable of a larp-hle settings test of the vodka rows (settings.rs, 2026-12-10) |
+| - | `LARP_TEST_VODKA_TRAFFIC` | diagnostic: a made-up variable of a larp-hle settings test of the vodka rows (settings.rs, 2026-12-10) |
 | `MUD_TEXBACK_ASIDE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texback.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TEXBACK_NOWAIT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texback.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TEXBACK_TILE_FIRST` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texback.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1056,12 +1126,15 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_TEXTURE_STAGE_MS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TEXTURE_STORE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texstore.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TEXTURE_SWEEP` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_TEX_BLOCK_MB` | engine-specific: overrides LARP_TEX_POOLS' largest heap size (larp-gpu texheap.rs, vodka); larp only (2026-12-10) |
+| - | `LARP_TEX_POOLS` | engine-specific: size-segregated D3D12MA pools for larp's textures (larp-gpu texheap.rs, vodka ed07de8); larp only (2026-12-10) |
 | `MUD_THIN` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/list/thin.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_THIN_BAKE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/list/thin.rs, crates/mudskipper-gpu/src/live.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_THIN_PROFILE` | - | diagnostic |
 | `MUD_THIN_THREADS` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/list/thin.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_THIN_URGENT` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/list/thin.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_THREAD_DIMENSIONS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_THROTTLE_NV_COMPILER` | hardware-only: lowers D3D12's and NVIDIA's compiler threads once the title plays, off by default (vodka abd2817, 2d1dc51, 9ac7af7); NVIDIA cards only (2026-12-10) |
 | `MUD_TILES_TEST_CARD` | - | diagnostic |
 | - | `LARP_TIMED_TEST` | diagnostic |
 | `MUD_TIMELINE` | - | diagnostic |
@@ -1074,6 +1147,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_TITLE_MEMORY` | engine-specific: larp upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_TITLE_POLL_MID` | - | engine-specific: read in Mudskipper's system layer (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-hle/src/title_pump.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TITLE_PRIORITIES` | - | engine-specific: read in Mudskipper's system layer (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-hle/src/modules/kernel.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_TITLE_PRIORITY_MAX` | engine-specific: caps the title's thread priorities on 12 or fewer logical processors, keeping its time-critical mixer (larp-hle placement.rs, vodka a89d025, f57e5a4, MiniXS |
 | `MUD_TITLE_PUMP_POLL` | - | engine-specific: read in Mudskipper's system layer (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-hle/src/title_pump.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TITLE_PUMP_PRISTINE` | - | engine-specific: the stream pump's check of what its calls of ours call sees past Mudskipper's own pager jump (mudskipper-loader stream_pump.rs); larp patches no level pump (its stream_limits.rs only caps the ring and pool) (Round 5 R5-1.1, 2026-12-07) |
 | `MUD_TITLE_PUMP_RETIRE` | - | engine-specific: read in Mudskipper's loader (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-loader/src/stream_pump.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1095,6 +1169,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_TRACK_GUARDS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-gpu/src/shader_cache.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_TRACY_FINE` | diagnostic |
 | - | `LARP_TRACY_WAIT` | diagnostic |
+| - | `LARP_TRAFFIC_DENSITY` | engine-specific: scales the title's vehicle population through detoured getters (larp-hle population.rs, vodka); larp only (2026-12-10) |
 | `MUD_TRAIL` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_TRAINER` | engine-specific: read in larp's system layer (nvidia/larp/crates/larp-hle/src/modules/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_TRANSITION_LOOK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1111,6 +1186,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_UNWATCHED_FRAMES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_UNWIND_CHECKS` | - | diagnostic |
 | `MUD_UPCOPY_CHECK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/upcheck.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_UPDATE_TEST_BUILDS` | - | counterpart: the launcher (both engines) |
 | `MUD_UPLOAD_AHEAD` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/overlay/record.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_UPLOAD_LOW` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/upload.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_UPLOAD_MS` | - | engine-specific: the new AMD engine (crates/mudskipper-amd) spends at most this many ms of texture upload work per present (12; 0 no limit), never-uploaded textures put off showing zeros, on by default (2026-12-08, loading-screen frames up to 4 s) |
@@ -1118,6 +1194,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_UPSCALER_SCALE` | engine-specific: read in larp (apps/mudskipper/src/launcher/larp.rs, apps/mudskipper/src/launcher/window.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_UP_QUEUE` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/host/upq.rs and 1 more), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_UP_QUEUE_KEEP_MB` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/upq.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `LARP_USES_MRU` | engine-specific: an 8-entry cache in larp's HostList::uses (larp-gpu host.rs, vodka); larp only (2026-12-10) |
 | - | `LARP_VEHICLE_AUTO_CENTER` | engine-specific: read in larp's system layer (nvidia/larp/crates/larp-hle/src/modules/gameinput/mouse.rs, nvidia/larp/crates/larp-hle/src/settings/extra.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_VIEWED_QUICK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texlate.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_VIEWS_RESTART` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/descriptor/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1182,6 +1259,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_WC_DEMAND` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-hle/src/modules/xmem/wcdemand.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_WC_NO_BACK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/nv/wc_no_back.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `LARP_WEATHER_FIX` | engine-specific: larp's weather fix row of its release candidate (larp-hle weather.rs); NVIDIA only, AMD engine left alone (2026-12-09) |
+| - | `LARP_WHEEL_RADIAL_PANELS` | engine-specific: the mouse wheel steps the title's radial panels in larp, off by default (upstream larp |
 | - | `LARP_WHEEL_SCROLL_INVERT` | counterpart: MUD_MAP_WHEEL_INVERT (the same choice under another name, the shared menu's start rows; 2026-12-07, S0.3b) |
 | `MUD_WHOLE_LEVELS_MS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_WIDE_BACK` | - | engine-specific: read in Mudskipper's GPU host (apps/mudskipper/src/launcher/choices.rs, crates/mudskipper-gpu/src/shadow.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1212,9 +1290,10 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `LARP_X1` | diagnostic |
 | `MUD_XMA_CARRY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-hle/src/modules/audio.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_XMA_DUMP` | `LARP_XMA_DUMP` | twin |
+| - | `LARP_XMA_HOLD_MS` | engine-specific: how long larp keeps a dry XMA voice warm, 50 ms by default (larp-hle audio.rs, vodka from GIMZZY); larp only (2026-12-10) |
 | `MUD_XMA_PRIORITY` | `LARP_XMA_PRIORITY` | twin |
 | `MUD_XMA_REFERENCE` | `LARP_XMA_REFERENCE` | twin |
-| `MUD_XMA_REFILL` | - | engine-specific: read in Mudskipper's system layer (crates/mudskipper-hle/src/modules/audio.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_XMA_REFILL` | `LARP_XMA_REFILL` | twin |
 | `MUD_XMA_STREAMS` | `LARP_XMA_STREAMS` | twin |
 | `MUD_ZERO_MIP_LOADS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shader_cache.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_ZLIB_SAMPLES` | - | diagnostic |

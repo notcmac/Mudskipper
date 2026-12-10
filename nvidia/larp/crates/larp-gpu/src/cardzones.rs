@@ -120,11 +120,12 @@ pub(crate) const START: &str = "list start, before a draw or dispatch";
 /// hold otherwise.
 pub(crate) const AFTER_UPSCALER: &str = "the title's work behind its upscaler dispatch";
 
-/// Whether the card's time is summed by what ran (`LARP_CARD_TIMES`
-/// set and not 0).
+/// Whether the card's time is summed by what ran (`LARP_CARD_TIMES` on, in
+/// the switch words of `larp_core::switch`: `set LARP_CARD_TIMES=0 && ...`
+/// stores `"0 "`, which is off).
 pub(crate) fn times() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0"))
+    *ON.get_or_init(|| larp_core::switch::on("LARP_CARD_TIMES"))
 }
 
 /// Whether lists take timestamps at all in this run.
@@ -415,7 +416,9 @@ static SPARE: Mutex<Vec<Layer>> = Mutex::new(Vec::new());
 /// while a submission is prepared on this thread (or, the present's copy,
 /// right before it): its first timestamp, under `name`. `ahead`: the list
 /// goes to the graphics queue at once, ahead of the submission's lists;
-/// else it runs among them. [`layer_close`] takes its last.
+/// else it runs among them. A send ahead held for the submission's own call
+/// (`crate::foldsends`) runs among them, before its first title list.
+/// [`layer_close`] takes its last.
 pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'static str) {
     if !on() || !(times() || larp_tracy::connected()) {
         return;
@@ -434,7 +437,12 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
         }
     };
     layer.zones.reset();
-    (layer.list, layer.queue, layer.ahead, layer.at) = (list.as_raw() as usize, crate::queues::GRAPHICS, ahead, None);
+    // A send ahead held for the submission's own call (`crate::foldsends`)
+    // runs among its lists, before its first title list (from wizardslop
+    // ca05808, ported 2026-12-10).
+    let held = ahead && crate::foldsends::holding();
+    (layer.list, layer.queue, layer.ahead, layer.at) =
+        (list.as_raw() as usize, crate::queues::GRAPHICS, ahead && !held, held.then_some(0));
     layer.sent = Sending::default();
     marked(list, &layer.zones, key(name), None, Cow::Borrowed(name));
     LAYERS.with(|l| l.borrow_mut().push(layer));

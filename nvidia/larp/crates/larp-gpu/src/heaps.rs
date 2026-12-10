@@ -36,7 +36,11 @@
 //! otherwise make and release a heap at the boundary, also while the card's
 //! use is past the layer's target, where it stays on a small card. So
 //! memory the reserved buffers give back is the card's again, but for one
-//! heap. A heap's number stays its own while it lives (pieces name it); a released
+//! heap. On a card whose budget is under 10 GiB, while the card's use is at
+//! the target, that spare is released too once it has been empty for five
+//! seconds ([`trim_idle_card_spare`], `LARP_SPARE_TRIM`; from vodka
+//! (skuza-oss/vodka, GPL-3.0-or-later) 4880fc4, 2026-12-10).
+//! A heap's number stays its own while it lives (pieces name it); a released
 //! one's number is taken by the next heap made. Releasing is safe once every
 //! piece is free: a buffer's piece is given back when the host destroys the
 //! buffer, and a [`Tiles`] only once no tile is mapped to it and no
@@ -95,6 +99,10 @@ impl Kind {
 struct Heap {
     heap: ID3D12Heap,
     free: Free,
+    /// When a card heap was left with every piece free, cleared when a piece
+    /// is taken from it again ([`trim_idle_card_spare`]; from vodka
+    /// (skuza-oss/vodka, GPL-3.0-or-later) 4880fc4, 2026-12-10).
+    empty_since: Option<u64>,
 }
 
 impl Heap {
@@ -221,6 +229,8 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             && let Some(h) = pool.heaps[i].as_mut()
         {
             h.free.take(at, n, len);
+            // In use again: not an idle spare (vodka 4880fc4, 2026-12-10).
+            h.empty_since = None;
             return Some((h.heap.clone(), i, at));
         }
         if pool.refused {
@@ -266,6 +276,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let made = Heap {
         heap: heap.clone(),
         free: Free::first_taken(HEAP, len),
+        empty_since: None,
     };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
@@ -297,6 +308,11 @@ fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
         let pool = &mut pools[kind];
         let Some(Some(h)) = pool.heaps.get_mut(heap) else { return };
         h.free.give_back(at, len);
+        // A card heap left empty: since when, for the idle spare's release
+        // ([`trim_idle_card_spare`]; vodka 4880fc4, 2026-12-10).
+        if kind == Kind::Card as usize && h.empty() {
+            h.empty_since = Some(crate::host::now_ms());
+        }
         let other_empty = || pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty));
         if pool.heaps[heap].as_ref().is_some_and(Heap::empty) && other_empty() {
             pool.heaps[heap].take()
@@ -304,13 +320,64 @@ fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
             None
         }
     };
-    // Dropped outside the lock: the host's release of the heap.
+    release(kind, released);
+}
+
+/// A heap taken out of its pool, released: dropped outside the lock (the
+/// host's release of the heap), and counted. (Out of [`put_back`] for
+/// [`trim_idle_card_spare`] too; vodka 4880fc4, 2026-12-10.)
+fn release(kind: usize, released: Option<Heap>) {
     if let Some(h) = released {
         let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
         crate::hostmem::heap_of_pieces_gone(place, HEAP);
         COUNT[3].fetch_add(1, Ordering::Relaxed);
         drop(h);
     }
+}
+
+/// How long a card heap stays empty before it is an idle spare: the buffers
+/// made and let go every frame take it again well within this.
+const SPARE_IDLE_MS: u64 = 5_000;
+
+/// Whether a heap empty since `empty_since` is an idle spare at `now`.
+fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
+    empty_since.is_some_and(|since| now.saturating_sub(since) >= SPARE_IDLE_MS)
+}
+
+/// `LARP_SPARE_TRIM` (default on, as vodka has it with no switch): whether
+/// [`trim_idle_card_spare`] releases the card's idle spare heap. 2026-12-10.
+fn spare_trim_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_SPARE_TRIM", "an idle spare heap of card buffers is released at the target")
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 4880fc4, ported
+/// 2026-12-10: the one spare card heap kept empty for the next buffers
+/// (module comment, "Heaps go back") is 128 MiB of the card that nothing
+/// uses while it waits. On a card whose budget is under 10 GiB
+/// (`crate::cardmem::tight_budget`), while the card's use is at or over the
+/// layer's target, a card heap that has stayed empty for five seconds is
+/// released, once a second from the host's sweep. The pool's lock covers
+/// the look and the release, so a buffer placed at the same time either
+/// takes the heap (and clears its time) or looks for another. No texture or
+/// budget is lowered; the next buffers that need it make a heap again.
+pub(crate) fn trim_idle_card_spare() {
+    if !spare_trim_on()
+        || !crate::cardmem::tight_budget()
+        || !crate::cardmem::figures().is_some_and(|f| f.used >= f.target())
+    {
+        return;
+    }
+    let now = crate::host::now_ms();
+    let released = {
+        let mut pools = pools();
+        pools[Kind::Card as usize]
+            .heaps
+            .iter_mut()
+            .find(|h| h.as_ref().is_some_and(|h| h.empty() && spare_idle(h.empty_since, now)))
+            .and_then(Option::take)
+    };
+    release(Kind::Card as usize, released);
 }
 
 /// The piece a placed buffer lies in, given back when the host destroys the
@@ -513,6 +580,17 @@ pub(crate) fn counts() -> [u64; 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 4880fc4 (2026-12-10):
+    /// a spare is idle only after five seconds empty.
+    #[test]
+    fn trim_requires_a_continuously_empty_spare() {
+        assert!(!spare_idle(None, 20_000));
+        assert!(!spare_idle(Some(1_000), 999));
+        assert!(!spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS - 1));
+        assert!(spare_idle(Some(1_000), 1_000 + SPARE_IDLE_MS));
+        assert!(!spare_idle(Some(6_001), 6_001));
+    }
 
     #[test]
     fn a_piece_is_whole_steps_up_to_the_largest() {

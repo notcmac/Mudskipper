@@ -15,6 +15,12 @@ fn keys(what: What) -> (&'static str, &'static str) {
         What::TabGraphics => ("launcher.tab.graphics.label", "launcher.tab.graphics.help"),
         What::TabPerformance => ("launcher.tab.performance.label", "launcher.tab.performance.help"),
         What::TabTools => ("launcher.tab.tools.label", "launcher.tab.tools.help"),
+        // The Info tab and its links (2026-12-10).
+        What::TabInfo => ("launcher.tab.info.label", "launcher.tab.info.help"),
+        What::Discord => ("launcher.discord.label", "launcher.discord.help"),
+        What::Github => ("launcher.github.label", "launcher.github.help"),
+        // The launcher's own updates (2026-12-10, from vodka's updater).
+        What::UpdateCheck => ("launcher.update_check.label", "launcher.update_check.help"),
         What::Minimize => ("launcher.minimize.label", "launcher.minimize.help"),
         What::Close => ("launcher.close.label", "launcher.close.help"),
         What::HomeHardware => ("launcher.home.hardware.label", "launcher.home.hardware.help"),
@@ -28,6 +34,8 @@ fn keys(what: What) -> (&'static str, &'static str) {
         // Larp's own rows (2026-12-08).
         What::FramegenLevel => ("launcher.framegen_level.label", "launcher.framegen_level.help"),
         What::Reflex => ("launcher.reflex.label", "launcher.reflex.help"),
+        What::AntiLag => ("launcher.antilag.label", "launcher.antilag.help"),
+        What::Engine => ("launcher.engine.label", "launcher.engine.help"),
         What::PerfOverlay => ("launcher.perf_overlay.label", "launcher.perf_overlay.help"),
         What::Sharpen => ("launcher.sharpen.label", "launcher.sharpen.help"),
         What::Output => ("launcher.output.label", "launcher.output.help"),

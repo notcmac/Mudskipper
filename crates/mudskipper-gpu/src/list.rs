@@ -2241,7 +2241,7 @@ mod state {
 }
 
 fn count_draw() {
-    // (Not with `MUD_QUIET_COUNTERS=1`: [`quiet_counters`].)
+    // (Not while [`quiet_counters`]: by default outside diagnostics builds.)
     if !quiet_counters() {
         DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -2250,23 +2250,37 @@ fn count_draw() {
     crate::framewaits::happened(crate::framewaits::Then::Draw);
 }
 
-/// `MUD_QUIET_COUNTERS=1` (the master plan's A7f, added 2026-12-06; off
-/// unless set until the A/B on AMD and NVIDIA): the title's draws and
+/// `MUD_QUIET_COUNTERS` (the master plan's A7f, added 2026-12-06; off
+/// unless set until 2026-12-10): the title's draws and
 /// dispatches are not counted as they are recorded. Each count was an
 /// atomic add on one cache line shared by every recording thread, for every
 /// draw, read only by the log's "frame presented" line ([`take_counts`],
 /// which then says 0). Larp counts them only in diagnostics builds (its
 /// `list.rs` `count_draw`, from cnf-amd). The host's own counts of what it
 /// ran (`crate::draw::drawn`, the stats line, the recorder) are not these.
+///
+/// On by default since 2026-12-10 outside diagnostics builds, as larp has it
+/// (the user: "turn on all reccomened switches ... more fps"); `0` counts
+/// them, `1` leaves them uncounted in a diagnostics build too.
 pub(crate) fn quiet_counters() -> bool {
     static QUIET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *QUIET.get_or_init(|| {
-        let on = std::env::var_os("MUD_QUIET_COUNTERS").is_some_and(|v| v == "1");
+        let on = quiet_by(std::env::var_os("MUD_QUIET_COUNTERS").as_deref(), cfg!(feature = "diagnostics"));
         if on {
             tracing::info!("the title's draws and dispatches are not counted as recorded (MUD_QUIET_COUNTERS)");
         }
         on
     })
+}
+
+/// [`quiet_counters`] from the switch's value and whether this is a
+/// diagnostics build: unset, quiet except in a diagnostics build. The value
+/// is trimmed, as cmd's `set MUD_QUIET_COUNTERS=0 && ...` keeps the space.
+fn quiet_by(value: Option<&std::ffi::OsStr>, diagnostics: bool) -> bool {
+    match value {
+        None => !diagnostics,
+        Some(v) => v.to_string_lossy().trim() != "0",
+    }
 }
 
 /// Draws of the kinds the host does not run yet (indirect, mesh), and
@@ -2346,7 +2360,7 @@ pub(crate) fn take_indirect() -> u64 {
 }
 static INDIRECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn count_dispatch() {
-    // (As [`count_draw`]: not with `MUD_QUIET_COUNTERS=1`, A7f 2026-12-06.)
+    // (As [`count_draw`]: not while [`quiet_counters`], A7f 2026-12-06.)
     if !quiet_counters() {
         DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -3020,6 +3034,18 @@ static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
 mod tests {
     use super::*;
     use crate::object::slot;
+
+    /// The draw counters are quiet unless asked for or in a diagnostics build
+    /// (2026-12-10).
+    #[test]
+    fn the_draw_counters_are_quiet_by_default_outside_diagnostics() {
+        use std::ffi::OsStr;
+        assert!(quiet_by(None, false));
+        assert!(!quiet_by(None, true));
+        assert!(!quiet_by(Some(OsStr::new("0")), false));
+        assert!(!quiet_by(Some(OsStr::new("0 ")), false));
+        assert!(quiet_by(Some(OsStr::new("1")), true));
+    }
 
     /// A 32-bit wait compares the bits under its mask; 64-bit ones have none.
     #[test]

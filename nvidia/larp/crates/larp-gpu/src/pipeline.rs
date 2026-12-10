@@ -148,6 +148,10 @@ pub(crate) struct Shader {
     translated: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
+    /// Builds or consumes data in the title's culling chain: waited for in
+    /// full and never skipped (`crate::cullfirst`, `LARP_CULL_FIRST`; from
+    /// vodka 64253c8, ported 2026-12-10).
+    pub(crate) cull: bool,
 }
 
 
@@ -177,6 +181,32 @@ pub(crate) fn kept() -> [u64; 4] {
     ]
 }
 
+// This thread's share of `KEPT`'s containers and their bytes, kept in test
+// builds only. A test then reads its own changes while other tests make and
+// release shaders beside it (2026-12-10: the release-order test compared the
+// global counts and failed now and then with 142 against 139, three shaders of
+// another test made between its two reads).
+#[cfg(test)]
+thread_local! {
+    static KEPT_HERE: std::cell::Cell<[i64; 2]> = const { std::cell::Cell::new([0; 2]) };
+}
+
+/// Adds to this thread's share of the containers kept (test builds only).
+#[cfg(test)]
+fn kept_here_add(count: i64, bytes: usize) {
+    let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
+    KEPT_HERE.with(|k| {
+        let [c, b] = k.get();
+        k.set([c + count, b + count.signum() * bytes]);
+    });
+}
+
+/// This thread's share of the containers kept and their bytes (test builds only).
+#[cfg(test)]
+fn kept_here() -> [i64; 2] {
+    KEPT_HERE.with(std::cell::Cell::get)
+}
+
 /// The shared container for `bytes`.
 fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
     shader_hashed(stage, bytes, blake3::hash(bytes))
@@ -191,6 +221,9 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
         .or_insert_with(|| {
             KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            // This thread's share too, for the tests (2026-12-10).
+            #[cfg(test)]
+            kept_here_add(1, bytes.len());
             Arc::new(Shader {
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
@@ -201,6 +234,9 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 persisted: std::sync::atomic::AtomicBool::new(false),
                 translated: OnceLock::new(),
                 quad: OnceLock::new(),
+                // The culling chain's programs, by the name the container
+                // carries (`LARP_CULL_FIRST`; vodka 64253c8, 2026-12-10).
+                cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, bytes),
             })
         })
         .clone()
@@ -239,6 +275,8 @@ impl Shader {
             persisted: std::sync::atomic::AtomicBool::new(false),
             translated: OnceLock::new(),
             quad: OnceLock::new(),
+            // (`LARP_CULL_FIRST`'s mark: none in tests; 2026-12-10.)
+            cull: false,
         }
     }
 
@@ -292,6 +330,9 @@ impl Shader {
         if let Some(bytes) = taken {
             KEPT[0].fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             KEPT[1].fetch_sub(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            // This thread's share too, for the tests (2026-12-10).
+            #[cfg(test)]
+            kept_here_add(-1, bytes.len());
         }
     }
 
@@ -338,10 +379,30 @@ impl Shader {
                         let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
                     }
                 }
+                // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1 (2026-12-10): a program
+                // translated with screen effects left out (`shader_cache::postfx_strips`, the
+                // screen effect rows) keeps that translation, as a replacement was written from
+                // the translation with them (a gradient left out of the local-exposure grid and
+                // not of the composite shows blocks the grid's size). One that does not
+                // translate and comes with its own interface (`without`) is still the
+                // replacement's, as it was. Nothing changes with every effect kept.
+                let stripped = !without
+                    && done.is_ok()
+                    && crate::shader_cache::postfx_strips(&container).any()
+                    && crate::shader_replace::has(&self.hash, self.stage);
+                if stripped {
+                    tracing::info!(
+                        stage = self.stage,
+                        hash = %self.hash,
+                        "shader replacement not used: screen effects are left out of this program, \
+                         its replacement has them; the translation without them is used"
+                    );
+                }
                 // Our own code for the program in place of the translation's, its bindings the
                 // translation's (`shader_replace`); after the save, which keeps the translator's
                 // output.
                 match &mut done {
+                    Ok(_) if stripped => {}
                     Ok(t) => {
                         let applied = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
                         t.replaced = applied.is_some();
@@ -568,6 +629,8 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         persisted: std::sync::atomic::AtomicBool::new(true),
         translated,
         quad: OnceLock::new(),
+        // (Ours, not the title's: not in its culling chain; 2026-12-10.)
+        cull: false,
     }))
 }
 
@@ -835,7 +898,9 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
         let value = std::env::var("LARP_SKIP_PIPELINES").unwrap_or_default();
         parse_skip_hashes(&value)
     });
-    if hashes.is_empty() {
+    // A pipeline of the culling chain is never skipped (`LARP_CULL_FIRST`;
+    // from vodka 64253c8, ported 2026-12-10).
+    if hashes.is_empty() || shaders.iter().any(|shader| shader.cull) {
         return None;
     }
     shaders
@@ -1112,9 +1177,10 @@ pub(crate) extern "system" fn create_stream(
             return E_INVALIDARG;
         };
         if let Some(stage) = stage {
-            // SAFETY: a shader subobject has its bytecode at +8.
-            let code = unsafe { &*desc.stream.add(at + 8).cast::<Bytecode>() };
-            shaders.extend(copy(stage, code));
+            // SAFETY: `subobject_end` checked that the 24-byte shader
+            // subobject fits in `desc.stream`, with its `Bytecode` at +8.
+            let code = unsafe { desc.stream.add(at + 8).cast::<Bytecode>().read_unaligned() };
+            shaders.extend(copy(stage, &code));
         }
         // SAFETY: the subobject's data bytes, `data_size`, were checked above.
         unsafe {
@@ -1329,7 +1395,28 @@ pub(crate) fn live_quads_report() {
 
 #[cfg(test)]
 mod stream_tests {
-    use super::{subobject_data_size, subobject_end};
+    use super::{PIPELINE_IIDS, StreamDesc, create_stream, release, subobject_data_size, subobject_end};
+
+    #[test]
+    fn create_stream_reads_unaligned_shader_bytecode_without_ub() {
+        // Place a 24-byte vertex shader subobject (kind = 1, empty Bytecode at +8)
+        // at unaligned offsets (+1 and +4) inside an aligned backing buffer.
+        #[repr(align(8))]
+        struct Backing([u8; 32]);
+
+        for offset in [1usize, 4usize] {
+            let mut backing = Backing([0u8; 32]);
+            let subobject = &mut backing.0[offset..offset + 24];
+            subobject[0..4].copy_from_slice(&1u32.to_le_bytes()); // vertex shader
+
+            let desc = StreamDesc { size: 24, stream: subobject.as_ptr() };
+            let mut out = std::ptr::null();
+            let hr = create_stream(std::ptr::null(), &desc, &PIPELINE_IIDS[0], &mut out);
+            assert_eq!(hr, 0, "offset {offset}: expected S_OK");
+            assert!(!out.is_null());
+            assert_eq!(release(out), 0);
+        }
+    }
 
     #[test]
     fn stream_subobject_bounds_allow_only_missing_final_padding() {
@@ -1393,7 +1480,9 @@ mod key_and_container_tests {
 
         let payload_a = b"unique test payload A PS_Demo_01_Wrapped \xde\xad\xbe\xef".to_vec();
         let payload_b = b"unique test payload B PS_Demo_02_Wrapped \xca\xfe\xba\xbe".to_vec();
-        let before = kept();
+        // This thread's counts, not the global ones other tests move while this
+        // one runs (2026-12-10, a race that failed it now and then).
+        let before = kept_here();
 
         // Order 1: persist first, then finish translation.
         let sa = shader("pixel", &payload_a);
@@ -1438,7 +1527,7 @@ mod key_and_container_tests {
         assert!(matches!(created::save_in_dir(&dir, &mut disk, &noted), Some(Ok((1, 2)))));
         assert!(sb.container_guard().is_none(), "mark_persisted must release already-translated container");
 
-        let after = kept();
+        let after = kept_here();
         assert_eq!(after[0], before[0]);
         assert_eq!(after[1], before[1]);
 

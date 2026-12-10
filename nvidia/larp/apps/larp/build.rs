@@ -251,10 +251,15 @@ fn compile(
     profile: &str,
     heap_size: Option<u32>,
     opt_flag: &str,
+    defines: &[&str],
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let mut command = Command::new(dxc);
     command.args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", opt_flag, "-Qstrip_reflect", "-Qstrip_debug"]);
+    // The build's own defines (`build_defines`), 2026-12-10.
+    for define in defines {
+        command.arg(format!("-D{define}"));
+    }
     if let Some(size) = heap_size {
         // No -validator-version pin: dxc 1.8 (the current Windows SDK) rejects
         // 1.9, and the DXIL it emits is what every existing replacement uses.
@@ -285,6 +290,17 @@ fn parallel_jobs() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get().min(4))
 }
 
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) d582f18, c446437: the defines every replacement is
+/// compiled with. `LARP_RT_COUNTS=1` at build time defines `LARP_RT_COUNTS`, which keeps the
+/// RaytraceVBuffer replacements' lane counters (the u252 atomics the diagnostics report's
+/// "read by replacements" reads); without it they compile out, as vodka ships them, since they cost
+/// the heaviest of those shaders most of its time (2026-12-10).
+fn build_defines() -> Vec<&'static str> {
+    println!("cargo:rerun-if-env-changed=LARP_RT_COUNTS");
+    let counts = std::env::var("LARP_RT_COUNTS").is_ok_and(|v| v.trim() == "1");
+    if counts { vec!["LARP_RT_COUNTS"] } else { Vec::new() }
+}
+
 fn replacements() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let shaders = repo.join("shaders");
@@ -294,6 +310,7 @@ fn replacements() {
     println!("cargo:rerun-if-changed={}", out.display());
     println!("cargo:rerun-if-env-changed=DXC");
     println!("cargo:rerun-if-env-changed=LARP_DXC_JOBS");
+    let defines = build_defines();
     // The compiler is an input too: a newer dxc can emit different DXIL, and
     // an output kept from the old one would never be rebuilt. The compiler's
     // file is watched (`dxc` finds the one a bare name has on the path, and
@@ -333,6 +350,14 @@ fn replacements() {
     // compiler is rebuilt, so a dxc update does not keep stale DXIL.
     if compiler.is_file() {
         include = include.max(modified(&compiler));
+    }
+    // The defines are an input too (2026-12-10): the outputs record the set they were compiled with,
+    // and another set rebuilds them all. No record is the empty set, which every output before it had
+    // in effect for every file but the counters' (and those files changed with the record).
+    let stamp = out.join("defines.txt");
+    let defines_text = defines.join("\n");
+    if std::fs::read_to_string(&stamp).unwrap_or_default() != defines_text {
+        include = Some(SystemTime::now());
     }
     let mut failed: Vec<String> = Vec::new();
     let mut jobs: Vec<(&Path, PathBuf, &'static str, Option<u32>, &'static str)> = Vec::new();
@@ -409,7 +434,7 @@ fn replacements() {
                         let Some(&(from, ref to, profile, heap_size, opt_flag)) = jobs.get(index) else {
                             break;
                         };
-                        if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag) {
+                        if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag, &defines) {
                             compile_failed.lock().unwrap().push((index, e));
                         }
                     }
@@ -421,4 +446,8 @@ fn replacements() {
         failed.extend(compile_failed.into_iter().map(|(_, e)| e));
     }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
+    // Every output is now of this define set (2026-12-10, see `build_defines`).
+    if std::fs::read_to_string(&stamp).unwrap_or_default() != defines_text {
+        std::fs::write(&stamp, &defines_text).unwrap_or_else(|e| panic!("{}: {e}", stamp.display()));
+    }
 }

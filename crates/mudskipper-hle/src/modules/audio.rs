@@ -791,7 +791,8 @@ fn dump_input(index: u32, context: Context) {
 }
 
 /// The decoding thread's priority (`MUD_XMA_PRIORITY=<-2..2>`, Windows'
-/// numbers: 1 above normal, 2 highest; not given: normal, as before).
+/// numbers: 1 above normal, 2 highest; not given: above normal since
+/// 2026-12-10, normal before).
 ///
 /// Added 2026-12-06 as the twin of larp's `LARP_XMA_PRIORITY` (the master
 /// plan's S5). Larp raised its decoder to above normal after its helper and
@@ -799,9 +800,12 @@ fn dump_input(index: u32, context: Context) {
 /// a voice's output ring ran dry under a submission's load and the sound
 /// lagged and stuttered. Mudskipper's helpers stand above normal too
 /// (`MUD_LANE_PRIORITY`, on), so the same may happen here; this switch is how
-/// the A/B finds out. Unlike larp's, it is off unless set (plan rule 1).
+/// the A/B finds out. It was off unless set (plan rule 1) until 2026-12-10,
+/// when it took larp's default (`LARP_XMA_PRIORITY`: not given or not a
+/// number, 1) at the user's word: "turn on all reccomened switches ... less
+/// hitches". `0` keeps the decoder at normal priority.
 fn decoder_priority(asked: Option<&str>) -> i32 {
-    asked.and_then(|v| v.trim().parse::<i32>().ok()).map_or(0, |p| p.clamp(-2, 2))
+    asked.and_then(|v| v.trim().parse::<i32>().ok()).map_or(1, |p| p.clamp(-2, 2))
 }
 
 /// Starts the decoding thread on the first enabled voice, and has it fill
@@ -1087,12 +1091,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_decoders_priority_is_normal_unless_asked() {
-        // `MUD_XMA_PRIORITY` (2026-12-06, larp's twin): normal when not given
-        // or not a number; Windows' range otherwise.
-        assert_eq!(decoder_priority(None), 0);
-        assert_eq!(decoder_priority(Some("")), 0);
-        assert_eq!(decoder_priority(Some("high")), 0);
+    fn the_decoders_priority_is_above_normal_unless_asked() {
+        // `MUD_XMA_PRIORITY` (2026-12-06, larp's twin): above normal when not
+        // given or not a number since 2026-12-10, as larp has it; Windows'
+        // range otherwise, 0 for normal.
+        assert_eq!(decoder_priority(None), 1);
+        assert_eq!(decoder_priority(Some("")), 1);
+        assert_eq!(decoder_priority(Some("high")), 1);
+        assert_eq!(decoder_priority(Some("0")), 0);
         assert_eq!(decoder_priority(Some("1")), 1);
         assert_eq!(decoder_priority(Some(" 2 ")), 2);
         assert_eq!(decoder_priority(Some("-1")), -1);

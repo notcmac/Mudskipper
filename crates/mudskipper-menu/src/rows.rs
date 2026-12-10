@@ -109,7 +109,9 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             ),
             // larp v1.3.1's screen effects, field of view and weather fix
             // (merged 2026-12-09; its HDR rows are not, HDR stays removed).
-            ("look.section.effects", &["vignette", "film_grain", "lens_flares"]),
+            // vodka's screen effects after them (skuza-oss/vodka, GPL-3.0-or-later, 16cf2f1
+            // and c8f4ca2, after Darner, VIda and ZiZc3's VI-Patch; added 2026-12-10).
+            ("look.section.effects", &["vignette", "film_grain", "lens_flares", "depth_of_field", "aim_vignette", "dark_edges", "heat_haze"]),
             ("look.section.fov", &["fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle"]),
             ("look.section.weather", &["weather_fix"]),
             // larp's Cheats tab and variable-name rows (2026-12-07, plan UI-7);
@@ -160,7 +162,10 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // ("doesnt need its own heading"), the pacing row not shown
             // ("remove frame gen pacing").
             ("look.section.generation", &["frame_generation", "frame_generator", "+mfg_unlocker"]),
-            ("look.section.latency", &["reflex"]),
+            // AMD Anti-Lag 2 beside Reflex (2026-12-10, larp on an AMD card; as
+            // upstream larp's AMD releases place it). Not shown on an NVIDIA
+            // card: larp's menu decides, as for the FSR version.
+            ("look.section.latency", &["reflex", "antilag2"]),
         ],
     ),
     (
@@ -174,6 +179,9 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // group), then motion blur.
             ("look.tab.quality", &["graphics_preset", "taa", "texture_detail", "+ray_tracing"]),
             ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
+            // vodka's world rows: draw distance, crowds and traffic, live (skuza-oss/vodka,
+            // GPL-3.0-or-later, 225e47f, after larpcity/larp #2563; added 2026-12-10).
+            ("look.section.world_detail", &["draw_scale", "crowd_density", "traffic_density"]),
         ],
     ),
 ];
@@ -326,6 +334,8 @@ mod tests {
         assert_eq!(place("upscaler"), Some((Tab::Upscaling, "look.section.upscaler")));
         // (Output is Display since the F1 rework, 2026-12-09.)
         assert_eq!(place("+display_mode"), Some((Tab::Display, "look.section.display")));
+        // AMD Anti-Lag 2 beside Reflex (2026-12-10).
+        assert_eq!(place("antilag2"), Some((Tab::Upscaling, "look.section.latency")));
         // A row no longer shown has no place, so it is not under "Other" either.
         for k in HIDDEN {
             assert_eq!(place(k), None, "{k}");
