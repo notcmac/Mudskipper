@@ -82,8 +82,13 @@ static CAP_RATE: AtomicU64 = AtomicU64::new(0);
 /// and frame gen is on 2x then we can only get 30 real and rest fake, same
 /// for 3x and 4x" is how the cap is to work, so the clock holds the
 /// title's frames to the cap over this.
+///
+/// Only while frames are generated (2026-12-09, `dlssfg::generating_now`):
+/// the map and the pause menu give the upscaler nothing, so nothing is
+/// generated for them, and they render at the cap itself (60 at a cap of 60)
+/// instead of at the game's share of it (30 with 2x).
 fn shown_each() -> u32 {
-    1 + crate::dlssfg::generated_each().max(crate::slfg::generated_each())
+    1 + crate::dlssfg::generating_now().max(crate::slfg::generated_each())
 }
 
 /// The frame-rate cap chosen (`frame_rate`, `LARP_FRAME_RATE`): `None` or

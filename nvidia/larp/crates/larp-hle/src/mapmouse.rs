@@ -73,6 +73,10 @@ const MAP_ZOOM_STEP_PIVOT: usize = 0x022d_af20;
 const MAP_ZOOM_STEP_PIVOT_PROLOGUE: [u8; 12] = [0x48, 0x83, 0xec, 0x28, 0x48, 0x83, 0xb9, 0xc0, 0x01, 0x00, 0x00, 0x00];
 const MAP_SCREEN_NORM_TO_WORLD: usize = 0x022d_a8c0;
 const MAP_SCREEN_NORM_TO_WORLD_PROLOGUE: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x30, 0x48, 0x89, 0xce];
+/// The map's ground height at (x, y) (`(map_cam, x, y) -> z`), as its pan uses it
+/// (`+0x22daaf2`) (2026-12-09, the mod menu's waypoint teleport).
+const MAP_GROUND_HEIGHT: usize = 0x022c_8290;
+const MAP_GROUND_HEIGHT_PROLOGUE: [u8; 8] = [0x80, 0xb9, 0xcc, 0x03, 0x00, 0x00, 0x01, 0x0f];
 const MAP_SET_INTERIOR_MODE: usize = 0x022d_a980;
 const MAP_SET_INTERIOR_MODE_PROLOGUE: [u8; 8] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48];
 const MAP_ON_DRAG_POST: usize = 0x022c_9be0;
@@ -164,6 +168,8 @@ static LAST_MAP_UPDATE_US: AtomicU64 = AtomicU64::new(0);
 static ZOOM_OK: AtomicBool = AtomicBool::new(false);
 static HELPERS_OK: AtomicBool = AtomicBool::new(false);
 static RAYCAST_OK: AtomicBool = AtomicBool::new(false);
+/// The map's ground-height call matched (2026-12-09).
+static HEIGHT_OK: AtomicBool = AtomicBool::new(false);
 static LOGGED_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LOGGED_DRAG: AtomicBool = AtomicBool::new(false);
 static LOGGED_ZOOM: AtomicBool = AtomicBool::new(false);
@@ -566,6 +572,107 @@ unsafe fn after_pan_or_zoom(base: usize, map_cam: u64, handler: u64) {
     }
 }
 
+/// The world point (x, y, the map's ground there) under the map's cursor,
+/// kept each map frame, and the waypoint last marked with it (the mod
+/// menu's Teleport to waypoint, 2026-12-09).
+static CURSOR_WORLD: Mutex<Option<[f32; 3]>> = Mutex::new(None);
+/// Whether this opening of the map has lined its places up with the game's
+/// (`title_cheats::map_opened`, 2026-12-09).
+static MAP_PLACED: AtomicBool = AtomicBool::new(false);
+static WAYPOINT: Mutex<Option<[f32; 3]>> = Mutex::new(None);
+/// What the point was worked out from, for the log when one is marked: the
+/// map's centre in the world, the cursor's place on screen, and the screen
+/// call's points under the cursor and under the centre.
+static CURSOR_SUMS: Mutex<[f32; 9]> = Mutex::new([0.0; 9]);
+
+/// Keeps the world point under the map's own cursor. The map's centre in
+/// the world (`MapCam`'s target at +0x300, where its pan moves it), plus the
+/// way from the centre to the cursor, as the drag works it out (the screen
+/// call's points under the two, so the map's own scale; the cursor's place
+/// on screen, 0 to 1, at the handler's +0xa8 where the title's set-cursor
+/// call keeps it, `+0x23246d0`, for the pad's cursor and the mouse's alike).
+/// The height is the map's own ground there. (The first try, 2026-12-09,
+/// took the screen call's point alone: it sent the player far away.)
+unsafe fn note_cursor_world(base: usize, handler: u64, map_cam: u64) {
+    if !ptr_ok(handler) {
+        return;
+    }
+    // SAFETY: the caller's live handler and `MapCam*` on the map's thread;
+    // the calls' prologues matched at install.
+    unsafe {
+        // While the map eases to a new centre (`+0x350` set, as `+0x22da8f0`
+        // starts it), where it is going (`+0x340`): a press then is meant for there.
+        let target = if ((map_cam + 0x350) as *const u32).read_unaligned() != 0 { map_cam + 0x340 } else { map_cam + 0x300 };
+        let centre = [
+            (target as *const f32).read_unaligned(),
+            ((target + 4) as *const f32).read_unaligned(),
+            ((target + 8) as *const f32).read_unaligned(),
+        ];
+        if !centre.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let norm = [((handler + 0xa8) as *const f32).read_unaligned(), ((handler + 0xac) as *const f32).read_unaligned()];
+        let mut under = [f32::NAN; 2];
+        let mut under_centre = [f32::NAN; 2];
+        let mut way = [0.0f32; 2];
+        let vp_ctx = ((map_cam + 0x1c0) as *const u64).read_unaligned();
+        if RAYCAST_OK.load(Ordering::Relaxed) && ptr_ok(vp_ctx) && norm.iter().all(|v| v.is_finite() && (-0.5..=1.5).contains(v)) {
+            type NormToWorldFn = unsafe extern "C" fn(u64, *const [f32; 4], f32, *mut [f32; 4]) -> u8;
+            let to_world: NormToWorldFn = std::mem::transmute(base + MAP_SCREEN_NORM_TO_WORLD);
+            let a = AlignedVec4([norm[0], norm[1], 0.0, 0.0]);
+            let b = AlignedVec4([0.5, 0.5, 0.0, 0.0]);
+            let mut wa = AlignedVec4([f32::NAN; 4]);
+            let mut wb = AlignedVec4([f32::NAN; 4]);
+            if to_world(vp_ctx, &a.0, centre[2], &mut wa.0) != 0 && to_world(vp_ctx, &b.0, centre[2], &mut wb.0) != 0 {
+                under = [wa.0[0], wa.0[1]];
+                under_centre = [wb.0[0], wb.0[1]];
+                let dx = wa.0[0] - wb.0[0];
+                let dy = wa.0[1] - wb.0[1];
+                if dx.is_finite() && dy.is_finite() && dx.hypot(dy) < 20_000.0 {
+                    way = [dx, dy];
+                }
+            }
+        }
+        let x = centre[0] + way[0];
+        let y = centre[1] + way[1];
+        let mut z = centre[2];
+        if HEIGHT_OK.load(Ordering::Relaxed) {
+            type HeightFn = unsafe extern "C" fn(u64, f32, f32) -> f32;
+            let height: HeightFn = std::mem::transmute(base + MAP_GROUND_HEIGHT);
+            let ground = height(map_cam, x, y);
+            if ground.is_finite() && (-1_000.0..=5_000.0).contains(&ground) {
+                z = ground;
+            }
+        }
+        *lock(&CURSOR_WORLD) = Some([x, y, z]);
+        *lock(&CURSOR_SUMS) = [centre[0], centre[1], centre[2], norm[0], norm[1], under[0], under[1], under_centre[0], under_centre[1]];
+    }
+}
+
+/// A press that sets a destination or a marker on the map (the pad's A or X,
+/// a click): the place under the cursor becomes the waypoint.
+pub(crate) fn mark_waypoint() {
+    let under = *lock(&CURSOR_WORLD);
+    if let Some(at) = under {
+        *lock(&WAYPOINT) = Some(at);
+        let s = *lock(&CURSOR_SUMS);
+        tracing::info!(
+            x = at[0],
+            y = at[1],
+            z = at[2],
+            centre = ?[s[0], s[1], s[2]],
+            cursor = ?[s[3], s[4]],
+            under_cursor = ?[s[5], s[6]],
+            under_centre = ?[s[7], s[8]],
+            "mouse and keyboard: waypoint marked under the map's cursor (the mod menu's teleport)"
+        );
+    }
+}
+
+/// The waypoint last marked on the map (x, y, the map's ground there), if any.
+pub(crate) fn waypoint() -> Option<[f32; 3]> {
+    *lock(&WAYPOINT)
+}
 fn take_map_inputs() -> (Option<DragStep>, i32) {
     (lock(&DRAG_STEP).take(), WHEEL_DELTA.swap(0, Ordering::AcqRel))
 }
@@ -591,7 +698,12 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
         let _ = take_map_inputs();
         return;
     }
-    LAST_MAP_UPDATE_US.store(now_us(), Ordering::Release);
+    // A map frame after half a second without one: the map opened again.
+    let now = now_us();
+    if now.saturating_sub(LAST_MAP_UPDATE_US.load(Ordering::Acquire)) > 500_000 {
+        MAP_PLACED.store(false, Ordering::Relaxed);
+    }
+    LAST_MAP_UPDATE_US.store(now, Ordering::Release);
     if !LOGGED_ACTIVE.swap(true, Ordering::Relaxed) {
         tracing::info!("mouse and keyboard: the world map is open (mouse cursor, click, drag and wheel on it)");
     }
@@ -600,6 +712,20 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
     if unsafe { ((rax + 0x450) as *const u32).read_unaligned() } != 0 {
         return;
     }
+    // The map's first frame once open is centred on the player: its places
+    // and the game's are lined up from it (`title_cheats::map_opened`,
+    // 2026-12-09: the game keeps places from an origin it moves, the map
+    // from the world's own).
+    if !MAP_PLACED.swap(true, Ordering::Relaxed) {
+        // SAFETY: `rax` is a validated live `MapCam*`.
+        let centre = unsafe { [((rax + 0x300) as *const f32).read_unaligned(), ((rax + 0x304) as *const f32).read_unaligned()] };
+        crate::title_cheats::map_opened(centre);
+    }
+    // Where the map's cursor is in the world, every map frame: the place a
+    // Set destination (or marker) press marks for the mod menu's Teleport to
+    // waypoint (2026-12-09, the user: "it says no waypoint set").
+    // SAFETY: `handler` and `rax` were validated this frame.
+    unsafe { note_cursor_world(base, handler, rax) };
     let (drag_step, wheel_delta) = take_map_inputs();
     let mouse_cursor = CURSOR_ACTIVE.load(Ordering::Relaxed);
     if !mouse_cursor && drag_step.is_none() && wheel_delta == 0 {
@@ -933,6 +1059,8 @@ pub(crate) fn on_message(hwnd: HWND, message: u32, wparam: usize, lparam: isize)
                 && !held.dragged
             {
                 ui.push(Press::A, now);
+                // The waypoint for the mod menu's teleport (2026-12-09).
+                mark_waypoint();
             }
         }
         wm::WM_MBUTTONUP => {
@@ -941,6 +1069,8 @@ pub(crate) fn on_message(hwnd: HWND, message: u32, wparam: usize, lparam: isize)
                 && !held.dragged
             {
                 ui.push(Press::X, now);
+                // The waypoint for the mod menu's teleport (2026-12-09).
+                mark_waypoint();
             }
         }
         wm::WM_RBUTTONDOWN => {
@@ -1097,6 +1227,7 @@ pub unsafe fn install(base: usize) {
     ZOOM_OK.store(zoom_ok, Ordering::Release);
     let raycast_ok = bytes_match(base, MAP_SCREEN_NORM_TO_WORLD, &MAP_SCREEN_NORM_TO_WORLD_PROLOGUE);
     RAYCAST_OK.store(raycast_ok, Ordering::Release);
+    HEIGHT_OK.store(bytes_match(base, MAP_GROUND_HEIGHT, &MAP_GROUND_HEIGHT_PROLOGUE), Ordering::Release);
     let helpers_ok = bytes_match(base, MAP_SET_INTERIOR_MODE, &MAP_SET_INTERIOR_MODE_PROLOGUE)
         && bytes_match(base, MAP_ON_DRAG_POST, &MAP_ON_DRAG_POST_PROLOGUE)
         && bytes_match(base, MAP_SET_CURSOR_NORM, &MAP_SET_CURSOR_NORM_PROLOGUE)

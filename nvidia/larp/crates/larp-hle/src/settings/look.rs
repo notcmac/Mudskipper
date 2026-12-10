@@ -1,41 +1,63 @@
-//! The settings menu's new look, as Darner's F1 menu draws it: the whole
-//! picture in a plum gradient, the tabs along the top, the rows of the tab
-//! on the left and what the row picked does on the right. The rows, their
+//! The settings menu's look: every page in a full-height list at the left,
+//! the page's rows from its title down to the foot, and what the row picked
+//! does in a card at the right (`mudskipper_menu::side`). The rows, their
 //! values and what changing them does are the menu's (`super::menu`); this
-//! file says which tab and section a row is in and how it all looks.
+//! file says which page, group and section a row is in, how the keys move
+//! through them and what is shown.
 //!
-//! Painted on the processor with GDI (Bahnschrift and Verdana) into a
-//! picture the size of the output only when something changes, and blended
-//! over the game by each pixel's alpha (`larp_gpu::overlay`): the
-//! background 20% see-through, the text and the controls solid. The layout
-//! is that of a 1920 x 1080 reference, scaled and kept in a 16:9 area in
-//! the middle. M switches to the classic panel; if the picture cannot be
-//! painted the classic panel is shown instead.
+//! Reworked on 2026-12-09 at the user's word (the F1 menu "needs a full
+//! rework"): the sidebar look in place of larp's tab strip; the pages
+//! Display, Controls, Upscaling (with the frames rows), Graphics (Quality,
+//! Shadows, Textures, Water and Performance as groups that start closed and
+//! open in place), HUD and stats, Memory & Tools (with the tools and engine
+//! rows) and Cheats; a value at its default named as the value it stands
+//! for with a small tag, not "Game (2)"; and, on closing with changes that
+//! wait for a restart, a question: restart now or later.
+//!
+//! Painted on the processor with GDI into a picture the size of the output
+//! only when something changes, and blended over the game by each pixel's
+//! alpha (`larp_gpu::overlay`). M switches to the classic panel; if the
+//! picture cannot be painted the classic panel is shown instead.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use larp_game::settings::{Page, When};
 
-use crate::title_cheats::{self, CHEAT_VEHICLES, Cheat};
+use crate::title_cheats::{self, Cheat};
 
 use crate::modules::gameinput::mouse;
 
 use super::State;
-// The view, painter and canvas moved to the shared menu crate on 2026-12-07
-// (plan UI-1), so Mudskipper's menu can draw the same picture.
-use mudskipper_menu::paint::paint;
+// The sidebar look and its painter, shared menu crate (2026-12-09); larp's
+// tab look (`mudskipper_menu::paint`) stays Mudskipper's own menu's.
+use mudskipper_menu::input::{Hit, Hits};
 use mudskipper_menu::rows;
-use mudskipper_menu::view::{Control, Line, View, Words};
+use mudskipper_menu::side::{Ask, SideLine, SideView, SideWords, paint_side};
+use mudskipper_menu::view::Control;
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
 
-/// Where the cursor is in the new look.
+/// Where the cursor is in the menu.
 #[derive(Default)]
 pub(super) struct Place {
-    tab: usize,
-    /// Per tab: the row picked (an index into the tab's rows).
+    /// The page shown, by its place in [`PAGES`].
+    page: usize,
+    /// Per page of [`PAGES`]: the line picked (an index into its entries).
     row: Vec<usize>,
-    /// Asking whether to reset the tab's options to their defaults.
+    /// The keys move in the page list (true; where the menu opens) or in
+    /// the page's lines (2026-12-09).
+    in_pages: bool,
+    /// The Graphics page's group that is open; all start closed each time
+    /// the menu opens (2026-12-09, the user: "subsections that come closed
+    /// automatically but you can click to open").
+    open: Option<rows::Tab>,
+    /// Asking whether to reset the page's options to their defaults.
     ask_reset: bool,
+    /// The names of the settings changed since the menu opened that wait for
+    /// a restart, asked about as it closes (2026-12-09, the user: "before you
+    /// close the f1 menu it lets you know ... restart now or later").
+    ask_restart: Option<Vec<String>>,
+    /// Those settings' values when the menu opened ([`restart_values`]).
+    at_open: Vec<(String, String, String, bool)>,
     /// Choosing a value of the row from its list (Enter opened it): the
     /// value the cursor is on.
     pub(super) choosing: Option<usize>,
@@ -43,14 +65,16 @@ pub(super) struct Place {
     pub(super) pad: bool,
     /// The Cheats tab's hour and vehicle picked.
     hour: u8,
-    vehicle: u8,
+    /// The vehicle picked: its index in the game's vehicle list (2026-12-09).
+    vehicle: u16,
 }
 
 /// The Cheats tab's rows (`Item::Cheat`), Mudskipper's Cheats tab's order.
 const CHEAT_ROWS: [Cheat; 10] = [
     Cheat::GodMode(false),
     Cheat::Heal,
-    Cheat::AddCash,
+    // $100,000 a press here; the mod menu (F11) picks the amount (2026-12-09).
+    Cheat::AddCash(1),
     Cheat::ClearWanted,
     Cheat::WantedUp,
     Cheat::WantedDown,
@@ -118,7 +142,8 @@ fn cheat_of(s: &State, i: usize) -> Cheat {
     }
 }
 
-/// A row of a tab: an option (an index into the state's) or the menu's style.
+/// A row of a page: an option (an index into the state's) or one of the
+/// menu's own.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Item {
     Opt(usize),
@@ -135,6 +160,9 @@ pub(super) enum Item {
     Export,
     /// Reads such a file, chosen in a dialog, and applies it.
     Import,
+    /// The recommended settings for this PC, reviewed before anything changes
+    /// (`super::recommend`).
+    Recommend,
     /// Starts the game again (two presses).
     Restart,
     /// A cheat of the Cheats tab (an index into [`CHEAT_ROWS`]).
@@ -142,11 +170,14 @@ pub(super) enum Item {
     /// A button of the Tools tab, Mudskipper's (an index into [`TOOL_ROWS`];
     /// 2026-12-07).
     Tool(usize),
-    /// A figure of the Performance tab: its section and its row there
+    /// A figure of the Performance group: its section and its row there
     /// (`super::perftab`). Only shown, never changed.
     Stat(usize, usize),
     /// Keyboard driving (takes effect after a restart).
     KeyboardDriving,
+    /// The key and the pad chord that open the mod menu (2026-12-09).
+    ModKey,
+    ModPad,
 }
 
 struct Section {
@@ -154,49 +185,145 @@ struct Section {
     items: Vec<Item>,
 }
 
-struct Tab {
+/// One of the shared table's tabs as larp fills it: a part of a page, or one
+/// of the Graphics page's groups.
+struct Part {
+    tab: rows::Tab,
     name: &'static str,
     sections: Vec<Section>,
     /// The Performance tab's figures, read with the tabs; empty for the others.
     stats: Vec<larp_gpu::overlay::perfpage::Section>,
 }
 
-// The places of the rows (larp's LAYOUT, UNTESTED_TABS and untested_tab) moved
-// to the shared menu crate's row table on 2026-12-07 (plan UI-3), so both
-// engines' menus place their rows by one table: `mudskipper_menu::rows`.
+/// A page of the list at the left (2026-12-09): its name's message key, the
+/// shared table's tabs it shows one after the other, and whether each of
+/// them is a group that starts closed.
+struct PageDef {
+    name: &'static str,
+    tabs: &'static [rows::Tab],
+    groups: bool,
+}
+
+/// The pages, in the list's order (2026-12-09, the user's list): "put all of
+/// the frames section in upscaling", "put all shadows, textures, water,
+/// performance in the quality tab but lets rename it to Graphics", "rename
+/// the memory tab to Memory & Tools, (put tools in there, engine in there)".
+const PAGES: [PageDef; 7] = [
+    PageDef { name: "look.tab.display", tabs: &[rows::Tab::Display], groups: false },
+    PageDef { name: "look.tab.controls", tabs: &[rows::Tab::Controls], groups: false },
+    PageDef { name: "look.tab.upscaling", tabs: &[rows::Tab::Upscaling, rows::Tab::Frames], groups: false },
+    PageDef {
+        name: "look.page.graphics",
+        tabs: &[rows::Tab::Quality, rows::Tab::Shadows, rows::Tab::Textures, rows::Tab::Water, rows::Tab::Lighting, rows::Tab::Performance],
+        groups: true,
+    },
+    PageDef { name: "look.tab.hud", tabs: &[rows::Tab::Hud], groups: false },
+    PageDef { name: "look.page.memory_tools", tabs: &[rows::Tab::Memory, rows::Tab::Tools, rows::Tab::Engine], groups: false },
+    PageDef { name: "look.tab.cheats", tabs: &[rows::Tab::Cheats], groups: false },
+];
+
+/// The Graphics page's place in [`PAGES`].
+const GRAPHICS: usize = 3;
+
+/// A page as it stands: its place in [`PAGES`] and its parts with rows.
+struct Shown {
+    def: usize,
+    parts: Vec<Part>,
+}
+
+/// What the keys move between on a page: a group (by its tab) or a row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Entry {
+    Group(rows::Tab),
+    Item(Item),
+}
+
+/// A line of a page as it is laid out: a group, a section's heading, a row.
+enum Slot {
+    Group(usize),
+    Heading(&'static str),
+    Item(Item),
+}
+
+// The places of the rows are the shared menu crate's row table
+// (`mudskipper_menu::rows`, since 2026-12-07, plan UI-3).
 
 /// The tabs of the rows whose effect is not known yet.
 const UNTESTED_TABS: [rows::Tab; 4] = [rows::Tab::Quality, rows::Tab::Shadows, rows::Tab::Textures, rows::Tab::Water];
 
-/// The tabs with the options there are, every option in one of them, and
-/// the Performance tab last.
-fn tabs(s: &State) -> Vec<Tab> {
-    let mut tabs = other_tabs(s);
-    // Its figures are read only while it is the tab shown (the tab picked
-    // is kept within the tabs, so a tab past the others is this one).
-    let shown = s.menu.look.tab >= tabs.len();
-    let stats = super::perftab::read(shown);
+/// Whether the Performance group's figures are on screen: the Graphics page
+/// shown with that group open (only then are they measured and read).
+fn performance_shown(s: &State) -> bool {
+    s.menu.look.page == GRAPHICS && s.menu.look.open == Some(rows::Tab::Performance)
+}
+
+/// The parts with the options there are, every option in one of them, and
+/// the Performance part last.
+fn parts(s: &State) -> Vec<Part> {
+    let mut parts = other_parts(s);
+    let stats = super::perftab::read(!menu::classic(s) && performance_shown(s));
     let sections = super::perftab::counts(&stats)
         .into_iter()
         .enumerate()
         .map(|(i, n)| Section { title: stats[i].title, items: (0..n).map(|r| Item::Stat(i, r)).collect() })
         .collect();
-    tabs.push(Tab { name: super::perftab::NAME, sections, stats });
-    tabs
+    parts.push(Part { tab: rows::Tab::Performance, name: super::perftab::NAME, sections, stats });
+    parts
 }
 
-/// Whether the new look shows its Performance tab (the last tab).
+/// The pages with rows, in the list's order.
+fn pages(s: &State) -> Vec<Shown> {
+    let mut all = parts(s);
+    PAGES
+        .iter()
+        .enumerate()
+        .filter_map(|(def, page)| {
+            let parts: Vec<Part> = page
+                .tabs
+                .iter()
+                .filter_map(|tab| all.iter().position(|p| p.tab == *tab).map(|i| all.remove(i)))
+                .collect();
+            (!parts.is_empty()).then_some(Shown { def, parts })
+        })
+        .collect()
+}
+
+/// Whether the menu shows the Performance figures now (drawn again once a
+/// second while it does).
 pub(super) fn on_performance(s: &State) -> bool {
-    !menu::classic(s) && !s.opts.is_empty() && s.menu.look.tab >= other_tabs(s).len()
+    !menu::classic(s) && !s.opts.is_empty() && performance_shown(s)
 }
 
-/// The tabs of options and cheats, every option in one of them.
-fn other_tabs(s: &State) -> Vec<Tab> {
+/// Whether a start row takes effect only at the next start: all but those
+/// changed at once (the panels', the display mode, the preset, the
+/// DualSense's, as the help notes say).
+fn waits_for_restart(key: &str) -> bool {
+    !(matches!(key, "display_mode" | "graphics_preset" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain")
+        || key.starts_with("panel_")
+        || (key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live()))
+}
+
+/// Whether a row is shown: not one the menu no longer shows (the shared
+/// table's `HIDDEN`), and not the FSR version on an NVIDIA card (2026-12-09,
+/// the user: "remove fsr version if on nvidia").
+fn shown_key(key: &str) -> bool {
+    !rows::HIDDEN.contains(&key) && !(key == "+fsr_version" && larp_gpu::card_is_nvidia())
+}
+
+/// The parts of options and cheats, every option shown in one of them.
+fn other_parts(s: &State) -> Vec<Part> {
     let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
     let mut placed = vec![false; s.opts.len()];
-    let mut tabs: Vec<Tab> = rows::LAYOUT
+    // A row no longer shown is not put under "Other" either.
+    for k in rows::HIDDEN {
+        if let Some(o) = find(k) {
+            placed[o] = true;
+        }
+    }
+    let mut parts: Vec<Part> = rows::LAYOUT
         .iter()
-        .map(|(tab, sections)| Tab {
+        .map(|(tab, sections)| Part {
+            tab: *tab,
             name: tab.key(),
             stats: Vec::new(),
             sections: sections
@@ -205,36 +332,25 @@ fn other_tabs(s: &State) -> Vec<Tab> {
                     title,
                     items: keys
                         .iter()
+                        .filter(|&&k| shown_key(k))
                         .filter_map(|&k| {
-                            if k == "*style" {
-                                return Some(Item::Style);
-                            }
-                            if k == "*see" {
-                                return Some(Item::See);
-                            }
-                            if k == "*text" {
-                                return Some(Item::Text);
-                            }
-                            if k == "*heap" {
-                                return Some(Item::Heap);
-                            }
-                            if k == "*restart" {
-                                return Some(Item::Restart);
-                            }
-                            if k == "*export" {
-                                return Some(Item::Export);
-                            }
-                            if k == "*import" {
-                                return Some(Item::Import);
-                            }
-                            if k == "*keyboard_driving" {
-                                return Some(Item::KeyboardDriving);
+                            match k {
+                                "*style" => return Some(Item::Style),
+                                "*see" => return Some(Item::See),
+                                "*text" => return Some(Item::Text),
+                                "*heap" => return Some(Item::Heap),
+                                "*recommend" => return Some(Item::Recommend),
+                                "*restart" => return Some(Item::Restart),
+                                "*export" => return Some(Item::Export),
+                                "*import" => return Some(Item::Import),
+                                "*keyboard_driving" => return Some(Item::KeyboardDriving),
+                                "*console" => return Some(Item::Console),
+                                "*mod_key" => return Some(Item::ModKey),
+                                "*mod_pad" => return Some(Item::ModPad),
+                                _ => {}
                             }
                             if let Some(key) = k.strip_prefix('+') {
                                 return super::extra::start(key).map(Item::Start);
-                            }
-                            if k == "*console" {
-                                return Some(Item::Console);
                             }
                             let o = find(k).filter(|&o| s.opts[o].def.page == Page::Picture)?;
                             placed[o] = true;
@@ -245,12 +361,12 @@ fn other_tabs(s: &State) -> Vec<Tab> {
                 .collect(),
         })
         .collect();
-    // Tested options this layout does not name: under "Other" in the first tab.
-    let other: Vec<Item> = (0..s.opts.len())
-        .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture)
-        .map(Item::Opt)
-        .collect();
-    tabs[0].sections.push(Section { title: rows::OTHER, items: other });
+    // Tested options this layout does not name: under "Other" in the first part.
+    let other: Vec<Item> = (0..s.opts.len()).filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture).map(Item::Opt).collect();
+    parts[0].sections.push(Section { title: rows::OTHER, items: other });
+    // The rows whose effect is not known yet, each in its group's own section
+    // (titled as the group, so no heading of their own: 2026-12-09, the user:
+    // "in quality rename the tab from experimental to Quality").
     let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
     for (o, opt) in s.opts.iter().enumerate() {
         if opt.def.page == Page::Untested {
@@ -259,12 +375,19 @@ fn other_tabs(s: &State) -> Vec<Tab> {
         }
     }
     for (tab, items) in UNTESTED_TABS.iter().zip(untested) {
-        tabs.push(Tab { name: tab.key(), sections: vec![Section { title: rows::UNTESTED, items }], stats: Vec::new() });
+        match parts.iter_mut().find(|p| p.tab == *tab) {
+            Some(part) => match part.sections.iter_mut().find(|sec| sec.title == tab.key()) {
+                Some(own) => own.items.extend(items),
+                None => part.sections.insert(0, Section { title: tab.key(), items }),
+            },
+            None => parts.push(Part { tab: *tab, name: tab.key(), sections: vec![Section { title: tab.key(), items }], stats: Vec::new() }),
+        }
     }
     // Mudskipper's Cheats tab, last; LARP_CHEATS=0 hides it (2026-12-07,
     // plan UI-7, as MUD_CHEATS does there).
     if super::extra::cheats_tab() {
-        tabs.push(Tab {
+        parts.push(Part {
+            tab: rows::Tab::Cheats,
             name: rows::Tab::Cheats.key(),
             stats: Vec::new(),
             sections: CHEAT_SECTIONS
@@ -273,38 +396,70 @@ fn other_tabs(s: &State) -> Vec<Tab> {
                 .collect(),
         });
     }
-    // Mudskipper's Tools buttons first in the Tools tab, before its own rows
+    // Mudskipper's Tools buttons first in the Tools part, before its own rows
     // (2026-12-07, the user's word: Mudskipper's menu items in larp's menu).
     let tools: Vec<Section> = TOOL_SECTIONS
         .iter()
         .map(|(title, rows)| Section { title, items: rows.iter().map(|&i| Item::Tool(i)).collect() })
         .collect();
-    match tabs.iter_mut().find(|t| t.name == rows::Tab::Tools.key()) {
-        Some(tab) => {
-            let own = std::mem::take(&mut tab.sections);
-            tab.sections = tools.into_iter().chain(own).collect();
+    match parts.iter_mut().find(|p| p.tab == rows::Tab::Tools) {
+        Some(part) => {
+            let own = std::mem::take(&mut part.sections);
+            part.sections = tools.into_iter().chain(own).collect();
         }
-        None => tabs.push(Tab { name: rows::Tab::Tools.key(), stats: Vec::new(), sections: tools }),
+        None => parts.push(Part { tab: rows::Tab::Tools, name: rows::Tab::Tools.key(), stats: Vec::new(), sections: tools }),
     }
-    for t in &mut tabs {
-        t.sections.retain(|s| !s.items.is_empty());
+    for p in &mut parts {
+        p.sections.retain(|s| !s.items.is_empty());
     }
-    tabs.retain(|t| !t.sections.is_empty());
-    // In the shared table's order (2026-12-07, plan UI-3): Display, Controls,
-    // Upscaling, Frames, the untested tabs, Memory, HUD, Cheats (stable).
-    tabs.sort_by_key(|t| rows::Tab::of_key(t.name).map_or(usize::MAX, |t| t as usize));
-    tabs
+    parts.retain(|p| !p.sections.is_empty());
+    parts
 }
 
-fn rows(tab: &Tab) -> Vec<Item> {
-    tab.sections.iter().flat_map(|s| s.items.iter().copied()).collect()
+/// The page's lines in order: for a page of groups each group, and an open
+/// group's headings and rows; for the others the headings and rows.
+fn slots(s: &State, page: &Shown) -> Vec<Slot> {
+    let groups = PAGES[page.def].groups;
+    let mut out = Vec::new();
+    for (i, part) in page.parts.iter().enumerate() {
+        if groups {
+            out.push(Slot::Group(i));
+            if s.menu.look.open != Some(part.tab) {
+                continue;
+            }
+        }
+        for section in &part.sections {
+            // A group's own section needs no heading under it.
+            if !(groups && section.title == part.name) {
+                out.push(Slot::Heading(section.title));
+            }
+            out.extend(section.items.iter().map(|&i| Slot::Item(i)));
+        }
+    }
+    out
+}
+
+/// What the keys move between on the page.
+fn entries(s: &State, page: &Shown) -> Vec<Entry> {
+    slots(s, page)
+        .into_iter()
+        .filter_map(|slot| match slot {
+            Slot::Group(i) => Some(Entry::Group(page.parts[i].tab)),
+            Slot::Heading(_) => None,
+            Slot::Item(item) => Some(Entry::Item(item)),
+        })
+        .collect()
+}
+
+/// Every row of the page, in its closed groups too (for its reset).
+fn all_items(page: &Shown) -> Vec<Item> {
+    page.parts.iter().flat_map(|p| p.sections.iter().flat_map(|s| s.items.iter().copied())).collect()
 }
 
 fn t(key: &str) -> &str {
     larp_core::i18n::text(key)
 }
 
-/// The new look's share of a press: `act`, the actions pressed or repeating.
 /// How many values a row has and the index of the one it has, in the order
 /// the help lists them; none for a row whose value is not chosen here.
 fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
@@ -322,10 +477,12 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
         Item::Cheat(i) => match CHEAT_ROWS[i] {
             Cheat::GodMode(_) => Some((2, usize::from(title_cheats::god_mode()))),
             Cheat::SetHour(_) => Some((24, usize::from(s.menu.look.hour))),
-            Cheat::SpawnVehicle(_) => Some((CHEAT_VEHICLES.len(), usize::from(s.menu.look.vehicle))),
+            // No list for the vehicles: the game has hundreds; the arrows step (2026-12-09).
             _ => None,
         },
         Item::KeyboardDriving => Some((2, usize::from(mouse::keyboard_driving_wanted()))),
+        Item::ModKey => Some((super::modmenu::KEYS.len(), super::modmenu::key_index())),
+        Item::ModPad => Some((super::modmenu::PADS.len(), super::modmenu::pad_index())),
         _ => None,
     }
 }
@@ -362,8 +519,10 @@ fn set_to(s: &mut State, item: Item, to: usize) {
                 menu::switch_console(s);
             }
         }
-        Item::Restart | Item::Export | Item::Import | Item::Stat(..) | Item::Tool(_) => {}
+        Item::Restart | Item::Export | Item::Import | Item::Recommend | Item::Stat(..) | Item::Tool(_) => {}
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
+        Item::ModKey => super::modmenu::set_key(s, to),
+        Item::ModPad => super::modmenu::set_pad(s, to),
         Item::Cheat(i) => match CHEAT_ROWS[i] {
             Cheat::GodMode(_) => {
                 if (to == 1) != title_cheats::god_mode() {
@@ -374,31 +533,133 @@ fn set_to(s: &mut State, item: Item, to: usize) {
                 s.menu.look.hour = to as u8 % 24;
                 title_cheats::ask(Cheat::SetHour(s.menu.look.hour));
             }
-            Cheat::SpawnVehicle(_) => {
-                s.menu.look.vehicle = (to % CHEAT_VEHICLES.len()) as u8;
-                title_cheats::ask(Cheat::SpawnVehicle(s.menu.look.vehicle));
-            }
             c => title_cheats::ask(c),
         },
     }
 }
 
-/// The new look's share of a press: `act`, the actions pressed or repeating.
+// ---------------------------------------------------------------- opening and closing
+
+/// The rows whose change waits for a restart, as they stand: key, name,
+/// value, and whether it waits now (2026-12-09, for the question on closing).
+fn restart_values(s: &State) -> Vec<(String, String, String, bool)> {
+    let mut out = Vec::new();
+    for opt in &s.opts {
+        if opt.env.is_none() && matches!(opt.when(s.live), When::Start(_)) {
+            out.push((opt.def.key.to_owned(), menu::setting_label(opt.def).to_owned(), format!("{:?}", opt.wanted), opt.wanted != opt.running));
+        }
+    }
+    for (i, start) in super::extra::STARTS.iter().enumerate() {
+        if waits_for_restart(start.key) && !super::extra::fixed(i) && shown_key(&format!("+{}", start.key)) {
+            let label = t(&format!("look.start.{}.label", start.key)).to_owned();
+            out.push((format!("+{}", start.key), label, super::extra::current(s, i).to_string(), true));
+        }
+    }
+    let read = super::extra::heap();
+    let asked = super::extra::asked();
+    out.push(("*heap".to_owned(), t("look.heap.label").to_owned(), format!("{asked:?}"), asked.is_some_and(|a| Some(Some(a)) != read)));
+    if !menu::console_fixed() {
+        let chosen = menu::series_s(s);
+        let running = crate::console::current() == crate::console::Console::SeriesS;
+        out.push(("*console".to_owned(), t("look.console.label").to_owned(), chosen.to_string(), chosen != running));
+    }
+    let on = mouse::keyboard_driving_wanted();
+    out.push(("*keyboard_driving".to_owned(), t("controls.keyboard_driving.label").to_owned(), on.to_string(), on != crate::vehicle::keyboard_driving()));
+    out
+}
+
+/// The names of the rows changed since the menu opened whose change still
+/// waits for a restart.
+fn restart_changes(s: &State) -> Vec<String> {
+    let before = &s.menu.look.at_open;
+    restart_values(s)
+        .into_iter()
+        .filter(|(key, _, value, waits)| *waits && before.iter().find(|b| b.0 == *key).is_none_or(|b| b.2 != *value))
+        .map(|(_, name, _, _)| name)
+        .collect()
+}
+
+/// The menu opened: the page list has the keys, every group is closed, and
+/// what waits for a restart now is noted (2026-12-09).
+pub(super) fn opened(s: &mut State) {
+    let values = restart_values(s);
+    let p = &mut s.menu.look;
+    p.in_pages = true;
+    p.open = None;
+    p.ask_reset = false;
+    p.ask_restart = None;
+    p.choosing = None;
+    p.at_open = values;
+}
+
+/// Whether the menu may close now. With changes made since it opened that
+/// wait for a restart it asks first, restart now or later, and stays open;
+/// closing again while it asks is "later" (2026-12-09).
+pub(super) fn may_close(s: &mut State) -> bool {
+    if menu::classic(s) || s.opts.is_empty() || s.menu.review.is_some() {
+        return true;
+    }
+    if s.menu.look.ask_restart.take().is_some() {
+        return true;
+    }
+    let names = restart_changes(s);
+    if names.is_empty() {
+        return true;
+    }
+    s.menu.look.ask_restart = Some(names);
+    s.menu.look.ask_reset = false;
+    s.menu.look.choosing = None;
+    false
+}
+
+/// Closes the menu, asking first as [`may_close`] does.
+fn leave(s: &mut State) {
+    if may_close(s) {
+        menu::close(s);
+    }
+}
+
+// ---------------------------------------------------------------- keys
+
+/// The page shown's place among `pages`, the first if it is not there.
+fn page_at(s: &State, pages: &[Shown]) -> usize {
+    pages.iter().position(|p| p.def == s.menu.look.page).unwrap_or(0)
+}
+
+/// The menu's share of a press: `act`, the actions pressed or repeating.
 pub(super) fn act_on(s: &mut State, act: u32) {
-    let tabs = tabs(s);
-    let n = tabs.len();
-    s.menu.look.row.resize(n, 0);
-    s.menu.look.tab = s.menu.look.tab.min(n - 1);
-    let tab = s.menu.look.tab;
-    let list = rows(&tabs[tab]);
-    let at = s.menu.look.row[tab].min(list.len().saturating_sub(1));
+    let pages = pages(s);
+    if pages.is_empty() {
+        return;
+    }
+    s.menu.look.row.resize(PAGES.len(), 0);
+    let at_page = page_at(s, &pages);
+    s.menu.look.page = pages[at_page].def;
+    let page = &pages[at_page];
+    let list = entries(s, page);
+    let row = &mut s.menu.look.row[page.def];
+    *row = (*row).min(list.len().saturating_sub(1));
+    let at = *row;
     let armed = s.menu.note.as_deref() == Some(t("look.restart.again"));
     s.menu.note = None;
-    // Reset the tab? Yes or no, nothing else.
+    // Restart for the changes made? Now, or later (the menu closes).
+    if s.menu.look.ask_restart.is_some() {
+        if act & CONFIRM != 0 {
+            if !super::extra::restart() {
+                s.menu.look.ask_restart = None;
+                s.menu.note = Some(t("look.restart.failed").to_owned());
+            }
+        } else if act & BACK != 0 {
+            s.menu.look.ask_restart = None;
+            menu::close(s);
+        }
+        return;
+    }
+    // Reset the page? Yes or no, nothing else.
     if s.menu.look.ask_reset {
         if act & CONFIRM != 0 {
-            for item in &list {
-                if let Item::Opt(o) = *item
+            for item in all_items(page) {
+                if let Item::Opt(o) = item
                     && s.opts[o].env.is_none()
                 {
                     menu::change(s, o, None);
@@ -412,7 +673,10 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     }
     // Choosing from the row's list: up and down move, Enter takes, back leaves.
     if let Some(k) = s.menu.look.choosing {
-        let Some((n, _)) = list.get(at).and_then(|i| values_of(s, i)) else {
+        let Some((n, _)) = (match list.get(at) {
+            Some(Entry::Item(i)) => values_of(s, i),
+            _ => None,
+        }) else {
             s.menu.look.choosing = None;
             return;
         };
@@ -422,41 +686,99 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             s.menu.look.choosing = Some((k + 1) % n);
         } else if act & CONFIRM != 0 {
             s.menu.look.choosing = None;
-            set_to(s, list[at], k);
+            if let Some(&Entry::Item(item)) = list.get(at) {
+                set_to(s, item, k);
+            }
         } else if act & BACK != 0 {
             s.menu.look.choosing = None;
         }
         return;
     }
-    if act & UP != 0 {
-        s.menu.look.row[tab] = (at + list.len() - 1) % list.len();
-    } else if act & DOWN != 0 {
-        s.menu.look.row[tab] = (at + 1) % list.len();
-    } else if act & PREV_PAGE != 0 {
-        s.menu.look.tab = (tab + n - 1) % n;
-    } else if act & NEXT_PAGE != 0 {
-        s.menu.look.tab = (tab + 1) % n;
-    } else if act & RESET_ALL != 0 {
+    // Q and E (LB and RB) turn the pages from anywhere.
+    let n = pages.len();
+    if act & (PREV_PAGE | NEXT_PAGE) != 0 {
+        let to = if act & PREV_PAGE != 0 { (at_page + n - 1) % n } else { (at_page + 1) % n };
+        s.menu.look.page = pages[to].def;
+        return;
+    }
+    if act & RESET_ALL != 0 {
         s.menu.look.ask_reset = true;
-    } else if act & CONFIRM != 0
-        && let Some((n, now)) = list.get(at).and_then(|i| values_of(s, i))
+        return;
+    }
+    // In the page list: up and down pick the page, right or Enter go into it.
+    if s.menu.look.in_pages {
+        if act & UP != 0 {
+            s.menu.look.page = pages[(at_page + n - 1) % n].def;
+        } else if act & DOWN != 0 {
+            s.menu.look.page = pages[(at_page + 1) % n].def;
+        } else if act & (RIGHT | CONFIRM) != 0 && !list.is_empty() {
+            s.menu.look.in_pages = false;
+        } else if act & BACK != 0 {
+            leave(s);
+        }
+        return;
+    }
+    if list.is_empty() {
+        s.menu.look.in_pages = true;
+        return;
+    }
+    if act & UP != 0 {
+        s.menu.look.row[page.def] = (at + list.len() - 1) % list.len();
+        return;
+    }
+    if act & DOWN != 0 {
+        s.menu.look.row[page.def] = (at + 1) % list.len();
+        return;
+    }
+    // A group: Enter opens or closes it, right opens, left closes; one is
+    // open at a time, the cursor stays on it.
+    if let Some(&Entry::Group(tab)) = list.get(at) {
+        let open = s.menu.look.open == Some(tab);
+        let to = if act & CONFIRM != 0 {
+            Some(!open)
+        } else if act & RIGHT != 0 {
+            Some(true)
+        } else if act & LEFT != 0 {
+            Some(false)
+        } else {
+            None
+        };
+        if let Some(to) = to {
+            s.menu.look.open = to.then_some(tab);
+            let now = entries(s, page);
+            if let Some(i) = now.iter().position(|e| *e == Entry::Group(tab)) {
+                s.menu.look.row[page.def] = i;
+            }
+        } else if act & BACK != 0 {
+            s.menu.look.in_pages = true;
+        }
+        return;
+    }
+    let Some(&Entry::Item(item)) = list.get(at) else { return };
+    if act & CONFIRM != 0
+        && let Some((n, now)) = values_of(s, &item)
         && n > 2
     {
         s.menu.look.choosing = Some(now);
     } else if act & (LEFT | RIGHT | CONFIRM | RESET) != 0 {
         let back = act & LEFT != 0;
-        match list.get(at) {
-            Some(Item::Export) => {
+        match item {
+            Item::Export => {
                 if act & CONFIRM != 0 {
                     s.menu.note = Some(super::share::export(s));
                 }
             }
-            Some(Item::Import) => {
+            Item::Import => {
                 if act & CONFIRM != 0 {
                     s.menu.note = Some(super::share::start_import(s));
                 }
             }
-            Some(Item::Restart) => {
+            Item::Recommend => {
+                if act & CONFIRM != 0 {
+                    super::recommend::open(s, false);
+                }
+            }
+            Item::Restart => {
                 if act & CONFIRM != 0 {
                     if !armed {
                         s.menu.note = Some(t("look.restart.again").to_owned());
@@ -465,18 +787,18 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     }
                 }
             }
-            Some(Item::Style) => {
+            Item::Style => {
                 if act & RESET == 0 || menu::classic(s) {
                     menu::switch_style(s);
                 }
             }
-            Some(Item::Text) => {
+            Item::Text => {
                 let now = TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0);
                 let n = TEXTS.len();
                 let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
                 menu::set_value(s, "text", (to != 0).then_some(TEXTS[to].0));
             }
-            Some(Item::Heap) => {
+            Item::Heap => {
                 if act & RESET == 0 {
                     let now = super::extra::asked().or(super::extra::heap().flatten());
                     let to = match now {
@@ -490,7 +812,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     }
                 }
             }
-            Some(&Item::Start(i)) if super::extra::STARTS[i].key == "graphics_preset" => {
+            Item::Start(i) if super::extra::STARTS[i].key == "graphics_preset" => {
                 if act & CONFIRM != 0 {
                     super::extra::toggle_performance_preset(s);
                 } else if act & RIGHT != 0 {
@@ -499,16 +821,16 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     super::extra::restore_performance_preset(s);
                 }
             }
-            Some(&Item::Start(i)) if super::extra::fixed(i) => {
+            Item::Start(i) if super::extra::fixed(i) => {
                 s.menu.note = Some(t("look.start.fixed").to_owned());
             }
-            Some(&Item::Start(i)) => {
+            Item::Start(i) => {
                 let n = super::extra::STARTS[i].values.len();
                 let now = super::extra::current(s, i);
                 let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
                 super::extra::set(s, i, to);
             }
-            Some(Item::See) => {
+            Item::See => {
                 let now = menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(2);
                 let count = menu::SEES.len();
                 let to = if act & RESET != 0 {
@@ -518,7 +840,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 };
                 menu::set_see(s, to);
             }
-            Some(&Item::Cheat(i)) => match CHEAT_ROWS[i] {
+            Item::Cheat(i) => match CHEAT_ROWS[i] {
                 // A switch: either arrow or A turns it over; X turns it off.
                 Cheat::GodMode(_) => {
                     let on = title_cheats::god_mode();
@@ -531,37 +853,45 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     s.menu.look.hour = if back { (s.menu.look.hour + 23) % 24 } else { (s.menu.look.hour + 1) % 24 };
                 }
                 Cheat::SpawnVehicle(_) if act & (LEFT | RIGHT) != 0 => {
-                    let n = CHEAT_VEHICLES.len() as u8;
-                    s.menu.look.vehicle = if back { (s.menu.look.vehicle + n - 1) % n } else { (s.menu.look.vehicle + 1) % n };
+                    // Through every vehicle the game has, by kind (2026-12-09).
+                    let n = title_cheats::vehicle_count().max(1);
+                    s.menu.look.vehicle = if back { (s.menu.look.vehicle % n + n - 1) % n } else { (s.menu.look.vehicle + 1) % n };
                 }
                 // A press of A makes the cheat.
                 _ if act & CONFIRM != 0 => title_cheats::ask(cheat_of(s, i)),
                 _ => {}
             },
-            Some(Item::Console) if menu::console_fixed() => {
+            Item::Console if menu::console_fixed() => {
                 s.menu.note = Some(t("look.console.cli").to_owned());
             }
-            Some(Item::Console) => {
+            Item::Console => {
                 if act & RESET == 0 || menu::series_s(s) {
                     menu::switch_console(s);
                 }
             }
-            // The Performance tab's figures are only shown.
-            Some(Item::Stat(..)) => {}
+            // The Performance figures are only shown.
+            Item::Stat(..) => {}
             // A Tools button: A presses it (2026-12-07, as on Mudskipper).
-            Some(&Item::Tool(i)) => {
+            Item::Tool(i) => {
                 if act & CONFIRM != 0 {
                     s.menu.note = press_tool(i);
                 }
             }
-            Some(Item::KeyboardDriving) => {
+            // The mod menu's key and pad chord: the arrows step, X back to F11 / RB + left.
+            Item::ModKey | Item::ModPad => {
+                if let Some((n, now)) = values_of(s, &item) {
+                    let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                    set_to(s, item, to);
+                }
+            }
+            Item::KeyboardDriving => {
                 let now = usize::from(mouse::keyboard_driving_wanted());
                 let to = if act & RESET != 0 { 0 } else { 1 - now };
                 if to != now {
                     menu::set_keyboard_driving(s, to != 0);
                 }
             }
-            Some(&Item::Opt(o)) => match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
+            Item::Opt(o) => match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
                 Some(var) => s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var])),
                 None if act & RESET != 0 => menu::change(s, o, None),
                 None => {
@@ -571,17 +901,118 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     menu::change(s, o, menu::pick(next));
                 }
             },
-            None => {}
         }
     } else if act & BACK != 0 {
-        menu::close(s);
+        // Back from the rows goes to the page list; from there it closes.
+        s.menu.look.in_pages = true;
     }
 }
 
+// ---------------------------------------------------------------- mouse
 
-fn upper(text: &str, chinese: bool) -> String {
-    if chinese { text.to_owned() } else { text.to_uppercase() }
+/// Where the last picture put what a mouse can use, and the size it was
+/// painted at (2026-12-09: the sidebar look takes clicks).
+static HITS: Mutex<Option<(u32, u32, Hits)>> = Mutex::new(None);
+
+/// A click of the left button at `(x, y)` of a window `w` x `h` (its client
+/// area) while the menu shows: what it is on, as the keys would do it. A
+/// page is opened, a group opened or closed, a row picked (and pressed when
+/// picked already), an arrow steps the value, a foot button presses its key.
+pub(super) fn click(s: &mut State, x: f32, y: f32, w: f32, h: f32) {
+    if menu::classic(s) || w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let Some(hit) = ({
+        let held = HITS.lock().unwrap_or_else(|e| e.into_inner());
+        held.as_ref().map(|(pw, ph, hits)| hits.at(x * *pw as f32 / w, y * *ph as f32 / h))
+    }) else {
+        return;
+    };
+    // A question: its two answers.
+    if s.menu.look.ask_restart.is_some() || s.menu.look.ask_reset {
+        if let Hit::Button(b) = hit {
+            act_on(s, if b == 0 { CONFIRM } else { BACK });
+        }
+        return;
+    }
+    match hit {
+        Hit::Tab(i) => {
+            let pages = pages(s);
+            if let Some(p) = pages.get(i) {
+                s.menu.look.page = p.def;
+                s.menu.look.choosing = None;
+                s.menu.look.in_pages = false;
+            }
+        }
+        Hit::Row(line) => {
+            let pages = pages(s);
+            let Some(page) = pages.get(page_at(s, &pages)) else { return };
+            // The line's entry: the lines are the slots in order.
+            let Some(entry) = slots(s, page)
+                .into_iter()
+                .take(line + 1)
+                .filter(|slot| !matches!(slot, Slot::Heading(_)))
+                .count()
+                .checked_sub(1)
+            else {
+                return;
+            };
+            let again = !s.menu.look.in_pages && s.menu.look.row.get(page.def) == Some(&entry);
+            s.menu.look.row.resize(PAGES.len(), 0);
+            s.menu.look.row[page.def] = entry;
+            s.menu.look.in_pages = false;
+            s.menu.look.choosing = None;
+            let group = matches!(entries(s, page).get(entry), Some(Entry::Group(_)));
+            if group || again {
+                act_on(s, CONFIRM);
+            }
+        }
+        Hit::Arrow { line, right } => {
+            click_row(s, line);
+            act_on(s, if right { RIGHT } else { LEFT });
+        }
+        Hit::Button(b) => {
+            let key = foot_buttons(s).get(b).map(|(_, k)| *k);
+            let act = match key {
+                Some('Y') => RESET_ALL,
+                Some('X') => RESET,
+                Some('A') => CONFIRM,
+                Some('B') => BACK,
+                _ => 0,
+            };
+            if act != 0 {
+                act_on(s, act);
+            }
+        }
+        Hit::Track { .. } | Hit::Nothing => {}
+    }
 }
+
+/// Picks the row on `line` of the page shown.
+fn click_row(s: &mut State, line: usize) {
+    let pages = pages(s);
+    let Some(page) = pages.get(page_at(s, &pages)) else { return };
+    let count = slots(s, page).into_iter().take(line + 1).filter(|slot| !matches!(slot, Slot::Heading(_))).count();
+    if let Some(entry) = count.checked_sub(1) {
+        s.menu.look.row.resize(PAGES.len(), 0);
+        s.menu.look.row[page.def] = entry;
+        s.menu.look.in_pages = false;
+        s.menu.look.choosing = None;
+    }
+}
+
+/// The wheel turned while the menu shows: the cursor moves a line a notch.
+pub(super) fn wheel(s: &mut State, notches: i32) {
+    if menu::classic(s) || notches == 0 {
+        return;
+    }
+    let act = if notches > 0 { UP } else { DOWN };
+    for _ in 0..notches.unsigned_abs().min(8) {
+        act_on(s, act);
+    }
+}
+
+// ---------------------------------------------------------------- the picture
 
 /// The sizes of the new look's text: kept value, message key, scale (as Darner's).
 const TEXTS: [(&str, &str, f32); 4] =
@@ -613,213 +1044,229 @@ fn console_name(series_s: bool) -> &'static str {
     if series_s { "Xbox Series S" } else { "Xbox Series X" }
 }
 
-fn view(s: &State) -> View {
-    let chinese = larp_core::i18n::language().starts_with("zh");
-    let tabs = tabs(s);
-    let tab = s.menu.look.tab.min(tabs.len() - 1);
-    let list = rows(&tabs[tab]);
-    let at = s.menu.look.row.get(tab).copied().unwrap_or(0).min(list.len().saturating_sub(1));
-    let style_words = [t("look.menu_style.new").to_owned(), t("look.menu_style.classic").to_owned()];
-    let console_words = [console_name(false).to_owned(), console_name(true).to_owned()];
-    let mut lines = Vec::new();
-    let mut picked = 0;
-    let mut n = 0;
-    let mut pending_any = false;
-    for section in &tabs[tab].sections {
-        lines.push(Line::Heading(upper(t(section.title), chinese)));
-        for item in &section.items {
-            if n == at {
-                picked = lines.len();
+/// The value an option stands for at its default, named as a game's menu
+/// names it (2026-12-09, the user: "saying (game (2) is confusing and doesnt
+/// really tell me much, make it more like a full release game settings
+/// menu"): the game's own value by its choice's name ("High"), the engine's
+/// by its own ("DLSS or FSR"); "Game's choice" until the game's is known.
+fn default_name(opt: &super::Opt) -> String {
+    if opt.def.target.layer_default().is_none()
+        && !super::taa_skipped(opt.def.key)
+        && let Some(v) = opt.title
+    {
+        return match opt.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4) {
+            Some(c) => super::display_choice(opt.def.target, c.text),
+            None => opt.number(v),
+        };
+    }
+    // "Default (DLSS or FSR)", "Default (0)": what is in the brackets.
+    let shown = opt.display_text(None);
+    match shown.rsplit_once('(').and_then(|(_, r)| r.strip_suffix(')')).map(str::trim) {
+        Some(inner) if !inner.is_empty() => inner.to_owned(),
+        _ => t("look.value.game_choice").to_owned(),
+    }
+}
+
+/// A row of the page as a line of the picture; `pending` is set when its
+/// change waits for a restart.
+fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLine {
+    let plain = |label: String, value: String| SideLine::Row {
+        label,
+        values: vec![value.clone()],
+        value,
+        control: Control::Choice,
+        dim: false,
+        pending: false,
+        default: false,
+    };
+    match item {
+        Item::Style => {
+            let words = [t("look.menu_style.new").to_owned(), t("look.menu_style.classic").to_owned()];
+            SideLine::Row {
+                label: t("look.menu_style.label").to_owned(),
+                value: words[usize::from(menu::classic(s))].clone(),
+                values: words.to_vec(),
+                control: Control::Choice,
+                dim: false,
+                pending: false,
+                default: false,
             }
-            n += 1;
-            lines.push(match *item {
-                Item::Style => Line::Row {
-                    label: t("look.menu_style.label").to_owned(),
-                    value: style_words[usize::from(menu::classic(s))].clone(),
-                    values: style_words.to_vec(),
+        }
+        Item::Export => plain(t("look.share.export.label").to_owned(), t("look.share.export.value").to_owned()),
+        Item::Import => plain(t("look.share.import.label").to_owned(), t("look.share.import.value").to_owned()),
+        Item::Recommend => plain(t("recommend.row.label").to_owned(), t("recommend.row.value").to_owned()),
+        Item::Restart => plain(t("look.restart.label").to_owned(), t("look.restart.value").to_owned()),
+        Item::KeyboardDriving => {
+            let on = mouse::keyboard_driving_wanted();
+            let pending = on != crate::vehicle::keyboard_driving();
+            *pending_any |= pending;
+            SideLine::Row {
+                label: t("controls.keyboard_driving.label").to_owned(),
+                value: t(if on { "menu.choice.on" } else { "menu.choice.off" }).to_owned(),
+                values: vec![t("menu.choice.off").to_owned(), t("menu.choice.on").to_owned()],
+                control: Control::Switch(on),
+                dim: false,
+                pending,
+                default: false,
+            }
+        }
+        Item::ModKey | Item::ModPad => {
+            let ((n, now), name): ((usize, usize), fn(usize) -> String) = if item == Item::ModKey {
+                ((super::modmenu::KEYS.len(), super::modmenu::key_index()), super::modmenu::key_name)
+            } else {
+                ((super::modmenu::PADS.len(), super::modmenu::pad_index()), super::modmenu::pad_name)
+            };
+            let values: Vec<String> = (0..n).map(name).collect();
+            SideLine::Row {
+                label: t(if item == Item::ModKey { "look.mod_key.label" } else { "look.mod_pad.label" }).to_owned(),
+                value: values[now].clone(),
+                values,
+                control: Control::Choice,
+                dim: false,
+                pending: false,
+                default: now == 0,
+            }
+        }
+        Item::Text => SideLine::Row {
+            label: t("look.text.label").to_owned(),
+            value: t(text_size(s).1).to_owned(),
+            values: TEXTS.iter().map(|x| t(x.1).to_owned()).collect(),
+            control: Control::Choice,
+            dim: false,
+            pending: false,
+            default: false,
+        },
+        Item::Heap => {
+            let read = super::extra::heap();
+            let pending = super::extra::asked().is_some_and(|a| Some(Some(a)) != read);
+            *pending_any |= pending;
+            let shown = super::extra::asked().map(Some).or(read);
+            SideLine::Row {
+                label: t("look.heap.label").to_owned(),
+                value: shown.map_or_else(|| t("look.heap.unknown").to_owned(), heap_name),
+                values: super::extra::HEAPS.iter().map(|&mb| heap_name(Some(mb))).collect(),
+                control: Control::Choice,
+                dim: read.is_none(),
+                pending,
+                default: false,
+            }
+        }
+        Item::Start(i) => {
+            let o = &super::extra::STARTS[i];
+            let at = super::extra::current(s, i);
+            let fixed = super::extra::fixed(i);
+            let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).to_owned()).collect();
+            let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
+            SideLine::Row {
+                label: t(&format!("look.start.{}.label", o.key)).to_owned(),
+                value: values[at].clone(),
+                control: if off_on { Control::Switch(o.values[at].0 == "1") } else { Control::Choice },
+                values,
+                dim: fixed,
+                pending: false,
+                default: false,
+            }
+        }
+        Item::See => SideLine::Row {
+            label: t("look.see.label").to_owned(),
+            value: format!("{} %", menu::see(s)),
+            values: menu::SEES.iter().map(|v| format!("{v} %")).collect(),
+            control: Control::Choice,
+            dim: false,
+            pending: false,
+            default: false,
+        },
+        Item::Console => {
+            let chosen = menu::series_s(s);
+            let running = crate::console::current() == crate::console::Console::SeriesS;
+            let pending = !menu::console_fixed() && chosen != running;
+            *pending_any |= pending;
+            let words = [console_name(false).to_owned(), console_name(true).to_owned()];
+            SideLine::Row {
+                label: t("look.console.label").to_owned(),
+                value: words[usize::from(chosen)].clone(),
+                values: words.to_vec(),
+                control: Control::Choice,
+                dim: menu::console_fixed(),
+                pending,
+                default: false,
+            }
+        }
+        Item::Stat(sec, row) => {
+            // A figure: its value alone (no arrows), the pink dot if it is worth a look.
+            let (label, value, warn) = super::perftab::row(&part.stats, sec, row);
+            SideLine::Row { label, values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: warn, default: false }
+        }
+        // A Tools button: its word alone, as the restart's (2026-12-07).
+        Item::Tool(i) => plain(t(&format!("menu.tool.{}.label", TOOL_ROWS[i])).to_owned(), tool_button(i).to_owned()),
+        Item::Cheat(i) => {
+            let (value, values, control) = cheat_values(s, i);
+            SideLine::Row {
+                label: CHEAT_ROWS[i].label().to_owned(),
+                value,
+                values,
+                control,
+                dim: !matches!(title_cheats::offered(CHEAT_ROWS[i]), Some(Ok(()))),
+                pending: false,
+                default: false,
+            }
+        }
+        Item::Opt(o) => {
+            let opt = &s.opts[o];
+            let label = menu::setting_label(opt.def).to_owned();
+            match &opt.env {
+                Some((text, _)) => SideLine::Row {
+                    label,
+                    value: text.clone(),
+                    values: vec![text.clone()],
                     control: Control::Choice,
-                    dim: false,
+                    dim: true,
                     pending: false,
+                    default: false,
                 },
-                Item::Export => Line::Row {
-                    label: t("look.share.export.label").to_owned(),
-                    value: t("look.share.export.value").to_owned(),
-                    values: vec![t("look.share.export.value").to_owned()],
-                    control: Control::Choice,
-                    dim: false,
-                    pending: false,
-                },
-                Item::Import => Line::Row {
-                    label: t("look.share.import.label").to_owned(),
-                    value: t("look.share.import.value").to_owned(),
-                    values: vec![t("look.share.import.value").to_owned()],
-                    control: Control::Choice,
-                    dim: false,
-                    pending: false,
-                },
-                Item::Restart => Line::Row {
-                    label: t("look.restart.label").to_owned(),
-                    value: t("look.restart.value").to_owned(),
-                    values: vec![t("look.restart.value").to_owned()],
-                    control: Control::Choice,
-                    dim: false,
-                    pending: false,
-                },
-                Item::KeyboardDriving => {
-                    let on = mouse::keyboard_driving_wanted();
-                    let pending = on != crate::vehicle::keyboard_driving();
-                    pending_any |= pending;
-                    Line::Row {
-                        label: t("controls.keyboard_driving.label").to_owned(),
-                        value: t(if on { "menu.choice.on" } else { "menu.choice.off" }).to_owned(),
-                        values: vec![t("menu.choice.off").to_owned(), t("menu.choice.on").to_owned()],
-                        control: Control::Switch(on),
-                        dim: false,
-                        pending,
-                    }
+                None => {
+                    let values: Vec<String> = std::iter::once(default_name(opt))
+                        .chain((0..opt.def.choices.len()).map(|i| opt.display_text(Some(i))))
+                        .enumerate()
+                        .map(|(j, v)| with_size(s, opt, j.checked_sub(1), v))
+                        .collect();
+                    let texts: Vec<&str> = opt.def.choices.iter().map(|c| c.text).collect();
+                    let control = match opt.wanted {
+                        Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
+                        _ => Control::Choice,
+                    };
+                    let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
+                    *pending_any |= pending;
+                    let value = values[menu::index(opt.wanted)].clone();
+                    SideLine::Row { label, value, values, control, dim: unused(s, opt), pending, default: opt.wanted.is_none() }
                 }
-                Item::Text => Line::Row {
-                    label: t("look.text.label").to_owned(),
-                    value: t(text_size(s).1).to_owned(),
-                    values: TEXTS.iter().map(|x| t(x.1).to_owned()).collect(),
-                    control: Control::Choice,
-                    dim: false,
-                    pending: false,
-                },
-                Item::Heap => {
-                    let read = super::extra::heap();
-                    let pending = super::extra::asked().is_some_and(|a| Some(Some(a)) != read);
-                    pending_any |= pending;
-                    let shown = super::extra::asked().map(Some).or(read);
-                    Line::Row {
-                        label: t("look.heap.label").to_owned(),
-                        value: shown.map_or_else(|| t("look.heap.unknown").to_owned(), heap_name),
-                        values: super::extra::HEAPS.iter().map(|&mb| heap_name(Some(mb))).collect(),
-                        control: Control::Choice,
-                        dim: read.is_none(),
-                        pending,
-                    }
-                }
-                Item::Start(i) => {
-                    let o = &super::extra::STARTS[i];
-                    let at = super::extra::current(s, i);
-                    let fixed = super::extra::fixed(i);
-                    let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).to_owned()).collect();
-                    let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
-                    Line::Row {
-                        label: t(&format!("look.start.{}.label", o.key)).to_owned(),
-                        value: values[at].clone(),
-                        control: if off_on { Control::Switch(o.values[at].0 == "1") } else { Control::Choice },
-                        values,
-                        dim: fixed,
-                        pending: false,
-                    }
-                }
-                Item::See => Line::Row {
-                    label: t("look.see.label").to_owned(),
-                    value: format!("{} %", menu::see(s)),
-                    values: menu::SEES.iter().map(|v| format!("{v} %")).collect(),
-                    control: Control::Choice,
-                    dim: false,
-                    pending: false,
-                },
-                Item::Console => {
-                    let chosen = menu::series_s(s);
-                    let running = crate::console::current() == crate::console::Console::SeriesS;
-                    let pending = !menu::console_fixed() && chosen != running;
-                    pending_any |= pending;
-                    Line::Row {
-                        label: t("look.console.label").to_owned(),
-                        value: console_words[usize::from(chosen)].clone(),
-                        values: console_words.to_vec(),
-                        control: Control::Choice,
-                        dim: menu::console_fixed(),
-                        pending,
-                    }
-                }
-                Item::Stat(sec, row) => {
-                    // A figure: its value alone (no arrows), the pink dot if it is worth a look.
-                    let (label, value, warn) = super::perftab::row(&tabs[tab].stats, sec, row);
-                    Line::Row { label, values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: warn }
-                }
-                // A Tools button: its word alone, as the restart's (2026-12-07).
-                Item::Tool(i) => Line::Row {
-                    label: t(&format!("menu.tool.{}.label", TOOL_ROWS[i])).to_owned(),
-                    value: tool_button(i).to_owned(),
-                    values: vec![tool_button(i).to_owned()],
-                    control: Control::Choice,
-                    dim: false,
-                    pending: false,
-                },
-                Item::Cheat(i) => {
-                    let (value, values, control) = cheat_values(s, i);
-                    Line::Row {
-                        label: CHEAT_ROWS[i].label().to_owned(),
-                        value,
-                        values,
-                        control,
-                        dim: !matches!(title_cheats::offered(CHEAT_ROWS[i]), Some(Ok(()))),
-                        pending: false,
-                    }
-                }
-                Item::Opt(o) => {
-                    let opt = &s.opts[o];
-                    let label = menu::setting_label(opt.def).to_owned();
-                    match &opt.env {
-                        Some((text, _)) => Line::Row {
-                            label,
-                            value: text.clone(),
-                            values: vec![text.clone()],
-                            control: Control::Choice,
-                            dim: true,
-                            pending: false,
-                        },
-                        None => {
-                            let values: Vec<String> = std::iter::once(opt.display_text(None))
-                                .chain((0..opt.def.choices.len()).map(|i| opt.display_text(Some(i))))
-                                .collect();
-                            let texts: Vec<&str> = opt.def.choices.iter().map(|c| c.text).collect();
-                            let control = match opt.wanted {
-                                Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
-                                _ => Control::Choice,
-                            };
-                            let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
-                            pending_any |= pending;
-                            let values: Vec<String> = values.into_iter().enumerate().map(|(j, v)| with_size(s, opt, j.checked_sub(1), v)).collect();
-                            let value = with_size(s, opt, opt.wanted, opt.display_text(opt.wanted));
-                            Line::Row { label, value, values, control, dim: unused(s, opt), pending }
-                        }
-                    }
-                }
-            });
+            }
         }
     }
-    let (help_title, help_text, options, mut notes) = match list.get(at) {
-        Some(Item::Style) => (
-            t("look.menu_style.label").to_owned(),
-            t("look.menu_style.about").to_owned(),
-            vec![(style_words[0].clone(), !menu::classic(s)), (style_words[1].clone(), menu::classic(s))],
-            Vec::new(),
-        ),
-        Some(Item::Export) => (
+}
+
+/// The help card's title, text, options and notes for the row picked.
+fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(String, bool)>, Vec<String>) {
+    match item {
+        Item::Style => {
+            let words = [t("look.menu_style.new").to_owned(), t("look.menu_style.classic").to_owned()];
+            (
+                t("look.menu_style.label").to_owned(),
+                t("look.menu_style.about").to_owned(),
+                vec![(words[0].clone(), !menu::classic(s)), (words[1].clone(), menu::classic(s))],
+                Vec::new(),
+            )
+        }
+        Item::Export => (
             t("look.share.export.label").to_owned(),
             larp_core::i18n::format("look.share.export.about", &[&super::share::FILE_NAME]),
             Vec::new(),
             vec![t("look.share.effect").to_owned()],
         ),
-        Some(Item::Import) => (
-            t("look.share.import.label").to_owned(),
-            t("look.share.import.about").to_owned(),
-            Vec::new(),
-            vec![t("look.share.effect").to_owned()],
-        ),
-        Some(Item::Restart) => (
-            t("look.restart.label").to_owned(),
-            t("look.restart.about").to_owned(),
-            Vec::new(),
-            Vec::new(),
-        ),
-        Some(Item::KeyboardDriving) => (
+        Item::Import => (t("look.share.import.label").to_owned(), t("look.share.import.about").to_owned(), Vec::new(), vec![t("look.share.effect").to_owned()]),
+        Item::Recommend => (t("recommend.row.label").to_owned(), t("recommend.row.about").to_owned(), Vec::new(), Vec::new()),
+        Item::Restart => (t("look.restart.label").to_owned(), t("look.restart.about").to_owned(), Vec::new(), Vec::new()),
+        Item::KeyboardDriving => (
             t("controls.keyboard_driving.label").to_owned(),
             t("controls.about.keyboard_driving").to_owned(),
             vec![
@@ -828,13 +1275,24 @@ fn view(s: &State) -> View {
             ],
             Vec::new(),
         ),
-        Some(Item::Text) => (
+        Item::ModKey | Item::ModPad => {
+            let key = item == Item::ModKey;
+            let (n, now) = values_of(s, &item).unwrap_or((1, 0));
+            let name = if key { super::modmenu::key_name } else { super::modmenu::pad_name };
+            (
+                t(if key { "look.mod_key.label" } else { "look.mod_pad.label" }).to_owned(),
+                t(if key { "look.mod_key.about" } else { "look.mod_pad.about" }).to_owned(),
+                (0..n).map(|i| (name(i), i == now)).collect(),
+                Vec::new(),
+            )
+        }
+        Item::Text => (
             t("look.text.label").to_owned(),
             t("look.text.about").to_owned(),
             TEXTS.iter().map(|x| (t(x.1).to_owned(), x.0 == text_size(s).0)).collect(),
             Vec::new(),
         ),
-        Some(Item::Heap) => {
+        Item::Heap => {
             let read = super::extra::heap();
             let mut notes = vec![t("look.heap.admin").to_owned()];
             if read.is_none() {
@@ -850,23 +1308,10 @@ fn view(s: &State) -> View {
                 notes,
             )
         }
-        Some(&Item::Start(i)) => {
+        Item::Start(i) => {
             let o = &super::extra::STARTS[i];
             let at = super::extra::current(s, i);
-            let mut notes = if matches!(
-                o.key,
-                "display_mode"
-                    | "graphics_preset"
-                    | "ds_trigger_strength"
-                    | "ds_lightbar"
-                    | "haptics_gain"
-            ) || o.key.starts_with("panel_")
-                || (o.key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live())
-            {
-                Vec::new()
-            } else {
-                vec![t("look.console.next").to_owned()]
-            };
+            let mut notes = if waits_for_restart(o.key) { vec![t("look.console.next").to_owned()] } else { Vec::new() };
             if super::extra::fixed(i) {
                 notes.push(larp_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
             }
@@ -881,13 +1326,13 @@ fn view(s: &State) -> View {
                 notes,
             )
         }
-        Some(Item::See) => (
+        Item::See => (
             t("look.see.label").to_owned(),
             t("look.see.about").to_owned(),
             menu::SEES.iter().map(|&v| (format!("{v} %"), v == menu::see(s))).collect(),
             Vec::new(),
         ),
-        Some(Item::Console) => {
+        Item::Console => {
             let chosen = menu::series_s(s);
             let running = crate::console::current() == crate::console::Console::SeriesS;
             let mut notes = vec![t("look.console.next").to_owned()];
@@ -898,21 +1343,22 @@ fn view(s: &State) -> View {
             (
                 t("look.console.label").to_owned(),
                 t("look.console.about").to_owned(),
-                vec![(console_words[0].clone(), !chosen), (console_words[1].clone(), chosen)],
+                vec![(console_name(false).to_owned(), !chosen), (console_name(true).to_owned(), chosen)],
                 notes,
             )
         }
-        Some(&Item::Stat(sec, _)) => {
-            let (title, about) = super::perftab::help(&tabs[tab].stats, sec);
+        Item::Stat(sec, _) => {
+            let stats: &[larp_gpu::overlay::perfpage::Section] = part.map_or(&[], |p| &p.stats);
+            let (title, about) = super::perftab::help(stats, sec);
             (t(title).to_owned(), t(about).to_owned(), Vec::new(), vec![format!("\t{}", t("look.perf.refresh"))])
         }
-        Some(&Item::Tool(i)) => (
+        Item::Tool(i) => (
             t(&format!("menu.tool.{}.label", TOOL_ROWS[i])).to_owned(),
             t(&format!("menu.tool.{}.about", TOOL_ROWS[i])).to_owned(),
             Vec::new(),
             Vec::new(),
         ),
-        Some(&Item::Cheat(i)) => {
+        Item::Cheat(i) => {
             let cheat = cheat_of(s, i);
             let (value, values, _) = cheat_values(s, i);
             let options = if values.len() > 1 { values.iter().map(|v| (v.clone(), *v == value)).collect() } else { Vec::new() };
@@ -927,19 +1373,10 @@ fn view(s: &State) -> View {
             }
             (cheat.label().to_owned(), cheat.about().to_owned(), options, notes)
         }
-        Some(&Item::Opt(o)) => {
+        Item::Opt(o) => {
             let opt = &s.opts[o];
-            // The default named for whose it is: the game's or the layer's.
-            let layer = opt.def.target.layer_default().is_some();
-            let short = larp_core::i18n::text(if layer { "menu.value.default" } else { "menu.value.title" });
-            let shown = opt.display_text(None);
-            let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });
-            // "Default (Larp): DLSS ...", the value known after a colon.
-            let detail = shown.strip_prefix(short).map(str::trim).and_then(|d| d.strip_prefix('(')).and_then(|d| d.strip_suffix(')'));
-            let default_text = match detail {
-                Some(d) if !d.is_empty() => format!("{whose}: {d}"),
-                _ => whose.to_owned(),
-            };
+            // The default first, as "Default · High" (2026-12-09).
+            let default_text = format!("{} · {}", t("menu.value.default"), default_name(opt));
             let mut options = vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())];
             options.extend((0..opt.def.choices.len()).map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))));
             let mut notes = Vec::new();
@@ -967,58 +1404,156 @@ fn view(s: &State) -> View {
             if opt.env.is_none() {
                 // What the first value, the default, is.
                 let key = if opt.def.target.layer_default().is_some() { "look.default.layer" } else { "look.default.title" };
-                notes.push(format!("	{}", t(key)));
+                notes.push(format!("\t{}", t(key)));
             }
             if s.manager.is_none() && opt.def.target.in_block() {
                 notes.push(t("menu.status.no_hooks").to_owned());
             }
+            // A row whose effect on this PC is not known yet says so.
+            if opt.def.page == Page::Untested {
+                notes.push(format!("\t{}", t("menu.page_about.untested")));
+            }
             (menu::setting_label(opt.def).to_owned(), menu::setting_about(opt.def).to_owned(), options, notes)
         }
-        None => (String::new(), String::new(), Vec::new(), Vec::new()),
-    };
-    if tabs[tab].sections.iter().any(|s| s.title == "look.section.untested") {
-        notes.push(format!("\t{}", t("menu.page_about.untested")));
     }
+}
+
+/// The foot's buttons: their words and keys.
+fn foot_buttons(s: &State) -> Vec<(String, char)> {
+    let mut out = vec![
+        (t("look.foot.reset_all").to_uppercase(), 'Y'),
+        (t("look.foot.reset_default").to_uppercase(), 'X'),
+        (t("look.foot.select").to_uppercase(), 'A'),
+        (t("look.foot.back").to_uppercase(), 'B'),
+    ];
+    if larp_core::i18n::language().starts_with("zh") {
+        for b in &mut out {
+            b.0 = match b.1 {
+                'Y' => t("look.foot.reset_all"),
+                'X' => t("look.foot.reset_default"),
+                'A' => t("look.foot.select"),
+                _ => t("look.foot.back"),
+            }
+            .to_owned();
+        }
+    }
+    // In the page list only selecting and going back do anything.
+    if s.menu.look.in_pages {
+        out.retain(|b| matches!(b.1, 'A' | 'B'));
+    }
+    out
+}
+
+fn view(s: &State) -> SideView {
+    let chinese = larp_core::i18n::language().starts_with("zh");
+    let pages = pages(s);
+    let at_page = page_at(s, &pages);
+    let page = &pages[at_page];
+    let list = entries(s, page);
+    let at = s.menu.look.row.get(page.def).copied().unwrap_or(0).min(list.len().saturating_sub(1));
+    let groups = PAGES[page.def].groups;
+    let mut lines = Vec::new();
+    let mut picked = 0;
+    let mut n = 0;
+    let mut pending_any = false;
+    let mut picked_part: Option<usize> = None;
+    let mut current_part: Option<usize> = None;
+    for slot in slots(s, page) {
+        match slot {
+            Slot::Group(i) => {
+                current_part = Some(i);
+                let part = &page.parts[i];
+                if n == at {
+                    picked = lines.len();
+                    picked_part = Some(i);
+                }
+                n += 1;
+                let count = if part.tab == rows::Tab::Performance {
+                    t("look.group.live").to_owned()
+                } else {
+                    let rows = part.sections.iter().map(|s| s.items.len()).sum::<usize>();
+                    larp_core::i18n::format("look.group.count", &[&rows.to_string()])
+                };
+                lines.push(SideLine::Group { title: t(part.name).to_owned(), open: s.menu.look.open == Some(part.tab), count });
+            }
+            Slot::Heading(title) => lines.push(SideLine::Heading(t(title).to_owned())),
+            Slot::Item(item) => {
+                // The part a row is in: its group's, else the one holding it.
+                let i = if groups {
+                    current_part.unwrap_or(0)
+                } else {
+                    page.parts.iter().position(|p| p.sections.iter().any(|sec| sec.items.contains(&item))).unwrap_or(0)
+                };
+                if n == at {
+                    picked = lines.len();
+                    picked_part = Some(i);
+                }
+                n += 1;
+                lines.push(line_of(s, &page.parts[i], item, &mut pending_any));
+            }
+        }
+    }
+    // What the card says: the page's when the page list has the keys or a
+    // group is picked, else the row's.
+    let (help_title, help_text, options, notes) = match (s.menu.look.in_pages, list.get(at)) {
+        (false, Some(&Entry::Item(item))) => help_of(s, picked_part.map(|i| &page.parts[i]), item),
+        (false, Some(&Entry::Group(tab))) => {
+            let name = page.parts.iter().find(|p| p.tab == tab).map_or("", |p| p.name);
+            (t(name).to_owned(), t("look.group.about").to_owned(), Vec::new(), Vec::new())
+        }
+        _ => (t(PAGES[page.def].name).to_owned(), t("look.page.about").to_owned(), Vec::new(), Vec::new()),
+    };
     let foot_note = match &s.menu.note {
         Some(note) => Some(note.clone()),
         None if pending_any => Some(t("look.pending_restart").to_owned()),
         None => None,
     };
-    View {
+    let ask = if let Some(names) = &s.menu.look.ask_restart {
+        Some(Ask {
+            title: t("look.ask_restart.title").to_owned(),
+            text: t("look.ask_restart.text").to_owned(),
+            items: names.clone(),
+            yes: t("look.ask_restart.now").to_uppercase(),
+            no: t("look.ask_restart.later").to_uppercase(),
+        })
+    } else if s.menu.look.ask_reset {
+        Some(Ask {
+            title: t("look.reset.title").to_owned(),
+            text: t("look.reset.text").to_owned(),
+            items: Vec::new(),
+            yes: t("look.reset.yes").to_uppercase(),
+            no: t("look.reset.no").to_uppercase(),
+        })
+    } else {
+        None
+    };
+    SideView {
         chinese,
         title: t("look.title").to_owned(),
         engine: t("look.engine").to_owned(),
-        tabs: tabs.iter().map(|t_| upper(t(t_.name), chinese)).collect(),
-        tab,
+        pages: pages.iter().map(|p| t(PAGES[p.def].name).to_owned()).collect(),
+        page: at_page,
+        in_pages: s.menu.look.in_pages,
+        heading: t(PAGES[page.def].name).to_owned(),
         lines,
         picked,
-        help_title: upper(&help_title, chinese),
+        help_title,
         help_text,
         options,
         choosing: s.menu.look.choosing,
         notes,
         foot_note,
         pad: s.menu.look.pad,
-        ask_reset: s.menu.look.ask_reset,
+        ask,
         see: menu::see(s),
         text: text_size(s).2,
-        words: Words {
+        words: SideWords {
             options: t("look.options").to_owned(),
-            buttons: [
-                (upper(t("look.foot.reset_all"), chinese), 'Y'),
-                (upper(t("look.foot.reset_default"), chinese), 'X'),
-                (upper(t("look.foot.switch_tab"), chinese), 'T'),
-                (upper(t("look.foot.select"), chinese), 'A'),
-                (upper(t("look.foot.back"), chinese), 'B'),
-            ],
-            reset_title: upper(t("look.reset.title"), chinese),
-            reset_text: t("look.reset.text").to_owned(),
-            yes: upper(t("look.reset.yes"), chinese),
-            no: upper(t("look.reset.no"), chinese),
-            // A switch's words, which the painter read itself before it moved
-            // to the shared menu crate (2026-12-07, plan UI-1).
+            buttons: foot_buttons(s),
             on: t("menu.choice.on").to_owned(),
             off: t("menu.choice.off").to_owned(),
+            default: t("menu.value.default").to_uppercase(),
+            pages_hint: t("look.foot.switch_page").to_owned(),
         },
     }
 }
@@ -1037,8 +1572,9 @@ fn cheat_values(s: &State, i: usize) -> (String, Vec<String>, Control) {
             (values[usize::from(s.menu.look.hour)].clone(), values, Control::Choice)
         }
         Cheat::SpawnVehicle(_) => {
-            let values: Vec<String> = CHEAT_VEHICLES.iter().map(|v| v.1.to_owned()).collect();
-            (values[usize::from(s.menu.look.vehicle)].clone(), values, Control::Choice)
+            // The vehicle picked only: the game has hundreds (2026-12-09).
+            let name = title_cheats::vehicle_name(s.menu.look.vehicle);
+            (name.clone(), vec![name], Control::Choice)
         }
         _ => {
             let word = t("look.cheat.do").to_owned();
@@ -1114,18 +1650,23 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
     }
 }
 
-/// Shows the menu as it stands in the new look, from the next present on.
-/// False if it cannot be (the caller shows the classic panel).
+/// Shows the menu as it stands, from the next present on. False if it
+/// cannot be (the caller shows the classic panel).
 pub(super) fn show(s: &State) -> bool {
     if s.opts.is_empty() {
         return false;
     }
     let v = view(s);
     // A first painting here, small, tells whether GDI paints at all.
-    if paint(&v, 320, 180).is_none() {
+    if paint_side(&v, 320, 180).is_none() {
         return false;
     }
-    larp_gpu::overlay::show_painted(Arc::new(move |w, h| paint(&v, w, h)));
+    larp_gpu::overlay::show_painted(Arc::new(move |w, h| {
+        let (w, h, px, hits) = paint_side(&v, w, h)?;
+        // Where it put what a mouse can use, for the next click.
+        *HITS.lock().unwrap_or_else(|e| e.into_inner()) = Some((w, h, hits));
+        Some((w, h, px))
+    }));
     true
 }
 
@@ -1230,85 +1771,99 @@ mod tests {
     // `untested_tabs` moved with `untested_tab` to the shared row table
     // (`mudskipper-menu` `rows.rs`, 2026-12-07, plan UI-3).
 
+    /// Every row of larp's v1.3.1 release candidate (screen effects, field
+    /// of view, weather fix) has a place in the shared row table and is an
+    /// option, and its strings are in the catalog. larp's HDR rows are not
+    /// here: HDR stays removed (R5-5). (larp's two tests on its own table,
+    /// rewritten for the shared one in the merge of 2026-12-09.)
+    #[test]
+    fn the_release_candidates_rows_are_placed_and_are_options() {
+        let placed = |key: &str| {
+            rows::LAYOUT.iter().flat_map(|(_, sections)| sections.iter()).any(|(_, keys)| keys.contains(&key))
+        };
+        for key in [
+            "vignette",
+            "film_grain",
+            "lens_flares",
+            "motion_blur",
+            "fov_third_on_foot",
+            "fov_third_vehicle",
+            "fov_first_on_foot",
+            "fov_first_vehicle",
+            "weather_fix",
+        ] {
+            assert!(larp_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key} is no option");
+            assert!(placed(key), "{key} has no row");
+        }
+        for key in ["hdr", "hdr_paper_white", "hdr_peak_nits"] {
+            assert!(!placed(key), "{key} has a row: HDR stays removed");
+        }
+        // Its strings are in the catalog (every locale has every English key: `larp_core::i18n`).
+        for key in ["look.section.weather", "setting.weather_fix.label", "setting.weather_fix.about"] {
+            assert_ne!(larp_core::i18n::text(key), key, "{key} has no text");
+        }
+    }
+
+    /// Keyboard driving is in the Controls page's Mouse & Keyboard section
+    /// (2026-12-09, the user: "move keyboard driving to mouse and rename
+    /// mouse to Mouse & Keyboard").
     #[test]
     fn controls_tab_includes_keyboard_driving_toggle() {
-        // (The layout is the shared table's since UI-3: R5-3 merge, 2026-12-07.)
-        let controls = rows::LAYOUT
-            .iter()
-            .find(|(tab, _)| *tab == rows::Tab::Controls)
-            .expect("controls tab");
-        assert!(
-            controls
-                .1
-                .iter()
-                .any(|(_, items)| items.contains(&"*keyboard_driving"))
-        );
+        assert_eq!(rows::place("*keyboard_driving"), Some((rows::Tab::Controls, "look.section.mouse_keyboard")));
+        assert_eq!(t("look.section.mouse_keyboard"), "Mouse & Keyboard");
     }
 
-    fn sample(ask_reset: bool) -> View {
-        let row = |label: &str, control| Line::Row {
-            label: label.into(),
-            value: "b".into(),
-            values: vec!["a".into(), "b".into()],
-            control,
-            dim: false,
-            pending: true,
-        };
-        View {
-            chinese: false,
-            title: "MUDSKIPPER".into(),
-            engine: "NVIDIA engine".into(),
-            tabs: (0..7).map(|i| format!("TAB NUMBER {i}")).collect(),
-            tab: 5,
-            lines: vec![Line::Heading("H".into()), row("one", Control::Choice), row("two", Control::Switch(true))],
-            picked: 1,
-            help_title: "T".into(),
-            help_text: "some help text that wraps".into(),
-            options: vec![("a".into(), true), ("b".into(), false)],
-            choosing: None,
-            notes: vec!["note\tplain".into()],
-            foot_note: Some("pending".into()),
-            pad: false,
-            ask_reset,
-            see: 20,
-            text: 1.0,
-            words: Words {
-                options: "Options".into(),
-                buttons: [('Y', "RESET ALL"), ('X', "RESET"), ('T', "TAB"), ('A', "SELECT"), ('B', "BACK")].map(|(k, w)| (w.to_owned(), k)),
-                reset_title: "RESET?".into(),
-                reset_text: "text".into(),
-                yes: "YES".into(),
-                no: "NO".into(),
-                // As the painter read them before the move (2026-12-07, UI-1),
-                // so the menu shot stays the same.
-                on: t("menu.choice.on").to_owned(),
-                off: t("menu.choice.off").to_owned(),
-            },
-        }
-    }
-
+    /// The pages of the list, in the user's order, every tab of the shared
+    /// table on one page at most, and every name in the catalog (2026-12-09).
     #[test]
-    fn paints() {
-        for ask in [false, true] {
-            let (w, h, px) = paint(&sample(ask), 1280, 720).expect("painted");
-            assert_eq!(px.len(), (w * h) as usize);
-            assert!(px.iter().any(|p| p[3] == 255));
+    fn every_tab_is_on_one_page_and_the_pages_are_named() {
+        let names: Vec<&str> = PAGES.iter().map(|p| t(p.name)).collect();
+        assert_eq!(names, ["Display", "Controls", "Upscaling", "Graphics", "HUD and stats", "Memory & Tools", "Cheats"]);
+        let mut seen = std::collections::HashSet::new();
+        for page in &PAGES {
+            for tab in page.tabs {
+                assert!(seen.insert(*tab), "{tab:?} on two pages");
+            }
         }
-        // The background is see-through.
-        let (_, _, px) = paint(&sample(false), 1280, 720).unwrap();
-        assert!(px.iter().any(|p| p[3] == 204));
+        // Every tab with rows has a page (the Lighting tab has none yet but is placed).
+        for tab in rows::Tab::ALL {
+            assert!(seen.contains(&tab), "{tab:?} on no page");
+        }
+        assert!(PAGES[GRAPHICS].groups && PAGES.iter().filter(|p| p.groups).count() == 1);
+        for key in [
+            "look.page.about",
+            "look.group.about",
+            "look.group.live",
+            "look.value.game_choice",
+            "look.ask_restart.title",
+            "look.ask_restart.text",
+            "look.ask_restart.now",
+            "look.ask_restart.later",
+            "look.foot.switch_page",
+            "look.section.display",
+        ] {
+            assert_ne!(t(key), key, "{key} has no text");
+        }
+        assert_eq!(larp_core::i18n::format("look.group.count", &[&"12"]), "12 settings");
     }
 
-    /// A picture of the look in `LARP_MENU_SHOT` (a .ppm file), to compare with Darner's.
+    /// Only start rows changed at once are left out of the restart question.
     #[test]
-    #[ignore = "writes a picture; run with LARP_MENU_SHOT"]
-    fn look_picture() {
-        let Some(path) = std::env::var_os("LARP_MENU_SHOT") else { return };
-        let (w, h, px) = paint(&sample(false), 1920, 1080).unwrap();
-        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
-        for p in px {
-            ppm.extend_from_slice(&p[..3]);
+    fn start_rows_that_change_at_once_need_no_restart() {
+        for key in ["display_mode", "graphics_preset", "panel_scale", "ds_lightbar"] {
+            assert!(!waits_for_restart(key), "{key}");
         }
-        std::fs::write(path, ppm).unwrap();
+        for key in ["sensitivity", "fg_backend", "stream_budget", "ray_tracing"] {
+            assert!(waits_for_restart(key), "{key}");
+        }
+    }
+
+    /// The rows the user had taken out of the menu are not shown (2026-12-09).
+    #[test]
+    fn the_rows_taken_out_are_not_shown() {
+        for key in mudskipper_menu::rows::HIDDEN.iter().copied() {
+            assert!(!shown_key(key), "{key} is shown");
+        }
+        assert!(shown_key("resolution") && shown_key("*text"));
     }
 }

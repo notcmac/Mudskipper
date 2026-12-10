@@ -82,6 +82,7 @@ pub mod descriptor;
 pub mod device;
 mod draw;
 mod perf_flags;
+pub use perf_flags::opt_fence_wait;
 pub mod dxgi;
 pub mod fence;
 pub mod frame;
@@ -91,6 +92,7 @@ mod fillclose;
 mod formatviews;
 mod halves;
 pub mod hdr;
+pub mod hwinfo;
 pub(crate) mod hudless;
 mod host;
 pub mod nvapi;
@@ -109,6 +111,7 @@ mod primitive;
 pub mod query;
 pub mod queue;
 mod queues;
+mod record_stats;
 pub mod reflex;
 pub mod regions;
 mod residency;
@@ -121,6 +124,7 @@ mod rt;
 // the traced indirect light, so players without ray tracing keep lit rooms.
 mod light;
 mod sampler;
+mod sessionwatch;
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod sharpen;
@@ -162,6 +166,14 @@ pub use host::{
 };
 pub use output_mode::{set_default_present_cap, set_present_size};
 pub use hostmem::title_wc_heap;
+
+/// Whether the host device was made on an NVIDIA card (false before it is).
+/// Larp's settings menu leaves the FSR version out there (2026-12-09, the
+/// user: "remove fsr version if on nvidia").
+pub fn card_is_nvidia() -> bool {
+    larp_shader::emit::host_nvidia()
+}
+
 pub use titleviews::title_memory_view;
 /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call
 /// that maps (`unmap` false) or takes away (true) a view of title memory,

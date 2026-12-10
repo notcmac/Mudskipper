@@ -29,6 +29,18 @@ pub fn ask(on: bool) {
     ASKED.store(if on { 2 } else { 1 }, Ordering::Relaxed);
 }
 
+/// larp's HDR rows (`hdr`, `hdr_paper_white`, `hdr_peak_nits`, its v1.3.1
+/// release candidate) are not offered here: HDR stays removed on both
+/// engines (Round 5 R5-5, 2026-12-07). These keep larp's settings code
+/// building and do nothing (merged 2026-12-09).
+pub fn ask_hdr(_on: Option<bool>) {}
+
+/// See [`ask_hdr`]: not offered (2026-12-09).
+pub fn ask_paper_white(_nits: Option<f32>) {}
+
+/// See [`ask_hdr`]: not offered (2026-12-09).
+pub fn ask_max_nits(_nits: Option<f32>) {}
+
 /// Whether HDR10 is wanted where the display has it. HDR removed as an option
 /// (Round 5 R5-5, 2026-12-07, with Mudskipper's `MUD_HDR`): off, and the
 /// menu's choice no longer reaches it; `LARP_HDR=1` (or `DARNER_HDR=1`) is

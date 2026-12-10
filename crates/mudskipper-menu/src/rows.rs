@@ -83,26 +83,54 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
     (
         Tab::Display,
         &[
-            ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval"]),
-            // (HDR and its paper white removed: Round 5 R5-5, 2026-12-07.)
-            ("look.section.image", &["gamma", "exposure"]),
-            ("look.section.language", &["language"]),
-            ("look.section.output", &["+stretch"]),
-            // larp's Cheats tab and variable-name rows (2026-12-07, plan UI-7).
-            // Upstream larp's settings export and import (the R5-3 merge, 2026-12-07).
-            ("look.section.menu", &["*style", "*see", "*text", "*export", "*import", "*restart", "+cheats", "+show_vars"]),
+            // The F1 rework of 2026-12-09, the user's list for this page: the
+            // "Output" section renamed "Display", with the stretch to the
+            // window, HUD placement and scale, the text size and the language
+            // (at the bottom of its settings) moved into it, then export,
+            // import and restart. Sync interval, the "Picture" section (gamma,
+            // exposure), the menu style and its see-through are no longer
+            // shown ([`HIDDEN`]).
+            (
+                "look.section.display",
+                &[
+                    "*console",
+                    "+display_mode",
+                    "resolution",
+                    "frame_rate",
+                    "+stretch",
+                    "hud_placement",
+                    "hud_scale",
+                    "*text",
+                    "language",
+                    "*export",
+                    "*import",
+                    "*restart",
+                ],
+            ),
+            // larp v1.3.1's screen effects, field of view and weather fix
+            // (merged 2026-12-09; its HDR rows are not, HDR stays removed).
+            ("look.section.effects", &["vignette", "film_grain", "lens_flares"]),
+            ("look.section.fov", &["fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle"]),
+            ("look.section.weather", &["weather_fix"]),
+            // larp's Cheats tab and variable-name rows (2026-12-07, plan UI-7);
+            // larp v1.3.1's recommended settings review (`*recommend`, 2026-12-09).
+            ("look.section.menu", &["*recommend", "+cheats", "+show_vars"]),
         ],
     ),
     (
         Tab::Controls,
         &[
-            ("look.section.mouse", &["+sensitivity", "+invert_y", "+wheel_invert"]),
+            // "Mouse & Keyboard", with keyboard driving (2026-12-09, the user:
+            // "move keyboard driving to mouse and rename mouse to Mouse &
+            // Keyboard"; it was a "Vehicle" section of its own).
+            ("look.section.mouse_keyboard", &["+sensitivity", "+invert_y", "+wheel_invert", "*keyboard_driving"]),
             ("look.section.camera", &["first_person", "+vehicle_auto_center"]),
-            // Upstream larp's keyboard driving, controls choice and DualSense
-            // rows (trigger strength, light bar, haptics; the R5-3 merge,
-            // 2026-12-07). A row the engine does not have is passed over.
-            ("look.section.vehicle", &["*keyboard_driving"]),
+            // Upstream larp's controls choice and DualSense rows (trigger
+            // strength, light bar, haptics; the R5-3 merge, 2026-12-07). A row
+            // the engine does not have is passed over.
             ("look.section.pad", &["+controls", "+prompts", "+ds_triggers", "+ds_trigger_strength", "+ds_lightbar", "+ds_haptics", "+haptics_gain"]),
+            // The key and the pad chord that open larp's mod menu (2026-12-09).
+            ("look.section.mod_menu", &["*mod_key", "*mod_pad"]),
         ],
     ),
     (
@@ -115,29 +143,59 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
         ],
     ),
     // Mudskipper's rows on larp as start rows (2026-12-07, plan UI-7): the
-    // pipeline wait and F2's pictures.
+    // pipeline wait and F2's pictures. On larp's "Memory & Tools" page with
+    // the memory rows since 2026-12-09.
     (Tab::Engine, &[("look.section.perf_pipelines", &["+pipeline_wait"])]),
     (Tab::Tools, &[("look.section.indicators", &["+rec_pictures"])]),
     (Tab::Memory, &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])]),
     (
         Tab::Upscaling,
         &[
-            // larp's FSR version row (2026-12-07, plan UI-7).
+            // larp's FSR version row (2026-12-07, plan UI-7; not shown on an
+            // NVIDIA card since 2026-12-09, larp's menu decides).
             ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening", "+fsr_version"]),
-            ("look.section.detail", &["graphics_preset", "taa", "texture_detail", "+ray_tracing"]),
+            // The frames rows on the Upscaling page (2026-12-09, the user: "put
+            // all of the frames section in upscaling"), multi-frame generation
+            // on RTX 30/40 under the frame generator with no heading of its own
+            // ("doesnt need its own heading"), the pacing row not shown
+            // ("remove frame gen pacing").
+            ("look.section.generation", &["frame_generation", "frame_generator", "+mfg_unlocker"]),
+            ("look.section.latency", &["reflex"]),
         ],
     ),
     (
-        Tab::Frames,
+        Tab::Quality,
         &[
-            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend"]),
-            ("look.section.compat", &["+mfg_unlocker"]),
-            ("look.section.latency", &["reflex"]),
+            // The Graphics page's Quality group (2026-12-09, the user: "put all
+            // of the detail tab in the quality section", "put entire motion blur
+            // section in quality", "rename the tab from experimental to
+            // Quality"): the detail rows, then the rows whose effect is not
+            // known yet (larp's menu adds them to this section, titled as the
+            // group), then motion blur.
+            ("look.tab.quality", &["graphics_preset", "taa", "texture_detail", "+ray_tracing"]),
             ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
         ],
     ),
 ];
 
+/// Rows the menu no longer shows (2026-12-09, the user's list: "remove sync
+/// interval from being shown", "remove the picture tab from view", "remove
+/// menu style from view, transparency", "remove frame gen pacing"). Their
+/// values still apply from the settings file; nothing else about them changed.
+/// Also the three of the title's fields with no reader, shown as "(unused)"
+/// (2026-12-09, the user: "make it more like a full release game settings
+/// menu").
+pub const HIDDEN: &[&str] = &[
+    "sync_interval",
+    "gamma",
+    "exposure",
+    "*style",
+    "*see",
+    "+fg_backend",
+    "desired_fps",
+    "graphics_quality_preset",
+    "sharpen_intensity",
+];
 /// The section of a row whose effect on this host is not known yet.
 pub const UNTESTED: &str = "look.section.untested";
 /// The section of a tested row the layout does not name (in the first tab).
@@ -266,7 +324,12 @@ mod tests {
             }
         }
         assert_eq!(place("upscaler"), Some((Tab::Upscaling, "look.section.upscaler")));
-        assert_eq!(place("+display_mode"), Some((Tab::Display, "look.section.output")));
+        // (Output is Display since the F1 rework, 2026-12-09.)
+        assert_eq!(place("+display_mode"), Some((Tab::Display, "look.section.display")));
+        // A row no longer shown has no place, so it is not under "Other" either.
+        for k in HIDDEN {
+            assert_eq!(place(k), None, "{k}");
+        }
         assert_eq!(place("nothing"), None);
     }
 }

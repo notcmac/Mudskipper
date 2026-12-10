@@ -1022,3 +1022,15 @@ MUD_UPLOAD_MS engine-specific: the new AMD engine (crates/mudskipper-amd) spends
 MUD_HANG_STACKS engine-specific: with the new AMD engine (crates/mudskipper-hle), every thread's stack goes to the play log when no present came for this many seconds (10; 0 off), on by default (2026-12-08, two runs froze at world entry with nothing logged)
 MUD_SRGB_TARGET_VIEWS engine-specific: the new AMD engine (crates/mudskipper-amd) makes targets of the sRGB families typeless so each target view writes in its own format, and views with no format use the title texture format, on by default (2026-12-08, the washed-out picture)
 LARP_DSP_REVERB engine-specific: bypasses larp's own CPU convolution reverb (its DSP module, larp main #2023, merged 2026-12-08), off by default, for comparing audio stutter; Mudskipper's audio has no such pass
+# larp's switches from the merge of its main, its v1.3.1 release candidate and community fixes (2026-12-09); NVIDIA only, the AMD engine left alone (another developer's).
+LARP_COMMIT engine-specific: larp's build stamp of its source revision (apps/larp build.rs); Mudskipper's launcher stamps its own build (2026-12-09)
+LARP_COMMIT_BUILT engine-specific: larp's build stamp of the revision it was built from (apps/larp build.rs; 2026-12-09)
+LARP_HOST_FLOAT hardware-only: NVIDIA shader float fast paths (FMax/FMin, med3, legacy_mul; larp main #484), off by default; NVIDIA only, AMD engine left alone (2026-12-09)
+LARP_HOST_NVIDIA engine-specific: an override for larp's offline `larp translate` command only (apps/larp translate.rs; 2026-12-09)
+LARP_INPUT_SCRIPT_2 diagnostic: a made-up variable of a larp-gpu manifest test (pipeline/manifest.rs; 2026-12-09)
+LARP_OPT_FENCE_WAIT engine-specific: larp's native wait for the title's fences (apps/larp hooks.rs, perf_flags.rs), from larp main; NVIDIA only, AMD engine left alone (2026-12-09)
+LARP_RESIDENCY_ALIAS_POOL engine-specific: residency priority of larp's alias pool heap (larp-gpu residency.rs, the release candidate); NVIDIA only, AMD engine left alone (2026-12-09)
+LARP_SESSION_WATCH diagnostic: a once-a-minute line in larp's play.log with the frame rate and memory by pool (larp main; 2026-12-09)
+LARP_SLFG_NO_CAMERA hardware-only: gives Streamline's DLSS frame generation no camera data, for testing (larp-gpu dlssfg.rs); NVIDIA only (2026-12-09)
+LARP_TEST_CAMERA_FRAME_RATE diagnostic: a made-up variable of a larp-hle settings test (settings.rs; 2026-12-09)
+LARP_WEATHER_FIX engine-specific: larp's weather fix row of its release candidate (larp-hle weather.rs); NVIDIA only, AMD engine left alone (2026-12-09)

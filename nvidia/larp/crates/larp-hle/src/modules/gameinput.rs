@@ -571,6 +571,13 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
+    // The mod menu's key (F11 unless changed in F1 > Controls; 2026-12-09).
+    // F8 can be picked there: larp's own F8 (the vehicle camera's
+    // auto-center, `mouse`) then leaves it to the mod menu.
+    let (mod_key, mod_pad) = menu::mod_menu_keys();
+    if mod_key != 0 && keys.iter().any(|k| k.virtual_key == mod_key) {
+        held |= menu::MOD_MENU;
+    }
     for pad in pads.iter().flatten() {
         // Controller toggle for the F10 settings menu (Issue #32):
         // View + Menu (Back+Start / Create+Options) or LB + RB + View.
@@ -580,6 +587,16 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
             || (pad.buttons & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW
         {
             held |= menu::TOGGLE;
+        }
+        // The mod menu's chord, as chosen in F1 > Controls (2026-12-09): RB
+        // and the d-pad's left by default, a pair games seldom press together.
+        if let Some(chord) = mod_pad {
+            const CHORDS: [u32; 4] = [RIGHT_SHOULDER | LEFT, RIGHT_SHOULDER | RIGHT, LEFT_SHOULDER | LEFT, LEFT_SHOULDER | RIGHT];
+            if let Some(&bits) = CHORDS.get(chord)
+                && pad.buttons & bits == bits
+            {
+                held |= menu::MOD_MENU;
+            }
         }
         held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
         // The left stick as a d-pad.
@@ -592,6 +609,57 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
     let pad_buttons = pads.iter().flatten().fold(0u32, |all, p| all | p.buttons);
     (held, pad_buttons, raw_vks)
+}
+
+/// Noclip's controls held in one poll (`crate::title_cheats`, 2026-12-09,
+/// the user: "fix no clip"): W A S D or the left stick move along the
+/// camera, Space or RB up, Ctrl or LB down, Shift or the left stick's click
+/// faster. The title gets them too (the player only walks in the air).
+/// The pads' A and X held at the last poll, for [`map_marks`].
+static MAP_MARK_HELD: AtomicU32 = AtomicU32::new(0);
+
+/// A or X newly pressed while the map is open: the waypoint is marked under
+/// the map's cursor (`crate::mapmouse::mark_waypoint`, 2026-12-09).
+fn map_marks(pads: &[Option<PadState>; PADS]) {
+    let held = pads.iter().flatten().fold(0, |all, p| all | p.buttons) & (A | X);
+    let was = MAP_MARK_HELD.swap(held, Ordering::Relaxed);
+    if held & !was != 0 && crate::mapmouse::is_map_active() {
+        crate::mapmouse::mark_waypoint();
+    }
+}
+
+fn fly_controls(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> u32 {
+    use crate::title_cheats as fly;
+    const KEYS: [(u8, u32); 11] = [
+        (0x57, fly::FLY_FORWARD),
+        (0x53, fly::FLY_BACK),
+        (0x41, fly::FLY_LEFT),
+        (0x44, fly::FLY_RIGHT),
+        (0x20, fly::FLY_UP),
+        (0x11, fly::FLY_DOWN),
+        (0xA2, fly::FLY_DOWN),
+        (0xA3, fly::FLY_DOWN),
+        (0x10, fly::FLY_FAST),
+        (0xA0, fly::FLY_FAST),
+        (0xA1, fly::FLY_FAST),
+    ];
+    let mut held = KEYS.iter().filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk)).fold(0, |all, (_, bit)| all | bit);
+    for pad in pads.iter().flatten() {
+        for (on, bit) in [
+            (pad.left_y > 0.3, fly::FLY_FORWARD),
+            (pad.left_y < -0.3, fly::FLY_BACK),
+            (pad.left_x < -0.3, fly::FLY_LEFT),
+            (pad.left_x > 0.3, fly::FLY_RIGHT),
+            (pad.buttons & RIGHT_SHOULDER != 0, fly::FLY_UP),
+            (pad.buttons & LEFT_SHOULDER != 0, fly::FLY_DOWN),
+            (pad.buttons & LEFT_STICK != 0, fly::FLY_FAST),
+        ] {
+            if on {
+                held |= bit;
+            }
+        }
+    }
+    held
 }
 
 /// The settings menu's share of a poll (`crate::settings`): the actions
@@ -1018,6 +1086,16 @@ impl Hub {
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
         let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
+        // Noclip's controls, read while it is on (the mod menu, 2026-12-09).
+        if crate::title_cheats::noclip() {
+            crate::title_cheats::set_fly_controls(if blocked { 0 } else { fly_controls(&pads, &keys) });
+        }
+        // A or X newly pressed on the map (Cross or Square on a PlayStation
+        // pad) marks the waypoint under the map's cursor for the mod menu's
+        // Teleport to waypoint (2026-12-09, the user: "it says no waypoint set").
+        if !blocked {
+            map_marks(&pads);
+        }
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);

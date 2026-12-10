@@ -7,6 +7,7 @@ mod advisor;
 mod agility;
 mod census;
 mod copyback;
+mod header;
 mod heap_events;
 mod hooks;
 mod host_name;
@@ -17,17 +18,19 @@ mod mods;
 #[cfg(windows)]
 mod nvprofile;
 mod pieces;
+mod recommend;
 mod run;
 /// No warm or compile process beside a play run (the master plan's S1.3c,
 /// 2026-12-06; it only logs a clash unless `LARP_RUN_GUARD=1`).
 #[cfg(windows)]
 mod run_guard;
 mod shader;
+mod startup_report;
 mod subrender;
 mod translate;
 mod ziplogs;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -170,8 +173,24 @@ enum Command {
     /// Show the paths the environment gives (`LARP_GAME_DIR`,
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
     Config,
+    /// Show the settings that work best on this PC (card, memory, processor,
+    /// display) beside what is set now, each with its reason. Changes nothing
+    /// unless `--apply` is given.
+    Recommend {
+        /// The title's executable or folder (default: `LARP_GAME_DIR`).
+        exe: Option<PathBuf>,
+        /// Write the recommended lines to `settings.ini` and the menu's file.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Bundle the latest logs and settings into a ZIP. Review it for personal information before sharing.
     ZipLogs,
+    /// Report startup timings from the latest play.log without starting the game.
+    StartupReport {
+        /// Use a specific log instead of looking in the usual logs folders.
+        #[arg(long, value_name = "FILE")]
+        log: Option<PathBuf>,
+    },
     /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
     /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
     #[cfg(windows)]
@@ -182,7 +201,7 @@ enum Command {
         /// Remove the "Larp (shader heap)" profile (requires Administrator).
         #[arg(long, conflicts_with_all = ["mb", "exes"])]
         remove: bool,
-        /// Extra executable names to include alongside `larp.exe`.
+        /// Extra executables to check by name or full path; --mb installs by basename.
         #[arg(long = "exe", value_name = "EXE")]
         exes: Vec<String>,
     },
@@ -263,14 +282,18 @@ fn main() -> Result<()> {
             card_budget,
             title_args,
         } => {
-            // The real profile name, for the NVIDIA heap query below.
+            // The log's first lines: which larp this is and what it runs on
+            // (larp's run header, merged 2026-12-09).
+            header::print(&run_options(unimplemented, strict, execute, console, stream_budget, card_budget, title_args.len()));
+            // The real executable path, for the NVIDIA heap query below (larp
+            // queries the profile by path since #4313, merged 2026-12-09).
             #[cfg(windows)]
-            let own = nvprofile::own_name();
+            let own = nvprofile::own_path();
             #[cfg(windows)]
-            let heap = nvprofile::query_heap_mb(&own);
+            let read = nvprofile::startup_heap(own);
             #[cfg(not(windows))]
-            let heap = None;
-            larp_hle::settings::shader_heap_is(heap);
+            let read: Option<(Option<u32>, bool)> = None;
+            larp_hle::settings::shader_heap_is(read.map(|(mb, _)| mb));
             // The start options chosen in the settings menu, where the
             // environment and the command line leave them.
             let (stream_budget, card_budget) = run::menu_choices(&exe, stream_budget, card_budget);
@@ -283,9 +306,11 @@ fn main() -> Result<()> {
                 // Before anything that can pull a mod in (see `host_name::apply`).
                 // Applied here, after the NVIDIA queries, as before: upstream's
                 // earlier place for it (bf53ca5) is not ported (Round 5 R5-3,
-                // 2026-12-07); upstream's heap check (`heap`) is.
+                // 2026-12-07; still not on 2026-12-09, when larp's main moved
+                // it before the queries again). Upstream's heap check, now
+                // only for the profile this larp.exe reads (#4313), is.
                 let host = host_name::apply();
-                advisor::check(heap);
+                advisor::check(read.and_then(|(mb, same_profile)| same_profile.then_some(mb)));
                 mods::load_all(host);
             }
             run::run(
@@ -299,17 +324,26 @@ fn main() -> Result<()> {
                 &title_args,
             )
         }
+        Command::Recommend { exe, apply } => {
+            #[cfg(windows)]
+            // The effective profile of this larp.exe by its full path, as at start (#4313).
+            let heap = nvprofile::startup_heap(nvprofile::own_path()).map(|(mb, _)| mb);
+            #[cfg(not(windows))]
+            let heap = None;
+            recommend::run(exe.as_deref(), apply, heap)
+        }
         Command::Config => show_config(),
         Command::ZipLogs => ziplogs::run(),
+        Command::StartupReport { log } => startup_report::run(log),
         #[cfg(windows)]
         Command::NvProfile { mb, remove, exes } => {
-            let names = nvprofile::exe_names(Some(&nvprofile::own_name()), &exes);
             if remove {
                 nvprofile::remove()
             } else if let Some(mb) = mb {
+                let names = nvprofile::exe_names(Some(&nvprofile::own_name()), &exes);
                 nvprofile::install(mb, &names)
             } else {
-                nvprofile::status(&names)
+                nvprofile::status(&exes)
             }
         }
     }
@@ -317,7 +351,7 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{describe_game_dir, parse_budget_mb, Cli};
+    use super::{describe_game_dir, parse_budget_mb, title_profile_paths, Cli};
     use clap::Parser;
 
     #[test]
@@ -372,6 +406,74 @@ mod tests {
         assert_eq!(describe_game_dir(Some(dir)), dir.display().to_string());
         assert!(describe_game_dir(Some(&dir.join("Cargo.toml"))).contains("expected a directory"));
     }
+
+    #[test]
+    fn config_resolves_title_specific_save_and_storage_paths() {
+        let data_dir = std::path::PathBuf::from("data");
+        let manifest = "<Game><TitleId>7952987A</TitleId></Game>";
+        let (title_id, profile, saves, storage) =
+            title_profile_paths(&data_dir, manifest).expect("manifest has a title id");
+        assert_eq!(title_id, 0x7952_987A);
+        assert_eq!(profile, data_dir.join("7952987A"));
+        assert_eq!(saves, profile.join("saves"));
+        assert_eq!(storage, profile.join("storage"));
+    }
+
+    #[test]
+    fn config_does_not_guess_save_paths_without_a_title_id() {
+        assert!(title_profile_paths(std::path::Path::new("data"), "<Game/>").is_none());
+    }
+}
+
+/// `larp run`'s options in words, for the log's `launch` line: the ones
+/// given, without the title's path or its arguments' text.
+fn run_options(
+    unimplemented: Unimplemented,
+    strict: bool,
+    execute: bool,
+    console: Option<Console>,
+    stream_budget: Option<u64>,
+    card_budget: Option<u64>,
+    title_args: usize,
+) -> String {
+    let mut options = Vec::new();
+    match console {
+        Some(Console::SeriesX) => options.push("--console series-x".to_owned()),
+        Some(Console::SeriesS) => options.push("--console series-s".to_owned()),
+        None => options.push("no --console (the settings menu's choice, else Series X)".to_owned()),
+    }
+    if execute {
+        options.push("--execute".to_owned());
+    }
+    if strict {
+        options.push("--strict".to_owned());
+    }
+    if matches!(unimplemented, Unimplemented::Zero) {
+        options.push("--unimplemented zero".to_owned());
+    }
+    if let Some(mb) = stream_budget {
+        options.push(format!("--stream-budget {mb}"));
+    }
+    if let Some(mb) = card_budget {
+        options.push(format!("--card-budget {mb}"));
+    }
+    if title_args > 0 {
+        options.push(format!("{title_args} arguments for the title"));
+    }
+    options.join(" ")
+}
+
+#[cfg(test)]
+#[test]
+fn run_options_are_said_without_the_titles_path() {
+    assert_eq!(
+        run_options(Unimplemented::Trap, false, true, Some(Console::SeriesS), None, Some(6144), 0),
+        "--console series-s --execute --card-budget 6144"
+    );
+    assert_eq!(
+        run_options(Unimplemented::Zero, true, false, None, Some(2500), None, 2),
+        "no --console (the settings menu's choice, else Series X) --strict --unimplemented zero --stream-budget 2500 2 arguments for the title"
+    );
 }
 
 fn describe_game_dir(path: Option<&std::path::Path>) -> String {
@@ -383,6 +485,22 @@ fn describe_game_dir(path: Option<&std::path::Path>) -> String {
     }
 }
 
+fn title_profile_paths(
+    data_dir: &Path,
+    manifest: &str,
+) -> Option<(u32, PathBuf, PathBuf, PathBuf)> {
+    let title_id = larp_hle::runtime::Title::from_manifest(manifest).id;
+    (title_id != 0).then(|| {
+        let profile = data_dir.join(format!("{title_id:08X}"));
+        (
+            title_id,
+            profile.clone(),
+            profile.join("saves"),
+            profile.join("storage"),
+        )
+    })
+}
+
 fn show_config() -> Result<()> {
     let cfg = larp_core::Config::load()?;
     let game = describe_game_dir(cfg.game_dir.as_deref());
@@ -392,6 +510,21 @@ fn show_config() -> Result<()> {
     println!("game_dir    : {game}");
     println!("cache_dir   : {}", cfg.cache_dir.display());
     println!("data_dir    : {}", cfg.data_dir.display());
+    let title_paths = cfg
+        .game_dir
+        .as_deref()
+        .and_then(|dir| std::fs::read_to_string(dir.join("MicrosoftGame.config")).ok())
+        .and_then(|manifest| title_profile_paths(&cfg.data_dir, &manifest));
+    if let Some((title_id, profile, saves, storage)) = title_paths {
+        println!("title_id    : {title_id:08X}");
+        println!("profile_dir : {}", profile.display());
+        println!("saves_dir   : {}", saves.display());
+        println!("storage_dir : {}", storage.display());
+    } else {
+        println!(
+            "save_paths  : (unresolved; LARP_GAME_DIR must contain MicrosoftGame.config with Game/TitleId)"
+        );
+    }
     for p in cfg.game_dir.iter().chain([&cfg.cache_dir, &cfg.data_dir]) {
         if let Err(e) = larp_core::ensure_outside_repo(p) {
             println!("POLICY VIOLATION: {e}");

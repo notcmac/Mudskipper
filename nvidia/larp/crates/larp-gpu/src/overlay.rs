@@ -1054,9 +1054,16 @@ mod copy {
         height: u32,
     ) -> Option<Vec<ID3D12Resource>> {
         let texel = texel(format)?;
+        // While the settings menu shows in the middle, the corner's (F3's
+        // performance panel) and the top right's (F5's specs, F2's mark) wait,
+        // shown again as it closes (2026-12-09, the user: "when you have the
+        // f3 or f5 menu open and u press f1 they close until u exit the f1
+        // menu"; the F1 menu's page list and card are under them).
+        let menu = SLOTS[Place::Middle as usize].shown.load(std::sync::atomic::Ordering::Acquire);
         let buffers: Vec<ID3D12Resource> = PLACES
             .iter()
             .filter(|&&place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire))
+            .filter(|&&place| !(menu && matches!(place, Place::Corner | Place::Right)))
             .filter_map(|&place| record_one(host, list, back, format, texel, width, height, place))
             .collect();
         (!buffers.is_empty()).then_some(buffers)

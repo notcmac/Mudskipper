@@ -30,12 +30,47 @@ pub const FIRST_PERSON: u32 = 0x200;
 pub const RESET: u32 = 0x400;
 /// Every option of the tab back to its default, asked first (Y on a pad, F).
 pub const RESET_ALL: u32 = 0x800;
+/// Opens or closes the mod menu's side panel (F11, or RB and the d-pad's
+/// left, as chosen in F1 > Controls; 2026-12-09).
+pub const MOD_MENU: u32 = 0x1000;
 
 /// Whether the last press came from a pad (the new look shows its buttons).
 pub fn from_pad(pad: bool) {
     if let Some(s) = state().as_mut() {
         s.menu.look.pad = pad;
     }
+}
+
+/// Clicks on the open menu since the last poll: where, and the window's
+/// client size (2026-12-09). Kept here by the window's thread, which takes
+/// no lock of the menu's state; taken at the next poll ([`input_with_state`]).
+static CLICKS: std::sync::Mutex<Vec<(f32, f32, f32, f32)>> = std::sync::Mutex::new(Vec::new());
+/// The wheel's turn over the open menu since the last poll, in Windows' units (120 a notch).
+static WHEEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// A left click at `(x, y)` of the window's client area `w` x `h` while the
+/// menu is open (`mouse`'s window hook; 2026-12-09).
+pub(crate) fn menu_click(x: f32, y: f32, w: f32, h: f32) {
+    let mut clicks = CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+    if clicks.len() < 8 {
+        clicks.push((x, y, w, h));
+    }
+}
+
+/// The wheel turned by `delta` (120 a notch, up positive) over the open menu.
+pub(crate) fn menu_wheel(delta: i32) {
+    WHEEL.fetch_add(delta, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Takes the clicks and the wheel's whole notches since the last poll.
+fn take_mouse() -> (Vec<(f32, f32, f32, f32)>, i32) {
+    let clicks = std::mem::take(&mut *CLICKS.lock().unwrap_or_else(|e| e.into_inner()));
+    let turned = WHEEL.load(std::sync::atomic::Ordering::Relaxed);
+    let notches = turned / 120;
+    if notches != 0 {
+        WHEEL.fetch_sub(notches * 120, std::sync::atomic::Ordering::Relaxed);
+    }
+    (clicks, notches)
 }
 
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
@@ -178,6 +213,13 @@ pub(super) struct Menu {
     values: Option<std::collections::BTreeMap<String, String>>,
     /// Where the cursor is in the new look.
     pub(super) look: super::look::Place,
+    /// The mod menu's side panel: whether it is what is open, and where in it (2026-12-09).
+    pub(super) panel: super::modmenu::Panel,
+    /// The recommended settings for this PC, asked about (`super::recommend`):
+    /// while it is there the menu shows it and it takes every press.
+    pub(super) review: Option<super::recommend::Review>,
+    /// The first start's question waits for the title's first poll of its input.
+    pub(super) prompt_due: bool,
 }
 
 /// The menu's own file as it stands: read once, then as changed.
@@ -269,7 +311,7 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
     // The first page ends with the menu's style (the way to the new look) and
     // the export and import of the settings.
     if page == TAB_PICTURE {
-        list.extend([STYLE_ROW, EXPORT_ROW, IMPORT_ROW]);
+        list.extend([STYLE_ROW, EXPORT_ROW, IMPORT_ROW, RECOMMEND_ROW]);
     }
     list
 }
@@ -279,10 +321,12 @@ const STYLE_ROW: usize = usize::MAX;
 /// The settings export and import, rows of the classic panel after the style.
 const EXPORT_ROW: usize = usize::MAX - 1;
 const IMPORT_ROW: usize = usize::MAX - 2;
+/// The recommended settings for this PC, reviewed before anything changes.
+const RECOMMEND_ROW: usize = usize::MAX - 3;
 
 /// Whether a row of a page is one of these and no option.
 fn special(o: usize) -> bool {
-    o >= IMPORT_ROW
+    o >= RECOMMEND_ROW
 }
 
 /// Where `pick` stands in an option's picks: the default first.
@@ -481,8 +525,41 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
     }
 
+    // The first start's question (`super::recommend::offer`): shown once the
+    // title polls its input, what is held now not taken as a press.
+    if s.menu.prompt_due && !s.menu.open {
+        s.menu.prompt_due = false;
+        if super::recommend::open(s, true) {
+            s.menu.open = true;
+            super::set_menu_open(true);
+            s.menu.swallow = None;
+            s.menu.held = held;
+            // (The look starts afresh at each opening: 2026-12-09.)
+            super::look::opened(s);
+            show(s);
+            return true;
+        }
+    }
+
+    // The mod menu's key and kept positions, read from the menu's file once.
+    super::modmenu::load(s);
     let pressed = held & !s.menu.held;
     s.menu.held = held;
+    // The mod menu's side panel: opened while nothing is open, closed by
+    // its key again; while F1's settings show, the key does nothing and
+    // the d-pad's press goes to them (2026-12-09).
+    if pressed & MOD_MENU != 0 && (s.menu.panel.open || !s.menu.open) {
+        if s.menu.open {
+            close(s);
+        } else {
+            s.menu.open = true;
+            super::set_menu_open(true);
+            s.menu.swallow = None;
+            super::modmenu::opened(s);
+            show(s);
+        }
+        return true;
+    }
     if pressed & FIRST_PERSON != 0
         && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FirstPerson)
     {
@@ -493,15 +570,43 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
     }
     if pressed & TOGGLE != 0 {
-        if s.menu.open {
-            close(s);
+        if s.menu.open && s.menu.panel.open {
+            // F1 over the mod menu: its panel gives way to the settings (2026-12-09).
+            super::modmenu::closing(s);
+            super::look::opened(s);
+            show(s);
+        } else if s.menu.open {
+            // With changes that wait for a restart the menu asks first,
+            // restart now or later; F1 again is "later" (2026-12-09, the user:
+            // "before you close the f1 menu it lets you know these settings
+            // will require a restart ... restart now or later").
+            if super::look::may_close(s) {
+                close(s);
+            } else {
+                show(s);
+            }
         } else {
             s.menu.open = true;
             super::set_menu_open(true);
             s.menu.swallow = None;
+            // The page list has the keys and every group is closed at each
+            // opening; what waits for a restart now is noted (2026-12-09).
+            super::look::opened(s);
             show(s);
         }
         return true;
+    }
+    // Clicks and the wheel on the open menu (2026-12-09), taken as the keys
+    // would act; none go to the title.
+    let (clicks, notches) = take_mouse();
+    if s.menu.open && s.menu.review.is_none() && !s.menu.panel.open && !classic(s) && (!clicks.is_empty() || notches != 0) {
+        for (x, y, w, h) in clicks {
+            super::look::click(s, x, y, w, h);
+        }
+        super::look::wheel(s, notches);
+        if s.menu.open {
+            show(s);
+        }
     }
     if !s.menu.open {
         let snapshot = s.menu.swallow.as_ref().map(|sw| (sw.actions, sw.pad_buttons));
@@ -534,7 +639,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             show(s);
         }
-    } else if super::perftab::due() && super::look::on_performance(s) {
+    } else if !s.menu.panel.open && super::perftab::due() && super::look::on_performance(s) {
         // The Performance tab's figures, drawn again once a second while it shows.
         show(s);
     }
@@ -542,7 +647,10 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
 }
 
 pub(super) fn close(s: &mut State) {
+    // The mod menu's kept positions written as its panel closes (2026-12-09).
+    super::modmenu::closing(s);
     s.menu.open = false;
+    s.menu.review = None;
     s.menu.look.choosing = None;
     super::set_menu_open(false);
     s.menu.edit = None;
@@ -573,6 +681,15 @@ fn keep_cursor_in_view(s: &mut State) {
 }
 
 fn act_on(s: &mut State, act: u32) {
+    // The mod menu's panel takes the presses while it is open (2026-12-09).
+    if s.menu.panel.open {
+        super::modmenu::act_on(s, act);
+        return;
+    }
+    if s.menu.review.is_some() {
+        super::recommend::act_on(s, act);
+        return;
+    }
     if !classic(s) {
         super::look::act_on(s, act);
         return;
@@ -596,6 +713,10 @@ fn act_on(s: &mut State, act: u32) {
     }
     if o == IMPORT_ROW && act & CONFIRM != 0 {
         s.menu.note = Some(share::start_import(s));
+        return;
+    }
+    if o == RECOMMEND_ROW && act & CONFIRM != 0 {
+        super::recommend::open(s, false);
         return;
     }
     if let Some(e) = s.menu.edit.filter(|_| !special(o)) {
@@ -945,7 +1066,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
 }
 
 /// Words / characters of `text` in lines of at most `width` display columns.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
     let mut col = 0usize;
     let mut is_first_word = true;
@@ -1261,6 +1382,16 @@ fn show_controls(s: &State) {
 /// The menu as it stands, shown from the next present: the new look, or
 /// the classic panel if it is chosen or the new look cannot be painted.
 fn show(s: &State) {
+    // The mod menu's panel (2026-12-09); if GDI cannot paint it, nothing is
+    // shown (the menu's input still closes it).
+    if s.menu.panel.open {
+        super::modmenu::show(s);
+        return;
+    }
+    if s.menu.review.is_some() {
+        super::recommend::show(s);
+        return;
+    }
     if !classic(s) && super::look::show(s) {
         return;
     }
@@ -1313,6 +1444,7 @@ fn show_classic(s: &State) {
             let (label, value, when) = match o {
                 STYLE_ROW => ("look.menu_style.label", "look.menu_style.classic", "menu.when.now"),
                 EXPORT_ROW => ("look.share.export.label", "look.share.export.value", "menu.when.now"),
+                RECOMMEND_ROW => ("recommend.row.label", "recommend.row.value", "menu.when.now"),
                 _ => ("look.share.import.label", "look.share.import.value", "menu.when.now"),
             };
             rows.push(row(
@@ -1372,6 +1504,7 @@ fn show_classic(s: &State) {
         (Some(o), _) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
         (None, Some(STYLE_ROW)) => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
         (None, Some(EXPORT_ROW)) => wrap(&larp_core::i18n::format("look.share.export.about", &[&share::FILE_NAME]), (COLUMNS - 2) as usize),
+        (None, Some(RECOMMEND_ROW)) => wrap(larp_core::i18n::text("recommend.row.about"), (COLUMNS - 2) as usize),
         (None, Some(_)) => wrap(larp_core::i18n::text("look.share.import.about"), (COLUMNS - 2) as usize),
         (None, None) => Vec::new(),
     };

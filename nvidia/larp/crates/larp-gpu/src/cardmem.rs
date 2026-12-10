@@ -191,6 +191,12 @@ pub(crate) fn figures() -> Option<Figures> {
     look().0
 }
 
+/// Last available sample for logging. Calling look here could refresh the
+/// budget and reset the allocation counters just to produce a report.
+pub(crate) fn last_figures() -> Option<Figures> {
+    LOOK.try_lock().ok()?.figures
+}
+
 /// The texture detail the player asked for (`larp_game` `settings.rs`
 /// `Target::TextureDetail`): how many levels below the title's choice every
 /// streamed texture is asked for, 0 to 2. The title's own band choice is
@@ -268,19 +274,23 @@ pub(crate) fn may_place(bytes: u64) -> bool {
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
-/// title's resources share pages (`crate::poolheap`): on every card (the
-/// project's rule: a saving goes to every card it fits). It was on only
-/// under a budget of 10 GB (as a Series S, with a host copy each, the layer
-/// held 9.4 to 9.7 GB on the card); on a card with room the memory it frees
-/// is left to textures, so fewer are moved off the card. `LARP_ALIAS_SHARE=0`
-/// turns it off for the run, `=10` as before (cards under 10 GB only).
+/// title's resources share pages (`crate::poolheap`): under a budget of
+/// 10 GB, as in larp (as a Series S, with a host copy each, the layer held
+/// 9.4 to 9.7 GB on the card). `LARP_ALIAS_SHARE=1` shares on every card,
+/// `=0` on none, `=10` (or unset) by the budget.
+///
+/// By the budget again since 2026-12-09 (it was on every card from
+/// 2026-12-07, "a saving goes to every card it fits"): shared, the pool
+/// gives the coloured outlines along the waterline (green, red and magenta
+/// on edges and corners of objects in front of water, worse up close and at
+/// native than at DLSS Balanced) that larp's players report on the cards it
+/// shares on, and that went away for them with sharing off (larp issue
+/// 1816). The user saw them on a 16 GB card here and asked for the fix. A
+/// card with 10 GB or more has the room: about 0.7 to 1.3 GB more on it,
+/// as in stock larp.
 pub(crate) fn share_pool() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
-        std::sync::LazyLock::new(|| match std::env::var("LARP_ALIAS_SHARE").as_deref() {
-            Ok("0") => Some(false),
-            Ok("10") => None,
-            _ => Some(true),
-        });
+        std::sync::LazyLock::new(|| share_asked(std::env::var("LARP_ALIAS_SHARE").ok().as_deref()));
     // By the first figures there are, and then for the run: the budget
     // moves while the title runs, and a pool laid out is not taken apart.
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -290,8 +300,19 @@ pub(crate) fn share_pool() -> bool {
     })
 }
 
-/// The budget under which the alias pool's host copies shared memory with
-/// `LARP_ALIAS_SHARE=10` ([`share_pool`]).
+/// What `LARP_ALIAS_SHARE` asks ([`share_pool`]): `Some(true)` every card
+/// (`1`), `Some(false)` none (`0`), `None` by the budget (unset, `10`, or
+/// anything else). 2026-12-09.
+fn share_asked(value: Option<&str>) -> Option<bool> {
+    match value.map(str::trim) {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    }
+}
+
+/// The budget under which the alias pool's host copies share memory
+/// ([`share_pool`]; the default again since 2026-12-09).
 const SHARE_UNDER: u64 = 10 << 30;
 
 /// The bytes [`may_place`] allowed since the last look at the system.
@@ -370,4 +391,20 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         c[PLACED_SMALL],
         mb(c[PLACED_SMALL_SAVED]),
     )
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::share_asked;
+
+    /// Unset shares by the card's budget, as larp (2026-12-09: on every card
+    /// it gave coloured waterline outlines on a 16 GB card).
+    #[test]
+    fn the_pool_is_shared_by_the_budget_unless_asked() {
+        assert_eq!(share_asked(None), None);
+        assert_eq!(share_asked(Some("10")), None);
+        assert_eq!(share_asked(Some("1")), Some(true));
+        assert_eq!(share_asked(Some(" 0 ")), Some(false));
+        assert_eq!(share_asked(Some("yes")), None);
+    }
 }
