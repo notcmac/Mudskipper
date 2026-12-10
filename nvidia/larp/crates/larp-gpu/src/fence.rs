@@ -3,7 +3,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::c_void;
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::object::{self, FENCE, HRESULT, Iid, Object, S_OK, Table, This, guid};
@@ -67,6 +67,65 @@ pub(crate) extern "system" fn create(
 fn set_event(event: usize) {
     // SAFETY: the title passed an event handle.
     unsafe { windows_sys::Win32::System::Threading::SetEvent(event as *mut c_void) };
+}
+
+type WakeAddress = unsafe extern "system" fn(*const c_void);
+type WaitAddress = unsafe extern "system" fn(*const c_void, *const c_void, usize, u32) -> i32;
+
+struct AddressWait {
+    wake: Option<WakeAddress>,
+    wait: Option<WaitAddress>,
+}
+
+fn address_wait() -> &'static AddressWait {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+
+    static API: OnceLock<AddressWait> = OnceLock::new();
+    API.get_or_init(|| {
+        let name = windows::core::w!("api-ms-win-core-synch-l1-2-0.dll");
+        // SAFETY: NUL-terminated library and procedure names. A loaded
+        // API set remains available for the life of the process.
+        unsafe {
+            let mut module = GetModuleHandleW(name.as_ptr());
+            if module.is_null() {
+                module = LoadLibraryW(name.as_ptr());
+            }
+            if module.is_null() {
+                return AddressWait { wake: None, wait: None };
+            }
+            type Procedure = unsafe extern "system" fn() -> isize;
+            AddressWait {
+                wake: GetProcAddress(module, c"WakeByAddressAll".as_ptr().cast())
+                    .map(|proc| std::mem::transmute::<Procedure, WakeAddress>(proc)),
+                wait: GetProcAddress(module, c"WaitOnAddress".as_ptr().cast())
+                    .map(|proc| std::mem::transmute::<Procedure, WaitAddress>(proc)),
+            }
+        }
+    })
+}
+
+pub(crate) fn wake_address(addr: *const c_void) {
+    if let Some(wake) = address_wait().wake {
+        // SAFETY: the live address is a key for waking blocked threads.
+        unsafe { wake(addr) };
+    }
+}
+
+/// Wait for a value change, or the timeout if address waits are unavailable.
+///
+/// # Safety
+///
+/// `addr` and `cmp` must be valid, readable, and properly aligned for `size`
+/// bytes for the full duration of the call, and `size` must be one of the
+/// widths accepted by `WaitOnAddress` (1, 2, 4, or 8 bytes).
+pub unsafe fn wait_on_address(addr: *const c_void, cmp: *const c_void, size: usize, timeout_ms: u32) -> bool {
+    if let Some(wait) = address_wait().wait {
+        // SAFETY: the caller passes live equally sized values.
+        unsafe { wait(addr, cmp, size, timeout_ms) != 0 }
+    } else {
+        std::thread::sleep(std::time::Duration::from_millis(u64::from(timeout_ms)));
+        false
+    }
 }
 
 extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
@@ -163,13 +222,21 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
     S_OK
 }
 /// Moves the fence to `value` and sets the events that waited for it.
+/// The value never regresses: two title queues may signal out of order
+/// (6 from one, then 5 from another), so the stored value only ever
+/// advances to the greater of the two and waiters fire against that
+/// effective value, not the caller's. `fetch_max` takes `AcqRel`: it
+/// keeps the release publish the old store had for the `Acquire` loads in
+/// `completed`/`value`/`set_event_on_completion` while also acquiring.
 pub(crate) fn set(this: This, value: u64) {
     let fence = fence(this);
     let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
-    fence.value.store(value, Ordering::Release);
-    crate::framewaits::reached(this as usize, value);
+    let previous = fence.value.fetch_max(value, Ordering::AcqRel);
+    let effective = previous.max(value);
+    wake_address((&raw const fence.value).cast());
+    crate::framewaits::reached(this as usize, effective);
     waiters.retain(|&(wanted, event)| {
-        let reached = wanted <= value;
+        let reached = wanted <= effective;
         if reached {
             set_event(event);
             #[cfg(feature = "diagnostics")]
@@ -419,6 +486,37 @@ mod tests {
         unsafe {
             CloseHandle(ev_already);
             CloseHandle(ev_later);
+        }
+    }
+
+    #[test]
+    fn set_never_regresses_and_fires_waiter_exactly_once() {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+        let f = TestFence::new(0);
+        // Auto-reset, so each firing can be consumed by one wait.
+        // SAFETY: creating an unnamed auto-reset Win32 event.
+        let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        assert!(!ev.is_null());
+
+        assert_eq!(set_event_on_completion(f.ptr(), 6, ev), S_OK);
+        assert_eq!(unsafe { WaitForSingleObject(ev, 0) }, WAIT_TIMEOUT);
+
+        set(f.ptr(), 6);
+        assert_eq!(unsafe { WaitForSingleObject(ev, 1000) }, WAIT_OBJECT_0);
+        assert_eq!(completed(f.ptr()), 6);
+        assert_eq!(value(f.ptr()), 6);
+
+        // A later, smaller signal (another title queue signalling behind
+        // the first) must not move the fence back or fire the waiter again.
+        set(f.ptr(), 5);
+        assert_eq!(completed(f.ptr()), 6);
+        assert_eq!(value(f.ptr()), 6);
+        assert_eq!(unsafe { WaitForSingleObject(ev, 0) }, WAIT_TIMEOUT);
+
+        unsafe {
+            CloseHandle(ev);
         }
     }
 }

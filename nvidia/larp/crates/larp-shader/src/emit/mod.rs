@@ -123,11 +123,11 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use sampler::StaticSampler;
-pub use lower::{host_uses_wave32, set_host_max_wave};
+pub use lower::{host_float_bits, host_nvidia, host_uses_wave32, set_host_max_wave, set_host_nvidia};
 pub use rect::rect_list_gs;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
-    SLOT_STRIDES_COUNT, SLOT_TABLES, USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_QUAD_MASK,
+    SLOT_STRIDES_COUNT, SLOT_TABLES, USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_QUAD_MASK, USER_ZERO,
     USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, heap_view_slot, set_view_heap_limit, set_view_title_limit, view_heap_limit, view_title_limit,
 };
 pub use shader::{LOOP_REPORT_ENTRIES, loop_report_read, loop_report_slot};
@@ -647,12 +647,16 @@ fn emit_forms(
                 return again.map(|(shader, _)| shader);
             }
         }
-        let forms = [form(ir::without_early_outs(p)), form(ir::without_skips(p, false))];
-        // (Tidied for the code checker, 2026-12-07: same behaviour.)
-        for (p, st, io, res) in forms.iter().flatten() {
-            let again = emit_program(c, native, p, st, io, res);
-            if done(&again) {
-                return again.map(|(shader, _)| shader);
+        // (each made where it is first tried: a program the first form takes never makes the
+        // second; `form` reads nothing the lowering of the first changes)
+        let mut forms = [None, None];
+        for (n, f) in forms.iter_mut().enumerate() {
+            *f = form(if n == 0 { ir::without_early_outs(p) } else { ir::without_skips(p, false) });
+            if let Some((p, st, io, res)) = f {
+                let again = emit_program(c, native, p, st, io, res);
+                if done(&again) {
+                    return again.map(|(shader, _)| shader);
+                }
             }
         }
         // The form with every skip left out that the code after it cannot see
@@ -881,13 +885,19 @@ fn widen_with(
     };
     // (a first round with no branch wide is `structure(p)`: the caller's, when it has it)
     let mut first = first.filter(|_| !per_lane_resources && wide.is_empty());
+    // `io::raise` of `p` (no branch made wide changes it), raised where the first round
+    // without the caller's asks for it and kept for every round after.
+    let mut raised: Option<io::Io> = None;
     loop {
-        let (made_st, made_io, tracked);
+        let (made_st, tracked);
         let (st, io, res) = match first.take() {
             Some(f) => f,
             None => {
                 made_st = structure::structure_wide(p, &wide)?;
-                made_io = io::raise(p, native)?;
+                if raised.is_none() {
+                    raised = Some(io::raise(p, native)?);
+                }
+                let made_io = raised.as_ref().expect("raised above");
                 let res = match &per_lane {
                     Some(res) => res,
                     None => {
@@ -895,7 +905,7 @@ fn widen_with(
                         &tracked
                     }
                 };
-                (&made_st, &made_io, res)
+                (&made_st, made_io, res)
             }
         };
         lower::take_needs();

@@ -366,8 +366,16 @@ mod tests {
     fn nothing_changes_before_an_nvidia_device() {
         // No device made on an NVIDIA card in a test: the guard leaves the
         // thread as it was.
-        assert!(!on());
-        assert!(!skip_blob());
-        assert!(name_part().is_none());
+        // (Read first, then the guard: larp's host format check, #4179,
+        // merged 2026-12-09, makes the real device where the PC has a card,
+        // and on an NVIDIA one the guard is then on, as it should be. The
+        // guard only ever goes on, so off after the reads means off during
+        // them. Upstream's CI has no card, where this never came up.)
+        let (skip, name) = (skip_blob(), name_part());
+        if on() {
+            return;
+        }
+        assert!(!skip);
+        assert!(name.is_none());
     }
 }

@@ -1756,8 +1756,11 @@ impl Store {
 /// before. Ported 2026-12-07 from larp upstream #1256 (by way of
 /// dingus-schmingus 17c6f84, GPL-3.0-or-later), where the ceiling is the
 /// default: on 8 to 12 GB cards the store grew to the budget's edge, since
-/// the heaps' free space counts holes no texture fits. Off here until the
-/// A/B (rule 1); Mudskipper keeps no mip levels, so it has no twin.
+/// the heaps' free space counts holes no texture fits. On by default since
+/// 2026-12-09, as in larp: a friend's 8 GB card held 1.1 to 1.5 GB of kept
+/// levels with its memory full (larp's ceiling there: 300 MB), and the user
+/// asked for larp's own where nothing speaks against it. Mudskipper keeps no
+/// mip levels, so it has no twin.
 fn kept_limit(target: u64, cap: Option<u64>, ceiling: bool) -> Option<u64> {
     cap.or_else(|| ceiling.then(|| (target / 24).clamp(128 << 20, 512 << 20)))
 }
@@ -1773,17 +1776,37 @@ fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
     Some(mb.min(1 << 20) << 20)
 }
 
-/// `LARP_KEPT_MIPS_CEILING=1` ([`kept_limit`]).
+/// The ceiling ([`kept_limit`]): on unless `LARP_KEPT_MIPS_CEILING=0`
+/// (larp's default since #1256; on here since 2026-12-09, it was asked for
+/// by `=1` before).
 fn ceiling_asked() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_KEPT_MIPS_CEILING").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| ceiling_on(std::env::var_os("LARP_KEPT_MIPS_CEILING").as_deref()))
+}
+
+/// Whether a `LARP_KEPT_MIPS_CEILING` value leaves the ceiling on: all but
+/// `0` (2026-12-09).
+fn ceiling_on(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_none_or(|v| v.to_str().is_none_or(|s| s.trim() != "0"))
 }
 
 #[cfg(test)]
 mod kept_limit_tests {
-    use super::{kept_limit, parse_kept_cap};
+    use super::{ceiling_on, kept_limit, parse_kept_cap};
 
-    /// (2026-12-07.) None unless asked; the asked ceiling scales with the
+    /// The ceiling is on unless `LARP_KEPT_MIPS_CEILING=0` (larp's default,
+    /// here since 2026-12-09).
+    #[test]
+    fn the_ceiling_is_on_unless_turned_off() {
+        use std::ffi::OsStr;
+        assert!(ceiling_on(None));
+        assert!(ceiling_on(Some(OsStr::new("1"))));
+        assert!(ceiling_on(Some(OsStr::new(""))));
+        assert!(!ceiling_on(Some(OsStr::new("0"))));
+        assert!(!ceiling_on(Some(OsStr::new(" 0 "))));
+    }
+
+    /// (2026-12-07.) None when turned off; the ceiling scales with the
     /// target within 128 to 512 MiB; a number set wins.
     #[test]
     fn the_ceiling_is_asked_for_and_scales_with_the_target() {
