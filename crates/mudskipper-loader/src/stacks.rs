@@ -101,15 +101,8 @@ pub(crate) fn other_threads() -> Vec<u32> {
 /// only while its context is read and unwound into a buffer allocated
 /// beforehand (it may hold the heap lock).
 pub fn dump_stacks() {
-    eprint!("{}", stacks_text());
-}
-
-/// Every other thread's stack, as [`dump_stacks`] prints it.
-pub fn stacks_text() -> String {
-    use std::fmt::Write;
-    let mut out = String::new();
     let ids = other_threads();
-    let _ = writeln!(out, "Mudskipper: stacks of {} threads", ids.len());
+    eprintln!("Mudskipper: stacks of {} threads", ids.len());
     for id in ids {
         // SAFETY: opens a thread of our own process.
         let thread = unsafe {
@@ -123,19 +116,40 @@ pub fn stacks_text() -> String {
             continue;
         }
         let (frames, (priority, base, affinity)) = frames_of(thread);
-        let _ = writeln!(
-            out,
+        eprintln!(
             "  thread {id} \"{}\" start {} priority {priority} (base {base}) affinity {affinity:#x}",
             name_of(thread),
             locate(start_of(thread))
         );
         for (i, pc) in frames.into_iter().enumerate() {
-            let _ = writeln!(out, "    #{i:<2} {}", locate(pc as usize));
+            eprintln!("    #{i:<2} {}", locate(pc as usize));
         }
         // SAFETY: we opened it.
         unsafe { CloseHandle(thread) };
     }
-    out
+}
+
+/// The stack of thread `id` of this process (not the calling one), each
+/// frame as `module+rva`, and its current priority (0-31): for a watcher of
+/// one thread (`mudskipper_hle`'s audio timing samples the title's mixer when
+/// it stalls; 2026-12-11). Empty when the thread cannot be opened or read.
+pub fn stack_of(id: u32) -> (Vec<String>, i32) {
+    // SAFETY: opens a thread of our own process.
+    let thread = unsafe {
+        OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, 0, id)
+    };
+    // SAFETY: plain query of the calling thread's id.
+    if thread.is_null() || id == unsafe { GetCurrentThreadId() } {
+        if !thread.is_null() {
+            // SAFETY: we opened it.
+            unsafe { CloseHandle(thread) };
+        }
+        return (Vec::new(), 0);
+    }
+    let (frames, (priority, _, _)) = frames_of(thread);
+    // SAFETY: we opened it.
+    unsafe { CloseHandle(thread) };
+    (frames.into_iter().map(|pc| locate(pc as usize)).collect(), priority)
 }
 
 /// The thread's frames and its current and base scheduling priority (0-31).

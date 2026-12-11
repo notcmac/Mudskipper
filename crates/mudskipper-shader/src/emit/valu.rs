@@ -739,7 +739,10 @@ impl Lower<'_> {
                 } else {
                     (-2_147_483_648.0f32, 2_147_483_520.0f32, i32::MAX as u32)
                 };
-                let nan = self.is_nan_f32(a);
+                // (`MUD_CVT_MAX_NAN`: for u32 the clamp's FMax with 0 gives 0 for a NaN
+                // already, `super::cvt_max_nan_on`)
+                let nan_by_max = name == "v_cvt_u32_f32" && super::cvt_max_nan_on();
+                let nan = (!nan_by_max).then(|| self.is_nan_f32(a));
                 let low = self.s.m.f32(low.to_bits());
                 let high = self.s.m.f32(high.to_bits());
                 let t = self.binary(35, a, low);
@@ -747,7 +750,10 @@ impl Lower<'_> {
                 let zero = self.s.m.f32(0);
                 let c = self.cur;
                 let over = self.s.m.cmp(c, pred::OGT, a, high);
-                a = self.s.m.select(c, nan, zero, t);
+                a = match nan {
+                    Some(nan) => self.s.m.select(c, nan, zero, t),
+                    None => t,
+                };
                 let op = if name == "v_cvt_u32_f32" {
                     Cast::FpToUi
                 } else {

@@ -84,6 +84,16 @@ static OUT: AtomicU64 = AtomicU64::new(0);
 static TAKEN: AtomicU64 = AtomicU64::new(0);
 static MISSED: AtomicU64 = AtomicU64::new(0);
 static KEPT: AtomicUsize = AtomicUsize::new(0);
+/// Bytes of the pictures kept in memory now ([`kept_bytes`]).
+static KEPT_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Bytes of the pictures kept in memory now, until F2 stops and they are
+/// saved: up to `MUD_REC_PICTURES_GB` (4) of the process's memory (Rust's big
+/// blocks), which the RAM line (`crate::ram`) tells apart, as a tool's and
+/// not the game's.
+pub(crate) fn kept_bytes() -> u64 {
+    KEPT_BYTES.load(Relaxed) as u64
+}
 /// Saving, how many saved of how many; when the last saving ended
 /// (`now_ms`) and whether all of it was saved.
 static SAVING: AtomicBool = AtomicBool::new(false);
@@ -677,11 +687,15 @@ fn keep(from: &mpsc::Receiver<Told>) {
                 kept.push_back(picture);
                 make_room(&mut kept, room, short());
                 KEPT.store(kept.len(), Relaxed);
+                KEPT_BYTES.store(kept.iter().map(|p| p.rgb.len()).sum(), Relaxed);
             }
             Told::Save(log) => {
                 lock(&FREE).clear();
                 look = Look::new(stops, each);
-                WHOLE.store(save_all(std::mem::take(&mut kept), &log), Relaxed);
+                let saving = std::mem::take(&mut kept);
+                // (Counted until saved: they are let go as each is written.)
+                WHOLE.store(save_all(saving, &log), Relaxed);
+                KEPT_BYTES.store(0, Relaxed);
                 DONE.store(crate::host::now_ms(), Relaxed);
                 SAVING.store(false, Relaxed);
             }

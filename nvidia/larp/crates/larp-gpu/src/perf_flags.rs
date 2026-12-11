@@ -84,6 +84,17 @@ pub(crate) fn reuse_marks() -> bool {
     env_bool(&ON, "LARP_REUSE_MARKS", "empty submission groups take the mark before them")
 }
 
+/// Whether a submission's lists are sent in more than one `ExecuteCommandLists` call where a
+/// title texture's barrier ends its execution scope (SyncBefore/SyncAfter NONE, Debug Layer ID
+/// 1417; `crate::host` `scopes`): `LARP_SUBMIT_SCOPES`, on unless `0`/`off`. From LarpCity
+/// (larpcity/larp, GPL-3.0-or-later) #3330 (3bd694ac, by Logan), which has no switch for it; the
+/// switch is ours, so `0` sends each fence group in one call as before (2026-12-11, round 5
+/// upstream sync).
+#[inline]
+pub(crate) fn submit_scopes() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_SUBMIT_SCOPES", "submissions cut at the title's scope ends")
+}
 #[cfg(test)]
 mod tests {
     use super::flag_on;

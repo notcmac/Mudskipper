@@ -6375,6 +6375,10 @@ mod tests {
     /// Skipped without a D3D12 device.
     #[test]
     fn an_uploaded_copy_is_placed_and_committed_only_past_the_largest_piece() {
+        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5997 (540346c1, vanya890): Kind::Card pool tests serialised across heaps and shadow (2026-12-11, round 5 upstream sync).
+        let _card_pool = crate::heaps::CARD_POOL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
         use windows::Win32::Graphics::Direct3D12::{D3D12CreateDevice, ID3D12Device};
         let mut device: Option<ID3D12Device> = None;

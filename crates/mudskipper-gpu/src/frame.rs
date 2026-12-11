@@ -243,6 +243,12 @@ pub(crate) extern "system" fn wait(
     let _called = crate::timeline::span("the title's frame wait");
     // (MUD_FRAME_WAITS, R2-B1, 2026-12-06.)
     crate::framewaits::slept(wait.min(limit).as_micros() as u64);
+    // A blocking wait after the title's input read: one `MUD_INPUT_LATE`
+    // may move before it (`crate::lowlag`; one load when off).
+    #[cfg(windows)]
+    if !origin {
+        crate::lowlag::title_waited(wait.min(limit).as_micros() as u64);
+    }
     let hr = if wait > limit {
         std::thread::sleep(limit);
         TIMEOUT
@@ -269,6 +275,20 @@ pub(crate) extern "system" fn wait(
         // load when off).
         #[cfg(windows)]
         crate::reflex::submit_begin();
+        // (The latency's times, MUD_LATENCY; one load when off.)
+        #[cfg(windows)]
+        crate::latency::submit_begin();
+        // (`MUD_HEAP_PREWARM`: the heap's buffer views made ready while the
+        // title loads; nothing once the world has begun.)
+        #[cfg(windows)]
+        crate::draw::heap_prewarm_tick(frame);
+        // (`MUD_SET_HOUR`: the time of day asked for once in the world.)
+        #[cfg(windows)]
+        crate::overlay::feed::set_hour_tick();
+        // (Diagnostics, `MUD_SLOT_STALE`: the title's records against the
+        // host slots, about once a second.)
+        #[cfg(all(windows, feature = "diagnostics"))]
+        crate::descriptor::host::slot_watch_tick();
         if !token.is_null() {
             // SAFETY: checked non-null; the title passes its token.
             unsafe { token.write(frame) };

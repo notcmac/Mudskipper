@@ -176,6 +176,12 @@ fn ram_idle_ms_scales_with_pressure() {
     assert_eq!(ram_idle_ms(Some(0)), 2_000);
     // Missing falls back to normal
     assert_eq!(ram_idle_ms(None), 10_000);
+    // `MUD_RAM_IDLE_S`'s cap.
+    assert_eq!(super::ram_idle_cap_of(None), None);
+    assert_eq!(super::ram_idle_cap_of(Some("0")), None);
+    assert_eq!(super::ram_idle_cap_of(Some("x")), None);
+    assert_eq!(super::ram_idle_cap_of(Some(" 30 ")), Some(30_000));
+    assert_eq!(super::ram_idle_cap_of(Some("1")), Some(2_000));
 }
 
 /// Borderless: 3840x2160 shown at its own size on a 5120x2160 screen,

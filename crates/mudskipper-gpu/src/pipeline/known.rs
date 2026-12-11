@@ -125,6 +125,28 @@ pub(super) fn note(key: &str, shaders: &[Arc<Shader>], graphics: Option<&Graphic
     book.new[1].extend((entry.len() as u32).to_le_bytes());
     book.new[1].extend(entry);
     book.added += 1;
+    #[cfg(feature = "diagnostics")]
+    NEW_THIS_RUN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(id);
+}
+
+/// The keys the book met for the first time in this run (diagnostics:
+/// [`known_before`]).
+#[cfg(feature = "diagnostics")]
+static NEW_THIS_RUN: Mutex<Option<HashSet<[u8; 16]>>> = Mutex::new(None);
+
+/// Whether the book knew the title pipeline `key` before this run; `None`
+/// without the book (`MUD_PIPELINE_BOOK`). Diagnostics (`super::fresh`,
+/// `MUD_FRESH_WHY`).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn known_before(key: &str) -> Option<bool> {
+    let recorder = book()?;
+    let mut id = [0u8; 16];
+    for (at, b) in id.iter_mut().enumerate() {
+        *b = key.get(2 * at..2 * at + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).unwrap_or(0);
+    }
+    let known = recorder.book.lock().unwrap_or_else(|e| e.into_inner()).keys.contains(&id);
+    let new = NEW_THIS_RUN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(&id));
+    Some(known && !new)
 }
 
 /// Appends pipelines noted since the last successful write, if the book is active.
@@ -600,7 +622,7 @@ pub fn make_paced(
             // `MUD_WARM_SKIP_RT` (2026-12-06, [`Pace::left_out`]): one only
             // ray tracing uses is not made while ray tracing is off.
             if let (Some(left), Some((shaders, _))) = (pace.left_out, parsed.as_ref())
-                && shaders.iter().any(|s| s.translated().is_some_and(|t| traces_rays(&t.host.dxil)))
+                && shaders.iter().any(|s| s.translated().is_some_and(|t| traces_rays(&t.dxil())))
             {
                 left(n);
                 if one {

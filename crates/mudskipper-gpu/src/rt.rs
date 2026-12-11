@@ -31,8 +31,12 @@ mod inputs;
 mod passes;
 pub(crate) mod work;
 pub mod builds;
+// Which families of the title's rays it traces (`MUD_RT_PARTS`).
+pub(crate) mod parts;
 // Binding the structures to the replacements and turning them on (phase 6).
 pub(crate) mod bind;
+// Their time on the CPU, by part (the "host built" line).
+mod spent;
 #[cfg(test)]
 mod testing;
 
@@ -68,6 +72,19 @@ pub(crate) fn probe(device: &ID3D12Device) {
 /// on an AMD card with DXR tier 1.1). One flag; false with the switch unset.
 pub(crate) fn host() -> bool {
     contract::on()
+}
+
+/// `MUD_RT_HEAP_1M=1` with host ray tracing on: the view heaps take the
+/// layout larp's replacement shaders are compiled for, as larp-amd and
+/// ReVictory give them on AMD (`descriptor::host::probe_view_limit`):
+/// 1,000,000 views, the null slot 999,999, the title's slots ending at
+/// 606,782 and no raw twins. Without it the heaps are 2^22 views with raw
+/// twins from 2^21, which the replacements clamp to slot 999,999 (null):
+/// every buffer they read through a table reads zeros. Read where the
+/// heaps' size is picked, once, after the device is made (the replacements
+/// are read then).
+pub(crate) fn portable_heap() -> bool {
+    host() && crate::switch::on("MUD_RT_HEAP_1M")
 }
 
 /// Whether the host card has DXR tier 1.1 or later.

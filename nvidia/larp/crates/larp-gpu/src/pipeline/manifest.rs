@@ -169,6 +169,24 @@ const RUNTIME_ONLY_VODKA_ROUND3: [&str; 13] = [
 /// apart from [`RUNTIME_ONLY`] so that list merges as it is. (Its other two names, `LARP_INPUT_SCRIPT`
 /// from larpcity/larp #5011 and `LARP_MOUSE_RAW_THREAD`, are in the lists above already.)
 const RUNTIME_ONLY_MINIXS_213: [&str; 2] = ["LARP_CORES", "LARP_CORES_BG"];
+/// Nor does this one, the bound on the blob writer's queue (`super::blobs`, from vodka 9ce1d88): it says
+/// how many bytes of finished blobs may wait for the disk, never what a pipeline is described as. Ours,
+/// 2026-12-11 (round 5, speed against LarpCity's main build): the Mudskipper launcher sets it to 0 for its
+/// preload passes only (`apps/mudskipper` `launcher/larp.rs`, v1.3.1), so the pass and the game each threw
+/// the other's manifest away ("made under another build, driver or another setting"): the user's runs with
+/// that launcher skipped no description (`manifest_skipped=0`, 92 to 115 s translating) where the runs
+/// before skipped some 81,900. Kept apart from [`RUNTIME_ONLY`] so that list merges as it is.
+const RUNTIME_ONLY_ROUND5: [&str; 1] = ["LARP_PIPELINE_BLOB_QUEUE_MB"];
+/// Nor do these, the vodka speed-gap round's (2026-12-11, round 5; skuza-oss/vodka, GPL-3.0-or-later): who
+/// translates the title's lists (`LARP_DEFER_LISTS`, now on by default on NVIDIA, and its thread count) and
+/// how many pipeline workers take work in play. Kept apart so the lists above merge as they are; trying
+/// `LARP_DEFER_LISTS=0` for a run keeps the manifest.
+const RUNTIME_ONLY_VODKA_ROUND5: [&str; 3] = ["LARP_DEFER_LISTS", "LARP_THIN_THREADS", "LARP_IN_WORLD_PIPELINE_WORKERS"];
+/// Nor do these, the round-5 picture ports from vodka (skuza-oss/vodka, GPL-3.0-or-later, 2026-12-11): the
+/// reactive mask DLSS is given (accc12a) and the filter that sharpens DLSS's picture (69079db). Both act on
+/// the layer's own passes after the title's, never on a pipeline of the title's; kept apart from
+/// [`RUNTIME_ONLY`] so that list merges as it is.
+const RUNTIME_ONLY_ROUND5_PICTURE: [&str; 2] = ["LARP_DLSS_REACTIVE", "LARP_SHARPENER"];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
 /// Nor do these folders and files, which say where larp keeps or finds
@@ -617,6 +635,10 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     // under another mode must not be reused.
     hash.update(&float_bits.to_le_bytes());
     hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
+    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5437 (2de369b2, Imontlaji): console pixel-shader waterfall loops kept on Windows AMD RDNA 1 (2026-12-11, round 5 upstream sync).
+    if larp_shader::emit::ps_keep_waterfall_enabled() {
+        hash.update(b"ps_keep_waterfall");
+    }
     hash.update(&larp_shader::emit::shader_opt().to_le_bytes());
     hash.update(&(larp_shader::SWITCHES.len() as u64).to_le_bytes());
     for name in larp_shader::SWITCHES {
@@ -700,6 +722,12 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_VODKA_ROUND3.contains(&key.as_str())
         // (Where threads run, MiniXS c057e8c, 2026-12-11.)
         && !RUNTIME_ONLY_MINIXS_213.contains(&key.as_str())
+        // (The blob writer's queue bound, which the launcher's preload passes set; round 5, 2026-12-11.)
+        && !RUNTIME_ONLY_ROUND5.contains(&key.as_str())
+        // (The vodka round-5 switches, 2026-12-11.)
+        && !RUNTIME_ONLY_VODKA_ROUND5.contains(&key.as_str())
+        // (The round-5 picture switches from vodka, 2026-12-11.)
+        && !RUNTIME_ONLY_ROUND5_PICTURE.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -870,6 +898,27 @@ mod tests {
         assert!(decode(&bytes, &changed.identity()).is_none());
     }
 
+    /// The Mudskipper launcher's preload pass and the game it starts after it share one manifest: the pass's
+    /// own switches (its preload mode, its threads and the blob queue's bound) are left out of the identity,
+    /// so neither throws the other's away. Round 5, 2026-12-11: `LARP_PIPELINE_BLOB_QUEUE_MB=0`, set for the
+    /// pass only, had done so on every start since v1.3.1.
+    #[test]
+    fn the_launchers_preload_pass_and_its_game_share_the_manifest() {
+        let with = |extra: &[(&str, &str)]| {
+            let mut p = parts();
+            let game = [("LARP_SHADER_REPLACE", "C:\\r"), ("LARP_LIGHT_AMBIENT_CHROMA_SCRUB", "1")];
+            p.env = blob_env(game.iter().chain(extra).map(|(k, v)| (OsString::from(k), OsString::from(v))));
+            p.identity()
+        };
+        let game = with(&[]);
+        let pass = with(&[("LARP_PRELOAD", "1"), ("LARP_PRELOAD_THREADS", "max"), ("LARP_PIPELINE_BLOB_QUEUE_MB", "0")]);
+        assert_eq!(pass, game, "the preload pass's switches changed the identity");
+        assert_eq!(with(&[("LARP_PIPELINE_BLOB_QUEUE_MB", "512")]), game);
+        // A longer name that starts with it still counts (made here, so the tree names no new switch).
+        let longer = [RUNTIME_ONLY_ROUND5[0], "X"].concat();
+        assert_ne!(with(&[(longer.as_str(), "0")]), game);
+    }
+
     /// The stall, stack-dump and watchdog switches only change what a run
     /// reports or whether the title's watchdog may end it, so turning one on
     /// for a diagnostic run keeps the normal run's manifest, and the other
@@ -931,8 +980,21 @@ mod tests {
             assert!(!RUNTIME_ONLY_VODKA_ROUND3.contains(&input), "{input} is listed as runtime-only");
             // (2026-12-11: nor among MiniXS c057e8c's.)
             assert!(!RUNTIME_ONLY_MINIXS_213.contains(&input), "{input} is listed as runtime-only");
+            // (Round 5, 2026-12-11: nor as the blob queue's bound.)
+            assert!(!RUNTIME_ONLY_ROUND5.contains(&input), "{input} is listed as runtime-only");
+            // (2026-12-11: nor among the vodka round-5 switches.)
+            assert!(!RUNTIME_ONLY_VODKA_ROUND5.contains(&input), "{input} is listed as runtime-only");
+            // (2026-12-11: nor among the round-5 picture switches.)
+            assert!(!RUNTIME_ONLY_ROUND5_PICTURE.contains(&input), "{input} is listed as runtime-only");
         }
-        for knob in RUNTIME_ONLY.into_iter().chain(RUNTIME_ONLY_VODKA_ROUND3).chain(RUNTIME_ONLY_MINIXS_213) {
+        for knob in RUNTIME_ONLY
+            .into_iter()
+            .chain(RUNTIME_ONLY_VODKA_ROUND3)
+            .chain(RUNTIME_ONLY_MINIXS_213)
+            .chain(RUNTIME_ONLY_ROUND5)
+            .chain(RUNTIME_ONLY_VODKA_ROUND5)
+            .chain(RUNTIME_ONLY_ROUND5_PICTURE)
+        {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
         for place in PLACES {

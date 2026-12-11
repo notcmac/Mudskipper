@@ -986,6 +986,12 @@ pub fn load(path: PathBuf) {
         }
     );
     for o in opts.iter().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
+        // From LarpCity (larpcity/larp, GPL-3.0-or-later) release/amd-v1.3.1
+        // #5951 (87f90178), 2026-12-11.
+        // What a message may tell a player to pick (`larp_gpu`'s frame
+        // generation size warning).
+        let offered: Vec<(u32, u32)> = o.def.choices.iter().map(|c| size_of(c.value)).collect();
+        larp_gpu::set_output_sizes(&offered);
         if let Some(value) = o.written() {
             let (width, height) = size_of(value);
             larp_gpu::set_present_size(width, height);

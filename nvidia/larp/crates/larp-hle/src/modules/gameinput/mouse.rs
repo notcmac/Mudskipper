@@ -100,8 +100,52 @@ pub(crate) fn raw_thread_wanted() -> bool {
     }
 }
 
-static RAW_DX: AtomicI32 = AtomicI32::new(0);
-static RAW_DY: AtomicI32 = AtomicI32::new(0);
+// From LarpCity (larpcity/larp, GPL-3.0-or-later) #6003 (dc23d758, the fix of #5954), 2026-12-11
+// (round 5 upstream sync): one packed word in place of `RAW_DX`/`RAW_DY`, so a poll never splits
+// one diagonal packet. This tree's own `add_raw_report` (the title's window and vodka's raw input
+// thread) adds through `add_raw_motion` below.
+/// Raw mouse motion pending one poll: dx in the low half, dy in the high
+/// half, one word so a packet's axes are added and taken together -- a
+/// poll between the two updates cannot split one diagonal packet across
+/// two samples (#5954). Same one-word pattern as `MOUSE_BUTTONS` below.
+static RAW_MOTION: AtomicU64 = AtomicU64::new(0);
+
+/// Packs one packet's axes: dx low, dy high (two's complement each).
+fn pack_motion(dx: i32, dy: i32) -> u64 {
+    (u64::from(dy as u32) << 32) | u64::from(dx as u32)
+}
+
+fn unpack_motion(v: u64) -> (i32, i32) {
+    (v as u32 as i32, (v >> 32) as u32 as i32)
+}
+
+/// Adds one raw packet's axes to the pending motion. The CAS loop
+/// recomputes both lanes per retry, so a carry out of the low half can
+/// never leak into dy, as a plain packed `fetch_add` could.
+fn add_raw_motion(dx: i32, dy: i32) {
+    loop {
+        let cur = RAW_MOTION.load(Ordering::Relaxed);
+        let (x, y) = unpack_motion(cur);
+        let next = pack_motion(x.wrapping_add(dx), y.wrapping_add(dy));
+        if RAW_MOTION
+            .compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            break;
+        }
+    }
+}
+
+/// Takes the pending motion, both axes in one swap.
+fn take_raw_motion() -> (i32, i32) {
+    unpack_motion(RAW_MOTION.swap(0, Ordering::Relaxed))
+}
+
+/// The pending motion, without taking it.
+#[cfg(test)]
+fn pending_motion() -> (i32, i32) {
+    unpack_motion(RAW_MOTION.load(Ordering::Relaxed))
+}
 static WHEEL_ACCUM: AtomicI32 = AtomicI32::new(0);
 /// The poll after a wheel notch's press shows none ([`wheel_press`]).
 static WHEEL_GAP: AtomicBool = AtomicBool::new(false);
@@ -2274,8 +2318,7 @@ fn reset_look_filter() {
 }
 
 pub(super) fn discard_motion() {
-    RAW_DX.store(0, Ordering::Relaxed);
-    RAW_DY.store(0, Ordering::Relaxed);
+    RAW_MOTION.store(0, Ordering::Relaxed);
     WHEEL_ACCUM.store(0, Ordering::Relaxed);
     WHEEL_GAP.store(false, Ordering::Relaxed);
     MOUSE_BUTTONS.fetch_and(HELD, Ordering::Relaxed);
@@ -3400,7 +3443,7 @@ pub fn handle_window_message(
             }
             keep_clipped(hwnd, false);
             if let Some((dx, dy)) = os_raw_mouse_delta(lparam) {
-                add_raw_motion(dx, dy);
+                add_raw_report(dx, dy);
             }
             false
         }
@@ -3410,9 +3453,10 @@ pub fn handle_window_message(
 
 /// One raw report's motion, from the title's window ([`handle_window_message`]) or the raw input
 /// thread ([`raw_thread_input`]). Taken out of the `WM_INPUT` arm 2026-12-11, unchanged, for the
-/// thread (vodka 79a6612).
+/// thread (vodka 79a6612). Named `add_raw_report` since 2026-12-11 (round 5 upstream sync), as
+/// LarpCity's #6003 names its packed accumulator `add_raw_motion`.
 #[cfg(windows)]
-fn add_raw_motion(dx: i32, dy: i32) {
+fn add_raw_report(dx: i32, dy: i32) {
     // Relative motion
     // 2026-12-11 (round 4 upstream sync, upstream #4276, 9ca2288e): a deliberate move
     // (4 counts or more) takes the map cursor back from a pad, here for both the title's
@@ -3420,8 +3464,8 @@ fn add_raw_motion(dx: i32, dy: i32) {
     if dx.unsigned_abs().saturating_add(dy.unsigned_abs()) >= 4 {
         note_kbm_activity();
     }
-    RAW_DX.fetch_add(dx, Ordering::Relaxed);
-    RAW_DY.fetch_add(dy, Ordering::Relaxed);
+    // Both axes in one word (LarpCity #6003, 2026-12-11).
+    add_raw_motion(dx, dy);
     if dx != 0 || dy != 0 {
         crate::vehicle::note_mouse_motion();
     }
@@ -3450,7 +3494,7 @@ fn raw_thread_input(lparam: isize) {
         return;
     }
     if let Some((dx, dy)) = os_raw_mouse_delta(lparam) {
-        add_raw_motion(dx, dy);
+        add_raw_report(dx, dy);
     }
 }
 
@@ -4238,8 +4282,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         Ordering::Relaxed,
     );
 
-    let dx = RAW_DX.swap(0, Ordering::Relaxed) as f32;
-    let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
+    let (pending_dx, pending_dy) = take_raw_motion();
+    let dx = pending_dx as f32;
+    let dy = pending_dy as f32;
     let sens = camera_look_sensitivity();
     let invert_y = INVERT_Y.load(Ordering::Relaxed);
     let (left_drag, right_drag) = {
@@ -5992,8 +6037,7 @@ mod tests {
         menu_capture: u8,
         mouse_buttons: u32,
         right_stick_mouse_active: bool,
-        raw_dx: i32,
-        raw_dy: i32,
+        raw_motion: u64,
         wheel_accum: i32,
     }
 
@@ -6023,8 +6067,7 @@ mod tests {
                 menu_capture: MENU_CAPTURE.load(Ordering::Relaxed),
                 mouse_buttons: MOUSE_BUTTONS.load(Ordering::Relaxed),
                 right_stick_mouse_active: RIGHT_STICK_MOUSE_ACTIVE.load(Ordering::Relaxed),
-                raw_dx: RAW_DX.load(Ordering::Relaxed),
-                raw_dy: RAW_DY.load(Ordering::Relaxed),
+                raw_motion: RAW_MOTION.load(Ordering::Relaxed),
                 wheel_accum: WHEEL_ACCUM.load(Ordering::Relaxed),
             };
             MNK_LIVE_ENABLED.store(true, Ordering::Relaxed);
@@ -6040,8 +6083,7 @@ mod tests {
             set_thread_hidden_by_hwnd_for_test(0);
             MOUSE_BUTTONS.store(0, Ordering::Relaxed);
             RIGHT_STICK_MOUSE_ACTIVE.store(false, Ordering::Relaxed);
-            RAW_DX.store(0, Ordering::Relaxed);
-            RAW_DY.store(0, Ordering::Relaxed);
+            RAW_MOTION.store(0, Ordering::Relaxed);
             WHEEL_ACCUM.store(0, Ordering::Relaxed);
             WHEEL_GAP.store(false, Ordering::Relaxed);
             saved
@@ -6068,8 +6110,7 @@ mod tests {
             MENU_CAPTURE.store(self.menu_capture, Ordering::Relaxed);
             MOUSE_BUTTONS.store(self.mouse_buttons, Ordering::Relaxed);
             RIGHT_STICK_MOUSE_ACTIVE.store(self.right_stick_mouse_active, Ordering::Relaxed);
-            RAW_DX.store(self.raw_dx, Ordering::Relaxed);
-            RAW_DY.store(self.raw_dy, Ordering::Relaxed);
+            RAW_MOTION.store(self.raw_motion, Ordering::Relaxed);
             WHEEL_ACCUM.store(self.wheel_accum, Ordering::Relaxed);
         }
     }
@@ -6860,8 +6901,7 @@ mod tests {
 
         // WM_INPUT arriving on non-owner hwnd_b (or null HWND) is ignored while hwnd_a owns capture.
         MockOsGuard::set_raw_mouse_delta(Some((18, -11)));
-        RAW_DX.store(0, Ordering::Relaxed);
-        RAW_DY.store(0, Ordering::Relaxed);
+        RAW_MOTION.store(0, Ordering::Relaxed);
 
         assert!(!handle_window_message(hwnd_b, wm::WM_INPUT, 0, 0xCAFE));
         assert!(!handle_window_message(
@@ -6870,13 +6910,11 @@ mod tests {
             0,
             0xCAFE,
         ));
-        assert_eq!(RAW_DX.load(Ordering::Relaxed), 0);
-        assert_eq!(RAW_DY.load(Ordering::Relaxed), 0);
+        assert_eq!(pending_motion(), (0, 0));
 
         // WM_INPUT arriving on owning hwnd_a accumulates relative motion normally.
         assert!(!handle_window_message(hwnd_a, wm::WM_INPUT, 0, 0xCAFE));
-        assert_eq!(RAW_DX.load(Ordering::Relaxed), 18);
-        assert_eq!(RAW_DY.load(Ordering::Relaxed), -11);
+        assert_eq!(pending_motion(), (18, -11));
 
         // Also verify uncaptured click when RegisterRawInputDevices fails falls through unhandled.
         assert!(!set_capture(hwnd_a, false));
@@ -6886,6 +6924,53 @@ mod tests {
         assert_eq!(capture_hwnd(), 0);
         assert_eq!(thread_hidden_by_hwnd(), 0);
         assert_eq!(MockOsGuard::take_ops(), vec![MockOsOp::RegisterRaw(HWND_B)]);
+    }
+
+    #[test]
+    fn a_raw_packet_is_taken_together_not_split() {
+        let _guard = INPUT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // #5954: with the two old statics, a poll after the X update and
+        // before the Y update delivered (18, 0) then (0, -11). One packed
+        // word: a poll before the packet lands sees nothing, after it
+        // sees both axes, and concurrent packets accumulate.
+        RAW_MOTION.store(0, Ordering::Relaxed);
+        assert_eq!(take_raw_motion(), (0, 0));
+        add_raw_motion(18, -11);
+        assert_eq!(take_raw_motion(), (18, -11));
+        assert_eq!(take_raw_motion(), (0, 0));
+        add_raw_motion(1, 2);
+        add_raw_motion(3, 4);
+        assert_eq!(take_raw_motion(), (4, 6));
+        // Concurrent producers, taken from while they run: every packet
+        // lands exactly once. The assertion is on the drained total
+        // after joining, never on timing.
+        const PRODUCERS: i32 = 4;
+        const PACKETS: i32 = 250;
+        let producers: Vec<_> = (0..PRODUCERS)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..PACKETS {
+                        add_raw_motion(1, -1);
+                    }
+                })
+            })
+            .collect();
+        let mut taken = (0i32, 0i32);
+        while producers.iter().any(|p| !p.is_finished()) {
+            let (x, y) = take_raw_motion();
+            taken.0 += x;
+            taken.1 += y;
+        }
+        for p in producers {
+            p.join().unwrap();
+        }
+        let (x, y) = take_raw_motion();
+        taken.0 += x;
+        taken.1 += y;
+        assert_eq!(taken, (PRODUCERS * PACKETS, -PRODUCERS * PACKETS));
+        assert_eq!(take_raw_motion(), (0, 0));
     }
 
     #[cfg(windows)]

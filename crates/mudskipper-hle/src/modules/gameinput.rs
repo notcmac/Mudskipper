@@ -351,6 +351,66 @@ pub(crate) fn overlay_open() -> bool {
     overlay_captured()
 }
 
+/// The pads' A and X held at the last poll, for [`map_marks`].
+#[cfg(all(windows, target_arch = "x86_64"))]
+static MAP_MARK_HELD: AtomicU32 = AtomicU32::new(0);
+
+/// A or X newly pressed while the map is open: the waypoint is marked under
+/// the map's cursor (`crate::mapmouse::mark_waypoint`), for the F11 mod
+/// menu's Teleport to waypoint. From larp's tree (`amd/larp` and
+/// `nvidia/larp`, `crates/larp-hle/src/modules/gameinput.rs`), ported
+/// 2026-12-11 with the mod menu at the user's request; `buttons` are every
+/// pad's and the keys' stand-in's together.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn map_marks(buttons: u32) {
+    let held = buttons & (A | X);
+    let was = MAP_MARK_HELD.swap(held, Ordering::Relaxed);
+    if held & !was != 0 && crate::mapmouse::map_open() {
+        crate::mapmouse::mark_waypoint();
+    }
+}
+
+/// Noclip's controls held in one poll (`crate::mod_cheats`, the F11 mod
+/// menu): W A S D or the left stick move along the camera, Space or RB up,
+/// Ctrl or LB down, Shift or the left stick's click faster. The title gets
+/// them too (the player only walks in the air). From larp's tree
+/// (`crates/larp-hle/src/modules/gameinput.rs`), ported 2026-12-11 with the
+/// mod menu at the user's request.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn fly_controls(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> u32 {
+    use crate::mod_cheats as fly;
+    const KEYS: [(u8, u32); 11] = [
+        (0x57, fly::FLY_FORWARD),
+        (0x53, fly::FLY_BACK),
+        (0x41, fly::FLY_LEFT),
+        (0x44, fly::FLY_RIGHT),
+        (0x20, fly::FLY_UP),
+        (0x11, fly::FLY_DOWN),
+        (0xA2, fly::FLY_DOWN),
+        (0xA3, fly::FLY_DOWN),
+        (0x10, fly::FLY_FAST),
+        (0xA0, fly::FLY_FAST),
+        (0xA1, fly::FLY_FAST),
+    ];
+    let mut held = KEYS.iter().filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk)).fold(0, |all, (_, bit)| all | bit);
+    for pad in pads.iter().flatten() {
+        for (on, bit) in [
+            (pad.left_y > 0.3, fly::FLY_FORWARD),
+            (pad.left_y < -0.3, fly::FLY_BACK),
+            (pad.left_x < -0.3, fly::FLY_LEFT),
+            (pad.left_x > 0.3, fly::FLY_RIGHT),
+            (pad.buttons & RIGHT_SHOULDER != 0, fly::FLY_UP),
+            (pad.buttons & LEFT_SHOULDER != 0, fly::FLY_DOWN),
+            (pad.buttons & LEFT_STICK != 0, fly::FLY_FAST),
+        ] {
+            if on {
+                held |= bit;
+            }
+        }
+    }
+    held
+}
+
 /// Whether the PC-style keys and the mouse are on (`MUD_KBM_PC`), for
 /// the map's mouse and the 1:1 camera (`crate::mapmouse`, `crate::mousehook`).
 pub(crate) fn kbm_on() -> bool {
@@ -628,6 +688,16 @@ fn mouse_click_lock() -> bool {
 #[cfg(any(windows, test))]
 fn click_locks(enabled: bool, locked: bool, down: bool, was_down: bool, in_client: bool) -> bool {
     enabled && !locked && down && !was_down && in_client
+}
+
+/// Whether F6 frees or locks the mouse now: just pressed, with no Shift,
+/// Ctrl or Alt (`held`: Shift+F6 raises the lighting stand-in), and not
+/// while the F1 menu has the keys. 2026-12-11, the user's request to bring
+/// larp's keys to the Mudskipper AMD build (larp's F6 frees and locks the
+/// mouse).
+#[cfg(any(windows, test))]
+fn f6_toggles(down: bool, was_down: bool, held: [bool; 3], menu_open: bool) -> bool {
+    down && !was_down && !held.iter().any(|&h| h) && !menu_open
 }
 
 /// Exponentially smoothed mouse-delta to right-stick velocity converter.
@@ -926,6 +996,11 @@ trait Source: Send {
     fn keys(&mut self) -> Vec<KeyState>;
     /// Motor speeds: low frequency (left), high frequency (right).
     fn rumble(&mut self, slot: usize, low: u16, high: u16);
+    /// The sticks the scripted keys (`MUD_KEYS`) push now ([`sticks_at`]);
+    /// at rest without them.
+    fn sticks(&mut self) -> PadState {
+        PadState::default()
+    }
     /// Extra stand-in pad input from the mouse when `MUD_KBM_PC=1`.
     /// When `active` is false (a physical controller owns input), any active
     /// mouse-look capture must be released without warping the cursor.
@@ -966,6 +1041,108 @@ fn mouse_on_foot(mouse: MouseState, buttons: [bool; 3]) -> PadState {
         right_y: mouse.right_y,
         ..Default::default()
     }
+}
+
+/// What an entry of the scripted keys (`MUD_KEYS`) presses.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Press {
+    /// A key, by its virtual-key code (the stand-in pad's table maps it).
+    Key(u8),
+    /// A stick pushed, whatever the keys' table or a pad connected says: the
+    /// left one (moving) or the right one (the camera), x and y from -1 to 1,
+    /// up positive.
+    Stick { right: bool, x: f32, y: f32 },
+}
+
+/// The entries of `MUD_KEYS` (`<seconds>:<what>,...`): each pressed 0.2 s
+/// that long after input starts, or with `<from>-<to>:<what>` all that time.
+/// What: a letter, a digit, `Enter`, `Esc`, `Tab`, `Back`, `Up`, `Down`,
+/// `Left`, `Right`, `Space`; or a stick, `LeftStickUp`, `LeftStickDown`,
+/// `LeftStickLeft`, `LeftStickRight` and the same of `RightStick` (any case),
+/// pushed all the way or by `*<0 to 1>` (`30-90:LeftStickUp` walks for a
+/// minute; `40-45:RightStickRight*0.5` turns the camera at half speed).
+/// Entries that say nothing known are left out.
+fn parse_keys(list: &str) -> Vec<(Duration, Duration, Press)> {
+    list.split(',')
+        .filter_map(|entry| {
+            let (at, what) = entry.split_once(':')?;
+            let press = press_of(what.trim())?;
+            let time = |t: &str| Duration::try_from_secs_f64(t.trim().parse().ok()?).ok();
+            let (from, to) = match at.split_once('-') {
+                Some((from, to)) => (time(from)?, time(to)?),
+                None => (time(at)?, time(at)? + Duration::from_millis(200)),
+            };
+            Some((from, to, press))
+        })
+        .collect()
+}
+
+/// [`parse_keys`]'s one entry's what.
+fn press_of(what: &str) -> Option<Press> {
+    let (name, strength) = match what.split_once('*') {
+        Some((name, strength)) => (name.trim(), strength.trim().parse::<f32>().ok().filter(|s| (0.0..=1.0).contains(s))?),
+        None => (what, 1.0),
+    };
+    let lower = name.to_ascii_lowercase();
+    let stick = [("leftstick", false), ("rightstick", true)]
+        .into_iter()
+        .find_map(|(prefix, right)| lower.strip_prefix(prefix).map(|way| (right, way)));
+    if let Some((right, way)) = stick {
+        let (x, y) = match way {
+            "up" => (0.0, 1.0),
+            "down" => (0.0, -1.0),
+            "left" => (-1.0, 0.0),
+            "right" => (1.0, 0.0),
+            _ => return None,
+        };
+        return Some(Press::Stick { right, x: x * strength, y: y * strength });
+    }
+    let vk = match name {
+        "Enter" => 0x0D,
+        "Esc" => 0x1B,
+        "Tab" => 0x09,
+        "Back" => 0x08,
+        "Up" => 0x26,
+        "Down" => 0x28,
+        "Left" => 0x25,
+        "Right" => 0x27,
+        "Space" => 0x20,
+        k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => k.as_bytes()[0].to_ascii_uppercase(),
+        _ => return None,
+    };
+    Some(Press::Key(vk))
+}
+
+/// The keys of `script` held at `now` (since input started).
+fn keys_at(script: &[(Duration, Duration, Press)], now: Duration) -> Vec<u8> {
+    script
+        .iter()
+        .filter(|(from, to, _)| (*from..*to).contains(&now))
+        .filter_map(|&(_, _, press)| match press {
+            Press::Key(vk) => Some(vk),
+            Press::Stick { .. } => None,
+        })
+        .collect()
+}
+
+/// The sticks `script` pushes at `now`: those held then, added, each axis
+/// within -1 and 1; nothing else of the pad.
+fn sticks_at(script: &[(Duration, Duration, Press)], now: Duration) -> PadState {
+    let mut pad = PadState::default();
+    for &(from, to, press) in script {
+        if let Press::Stick { right, x, y } = press
+            && (from..to).contains(&now)
+        {
+            if right {
+                (pad.right_x, pad.right_y) = (pad.right_x + x, pad.right_y + y);
+            } else {
+                (pad.left_x, pad.left_y) = (pad.left_x + x, pad.left_y + y);
+            }
+        }
+    }
+    let clamp = |v: f32| v.clamp(-1.0, 1.0);
+    (pad.left_x, pad.left_y, pad.right_x, pad.right_y) = (clamp(pad.left_x), clamp(pad.left_y), clamp(pad.right_x), clamp(pad.right_y));
+    pad
 }
 
 fn fallback_for(keys: &[KeyState], pc: bool) -> PadState {
@@ -1585,6 +1762,9 @@ struct State {
     mouse_position: (i64, i64),
     /// Short presses of the keys' pad kept until read ([`taps`]).
     taps: taps::Taps,
+    /// The sticks the scripted keys push now (`MUD_KEYS`, [`sticks_at`]),
+    /// on the stand-in pad.
+    scripted: PadState,
 }
 
 pub struct Hub {
@@ -1640,6 +1820,7 @@ impl Hub {
                 mouse_device,
                 mouse_position: (0, 0),
                 taps: taps::Taps::default(),
+                scripted: PadState::default(),
             }),
             returned: Condvar::new(),
         }));
@@ -1675,9 +1856,15 @@ impl Hub {
     /// (still connected), no key as held, and the mouse stand-in lets the
     /// cursor go.
     fn poll(&self) {
-        let (pads, keys, mouse, player) = {
+        let (pads, keys, mouse, player, sticks) = {
             let mut source = lock(&self.source);
-            let read: [Option<PadState>; PADS] = std::array::from_fn(|slot| source.pad(slot));
+            let mut read: [Option<PadState>; PADS] = std::array::from_fn(|slot| source.pad(slot));
+            // The scripted sticks (`MUD_KEYS`) on the first pad, and below on
+            // the stand-in.
+            let sticks = source.sticks();
+            if sticks != PadState::default() {
+                read[0] = read[0].map(|pad| merged(pad, sticks));
+            }
             // The menu's pad keys (`mudskipper_gpu::overlay::input::pad`),
             // before the title is given the pads: a chord that opens it
             // already reads as at rest.
@@ -1692,10 +1879,18 @@ impl Hub {
             let mouse = source.mouse(stand_in_active && !captured);
             // Read while the menu has the input too: it shows what was read.
             let player = if self.follows_player { source.player() } else { PlayerState::NOT_READ };
-            (pads, keys, mouse, player)
+            (pads, keys, mouse, player, if captured { PadState::default() } else { sticks })
         };
+        // Noclip's controls, read while it is on (the F11 mod menu's noclip;
+        // larp's, ported 2026-12-11 at the user's request). While a menu has
+        // the input the pads are at rest and no key is held, so nothing moves.
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if crate::mod_cheats::noclip() {
+            crate::mod_cheats::set_fly_controls(fly_controls(&pads, &keys));
+        }
         let (events, report) = {
             let mut state = self.state();
+            state.scripted = sticks;
             let events = state.poll(&self.devices, self.one_pad, pads, keys, mouse, player);
             let mut report = state.stand_in.report(now());
             if let Some(rows) = &mut report {
@@ -1792,6 +1987,12 @@ impl State {
                 stand_in = self.taps.poll(stand_in, true, now, PAD_READS.load(Ordering::Relaxed));
             }
         }
+        // (The scripted sticks, `MUD_KEYS`: whatever the keys' table says.)
+        stand_in = merged(stand_in, self.scripted);
+        // A or X on the map, from a pad or the keys' stand-in, marks the F11
+        // mod menu's waypoint (larp's, ported 2026-12-11).
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        map_marks(pads.iter().flatten().fold(stand_in.buttons, |all, p| all | p.buttons));
         if self.mouse_device {
             self.mouse_position.0 += i64::from(mouse.moved.0);
             self.mouse_position.1 += i64::from(mouse.moved.1);
@@ -1950,7 +2151,16 @@ extern "system" fn current_reading(
     // The title is about to take its input: AMD Anti-Lag 2's delay, once a
     // frame, where it is on (`MUD_ANTILAG`).
     #[cfg(windows)]
-    mudskipper_gpu::antilag::before_input();
+    {
+        // (The input read's time for `MUD_LATENCY`, after the hold: one
+        // load when off.)
+        let before = mudskipper_gpu::latency::now_if_wanted();
+        mudskipper_gpu::antilag::before_input();
+        // (MUD_FRAME_LATENCY's wait and MUD_INPUT_LATE's hold: one load each
+        // when off.)
+        mudskipper_gpu::lowlag::before_input();
+        mudskipper_gpu::latency::input_read(before);
+    }
     // A change of the title's settings the overlay's menu asked for may be
     // taken here, on the title's thread (one load while none waits).
     #[cfg(windows)]
@@ -2564,6 +2774,9 @@ mod host {
         mouse_locked: bool,
         just_locked: bool,
         toggle_was_down: bool,
+        /// F6 at the last poll: it frees or locks the mouse as `` ` `` does
+        /// (2026-12-11, larp's F6; [`f6_toggles`]).
+        f6_was_down: bool,
         /// The left button at the last poll ([`click_locks`]).
         lmb_was_down: bool,
         anchor: (i32, i32),
@@ -2637,11 +2850,16 @@ mod host {
             self.reset_look();
             self.mouse_last_poll = None;
             self.toggle_was_down = false;
+            self.f6_was_down = false;
             self.mouse_buttons.reset();
         }
     }
 
     impl Source for Host {
+        fn sticks(&mut self) -> PadState {
+            scripted_sticks()
+        }
+
         fn pad(&mut self, slot: usize) -> Option<PadState> {
             if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
                 return self.playstation(slot);
@@ -2666,7 +2884,6 @@ mod host {
             // pad's buttons, by the stand-in pad's table: with a real pad
             // connected the stand-in is not there, and a title that listens
             // to the pad (the title's start screen) saw nothing.
-            #[cfg(feature = "diagnostics")]
             if slot == 0 {
                 for vk in scripted() {
                     if let Some(&(_, button)) = super::FALLBACK_BUTTONS.iter().find(|(key, _)| *key == vk) {
@@ -2678,10 +2895,7 @@ mod host {
         }
 
         fn keys(&mut self) -> Vec<KeyState> {
-            #[cfg(feature = "diagnostics")]
             let mut down = scripted();
-            #[cfg(not(feature = "diagnostics"))]
-            let mut down = Vec::new();
             if focused() {
                 // Left/right modifier keys only, as devices report them; no
                 // mouse buttons (below 0x08).
@@ -2730,6 +2944,9 @@ mod host {
         }
 
         fn mouse(&mut self, active: bool) -> MouseState {
+            // F6 is the mouse's where the PC-style keys are on (2026-12-11,
+            // larp's F6): the lighting stand-in's F6 gives way then.
+            mudskipper_gpu::set_f6_mouse_key(pc_kbm());
             if !pc_kbm() || !active {
                 self.disarm_mouse(foreground_window(), "stand-in inactive");
                 return MouseState::default();
@@ -2748,12 +2965,24 @@ mod host {
             // layouts) alone: F2 also started the recording, so one press did
             // both (master plan UI-0 and its decision UI-D5, 2026-12-07).
             let toggle_down = key_down(0xC0);
-            if toggle_down && !self.toggle_was_down {
+            // F6 alone frees or locks the mouse too (2026-12-11, the user's
+            // request to bring larp's keys to the Mudskipper AMD build: larp's
+            // F6 does; not with Shift, Ctrl or Alt, and not while the F1 menu
+            // has the keys).
+            let f6_down = key_down(0x75);
+            let f6 = f6_toggles(
+                f6_down,
+                self.f6_was_down,
+                [key_down(0x10), key_down(0x11), key_down(0x12)],
+                mudskipper_gpu::overlay::captured(),
+            );
+            self.f6_was_down = f6_down;
+            if (toggle_down && !self.toggle_was_down) || f6 {
                 let next = !self.mouse_locked;
                 self.set_mouse_locked(next, Some(hwnd));
                 self.just_locked = next;
                 self.reset_look();
-                tracing::info!(locked = next, "mouse look toggled");
+                tracing::info!(locked = next, key = if f6 { "F6" } else { "`" }, "mouse look toggled");
             }
             self.toggle_was_down = toggle_down;
 
@@ -2852,6 +3081,11 @@ mod host {
                 };
                 if self.mouse_locked {
                     moved = (dx, dy);
+                    // F8's auto holds the vehicle camera while the mouse
+                    // turns it (2026-12-11, larp's `note_mouse_motion`).
+                    if dx != 0 || dy != 0 {
+                        mudskipper_gpu::vehicle_camera_mouse_moved();
+                    }
                 }
                 if !self.mouse_locked {
                     (0.0, 0.0)
@@ -2887,44 +3121,40 @@ mod host {
 
     /// Debugging aid: `MUD_KEYS=<seconds>:<key>,...` holds each key for
     /// 0.2 s that long after input starts (`<from>-<to>:<key>`: all that
-    /// time), with or without focus. A key is a
-    /// letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`, `Up`, `Down`,
-    /// `Left`, `Right` (the stand-in pad's table maps them to buttons).
-    #[cfg(feature = "diagnostics")]
+    /// time), with or without focus; sticks too ([`super::parse_keys`]). A
+    /// key goes through the stand-in pad's table (to buttons, and on foot
+    /// `W`/`A`/`S`/`D` to the left stick); a stick is pushed on the first pad
+    /// and the stand-in whatever the table says ([`scripted_sticks`]). In
+    /// every build since 2026-12-09 (test runs through the launcher with
+    /// nobody at the keyboard press the start screen's A with `Enter`, and
+    /// since 2026-12-10 walk or turn the camera); nothing when unset.
+    fn script() -> &'static (Instant, Vec<(Duration, Duration, super::Press)>) {
+        static SCRIPT: LazyLock<(Instant, Vec<(Duration, Duration, super::Press)>)> =
+            LazyLock::new(|| (Instant::now(), super::parse_keys(&std::env::var("MUD_KEYS").unwrap_or_default())));
+        &SCRIPT
+    }
+
+    /// The scripted keys held now ([`script`]).
     fn scripted() -> Vec<u8> {
-        static SCRIPT: LazyLock<(Instant, Vec<(Duration, Duration, u8)>)> = LazyLock::new(|| {
-            let list = std::env::var("MUD_KEYS").unwrap_or_default();
-            let keys = list.split(',').filter_map(|entry| {
-                let (at, key) = entry.split_once(':')?;
-                let vk = match key.trim() {
-                    "Enter" => 0x0D,
-                    "Esc" => 0x1B,
-                    "Tab" => 0x09,
-                    "Back" => 0x08,
-                    "Up" => 0x26,
-                    "Down" => 0x28,
-                    "Left" => 0x25,
-                    "Right" => 0x27,
-                    k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => {
-                        k.as_bytes()[0].to_ascii_uppercase()
-                    }
-                    _ => return None,
-                };
-                let time = |t: &str| Duration::try_from_secs_f64(t.trim().parse().ok()?).ok();
-                let (from, to) = match at.split_once('-') {
-                    Some((from, to)) => (time(from)?, time(to)?),
-                    None => (time(at)?, time(at)? + Duration::from_millis(200)),
-                };
-                Some((from, to, vk))
-            });
-            (Instant::now(), keys.collect())
-        });
-        let (start, keys) = &*SCRIPT;
-        let now = start.elapsed();
-        keys.iter()
-            .filter(|&&(from, to, _)| (from..to).contains(&now))
-            .map(|&(_, _, vk)| vk)
-            .collect()
+        let (start, script) = script();
+        super::keys_at(script, start.elapsed())
+    }
+
+    /// The scripted sticks pushed now ([`script`]); with `MUD_AUTO_STEER=1`,
+    /// while they hold the left stick up, the right stick turned by the
+    /// steering (`mudskipper_gpu::steer`: away from what is near ahead,
+    /// or out of being stuck).
+    fn scripted_sticks() -> PadState {
+        let (start, script) = script();
+        let mut sticks = super::sticks_at(script, start.elapsed());
+        if mudskipper_gpu::steer::on() {
+            let walking = sticks.left_y > 0.5;
+            mudskipper_gpu::steer::walking(walking);
+            if walking {
+                sticks.right_x = (sticks.right_x + mudskipper_gpu::steer::turn()).clamp(-1.0, 1.0);
+            }
+        }
+        sticks
     }
 
     /// The foreground window if it belongs to our process.
@@ -3025,6 +3255,58 @@ mod tests {
         assert_eq!(device(std::ptr::null()), E_NOTIMPL);
     }
 
+    /// `MUD_KEYS`: keys pressed for 0.2 s or held over a span, sticks pushed
+    /// all the way or in part, any case; what says nothing known is left out.
+    #[test]
+    fn scripted_keys_hold_keys_and_push_sticks() {
+        let script = parse_keys("10:Enter, 30-90:LeftStickUp,40-45:rightstickright*0.5,50-60:W,61:Nothing,70-71:LeftStickUp*2");
+        let s = Duration::from_secs_f64;
+        assert_eq!(
+            script,
+            [
+                (s(10.0), s(10.2), Press::Key(0x0D)),
+                (s(30.0), s(90.0), Press::Stick { right: false, x: 0.0, y: 1.0 }),
+                (s(40.0), s(45.0), Press::Stick { right: true, x: 0.5, y: 0.0 }),
+                (s(50.0), s(60.0), Press::Key(b'W')),
+            ]
+        );
+        // Enter for its 0.2 s; W held over its span; no key from a stick.
+        assert_eq!(keys_at(&script, s(10.1)), [0x0D]);
+        assert!(keys_at(&script, s(10.3)).is_empty());
+        assert_eq!(keys_at(&script, s(55.0)), [b'W']);
+        assert!(keys_at(&script, s(35.0)).is_empty());
+        // The left stick up over its minute, the camera turning at half speed
+        // for five seconds of it; at rest after.
+        assert_eq!(sticks_at(&script, s(35.0)), PadState { left_y: 1.0, ..Default::default() });
+        assert_eq!(sticks_at(&script, s(42.0)), PadState { left_y: 1.0, right_x: 0.5, ..Default::default() });
+        assert_eq!(sticks_at(&script, s(90.0)), PadState::default());
+        // Two pushes of one stick add up, within -1 and 1.
+        let both = parse_keys("0-1:LeftStickUp,0-1:LeftStickRight,0-1:LeftStickRight");
+        assert_eq!(sticks_at(&both, s(0.5)), PadState { left_x: 1.0, left_y: 1.0, ..Default::default() });
+    }
+
+    /// The scripted sticks push the stand-in pad, and the first pad when one
+    /// is there, whatever the keys' table says; the other pads are left alone.
+    #[test]
+    fn scripted_sticks_push_the_stand_in_and_the_first_pad() {
+        let (hub, host) = fake();
+        host.lock().unwrap().sticks = PadState { left_y: 1.0, right_x: -0.5, ..Default::default() };
+        hub.poll();
+        let r = current(hub, GAMEPAD_KIND, FALLBACK).unwrap();
+        assert_eq!(pad(r), PadState { left_y: 1.0, right_x: -0.5, ..Default::default() });
+        release(r);
+        let real = PadState { buttons: A, left_x: 0.25, ..Default::default() };
+        host.lock().unwrap().pads[0] = Some(real);
+        host.lock().unwrap().pads[1] = Some(real);
+        hub.poll();
+        let r = current(hub, GAMEPAD_KIND, 0).unwrap();
+        assert_eq!(pad(r), PadState { buttons: A, left_x: 0.25, left_y: 1.0, right_x: -0.5, ..Default::default() });
+        release(r);
+        let r = current(hub, GAMEPAD_KIND, 1).unwrap();
+        assert_eq!(pad(r), real);
+        release(r);
+    }
+
     #[derive(Default)]
     struct FakeHost {
         pads: [Option<PadState>; PADS],
@@ -3033,11 +3315,15 @@ mod tests {
         mouse_active_log: Vec<bool>,
         player: PlayerState,
         rumble: Vec<(usize, u16, u16)>,
+        sticks: PadState,
     }
 
     struct Fake(Arc<Mutex<FakeHost>>);
 
     impl Source for Fake {
+        fn sticks(&mut self) -> PadState {
+            self.0.lock().unwrap().sticks
+        }
         fn pad(&mut self, slot: usize) -> Option<PadState> {
             self.0.lock().unwrap().pads[slot]
         }
@@ -3861,6 +4147,21 @@ mod tests {
         assert_eq!(pad(hub).left_y, 1.0);
         assert_eq!(hub.state().stand_in.player, PlayerState::NOT_READ);
         assert_eq!(hub.state().stand_in.report(u64::MAX), None);
+    }
+
+    /// 2026-12-11, the user's request to bring larp's keys to the Mudskipper
+    /// AMD build: F6 alone frees or locks the mouse once per press; not held
+    /// from before, not with Shift (the lighting stand-in's Shift+F6), Ctrl
+    /// or Alt, and not while the F1 menu has the keys.
+    #[test]
+    fn f6_alone_frees_or_locks_the_mouse_once_a_press() {
+        assert!(f6_toggles(true, false, [false; 3], false));
+        assert!(!f6_toggles(true, true, [false; 3], false));
+        assert!(!f6_toggles(false, false, [false; 3], false));
+        assert!(!f6_toggles(true, false, [true, false, false], false));
+        assert!(!f6_toggles(true, false, [false, true, false], false));
+        assert!(!f6_toggles(true, false, [false, false, true], false));
+        assert!(!f6_toggles(true, false, [false; 3], true));
     }
 
     /// A fresh left click inside the window locks mouse look (unless

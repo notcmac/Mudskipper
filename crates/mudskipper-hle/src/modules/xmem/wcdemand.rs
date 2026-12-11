@@ -107,6 +107,14 @@ pub fn allocated(allocator: usize, at: usize, len: usize) {
     let (from, to) = (at & !(PAGE - 1), (at + len).next_multiple_of(PAGE));
     let mut live = live();
     live.insert(at, len);
+    // (`MUD_TITLE_COMMIT_ON_TOUCH`: committed page by page at first touch
+    // instead, `super::touch`.)
+    if super::touch::on() {
+        return;
+    }
+    // (It sets the protection of pages already committed: the GPU side's
+    // quiet blocks there, read-only, opened first, `MUD_ASK_COLD`.)
+    mudskipper_gpu::title_memory_recommitting(from, to - from);
     // SAFETY: pages of the heap's reservation; committing a committed page
     // leaves its contents as they are.
     let done = unsafe { VirtualAlloc(from as *const _, to - from, MEM_COMMIT, PROTECT.load(Relaxed) as u32) };
@@ -145,6 +153,9 @@ pub fn freeing(allocator: usize, at: usize) {
     // asked for, and a page two allocations share was counted by each.
     COUNTS[0].fetch_sub(((at + len).next_multiple_of(PAGE) - (at & !(PAGE - 1))) as u64, Relaxed);
     if from < to {
+        // (The GPU side's quiet blocks there, read-only, opened and forgotten
+        // first: the pages committed again later are new, `MUD_ASK_COLD`.)
+        mudskipper_gpu::title_memory_recommitting(from, to - from);
         // SAFETY: whole pages of the heap's reservation that no live
         // allocation reaches; the allocator has not freed the range yet,
         // so none is handed it meanwhile.
@@ -181,12 +192,19 @@ fn install() {
         }
         // Only a page that is not committed: a committed one with a
         // protection another part of the layer set (its guards) is theirs.
+        // One committed since the access faulted (another thread's touch, an
+        // allocation, `touch`'s commit) that lets it be made: made again
+        // (`touch::commit_page`: handed on, such a fault lost the title in
+        // M9 of 2026-12-10).
         use windows_sys::Win32::System::Memory::{MEM_RESERVE, MEMORY_BASIC_INFORMATION, VirtualQuery};
         let page = at & !(PAGE - 1);
         // SAFETY: MEMORY_BASIC_INFORMATION is plain data.
         let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: queries the process's own address space into `mbi`.
         let known = unsafe { VirtualQuery(page as *const _, &mut mbi, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0;
+        if known && mbi.State == MEM_COMMIT && super::touch::allows(mbi.Protect, what == 1) {
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         if !known || mbi.State != MEM_RESERVE {
             return EXCEPTION_CONTINUE_SEARCH;
         }

@@ -94,7 +94,9 @@ pub(crate) fn listed(hash: &str) -> bool {
 /// `force`), and the lifted translation is made. False at once with the
 /// switch off.
 pub(crate) fn for_stage(shader: &crate::pipeline::Shader) -> bool {
-    if !on() || !listed(&shader.hash) {
+    // (Not a program of a part host ray tracing leaves alone,
+    // `MUD_RT_PARTS`: it runs as with ray tracing off.)
+    if !on() || !listed(&shader.hash) || !super::parts::traces_program(shader.container()) {
         return false;
     }
     let refused = match mode() {

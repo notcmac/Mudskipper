@@ -198,20 +198,23 @@ fn the_retry_takes_the_named_skip_wide_in_one_pass() {
     }
 }
 
-/// Ours (2026-12-10): with `LARP_WIDEN_SEEDED` off the retry is the one before the port, which
-/// takes the skip wave-wide around the barrier in a group of several waves too (what vodka's
-/// refusal above changes); with it on the same program is refused.
+/// Ours (2026-12-10): with `LARP_WIDEN_SEEDED` off the retry is the one before the port; with it
+/// on vodka's refusal above holds. Changed 2026-12-11 (round 5 upstream sync): LarpCity
+/// (larpcity/larp, GPL-3.0-or-later) #5980 (5abd782a, by ExzoTikStyle) refuses the same widening
+/// in its own retry, so with the switch off the barrier in several waves is asked about too and
+/// the program is refused either way (before, the switch off took it wave-wide around a barrier
+/// only some waves reach).
 #[test]
-fn without_the_switch_the_barrier_in_several_waves_is_not_asked_about() {
+fn without_the_switch_the_barrier_in_several_waves_is_asked_about_too() {
     for (threads, wave64) in [(64, false), (128, false), (128, true)] {
         let body = scc_after_skip(wave64, true);
-        let before = emitted_with(&body, threads, wave64, false);
-        assert!(before.is_ok(), "{threads} threads, wave64 {wave64}: {:?}", before.err());
-        let after = emitted_with(&body, threads, wave64, true);
-        assert!(
-            matches!(after, Err(ShaderError::Unsupported { .. })),
-            "{threads} threads, wave64 {wave64}"
-        );
+        for seeded in [false, true] {
+            let r = emitted_with(&body, threads, wave64, seeded);
+            assert!(
+                matches!(r, Err(ShaderError::Unsupported { .. })),
+                "{threads} threads, wave64 {wave64}, seeded {seeded}"
+            );
+        }
     }
 }
 

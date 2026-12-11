@@ -1085,6 +1085,8 @@ fn prepare_inputs(
     mudskipper_gpu::framegen::PrepareInputs {
         depth: resource(&dispatch.resources[1]),
         motion: resource(&dispatch.resources[2]),
+        reactive: resource(&dispatch.resources[4]),
+        transparency: resource(&dispatch.resources[5]),
         render_size: dispatch.render_size,
         jitter: dispatch.jitter,
         motion_scale: dispatch.motion_scale,

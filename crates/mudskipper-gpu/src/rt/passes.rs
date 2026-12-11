@@ -4,6 +4,9 @@
 //! does, each with its root signature in its source:
 //!
 //! - [`DECODE`]: the console's packed index format 53 into R16 indices;
+//! - [`CLAMP`]: the plain index formats copied as they are; both make a
+//!   triangle naming a vertex past its geometry's empty, as the build reads
+//!   vertices by the indices with no end (run R27's page fault);
 //! - [`POSITIONS`]: the console's quantised vertex format 16 into float3;
 //! - [`INSTANCES`]: each instance's bottom level named by its title address
 //!   rewritten to the host structure's card address, found by a binary
@@ -34,10 +37,15 @@ use windows::core::{PCSTR, s};
 /// (corners in bits 6:0, 13:7, 20:14, block in 31:21), then the 16-bit
 /// indices; a block's base in indices is its record's dword 0 bit 14 << 16 |
 /// dword 1 bits 15:0. A triangle past the triangle dwords is 0 0 0. `swap`:
-/// corners 0 and 2 change places.
+/// corners 0 and 2 change places. So is one naming a block past the
+/// records, or (`vertices` not 0) a vertex at or past `vertices`: the build
+/// reads vertices by the indices with no end, and such a triangle read the
+/// card's memory past the title's vertex buffer (2026-12-10, run R27's
+/// page fault: the vertex 0xFFFF of a stride of 128 bytes, 0x7FFF80 past
+/// a 4 KiB buffer's copy). A triangle of 0 0 0 is empty: no ray hits it.
 pub(crate) const DECODE: &str = r#"
 #define RS "RootConstants(num32BitConstants=4, b0), SRV(t0), UAV(u0)"
-cbuffer C : register(b0) { uint triangles; uint swap; uint bias; uint unused; };
+cbuffer C : register(b0) { uint triangles; uint swap; uint bias; uint vertices; };
 ByteAddressBuffer ib : register(t0);
 RWByteAddressBuffer outb : register(u0);
 uint u16at(uint o) {
@@ -45,9 +53,10 @@ uint u16at(uint o) {
     uint w = ib.Load(a & ~3u);
     return (w >> ((a & 2u) * 8u)) & 0xFFFFu;
 }
-uint3 corners(uint t, uint first, uint words) {
+uint3 corners(uint t, uint first, uint words, uint blocks) {
     if (t >= triangles || t >= words) return uint3(0u, 0u, 0u);
     uint tri = ib.Load(bias + first + 4u * t);
+    if ((tri >> 21) >= blocks) return uint3(0u, 0u, 0u);
     uint2 rec = ib.Load2(bias + 12u + 16u * (tri >> 21));
     uint base = (((rec.x >> 14) & 1u) << 16) | (rec.y & 0xFFFFu);
     uint at = first + 4u * words;
@@ -55,7 +64,9 @@ uint3 corners(uint t, uint first, uint words) {
     uint c1 = (tri >> 7) & 0x7Fu;
     uint c2 = (tri >> 14) & 0x7Fu;
     if (swap != 0u) { uint c = c0; c0 = c2; c2 = c; }
-    return uint3(u16at(at + 2u * (base + c0)), u16at(at + 2u * (base + c1)), u16at(at + 2u * (base + c2)));
+    uint3 c = uint3(u16at(at + 2u * (base + c0)), u16at(at + 2u * (base + c1)), u16at(at + 2u * (base + c2)));
+    if (vertices != 0u && max(c.x, max(c.y, c.z)) >= vertices) return uint3(0u, 0u, 0u);
+    return c;
 }
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
@@ -65,11 +76,59 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint blocks = ib.Load(bias) & 0x1FFFFu;
     uint words = ib.Load(bias + 4u);
     uint first = 12u + 16u * blocks;
-    uint3 a = corners(2u * p, first, words);
-    uint3 b = corners(2u * p + 1u, first, words);
+    uint3 a = corners(2u * p, first, words, blocks);
+    uint3 b = corners(2u * p + 1u, first, words, blocks);
     outb.Store3(12u * p, uint3(a.x | (a.y << 16), a.z | (b.x << 16), b.y | (b.z << 16)));
 }
 "#;
+
+/// The title's plain index buffers (R16, `size` 2; R32, 4) copied as the
+/// build reads them, each triangle naming a vertex at or past `vertices`
+/// (not 0) made 0 0 0, an empty triangle no ray hits ([`DECODE`] says why).
+/// R16: a pair of triangles a thread, as [`DECODE`] writes them (the last
+/// pair of an odd count with a second of 0 0 0); R32: a triangle a thread.
+/// At `bias` bytes into t0. `size` bits 7:0 the bytes of an index; its bit
+/// 8 (`MUD_RT_SWAP_PLAIN`, a test): corners 0 and 2 change places, as
+/// [`DECODE`]'s `swap`.
+pub(crate) const CLAMP: &str = r#"
+#define RS "RootConstants(num32BitConstants=4, b0), SRV(t0), UAV(u0)"
+cbuffer C : register(b0) { uint triangles; uint size; uint bias; uint vertices; };
+ByteAddressBuffer ib : register(t0);
+RWByteAddressBuffer outb : register(u0);
+uint index_of(uint k) {
+    if ((size & 0xFFu) == 2u) {
+        uint a = bias + 2u * k;
+        return (ib.Load(a & ~3u) >> ((a & 2u) * 8u)) & 0xFFFFu;
+    }
+    return ib.Load(bias + 4u * k);
+}
+uint3 triangle_of(uint t) {
+    if (t >= triangles) return uint3(0u, 0u, 0u);
+    uint3 c = uint3(index_of(3u * t), index_of(3u * t + 1u), index_of(3u * t + 2u));
+    if (vertices != 0u && max(c.x, max(c.y, c.z)) >= vertices) return uint3(0u, 0u, 0u);
+    return (size & 0x100u) != 0u ? c.zyx : c;
+}
+[RootSignature(RS)]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint p = id.x;
+    if ((size & 0xFFu) == 2u) {
+        if (2u * p >= triangles) return;
+        uint3 a = triangle_of(2u * p);
+        uint3 b = triangle_of(2u * p + 1u);
+        outb.Store3(12u * p, uint3(a.x | (a.y << 16), a.z | (b.x << 16), b.y | (b.z << 16)));
+    } else {
+        if (p >= triangles) return;
+        outb.Store3(12u * p, triangle_of(p));
+    }
+}
+"#;
+
+/// The bytes [`CLAMP`] writes for `triangles` triangles of `size`-byte
+/// indices, on 256.
+pub(crate) fn clamped_bytes(triangles: u32, size: u32) -> u64 {
+    if size == 4 { (u64::from(triangles) * 12).next_multiple_of(256) } else { decoded_bytes(triangles) }
+}
 
 /// The console's vertex format 16, a quantised position of 8 bytes, as its
 /// builder decodes it, written as R32G32B32_FLOAT, one vertex a thread.
@@ -107,10 +166,13 @@ void main(uint3 id : SV_DispatchThreadID) {
 /// (the title's can hold 0xC0, which is no D3D12 flag). An instance whose
 /// structure is not in the table gets mask 0 and no structure.
 ///
-/// With `arrays` set, beside the table a dword an entry (t2): the pool
-/// offset of the entry's copy of positions, or [`NONE`]; instance i's goes
-/// to dword i of the instance array (u1), [`NONE`] for an instance that
-/// names no bottom level or one the table lacks (larp's `INSTANCES`).
+/// With `arrays` bit 0 set, beside the table a dword an entry (t2): the
+/// pool offset of the entry's copy of positions, or [`NONE`]; instance i's
+/// goes to dword i of the instance array (u1), [`NONE`] for an instance
+/// that names no bottom level or one the table lacks (larp's `INSTANCES`).
+/// With its bit 1 set (`MUD_RT_FLIP_WINDING`, a test), each instance's
+/// D3D12 front-counter-clockwise flag is turned over; with its bit 2
+/// (`MUD_RT_CULL_ALL`, a test), each one's cull-disable flag is cleared.
 pub(crate) const INSTANCES: &str = r#"
 #define RS "RootConstants(num32BitConstants=4, b0), SRV(t0), SRV(t1), UAV(u0), SRV(t2), UAV(u1)"
 cbuffer C : register(b0) { uint count; uint entries; uint bias; uint arrays; };
@@ -131,6 +193,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint4 d2 = src.Load4(at + 32u);
     uint4 d3 = src.Load4(at + 48u);
     d3.y &= 0x0FFFFFFFu;
+    if ((arrays & 2u) != 0u) d3.y ^= 0x02000000u;
+    if ((arrays & 4u) != 0u) d3.y &= 0xFEFFFFFFu;
     uint2 blas = d3.zw;
     uint copy = 4294967295u;
     if (blas.x != 0u || blas.y != 0u) {
@@ -147,7 +211,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         }
         if (found) {
             d3.zw = table.Load2(16u * lo + 8u);
-            if (arrays != 0u) copy = copies.Load(4u * lo);
+            if ((arrays & 1u) != 0u) copy = copies.Load(4u * lo);
         } else {
             d3.x &= 0x00FFFFFFu;
             d3.zw = uint2(0u, 0u);
@@ -157,7 +221,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     outb.Store4(64u * i + 16u, d1);
     outb.Store4(64u * i + 32u, d2);
     outb.Store4(64u * i + 48u, d3);
-    if (arrays != 0u) arrayb.Store(4u * i, copy);
+    if ((arrays & 1u) != 0u) arrayb.Store(4u * i, copy);
 }
 "#;
 
@@ -200,7 +264,7 @@ float snorm16(uint h) { return max(float(asint(h << 16u) >> 16) / 32767.0, -1.0)
 float unorm8(uint b) { return float(b) / 255.0; }
 float snorm8(uint b) { return max(float(asint(b << 24u) >> 24) / 127.0, -1.0); }
 float3 vertex(uint v) {
-    uint a = vbias + stride * min(v, vertices - 1u);
+    uint a = vbias + stride * min(v, max(vertices, 1u) - 1u);
     if (format == 6u) return asfloat(vb.Load3(a));
     if (format == 10u) return f16tof32(uint3(half_at(a), half_at(a + 2u), half_at(a + 4u)));
     if (format == 34u) return float3(f16tof32(uint2(half_at(a), half_at(a + 2u))), 0.0);
@@ -254,6 +318,110 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 "#;
 
+/// [`TRIANGLES`] for a whole bottom level in one dispatch
+/// (`MUD_RT_COPY_ONE`): the geometries' descriptions in a table (t3, 48
+/// bytes each: triangles, first, format, stride, vertices, vbias,
+/// index_size, ibias, transform, tbias and two unused), their vertices,
+/// indices and transforms at their biases into one window each (t0, t1,
+/// t2: the lowest of their addresses), the copy into u0. A thread finds its
+/// triangle's geometry by a binary search of the firsts; the threads below
+/// the geometries' count write the header, as [`TRIANGLES`]'s dispatches
+/// do one a geometry. The same copy, byte for byte.
+pub(crate) const TRIANGLES_ONE: &str = r#"
+#define RS "RootConstants(num32BitConstants=4, b0), SRV(t0), SRV(t1), SRV(t2), SRV(t3), UAV(u0)"
+cbuffer C : register(b0) { uint geometries; uint total; uint threads; uint unused0; };
+ByteAddressBuffer vb : register(t0);
+ByteAddressBuffer ib : register(t1);
+ByteAddressBuffer tf : register(t2);
+ByteAddressBuffer table : register(t3);
+RWByteAddressBuffer outb : register(u0);
+struct G { uint triangles; uint first; uint format; uint stride; uint vertices; uint vbias; uint index_size; uint ibias; uint transform; uint tbias; };
+G geometry_at(uint g) {
+    uint4 a = table.Load4(48u * g);
+    uint4 b = table.Load4(48u * g + 16u);
+    uint4 c = table.Load4(48u * g + 32u);
+    G r;
+    r.triangles = a.x; r.first = a.y; r.format = a.z; r.stride = a.w;
+    r.vertices = b.x; r.vbias = b.y; r.index_size = b.z; r.ibias = b.w;
+    r.transform = c.x; r.tbias = c.y;
+    return r;
+}
+uint byte_at(uint a) { return (vb.Load(a & ~3u) >> ((a & 3u) * 8u)) & 0xFFu; }
+uint half_at(uint a) { return (vb.Load(a & ~3u) >> ((a & 2u) * 8u)) & 0xFFFFu; }
+float unorm16(uint h) { return float(h) / 65535.0; }
+float snorm16(uint h) { return max(float(asint(h << 16u) >> 16) / 32767.0, -1.0); }
+float unorm8(uint b) { return float(b) / 255.0; }
+float snorm8(uint b) { return max(float(asint(b << 24u) >> 24) / 127.0, -1.0); }
+float3 vertex(G g, uint v) {
+    uint a = g.vbias + g.stride * min(v, max(g.vertices, 1u) - 1u);
+    uint format = g.format;
+    if (format == 6u) return asfloat(vb.Load3(a));
+    if (format == 10u) return f16tof32(uint3(half_at(a), half_at(a + 2u), half_at(a + 4u)));
+    if (format == 34u) return float3(f16tof32(uint2(half_at(a), half_at(a + 2u))), 0.0);
+    if (format == 13u) return float3(snorm16(half_at(a)), snorm16(half_at(a + 2u)), snorm16(half_at(a + 4u)));
+    if (format == 37u) return float3(snorm16(half_at(a)), snorm16(half_at(a + 2u)), 0.0);
+    if (format == 11u) return float3(unorm16(half_at(a)), unorm16(half_at(a + 2u)), unorm16(half_at(a + 4u)));
+    if (format == 35u) return float3(unorm16(half_at(a)), unorm16(half_at(a + 2u)), 0.0);
+    if (format == 24u) {
+        uint w = vb.Load(a);
+        return float3(float(w & 0x3FFu), float((w >> 10) & 0x3FFu), float((w >> 20) & 0x3FFu)) / 1023.0;
+    }
+    if (format == 28u) return float3(unorm8(byte_at(a)), unorm8(byte_at(a + 1u)), unorm8(byte_at(a + 2u)));
+    if (format == 31u) return float3(snorm8(byte_at(a)), snorm8(byte_at(a + 1u)), snorm8(byte_at(a + 2u)));
+    if (format == 49u) return float3(unorm8(byte_at(a)), unorm8(byte_at(a + 1u)), 0.0);
+    if (format == 51u) return float3(snorm8(byte_at(a)), snorm8(byte_at(a + 1u)), 0.0);
+    return float3(0.0, 0.0, 0.0);
+}
+uint index_of(G g, uint k) {
+    if (g.index_size == 0u) return k;
+    if (g.index_size == 2u) {
+        uint a = g.ibias + 2u * k;
+        return (ib.Load(a & ~3u) >> ((a & 2u) * 8u)) & 0xFFFFu;
+    }
+    return ib.Load(g.ibias + 4u * k);
+}
+float3 placed(G g, float3 p) {
+    if (g.transform == 0u) return p;
+    float4 r0 = asfloat(tf.Load4(g.tbias));
+    float4 r1 = asfloat(tf.Load4(g.tbias + 16u));
+    float4 r2 = asfloat(tf.Load4(g.tbias + 32u));
+    return float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
+}
+[RootSignature(RS)]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    for (uint h = id.x; h < geometries; h += threads) {
+        outb.Store(4u + 4u * h, table.Load(48u * h + 4u));
+    }
+    if (id.x == 0u) {
+        outb.Store(0u, geometries);
+        outb.Store(4u + 4u * geometries, total);
+    }
+    uint area = 4u * (geometries + 2u);
+    for (uint t = id.x; t < total; t += threads) {
+        // The last geometry that begins at or before the triangle.
+        uint lo = 0u;
+        uint hi = geometries;
+        while (hi - lo > 1u) {
+            uint mid = (lo + hi) / 2u;
+            if (table.Load(48u * mid + 4u) <= t) lo = mid; else hi = mid;
+        }
+        G g = geometry_at(lo);
+        uint k = t - g.first;
+        float3 p0 = placed(g, vertex(g, index_of(g, 3u * k)));
+        float3 p1 = placed(g, vertex(g, index_of(g, 3u * k + 1u)));
+        float3 p2 = placed(g, vertex(g, index_of(g, 3u * k + 2u)));
+        uint at = area + 36u * t;
+        outb.Store3(at, asuint(p0));
+        outb.Store3(at + 12u, asuint(p1));
+        outb.Store3(at + 24u, asuint(p2));
+    }
+}
+"#;
+
+/// The bytes of a geometry's description in [`TRIANGLES_ONE`]'s table.
+pub(crate) const ONE_RECORD: u64 = 48;
+
 /// The bytes [`DECODE`] writes for `triangles` triangles, on 256: 12 a pair.
 pub(crate) fn decoded_bytes(triangles: u32) -> u64 {
     (u64::from(triangles.div_ceil(2)) * 12).next_multiple_of(256)
@@ -274,9 +442,13 @@ pub(crate) struct Pass {
 /// The passes.
 pub(crate) struct Passes {
     pub(crate) decode: Pass,
+    /// [`CLAMP`].
+    pub(crate) clamp: Pass,
     pub(crate) positions: Pass,
     pub(crate) instances: Pass,
     pub(crate) triangles: Pass,
+    /// [`TRIANGLES_ONE`] (`MUD_RT_COPY_ONE`).
+    pub(crate) triangles_one: Pass,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -290,9 +462,11 @@ impl Passes {
     pub(crate) fn new(device: &ID3D12Device) -> Option<Passes> {
         Some(Passes {
             decode: pass(device, "packed indices", DECODE)?,
+            clamp: pass(device, "plain indices", CLAMP)?,
             positions: pass(device, "quantised positions", POSITIONS)?,
             instances: pass(device, "instances", INSTANCES)?,
             triangles: pass(device, "triangle positions", TRIANGLES)?,
+            triangles_one: pass(device, "triangle positions, a bottom level at once", TRIANGLES_ONE)?,
         })
     }
 }
@@ -365,7 +539,7 @@ fn pass(device: &ID3D12Device, what: &str, source: &str) -> Option<Pass> {
 /// [`DECODE`] on the CPU: the R16 indices it writes (in pairs of
 /// triangles, a second of 0 0 0 after an odd count) from the packed buffer
 /// at `bias` bytes into `buffer`. A read past `buffer` reads 0.
-pub(crate) fn decode_cpu(buffer: &[u8], bias: usize, triangles: u32, swap: bool) -> Vec<u16> {
+pub(crate) fn decode_cpu(buffer: &[u8], bias: usize, triangles: u32, swap: bool, vertices: u32) -> Vec<u16> {
     let load = |a: usize| -> u32 {
         let mut w = [0u8; 4];
         for (k, b) in w.iter_mut().enumerate() {
@@ -385,6 +559,9 @@ pub(crate) fn decode_cpu(buffer: &[u8], bias: usize, triangles: u32, swap: bool)
             return [0; 3];
         }
         let tri = load(bias + first + 4 * t as usize);
+        if (tri >> 21) as usize >= blocks {
+            return [0; 3];
+        }
         let rec = bias + 12 + 16 * (tri >> 21) as usize;
         let (x, y) = (load(rec), load(rec + 4));
         let base = (((x >> 14) & 1) << 16) | (y & 0xFFFF);
@@ -393,13 +570,37 @@ pub(crate) fn decode_cpu(buffer: &[u8], bias: usize, triangles: u32, swap: bool)
         if swap {
             c.swap(0, 2);
         }
-        c.map(|c| u16at(at + 2 * (base + c) as usize))
+        let c = c.map(|c| u16at(at + 2 * (base + c) as usize));
+        if vertices != 0 && c.iter().any(|&i| i >= vertices) { [0; 3] } else { c }
     };
     let mut out = Vec::new();
     for p in 0..triangles.div_ceil(2) {
         out.extend(corners(2 * p).into_iter().chain(corners(2 * p + 1)).map(|i| i as u16));
     }
     out
+}
+
+#[cfg(test)]
+/// [`CLAMP`] on the CPU: the indices it writes for `triangles` triangles of
+/// `indices` bounded at `vertices` (not 0), in pairs of triangles with
+/// `pairs` (R16, a second of 0 0 0 after an odd count); corners 0 and 2
+/// swapped with `swap`.
+pub(crate) fn clamp_cpu(indices: &[u32], triangles: u32, vertices: u32, pairs: bool, swap: bool) -> Vec<u32> {
+    let triangle = |t: u32| -> [u32; 3] {
+        if t >= triangles {
+            return [0; 3];
+        }
+        let c: [u32; 3] = std::array::from_fn(|k| indices.get(3 * t as usize + k).copied().unwrap_or(0));
+        if vertices != 0 && c.iter().any(|&i| i >= vertices) {
+            [0; 3]
+        } else if swap {
+            [c[2], c[1], c[0]]
+        } else {
+            c
+        }
+    };
+    let n = if pairs { triangles.div_ceil(2) * 2 } else { triangles };
+    (0..n).flat_map(triangle).collect()
 }
 
 #[cfg(test)]
@@ -419,8 +620,10 @@ pub(crate) fn positions_cpu(header: &[u32; 8], d0: u32, d1: u32) -> [f32; 3] {
 /// [`INSTANCES`] on the CPU: the instances as the pass writes them, from
 /// the title's and the table of (name, card address) sorted by name, how
 /// many named a structure the table does not have, and the instance array
-/// from `copies` (a pool offset an entry of the table).
-pub(crate) fn instances_cpu(instances: &[[u32; 16]], table: &[(u64, u64)], copies: &[u32]) -> (Vec<[u32; 16]>, u64, Vec<u32>) {
+/// from `copies` (a pool offset an entry of the table); `bits` as the
+/// pass's: 2 each front-counter-clockwise flag turned over, 4 each
+/// cull-disable flag cleared.
+pub(crate) fn instances_cpu(instances: &[[u32; 16]], table: &[(u64, u64)], copies: &[u32], bits: u32) -> (Vec<[u32; 16]>, u64, Vec<u32>) {
     let mut misses = 0;
     let mut array = Vec::new();
     let out = instances
@@ -428,6 +631,12 @@ pub(crate) fn instances_cpu(instances: &[[u32; 16]], table: &[(u64, u64)], copie
         .map(|d| {
             let mut d = *d;
             d[13] &= 0x0FFF_FFFF;
+            if bits & 2 != 0 {
+                d[13] ^= 0x0200_0000;
+            }
+            if bits & 4 != 0 {
+                d[13] &= 0xFEFF_FFFF;
+            }
             let blas = u64::from(d[14]) | u64::from(d[15]) << 32;
             let mut copy = NONE;
             if blas != 0 {
@@ -499,11 +708,13 @@ mod tests {
         let indices: [u16; 6] = [90, 91, 10, 11, 12, 13];
         let mut bytes: Vec<u8> = w.iter().flat_map(|d| d.to_le_bytes()).collect();
         bytes.extend(indices.iter().flat_map(|i| i.to_le_bytes()));
-        assert_eq!(decode_cpu(&bytes, 0, 2, false), vec![10, 11, 12, 12, 11, 13]);
-        assert_eq!(decode_cpu(&bytes, 0, 2, true), vec![12, 11, 10, 13, 11, 12]);
+        assert_eq!(decode_cpu(&bytes, 0, 2, false, 0), vec![10, 11, 12, 12, 11, 13]);
+        assert_eq!(decode_cpu(&bytes, 0, 2, true, 0), vec![12, 11, 10, 13, 11, 12]);
+        // A vertex at or past the count: that triangle empty.
+        assert_eq!(decode_cpu(&bytes, 0, 2, false, 13), vec![10, 11, 12, 0, 0, 0]);
         // Three triangles, two words: the third is 0 0 0, and so is the
         // pair's padding.
-        assert_eq!(decode_cpu(&bytes, 0, 3, false), vec![10, 11, 12, 12, 11, 13, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(decode_cpu(&bytes, 0, 3, false, 0), vec![10, 11, 12, 12, 11, 13, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -552,14 +763,17 @@ mod tests {
         bytes.extend(w.iter().flat_map(|d| d.to_le_bytes()));
         bytes.extend((0..index_count).flat_map(|i| (i as u16 ^ 0x5A5A).to_le_bytes()));
         let bias = 4usize;
-        let want = decode_cpu(&bytes, bias, triangles, true);
+        // (Bounded at a vertex count some indices pass: those triangles empty.)
+        let vertices = 0x5A5A ^ 40_000;
+        let want = decode_cpu(&bytes, bias, triangles, true, vertices);
+        assert!(want.chunks(3).any(|t| t == [0, 0, 0]) && want.chunks(3).any(|t| t != [0, 0, 0]));
         let source = card.upload(&bytes);
         let out = card.uav(decoded_bytes(triangles));
         let got = card.run(|list| {
             passes.decode.bind(list);
             // SAFETY: an open list, live buffers.
             unsafe {
-                let c = [triangles, 1, bias as u32, 0];
+                let c = [triangles, 1, bias as u32, vertices];
                 list.SetComputeRoot32BitConstants(0, 4, c.as_ptr().cast(), 0);
                 list.SetComputeRootShaderResourceView(1, source.GetGPUVirtualAddress());
                 list.SetComputeRootUnorderedAccessView(2, out.GetGPUVirtualAddress());
@@ -570,6 +784,48 @@ mod tests {
         let back = readback_bytes(&card, &out, want.len() as u64 * 2);
         let decoded: Vec<u16> = back.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         assert_eq!(decoded, want, "the decode on the card is the CPU's");
+
+        // CLAMP: 301 triangles of R32 and of R16 indices, some past 1,000
+        // vertices (the strip cut 0xFFFF among them), at a bias of 4 and 2,
+        // and with corners 0 and 2 swapped (`MUD_RT_SWAP_PLAIN`).
+        let triangles = 301u32;
+        let vertices = 1000u32;
+        let indices: Vec<u32> =
+            (0..3 * triangles).map(|i| if i % 7 == 3 { 0xFFFF } else { (i * 37) % (vertices + 50) }).collect();
+        for (size, bias, swap) in [(4u32, 4usize, false), (2, 2, true), (4, 8, true)] {
+            let mut bytes = vec![0u8; bias];
+            for &i in &indices {
+                if size == 4 {
+                    bytes.extend(i.to_le_bytes());
+                } else {
+                    bytes.extend((i as u16).to_le_bytes());
+                }
+            }
+            let want = clamp_cpu(&indices, triangles, vertices, size == 2, swap);
+            assert!(want.chunks(3).any(|t| t == [0, 0, 0]) && want.chunks(3).any(|t| t != [0, 0, 0]));
+            let source = card.upload(&bytes);
+            let out = card.uav(clamped_bytes(triangles, size));
+            let threads = if size == 2 { triangles.div_ceil(2) } else { triangles };
+            let got = card.run(|list| {
+                passes.clamp.bind(list);
+                // SAFETY: an open list, live buffers.
+                unsafe {
+                    let c = [triangles, size | (u32::from(swap) << 8), bias as u32, vertices];
+                    list.SetComputeRoot32BitConstants(0, 4, c.as_ptr().cast(), 0);
+                    list.SetComputeRootShaderResourceView(1, source.GetGPUVirtualAddress());
+                    list.SetComputeRootUnorderedAccessView(2, out.GetGPUVirtualAddress());
+                    list.Dispatch(threads.div_ceil(64), 1, 1);
+                }
+            });
+            assert!(got);
+            let back = readback_bytes(&card, &out, want.len() as u64 * u64::from(size));
+            let clamped: Vec<u32> = if size == 4 {
+                back.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+            } else {
+                back.chunks_exact(2).map(|c| u32::from(u16::from_le_bytes([c[0], c[1]]))).collect()
+            };
+            assert_eq!(clamped, want, "the clamp of {size}-byte indices on the card is the CPU's");
+        }
 
         // POSITIONS: 300 vertices of stride 16, mode 1.
         let vertices = 300u32;
@@ -612,7 +868,9 @@ mod tests {
         }
 
         // INSTANCES: 200 instances, of which every fifth names a structure
-        // the table lacks and every seventh none; a bias of 8.
+        // the table lacks and every seventh none; a bias of 8; the winding
+        // flags turned over (`MUD_RT_FLIP_WINDING`), the cull-disable flags
+        // cleared (`MUD_RT_CULL_ALL`).
         let table: Vec<(u64, u64)> = (0..50u64).map(|k| (0x7_0000_0000 + k * 0x1_0000, 0x40_0000_0000 + k * 0x100)).collect();
         let mut instances = Vec::new();
         for i in 0..200u32 {
@@ -629,7 +887,7 @@ mod tests {
             instances.push(d);
         }
         let copies: Vec<u32> = (0..table.len() as u32).map(|k| if k % 3 == 0 { NONE } else { 0x1000 + 64 * k }).collect();
-        let (want, misses, want_array) = instances_cpu(&instances, &table, &copies);
+        let (want, misses, want_array) = instances_cpu(&instances, &table, &copies, 2 | 4);
         assert!(misses > 0);
         let mut bytes = vec![0u8; 8];
         bytes.extend(instances.iter().flatten().flat_map(|d| d.to_le_bytes()));
@@ -645,7 +903,7 @@ mod tests {
             passes.instances.bind(list);
             // SAFETY: an open list, live buffers.
             unsafe {
-                let c = [200u32, table.len() as u32, 8, 1];
+                let c = [200u32, table.len() as u32, 8, 7];
                 list.SetComputeRoot32BitConstants(0, 4, c.as_ptr().cast(), 0);
                 list.SetComputeRootShaderResourceView(1, source.GetGPUVirtualAddress());
                 list.SetComputeRootShaderResourceView(2, table_buffer.GetGPUVirtualAddress());
@@ -712,5 +970,88 @@ mod tests {
             assert!((g - w).abs() <= w.abs().max(1.0) * 1e-6, "dword {k}: {g} against {w}");
         }
         eprintln!("decode, positions, instances (and their array) and triangles on the card match the CPU ({misses} instances given mask 0)");
+    }
+
+    /// [`TRIANGLES_ONE`] (`MUD_RT_COPY_ONE`): the copy of a bottom level of
+    /// three geometries (one indexed R16 with a transform, one in threes, one
+    /// empty) in one dispatch is the CPU's, as one dispatch a geometry
+    /// writes it, from a table [`crate::rt::builds::one_table`] makes.
+    #[test]
+    fn one_dispatch_copies_a_bottom_level_as_the_cpu_does() {
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_UNKNOWN};
+        let Some(card) = Card::new() else { return };
+        let passes = Passes::new(&card.device).expect("the passes compile and make pipelines");
+        let a: Vec<[f32; 3]> = (0..40).map(|k| [k as f32, (k * 2) as f32 - 7.5, 0.25 * k as f32]).collect();
+        let a_indices: Vec<u32> = (0..60).map(|k| (k * 7 + 3) % 40).collect();
+        let a_transform = [2.0f32, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -3.0, 0.0, 0.0, 0.5, 10.0];
+        let b: Vec<[f32; 3]> = (0..9).map(|k| [-(k as f32), 1.0, k as f32 * 3.0]).collect();
+        let want = triangles_cpu(&[(&a, &a_indices, Some(a_transform)), (&[], &[], None), (&b, &[], None)]);
+        let floats = |v: &[[f32; 3]]| -> Vec<u8> { v.iter().flatten().flat_map(|f| f.to_le_bytes()).collect() };
+        // One upload buffer holds them all, at offsets not on 16.
+        let mut bytes = vec![0u8; 4];
+        let a_at = bytes.len() as u64;
+        bytes.extend(floats(&a));
+        bytes.resize(bytes.len() + 8, 0);
+        let i_at = bytes.len() as u64;
+        bytes.extend(a_indices.iter().flat_map(|&i| (i as u16).to_le_bytes()));
+        bytes.resize(bytes.len().next_multiple_of(16), 0);
+        let t_at = bytes.len() as u64;
+        bytes.extend(a_transform.iter().flat_map(|f| f.to_le_bytes()));
+        bytes.resize(bytes.len() + 12, 0);
+        let b_at = bytes.len() as u64;
+        bytes.extend(floats(&b));
+        let buffer = card.upload(&bytes);
+        // SAFETY: a live buffer.
+        let base = unsafe { buffer.GetGPUVirtualAddress() };
+        let geometry = |vb: u64, vertices: u32, ib: u64, indices: u32, transform: u64| D3D12_RAYTRACING_GEOMETRY_DESC {
+            Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+            Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,
+            Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+                Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                    Transform3x4: transform,
+                    IndexFormat: if ib != 0 { DXGI_FORMAT_R16_UINT } else { DXGI_FORMAT_UNKNOWN },
+                    VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+                    IndexCount: indices,
+                    VertexCount: vertices,
+                    IndexBuffer: ib,
+                    VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: vb, StrideInBytes: 12 },
+                },
+            },
+        };
+        let geometries = [
+            geometry(base + a_at, 40, base + i_at, 60, base + t_at),
+            geometry(base + b_at, 0, 0, 0, 0),
+            geometry(base + b_at, 9, 0, 0, 0),
+        ];
+        let one = crate::rt::builds::one_table(&geometries).expect("one table for buffers close together");
+        assert_eq!((one.geometries, one.total), (3, 23));
+        let table = card.upload(&one.table);
+        let copy = card.uav(copy_bytes(3, 23));
+        assert!(card.run(|list| {
+            passes.triangles_one.bind(list);
+            // SAFETY: an open list, live buffers.
+            unsafe {
+                let c = [one.geometries, one.total, 64, 0];
+                list.SetComputeRoot32BitConstants(0, 4, c.as_ptr().cast(), 0);
+                list.SetComputeRootShaderResourceView(1, one.windows[0]);
+                list.SetComputeRootShaderResourceView(2, one.windows[1]);
+                list.SetComputeRootShaderResourceView(3, one.windows[2]);
+                list.SetComputeRootShaderResourceView(4, table.GetGPUVirtualAddress());
+                list.SetComputeRootUnorderedAccessView(5, copy.GetGPUVirtualAddress());
+                list.Dispatch(1, 1, 1);
+            }
+        }));
+        let back = readback_bytes(&card, &copy, want.len() as u64 * 4);
+        let got: Vec<u32> = back.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+        assert_eq!(got[..5], want[..5], "the copy's header");
+        for (k, (g, w)) in got.iter().zip(&want).enumerate().skip(5) {
+            let (g, w) = (f32::from_bits(*g), f32::from_bits(*w));
+            assert!((g - w).abs() <= w.abs().max(1.0) * 1e-6, "dword {k}: {g} against {w}");
+        }
+        // Buffers too far apart for one window, or a geometry with no
+        // vertex buffer: one dispatch a geometry, as before.
+        let far = [geometry(base + a_at, 40, 0, 0, 0), geometry(base + a_at + (3u64 << 30), 9, 0, 0, 0)];
+        assert!(crate::rt::builds::one_table(&far).is_none());
+        assert!(crate::rt::builds::one_table(&[geometry(0, 3, 0, 0, 0)]).is_none());
     }
 }

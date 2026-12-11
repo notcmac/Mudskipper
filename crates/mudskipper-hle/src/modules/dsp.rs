@@ -42,6 +42,7 @@ mod convolve;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use convolve::{Convolver, Layout, Ramp};
 
@@ -155,6 +156,9 @@ pub struct Stream {
     /// Reusable per-block scratch buffers (avoids heap allocations in `XDspSubmitCommand`).
     in_scratch: Vec<f32>,
     out_scratch: Vec<f32>,
+    /// When its last command came, for the audio timing line
+    /// (`super::audio::timing`): a block late is the title's mix late.
+    last_command: Option<Instant>,
 }
 
 /// What a stream's commands do with their blocks.
@@ -387,6 +391,8 @@ pub extern "system" fn XDspActivate(
         }
         *active += 1;
     }
+    // For the audio timing line: a response made ready on the title's thread.
+    let start = Instant::now();
     let id = ACTIVATIONS.fetch_add(1, Ordering::Relaxed);
     let work = if kind == CONVOLUTION {
         convolution_work(desc, id)
@@ -412,12 +418,14 @@ pub extern "system" fn XDspActivate(
         },
         in_scratch: vec![0.0f32; samples],
         out_scratch: vec![0.0f32; samples],
+        last_command: None,
     });
     // SAFETY: checked non-null.
     unsafe {
         status.write(&*new.status);
         stream.write(Box::into_raw(new));
     }
+    super::audio::timing::dsp_start(start);
     S_OK
 }
 
@@ -425,6 +433,7 @@ pub extern "system" fn XDspDeactivate(stream: *mut Stream) -> HRESULT {
     if stream.is_null() {
         return E_INVALIDARG;
     }
+    let start = Instant::now();
     // SAFETY: made by `XDspActivate`; deactivated once.
     let stream = unsafe { Box::from_raw(stream) };
     let flow = &stream.flow;
@@ -441,6 +450,8 @@ pub extern "system" fn XDspDeactivate(stream: *mut Stream) -> HRESULT {
     // SAFETY: the connection outlives its streams.
     let dsp = unsafe { &*stream.dsp };
     *dsp.active.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+    drop(stream);
+    super::audio::timing::dsp_start(start);
     S_OK
 }
 
@@ -456,6 +467,10 @@ pub extern "system" fn XDspSubmitCommand(
     }
     // SAFETY: a stream from `XDspActivate`, the title's command.
     let (stream, command) = unsafe { (&mut *stream, &*command) };
+    // For the audio timing line: what this took of the title's mixer, and
+    // how long after the stream's command before it it came.
+    let start = Instant::now();
+    let gap = stream.last_command.replace(start).map(|t| start.saturating_duration_since(t));
     if !command.output.is_null() {
         let frames = stream.frames as usize;
         let samples = frames * stream.channels as usize;
@@ -527,6 +542,8 @@ pub extern "system" fn XDspSubmitCommand(
         // SAFETY: optional out parameter.
         unsafe { ticket.write(next) };
     }
+    let period = Duration::from_secs_f32(stream.frames as f32 / RATE);
+    super::audio::timing::dsp(start, gap, period);
     S_OK
 }
 

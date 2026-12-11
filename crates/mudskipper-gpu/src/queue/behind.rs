@@ -40,8 +40,9 @@
 //! - Release a texture or a view's memory: what is retired waits for what is
 //!   in the line too ([`queued`]).
 //!
-//! The line is bounded: a present returns when the one before it was shown
-//! ([`frames_most`]), and a submission when at most [`runs_most`] are in the
+//! The line is bounded: a present returns when it was sent itself (by
+//! default since 2026-12-11; the one before it with `MUD_SUBMIT_FRAMES=1`,
+//! [`frames_most`]), and a submission when at most [`runs_most`] are in the
 //! line.
 
 use std::collections::VecDeque;
@@ -50,6 +51,8 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::This;
+
+mod oncpu;
 
 /// One thing in the line: what it stands at, if it does, and what it does.
 pub(super) trait Work: Send {
@@ -116,6 +119,16 @@ pub(super) trait Work: Send {
     /// What came of taking another queue's entries along for a refused wait:
     /// whether the wait was taken after them.
     fn borrow_done(_taken: bool) {}
+    /// Whether, once the queue a taking along takes from has nothing more
+    /// in the line, the oldest first entry of another queue that is free to
+    /// run (not a present) is taken along, and the taking goes on with that
+    /// queue (`MUD_JOIN_QUEUES`): what the line would do next anyway, in the
+    /// same pass ([`Lane::other_head`]).
+    fn join_queues() -> bool {
+        false
+    }
+    /// A taking along went on with another queue's entry.
+    fn queue_joined() {}
     /// Does it. `forced`: its wait was not met.
     fn go(self, forced: bool);
     /// Renderer port #7 (`crate::port_journal`, from renderer patch #4): a mark taken when an entry is
@@ -184,7 +197,26 @@ pub(super) fn so_far() -> [u64; 8] {
 
 /// [`SO_FAR`]'s choosing: from `since` until now.
 fn chose(since: Instant) {
-    SO_FAR[SO_FAR_CHOOSING].fetch_add(since.elapsed().as_micros() as u64, Relaxed);
+    let took = since.elapsed();
+    SO_FAR[SO_FAR_CHOOSING].fetch_add(took.as_micros() as u64, Relaxed);
+    CHOOSING[CHOOSE_ALL].fetch_add(took.as_nanos() as u64, Relaxed);
+}
+
+/// The choosing ([`Lane::step`] before [`Work::go`]) by part since the last
+/// frame-rate line, in nanoseconds (2026-12-11, for the line thread's
+/// split): the queues' first entries looked at, entries unfolded (and their
+/// early work let go), entries taken along (their checks), the marks and
+/// floors of what goes, and all of it.
+static CHOOSING: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+const CHOOSE_HEADS: usize = 0;
+const CHOOSE_UNFOLD: usize = 1;
+const CHOOSE_ALONG: usize = 2;
+const CHOOSE_MARKS: usize = 3;
+const CHOOSE_ALL: usize = 4;
+
+/// Adds the time since `since` to [`CHOOSING`]'s part `part`.
+fn choosing_part(part: usize, since: Instant) {
+    CHOOSING[part].fetch_add(since.elapsed().as_nanos() as u64, Relaxed);
 }
 
 struct Entry<W> {
@@ -401,6 +433,15 @@ impl<W: Work> Lane<W> {
 
     /// Does what is free to run of the entries before number `limit`.
     pub(super) fn look(&self, limit: u64) {
+        // The twins' copies the title's submissions handed over as they were
+        // made (`MUD_TWIN_ASIDE`) are done before anything of those is
+        // prepared or sent (one look without). With `MUD_TWIN_SETTLE_LATE`
+        // only before they are sent (`crate::port::twin::sync`); with
+        // `MUD_TWIN_SETTLE_OWN` a submission's own before it is prepared and
+        // sent (`crate::port::twin::settle_for`).
+        if !crate::port::twin::settle_late() && !crate::port::twin::settle_own() {
+            crate::port::twin::settle();
+        }
         while self.step(limit) {}
     }
 
@@ -433,6 +474,24 @@ impl<W: Work> Lane<W> {
     /// with that submission. Only entries before `limit` and before the
     /// first present in the line (a frame's work stays before its present),
     /// none still being translated, at most [`BORROW_DEPTH`] of a queue.
+    /// [`Work::join_queues`]: the place among `state`'s entries before
+    /// `limit` of the oldest first entry of a queue other than `queue` that
+    /// is free to run and is not a present; none if there is none.
+    fn other_head(state: &State<W>, queue: usize, limit: u64) -> Option<usize> {
+        let mut seen: Vec<usize> = vec![queue];
+        for (at, e) in state.items.iter().enumerate().take_while(|(_, e)| e.number < limit) {
+            if seen.contains(&e.queue) {
+                continue;
+            }
+            seen.push(e.queue);
+            let free = e.what.ask().is_none_or(|ask| W::met(&ask));
+            if free && !e.what.shows() {
+                return Some(at);
+            }
+        }
+        None
+    }
+
     fn borrow_plan(state: &State<W>, queue: usize, wait: &W, limit: u64) -> Option<(usize, usize)> {
         let present = state.items.iter().take_while(|e| e.number < limit).find(|e| e.what.shows()).map_or(limit, |e| e.number);
         // Per other queue: entries walked, and whether its walk stopped.
@@ -556,6 +615,7 @@ impl<W: Work> Lane<W> {
             // A present comes behind everything given before it.
             None => !shows || *number == first || !super::forces(),
         });
+        choosing_part(CHOOSE_HEADS, choosing);
         let (number, forced) = match ready {
             Some(head) => (head.0, false),
             None => {
@@ -593,38 +653,52 @@ impl<W: Work> Lane<W> {
         if entry.what.ask().is_some() && !entry.what.folded() && entry.what.raises() {
             // A wait that goes: what its queue has behind it was written
             // before it was met, which is now at the latest.
+            let marking = Instant::now();
             let later = W::mark_later();
             self.lock().raise(entry.queue, later);
             W::prep_wait_passed(entry.queue);
+            choosing_part(CHOOSE_MARKS, marking);
         }
         if entry.what.folded() {
             // Its parts take its place: behind everything before it, before
             // everything after it (they share its number; the first of them
             // is found first).
+            let unfolding = Instant::now();
             entry.what.before_unfold();
             let mut state = self.lock();
             state.running = None;
             let at = state.items.iter().position(|e| e.number > entry.number).unwrap_or(state.items.len());
             Self::unfold(&mut state, at, entry);
             drop(state);
+            choosing_part(CHOOSE_UNFOLD, unfolding);
             self.moved.notify_all();
             chose(choosing);
             return true;
         }
         // What follows it in its queue, if that can go with it. (Nobody else
-        // takes anything out, and what comes in goes to the end.)
+        // takes anything out, and what comes in goes to the end.) With
+        // `MUD_JOIN_QUEUES`, once that queue has nothing more, another
+        // queue's free first entry, and then what follows that one.
+        let mut along = entry.queue;
         while runs > 0 && !forced {
             let next = {
                 let mut state = self.lock();
-                let at = state.items.iter().position(|e| e.queue == entry.queue && e.number < limit);
+                let at = state.items.iter().position(|e| e.queue == along && e.number < limit).or_else(|| {
+                    if W::join_queues() { Self::other_head(&state, along, limit) } else { None }
+                });
                 at.and_then(|at| Some((at, state.items.remove(at)?)))
             };
             let Some((at, next)) = next else {
                 W::along_ended(false);
                 break;
             };
+            if next.queue != along {
+                along = next.queue;
+                W::queue_joined();
+            }
             // (Back where it was: parts of one submission share a number.)
             if next.what.folded() {
+                let unfolding = Instant::now();
                 let free = next.what.ask().is_none_or(|ask| W::met(&ask));
                 if free {
                     next.what.before_unfold();
@@ -632,6 +706,8 @@ impl<W: Work> Lane<W> {
                 let mut state = self.lock();
                 if free {
                     Self::unfold(&mut state, at, next);
+                    drop(state);
+                    choosing_part(CHOOSE_UNFOLD, unfolding);
                     continue;
                 }
                 state.items.insert(at, next);
@@ -641,19 +717,27 @@ impl<W: Work> Lane<W> {
             }
             let Entry { number, queue, what, mark: theirs } = next;
             let waits = what.ask().is_some() && what.raises();
-            match entry.what.take_along(what) {
+            let taking = Instant::now();
+            let taken = entry.what.take_along(what);
+            choosing_part(CHOOSE_ALONG, taking);
+            match taken {
                 Ok(run) => {
                     runs += usize::from(run);
                     mark = mark.max(theirs);
                     if waits {
+                        let marking = Instant::now();
                         let later = W::mark_later();
                         self.lock().raise(queue, later);
                         W::prep_wait_passed(queue);
+                        choosing_part(CHOOSE_MARKS, marking);
                     }
                 }
                 Err(what) if what.borrows() => {
                     // A wait: another queue's work in the line may meet it.
-                    match self.borrow(&mut entry.what, queue, what, limit, &mut runs, &mut mark) {
+                    let borrowing = Instant::now();
+                    let borrowed = self.borrow(&mut entry.what, queue, what, limit, &mut runs, &mut mark);
+                    choosing_part(CHOOSE_ALONG, borrowing);
+                    match borrowed {
                         Ok(()) => {
                             mark = mark.max(theirs);
                             if waits {
@@ -676,8 +760,10 @@ impl<W: Work> Lane<W> {
             }
         }
         if runs > 0 {
+            let marking = Instant::now();
             let floor = self.lock().floor(entry.queue);
             entry.what.marked(mark.max(floor));
+            choosing_part(CHOOSE_MARKS, marking);
         }
         chose(choosing);
         entry.what.go(forced);
@@ -892,6 +978,14 @@ impl Work for Job {
         }
     }
 
+    fn join_queues() -> bool {
+        join_queues()
+    }
+
+    fn queue_joined() {
+        ACROSS.fetch_add(1, Relaxed);
+    }
+
     fn borrow_done(taken: bool) {
         if taken {
             BORROW[B_TAKEN].fetch_add(1, Relaxed);
@@ -991,6 +1085,12 @@ impl Work for Job {
 
     fn go(self, forced: bool) {
         let began = Instant::now();
+        // (What it ran of it, and `MUD_LANE_CRITICAL`: `oncpu`.)
+        let on_cpu = oncpu::Go::begin(match &self {
+            Job::Run(..) | Job::Joined(..) => oncpu::Kind::Submission,
+            Job::Present(..) => oncpu::Kind::Present,
+            _ => oncpu::Kind::Other,
+        });
         let _doing = crate::timeline::span(match self {
             Job::Run(..) => "the line: a submission",
             Job::Joined(..) => "the line: submissions joined",
@@ -1060,6 +1160,7 @@ impl Work for Job {
         let worked = began.elapsed().as_micros() as u64;
         STATS[BUSY].fetch_add(worked, Relaxed);
         SO_FAR[SO_FAR_WORKED].fetch_add(worked, Relaxed);
+        on_cpu.end(worked);
     }
 }
 
@@ -1163,6 +1264,31 @@ fn borrow_on() -> bool {
     crate::live::JOIN_BORROW.get()
 }
 
+/// Whether a taking along goes on with another queue's free first entry once
+/// its own queue has nothing more in the line (`MUD_JOIN_QUEUES=1`; off by
+/// default; A/B-able; fps survey, 2026-12-10). With the title's async
+/// compute on (B3: `MUD_RECORD_THREADS=5`, `MUD_COMPUTE_QUEUE=2`) it makes
+/// 35-37 submissions a frame against 8.7, and passes ended 8 times a frame
+/// with nothing more in their queue: each pass asks the write watch, syncs
+/// the twin and flushes its refreshes once, and the line's thread worked
+/// 16.5 ms a frame against 13.4. The entry taken is what the line would do
+/// next anyway (free to run, not a present), now in the same pass; the
+/// joining's own limits and refusals stand ([`Job::take_along`]).
+fn join_queues() -> bool {
+    static BIT: OnceLock<Result<bool, u32>> = OnceLock::new();
+    match BIT.get_or_init(|| match crate::ab::bit("MUD_JOIN_QUEUES") {
+        Some(bit) => Err(bit),
+        None => Ok(crate::switch::on("MUD_JOIN_QUEUES")),
+    }) {
+        Ok(on) => *on,
+        Err(bit) => crate::ab::on(*bit),
+    }
+}
+
+/// Since the last frame-rate line: takings along that went on with another
+/// queue's entry ([`join_queues`]).
+static ACROSS: AtomicU64 = AtomicU64::new(0);
+
 /// How many submissions may be in the line when a submit call returns
 /// (`MUD_SUBMIT_DEPTH`; 64: about two frames of the title's).
 fn runs_most() -> usize {
@@ -1171,11 +1297,17 @@ fn runs_most() -> usize {
 }
 
 /// How many presents may be in the line when a present call returns
-/// (`MUD_SUBMIT_FRAMES`; 1: the frame before is sent, this one may not be;
-/// 0: both are).
+/// (`MUD_SUBMIT_FRAMES`; 0 by default since 2026-12-11: this one is sent;
+/// 1, as before: the frame before is sent, this one may not be). Two walk
+/// pairs of 2026-12-11 (either order, frame generation off, about 10,000
+/// draws): 0 gave +3 to +5% fps, the line thread -0.7 to -1.0 ms a frame
+/// (the title's threads and the line overlap less), the 1% lows as good or
+/// better (28.9 against 25.0); standing with frame generation, the input
+/// 2.6 ms sooner on screen. The title waits at its present for its frame
+/// to be sent instead of at its next one.
 fn frames_most() -> usize {
     static MOST: OnceLock<usize> = OnceLock::new();
-    *MOST.get_or_init(|| number("MUD_SUBMIT_FRAMES").unwrap_or(1))
+    *MOST.get_or_init(|| number("MUD_SUBMIT_FRAMES").unwrap_or(0))
 }
 
 fn number(name: &str) -> Option<usize> {
@@ -1254,6 +1386,13 @@ pub(super) fn queued() -> u64 {
     QUEUED.load(Relaxed)
 }
 
+/// Whether anything stands in the line besides the entry being done now:
+/// a submission, a signal, a wait or a present of the title's
+/// (`crate::host::pace`: a present is held only while nothing does).
+pub(super) fn waiting() -> bool {
+    !LANE.lock().items.is_empty()
+}
+
 /// Something a queue may stand at moved.
 pub(super) fn wake() {
     LANE.wake();
@@ -1288,10 +1427,17 @@ pub(super) fn submit(this: This, lists: &[This]) {
     let seq = PREP_SEQ.fetch_add(1, Relaxed);
     let behind_wait = LANE.has_wait(queue);
     if crate::list::thin::on() {
-        let recordings = crate::list::thin::submitted(lists);
+        // (For the recording: what in the title's call took its time,
+        // `crate::titlecalls::Part`.)
+        use crate::titlecalls::{Part, part_span};
+        let recordings = {
+            let _handing = part_span(Part::ExHandOver);
+            crate::list::thin::submitted(lists)
+        };
         if recordings.is_empty() {
             return;
         }
+        let readying = part_span(Part::ExPrep);
         let claimable = recordings.iter().all(|r| r.claim_prep());
         let prep = crate::host::prep::SubmissionPrep::for_recordings(
             seq,
@@ -1309,10 +1455,14 @@ pub(super) fn submit(this: This, lists: &[This]) {
                 }
             });
         }
+        drop(readying);
         let before = QUEUED.fetch_add(1, Relaxed);
         STATS[DEPTH].fetch_add(before, Relaxed);
         STATS[DEEPEST].fetch_max(before + 1, Relaxed);
-        LANE.push(queue, [Job::Lists(queue, recordings, prep)]);
+        {
+            let _pushing = part_span(Part::ExPush);
+            LANE.push(queue, [Job::Lists(queue, recordings, prep)]);
+        }
         room(before + 1);
         return;
     }
@@ -1340,6 +1490,7 @@ fn room(queued: u64) {
         let _waiting = crate::timeline::span("a submission waits for room in the line");
         LANE.wait_runs(runs_most());
         STATS[ROOM].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        crate::titlecalls::part(crate::titlecalls::Part::ExRoom, began.elapsed());
     }
 }
 
@@ -1424,6 +1575,8 @@ pub(super) fn present(
     let _waiting = crate::timeline::span("a present waits for the one before it to be sent");
     LANE.wait_presents(frames_most());
     let waited = began.elapsed().as_micros() as u64;
+    // (`MUD_INPUT_LATE`, `crate::lowlag`: one load when off.)
+    crate::lowlag::title_waited(waited);
     STATS[AT_PRESENT].fetch_add(waited, Relaxed);
     HELD_AT_PRESENTS.fetch_add(waited, Relaxed);
 }
@@ -1459,6 +1612,36 @@ pub(super) fn line(frames: f64) {
         s[FORCED] / frames,
         s[JOINED] / frames
     );
+    if let Some(text) = oncpu::text(frames) {
+        tracing::info!("{text}");
+    }
+    // (The lists' steps by part: `crate::host::lists_steps_line`.)
+    crate::host::lists_steps_line(frames);
+    let c: Vec<f64> = CHOOSING.iter().map(|n| n.swap(0, Relaxed) as f64 / 1e6 / frames.max(1e-9)).collect();
+    let parts = c[CHOOSE_HEADS] + c[CHOOSE_UNFOLD] + c[CHOOSE_ALONG] + c[CHOOSE_MARKS];
+    tracing::info!(
+        "the line's thread choosing per frame: {:.2} ms; of it the queues' first entries looked at {:.2}, entries unfolded (their \
+         early work let go first) {:.2}, entries taken along (their checks) {:.2}, the marks and floors of what goes {:.2}, the \
+         rest {:.2}; host lists handed to the title's lists {:.1} as they waited (MUD_HAND_LAZY {}), {:.1} opened and closed for it; {}",
+        c[CHOOSE_ALL],
+        c[CHOOSE_HEADS],
+        c[CHOOSE_UNFOLD],
+        c[CHOOSE_ALONG],
+        c[CHOOSE_MARKS],
+        (c[CHOOSE_ALL] - parts).max(0.0),
+        crate::list::HANDED[0].swap(0, Relaxed) as f64 / frames.max(1e-9),
+        if crate::list::hand_lazily() { "on" } else { "off" },
+        crate::list::HANDED[1].swap(0, Relaxed) as f64 / frames.max(1e-9),
+        crate::host::card_steps::card_steps_split_text(frames),
+    );
+    let across = ACROSS.swap(0, Relaxed);
+    if join_queues() || crate::ab::bit("MUD_JOIN_QUEUES").is_some() {
+        tracing::info!(
+            "passes that went on with another queue's entries once theirs had nothing more (MUD_JOIN_QUEUES {}): {:.1} a frame",
+            if join_queues() { "on" } else { "off" },
+            across as f64 / frames.max(1e-9),
+        );
+    }
     if crate::host::joins().0 >= 2 {
         let e: Vec<f64> = JOIN_ENDS.iter().map(|s| s.swap(0, Relaxed) as f64 / frames).collect();
         let (most, most_lists) = crate::host::joins();
@@ -1606,6 +1789,9 @@ mod tests {
         fn borrow_on() -> bool {
             BORROW_HERE.get()
         }
+        fn join_queues() -> bool {
+            QUEUES_HERE.get()
+        }
         fn borrow_seen(queue: usize, _wait: &T, writer: Option<(usize, usize)>) {
             SEEN.with(|s| s.borrow_mut().push((queue, writer)));
         }
@@ -1671,6 +1857,7 @@ mod tests {
         /// [`Work::borrow_on`] in a test, and what the line said of the
         /// waits that ended a taking along and of the borrowings.
         static BORROW_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static QUEUES_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static SEEN: std::cell::RefCell<Vec<(usize, Option<(usize, usize)>)>> = const { std::cell::RefCell::new(Vec::new()) };
         static DONE: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -1852,6 +2039,50 @@ mod tests {
 
     /// A submission takes what follows it in its queue along, up to what it
     /// cannot take, which stays at its place; the counts come out even.
+    /// `MUD_JOIN_QUEUES`: once its queue has nothing more, a pass goes on
+    /// with another queue's first entry that is free to run, never a present
+    /// nor one that waits; without the switch each queue has its own passes.
+    #[test]
+    fn with_join_queues_a_pass_goes_on_with_another_queues_free_entries() {
+        let log: Log = Default::default();
+        let part = |name| T::Group(vec![name], log.clone(), Vec::new());
+        let f = fence();
+        let run = |lane: &Lane<T>| {
+            look(lane);
+            std::mem::take(&mut *log.lock().unwrap())
+        };
+        // Without it: one pass a queue.
+        QUEUES_HERE.set(false);
+        let lane = Lane::new();
+        lane.push(1, [part("a")]);
+        lane.push(2, [part("c"), part("d")]);
+        assert_eq!(run(&lane), ["a", "c+d"]);
+        // With it: queue 1's pass goes on with queue 2's entries (three
+        // parts at most in a group here).
+        QUEUES_HERE.set(true);
+        let lane = Lane::new();
+        lane.push(1, [part("a")]);
+        lane.push(2, [part("c"), part("d"), part("e")]);
+        assert_eq!(run(&lane), ["a+c+d", "e"]);
+        // Not a queue whose first entry waits for what is not met; the pass
+        // ends, and that queue goes when its wait is met.
+        let lane = Lane::new();
+        lane.push(1, [part("a")]);
+        lane.push(2, [T::Wait(f, 5), part("held")]);
+        assert_eq!(run(&lane), ["a"]);
+        crate::fence::set(f as This, 5);
+        assert_eq!(run(&lane), ["held"]);
+        // Nor a present: it comes behind everything before it.
+        let lane = Lane::new();
+        lane.push(1, [part("a")]);
+        lane.push(2, [T::Present("present", log.clone()), part("after")]);
+        assert_eq!(run(&lane), ["a", "present", "after"]);
+        let state = lane.lock();
+        assert_eq!((state.presents, state.runs, state.items.len()), (0, 0, 0));
+        drop(state);
+        QUEUES_HERE.set(false);
+    }
+
     #[test]
     fn submissions_take_those_behind_them_along() {
         let lane = Lane::new();

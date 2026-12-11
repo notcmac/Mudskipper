@@ -128,11 +128,11 @@ fn resources() {
            BEGIN\n\
              BLOCK \"040904B0\"\n\
              BEGIN\n\
-               VALUE \"FileDescription\", \"Mudskipper \u{00d7} Larp\"\n\
+               VALUE \"FileDescription\", \"Mudskipper \u{00d7} Larp+\"\n\
                VALUE \"FileVersion\", \"{version}\"\n\
                VALUE \"InternalName\", \"larp\"\n\
                VALUE \"OriginalFilename\", \"larp.exe\"\n\
-               VALUE \"ProductName\", \"Mudskipper \u{00d7} Larp\"\n\
+               VALUE \"ProductName\", \"Mudskipper \u{00d7} Larp+\"\n\
                VALUE \"ProductVersion\", \"{version}\"\n\
              END\n\
            END\n\

@@ -386,11 +386,11 @@ fn system_change(change: Change, at: usize, len: usize) -> bool {
     match change {
         Change::Commit => {
             let done = {
-                let _changing = crate::engine_memory::remapping();
+                let _changing = mudskipper_gpu::title_memory_remapping();
                 // SAFETY: pages of the arena's reservation, which is ours.
                 let done = !unsafe { VirtualAlloc(at as *const _, len, MEM_COMMIT, PAGE_READWRITE) }.is_null();
                 if done {
-                    crate::engine_memory::remapped(at, len);
+                    mudskipper_gpu::title_memory_remapped(at, len);
                 }
                 done
             };
@@ -401,8 +401,8 @@ fn system_change(change: Change, at: usize, len: usize) -> bool {
         }
         Change::Decommit => {
             mudskipper_gpu::arena::set(at, len, false);
-            let _changing = crate::engine_memory::remapping();
-            crate::engine_memory::unmapping(at, len);
+            let _changing = mudskipper_gpu::title_memory_remapping();
+            mudskipper_gpu::title_memory_unmapping(at, len);
             // SAFETY: pages of the arena's reservation that nothing is handed
             // out in and no storage read writes.
             let done = unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) } != 0;

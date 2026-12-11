@@ -377,3 +377,41 @@ fn a_tables_raw_buffer_is_read_at_its_raw_twin() {
         assert_eq!(got[..2], [0, 6], "{label}");
     }
 }
+
+/// `MUD_INDEX_PROBE`: a program that makes a view from a heap index has a
+/// store to the probe's root UAV while indices are watched (at its end,
+/// behind a branch only invocations that made a watched one take; valid
+/// DXIL), and none while none is. The places for each watched index of a
+/// program are apart.
+#[test]
+fn a_view_made_from_a_watched_heap_index_is_noted() {
+    use super::shader::TEST_INDEX_PROBE;
+    let words = [TABLE, FROM_HEAP, SIZES, STORE].concat();
+    let translated = |slots: Option<Vec<u32>>| {
+        TEST_INDEX_PROBE.with(|t| *t.borrow_mut() = slots);
+        let shader = build(&words, (8, 0)).expect("translates");
+        TEST_INDEX_PROBE.with(|t| *t.borrow_mut() = None);
+        shader
+    };
+    let probed = |s: &HostShader| s.root_uavs.contains(&super::SLOT_PROBE);
+    let (none, empty, one, others) =
+        (translated(None), translated(Some(vec![])), translated(Some(vec![1])), translated(Some(vec![46, 47, 51])));
+    assert!(!probed(&none) && !probed(&empty), "nothing watched");
+    assert!(probed(&one) && probed(&translated(Some(vec![46, 1]))), "heap entry 1 watched");
+    // Other entries watched: the store is there (the index is computed),
+    // tested against other indices.
+    assert!(probed(&others), "a computed index, other entries watched");
+    assert_ne!(one.dxil, others.dxil, "tested against other indices");
+    let places: Vec<u32> = (0..super::PROBE_SLOTS).map(|n| super::probe_place(0x9f3a_12bc, n)).collect();
+    assert!(places.iter().all(|p| (1..super::PROBE_DWORDS).contains(p)), "{places:?}");
+    assert!(places.windows(2).all(|w| w[1] == w[0] + 1), "{places:?}");
+    assert_eq!((places[3] - 1) % super::PROBE_SLOTS, 3);
+    assert_eq!(super::parse_probe_slots("46, 47,51 x 9 1 2 3 4 5 6"), vec![46, 47, 51, 9, 1, 2, 3, 4]);
+    assert_eq!(super::parse_probe_dims(None), Some(vec![3]), "cubes unless told");
+    assert_eq!(super::parse_probe_dims(Some(" ALL ")), None);
+    assert_eq!(super::parse_probe_dims(Some("3,5 9")), Some(vec![3, 5]));
+    assert_eq!(super::parse_probe_stages(Some("cs, PS,xx")), vec![HwStage::Cs, HwStage::Ps]);
+    assert!(super::parse_probe_stages(None).is_empty(), "all unless told");
+    // Outside a probed translation (the host's choice) nothing is watched.
+    assert!(super::shader::probe_slots().is_empty());
+}

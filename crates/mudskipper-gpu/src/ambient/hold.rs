@@ -35,12 +35,16 @@ use crate::host::{HostList, host};
 const MOST_AGE: u64 = 3;
 
 /// Whether the rest frames keep the last traced light: asked (on by
-/// default) and the run lets the builder run (`MUD_BVH_BUILDER=1`).
+/// default) and the run lets the builder run (`MUD_BVH_BUILDER=1`, host ray
+/// tracing off).
 pub(crate) fn asked() -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
     *ASKED.get_or_init(|| {
+        // (Host ray tracing takes the builder's calls: it never runs, so
+        // there is no traced light to keep, `MUD_RT_PARTS`.)
         std::env::var_os("MUD_AMBIENT_RT_HOLD").is_none_or(|v| v != "0")
             && std::env::var_os("MUD_BVH_BUILDER").is_some_and(|v| v == "1")
+            && !crate::rt::host()
     })
 }
 

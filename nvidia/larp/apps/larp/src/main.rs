@@ -27,6 +27,9 @@ mod run_guard;
 mod shader;
 mod startup_report;
 mod subrender;
+// From LarpCity (larpcity/larp, GPL-3.0-or-later) #4990 (daf77783, Kevin Rojo): the larp tdr command, Windows GPU timeout shown and raised (2026-12-11, round 5 upstream sync).
+#[cfg(windows)]
+mod tdr_cmd;
 mod translate;
 // VI-Ultrawide's edits, asked for and written (LARP_ULTRAWIDE; from vodka
 // 0e0b3ca and e414efc, 2026-12-10).
@@ -206,6 +209,19 @@ enum Command {
         /// Use a specific log instead of looking in the usual logs folders.
         #[arg(long, value_name = "FILE")]
         log: Option<PathBuf>,
+    },
+    /// Show or set Windows' GPU timeout (`TdrDelay`, `TdrDdiDelay`) so slow
+    /// frames are not reset as a hung GPU. Setting needs Administrator and a
+    /// restart of Windows.
+    #[cfg(windows)]
+    Tdr {
+        /// Seconds the GPU may take before Windows resets it (5 to 60). Only
+        /// raises: a value already at or above it is kept.
+        #[arg(long, value_name = "SECONDS")]
+        delay: Option<u32>,
+        /// Delete both values, back to Windows' defaults.
+        #[arg(long, conflicts_with = "delay")]
+        reset: bool,
     },
     /// Inspect or configure NVIDIA's driver profile for larp: shader heap
     /// (`0x001ABC0F`), isolated DXCache directory (`0x00199FFF`), and shader
@@ -398,6 +414,8 @@ fn main() -> Result<()> {
         Command::Config => show_config(),
         Command::ZipLogs => ziplogs::run(),
         Command::StartupReport { log } => startup_report::run(log),
+        #[cfg(windows)]
+        Command::Tdr { delay, reset } => tdr_cmd::command(delay, reset),
         #[cfg(windows)]
         Command::NvProfile {
             mb,

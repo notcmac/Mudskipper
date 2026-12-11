@@ -27,9 +27,11 @@ const MOST_CARD: u64 = 13 << 30;
 /// The levels taken off on such a card.
 const LEVELS: u32 = 1;
 
-/// Whether it is asked for (`MUD_TEXTURE_DISTANCE=1`).
+/// Whether it is asked for (`MUD_TEXTURE_DISTANCE=1`), and detail cuts are
+/// not forbidden (`MUD_NO_DETAIL_CUTS`, on unless `0`,
+/// `crate::resource::no_detail_cuts`).
 pub fn wanted() -> bool {
-    asked(std::env::var_os("MUD_TEXTURE_DISTANCE").as_deref())
+    asked(std::env::var_os("MUD_TEXTURE_DISTANCE").as_deref()) && !crate::resource::no_detail_cuts()
 }
 
 fn asked(value: Option<&std::ffi::OsStr>) -> bool {

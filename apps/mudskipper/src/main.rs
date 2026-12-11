@@ -331,15 +331,8 @@ fn main() -> Result<()> {
     // Agility SDK's where `MUD_AGILITY=1` and it is there (`agility`).
     #[cfg(windows)]
     agility::choose();
-    // The new AMD engine's D3D12 debug layer (`MUD_D3D12_DEBUG=1`) before
-    // any device is made: turned on later, it resets those already made.
+    // The audio recorder `run` starts for `MUD_AUDIO_CAPTURE` (every build).
     #[cfg(windows)]
-    if std::env::args_os().len() > 1 {
-        mudskipper_hle::amd_debug_layer();
-        mudskipper_hle::amd_hang_watch();
-    }
-    // The audio recorder `run` starts for `MUD_AUDIO_CAPTURE`.
-    #[cfg(all(windows, feature = "diagnostics"))]
     if mudskipper_hle::modules::audio::capture::child() {
         return Ok(());
     }
@@ -386,6 +379,12 @@ fn main() -> Result<()> {
             // `MUD_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             if let Some(n) = std::env::var("MUD_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
                 mudskipper_shader::emit::set_view_heap_limit(n);
+            }
+            // `MUD_RAW_VIEWS_AT=<first twin>`: translate as on a host whose view
+            // heaps hold raw twins from there (a run's log: "host view heaps hold
+            // 2097152 views ... raw_twins=true" is 2097152), as a run translates.
+            if let Some(n) = std::env::var("MUD_RAW_VIEWS_AT").ok().and_then(|v| v.parse::<u32>().ok()).filter(|n| n.is_power_of_two()) {
+                mudskipper_shader::emit::set_raw_views(n);
             }
             let wave = translate::host_wave::select(
                 std::env::var_os("MUD_HOST_WAVE").as_deref(),

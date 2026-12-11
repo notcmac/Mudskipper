@@ -176,7 +176,11 @@ impl Module {
     /// whether the program writes it (a register array, group-shared memory).
     fn followed(&self, p: V, mem: &Memory) -> Option<(usize, bool)> {
         let g = self.root_global(p)?;
-        let gl = &self.globals[g];
+        // (A load the clean-up left out of every block may name a constant table it dropped
+        // afterwards, `drop_unused_tables`, by its old number: not followed. Only the census,
+        // which looks at every instruction after the clean-up, came here with one, and
+        // panicked: `MUD_SHADER_CENSUS` with `MUD_LEGACY_MUL=data`, 2026-12-09.)
+        let gl = self.globals.get(g)?;
         let written = gl.writable || gl.space == 3;
         if mem.atomic[g] || written && mem.unknown || gl.init.is_none() && gl.space != 3 {
             return None;

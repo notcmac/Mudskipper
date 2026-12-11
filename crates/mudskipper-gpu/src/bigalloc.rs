@@ -113,6 +113,25 @@ static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept { blocks: [(0, 
 /// back.
 pub(crate) static KEPT_COUNTS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
+/// Bytes of big blocks the system gave and that were not given back (kept
+/// ones among them): for the line of RAM by owner (`crate::ram`).
+static HELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Big blocks' bytes the system gave and not given back, and of them those
+/// kept for reuse.
+pub(crate) fn held() -> [u64; 2] {
+    [HELD.load(std::sync::atomic::Ordering::Relaxed), kept().bytes as u64]
+}
+
+/// [`system_alloc`], counted in [`HELD`].
+fn system_alloc_held(size: usize) -> *mut u8 {
+    let at = system_alloc(size);
+    if !at.is_null() {
+        HELD.fetch_add(size as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+    at
+}
+
 fn kept() -> std::sync::MutexGuard<'static, Kept> {
     KEPT.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -147,7 +166,7 @@ fn keep(at: *mut u8, size: usize) -> bool {
 fn make(size: usize, zeroed: bool) -> *mut u8 {
     use std::sync::atomic::Ordering::Relaxed;
     if !keeping() {
-        return system_alloc(size);
+        return system_alloc_held(size);
     }
     let size = class(size);
     if let Some(at) = take_kept(size) {
@@ -159,7 +178,7 @@ fn make(size: usize, zeroed: bool) -> *mut u8 {
         return at;
     }
     KEPT_COUNTS[1].fetch_add(1, Relaxed);
-    system_alloc(size)
+    system_alloc_held(size)
 }
 
 /// Lets go of a block [`make`] made for `size` bytes.
@@ -171,6 +190,8 @@ fn let_go(at: *mut u8, size: usize) {
     }
     KEPT_COUNTS[3].fetch_add(1, Relaxed);
     system_free(at);
+    let made = if keeping() { class(size) } else { size };
+    HELD.fetch_sub(made as u64, Relaxed);
 }
 
 /// Whether a block of `layout` is asked of the system directly.

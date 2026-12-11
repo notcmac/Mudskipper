@@ -1286,6 +1286,18 @@ mod tests {
         let mut turns = vec![1u8; 256];
         let still = vec![7u8; 256];
         let (a, b) = (turns.as_ptr() as usize, still.as_ptr() as usize);
+        // The frames from just ahead of the frame counter, `first` even
+        // (2026-12-11). They were 100, 101 and 102: `look` forgets places
+        // last seen 120 frames before the counter, and in the all-features
+        // run on one thread an earlier test (`descriptor::host`'s flap line)
+        // had moved the shared counter past 300, so each place was forgotten
+        // at once and nothing counted as changed; alone it passed. What an
+        // earlier test saw at the same heap addresses is forgotten too.
+        let first = (crate::frame::current() + 100) & !1;
+        if let Some(seen) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            seen.remove(&(a, 256));
+            seen.remove(&(b, 256));
+        }
         let before = COUNTS.each_ref().map(|p| p[1].each_ref().map(|c| c.load(Relaxed)));
         // A list's notes, in a list that its submission takes by value
         // (as `crate::list::Detached` takes the host list): moved, they are
@@ -1294,7 +1306,7 @@ mod tests {
             _other: [u64; 4],
             watched: Noted,
         }
-        for (frame, byte) in [(100u64, 1u8), (101, 2), (102, 1)] {
+        for (frame, byte) in [(first, 1u8), (first + 1, 2), (first + 2, 1)] {
             turns.fill(byte);
             let list = List { _other: [0; 4], watched: Noted::default() };
             // The same read twice in one list is noted once.
@@ -1314,10 +1326,11 @@ mod tests {
         assert_eq!(stale.take().iter().map(|(f, r)| (*f, r.place())).collect::<Vec<_>>(), vec![(30, (b, 256))]);
         let after = COUNTS.each_ref().map(|p| p[1].each_ref().map(|c| c.load(Relaxed)));
         let d = |p: usize, k: usize| after[p][k] - before[p][k];
-        // Looked at: two places in frames 100 and 102 (even), two in 101.
+        // Looked at: two places in frames `first` and `first + 2` (even),
+        // two in `first + 1`.
         assert_eq!((d(0, 0), d(1, 0)), (4, 2));
-        // Changed since last seen: the place in turns, in 101 and in 102;
-        // back to the time before: in 102.
+        // Changed since last seen: the place in turns, in `first + 1` and
+        // `first + 2`; back to the time before: in `first + 2`.
         assert_eq!((d(1, 3), d(0, 3), d(0, 4), d(1, 4)), (1, 1, 1, 0));
         drop(still);
     }

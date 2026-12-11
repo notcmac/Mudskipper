@@ -2,6 +2,26 @@
 //! (`MUD_COMPUTE_QUEUE`; off by default: every list on the one drawing
 //! queue, as before). docs: the combined GPU plan, system 3 (C1/G5).
 //!
+//! **Verdict on walks (2026-12-11): kept off.** With the game's async
+//! compute on (`MUD_RECORD_THREADS=5`, which it needs, with
+//! `MUD_COMPUTE_QUEUE=2`), five walks in the user's FSR mode ran 36-38 fps
+//! against 46-48 without (AQ0-AQ1b: play-1796994280, -4542, -4800 with
+//! `MUD_JOIN_QUEUES=1`, -5055, -5307). The game then submits about 4 times
+//! as often (33-38 submissions a frame against 8-9), and our line, already
+//! the limit in walks, pays per submission:
+//! - line worked 19.7-19.8 ms a frame against 15.9-17.1;
+//! - choosing 2.7-2.9 ms against 1.5;
+//! - the lists' steps 8.4 ms against 6.2-6.7;
+//! - the write-watch asking 5.4-5.6 ms against 4.2-4.4;
+//! - the twin's syncs (one per title submit) 18-20 a frame against 7-8,
+//!   with our side's wait for its copier 4.1-4.5 ms against 2.1-2.6;
+//! - the line stood idle 0.1 ms a frame (saturated) against 0.5-1.6.
+//!
+//! The card's time rose too, 18.9-19.3 ms against 16.9-17.4. Joining the
+//! queues' passes (`MUD_JOIN_QUEUES`) did not win it back. The compute
+//! queue alone (without `MUD_RECORD_THREADS=5`) has nothing to move: with
+//! more recording threads the game's async compute is off.
+//!
 //! The title has a compute queue of its own (`queue.rs`, `{COMPUTE, pipe
 //! 1}`), and today all of its work goes to our one drawing queue in the
 //! line's order. With the switch on, the lists of the title's compute lists
@@ -735,10 +755,24 @@ pub(super) fn plan_send(
 /// # Safety
 /// As `ExecuteCommandLists`'s: closed lists.
 pub(super) unsafe fn execute(host: &Host, lists: &[Option<ID3D12CommandList>], value: u64) {
+    // (`MUD_GI_BARRIERS=3`, a test: what was sent before finishes first.)
+    crate::gibarrier::drain(&host.queue, &host.device);
+    // (While the card's costs are measured: when the call of a list awaited
+    // there is made, `costs::await_call`.)
+    super::costs::called(&host.queue, lists);
     // Renderer port 1 on twins in the card's memory (`MUD_PORT_TWIN`, an
     // NVIDIA card's settings; nothing otherwise): what the title's CPU wrote
-    // there goes up first.
-    crate::port::twin::sync(value);
+    // there goes up first; with `MUD_TWIN_SNAPSHOT` as a list of copies in
+    // front of the call's lists.
+    let snapshot = crate::port::twin::sync(value);
+    let with_snapshot: Vec<Option<ID3D12CommandList>>;
+    let lists = match snapshot {
+        Some(list) => {
+            with_snapshot = std::iter::once(Some(list)).chain(lists.iter().cloned()).collect();
+            &with_snapshot[..]
+        }
+        None => lists,
+    };
     // Host ray tracing's structure memory mapped ahead of the lists that
     // build into it (`MUD_RT_HOST`; one atomic otherwise).
     crate::rt::builds::sent(&host.queue);
@@ -847,6 +881,12 @@ pub(super) fn joint_types(lists: &[Option<ID3D12CommandList>], cuts: &[usize]) -
 /// As `Signal`'s.
 pub(super) unsafe fn signal(host: &Host, value: u64) -> windows::core::Result<()> {
     let Some(Some(cq)) = CQ.get().filter(|_| stage() >= 2) else {
+        // (A compare held for it: on its own queue, which signals the
+        // fence, `MUD_COMPARE_QUEUE`.)
+        // SAFETY: the caller's.
+        if let Some(signalled) = unsafe { super::compare_queue::signal(&host.queue, &host.fence, value) } {
+            return signalled;
+        }
         // SAFETY: the caller's.
         return unsafe { host.queue.Signal(&host.fence, value) };
     };

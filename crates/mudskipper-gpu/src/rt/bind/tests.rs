@@ -224,8 +224,8 @@ fn a_replaced_layout_traces_the_built_top_level() {
     };
     let mut held = Vec::new();
     let mut bounds = Vec::new();
-    let views = root_views(&plan, [Some(gpu(&lists)), Some(gpu(&shifts)), Some(gpu(&counts)), Some(pool_gpu)], &view, |name| {
-        let b = builder.bound(name, |s| held.push(s));
+    let views = root_views(&plan, [Some(gpu(&lists)), Some(gpu(&shifts)), Some(gpu(&counts)), Some(pool_gpu)], &view, |_, name| {
+        let b = builder.bound(name, 0, crate::rt::builds::BindRule::default(), |s| held.push(s));
         bounds.push(b);
         Some(b)
     })
@@ -247,7 +247,7 @@ fn a_replaced_layout_traces_the_built_top_level() {
             (7, true, pool_gpu),
         ]
     );
-    let none = root_views(&plan, [None; 4], &view, |_| None);
+    let none = root_views(&plan, [None; 4], &view, |_, _| None);
     assert!(none.is_none(), "no answer from the builds: no views");
 
     // The heap slot the title wrote a structure view to, made a real one.
@@ -353,4 +353,59 @@ fn only_a_built_structure_slot_is_marked() {
     assert_eq!(shift_of(true), 0x80);
     assert_eq!(shift_of(false), 0);
     assert_eq!(crate::rt::contract::SHIFT_STRUCTURE & 0x0f, 0);
+}
+
+/// The `wide` build of the replacements (`MUD_RT_REPLACE_WIDE`) reads only
+/// view heaps with raw twins from 2^21 (its null slot is the last twin);
+/// larp's build reads any (it clamps within 1,000,000 views). A program of
+/// another heap is skipped and counted, not run past the heap's end.
+#[test]
+fn the_wide_build_runs_only_on_heaps_with_raw_twins() {
+    assert!(layout_fits(false, 0) && layout_fits(false, WIDE_TWINS), "larp's build: any heap");
+    assert!(layout_fits(true, WIDE_TWINS), "the wide build on the heap with raw twins");
+    assert!(!layout_fits(true, 0), "the wide build on a heap without raw twins");
+    assert!(!layout_fits(true, 1 << 20));
+    assert_eq!(Skip::ALL.iter().filter(|s| **s == Skip::Layout).count(), 1);
+    assert_eq!(Skip::Layout.name(), "built for another view heap");
+}
+
+/// The split tests' switches: `MUD_RT_SKIP_UNTIL_BUILT` skips a stage that
+/// traces structure views only while none of them shows a structure the card
+/// built; `MUD_RT_DISPATCH_SKIP` reads program names as `MUD_RT_REPLACE_SKIP`
+/// does.
+#[test]
+fn the_split_switches_skip_what_they_say() {
+    assert!(unbuilt(true, true, 0), "nothing built to trace: skipped");
+    assert!(!unbuilt(true, true, 1), "a built structure bound: run");
+    assert!(!unbuilt(true, false, 0), "no structure views of its own: run");
+    assert!(!unbuilt(false, true, 0), "off: as before");
+    assert_eq!(
+        program_names("F22A76FCB967EE59, 3592426e3e9142d8;nope 0123"),
+        vec!["f22a76fcb967ee59".to_owned(), "3592426e3e9142d8".to_owned()]
+    );
+    assert!(program_names("").is_empty());
+    for why in [Skip::Unbuilt, Skip::Asked] {
+        assert_eq!(Skip::ALL.iter().filter(|s| **s == why).count(), 1);
+    }
+}
+
+#[test]
+fn a_slot_is_looked_at_only_while_something_is_noted_there() {
+    // (An index no other test notes; the counts are the run's.)
+    let index = LIST_DWORDS - 3;
+    assert!(!maybe_noted(index));
+    note_slot(index);
+    note_slot(index);
+    assert!(maybe_noted(index));
+    assert!(!forget_slot(index), "another heap's slot is still noted there");
+    assert!(forget_slot(index), "the last");
+    assert!(!maybe_noted(index));
+    assert!(!forget_slot(index), "none left to let go of");
+    assert!(maybe_noted(LIST_DWORDS), "past the counts: always looked at");
+}
+
+#[test]
+fn the_views_to_miss_are_read_by_program() {
+    let named = parse_miss_views("a1b20bc47e3c9597:1, 17829AC71AAB4E8D:01;bad:1,e8c962358d862e3f:");
+    assert_eq!(named, vec![("a1b20bc47e3c9597".to_owned(), 0b10), ("17829ac71aab4e8d".to_owned(), 0b11)]);
 }

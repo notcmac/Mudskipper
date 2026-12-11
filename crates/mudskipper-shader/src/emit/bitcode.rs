@@ -253,6 +253,28 @@ pub(crate) struct Module {
     /// program's own memory, spans through loops, products by factors
     /// between -1 and 1, a select's arms narrowed by its compare.
     pub(crate) finite_more: bool,
+    /// With [`Module::legacy`]: a legacy product whose every use gives the
+    /// same for a NaN as for 0 loses its zero test (`MUD_LEGACY_USES`,
+    /// `opt::Module::legacy_uses`).
+    pub(crate) legacy_uses: bool,
+    /// With [`Module::finite_reads`]: what the program reads from textures
+    /// (samples, loads, gathers) may be an infinity or no number, so 0 times
+    /// it keeps its test (`MUD_LEGACY_IMAGES`, `opt::Module::finite_data`):
+    /// a float texture holds infinities the title made on purpose (the
+    /// reflections' linear depth of the sky, 2026-12-11).
+    pub(crate) image_reads_nonfinite: bool,
+    /// With [`Module::finite_reads`] and [`Module::finite_ranges`]: a legacy
+    /// product whose factors are never no number keeps no zero test: its
+    /// product's no number (0 times an infinity) is made 0 by a maximum and
+    /// a minimum with 0 instead, one instruction on the host (`MUD_LEGACY_SCRUB`,
+    /// `opt::Module::scrub_legacy`).
+    pub(crate) legacy_scrub: bool,
+    /// The legacy products [`Module::legacy_scrub`] made so, for the census.
+    pub(crate) legacy_scrubbed: u32,
+    /// The blocks that leave a loop at its iteration limit by returning from the program
+    /// (the lowering's abort exit, which `MUD_LOOP_EXIT` folds away where it can): what
+    /// [`census`] counts as loops that return inside.
+    pub(crate) abort_exits: Vec<usize>,
 }
 
 impl Module {
@@ -351,6 +373,24 @@ impl Module {
             },
             _ => None,
         }
+    }
+
+    /// `v` without the constants below `2^bits` that `or`s put into its low bits (`x | k`,
+    /// either way round, one after another): a value whose bits from `bits` up are those of
+    /// `v`. `v` itself where it is no such `or`.
+    pub(crate) fn without_low_or(&self, mut v: V, bits: u32) -> V {
+        let small = |x: V| self.int_value(x).is_some_and(|k| (k as u64 & 0xffff_ffff) < 1u64 << bits);
+        while let V::Inst(i) = v {
+            let Op::Bin(Bin::Or, a, b) = self.insts[i as usize].op else { break };
+            v = if small(b) {
+                a
+            } else if small(a) {
+                b
+            } else {
+                break;
+            };
+        }
+        v
     }
 
     /// Gives constant `old` the content of `new` (both stay valid).
@@ -538,6 +578,11 @@ impl Module {
         self.blocks[block].term = Some(t);
     }
 
+    /// The blocks that end the function (`ret`).
+    pub fn returning_blocks(&self) -> Vec<usize> {
+        (0..self.blocks.len()).filter(|&b| matches!(self.blocks[b].term, Some(Term::Ret))).collect()
+    }
+
     pub fn md_str(&mut self, s: &str) -> Md {
         self.mds.push(MdDef::Str(s.into()));
         Md(self.mds.len() as u32 - 1)
@@ -585,6 +630,74 @@ impl Module {
             });
         }
         live
+    }
+
+    /// `MUD_JOIN_EDGES` (`super::lower::join_edges_on`): a block with no phi and no
+    /// instruction that only jumps on, from one block before it, is left out: the block before
+    /// goes straight on and the target's phis name that block. (The lowering gives every
+    /// critical edge into a join a block of its own, for what it computes on that edge, and
+    /// most stay empty.) A loop whose exits all lead to one join then has one exit block, as
+    /// DXC's code has, not one empty block per exit, which AMD's compiler joined behind
+    /// per-lane flags. Not where the block before already reaches the target (its two sides
+    /// would be one block with two values), nor for the entry. Exact: no instruction moves. A
+    /// block left out keeps no way in, so [`Self::write`] (blocks reached from the entry)
+    /// leaves it out. Ported from larp's `LARP_JOIN_EDGES` (ReVictory-RDNA3 `emit/bitcode.rs`
+    /// 714-783, from cool_fox 1e316adbe).
+    pub fn skip_empty_edges(&mut self) {
+        let n = self.blocks.len();
+        let mut reached = vec![false; n];
+        let mut stack = Vec::new();
+        if n > 0 {
+            reached[0] = true;
+            stack.push(0usize);
+        }
+        while let Some(b) = stack.pop() {
+            for &s in successors(self.blocks[b].term).iter() {
+                if !reached[s] {
+                    reached[s] = true;
+                    stack.push(s);
+                }
+            }
+        }
+        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for b in (0..n).filter(|&b| reached[b]) {
+            for &s in successors(self.blocks[b].term).iter() {
+                preds[s].push(b);
+            }
+        }
+        for t in 1..n {
+            if !reached[t] || !self.blocks[t].phis.is_empty() || !self.blocks[t].body.is_empty() {
+                continue;
+            }
+            let Some(Term::Br(target)) = self.blocks[t].term else {
+                continue;
+            };
+            let [p] = preds[t][..] else { continue };
+            if target == t || p == t || successors(self.blocks[p].term).contains(&target) {
+                continue;
+            }
+            let to = |x: usize| if x == t { target } else { x };
+            self.blocks[p].term = match self.blocks[p].term {
+                Some(Term::Br(x)) => Some(Term::Br(to(x))),
+                Some(Term::CondBr(c, x, y)) => Some(Term::CondBr(c, to(x), to(y))),
+                other => other,
+            };
+            for &id in &self.blocks[target].phis {
+                if let Op::Phi(incoming) = &mut self.insts[id as usize].op {
+                    for (_, from) in incoming.iter_mut() {
+                        if *from == t {
+                            *from = p;
+                        }
+                    }
+                }
+            }
+            // (no way in: not written)
+            preds[t].clear();
+            if let Some(k) = preds[target].iter().position(|&q| q == t) {
+                preds[target][k] = p;
+            }
+            self.blocks[t].term = Some(Term::Ret);
+        }
     }
 
     pub fn write(&self) -> Vec<u8> {
@@ -1286,6 +1399,62 @@ mod tests {
             m.write()
         };
         assert_eq!(build(false), build(true));
+    }
+
+    /// `MUD_JOIN_EDGES`: an empty block on an edge into a join is left out, the join's phi
+    /// then names the block before it, and the bytes are those of the module written without
+    /// it; an empty block whose predecessor already reaches its target stays.
+    #[test]
+    fn empty_edge_blocks_are_left_out_as_if_never_made() {
+        // entry -> (left | edge); left -> join; edge (empty) -> join; join: phi, sink, return.
+        // With `edge` false the module is made without the edge block.
+        let build = |edge: bool| {
+            let mut m = Module::default();
+            let i32t = m.int(32);
+            let void = m.void();
+            let fty = m.func_ty(void, vec![i32t]);
+            let f = m.function("sink", fty, Some(Attr::NoUnwind), false);
+            let main_ty = m.func_ty(void, vec![]);
+            m.function("main", main_ty, None, true);
+            let entry = m.new_block();
+            let left = m.new_block();
+            let e = if edge { Some(m.new_block()) } else { None };
+            let join = m.new_block();
+            let (one, two, ten) = (m.i32(1), m.i32(2), m.i32(10));
+            let c = m.cmp(entry, pred::IULT, one, ten);
+            m.terminate(entry, Term::CondBr(c, left, e.unwrap_or(join)));
+            let x = m.bin(left, Bin::Add, one, two);
+            m.terminate(left, Term::Br(join));
+            if let Some(e) = e {
+                m.terminate(e, Term::Br(join));
+            }
+            let phi = m.phi(join, i32t);
+            m.set_phi(phi, vec![(x, left), (two, e.unwrap_or(entry))]);
+            let _ = m.call(join, f, vec![phi]);
+            m.terminate(join, Term::Ret);
+            m
+        };
+        let mut with = build(true);
+        with.skip_empty_edges();
+        assert_eq!(with.write(), build(false).write());
+        // (the join's phi names the entry now)
+        let mut kept = Module::default();
+        let i32t = kept.int(32);
+        let void = kept.void();
+        let main_ty = kept.func_ty(void, vec![]);
+        kept.function("main", main_ty, None, true);
+        let (entry, e, join) = (kept.new_block(), kept.new_block(), kept.new_block());
+        let (one, ten) = (kept.i32(1), kept.i32(10));
+        let c = kept.cmp(entry, pred::IULT, one, ten);
+        kept.terminate(entry, Term::CondBr(c, e, join));
+        kept.terminate(e, Term::Br(join));
+        let phi = kept.phi(join, i32t);
+        kept.set_phi(phi, vec![(one, e), (ten, entry)]);
+        kept.terminate(join, Term::Ret);
+        let before = kept.write();
+        kept.skip_empty_edges();
+        assert_eq!(kept.write(), before, "a block whose predecessor reaches its target stays");
+        assert!(matches!(kept.blocks[e].term, Some(Term::Br(_))));
     }
 
     #[test]

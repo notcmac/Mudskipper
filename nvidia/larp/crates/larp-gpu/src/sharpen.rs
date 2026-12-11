@@ -46,6 +46,25 @@
 //! A failure (the compiler, the host's objects, a format the host cannot
 //! sample or store) is said once and gives the pass up for the run: the
 //! picture stays as DLSS made it.
+//!
+//! # The filter ([`filter`], `LARP_SHARPENER`)
+//!
+//! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 69079db (skuza-oss,
+//! "replace NIS with HDR-safe AMD RCAS ... and CAS sharpening"), 2026-12-11:
+//! the pass may run AMD FidelityFX RCAS (vodka's default: a five-tap cross
+//! with anti-ringing bounds and single-pixel noise damping) or AMD
+//! FidelityFX CAS (contrast-adaptive, 3 by 3) in place of NIS. In linear HDR
+//! both work on a hue-keeping perceptual Reinhard curve
+//! (`sqrt(m / (1 + m))`) and go back to linear with a ceiling taken from the
+//! neighbours, so bright edges get no dark rings and highlights do not
+//! spike; that answers the "not known" of NIS's absolute HDR scale above.
+//! vodka's shader is taken as it is; vodka's zero-copy target (DLSS writing
+//! into a texture of vodka's) is not: here the pass keeps this file's copy
+//! of the output, so the DLSS call and its barriers stay as they are, and
+//! only the shader, its constants and its group size change with the filter.
+//! Unset, RCAS on an NVIDIA card (DLSS runs on no other), NIS on an AMD
+//! one; `nis`, `rcas` or `cas` asks for one. The strength is the menu's, as
+//! before (off by default).
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -70,6 +89,63 @@ pub fn ask(strength: f64) {
 /// The strength asked for, 0 (off) to 1.
 pub fn strength() -> f32 {
     f32::from_bits(ASKED.load(Relaxed))
+}
+
+/// Which filter sharpens DLSS's picture (module comment, "The filter"). From vodka 69079db's `Mode`, with
+/// this file's NIS kept as a third (2026-12-11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Filter {
+    /// NVIDIA Image Scaling's sharpen-only mode, as before.
+    Nis,
+    /// AMD FidelityFX RCAS (vodka's default).
+    Rcas,
+    /// AMD FidelityFX CAS.
+    Cas,
+}
+
+impl Filter {
+    /// Its name in the menu's status, the log and the card zones (product names, not translated).
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Filter::Nis => "NVIDIA Image Scaling",
+            Filter::Rcas => "AMD RCAS",
+            Filter::Cas => "AMD CAS",
+        }
+    }
+
+    /// Its pipelines' place: two each, SDR then linear HDR.
+    const fn index(self, hdr: bool) -> usize {
+        (self as usize) * 2 + hdr as usize
+    }
+}
+
+/// `LARP_SHARPENER`'s value: `nis`, `rcas` or `cas` (any case); anything else, or unset, `None` (the
+/// card's default) (2026-12-11).
+fn parse_filter(value: Option<&str>) -> Option<Filter> {
+    match value.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("nis") => Some(Filter::Nis),
+        Some(v) if v.eq_ignore_ascii_case("rcas") => Some(Filter::Rcas),
+        Some(v) if v.eq_ignore_ascii_case("cas") => Some(Filter::Cas),
+        _ => None,
+    }
+}
+
+/// The filter of the run, read once: `LARP_SHARPENER`, else RCAS (vodka's default) unless the card is an
+/// AMD one, where NIS stays (round 3's pattern; DLSS does not run there) (2026-12-11).
+pub(crate) fn filter() -> Filter {
+    static FILTER: OnceLock<Filter> = OnceLock::new();
+    *FILTER.get_or_init(|| {
+        let value = std::env::var("LARP_SHARPENER").ok();
+        let asked = parse_filter(value.as_deref());
+        if let (Some(v), None) = (value.as_deref(), asked)
+            && !v.trim().is_empty()
+        {
+            tracing::warn!("LARP_SHARPENER=\"{v}\" is none of nis, rcas, cas: the card's default is used");
+        }
+        let filter = asked.unwrap_or_else(|| if crate::hwinfo::amd_card() { Filter::Nis } else { Filter::Rcas });
+        tracing::info!(filter = filter.label(), set = asked.is_some(), "LARP_SHARPENER: the filter that sharpens DLSS's picture");
+        filter
+    })
 }
 
 const NIS_MAIN: &str = include_str!("nis/NIS_Main.hlsl");
@@ -101,7 +177,8 @@ static MADE: AtomicU64 = AtomicU64::new(0);
 
 fn give_up(why: String) {
     if GIVEN_UP.set(why.clone()).is_ok() {
-        tracing::warn!("sharpening: NVIDIA Image Scaling given up for the run; DLSS's picture is not sharpened: {why}");
+        // (The filter named: vodka 69079db, 2026-12-11.)
+        tracing::warn!("sharpening: {} given up for the run; DLSS's picture is not sharpened: {why}", filter().label());
     }
 }
 
@@ -194,6 +271,185 @@ fn source(hdr: bool) -> String {
     options + &NIS_MAIN.replacen("#include \"NIS_Scaler.h\"", NIS_SCALER, 1)
 }
 
+/// RCAS's and CAS's constants (vodka 69079db's `Params`), the first four of the root signature's 28
+/// (2026-12-11).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AmdParams {
+    width: u32,
+    height: u32,
+    strength: f32,
+    _pad: u32,
+}
+
+/// Their 32-bit values.
+const AMD_CONSTANTS: u32 = (size_of::<AmdParams>() / 4) as u32;
+const _: () = assert!(AMD_CONSTANTS == 4 && AMD_CONSTANTS <= CONSTANTS);
+
+/// RCAS's and CAS's thread groups: 8 by 8 pixels.
+const AMD_GROUP: u32 = 8;
+
+/// RCAS and CAS, HDR-safe: vodka 69079db's shader (skuza-oss, written after AMD FidelityFX's RCAS and CAS
+/// algorithms), as vodka has it at v0.5.5 (2026-12-11). It reads `t0` (this file's copy of the output) and writes `u0` (the
+/// output); the root signature's sampler is not read.
+const AMD_BODY: &str = r#"
+cbuffer Params : register(b0) {
+    uint g_width;
+    uint g_height;
+    float g_strength;
+    uint g_pad;
+};
+
+Texture2D<float4> g_src : register(t0);
+RWTexture2D<float4> g_dst : register(u0);
+
+float3 sanitize(float3 c) {
+    return float3(
+        (c.r > 0.0) ? min(c.r, 65000.0) : 0.0,
+        (c.g > 0.0) ? min(c.g, 65000.0) : 0.0,
+        (c.b > 0.0) ? min(c.b, 65000.0) : 0.0
+    );
+}
+
+float4 load_clamped(int2 p) {
+    int2 q = clamp(p, int2(0, 0), int2((int)g_width - 1, (int)g_height - 1));
+    return g_src.Load(int3(q, 0));
+}
+
+float3 to_work(float3 c) {
+    c = sanitize(c);
+#if SHARPEN_HDR
+    // Hue-preserving perceptual Reinhard: maps linear [0, +inf) -> [0, 1)
+    // with ~gamma-2 perceptual spacing in shadows/midtones and smooth roll-off
+    // on bright specular highlights.
+    float m = max(c.r, max(c.g, c.b));
+    float tm = sqrt(m / (1.0 + m));
+    return (m > 1e-6) ? c * (tm / m) : float3(0.0, 0.0, 0.0);
+#else
+    return saturate(c);
+#endif
+}
+
+float3 from_work(float3 t, float max_linear) {
+#if SHARPEN_HDR
+    t = max(t, 0.0);
+    float tm = max(t.r, max(t.g, t.b));
+    if (tm <= 1e-6) {
+        return float3(0.0, 0.0, 0.0);
+    }
+    float u = min(tm, 0.9999);
+    float u2 = u * u;
+    float m = u2 / max(1.0 - u2, 1e-4);
+    // Bound linear peak relative to local neighborhood so highlights never
+    // spike near the Reinhard asymptote into bloom blowups or fireflies.
+    m = min(m, max_linear * 1.25 + 0.25);
+    return t * (m / tm);
+#else
+    return saturate(t);
+#endif
+}
+
+float fast_luma(float3 c) {
+    return 0.25 * c.r + 0.5 * c.g + 0.25 * c.b;
+}
+
+float max3(float3 v) {
+    return max(v.r, max(v.g, v.b));
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= g_width || tid.y >= g_height) {
+        return;
+    }
+    int2 pos = int2(tid.xy);
+    float4 center = load_clamped(pos);
+    float3 b_lin = sanitize(load_clamped(pos + int2( 0, -1)).rgb);
+    float3 d_lin = sanitize(load_clamped(pos + int2(-1,  0)).rgb);
+    float3 e_lin = sanitize(center.rgb);
+    float3 f_lin = sanitize(load_clamped(pos + int2( 1,  0)).rgb);
+    float3 h_lin = sanitize(load_clamped(pos + int2( 0,  1)).rgb);
+
+    float3 b = to_work(b_lin);
+    float3 d = to_work(d_lin);
+    float3 e = to_work(e_lin);
+    float3 f = to_work(f_lin);
+    float3 h = to_work(h_lin);
+
+    float max_lin = max(max(max(max3(b_lin), max3(d_lin)), max(max3(f_lin), max3(h_lin))), max3(e_lin));
+    float s = saturate(g_strength);
+
+#if SHARPEN_CAS
+    // AMD FidelityFX CAS (Contrast Adaptive Sharpening) with 3x3 soft min/max.
+    float3 a_lin = sanitize(load_clamped(pos + int2(-1, -1)).rgb);
+    float3 c_lin = sanitize(load_clamped(pos + int2( 1, -1)).rgb);
+    float3 g_lin = sanitize(load_clamped(pos + int2(-1,  1)).rgb);
+    float3 i_lin = sanitize(load_clamped(pos + int2( 1,  1)).rgb);
+    float3 a = to_work(a_lin);
+    float3 c = to_work(c_lin);
+    float3 g = to_work(g_lin);
+    float3 i = to_work(i_lin);
+    max_lin = max(max_lin, max(max(max3(a_lin), max3(c_lin)), max(max3(g_lin), max3(i_lin))));
+
+    float3 mnRGB = min(min(min(d, e), min(f, b)), h);
+    float3 mnRGB2 = min(mnRGB, min(min(a, c), min(g, i)));
+    mnRGB += mnRGB2;
+
+    float3 mxRGB = max(max(max(d, e), max(f, b)), h);
+    float3 mxRGB2 = max(mxRGB, max(max(a, c), max(g, i)));
+    mxRGB += mxRGB2;
+
+    float3 rcpMRGB = rcp(max(mxRGB, 1e-5));
+    float3 ampRGB = sqrt(saturate(min(mnRGB, 2.0 - mxRGB) * rcpMRGB));
+
+    // Scale linearly from 0.0 (off) to 1.0 (full official CAS peak -1/5) so
+    // low values (0.1..0.3) are genuinely subtle instead of jumping straight
+    // to -1/8.
+    float3 wRGB = ampRGB * (-0.2 * s);
+    float3 rcpWeightRGB = rcp(1.0 + 4.0 * wRGB);
+    float3 outRGB = (b * wRGB + d * wRGB + f * wRGB + h * wRGB + e) * rcpWeightRGB;
+#else
+    // AMD FidelityFX RCAS (Robust Contrast Adaptive Sharpening) with single-
+    // pixel denoise damping and analytical anti-ringing lobe bounds.
+    float bL = fast_luma(b);
+    float dL = fast_luma(d);
+    float eL = fast_luma(e);
+    float fL = fast_luma(f);
+    float hL = fast_luma(h);
+
+    float nz = 0.25 * (bL + dL + fL + hL) - eL;
+    float maxL = max(max(max(bL, dL), max(fL, hL)), eL);
+    float minL = min(min(min(bL, dL), min(fL, hL)), eL);
+    nz = saturate(abs(nz) * rcp(max(maxL - minL, 1e-5)));
+    nz = -0.5 * nz + 1.0;
+
+    float3 mn4 = min(min(b, d), min(f, h));
+    float3 mx4 = max(max(b, d), max(f, h));
+
+    float3 hitMin = min(mn4, e) * rcp(max(4.0 * mx4, 1e-5));
+    float3 hitMax = (1.0 - max(mx4, e)) * rcp(min(4.0 * mn4 - 4.0, -1e-5));
+    float3 lobeRGB = max(-hitMin, hitMax);
+
+    // RCAS limit: 0.25 - 1/16 = 0.1875.
+    float lobe = max(-0.1875, min(max3(lobeRGB), 0.0)) * s * nz;
+    float3 outRGB = (lobe * (b + d + f + h) + e) * rcp(4.0 * lobe + 1.0);
+#endif
+
+    g_dst[pos] = float4(from_work(outRGB, max_lin), center.a);
+}
+"#;
+
+/// The shader's source for `filter` and `hdr`: NIS's ([`source`]), or vodka 69079db's RCAS or CAS with
+/// its two defines (2026-12-11).
+fn filter_source(filter: Filter, hdr: bool) -> String {
+    match filter {
+        Filter::Nis => source(hdr),
+        Filter::Rcas | Filter::Cas => {
+            format!("#define SHARPEN_HDR {}\n#define SHARPEN_CAS {}\n{AMD_BODY}", u8::from(hdr), u8::from(filter == Filter::Cas))
+        }
+    }
+}
+
 /// What the pass records with: the heap of its views, the root signature,
 /// a pipeline for each mode (SDR, linear HDR; made at its first pass, None
 /// if it could not be), and our texture.
@@ -204,7 +460,8 @@ struct Pass {
     step: u32,
     next: AtomicU32,
     root: ID3D12RootSignature,
-    pipelines: [OnceLock<Option<ID3D12PipelineState>>; 2],
+    // (Two for each filter, SDR then linear HDR: `Filter::index`; vodka 69079db, 2026-12-11.)
+    pipelines: [OnceLock<Option<ID3D12PipelineState>>; 6],
     copy: Mutex<Option<ID3D12Resource>>,
 }
 
@@ -286,25 +543,26 @@ impl Pass {
                 views,
                 next: AtomicU32::new(0),
                 root,
-                pipelines: [OnceLock::new(), OnceLock::new()],
+                pipelines: [const { OnceLock::new() }; 6],
                 copy: Mutex::new(None),
             })
         }
     }
 
-    /// The pipeline of the linear HDR mode (`hdr`) or the SDR one.
-    fn pipeline(&self, device: &ID3D12Device, hdr: bool) -> Option<&ID3D12PipelineState> {
-        self.pipelines[usize::from(hdr)]
+    /// The pipeline of `filter` in the linear HDR mode (`hdr`) or the SDR one (the filter: vodka 69079db,
+    /// 2026-12-11).
+    fn pipeline(&self, device: &ID3D12Device, filter: Filter, hdr: bool) -> Option<&ID3D12PipelineState> {
+        self.pipelines[filter.index(hdr)]
             .get_or_init(|| {
-                let made = self.make(device, hdr);
-                made.map_err(|e| give_up(format!("its pipeline, HDR {hdr} ({e})"))).ok()
+                let made = self.make(device, filter, hdr);
+                made.map_err(|e| give_up(format!("its {} pipeline, HDR {hdr} ({e})", filter.label()))).ok()
             })
             .as_ref()
     }
 
-    fn make(&self, device: &ID3D12Device, hdr: bool) -> windows::core::Result<ID3D12PipelineState> {
+    fn make(&self, device: &ID3D12Device, filter: Filter, hdr: bool) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
-        let code = crate::host::compile(&source(hdr), s!("main"), s!("cs_5_1"))?;
+        let code = crate::host::compile(&filter_source(filter, hdr), s!("main"), s!("cs_5_1"))?;
         // SAFETY: the description points at the live code and root
         // signature through the call.
         unsafe {
@@ -371,7 +629,9 @@ impl Pass {
             format = desc.Format.0,
             mode = if hdr { "linear HDR" } else { "SDR" },
             strength = strength(),
-            "sharpening: NVIDIA Image Scaling on DLSS's picture; a copy of the output made for its size and format"
+            // (The filter named: vodka 69079db, 2026-12-11.)
+            "sharpening: {} on DLSS's picture; a copy of the output made for its size and format",
+            filter().label()
         );
         *copy = Some(made.clone());
         Some(made)
@@ -409,12 +669,20 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *m
     let Some(output) = (unsafe { ID3D12Resource::from_raw_borrowed(&output) }) else { return };
     let Some(host) = crate::host::host() else { return };
     let Some(pass) = pass(&host.device) else { return };
-    let Some(pipeline) = pass.pipeline(&host.device, hdr) else { return };
+    // (The run's filter: NIS, RCAS or CAS; vodka 69079db, 2026-12-11.)
+    let filter = filter();
+    let Some(pipeline) = pass.pipeline(&host.device, filter, hdr) else { return };
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
     let Some(copy) = pass.copy(&host.device, &desc, hdr) else { return };
     let (width, height) = (desc.Width as u32, desc.Height);
     let constants = config(strength, width, height, hdr);
+    // RCAS's and CAS's four constants and 8 by 8 groups, NIS's 28 and its blocks (2026-12-11).
+    let amd = AmdParams { width, height, strength, _pad: 0 };
+    let (count, values, group) = match filter {
+        Filter::Nis => (CONSTANTS, (&raw const constants).cast::<c_void>(), BLOCK),
+        Filter::Rcas | Filter::Cas => (AMD_CONSTANTS, (&raw const amd).cast::<c_void>(), AMD_GROUP),
+    };
     let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / 2) * 2;
     let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
     let read = D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -438,27 +706,36 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *m
     };
     let [output_there, output_back] = crate::barriers::around(output, FIRST, LAYOUT_UNORDERED_ACCESS, ACCESS_COPY_SOURCE);
     let [copy_there, copy_back] = crate::barriers::around(&copy, FIRST, LAYOUT_COMMON, ACCESS_COPY_DEST);
-    crate::cardzones::own(list, "layer: NIS sharpening of DLSS's picture");
+    // (One zone per filter, as vodka 69079db names them; 2026-12-11.)
+    crate::cardzones::own(
+        list,
+        match filter {
+            Filter::Nis => "layer: NIS sharpening of DLSS's picture",
+            Filter::Rcas => "layer: AMD RCAS sharpening of DLSS's picture",
+            Filter::Cas => "layer: AMD CAS sharpening of DLSS's picture",
+        },
+    );
     #[cfg(feature = "diagnostics")]
-    list.note_op(|| "NIS sharpening (ours): DLSS's output copied, sharpened back into it".to_owned());
+    list.note_op(|| format!("{} sharpening (ours): DLSS's output copied, sharpened back into it", filter.label()));
     let l = &list.list;
     // SAFETY: an open list; slots of our heap; the output, live, and our
     // texture, which the list keeps; our heap, root signature and pipeline,
     // live as long as the process; constants of the root signature's count.
     unsafe {
         host.device.CreateShaderResourceView(&copy, Some(&read), cpu(0));
-        crate::shows::wrote(cpu(0), Some(&copy), "as NIS's view of its copy of the upscaled picture");
+        // (The sharpener's, whichever filter it is: 2026-12-11.)
+        crate::shows::wrote(cpu(0), Some(&copy), "as the sharpener's view of its copy of the upscaled picture");
         host.device.CreateUnorderedAccessView(output, None::<&ID3D12Resource>, Some(&write), cpu(1));
-        crate::shows::wrote(cpu(1), Some(output), "as NIS's view of the upscaled picture");
+        crate::shows::wrote(cpu(1), Some(output), "as the sharpener's view of the upscaled picture");
         crate::barriers::record_textures(l, &[output_there, copy_there]);
         l.CopyTextureRegion(&location(&copy), 0, 0, 0, &location(output), None);
         crate::barriers::record_textures(l, &[output_back, copy_back]);
         l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         l.SetComputeRootSignature(&pass.root);
         l.SetPipelineState(pipeline);
-        l.SetComputeRoot32BitConstants(0, CONSTANTS, (&raw const constants).cast(), 0);
+        l.SetComputeRoot32BitConstants(0, count, values, 0);
         l.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) });
-        l.Dispatch(width.div_ceil(BLOCK), height.div_ceil(BLOCK), 1);
+        l.Dispatch(width.div_ceil(group), height.div_ceil(group), 1);
     }
     list.keep(&copy);
     state.after_foreign(list);
@@ -470,8 +747,10 @@ pub fn status() -> String {
     if strength() <= 0.0 {
         return larp_core::i18n::text("status.sharpen_off").to_owned();
     }
+    // (The run's filter named in each line: NIS, AMD RCAS or AMD CAS; vodka 69079db, 2026-12-11.)
+    let filter = filter().label();
     if let Some(why) = GIVEN_UP.get() {
-        return larp_core::i18n::format("status.sharpen_nis_failed", &[why]);
+        return larp_core::i18n::format("status.sharpen_filter_failed", &[&filter, why]);
     }
     match crate::dlss::upscaler() {
         crate::dlss::DLSS if LAST_DLSS.load(Relaxed) != 0 => {
@@ -480,9 +759,9 @@ pub fn status() -> String {
             } else {
                 "SDR"
             };
-            larp_core::i18n::format("status.sharpen_nis_mode", &[&mode])
+            larp_core::i18n::format("status.sharpen_filter_mode", &[&filter, &mode])
         }
-        crate::dlss::DLSS => larp_core::i18n::text("status.sharpen_nis").to_owned(),
+        crate::dlss::DLSS => larp_core::i18n::format("status.sharpen_filter", &[&filter]),
         crate::dlss::FSR => larp_core::i18n::text("status.sharpen_fsr").to_owned(),
         _ => larp_core::i18n::text("status.sharpen_title_unsupported").to_owned(),
     }
@@ -494,12 +773,52 @@ pub(crate) fn report(frames: f64) {
     if LAST_DLSS.load(Relaxed) == 0 {
         return;
     }
+    // (The filter named: vodka 69079db, 2026-12-11.)
     tracing::debug!(
-        "  sharpening (NIS on DLSS's picture) per frame: {:.2} passes; strength {:.2}; since the start {} copies of the \
+        "  sharpening ({} on DLSS's picture) per frame: {:.2} passes; strength {:.2}; since the start {} copies of the \
          output made{}",
+        filter().label(),
         PASSES.swap(0, Relaxed) as f64 / frames,
         strength(),
         MADE.load(Relaxed),
         GIVEN_UP.get().map_or(String::new(), |why| format!("; given up: {why}")),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// From vodka 69079db's `all_rcas_and_cas_shader_variants_compile_cleanly`, with NIS's two kept beside
+    /// them (2026-12-11): every filter's source compiles for both modes.
+    #[test]
+    fn every_filter_compiles_for_sdr_and_linear_hdr() {
+        use windows::core::s;
+        for filter in [Filter::Nis, Filter::Rcas, Filter::Cas] {
+            for hdr in [false, true] {
+                let code = crate::host::compile(&filter_source(filter, hdr), s!("main"), s!("cs_5_1"))
+                    .unwrap_or_else(|e| panic!("{} (HDR {hdr}) did not compile: {e}", filter.label()));
+                assert!(code.len() > 64, "{} (HDR {hdr}): too little code", filter.label());
+            }
+        }
+    }
+
+    /// `LARP_SHARPENER`'s words, and each filter's pipelines in a place of their own (2026-12-11).
+    #[test]
+    fn the_sharpener_switch_names_a_filter_else_the_cards_default() {
+        assert_eq!(parse_filter(Some("nis")), Some(Filter::Nis));
+        assert_eq!(parse_filter(Some(" RCAS ")), Some(Filter::Rcas));
+        assert_eq!(parse_filter(Some("Cas")), Some(Filter::Cas));
+        for none in [None, Some(""), Some("0"), Some("fsr"), Some("rcas2")] {
+            assert_eq!(parse_filter(none), None, "{none:?}");
+        }
+        let mut places: Vec<usize> =
+            [Filter::Nis, Filter::Rcas, Filter::Cas].iter().flat_map(|f| [f.index(false), f.index(true)]).collect();
+        places.sort_unstable();
+        assert_eq!(places, [0, 1, 2, 3, 4, 5]);
+        // The RCAS and CAS sources are told their mode and their filter.
+        assert!(filter_source(Filter::Rcas, true).starts_with("#define SHARPEN_HDR 1\n#define SHARPEN_CAS 0\n"));
+        assert!(filter_source(Filter::Cas, false).starts_with("#define SHARPEN_HDR 0\n#define SHARPEN_CAS 1\n"));
+        assert!(filter_source(Filter::Nis, false).starts_with("#define NIS_SCALER 0\n"));
+    }
 }

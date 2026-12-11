@@ -67,7 +67,7 @@ pub(super) fn map_physical_pages(address: *mut c_void, n: usize, pages: *const u
     // maps what stays of them again, and a mapped view is a reservation
     // until it is committed. A read of title memory in place must not fall
     // into that gap (`mudskipper_gpu::title_memory_remapping`).
-    let _changing = crate::engine_memory::remapping();
+    let _changing = mudskipper_gpu::title_memory_remapping();
     unmap(&mut physical, base, n * PAGE);
     let Some(pages) = pages else {
         return address;
@@ -110,7 +110,7 @@ pub(super) fn map_alias(to: u64, from: u64, len: u64) -> bool {
     let _busy = Busy::begin();
     let mut physical = physical();
     // As in `XMemMapPhysicalPages`: no read in place meets the gap.
-    let _changing = crate::engine_memory::remapping();
+    let _changing = mudskipper_gpu::title_memory_remapping();
     unmap(&mut physical, to, len);
     for k in (0..len).step_by(PAGE) {
         if from == 0 {
@@ -166,7 +166,7 @@ pub(super) fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
             ops.push(Op::new(to, slice.flatten()));
             at += 1;
         }
-        let _changing = crate::engine_memory::remapping();
+        let _changing = mudskipper_gpu::title_memory_remapping();
         ok &= change(&mut physical, ops);
     }
     ok
@@ -261,7 +261,7 @@ fn alias_mapper() {
             let group: Vec<Op> = ops.by_ref().take(GROUP).collect();
             let _busy = Busy::begin();
             let mut physical = physical();
-            let _changing = crate::engine_memory::remapping();
+            let _changing = mudskipper_gpu::title_memory_remapping();
             ok &= change(&mut physical, group);
         }
         if !ok {
@@ -295,7 +295,7 @@ fn change(physical: &mut Physical, mut ops: Vec<Op>) -> bool {
                 if let Some((size, slice)) = physical.views.remove(&op.at) {
                     shown_mut().forget(op.at, size, &slice);
                 }
-                crate::engine_memory::unmapping(op.at, PAGE);
+                mudskipper_gpu::title_memory_unmapping(op.at, PAGE);
                 physical.holes.remove(&op.at);
                 (op.had, op.own) = (true, lean());
             }
@@ -324,7 +324,7 @@ fn change(physical: &mut Physical, mut ops: Vec<Op>) -> bool {
             Some(slice) if done => {
                 // As in `map`.
                 shown_mut().note(op.at, PAGE, &slice);
-                crate::engine_memory::remapped(op.at, PAGE);
+                mudskipper_gpu::title_memory_remapped(op.at, PAGE);
                 mudskipper_gpu::title_memory_view(op.at, PAGE, slice.section.handle as usize, (slice.index * PAGE) as u64);
                 physical.views.insert(op.at, (PAGE, slice));
             }

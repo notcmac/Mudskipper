@@ -496,6 +496,51 @@ fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline>
     None
 }
 
+/// Since the start: host pipelines made, and with `MUD_PSO_SIZES=1` the
+/// bytes of their cached blobs (`GetCachedBlob`: the driver's code and state
+/// for each, what it would keep of them) and how many were measured.
+pub(crate) static PSOS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// Whether host pipelines' cached blobs are measured as they are made
+/// (`MUD_PSO_SIZES=1`; off by default: a blob is the pipeline serialized,
+/// which costs the making thread).
+fn pso_sizes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_PSO_SIZES").is_some_and(|v| v == "1"))
+}
+
+/// A host pipeline was made: counted ([`PSOS`]).
+fn made_pso(pso: &ID3D12PipelineState) {
+    use std::sync::atomic::Ordering::Relaxed;
+    PSOS[0].fetch_add(1, Relaxed);
+    if pso_sizes() {
+        // SAFETY: a live pipeline.
+        if let Ok(blob) = unsafe { pso.GetCachedBlob() } {
+            // SAFETY: a live blob.
+            PSOS[1].fetch_add(unsafe { blob.GetBufferSize() } as u64, Relaxed);
+            PSOS[2].fetch_add(1, Relaxed);
+        }
+    }
+}
+
+/// For the line of the card's memory by owner (`crate::vram`): host
+/// pipelines made since the start, and their cached blobs' MB and count
+/// (`MUD_PSO_SIZES`).
+pub(crate) fn psos_line() -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    let p: [u64; 3] = std::array::from_fn(|i| PSOS[i].load(Relaxed));
+    if pso_sizes() {
+        format!(
+            "host pipelines made {} (their cached blobs {:.0} MB in {}, MUD_PSO_SIZES)",
+            p[0],
+            p[1] as f64 / (1 << 20) as f64,
+            p[2]
+        )
+    } else {
+        format!("host pipelines made {} (their sizes: MUD_PSO_SIZES=1)", p[0])
+    }
+}
+
 impl HostPipeline {
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader.
@@ -505,6 +550,15 @@ impl HostPipeline {
     /// pipeline refused a replacement just now, it is made once more so.
     /// With the switch off this is [`Self::make`] once, as before.
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> Option<HostPipeline> {
+        let made = Self::new_lifted(shaders, g);
+        if let Some(p) = &made {
+            made_pso(&p.pso);
+        }
+        made
+    }
+
+    /// [`Self::new`] before it is counted ([`made_pso`]).
+    fn new_lifted(shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> Option<HostPipeline> {
         if !crate::rt::lift::on() {
             return Self::make(shaders, g);
         }
@@ -647,7 +701,7 @@ impl HostPipeline {
                     // table of strides, the directory of title memory by
                     // address and its fault notes.
                     let ours = if uav {
-                        slot == mudskipper_shader::emit::SLOT_FAULTS
+                        slot == mudskipper_shader::emit::SLOT_FAULTS || slot == mudskipper_shader::emit::SLOT_PROBE
                     } else {
                         slot == mudskipper_shader::emit::SLOT_STRIDES
                             || slot == mudskipper_shader::emit::SLOT_MEMORY
@@ -784,14 +838,14 @@ impl HostPipeline {
                 return None;
             }
         };
+        // The stages' host code, held while the pipeline is made (with
+        // `MUD_SHADER_LET_GO` it may be read back from the shader cache here).
+        let held: Vec<Option<super::DxilRef<'_>>> = (0..stages.len()).map(|i| pick(&stages, &lift, i).map(Translated::dxil)).collect();
         let code = |i: usize| {
-            pick(&stages, &lift, i).map_or(
-                D3D12_SHADER_BYTECODE::default(),
-                |t| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                    BytecodeLength: t.host.dxil.len(),
-                },
-            )
+            held.get(i).and_then(Option::as_ref).map_or(D3D12_SHADER_BYTECODE::default(), |c| D3D12_SHADER_BYTECODE {
+                pShaderBytecode: c.as_ptr().cast(),
+                BytecodeLength: c.len(),
+            })
         };
         if compute.is_some() {
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
@@ -936,16 +990,15 @@ impl HostPipeline {
             stages
                 .iter()
                 .position(|(_, v)| *v == visibility)
-                .and_then(|k| pick(&stages, &lift, k))
-                .map_or(D3D12_SHADER_BYTECODE::default(), |t| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                    BytecodeLength: t.host.dxil.len(),
+                .and_then(|k| held.get(k).and_then(Option::as_ref))
+                .map_or(D3D12_SHADER_BYTECODE::default(), |c| D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: c.as_ptr().cast(),
+                    BytecodeLength: c.len(),
                 })
         };
         let title_gs = geometry
             .and_then(|_| stages.iter().position(|(_, v)| *v == D3D12_SHADER_VISIBILITY_GEOMETRY))
-            .and_then(|k| pick(&stages, &lift, k))
-            .map(|t| &t.host.dxil[..]);
+            .and_then(|k| held.get(k).and_then(Option::as_deref));
         // A pipeline the title makes for rectangles gets a geometry stage
         // that completes each one from the three vertices the vertex
         // shader made. Without it (refused here or by the host) the draws
@@ -954,9 +1007,9 @@ impl HostPipeline {
         if g.topology.0 == RECTANGLES && title_gs.is_some() {
             tracing::warn!(?shaders, "rectangles drawn through the title's geometry stage: no rectangle stage of ours");
         } else if g.topology.0 == RECTANGLES {
-            let ps = pick(&stages, &lift, 1);
-            let vs = &pick(&stages, &lift, 0)?.host.dxil;
-            match mudskipper_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
+            let ps = held.get(1).and_then(Option::as_deref);
+            let vs = held.first().and_then(Option::as_deref)?;
+            match mudskipper_shader::emit::rect_list_gs(vs, ps) {
                 Ok(gs) => rect_gs = Some(gs),
                 Err(e) => tracing::warn!(error = %e, ?shaders, "no rectangle geometry stage"),
             }

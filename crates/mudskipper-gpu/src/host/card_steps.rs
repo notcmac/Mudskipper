@@ -212,6 +212,20 @@ pub(super) fn copied_read(copies: &[Writer], runs: &[&HostList]) -> bool {
     if copies.is_empty() {
         return false;
     }
+    // (`MUD_CARD_STEPS_INDEX`: looked up, not gone through.)
+    if index_on()
+        && copies.len() >= INDEX_FEWEST
+        && let Some(index) = Index::of(copies)
+    {
+        PLAN[PLAN_INDEXED].fetch_add(1, Ordering::Relaxed);
+        return runs.iter().any(|list| {
+            list.deferred().copies.iter().any(|step| match step {
+                Step::Refresh(shadow, at, len) => index.meets(*at, *at + *len, |w| w.shadow.as_ref().is_none_or(|s| !Arc::ptr_eq(s, shadow))),
+                Step::Host(_, (from, to)) => index.meets(*from, *to, |_| true),
+                _ => false,
+            })
+        });
+    }
     runs.iter().any(|list| {
         list.deferred().copies.iter().any(|step| match step {
             Step::Refresh(shadow, at, len) => copies
@@ -221,6 +235,95 @@ pub(super) fn copied_read(copies: &[Writer], runs: &[&HostList]) -> bool {
             _ => false,
         })
     })
+}
+
+/// `MUD_CARD_STEPS_INDEX=1` (off by default; `MUD_AB` can pick it):
+/// [`copied_read`] looks each step's range up among the destinations of
+/// copies done on the card ([`Index`]: joined for a binary search, and by
+/// their first byte), instead of going through all of them for every step
+/// the submission refreshes. The same answer. For the planning of steps on
+/// the card, whose look "whether in their way" took 0.61 ms a frame in 5.6
+/// calls in the walk RE1 of 2026-12-11 (play-1796980638), and for the same
+/// look again by the wait check after it (`crate::host`'s `late_blocked`)
+/// and while the line waits for flights.
+fn index_on() -> bool {
+    static BIT: std::sync::OnceLock<Result<bool, u32>> = std::sync::OnceLock::new();
+    match BIT.get_or_init(|| match crate::ab::bit("MUD_CARD_STEPS_INDEX") {
+        Some(bit) => Err(bit),
+        None => Ok(index_of(std::env::var("MUD_CARD_STEPS_INDEX").ok().as_deref())),
+    }) {
+        Ok(on) => *on,
+        Err(bit) => crate::ab::on(*bit),
+    }
+}
+
+/// [`index_on`] as set: on for `1`.
+fn index_of(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+/// Below this many destinations [`copied_read`] goes through them.
+const INDEX_FEWEST: usize = 8;
+
+/// The destinations of copies done on the card ([`copies`]), for
+/// [`copied_read`] to look ranges up in.
+struct Index<'a> {
+    /// Their ranges joined where they meet or touch, in order.
+    joined: Vec<(usize, usize)>,
+    /// They, by their first byte.
+    by_from: Vec<&'a Writer>,
+    /// The furthest end of those up to each of `by_from`.
+    ends: Vec<usize>,
+}
+
+impl<'a> Index<'a> {
+    /// `None` if one of them is empty: [`copied_read`]'s test says such a
+    /// one meets a range it lies strictly inside, which the joined ranges
+    /// cannot tell (they leave it out).
+    fn of(copies: &'a [Writer]) -> Option<Index<'a>> {
+        if copies.iter().any(|w| w.from >= w.to) {
+            return None;
+        }
+        let mut joined = Vec::with_capacity(copies.len());
+        join_ranges(&mut joined, copies.iter().map(|w| (w.from, w.to)));
+        let mut by_from: Vec<&Writer> = copies.iter().collect();
+        by_from.sort_unstable_by_key(|w| w.from);
+        let ends = by_from
+            .iter()
+            .scan(0usize, |most, w| {
+                *most = (*most).max(w.to);
+                Some(*most)
+            })
+            .collect();
+        Some(Index { joined, by_from, ends })
+    }
+
+    /// Whether a destination for which `counts` says so meets `[from, to)`
+    /// as [`copied_read`] tests it (`w.from < to && from < w.to`).
+    fn meets(&self, from: usize, to: usize, counts: impl Fn(&Writer) -> bool) -> bool {
+        // (An empty range: as [`copied_read`] tests it, every one.)
+        if from >= to {
+            return self.by_from.iter().any(|w| w.from < to && from < w.to && counts(w));
+        }
+        // Meeting none of them joined, it meets none.
+        if !touches(&self.joined, from, to) {
+            return false;
+        }
+        // Those that start before its end, the last first, until none
+        // before reaches its start.
+        let mut i = self.by_from.partition_point(|w| w.from < to);
+        while i > 0 {
+            i -= 1;
+            if self.ends[i] <= from {
+                return false;
+            }
+            let w = self.by_from[i];
+            if from < w.to && counts(w) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Whether reads through another host copy of bytes that a copy at its
@@ -883,6 +986,334 @@ impl Taken {
     }
 }
 
+/// The planning of steps on the card by part since the last frame-rate
+/// line (2026-12-11, for the line thread's split), in nanoseconds: what
+/// flights write copied out of the line, whether the submission is in their
+/// way (its steps looked through), all of taking the steps (`take_steps`),
+/// of that its steps chosen (`does_of`, `plan`) and the rest (their holders,
+/// the operations recorded); and the calls, those that took steps. Then the
+/// look's parts: whether a step waits for flights (`blocked_by`), reads of
+/// copies done on the card ([`copied_read`]), reads elsewhere and the moves
+/// for them (`early`); the [`copied_read`] looked up by [`Index`] (a
+/// count); and the same look again by the wait check after the planning
+/// (`crate::host`'s `late_blocked`, [`checked_after`]).
+static PLAN: [std::sync::atomic::AtomicU64; 13] = [const { std::sync::atomic::AtomicU64::new(0) }; 13];
+const PLAN_COPY: usize = 0;
+const PLAN_LOOK: usize = 1;
+const PLAN_TAKE: usize = 2;
+const PLAN_CHOOSE: usize = 3;
+const PLAN_OPS: usize = 4;
+const PLAN_CALLS: usize = 5;
+const PLAN_TAKEN: usize = 6;
+const PLAN_BLOCKED: usize = 7;
+const PLAN_READ: usize = 8;
+const PLAN_ELSEWHERE: usize = 9;
+const PLAN_MOVES: usize = 10;
+const PLAN_INDEXED: usize = 11;
+const PLAN_AFTER: usize = 12;
+
+/// `what`'s answer, its time added to [`PLAN`]'s part `part`.
+fn timed<T>(part: usize, what: impl FnOnce() -> T) -> T {
+    let began = std::time::Instant::now();
+    let out = what();
+    PLAN[part].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    out
+}
+
+/// The wait check after the planning (`crate::host`'s `late_blocked`) took
+/// `took`.
+pub(super) fn checked_after(took: std::time::Duration) {
+    PLAN[PLAN_AFTER].fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
+}
+
+/// Times a part of [`PLAN`] until the next one or its end (dropped).
+struct Lap(std::time::Instant, usize);
+
+impl Lap {
+    fn new(part: usize) -> Lap {
+        Lap(std::time::Instant::now(), part)
+    }
+
+    fn next(&mut self, part: usize) {
+        let now = std::time::Instant::now();
+        PLAN[self.1].fetch_add((now - self.0).as_nanos() as u64, Ordering::Relaxed);
+        (self.0, self.1) = (now, part);
+    }
+}
+
+impl Drop for Lap {
+    fn drop(&mut self) {
+        PLAN[self.1].fetch_add(self.0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
+
+/// For the line's choosing line, over `frames` frames: the planning of
+/// steps on the card by part ([`PLAN`], taken).
+pub(crate) fn card_steps_split_text(frames: f64) -> String {
+    let p: Vec<f64> = PLAN.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64).collect();
+    let b: Vec<f64> = BESIDE.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64).collect();
+    let ms = |i: usize| p[i] / 1e6 / frames.max(1e-9);
+    format!(
+        "the planning of steps on the card per frame: {:.2} ms in {:.1} calls ({:.1} took steps); of it what flights write copied          {:.2}, whether in their way {:.2}, taking the steps {:.2} (choosing them {:.2}, their holders and operations {:.2}); of whether in their way: a step waits {:.2}, reads of copies done on the card {:.2} ({:.1} looked up, MUD_CARD_STEPS_INDEX), reads elsewhere {:.2}, their moves {:.2}; the same look by the wait check after the planning {:.2}; planned beside the asking (MUD_CARD_STEPS_BESIDE) {:.1} times, {:.1} of them made a list, after {:.1} the line waited for flights, the line waited {:.2} ms at the joins",
+        ms(PLAN_COPY) + ms(PLAN_LOOK) + ms(PLAN_TAKE),
+        p[PLAN_CALLS] / frames.max(1e-9),
+        p[PLAN_TAKEN] / frames.max(1e-9),
+        ms(PLAN_COPY),
+        ms(PLAN_LOOK),
+        ms(PLAN_TAKE),
+        ms(PLAN_CHOOSE),
+        ms(PLAN_OPS),
+        ms(PLAN_BLOCKED),
+        ms(PLAN_READ),
+        p[PLAN_INDEXED] / frames.max(1e-9),
+        ms(PLAN_ELSEWHERE),
+        ms(PLAN_MOVES),
+        ms(PLAN_AFTER),
+        b[0] / frames.max(1e-9),
+        b[1] / frames.max(1e-9),
+        b[2] / frames.max(1e-9),
+        b[3] / 1e6 / frames.max(1e-9),
+    )
+}
+
+/// Whether flights that write `written` stop a read of `len` bytes at `src`.
+pub(super) fn read_blocked(written: &[(usize, usize)], src: usize, len: usize) -> bool {
+    touches(written, src, src + len) && !fill_is_titles(src, len)
+}
+
+/// Whether they stop a title buffer copy, and if so whether by its source.
+pub(super) fn copy_blocked(written: &[(usize, usize)], dst: usize, src: usize, len: usize) -> Option<bool> {
+    let read = read_blocked(written, src, len);
+    (read || touches(written, dst, dst + len)).then_some(read)
+}
+
+/// [`card_steps::late_blocked`] against `written`, the title memory flights' shaders
+/// may write (in order, joined); `count` whether the kind of read is
+/// counted for the frame line.
+pub(super) fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Option<usize> {
+    if written.is_empty() {
+        return None;
+    }
+    // Whether a copy at its place waits for flights if a step reads it.
+    let mut placed = false;
+    for list in runs {
+        for step in &list.deferred().copies {
+            match step {
+                &Step::Copy(dst, src, len) => {
+                    if let Some(_read) = copy_blocked(written, dst, src, len) {
+                        if count {
+                            note_read_kind(READ_COPY);
+                            LATE_STATS[15].fetch_add(1, Ordering::Relaxed);
+                            #[cfg(feature = "diagnostics")]
+                            if _read {
+                                blame("a buffer copy's source", written, src, len);
+                            } else {
+                                blame("a buffer copy's destination", written, dst, len);
+                            }
+                        }
+                        return Some(WHY_READ);
+                    }
+                }
+                &Step::Fill(_, src, len, _) => {
+                    if read_blocked(written, src, len) {
+                        if count {
+                            note_read_kind(READ_FILL);
+                            LATE_STATS[16].fetch_add(1, Ordering::Relaxed);
+                            #[cfg(feature = "diagnostics")]
+                            blame("a fill of upload memory", written, src, len);
+                        }
+                        return Some(WHY_READ);
+                    }
+                }
+                Step::Texture(upload) => {
+                    let (at, len) = upload.staging.memory();
+                    if touches(written, at, at + len) {
+                        if count {
+                            note_read_kind(READ_TEXTURE);
+                            LATE_STATS[17].fetch_add(1, Ordering::Relaxed);
+                            #[cfg(feature = "diagnostics")]
+                            blame("a texture", written, at, len);
+                        }
+                        return Some(WHY_READ);
+                    }
+                }
+                Step::Run(_) => return Some(WHY_RUN),
+                Step::Placed(p) => match p.waits(written) {
+                    place::Waits::No => {}
+                    place::Waits::ForReaders => placed = true,
+                    place::Waits::Yes => {
+                        if count {
+                            note_read_kind(READ_PLACED);
+                            LATE_STATS[15].fetch_add(1, Ordering::Relaxed);
+                            #[cfg(feature = "diagnostics")]
+                            blame("a buffer copy at its place", written, p.src, p.len);
+                        }
+                        return Some(WHY_READ);
+                    }
+                },
+                Step::Refresh(..) | Step::GpuWrite(..) | Step::Host(..) => {}
+            }
+        }
+    }
+    if placed && place::read_by(runs, written) {
+        if count {
+            note_read_kind(READ_PLACED);
+        }
+        #[cfg(feature = "diagnostics")]
+        if count {
+            blame("what a copy at its place writes", &[], 0, 0);
+        }
+        Some(WHY_READ)
+    } else {
+        None
+    }
+}
+
+/// With flights in the air (`crate::host`'s `late`): why `runs` cannot be
+/// prepared before they are settled, if so. Preparing reads title memory on
+/// the CPU (the title's buffer copies, fills of upload memory, textures)
+/// and runs steps of ours that may read or write it anywhere; what the
+/// flights' shaders write is not there yet. Its time is counted with the
+/// planning of steps on the card, which it follows ([`checked_after`]).
+/// (Moved here from `host.rs`, 2026-12-11, as it was.)
+pub(super) fn late_blocked(runs: &[&HostList]) -> Option<usize> {
+    let began = std::time::Instant::now();
+    let why = late_blocked_now(runs);
+    checked_after(began.elapsed());
+    why
+}
+
+/// [`late_blocked`], untimed.
+fn late_blocked_now(runs: &[&HostList]) -> Option<usize> {
+    let (written, copies) = {
+        let line = line();
+        if line.written.is_empty() {
+            return None;
+        }
+        (line.written.clone(), copies(&line))
+    };
+    blocked_by(&written, runs, true)
+        .or_else(|| {
+            copied_read(&copies, runs).then(|| {
+                note_read_kind(READ_CARD_STEPS);
+                WHY_READ
+            })
+        })
+        .or_else(|| {
+            early::read_elsewhere(&line(), runs).then(|| {
+                note_read_kind(READ_EARLY);
+                WHY_READ
+            })
+        })
+}
+
+impl Host {
+    /// Waits for the flights in the way of `runs`' reads ([`late_blocked`]
+    /// said `why`): with the relay and reads, only until the flights that
+    /// may write what is read have landed (their copy-back's end, not the
+    /// card's other work); else all of them.
+    pub(super) fn wait_for_reads(&self, submitted: &mut u64, runs: &[&HostList], why: usize) {
+        if relay_exact() && why == WHY_READ {
+            relay_wait(why, |line| {
+                blocked_by(&line.written, runs, false).is_none() && !copied_read(&copies(line), runs) && !early::read_elsewhere(line, runs)
+            });
+        } else {
+            self.settle(submitted, why);
+        }
+    }
+}
+
+/// `MUD_CARD_STEPS_BESIDE=1` (off by default; `MUD_AB` can pick it): with
+/// flights in the air, a submission's steps on the card
+/// ([`Host::card_steps`]) are planned on a kept thread while the line
+/// folds its lists' refreshes into what to ask the write watch, takes its
+/// holds on the copies and makes the ranges (`crate::host`'s `submit`).
+/// The planning is joined just before the submission's one asking. The
+/// list that does the steps is folded first and asked about with the rest,
+/// in that one asking, and goes first as before. With no list and the
+/// lists' reads in the flights' way, the line waits for them there, before
+/// the asking, as it did before the folds. What changes: nothing the
+/// submission reads, nor when it is read against its sending; the asking
+/// does not move. A second asking for the list alone is not possible:
+/// `crate::watch::ask_once` ends the one standing, and the view memory is
+/// asked after it. So the planning goes beside the folds and the ranges
+/// (0.61 ms a frame in the diagnostics walk play-1796993065), not beside
+/// the asking itself; the planning took 1.71 ms a frame on the line there,
+/// in 5.2 calls, and the line waited 0.13 ms for the folds. Not with
+/// `MUD_SUBMIT_PREP`, nor without `MUD_ASK_ONCE`, nor without folds made
+/// beside.
+pub(super) fn beside_on() -> bool {
+    static BIT: std::sync::OnceLock<Result<bool, u32>> = std::sync::OnceLock::new();
+    match BIT.get_or_init(|| match crate::ab::bit("MUD_CARD_STEPS_BESIDE") {
+        Some(bit) => Err(bit),
+        None => Ok(beside_of(std::env::var("MUD_CARD_STEPS_BESIDE").ok().as_deref())),
+    }) {
+        Ok(on) => *on,
+        Err(bit) => crate::ab::on(*bit),
+    }
+}
+
+/// [`beside_on`] as set: on for `1`.
+fn beside_of(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+/// Since the last frame-rate line ([`beside_on`]): plannings joined, those
+/// that made a list, those after which the line waited for flights (and
+/// asked again), and nanoseconds the line waited at the joins.
+pub(super) static BESIDE: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// [`Host::card_steps`] under way on a kept thread ([`beside_on`]).
+pub(super) struct StepsBeside {
+    // (Dropped first: its drop waits for the planning, which writes `slot`.)
+    job: Option<crate::shadow::Beside>,
+    slot: Box<Option<Option<Taken>>>,
+}
+
+impl StepsBeside {
+    /// What the planning gave (`None` too if it panicked, said).
+    pub(super) fn join(mut self) -> Option<Taken> {
+        let began = std::time::Instant::now();
+        if let Some(job) = self.job.take() {
+            job.join();
+        }
+        BESIDE[0].fetch_add(1, Ordering::Relaxed);
+        BESIDE[3].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        let taken = self.slot.take().flatten();
+        if taken.is_some() {
+            BESIDE[1].fetch_add(1, Ordering::Relaxed);
+        }
+        taken
+    }
+}
+
+impl Host {
+    /// [`Host::card_steps`] of `runs` started on a kept thread
+    /// ([`beside_on`]); joined by [`StepsBeside::join`] (or its drop) before
+    /// `self` or `runs` go.
+    pub(super) fn card_steps_beside(&self, runs: &[&HostList]) -> StepsBeside {
+        let mut slot: Box<Option<Option<Taken>>> = Box::new(None);
+        let (this, at, len, out) = (
+            std::ptr::from_ref(self) as usize,
+            runs.as_ptr() as usize,
+            runs.len(),
+            std::ptr::from_mut(&mut *slot) as usize,
+        );
+        let job = crate::shadow::beside(Box::new(move || {
+            // SAFETY: the job is joined before the borrows of `self` and
+            // `runs` end (`StepsBeside::join`, or its drop); `slot` is boxed,
+            // read only after the join.
+            let (this, runs) = unsafe { (&*(this as *const Host), std::slice::from_raw_parts(at as *const &HostList, len)) };
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| this.card_steps(runs))) {
+                // SAFETY: as above; nothing else writes it meanwhile.
+                Ok(taken) => unsafe { *(out as *mut Option<Option<Taken>>) = Some(taken) },
+                Err(_) => tracing::error!("the planning of steps on the card panicked on a kept thread (MUD_CARD_STEPS_BESIDE)"),
+            }
+        }));
+        StepsBeside { job: Some(job), slot }
+    }
+}
+
 impl Host {
     /// With flights in the air: if what keeps `runs` from being prepared
     /// now is reads of title memory that can all be done on the card
@@ -892,6 +1323,9 @@ impl Host {
         if stage() == 0 || !relay_exact() {
             return None;
         }
+        // (Its parts timed: [`card_steps_split_text`].)
+        let mut lap = Lap::new(PLAN_COPY);
+        PLAN[PLAN_CALLS].fetch_add(1, Ordering::Relaxed);
         let (written, copies) = {
             let line = line();
             if line.written.is_empty() {
@@ -899,22 +1333,24 @@ impl Host {
             }
             (line.written.clone(), copies(&line))
         };
+        lap.next(PLAN_LOOK);
         let looked = crate::timeline::span("steps on the card: whether in the way");
         // With moves on ([`moves_on`]) also a submission whose only reads of
         // what flights write are reads elsewhere.
         let moving = moves_on();
-        let blocked = blocked_by(&written, runs, false).is_some();
+        let blocked = timed(PLAN_BLOCKED, || blocked_by(&written, runs, false).is_some());
         if !blocked && !moving {
             return None;
         }
-        let read = copied_read(&copies, runs);
-        let elsewhere = early::read_elsewhere(&line(), runs);
+        let read = timed(PLAN_READ, || copied_read(&copies, runs));
+        let elsewhere = timed(PLAN_ELSEWHERE, || early::read_elsewhere(&line(), runs));
         if !blocked && !elsewhere {
             return None;
         }
         // (Only the reads elsewhere, with moves on: the old wait otherwise.)
-        let moves = if moving && elsewhere && !read { early::moves(&line(), runs) } else { None };
+        let moves = if moving && elsewhere && !read { timed(PLAN_MOVES, || early::moves(&line(), runs)) } else { None };
         looked.end();
+        lap.next(PLAN_TAKE);
         let taken = if read {
             Err("a copy done on the card is read through another host copy")
         } else if elsewhere && moves.is_none() {
@@ -946,8 +1382,11 @@ impl Host {
         moves: &[(Arc<Shadow>, usize, usize)],
     ) -> Result<Option<Taken>, &'static str> {
         let mut spent = crate::timeline::span("steps on the card: chosen");
+        let mut lap = Lap::new(PLAN_CHOOSE);
         let (does, steps) = does_of(written, runs);
         let chosen = plan(&does, stage(), placed_order(), &mut None)?;
+        lap.next(PLAN_OPS);
+        PLAN[PLAN_TAKEN].fetch_add(1, Ordering::Relaxed);
         if chosen.is_empty() && moves.is_empty() {
             return Ok(None);
         }
@@ -1280,6 +1719,47 @@ pub(super) fn log(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `MUD_CARD_STEPS_INDEX`: off unless `1`; [`Index::meets`] answers as
+    /// going through every destination does, for ranges empty or not, with
+    /// destinations that meet, touch, nest and repeat, and with a test of
+    /// which ones count; none is made with an empty destination.
+    /// `MUD_CARD_STEPS_BESIDE`: off unless `1`.
+    #[test]
+    fn steps_on_the_card_are_planned_beside_only_when_told() {
+        assert!(!beside_of(None) && !beside_of(Some("0")) && beside_of(Some("1")) && beside_of(Some(" 1 ")));
+    }
+
+    #[test]
+    fn the_index_of_copies_done_on_the_card_answers_as_going_through_them() {
+        assert!(!index_of(None) && !index_of(Some("0")) && index_of(Some("1")));
+        let writer = |from: usize, to: usize, copy: bool| Writer { shadow: None, from, to, copy, moved: false };
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |most: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % most) as usize
+        };
+        for _ in 0..200 {
+            let copies: Vec<Writer> = (0..1 + next(40))
+                .map(|_| {
+                    let from = next(1000);
+                    writer(from, from + 1 + next(60), next(2) == 0)
+                })
+                .collect();
+            let index = Index::of(&copies).expect("no empty destination");
+            for _ in 0..200 {
+                let from = next(1100);
+                let to = if next(8) == 0 { from.saturating_sub(next(3)) } else { from + 1 + next(80) };
+                let all = copies.iter().any(|w| w.from < to && from < w.to);
+                assert_eq!(index.meets(from, to, |_| true), all, "{from}..{to}");
+                let some = copies.iter().any(|w| w.from < to && from < w.to && w.copy);
+                assert_eq!(index.meets(from, to, |w| w.copy), some, "{from}..{to}, copies alone");
+            }
+        }
+        assert!(Index::of(&[writer(5, 5, true), writer(1, 9, false)]).is_none());
+    }
 
     fn copy(dst: usize, src: usize, len: usize, asked: bool) -> Does {
         Does::Copy { dst, src, len, asked }

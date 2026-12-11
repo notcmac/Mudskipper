@@ -247,12 +247,35 @@ fn one_core(sets: &[(u32, u8, u8)], fast: &[u32]) -> Option<(Vec<u32>, Vec<u32>)
 /// core's two threads. It was the one a frame waited for (94 % of it in a
 /// street), and shared its core's units with whatever ran beside it.
 fn lane_core() -> bool {
-    #[cfg(feature = "diagnostics")]
-    if let Some(on) = crate::ab::pick("MUD_LANE_CORE") {
+    if let Some(on) = lane_core_ab() {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("MUD_LANE_CORE").is_some_and(|v| v == "1"))
+}
+
+/// [`lane_core`] as `MUD_AB` has it now, where `MUD_AB` names it (in every
+/// build since 2026-12-10, diagnostics builds alone before; fps survey Q2).
+fn lane_core_ab() -> Option<bool> {
+    static BIT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    BIT.get_or_init(|| crate::ab::bit("MUD_LANE_CORE")).map(crate::ab::on)
+}
+
+/// Where `MUD_AB` changes [`lane_core`]: the threads told again
+/// ([`settle`]) when the phase has changed it since the last call. Asked at
+/// each present by our line's thread (`crate::queue` `behind`); in
+/// diagnostics builds the title's present does it already.
+pub(crate) fn follow_lane_core() {
+    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    // (0: not known yet, 1: off, 2: on.)
+    static WAS: AtomicU8 = AtomicU8::new(0);
+    let Some(on) = lane_core_ab() else {
+        return;
+    };
+    let now = 1 + u8::from(on);
+    if WAS.swap(now, Relaxed) != now && !cfg!(feature = "diagnostics") {
+        settle();
+    }
 }
 
 /// Whether the submitting thread and those it waits for run at a priority the
@@ -300,8 +323,153 @@ fn priority_of(part: Part, raised: bool) -> i32 {
     }
 }
 
-/// Threads that asked: a handle of each, and what it is to the frame.
-static ASKED: std::sync::Mutex<Vec<(usize, Part)>> = std::sync::Mutex::new(Vec::new());
+/// A thread that asked ([`ask`]): a handle, what it is to the frame, the
+/// [`stage`] it asked from, and what it is under [`plan`] 2 ([`planned_part`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Asker {
+    thread: usize,
+    part: Part,
+    from: u32,
+    planned: Part,
+}
+
+/// Threads that asked.
+static ASKED: std::sync::Mutex<Vec<Asker>> = std::sync::Mutex::new(Vec::new());
+
+/// `MUD_CORE_PLAN` as asked: `1` or `2`; anything else (unset, `0`) 0.
+fn asked_plan() -> u32 {
+    static PLAN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *PLAN.get_or_init(|| match std::env::var("MUD_CORE_PLAN").ok().as_deref().map(str::trim) {
+        Some("1") => 1,
+        Some("2") => 2,
+        _ => 0,
+    })
+}
+
+/// Which processors and priorities our threads take where the processor has
+/// two kinds of cores (`MUD_CORE_PLAN`; off by default, as before; an
+/// i9-14900KF: logical processors 0 to 15 are its eight fast cores, two
+/// threads each, 16 to 31 its sixteen slow ones).
+///
+/// Why: the title names the console's processors 0 to 13 for its 34 threads,
+/// its eight job workers at "highest" on 0 to 7 (`title_set`), which on such
+/// a processor are the first seven fast cores. Our helpers, which the
+/// submitting thread waits for, are kept on the fast cores
+/// ([`keep_helper_on_fast_cores`]) at "above normal", below those workers;
+/// the list translators run anywhere at "normal". In the profile of
+/// play-20261128-170540 the job workers stood off the processor 55-61 % of
+/// the time they had work: the title alone fills its fourteen processors.
+/// With host ray tracing (2026-12-10) a translated call took 4 times as long
+/// (2.6-3.7 us against 12.8-15.6) and the views of the heaps' records 3 to 5
+/// times, the same work, while the submitting thread, which has its priority,
+/// did not slow: our threads stood off the processor while they had work.
+///
+/// `1`: what works beside the frame on the slow cores (the list translators,
+/// as `MUD_LIST_OTHER=1`, and the threads that make views and the heaps'
+/// records, and the texture thread); nothing else changes.
+/// `2`: the title keeps its fast cores and we keep off them: the submitting
+/// thread has the fast core the title does not name (the last; as
+/// `MUD_LANE_CORE=1`) to itself; every other thread that asked goes to the
+/// slow cores, which no thread of the title's names, at its priority (those
+/// the submitting thread waits for at "above normal" with `MUD_LANE_PRIORITY`,
+/// the heaps' records' threads among them now); and a list translator goes one
+/// step above its own priority while it translates a list the title has
+/// submitted already, which the submitting thread waits for ([`translating`]).
+///
+/// Measured (2026-12-10, release, host ray tracing, standing still, `MUD_AB`
+/// phases of 20 s, frames of 1,000+ draws, medians): both plans lost, keep it
+/// off. Plan 0 21.5 ms a frame (card 21.0, the line stood at lists being
+/// translated 3.3) against plan 2 48.4 (card 27.7, stood 12.2), recording
+/// 2026-12-10-025150; plan 0 21.4 (card 20.7, stood 1.7) against plan 1 29.1
+/// (card 22.3, stood 6.0), recording 2026-12-10-025730. On the slow cores our
+/// threads lose more than they lost to the title's workers on the fast ones.
+///
+/// Nothing where all cores are of one class, nor on an AMD processor
+/// (`crate::maker::CpuMaker::may_use_e_cores`). `MUD_AB` may change it while
+/// the title runs (every build): its phases with the switch off are plan 0,
+/// the others the plan asked (2 when none is).
+fn plan() -> u32 {
+    match crate::ab::pick("MUD_CORE_PLAN") {
+        Some(false) => 0,
+        Some(true) if asked_plan() == 0 => 2,
+        _ => asked_plan(),
+    }
+}
+
+/// Whether [`plan`] is asked for at all (here or by `MUD_AB`): threads that
+/// would not ask at this [`stage`] are noted for it.
+fn plan_wanted() -> bool {
+    asked_plan() != 0 || crate::ab::bit("MUD_CORE_PLAN").is_some()
+}
+
+/// [`plan`] on this processor: 0 where it has one kind of cores or is AMD's.
+fn plan_here() -> u32 {
+    let plan = plan();
+    if plan == 0 {
+        return 0;
+    }
+    static HYBRID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let hybrid = *HYBRID.get_or_init(|| {
+        let (cpu, name) = crate::maker::this_cpu();
+        let hybrid = !fast_by_class(&cpu_sets()).is_empty() && cpu.may_use_e_cores();
+        if !hybrid {
+            tracing::info!(cpu = %name, "MUD_CORE_PLAN not used: the processor has cores of one kind, or is AMD's");
+        }
+        hybrid
+    });
+    if hybrid { plan } else { 0 }
+}
+
+/// What a thread that asked as `what` is to the frame under [`plan`] 2: the
+/// threads that copy the heaps' records (the submissions wait for them) and
+/// put the title's bytes in under flights' writes help the submitting thread;
+/// otherwise as [`part_of`].
+fn planned_part(what: &str) -> Part {
+    match what {
+        "mudskipper-records" | "mudskipper-under" => Part::Helper,
+        _ => part_of(what),
+    }
+}
+
+/// Where a thread that asked runs and at what priority (`None`: as it is),
+/// with [`stage`] `stage` and plan `plan` ([`plan_here`]): `lane`, the
+/// submitting thread's core of its own if it has one; `helpers`, the fast sets
+/// the others share; `slow`, the slow sets. Plan 0 is as before: a thread
+/// asked for from a later stage than this one runs anywhere at "normal".
+fn placed<'a>(
+    a: &Asker,
+    stage: u32,
+    plan: u32,
+    lane: Option<&'a [u32]>,
+    helpers: &'a [u32],
+    slow: &'a [u32],
+    raised: bool,
+) -> (&'a [u32], Option<i32>) {
+    if plan >= 2 {
+        return match (a.part, lane) {
+            (Part::Lane, Some(own)) => (own, Some(priority_of(Part::Lane, raised))),
+            (Part::Lane, None) => (helpers, Some(priority_of(Part::Lane, raised))),
+            _ => (slow, (a.planned != Part::Beside).then(|| priority_of(a.planned, raised))),
+        };
+    }
+    // (Plan 2 may have raised one that plan 0 leaves alone: back to "normal".)
+    let own_priority = |part: Part| match part {
+        Part::Beside => (a.planned != Part::Beside).then_some(0),
+        _ => Some(priority_of(part, raised)),
+    };
+    if a.from > stage {
+        let sets: &[u32] = if plan == 1 { slow } else { &[] };
+        return (sets, Some(0));
+    }
+    if plan == 1 && (a.part == Part::Beside || a.from >= 3) {
+        return (slow, own_priority(a.part));
+    }
+    let sets = match lane {
+        Some(own) if a.part == Part::Lane => own,
+        _ => helpers,
+    };
+    (sets, own_priority(a.part))
+}
 
 /// What the threads of the process, and those that asked, are told now
 /// ([`lane_core`], which may have changed).
@@ -311,12 +479,13 @@ pub(crate) fn settle() {
     };
     title_settle();
     lists_settle();
-    if stage() == 0 {
+    let plan = plan_here();
+    if stage() == 0 && plan == 0 {
         return;
     }
     let sets = cpu_sets();
     let fast = fast_of(&sets);
-    let one = one_core(&sets, &fast).filter(|_| lane_core());
+    let one = one_core(&sets, &fast).filter(|_| lane_core() || plan >= 2);
     let others: &[u32] = one.as_ref().map_or(&[], |o| &o.1);
     let null = std::ptr::null::<u32>();
     // SAFETY: our own process and the system's own set ids (none: all).
@@ -328,21 +497,24 @@ pub(crate) fn settle() {
         Some((own, _)) => fast.iter().copied().filter(|id| !own.contains(id)).collect(),
         None => fast.clone(),
     };
+    let slow: Vec<u32> = sets.iter().map(|s| s.0).filter(|id| !fast.contains(id)).collect();
     let raised = lane_priority();
-    for &(thread, part) in ASKED.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        let sets = match &one {
-            Some((own, _)) if part == Part::Lane => own,
-            _ => &helpers,
-        };
-        // SAFETY: a handle kept open, and the system's own set ids.
-        unsafe { SetThreadSelectedCpuSets(thread as _, sets.as_ptr(), sets.len() as u32) };
-        // (A thread beside the frame keeps what it has.)
-        if part != Part::Beside {
+    let (stage, lane) = (stage(), one.as_ref().map(|o| &o.0[..]));
+    for a in ASKED.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        // (A thread beside the frame keeps the priority it has: `None`.)
+        let (sets, priority) = placed(a, stage, plan, lane, &helpers, &slow, raised);
+        let at = if sets.is_empty() { std::ptr::null() } else { sets.as_ptr() };
+        // SAFETY: a handle kept open, and the system's own set ids (none: all).
+        unsafe { SetThreadSelectedCpuSets(a.thread as _, at, sets.len() as u32) };
+        if let Some(priority) = priority {
             // SAFETY: as above.
-            unsafe { SetThreadPriority(thread as _, priority_of(part, raised)) };
+            unsafe { SetThreadPriority(a.thread as _, priority) };
         }
     }
     tracing::info!(on = one.is_some(), core = ?one.as_ref().map(|o| &o.0), "the submitting thread has a core of its own (MUD_LANE_CORE)");
+    if plan_wanted() {
+        tracing::info!(plan, slow = slow.len(), "our threads' processors by plan (MUD_CORE_PLAN; 0: as before)");
+    }
     tracing::info!(
         fast = fast.len(),
         of = sets.len(),
@@ -387,7 +559,10 @@ fn ask(what: &str, from: u32) {
     use windows_sys::Win32::System::Threading::{
         GetCurrentThreadId, OpenThread, THREAD_SET_LIMITED_INFORMATION,
     };
-    if stage() < from {
+    // (Noted for `MUD_CORE_PLAN` even when this stage asks nothing of it:
+    // `placed` leaves it as if it had not asked while the plan is 0.)
+    let asks = stage() >= from;
+    if !asks && !plan_wanted() {
         return;
     }
     static FAST: std::sync::OnceLock<(Vec<u32>, usize)> = std::sync::OnceLock::new();
@@ -407,9 +582,12 @@ fn ask(what: &str, from: u32) {
         tracing::warn!(what, error = %std::io::Error::last_os_error(), "the thread could not be kept on the fast cores");
         return;
     }
-    ASKED.lock().unwrap_or_else(|e| e.into_inner()).push((thread as usize, part_of(what)));
+    let asker = Asker { thread: thread as usize, part: part_of(what), from, planned: planned_part(what) };
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).push(asker);
     settle();
-    tracing::info!(what, fast = fast.len(), of, "the thread is kept on the fast cores (MUD_FAST_CORES=0: not)");
+    if asks {
+        tracing::info!(what, fast = fast.len(), of, "the thread is kept on the fast cores (MUD_FAST_CORES=0: not)");
+    }
 }
 
 /// Whether the title's threads run on any processor (`MUD_TITLE_FREE=1`;
@@ -462,7 +640,7 @@ fn title_free() -> bool {
 /// city and with an eighth more calls: not known to be its doing, and this is the
 /// switch that says.
 fn list_priority() -> bool {
-    #[cfg(feature = "diagnostics")]
+    // (`MUD_AB` in every build: [`follow_plan`] tells the threads.)
     if let Some(on) = crate::ab::pick("MUD_LIST_PRIORITY") {
         return on;
     }
@@ -477,7 +655,7 @@ fn list_priority() -> bool {
 /// that is where the translators have the least beside them, and they stay
 /// beside each other.
 fn list_other() -> bool {
-    #[cfg(feature = "diagnostics")]
+    // (`MUD_AB` in every build: [`follow_plan`] tells the threads.)
     if let Some(on) = crate::ab::pick("MUD_LIST_OTHER") {
         return on;
     }
@@ -517,12 +695,14 @@ fn lists_settle() {
     use windows_sys::Win32::System::Threading::{SetThreadPriority, SetThreadSelectedCpuSets};
     // (With both off nothing was asked of the system before, nor is now.)
     static ASKED_FOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !(list_priority() || list_other() || stage() >= 3 || ASKED_FOR.load(std::sync::atomic::Ordering::Relaxed)) {
+    // (`MUD_CORE_PLAN` 1 and 2: as `MUD_LIST_OTHER=1`.)
+    let plan = plan_here();
+    if !(list_priority() || list_other() || plan != 0 || stage() >= 3 || ASKED_FOR.load(std::sync::atomic::Ordering::Relaxed)) {
         return;
     }
     ASKED_FOR.store(true, std::sync::atomic::Ordering::Relaxed);
     let sets = cpu_sets();
-    let own = list_sets(&sets, &fast_of(&sets), list_other(), stage());
+    let own = list_sets(&sets, &fast_of(&sets), list_other() || plan != 0, stage());
     for &thread in LISTS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         // SAFETY: a handle kept open, and the system's own set ids (none: all).
         unsafe {
@@ -530,6 +710,138 @@ fn lists_settle() {
             SetThreadPriority(thread as _, i32::from(list_priority()));
         }
     }
+    // (Each translator raised by `translating` is at its own priority again.)
+    LISTS_SETTLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// At a present, after `MUD_AB` may have begun its next phase: our threads
+/// placed again if [`plan`], [`list_priority`] or [`list_other`] is not what
+/// it was (in every build; nothing unless `MUD_AB` names one of them).
+pub(crate) fn follow_plan() {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static WAS: AtomicU32 = AtomicU32::new(u32::MAX);
+    if ["MUD_CORE_PLAN", "MUD_LIST_PRIORITY", "MUD_LIST_OTHER"].iter().all(|s| crate::ab::bit(s).is_none()) {
+        return;
+    }
+    let now = plan() | u32::from(list_priority()) << 8 | u32::from(list_other()) << 9;
+    if WAS.swap(now, Relaxed) != now {
+        settle();
+    }
+}
+
+/// How many times [`lists_settle`] told the list translators their priority.
+static LISTS_SETTLED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a list translator goes one step above its own priority while it
+/// translates a list the title has submitted already, which the submitting
+/// thread waits for ([`translating`]), with any [`plan`], the threads where
+/// they were (`MUD_URGENT_RAISE`, on by default since 2026-12-10; `0`: off;
+/// A/B-able). Plan 2 does it along with moving our threads to the slow
+/// cores, and lost by those moves.
+///
+/// A/B'd in the scripted drive of 2026-12-10 12:19 (run C, 60-second phases,
+/// the scene growing heavier phase by phase): on 22.66 ms a frame (median
+/// 21.21, p90 29.0) against 23.45 off (21.76, 30.41); the lists the line
+/// waited for 40.5 and 49.7 ms late a frame in all against 44.6 and 56.1, the
+/// latest 11.7 and 14.2 ms against 14.0 and 14.7.
+///
+/// In the user's drives of 2026-12-10 (Tests 16b and 17) 75 of 98 and 26 of
+/// 36 hitches in the world were frames of 50-60 ms against 25-32 typical,
+/// each with the heaviest list (about 8,000 calls, in one stretch on one
+/// thread) translating 24-60 ms and reaching the line 11-26 ms late; 31-34
+/// lists a frame reached it before they were translated, and a third of the
+/// time translating ran on the slow cores.
+fn urgent_raise() -> bool {
+    if let Some(on) = crate::ab::pick("MUD_URGENT_RAISE") {
+        return on;
+    }
+    crate::toggled!("MUD_URGENT_RAISE")
+}
+
+/// The priority a list translator takes for the next stretch of a list
+/// ([`translating`]): one step above its own (`MUD_LIST_PRIORITY`: "above
+/// normal", else "normal") while it is raised, at most "highest".
+fn translator_priority(own_raised: bool, raise: bool) -> i32 {
+    let own = i32::from(own_raised);
+    if raise { (own + 1).min(2) } else { own }
+}
+
+/// Before a list translator translates a stretch of a list: with
+/// [`plan`] 2 or [`urgent_raise`], one step above its own priority while the
+/// title has submitted the list already (the submitting thread waits for it),
+/// its own otherwise. A system call only where that changes; nothing at all
+/// with neither and the thread not raised.
+pub(crate) fn translating(submitted: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, SetThreadSelectedCpuSets};
+    thread_local! {
+        /// Whether this thread was raised, whether to the fast cores
+        /// ([`urgent_fast`]), and [`LISTS_SETTLED`] then.
+        static RAISED: std::cell::Cell<(bool, bool, u64)> = const { std::cell::Cell::new((false, false, 0)) };
+    }
+    let fast = submitted && urgent_fast() && !urgent_sets().0.is_empty();
+    let raise = submitted && (plan_here() >= 2 || urgent_raise() || fast);
+    let settled = LISTS_SETTLED.load(Relaxed);
+    let (was, was_fast, at) = RAISED.get();
+    if raise == was && fast == was_fast && (!raise || at == settled) {
+        return;
+    }
+    RAISED.set((raise, fast, settled));
+    // ([`urgent_fast`]: to the fast cores and back to the translators' own.)
+    if fast || was_fast {
+        let own = if fast {
+            urgent_sets().0.clone()
+        } else {
+            let sets = &urgent_sets().1;
+            list_sets(sets, &fast_of(sets), list_other() || plan_here() != 0, stage())
+        };
+        // SAFETY: the calling thread's own pseudo handle, and the system's own
+        // set ids (none: all).
+        unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), if own.is_empty() { std::ptr::null() } else { own.as_ptr() }, own.len() as u32) };
+    }
+    let priority = if fast { URGENT_FAST_PRIORITY } else { translator_priority(list_priority(), raise) };
+    // SAFETY: the calling thread's own pseudo handle.
+    unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+}
+
+/// Whether a list translator also goes to the fast cores, at "highest" (the
+/// title's job workers' priority there), while it translates a list the title
+/// has submitted already, which the submitting thread waits for, and back
+/// to its own processors and priority after (`MUD_URGENT_FAST=1`; off by
+/// default; A/B-able; survey W2, docs/amd-upgrade/plan-waste.md). Two
+/// system calls a stretch. Nothing where the processor has cores of one kind
+/// or is AMD's.
+///
+/// Why: in the runs of 2026-12-10 the heaviest list was off the processor
+/// 1.8-4.4 ms a frame on average for other reasons than locks, and ran
+/// 32-38 % of its time on the slow cores; `MUD_URGENT_RAISE` lifts it only
+/// to "above normal", below the title's workers on the fast cores. Core
+/// plans 1 and 2 lost by moving our threads to the slow cores; this moves
+/// only the translators the line waits for, the other way.
+fn urgent_fast() -> bool {
+    static BIT: std::sync::OnceLock<Result<bool, u32>> = std::sync::OnceLock::new();
+    match BIT.get_or_init(|| match crate::ab::bit("MUD_URGENT_FAST") {
+        Some(bit) => Err(bit),
+        None => Ok(crate::switch::on("MUD_URGENT_FAST")),
+    }) {
+        Ok(on) => *on,
+        Err(bit) => crate::ab::on(*bit),
+    }
+}
+
+/// [`urgent_fast`]'s priority: "highest".
+const URGENT_FAST_PRIORITY: i32 = 2;
+
+/// [`urgent_fast`]'s fast sets (empty where the processor has cores of one
+/// kind or is AMD's), and all the system's sets, read once.
+fn urgent_sets() -> &'static (Vec<u32>, Vec<(u32, u8, u8)>) {
+    static SETS: std::sync::OnceLock<(Vec<u32>, Vec<(u32, u8, u8)>)> = std::sync::OnceLock::new();
+    SETS.get_or_init(|| {
+        let sets = cpu_sets();
+        let (cpu, _) = crate::maker::this_cpu();
+        let fast = if !fast_by_class(&sets).is_empty() && cpu.may_use_e_cores() { fast_of(&sets) } else { Vec::new() };
+        (fast, sets)
+    })
 }
 
 /// A thread of the title's that it gave a set of processors: its id, a handle
@@ -677,6 +989,26 @@ fn slow_processors() -> &'static [u32] {
     SLOW.get_or_init(|| slow_of(&processor_classes()))
 }
 
+/// Whether logical processor `processor` is a slow one ([`slow_of`]; never
+/// on a processor of one kind), for the list translators' notes of slow
+/// calls (`crate::list::thin`).
+pub(crate) fn on_slow_core_number(processor: u32) -> bool {
+    static MASK: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let mask = *MASK.get_or_init(|| slow_processors().iter().filter(|&&p| p < 64).fold(0, |m, &p| m | 1 << p));
+    processor < 64 && mask >> processor & 1 != 0
+}
+
+/// Whether the calling thread runs on a slow processor now ([`slow_of`];
+/// never on a processor of one kind), for the list translators' line
+/// (`crate::list::thin`).
+pub(crate) fn on_slow_core() -> bool {
+    static MASK: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let mask = *MASK.get_or_init(|| slow_processors().iter().filter(|&&p| p < 64).fold(0, |m, &p| m | 1 << p));
+    // SAFETY: a plain query of the calling thread's processor.
+    let now = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() };
+    now < 64 && mask >> now & 1 != 0
+}
+
 /// The console's processors of `named` as the slow processors stand for
 /// them: its `k`-th as the `k`-th of `slow` (round again past the last).
 fn on_slow(named: usize, slow: &[u32]) -> usize {
@@ -699,6 +1031,41 @@ fn title_mask(named: usize, group: u16, all: usize, free: bool, mode: u32, slow:
     on_slow(named, slow)
 }
 
+/// Whether the title's audio thread runs on any of the process's processors
+/// (`MUD_AUDIO_THREAD_FREE=1`; off unless set: where [`title_mask`] puts it,
+/// which with `MUD_TITLE_SLOW_CORES` is one slow core of its own).
+///
+/// Added 2026-12-11 for the crackling sound: in three walks the dips and
+/// clicks fell where the title's mix ran behind real time (its convolution
+/// blocks late, its Opus packets taking three to four times as long), with
+/// the frame rate down to 28-37. The audio thread names console processor 13
+/// alone, at "time critical", so with `MUD_TITLE_SLOW_CORES=2` it is held to
+/// one slow core, whatever the others are doing; with this it may run where
+/// the system finds room, ahead of every thread but the system's own.
+fn audio_thread_free() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("MUD_AUDIO_THREAD_FREE");
+        if on {
+            tracing::info!("the title's audio thread runs on any processor (MUD_AUDIO_THREAD_FREE)");
+        }
+        on
+    })
+}
+
+/// The processors of [`audio_thread_free`]: the process's (`all`) for the
+/// title's one thread that names a single console processor of group 0 (its
+/// audio thread: all its other sets hold several); `None` for any other.
+fn audio_thread_mask(named: usize, group: u16, all: usize) -> Option<usize> {
+    (group == 0 && named.count_ones() == 1 && named >> CONSOLE_PROCESSORS == 0 && all != 0).then_some(all)
+}
+
+/// Whether the calling thread runs on a slow processor now ([`on_slow_core`]),
+/// for the audio timing line (`mudskipper_hle`'s `audio::timing`).
+pub fn thread_on_slow_core() -> bool {
+    on_slow_core()
+}
+
 /// Puts `t` on the processors it is to run on now. Whether the system did.
 fn title_place(t: &TitleThread, n: usize, all: usize, free: bool) -> bool {
     use windows_sys::Win32::System::Threading::{SetThreadGroupAffinity, SetThreadIdealProcessor};
@@ -706,6 +1073,12 @@ fn title_place(t: &TitleThread, n: usize, all: usize, free: bool) -> bool {
     let slow = if mode == 0 { &[][..] } else { slow_processors() };
     let mut set = t.named;
     set.Mask = title_mask(t.named.Mask, t.named.Group, all, free, mode, slow);
+    // `MUD_AUDIO_THREAD_FREE=1`: the audio thread on any processor.
+    if audio_thread_free()
+        && let Some(mask) = audio_thread_mask(t.named.Mask, t.named.Group, all)
+    {
+        set.Mask = mask;
+    }
     let moved = set.Mask != title_set(t.named.Mask, t.named.Group, all, free);
     // SAFETY: a handle kept open; plain data.
     let done = unsafe { SetThreadGroupAffinity(t.handle as _, &set, std::ptr::null_mut()) } != 0;
@@ -816,6 +1189,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_lane_core_follows_its_own_variable_where_mud_ab_does_not_name_it() {
+        // (The tests run without `MUD_AB`: nothing to follow, nothing settled.)
+        if std::env::var_os("MUD_AB").is_none() {
+            assert_eq!(lane_core_ab(), None);
+            follow_lane_core();
+            assert_eq!(lane_core(), std::env::var_os("MUD_LANE_CORE").is_some_and(|v| v == "1"));
+        }
+    }
+
+    #[test]
     fn the_fast_cores_are_those_of_the_best_class_if_there_is_a_worse_one() {
         assert_eq!(fast_by_class(&[(256, 1, 0), (257, 1, 0), (258, 0, 2)]), [256, 257]);
         assert!(fast_by_class(&[(256, 0, 0), (257, 0, 1)]).is_empty());
@@ -849,6 +1232,21 @@ mod tests {
         assert_eq!((ideal[31], ideal[32]), (31, 0));
         assert_eq!(title_ideal(3, 0), None);
         assert_eq!(title_ideal(1, 0b1010), Some(3));
+    }
+
+    /// `MUD_AUDIO_THREAD_FREE`: only the thread that names one console
+    /// processor (the audio thread, 13 alone) is let free, onto every
+    /// processor of the process.
+    #[test]
+    fn only_the_audio_thread_is_let_free() {
+        let all = (1usize << 32) - 1;
+        assert_eq!(audio_thread_mask(1 << 13, 0, all), Some(all));
+        assert_eq!(audio_thread_mask(1 << 3, 0, all), Some(all));
+        assert_eq!(audio_thread_mask(0x3f00, 0, all), None, "a set of several");
+        assert_eq!(audio_thread_mask(0x3fff, 0, all), None, "the main threads' set");
+        assert_eq!(audio_thread_mask(1 << 13, 1, all), None, "another group");
+        assert_eq!(audio_thread_mask(1 << 20, 0, all), None, "not a console processor");
+        assert_eq!(audio_thread_mask(1 << 13, 0, 0), None, "the process's set not known");
     }
 
     #[test]
@@ -1198,6 +1596,64 @@ mod tests {
         assert!(first_complex(&alike(4), &complexes(4, 2, |_| 16 * MB)).is_empty());
         assert!(first_complex(&sets, &even[..16]).is_empty());
         assert!(first_complex(&sets, &[]).is_empty());
+    }
+
+    #[test]
+    fn the_core_plan_keeps_our_threads_off_the_titles_cores() {
+        // An i9-14900KF: 0 to 15 fast (eight cores, two sets each), 16 to 31
+        // slow; the submitting thread's own core is the last fast one.
+        let sets: Vec<(u32, u8, u8)> =
+            (0..16).map(|n| (n, 1, n as u8 / 2 * 2)).chain((16..32).map(|n| (n, 0, n as u8))).collect();
+        let fast = fast_by_class(&sets);
+        let (own, _) = one_core(&sets, &fast).unwrap();
+        assert_eq!(own, [14, 15], "the fast core the title does not name (it names 0 to 13)");
+        let helpers: Vec<u32> = fast.iter().copied().filter(|id| !own.contains(id)).collect();
+        let slow: Vec<u32> = (16..32).collect();
+        let asker = |what: &str, from: u32| Asker { thread: 0, part: part_of(what), from, planned: planned_part(what) };
+        let (lane, land, prep) = (asker("mudskipper-submit", 1), asker("mudskipper-land", 2), asker("mudskipper-prep", 2));
+        let (textures, records, views) = (asker("mudskipper-textures", 1), asker("mudskipper-records", 3), asker("mudskipper-views", 3));
+        let at = |a: &Asker, plan: u32, lane_core: bool| {
+            let (sets, priority) = placed(a, 2, plan, lane_core.then_some(&own[..]), if lane_core { &helpers } else { &fast }, &slow, true);
+            (sets.to_vec(), priority)
+        };
+        // Plan 0: as before (stage 2, the default): the fast cores for those
+        // that asked from it, the "many" pools anywhere at "normal".
+        assert_eq!(at(&lane, 0, false), (fast.clone(), Some(2)));
+        assert_eq!(at(&land, 0, false), (fast.clone(), Some(1)));
+        assert_eq!(at(&textures, 0, false), (fast.clone(), None));
+        assert_eq!(at(&records, 0, false), (Vec::new(), Some(0)));
+        assert_eq!(at(&views, 0, false), (Vec::new(), Some(0)));
+        assert_eq!(at(&lane, 0, true), (own.clone(), Some(2)), "MUD_LANE_CORE=1");
+        // Plan 1: what works beside the frame on the slow cores, nothing else.
+        assert_eq!(at(&lane, 1, false), (fast.clone(), Some(2)));
+        assert_eq!(at(&land, 1, false), (fast.clone(), Some(1)));
+        assert_eq!(at(&textures, 1, false), (slow.clone(), None));
+        assert_eq!(at(&records, 1, false), (slow.clone(), Some(0)));
+        assert_eq!(at(&views, 1, false), (slow.clone(), Some(0)));
+        // Plan 2: the submitting thread on its own fast core; every other on
+        // the slow cores, those it waits for (the records' too) "above normal".
+        assert_eq!(at(&lane, 2, true), (own.clone(), Some(2)));
+        assert_eq!(at(&land, 2, true), (slow.clone(), Some(1)));
+        assert_eq!(at(&prep, 2, true), (slow.clone(), Some(1)));
+        assert_eq!(at(&records, 2, true), (slow.clone(), Some(1)));
+        assert_eq!(at(&textures, 2, true), (slow.clone(), None));
+        assert_eq!(at(&views, 2, true), (slow.clone(), None));
+        // No core of its own to be had: the submitting thread where it was.
+        assert_eq!(at(&lane, 2, false), (fast.clone(), Some(2)));
+        // Back to plan 0 at stage 3: the records' threads raised by plan 2
+        // are at "normal" again; the views' keep what they have.
+        let (_, priority) = placed(&records, 3, 0, None, &fast, &slow, true);
+        assert_eq!(priority, Some(0));
+        let (_, priority) = placed(&views, 3, 0, None, &fast, &slow, true);
+        assert_eq!(priority, None);
+        // A translator a step above its own while the list is submitted.
+        assert_eq!((translator_priority(false, false), translator_priority(false, true)), (0, 1));
+        assert_eq!((translator_priority(true, false), translator_priority(true, true)), (1, 2));
+        // Unset: plan 0, nothing noted for it, and a translator never raised.
+        if std::env::var_os("MUD_CORE_PLAN").is_none() && std::env::var_os("MUD_AB").is_none() {
+            assert_eq!((plan(), plan_here(), plan_wanted()), (0, 0, false));
+            translating(true);
+        }
     }
 
     #[test]

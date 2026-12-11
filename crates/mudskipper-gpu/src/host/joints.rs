@@ -70,7 +70,47 @@ pub(super) fn asked() -> (usize, usize) {
     if let Some(on) = crate::ab::pick("MUD_JOIN_PARTS") {
         return (if on { 8 } else { 1 }, lists);
     }
-    (crate::live::JOIN_PARTS.get().max(1.0) as usize, lists)
+    let parts = crate::live::JOIN_PARTS.get().max(1.0) as usize;
+    // (`MUD_JOIN_WIDE`: at least so many, whatever the live switches say.)
+    if wide() && parts >= 2 {
+        return (parts.max(WIDE.0), lists.max(WIDE.1));
+    }
+    (parts, lists)
+}
+
+/// Parts and lists the line's thread may take together with
+/// [`MUD_JOIN_WIDE`](wide) on, at least.
+const WIDE: (usize, usize) = (16, 128);
+
+// (Under the 256 lists in the air at which the flights are settled
+// (`super::late_most`'s default), and the joints a few such calls need.)
+const _: () = assert!(WIDE.1 < 256 && WIDE.0 * 8 <= MOST);
+
+/// Whether the parts taken together may be many more: at least [`WIDE`]'s
+/// 16 parts and 128 lists in place of `MUD_JOIN_PARTS`' and
+/// `MUD_JOIN_LISTS`' 8 and 48, where parts are joined at all (on by default
+/// since 2026-12-10, `MUD_JOIN_WIDE=0`: as before; with `MUD_AB` naming it,
+/// on and off phase by phase in any build).
+///
+/// Made the default on a same-launch A/B (release, ray tracing on, the
+/// scripted walk with card costs, `MUD_AB=10`, world seconds only, recording
+/// 2026-12-10-040521): off 40.3 fps median / 37.3 mean, the longest frame
+/// 41 ms in the median second; on 42.0 / 40.2, the longest 33 ms; the card's
+/// time the same (23.6 ms).
+///
+/// Each `ExecuteCommandLists` call is a submission of the kernel's, and the
+/// card stood idle at the start of each: 200-600 µs, 2.2-3.0 ms a frame over
+/// 4-5 calls with host ray tracing on, the card otherwise busy (release run
+/// of 2026-12-10 01:52, `MUD_SHADER_COSTS=1`, BETWEEN "before our changed
+/// bytes sent up"). In that run 3.3-4.0 joins a frame ended at 48 lists, the
+/// rest at the end of what the line held, a present, or lists not
+/// translated yet. A joint between two parts (a full wait, `joints`) costs
+/// the card far less than a call's start. What stays as it was: the lists in
+/// the air before the flights are settled (`MUD_LATE_WAIT_LISTS`, 256), and
+/// everything that ends a join for its order (a wait not met, a step on the
+/// CPU, a read of what the parts before write).
+pub(crate) fn wide() -> bool {
+    crate::toggled!("MUD_JOIN_WIDE")
 }
 
 pub(super) fn take(host: &Host, kinds: &[D3D12_COMMAND_LIST_TYPE], value: u64) -> Option<Vec<ID3D12CommandList>> {

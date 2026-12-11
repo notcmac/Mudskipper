@@ -113,12 +113,79 @@ pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
 /// Both reach the samplers in descriptor heaps and the translated
 /// programs' static samplers (part of their root signatures: a new value
 /// makes new pipelines, compiled once).
+///
+/// - `LARP_MIP_BIAS=auto` or `auto-soft` (2026-12-11, from vodka,
+///   skuza-oss/vodka, GPL-3.0-or-later, `mip_bias.rs` at v0.5.5, after its
+///   7bb2154 for larpcity/larp #2018): the bias follows the upscaler's
+///   render size, as NVIDIA's DLSS programming guide advises, while DLSS
+///   or FSR upscales (nothing otherwise): `auto` adds
+///   `log2(render width / output width) - 1` (-1.585 at 1080p from 720p,
+///   -2.585 at 4K from 720p), `auto-soft` only the `log2` (the guide's
+///   bound where `auto` shimmers; FSR's and XeSS's own advice). Only to the
+///   samplers in descriptor heaps, at their making: a static sampler is
+///   part of a pipeline and is left as the game made it (vodka leaves them
+///   too). Ours keeps this file's rule of anisotropic samplers with mips
+///   only, where vodka biases every linear one. Off unless set, as in vodka.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Sharpen {
     /// The least anisotropy (0: the game's).
     aniso: u32,
     /// Added to the game's bias (0: the game's).
     bias: f32,
+    /// `LARP_MIP_BIAS=auto` or `auto-soft` (vodka's, 2026-12-11).
+    auto: AutoBias,
+}
+
+/// The two words of `LARP_MIP_BIAS` that follow the upscaler's render size (vodka `mip_bias.rs` `Mode`,
+/// 2026-12-11).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AutoBias {
+    /// A number or nothing.
+    #[default]
+    Off,
+    /// `log2(render / output) - 1`.
+    Auto,
+    /// `log2(render / output)`.
+    Soft,
+}
+
+/// `LARP_MIP_BIAS`'s word, if it is one (any case) (2026-12-11).
+fn parse_auto(value: Option<&str>) -> AutoBias {
+    match value.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("auto") => AutoBias::Auto,
+        Some(v) if v.eq_ignore_ascii_case("auto-soft") => AutoBias::Soft,
+        _ => AutoBias::Off,
+    }
+}
+
+/// The upscaler's render width over its output width while DLSS or FSR upscales, as an `f32`'s bits (0:
+/// none). Set by `crate::dlss` (its frame reset and each dispatch), as vodka's `mip_bias::set_scale` is
+/// (2026-12-11).
+static RENDER_RATIO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Notes the render-to-output width ratio (`None`: no upscaler of the layer's) for `LARP_MIP_BIAS=auto`
+/// (vodka `mip_bias::set_scale`, 2026-12-11).
+pub(crate) fn set_render_ratio(ratio: Option<f32>) {
+    let bits = ratio.filter(|r| r.is_finite() && *r > 0.0).map_or(0, f32::to_bits);
+    RENDER_RATIO.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The ratio noted, if any.
+fn render_ratio() -> Option<f32> {
+    let bits = RENDER_RATIO.load(std::sync::atomic::Ordering::Relaxed);
+    (bits != 0).then(|| f32::from_bits(bits))
+}
+
+/// The offset `auto` adds at `ratio` (vodka `mip_bias::offset`): finite, at most 16 either way, 0 without
+/// a usable ratio (2026-12-11).
+fn auto_offset(auto: AutoBias, ratio: Option<f32>) -> f32 {
+    let Some(log) = ratio.filter(|r| r.is_finite() && *r > 0.0).map(f32::log2) else { return 0.0 };
+    let v = match auto {
+        AutoBias::Off => 0.0,
+        AutoBias::Auto => log - 1.0,
+        AutoBias::Soft => log,
+    };
+    if v.is_finite() { v.clamp(-16.0, 16.0) } else { 0.0 }
 }
 
 /// `LARP_ANISO`: 2 to 16; `1` or `on` 16; anything else none.
@@ -138,12 +205,15 @@ fn parse_bias(value: Option<&str>) -> f32 {
 pub(crate) fn sharpen() -> Sharpen {
     static SHARPEN: std::sync::OnceLock<Sharpen> = std::sync::OnceLock::new();
     *SHARPEN.get_or_init(|| {
+        let mip_bias = std::env::var("LARP_MIP_BIAS").ok();
         let s = Sharpen {
             aniso: parse_aniso(std::env::var("LARP_ANISO").ok().as_deref()),
-            bias: parse_bias(std::env::var("LARP_MIP_BIAS").ok().as_deref()),
+            bias: parse_bias(mip_bias.as_deref()),
+            // (`auto` / `auto-soft`, vodka's; a word parses as no number, so `bias` stays 0: 2026-12-11.)
+            auto: parse_auto(mip_bias.as_deref()),
         };
         if s != Sharpen::default() {
-            tracing::info!(aniso = s.aniso, mip_bias = s.bias, "textures sharpened (LARP_ANISO, LARP_MIP_BIAS)");
+            tracing::info!(aniso = s.aniso, mip_bias = s.bias, auto = ?s.auto, "textures sharpened (LARP_ANISO, LARP_MIP_BIAS)");
         }
         s
     })
@@ -169,9 +239,24 @@ impl Sharpen {
         (filter, anisotropy, bias)
     }
 
-    /// [`Self::apply`] to a whole description.
-    pub(crate) fn desc(self, mut d: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
-        let (filter, anisotropy, bias) = self.apply(d.Filter.0 as u32, d.MaxAnisotropy, d.MipLODBias, d.MaxLOD > d.MinLOD);
+    /// [`Self::apply`] to a whole description (a sampler of a descriptor
+    /// heap), and with `LARP_MIP_BIAS=auto` or `auto-soft` the upscaler's
+    /// offset at the moment ([`Self::with_auto`]; 2026-12-11).
+    pub(crate) fn desc(self, d: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
+        self.with_auto(d, render_ratio())
+    }
+
+    /// [`Self::desc`] at `ratio`: the auto offset reaches the samplers [`Self::apply`] would bias (anisotropic,
+    /// not comparison, minimum or maximum, with mips) and is added after it (vodka `mip_bias::apply`, on
+    /// this file's rule; 2026-12-11).
+    fn with_auto(self, mut d: D3D12_SAMPLER_DESC, ratio: Option<f32>) -> D3D12_SAMPLER_DESC {
+        let (filter, anisotropy, mut bias) = self.apply(d.Filter.0 as u32, d.MaxAnisotropy, d.MipLODBias, d.MaxLOD > d.MinLOD);
+        const ANISOTROPIC: u32 = 0x40;
+        let offset = auto_offset(self.auto, ratio);
+        if offset != 0.0 && filter >> 7 & 3 == 0 && filter & ANISOTROPIC != 0 && d.MaxLOD > d.MinLOD {
+            let own = if bias.is_nan() { 0.0 } else { bias };
+            bias = (own + offset).clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX);
+        }
         (d.Filter, d.MaxAnisotropy, d.MipLODBias) = (D3D12_FILTER(filter as i32), anisotropy, bias);
         d
     }
@@ -183,7 +268,7 @@ mod tests {
 
     #[test]
     fn sharpening_reaches_anisotropic_samplers_only() {
-        let both = Sharpen { aniso: 16, bias: -0.5 };
+        let both = Sharpen { aniso: 16, bias: -0.5, ..Sharpen::default() };
         assert_eq!(both.apply(0x55, 4, 0.25, true), (0x55, 16, -0.25));
         assert_eq!(both.apply(0x54, 8, 0.0, true), (0x54, 16, -0.5));
         for filter in [0x0, 0x1, 0x4, 0x5, 0x10, 0x11, 0x14, 0x15] {
@@ -194,7 +279,7 @@ mod tests {
         }
         assert_eq!(both.apply(0x55, 2, 0.0, false), (0x55, 16, 0.0));
         assert_eq!(Sharpen::default().apply(0x55, 4, 0.5, true), (0x55, 4, 0.5));
-        let far = Sharpen { aniso: 0, bias: -2.0 };
+        let far = Sharpen { aniso: 0, bias: -2.0, ..Sharpen::default() };
         assert_eq!(far.apply(0x55, 4, -15.5, true), (0x55, 4, D3D12_MIP_LOD_BIAS_MIN));
     }
 
@@ -212,5 +297,53 @@ mod tests {
         for off in [None, Some(""), Some("0"), Some("NaN"), Some("x")] {
             assert_eq!(parse_bias(off), 0.0, "{off:?}");
         }
+        // (2026-12-11, vodka's words: no number, so no fixed bias.)
+        assert_eq!(parse_auto(Some(" AUTO ")), AutoBias::Auto);
+        assert_eq!(parse_auto(Some("auto-soft")), AutoBias::Soft);
+        for off in [None, Some(""), Some("-0.5"), Some("autosoft")] {
+            assert_eq!(parse_auto(off), AutoBias::Off, "{off:?}");
+        }
+        assert_eq!(parse_bias(Some("auto")), 0.0);
+    }
+
+    /// From vodka `mip_bias.rs` `the_offsets_follow_the_guide`, on this file's rule of anisotropic samplers
+    /// with mips (2026-12-11).
+    #[test]
+    fn auto_bias_follows_the_render_size_and_reaches_anisotropic_heap_samplers_only() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        let r = |render: f32, output: f32| Some(render / output);
+        assert!(close(auto_offset(AutoBias::Auto, r(720.0, 1080.0)), -1.585));
+        assert!(close(auto_offset(AutoBias::Auto, r(720.0, 1440.0)), -2.0));
+        assert!(close(auto_offset(AutoBias::Auto, r(720.0, 2160.0)), -2.585));
+        assert!(close(auto_offset(AutoBias::Soft, r(720.0, 1080.0)), -0.585));
+        assert!(close(auto_offset(AutoBias::Soft, r(720.0, 2160.0)), -1.585));
+        for ratio in [None, Some(0.0), Some(-1.0), Some(f32::NAN), Some(f32::INFINITY)] {
+            assert_eq!(auto_offset(AutoBias::Auto, ratio), 0.0, "{ratio:?}");
+        }
+        assert_eq!(auto_offset(AutoBias::Off, r(720.0, 1080.0)), 0.0);
+        let auto = Sharpen { auto: AutoBias::Soft, ..Sharpen::default() };
+        let sampler = |filter: i32, bias: f32, max_lod: f32| D3D12_SAMPLER_DESC {
+            Filter: D3D12_FILTER(filter),
+            MaxAnisotropy: 8,
+            MipLODBias: bias,
+            MaxLOD: max_lod,
+            ..Default::default()
+        };
+        // Anisotropic with mips: the title's bias plus the offset.
+        assert!(close(auto.with_auto(sampler(0x55, 0.25, 12.0), r(1.0, 2.0)).MipLODBias, -0.75));
+        // Without an upscaler, trilinear, comparison, one level only: as the title made it.
+        assert_eq!(auto.with_auto(sampler(0x55, 0.25, 12.0), None).MipLODBias, 0.25);
+        assert_eq!(auto.with_auto(sampler(0x15, 0.25, 12.0), r(1.0, 2.0)).MipLODBias, 0.25);
+        assert_eq!(auto.with_auto(sampler(0xD5, 0.25, 12.0), r(1.0, 2.0)).MipLODBias, 0.25);
+        assert_eq!(auto.with_auto(sampler(0x55, 0.25, 0.0), r(1.0, 2.0)).MipLODBias, 0.25);
+        // Off (the default): nothing at any ratio.
+        assert_eq!(Sharpen::default().with_auto(sampler(0x55, 0.25, 12.0), r(1.0, 2.0)).MipLODBias, 0.25);
+        // The noted ratio: set, and cleared by an unusable one.
+        set_render_ratio(Some(0.5));
+        assert_eq!(render_ratio(), Some(0.5));
+        set_render_ratio(Some(f32::NAN));
+        assert_eq!(render_ratio(), None);
+        set_render_ratio(None);
+        assert_eq!(render_ratio(), None);
     }
 }

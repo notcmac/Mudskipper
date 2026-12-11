@@ -8,6 +8,11 @@
 //! player left it, its springs at rest. With the switch off the hook only
 //! reads the switch and the title's update runs as before.
 //! Without `MUD_NO_AUTO_CENTER=1` no hook is placed at all (on by default again since 2026-12-07 at the user's word, as in the previous build; off from the 2026-12-06 evening merge, plan rule 1).
+//! With the hook placed, F8 goes through larp's three modes since
+//! 2026-12-11 (the user's request to bring larp's keys to the Mudskipper AMD
+//! build; `mudskipper_gpu`'s `playkeys`): auto (held while the mouse turns
+//! the camera, the game's auto-centre again 1.5 s after it stops), stays put,
+//! the game's own. `MUD_NO_AUTO_CENTER=auto` starts in auto.
 //!
 //! Ported from larp (larp-github deb2a0d, `crates/larp-hle/src/vehicle.rs`,
 //! GPL-3.0-or-later), which took it from Darner (`crates/darner-hle/src/
@@ -100,7 +105,10 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
 /// is to be bypassed, the heading / pitch it follows now are kept and its
 /// return taken, so [`ac_returned`] can put them back.
 unsafe extern "C" fn ac_entered(regs: *mut Regs) {
-    if !mudskipper_gpu::no_auto_center() {
+    // Held as the F1 row or F8 says: stays put, or F8's auto while the mouse
+    // turned the camera in the last 1.5 s (2026-12-11, larp's three modes,
+    // the user's request to bring larp's keys to the Mudskipper AMD build).
+    if !mudskipper_gpu::vehicle_camera_held() {
         return;
     }
     // SAFETY: `callhook`'s saved volatile registers and stack return slot.

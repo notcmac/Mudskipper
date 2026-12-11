@@ -243,7 +243,7 @@ if ($Safe) {
 } else {
     $settings.MUD_THIN = '1'; $settings.MUD_JOIN_PARTS = '8'; $settings.MUD_UPLOAD_AHEAD = '1'
 }
-if ($RayTracing) { $settings.MUD_BVH_BUILDER = '1' }
+if ($RayTracing) { $settings.MUD_RT_HOST = '1'; $settings.MUD_BVH_BUILDER = '1' }
 if ($Fsr3) {
     if ($Fsr4K -and $Fsr4K -ne $Fsr3) { Write-Host "-Fsr3 ${Fsr3} and -Fsr4K ${Fsr4K}: give one profile."; exit 1 }
     $Fsr4K = $Fsr3; $FsrVersion = '3'

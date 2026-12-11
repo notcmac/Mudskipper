@@ -419,6 +419,13 @@ impl Module {
     /// it found ([`Module::spans`]). Marks only grow, so it ends; spans are
     /// made again when what may be no number grows.
     pub(crate) fn nonfinite_ranged(&self) -> (Vec<bool>, Vec<Span>) {
+        let (nf, spans, _) = self.nonfinite_ranged_all();
+        (nf, spans)
+    }
+
+    /// [`Module::nonfinite_ranged`], and which values may be no number
+    /// (each of them among those that may not be finite).
+    pub(crate) fn nonfinite_ranged_all(&self) -> (Vec<bool>, Vec<Span>, Vec<bool>) {
         let n = self.insts.len();
         // More proofs (`more`, `MUD_LEGACY_PROOFS`).
         let mem = self.finite_more.then(|| self.memory());
@@ -439,7 +446,7 @@ impl Module {
                 }
             }
             if !changed {
-                return (nf, spans);
+                return (nf, spans, nan);
             }
             if nan_changed {
                 spans = self.spans(&nan, mem);
@@ -490,7 +497,14 @@ impl Module {
         let pinf = |x: V| inf(x) && sp(x).hi == f32::INFINITY;
         let ninf = |x: V| inf(x) && sp(x).lo == f32::NEG_INFINITY;
         let sum = |a: V, b: V| m(a) || m(b) || pinf(a) && ninf(b) || ninf(a) && pinf(b);
-        let product = |a: V, b: V| m(a) || m(b) || inf(a) && sp(b).has_zero() || inf(b) && sp(a).has_zero();
+        // (`MUD_LEGACY_SCRUB`, `scrub`: a value times itself is no number only
+        // where it is, an infinity squared being an infinity, never 0 times one;
+        // so are the squares a length's sum is made of. Behind the switch: what
+        // may be no number moves the spans, and so the translations.)
+        let square = |a: V, b: V| self.legacy_scrub && self.strip(a) == self.strip(b);
+        let product = |a: V, b: V| {
+            m(a) || m(b) || !square(a, b) && (inf(a) && sp(b).has_zero() || inf(b) && sp(a).has_zero())
+        };
         match &inst.op {
             Op::Cast(Cast::Bitcast, x) => m(*x),
             Op::Cast(_, _) => false,
@@ -927,5 +941,51 @@ mod tests {
             }
         }
         assert!(checked > 500_000 && proven > checked / 4 && by_ranges > 0, "{checked} values, {proven} found finite, {by_ranges} by ranges alone");
+    }
+
+    /// `MUD_LEGACY_IMAGES`: a texel (a texture load's component) is taken to
+    /// be finite only without the switch; a constant buffer's word and an
+    /// input stay finite either way, and so does a legacy product of two of
+    /// them. A product with a texel loses its zero test only without it.
+    #[test]
+    fn texels_are_not_taken_to_be_finite_with_the_images_switch() {
+        for images in [false, true] {
+            let mut o = ops();
+            o.m.image_reads_nonfinite = images;
+            let (i32t, f32t) = (o.m.int(32), o.m.float());
+            let ret = o.m.named_struct("dx.types.ResRet.f32", vec![f32t, f32t, f32t, f32t, i32t]);
+            let load_ty = o.m.func_ty(ret, vec![i32t, i32t, i32t]);
+            let texture_load = o.m.function("dx.op.textureLoad.f32", load_ty, Some(Attr::ReadOnly), false);
+            let cbuffer_load = o.m.function("dx.op.cbufferLoadLegacy.f32", load_ty, Some(Attr::ReadOnly), false);
+            let (k66, k59, zero) = (o.m.i32(66), o.m.i32(59), o.m.i32(0));
+            let t = o.m.call(o.b, texture_load, vec![k66, zero, zero]);
+            let texel = o.m.extract(o.b, t, 0);
+            let cb = o.m.call(o.b, cbuffer_load, vec![k59, zero, zero]);
+            let word = o.m.extract(o.b, cb, 0);
+            let (x, y) = (o.x, o.y);
+            let with_texel = o.legacy(texel, x);
+            let of_data = o.legacy(word, y);
+            o.m.blocks[o.b].term = Some(Term::Ret);
+            let nf = o.m.nonfinite();
+            let finite = |v: V| o.m.finite_data(v, &nf);
+            assert_eq!(finite(texel), !images, "a texel, images {images}");
+            assert!(finite(word) && finite(x), "a constant and an input, images {images}");
+            let V::Inst(wt) = with_texel else { unreachable!() };
+            let V::Inst(wd) = of_data else { unreachable!() };
+            let mut changed = false;
+            // A product of a constant's word and an input: no test either way.
+            assert!(o.m.legacy_product(wd, &mut changed).is_some(), "the product of a constant and an input, images {images}");
+            let dropped = o.m.legacy_product(wt, &mut changed);
+            if images {
+                // The input's test stays: 0 times a texel that is an
+                // infinity is 0.
+                assert!(dropped.is_none() && changed, "the product with a texel kept its test");
+                let Op::Select(cond, _, _) = o.m.insts[wt as usize].op else { panic!("no select left") };
+                let V::Inst(ci) = cond else { panic!("no test") };
+                assert!(matches!(o.m.insts[ci as usize].op, Op::Cmp(_, v, _) if v == x), "the test is the input's");
+            } else {
+                assert!(dropped.is_some(), "the product with a texel lost its test");
+            }
+        }
     }
 }

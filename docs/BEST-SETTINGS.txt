@@ -276,8 +276,9 @@ EVERY AMD CARD, BOTH GOALS
   4x) and "Target frame rate" (the rate shown). The launcher's own examples: 60 with 2x, 90 with
   3x, 120 with 4x each hold the game at 30. It adds about one frame of delay and about 0.65 GB of
   card memory (measured with FSR Quality).
-  In the game: F1 > GAME SETTINGS has "PC FSR upscaler" (next start), "FSR version" and
-  "Frame generation" (at once). F1 > RUNTIME has the frame cap.
+  In the game (since 1.4, the same menu as Larp+): F1 > Upscaling has the FSR profile, "FSR
+  version", sharpening and FSR frame generation with its frames per game frame. F1 > Display
+  has the frame cap and, for the next start, the output resolution.
 
   Small print: Output resolution [launcher.txt output]  Upscaler [overlay.txt fsr_profile]
   Frame generation [overlay.txt fsr_framegen]  Frames per game frame [launcher.txt framegen_times]
@@ -348,8 +349,10 @@ AMD 20 GB+: RX 7900 XT (20 GB), 7900 XTX (24 GB)
 
 AMD WITH THE LARP+ ENGINE (new in 1.3)
 --------------------------------------
-Only if you set Home's "Engine" row to Larp+ (still being tested on AMD). Then the NVIDIA rules
-apply, with FSR in place of DLSS:
+Only if you set Home's "Engine" row to Larp+ (still being tested on AMD). Since 1.3.1 Larp+ on
+an AMD card is larp's own AMD release (v1.3.1-amd-rc.4), engine unchanged, with our F1, F3 and
+F11 menus and keys added; frame caps 30, 40, 60, 120 or 240, and FSR frame generation 3.1 on
+RX 9000 cards, as larp's AMD notes advise. The NVIDIA rules apply, with FSR in place of DLSS:
   - Console: Xbox Series S on 12 GB or less; Xbox Series X on 16 GB or more.
   - Upscaler: FSR Balanced on 8 GB; FSR Quality on 12 GB or more. Upscaled by: FSR 4 on RX 9000,
     FSR 3.1 on others.
@@ -386,8 +389,8 @@ launcher's "Performance overlay" row (PERFORMANCE tab) shows it from the start.
 F1 > Display > "Recommend settings for my PC": larp's proposal for your PC, each line with its
 reason. Nothing changes until you choose Apply. It follows the same rules as this sheet.
 
-AMD (Mudskipper engine): F3 or F9 for the panel; F1 > PERFORMANCE for frame rate, 1% low and
-MEMORY AND VRAM.
+AMD (Mudskipper engine, since 1.4): the same as NVIDIA. F3 or F9 for the panel; F1 > Graphics >
+Performance for the frame rate, 1% low, card time, video memory and a frame-time graph.
 
 
 MEMORY FULL (VRAM over budget, stutter, missing or blurry textures, a few fps)

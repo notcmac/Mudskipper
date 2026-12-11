@@ -12,7 +12,11 @@
 //!   translator's own output, as before.
 //! - **Its user data** (`b0 space0`, root constants) is the translation's:
 //!   both translators give a console user-data dword the same index, and
-//!   place the host's own dwords after the layout's by the same rule. To it
+//!   place the host's own dwords after the layout's by the same rule, but
+//!   for one dword: larp's has the group base first for a compute program
+//!   told the x number alone, which ours does not ask for, so the adapter
+//!   puts it in there and moves ours one on ([`with_group_base`],
+//!   `MUD_RT_GROUP_BASE`, 2026-12-10). To it
 //!   are added, after its last dword, one dword per structure view, of
 //!   [`USER_RT_STRUCTURE`]` + k` (larp's `USER_RTAS + k`), which names the
 //!   descriptor table and dword of the title's structure view and which the
@@ -213,8 +217,16 @@ pub(crate) fn apply(
     let Some(r) = find(hash, stage) else {
         return done;
     };
+    // A program of a part host ray tracing leaves alone (`MUD_RT_PARTS`):
+    // its translation, as with ray tracing off (one that does not translate
+    // is refused, as then). The translation is the same either way: the
+    // shader cache's key stays.
+    if !super::parts::traces_program(container) {
+        super::parts::said(hash, container, "keeps its translation");
+        return done;
+    }
     match done {
-        Ok(mut t) => match adapt(r, &t.host) {
+        Ok(mut t) => match adapt(r, &t.host).map(|host| with_group_base(host, container, hash)) {
             Ok(host) => {
                 t.host = host;
                 t.rt = Some(Applied { replacement: r, without_translation: false });
@@ -252,6 +264,127 @@ pub(crate) fn apply(
             }
         }
     }
+}
+
+/// `MUD_RT_GROUP_BASE` (on unless `0`, 2026-12-10): a replaced program's
+/// user data get the group base larp's translation has and ours has not
+/// ([`group_base_at`]). Without it every dword from there on was one place
+/// early for the replacement: it took the title address our translation
+/// puts there (the first structure view's) for the number of its first
+/// thread group, so each group worked on another group's probe or pixel,
+/// far past them (dumps of 2026-12-09: 0xcba65700 at f22a's dword 8,
+/// 0xc8890000 at f607's and 36f0's dword 12, where each reads its group
+/// base): the picture dark and noisy where the traces' results land.
+/// `0`: as before.
+fn group_base_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var_os("MUD_RT_GROUP_BASE").is_some_and(|v| v == "0"))
+}
+
+/// `MUD_RT_GROUP_BASE_ONLY=<hash>[,<hash>...]` (a split test, 2026-12-10):
+/// only the replaced programs named get the group base
+/// ([`group_base_on`] still on); unset: every one larp's rule gives one.
+fn group_base_for(hash: &str) -> bool {
+    static ONLY: std::sync::OnceLock<Option<Vec<String>>> = std::sync::OnceLock::new();
+    let only = ONLY.get_or_init(|| {
+        let text = std::env::var("MUD_RT_GROUP_BASE_ONLY").ok()?;
+        let names: Vec<String> = text
+            .split([',', ' ', ';'])
+            .map(str::trim)
+            .filter(|w| w.len() == 16 && w.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        tracing::warn!(names = %names.join(","), "host ray tracing: only these replaced programs get the group base (MUD_RT_GROUP_BASE_ONLY)");
+        Some(names)
+    });
+    only.as_ref().is_none_or(|names| names.iter().any(|n| n.eq_ignore_ascii_case(hash)))
+}
+
+/// Which of the group ids in x, y and z the console code of `native` reads
+/// before writing the register (larp's `reads`, from the inputs its
+/// translation raises): the registers the code takes on entry
+/// (`mudskipper_shader::ir::build`); where the code does not build, the ones
+/// the dispatch enables. Enabled is not read: the dispatch can enable y and
+/// z for a program that reads x alone (run R16: 3592, 559d and four
+/// distant-shadow programs given no group base where larp's has one).
+fn group_ids_read(native: &NativeProgram) -> [bool; 3] {
+    let mudskipper_shader::native::StageIo::Cs(cs) = &native.io else { return [false; 3] };
+    let (ids, _) = cs.system_sgprs();
+    match mudskipper_shader::ir::build(&native.code, native.wave64, native.vgprs) {
+        Ok(p) => ids.map(|s| s.is_some_and(|s| p.inputs.iter().any(|(r, _)| *r == mudskipper_shader::ir::Reg::S(s)))),
+        Err(_) => ids.map(|s| s.is_some()),
+    }
+}
+
+/// Where larp's translation of `native` has its group base, the number of
+/// the first thread group in x (larp's `USER_GROUP_BASE`, which ours does
+/// not have), if it has one: a compute program told the x number alone
+/// (the group id in x read, not in y or z: `reads`), with its layout in at
+/// most 20 user-data dwords, not spilled (larp's `one_dimensional`). Larp
+/// asks for it when the code first reads the group id, before any other
+/// dword of the host's (the group id is read at a program's start), so it
+/// is the first dword after the layout's, and each of the host's dwords ours
+/// places from there on is one later in larp's. The replaced programs that
+/// ran on 2026-12-09 and 10 read it there (`gl_WorkGroupID.x + ` the dword
+/// at the layout's end: 6 to 12).
+fn group_base_at(native: &NativeProgram, reads: [bool; 3]) -> Option<u32> {
+    const MOST: u32 = 20;
+    if !matches!(native.io, mudskipper_shader::native::StageIo::Cs(_)) {
+        return None;
+    }
+    let words = native.layout.iter().map(|e| u32::from(e.user_data) + e.sgprs).max().unwrap_or(0);
+    let [x, y, z] = reads;
+    (x && !y && !z && words <= MOST && !mudskipper_shader::spill::is_spilled(native)).then_some(words)
+}
+
+/// `host` (the adapter's, [`adapt`]) with the group base larp's translation
+/// has at `at` ([`group_base_at`]): each dword of ours from `at` on moves one
+/// later and the group base, of [`USER_RT_GROUP_BASE`] (0: Mudskipper does
+/// not run a dispatch in parts), takes `at`. As it was where there is none
+/// or one is there already.
+fn insert_group_base(mut host: HostShader, at: Option<u32>) -> HostShader {
+    let root = RootType::Other(USER_RT_GROUP_BASE);
+    let Some(at) = at.filter(|_| !host.user_data.iter().any(|u| u.root == root)) else { return host };
+    for u in &mut host.user_data {
+        if u.index >= at {
+            u.index += 1;
+        }
+    }
+    host.user_data.push(UserData { index: at, slot: 0, root, dword: 0 });
+    host.user_data.sort_by_key(|u| u.index);
+    host
+}
+
+/// [`insert_group_base`] for program `hash` from its `container`, with the
+/// switch on ([`group_base_on`]); said once per program.
+fn with_group_base(host: HostShader, container: &[u8], hash: &str) -> HostShader {
+    if !group_base_on() {
+        return host;
+    }
+    let programs = console_programs(container);
+    let native = programs.as_ref().and_then(|p| p.iter().find(|p| matches!(p.stage, mudskipper_shader::HwStage::Cs)));
+    let reads = native.map_or([false; 3], group_ids_read);
+    let enabled = native
+        .and_then(|n| match &n.io {
+            mudskipper_shader::native::StageIo::Cs(cs) => Some(cs.system_sgprs().0.map(|s| s.is_some())),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let found = native.and_then(|n| group_base_at(n, reads));
+    let asked = group_base_for(hash);
+    let at = found.filter(|_| asked);
+    let kinds: Vec<String> = host.user_data.iter().map(|u| format!("{}:{:?}", u.index, u.root)).collect();
+    tracing::info!(
+        program = hash,
+        group_base = ?at,
+        larps = ?found,
+        group_ids_read = ?reads,
+        group_ids_enabled = ?enabled,
+        ours = %kinds.join(" "),
+        "host ray tracing: a replaced program's user data, the group base larp's translation has put in at that dword \
+         (MUD_RT_GROUP_BASE, MUD_RT_GROUP_BASE_ONLY)"
+    );
+    insert_group_base(host, at)
 }
 
 /// The console programs of a container.
@@ -450,6 +583,14 @@ pub(crate) fn walking(shader: &crate::pipeline::Shader) -> Option<StagePlan> {
         mudskipper_shader::gfx10::decode(&p.code)
             .is_ok_and(|code| code.iter().any(|i| i.name().is_some_and(|n| n.contains("_bvh") && n.contains("intersect_ray"))))
     });
+    // A program of a part host ray tracing leaves alone (`MUD_RT_PARTS`)
+    // walks with its translation, as with ray tracing off: the title's
+    // structure memory is our host buffers, of which title memory has no
+    // copy, so the walk reads a root of zeros and every ray misses.
+    if walks && !super::parts::traces_program(shader.container()) {
+        super::parts::said(&shader.hash, shader.container(), "walks with its translation");
+        return None;
+    }
     walks.then(|| StagePlan { walks_unreplaced: true, ..StagePlan::default() })
 }
 

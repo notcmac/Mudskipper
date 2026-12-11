@@ -1,5 +1,8 @@
 //! Diagnostics: a recording of what the title presents, every frame of it, for
-//! looking at what only one frame shows. F11 starts it, F11 again ends it.
+//! looking at what only one frame shows. Shift+F11 starts it, Shift+F11 again
+//! ends it. (2026-12-11, the user's request to bring larp's F1 to F11 keys to
+//! the Mudskipper AMD build: F11 alone opens the mod menu now, so the frame
+//! recorder moved to Shift+F11 and F11 alone does nothing here.)
 //! Meanwhile each presented frame is read back (before the overlay is drawn on
 //! it), made at most `MUD_REC_WIDE` (1920) pixels wide and kept in memory:
 //! the last `MUD_REC_GB` (4) of them, fewer if the PC's memory runs short.
@@ -47,10 +50,82 @@ fn number(name: &str, otherwise: usize) -> usize {
     std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0).unwrap_or(otherwise)
 }
 
-/// Nothing (0), recording, or saving.
+/// Nothing (0), recording, saving, or rolling (the instant replay,
+/// [`preroll_ms`]).
 static STATE: AtomicUsize = AtomicUsize::new(0);
 const RECORDING: usize = 1;
 const SAVING: usize = 2;
+const ROLLING: usize = 3;
+
+/// `MUD_REC_PREROLL=<seconds>` (off unless set; a value not a number: 5):
+/// the instant replay. From the first frame on, every frame is recorded as
+/// Shift+F11 records it (its picture, what went to the card, the notes: the
+/// slots' swaps to the stand-in or a null view among them) and only the last
+/// that many seconds are kept; Shift+F11 saves those and the next
+/// `MUD_REC_PREROLL_AFTER` frames (30), then the rolling begins again. A
+/// texture that goes black is a switch of a frame: a recording Shift+F11
+/// begins comes too late for it (2026-12-11, the black cars and building).
+/// (The key was F11 alone until 2026-12-11; F11 is the mod menu's now, the
+/// user's request to bring larp's keys to the Mudskipper AMD build.)
+/// The time kept, in ms.
+fn preroll_ms() -> Option<u64> {
+    static MS: OnceLock<Option<u64>> = OnceLock::new();
+    *MS.get_or_init(|| parse_preroll(std::env::var("MUD_REC_PREROLL").ok().as_deref()))
+}
+
+/// [`preroll_ms`] from the switch's text. Pure.
+fn parse_preroll(text: Option<&str>) -> Option<u64> {
+    let text = text?.trim();
+    if text.is_empty() || text == "0" || text == "off" {
+        return None;
+    }
+    let seconds = text.parse::<f64>().ok().filter(|s| s.is_finite() && *s > 0.0).unwrap_or(5.0);
+    Some((seconds.min(60.0) * 1000.0) as u64)
+}
+
+/// The frame from which the rolling recording is saved (0: Shift+F11 not
+/// pressed).
+static SAVE_AT: AtomicU64 = AtomicU64::new(0);
+/// The oldest frame the rolling recording keeps (its notes before it go).
+static OLDEST: AtomicU64 = AtomicU64::new(0);
+
+/// Every 10 s while the instant replay rolls: what its ring holds (the
+/// pictures, the time they span, their bytes with what was said of the
+/// frames and the depth pyramids; the notes kept; the read-back buffers).
+fn ring_said(kept: &VecDeque<Picture>) {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    if now.saturating_sub(LAST.load(Relaxed)) < 10_000 {
+        return;
+    }
+    LAST.store(now, Relaxed);
+    let bytes: usize = kept.iter().map(|p| p.rgb.len() + p.lists.len() + p.pyramid.len() * 4).sum();
+    let span = kept.back().zip(kept.front()).map_or(0, |(b, a)| b.ms.saturating_sub(a.ms));
+    let notes = NOTES.lock().unwrap_or_else(|e| e.into_inner()).len();
+    let buffers: u64 = FREE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|t| u64::from(t.footprint.Footprint.RowPitch) * u64::from(t.footprint.Footprint.Height))
+        .sum();
+    tracing::info!(
+        pictures = kept.len(),
+        span_ms = span,
+        mb = format_args!("{:.0}", bytes as f64 / 1048576.0),
+        notes,
+        free_read_back_mb = format_args!("{:.0}", buffers as f64 / 1048576.0),
+        waiting = WAITING.load(Relaxed),
+        missed = MISSED.load(Relaxed),
+        "frame recording: the instant replay's ring (MUD_REC_PREROLL)"
+    );
+}
+
+/// Pictures of `kept` more than `ms` older than the newest are let go.
+fn trim_to(kept: &mut VecDeque<Picture>, ms: u64) {
+    while kept.len() > 1 && kept.back().zip(kept.front()).is_some_and(|(b, a)| b.ms.saturating_sub(a.ms) > ms) {
+        kept.pop_front();
+    }
+}
 
 static WAITING: AtomicU64 = AtomicU64::new(0);
 static MISSED: AtomicU64 = AtomicU64::new(0);
@@ -95,7 +170,13 @@ enum Told {
 /// What the mark on the screen says; `None`: no mark.
 pub(crate) fn mark() -> Option<String> {
     match STATE.load(Relaxed) {
-        RECORDING => Some(format!("REC  (F11 stops)  {} s", SPAN.load(Relaxed) / 1000)),
+        // Shift+F11 since 2026-12-11 (F11 alone is the mod menu's now, the
+        // user's request to bring larp's keys to the Mudskipper AMD build).
+        RECORDING => Some(format!("REC  (Shift+F11 stops)  {} s", SPAN.load(Relaxed) / 1000)),
+        ROLLING => Some(match SAVE_AT.load(Relaxed) {
+            0 => format!("REPLAY {} s (Shift+F11 saves)", SPAN.load(Relaxed) / 1000),
+            at => format!("REPLAY: saving after {} frames", at.saturating_sub(crate::frame::current())),
+        }),
         SAVING => Some(format!("SAVING  {} %", SAVED.load(Relaxed) * 100 / KEPT.load(Relaxed).max(1))),
         _ => {
             let done = DONE.load(Relaxed);
@@ -112,15 +193,102 @@ fn pressed(now: i16, was: bool) -> bool {
     !was && (now < 0 || now & 1 != 0)
 }
 
+/// Whether a press of F11 ([`pressed`]) is the recorder's key: Shift held,
+/// Ctrl and Alt not. F11 alone (or with Ctrl or Alt) does nothing here.
+/// Pure. (2026-12-11, the user's request to bring larp's F1 to F11 keys to the
+/// Mudskipper AMD build: F11 alone opens the mod menu now, so the frame
+/// recorder moved to Shift+F11.)
+fn recorder_chord(f11_pressed: bool, shift: bool, ctrl: bool, alt: bool) -> bool {
+    f11_pressed && shift && !ctrl && !alt
+}
+
+/// `MUD_REC_FLASH_AT=<seconds>,<seconds long>`: a recording begins by
+/// itself that many seconds after the first frame shown and ends that many
+/// seconds later, once (2026-12-09: test runs with nobody at the keyboard,
+/// where Shift+F11 cannot be pressed in the game's window). Unset: Shift+F11
+/// only (F11 alone until 2026-12-11).
+fn flash_at() -> Option<(f64, f64)> {
+    static AT: OnceLock<Option<(f64, f64)>> = OnceLock::new();
+    *AT.get_or_init(|| {
+        let v = std::env::var("MUD_REC_FLASH_AT").ok()?;
+        let (a, b) = v.split_once(',').unwrap_or((v.as_str(), "3"));
+        Some((a.trim().parse().ok()?, b.trim().parse::<f64>().ok()?.max(0.1)))
+    })
+}
+
+/// Whether the timed recording ([`flash_at`]) begins or ends now: `Some(true)`
+/// to begin, `Some(false)` to end, once each.
+fn flash_due() -> Option<bool> {
+    static FIRST: OnceLock<std::time::Instant> = OnceLock::new();
+    static STEP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let (at, long) = flash_at()?;
+    let t = FIRST.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
+    match STEP.load(Relaxed) {
+        0 if t >= at => {
+            STEP.store(1, Relaxed);
+            Some(true)
+        }
+        1 if t >= at + long => {
+            STEP.store(2, Relaxed);
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
 /// Looks at the key, once a frame on the presenting thread.
 fn look() {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F11};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_F11, VK_MENU, VK_SHIFT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     static WAS: AtomicBool = AtomicBool::new(false);
+    // The instant replay ([`preroll_ms`]): rolling whenever nothing else
+    // goes on, and saved once the frames after Shift+F11 are in.
+    if let Some(ms) = preroll_ms() {
+        match STATE.load(Relaxed) {
+            0 => {
+                begin(ROLLING);
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::info!(
+                        frame = crate::frame::current(),
+                        seconds = ms as f64 / 1000.0,
+                        after = number("MUD_REC_PREROLL_AFTER", 30),
+                        "frame recording: the instant replay rolls (MUD_REC_PREROLL): the last seconds are kept, Shift+F11 saves them and the frames after"
+                    );
+                });
+            }
+            ROLLING => {
+                let at = SAVE_AT.load(Relaxed);
+                if at != 0 && crate::frame::current() >= at {
+                    SAVE_AT.store(0, Relaxed);
+                    end();
+                }
+            }
+            _ => {}
+        }
+    }
+    // The timed recording, as Shift+F11 would (begin only from rest, end
+    // only while recording).
+    if let Some(begin) = flash_due() {
+        let state = STATE.load(Relaxed);
+        if (begin && state == 0) || (!begin && state == RECORDING) {
+            toggle();
+        }
+        return;
+    }
     // SAFETY: a plain query.
     let now = unsafe { GetAsyncKeyState(i32::from(VK_F11)) };
     let was = WAS.swap(now < 0, Relaxed);
-    if !pressed(now, was) {
+    // Shift+F11 only (2026-12-11, the user's request to bring larp's keys to
+    // the Mudskipper AMD build: F11 alone is the mod menu's now). The
+    // modifiers are asked only once F11 went down.
+    let held = |vk: u16| {
+        // SAFETY: a plain query.
+        let state = unsafe { GetAsyncKeyState(i32::from(vk)) };
+        state < 0
+    };
+    let f11 = pressed(now, was);
+    if !recorder_chord(f11, f11 && held(VK_SHIFT), f11 && held(VK_CONTROL), f11 && held(VK_MENU)) {
         return;
     }
     let mut process = 0;
@@ -129,26 +297,56 @@ fn look() {
     if process != std::process::id() || crate::overlay::captured() {
         return;
     }
+    toggle();
+}
+
+/// Shift+F11 (F11 alone until 2026-12-11): a recording begins, or the one
+/// under way ends and is saved.
+fn toggle() {
     match STATE.load(Relaxed) {
         0 => {
-            MISSED.store(0, Relaxed);
-            KEPT.store(0, Relaxed);
-            SPAN.store(0, Relaxed);
-            NOTES.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            WENT.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            LISTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            STATE.store(RECORDING, Relaxed);
-            tracing::info!(frame = crate::frame::current(), "frame recording: begun (F11)");
+            begin(RECORDING);
+            tracing::info!(frame = crate::frame::current(), "frame recording: begun (Shift+F11)");
         }
         RECORDING => {
-            tracing::info!(frame = crate::frame::current(), "frame recording: ended (F11), saving");
-            SAVED.store(0, Relaxed);
-            STATE.store(SAVING, Relaxed);
-            if !tell(Told::End) {
-                STATE.store(0, Relaxed);
+            tracing::info!(frame = crate::frame::current(), "frame recording: ended (Shift+F11), saving");
+            end();
+        }
+        // The instant replay: the frames kept and the next ones are saved.
+        ROLLING => {
+            if SAVE_AT.load(Relaxed) == 0 {
+                let after = number("MUD_REC_PREROLL_AFTER", 30) as u64;
+                SAVE_AT.store(crate::frame::current() + after, Relaxed);
+                tracing::info!(
+                    frame = crate::frame::current(),
+                    kept_ms = SPAN.load(Relaxed),
+                    after,
+                    "frame recording: Shift+F11 in the instant replay (MUD_REC_PREROLL): what is kept and the next frames are saved"
+                );
             }
         }
         _ => tracing::info!("frame recording: the last one is still being saved"),
+    }
+}
+
+/// A recording begins in `state` (recording, or rolling).
+fn begin(state: usize) {
+    MISSED.store(0, Relaxed);
+    KEPT.store(0, Relaxed);
+    SPAN.store(0, Relaxed);
+    OLDEST.store(0, Relaxed);
+    NOTES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    WENT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    LISTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    STATE.store(state, Relaxed);
+}
+
+/// The recording ends and is saved.
+fn end() {
+    SAVED.store(0, Relaxed);
+    STATE.store(SAVING, Relaxed);
+    if !tell(Told::End) {
+        STATE.store(0, Relaxed);
     }
 }
 
@@ -193,7 +391,7 @@ pub(crate) fn take(
         return None;
     }
     look();
-    if STATE.load(Relaxed) != RECORDING {
+    if !recording() {
         return None;
     }
     // SAFETY: a live texture.
@@ -431,6 +629,16 @@ fn keep(from: &mpsc::Receiver<Told>) {
                 };
                 kept.push_back(picture);
                 make_room(&mut kept, room, short());
+                // (The instant replay: the last seconds alone, until
+                // Shift+F11, F11 alone until 2026-12-11.)
+                if let Some(ms) = preroll_ms()
+                    && STATE.load(Relaxed) == ROLLING
+                    && SAVE_AT.load(Relaxed) == 0
+                {
+                    trim_to(&mut kept, ms);
+                    ring_said(&kept);
+                }
+                OLDEST.store(kept.front().map_or(0, |p| p.frame), Relaxed);
                 KEPT.store(kept.len(), Relaxed);
                 SPAN.store(kept.back().zip(kept.front()).map_or(0, |(b, a)| b.ms - a.ms), Relaxed);
             }
@@ -463,7 +671,7 @@ const AROUND: u64 = 8;
 
 /// Whether a recording is going on.
 pub(crate) fn recording() -> bool {
-    STATE.load(Relaxed) == RECORDING
+    matches!(STATE.load(Relaxed), RECORDING | ROLLING)
 }
 
 /// Notes `what()` of the frame being made, while recording.
@@ -475,6 +683,13 @@ pub(crate) fn note(what: impl FnOnce() -> String) {
     let mut notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
     if notes.len() >= NOTES_AT_MOST {
         notes.pop_front();
+    }
+    // (The instant replay: those of frames no more kept go.)
+    if STATE.load(Relaxed) == ROLLING && SAVE_AT.load(Relaxed) == 0 {
+        let oldest = OLDEST.load(Relaxed);
+        while notes.front().is_some_and(|n| n.0 + AROUND < oldest) {
+            notes.pop_front();
+        }
     }
     notes.push_back((crate::frame::current(), crate::host::now_ms(), what));
 }
@@ -1004,6 +1219,20 @@ mod tests {
         assert!(!pressed(0, false));
     }
 
+    /// 2026-12-11, the user's request to bring larp's F1 to F11 keys to the
+    /// Mudskipper AMD build: F11 alone is the mod menu's, so the recorder
+    /// starts and stops on Shift+F11 only; F11 alone, Ctrl+F11, Alt+F11 and
+    /// Shift held without a press do nothing.
+    #[test]
+    fn the_recorder_takes_shift_f11_and_not_f11_alone() {
+        assert!(recorder_chord(true, true, false, false));
+        assert!(!recorder_chord(true, false, false, false), "F11 alone is the mod menu's");
+        assert!(!recorder_chord(true, true, true, false));
+        assert!(!recorder_chord(true, true, false, true));
+        assert!(!recorder_chord(true, false, true, false));
+        assert!(!recorder_chord(false, true, false, false));
+    }
+
     #[test]
     fn pictures_are_made_smaller_by_whole_steps() {
         assert_eq!([step(3840, 1920), step(1920, 1920), step(5120, 1920), step(1280, 1920)], [2, 1, 3, 1]);
@@ -1164,5 +1393,30 @@ mod tests {
         let compared = began.elapsed();
         let png = crate::capture::png(w as u32, h as u32, &rgb);
         println!("shrunk {shrunk:?}, compared {:?}, png {:?} of {} bytes", compared - shrunk, began.elapsed() - compared, png.len());
+    }
+
+    /// `MUD_REC_PREROLL`: seconds, 5 for a word, off for 0 or nothing.
+    #[test]
+    fn the_preroll_is_read_in_seconds() {
+        assert_eq!(parse_preroll(None), None);
+        assert_eq!(parse_preroll(Some("0")), None);
+        assert_eq!(parse_preroll(Some("off")), None);
+        assert_eq!(parse_preroll(Some("3")), Some(3000));
+        assert_eq!(parse_preroll(Some(" 2.5 ")), Some(2500));
+        assert_eq!(parse_preroll(Some("on")), Some(5000));
+        assert_eq!(parse_preroll(Some("600")), Some(60_000));
+    }
+
+    /// The rolling recording keeps the last seconds alone (one picture at least).
+    #[test]
+    fn the_rolling_recording_keeps_the_last_seconds() {
+        let mut kept: VecDeque<Picture> = (0..100).map(|f| picture(f, 30)).collect();
+        // 33 ms a frame: 1 s is the last 31 frames (frames 69 to 99).
+        trim_to(&mut kept, 1000);
+        assert_eq!(kept.front().map(|p| p.frame), Some(69));
+        assert_eq!(kept.len(), 31);
+        let mut one: VecDeque<Picture> = std::iter::once(picture(5, 30)).collect();
+        trim_to(&mut one, 0);
+        assert_eq!(one.len(), 1);
     }
 }

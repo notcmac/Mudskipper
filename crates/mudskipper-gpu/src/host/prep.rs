@@ -40,6 +40,15 @@
 //! not named in `MUD_AB`) no copy is held for a flight and nothing notes
 //! our own writes ([`wanted`]).
 //!
+//! **Not exact for this title past planning** (fps survey, 2026-12-10): the
+//! check run's byte test ([`ReadDigest`], play-1796919755) found bytes that
+//! submitted lists read (constant buffers, windows) written by the title
+//! after the early asking, in 1.1 refresh ranges and 0.5 fills a frame within
+//! the read bytes it digested (at most a quarter: 32 MB a submission of some 130): the title relies on the card reaching
+//! its lists later than it writes them (Test 20 found the same of constants).
+//! An early asking or copy takes them as they were. So `1` is [`Mode::Plan`]
+//! (planning only); `ask` and `full` stay for measuring; early fills are off.
+//!
 //! **R3 Stage 1 extension point**: [`SubmissionPrep`] / [`PrepResult`] is the
 //! shared "ready at submission" object designed so R3 Stage 1's per-submission
 //! descriptor table resolution plugs directly into the `Planning` stage.
@@ -57,30 +66,71 @@ use super::{HostList, ListFront, Step, join_fronts, list_front, steps_mark, wide
 pub(crate) enum Mode {
     /// Disabled (M4 gap is still measured cheaply on `MUD_ASYNC_SUBMIT`).
     Off,
+    /// Step 0 (`plan`, fps survey 2026-12-10): plan only, at submit+translated
+    /// (`take_coming` and the lists' folds); nothing of the title's memory is
+    /// read early, so the turn asks and copies as without the switch. The one
+    /// mode that is exact for this title: the check run of 2026-12-10
+    /// (play-1796919755, `check`'s byte test) found bytes that submitted lists
+    /// read written by the title after the early asking, 1.1 refresh ranges and
+    /// 0.5 fills a frame in the read bytes digested (at most a quarter; Test
+    /// 20 found constants written after the submission too), so `ask` and
+    /// `full`, which take them as they were at the asking, are not.
+    Plan,
     /// Step 1: plan + ask at submit+translated, then re-ask every covered
     /// range at the turn and count/log any pages written in between.
     Check,
     /// Step 2: plan + ask at submit+translated and reuse the early ask at the
     /// turn (no early copies).
     Ask,
-    /// Steps 3-4: plan + ask + early copy for copies no flight holds and safe
-    /// upload fills.
+    /// Steps 3-4: plan + ask + early copy for copies no flight holds (upload
+    /// fills no more: [`EARLY_FILLS`]). Neither this nor `Ask` is exact for
+    /// this title ([`Mode::Plan`]): for measuring only.
     Full,
 }
 
-/// Active R2 mode (`MUD_SUBMIT_PREP`, live in `MUD_AB`).
-pub(crate) fn mode() -> Mode {
-    #[cfg(feature = "diagnostics")]
-    if let Some(on) = crate::ab::pick("MUD_SUBMIT_PREP") {
-        return if on { Mode::Full } else { Mode::Off };
-    }
-    static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("MUD_SUBMIT_PREP").ok().as_deref().map(str::trim) {
+/// The mode a value of `MUD_SUBMIT_PREP` names (none, or anything else: off).
+fn mode_of(value: Option<&str>) -> Mode {
+    match value.map(str::trim) {
+        // (`1` means the exact mode since 2026-12-10, `full` before.)
+        Some("1") | Some("true") | Some("plan") | Some("PLAN") => Mode::Plan,
         Some("check") | Some("CHECK") => Mode::Check,
         Some("ask") | Some("ASK") => Mode::Ask,
-        Some("1") | Some("full") | Some("FULL") | Some("true") => Mode::Full,
+        Some("full") | Some("FULL") => Mode::Full,
         _ => Mode::Off,
-    })
+    }
+}
+
+/// The mode `MUD_SUBMIT_PREP` names, read once.
+fn asked_mode() -> Mode {
+    static MODE: OnceLock<Mode> = OnceLock::new();
+    *MODE.get_or_init(|| mode_of(std::env::var("MUD_SUBMIT_PREP").ok().as_deref()))
+}
+
+/// `MUD_SUBMIT_PREP`'s number among the switches `MUD_AB` changes, read once
+/// (none: not named there).
+fn ab_bit() -> Option<u32> {
+    static BIT: OnceLock<Option<u32>> = OnceLock::new();
+    *BIT.get_or_init(|| crate::ab::bit("MUD_SUBMIT_PREP"))
+}
+
+/// The mode in a phase of `MUD_AB` where the switch is `on` or not: in its
+/// on phases the mode the variable names (`plan`, `check`, `ask`, `full`),
+/// `plan` (the exact one) where it names none; off in the others.
+fn phase_mode(on: bool, asked: Mode) -> Mode {
+    match (on, asked) {
+        (false, _) => Mode::Off,
+        (true, Mode::Off) => Mode::Plan,
+        (true, asked) => asked,
+    }
+}
+
+/// Active R2 mode (`MUD_SUBMIT_PREP`; live in `MUD_AB`, in every build since
+/// 2026-12-10, diagnostics builds alone before: [`phase_mode`]).
+pub(crate) fn mode() -> Mode {
+    match ab_bit() {
+        Some(bit) => phase_mode(crate::ab::on(bit), asked_mode()),
+        None => asked_mode(),
+    }
 }
 
 /// Whether R2 submission-time preparation is active now.
@@ -113,13 +163,7 @@ pub(crate) fn early_copy() -> bool {
 /// as both outlive a change of the switch. The same answer for the whole run.
 pub(crate) fn wanted() -> bool {
     static WANTED: OnceLock<bool> = OnceLock::new();
-    *WANTED.get_or_init(|| {
-        #[cfg(feature = "diagnostics")]
-        if crate::ab::bit("MUD_SUBMIT_PREP").is_some() {
-            return true;
-        }
-        on()
-    })
+    *WANTED.get_or_init(|| ab_bit().is_some() || on())
 }
 
 // ---------------------------------------------------------------------------
@@ -182,7 +226,7 @@ pub(crate) fn record_m4_gap(gap_us: u64) {
 }
 
 /// R2 counters since the last frame-rate line.
-static R2_STATS: [AtomicU64; 17] = [const { AtomicU64::new(0) }; 17];
+static R2_STATS: [AtomicU64; 23] = [const { AtomicU64::new(0) }; 23];
 pub(crate) const S_QUEUED: usize = 0;
 pub(crate) const S_DONE: usize = 1;
 pub(crate) const S_CANCELLED: usize = 2;
@@ -200,6 +244,15 @@ pub(crate) const S_FRONTS_REUSED: usize = 13;
 pub(crate) const S_LANE_WAIT_NS: usize = 14;
 pub(crate) const S_WORKER_US: usize = 15;
 pub(crate) const S_PLAN_STALE: usize = 16;
+/// Check mode's byte test ([`ReadDigest`]): refresh ranges compared at the
+/// turn, those whose bytes had changed since the early asking, their KB;
+/// fills compared, those changed; MB not digested (over [`DIGEST_MOST`]).
+pub(crate) const S_READS_COMPARED: usize = 17;
+pub(crate) const S_READS_CHANGED: usize = 18;
+pub(crate) const S_READS_CHANGED_KB: usize = 19;
+pub(crate) const S_FILLS_COMPARED: usize = 20;
+pub(crate) const S_FILLS_CHANGED: usize = 21;
+pub(crate) const S_READS_SKIPPED_MB: usize = 22;
 
 #[inline]
 pub(crate) fn stat_add(which: usize, n: u64) {
@@ -274,6 +327,9 @@ pub(super) struct PrepResult {
     pub(super) copy_write_gen: u64,
     /// Upload fills copied early.
     pub(super) early_fills: Vec<EarlyFill>,
+    /// Check mode: what part 0's lists read of title memory, with digests
+    /// of its bytes taken right after the early asking ([`ReadDigest`]).
+    pub(super) check_reads: Vec<ReadDigest>,
     // R3 Stage 1 extension point:
     // Per-submission resolved descriptor tables, persistent view holds, and
     // refresh sets computed at submit+translated time belong right here.
@@ -285,6 +341,10 @@ pub(crate) struct SubmissionPrep {
     pub(crate) seq: u64,
     /// Title queue address this submission belongs to.
     pub(crate) queue: usize,
+    /// The graphics heap twin's sync of this submission's title submit
+    /// (`crate::port::twin::submitted_here`; 0: none): what its lists read
+    /// there is as of that sync.
+    pub(crate) twin: u64,
     /// Monotonic microseconds when submitted AND translated (0 until ready).
     ready_at: AtomicU64,
     /// Ensures M4 gap is recorded once at the lane turn.
@@ -318,6 +378,7 @@ impl SubmissionPrep {
         Arc::new(Self {
             seq,
             queue,
+            twin: crate::port::twin::submitted_here(),
             ready_at: AtomicU64::new(0),
             turn_recorded: AtomicBool::new(false),
             behind_wait,
@@ -343,6 +404,7 @@ impl SubmissionPrep {
         let prep = Arc::new(Self {
             seq,
             queue,
+            twin: crate::port::twin::submitted_here(),
             ready_at: AtomicU64::new(now),
             turn_recorded: AtomicBool::new(false),
             behind_wait,
@@ -616,6 +678,152 @@ fn plan_steps(
     FoldedList { list_id, part_index, front: list_front(steps, textures_wide), mark }
 }
 
+/// What a read of title memory is, for check mode's byte test.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ReadKind {
+    /// A refresh of a buffer's host copy that is asked about ahead.
+    Refresh,
+    /// The same, of a copy in place (renderer port 1).
+    RefreshInPlace,
+    /// A fill of the list's upload memory from title memory (`Step::Fill`):
+    /// early fills are taken at the turn without the write watch.
+    Fill,
+}
+
+/// Check mode (`MUD_SUBMIT_PREP=check`), fps survey 2026-12-10: a stretch
+/// of title memory a front list of the submission reads, with a digest of its
+/// bytes right after the early asking. At the turn the stretch is read again
+/// ([`compare_reads`]): a changed digest is bytes the submission reads that
+/// changed after it was submitted and asked about, which `full` would have
+/// taken as they were at the asking. "check diffs" counts 64 KiB pages written
+/// in the spans asked, which also holds what the title writes after the
+/// submission for later ones into the same pages (a ring of constants): this
+/// tells those apart.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ReadDigest {
+    from: usize,
+    to: usize,
+    kind: ReadKind,
+    digest: u64,
+}
+
+/// Whether `full` copies upload fills early (`Step::Fill`). Off since the
+/// check run of 2026-12-10 (play-1796919755): fill sources, constant buffers
+/// among them (0xdc2fbeb80, 3,424 bytes, nearly every frame), were written by
+/// the title after the early asking, 0.5 of 16-22 fills a frame, and an early
+/// fill is taken at the turn on our own writes' word only, not the write
+/// watch's. The lane fills them at the turn, as without the switch.
+const EARLY_FILLS: bool = false;
+
+/// The most bytes a submission's reads are digested of (the rest counted in
+/// `S_READS_SKIPPED_MB`).
+const DIGEST_MOST: usize = 32 << 20;
+
+/// The reads of `steps` (a list's), for [`ReadDigest`]: refreshes of copies
+/// asked about ahead, and fills' sources.
+fn reads_of(steps: &[Step], out: &mut Vec<(usize, usize, ReadKind)>) {
+    for step in steps {
+        match step {
+            Step::Refresh(shadow, at, len) if *len > 0 && shadow.asked_ahead() => {
+                let kind = if shadow.in_place() { ReadKind::RefreshInPlace } else { ReadKind::Refresh };
+                out.push((*at, at + len, kind));
+            }
+            &Step::Fill(_, src, len, _) if len > 0 => out.push((src, src + len, ReadKind::Fill)),
+            _ => {}
+        }
+    }
+}
+
+/// `reads` joined where they overlap or touch (of one kind).
+fn joined_reads(mut reads: Vec<(usize, usize, ReadKind)>) -> Vec<(usize, usize, ReadKind)> {
+    reads.sort_unstable_by_key(|r| (r.2 as u8, r.0, r.1));
+    let mut out: Vec<(usize, usize, ReadKind)> = Vec::with_capacity(reads.len());
+    for r in reads {
+        match out.last_mut() {
+            Some(last) if last.2 == r.2 && r.0 <= last.1 => last.1 = last.1.max(r.1),
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
+/// A digest of the title's bytes `[from, to)`, read as refreshes read them.
+fn digest_of(from: usize, to: usize, scratch: &mut Vec<u8>) -> u64 {
+    let len = to - from;
+    scratch.clear();
+    scratch.resize(len, 0);
+    super::copy_mapped(scratch.as_mut_ptr(), from as *const u8, len, false);
+    let hash = blake3::hash(scratch);
+    u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap_or_default())
+}
+
+/// [`ReadDigest`]s of `reads`, at most [`DIGEST_MOST`] bytes.
+fn digests(reads: Vec<(usize, usize, ReadKind)>) -> Vec<ReadDigest> {
+    let mut scratch = Vec::new();
+    let mut left = DIGEST_MOST;
+    let mut skipped = 0usize;
+    let mut out = Vec::new();
+    for (from, to, kind) in joined_reads(reads) {
+        let len = to - from;
+        if len > left {
+            skipped += len;
+            continue;
+        }
+        left -= len;
+        out.push(ReadDigest { from, to, kind, digest: digest_of(from, to, &mut scratch) });
+    }
+    stat_add(S_READS_SKIPPED_MB, (skipped >> 20) as u64);
+    out
+}
+
+/// The verdict of [`compare_reads`] on one read: not compared (its pages not
+/// all among those the turn takes as asked), the same bytes, or changed.
+fn read_compared(read: &ReadDigest, covered: &[(usize, usize)]) -> Option<bool> {
+    const PAGE: usize = crate::watch::PAGE;
+    // (Fills are taken early without the write watch: always compared.)
+    if read.kind != ReadKind::Fill {
+        let (first, last) = (read.from / PAGE, read.to.div_ceil(PAGE));
+        if !covered.iter().any(|&(a, b)| a <= first && last <= b) {
+            return None;
+        }
+    }
+    let mut scratch = Vec::new();
+    Some(digest_of(read.from, read.to, &mut scratch) != read.digest)
+}
+
+/// Check mode at the turn: each digested read of `preps` whose pages the
+/// turn takes as asked early (`covered`, page ranges) read again and
+/// compared; the changed ones counted, the first 32 logged.
+fn compare_reads(preps: &[&Arc<SubmissionPrep>], covered: &[(usize, usize)]) {
+    static LOGGED: AtomicU64 = AtomicU64::new(0);
+    let covered = crate::watch::merge_page_ranges(covered.to_vec());
+    for prep in preps {
+        let reads = std::mem::take(&mut prep.result().check_reads);
+        for read in &reads {
+            let Some(changed) = read_compared(read, &covered) else {
+                continue;
+            };
+            let fill = read.kind == ReadKind::Fill;
+            stat_add(if fill { S_FILLS_COMPARED } else { S_READS_COMPARED }, 1);
+            if !changed {
+                continue;
+            }
+            stat_add(if fill { S_FILLS_CHANGED } else { S_READS_CHANGED }, 1);
+            if !fill {
+                stat_add(S_READS_CHANGED_KB, ((read.to - read.from) >> 10) as u64);
+            }
+            if LOGGED.fetch_add(1, Ordering::Relaxed) < 32 {
+                tracing::warn!(
+                    kind = ?read.kind,
+                    range = format_args!("{:#x}..{:#x}", read.from, read.to),
+                    bytes = read.to - read.from,
+                    "R2 check mode: bytes a submission reads changed between its early asking and its turn"
+                );
+            }
+        }
+    }
+}
+
 /// Runs the `Planning`, `Asking`, and `Copying` stages for one submission.
 fn run_prep(prep: &SubmissionPrep) {
     let started = Instant::now();
@@ -640,11 +848,17 @@ fn run_prep(prep: &SubmissionPrep) {
     let do_copy = early_copy() && !prep.behind_wait;
 
     let mut fronts: Vec<FoldedList> = Vec::new();
-    let mut fills = do_copy.then(Fills::default);
+    let mut fills = (do_copy && EARLY_FILLS).then(Fills::default);
+    // (Check mode: what part 0's lists read, for its byte test.)
+    let want_reads = check_on() && !prep.behind_wait;
+    let mut reads: Vec<(usize, usize, ReadKind)> = Vec::new();
 
     let mut plan_list = |list: &HostList, part_index: usize| {
         list.take_coming_early();
         let deferred = list.deferred();
+        if want_reads && part_index == 0 {
+            reads_of(&deferred.copies, &mut reads);
+        }
         fronts.push(plan_steps(list.id(), part_index, &deferred.copies, textures_wide, fills.as_mut()));
     };
 
@@ -718,7 +932,8 @@ fn run_prep(prep: &SubmissionPrep) {
 
     // Done touching `r.back()`: transition `Planning -> Asking` (or `Done`)
     // and wake `unfold` immediately if it was waiting.
-    if prep.behind_wait || prep.stop.load(Ordering::Acquire) || !crate::watch::once() {
+    // (`plan`: nothing of the title's memory read early, [`Mode::Plan`].)
+    if prep.behind_wait || prep.stop.load(Ordering::Acquire) || !crate::watch::once() || mode() == Mode::Plan {
         if prep.behind_wait {
             stat_add(S_BEHIND_WAIT, 1);
         }
@@ -747,10 +962,13 @@ fn run_prep(prep: &SubmissionPrep) {
     } else {
         None
     };
+    // (Check mode: the bytes read, as they are right after the asking.)
+    let check_reads = if reads.is_empty() || prep.stop.load(Ordering::Acquire) { Vec::new() } else { digests(reads) };
     {
         let mut res = prep.result.lock().unwrap_or_else(|e| e.into_inner());
         res.wait_floor = wait_floor;
         res.early_ask = Some(early_ask);
+        res.check_reads = check_reads;
     }
 
     // Stage 3: Early copies (only in `Mode::Full`, only if not stopped).
@@ -973,7 +1191,8 @@ impl TurnPrep {
         air: &[(usize, usize)],
     ) -> Option<TurnPrep> {
         let cur_mode = mode();
-        if cur_mode == Mode::Off {
+        // (`plan`: nothing asked early; the lane asks as without the switch.)
+        if matches!(cur_mode, Mode::Off | Mode::Plan) {
             return None;
         }
         let check = check_on();
@@ -1003,6 +1222,15 @@ impl TurnPrep {
         if !reuse_ask {
             // `Mode::Check`: verify `valid_covered` against the kernel at the
             // turn and still perform the full `all_ranges` ask on the lane.
+            // First the bytes the submissions read, against their digests
+            // taken at the early asking ([`ReadDigest`]).
+            let mut preps: Vec<&Arc<SubmissionPrep>> = Vec::new();
+            for (prep, _) in lists.iter().filter_map(|l| l.prep.as_ref()) {
+                if !preps.iter().any(|p| Arc::ptr_eq(p, prep)) {
+                    preps.push(prep);
+                }
+            }
+            compare_reads(&preps, &valid_covered);
             let all_ranges: Vec<(usize, usize)> = whole.iter().filter(|w| w.0.asked_ahead()).map(|w| (w.1, w.2)).collect();
             let stats = crate::watch::install_early_and_ask(&valid_covered, &all_ranges, true);
             stat_add(S_ASK_REUSED, stats.reused_ranges);
@@ -1082,7 +1310,7 @@ pub(crate) fn line(frames: f64) {
         );
     }
 
-    let s: [u64; 17] = std::array::from_fn(|i| R2_STATS[i].swap(0, Ordering::Relaxed));
+    let s: [u64; 23] = std::array::from_fn(|i| R2_STATS[i].swap(0, Ordering::Relaxed));
     if !wanted() && s[S_QUEUED] == 0 {
         return;
     }
@@ -1090,7 +1318,8 @@ pub(crate) fn line(frames: f64) {
         "R2 submission prep (MUD_SUBMIT_PREP={:?}, check={}) per frame: queued {:.1}, done {:.1}, cancelled {:.1}, behind wait {:.1}, \
          floor stale {:.1}; fronts reused {:.1} (stale {:.1}); ask ranges reused {:.1}, missing {:.1}, dirty bucket {:.1}; \
          check diffs {:.2} ({:.1} pages); early copies: shadows {:.1} (held {:.1}), fills skipped {:.1}; \
-         lane waited {:.2} ms, workers {:.2} ms",
+         lane waited {:.2} ms, workers {:.2} ms; check's byte test (bytes read that changed after the early asking): refresh \
+         ranges {:.1} of {:.1} ({:.0} KB), fills {:.1} of {:.1}, {:.1} MB not digested",
         mode(),
         check_on(),
         s[S_QUEUED] as f64 / f,
@@ -1111,12 +1340,87 @@ pub(crate) fn line(frames: f64) {
         s[S_FILLS_SKIPPED] as f64 / f,
         s[S_LANE_WAIT_NS] as f64 / 1e6 / f,
         s[S_WORKER_US] as f64 / 1e3 / f,
+        s[S_READS_CHANGED] as f64 / f,
+        s[S_READS_COMPARED] as f64 / f,
+        s[S_READS_CHANGED_KB] as f64 / f,
+        s[S_FILLS_CHANGED] as f64 / f,
+        s[S_FILLS_COMPARED] as f64 / f,
+        s[S_READS_SKIPPED_MB] as f64 / f,
     );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_join_where_they_overlap_or_touch_by_kind() {
+        let joined = joined_reads(vec![
+            (100, 200, ReadKind::Refresh),
+            (150, 300, ReadKind::Refresh),
+            (300, 310, ReadKind::Refresh),
+            (400, 500, ReadKind::Refresh),
+            (120, 130, ReadKind::Fill),
+            (125, 140, ReadKind::Fill),
+        ]);
+        assert_eq!(
+            joined,
+            vec![(100, 310, ReadKind::Refresh), (400, 500, ReadKind::Refresh), (120, 140, ReadKind::Fill)]
+        );
+    }
+
+    #[test]
+    fn a_read_is_compared_where_its_pages_were_taken_as_asked_and_a_fill_always() {
+        const PAGE: usize = crate::watch::PAGE;
+        let mut memory = vec![7u8; 3 * PAGE];
+        let base = memory.as_ptr() as usize;
+        let (from, to) = (base + PAGE, base + PAGE + 4096);
+        let digest_now = |from: usize, to: usize| digest_of(from, to, &mut Vec::new());
+        let refresh = ReadDigest { from, to, kind: ReadKind::Refresh, digest: digest_now(from, to) };
+        let fill = ReadDigest { from, to, kind: ReadKind::Fill, digest: digest_now(from, to) };
+        let pages = (from / PAGE, to.div_ceil(PAGE));
+        // Not among the pages taken as asked: left alone; a fill all the same.
+        assert_eq!(read_compared(&refresh, &[]), None);
+        assert_eq!(read_compared(&fill, &[]), Some(false));
+        // Taken as asked, the same bytes.
+        assert_eq!(read_compared(&refresh, &[pages]), Some(false));
+        // A byte it reads written since: changed. One beside it: not.
+        memory[PAGE + 4096] = 9;
+        std::hint::black_box(&mut memory);
+        assert_eq!(read_compared(&refresh, &[pages]), Some(false));
+        memory[PAGE + 10] = 9;
+        std::hint::black_box(&mut memory);
+        assert_eq!(read_compared(&refresh, &[pages]), Some(true));
+        assert_eq!(read_compared(&fill, &[]), Some(true));
+    }
+
+    #[test]
+    fn the_variable_names_the_mode() {
+        assert_eq!(mode_of(None), Mode::Off);
+        assert_eq!(mode_of(Some("0")), Mode::Off);
+        assert_eq!(mode_of(Some(" check ")), Mode::Check);
+        assert_eq!(mode_of(Some("ask")), Mode::Ask);
+        for full in ["full", "FULL"] {
+            assert_eq!(mode_of(Some(full)), Mode::Full, "{full}");
+        }
+        // `1` is the exact mode, `plan`.
+        for plan in ["1", "true", "plan", "PLAN"] {
+            assert_eq!(mode_of(Some(plan)), Mode::Plan, "{plan}");
+        }
+    }
+
+    #[test]
+    fn an_ab_phase_takes_the_named_mode_or_full_and_its_off_phase_is_off() {
+        // `MUD_AB=20,MUD_SUBMIT_PREP` alone: the exact mode in the on phases.
+        assert_eq!(phase_mode(true, Mode::Off), Mode::Plan);
+        assert_eq!(phase_mode(true, Mode::Full), Mode::Full);
+        assert_eq!(phase_mode(false, Mode::Off), Mode::Off);
+        // With `MUD_SUBMIT_PREP=check` (or `ask`) as well: that mode in them.
+        assert_eq!(phase_mode(true, Mode::Check), Mode::Check);
+        assert_eq!(phase_mode(true, Mode::Ask), Mode::Ask);
+        assert_eq!(phase_mode(false, Mode::Check), Mode::Off);
+        assert_eq!(phase_mode(false, Mode::Full), Mode::Off);
+    }
 
     #[test]
     fn subtract_missing_removes_overlapping_page_ranges() {
@@ -1195,6 +1499,7 @@ mod tests {
                 wait_floor: queue_floor(queue),
                 copy_write_gen: crate::watch::our_write_gen(),
                 early_fills,
+                check_reads: Vec::new(),
             },
         );
         fn turn<'a>(prep: &Arc<SubmissionPrep>, list: usize, steps: &[Step], front: &'a ListFront) -> TurnList<'a> {
@@ -1242,6 +1547,7 @@ mod tests {
                     wait_floor: queue_floor(queue),
                     copy_write_gen: crate::watch::our_write_gen(),
                     early_fills: fills.found.iter().map(|f| f.0).collect(),
+                    check_reads: Vec::new(),
                 },
             );
             super::super::put_among(&mut steps, 0, &[]);

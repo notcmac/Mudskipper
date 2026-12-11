@@ -450,9 +450,40 @@ pub(crate) fn ordered(pieces: &[Piece]) -> Vec<(usize, usize, usize)> {
     out
 }
 
+/// The frame each 64 KiB block of title memory last had shader writes
+/// landed in it (by block number), for [`landed_since`]: whether a texture
+/// found changed by a look at its bytes was written by the card (diagnostic,
+/// 2026-12-09: textures picked by index went stale for 4 to 576 frames with
+/// no notice from the runtime). Bounded: cleared past [`LANDED_MOST`].
+static LANDED: std::sync::Mutex<Option<std::collections::HashMap<usize, u64>>> = std::sync::Mutex::new(None);
+const LANDED_MOST: usize = 1 << 20;
+
+fn note_landed(pieces: &[(usize, usize)]) {
+    let frame = crate::frame::current();
+    let mut map = LANDED.lock().unwrap_or_else(|e| e.into_inner());
+    let map = map.get_or_insert_with(Default::default);
+    if map.len() > LANDED_MOST {
+        map.clear();
+    }
+    for &(at, len) in pieces {
+        for block in at >> 16..=(at + len.max(1) - 1) >> 16 {
+            map.insert(block, frame);
+        }
+    }
+}
+
+/// The latest frame shader writes landed in `[at, at + len)`, if any did
+/// (since [`LANDED`] was last cleared).
+pub(crate) fn landed_since(at: usize, len: usize) -> Option<u64> {
+    let map = LANDED.lock().unwrap_or_else(|e| e.into_inner());
+    let map = map.as_ref()?;
+    (at >> 16..=(at + len.max(1) - 1) >> 16).filter_map(|b| map.get(&b).copied()).max()
+}
+
 /// Pieces (title address, bytes; in [`ordered`]'s order) as jobs: runs of
 /// about [`JOB`] bytes that end where a block ends.
 pub(crate) fn jobs(pieces: &[(usize, usize)]) -> Vec<std::ops::Range<usize>> {
+    note_landed(pieces);
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
     let (mut from, mut bytes) = (0, 0);
     for (i, &(at, len)) in pieces.iter().enumerate() {
@@ -642,6 +673,16 @@ unsafe fn piece_at(
     let Some(end) = parts.last().map(|p| p.1) else {
         return 0;
     };
+    // The census (`MUD_HOME_CENSUS`): the piece by the memory and the
+    // title's buffer it lies in, and the copy it came from.
+    let census = |new_pages: u64, stored: u64| {
+        if crate::home::census_on() {
+            // SAFETY: `copy` is null or the copy that lands the piece
+            // (`Shadow::land_card`, `Shadow::land_back`), alive for the call.
+            let name = (!copy.is_null()).then(|| unsafe { (*copy).census_name() });
+            crate::home::landed(title, end, name, new_pages, stored);
+        }
+    };
     // From here until the piece is put the runtime changes no mapping: our
     // view's address stays where the title sees `title`. Not waited for: if
     // a change is under way, what the record of the views says now does
@@ -665,6 +706,7 @@ unsafe fn piece_at(
         });
         let Some(first) = differing.iter().position(|&d| d) else {
             for_pages(title, parts, |_, _| count(stat::PAGES, 1));
+            census(0, 0);
             return 0;
         };
         let last = differing.iter().rposition(|&d| d).unwrap_or(first);
@@ -739,6 +781,7 @@ unsafe fn piece_at(
     count(stat::NEW_BLOCKS, blocks);
     count(stat::DWORDS, dwords);
     count(stat::MISSING, missing);
+    census(new_pages, dwords * 4);
     // (Read only by the diagnostics build's line.)
     #[cfg(feature = "diagnostics")]
     {

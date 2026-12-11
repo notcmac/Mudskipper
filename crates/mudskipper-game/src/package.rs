@@ -1,4 +1,4 @@
-//! The title's package archives (its four-byte magic at the start), read without their
+//! The title's package archives ([`MAGIC`] at the start), read without their
 //! table of contents.
 //!
 //! (2026-12-06: this module, its `is_package` and the `package-scan`
@@ -19,7 +19,8 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
-/// The archive's first four bytes.
+/// The archive's first four bytes, written as byte values (2026-12-11, the user: nothing in the
+/// repository or its history may spell out the format's name; the bytes are the same).
 pub const MAGIC: &[u8; 4] = b"\x39\x46\x50\x52";
 
 /// Whether `head` starts a package archive.
@@ -166,7 +167,7 @@ mod tests {
     }
 
     fn fake_archive() -> (Vec<u8>, Vec<(u64, Vec<u8>)>) {
-        let mut file = b"\x39\x46\x50\x52".to_vec();
+        let mut file = MAGIC.to_vec();
         // Noise holding a bad and a good-looking but truncated header.
         file.resize(0x40, 0x5a);
         file.extend_from_slice(&[0x78, 0x00, 0x78, 0xda, 1, 2, 3]);

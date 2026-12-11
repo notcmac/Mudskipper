@@ -109,6 +109,137 @@ pub const MEMORY_PAGES: u32 = 1 << 21;
 pub const MEMORY_READ_ONLY: u32 = 1 << 31;
 /// Dwords of the [`SLOT_FAULTS`] buffer.
 pub const MEMORY_FAULTS: u32 = 4096;
+/// The root UAV `u<SLOT_PROBE>` (`MUD_INDEX_PROBE`, diagnostics): where a
+/// program that makes a view from one of the heap indices named writes the
+/// first 32 bits of its hash ([`probe_place`]), in the lanes that do only.
+/// Below the host ray tracing's root UAVs (`u248` to `u251` the instance
+/// arrays, `u252` its counters, `u254` its pool) and ours (`u253`): at 252
+/// it met the counters, and the replacements' root signatures were refused
+/// (2026-12-11).
+pub const SLOT_PROBE: u8 = 240;
+/// Dwords of the [`SLOT_PROBE`] buffer.
+pub const PROBE_DWORDS: u32 = 8192;
+/// Places for each program in the [`SLOT_PROBE`] buffer: one per watched
+/// index, so at most this many are watched.
+pub const PROBE_SLOTS: u32 = 8;
+/// Programs told apart in the [`SLOT_PROBE`] buffer (by `id % PROBE_KINDS`).
+const PROBE_KINDS: u32 = (PROBE_DWORDS - 1) / PROBE_SLOTS;
+
+/// The dword of the [`SLOT_PROBE`] buffer where program `id` notes the
+/// `n`-th watched index (`n` below [`PROBE_SLOTS`]): 1 and up. The host reads
+/// `n` back as `(place - 1) % PROBE_SLOTS`. Pure.
+pub fn probe_place(id: u32, n: u32) -> u32 {
+    1 + (id % PROBE_KINDS) * PROBE_SLOTS + n % PROBE_SLOTS
+}
+
+/// `MUD_INDEX_PROBE=<index>[,<index>...]` (decimal heap indices, at most
+/// [`PROBE_SLOTS`]; diagnostics, off unless set): a program that makes a
+/// view (not a sampler) from one of these view heap indices writes the first
+/// 32 bits of its hash to the [`SLOT_PROBE`] buffer, at [`probe_place`] for
+/// that index, so the host can say which programs read those slots by an
+/// index they compute (records, constants): the 1x1 zero cube at slot 46
+/// that leaves the shade black (2026-12-11). Only programs translated in
+/// [`with_index_probe`] (the host's choice: `index_probe_wanted`) are probed,
+/// and the host caches those under a key of their own.
+pub fn index_probe_slots() -> &'static [u32] {
+    static SLOTS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| parse_probe_slots(&std::env::var("MUD_INDEX_PROBE").unwrap_or_default()))
+}
+
+/// The watched indices of the program being translated: none outside
+/// [`with_index_probe`]; [`index_probe_slots`], or a test's.
+pub(super) fn probe_slots() -> Vec<u32> {
+    #[cfg(test)]
+    if let Some(slots) = TEST_INDEX_PROBE.with(|t| t.borrow().clone()) {
+        return slots;
+    }
+    if PROBING.get() == 0 {
+        return Vec::new();
+    }
+    index_probe_slots().to_vec()
+}
+
+/// What the program being probed writes: the first 32 bits of its
+/// container's hash (the first 8 hex digits of the name a run's log gives
+/// it), never 0; 1 outside [`with_index_probe`].
+pub(super) fn probe_id() -> u32 {
+    PROBING.get().max(1)
+}
+
+thread_local! {
+    /// The program being translated is probed ([`with_index_probe`]): its
+    /// id, 0 when not.
+    static PROBING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs `f` (a translation of `container`) with `MUD_INDEX_PROBE`'s store in
+/// the program ([`index_probe_slots`]); without, no program has it, so the
+/// host's ordinary cache serves the rest unchanged.
+pub fn with_index_probe<T>(container: &[u8], f: impl FnOnce() -> T) -> T {
+    let hash = blake3::hash(container);
+    let id = u32::from_be_bytes(hash.as_bytes()[..4].try_into().expect("4 bytes")).max(1);
+    let before = PROBING.replace(id);
+    let out = f();
+    PROBING.set(before);
+    out
+}
+
+/// `MUD_INDEX_PROBE_DIMS=<dim>[,<dim>...]|all` (with `MUD_INDEX_PROBE`): the
+/// programs probed are those with an image access of one of these console
+/// dimensions (`dim:SQ_RSRC_IMG_*`: 0 1D, 1 2D, 2 3D, 3 cube, 4 1D array,
+/// 5 2D array (cube arrays too), 6 2D MSAA, 7 2D MSAA array); unset: 3,
+/// cubes (the zero cube at slot 46). `all`: every program (each one
+/// translated again: about 10 minutes cold). `None`: all.
+pub fn index_probe_dims() -> Option<&'static [u8]> {
+    static DIMS: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    DIMS.get_or_init(|| parse_probe_dims(std::env::var("MUD_INDEX_PROBE_DIMS").ok().as_deref())).as_deref()
+}
+
+/// `MUD_INDEX_PROBE_STAGES=<stage>[,<stage>...]` (with `MUD_INDEX_PROBE`):
+/// only programs of these console stages are probed (`vs`, `ps`, `cs`, `gs`
+/// (the vertex programs of the newer pipeline, made mesh programs here),
+/// `ms`); unset: all. To tell which class of programs a fault comes with.
+pub fn index_probe_stages() -> &'static [crate::native::HwStage] {
+    static STAGES: std::sync::OnceLock<Vec<crate::native::HwStage>> = std::sync::OnceLock::new();
+    STAGES.get_or_init(|| parse_probe_stages(std::env::var("MUD_INDEX_PROBE_STAGES").ok().as_deref()))
+}
+
+/// [`index_probe_stages`]' text: empty for all. Pure.
+pub fn parse_probe_stages(text: Option<&str>) -> Vec<crate::native::HwStage> {
+    use crate::native::HwStage;
+    text.unwrap_or_default()
+        .split([',', ' '])
+        .filter_map(|t| match t.trim().to_ascii_lowercase().as_str() {
+            "vs" => Some(HwStage::Vs),
+            "ps" => Some(HwStage::Ps),
+            "cs" => Some(HwStage::Cs),
+            "gs" => Some(HwStage::Gs),
+            "ms" => Some(HwStage::Ms),
+            _ => None,
+        })
+        .collect()
+}
+
+/// [`index_probe_dims`]' text. Pure.
+pub fn parse_probe_dims(text: Option<&str>) -> Option<Vec<u8>> {
+    match text.map(str::trim) {
+        Some(t) if t.eq_ignore_ascii_case("all") => None,
+        Some(t) if !t.is_empty() => Some(t.split([',', ' ']).filter_map(|d| d.trim().parse().ok()).filter(|&d| d < 8).collect()),
+        _ => Some(vec![3]),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`probe_slots`], for its thread only.
+    pub(super) static TEST_INDEX_PROBE: std::cell::RefCell<Option<Vec<u32>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// [`index_probe_slots`]' text: decimal indices, the first [`PROBE_SLOTS`].
+/// Pure.
+pub fn parse_probe_slots(text: &str) -> Vec<u32> {
+    text.split([',', ' ']).filter_map(|t| t.trim().parse().ok()).take(PROBE_SLOTS as usize).collect()
+}
 /// `RootType::Other` code of a user-data dword the host computes: the view
 /// heap slot of the memory copies' views ([`SLOT_MEMORY`]).
 pub const USER_MEMORY_BASE: u32 = 0x100;
@@ -247,19 +378,24 @@ thread_local! {
     pub(crate) static CONSTANTS_RAW_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// Renderer port 5 (`MUD_PORT_CBV=1`; off by default): constant buffers are read as raw
-/// bytes, a table's through the raw twin of its slot ([`raw_views`]), a root one as a root SRV,
-/// so the host can give the card the title's bytes where they are (16-byte aligned, which a
-/// constant buffer view cannot take) instead of a copy made at every submission. The host's
-/// views must follow: the twin of every constant buffer's slot a raw view of its bytes. Part of
-/// the translation: the shader cache keys on the switch.
+/// Renderer port 5 (`MUD_PORT_CBV`; on by default since 2026-12-10, `0` or `off` turns it
+/// off): constant buffers are read as raw bytes, a table's through the raw twin of its slot
+/// ([`raw_views`]), a root one as a root SRV, so the host can give the card the title's bytes
+/// where they are (16-byte aligned, which a constant buffer view cannot take) instead of a copy
+/// made at every submission. The host's views must follow: the twin of every constant buffer's
+/// slot a raw view of its bytes (`mudskipper-gpu`'s `port_cbv::on` is this switch). On AMD a
+/// constant buffer read from the heap is read lane by lane (`tbuffer_load_format`) and a raw
+/// view by scalar loads: Test 10 (2026-12-10), the card 23.3 to 21.2 ms a frame. Every user
+/// test since Test 10 ran with it (and `MUD_PORT_CBV_KEEP=1`); the launcher never set it, so
+/// the user's own play went without until it became the default. Part of the translation: the
+/// shader cache keys on it (`mudskipper-gpu`'s `shader_cache`: `MUD_PORT_CBV=1` while on).
 pub fn constants_raw() -> bool {
     #[cfg(test)]
     if let Some(on) = CONSTANTS_RAW_HERE.get() {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("MUD_PORT_CBV").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| !std::env::var("MUD_PORT_CBV").is_ok_and(|v| matches!(v.trim(), "0" | "off")))
 }
 
 /// See [`RAW_VIEWS`]: where shaders translated now read the buffers they pick (0: in place).
@@ -1053,6 +1189,11 @@ impl Shader {
         self.m.named_md("dx.shaderModel", vec![sm]);
         self.m.named_md("dx.entryPoints", vec![entry]);
 
+        // (`MUD_JOIN_EDGES`: one exit block for a loop whose exits all lead to one join, as
+        // DXC writes them; before `write` folds the empty latches)
+        if super::lower::join_edges_on() {
+            self.m.skip_empty_edges();
+        }
         let bitcode = self.m.write();
         let shape = super::bitcode::census::Shape {
             lanes: self.threads.map_or(0, |t| t.iter().product()),

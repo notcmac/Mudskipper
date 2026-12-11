@@ -254,9 +254,18 @@ pub(crate) fn begin_sync_heaps() -> SyncedHeaps {
                 let _round =
                     crate::timeline::span(if asked { "the heaps' records, for a submission" } else { "the heaps' records, early" });
                 let _ = std::panic::catch_unwind(sync_heaps);
+                // (With `MUD_WRITTEN_LAND_US` the pass for the slots the round
+                // wrote is asked for before the round is told done: the
+                // submission that waits for the round finds their ticket.)
+                let ticket_first = crate::texture::ahead::written_land_us() != 0;
+                if ticket_first {
+                    host::fresh_textures(view_heap_at);
+                }
                 // (What waits for the round has waited long enough.)
                 drop(_over);
-                host::fresh_textures(view_heap_at);
+                if !ticket_first {
+                    host::fresh_textures(view_heap_at);
+                }
             }
         });
         THREAD.store(made.is_ok(), std::sync::atomic::Ordering::Release);
@@ -955,6 +964,13 @@ pub(crate) fn view_text(handle: u64) -> String {
     }
 }
 
+/// The address of the view heap now ([`view_heap_at`]), for a texture pass
+/// asked for from elsewhere (`crate::landref`).
+#[cfg(windows)]
+pub(crate) fn view_heap_now() -> Option<usize> {
+    view_heap_at()
+}
+
 /// The address of that heap.
 #[cfg(windows)]
 fn view_heap_at() -> Option<usize> {
@@ -970,7 +986,7 @@ fn view_heap_at() -> Option<usize> {
 }
 
 /// As [`with_view_heap`], with the title's heap too.
-#[cfg(all(windows, feature = "diagnostics"))]
+#[cfg(windows)]
 pub(crate) fn with_view_heap_of<T>(f: impl FnOnce(&Heap, &host::HostHeap) -> T) -> Option<T> {
     let heaps = SHADER_HEAPS.try_read().ok()?;
     let (title, host) = heaps
@@ -2103,6 +2119,64 @@ pub(crate) fn record_at(handle: u64) -> Option<[u32; 3]> {
     (words[0] == VIEW_TAG).then_some(words)
 }
 
+/// Diagnostics (`MUD_SLOT_WATCH`, `crate::slotwatch`): the views the
+/// shader-visible view heaps hold at descriptor indices `slots`: (heap start,
+/// index, view).
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn heap_slot_views(slots: &[u32]) -> Vec<(u64, u32, Option<View>)> {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut out = Vec::new();
+    for &(start, _, at) in heaps.iter() {
+        // SAFETY: registered heaps stay alive until `Heap::drop`, which takes
+        // the `SHADER_HEAPS` lock held here.
+        let heap = unsafe { &*(at as *const Heap) };
+        if heap.samplers() {
+            continue;
+        }
+        for &slot in slots {
+            if let Some(handle) = heap.handle(slot) {
+                out.push((start, slot, view(handle)));
+            }
+        }
+    }
+    out
+}
+
+/// (`MUD_SLOT_FIND`, diagnostics) Every slot of the shader-visible view heaps
+/// that holds a view, given to `each` (heap start, index, view) in turns of
+/// at most `chunk` slots, the heaps' lock let go between turns (a heap gone
+/// meanwhile is left); `each` returns whether to go on. Returns the slots
+/// looked at.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn heap_scan(chunk: u32, mut each: impl FnMut(u64, u32, &View) -> bool) -> u64 {
+    let starts: Vec<u64> = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner()).iter().map(|h| h.0).collect();
+    let mut looked = 0u64;
+    for start in starts {
+        let mut from = 0u32;
+        loop {
+            let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+            let Some(&(_, _, at)) = heaps.iter().find(|h| h.0 == start) else { break };
+            // SAFETY: registered heaps stay alive until `Heap::drop`, which
+            // takes the `SHADER_HEAPS` lock held here.
+            let heap = unsafe { &*(at as *const Heap) };
+            if heap.samplers() || from >= heap.desc.count {
+                break;
+            }
+            let to = heap.desc.count.min(from.saturating_add(chunk.max(1)));
+            for slot in from..to {
+                looked += 1;
+                if let Some(v) = heap.handle(slot).and_then(view)
+                    && !each(start, slot, &v)
+                {
+                    return looked;
+                }
+            }
+            from = to;
+        }
+    }
+    looked
+}
+
 /// The view recorded at `handle`, if one is (and its resource is alive).
 pub(crate) fn view(handle: u64) -> Option<View> {
     if handle == 0 {
@@ -2149,6 +2223,13 @@ pub(crate) extern "system" fn create_uav(
     handle: u64,
 ) {
     let view = View::Unordered(resource as usize, counter as usize, words(desc));
+    // (`MUD_ALIAS_WRITTEN`: a texture written through it, whatever its
+    // description says, for views placed in its memory.)
+    #[cfg(windows)]
+    crate::resource::unordered_view_of(resource);
+    // (Diagnostics, `MUD_VOLUME_WRITERS=1`: the memory it lets programs write.)
+    #[cfg(all(windows, feature = "diagnostics"))]
+    crate::volwrite::heap_uav(&view);
     record(handle, view);
 }
 
@@ -2173,7 +2254,12 @@ pub(crate) extern "system" fn create_placed_uav(
     handle: u64,
 ) {
     if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
-        record(handle, View::Placed(true, resource, desc));
+        let view = View::Placed(true, resource, desc);
+        // (Diagnostics, `MUD_VOLUME_WRITERS=1`: the memory it lets programs
+        // write.)
+        #[cfg(all(windows, feature = "diagnostics"))]
+        crate::volwrite::heap_uav(&view);
+        record(handle, view);
     }
 }
 

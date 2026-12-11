@@ -171,6 +171,9 @@ pub const SWITCHES: &[&str] = &[
     "LARP_MESH_EDGE_FLAGS",
     // (2026-12-11: vodka's `LARP_MESH_EXACT` is not here; upstream larp #5460's mesh count
     // plan does the same without a switch.)
+    // (From LarpCity, larpcity/larp, GPL-3.0-or-later, #5437 (2de369b2): the console's pixel-shader
+    // waterfall loops kept, Windows RDNA 1; 2026-12-11, round 5 upstream sync.)
+    "LARP_PS_KEEP_WATERFALL",
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
     // (Ours, for vodka b766927's wave-wide retry, which vodka runs without a switch: on unless

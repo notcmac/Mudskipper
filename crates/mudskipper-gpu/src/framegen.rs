@@ -781,6 +781,10 @@ unsafe extern "C" fn generate(
     if params.is_null() || context.is_null() {
         return ffi::PARAMETER;
     }
+    // The frames asked for are shown before the real one (`crate::latency`'s
+    // matching of the swap chain's own presents; nothing without its hook).
+    // SAFETY: FFX's description, checked non-null.
+    crate::latency::generating(unsafe { (*params).generated });
     serialized(|| {
         // SAFETY: FFX passes its description; the context is a live
         // Generator's handle slot (contexts are taken off the callback
@@ -816,7 +820,24 @@ unsafe extern "C" fn generate(
             if let Some(p) = pictures {
                 p.send();
             }
-            (api.dispatch)(context.cast(), &raw mut (*params).header)
+            let code = (api.dispatch)(context.cast(), &raw mut (*params).header);
+            // (`MUD_FG_SHADOW_MASK=4`: the band whose sun shadow changed made
+            // afresh in the generated frame, on FFX's list after its pass.)
+            if code == ffi::OK
+                && crate::fgshadow::mode() == 4
+                && let Some(list) = ID3D12GraphicsCommandList::from_raw_borrowed(&(*params).list)
+                && let Some(out) = ID3D12Resource::from_raw_borrowed(&(*params).outputs[0].resource)
+                && let Some(after) = ID3D12Resource::from_raw_borrowed(&(*params).present_color.resource)
+            {
+                crate::fgshadow::blend(
+                    list,
+                    (*params).frame,
+                    (out, d3d12_state((*params).outputs[0].state)),
+                    (after, d3d12_state((*params).present_color.state)),
+                    (*params).generated,
+                );
+            }
+            code
         }
     })
 }
@@ -969,6 +990,10 @@ fn motion(params: &ffi::DispatchFrameGeneration) -> bool {
 pub struct PrepareInputs {
     pub depth: Resource,
     pub motion: Resource,
+    /// The reactive and transparency masks the title gave the upscaler
+    /// (a null resource: none), for our own in-between frames.
+    pub reactive: Resource,
+    pub transparency: Resource,
     pub render_size: [u32; 2],
     pub jitter: [f32; 2],
     pub motion_scale: [f32; 2],
@@ -1062,6 +1087,19 @@ pub fn prepare(list: &crate::external::Recording<'_>, inputs: &PrepareInputs) ->
     // under the state's lock. Which present a pass is for is known when its
     // list is submitted: [`submitted_prepare`].)
     let frame = PREPARE_ID.load(Relaxed) + 1;
+    // (`MUD_FG_SHADOW_MASK`: the pixels whose sun shadow changed since the
+    // last real frame, for the UI patch at the present; with `=2` FFX is
+    // given our copy of the motion vectors, the shadows' own motion where
+    // found. Nothing without the switch.)
+    let mut motion = inputs.motion;
+    if crate::fgshadow::on()
+        // SAFETY: the bridge's host resource, live while the list records.
+        && let Some(title) = unsafe { ID3D12Resource::from_raw_borrowed(&inputs.motion.resource) }
+        && let Some(ours) = crate::fgshadow::prepare(list, title, d3d12_state(inputs.motion.state), inputs.motion_scale, frame)
+    {
+        // (Ours is kept by `crate::fgshadow` while lists may use it.)
+        motion = Resource { resource: ours.as_raw(), state: ffi::STATE_PIXEL_COMPUTE_READ, ..inputs.motion };
+    }
     let v1 = ffi::Prepare {
         header: ffi::Header::new(ffi::PREPARE),
         frame,
@@ -1077,7 +1115,7 @@ pub fn prepare(list: &crate::external::Recording<'_>, inputs: &PrepareInputs) ->
         fov: inputs.fov,
         meters: inputs.meters,
         depth: inputs.depth,
-        motion: inputs.motion,
+        motion,
     };
     let skip = skip_prepare() && crate::interp::on();
     let mut v1 = v1;
@@ -1172,6 +1210,11 @@ fn stash_motion(list: &ID3D12GraphicsCommandList, frame: u64, inputs: &PrepareIn
         grid,
         scale: inputs.motion_scale,
         inverted: flags & ffi::DEPTH_INVERTED != 0,
+        // SAFETY: as above (a null resource: none given).
+        reactive: unsafe { ID3D12Resource::from_raw_borrowed(&inputs.reactive.resource) }.map(|r| (r, d3d12_state(inputs.reactive.state))),
+        // SAFETY: as above.
+        transparency: unsafe { ID3D12Resource::from_raw_borrowed(&inputs.transparency.resource) }
+            .map(|r| (r, d3d12_state(inputs.transparency.state))),
     });
     once!(info, done, render = ?inputs.render_size, ?grid, scale = ?inputs.motion_scale, "motion interpolation: the game's motion stashed for the in-between frames");
 }
@@ -1533,8 +1576,26 @@ impl Swap {
 
     /// Has the overlay drawn (`draw`, if `showing`) into a texture of its
     /// own, cleared, in [`Self::OVERLAY_STATE`], and gives it to the swap
-    /// chain to lay over every presented frame; nothing drawn, none.
+    /// chain to lay over every presented frame; nothing drawn, none. With
+    /// `MUD_FG_SHADOW_MASK`, [`Self::overlay_patched`] on `list`.
     pub(crate) fn overlay(
+        &mut self,
+        device: &ID3D12Device,
+        list: &crate::host::HostList,
+        size: (u32, u32),
+        format: DXGI_FORMAT,
+        showing: bool,
+        draw: impl FnOnce(&ID3D12Resource) -> bool,
+    ) {
+        if crate::fgshadow::on() {
+            self.overlay_patched(device, list, size, format, showing, draw);
+            return;
+        }
+        self.overlay_plain(device, size, format, showing, draw);
+    }
+
+    /// [`Self::overlay`] as it was before `MUD_FG_SHADOW_MASK`.
+    fn overlay_plain(
         &mut self,
         device: &ID3D12Device,
         size: (u32, u32),
@@ -1561,6 +1622,43 @@ impl Swap {
                     0,
                     ffi::USAGE_RENDER_TARGET,
                 ],
+                state: ffi::STATE_PIXEL_COMPUTE_READ,
+            },
+            _ => Resource::EMPTY,
+        };
+        if !ui.resource.is_null() || self.registered {
+            self.register(ui);
+        }
+    }
+
+    /// [`Self::overlay`] with `MUD_FG_SHADOW_MASK` (`crate::fgshadow`): the
+    /// UI texture is made every frame, the overlay drawn into it if
+    /// `showing`, then the pixels whose sun shadow changed since the last
+    /// real frame are written from this frame's HUD-less picture where the
+    /// overlay drew nothing, on `list`; the texture is given to the swap
+    /// chain if either wrote it.
+    pub(crate) fn overlay_patched(
+        &mut self,
+        device: &ID3D12Device,
+        list: &crate::host::HostList,
+        size: (u32, u32),
+        format: DXGI_FORMAT,
+        showing: bool,
+        draw: impl FnOnce(&ID3D12Resource) -> bool,
+    ) {
+        let Some(texture) = self.ui_texture(device, size, format) else {
+            self.overlay_plain(device, size, format, showing, draw);
+            return;
+        };
+        let drawn = showing && draw(&texture);
+        // (The HUD-less picture of the buffer's size, taken for this frame.)
+        let hudless = self.hudless_full.as_ref().filter(|(_, s, f)| (*s, *f) == (size, format)).map(|(t, ..)| t.clone());
+        let patched = crate::fgshadow::ui_format_fits(device, format)
+            && crate::fgshadow::patch(list, &texture, size, Self::OVERLAY_STATE, drawn, hudless.as_ref());
+        let ui = match surface_format(format) {
+            Some(ffx_format) if drawn || patched => Resource {
+                resource: texture.as_raw(),
+                description: [ffi::TEXTURE_2D, ffx_format, size.0, size.1, 1, 1, 0, ffi::USAGE_RENDER_TARGET],
                 state: ffi::STATE_PIXEL_COMPUTE_READ,
             },
             _ => Resource::EMPTY,
@@ -1619,6 +1717,9 @@ impl Swap {
             Type: D3D12_HEAP_TYPE_DEFAULT,
             ..Default::default()
         };
+        // (`MUD_FG_SHADOW_MASK`: written by its patch pass too, where the
+        // format allows; as before without the switch.)
+        let patched = crate::fgshadow::on() && crate::fgshadow::ui_format_fits(device, format);
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Width: u64::from(size.0),
@@ -1630,7 +1731,11 @@ impl Swap {
                 Count: 1,
                 Quality: 0,
             },
-            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            Flags: if patched {
+                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+            } else {
+                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+            },
             ..Default::default()
         };
         let mut texture: Option<ID3D12Resource> = None;

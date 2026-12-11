@@ -15,7 +15,8 @@
 //!
 //! No AMD driver (NVIDIA, Intel, the software adapter), or one without Anti-Lag
 //! 2: said once in the log, and nothing is done. The frame generation marks of
-//! the header (`MarkEndOfFrameRendering`, `SetFrameGenFrameType`) are not sent.
+//! the header (`MarkEndOfFrameRendering`, `SetFrameGenFrameType`) are sent
+//! only with `MUD_ANTILAG_FG_MARKS=1` ([`fg_marks`], 2026-12-11).
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -79,9 +80,88 @@ unsafe impl Sync for Api {}
 
 impl Api {
     fn update(&self, data: *mut c_void) -> i32 {
+        // The SDK's calls do not overlap (the input read, our line's thread
+        // and FFX's present thread may each make one).
+        static CALLS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: a live interface the driver gave (`init`); `data` is null or
-        // a v1 state that lives over the call.
+        // a v1 or v2 state that lives over the call.
         unsafe { ((*(*self.0).vtbl).update_anti_lag_state)(self.0, data) }
+    }
+}
+
+/// The header's `APIData_v2`: frame generation's marks (the flags below),
+/// the frame's index always 0 as the header gives it.
+#[repr(C)]
+struct ApiDataV2 {
+    size: u32,
+    version: u32,
+    flags: u32,
+    frame: u64,
+    reserved: [u64; 19],
+}
+const _: () = assert!(size_of::<ApiDataV2>() == 176 && std::mem::offset_of!(ApiDataV2, frame) == 16);
+
+/// `APIData_v2::Flags`: `signalFgFrameType`, `isInterpolatedFrame` and
+/// `signalEndOfFrameIdx`.
+const SIGNAL_FG_FRAME_TYPE: u32 = 1 << 2;
+const IS_INTERPOLATED: u32 = 1 << 3;
+const SIGNAL_END_OF_FRAME: u32 = 1 << 5;
+
+impl ApiDataV2 {
+    fn new(flags: u32) -> ApiDataV2 {
+        ApiDataV2 { size: size_of::<ApiDataV2>() as u32, version: 2, flags, frame: 0, reserved: [0; 19] }
+    }
+}
+
+/// `MUD_ANTILAG_FG_MARKS=1` (off by default): with Anti-Lag 2 on, the
+/// header's two frame generation marks, which it asks for while frames are
+/// generated: `MarkEndOfFrameRendering` on our line's thread once the
+/// frame's work is submitted, before our `Present` ([`end_of_rendering`]),
+/// and `SetFrameGenFrameType` on the presenting thread (FFX's, with frame
+/// generation) just before each of the swap chain's own presents, generated
+/// or real ([`frame_type`]; seen by `crate::latency`'s hook on DXGI's
+/// presents, placed for this too).
+pub(crate) fn fg_marks() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("MUD_ANTILAG_FG_MARKS");
+        if on {
+            tracing::info!("Anti-Lag 2's frame generation marks (MUD_ANTILAG_FG_MARKS): sent where Anti-Lag 2 is on");
+        }
+        on
+    })
+}
+
+/// Whether Anti-Lag 2 is on (the driver has it and it was asked for).
+pub(crate) fn active() -> bool {
+    matches!(API.get(), Some(Some(_)))
+}
+
+fn mark(flags: u32) {
+    if let Some(Some(api)) = API.get() {
+        let mut data = ApiDataV2::new(flags);
+        // An error is the driver's to keep, as for the per-frame update.
+        let _ = api.update((&raw mut data).cast());
+    }
+}
+
+/// Our line's thread submitted the frame's work and is about to present it
+/// ([`fg_marks`]).
+pub(crate) fn end_of_rendering() {
+    if fg_marks() {
+        mark(SIGNAL_END_OF_FRAME);
+    }
+}
+
+/// The swap chain's own present is about to be made of a generated frame
+/// (`Some(true)`) or a real one (`Some(false)`); `None`: not known
+/// ([`fg_marks`]).
+pub(crate) fn frame_type(generated: Option<bool>) {
+    if let Some(generated) = generated
+        && fg_marks()
+    {
+        mark(SIGNAL_FG_FRAME_TYPE | if generated { IS_INTERPOLATED } else { 0 });
     }
 }
 
@@ -160,8 +240,12 @@ pub fn before_input() {
     };
     let frame = crate::frames_begun();
     if new_frame(LAST_FRAME.swap(frame, Ordering::AcqRel), frame) {
+        let before = crate::latency::now_if_wanted();
         // S_OK and S_FALSE are both success; an error is the driver's to keep.
         let _ = api.update(std::ptr::null_mut());
+        if let Some(before) = before {
+            crate::latency::al2_held(before.elapsed());
+        }
     }
 }
 
@@ -184,6 +268,14 @@ mod tests {
         assert!(new_frame(u64::MAX, 0));
         assert!(new_frame(4, 5));
         assert!(!new_frame(5, 5));
+    }
+
+    #[test]
+    fn marks_are_the_headers_v2() {
+        let end = ApiDataV2::new(SIGNAL_END_OF_FRAME);
+        assert_eq!((end.size, end.version, end.flags, end.frame), (176, 2, 0b10_0000, 0));
+        assert_eq!(SIGNAL_FG_FRAME_TYPE | IS_INTERPOLATED, 0b1100);
+        assert_eq!(std::mem::offset_of!(ApiDataV2, flags), 8);
     }
 
     #[test]

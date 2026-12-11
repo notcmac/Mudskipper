@@ -12,7 +12,7 @@ use super::{Cast, Module, Op, Tag, Term, V};
 use std::cell::{Cell, RefCell};
 
 /// The kinds, in the order of [`Census::counts`].
-pub const KINDS: [&str; 41] = [
+pub const KINDS: [&str; 46] = [
     "total",
     "arith",
     "math_call",
@@ -54,19 +54,37 @@ pub const KINDS: [&str; 41] = [
     "legacy_form",
     "buffer_load_lane",
     "cbuffer_load_lane",
+    "wave_read_lane_varying",
+    "strides_read",
+    "loop_return",
+    "memory_read",
+    "legacy_scrub",
 ];
 
 /// Instruction counts of one written module, by [`KINDS`]; and its shape.
 ///
-/// The last fifteen kinds are counted besides the others: `legacy_test`
+/// The last nineteen kinds are counted besides the others: `legacy_test`
 /// the selects a legacy product's zero test left (of `select`), `cbv_dword`
 /// the constants read one dword at a time per lane, the next four the wave
 /// and quad operations (of `wave_op`) by kind, the next seven why each
 /// of the `legacy_test` is kept: what may make the factor it does not test
 /// an infinity or no number (`opt::more::Cause`; `legacy_form`: that factor
-/// is finite), and the last two the `buffer_load` and `cbuffer_load`
+/// is finite), the next two the `buffer_load` and `cbuffer_load`
 /// whose address may differ between the lanes of a wave (`lanes`: an
 /// estimate), which a card reads lane by lane, not once for the wave.
+/// Then `wave_read_lane_varying`: the lane reads at a lane index that may
+/// differ between lanes (`lanes` again), which a card makes a permute
+/// through LDS or a loop, not one `v_readlane`; `strides_read`: the reads
+/// (of `buffer_load`) of the host's table of views by heap slot
+/// (`SLOT_STRIDES`: strides, addresses, sizes), each one more load before
+/// the load it serves; `loop_return`: the loops that leave at their
+/// iteration limit by returning from the program inside the loop
+/// ([`Module::abort_exits`]), which `MUD_LOOP_EXIT` folds into the loop's
+/// own exit where it can; `memory_read`: the reads (of `buffer_load`) of
+/// the host's directory of title memory by page (`SLOT_MEMORY`), one for
+/// each access by address, before the access (`MUD_MEMORY_PAGES` shares
+/// them); `legacy_scrub`: the legacy products made without a zero test by a
+/// maximum and a minimum with 0 (`MUD_LEGACY_SCRUB`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Census {
     pub counts: [u32; KINDS.len()],
@@ -257,6 +275,11 @@ impl Module {
             }
         }
         let mut c = Census::default();
+        // The host's tables of views by heap slot (`shader::SLOT_STRIDES`) and of title memory
+        // by page (`shader::SLOT_MEMORY`), as `binding_of` gives a binding: register, space,
+        // class (0: a shader resource view).
+        let table = |slot: u8| (u64::from(slot), u64::from(crate::emit::shader::ROOT_CBV_SPACE), 0);
+        let (strides, directory) = (table(crate::emit::shader::SLOT_STRIDES), table(crate::emit::shader::SLOT_MEMORY));
         // Why legacy products keep tests, found at the first.
         let mut causes = None;
         for (b, blk) in self.blocks.iter().enumerate() {
@@ -292,7 +315,20 @@ impl Module {
                     c.counts[k("cbuffer_load_lane")] += 1;
                 }
                 match &self.insts[i as usize].op {
-                    Op::Call(f, _) if let Some(w) = wave[*f as usize] => c.counts[w] += 1,
+                    Op::Call(f, args) if let Some(w) = wave[*f as usize] => {
+                        c.counts[w] += 1;
+                        // (`waveReadLaneAt(value, lane)`: its lane index may differ between lanes)
+                        if self.funcs[*f as usize].name.starts_with("dx.op.waveReadLaneAt")
+                            && matches!(args.get(2), Some(&V::Inst(j)) if per_lane[j as usize])
+                        {
+                            c.counts[k("wave_read_lane_varying")] += 1;
+                        }
+                    }
+                    Op::Call(_, args) if at == k("buffer_load") => match args.get(1).and_then(|&h| self.binding_of(h)) {
+                        Some(b) if b == strides => c.counts[k("strides_read")] += 1,
+                        Some(b) if b == directory => c.counts[k("memory_read")] += 1,
+                        _ => {}
+                    },
                     Op::Select(..) if self.legacy.contains(&i) => {
                         c.counts[k("legacy_test")] += 1;
                         let causes = causes.get_or_insert_with(|| self.causes());
@@ -310,6 +346,12 @@ impl Module {
                 let _ = V::Inst(i);
             }
         }
+        // Loops that return inside: the blocks written that leave one by the abort exit.
+        let mut exits: Vec<usize> = self.abort_exits.iter().copied().filter(|&b| seen.get(b) == Some(&true)).collect();
+        exits.sort_unstable();
+        exits.dedup();
+        c.counts[k("loop_return")] = exits.len() as u32;
+        c.counts[k("legacy_scrub")] = self.legacy_scrubbed;
         c
     }
 }

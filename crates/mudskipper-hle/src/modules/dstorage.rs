@@ -122,6 +122,9 @@ type Factory = *const Object;
 
 /// Opens `path` for reading; the file object owns the handle.
 extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out: Out) -> HRESULT {
+    // (For the recording: the title's time in our calls.)
+    let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::DStorage);
+    let _part = mudskipper_gpu::titlecalls::part_span(mudskipper_gpu::titlecalls::Part::DsOpen);
     const GENERIC_READ: u32 = 0x8000_0000;
     const FILE_SHARE_READ: u32 = 1;
     const OPEN_EXISTING: u32 = 3;
@@ -950,6 +953,55 @@ fn workers() -> usize {
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()))
 }
 
+/// `MUD_DSTORAGE_IDLE_FREE` (on by default since 2026-12-11; `0`: off; RAM
+/// plan B): a
+/// worker idle for [`IDLE_FREE_AFTER`] lets its scratch buffers go
+/// ([`scratch`]: the source and the inflated bytes, kept up to 16 MB each
+/// between requests), made anew at its next request. The 32 workers held
+/// 175 MB of them in the heap census of play-1796954038, most of them idle
+/// (0.08 to 0.6 busy on average). Said in the five-second line. In the
+/// walk play-1796959646 (with `MUD_SHADER_LET_GO=60`) idle workers let 418 MB
+/// go over the walk, and Rust's big blocks held 1,108-1,131 MB against
+/// 1,203-1,279 in the walk without both (play-1796959920).
+fn idle_free() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| idle_free_of(std::env::var("MUD_DSTORAGE_IDLE_FREE").ok().as_deref()))
+}
+
+/// [`idle_free`]'s switch as set: on unless `0`.
+fn idle_free_of(value: Option<&str>) -> bool {
+    value.is_none_or(|v| v.trim() != "0")
+}
+
+/// How long a worker stands idle before [`idle_free`] lets its scratch go.
+const IDLE_FREE_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Since the start: scratch buffers let go by idle workers, their bytes.
+static IDLE_FREED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+thread_local! {
+    /// This thread's scratch buffers [`scratch`] has kept ([`release_scratch`]).
+    static SCRATCH_KEYS: RefCell<Vec<&'static std::thread::LocalKey<RefCell<Vec<u8>>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Lets this thread's kept scratch buffers go ([`idle_free`]); their bytes.
+fn release_scratch() -> u64 {
+    SCRATCH_KEYS.with_borrow(|keys| {
+        keys.iter()
+            .map(|key| {
+                key.with(|cell| match cell.try_borrow_mut() {
+                    Ok(mut kept) if kept.capacity() > 0 => {
+                        let bytes = kept.capacity() as u64;
+                        *kept = Vec::new();
+                        bytes
+                    }
+                    _ => 0,
+                })
+            })
+            .sum()
+    })
+}
+
 /// Whether the workers run below normal priority (`MUD_DSTORAGE_PRIORITY=below`).
 /// The console inflates in hardware beside the CPU; here a worker per
 /// processor inflating zlib at world entry (4 GB in ten seconds, 14-20 ms a
@@ -1056,7 +1108,20 @@ fn work(scheduler: &'static Scheduler) {
     loop {
         let Some(job) = lanes.start() else {
             IDLE_WORKERS.fetch_add(1, Ordering::Relaxed);
-            lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
+            if idle_free() {
+                // (Idle for a while: its scratch goes, `MUD_DSTORAGE_IDLE_FREE`.)
+                let (again, waited) = scheduler.work.wait_timeout(lanes, IDLE_FREE_AFTER).unwrap_or_else(|e| e.into_inner());
+                lanes = again;
+                if waited.timed_out() {
+                    let bytes = release_scratch();
+                    if bytes > 0 {
+                        IDLE_FREED[0].fetch_add(1, Ordering::Relaxed);
+                        IDLE_FREED[1].fetch_add(bytes, Ordering::Relaxed);
+                    }
+                }
+            } else {
+                lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
+            }
             IDLE_WORKERS.fetch_sub(1, Ordering::Relaxed);
             continue;
         };
@@ -1173,6 +1238,7 @@ impl Lanes {
                 staging_starved_ms = std::mem::take(&mut self.starved_us) / 1000,
                 queued_with_idle_workers_ms = std::mem::take(&mut self.queued_idle_us) / 1000,
                 bcpack_mb = self.bcpack.0 / 1_000_000,
+                idle_scratch_freed_mb = IDLE_FREED[1].load(Ordering::Relaxed) >> 20,
                 bcpack_workers = format_args!("{:.2}", self.bcpack.1.as_secs_f64() / elapsed.as_secs_f64()),
                 waiting,
                 "dstorage: last {:.1} s",
@@ -1743,16 +1809,27 @@ impl Status {
 }
 
 extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
+    let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::DStorage);
+    let _part = mudskipper_gpu::titlecalls::part_span(mudskipper_gpu::titlecalls::Part::DsEnqueue);
     let _doing = crate::title_pump::doing(crate::title_pump::Doing::Enqueue);
     // SAFETY: the title passes its request (null tolerated).
     let Some(&request) = (unsafe { request.as_ref() }) else {
         return;
     };
     let note = Note::enqueued(&request);
+    // (The GPU side holds the textures in its destination back until it
+    // lands: `MUD_LAND_REFRESH`. Told as the title enqueues it, not when the
+    // queue is submitted: the title writes a texture's view before or as it
+    // asks for its bytes.)
+    if let Some((at, len)) = request.address_destination() {
+        mudskipper_gpu::title_memory_read_coming(at, len);
+    }
     queue(this, Command::Read(Read { request, note }));
 }
 
 extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
+    let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::DStorage);
+    let _part = mudskipper_gpu::titlecalls::part_span(mudskipper_gpu::titlecalls::Part::DsStatus);
     let _doing = crate::title_pump::doing(crate::title_pump::Doing::Enqueue);
     // SAFETY: the title passes an array we created (null tolerated).
     let Some(entries) = (unsafe { array.as_ref() }).map(|a| &a.state.entries) else {
@@ -1805,25 +1882,82 @@ fn half_submits() -> bool {
     *ON.get_or_init(|| std::env::var_os("MUD_DSTORAGE_HALF").is_some_and(|v| v == "1"))
 }
 
-/// Adds a command to the queue; blocks while the queue is full. A queue
-/// that is full of commands nobody submitted submits itself, since nothing
-/// else could make room.
+/// The queues' lock, taken on the title's thread: the wait counted for the
+/// recording (`mudskipper_gpu::titlecalls::Part::DsLock`).
+fn locked(scheduler: &'static Scheduler) -> MutexGuard<'static, Lanes> {
+    let asked = std::time::Instant::now();
+    let lanes = scheduler.lock();
+    mudskipper_gpu::titlecalls::part(mudskipper_gpu::titlecalls::Part::DsLock, asked.elapsed());
+    lanes
+}
+
+/// How many times its capacity a queue holds before the title's enqueue
+/// waits for room (`MUD_DSTORAGE_ROOMY=<n>`, 1 to 16; unset: 4, the default
+/// since 2026-12-10; `1`: as before; with `MUD_AB` naming it, 4 in its
+/// phase and 1 in the other).
+///
+/// Made the default on a same-launch A/B (release, ray tracing on, the
+/// scripted walk, `MUD_AB=10`, world seconds only, recording
+/// 2026-12-10-041116): off 42.2 fps median / 39.2 mean, the longest frame
+/// 35.5 ms in the median second; on 45.2 / 47.8, the longest 33 ms; the
+/// card's time the same (21.85 against 21.60 ms).
+///
+/// The title fills a queue with a batch of up to 4,095 requests (queues of
+/// 4,159) and enqueues the next while ours still read the last: at the
+/// capacity its thread stood until our readers made room, up to a second at
+/// once (release walk of 2026-12-10, "DirectStorage 955.7 ms (103)" in a
+/// hitch of 1,008 ms, the title's present that late). Its hardware empties
+/// a queue far faster than we do. Past the capacity a command is only
+/// noted; it runs in its order as before, and a status entry is written
+/// once all before it are done. Nothing tells the title how full a queue
+/// is, so nothing else it sees changes.
+fn roomy() -> usize {
+    #[cfg(windows)]
+    if let Some(on) = mudskipper_gpu::switched("MUD_DSTORAGE_ROOMY") {
+        return if on { 4 } else { 1 };
+    }
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| roomy_of(std::env::var("MUD_DSTORAGE_ROOMY").ok().as_deref()))
+}
+
+/// [`roomy`] of the switch's value.
+fn roomy_of(value: Option<&str>) -> usize {
+    value.and_then(|v| v.trim().parse::<usize>().ok()).map_or(4, |n| n.clamp(1, 16))
+}
+
+/// Adds a command to the queue; blocks while the queue is full (past
+/// [`roomy`] times its capacity). A queue that is full of commands nobody
+/// submitted submits itself, since nothing else could make room.
 fn queue(this: QueueRef, command: Command) {
     // SAFETY: a queue we created and the title still holds.
     let id = unsafe { &*this }.state.id;
     let Some(scheduler) = scheduler() else {
         return;
     };
-    let mut lanes = scheduler.lock();
+    let mut lanes = locked(scheduler);
+    // (For the recording: since when the title's thread waits for room.)
+    let mut waiting: Option<std::time::Instant> = None;
+    let counted = |waiting: Option<std::time::Instant>| {
+        if let Some(since) = waiting {
+            mudskipper_gpu::titlecalls::part(mudskipper_gpu::titlecalls::Part::DsRoom, since.elapsed());
+        }
+    };
     loop {
         let Some(lane) = lanes.lanes.get(&id).filter(|l| !l.closed) else {
+            counted(waiting);
             return; // closed: dropped (a status releases its array)
         };
         // One slot stays free, as the console's count of empty slots says.
-        if lane.entries() + 1 < lane.capacity.max(2) {
+        let room = lane.capacity.max(2);
+        // (A queue at its own capacity with only commands nobody submitted
+        // submits itself as before, whatever `MUD_DSTORAGE_ROOMY` allows: the
+        // room past it is for commands our readers are still at, and the
+        // title may wait for a status it never submitted.)
+        let stuck = !lane.unsubmitted.is_empty() && lane.reads.is_empty() && lane.running.is_empty();
+        if lane.entries() + 1 < room * roomy() && !(stuck && lane.entries() + 1 >= room) {
             break;
         }
-        if !lane.unsubmitted.is_empty() && lane.reads.is_empty() && lane.running.is_empty() {
+        if stuck {
             tracing::warn!(
                 queue = id,
                 commands = lane.unsubmitted.len(),
@@ -1833,11 +1967,13 @@ fn queue(this: QueueRef, command: Command) {
             wake(scheduler, added);
             continue;
         }
+        waiting.get_or_insert_with(std::time::Instant::now);
         lanes = scheduler
             .finished
             .wait(lanes)
             .unwrap_or_else(|e| e.into_inner());
     }
+    counted(waiting);
     // Its destination is indexed (`MUD_PAGER`; nothing with it off).
     if super::xmem::pager::live()
         && let Command::Read(r) = &command
@@ -1859,6 +1995,8 @@ fn queue(this: QueueRef, command: Command) {
 /// the pages are mapped just before, also those under addresses without a
 /// list (memory only the CPU sees).
 extern "system" fn submit(this: QueueRef) {
+    let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::DStorage);
+    let _part = mudskipper_gpu::titlecalls::part_span(mudskipper_gpu::titlecalls::Part::DsSubmit);
     let _doing = crate::title_pump::doing(crate::title_pump::Doing::Submit);
     let _called = mudskipper_gpu::timeline::span("the title's DirectStorage Submit");
     // SAFETY: as above.
@@ -1866,7 +2004,7 @@ extern "system" fn submit(this: QueueRef) {
     let Some(scheduler) = scheduler() else {
         return;
     };
-    let mut lanes = scheduler.lock();
+    let mut lanes = locked(scheduler);
     let pending = lanes.lanes.get(&id).map_or(0, |l| l.unsubmitted.len());
     tracing::debug!(commands = pending, "dstorage: submit");
     let added = lanes.submit(id, false);
@@ -1877,6 +2015,8 @@ extern "system" fn submit(this: QueueRef) {
 /// completes, and this returns once the reads already running have
 /// finished. The title calls this, not `Release`.
 extern "system" fn close(this: QueueRef) {
+    let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::DStorage);
+    let _part = mudskipper_gpu::titlecalls::part_span(mudskipper_gpu::titlecalls::Part::DsClose);
     // SAFETY: as above.
     close_lane(unsafe { &*this }.state.id);
 }
@@ -2184,6 +2324,14 @@ fn scratch<R>(buffer: &'static std::thread::LocalKey<RefCell<Vec<u8>>>, len: usi
     buffer.with(|cell| match cell.try_borrow_mut() {
         Ok(mut kept) if len <= SCRATCH_KEPT => {
             if kept.len() < len {
+                // (Kept: noted for `release_scratch`, once.)
+                if kept.capacity() == 0 && idle_free() {
+                    SCRATCH_KEYS.with_borrow_mut(|keys| {
+                        if !keys.iter().any(|k| std::ptr::eq(*k, buffer)) {
+                            keys.push(buffer);
+                        }
+                    });
+                }
                 kept.resize(len, 0);
             }
             f(&mut kept[..len])
@@ -2240,7 +2388,7 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
         }
         std::thread::sleep(std::time::Duration::from_millis(1 << tries));
         tries += 1;
-        crate::engine_memory::kernel_will_write(out.as_ptr() as usize + done, out.len() - done);
+        mudskipper_gpu::kernel_will_write(out.as_ptr() as usize + done, out.len() - done);
     };
     let ns = started.elapsed().as_nanos() as u64;
     READING.fetch_add(ns, Ordering::Relaxed);
@@ -2272,7 +2420,10 @@ fn into_destination(
         // pages' and mapped nowhere there (`MUD_SOFT_WRITE_PAGES`).
         if let Some(behind) = super::xmem::pages_behind(request.destination as usize, len) {
             match behind.write(&mut fill) {
-                Some(filled) if filled.is_err() || behind.still() => return filled,
+                Some(filled) if filled.is_err() || behind.still() => {
+                    mudskipper_gpu::title_memory_read_into(request.destination as usize, len);
+                    return filled;
+                }
                 Some(_) => {}
                 None => tracing::warn!(len, "dstorage: a destination's pages could not be written; written at its address"),
             }
@@ -2287,14 +2438,16 @@ fn into_destination(
         let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
         let filled = fill(out).map(drop);
         drop(writing);
+        // (For the GPU side's looks at stale textures, diagnostics builds.)
+        mudskipper_gpu::title_memory_read_into(request.destination as usize, len);
         #[cfg(feature = "diagnostics")]
-        crate::engine_memory::landed(request.destination as usize, len);
+        mudskipper_gpu::title_memory_landed(request.destination as usize, len);
         // Again now that the bytes are there: a texture looked at in between
         // was uploaded without them (`xmem::pages_written`).
         if super::xmem::stream_notice() {
-            crate::engine_memory::kernel_will_write(request.destination as usize, len);
+            mudskipper_gpu::kernel_will_write(request.destination as usize, len);
         } else {
-            crate::engine_memory::written(request.destination as usize, len, false);
+            mudskipper_gpu::title_memory_written(request.destination as usize, len, false);
         }
         return filled;
     }
@@ -2457,6 +2610,17 @@ mod tests {
 
     use super::*;
     use crate::modules::xgameruntime::method;
+
+    /// `MUD_DSTORAGE_ROOMY`: unset or not a number, 1 (as before); else 1 to 16.
+    #[test]
+    fn the_roomy_switch_reads_as_meant() {
+        assert_eq!(roomy_of(None), 4);
+        assert_eq!(roomy_of(Some("x")), 4);
+        assert_eq!(roomy_of(Some(" 4 ")), 4);
+        assert_eq!(roomy_of(Some("1")), 1);
+        assert_eq!(roomy_of(Some("0")), 1);
+        assert_eq!(roomy_of(Some("99")), 16);
+    }
 
     fn call<F: Copy>(object: *mut c_void, slot: usize) -> F {
         // SAFETY: every object here starts with the runtime header.
@@ -3437,6 +3601,22 @@ mod tests {
         assert_eq!(inflate(&bad_body, &mut out), Err(INVALID_DATA));
         assert_eq!(inflate(&packed, &mut out), Ok(plain.len()));
         assert_eq!(out, plain);
+    }
+
+    /// `MUD_DSTORAGE_IDLE_FREE`: an idle worker's kept scratch goes, and is
+    /// made again at its next request.
+    #[test]
+    fn an_idle_workers_scratch_is_let_go() {
+        thread_local! {
+            static IDLE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        }
+        assert!(idle_free_of(None) && idle_free_of(Some("1")) && !idle_free_of(Some("0")) && !idle_free_of(Some(" 0 ")));
+        SCRATCH_KEYS.with_borrow_mut(|keys| keys.push(&IDLE));
+        scratch(&IDLE, 1 << 20, |b| b[0] = 1);
+        assert!(release_scratch() >= 1 << 20);
+        assert_eq!(IDLE.with_borrow(Vec::capacity), 0, "let go");
+        assert_eq!(release_scratch(), 0, "nothing left");
+        assert_eq!(scratch(&IDLE, 4096, |b| b.len()), 4096, "made again");
     }
 
     /// The source buffer a thread keeps comes back for the next request,

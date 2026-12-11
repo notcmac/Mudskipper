@@ -22,7 +22,7 @@
 use super::*;
 use crate::shadow::Shadow;
 
-pub(super) fn own() -> bool {
+pub(crate) fn own() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("MUD_SEND_OWN").is_none_or(|v| v != "0"))
 }
@@ -237,31 +237,49 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
     }
     let memory = memory(host, at)?;
     let mut moves: Vec<(usize, usize, usize)> = Vec::new();
-    let mut work: Vec<(usize, &[(usize, usize)], usize)> = Vec::new();
+    // Of copies with no CPU side (`MUD_CARD_SIDES_BARE`): out of title
+    // memory, where a page may not be there (it reads as zeros).
+    let mut titled: Vec<(usize, usize, usize)> = Vec::new();
+    let mut work: Vec<(usize, bool, &[(usize, usize)], usize)> = Vec::new();
     for ((shadow, ranges), copy) in dirty.iter().zip(&copies) {
-        let from = shadow.card_data() as usize;
-        moves.extend(copy.runs.iter().map(|&(a, to, n)| (from + a, memory.data + to as usize, n)));
+        let (from, title) = shadow.send_from();
+        let runs = copy.runs.iter().map(|&(a, to, n)| (from + a, memory.data + to as usize, n));
+        if title {
+            titled.extend(runs);
+        } else {
+            moves.extend(runs);
+        }
         // (80,000 runs of some words a frame: in pieces of work.)
         let mut to = memory.data + copy.pairs.0 as usize;
         for ranges in ranges.chunks(RUNS_AT_A_TIME) {
             let words: usize = ranges.iter().filter(|r| short(r)).map(|r| (r.1 - r.0) / 4).sum();
             if words > 0 {
-                work.push((from, ranges, to));
+                work.push((from, title, ranges, to));
                 to += words * 8;
             }
         }
     }
     let one = |i: usize| {
-        let (from, ranges, to) = work[i];
+        let (from, title, ranges, to) = work[i];
         let mut to = to as *mut [u32; 2];
+        let mut read = [0u8; SHORT];
         for &(a, b) in ranges.iter().filter(|r| short(r)) {
+            // Title memory is read whole first: a page may not be there.
+            if title {
+                super::read_there((from + a) as *const u8, &mut read[..b - a]);
+            }
             for offset in (a..b).step_by(4) {
                 // SAFETY: inside the copy's mapping (its CPU side, which
                 // the thread that asked, and waits, alone writes in these
-                // ranges) and inside the memory, which has room for every
-                // pair, a piece of work's behind the last one's.
+                // ranges), or inside what was read of title memory; and
+                // inside the memory, which has room for every pair, a
+                // piece of work's behind the last one's.
                 unsafe {
-                    let word = ((from + offset) as *const u32).read_unaligned();
+                    let word = if title {
+                        read.as_ptr().add(offset - a).cast::<u32>().read_unaligned()
+                    } else {
+                        ((from + offset) as *const u32).read_unaligned()
+                    };
                     to.write([offset as u32, word]);
                     to = to.add(1);
                 }
@@ -269,10 +287,15 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
         }
     };
     crate::land::each_under(work.len(), &one);
-    STATS[0].fetch_add(moves.iter().map(|m| m.2 as u64).sum(), Ordering::Relaxed);
-    STATS[1].fetch_add(moves.len() as u64, Ordering::Relaxed);
+    STATS[0].fetch_add(moves.iter().chain(&titled).map(|m| m.2 as u64).sum(), Ordering::Relaxed);
+    STATS[1].fetch_add((moves.len() + titled.len()) as u64, Ordering::Relaxed);
     STATS[2].fetch_add(copies.iter().map(|c| u64::from(c.pairs.1)).sum(), Ordering::Relaxed);
     crate::shadow::copy_all(moves);
+    let from_title = |i: usize| {
+        let (from, to, n) = titled[i];
+        crate::host::copy_mapped(to as *mut u8, from as *const u8, n, false);
+    };
+    crate::land::each_under(titled.len(), &from_title);
     STATS[3].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
     Some(Own { memory, copies, used: at })
 }

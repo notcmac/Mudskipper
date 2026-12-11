@@ -46,6 +46,14 @@
 //! that switch the detours are placed without `MUD_FINALS` too, and the
 //! readback rings of this heap and of the coherent heaps are taken as well
 //! ([`registering`]); everything else here then needs `MUD_FINALS`.
+//!
+//! **Without final ranges** (`MUD_HOME_GPU=1`, `crate::home`): a buffer the
+//! take's rule holds for is not taken but claimed ([`registering`]): what
+//! shaders write in it stays on the card (never declared, compared or
+//! landed), while the title's writes go up as to any copy (the write watch,
+//! the guards). The detours are placed for it, and for the census of
+//! `MUD_HOME_CENSUS` ([`detours_wanted`]), which is told every creation and
+//! release.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -63,9 +71,10 @@ static ANY_WC_HEAP: AtomicBool = AtomicBool::new(false);
 
 /// The title reserved `[at, at + len)` for its write-combined heap
 /// (`mudskipper_hle`'s `XMemVirtualAlloc`, by its kind, flags and
-/// protection). Noted only with `MUD_FINALS` or `MUD_READBACK_EVENTS`.
+/// protection). Noted only with `MUD_FINALS`, `MUD_READBACK_EVENTS`,
+/// `MUD_HOME_GPU` or `MUD_HOME_CENSUS` ([`detours_wanted`]).
 pub fn title_memory_wc_heap(at: usize, len: usize) {
-    if !(crate::finals::on() || crate::readbacks::on()) || len == 0 {
+    if !detours_wanted() || len == 0 {
         return;
     }
     let mut heaps = WC_HEAPS.write().unwrap_or_else(|e| e.into_inner());
@@ -89,6 +98,12 @@ fn in_wc_heap(at: usize, len: usize) -> bool {
     }
     let end = at.saturating_add(len.max(1));
     WC_HEAPS.read().unwrap_or_else(|e| e.into_inner()).iter().any(|&(base, n)| base <= at && end <= base + n)
+}
+
+/// Whether the byte at `at` lies in the write-combined heap (for
+/// `crate::home`'s census).
+pub(crate) fn in_heap(at: usize) -> bool {
+    in_wc_heap(at, 0)
 }
 
 /// Whether any of `[at, at + len)` lies in the write-combined heap.
@@ -121,6 +136,34 @@ fn readbacks_on() -> bool {
     crate::readbacks::on()
 }
 
+/// `MUD_HOME_GPU` (`crate::home`): buffers the take's rule holds for are
+/// claimed, their shader writes left on the card, without final ranges.
+/// (In this crate's tests as a test asks on its thread.)
+fn home_claims() -> bool {
+    #[cfg(test)]
+    return tests::HOME.with(Cell::get);
+    #[cfg(not(test))]
+    crate::home::gpu_wanted()
+}
+
+/// `MUD_HOME_GPU_WIDE` (`crate::home`): unordered-access buffers outside the
+/// heap are claimed too. (In this crate's tests as a test asks on its
+/// thread.)
+fn home_wide_claims() -> bool {
+    #[cfg(test)]
+    return tests::WIDE.with(Cell::get);
+    #[cfg(not(test))]
+    crate::home::wide_wanted()
+}
+
+/// Whether the title's creations, locks and releases are wanted here: for
+/// final ranges (`MUD_FINALS`), readback objects (`MUD_READBACK_EVENTS`),
+/// the GPU's buffers without final ranges (`MUD_HOME_GPU`) or the census
+/// (`MUD_HOME_CENSUS`). `apps/mudskipper` places its detours by this.
+pub fn detours_wanted() -> bool {
+    crate::finals::on() || crate::readbacks::on() || crate::home::wanted()
+}
+
 // ----- Taken buffers -----
 
 /// A buffer the GPU has alone: its end, and how often its title bytes were
@@ -144,6 +187,25 @@ static TAKEN_SENDS: AtomicU64 = AtomicU64::new(0);
 /// call (`crate::finals::line`).
 pub(crate) fn taken_counts() -> (u64, u64, u64) {
     (TAKEN_NOW[0].load(Relaxed), TAKEN_NOW[1].load(Relaxed), TAKEN_SENDS.swap(0, Relaxed))
+}
+
+/// Taken buffers now and their bytes (`crate::home`'s line; the FINALS
+/// line's sends left as they are).
+pub(crate) fn taken_now() -> (u64, u64) {
+    (TAKEN_NOW[0].load(Relaxed), TAKEN_NOW[1].load(Relaxed))
+}
+
+/// Read locks the title took on taken buffers since the start (must be 0).
+pub(crate) fn read_locks_taken() -> u64 {
+    READ_LOCKS_TAKEN.load(Relaxed)
+}
+
+/// Creations of the title's told since the start (0: its hooks not placed).
+static CREATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// [`CREATIONS`].
+pub(crate) fn creations_seen() -> u64 {
+    CREATIONS.load(Relaxed)
 }
 
 fn taken_map() -> std::sync::RwLockReadGuard<'static, BTreeMap<usize, Arc<Taken>>> {
@@ -181,6 +243,7 @@ fn take(start: usize, len: usize, sends: u64) -> bool {
     ANY_TAKEN.store(true, Relaxed);
     TAKEN_NOW[0].fetch_add(1, Relaxed);
     TAKEN_NOW[1].fetch_add(len as u64, Relaxed);
+    crate::home::take_changed(true);
     true
 }
 
@@ -192,6 +255,7 @@ fn untake(start: usize) -> bool {
     };
     TAKEN_NOW[0].fetch_sub(1, Relaxed);
     TAKEN_NOW[1].fetch_sub((gone.end - start) as u64, Relaxed);
+    crate::home::take_changed(false);
     crate::shadow::let_go_taken(start as u64, gone.end as u64);
     // A readback object's name goes with its take.
     crate::readbacks::released(start);
@@ -260,6 +324,7 @@ fn take_bind(bind: u16) -> bool {
 pub fn creating(bind: u16, mem_flags: u16, allocates: bool, initial_data: bool) {
     let ring = RING_DEPTH.with(Cell::get) > 0;
     let taken_ring = ring && TAKEN_RING_DEPTH.with(Cell::get) > 0;
+    CREATIONS.fetch_add(1, Relaxed);
     CREATING.with(|c| {
         c.set(Some(Creating { bind, mem_flags, allocates, initial_data, ring, taken_ring, registered: None }))
     });
@@ -290,32 +355,66 @@ pub(crate) fn registering(start: usize, len: usize) {
             c.registered = Some((start, len, true));
             CREATING.with(|cell| cell.set(Some(c)));
             crate::readbacks::created(start, len, coherent);
+            crate::home::created(start, len, c.bind, c.mem_flags, c.ring, false, true);
             return;
         }
     }
-    let candidate = finals()
-        && c.allocates
+    // The take's rule (larp's reading of the title): memory the creation
+    // allocated from the write-combined heap, for the GPU to write, not a
+    // texture, not a readback ring, not a ring member but those of the rings
+    // whose members are taken. With final ranges (`MUD_FINALS`) such a
+    // buffer is taken, the GPU's alone; without them, with `MUD_HOME_GPU`,
+    // only what its shaders write stays on the card (`crate::home::claim`):
+    // the title's writes still go up as to any copy. The census counts by
+    // the rule either way.
+    let rule = c.allocates
         && take_bind(c.bind)
         && c.mem_flags & 3 <= 1
         && c.mem_flags & 0x1F80 != 0x980
         && len > 0
-        && in_wc_heap(start, len);
-    let taken = candidate
+        && in_wc_heap(start, len)
         && (!c.ring || c.taken_ring)
-        && (c.mem_flags >> 3) & 2 == 0
-        && take(start, len, u64::from(c.initial_data));
+        && (c.mem_flags >> 3) & 2 == 0;
+    let taken = rule && finals() && take(start, len, u64::from(c.initial_data));
+    // `MUD_HOME_GPU_WIDE`: an unordered-access buffer outside the heap (in
+    // memory the title gives the creation), but not in a coherent heap (the
+    // CPU reads what lies there) and not of a CPU-reading kind, with the
+    // rule's other exclusions.
+    let wide = !rule
+        && home_wide_claims()
+        && c.bind & 0x80 != 0
+        && c.mem_flags & 3 <= 1
+        && c.mem_flags & 0x1F80 != 0x980
+        && len > 0
+        && !in_wc_heap(start, len)
+        && !crate::reservations::in_coherent(start, len)
+        && (!c.ring || c.taken_ring)
+        && (c.mem_flags >> 3) & 2 == 0;
+    let homed = !taken
+        && home_claims()
+        && (rule || wide)
+        && crate::home::claim(start, len, c.bind, c.mem_flags, wide);
+    if !homed {
+        // (A claim over this memory whose release was not seen ends.)
+        crate::home::unclaim_meeting(start, len);
+    }
     c.registered = Some((start, len, taken));
     CREATING.with(|cell| cell.set(Some(c)));
+    crate::home::created(start, len, c.bind, c.mem_flags, c.ring, rule || wide, taken || homed);
 }
 
 /// `gbuf_create_resource` returned (`ok`: it succeeded) on this thread: a
 /// take inside a creation that failed is given back.
 pub fn create_ended(ok: bool) {
     let Some(c) = CREATING.with(Cell::take) else { return };
-    if let Some((start, _, true)) = c.registered
+    if let Some((start, _, taken)) = c.registered
         && !ok
     {
-        untake(start);
+        if taken {
+            untake(start);
+        }
+        crate::home::unclaim(start);
+        crate::home::released(start);
     }
     if finals() {
         crate::finals::line();
@@ -459,6 +558,13 @@ pub fn locked(lock: Lock) {
         crate::readbacks::locked(&rb, lock.mode == 1);
         return;
     }
+    // A read (or read-write) lock on a buffer `MUD_HOME_GPU` claimed: the
+    // title reads it (`crate::home::read_locked`, which may end the claim).
+    if matches!(lock.mode, 1 | 3)
+        && let Some(resource) = lock.resource
+    {
+        crate::home::read_locked(resource.memory);
+    }
     if !finals() {
         return;
     }
@@ -559,6 +665,9 @@ pub fn released(memory: usize, cpu_kind: u8) {
     if memory == 0 {
         return;
     }
+    crate::home::released(memory);
+    // Its shader writes no longer the card's alone (`MUD_HOME_GPU`).
+    crate::home::unclaim(memory);
     // A readback object (either heap): no longer the GPU's.
     if crate::readbacks::at(memory).is_some() {
         untake(memory);
@@ -582,6 +691,113 @@ mod tests {
         pub(super) static FINALS_OFF: Cell<bool> = const { Cell::new(false) };
         /// [`readbacks_on`] on this thread.
         pub(super) static READBACKS: Cell<bool> = const { Cell::new(false) };
+        /// [`home_claims`] on this thread.
+        pub(super) static HOME: Cell<bool> = const { Cell::new(false) };
+        /// [`home_wide_claims`] on this thread.
+        pub(super) static WIDE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Whether `[start, end)` is claimed (`crate::home`).
+    fn claimed_exact(start: usize, end: usize) -> bool {
+        crate::home::claimed_exact(start, end).is_some()
+    }
+
+    /// `MUD_HOME_GPU_WIDE`: an unordered-access buffer outside the heap is
+    /// claimed (by the wide rule) only with it, not in a coherent heap, not a
+    /// readback ring, not a copy destination there.
+    #[test]
+    fn the_wide_rule_claims_unordered_buffers_outside_the_heap() {
+        const OUT: usize = 0x7120_0000_0000;
+        const COHERENT: usize = 0x7130_0000_0000;
+        crate::reservations::title_reserved(COHERENT, 1 << 20, 0x22004);
+        FINALS_OFF.with(|f| f.set(true));
+        HOME.with(|h| h.set(true));
+        // Without the switch: not claimed (the creation gave the memory).
+        creating(0x80, 0x1c80, false, false);
+        registering(OUT, 0x45_5d80);
+        create_ended(true);
+        assert!(!claimed_exact(OUT, OUT + 0x45_5d80));
+        released(OUT, 0);
+        WIDE.with(|w| w.set(true));
+        creating(0x80, 0x1c80, false, false);
+        registering(OUT, 0x45_5d80);
+        create_ended(true);
+        assert_eq!(crate::home::claimed_exact(OUT, OUT + 0x45_5d80), Some(true), "by the wide rule");
+        // Not in a coherent heap, not a readback ring, not a copy destination.
+        creating(0x80, 0x1c80, false, false);
+        registering(COHERENT, 0x100);
+        create_ended(true);
+        creating(0x80, 0x1c80 | (2 << 3), false, false);
+        registering(OUT + 0x50_0000, 0x100);
+        create_ended(true);
+        creating(0x104, 0x1c80, false, false);
+        registering(OUT + 0x60_0000, 0x100);
+        create_ended(true);
+        assert!(!claimed_exact(COHERENT, COHERENT + 0x100));
+        assert!(!claimed_exact(OUT + 0x50_0000, OUT + 0x50_0100));
+        assert!(!claimed_exact(OUT + 0x60_0000, OUT + 0x60_0100));
+        released(OUT, 0);
+        assert!(!claimed_exact(OUT, OUT + 0x45_5d80));
+        WIDE.with(|w| w.set(false));
+        HOME.with(|h| h.set(false));
+        FINALS_OFF.with(|f| f.set(false));
+    }
+
+    /// `MUD_HOME_GPU` without `MUD_FINALS`: a buffer the GPU writes is not
+    /// taken (the title's writes still go up) but claimed, its shader writes
+    /// the card's; not a readback ring, a ring member, another bind, or a
+    /// creation that failed; a release, or another creation over it, ends it.
+    #[test]
+    fn without_finals_the_home_claims_gpu_written_buffers() {
+        heap();
+        let at = HEAP + 0x40_0000;
+        FINALS_OFF.with(|f| f.set(true));
+        HOME.with(|h| h.set(true));
+        creating(0x80, 4, true, true);
+        registering(at, 0x200);
+        create_ended(true);
+        assert!(taken_exact(at, at + 0x200).is_none(), "not taken: no gpu_only copy");
+        assert!(claimed_exact(at, at + 0x200));
+        // A copy-destination buffer too.
+        let dst = HEAP + 0x41_0000;
+        creating(0x104, 4, true, false);
+        registering(dst, 0x100);
+        create_ended(true);
+        assert!(claimed_exact(dst, dst + 0x100));
+        released(dst, 0);
+        assert!(!claimed_exact(dst, dst + 0x100));
+        let other = HEAP + 0x42_0000;
+        creating(0x80, 4 | (2 << 3), true, false);
+        registering(other, 0x100);
+        create_ended(true);
+        ring_filling(true);
+        creating(0x80, 4, true, false);
+        registering(other + 0x1000, 0x100);
+        create_ended(true);
+        ring_filling(false);
+        creating(0x8, 4, true, true);
+        registering(other + 0x2000, 0x100);
+        create_ended(true);
+        creating(0x80, 4, true, false);
+        registering(other + 0x3000, 0x100);
+        create_ended(false);
+        for start in [other, other + 0x1000, other + 0x2000, other + 0x3000] {
+            assert!(!claimed_exact(start, start + 0x100), "{start:#x}");
+        }
+        // Off: a buffer created now is not claimed; the one claimed stays.
+        HOME.with(|h| h.set(false));
+        creating(0x80, 4, true, false);
+        registering(other + 0x4000, 0x100);
+        create_ended(true);
+        assert!(!claimed_exact(other + 0x4000, other + 0x4100));
+        assert!(claimed_exact(at, at + 0x200));
+        // Another creation over its memory (its release not seen) ends it.
+        creating(0x8, 4, true, false);
+        registering(at + 0x100, 0x100);
+        create_ended(true);
+        assert!(!claimed_exact(at, at + 0x200));
+        released(at + 0x100, 0);
+        FINALS_OFF.with(|f| f.set(false));
     }
 
     const HEAP: usize = 0x7100_0000_0000;

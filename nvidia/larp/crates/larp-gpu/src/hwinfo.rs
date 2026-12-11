@@ -271,7 +271,8 @@ pub fn on_unless_amd(var: &str) -> bool {
 }
 
 /// [`on_unless_amd`]'s reading of a value, with `amd` asked only when the value leaves the default.
-fn switch_on_unless_amd(value: Option<&str>, amd: impl FnOnce() -> bool) -> bool {
+/// (`pub(crate)` since 2026-12-11, round 5: `list::thin`'s `LARP_DEFER_LISTS` reads its value by it too.)
+pub(crate) fn switch_on_unless_amd(value: Option<&str>, amd: impl FnOnce() -> bool) -> bool {
     match value.map(str::trim).filter(|v| !v.is_empty()) {
         Some(v) => !(v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no")),
         None => !amd(),

@@ -141,9 +141,10 @@ fn build() -> [u8; 32] {
         }
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&mudskipper_shader::emit::shader_opt().to_le_bytes());
-        // Renderer port 5 (`MUD_PORT_CBV=1`): constant buffers read as raw
-        // bytes. Only when on, so the translations cached without it keep
-        // their key.
+        // Renderer port 5 (`MUD_PORT_CBV`, on by default since 2026-12-10;
+        // `=0` off): constant buffers read as raw bytes. In the key while on,
+        // whether by default or set, so a run with `MUD_PORT_CBV=0` is never
+        // served the port's translations, nor one with the port the others.
         if mudskipper_shader::emit::constants_raw() {
             bytes.extend_from_slice(b"MUD_PORT_CBV=1");
         }
@@ -304,6 +305,14 @@ pub(crate) fn lifted_shader(container: &[u8], hash: u64, log: impl Fn(&str) + Se
             shader
         })
     };
+    // (`MUD_INDEX_PROBE`: probed as the plain translations are.)
+    if mudskipper_shader::emit::index_probe_wanted(container) {
+        let translate = |c: &[u8]| mudskipper_shader::emit::with_index_probe(c, || translate(c));
+        return match CACHE.get() {
+            Some(cache) => cached(cache, &probed(lifted_translation()), container, translate, true),
+            None => translate(container),
+        };
+    }
     match CACHE.get() {
         Some(cache) => cached(cache, &lifted_translation(), container, translate, true),
         None => translate(container),
@@ -324,6 +333,16 @@ pub fn translation_hex() -> String {
 pub fn precompile(container: &[u8]) -> Result<bool, String> {
     let _ = crate::host::host();
     let misses = MISSES.load(Ordering::Relaxed);
+    if mudskipper_shader::emit::index_probe_wanted(container) {
+        let translate = |c: &[u8]| {
+            mudskipper_shader::emit::with_index_probe(c, || mudskipper_shader::emit::translate(c)).map_err(|e| e.to_string())
+        };
+        match CACHE.get() {
+            Some(cache) => cached(cache, &probed(build()), container, translate, true)?,
+            None => translate(container)?,
+        };
+        return Ok(MISSES.load(Ordering::Relaxed) == misses);
+    }
     let translate = |c: &[u8]| mudskipper_shader::emit::translate(c).map_err(|e| e.to_string());
     match CACHE.get() {
         Some(cache) => cached(cache, &build(), container, translate, true)?,
@@ -348,10 +367,58 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
             return mudskipper_shader::emit::with_zero_mip_loads(|| translate(container));
         }
     }
+    // `MUD_INDEX_PROBE` (diagnostics): the programs it picks are translated
+    // with its store and kept under a key of their own; the rest are served
+    // as ever, so only those are translated again.
+    if mudskipper_shader::emit::index_probe_wanted(container) {
+        let translate = |c: &[u8]| {
+            mudskipper_shader::emit::with_index_probe(c, || mudskipper_shader::emit::translate(c)).map_err(|e| e.to_string())
+        };
+        return match CACHE.get() {
+            Some(cache) => cached(cache, &probed(build()), container, translate, refresh_in_runs()),
+            None => translate(container),
+        };
+    }
     match CACHE.get() {
         Some(cache) => cached(cache, &build(), container, translate, refresh_in_runs()),
         None => translate(container),
     }
+}
+
+/// The key of translations with `MUD_INDEX_PROBE`'s store: `build` (of
+/// plain or lifted translations) and the watched indices and dimensions.
+fn probed(build: [u8; 32]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(&build);
+    // (The probe's form: 3, its store at the program's end into u240,
+    // 2026-12-11; the first form's stores went with every view, and form 2's
+    // u252 met host ray tracing's counters.)
+    hash.update(b"MUD_INDEX_PROBE form 3\0");
+    hash.update(b"MUD_INDEX_PROBE=");
+    hash.update(format!("{:?} {:?}", mudskipper_shader::emit::index_probe_slots(), mudskipper_shader::emit::index_probe_dims()).as_bytes());
+    *hash.finalize().as_bytes()
+}
+
+thread_local! {
+    /// The entry the last lookup on this thread served its translation from
+    /// ([`host_shader_at`]).
+    static ENTRY: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// [`host_shader`], with the cache's entry it was served from, when there
+/// is one: the host code can be read back from it later
+/// ([`host_code_from`]; `crate::pipeline`'s `MUD_SHADER_LET_GO`).
+pub(crate) fn host_shader_at(container: &[u8]) -> Result<(HostShader, Option<std::path::PathBuf>), String> {
+    ENTRY.with(|e| e.borrow_mut().take());
+    let shader = host_shader(container)?;
+    Ok((shader, ENTRY.with(|e| e.borrow_mut().take())))
+}
+
+/// The host code (`HostShader::dxil`) of the cache's entry at `path`, read
+/// back; `None` if it is gone or does not read.
+pub(crate) fn host_code_from(path: &std::path::Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    decode(&bytes).map(|(shader, _)| shader.dxil)
 }
 
 /// The cache entry's converter: the build and the container in, the
@@ -440,6 +507,7 @@ fn cached_by(
             };
             counter.fetch_add(1, Ordering::Relaxed);
             tracing::debug!(path = %path.display(), "shader {what}");
+            ENTRY.with(|e| *e.borrow_mut() = Some(path.clone()));
             return Ok(shader);
         }
         tracing::debug!(path = %path.display(), "unreadable shader cache entry; translating again");
@@ -661,6 +729,33 @@ mod tests {
                 shift: 5,
             }],
         }
+    }
+
+    /// `MUD_SHADER_LET_GO`: a translation's host code held apart, let go
+    /// once unused, and read back from its cache entry, the same bytes; its
+    /// entry gone, none.
+    #[test]
+    fn host_code_let_go_comes_back_from_its_cache_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("entry");
+        std::fs::write(&path, encode(&shader(), SOURCE)).unwrap();
+        let mut t = crate::pipeline::translated_from(Vec::new(), shader());
+        t.hold_code_with(true, Some(path.clone()));
+        assert!(t.host.dxil.is_empty(), "moved out");
+        assert_eq!(&*t.dxil(), b"DXBC and the rest");
+        // Asked for just now: kept; unused for a minute: let go.
+        let now = crate::host::now_ms();
+        assert_eq!(t.let_code_go(now, 60), 0);
+        assert_eq!(t.let_code_go(now + 61_000, 60), b"DXBC and the rest".len() as u64);
+        assert_eq!(&*t.dxil(), b"DXBC and the rest", "read back");
+        assert_eq!(t.let_code_go(crate::host::now_ms() + 61_000, 60), b"DXBC and the rest".len() as u64);
+        std::fs::remove_file(&path).unwrap();
+        assert!(t.dxil().is_empty(), "its entry gone");
+        // Off: nothing moved.
+        let mut kept = crate::pipeline::translated_from(Vec::new(), shader());
+        kept.hold_code_with(false, Some(path));
+        assert_eq!(&*kept.dxil(), b"DXBC and the rest");
+        assert!(!kept.host.dxil.is_empty());
     }
 
     #[test]

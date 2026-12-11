@@ -7,7 +7,7 @@
 ## 1. Prerequisites & Folder Layout
 
 To run the game, you need **two things**:
-1. **Your unpacked game folder** containing the game's executable, its package files, and `the graphics texture database` (`34,411,776` bytes).
+1. **Your unpacked game folder** containing the game's executable, its package files, and the graphics texture database (`34,411,776` bytes).
 2. **The full Larp runtime folder** (which includes `configure.cmd`, `series-s.cmd`, `series-x.cmd`, `options.ini`, `bin\dlss\`, `bin\fsr\`, and `bin\shader-replace\`).
 
 > [!WARNING]

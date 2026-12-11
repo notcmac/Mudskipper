@@ -120,6 +120,17 @@ pub(super) struct Front {
     submitted: bool,
     /// Calls are translated here, at the call ([`in_order`]).
     here: bool,
+    /// The title thread that began the recording and how many recordings it
+    /// had begun before ([`began_mark`]; 0: none yet), for
+    /// [`submitted_together`].
+    began: u64,
+    /// `MUD_THIN_SPLIT` stage 1 ([`super::split`]): the segments of this
+    /// recording before `recording`, in order; the light pass over its calls;
+    /// the type and title list of its recordings.
+    earlier: Vec<Arc<Recording>>,
+    light: Option<Box<super::split::Light>>,
+    kind: u32,
+    title: usize,
 }
 
 impl Drop for Front {
@@ -132,11 +143,13 @@ impl Front {
     /// Lets go of the recording there is: one never submitted is not run any
     /// further.
     fn leave(&mut self) {
-        if let Some(recording) = self.recording.take()
-            && !self.submitted
-        {
-            recording.abandoned.store(true, Release);
+        let earlier = std::mem::take(&mut self.earlier);
+        for recording in earlier.into_iter().chain(self.recording.take()) {
+            if !self.submitted {
+                recording.abandoned.store(true, Release);
+            }
         }
+        self.light = None;
         self.words.clear();
     }
 
@@ -144,17 +157,20 @@ impl Front {
     pub(super) fn begin(&mut self, kind: u32, pipeline: This, title: usize) {
         self.leave();
         let recording = Arc::new(Recording::with_title(kind, title));
-        {
-            let mut live = held(&LIVE);
-            if live.len() >= 256 && live.len().is_power_of_two() {
-                live.retain(|r| r.strong_count() > 0);
-            }
-            live.push(Arc::downgrade(&recording));
-        }
+        live(&recording);
         self.recording = Some(recording);
+        // (`MUD_THIN_SPLIT`: every recording, as long as any may be split.
+        // Run 1 of 2026-12-10 split none when only lists long the time before
+        // were looked at: the title takes its list objects from a pool, so the
+        // heaviest pass seldom lands on the one that was heavy last.)
+        (self.kind, self.title) = (kind, title);
+        if super::split::splitting() {
+            self.light = Some(Box::default());
+        }
         self.closed = false;
         self.submitted = false;
         self.here = false;
+        self.began = began_mark();
         self.bound(bakes(pipeline));
         self.put(RESET, &[pipeline as u64]);
     }
@@ -172,6 +188,12 @@ impl Front {
         }
         let Some(recording) = self.recording.clone() else { return };
         self.hand_over();
+        // (`MUD_THIN_SPLIT`: no more segments after a bake's bind; those
+        // before it are what was written of this list before.)
+        self.light = None;
+        for earlier in &self.earlier {
+            earlier.caught_up();
+        }
         let began = std::time::Instant::now();
         if in_order() >= 2 {
             let live: Vec<Arc<Recording>> = held(&LIVE).iter().filter_map(std::sync::Weak::upgrade).collect();
@@ -209,8 +231,15 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
+        if self.light.is_some() {
+            self.split_before(op);
+        }
+        let at = self.words.len();
         self.words.push(op | (args.len() as u64) << 16);
         self.words.extend_from_slice(args);
+        if self.light.is_some() {
+            self.light_after(at);
+        }
         if self.here {
             self.run_here();
         } else if self.words.len() >= CHUNK {
@@ -222,6 +251,9 @@ impl Front {
     fn put_with(&mut self, op: u64, args: &[u64], blobs: &[&[u8]]) {
         if self.closed || self.recording.is_none() {
             return;
+        }
+        if self.light.is_some() {
+            self.split_before(op);
         }
         let at = self.words.len();
         self.words.push(0);
@@ -236,11 +268,85 @@ impl Front {
         }
         let len = (self.words.len() - at - 1) as u64;
         self.words[at] = op | len << 16;
+        if self.light.is_some() {
+            self.light_after(at);
+        }
         if self.here {
             self.run_here();
         } else if self.words.len() >= CHUNK {
             self.hand_over();
         }
+    }
+
+    /// `MUD_THIN_SPLIT` stage 1: before call `op` is written down, whether
+    /// the list is split here ([`super::split::Light::split_here`]), and then
+    /// it is ([`Self::split`]). Not while calls are translated at the call.
+    fn split_before(&mut self, op: u64) {
+        let Some(light) = self.light.as_deref_mut() else { return };
+        if light.split_here(split_kind(op)) && !self.here {
+            self.split();
+        }
+    }
+
+    /// The call written down at `at` of the words, on the light pass.
+    fn light_after(&mut self, at: usize) {
+        let Some(light) = self.light.as_deref_mut() else { return };
+        let op = self.words[at] & 0xffff;
+        if !is_state_op(op) {
+            return;
+        }
+        // (Its cost on the title's thread: one call in 64 timed by the time
+        // stamp counter, the counter's own cost taken off, kept with the light
+        // pass until it goes. Timed by `Instant`, two system clock reads of
+        // some 30-40 ns each, it read 2.3 ms a frame, most of it the timing.)
+        light.calls += 1;
+        let started = (light.calls % 64 == 0).then(tsc);
+        let w = &self.words[at + 1..];
+        light_one(op, light, w);
+        if op == TARGETS {
+            // (Their records, by value: the words move on. Kept in one buffer.)
+            let targets = light.targets.get_or_insert_with(Vec::new);
+            targets.clear();
+            targets.extend_from_slice(w);
+        }
+        if let Some(started) = started {
+            let cycles = tsc().saturating_sub(started).saturating_sub(tsc_pair());
+            if let Some(rate) = cycles_per_us() {
+                light.ns += (64.0 * cycles as f64 * 1000.0 / rate) as u64;
+            }
+        }
+    }
+
+    /// `MUD_THIN_SPLIT` stage 1: the list is split here. The segment written
+    /// so far ends ([`CLOSE`]) and goes to our threads; a new one begins with
+    /// what the title has set ([`SEGMENT`], then its render targets by their
+    /// records), and the calls go on in it. Each segment is a recording of
+    /// its own, translated by whichever thread takes it, on a list of ours of
+    /// its own; the title's submission takes them in order ([`submitted`]),
+    /// as it would lists submitted one after another.
+    fn split(&mut self) {
+        let Some(light) = self.light.as_deref() else { return };
+        let (title, targets) = (light.title.clone(), light.targets.clone());
+        self.put_raw(CLOSE, &[]);
+        self.hand_over();
+        let next = Arc::new(Recording::with_title(self.kind, self.title));
+        live(&next);
+        if let Some(previous) = self.recording.replace(next) {
+            self.earlier.push(previous);
+        }
+        let boxed: *mut crate::draw::title::TitleState = Box::into_raw(Box::new(title));
+        self.put_raw(SEGMENT, &[boxed as u64]);
+        if let Some(targets) = targets {
+            self.put_raw(TARGETS, &targets);
+        }
+        super::split::segment_begun();
+    }
+
+    /// Words of a call of ours, written down as they are (no split point,
+    /// no light pass, not handed over).
+    fn put_raw(&mut self, op: u64, args: &[u64]) {
+        self.words.push(op | (args.len() as u64) << 16);
+        self.words.extend_from_slice(args);
     }
 
     fn hand_over(&mut self) {
@@ -257,6 +363,9 @@ impl Front {
             inner.handed += 1;
             !std::mem::replace(&mut inner.scheduled, true)
         };
+        // (A test that looks at the words keeps them from the threads.)
+        #[cfg(test)]
+        let schedule = schedule && !tests::KEEP_HERE.get();
         if schedule {
             recording.queued_at.store(micros_now(), Relaxed);
             held(&READY).push_back(recording.clone());
@@ -544,6 +653,22 @@ const IDLE: std::time::Duration = std::time::Duration::from_millis(250);
 static BACKS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// The recordings begun, for [`Front::bound`] (some are gone).
 static LIVE: Mutex<Vec<std::sync::Weak<Recording>>> = Mutex::new(Vec::new());
+
+/// A recording begun (or a segment of one, `MUD_THIN_SPLIT`) goes among
+/// [`LIVE`].
+fn live(recording: &Arc<Recording>) {
+    // (A test's recordings that keep their words are never translated: a bake
+    // elsewhere would wait for them for good.)
+    #[cfg(test)]
+    if tests::KEEP_HERE.get() {
+        return;
+    }
+    let mut live = held(&LIVE);
+    if live.len() >= 256 && live.len().is_power_of_two() {
+        live.retain(|r| r.strong_count() > 0);
+    }
+    live.push(Arc::downgrade(recording));
+}
 /// Since the last line of the log: streams handed over; calls translated and
 /// the microseconds that took (all threads), recordings translated, and
 /// recordings let go of in the middle.
@@ -597,6 +722,8 @@ pub(crate) struct Recording {
     /// microseconds its threads waited for locks meanwhile ([`WAITED`]).
     work: AtomicU64,
     waited: AtomicU64,
+    /// Of that: the processor cycles its threads ran for it ([`thread_cycles`]).
+    cycles: AtomicU64,
     /// Claimed once by an R2 `SubmissionPrep` (prevents background inspection
     /// if the same recording is ever submitted twice without reset).
     prep_claimed: AtomicBool,
@@ -608,7 +735,7 @@ pub(crate) struct Recording {
 /// took over [`LONG_LIST_US`]. A recording is translated by one thread at a
 /// time, in order: such a list is what the submitting thread waits for
 /// while the other threads have nothing to do.
-static LONGEST: Mutex<Longest> = Mutex::new(Longest { busy: 0, calls: 0, span: 0, work: 0, waited: 0, kind: 0 });
+static LONGEST: Mutex<Longest> = Mutex::new(Longest { busy: 0, calls: 0, span: 0, work: 0, waited: 0, cycles: 0, kind: 0 });
 
 /// What [`LONGEST`] keeps of a recording: microseconds translating, calls,
 /// microseconds from its first words to its end, draws and dispatches,
@@ -621,10 +748,85 @@ struct Longest {
     span: u64,
     work: u64,
     waited: u64,
+    cycles: u64,
     kind: u32,
 }
 static LONG_LISTS: AtomicU64 = AtomicU64::new(0);
 const LONG_LIST_US: u64 = 8_000;
+
+/// Since the last line, of all translating: the processor cycles the
+/// threads ran for it ([`thread_cycles`]), and the microseconds of the
+/// stretches begun or ended on a slow core (`crate::cores::on_slow_core`).
+/// Against the time translating, what of it a thread was not running (it
+/// waited, or the system put it aside) and what ran on the slow cores
+/// (2026-12-10: 2.5 times the time a call with host ray tracing, at fewer
+/// processors busy).
+static ON_CPU: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn QueryThreadCycleTime(thread: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
+}
+
+/// The processor cycles the calling thread ran for so far.
+fn thread_cycles() -> u64 {
+    let mut cycles = 0;
+    // SAFETY: the calling thread's own handle; a number to write.
+    unsafe { QueryThreadCycleTime(windows_sys::Win32::System::Threading::GetCurrentThread(), &mut cycles) };
+    cycles
+}
+
+/// The processor clock's cycles a microsecond, as counted since the first
+/// call (`None` before a millisecond has gone by): what [`thread_cycles`]
+/// counts in.
+/// The time stamp counter.
+fn tsc() -> u64 {
+    // SAFETY: reads the processor's time stamp counter.
+    unsafe { std::arch::x86_64::_rdtsc() }
+}
+
+/// What reading [`tsc`] twice costs, in its cycles: the least of a few
+/// tries, read once.
+fn tsc_pair() -> u64 {
+    static PAIR: OnceLock<u64> = OnceLock::new();
+    *PAIR.get_or_init(|| {
+        (0..256)
+            .map(|_| {
+                let a = tsc();
+                tsc().saturating_sub(a)
+            })
+            .min()
+            .unwrap_or(0)
+    })
+}
+
+fn cycles_per_us() -> Option<f64> {
+    static FIRST: OnceLock<(std::time::Instant, u64)> = OnceLock::new();
+    // SAFETY: reads the processor's time stamp counter.
+    let now = || unsafe { std::arch::x86_64::_rdtsc() };
+    let (at, first) = *FIRST.get_or_init(|| (std::time::Instant::now(), now()));
+    let us = at.elapsed().as_secs_f64() * 1e6;
+    (us >= 1000.0).then(|| now().saturating_sub(first) as f64 / us)
+}
+
+/// The line's words for [`ON_CPU`] over `us_translating` microseconds and
+/// for the longest list (`longest_cycles` of `longest_us`), at `rate`
+/// cycles a microsecond; empty without a rate or time.
+fn on_cpu_words(cycles: u64, slow_us: u64, us_translating: f64, longest_cycles: u64, longest_us: u64, rate: Option<f64>) -> String {
+    let Some(rate) = rate.filter(|&r| r > 0.0) else { return String::new() };
+    if us_translating <= 0.0 {
+        return String::new();
+    }
+    let share = |us: f64, of: f64| if of > 0.0 { 100.0 * us / of } else { 0.0 };
+    format!(
+        "; of the time translating, running {:.0}% (the rest waiting, or put aside by the system), stretches on the slow cores {:.0}%; \
+         the longest list running {:.1} ms of its {:.1}",
+        share(cycles as f64 / rate, us_translating),
+        share(slow_us as f64, us_translating),
+        longest_cycles as f64 / rate / 1000.0,
+        longest_us as f64 / 1000.0,
+    )
+}
 /// Since the last line: submitted recordings that waited for a thread
 /// (among [`READY`] or [`URGENT`] after their submission), the microseconds
 /// they waited in all, the most of one. Waits here are what more threads
@@ -652,6 +854,10 @@ struct Inner {
     translated: u64,
     /// Threads waiting in [`Recording::caught_up`].
     waiters: u32,
+    /// With `MUD_THIN_SPLIT`: its light pass ([`super::split`]; the tests
+    /// translate without it).
+    #[cfg_attr(test, allow(dead_code))]
+    light: Option<Box<super::split::Light>>,
 }
 
 impl Recording {
@@ -675,6 +881,7 @@ impl Recording {
             began: AtomicU64::new(0),
             work: AtomicU64::new(0),
             waited: AtomicU64::new(0),
+            cycles: AtomicU64::new(0),
             prep_claimed: AtomicBool::new(false),
         }
     }
@@ -730,6 +937,7 @@ impl Recording {
                 span,
                 work: self.work.load(Relaxed),
                 waited: self.waited.load(Relaxed),
+                cycles: self.cycles.load(Relaxed),
                 kind: self.kind,
             };
         }
@@ -769,6 +977,9 @@ impl Recording {
                 }
                 (chunk, inner.back as This)
             };
+            // (`MUD_CORE_PLAN=2`: a step above its priority while the
+            // submitting thread waits for this list.)
+            crate::cores::translating(self.submitted_at.load(Relaxed) != 0);
             self.translate_on(back, chunk, true);
         }
     }
@@ -805,18 +1016,32 @@ impl Recording {
             self.began.store(micros_now(), Relaxed);
         }
         let waited = WAITED.get();
+        let (cycles, slow) = (thread_cycles(), crate::cores::on_slow_core());
+        // (`MUD_THIN_SPLIT`: the recording's light pass goes along, [`super::split`].)
         #[cfg(not(test))]
-        let (calls, closed, work) = translate(back, &chunk, || self.abandoned.load(Acquire));
+        let mut light = super::split::verify_on().then(|| held(&self.inner).light.take().unwrap_or_default());
+        #[cfg(not(test))]
+        let (calls, closed, work) = translate(back, &chunk, || self.abandoned.load(Acquire), light.as_deref_mut());
         #[cfg(test)]
         let (calls, closed, work) = tests::translate(back, &chunk);
         self.work.fetch_add(work, Relaxed);
         self.waited.fetch_add(WAITED.get().saturating_sub(waited), Relaxed);
         let us = began.elapsed().as_micros() as u64;
+        let cycles = thread_cycles().saturating_sub(cycles);
+        self.cycles.fetch_add(cycles, Relaxed);
+        ON_CPU[0].fetch_add(cycles, Relaxed);
+        if slow || crate::cores::on_slow_core() {
+            ON_CPU[1].fetch_add(us, Relaxed);
+        }
         STATS[0].fetch_add(calls, Relaxed);
         STATS[1].fetch_add(us, Relaxed);
         self.busy.fetch_add(us, Relaxed);
         self.calls.fetch_add(calls, Relaxed);
         let mut inner = held(&self.inner);
+        #[cfg(not(test))]
+        if let Some(light) = light {
+            inner.light = Some(light);
+        }
         inner.kept.push(chunk);
         if handed {
             inner.translated += 1;
@@ -917,6 +1142,8 @@ fn start() {
     for i in 0..threads {
         let worker = move || {
             crate::cores::translates();
+            // (The clock the line counts cycles by, from now on.)
+            let _ = cycles_per_us();
             crate::queue::no_drain_here();
             TRANSLATOR.set(true);
             LANE.set(i + 1);
@@ -969,15 +1196,16 @@ pub(crate) fn submitted(lists: &[This]) -> Arc<[Arc<Recording>]> {
             let front = unsafe { &mut (*l.cast_mut().cast::<List>()).thin };
             front.close();
             front.submitted = true;
-            let recording = front.recording.clone();
-            if let Some(r) = &recording
-                && !r.done()
-            {
+            // (`MUD_THIN_SPLIT`: its segments, in order, as lists one after
+            // another.)
+            let recordings: Vec<Arc<Recording>> = front.earlier.iter().cloned().chain(front.recording.clone()).collect();
+            for r in recordings.iter().filter(|r| !r.done()) {
                 r.submitted_at.store(micros_now(), Relaxed);
                 hurry(r);
             }
-            recording
+            (!recordings.is_empty()).then_some(recordings)
         })
+        .flatten()
         .collect()
 }
 
@@ -990,14 +1218,35 @@ pub(crate) fn line(frames: f64) {
     let late = [LATE[0].swap(0, Relaxed), LATE[1].swap(0, Relaxed), LATE[2].swap(0, Relaxed)];
     let queued = [QUEUED[0].swap(0, Relaxed), QUEUED[1].swap(0, Relaxed), QUEUED[2].swap(0, Relaxed)];
     let longest = std::mem::take(&mut *held(&LONGEST));
+    let on_cpu = on_cpu_words(
+        (ON_CPU[0].swap(0, Relaxed) as f64 / frames) as u64,
+        (ON_CPU[1].swap(0, Relaxed) as f64 / frames) as u64,
+        s[1],
+        longest.cycles,
+        longest.busy,
+        cycles_per_us(),
+    );
     let (costs, side_ms) = costs_line(frames);
     let memo = crate::draw::memo_line(frames);
     let clamps = crate::draw::batch_passes_line(frames);
     *held(&SHOWN) = Some(detail(&longest, queued[1], side_ms, frames));
+    pairs_line(frames);
+    // (`MUD_THIN_PROFILE=1`: the overlay's tables in the log as well, so a
+    // run without the overlay open says where the threads' time went.)
+    if profiling()
+        && let Some(text) = held(&SHOWN).as_ref().and_then(profile_text)
+    {
+        tracing::info!("{text}");
+    }
+    if profiling()
+        && let Some(text) = slow_calls_text()
+    {
+        tracing::info!("{text}");
+    }
     tracing::info!(
         "list calls translated by threads of ours per frame (MUD_THIN): {:.0} in {:.1} ms (all threads), {:.1} lists, {:.1} pieces; left in the middle {:.2}; \
          submitted before translated: {:.1} lists, {:.1} ms late in all, the latest {:.1} ms, moved ahead (MUD_THIN_URGENT) {:.1}; \
-         of them waiting for a thread {:.1} ms in all, the longest {:.1} ms; the longest list since the last line {:.1} ms translating ({} calls, {} of them draws and dispatches, {:.1} ms waiting for locks, a {} list; {:.1} ms from its first words translated to its end), \
+         of them waiting for a thread {:.1} ms in all, the longest {:.1} ms; the longest list since the last line {:.1} ms translating ({} calls, {} of them draws and dispatches, {:.1} ms waiting for locks, a {} list; {:.1} ms from its first words translated to its end){on_cpu}, \
          {:.2} lists over {} ms a frame; per-draw work found done (MUD_DRAW_MEMO): {}; \
          on these threads (all of them, per frame): {}; {}; read backs given a buffer let go of before {} of {} since the start (MUD_READ_BACK_POOL), \
          copies of textures back asked for during a change of mapping, not waited for, {} (MUD_TEXBACK_NOWAIT); \
@@ -1054,11 +1303,140 @@ pub(crate) fn line(frames: f64) {
     );
 }
 
+/// The log's words for what `MUD_THIN_PROFILE=1` timed ([`Detail::calls`],
+/// [`Detail::stages`]), per frame: every kind of call, the most time first,
+/// with its count, ms and microseconds a call; then the stages in order.
+/// `None` when nothing was timed.
+fn profile_text(d: &Detail) -> Option<String> {
+    if d.calls.is_empty() && d.stages.is_empty() {
+        return None;
+    }
+    let each = |n: f64, ms: f64| if n > 0.0 { ms * 1000.0 / n } else { 0.0 };
+    let calls: Vec<String> =
+        d.calls.iter().map(|&(name, n, ms)| format!("{name} {n:.0} in {ms:.2} ms ({:.2} us)", each(n, ms))).collect();
+    let stages: Vec<String> =
+        d.stages.iter().map(|&(name, n, ms)| format!("{name} {n:.0} in {ms:.2} ms ({:.2} us)", each(n, ms))).collect();
+    Some(format!(
+        "list calls translated by threads of ours, timed (MUD_THIN_PROFILE=1), per frame: by kind, the most time first: {}; \
+         stages: {}; lists' changes that made their memos stale {:.0}",
+        if calls.is_empty() { "none".to_owned() } else { calls.join(", ") },
+        if stages.is_empty() { "none".to_owned() } else { stages.join(", ") },
+        d.list_changes
+    ))
+}
+
+/// Whether the title's lists submitted in one call are counted by how
+/// they were recorded (`MUD_LIST_PAIRS=1`; off by default; measurement
+/// only): would a later list's translation run on in the host list of the
+/// one before it ([`submitted_together`])?
+fn pairs_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_LIST_PAIRS"))
+}
+
+/// The calling title thread's mark for a recording it begins now: its
+/// number (from 1, in the order threads first began one) and how many it
+/// began before, `number << 40 | count`.
+fn began_mark() -> u64 {
+    static THREADS: AtomicU64 = AtomicU64::new(0);
+    std::thread_local! {
+        static MARK: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+    }
+    MARK.with(|mark| {
+        let (mut thread, count) = mark.get();
+        if thread == 0 {
+            thread = THREADS.fetch_add(1, Relaxed) + 1;
+        }
+        mark.set((thread, count + 1));
+        thread << 40 | count & ((1 << 40) - 1)
+    })
+}
+
+/// Of two lists submitted one after the other (their [`began_mark`]s):
+/// whether one title thread recorded both, and whether it began the later
+/// right after the earlier (no other recording of its between).
+fn paired(before: u64, after: u64) -> (bool, bool) {
+    let thread = |m: u64| m >> 40;
+    let same = before != 0 && after != 0 && thread(before) == thread(after);
+    (same, same && after == before + 1)
+}
+
+/// Since the last line ([`pairs_on`]): the title's calls that submit lists,
+/// the lists, the pairs submitted one after the other in one call, of them
+/// those one title thread recorded, and of those the ones it recorded back
+/// to back.
+static PAIRS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// The title submits `lists` in one call ([`pairs_on`]): counted by how
+/// they were recorded. A later list recorded right after the one before it,
+/// on the same thread, is what a translation running on in that list's
+/// host list could take (2026-12-10, the merge of lists asked about).
+pub(crate) fn submitted_together(lists: &[This]) {
+    if !pairs_on() || !on() {
+        return;
+    }
+    let marks: Vec<u64> = lists
+        .iter()
+        .filter(|l| !l.is_null())
+        // SAFETY: the title passes its lists, closed; a word read.
+        .map(|&l| unsafe { (*l.cast::<List>()).thin.began })
+        .collect();
+    let (mut same, mut back) = (0, 0);
+    for pair in marks.windows(2) {
+        let (s, b) = paired(pair[0], pair[1]);
+        same += u64::from(s);
+        back += u64::from(b);
+    }
+    for (count, n) in PAIRS.iter().zip([1, marks.len() as u64, marks.len().saturating_sub(1) as u64, same, back]) {
+        count.fetch_add(n, Relaxed);
+    }
+}
+
+/// [`PAIRS`] for the log, per frame; nothing with [`pairs_on`] off.
+fn pairs_line(frames: f64) {
+    if !pairs_on() {
+        return;
+    }
+    let n: Vec<f64> = PAIRS.iter().map(|c| c.swap(0, Relaxed) as f64 / frames).collect();
+    tracing::info!(
+        "the title's lists submitted together, per frame (MUD_LIST_PAIRS): {:.1} calls with {:.1} lists, {:.1} pairs one after the other          in a call, of them {:.1} recorded by one title thread and {:.1} back to back on it (the thread began no other list between:          what a later list's translation running on in the list before it could take)",
+        n[0],
+        n[1],
+        n[2],
+        n[3],
+        n[4]
+    );
+}
+
 #[inline]
 fn front<'a>(this: This) -> &'a mut Front {
     // SAFETY: the title passes one of our lists; a list is recorded by one
     // thread at a time.
     unsafe { &mut (*this.cast_mut().cast::<List>()).thin }
+}
+
+/// A call of ours made where it stands among a title list's calls, on the
+/// list of ours they go to ([`host_call`]).
+pub(crate) type HostCall = Box<dyn FnOnce(This) + Send>;
+
+/// Puts `call` among the calls of title list `this` at its current place:
+/// it is made on the list of ours when our threads translate the calls up
+/// to it, in their order, and the title's thread goes on at once (host ray
+/// tracing's builds, `crate::rt::builds`, `MUD_RT_BUILDS_IN_STREAM`). Given
+/// back where `this` is not written down for our threads (a list of ours
+/// already, or closed): the caller then makes it at once
+/// ([`for_external`]). A recording never run lets it go unmade.
+pub(crate) fn host_call(this: This, call: HostCall) -> Result<(), HostCall> {
+    if this.is_null() || super::host_list(this).is_some() {
+        return Err(call);
+    }
+    let front = front(this);
+    if front.closed || front.recording.is_none() {
+        return Err(call);
+    }
+    let boxed: *mut HostCall = Box::into_raw(Box::new(call));
+    front.put(HOST_CALL, &[boxed as u64]);
+    Ok(())
 }
 
 /// Lets a host API record at the current position of the title's open list.
@@ -1176,7 +1554,7 @@ const fn after(n: u64) -> u64 {
 }
 
 /// The calls after [`Plain`]'s, in their order (`after(0)`..).
-const AFTER_NAMES: [&str; 17] = [
+const AFTER_NAMES: [&str; 19] = [
     "RESET",
     "CLOSE",
     "UPLOAD",
@@ -1194,6 +1572,8 @@ const AFTER_NAMES: [&str; 17] = [
     "CLEAR_RTV",
     "CLEAR_DSV",
     "COPY_TEXTURE",
+    "HOST_CALL",
+    "SEGMENT",
 ];
 
 /// Call codes there are ([`PROFILE`]).
@@ -1354,6 +1734,10 @@ const TARGETS: u64 = after(13);
 const CLEAR_RTV: u64 = after(14);
 const CLEAR_DSV: u64 = after(15);
 const COPY_TEXTURE: u64 = after(16);
+const HOST_CALL: u64 = after(17);
+/// `MUD_THIN_SPLIT` stage 1: a segment of a title list begins on this list
+/// of ours, with what the title had set ([`Front::split`]).
+const SEGMENT: u64 = after(18);
 
 /// The bytes of `count` things at `items` (none if null).
 fn bytes_of<'a, T>(items: *const T, count: usize) -> &'a [u8] {
@@ -1581,8 +1965,14 @@ extern "system" fn copy_texture_region_x(
 
 /// Makes the calls of a stream on `list`: how many, whether the last one
 /// closed it, and how many of them drew or dispatched. Once `left` says so only what must not be lost is done.
-fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool, u64) {
+fn translate(
+    list: This,
+    stream: &[u64],
+    left: impl Fn() -> bool,
+    mut light: Option<&mut super::split::Light>,
+) -> (u64, bool, u64) {
     let (mut i, mut calls, mut closed, mut work) = (0, 0, false, 0);
+    let (mut light_calls, mut light_ns) = (0u64, 0u64);
     let mut skip = left();
     let profile = profiling();
     let mut times = [[0u64; 2]; OPS];
@@ -1593,6 +1983,27 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool,
         calls += 1;
         if calls % 64 == 0 {
             skip = left();
+        }
+        if op == HOST_CALL {
+            // SAFETY: made by `host_call`, named once; let go of unmade where
+            // the recording is not run.
+            let call = *unsafe { Box::from_raw(w[0] as *mut HostCall) };
+            if !skip {
+                let slow = profile.then(SlowCall::start);
+                call(list);
+                if let Some(slow) = slow {
+                    slow.end(op);
+                }
+            }
+            continue;
+        }
+        if op == SEGMENT {
+            // SAFETY: made by `Front::split`, named once.
+            let title = *unsafe { Box::from_raw(w[0] as *mut crate::draw::title::TitleState) };
+            if !skip {
+                super::begin_segment(list, &title);
+            }
+            continue;
         }
         if op == UPLOAD {
             // SAFETY: made by `allocate_upload`, named once.
@@ -1606,13 +2017,32 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool,
             continue;
         }
         work += u64::from(WORK_OPS.contains(&op));
-        let began = profile.then(std::time::Instant::now);
+        // (`MUD_THIN_SPLIT=verify`: at a place the list would be split, the
+        // light pass against the translator's state.)
+        if let Some(light) = light.as_deref_mut()
+            && light.split_here(split_kind(op))
+            && let Some(real) = super::title_of(list)
+        {
+            super::split::compare(&real, &light.title, calls);
+        }
+        let began = profile.then(SlowCall::start);
         closed |= run_one(op, list, w);
+        if let Some(light) = light.as_deref_mut()
+            && is_state_op(op)
+        {
+            let started = std::time::Instant::now();
+            light_one(op, light, w);
+            light_calls += 1;
+            light_ns += started.elapsed().as_nanos() as u64;
+        }
         if let Some(began) = began {
             let t = &mut times[(op as usize).min(OPS - 1)];
             t[0] += 1;
-            t[1] += began.elapsed().as_nanos() as u64;
+            t[1] += began.end(op);
         }
+    }
+    if light_calls > 0 {
+        super::split::light_cost(light_calls, light_ns);
     }
     if profile {
         for (sum, t) in PROFILE.iter().zip(times).filter(|(_, t)| t[0] > 0) {
@@ -1625,6 +2055,181 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool,
         }
     }
     (calls, closed, work)
+}
+
+/// A call timed with [`profiling`]: when it began, the thread's cycles and
+/// the processor it was on then, to tell a call that ran long from one that
+/// stood, and one put aside on a fast core from one that waited
+/// ([`SLOW_CALLS`]).
+struct SlowCall(std::time::Instant, u64, u32);
+
+/// The processor the calling thread runs on now.
+fn processor() -> u32 {
+    // SAFETY: a plain query of the calling thread's processor.
+    unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() }
+}
+
+impl SlowCall {
+    fn start() -> SlowCall {
+        SlowCall(std::time::Instant::now(), thread_cycles(), processor())
+    }
+
+    /// The call of code `op` is done: its nanoseconds; noted if it took
+    /// [`SLOW_CALL_US`] or more. The lists it opened are taken either way
+    /// ([`OPENS_HERE`]).
+    fn end(self, op: u64) -> u64 {
+        let ns = self.0.elapsed().as_nanos() as u64;
+        let opens = OPENS_HERE.take();
+        if opens.opened > 0 {
+            note_opens(opens);
+        }
+        if ns >= SLOW_CALL_US * 1000 {
+            let ran = cycles_per_us().map_or(0, |rate| (thread_cycles().saturating_sub(self.1) as f64 / rate) as u64);
+            let fast = !crate::cores::on_slow_core_number(self.2);
+            note_slow_call(op, ns / 1000, ran, fast, processor() != self.2, opens);
+        }
+        ns
+    }
+}
+
+/// Lists a call opened ([`list_opened`]): a reset the title put off, done
+/// at the list's first use (`crate::host::HostList::ensure_open`): an
+/// allocator from the pool or one made new for want of one
+/// (`MUD_ALLOCATOR_POOL`, [`allocator_made`]), reset, and the list reset
+/// onto it. With [`profiling`] only.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Opens {
+    opened: u64,
+    /// Of them on an allocator made new.
+    made: u64,
+    /// The nanoseconds of the openings.
+    ns: u64,
+}
+
+std::thread_local! {
+    /// [`Opens`] of the call this thread is making ([`SlowCall::end`] takes them).
+    static OPENS_HERE: std::cell::Cell<Opens> = const { std::cell::Cell::new(Opens { opened: 0, made: 0, ns: 0 }) };
+}
+
+/// A list was opened on this thread, in `ns` ([`Opens`]; with [`profiling`]).
+pub(crate) fn list_opened(ns: u64) {
+    OPENS_HERE.with(|here| {
+        let mut opens = here.get();
+        opens.opened += 1;
+        opens.ns += ns;
+        here.set(opens);
+    });
+}
+
+/// The list being opened on this thread takes an allocator made new
+/// ([`Opens`]; with [`profiling`]).
+pub(crate) fn allocator_made() {
+    OPENS_HERE.with(|here| {
+        let mut opens = here.get();
+        opens.made += 1;
+        here.set(opens);
+    });
+}
+
+/// Since the last line, of all calls timed ([`profiling`]): lists opened,
+/// of them on an allocator made new, their nanoseconds, the longest opening's.
+static OPENS_ALL: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+fn note_opens(opens: Opens) {
+    OPENS_ALL[0].fetch_add(opens.opened, Relaxed);
+    OPENS_ALL[1].fetch_add(opens.made, Relaxed);
+    OPENS_ALL[2].fetch_add(opens.ns, Relaxed);
+    OPENS_ALL[3].fetch_max(opens.ns, Relaxed);
+}
+
+/// A call this long or longer is noted ([`SLOW_CALLS`]).
+const SLOW_CALL_US: u64 = 4000;
+
+/// The calls of one code of [`SLOW_CALL_US`] or more ([`SLOW_CALLS`]).
+#[derive(Clone, Copy, Default)]
+struct SlowKind {
+    op: u64,
+    n: u64,
+    us: u64,
+    /// Of `us`, the microseconds their thread ran (the rest it stood: a
+    /// wait, a page fault, or put aside by the system).
+    ran: u64,
+    /// How many began on a fast core.
+    fast: u64,
+    /// How many ended on another processor than they began on.
+    moved: u64,
+    /// The lists they opened ([`Opens`]).
+    opens: Opens,
+    /// How many opened one.
+    opening: u64,
+}
+
+/// Since the last line, with [`profiling`]: the calls of [`SLOW_CALL_US`] or
+/// more by code.
+static SLOW_CALLS: Mutex<Vec<SlowKind>> = Mutex::new(Vec::new());
+
+fn note_slow_call(op: u64, us: u64, ran: u64, fast: bool, moved: bool, opens: Opens) {
+    let mut slow = held(&SLOW_CALLS);
+    let at = match slow.iter().position(|s| s.op == op) {
+        Some(at) => at,
+        None => {
+            slow.push(SlowKind { op, ..SlowKind::default() });
+            slow.len() - 1
+        }
+    };
+    let s = &mut slow[at];
+    s.n += 1;
+    s.us += us;
+    s.ran += ran;
+    s.fast += u64::from(fast);
+    s.moved += u64::from(moved);
+    s.opening += u64::from(opens.opened > 0);
+    s.opens.opened += opens.opened;
+    s.opens.made += opens.made;
+    s.opens.ns += opens.ns;
+}
+
+/// The log's words for [`SLOW_CALLS`] and [`OPENS_ALL`] (taken), the most
+/// time first; `None` with neither a slow call nor a list opened.
+fn slow_calls_text() -> Option<String> {
+    let mut slow = std::mem::take(&mut *held(&SLOW_CALLS));
+    let all: Vec<u64> = OPENS_ALL.iter().map(|a| a.swap(0, Relaxed)).collect();
+    if slow.is_empty() && all[0] == 0 {
+        return None;
+    }
+    slow.sort_by_key(|s| std::cmp::Reverse(s.us));
+    let mut words: Vec<String> = slow
+        .iter()
+        .map(|s| {
+            format!(
+                "{} {} in {:.1} ms, running {:.1} ms, {} begun on a fast core, {} ended on another processor, {} opening a list \
+                 ({} opened, {} on an allocator made new, {:.1} ms opening)",
+                op_name(s.op as usize),
+                s.n,
+                s.us as f64 / 1000.0,
+                s.ran as f64 / 1000.0,
+                s.fast,
+                s.moved,
+                s.opening,
+                s.opens.opened,
+                s.opens.made,
+                s.opens.ns as f64 / 1e6
+            )
+        })
+        .collect();
+    if words.is_empty() {
+        words.push("none".to_owned());
+    }
+    Some(format!(
+        "list calls of {} ms or more on our threads since the last line (MUD_THIN_PROFILE=1), by kind, the most time first: {}; \
+         lists opened by all calls (a reset put off, MUD_ALLOCATOR_POOL): {} ({} on an allocator made new) in {:.1} ms, the longest {:.2} ms",
+        SLOW_CALL_US / 1000,
+        words.join(", "),
+        all[0],
+        all[1],
+        all[2] as f64 / 1e6,
+        all[3] as f64 / 1e6
+    ))
 }
 
 /// One call of a stream, made on `list`: whether it closed the list.
@@ -1716,6 +2321,141 @@ fn run_one(op: u64, list: This, w: &[u64]) -> bool {
     false
 }
 
+/// The calls that set what the title's draws and dispatches use, which the
+/// light pass of `MUD_THIN_SPLIT` keeps ([`light_one`]).
+const STATE_OPS: [u64; 20] = [
+    RESET,
+    Plain::TOPOLOGY as u64,
+    Plain::STENCIL_REF as u64,
+    Plain::DEPTH_BOUNDS as u64,
+    Plain::COMPUTE_TABLE as u64,
+    Plain::GRAPHICS_TABLE as u64,
+    Plain::COMPUTE_CONSTANT as u64,
+    Plain::GRAPHICS_CONSTANT as u64,
+    Plain::COMPUTE_VIEW as u64,
+    Plain::GRAPHICS_VIEW as u64,
+    Plain::SET_PIPELINE as u64,
+    VIEWPORTS,
+    SCISSORS,
+    BLEND_FACTOR,
+    HEAPS,
+    COMPUTE_CONSTANTS,
+    GRAPHICS_CONSTANTS,
+    INDEX_BUFFER,
+    VERTEX_BUFFERS,
+    TARGETS,
+];
+
+/// Whether `op` is one of [`STATE_OPS`].
+fn is_state_op(op: u64) -> bool {
+    op_class(op) & OP_STATE != 0
+}
+
+/// What `op` is to the split policy of `MUD_THIN_SPLIT`: a list may be
+/// split before a pipeline, targets, heaps or barriers are set.
+fn split_kind(op: u64) -> super::split::Kind {
+    if op_class(op) & OP_BOUNDARY != 0 { super::split::Kind::Boundary } else { super::split::Kind::Other }
+}
+
+/// [`OP_CLASS`]'s bits: one of [`STATE_OPS`]; a split point may come before it.
+const OP_STATE: u8 = 1;
+const OP_BOUNDARY: u8 = 2;
+
+/// Each call code's bits (every call written down asks: one look, not a
+/// search of the lists; the light pass of 2026-12-10 cost the title's
+/// threads 2.35 ms a frame).
+const OP_CLASS: [u8; OPS] = {
+    let mut class = [0u8; OPS];
+    let mut i = 0;
+    while i < STATE_OPS.len() {
+        class[STATE_OPS[i] as usize] |= OP_STATE;
+        i += 1;
+    }
+    let boundaries = [Plain::SET_PIPELINE as u64, TARGETS, HEAPS, BARRIER, BARRIER_GROUPS];
+    let mut i = 0;
+    while i < boundaries.len() {
+        class[boundaries[i] as usize] |= OP_BOUNDARY;
+        i += 1;
+    }
+    class
+};
+
+fn op_class(op: u64) -> u8 {
+    OP_CLASS.get(op as usize).copied().unwrap_or(0)
+}
+
+/// `count` items at `items` (none for null or no count), as `crate::list`'s
+/// state calls take them.
+fn items_at<'a, T>(items: *const T, count: usize) -> &'a [T] {
+    if items.is_null() || count == 0 {
+        return &[];
+    }
+    // SAFETY: the stream holds `count` of them there (`at`, `at_or`).
+    unsafe { std::slice::from_raw_parts(items, count) }
+}
+
+/// The light pass of `MUD_THIN_SPLIT` ([`super::split`]): `op` of a stream,
+/// if it is one of [`STATE_OPS`], on `light`'s [`crate::draw::title::TitleState`],
+/// read from its words as [`run_one`] and [`run_plain`] read them.
+fn light_one(op: u64, light: &mut super::split::Light, w: &[u64]) {
+    let word = |k: usize| w.get(k).copied().unwrap_or(0);
+    let n = word(0) as usize;
+    if op == RESET {
+        light.reset(word(0) as This);
+        return;
+    }
+    let t = &mut light.title;
+    match op {
+        o if o == Plain::TOPOLOGY as u64 => t.set_topology(u32::unword(word(0))),
+        o if o == Plain::STENCIL_REF as u64 => t.set_stencil_ref(u32::unword(word(0))),
+        o if o == Plain::DEPTH_BOUNDS as u64 => t.set_depth_bounds(f32::unword(word(0)), f32::unword(word(1))),
+        o if o == Plain::COMPUTE_TABLE as u64 => t.set_table(true, u32::unword(word(0)), word(1)),
+        o if o == Plain::GRAPHICS_TABLE as u64 => t.set_table(false, u32::unword(word(0)), word(1)),
+        o if o == Plain::COMPUTE_CONSTANT as u64 => {
+            t.set_constants(true, u32::unword(word(0)), &[u32::unword(word(1))], u32::unword(word(2)));
+        }
+        o if o == Plain::GRAPHICS_CONSTANT as u64 => {
+            t.set_constants(false, u32::unword(word(0)), &[u32::unword(word(1))], u32::unword(word(2)));
+        }
+        o if o == Plain::COMPUTE_VIEW as u64 => t.set_view(true, u32::unword(word(0)), word(1)),
+        o if o == Plain::GRAPHICS_VIEW as u64 => t.set_view(false, u32::unword(word(0)), word(1)),
+        o if o == Plain::SET_PIPELINE as u64 => t.set_pipeline(word(0) as This),
+        VIEWPORTS => t.set_viewports(items_at(at::<D3D12_VIEWPORT>(w, 1, n), n)),
+        SCISSORS => t.set_scissors(items_at(at::<RECT>(w, 1, n), n)),
+        // SAFETY: four floats in the stream, or null.
+        BLEND_FACTOR => t.set_blend_factor(unsafe { at::<[f32; 4]>(w, 1, n).as_ref() }),
+        HEAPS => t.set_heaps(items_at(at::<This>(w, 1, n), n), |h| crate::descriptor::heap(h).samplers()),
+        COMPUTE_CONSTANTS | GRAPHICS_CONSTANTS => {
+            let count = word(1) as usize;
+            let values = items_at(at::<u32>(w, 2, count), count);
+            t.set_constants(op == COMPUTE_CONSTANTS, word(0) as u32, values, (word(0) >> 32) as u32);
+        }
+        // SAFETY: a view in the stream, or null.
+        INDEX_BUFFER => t.set_index_buffer(unsafe { at::<IndexView>(w, 1, n).as_ref() }),
+        VERTEX_BUFFERS => {
+            let (start, count) = (word(0) as u32, (word(0) >> 32) as u32);
+            if word(1) != 0 {
+                t.set_vertex_buffers(start, items_at(at_or::<VertexView>(w, 2), count as usize));
+            } else {
+                t.clear_vertex_buffers(start, count);
+            }
+        }
+        TARGETS => {
+            // (As `run_one` names them: the records' places in the stream.)
+            let mut handles = [0u64; 8];
+            let place = |k: usize| w[3 + k * RECORD..].as_ptr() as u64;
+            for (k, h) in handles.iter_mut().enumerate().take(n) {
+                if word(1) >> k & 1 != 0 {
+                    *h = place(k);
+                }
+            }
+            let depth = if word(2) != 0 { place(n) } else { 0 };
+            t.set_targets(&handles[..n.min(8)], depth);
+        }
+        _ => {}
+    }
+}
+
 /// The calls that draw or dispatch ([`translate`]'s count of them).
 const WORK_OPS: [u64; 7] = [
     Plain::DRAW as u64,
@@ -1805,16 +2545,285 @@ mod tests {
     /// The pipeline the tests take for one of the bake's.
     pub(super) const BAKE: This = 0x1000 as This;
 
+    #[test]
+    fn slow_calls_are_said_by_kind_with_the_time_they_ran() {
+        let _ = slow_calls_text();
+        let opened = Opens { opened: 1, made: 1, ns: 3_000_000 };
+        note_slow_call(HOST_CALL, 9000, 1000, true, true, opened);
+        note_slow_call(HOST_CALL, 5000, 0, false, false, Opens::default());
+        note_slow_call(CLOSE, 4500, 4400, true, false, Opens::default());
+        note_opens(opened);
+        note_opens(Opens { opened: 2, made: 0, ns: 500_000 });
+        let text = slow_calls_text().expect("noted");
+        assert!(
+            text.contains(
+                "HOST_CALL 2 in 14.0 ms, running 1.0 ms, 1 begun on a fast core, 1 ended on another processor, 1 opening a list \
+                 (1 opened, 1 on an allocator made new, 3.0 ms opening), CLOSE 1 in 4.5 ms, running 4.4 ms, 1 begun"
+            ),
+            "{text}"
+        );
+        assert!(text.ends_with("lists opened by all calls (a reset put off, MUD_ALLOCATOR_POOL): 3 (1 on an allocator made new) in 3.5 ms, the longest 3.00 ms"), "{text}");
+        assert_eq!(slow_calls_text(), None, "taken");
+        note_opens(Opens { opened: 1, made: 0, ns: 1_000 });
+        let text = slow_calls_text().expect("an opening");
+        assert!(text.contains("the most time first: none; lists opened by all calls (a reset put off, MUD_ALLOCATOR_POOL): 1 (0 on"), "{text}");
+    }
+
+    /// Words of one call as [`Front::put_with`] makes them: its arguments,
+    /// then the bytes of `blob` (none: the call's own word left out).
+    fn call_words(args: &[u64], blob: &[u8]) -> Vec<u64> {
+        let mut w = args.to_vec();
+        let from = w.len();
+        w.resize(from + blob.len().div_ceil(8), 0);
+        // SAFETY: the words just made hold the bytes.
+        unsafe { std::ptr::copy_nonoverlapping(blob.as_ptr(), w.as_mut_ptr().add(from).cast(), blob.len()) };
+        w
+    }
+
+    fn bytes_of_slice<T>(items: &[T]) -> &[u8] {
+        // SAFETY: plain data, read as bytes.
+        unsafe { std::slice::from_raw_parts(items.as_ptr().cast(), std::mem::size_of_val(items)) }
+    }
+
+    #[test]
+    fn the_light_pass_reads_the_state_calls_as_the_translator_does() {
+        use crate::draw::title::TitleState;
+        let mut light = super::super::split::Light::default();
+        let mut want = TitleState::default();
+        let pipeline = 0x7000 as This;
+        light_one(RESET, &mut light, &[pipeline as u64]);
+        want.reset(pipeline);
+        // Plain calls: their arguments in order.
+        light_one(Plain::GRAPHICS_TABLE as u64, &mut light, &[3, 0xabc0]);
+        want.set_table(false, 3, 0xabc0);
+        light_one(Plain::COMPUTE_CONSTANT as u64, &mut light, &[1, 77, 4]);
+        want.set_constants(true, 1, &[77], 4);
+        light_one(Plain::GRAPHICS_VIEW as u64, &mut light, &[2, 0xd000_0000]);
+        want.set_view(false, 2, 0xd000_0000);
+        light_one(Plain::DEPTH_BOUNDS as u64, &mut light, &[u64::from(0.25f32.to_bits()), u64::from(0.75f32.to_bits())]);
+        want.set_depth_bounds(0.25, 0.75);
+        light_one(Plain::TOPOLOGY as u64, &mut light, &[4]);
+        want.set_topology(4);
+        light_one(Plain::SET_PIPELINE as u64, &mut light, &[0x8000]);
+        want.set_pipeline(0x8000 as This);
+        // Calls with arrays: a count, then the items' bytes.
+        let values = [5u32, 6, 7];
+        light_one(GRAPHICS_CONSTANTS, &mut light, &call_words(&[2 | 1 << 32, 3], bytes_of_slice(&values)));
+        want.set_constants(false, 2, &values, 1);
+        let views = [VertexView::default(); 2];
+        light_one(VERTEX_BUFFERS, &mut light, &call_words(&[1 | 2 << 32, 1], bytes_of_slice(&views)));
+        want.set_vertex_buffers(1, &views);
+        // (Start 0, one buffer: the count in the high half.)
+        light_one(VERTEX_BUFFERS, &mut light, &call_words(&[1 << 32, 0], &[]));
+        want.clear_vertex_buffers(0, 1);
+        let viewports = [D3D12_VIEWPORT { Width: 2560.0, Height: 1440.0, MaxDepth: 1.0, ..Default::default() }];
+        light_one(VIEWPORTS, &mut light, &call_words(&[1], bytes_of_slice(&viewports)));
+        want.set_viewports(&viewports);
+        let rects = [RECT { left: 0, top: 0, right: 2560, bottom: 1440 }];
+        light_one(SCISSORS, &mut light, &call_words(&[1], bytes_of_slice(&rects)));
+        want.set_scissors(&rects);
+        light_one(BLEND_FACTOR, &mut light, &call_words(&[4], bytes_of_slice(&[0.5f32; 4])));
+        want.set_blend_factor(Some(&[0.5; 4]));
+        // Draws and the rest leave it as it is.
+        light_one(Plain::DRAW as u64, &mut light, &[3, 1, 0, 0]);
+        assert!(light.title.differs(&want).is_empty(), "{:?}", light.title.differs(&want));
+        // Targets: the records' places in the stream, as the translator names them.
+        let w = call_words(&[2, 0b01, 1], &[0u8; 3 * RECORD * 8]);
+        light_one(TARGETS, &mut light, &w);
+        want.set_targets(&[w[3..].as_ptr() as u64, 0], w[3 + 2 * RECORD..].as_ptr() as u64);
+        assert!(light.title.differs(&want).is_empty(), "{:?}", light.title.differs(&want));
+        assert_eq!(split_kind(TARGETS), super::super::split::Kind::Boundary);
+        assert_eq!(split_kind(Plain::DRAW as u64), super::super::split::Kind::Other);
+        assert!(is_state_op(HEAPS) && !is_state_op(Plain::DRAW as u64));
+    }
+
+    /// The calls of `recording` handed over: each its code and its words.
+    fn calls_of(recording: &Recording) -> Vec<(u64, Vec<u64>)> {
+        let inner = held(&recording.inner);
+        let mut calls = Vec::new();
+        for chunk in inner.kept.iter().chain(inner.chunks.iter()) {
+            let mut i = 0;
+            while i < chunk.len() {
+                let (op, len) = (chunk[i] & 0xffff, (chunk[i] >> 16) as usize);
+                calls.push((op, chunk[i + 1..i + 1 + len].to_vec()));
+                i += 1 + len;
+            }
+        }
+        calls
+    }
+
+    /// `MUD_THIN_SPLIT` stage 1: a long list is split at boundaries past the
+    /// split size into segments that together are its calls; each later one
+    /// begins with what the title had set there and its targets' records;
+    /// each earlier one ends closed.
+    #[test]
+    fn a_long_list_is_split_into_segments_that_together_are_its_calls() {
+        KEEP_HERE.set(true);
+        let n = super::super::split::every();
+        let mut f = Front::default();
+        f.recording = Some(Arc::new(Recording::new(0)));
+        f.light = Some(Box::default());
+        let pipeline = Plain::SET_PIPELINE as u64;
+        f.put(RESET, &[0x7000]);
+        // One render target and a depth target, by their records.
+        let records = vec![7u8; 2 * RECORD * 8];
+        f.put_with(TARGETS, &[1, 1, 1], &[records.as_slice()]);
+        let mut want: Vec<(u64, Vec<u64>)> = vec![(RESET, vec![0x7000]), (TARGETS, [vec![1, 1, 1], vec![0x0707_0707_0707_0707; 2 * RECORD]].concat())];
+        // Every tenth call binds a pipeline (a boundary), the rest draw.
+        let total = 2 * n + 100;
+        for call in 0..total {
+            let (op, args) = if call % 10 == 0 { (pipeline, vec![0x8000 + call]) } else { (Plain::DRAW as u64, vec![3, 1, 0, 0]) };
+            f.put(op, &args);
+            want.push((op, args));
+        }
+        f.close();
+        want.push((CLOSE, vec![]));
+        let segments: Vec<Arc<Recording>> = f.earlier.iter().cloned().chain(f.recording.clone()).collect();
+        assert_eq!(segments.len(), 3, "two split points in {total} calls at {n}");
+        let mut got: Vec<(u64, Vec<u64>)> = Vec::new();
+        for (k, segment) in segments.iter().enumerate() {
+            let mut calls = calls_of(segment);
+            if k > 0 {
+                // What the title had set: the pipeline bound last, and the targets again.
+                let (op, w) = calls.remove(0);
+                assert_eq!(op, SEGMENT);
+                // SAFETY: made by `Front::split`; the test translates nothing.
+                let title = *unsafe { Box::from_raw(w[0] as *mut crate::draw::title::TitleState) };
+                let (op, w) = calls.remove(0);
+                assert_eq!((op, w.clone()), want[1].clone(), "the targets' records by value");
+                // The split is before a pipeline's bind: the one bound before it stands.
+                let next = calls.first().map(|c| c.1[0]).expect("the segment's first call of the title's");
+                assert_eq!(calls[0].0, pipeline);
+                assert_eq!(title.pipeline() as u64, next - 10, "the pipeline bound before the split point");
+            }
+            if k + 1 < segments.len() {
+                assert_eq!(calls.pop().map(|c| c.0), Some(CLOSE), "an earlier segment ends closed");
+                assert!(calls.len() as u64 > n, "a segment is longer than the split size");
+            }
+            got.extend(calls);
+        }
+        assert_eq!(got, want, "the segments together are the list's calls");
+        KEEP_HERE.set(false);
+    }
+
+    /// Run 1 of 2026-12-10 split nothing: only lists long the time before
+    /// were looked at, and the title takes its list objects from a pool. Now
+    /// every recording begun while splitting is on (through `begin`, as the
+    /// title's reset does) is split on its own length, whatever the list
+    /// recorded before.
+    #[test]
+    fn a_recording_begun_while_splitting_is_split_on_its_own_length() {
+        KEEP_HERE.set(true);
+        super::super::split::SPLIT_HERE.set(true);
+        let n = super::super::split::every();
+        let mut f = Front::default();
+        // A short recording first: nothing to split.
+        f.begin(0, std::ptr::null(), 0);
+        assert!(f.light.is_some(), "the light pass runs from the reset on");
+        for _ in 0..10 {
+            f.put(Plain::SET_PIPELINE as u64, &[1]);
+        }
+        f.close();
+        assert!(f.earlier.is_empty());
+        // Then a long one on the same list: split twice.
+        f.begin(0, std::ptr::null(), 0);
+        for call in 0..2 * n + 100 {
+            let op = if call % 10 == 0 { Plain::SET_PIPELINE } else { Plain::DRAW };
+            f.put(op as u64, &[0x10 + call]);
+        }
+        f.close();
+        assert_eq!(f.earlier.len(), 2, "two split points");
+        let segments: Vec<Arc<Recording>> = f.earlier.iter().cloned().chain(f.recording.clone()).collect();
+        for segment in &segments[1..] {
+            let calls = calls_of(segment);
+            assert_eq!(calls[0].0, SEGMENT);
+            // SAFETY: made by `Front::split`; nothing translates it here.
+            let title = *unsafe { Box::from_raw(calls[0].1[0] as *mut crate::draw::title::TitleState) };
+            // The pipeline bound last before the split point.
+            assert_eq!(calls[1].0, Plain::SET_PIPELINE as u64);
+            assert_eq!(title.pipeline() as u64, calls[1].1[0] - 10);
+        }
+        // Splitting off: a recording begun now is written down whole.
+        super::super::split::SPLIT_HERE.set(false);
+        f.begin(0, std::ptr::null(), 0);
+        assert!(f.light.is_none());
+        for _ in 0..3 * n {
+            f.put(Plain::SET_PIPELINE as u64, &[1]);
+        }
+        f.close();
+        assert!(f.earlier.is_empty());
+        KEEP_HERE.set(false);
+    }
+
+    #[test]
+    fn a_list_without_a_light_pass_is_not_split() {
+        KEEP_HERE.set(true);
+        let mut f = Front::default();
+        f.recording = Some(Arc::new(Recording::new(0)));
+        // No light pass: written down as before, whatever its length.
+        for _ in 0..3 * super::super::split::every() {
+            f.put(Plain::SET_PIPELINE as u64, &[1]);
+        }
+        f.close();
+        assert!(f.earlier.is_empty());
+        KEEP_HERE.set(false);
+    }
+
+    #[test]
+    fn a_call_takes_the_lists_it_opened() {
+        let _ = OPENS_HERE.take();
+        list_opened(2_000);
+        allocator_made();
+        list_opened(1_000);
+        assert_eq!(OPENS_HERE.take(), Opens { opened: 2, made: 1, ns: 3_000 });
+        assert_eq!(OPENS_HERE.take(), Opens::default(), "taken");
+    }
+
+    #[test]
+    fn lists_are_paired_by_the_thread_that_recorded_them() {
+        let (a, b) = (1u64 << 40 | 7, 1u64 << 40 | 8);
+        assert_eq!(paired(a, b), (true, true), "back to back on one thread");
+        assert_eq!(paired(a, 1 << 40 | 9), (true, false), "another between");
+        assert_eq!(paired(a, 2 << 40 | 8), (false, false), "another thread");
+        assert_eq!(paired(0, b), (false, false), "not known");
+        // Marks of one thread go up by one; threads are numbered from 1.
+        let (first, next) = (began_mark(), began_mark());
+        assert_eq!((next >> 40, next), (first >> 40, first + 1));
+        assert!(first >> 40 >= 1);
+        let other = std::thread::spawn(began_mark).join().unwrap();
+        assert_ne!(other >> 40, first >> 40);
+    }
+
+    #[test]
+    fn the_profile_goes_into_the_log_with_the_time_a_call() {
+        assert_eq!(profile_text(&Detail::default()), None);
+        let d = Detail {
+            calls: vec![("DRAW_INDEXED", 4000.0, 60.0), ("BARRIER", 2000.0, 4.0)],
+            stages: vec![("draw state · descriptor tables", 5000.0, 25.0)],
+            list_changes: 12.0,
+            ..Detail::default()
+        };
+        let text = profile_text(&d).expect("something timed");
+        assert!(text.contains("DRAW_INDEXED 4000 in 60.00 ms (15.00 us), BARRIER 2000 in 4.00 ms (2.00 us)"), "{text}");
+        assert!(text.contains("stages: draw state · descriptor tables 5000 in 25.00 ms (5.00 us)"), "{text}");
+        assert!(text.ends_with("stale 12"), "{text}");
+    }
+
     /// What the tests' translation saw: the value of each `TOPOLOGY` call,
     /// and whether the title's thread translated it.
     static LOG: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
     thread_local! { static TITLE: Cell<bool> = const { Cell::new(false) }; }
+    thread_local! {
+        /// Words handed over stay with their recordings, for the test to
+        /// look at ([`Front::hand_over`]).
+        pub(super) static KEEP_HERE: Cell<bool> = const { Cell::new(false) };
+    }
 
     /// [`super::translate`] in the tests: no list is made, the calls are
     /// written into [`LOG`].
     pub(super) fn translate(_list: This, stream: &[u64]) -> (u64, bool, u64) {
         // (The real one, which the tests leave out.)
-        let _ = |list: This, s: &[u64]| super::translate(list, s, || false);
+        let _ = |list: This, s: &[u64]| super::translate(list, s, || false, None);
         let (mut i, mut calls, mut closed) = (0, 0, false);
         while i < stream.len() {
             let (op, len) = (stream[i] & 0xffff, (stream[i] >> 16) as usize);
@@ -1970,7 +2979,7 @@ mod tests {
     /// mapped waits counted inside others, the calls by time.
     #[test]
     fn the_detail_ranks_what_took_longest() {
-        let longest = Longest { busy: 29_400, calls: 2_100, span: 0, work: 612, waited: 3_100, kind: 0 };
+        let longest = Longest { busy: 29_400, calls: 2_100, span: 0, work: 612, waited: 3_100, cycles: 0, kind: 0 };
         let mut side = [0.0; 11];
         side[Cost::Texture as usize] = 4.0;
         side[Cost::Buffer as usize] = 2.0;
