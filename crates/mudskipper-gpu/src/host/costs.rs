@@ -633,6 +633,13 @@ pub(crate) struct Noted {
     ring: Mutex<Vec<RingStamp>>,
     /// The pair whose statistics query is open, plus 1 (0: none).
     stats_open: std::sync::atomic::AtomicU32,
+    /// When the title called with the list last (the processor's clock; 0:
+    /// not since taken up): [`title_submitted`], [`submission_taken`].
+    called: std::sync::atomic::AtomicU64,
+    /// Its last submission's origin, for the gap before it on the card
+    /// ([`HostList::game_origin`]): the title's call and the line's take-up
+    /// (the processor's clock; 0: not known).
+    origin: [std::sync::atomic::AtomicU64; 2],
 }
 
 impl Noted {
@@ -689,6 +696,14 @@ pub(crate) fn name_of(p: &HostPipeline) -> Arc<str> {
                     n if n == "unnamed" => format!("{} {}", s.shader.stage, s.shader.hash),
                     n => n,
                 })
+                // A program host ray tracing replaced (`MUD_RT_HOST=1`): its
+                // replacement's time, told by the name the replacements
+                // go by (`crate::rt::replace::name_of`).
+                .zip(&p.stages)
+                .map(|(n, s)| match &s.rt {
+                    Some(plan) if plan.replaced => format!("{n} [host RT {}]", s.shader.hash),
+                    _ => n,
+                })
                 .collect();
             let name = if names.is_empty() { p.name.clone() } else { names.join(" + ") };
             let name: Arc<str> = if p.mesh_split > 1 { format!("{name} ×{}", p.mesh_split).into() } else { name.into() };
@@ -737,6 +752,15 @@ impl HostList {
     pub(crate) fn note_between(&self, what: u8) {
         if on() {
             self.costs.between.fetch_or(what, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// The list's barriers were folded into a state list of ours and it is
+    /// not sent (`MUD_FOLD_BARRIER_LISTS`): what was recorded since its last
+    /// pair tells no gap of its own (the next use of the list starts afresh).
+    pub(super) fn costs_folded(&self) {
+        for flag in [&self.costs.between, &self.costs.barrier, &self.costs.global, &self.costs.state] {
+            flag.store(0, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -857,8 +881,21 @@ impl HostList {
         }
     }
 
+    /// When this list's call was made and its submission's origin, on the
+    /// card's clock ([`LIST_CALLS`], [`submission_taken`]): the call, the
+    /// title's call and the line's take-up (0 where not known); taken.
+    fn game_origin(&self) -> Option<(u64, u64, u64)> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let submitted = self.costs.origin[0].swap(0, Relaxed);
+        let taken = self.costs.origin[1].swap(0, Relaxed);
+        let (gpu, cpu, ratio) = LIST_CALLS.lock().unwrap_or_else(|e| e.into_inner()).as_mut()?.remove(&(self.list.as_raw() as usize))?;
+        let card = |at: u64| if at == 0 || ratio <= 0.0 { 0 } else { on_card(at, gpu, cpu, ratio) };
+        Some((gpu, card(submitted), card(taken)))
+    }
+
     /// At the list's reset (it has run): the stamps are read and summed.
     pub(super) fn costs_ran(&self) {
+        let origin = self.game_origin();
         let ring = std::mem::take(&mut *self.costs.ring.lock().unwrap_or_else(|e| e.into_inner()));
         ring_read(&ring);
         let marks = std::mem::take(&mut *self.costs.marks.lock().unwrap_or_else(|e| e.into_inner()));
@@ -903,7 +940,7 @@ impl HostList {
                 read
             }
         });
-        add(&marks, &stamps, &works, true);
+        add(&marks, &stamps, &works, true, origin);
     }
 }
 
@@ -983,6 +1020,267 @@ pub(crate) fn ring_end(list: &ID3D12GraphicsCommandList, stamp: &RingStamp) {
     }
 }
 
+/// The processor's clock (`QueryPerformanceCounter`).
+fn qpc_now() -> u64 {
+    let mut now = 0i64;
+    // SAFETY: writes one word.
+    let _ = unsafe { windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut now) };
+    now.max(0) as u64
+}
+
+/// The title's call with `lists` is made now (`crate::queue`'s `execute`),
+/// while the card's costs are measured: noted in each of their host lists
+/// ([`Noted::called`], taken at [`submission_taken`]). (Not by the host
+/// list's address: a queue that runs a submission later takes the host
+/// lists out of the title's lists, `crate::list::Detached`, and they move.
+/// Noted so in the walk of 2026-12-11, play-1797007200: no origin found.)
+pub(crate) fn title_submitted(lists: &[crate::object::This]) {
+    if !on() {
+        return;
+    }
+    let now = qpc_now();
+    crate::list::for_each_host_part(lists, |host, _| host.costs.called.store(now, std::sync::atomic::Ordering::Relaxed));
+}
+
+thread_local! {
+    /// The submission this thread prepares now: when the title called with
+    /// it and when this thread took it up (the processor's clock; 0: not
+    /// known), for [`await_call`].
+    static ORIGIN: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The line's thread takes up the submission of `runs` now (`Host::submit`),
+/// while the card's costs are measured: when the title called with its
+/// first list, and now.
+pub(crate) fn submission_taken(runs: &[&HostList]) {
+    if !on() {
+        return;
+    }
+    use std::sync::atomic::Ordering::Relaxed;
+    let taken = qpc_now();
+    let mut first: Option<u64> = None;
+    for list in runs {
+        let at = list.costs.called.swap(0, Relaxed);
+        // (Each list's own, for the gap before it: [`HostList::game_origin`].)
+        list.costs.origin[0].store(at, Relaxed);
+        list.costs.origin[1].store(taken, Relaxed);
+        if at != 0 {
+            first = Some(first.map_or(at, |f| f.min(at)));
+        }
+    }
+    ORIGIN.set((first.unwrap_or(0), taken));
+}
+
+/// Pairs awaiting their call ([`await_call`]) with their submission's
+/// [`ORIGIN`]: the pair's place in the ring, the title's call, the take-up.
+static AWAITED_ORIGIN: Mutex<Vec<(u32, u64, u64)>> = Mutex::new(Vec::new());
+
+/// Of the pairs whose call was noted, the card's clock at the title's call
+/// and at the take-up ([`called`]), by the pair's place in the ring.
+static CALLED_ORIGIN: Mutex<Vec<(u32, u64, u64)>> = Mutex::new(Vec::new());
+
+/// Pairs of ours whose list goes to the queue in a call not made yet (the
+/// list that brings the card copies up to date, in its submission's call:
+/// `MUD_SYNC_IN_JOB`): the list's address and the pair's place in the ring.
+static AWAITED: std::sync::Mutex<Vec<(usize, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// The card's clock when the call that took such a pair's list was made, by
+/// the pair's place in the ring ([`called`]).
+static CALLED: std::sync::Mutex<Vec<(u32, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// `list` holds `stamp`'s pair and goes to the queue in a call made later:
+/// when that call is made is noted ([`called`]), so the gap before the pair
+/// splits into the time before the call and after it ([`call_split`]).
+pub(crate) fn await_call(list: &ID3D12CommandList, stamp: &RingStamp) {
+    use windows::core::Interface;
+    if !on() {
+        return;
+    }
+    let mut awaited = AWAITED.lock().unwrap_or_else(|e| e.into_inner());
+    // (A pair whose call never came is let go with the ring's turn.)
+    if awaited.len() >= 256 {
+        awaited.remove(0);
+    }
+    awaited.push((list.as_raw() as usize, stamp.at));
+    drop(awaited);
+    // (Its submission's title call and take-up, when known.)
+    let (submitted, taken) = ORIGIN.get();
+    if submitted != 0 && taken != 0 {
+        let mut origin = AWAITED_ORIGIN.lock().unwrap_or_else(|e| e.into_inner());
+        if origin.len() >= 256 {
+            origin.remove(0);
+        }
+        origin.push((stamp.at, submitted, taken));
+    }
+}
+
+/// The calls of lists on the drawing queue, by the list's address: the
+/// card's clock at the call, the processor's then, and the card's ticks per
+/// tick of the processor's ([`called`]; taken when the list's stamps are
+/// read, [`HostList::game_origin`]: a list runs again only after that).
+static LIST_CALLS: Mutex<Option<HashMap<usize, (u64, u64, f64)>>> = Mutex::new(None);
+
+/// The card's clock ticks per tick of the processor's (0: not known).
+fn card_per_qpc(queue: &ID3D12CommandQueue) -> f64 {
+    static RATIO: OnceLock<f64> = OnceLock::new();
+    *RATIO.get_or_init(|| {
+        let mut qpc_rate = 0i64;
+        // SAFETY: a plain query into one word.
+        let _ = unsafe { windows_sys::Win32::System::Performance::QueryPerformanceFrequency(&mut qpc_rate) };
+        // SAFETY: a plain query of a live queue.
+        let card_rate = unsafe { queue.GetTimestampFrequency() }.unwrap_or(0);
+        if qpc_rate > 0 && card_rate > 0 { card_rate as f64 / qpc_rate as f64 } else { 0.0 }
+    })
+}
+
+/// A call of `lists` is made on the drawing `queue` now: the pairs awaited
+/// in them ([`await_call`]) are given the card's clock now, and each list
+/// is noted with it ([`LIST_CALLS`]).
+pub(crate) fn called(queue: &ID3D12CommandQueue, lists: &[Option<ID3D12CommandList>]) {
+    use windows::core::Interface;
+    if !on() {
+        return;
+    }
+    let (mut gpu, mut cpu) = (0u64, 0u64);
+    // SAFETY: a live queue and two words for its answer.
+    if unsafe { queue.GetClockCalibration(&mut gpu, &mut cpu) }.is_err() {
+        return;
+    }
+    let ratio = card_per_qpc(queue);
+    let raws: Vec<usize> = lists.iter().flatten().map(|l| l.as_raw() as usize).collect();
+    {
+        let mut calls = LIST_CALLS.lock().unwrap_or_else(|e| e.into_inner());
+        let map = calls.get_or_insert_with(HashMap::new);
+        if map.len() > 8192 {
+            map.clear();
+        }
+        for &raw in &raws {
+            map.insert(raw, (gpu, cpu, ratio));
+        }
+    }
+    let hit: Vec<u32> = {
+        let mut awaited = AWAITED.lock().unwrap_or_else(|e| e.into_inner());
+        if awaited.is_empty() {
+            return;
+        }
+        let mut hit = Vec::new();
+        awaited.retain(|&(list, at)| {
+            let here = raws.contains(&list);
+            if here {
+                hit.push(at);
+            }
+            !here
+        });
+        hit
+    };
+    if hit.is_empty() {
+        return;
+    }
+    // The title's call and the take-up on the card's clock: back from the
+    // call by the processor's time between (both clocks' rates known).
+    let origins: Vec<(u32, u64, u64)> = {
+        let mut awaited = AWAITED_ORIGIN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut found = Vec::new();
+        awaited.retain(|&(at, submitted, taken)| {
+            let here = hit.contains(&at);
+            if here {
+                found.push((at, submitted, taken));
+            }
+            !here
+        });
+        found
+    };
+    if !origins.is_empty() && ratio > 0.0 {
+        let card = |at: u64| on_card(at, gpu, cpu, ratio);
+        let mut called = CALLED_ORIGIN.lock().unwrap_or_else(|e| e.into_inner());
+        if called.len() >= 256 {
+            called.drain(..128);
+        }
+        called.extend(origins.into_iter().map(|(at, submitted, taken)| (at, card(submitted), card(taken))));
+    }
+    let mut called = CALLED.lock().unwrap_or_else(|e| e.into_inner());
+    if called.len() >= 256 {
+        called.drain(..128);
+    }
+    called.extend(hit.into_iter().map(|at| (at, gpu)));
+}
+
+/// The processor's clock `at` on the card's, from a calibration (`gpu` and
+/// `cpu` read together) and the card's ticks per tick of the processor's.
+fn on_card(at: u64, gpu: u64, cpu: u64, ratio: f64) -> u64 {
+    gpu.saturating_sub((cpu.saturating_sub(at) as f64 * ratio) as u64)
+}
+
+/// Of the gaps before the pairs whose call was noted (`calls`: the pair's
+/// start, the card's clock at its call), the card's time before the call
+/// was made and after it, and how many; then of those, the gaps whose call
+/// was made before the list ahead ended (the card had it in hand the whole
+/// gap: what stood between was on the queue, signals) and how many; with
+/// `spans` sorted by start (their ends the latest so far as
+/// [`between_lists`] has them; gaps over `most` left out as there).
+fn call_split(spans: &[(u64, u64, u8)], calls: &[(u64, u64)], most: u64) -> (u64, u64, u64, u64, u64) {
+    call_split_in(spans, calls, most)
+}
+
+/// Of the gaps before the pairs whose call and origin were noted
+/// (`origins`: the pair's start, the card's clock at the call, at the
+/// title's call of its submission and at the line's take-up of it), the
+/// card's time before the call split three ways: before the title called,
+/// between that and the line's take-up (the line busy with what came
+/// before), and the line preparing it; with `spans` as [`call_split`]'s.
+fn origin_split(spans: &[(u64, u64, u8)], origins: &[(u64, u64, u64, u64)], most: u64) -> (u64, u64, u64) {
+    let mut latest = Vec::with_capacity(spans.len());
+    let mut end = 0u64;
+    for &(_, b, _) in spans {
+        end = end.max(b);
+        latest.push(end);
+    }
+    let (mut title, mut waited, mut preparing) = (0u64, 0u64, 0u64);
+    for &(start, call, submitted, taken) in origins {
+        let i = spans.partition_point(|s| s.0 < start);
+        let Some(&prev) = i.checked_sub(1).and_then(|i| latest.get(i)) else { continue };
+        if start <= prev || start - prev > most {
+            continue;
+        }
+        let late = call.saturating_sub(prev).min(start - prev);
+        let before_title = submitted.saturating_sub(prev).min(late);
+        let before_taken = taken.saturating_sub(prev).min(late).max(before_title);
+        title += before_title;
+        waited += before_taken - before_title;
+        preparing += late - before_taken;
+    }
+    (title, waited, preparing)
+}
+
+/// [`call_split`]'s work.
+fn call_split_in(spans: &[(u64, u64, u8)], calls: &[(u64, u64)], most: u64) -> (u64, u64, u64, u64, u64) {
+    // The latest end of the spans up to each one.
+    let mut latest = Vec::with_capacity(spans.len());
+    let mut end = 0u64;
+    for &(_, b, _) in spans {
+        end = end.max(b);
+        latest.push(end);
+    }
+    let (mut before, mut after, mut n, mut in_hand, mut in_hand_n) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    for &(start, call) in calls {
+        let i = spans.partition_point(|s| s.0 < start);
+        let Some(&prev) = i.checked_sub(1).and_then(|i| latest.get(i)) else { continue };
+        if start <= prev || start - prev > most {
+            continue;
+        }
+        let gap = start - prev;
+        let late = call.saturating_sub(prev).min(gap);
+        before += late;
+        after += gap - late;
+        n += 1;
+        if late == 0 {
+            in_hand += gap;
+            in_hand_n += 1;
+        }
+    }
+    (before, after, n, in_hand, in_hand_n)
+}
+
 /// `stamps`' lists have run: their times are read and summed.
 pub(crate) fn ring_read(stamps: &[RingStamp]) {
     let Some(ring) = RING.get().and_then(Option::as_ref) else {
@@ -1010,9 +1308,47 @@ pub(crate) fn ring_read(stamps: &[RingStamp]) {
         ring.back.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: all }));
         read
     };
+    // The pairs whose call was noted ([`called`]): their start and the
+    // card's clock at the call; the compare's after the lists apart.
+    let (calls, compare_calls): (Vec<(u64, u64, bool)>, Vec<(u64, u64, bool)>) = {
+        let mut called = CALLED.lock().unwrap_or_else(|e| e.into_inner());
+        stamps
+            .iter()
+            .zip(pairs.chunks_exact(2))
+            .filter_map(|(s, pair)| {
+                let i = called.iter().position(|&(at, _)| at == s.at)?;
+                let (_, call) = called.swap_remove(i);
+                (pair[0] != 0).then_some((pair[0], call, s.what == COMPARED))
+            })
+            .partition(|c| !c.2)
+    };
+    // (With their origins where noted: [`origin_split`].)
+    let origins: Vec<(u64, u64, u64, u64)> = {
+        let mut called = CALLED_ORIGIN.lock().unwrap_or_else(|e| e.into_inner());
+        stamps
+            .iter()
+            .zip(pairs.chunks_exact(2))
+            .filter(|(s, _)| s.what != COMPARED)
+            .filter_map(|(s, pair)| {
+                let i = called.iter().position(|&(at, _, _)| at == s.at)?;
+                let (_, submitted, taken) = called.swap_remove(i);
+                let call = calls.iter().find(|c| c.0 == pair[0])?.1;
+                (pair[0] != 0).then_some((pair[0], call, submitted, taken))
+            })
+            .collect()
+    };
+    let calls: Vec<(u64, u64)> = calls.into_iter().map(|(a, b, _)| (a, b)).collect();
+    let compare_calls: Vec<(u64, u64)> = compare_calls.into_iter().map(|(a, b, _)| (a, b)).collect();
     let marks: Vec<Mark> = stamps.iter().map(|s| Mark::ours(s.what, 0)).collect();
     // (Pairs of several lists of ours: no gaps between them.)
-    add(&marks, &pairs, &[], false);
+    add(&marks, &pairs, &[], false, None);
+    if (!calls.is_empty() || !compare_calls.is_empty())
+        && let Some(w) = WINDOW_NOW.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+    {
+        w.sums.calls.extend(calls);
+        w.sums.compare_calls.extend(compare_calls);
+        w.sums.origins.extend(origins);
+    }
 }
 
 /// What the stamps read add up to in a window.
@@ -1034,6 +1370,20 @@ struct Sums {
     /// and its kind ([`LIST_KINDS`]; a pair of ours from the ring, each on
     /// its own), for the time between lists ([`between_lists`]).
     spans: Vec<(u64, u64, u8)>,
+    /// Pairs of ours whose call was noted ([`called`]): their start, and
+    /// the card's clock when their call was made ([`call_split`]).
+    calls: Vec<(u64, u64)>,
+    /// The same for the compares after the lists ([`COMPARED`],
+    /// 2026-12-11: a late call told from the list's own start).
+    compare_calls: Vec<(u64, u64)>,
+    /// Of `calls`, those whose submission's origin was noted: start, call,
+    /// the title's call and the line's take-up ([`origin_split`]).
+    origins: Vec<(u64, u64, u64, u64)>,
+    /// The game's lists whose call was noted ([`LIST_CALLS`]): their start
+    /// and the card's clock at their call ([`call_split`]).
+    game_calls: Vec<(u64, u64)>,
+    /// Of `game_calls`, those whose origin was noted, as `origins`.
+    game_origins: Vec<(u64, u64, u64, u64)>,
     /// Pairs not written (a list reset without having run).
     unwritten: u64,
     /// The host lists that ran, by [`LISTS_RUN`].
@@ -1190,6 +1540,18 @@ pub(crate) struct Shown {
     /// Of it, by the kind of list a gap comes before ([`LIST_KINDS`]): ms
     /// and how many gaps, per frame.
     pub(crate) between_before: [(f64, f64); LIST_KINDS.len()],
+    /// Of the gaps before pairs of ours whose call was noted (the card
+    /// copies' changed bytes sent up in their submission's call): ms before
+    /// the call was made, ms after it, and how many, per frame
+    /// ([`call_split`]); then of those, ms of the gaps whose call was in
+    /// before the list ahead ended, and how many.
+    pub(crate) before_calls: (f64, f64, f64, f64, f64, f64, f64, f64),
+    /// The same for the compares after the lists ([`COMPARED`]).
+    pub(crate) before_compare_calls: (f64, f64, f64, f64, f64),
+    /// The same as `before_calls` for the gaps before the game's lists
+    /// ([`LIST_CALLS`], 2026-12-11): whether the card waits on the title's
+    /// call, on our line taking it up, or on our line preparing it.
+    pub(crate) before_game_calls: (f64, f64, f64, f64, f64, f64, f64, f64),
     /// The window's number (from 1), to tell a new one.
     pub(crate) window: u64,
     /// The host lists of the game's that ran, by [`LISTS_RUN`], per frame.
@@ -1197,6 +1559,10 @@ pub(crate) struct Shown {
     /// Host lists that began behind a wait for a memory value, per frame
     /// (`crate::list::behind_waits_taken`).
     pub(crate) behind_waits: f64,
+    /// The gaps before the game's lists and our state lists by what came
+    /// just before and size ([`gaps_by_what_ended`]): ms and how many, per
+    /// frame.
+    pub(crate) gaps_ended: [[[(f64, f64); GAP_SIZES.len()]; GAP_AFTER.len()]; 2],
     /// How the commands started and their spread (step R0).
     pub(crate) detail: Detail,
 }
@@ -1259,7 +1625,7 @@ pub(crate) fn shown() -> Option<Shown> {
 
 /// Adds a list's pairs of `stamps` for `marks`; a window that has lasted
 /// long enough becomes what the overlay shows.
-fn add(marks: &[Mark], stamps: &[u64], works: &[[u64; fit::WORK.len()]], gaps: bool) {
+fn add(marks: &[Mark], stamps: &[u64], works: &[[u64; fit::WORK.len()]], gaps: bool, origin: Option<(u64, u64, u64)>) {
     let mut window = WINDOW_NOW.lock().unwrap_or_else(|e| e.into_inner());
     let w = match window.as_mut() {
         Some(w) => w,
@@ -1276,7 +1642,7 @@ fn add(marks: &[Mark], stamps: &[u64], works: &[[u64; fit::WORK.len()]], gaps: b
             })
         }
     };
-    sum(&mut w.sums, marks, stamps, gaps);
+    sum(&mut w.sums, marks, stamps, gaps, origin);
     fit_work(&mut w.sums, marks, stamps, works);
     if w.since.elapsed() < WINDOW {
         return;
@@ -1308,12 +1674,14 @@ fn fit_work(s: &mut Sums, marks: &[Mark], stamps: &[u64], works: &[[u64; fit::WO
     }
 }
 
-/// Adds one list's pairs.
+/// Adds one list's pairs; with `origin` (a game list's: its call, the
+/// title's call and the line's take-up on the card's clock), the gap before
+/// it is told by them too ([`Sums::game_calls`]).
 ///
 /// A pair's first stamp is written once all the list recorded before it is
 /// done, so from the pair before's end to it is what the card did between
 /// them, untimed: told by what the list recorded there ([`gap_kind`]).
-fn sum(s: &mut Sums, marks: &[Mark], stamps: &[u64], gaps: bool) {
+fn sum(s: &mut Sums, marks: &[Mark], stamps: &[u64], gaps: bool, origin: Option<(u64, u64, u64)>) {
     // A host list that ran: by what it held ([`LISTS_RUN`]).
     if gaps && stamps.chunks_exact(2).any(|p| p[0] != 0 && p[1] >= p[0]) {
         let kind = match marks.iter().find(|m| m.ours != Some(LIST_END)) {
@@ -1384,6 +1752,12 @@ fn sum(s: &mut Sums, marks: &[Mark], stamps: &[u64], gaps: bool) {
     }
     if let Some((a, b)) = span {
         s.spans.push((a, b, 0));
+        if let Some((call, submitted, taken)) = origin {
+            s.game_calls.push((a, call));
+            if submitted != 0 && taken != 0 {
+                s.game_origins.push((a, call, submitted, taken));
+            }
+        }
     }
 }
 
@@ -1408,6 +1782,70 @@ fn between_lists(spans: &mut [(u64, u64, u8)], most: u64) -> ([(u64, u64); LIST_
         end = Some(end.map_or(b, |e| e.max(b)));
     }
     (by, spans.len() as u64)
+}
+
+/// What came just before a gap between lists ([`gaps_by_what_ended`]):
+/// the latest end so far was a game list's own end after timed work of it,
+/// a game list's end with nothing of it timed (its barriers alone, or
+/// nothing), our state list, or other work of ours.
+pub(crate) const GAP_AFTER: [&str; 4] = [
+    "after a game list with timed work",
+    "after a game list with nothing timed (barriers or nothing)",
+    "after our state list",
+    "after other work of ours",
+];
+
+/// The gaps' sizes ([`gaps_by_what_ended`]): a change of list within one
+/// submission's call, by its size, or longer (most often the card waiting
+/// for the next call).
+pub(crate) const GAP_SIZES: [&str; 3] = ["under 10 µs", "10-50 µs", "50 µs or more"];
+
+/// The gaps between lists before the game's lists (0) and our state lists
+/// (1), by what came just before ([`GAP_AFTER`]) and size ([`GAP_SIZES`]):
+/// ticks and how many (2026-12-11, the card's list changes: whether what
+/// costs is a change after barriers alone, after work, or the wait for a
+/// call). `spans` sorted by start, as [`between_lists`] leaves them.
+pub(crate) type ByEnded = [[[(u64, u64); GAP_SIZES.len()]; GAP_AFTER.len()]; 2];
+
+fn gaps_by_what_ended(spans: &[(u64, u64, u8)], most: u64, ticks_per_ms: f64) -> ByEnded {
+    let mut by: ByEnded = Default::default();
+    let (ten, fifty) = ((0.010 * ticks_per_ms) as u64, (0.050 * ticks_per_ms) as u64);
+    // The latest end so far, the kind of the span that set it, and whether a
+    // game list's timed work (kind 0) came since the last list's very end
+    // (kind 6) was set as the latest end.
+    let (mut end, mut end_kind, mut work_since_end): (Option<u64>, u8, bool) = (None, 0, false);
+    for &(a, b, kind) in spans {
+        if let Some(e) = end
+            && a > e
+            && a - e <= most
+            && kind <= 1
+        {
+            let after = match end_kind {
+                6 if work_since_end => 0,
+                6 => 1,
+                0 => 0,
+                1 => 2,
+                _ => 3,
+            };
+            let gap = a - e;
+            let size = if gap < ten { 0 } else if gap < fifty { 1 } else { 2 };
+            let k = &mut by[usize::from(kind)][after][size];
+            k.0 += gap;
+            k.1 += 1;
+        }
+        if end.is_none_or(|e| b >= e) {
+            // (A list's very end: its list's timed work came since the
+            // last end of a list, if any game span set the end meanwhile.)
+            work_since_end = match kind {
+                6 => end_kind == 0 || (work_since_end && end_kind != 6),
+                0 => true,
+                _ => work_since_end && end_kind != 6,
+            };
+            end = Some(b);
+            end_kind = kind;
+        }
+    }
+    by
 }
 
 /// The title's lighting and ray passes by family, by parts of their names
@@ -1439,7 +1877,15 @@ pub(crate) fn family_of(name: &str) -> Option<usize> {
 fn shown_of(s: &Sums, frames: u64, ticks_per_ms: f64, untimed: u64) -> Shown {
     let f = frames as f64;
     // (Gaps of 5 ms or more: the card idle, not a frame's lists.)
-    let (before, lists) = between_lists(&mut s.spans.clone(), (5.0 * ticks_per_ms) as u64);
+    let mut spans = s.spans.clone();
+    let (before, lists) = between_lists(&mut spans, (5.0 * ticks_per_ms) as u64);
+    let ended = gaps_by_what_ended(&spans, (5.0 * ticks_per_ms) as u64, ticks_per_ms);
+    // (`spans` sorted by start now, as `call_split` wants them.)
+    let (call_before, call_after, calls_n, in_hand, in_hand_n) = call_split(&spans, &s.calls, (5.0 * ticks_per_ms) as u64);
+    let compare_split = call_split(&spans, &s.compare_calls, (5.0 * ticks_per_ms) as u64);
+    let (by_title, by_waiting, by_preparing) = origin_split(&spans, &s.origins, (5.0 * ticks_per_ms) as u64);
+    let game_split = call_split(&spans, &s.game_calls, (5.0 * ticks_per_ms) as u64);
+    let game_origin = origin_split(&spans, &s.game_origins, (5.0 * ticks_per_ms) as u64);
     let (between, gaps_n) = before.iter().fold((0, 0), |(t, n), k| (t + k.0, n + k.1));
     let ms = |ticks: u64| ticks as f64 / ticks_per_ms / f;
     let mut programs: Vec<(&Arc<str>, &Program)> = s.programs.iter().collect();
@@ -1474,9 +1920,37 @@ fn shown_of(s: &Sums, frames: u64, ticks_per_ms: f64, untimed: u64) -> Shown {
         gaps: s.gaps.map(|(n, ticks)| (ms(ticks), n as f64 / f)),
         between_lists: (ms(between), gaps_n as f64 / f, lists as f64 / f),
         between_before: before.map(|(ticks, n)| (ms(ticks), n as f64 / f)),
+        before_calls: (
+            ms(call_before),
+            ms(call_after),
+            calls_n as f64 / f,
+            ms(in_hand),
+            in_hand_n as f64 / f,
+            ms(by_title),
+            ms(by_waiting),
+            ms(by_preparing),
+        ),
+        before_compare_calls: (
+            ms(compare_split.0),
+            ms(compare_split.1),
+            compare_split.2 as f64 / f,
+            ms(compare_split.3),
+            compare_split.4 as f64 / f,
+        ),
+        before_game_calls: (
+            ms(game_split.0),
+            ms(game_split.1),
+            game_split.2 as f64 / f,
+            ms(game_split.3),
+            game_split.4 as f64 / f,
+            ms(game_origin.0),
+            ms(game_origin.1),
+            ms(game_origin.2),
+        ),
         window: 0,
         lists: s.lists.map(|n| n as f64 / f),
         behind_waits: 0.0,
+        gaps_ended: ended.map(|after| after.map(|sizes| sizes.map(|(ticks, n)| (ms(ticks), n as f64 / f)))),
         detail: Detail {
             starts: {
                 let mut all = [(0u64, 0u64); STARTS.len()];
@@ -1617,6 +2091,43 @@ mod tests {
         assert_eq!(LIST_KINDS[usize::from(list_kind_of(EMPTY_BEFORE_COMPARE))], "the empty list before the compare (probe)");
     }
 
+    /// A game list's call and origin, where noted, go with its span: the gap
+    /// before it splits as our pairs' do.
+    #[test]
+    fn a_game_list_s_call_goes_with_its_span() {
+        let mut s = Sums::default();
+        let draw = Mark { kind: Kind::Draw, ours: None, ..Mark::ours("", 0) };
+        sum(&mut s, std::slice::from_ref(&draw), &[100, 120], true, None);
+        sum(&mut s, std::slice::from_ref(&draw), &[200, 230], true, Some((180, 150, 160)));
+        sum(&mut s, &[draw], &[300, 310], true, Some((290, 0, 0)));
+        assert_eq!(s.game_calls, vec![(200, 180), (300, 290)]);
+        assert_eq!(s.game_origins, vec![(200, 180, 150, 160)], "only with both the title's call and the take-up");
+        let mut spans = s.spans.clone();
+        spans.sort_unstable();
+        // Before 200: 80 from 120. The call at 180: 60 before it, 20 after;
+        // of the 60, 30 before the title called (150), 10 waiting for the
+        // take-up (160), 20 preparing.
+        assert_eq!(call_split(&spans, &s.game_calls[..1], 100), (60, 20, 1, 0, 0));
+        assert_eq!(origin_split(&spans, &s.game_origins, 100), (30, 10, 20));
+    }
+
+    /// A gap before a pair whose call was noted splits at the call: what
+    /// came before it (the card had nothing of the call's yet) and after.
+    #[test]
+    fn a_gap_splits_at_the_call_that_brought_the_list() {
+        // Sorted by start; the latest end before 200 is 150.
+        let spans = [(100, 150, 0), (120, 140, 0), (200, 210, 2), (300, 310, 2)];
+        // Called at 180: 30 before, 20 after. Called at 120, before the
+        // card was done: all 50 after. 300 after 210: 90, over a most of 60.
+        assert_eq!(call_split(&spans, &[(200, 180)], 60), (30, 20, 1, 0, 0));
+        assert_eq!(call_split(&spans, &[(200, 120)], 60), (0, 50, 1, 50, 1));
+        assert_eq!(call_split(&spans, &[(300, 250)], 60), (0, 0, 0, 0, 0));
+        // Called after the list began (a clock off by a little): all before.
+        assert_eq!(call_split(&spans, &[(200, 205)], 60), (50, 0, 1, 0, 0));
+        // Both: the one in hand counted apart too.
+        assert_eq!(call_split(&spans, &[(200, 180), (200, 150)], 60), (30, 70, 2, 50, 1));
+    }
+
     /// Between lists: from the latest end so far to the next start, an
     /// overlap no gap, a long gap (the card idle) left out.
     #[test]
@@ -1627,15 +2138,42 @@ mod tests {
         assert_eq!(between_lists(&mut spans, 5), ([(5, 1), (2, 1), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)], 6));
         // A list's very end has a kind of its own.
         assert_eq!(LIST_KINDS[usize::from(list_kind_of(LIST_STAMPS_OUT))], "a list's very end (its timestamps copied out)");
+        // By what came just before: a game list with work (0 then its end
+        // 6), one with nothing timed (its end 6 alone), our state list (1).
+        // Ticks per ms 1,000: 10 µs is 10 ticks, 50 µs 50.
+        let spans = vec![
+            (0, 100, 0),
+            (100, 105, 6),
+            (110, 150, 1),
+            (158, 300, 0),
+            (300, 302, 6),
+            (330, 332, 6),
+            (400, 500, 0),
+            (500, 501, 6),
+            (600, 700, 1),
+        ];
+        let by = gaps_by_what_ended(&spans, 5_000, 1_000.0);
+        // 110: our state list, 5 after a game list with work.
+        assert_eq!(by[1][0][0], (5, 1));
+        // 158: a game list, 8 after our state list.
+        assert_eq!(by[0][2][0], (8, 1));
+        // 400: a game list, 68 after a game list's end with nothing timed.
+        assert_eq!(by[0][1][2], (68, 1));
+        // 600: our state list, 99 after a game list with work.
+        assert_eq!(by[1][0][2], (99, 1));
+        // (The end at 330 comes after one with work at 302: it is a list
+        // with nothing timed; nothing begins at a game or state list there.)
+        assert_eq!(by[0][0], [(0, 0); GAP_SIZES.len()]);
         let mut s = Sums::default();
         let mark = Mark { kind: Kind::Draw, split: false, name: Arc::from("p"), ours: None, between: 0, barrier: 0, global: 0, state: 0, version: 0 };
-        sum(&mut s, &[mark.clone(), mark], &[100, 110, 112, 120], true);
+        sum(&mut s, &[mark.clone(), mark], &[100, 110, 112, 120], true, None);
         assert_eq!(s.spans, vec![(100, 120, 0)]);
         sum(
             &mut s,
             &[Mark::ours(PRELUDE, 0), Mark::ours("ring", 0), Mark::ours(SENT_UP, 0), Mark::ours(COMPARED, 0)],
             &[130, 135, 140, 150, 152, 154, 156, 158],
             false,
+            None,
         );
         // Our memory system's lists each by what they do, the rest of ours
         // last.
@@ -1673,7 +2211,7 @@ mod tests {
         // none (inside the one before), 4 (clears)
         let stamps = [100, 110, 115, 120, 127, 140, 140, 150, 145, 148, 154, 160];
         let mut s = Sums::default();
-        sum(&mut s, &marks, &stamps, true);
+        sum(&mut s, &marks, &stamps, true, None);
         assert_eq!(s.gaps, [(1, 0), (1, 7), (1, 4), (1, 5), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)]);
         assert_eq!(gap_kind(BETWEEN_OURS), 4);
         assert_eq!(gap_kind(BETWEEN_CLEARS | BETWEEN_BARRIERS), 2);
@@ -1692,7 +2230,7 @@ mod tests {
         // our closing work 12.
         let stamps = [100, 110, 115, 120, 150, 162];
         let mut s = Sums::default();
-        sum(&mut s, &marks, &stamps, true);
+        sum(&mut s, &marks, &stamps, true, None);
         assert_eq!(s.gaps[3], (1, 5));
         assert_eq!(s.gaps[6], (1, 30));
         assert_eq!(GAPS[6], "at a list's end, after copies");
@@ -1706,10 +2244,10 @@ mod tests {
     fn the_lists_that_ran_are_told_by_what_they_held() {
         let draw = Mark { kind: Kind::Draw, split: false, name: Arc::from("p"), ours: None, between: 0, barrier: 0, global: 0, state: 0, version: 0 };
         let mut s = Sums::default();
-        sum(&mut s, &[draw, Mark::ours(LIST_END, 0)], &[100, 110, 120, 125], true);
-        sum(&mut s, &[Mark::ours(LIST_END, BETWEEN_CLEARS | BETWEEN_BARRIERS)], &[200, 202], true);
-        sum(&mut s, &[Mark::ours(LIST_END, 0)], &[300, 301], true);
-        sum(&mut s, &[Mark::ours(LIST_END, BETWEEN_COPIES)], &[0, 0], true);
+        sum(&mut s, &[draw, Mark::ours(LIST_END, 0)], &[100, 110, 120, 125], true, None);
+        sum(&mut s, &[Mark::ours(LIST_END, BETWEEN_CLEARS | BETWEEN_BARRIERS)], &[200, 202], true, None);
+        sum(&mut s, &[Mark::ours(LIST_END, 0)], &[300, 301], true, None);
+        sum(&mut s, &[Mark::ours(LIST_END, BETWEEN_COPIES)], &[0, 0], true, None);
         assert_eq!(s.lists, [1, 1, 0, 1, 0, 0]);
         assert_eq!(LISTS_RUN[3], "without: clears");
         let shown = shown_of(&s, 1, 1.0, 0);
@@ -1730,7 +2268,7 @@ mod tests {
         ];
         // 100 ticks, 300, 50, and one never written.
         let stamps = [1000, 1100, 1200, 1500, 1500, 1550, 0, 0];
-        sum(&mut s, &marks, &stamps, true);
+        sum(&mut s, &marks, &stamps, true, None);
         assert_eq!(s.kinds, [(0, 0), (2, 150), (1, 300)]);
         assert_eq!(s.unwritten, 1);
         // 100 ticks a millisecond, over two frames; 4 commands untimed.
@@ -1761,7 +2299,7 @@ mod tests {
         ];
         // 100 ticks of the title's, then ours: 20, 300, 40.
         let stamps = [1000, 1100, 1100, 1120, 1200, 1500, 1500, 1540];
-        sum(&mut s, &marks, &stamps, true);
+        sum(&mut s, &marks, &stamps, true, None);
         assert_eq!(s.kinds, [(0, 0), (1, 100), (0, 0)]);
         let shown = shown_of(&s, 2, 100.0, 0);
         // The title's alone in its sums.
@@ -1793,7 +2331,7 @@ mod tests {
         // and 12.
         let stamps = [0, 0, 100, 140, 140, 150, 150, 155, 155, 185, 185, 210, 210, 230, 230, 245, 245, 250, 250, 262];
         let mut s = Sums::default();
-        sum(&mut s, &marks, &stamps, true);
+        sum(&mut s, &marks, &stamps, true, None);
         let p = &s.programs[&Arc::<str>::from("p")];
         assert_eq!(p.starts, [(2, 50), (0, 0), (1, 30), (1, 12), (1, 25), (1, 20), (1, 15)]);
         assert_eq!(STARTS[start_of(None, 0)], "first in a list");
@@ -1880,7 +2418,7 @@ mod tests {
         marks.push(mark(BETWEEN_BARRIERS | BETWEEN_COPIES, BARRIER_UAV));
         stamps.extend([t + 60, t + 70]);
         let mut s = Sums::default();
-        sum(&mut s, &marks, &stamps, true);
+        sum(&mut s, &marks, &stamps, true, None);
         let shown = shown_of(&s, 1, 1.0, 0);
         let b = &shown.detail.barriers;
         assert_eq!(b[usize::from(BARRIER_PRECISE_UAV)], [1.0, 15.0, 5.0, 1.0, 3.0]);
@@ -1930,7 +2468,7 @@ mod tests {
         marks.push(mark(BETWEEN_BARRIERS, same));
         stamps.extend([t + 25, t + 37]);
         let mut s = Sums::default();
-        sum(&mut s, &marks, &stamps, true);
+        sum(&mut s, &marks, &stamps, true, None);
         let shown = shown_of(&s, 1, 1.0, 0);
         assert_eq!(shown.detail.globals.len(), 2);
         assert_eq!(shown.detail.globals[0].0, global_name(g));
@@ -1956,7 +2494,7 @@ mod tests {
         let marks = vec![mark(7), mark(9), mark(7), mark(3)];
         let stamps = vec![10, 30, 30, 70, 70, 80, 80, 90];
         let mut s = Sums::default();
-        sum(&mut s, &marks, &stamps, true);
+        sum(&mut s, &marks, &stamps, true, None);
         let shown = shown_of(&s, 1, 1.0, 0);
         assert_eq!(shown.detail.top_versions, vec![(9, 3, 0.5)]);
     }
@@ -1992,7 +2530,7 @@ mod tests {
         marks.push(mark(BETWEEN_OURS | BETWEEN_BARRIERS, uav_to_read));
         stamps.extend([t + 20, t + 30]);
         let mut s = Sums::default();
-        sum(&mut s, &marks, &stamps, true);
+        sum(&mut s, &marks, &stamps, true, None);
         let shown = shown_of(&s, 1, 1.0, 0);
         assert_eq!(shown.detail.states, vec![("unordered access → any shader read".to_string(), [1.0, 16.0, 6.0, 1.0, 3.0])]);
     }

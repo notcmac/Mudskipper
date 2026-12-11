@@ -1456,6 +1456,16 @@ pub(crate) fn specs(ctx: &egui::Context, stats: &Stats) {
         (gpu, gpu_pct, TEXT),
         (ram_line(ram(), stats.ram_total), ram_pct, share_color(ram_pct, 85.0, 95.0)),
     ];
+    // The card's memory in use beside the GPU's load (the user's ask,
+    // 2026-12-10): what the system counts of ours, against the card's own
+    // memory (else the budget it gives us).
+    let vram = specs_vram(stats.vram_local, stats.vram_dedicated);
+    // Larp's rows beneath (2026-12-11, the user's request to bring larp's F1
+    // to F11 keys and panels to the Mudskipper AMD build): the driver,
+    // Windows, the output and upscaler, frame generation with the rate it
+    // shows (FSR's, as larp shows its own) and the engine. What is not read
+    // yet (`super::specs`' thread reads it) is left out, not waited for.
+    let info = specs_info_rows(stats);
     egui::Area::new(egui::Id::new("mudskipper specs"))
         .anchor(spot(Spot::TopRight).0, spot(Spot::TopRight).1)
         .interactable(false)
@@ -1468,16 +1478,77 @@ pub(crate) fn specs(ctx: &egui::Context, stats: &Stats) {
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     egui::Grid::new("mudskipper specs lines").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
-                        for (name, pct, color) in lines {
+                        for (row, (name, pct, color)) in lines.into_iter().enumerate() {
                             ui.label(RichText::new(name).size(15.0).strong().color(SUBTEXT));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                // Right to left: on the GPU's row the card's
+                                // memory goes to the right of its load.
+                                if row == 1
+                                    && let Some((text, vram_pct)) = &vram
+                                {
+                                    ui.label(RichText::new(text).size(15.0).strong().color(share_color(*vram_pct, 85.0, 95.0)));
+                                }
                                 ui.label(RichText::new(format!("({:.0}%)", pct.clamp(0.0, 100.0))).size(15.0).strong().color(color));
+                            });
+                            ui.end_row();
+                        }
+                    });
+                    // (2026-12-11: larp's rows, smaller, beneath the loads.)
+                    ui.add_space(4.0);
+                    egui::Grid::new("mudskipper specs info").num_columns(2).spacing(vec2(10.0, 2.0)).show(ui, |ui| {
+                        for (label, value) in &info {
+                            ui.label(RichText::new(*label).size(12.0).color(DIM));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new(value).size(12.0).color(SUBTEXT));
                             });
                             ui.end_row();
                         }
                     });
                 });
         });
+}
+
+/// The specs' rows beneath the loads (2026-12-11, larp's: driver, Windows,
+/// output and upscaler, frame generation, engine), each a label and its
+/// value; those not read yet left out.
+fn specs_info_rows(stats: &Stats) -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
+    if let Some(a) = super::specs::adapter_read() {
+        rows.push((t("perfpage.driver"), a.driver.clone()));
+    }
+    if let Some(w) = super::specs::windows_read() {
+        rows.push((t("specs.windows"), w.to_owned()));
+    }
+    let size = if stats.size.0 > 0 { format!("{}×{}", stats.size.0, stats.size.1) } else { "-".to_owned() };
+    let upscaler = super::upscaler().unwrap_or_else(|| t("perfpage.upscaler_own").to_owned());
+    rows.push((t("perfpage.output"), format!("{size} · {upscaler}")));
+    rows.push((t("perfpage.generation"), specs_generation_text(stats)));
+    rows.push((t("specs.engine"), super::specs::ENGINE.to_owned()));
+    rows
+}
+
+/// Frame generation as the specs say it: what makes the frames and the rate
+/// shown with the game's own (`FSR frame generation · 120 FPS · real 60`),
+/// or off (2026-12-11, as larp's specs and perf page show its rate).
+fn specs_generation_text(stats: &Stats) -> String {
+    match shown_rate(stats) {
+        (fps, Some(real)) => {
+            let by = crate::nv::dlssg::method_label().or_else(crate::interp::method_label).unwrap_or_else(|| t("menu.counter.fsr"));
+            format!("{by} · {fps:.0} FPS · {real}")
+        }
+        (_, None) => t("menu.choice.off").to_owned(),
+    }
+}
+
+/// The specs' card memory beside the GPU's load: `VRAM 18.1 GB (75%)`, ours
+/// in use against the card's own memory (`dedicated`), or against the
+/// budget the system gives us where the card's size is not known; `None`
+/// before the first reading.
+fn specs_vram(local: Option<(u64, u64)>, dedicated: Option<u64>) -> Option<(String, f64)> {
+    let (used, budget) = local?;
+    let of = dedicated.filter(|&d| d > 0).unwrap_or(budget).max(1);
+    let pct = used as f64 * 100.0 / of as f64;
+    Some((format!("VRAM {:.1} GB ({:.0}%)", used as f64 / (1u64 << 30) as f64, pct.clamp(0.0, 100.0)), pct))
 }
 
 /// Top KPI stat tile on the Performance tab.
@@ -1599,8 +1670,13 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                         kv(ui, t("menu.perf.hudless"), format!("{:.0}%", g.hudless * 100.0), if g.hudless < 0.5 { AMBER } else { DIM });
                     }
                 }
-                if s.dropped > 0 {
-                    kv(ui, t("menu.perf.draws_skipped"), format!("{} / frame", s.dropped), AMBER);
+                // (Not the ray-tracing structure builder's dispatches, left
+                // out on purpose with host ray tracing off: draws skipped
+                // for any other reason, as the recording's lines say.)
+                let why = &s.texture_arrival.skipped;
+                let skipped = if why.iter().all(|&n| n == 0.0) { s.dropped } else { why[1..].iter().sum::<f64>().round() as u64 };
+                if skipped > 0 {
+                    kv(ui, t("menu.perf.draws_skipped"), format!("{skipped} / frame"), AMBER);
                 }
                 let clock = match (s.interval_ms, s.title_interval_ms) {
                     (Some(now), Some(title)) if (now - title).abs() > 0.01 => format!("{now:.1} ms (game {title:.1})"),
@@ -2427,12 +2503,14 @@ fn diagnostics_tab(ui: &mut egui::Ui, actions: &mut Vec<Action>, state: &mut Men
 }
 
 /// What the menu calls a quality level of the title's, and what its values
-/// mean where that is known.
-fn knob_label(name: &str) -> &'static str {
+/// mean where that is known. (Crate-wide since 2026-12-11: the F1 sidebar's
+/// Graphics groups show the title's levels by these words too, the user's
+/// request to bring larp's F1 to this engine.)
+pub(crate) fn knob_label(name: &str) -> &'static str {
     super::lang::knob_keys(name).map_or_else(|| field_text(name, "label"), |(label, _)| t(label))
 }
 
-fn knob_description(name: &str) -> &'static str {
+pub(crate) fn knob_description(name: &str) -> &'static str {
     match super::lang::knob_keys(name) {
         Some((_, about)) => t(about.unwrap_or("menu.knob.default_about")),
         None => match field_text(name, "about") {
@@ -2487,8 +2565,9 @@ fn knob_short_value(name: &str, v: u32) -> String {
 /// The values offered for a level: up to 3 (the values seen and decoded
 /// stay within it), or up to what it holds or held. Another field's: its
 /// table's choices, and what it holds or held if not one of them
-/// (2026-12-07, plan UI-6).
-fn knob_choices(k: &TitleKnob) -> Vec<u32> {
+/// (2026-12-07, plan UI-6). Crate-wide since 2026-12-11 for the F1
+/// sidebar's level rows.
+pub(crate) fn knob_choices(k: &TitleKnob) -> Vec<u32> {
     if !k.field.is_level() {
         let mut v = k.field.choice_bits();
         for x in [k.value, k.start] {
@@ -3062,7 +3141,9 @@ fn bottom_bar(ui: &mut egui::Ui, state: &mut MenuState, width: f32, open: &mut b
                         }
                     }
                     Tab::Lighting => {
-                        ui.label(RichText::new(t("menu.foot.lighting_keys")).size(10.5).color(DIM));
+                        // (Less F6 and F8 where they free the mouse and centre
+                        // the car camera, 2026-12-11, `crate::playkeys`.)
+                        ui.label(RichText::new(t(crate::playkeys::lighting_keys_text())).size(10.5).color(DIM));
                     }
                     _ => {
                         ui.label(RichText::new(t("menu.foot.keys")).size(10.5).color(FAINT));
@@ -3154,6 +3235,11 @@ fn menu_size(screen: egui::Vec2, large: bool) -> [f32; 2] {
 /// The menu; what it asks the presenter to do goes to `actions`. False once
 /// closed by its button.
 pub(crate) fn menu(ctx: &egui::Context, stats: &Stats, state: &mut MenuState, ambient_on: bool, actions: &mut Vec<Action>) -> bool {
+    // The F11 mod menu's panel in the menu's place while it shows (2026-12-11,
+    // the port of larp's mod menu at the user's request).
+    if super::mod_menu_shown() {
+        return super::modmenu::frame(ctx);
+    }
     // The shared menu (larp's look, one row table for both engines): the
     // default since 2026-12-07 (later), the user's word that both engines
     // have one menu; this egui menu only with MUD_MENU=old (plan UI-5).
@@ -3455,6 +3541,18 @@ pub(crate) fn startup_card(ctx: &egui::Context, s: &Startup) {
 pub(crate) mod tests {
     use super::*;
 
+    /// F5's card memory beside the GPU's load: ours in use against the
+    /// card's own memory, else the budget; nothing before a reading.
+    #[test]
+    fn the_specs_say_the_cards_memory_beside_its_load() {
+        let gb = 1u64 << 30;
+        let (text, pct) = specs_vram(Some((18 * gb, 22 * gb)), Some(24 * gb)).unwrap();
+        assert_eq!(text, "VRAM 18.0 GB (75%)");
+        assert!((pct - 75.0).abs() < 0.01);
+        assert_eq!(specs_vram(Some((11 * gb, 22 * gb)), None).unwrap().0, "VRAM 11.0 GB (50%)");
+        assert_eq!(specs_vram(None, Some(24 * gb)), None);
+    }
+
     /// Every Frame pacing setting is a row of the RUNTIME tab's FRAME
     /// PACING section (one was left out once: "Memory copies in the game's
     /// call" could not be found), and every row is a setting.
@@ -3561,9 +3659,13 @@ pub(crate) mod tests {
             gaps: Default::default(),
             between_lists: Default::default(),
             between_before: Default::default(),
+            before_calls: Default::default(),
+            before_compare_calls: Default::default(),
+            before_game_calls: Default::default(),
             window: 1,
             lists: Default::default(),
             behind_waits: 0.0,
+            gaps_ended: Default::default(),
             detail: Default::default(),
         };
         let rows = cost_rows(&c, 38.1, 20);

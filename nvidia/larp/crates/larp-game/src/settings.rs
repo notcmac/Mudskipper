@@ -574,7 +574,8 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_sharpening",
         page: Page::Picture,
         label: "Upscaler sharpening",
-        about: "Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling's under DLSS, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.",
+        // (AMD RCAS under DLSS since 2026-12-11: vodka 69079db's filter, `LARP_SHARPENER`'s default; it was NVIDIA Image Scaling.)
+        about: "Sharpening of the upscaled picture: FSR's own under FSR, AMD RCAS under DLSS, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.",
         target: Target::Sharpening,
         choices: &[
             c("off", 0.0),

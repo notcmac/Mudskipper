@@ -43,7 +43,12 @@ const BASE: Set = &[
 ];
 const SAFE: Set = &[("MUD_UNDER_WIDE", "0"), ("MUD_LAND_ECHO", "0")];
 const NOT_SAFE: Set = &[("MUD_THIN", "1"), ("MUD_JOIN_PARTS", "8"), ("MUD_UPLOAD_AHEAD", "1")];
-const RAY_TRACING: Set = &[("MUD_BVH_BUILDER", "1")];
+// Ray tracing on: on an AMD card the title's structures built on the card
+// through DXR and traced by the replacement shaders (`MUD_RT_HOST`,
+// `mudskipper_gpu::rt`; the title's own builder, `MUD_BVH_BUILDER`, where
+// host ray tracing cannot run). 2026-12-10: run P1 at 45 fps native 1440p,
+// the picture clean in R28.
+const RAY_TRACING: Set = &[("MUD_RT_HOST", "1"), ("MUD_BVH_BUILDER", "1")];
 const BORDERLESS: Set = &[("MUD_BORDERLESS", "1")];
 const FRAMEGEN: Set = &[("MUD_FSR_FRAMEGEN", "1")];
 const FAST: Set = &[
@@ -713,6 +718,18 @@ pub(super) fn skip_intro(c: &Choices) -> bool {
     extra(&c.extra).get("MUD_SKIP_INTRO").cloned().or_else(|| std::env::var("MUD_SKIP_INTRO").ok()).is_some_and(|v| v.trim() == "1")
 }
 
+/// The same for Mudskipper's own engine, where skipping is the default since
+/// 2026-12-10 (the user's word: "make this default MUD_SKIP_INTRO=1"):
+/// straight to loading unless `MUD_SKIP_INTRO=0` (or `off`) is in Extra
+/// settings or the environment. larp keeps [`skip_intro`] as it was.
+pub(super) fn skip_intro_mudskipper(c: &Choices) -> bool {
+    extra(&c.extra)
+        .get("MUD_SKIP_INTRO")
+        .cloned()
+        .or_else(|| std::env::var("MUD_SKIP_INTRO").ok())
+        .is_none_or(|v| !matches!(v.trim(), "0" | "off"))
+}
+
 /// Whether this PC's card has 20 GB or more, whatever its RAM
 /// (`mudskipper_gpu::pc_card_is_full`; until 2026-12-06 it also took 48 GB
 /// of RAM, which has nothing to do with the card's room); never in the
@@ -849,14 +866,41 @@ impl Choices {
         if let Some(cap) = menu.get("frame_interval_ms").filter(|v| v.parse::<f64>().is_ok()) {
             c.cap = cap.clone();
         }
+        // The in-game F1 menu's next-start rows where Mudskipper plays
+        // (2026-12-11, the user's request to bring larp's F1 menu to the
+        // AMD build): the output, the graphics preset, ray tracing, Anti-Lag
+        // 2 and the frames per game frame it keeps under these names go
+        // before this file's own. [`Choices::menu`] writes them back on every
+        // save, so the two files agree unless F1 changed one since.
+        if c.plays_mudskipper() {
+            if let Some(at) = menu.get("output").and_then(|o| OUTPUTS.iter().position(|(k, _)| k == o)) {
+                c.output = at;
+            }
+            if let Some(at) = menu.get("graphics").and_then(|g| GRAPHICS.iter().position(|(k, ..)| k == g)) {
+                c.graphics = at;
+            }
+            if let Some(v) = menu.get("ray_tracing") {
+                c.ray_tracing = v.trim() == "1";
+            }
+            if let Some(v) = menu.get("amd_antilag") {
+                c.antilag = v.trim() == ANTILAG[1].0;
+            }
+            if let Some(n) = menu.get("framegen_times").and_then(|v| v.trim().parse::<u8>().ok()).filter(|n| (2..=4).contains(n)) {
+                c.framegen_times = n;
+            }
+        }
         // Every card but AMD's (larp plays): its own frame cap, saved by the
         // launcher; none (Uncapped) until one is picked. The AMD engine's
         // menu file keeps 30 fps from its runs, which larp never read: the
         // user asked for no frame cap on NVIDIA and then for it to be an
         // option (2026-12-06). An AMD card that chose larp: the same
         // (2026-12-10).
+        // (Any cap of 1 ms to 1 s is kept too since 2026-12-11: the launcher
+        // follows larp's F1 frame cap, `larp::follow_menu`, and its 20 fps
+        // is not one of [`CAPS`]; the cap row shows such a one by its rate.)
         if !c.plays_mudskipper() {
-            c.cap = own.get("nv_cap").filter(|v| CAPS.iter().any(|(k, _)| k == v)).cloned().unwrap_or_else(|| UNCAPPED.into());
+            let any = |v: &String| v.parse::<f64>().is_ok_and(|ms| ms.is_finite() && (1.0..=1000.0).contains(&ms));
+            c.cap = own.get("nv_cap").filter(|v| CAPS.iter().any(|(k, _)| k == *v) || any(v)).cloned().unwrap_or_else(|| UNCAPPED.into());
         }
         // Ray tracing's level (2026-12-06). Larp's cards: saved as `nv_rt`;
         // unsaved, High on a card of 10.5 GB or more (larp traced rays there
@@ -930,6 +974,22 @@ impl Choices {
         // earlier launcher or F1 kept are dropped, so the next start is SDR.
         for gone in HDR_KEYS {
             text = without_line(&text, gone);
+        }
+        // The F1 menu's next-start rows, as this launcher has them (2026-12-11,
+        // the user's request to bring larp's F1 menu to the AMD build): F1
+        // shows and changes these, [`Choices::read`] takes them back where
+        // Mudskipper plays. Written on every save, so none is left stale.
+        // Only where Mudskipper plays (2026-12-11, at the merge): larp's own F1
+        // keeps its next-start ray tracing under the same `ray_tracing` name in
+        // this file, and the user keeps both larp builds as they are for v1.4
+        // ("do not touch nvidia or larp amd"), so the launcher leaves it alone.
+        if self.plays_mudskipper() {
+            let bit = |b: bool| if b { "1" } else { "0" };
+            text = with_line(&text, "output", OUTPUTS[self.output.min(OUTPUTS.len() - 1)].0);
+            text = with_line(&text, "graphics", GRAPHICS[self.graphics.min(GRAPHICS.len() - 1)].0);
+            text = with_line(&text, "ray_tracing", bit(self.ray_tracing));
+            text = with_line(&text, "amd_antilag", ANTILAG[usize::from(self.antilag)].0);
+            text = with_line(&text, "framegen_times", &self.framegen_times.clamp(2, 4).to_string());
         }
         with_line(&text, "frame_interval_ms", &self.cap)
     }
@@ -1611,6 +1671,46 @@ mod tests {
         assert!(c.own().contains("amd_engine=mudskipper\n"));
     }
 
+    /// The in-game F1 menu's next-start rows (2026-12-11, the user's request
+    /// to bring larp's F1 menu to the AMD build): written into the menu's
+    /// file under the launcher's names, and what F1 changed there since goes
+    /// before the launcher's own file where Mudskipper plays.
+    #[test]
+    fn the_menus_next_start_rows_are_the_launchers() {
+        let c = Choices {
+            output: 2,
+            graphics: 3,
+            ray_tracing: true,
+            rt_level: RT_LEVELS.len() - 1,
+            antilag: false,
+            framegen_times: 3,
+            ..Choices::default()
+        };
+        assert!(c.plays_mudskipper());
+        let menu = c.menu("");
+        for line in ["output=2560x1440\n", "graphics=high\n", "ray_tracing=1\n", "amd_antilag=off\n", "framegen_times=3\n"] {
+            assert!(menu.contains(line), "{line} in {menu}");
+        }
+        assert_eq!(Choices::read(&c.own(), &menu), c);
+        // F1 changed them since the launcher saved.
+        let mut f1 = menu.clone();
+        for (key, value) in [("output", "3840x2160"), ("graphics", "low"), ("ray_tracing", "0"), ("amd_antilag", "on"), ("framegen_times", "4")] {
+            f1 = with_line(&f1, key, value);
+        }
+        let read = Choices::read(&c.own(), &f1);
+        assert_eq!((read.output, read.graphics, read.ray_tracing, read.antilag, read.framegen_times), (3, 0, false, true, 4));
+        assert_eq!(read.rt_level, 0);
+        // Where larp plays on the AMD card, larp's own choices stand.
+        let larp = Choices { amd_larp: true, ..c.clone() };
+        let read = Choices::read(&larp.own(), &f1);
+        assert_eq!((read.output, read.graphics), (2, 3));
+        // ...and the launcher writes none of these lines into the menu's file
+        // there, so larp's own F1 `ray_tracing` row keeps its value (2026-12-11).
+        assert!(!larp.plays_mudskipper());
+        let kept = larp.menu("ray_tracing=0\n");
+        assert!(kept.contains("ray_tracing=0\n") && !kept.contains("output=") && !kept.contains("framegen_times="), "{kept}");
+    }
+
     /// Home's Engine choice on an AMD card (2026-12-10): larp's rows where
     /// larp is chosen, Mudskipper's as before otherwise; going back to
     /// Mudskipper's engine leaves no choice it does not take.
@@ -1794,5 +1894,18 @@ mod tests {
         assert!(!skip_intro(&Choices::default()));
         assert!(skip_intro(&Choices { extra: "mud_skip_intro = 1".into(), ..Choices::default() }));
         assert!(!skip_intro(&Choices { extra: "MUD_SKIP_INTRO=0".into(), ..Choices::default() }));
+    }
+
+    /// Mudskipper's own engine skips the start screen and intro video unless
+    /// `MUD_SKIP_INTRO=0` is typed in Extra (2026-12-10, the user's word).
+    #[test]
+    fn mudskippers_engine_skips_the_intro_unless_told_not_to() {
+        if std::env::var_os("MUD_SKIP_INTRO").is_some() {
+            return;
+        }
+        assert!(skip_intro_mudskipper(&Choices::default()));
+        assert!(skip_intro_mudskipper(&Choices { extra: "MUD_SKIP_INTRO=1".into(), ..Choices::default() }));
+        assert!(!skip_intro_mudskipper(&Choices { extra: "MUD_SKIP_INTRO=0".into(), ..Choices::default() }));
+        assert!(!skip_intro_mudskipper(&Choices { extra: "mud_skip_intro = off".into(), ..Choices::default() }));
     }
 }

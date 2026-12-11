@@ -646,6 +646,11 @@ mod copy_stream;
 /// A large title submission sent in groups as each is prepared
 /// (`LARP_SEND_AS_PREPARED`; from vodka 64253c8 / GIMZZY, ported 2026-12-10).
 pub(crate) mod sendprep;
+// From LarpCity (larpcity/larp, GPL-3.0-or-later) #3330 (3bd694ac): a submission's
+// `ExecuteCommandLists` calls are cut where a texture's barrier ends its execution scope
+// (SyncBefore/SyncAfter NONE, Debug Layer ID 1417), inside the fence groups (2026-12-11, round 5
+// upstream sync).
+mod scopes;
 
 /// The copies `copies` in the order they were taken, as the copy
 /// queue's runs: indices into `copies`, in order. The same bytes are the
@@ -893,7 +898,8 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
 
 #[cfg(test)]
 mod oversized_generation_tests {
-    use super::{downscaled, oversized_generation_warning};
+    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5999 (0c006d34, Yahia Kemari): the generation-warning gate behind a testable seam (2026-12-11, round 5 upstream sync).
+    use super::{downscaled, fitting_size, generation_warning, oversized_generation_warning};
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
@@ -906,7 +912,7 @@ mod oversized_generation_tests {
         // 56% more pixels made than shown.
         let (kw, kh, surplus) = downscaled((3840, 2160), (2560, 1440)).unwrap();
         assert!(close(kw, 2.0 / 3.0) && close(kh, 2.0 / 3.0) && close(surplus, 5.0 / 9.0));
-        let said = oversized_generation_warning((3840, 2160), (2560, 1440)).unwrap();
+        let said = oversized_generation_warning((3840, 2160), (2560, 1440), OFFERED).unwrap();
         assert!(
             said.starts_with(
                 "frame generation is making 3840x2160 frames shown in a 2560x1440 window, which scales them down (to 67% of their width and 67% of their height): 56% of each generated frame's pixels"
@@ -921,13 +927,43 @@ mod oversized_generation_tests {
         ));
     }
 
+    /// The resolution setting's choices (`larp_game::settings`).
+    const OFFERED: &[(u32, u32)] =
+        &[(3840, 2160), (5120, 1440), (3440, 1440), (2560, 1440), (1920, 1080), (1664, 936), (1280, 720)];
+
+    #[test]
+    fn the_advice_names_a_size_the_setting_takes_that_the_window_shows_whole() {
+        // A framed window on a 1440p screen: the client is not a size the
+        // setting takes, and 2560x1440 does not fit in it.
+        let said = oversized_generation_warning((3840, 2160), (2560, 1377), OFFERED).unwrap();
+        assert!(said.contains("LARP_RESOLUTION=1920x1080 or the F10 Resolution row (#2445)"), "{said}");
+        assert!(!said.contains("2560x1377 or"), "{said}");
+        // A 1366x768 screen: 1280x720.
+        let said = oversized_generation_warning((1920, 1080), (1366, 768), OFFERED).unwrap();
+        assert!(said.contains("LARP_RESOLUTION=1280x720"), "{said}");
+        // An exact fit is named as it is.
+        assert_eq!(fitting_size(OFFERED, (2560, 1440)), Some((2560, 1440)));
+        // A wide client takes the widest that fits, by pixels.
+        assert_eq!(fitting_size(OFFERED, (5120, 1440)), Some((5120, 1440)));
+    }
+
+    #[test]
+    fn a_window_no_offered_size_fits_in_is_told_so() {
+        let said = oversized_generation_warning((3840, 2160), (1000, 600), OFFERED).unwrap();
+        assert!(said.contains("No output size the title offers fits in this window"), "{said}");
+        assert!(!said.contains("LARP_RESOLUTION="), "{said}");
+        // Sizes not known yet: no number is named.
+        let said = oversized_generation_warning((3840, 2160), (2560, 1377), &[]).unwrap();
+        assert!(said.contains("a size no larger than the window: LARP_RESOLUTION or"), "{said}");
+    }
+
     #[test]
     fn a_stretched_window_scales_down_only_one_axis() {
         // 4K stretched across a 5120x1440 ultrawide client: scaled up across
         // (all its columns' samples shown), two thirds down.
         let (kw, kh, surplus) = downscaled((3840, 2160), (5120, 1440)).unwrap();
         assert!(close(kw, 1.0) && close(kh, 2.0 / 3.0) && close(surplus, 1.0 / 3.0));
-        let said = oversized_generation_warning((3840, 2160), (5120, 1440)).unwrap();
+        let said = oversized_generation_warning((3840, 2160), (5120, 1440), OFFERED).unwrap();
         assert!(
             said.contains("(to 100% of their width and 67% of their height): 33%"),
             "{said}"
@@ -944,9 +980,39 @@ mod oversized_generation_tests {
         assert_eq!(downscaled((2560, 1440), (3840, 2160)), None);
         assert_eq!(downscaled((3840, 2160), (0, 0)), None);
         assert_eq!(
-            oversized_generation_warning((1920, 1080), (2560, 1440)),
+            oversized_generation_warning((1920, 1080), (2560, 1440), OFFERED),
             None
         );
+
+    }
+
+    /// The gate `frames_generated` consults, with its inputs explicit
+    /// (`hwnd`/`size` as the statics hold them, `client` as read from the
+    /// window, `offered` as the setting offers): no window, no output size,
+    /// an unreadable client, or an output the window shows whole all say
+    /// nothing, and only an oversized output in a readable window warns.
+    /// The generator-off and generator-supported states never reach the
+    /// gate (no frame is generated there); this pins every distinction the
+    /// gate itself makes, without writing the process-wide statics.
+    #[test]
+    fn the_generation_warning_gate_takes_explicit_inputs() {
+        fn packed(w: u32, h: u32) -> u64 {
+            (u64::from(w) << 32) | u64::from(h)
+        }
+        // No window yet: nothing to warn into.
+        assert_eq!(generation_warning(0, packed(3840, 2160), Some((2560, 1440)), OFFERED), None);
+        // A window, but the swap chain has no size yet.
+        assert_eq!(generation_warning(1, 0, Some((2560, 1440)), OFFERED), None);
+        // Window and size, but the client area cannot be read.
+        assert_eq!(generation_warning(1, packed(3840, 2160), None, OFFERED), None);
+        // An output the window shows whole (scaled up, or exact fit): the
+        // supported case says nothing.
+        assert_eq!(generation_warning(1, packed(2560, 1440), Some((3840, 2160)), OFFERED), None);
+        assert_eq!(generation_warning(1, packed(2560, 1440), Some((2560, 1440)), OFFERED), None);
+        // Oversized output in a readable window: the warning, naming the
+        // largest offered size the window shows whole.
+        let said = generation_warning(1, packed(3840, 2160), Some((2560, 1440)), OFFERED).unwrap();
+        assert!(said.contains("LARP_RESOLUTION=2560x1440"), "{said}");
     }
 }
 
@@ -2061,6 +2127,8 @@ pub(crate) fn log_removal_context() {
         return;
     }
     tracing::error!("device removal: {}", removal_context());
+    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #4990 (daf77783, Kevin Rojo): the larp tdr command, Windows GPU timeout shown and raised (2026-12-11, round 5 upstream sync).
+    crate::tdr::note_removal();
     let line = match LINE.try_lock() {
         Ok(line) => line,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
@@ -2749,6 +2817,15 @@ pub(crate) fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
+// From LarpCity (larpcity/larp, GPL-3.0-or-later) #5437 (2de369b2, Imontlaji): console pixel-shader waterfall loops kept on Windows AMD RDNA 1 (2026-12-11, round 5 upstream sync).
+/// Whether [`larp_shader::emit::ps_keep_waterfall_enabled`] defaults on:
+/// only on Windows AMD GPUs without native `SV_Barycentrics` (RDNA 1 / RX 5000),
+/// where `amdxc64.dll` hangs (`0x887A0006`) on pixel-shader
+/// `createHandleFromHeap(..., nonUniform=true)` feeding implicit-LOD samples (#417).
+fn ps_keep_waterfall_default_for(is_amd: bool, wine: bool, missing_barycentrics: bool) -> bool {
+    is_amd && !wine && missing_barycentrics
+}
+
 /// Whether the device supports `SV_Barycentrics`
 /// (`D3D12_OPTIONS3.BarycentricsSupported`), `None` if the query fails.
 pub(crate) fn barycentrics_supported(device: &ID3D12Device) -> Option<bool> {
@@ -3037,6 +3114,29 @@ fn required_shader_caps_covers_all_probe_combinations() {
             mesh_shaders_unknown: true,
         }
     );
+}
+
+#[cfg(test)]
+#[test]
+fn ps_keep_waterfall_default_is_windows_amd_without_barycentrics_only() {
+    let cases = [
+        // (is_amd, wine, missing_barycentrics, expected)
+        (false, false, false, false), // Windows NVIDIA/Intel with barycentrics
+        (false, false, true, false),  // Windows NVIDIA/Intel without barycentrics (e.g. Pascal)
+        (false, true, false, false),  // Linux/Wine NVIDIA/Intel with barycentrics
+        (false, true, true, false),   // Linux/Wine NVIDIA/Intel without barycentrics
+        (true, false, false, false),  // Windows AMD RDNA 2+ (native barycentrics)
+        (true, false, true, true),    // Windows AMD RDNA 1 (RX 5000) — only case enabled
+        (true, true, false, false),   // Linux/Wine AMD RDNA 2+ (RADV)
+        (true, true, true, false),    // Linux/Wine AMD RDNA 1 (RADV)
+    ];
+    for (is_amd, wine, missing_barycentrics, expected) in cases {
+        assert_eq!(
+            ps_keep_waterfall_default_for(is_amd, wine, missing_barycentrics),
+            expected,
+            "is_amd={is_amd} wine={wine} missing_barycentrics={missing_barycentrics}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -3565,11 +3665,22 @@ fn create() -> windows::core::Result<Host> {
         // NVIDIA's graphics stages read user data at rows the driver cannot know
         // (`larp_shader::emit::USER_ZERO`), whichever way the device was chosen;
         // `LARP_HOST_FLOAT` only acts there too.
-        let nvidia = adapter
+        let vendor = adapter
             .as_ref()
             .and_then(|a| a.GetDesc1().ok())
-            .is_some_and(|d| d.VendorId == 0x10de);
+            .map(|d| d.VendorId);
+        let nvidia = vendor == Some(0x10de);
+        let amd = vendor == Some(0x1002);
         larp_shader::emit::set_host_nvidia(nvidia);
+        let ps_keep_waterfall_default =
+            ps_keep_waterfall_default_for(amd, on_wine(), barycentrics_supported(&device) == Some(false));
+        larp_shader::emit::set_ps_keep_waterfall_default(ps_keep_waterfall_default);
+        if larp_shader::emit::ps_keep_waterfall_enabled() {
+            tracing::info!(
+                default = ps_keep_waterfall_default,
+                "shader translation: keeping console pixel-shader waterfall loops (LARP_PS_KEEP_WATERFALL)"
+            );
+        }
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
                 bits = larp_shader::emit::host_float_bits(),
@@ -4130,6 +4241,9 @@ struct Named {
     /// together.
     last: u32,
     seen: u32,
+    /// Whether any title barrier on this host copy has SyncBefore / SyncAfter
+    /// NONE. Ordinary uses still name the copy with neither side set.
+    none: [bool; 2],
     /// A command of the list writes it, or a barrier of the title's in the
     /// list takes it to a layout the title writes it in.
     write: bool,
@@ -4137,7 +4251,7 @@ struct Named {
 
 impl Named {
     fn of(copy: &std::sync::Arc<crate::resource::HostTexture>) -> Named {
-        Named { _copy: copy.clone(), last: 0, seen: 0, write: false }
+        Named { _copy: copy.clone(), last: 0, seen: 0, none: [false; 2], write: false }
     }
 }
 
@@ -11417,6 +11531,20 @@ impl Host {
         Ok(value)
     }
 
+    /// Sends closed lists in execution scopes, without a signal between cuts.
+    fn execute_scoped(&self, queue: usize, lists: &[Option<ID3D12CommandList>], scopes: &scopes::Scopes, base: usize) {
+        // `LARP_SUBMIT_SCOPES=0`: one call, as before LarpCity #3330 (ours, 2026-12-11).
+        if !crate::perf_flags::submit_scopes() {
+            // SAFETY: closed lists and our queue.
+            self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(lists) });
+            return;
+        }
+        scopes.execute(lists, base, |call| {
+            // SAFETY: closed lists and our queue.
+            self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(call) });
+        });
+    }
+
     /// Sends a submission's `lists` to host queue `queue` and signals its
     /// fence behind them: the value. Counted as sent beside the other
     /// queue's work where that queue has work the card may still run that
@@ -11426,13 +11554,14 @@ impl Host {
         submitted: &mut [u64; 2],
         queue: usize,
         lists: &[Option<ID3D12CommandList>],
+        scopes: &scopes::Scopes,
+        base: usize,
     ) -> windows::core::Result<u64> {
         // (None where every list of the submission was left out: then only
         // the signal is sent.)
         if !lists.is_empty() {
             crate::cardzones::sending(self, queue);
-            // SAFETY: closed lists and our queue.
-            self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(lists) });
+            self.execute_scoped(queue, lists, scopes, base);
         }
         #[cfg(feature = "diagnostics")]
         {
@@ -11461,9 +11590,8 @@ impl Host {
         queue: usize,
         lists: &[Option<ID3D12CommandList>],
         ends: &[usize],
+        scopes: &scopes::Scopes,
     ) -> windows::core::Result<(Vec<u64>, u64)> {
-        let mut marks = Vec::with_capacity(ends.len());
-        let mut start = 0;
         // A group no list is left in (its lists were left out of the
         // submission: a title list of state and a value write alone) is not
         // sent as a call of no lists, and it takes the signal behind the
@@ -11471,13 +11599,17 @@ impl Host {
         // in between (`LARP_REUSE_MARKS`, on unless `0`). From vodka
         // (skuza-oss/vodka, GPL-3.0-or-later) 7a943dd, `plan_group_actions`;
         // ported 2026-12-10. Under the graphics queue's lock as before.
+        // (2026-12-11, round 5 upstream sync: each group's lists go through
+        // LarpCity #3330's `execute_scoped`, cut at the submission's scope ends,
+        // with the group's start as the scopes' base.)
         if crate::perf_flags::reuse_marks() {
+            let mut marks = Vec::with_capacity(ends.len());
+            let mut start = 0;
             for action in plan_group_actions(ends) {
                 match action {
                     GroupAction::ExecuteAndSignal(a, b) => {
                         crate::cardzones::sending(self, queue);
-                        // SAFETY: closed lists and our queue.
-                        self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(&lists[a..b]) });
+                        self.execute_scoped(queue, &lists[a..b], scopes, a);
                         marks.push(self.signal(submitted, queue)?);
                         crate::queues::marked(queue);
                         start = b;
@@ -11495,19 +11627,19 @@ impl Host {
                     }
                 }
             }
-            let last = self.send_lists(submitted, queue, &lists[start..])?;
+            let last = self.send_lists(submitted, queue, &lists[start..], scopes, start)?;
             return Ok((marks, last));
         }
-        for &end in ends {
+        scopes::fence_groups(lists, ends, |group, base, last| {
+            if last {
+                return self.send_lists(submitted, queue, group, scopes, base);
+            }
             crate::cardzones::sending(self, queue);
-            // SAFETY: closed lists and our queue.
-            self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(&lists[start..end]) });
-            marks.push(self.signal(submitted, queue)?);
+            self.execute_scoped(queue, group, scopes, base);
+            let mark = self.signal(submitted, queue)?;
             crate::queues::marked(queue);
-            start = end;
-        }
-        let last = self.send_lists(submitted, queue, &lists[start..])?;
-        Ok((marks, last))
+            Ok(mark)
+        })
     }
 
     /// Whether the compare of card copies that follows a submission's lists
@@ -12015,7 +12147,7 @@ impl Host {
             self.graphics_lists(&touch, 0);
         }
         let fence = crate::submitzones::host(|| {
-            self.send_lists(&mut submitted, crate::queues::GRAPHICS, &[list.list.cast().ok()])
+            self.send_lists(&mut submitted, crate::queues::GRAPHICS, &[list.list.cast().ok()], &scopes::Scopes::default(), 0)
         });
         self.card_sent(crate::queues::GRAPHICS);
         let fence = match fence {
@@ -12331,8 +12463,15 @@ impl Host {
         // the group its list is in.
         let mut ends: Vec<usize> = Vec::new();
         let mut groups_of: Vec<usize> = Vec::with_capacity(runs.len());
+        let mut scopes = scopes::Scopes::default();
+        #[cfg(feature = "diagnostics")]
+        let timed = !late && timing_on();
         let any_waits = PLANNED.with(|p| p.borrow().values().any(|v| matches!(v, Planned::Wait(..))));
         for (i, list) in runs.iter().enumerate() {
+            #[cfg(feature = "diagnostics")]
+            if timed {
+                scopes.end();
+            }
             crate::submitzones::to(crate::submitzones::Place::Steps);
             // Fills of this list to be done on the CPU once the flights
             // that write their bytes have landed ([`fill_late`]): waited
@@ -12363,7 +12502,8 @@ impl Host {
             let had_deferred = list.run_deferred(&mut batch);
             sendprep::prepared();
             crate::submitzones::to(crate::submitzones::Place::Preludes);
-            firsts.push(lists.len());
+            let first = lists.len();
+            firsts.push(first);
             let repeat = list.repeat();
             if repeat.again
                 && repeat.syncs
@@ -12396,8 +12536,12 @@ impl Host {
                 crate::cardzones::discard(list);
                 crate::hudless::submitted(list.take_hudless());
             } else {
-                // Its title barriers run, in this order: the layouts they
-                // leave are the textures' from here.
+                // Include reads that needed no barrier. A skipped list never
+                // runs, so its names cannot end an execution scope.
+                {
+                    let named = list.named.lock().unwrap_or_else(|e| e.into_inner());
+                    scopes.title(first, named.iter().map(|(&key, n)| (key, n.none)));
+                }
                 list.layouts_submitted();
                 // Unless nothing but state was recorded into it
                 // (`LARP_SKIP_EMPTY_LISTS`, `crate::rec`).
@@ -12414,16 +12558,18 @@ impl Host {
             groups_of.push(ends.len());
             if late && list.ends_at_write() {
                 ends.push(lists.len());
+                scopes.end();
             }
         }
         // Copies of the textures the title reads by raw address
         // (`crate::copyback`), behind the lists that wrote them; every
         // host texture's layouts are as the lists leave them.
-        // (Tidied for the code checker, 2026-12-07: same behaviour.)
-        if !own
-            && let Some(behind) = crate::copyback::behind(self, runs, this_submission, &mut noted.moves) {
-                lists.push(Some(behind));
-            }
+        // (Tidied for the code checker, 2026-12-07: same behaviour. 2026-12-11, round 5 upstream
+        // sync: LarpCity #3330 (3bd694ac) puts the copyback list in its own execution scope where
+        // a texture it reads ended the one before.)
+        if !own && let Some(behind) = crate::copyback::behind(self, runs, this_submission, &mut noted.moves) {
+            scopes.copyback(&mut lists, Some(behind.list), &behind.sources);
+        }
         crate::submitzones::to(crate::submitzones::Place::Flush);
         batch.flush();
         batch.refreshes.reuse();
@@ -12600,6 +12746,8 @@ impl Host {
                     for end in ends.iter_mut() {
                         *end += k;
                     }
+                    // The scope cuts move with the lists (LarpCity #3330's scopes, 2026-12-11).
+                    scopes.shift(k);
                 }
                 owed
             };
@@ -12618,7 +12766,7 @@ impl Host {
                 // thread queued it: the lists may read what any of them
                 // copies.
                 self.behind_copies(queue);
-                self.send_groups(&mut submitted, queue, &lists, &ends)
+                self.send_groups(&mut submitted, queue, &lists, &ends, &scopes)
             });
             self.card_sent(queue);
             crate::submitzones::to(crate::submitzones::Place::After);
@@ -12690,7 +12838,7 @@ impl Host {
         }
         // Diagnostics: each list on its own, timed (`LARP_GPU_TIMING`).
         #[cfg(feature = "diagnostics")]
-        let groups: Vec<&[Option<ID3D12CommandList>]> = if timing_on() {
+        let groups: Vec<&[Option<ID3D12CommandList>]> = if timed {
             firsts
                 .iter()
                 .zip(firsts.iter().skip(1).chain([&lists.len()]))
@@ -12708,15 +12856,17 @@ impl Host {
         crate::vmcalls::set(crate::vmcalls::Phase::Card);
         // Behind every copy the copy queue was sent so far, as above.
         self.behind_copies(crate::queues::GRAPHICS);
+        let mut base = 0;
         for (i, group) in groups.iter().enumerate() {
             let _zone = larp_tracy::zone!("synchronous submission: run and wait");
             let started = std::time::Instant::now();
             // SAFETY: closed lists; the fence and event are ours.
             unsafe {
-                let waited = self.send_lists(&mut submitted, crate::queues::GRAPHICS, group).and_then(|value| {
+                let waited = self.send_lists(&mut submitted, crate::queues::GRAPHICS, group, &scopes, base).and_then(|value| {
                     self.card_sent(crate::queues::GRAPHICS);
                     self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)
                 });
+                base += group.len();
                 match waited {
                     Ok(()) => {
                         working(false);
@@ -13565,19 +13715,24 @@ impl HostList {
         (self.id(), self.uses_changed.load(Ordering::Relaxed))
     }
 
-    /// A barrier of the title's just read for this list leaves the
-    /// subresources `sub` of host texture `copy` in host layout `layout`
-    /// (`crate::barriers` `title_groups`); `written`: the title writes
-    /// the texture in the layout the entry goes to. Kept for the list's
-    /// submission ([`HostList::layouts_submitted`]); the list names the
-    /// texture for the order between the host queues ([`Touch`]), as
-    /// written where the entry says so.
-    pub(crate) fn stated(&self, copy: &std::sync::Arc<crate::resource::HostTexture>, sub: [u32; 6], layout: u32, written: bool) {
+    /// A title barrier updates its host copy's scope and leaves its subresources
+    /// in `barrier.layout[1]` at submission. `terminal` is the after-side before
+    /// allowing work of the layer's in this list; `written` is for cross-queue order.
+    pub(crate) fn stated(
+        &self,
+        copy: &std::sync::Arc<crate::resource::HostTexture>,
+        barrier: &crate::barriers::Texture,
+        written: bool,
+        terminal: bool,
+    ) {
         {
             let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
-            named.entry(std::sync::Arc::as_ptr(copy) as usize).or_insert_with(|| Named::of(copy)).write |= written;
+            let n = named.entry(std::sync::Arc::as_ptr(copy) as usize).or_insert_with(|| Named::of(copy));
+            n.write |= written;
+            n.none[0] |= barrier.sync[0] == crate::barriers::SYNC_NONE;
+            n.none[1] |= terminal;
         }
-        self.entries.lock().unwrap_or_else(|e| e.into_inner()).push((copy.clone(), sub, layout));
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).push((copy.clone(), barrier.sub, barrier.layout[1]));
     }
 
     /// The list is submitted, in the title's order: its textures are in
@@ -13598,13 +13753,25 @@ impl HostList {
         if copy.shape() != [1, 1, 1] {
             return None;
         }
-        let mut layout = copy.layouts().first()?.1;
-        for (held, _sub, stated) in self.entries.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-            if std::sync::Arc::ptr_eq(held, copy) {
-                layout = *stated;
-            }
-        }
-        Some(layout)
+        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #2259 (2447376c, Juliano Laranjeira): a COPY_SOURCE barrier around copy_into_block (black phone photos) (2026-12-11, round 5 upstream sync).
+        self.layout_of_now(copy, 0)
+    }
+
+    /// The host layout of flattened subresource `subresource` of `copy` at
+    /// this point of the list's recording: the submitted layout with this
+    /// list's own barrier entries covering `subresource` applied in order.
+    pub(crate) fn layout_of_now(
+        &self,
+        copy: &std::sync::Arc<crate::resource::HostTexture>,
+        subresource: u32,
+    ) -> Option<u32> {
+        let initial = copy.layout_of(subresource)?;
+        let shape = copy.shape();
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let relevant = entries.iter().filter_map(|(held, sub, stated)| {
+            std::sync::Arc::ptr_eq(held, copy).then_some((*sub, *stated))
+        });
+        crate::barriers::resolve_subresource_layout(shape, initial, relevant, subresource)
     }
 
     /// A texture of the layer's own (`crate::resource::HostTexture::rest`)
@@ -16335,12 +16502,31 @@ fn downscaled(output: (u32, u32), client: (u32, u32)) -> Option<(f64, f64, f64)>
     Some((kw, kh, 1.0 - kw * kh))
 }
 
+/// The largest of the `offered` output sizes (by pixels) that a `client`-sized
+/// window shows whole, if one does.
+fn fitting_size(offered: &[(u32, u32)], client: (u32, u32)) -> Option<(u32, u32)> {
+    offered
+        .iter()
+        .copied()
+        .filter(|&(w, h)| w > 0 && h > 0 && w <= client.0 && h <= client.1)
+        .max_by_key(|&(w, h)| u64::from(w) * u64::from(h))
+}
+
 /// The warning for frame generation making `output`-sized frames shown in a
-/// `client`-sized window, if it scales them down (#2445).
-fn oversized_generation_warning(output: (u32, u32), client: (u32, u32)) -> Option<String> {
+/// `client`-sized window, if it scales them down (#2445). Its advice names
+/// a size the resolution setting takes (`offered`, its choices): the
+/// largest the window shows whole, or that none does. A window's client
+/// area is seldom one of them (a framed window is the screen less its
+/// title bar), and `LARP_RESOLUTION` refuses other sizes.
+fn oversized_generation_warning(output: (u32, u32), client: (u32, u32), offered: &[(u32, u32)]) -> Option<String> {
     let (kw, kh, surplus) = downscaled(output, client)?;
+    let advice = match fitting_size(offered, client) {
+        Some((w, h)) => format!("Set the output to a size the window shows whole: LARP_RESOLUTION={w}x{h} or the F10 Resolution row"),
+        None if offered.is_empty() => "Set the output to a size no larger than the window: LARP_RESOLUTION or the F10 Resolution row".to_owned(),
+        None => "No output size the title offers fits in this window: make the window larger, or use borderless or fullscreen".to_owned(),
+    };
     Some(format!(
-        "frame generation is making {}x{} frames shown in a {}x{} window, which scales them down (to {:.0}% of their width and {:.0}% of their height): {:.0}% of each generated frame's pixels are made beyond what the window shows, and generating them can lower the frame rate instead of raising it. Set the output to the window's size: LARP_RESOLUTION={}x{} or the F10 Resolution row (#2445)",
+        "frame generation is making {}x{} frames shown in a {}x{} window, which scales them down (to {:.0}% of their width and {:.0}% of their height): {:.0}% of each generated frame's pixels are made beyond what the window shows, and generating them can lower the frame rate instead of raising it. {advice} (#2445)",
         output.0,
         output.1,
         client.0,
@@ -16348,8 +16534,6 @@ fn oversized_generation_warning(output: (u32, u32), client: (u32, u32)) -> Optio
         kw * 100.0,
         kh * 100.0,
         surplus * 100.0,
-        client.0,
-        client.1
     ))
 }
 
@@ -16382,9 +16566,31 @@ fn client_size(hwnd: isize) -> Option<(u32, u32)> {
     })
 }
 
+/// The decision [`frames_generated`] acts on, with every input explicit so
+/// it can be tested without the statics or a window: `hwnd` is
+/// `PRESENT_WINDOW` (0 before the swap chain is made), `size` is
+/// `OUTPUT_SIZE` (`w << 32 | h`, 0 before the swap chain has a size),
+/// `client` is that window's client area as read by [`client_size`]
+/// (`None` when it cannot be read), and `offered` is the resolution
+/// setting's choices. No window, no size, or no client: nothing to say.
+/// Otherwise [`oversized_generation_warning`] decides, and it too says
+/// nothing when the window shows the output whole (the supported case).
+fn generation_warning(
+    hwnd: isize,
+    size: u64,
+    client: Option<(u32, u32)>,
+    offered: &[(u32, u32)],
+) -> Option<String> {
+    if hwnd == 0 || size == 0 {
+        return None;
+    }
+    let output = ((size >> 32) as u32, size as u32);
+    client.and_then(|client| oversized_generation_warning(output, client, offered))
+}
+
 /// Called when frame generation made a frame: once a run, warns if the
 /// swap chain is larger than the window it is shown in
-/// ([`oversized_generation_warning`]), the window read every 256th frame
+/// ([`generation_warning`]), the window read every 256th frame
 /// (it may be resized, or made the whole screen, while frames are made).
 pub(crate) fn frames_generated() {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -16396,12 +16602,8 @@ pub(crate) fn frames_generated() {
         PRESENT_WINDOW.load(Ordering::Relaxed),
         OUTPUT_SIZE.load(Ordering::Relaxed),
     );
-    if hwnd == 0 || size == 0 {
-        return;
-    }
-    let output = ((size >> 32) as u32, size as u32);
-    if let Some(warning) =
-        client_size(hwnd).and_then(|client| oversized_generation_warning(output, client))
+    let client = (hwnd != 0 && size != 0).then(|| client_size(hwnd)).flatten();
+    if let Some(warning) = generation_warning(hwnd, size, client, crate::output_mode::output_sizes())
         && !SAID.swap(true, Ordering::Relaxed)
     {
         tracing::warn!("{warning}");
@@ -16687,8 +16889,8 @@ struct Meter {
     /// ([`Meter::intervals_line`]).
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
-    /// The caption the window had, once read.
-    caption: Option<Vec<u16>>,
+    // (The title's own window text is no longer read or kept, 2026-12-11:
+    // the caption is the engine's name and the figures.)
     plots: Plots,
 }
 
@@ -16704,7 +16906,6 @@ impl Meter {
             logged: now,
             presented: None,
             intervals: Vec::new(),
-            caption: None,
             plots: Plots::new(),
         }
     }
@@ -17108,19 +17309,13 @@ impl Meter {
                 }
             }
         }
-        if self.caption.is_none() {
-            // The window's own text, read without a message.
-            let mut buffer = vec![0u16; 512];
-            // SAFETY: a window handle and a buffer of that length.
-            let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
-            buffer.truncate(n.max(0) as usize);
-            self.caption = Some(buffer);
-        }
-        let Some(caption) = &self.caption else { return };
-        // "Mudskipper × Larp": this build is larp's engine as the Mudskipper
-        // launcher plays it on an NVIDIA card (the user's name for it).
-        let text = format!(" | Mudskipper \u{00d7} Larp {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
-        let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
+        // "Mudskipper × Larp+": this build is larp's engine as the Mudskipper
+        // launcher plays it on an NVIDIA card (the user's name for it), in
+        // place of the title's own window text (2026-12-11, the user: "remove
+        // it and put the logo for mudskipper and for nvidia make it the same
+        // but Mudskipper x Larp+"); the figures after it as before.
+        let text = format!("Mudskipper \u{00d7} Larp+ | {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        let mut text: Vec<u16> = text.encode_utf16().collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
         // which may not pump for a while), so a thread of ours does it and
@@ -21076,6 +21271,18 @@ impl Borderless {
     }
 }
 
+/// Restored windowed style: takes the saved style but preserves the window's
+/// live `WS_VISIBLE` state so exiting borderless never hides a visible window.
+///
+/// From LarpCity (larpcity/larp, GPL-3.0-or-later) #4195 (54dff60f, by Aimar), its Windows part,
+/// taken 2026-12-11 (round 5 upstream sync): a style saved before the window was shown
+/// (`LARP_DISPLAY_MODE=borderless` at the start) hid the window at Alt+Enter. Its Wine-only
+/// `WS_POPUP` on the borderless style is not taken.
+fn restored_style(saved: isize, current: isize) -> isize {
+    let visible = WS_VISIBLE.0 as isize;
+    (saved & !visible) | (current & visible)
+}
+
 /// Makes `hwnd` a borderless window over the monitor it is on, or, if it
 /// is one, puts back its frame, place and size. On the window's thread.
 fn switch_borderless(hwnd: HWND) {
@@ -21085,7 +21292,9 @@ fn switch_borderless(hwnd: HWND) {
     // SAFETY: our caller's window, on its own thread; plain calls on it.
     unsafe {
         if let Some(was) = was.filter(|w| w.hwnd == hwnd.0 as usize) {
-            SetWindowLongPtrW(hwnd, GWL_STYLE, was.style);
+            // The live WS_VISIBLE kept (LarpCity #4195, 2026-12-11).
+            let current = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, restored_style(was.style, current));
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, was.ex_style);
             let _ = SetWindowPlacement(hwnd, &was.placement);
             // The frame put back is drawn; also drop HWND_TOPMOST if composed borderless set it.
@@ -21224,6 +21433,7 @@ mod alt_enter_tests {
 mod presenter_window_proc_tests {
     use std::ffi::c_void;
     use std::sync::Mutex;
+    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5951 (45c85098, Yahia Kemari): the frame-generation size warning names a size LARP_RESOLUTION takes (2026-12-11, round 5 upstream sync).
     use std::sync::atomic::Ordering;
 
     use super::{
@@ -21511,7 +21721,8 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("Mudskipper \u{00d7} Larp"),
+            // ("Larp+" since 2026-12-11, the user's name for it.)
+            w!("Mudskipper \u{00d7} Larp+"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -22637,6 +22848,23 @@ fn retire_unique_upload_buffers(buffers: impl IntoIterator<Item = ID3D12Resource
     );
     if !unique.is_empty() {
         retire_release(bytes, unique);
+    }
+}
+
+// From LarpCity (larpcity/larp, GPL-3.0-or-later) #4195 (54dff60f): its test of the restored
+// style (2026-12-11, round 5 upstream sync; the Wine borderless test and the live window test,
+// which needs a desktop, are not taken).
+#[cfg(test)]
+mod fullscreen_tests {
+    use super::*;
+
+    #[test]
+    fn restored_style_preserves_live_visibility() {
+        let saved_hidden = WS_OVERLAPPEDWINDOW.0 as isize;
+        let current_visible = (WS_POPUP | WS_VISIBLE).0 as isize;
+        let restored = restored_style(saved_hidden, current_visible);
+        assert_ne!(restored & (WS_VISIBLE.0 as isize), 0);
+        assert_eq!(restored & (WS_OVERLAPPEDWINDOW.0 as isize), saved_hidden);
     }
 }
 

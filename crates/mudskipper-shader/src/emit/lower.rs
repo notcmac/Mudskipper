@@ -437,6 +437,23 @@ const MSG_GS_DONE: u16 = 3;
 const GS_OP_CUT: u16 = 1;
 const GS_OP_EMIT: u16 = 2;
 
+/// A page of title memory [`Lower::memory_slot`] looked up (`MUD_MEMORY_PAGES`).
+#[derive(Debug, Clone, Copy)]
+struct PageLookup {
+    /// The view heap slot of the copy that holds it, each lane its own.
+    slot: V,
+    /// Where it starts in that copy (bytes).
+    start: V,
+    /// Whether it has a copy.
+    there: V,
+    /// Its number in the directory, for a fault note.
+    page: V,
+    /// Whether it has no copy, whatever lane runs.
+    empty: V,
+    /// The lanes its fault note was written for: those of a guard, or (`None`) every lane.
+    noted: Option<V>,
+}
+
 struct Lower<'a> {
     s: Shader,
     x: &'a Parts<'a>,
@@ -455,6 +472,10 @@ struct Lower<'a> {
     /// The lane booleans as they are lowered with `MUD_REORDERED_GUARDS=1`
     /// ([`Self::boolean`]); `None` without.
     reordered: Option<crate::structure::Reordered>,
+    /// `MUD_ZERO_PROBE` ([`zero_probe_offsets`]): per watched table offset, a pixel
+    /// program's two variables, whether it read that buffer and the OR of all it read there;
+    /// made at the first read.
+    zero_probe: Vec<Option<(V, V)>>,
     lane_bits: HashMap<Value, V>,
     /// IR phi location by value.
     phi_at: HashMap<Value, (usize, usize)>,
@@ -478,6 +499,18 @@ struct Lower<'a> {
     /// its number and whether it is missing (in a lane that runs). Written
     /// by [`Lower::note_faults`] before code branches on.
     faults_due: Vec<(usize, V, V)>,
+    /// `MUD_INDEX_PROBE` ([`Lower::probe_view`]): the invocation's variable
+    /// holding the probe buffer's place (byte offset) for the last watched
+    /// index a view was made from, 0 for none; written at the end
+    /// ([`Lower::probe_finish`]).
+    probe_place: Option<V>,
+    /// `MUD_MEMORY_PAGES` ([`memory_pages_on`]): the pages of title memory
+    /// [`Lower::memory_slot`] looked up, by DXIL block, address (without constants an `or`
+    /// put below its page), high dword and whether for a store.
+    memory_pages: HashMap<(usize, V, V, bool), PageLookup>,
+    /// `MUD_MEMORY_UNIFORM` ([`Lower::by_memory_view`]): by DXIL block and copy slot, the
+    /// wave's first lane's slot and whether every lane there has the same.
+    wave_slots: HashMap<(usize, V), (V, V)>,
     mask_phis: HashMap<Value, V>,
     pending_masks: Vec<(V, usize, usize)>,
     data_phis: Vec<(V, usize, usize)>,
@@ -622,6 +655,10 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
+    /// `MUD_LOOP_EXIT` ([`loop_exit_on`]): latches (IR blocks that only jump back to a
+    /// counted header) whose one predecessor counted the iteration and folded the limit into
+    /// its own exit branch ([`Self::folded_latch`]), with the count they carry back.
+    latch_next: HashMap<usize, V>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
 }
@@ -2165,7 +2202,216 @@ pub fn exact_changes_key() -> String {
     if late_notes_fix() && super::fault_notes_late() {
         key.push_str("LATE_NOTES_FIX=1;");
     }
+    if join_edges_on() {
+        key.push_str("JOIN_EDGES=1;");
+    }
+    if loop_exit_on() {
+        key.push_str("LOOP_EXIT=1;");
+    }
+    if firstlane_uniform_on() {
+        key.push_str("FIRSTLANE_UNIFORM=1;");
+    }
+    if memory_pages_on() {
+        key.push_str("MEMORY_PAGES=1;");
+    }
+    if memory_uniform_on() {
+        key.push_str("MEMORY_UNIFORM=1;");
+    }
+    if fault_notes_once_on() && super::fault_notes_late() {
+        key.push_str("FAULT_NOTES_ONCE=1;");
+    }
+    if cvt_max_nan_on() {
+        key.push_str("CVT_MAX_NAN=1;");
+    }
+    if legacy_uses_on() && legacy_mul_form() == LegacyMul::Data {
+        key.push_str("LEGACY_USES=1;");
+    }
+    if legacy_images_on() && legacy_mul_form() == LegacyMul::Data {
+        key.push_str("LEGACY_IMAGES=1;");
+    }
+    if legacy_scrub_on() && legacy_mul_form() == LegacyMul::Data {
+        key.push_str("LEGACY_SCRUB=1;");
+    }
+    if cbv_raw_on() {
+        key.push_str("CBV_RAW=1;");
+    }
     key
+}
+
+/// `MUD_CVT_MAX_NAN` (on by default since 2026-12-10; `0` or `off`: the test kept, as
+/// before): `v_cvt_u32_f32` is written without its NaN test. Measured with
+/// `MUD_REORDERED_GUARDS` (F5, recordings 175014 against 180253, the same scene at about
+/// 4,200 draws, `MUD_SHADER_COSTS=1`): the game's commands 16.10 to 15.85 ms a frame,
+/// about 1.85 % less a dispatch over 23 programs, the costliest 1-3 % fewer
+/// instructions. The clamp in front of the conversion, the host's FMax with 0, already gives 0
+/// for a NaN (D3D's minimum and maximum give the operand that is a number, which
+/// [`Lower::max_min`] takes `v_max_f32` to be as well), and 0 is what the console gives.
+/// An AND, a compare and a select fewer of the seven instructions each conversion takes
+/// (the census of 2026-12-10: 383 of them in 22 of the costliest programs). Exact: the
+/// same result for every input (`valu_tests`
+/// `v_cvt_u32_f32_without_its_nan_test_gives_what_the_console_gives`). `v_cvt_i32_f32`
+/// keeps its test: its clamp gives -2^31 for a NaN. Part of the shader cache's key
+/// ([`exact_changes_key`]).
+pub(super) fn cvt_max_nan_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_CVT_MAX_NAN.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| switch_on_by_default("MUD_CVT_MAX_NAN"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`cvt_max_nan_on`], for its thread only.
+    pub(super) static TEST_CVT_MAX_NAN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `MUD_FAULT_NOTES_ONCE=1` (off unless set; with late fault notes,
+/// [`super::fault_notes_late`], as by default): the notes of the pages of title memory a
+/// block found without a copy are written behind one branch, which the lanes that miss any
+/// of them take, instead of a branch each ([`Lower::note_faults_once`]); a lane stores a
+/// note it does not miss to the notes' sink. A walker that reads a node's fields through
+/// several lookups took as many branches around stores nobody runs once the pages are
+/// there. Exact: the same notes at the same places (the sink is not read). Part of the
+/// shader cache's key ([`exact_changes_key`]).
+pub(super) fn fault_notes_once_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_FAULT_NOTES_ONCE.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| switch_on("MUD_FAULT_NOTES_ONCE"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`fault_notes_once_on`], for its thread only.
+    pub(super) static TEST_FAULT_NOTES_ONCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// On unless `name` is `0` or `off` (the exact changes measured in game and
+/// made the default, 2026-12-09).
+fn switch_on_by_default(name: &str) -> bool {
+    std::env::var(name).map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+}
+
+/// Whether switch `name` says `1` or `on` (unset or anything else: off).
+fn switch_on(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| matches!(v.trim(), "1" | "on"))
+}
+
+/// `MUD_MEMORY_PAGES=1` (off unless set): title memory read and written by address (the
+/// programs that walk the console's ray-tracing structures, `CS_CollisionRaytraced`
+/// among them) looks a page up once per block for the fields of one record: an address
+/// that is another with constants below 2^16 put in by an `or` (`node | 52`, `node | 56`)
+/// lies in its page, so it shares its directory entry, copy handle and fault note
+/// ([`Lower::memory_slot`]). Before, each access read the directory again. Exact: the same
+/// page, the same entry. Part of the shader cache's key ([`exact_changes_key`]).
+pub(super) fn memory_pages_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_MEMORY_PAGES.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| switch_on("MUD_MEMORY_PAGES"))
+}
+
+/// `MUD_MEMORY_UNIFORM=1` (off unless set): a load or store of title memory by address
+/// outside pixel programs takes its copy's view by one handle for the wave where every
+/// lane that runs it has the same copy, which is how such data mostly lies (one title
+/// buffer, one copy) ([`Lower::by_memory_view`]), and by each lane's own handle, marked
+/// non-uniform, only where the lanes' copies differ. AMD's compiler makes every access
+/// through a non-uniform handle a loop of its own over the lanes' views, which fetches
+/// the view per lane before it can read. Exact: the same view in every lane either way.
+/// Part of the shader cache's key ([`exact_changes_key`]).
+pub(super) fn memory_uniform_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_MEMORY_UNIFORM.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| switch_on("MUD_MEMORY_UNIFORM"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`memory_pages_on`], for its thread only.
+    pub(super) static TEST_MEMORY_PAGES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// A test's choice for [`memory_uniform_on`], for its thread only.
+    pub(super) static TEST_MEMORY_UNIFORM: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `MUD_JOIN_EDGES` (on by default, `=0` off; ported from larp's `LARP_JOIN_EDGES`, ReVictory-RDNA3
+/// `emit/mod.rs` 223-234 and `bitcode.rs` 714-783): an empty block that only jumps on, from
+/// one block before it, is left out of the module ([`super::bitcode`]'s
+/// `Module::skip_empty_edges`). [`Lower::edge`] gives every critical edge a block of its own,
+/// and most stay empty, so a loop whose exits all lead to one join had one empty block per
+/// exit, which AMD's compiler joined behind per-lane flags (larp, RX 7900 XT: 144 -> 72
+/// VGPRs in one compute program, 96 -> 45 in another). Exact: no instruction moves. Part of
+/// the shader cache's key ([`exact_changes_key`]). On by default since 2026-12-09: with all three, at native
+/// 1440p on the RX 7900 XTX, the game's shaders took 16.30 ms a frame on the card against
+/// 18.45 (`CS_ScreenProbes_ActivateRays` 1.90 -> 0.56 ms, `CS_Gather_Classified_1` 0.92 ->
+/// 0.52), every program of `known-shaders.bin` validated and made a pipeline, and the
+/// pictures showed nothing wrong.
+pub(super) fn join_edges_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_JOIN_EDGES.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| switch_on_by_default("MUD_JOIN_EDGES"))
+}
+
+/// `MUD_LOOP_EXIT` (on by default, `=0` off; ported from larp's `LARP_LOOP_EXIT`, ReVictory-RDNA3
+/// `emit/lower.rs` 15068-15110 and its uses in `exit`): a loop whose back edge is a block of
+/// its own (a latch whose one predecessor branches to it or out of the loop: the console's
+/// `s_cbranch_* exit; s_branch loop`) counts its iteration in that branch
+/// ([`Lower::folded_latch`]) and meets the iteration limit by leaving through the loop's own
+/// exit, as a loop whose branch goes straight back already does, instead of returning from
+/// the program at the latch ([`Lower::abort_block`]). That return inside each loop made AMD's
+/// compiler keep the values of the whole program live through its loops (larp, RX 7900 XT,
+/// `CS_Gather_Classified_19`: 256 VGPRs and spills -> 144). Only a lane stopped by the limit
+/// (a runaway loop, which never ends on the console) does anything else: it goes on after
+/// the loop (a pixel lane is no longer discarded there). Part of the shader cache's key
+/// ([`exact_changes_key`]). On by default since 2026-12-09 (measured with
+/// [`join_edges_on`]).
+pub(super) fn loop_exit_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LOOP_EXIT.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| switch_on_by_default("MUD_LOOP_EXIT"))
+}
+
+/// `MUD_FIRSTLANE_UNIFORM` (on by default, `=0` off): a first-lane read under a lane guard
+/// ([`Lower::first_live_lane`]) reads the lane the ballot names, the same for the whole
+/// wave, also where no lane holds the guard (whose read nothing uses), instead of each
+/// lane's own there. The lane index is then one value for the wave, which a card reads with
+/// one lane read (`v_readlane`); an index that may differ between lanes needs a permute
+/// through LDS or a loop. ReVictory-RDNA3 reads lane 0 there in its lane-pairs mode (`emit/
+/// lower.rs` 6845-6849) for the same reason. Exact: where a lane holds the guard the lane
+/// read is the same, and elsewhere the select after it gives the first lane's value as
+/// before. Part of the shader cache's key ([`exact_changes_key`]). On by default since
+/// 2026-12-09 (measured with [`join_edges_on`]).
+pub(super) fn firstlane_uniform_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_FIRSTLANE_UNIFORM.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| switch_on_by_default("MUD_FIRSTLANE_UNIFORM"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`join_edges_on`], for its thread only.
+    pub(super) static TEST_JOIN_EDGES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// A test's choice for [`loop_exit_on`], for its thread only.
+    pub(super) static TEST_LOOP_EXIT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// A test's choice for [`firstlane_uniform_on`], for its thread only.
+    pub(super) static TEST_FIRSTLANE_UNIFORM: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// `MUD_LATE_NOTES_FIX=1` (unset: as before; Mudskipper(1) had it on unless
@@ -2243,6 +2489,138 @@ pub fn legacy_proofs_key() -> Option<&'static str> {
 thread_local! {
     /// A test's choice for [`legacy_proofs_on`], for its thread only.
     pub(super) static TEST_LEGACY_PROOFS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `MUD_LEGACY_USES=1` (off unless set; with `MUD_LEGACY_MUL=data`): the clean-up drops
+/// the zero test of a legacy product whose every use gives the same for a NaN as for 0
+/// (`bitcode::opt::Module::legacy_uses`): a saturation, a maximum with a constant not
+/// below 0 (the clamp in front of `v_cvt_u32_f32` among them), a minimum with one not
+/// above 0, a comparison with a constant whose outcome is the same for both, and the
+/// same through casts, joins, selects' arms, absolute values, negations and products by
+/// finite constants other than 0. A legacy product and the host's product differ only
+/// where the host's is a NaN (one factor 0, the other an infinity or a NaN) and the legacy
+/// one 0, and in the sign of a zero (which the legacy forms here already let go), so the
+/// program computes the same for every input, whatever data's model takes to be finite.
+/// The census of 2026-12-10: 7-9 % of the zero tests left in the costliest lighting and
+/// ray-tracing programs, nearly all of them under a saturation (`v_mul_legacy_f32 ...
+/// clamp`). Part of the shader cache's key ([`exact_changes_key`]).
+pub(super) fn legacy_uses_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LEGACY_USES.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| switch_on("MUD_LEGACY_USES"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`legacy_uses_on`], for its thread only.
+    pub(super) static TEST_LEGACY_USES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `MUD_LEGACY_SCRUB` (on by default since 2026-12-11 at the user's word; `0` or `off`: the
+/// tests kept, as before; with `MUD_LEGACY_MUL=data`; docs/gpu-plan.md B4): a legacy product whose zero tests data's clean-up keeps, of factors that are
+/// never no number (a reciprocal, a reciprocal square root of what is never below 0), is
+/// written `min(max(a * b, 0), a * b)` instead (`bitcode::opt::Module::scrub_legacy`): the
+/// same for every input data's model allows, one instruction on the card (`v_maxmin_f32`)
+/// for the compares, their `or` and the select. Part of the shader cache's key
+/// ([`exact_changes_key`]).
+pub(super) fn legacy_scrub_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LEGACY_SCRUB.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| legacy_scrub_of(std::env::var("MUD_LEGACY_SCRUB").ok().as_deref()))
+}
+
+/// [`legacy_scrub_on`] for the switch's value: on unless `0` or `off`. Pure.
+fn legacy_scrub_of(value: Option<&str>) -> bool {
+    value.is_none_or(|v| !matches!(v.trim(), "0" | "off"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`legacy_scrub_on`], for its thread only.
+    pub(super) static TEST_LEGACY_SCRUB: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `MUD_LEGACY_IMAGES=1` (off unless set; with `MUD_LEGACY_MUL=data`): what a program
+/// reads from a texture (a sample, a load, a gather) is not taken to be finite
+/// (`bitcode::opt::Module::image_reads_nonfinite`), so a legacy product with a factor
+/// made from it keeps its zero test: 0 times a texel that is an infinity or a NaN is 0, as
+/// on the console. Data's model takes every read to be finite, but float textures hold
+/// infinities the title makes on purpose: the reflections' ray pre-pass
+/// (`sr_tracing:CS_RayPrePass_Opaque_SSR`) writes the sky's linear depth as `s / (s' + 1 -
+/// depth)`, an infinity where the depth is the far plane's (22,053 infinities of 230,400
+/// texels in its RG16F target, D1f), and the spatial filter's legacy products of them by
+/// weights of 0 gave NaNs where the console gives 0 (the black speckles). Constants,
+/// buffers and inputs stay finite. Part of the shader cache's key
+/// ([`exact_changes_key`]).
+pub(super) fn legacy_images_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LEGACY_IMAGES.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| switch_on("MUD_LEGACY_IMAGES"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`legacy_images_on`], for its thread only.
+    pub(super) static TEST_LEGACY_IMAGES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `MUD_ZERO_PROBE=<table byte offset>[,...]` (hexadecimal; diagnostics, off unless set): in
+/// pixel programs, a buffer read through a descriptor loaded from a table at one of these
+/// byte offsets (`s_load_dwordx4 s[..], s[table], <offset>`), by scalar loads
+/// (`s_buffer_load_dword*`) or per lane (`buffer_load_*`), is watched: a pixel whose program
+/// read such a buffer in a lane the console ran, and read only zeros from it, writes a tint to
+/// the RGB of its first render target, by the offset's place in the list: magenta, cyan,
+/// yellow, red, green, blue (where several are zero, the first listed). To see whether parts drawn black read
+/// records that held nothing (2026-12-11, the black cars: the vehicle programs' per-vehicle
+/// record at 0xa00, per-instance record at 0xb20, per-draw material record at 0xac0 and
+/// per-lane table at 0xaa0 of their global table). Part of the translation (the shader cache
+/// keys on the variable's value): one cold start with it, one without.
+fn zero_probe_offsets() -> &'static [u32] {
+    static OFFSETS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+    OFFSETS.get_or_init(|| {
+        std::env::var("MUD_ZERO_PROBE")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|a| u32::from_str_radix(a.trim().trim_start_matches("0x"), 16).ok())
+            .collect()
+    })
+}
+
+/// `MUD_CBV_RAW=1` (off unless set; on the console's own kind of hardware only, AMD RDNA):
+/// a table's constant buffer read at a constant offset (`s_buffer_load_dword*` with no
+/// offset register) is read from its own slot as raw bytes (`rawBufferLoad`) instead of
+/// by `cbufferLoadLegacy` rows. AMD's D3D12 compiler reads a constant buffer taken from
+/// the heap lane by lane (`tbuffer_load_format`, a vector memory load into four VGPRs a
+/// lane: 388 of them in `CS_RaytracingResolve`, 118 in `CS_Gather_Classified`, which
+/// takes it to 256 VGPRs and 1.9 KB of scratch), and a raw view by scalar loads, as the
+/// console reads its constants. The same bytes of the same view: what renderer port 5's
+/// shaders' side does (`MUD_PORT_CBV`, Test 10: the card 23.3 to 21.2 ms a frame),
+/// without the port's raw twins or tables made afresh. Offsets the title's code
+/// states are inside its constant buffer; an offset computed at run time keeps the
+/// rows (a raw read has no end where the view's size would give 0). Part of the shader
+/// cache's key ([`exact_changes_key`]).
+pub(super) fn cbv_raw_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_CBV_RAW.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| switch_on("MUD_CBV_RAW"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`cbv_raw_on`], for its thread only.
+    pub(super) static TEST_CBV_RAW: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -2924,6 +3302,7 @@ impl<'a> Lower<'a> {
             cur: 0,
             bools: HashMap::new(),
             reordered: super::reordered_guards().then(|| crate::structure::Reordered::new(&x.st.bools)),
+            zero_probe: Vec::new(),
             lane_bits: HashMap::new(),
             phi_at,
             mask_phis: HashMap::new(),
@@ -2935,6 +3314,9 @@ impl<'a> Lower<'a> {
             root_copy: None,
             page_there: None,
             faults_due: Vec::new(),
+            probe_place: None,
+            memory_pages: HashMap::new(),
+            wave_slots: HashMap::new(),
             ordered: if x.native.stage == HwStage::Ps {
                 ordered_section(p)
             } else {
@@ -3046,6 +3428,7 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
+            latch_next: HashMap::new(),
             abort: None,
         }
     }
@@ -3797,6 +4180,7 @@ impl<'a> Lower<'a> {
             self.mesh_epilogue(e).map_err(|w| unsupported(0, w))?;
         }
         self.fill_phis()?;
+        self.probe_finish();
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
@@ -4534,12 +4918,117 @@ impl<'a> Lower<'a> {
     /// With `store`, a page that is not to be written ([`super::shader::MEMORY_READ_ONLY`])
     /// is the null view.
     fn memory(&mut self, lo: V, hi: V, guard: Option<V>, store: bool) -> (V, V) {
+        let (slot, start) = self.memory_slot(lo, hi, guard, store);
+        let c = self.cur;
+        let h = self.s.heap_handle(c, slot, false, true, self.memory_props());
+        (h, self.memory_byte(lo, start))
+    }
+
+    /// The view properties of a copy of title memory ([`Lower::memory`]): a raw unordered
+    /// access view, globally coherent in the structure builder's programs, whose threads
+    /// read what others of the dispatch wrote (a refit climbs from children to parents).
+    fn memory_props(&self) -> (u32, u32) {
+        let coherent = if crate::spill::is_spilled(self.x.native) { 0x4000 } else { 0 };
+        (11 | 0x1000 | coherent, 0)
+    }
+
+    /// `MUD_MEMORY_PAGES`: the pages looked up in DXIL block `from` serve block `to` too,
+    /// which only blocks `from` dominates lead to (the join of a branch from there).
+    fn carry_pages(&mut self, from: usize, to: usize) {
+        if from == to || !memory_pages_on() {
+            return;
+        }
+        let carried: Vec<_> = self
+            .memory_pages
+            .iter()
+            .filter(|(k, _)| k.0 == from)
+            .map(|(k, &v)| ((to, k.1, k.2, k.3), v))
+            .collect();
+        self.memory_pages.extend(carried);
+        let carried: Vec<_> = self
+            .wave_slots
+            .iter()
+            .filter(|(k, _)| k.0 == from)
+            .map(|(k, &v)| ((to, k.1), v))
+            .collect();
+        self.wave_slots.extend(carried);
+    }
+
+    /// `n` dwords (1 to 4) of title memory at address `lo`, `hi` as integers, read
+    /// through [`Lower::by_memory_view`] (lanes that do not run, `guard`, read too).
+    fn memory_words(&mut self, lo: V, hi: V, guard: Option<V>, n: u8) -> Vec<V> {
+        let (slot, start) = self.memory_slot(lo, hi, guard, false);
+        let (i32t, res) = (self.s.t.i32, self.s.t.res_ret);
+        let (iu, align) = (self.s.m.undef(i32t), self.s.m.i32(4));
+        let mut load = |l: &mut Self, h: V| {
+            let byte = l.memory_byte(lo, start);
+            let c = l.cur;
+            let mask = l.s.m.i8((1u8 << n) - 1);
+            let r = l.s.op(c, "rawBufferLoad.f32", Attr::ReadOnly, res, 139, &[h, byte, iu, mask, align]);
+            (0..n)
+                .map(|k| {
+                    let x = l.s.m.extract(c, r, u32::from(k));
+                    l.as_int(x)
+                })
+                .collect()
+        };
+        self.by_memory_view(slot, &mut load)
+    }
+
+    /// Whether accesses of title memory take one handle for the wave where the lanes' copies
+    /// agree ([`Lower::by_memory_view`]): with `MUD_MEMORY_UNIFORM`, outside pixel programs
+    /// (whose helper lanes the wave's operations leave out).
+    fn memory_by_wave(&self) -> bool {
+        memory_uniform_on() && !self.s.pixel
+    }
+
+    /// The byte of title address `lo` in the copy whose page starts at byte `start` of it.
+    fn memory_byte(&mut self, lo: V, start: V) -> V {
+        let c = self.cur;
+        let k64k = self.s.m.i32(0xFFFF);
+        let within = self.s.m.bin(c, Bin::And, lo, k64k);
+        self.s.m.bin(c, Bin::Add, start, within)
+    }
+
+    /// [`Lower::memory`] up to the handle: the view heap slot of the copy holding title
+    /// address `lo`, `hi` (each lane its own) and the byte its page starts at there.
+    ///
+    /// With `MUD_MEMORY_PAGES` ([`memory_pages_on`]) the page is that of `lo` without the
+    /// constants an `or` put into its low 16 bits (the same page: those bits are below it),
+    /// and the lookup is made once for each such page in a block (and the blocks only it
+    /// leads to): a record's fields at `node | 48`, `node | 52` ... take one lookup and one
+    /// handle where each took its own. Its fault note is written again only for lanes the
+    /// first one did not cover (another guard).
+    fn memory_slot(&mut self, lo: V, hi: V, guard: Option<V>, store: bool) -> (V, V) {
         use super::shader::{MEMORY_PAGES, MEMORY_READ_ONLY, SLOT_MEMORY, USER_MEMORY_BASE};
+        let pages = memory_pages_on();
+        let paged = if pages { self.s.m.without_low_or(lo, 16) } else { lo };
+        let key = (self.cur, paged, hi, store);
+        if pages && let Some(&found) = self.memory_pages.get(&key) {
+            self.page_there = Some(found.there);
+            // lanes of this guard the first note did not take (`None`: every lane)
+            let covered = match (found.noted, guard) {
+                (None, _) => true,
+                (Some(a), Some(b)) => a == b,
+                (Some(_), None) => false,
+            };
+            if !covered {
+                let c = self.cur;
+                let missing = match guard {
+                    Some(g) => self.s.m.bin(c, Bin::And, found.empty, g),
+                    None => found.empty,
+                };
+                self.note_later(found.page, missing);
+                let noted = if guard.is_none() { None } else { found.noted };
+                self.memory_pages.insert((self.cur, paged, hi, store), PageLookup { noted, ..found });
+            }
+            return (found.slot, found.start);
+        }
         let c = self.cur;
         let (i32t, res) = (self.s.t.i32, self.s.t.res_ret);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
         let (k16, k8) = (k(self, 16), k(self, 0xFF));
-        let low = self.s.m.bin(c, Bin::LShr, lo, k16);
+        let low = self.s.m.bin(c, Bin::LShr, paged, k16);
         let high = self.s.m.bin(c, Bin::And, hi, k8);
         let high = self.s.m.bin(c, Bin::Shl, high, k16);
         let page = self.s.m.bin(c, Bin::Or, low, high);
@@ -4569,19 +5058,15 @@ impl<'a> Lower<'a> {
         // A page without a copy: its number, at a place by the number
         // (`note_fault`).
         let zero = k(self, 0);
-        let mut missing = self.s.m.cmp(c, pred::EQ, copy, zero);
+        let empty = self.s.m.cmp(c, pred::EQ, copy, zero);
+        let mut missing = empty;
         if let Some(g) = guard {
             missing = self.s.m.bin(c, Bin::And, missing, g);
         }
-        if super::fault_notes_late() {
-            // Noted after the reads that follow (`note_faults`), so the
-            // card has them all on their way first.
-            self.faults_due.push((c, page, missing));
-        } else {
-            self.note_fault(page, missing);
-        }
+        self.note_later(page, missing);
         let c = self.cur;
-        self.page_there = Some(self.s.m.cmp(c, pred::NE, copy, zero));
+        let there = self.s.m.cmp(c, pred::NE, copy, zero);
+        self.page_there = Some(there);
         let copy = if store {
             let closed = self.s.m.cmp(c, pred::SLT, number, zero);
             self.s.m.select(c, closed, zero, copy)
@@ -4590,14 +5075,88 @@ impl<'a> Lower<'a> {
         };
         let base = self.host_word(RootType::Other(USER_MEMORY_BASE), 0, 0);
         let slot = self.s.m.bin(c, Bin::Add, base, copy);
-        // The builder's threads read what others of the dispatch wrote (a
-        // refit climbs from children to parents): globally coherent.
-        let coherent = if crate::spill::is_spilled(self.x.native) { 0x4000 } else { 0 };
-        let h = self.s.heap_handle(c, slot, false, true, (11 | 0x1000 | coherent, 0));
-        let k64k = k(self, 0xFFFF);
-        let within = self.s.m.bin(c, Bin::And, lo, k64k);
-        let byte = self.s.m.bin(c, Bin::Add, start, within);
-        (h, byte)
+        if pages {
+            let found = PageLookup { slot, start, there, page, empty, noted: guard };
+            self.memory_pages.insert((self.cur, paged, hi, store), found);
+        }
+        (slot, start)
+    }
+
+    /// Notes `page` for the host where `missing` ([`Lower::note_fault`]): after the reads
+    /// that follow with late notes ([`super::fault_notes_late`]: `note_faults`, so the card
+    /// has them all on their way first), else now (going on in another block, which the
+    /// pages looked up so far serve too).
+    fn note_later(&mut self, page: V, missing: V) {
+        if super::fault_notes_late() {
+            self.faults_due.push((self.cur, page, missing));
+        } else {
+            let before = self.cur;
+            self.note_fault(page, missing);
+            self.carry_pages(before, self.cur);
+        }
+    }
+
+    /// An access to title memory through the copy's view at heap slot `slot` (each lane
+    /// its own), made by `access` with the view's handle in the current block; what it
+    /// gives (values made in the blocks it ends in).
+    ///
+    /// With `MUD_MEMORY_UNIFORM` ([`memory_uniform_on`]), outside pixel programs: where
+    /// every lane of the wave that runs it has the same slot (the pages of one title buffer
+    /// all lie in that buffer's copy, those outside buffers in an arena's), the access takes
+    /// a handle made from the first lane's slot, the same for the wave; else, as before, a
+    /// handle at each lane's own slot, marked non-uniform, which the driver reads through a
+    /// loop over the slots the lanes hold. The same view in every lane either way.
+    fn by_memory_view(&mut self, slot: V, access: &mut dyn FnMut(&mut Self, V) -> Vec<V>) -> Vec<V> {
+        let props = self.memory_props();
+        if !self.memory_by_wave() {
+            let c = self.cur;
+            let h = self.s.heap_handle(c, slot, false, true, props);
+            return access(self, h);
+        }
+        // (the fault notes go before the branch, as `begin_guarded` writes them)
+        let before = self.cur;
+        self.note_faults();
+        let c = self.cur;
+        self.carry_pages(before, c);
+        // The wave's first slot and whether every lane's is the same, once for a slot that
+        // several accesses share (`MUD_MEMORY_PAGES`): the lanes here are those that were
+        // where they were asked (the blocks this went on in from there were only branches'
+        // joins).
+        let (first, same) = match self.wave_slots.get(&(c, slot)) {
+            Some(&found) => found,
+            None => {
+                let (i32t, i1t) = (self.s.t.i32, self.s.t.i1);
+                self.s.flags |= flags::WAVE_OPS;
+                let first = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[slot]);
+                let same = self.s.op(c, "waveActiveAllEqual.i32", Attr::NoUnwind, i1t, 115, &[slot]);
+                self.wave_slots.insert((c, slot), (first, same));
+                (first, same)
+            }
+        };
+        let (one, each, join) = (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
+        self.s.m.terminate(c, Term::CondBr(same, one, each));
+        let mut ends = Vec::with_capacity(2);
+        let mut results = Vec::with_capacity(2);
+        for (block, index, nonuniform) in [(one, first, false), (each, slot, true)] {
+            self.cur = block;
+            let h = self.s.heap_handle(block, index, false, nonuniform, props);
+            results.push(access(self, h));
+            self.note_faults();
+            ends.push(self.cur);
+            self.s.m.terminate(self.cur, Term::Br(join));
+        }
+        self.cur = join;
+        self.carry_pages(c, join);
+        let (a, b) = (&results[0], &results[1]);
+        a.iter()
+            .zip(b)
+            .map(|(&x, &y)| {
+                let ty = self.s.m.type_of(x);
+                let p = self.s.m.phi(join, ty);
+                self.s.m.set_phi(p, vec![(x, ends[0]), (y, ends[1])]);
+                p
+            })
+            .collect()
     }
 
     /// Notes `page` for the host where `missing` (`shader.rs`
@@ -4643,9 +5202,110 @@ impl<'a> Lower<'a> {
         // test's kinds) and at the end of the way they were made on
         // (`end_guarded`, the node test's ways), or after ways that all meet
         // again (a sampler picked per lane).
-        for (_, page, missing) in std::mem::take(&mut self.faults_due) {
+        let due = std::mem::take(&mut self.faults_due);
+        if fault_notes_once_on() && due.len() > 1 {
+            self.note_faults_once(&due);
+            return;
+        }
+        for (_, page, missing) in due {
             self.note_fault(page, missing);
         }
+    }
+
+    /// `MUD_INDEX_PROBE` (diagnostics; [`super::shader::with_index_probe`]): notes a view
+    /// (not a sampler) the lanes make from the title's heap index `index`: where it is a
+    /// watched one, its place in the probe buffer goes to the invocation's variable
+    /// ([`Lower::probe_place`]). No branch and no store here: the program's way is as it
+    /// was; [`Lower::probe_finish`] writes at the end. Nothing unless one of the watched
+    /// indices may be it.
+    fn probe_view(&mut self, index: V) {
+        use super::shader::{probe_id, probe_place, probe_slots};
+        let slots = probe_slots();
+        if slots.is_empty() {
+            return;
+        }
+        if let Some((_, k)) = self.s.m.int_k(index)
+            && !slots.contains(&(k as u32))
+        {
+            return;
+        }
+        let c = self.cur;
+        let var = match self.probe_place {
+            Some(v) => v,
+            None => {
+                let zero = self.s.m.i32(0);
+                let v = self.s.m.private_global("index_probe_place", zero);
+                self.probe_place = Some(v);
+                v
+            }
+        };
+        let id = probe_id();
+        let mut place = self.s.m.load(c, var);
+        for (n, &slot) in slots.iter().enumerate() {
+            let k = self.s.m.i32(slot);
+            let hit = self.s.m.cmp(c, pred::EQ, index, k);
+            let at = self.s.m.i32(4 * probe_place(id, n as u32));
+            place = self.s.m.select(c, hit, at, place);
+        }
+        self.s.m.store(c, var, place);
+    }
+
+    /// `MUD_INDEX_PROBE`: at each end of the program, an invocation that made a view from a
+    /// watched index ([`Lower::probe_view`]) writes the program's id to that index's place
+    /// in the `SLOT_PROBE` buffer, behind a branch only those take; the rest write
+    /// nothing. Run once the code is complete (only the ends change).
+    fn probe_finish(&mut self) {
+        use super::shader::{SLOT_PROBE, probe_id};
+        let Some(var) = self.probe_place else { return };
+        let probe = self.s.root_uav_handle(SLOT_PROBE);
+        let id = probe_id();
+        let (zero, iu) = (self.s.m.i32(0), self.s.m.undef(self.s.t.i32));
+        let (value, void, mask, align) = (self.s.m.i32(id), self.s.t.void, self.s.m.i8(1), self.s.m.i32(4));
+        for end in self.s.m.returning_blocks() {
+            let place = self.s.m.load(end, var);
+            let any = self.s.m.cmp(end, pred::NE, place, zero);
+            let (write, done) = (self.s.m.new_block(), self.s.m.new_block());
+            self.s.m.terminate(end, Term::CondBr(any, write, done));
+            self.s.op(write, "rawBufferStore.i32", Attr::NoUnwind, void, 140, &[probe, place, iu, value, iu, iu, iu, mask, align]);
+            self.s.m.terminate(write, Term::Br(done));
+            self.s.m.terminate(done, Term::Ret);
+        }
+    }
+
+    /// `MUD_FAULT_NOTES_ONCE` ([`fault_notes_once_on`]): the notes `due` (block, page,
+    /// missing) behind one branch, taken by the lanes that miss any of the pages, where each
+    /// note took a branch of its own. There each note is stored where [`Lower::note_fault`]
+    /// stores it, or, in a lane that does not miss that page, to the sink (dword 0 of the
+    /// `SLOT_FAULTS` buffer, which the host does not read). The same notes at the same places.
+    /// Goes on in another block.
+    fn note_faults_once(&mut self, due: &[(usize, V, V)]) {
+        use super::shader::{MEMORY_FAULTS, SLOT_FAULTS};
+        let c = self.cur;
+        let any = due[1..].iter().fold(due[0].2, |any, &(_, _, missing)| self.s.m.bin(c, Bin::Or, any, missing));
+        let iu = self.s.m.undef(self.s.t.i32);
+        let places = self.s.m.i32(MEMORY_FAULTS - 1);
+        let faults = self.s.root_uav_handle(SLOT_FAULTS);
+        let (then, join) = (self.s.m.new_block(), self.s.m.new_block());
+        self.s.m.terminate(c, Term::CondBr(any, then, join));
+        let (one, k2, sink) = (self.s.m.i32(1), self.s.m.i32(2), self.s.m.i32(0));
+        let (void, mask, align) = (self.s.t.void, self.s.m.i8(1), self.s.m.i32(4));
+        for &(_, page, missing) in due {
+            let place = self.s.m.bin(then, Bin::URem, page, places);
+            let place = self.s.m.bin(then, Bin::Add, place, one);
+            let place = self.s.m.bin(then, Bin::Shl, place, k2);
+            let place = self.s.m.select(then, missing, place, sink);
+            self.s.op(
+                then,
+                "rawBufferStore.i32",
+                Attr::NoUnwind,
+                void,
+                140,
+                &[faults, place, iu, page, iu, iu, iu, mask, align],
+            );
+        }
+        self.s.m.terminate(then, Term::Br(join));
+        self.cur = join;
+        self.carry_pages(c, join);
     }
 
     /// The title address in the root view `src` is built around, in a program
@@ -4748,6 +5408,14 @@ impl<'a> Lower<'a> {
             let Some(Operand::Vector { reg, .. }) = *dst else {
                 return Err("a global load result");
             };
+            if self.memory_by_wave() {
+                // (`MUD_MEMORY_UNIFORM`: one handle for the wave where the lanes' copies agree)
+                let words = self.memory_words(lo, hi, guard, n);
+                for (k, x) in words.into_iter().enumerate() {
+                    self.write(inst, Reg::V(reg + k as u16), x, guard);
+                }
+                return Ok(());
+            }
             let (h, byte) = self.memory(lo, hi, guard, false);
             let c = self.cur;
             let mask = self.s.m.i8((1u8 << n) - 1);
@@ -4770,6 +5438,24 @@ impl<'a> Lower<'a> {
             let n = count(rest)?;
             let d = data.as_ref().ok_or("global store data")?;
             let vals = self.vgprs(inst, d, n)?;
+            if self.memory_by_wave() {
+                // (`MUD_MEMORY_UNIFORM`, as for loads above)
+                let (slot, start) = self.memory_slot(lo, hi, guard, true);
+                let mut store = |l: &mut Self, h: V| {
+                    let byte = l.memory_byte(lo, start);
+                    let mut args = vec![h, byte, iu];
+                    args.extend(&vals);
+                    args.resize(3 + 4, iu);
+                    args.push(l.s.m.i8((1u8 << n) - 1));
+                    args.push(align);
+                    let at = l.begin_guarded(guard);
+                    l.s.op(l.cur, "rawBufferStore.i32", Attr::NoUnwind, void, 140, &args);
+                    l.end_guarded(at, &[]);
+                    Vec::new()
+                };
+                self.by_memory_view(slot, &mut store);
+                return Ok(());
+            }
             let (h, byte) = self.memory(lo, hi, guard, true);
             let mut args = vec![h, byte, iu];
             args.extend(&vals);
@@ -4932,6 +5618,14 @@ impl<'a> Lower<'a> {
         for first in (0..count).step_by(4) {
             let n = (count - first).min(4);
             let (lo, hi) = self.address_plus(lo, hi, offset + 4 * i32::from(first));
+            if self.memory_by_wave() {
+                // (`MUD_MEMORY_UNIFORM`, as `memory_flat`'s loads)
+                let words = self.memory_words(lo, hi, None, n);
+                for (k, x) in words.into_iter().enumerate() {
+                    self.write(inst, Reg::S(code + first + k as u8), x, None);
+                }
+                continue;
+            }
             let (h, byte) = self.memory(lo, hi, None, false);
             let c = self.cur;
             let mask = self.s.m.i8((1u8 << n) - 1);
@@ -5567,6 +6261,9 @@ impl<'a> Lower<'a> {
                 self.s.m.finite_reads = form == LegacyMul::Data;
                 self.s.m.finite_ranges = legacy_ranges_on();
                 self.s.m.finite_more = legacy_ranges_on() && legacy_proofs_on();
+                self.s.m.legacy_uses = legacy_uses_on();
+                self.s.m.image_reads_nonfinite = legacy_images_on();
+                self.s.m.legacy_scrub = legacy_scrub_on();
                 let test = |l: &mut Self, x: V| l.s.m.cmp(c, pred::OEQ, x, zero);
                 let z = match (fa, fb) {
                     (true, _) => test(self, a),
@@ -7109,9 +7806,15 @@ impl<'a> Lower<'a> {
         let in_hi = self.s.m.cmp(c, pred::NE, hi, z);
         let any = self.s.m.bin(c, Bin::Or, in_lo, in_hi);
         let lane = self.s.m.select(c, in_lo, flo, fhi);
-        // no lane in EXEC: read this lane (one that is here); the read is not used
-        let me = self.s.op(c, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
-        let lane = self.s.m.select(c, any, lane, me);
+        let lane = if firstlane_uniform_on() {
+            // (`MUD_FIRSTLANE_UNIFORM`: no lane in EXEC reads lane 31, FirstbitLo of no bit
+            // plus 32, one value for the wave; the read is not used)
+            lane
+        } else {
+            // no lane in EXEC: read this lane (one that is here); the read is not used
+            let me = self.s.op(c, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
+            self.s.m.select(c, any, lane, me)
+        };
         let at = self.read_lane(x, lane);
         (self.s.m.select(c, any, at, first), any)
     }
@@ -8094,6 +8797,9 @@ impl<'a> Lower<'a> {
                 self.counts_shared_write()
             }
             Fields::Sopp { .. } => Ok(()),
+            Fields::Smem { .. } if name.starts_with("s_buffer_load") && !zero_probe_offsets().is_empty() => {
+                self.smem(inst, (b, i)).and_then(|()| self.zero_probe_read(inst, (b, i)))
+            }
             Fields::Smem { .. } => self.smem(inst, (b, i)),
             Fields::Valu(_) if name.starts_with("v_interp_") => self.interp(inst, (b, i)),
             Fields::Valu(_) => self.valu(inst, b, i),
@@ -8108,6 +8814,11 @@ impl<'a> Lower<'a> {
                     .map_err(|why| unsupported(offset, why));
             }
             Fields::Image { .. } => self.image(inst, b, i),
+            Fields::Buffer { .. }
+                if (name.starts_with("buffer_load") || name.starts_with("tbuffer_load")) && !zero_probe_offsets().is_empty() =>
+            {
+                self.buffer(inst, b, i).and_then(|()| self.zero_probe_read(inst, (b, i)))
+            }
             Fields::Buffer { .. } => self.buffer(inst, b, i),
             Fields::Exp { .. } => self.export(b, i),
             Fields::Ds { .. } => self.ds(inst, b, i),
@@ -8812,6 +9523,107 @@ impl<'a> Lower<'a> {
         super::shader_opt() & super::bitcode::opt::WIDE != 0
     }
 
+    /// `MUD_CBV_RAW` ([`cbv_raw_on`]): a raw handle at the slot itself (not its raw twin)
+    /// of the table's constant buffer `src` names, for a read at a constant offset; `None`
+    /// where the switch is off, the host is not AMD RDNA, or the descriptor is not one a
+    /// table's constant-buffer entry loaded at one place (`Source::Loaded`).
+    fn cbv_in_place(&mut self, src: &Source, kind: Option<&UsedResource>) -> Result<Option<V>, Why> {
+        if !cbv_raw_on() || host_rdna() == 0 || !kind.is_some_and(|u| u.kind == ResourceType::Cbv) {
+            return Ok(None);
+        }
+        let &Source::Loaded { load, first } = src else { return Ok(None) };
+        let in_table = self
+            .scalar
+            .get(&load)
+            .and_then(|a| self.x.native.layout.get(a.param))
+            .is_some_and(|p| p.root == RootType::Table);
+        if !in_table {
+            return Ok(None);
+        }
+        let index = self.heap_index(load, first, false)?;
+        let per_lane = self.x.res.waterfall.loads.contains(&load);
+        Ok(Some(self.s.heap_handle_at(self.cur, index, false, per_lane, (11, 0), false)))
+    }
+
+    /// `MUD_ZERO_PROBE` ([`zero_probe_offsets`]): after the load at `site` (a scalar or a
+    /// per-lane buffer load) is lowered, in a pixel program, where its descriptor was loaded
+    /// from a table at a watched offset: notes that the program read such a buffer, in a lane
+    /// the console ran, and ORs what the load wrote into what it read there so far.
+    fn zero_probe_read(&mut self, inst: &Inst, site: Site) -> Result<(), Why> {
+        let offsets = zero_probe_offsets();
+        if offsets.is_empty() || !self.s.pixel {
+            return Ok(());
+        }
+        let Some(&&Source::Loaded { load, .. }) = self.descriptors.get(&(site, false)) else {
+            return Ok(());
+        };
+        let watched = match &self.x.p.blocks[load.0].insts[load.1].fields {
+            Fields::Smem { offset, .. } => offsets.iter().position(|&o| o == *offset as u32),
+            _ => None,
+        };
+        let Some(n) = watched else {
+            return Ok(());
+        };
+        let guard = self.guard(site.0, site.1)?;
+        if self.zero_probe.len() < offsets.len() {
+            self.zero_probe.resize(offsets.len(), None);
+        }
+        let (read, any) = match self.zero_probe[n] {
+            Some(p) => p,
+            None => {
+                let zero = self.s.m.i32(0);
+                let p = (
+                    self.s.m.private_global(&format!("zero_probe_read_{n}"), zero),
+                    self.s.m.private_global(&format!("zero_probe_any_{n}"), zero),
+                );
+                self.zero_probe[n] = Some(p);
+                p
+            }
+        };
+        let written: Vec<Value> =
+            inst.writes.iter().filter(|(r, _)| matches!(r, Reg::S(_) | Reg::V(_))).map(|&(_, v)| v).collect();
+        let mut acc = self.s.m.i32(0);
+        for v in written {
+            if let Ok(x) = self.i32_of(v) {
+                acc = self.s.m.bin(self.cur, Bin::Or, acc, x);
+            }
+        }
+        let c = self.cur;
+        let (one, zero) = (self.s.m.i32(1), self.s.m.i32(0));
+        let (mark, acc) = match guard {
+            Some(g) => (self.s.m.select(c, g, one, zero), self.s.m.select(c, g, acc, zero)),
+            None => (one, acc),
+        };
+        let r = self.s.m.load(c, read);
+        let r = self.s.m.bin(c, Bin::Or, r, mark);
+        self.s.m.store(c, read, r);
+        let a = self.s.m.load(c, any);
+        let a = self.s.m.bin(c, Bin::Or, a, acc);
+        self.s.m.store(c, any, a);
+        Ok(())
+    }
+
+    /// `MUD_ZERO_PROBE`: channel `col` of the first render target's colour `f`, tinted where
+    /// the program read a watched buffer and found only zeros there: by the offset's place in
+    /// the list, magenta, cyan, yellow, red, green, blue (the first listed wins).
+    fn zero_probe_colour(&mut self, f: V, col: u8) -> V {
+        const TINTS: [[f32; 3]; 6] =
+            [[1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let c = self.cur;
+        let mut out = f;
+        for n in (0..self.zero_probe.len()).rev() {
+            let Some((read, any)) = self.zero_probe[n] else { continue };
+            let (r, a) = (self.s.m.load(c, read), self.s.m.load(c, any));
+            let zero = self.s.m.i32(0);
+            let did = self.s.m.cmp(c, pred::NE, r, zero);
+            let none = self.s.m.cmp(c, pred::EQ, a, zero);
+            let flagged = self.s.m.bin(c, Bin::And, did, none);
+            let k = self.s.m.f32(TINTS[n % TINTS.len()][usize::from(col)].to_bits());
+            out = self.s.m.select(c, flagged, k, out);
+        }
+        out
+    }
+
     /// `count` dwords from byte `addr` on of the raw view `h`, as integers,
     /// read in the current block by one call for every four of them
     /// ([`Self::wide_loads`]). They are the dwords of ONE console load,
@@ -9031,6 +9843,14 @@ impl<'a> Lower<'a> {
             return Ok(());
         }
         if let Some(h) = self.constants_raw(site, src)? {
+            for (k, x) in self.raw_dwords(h, addr, count).into_iter().enumerate() {
+                self.write(inst, Reg::S(code + k as u8), x, None);
+            }
+            return Ok(());
+        }
+        // `MUD_CBV_RAW`: at an offset the code states, the slot's bytes read as raw.
+        let stated = matches!(addr, V::Const(_)) && matches!(soffset, Operand::Scalar { code: NULL, .. }) && extra.is_none();
+        if stated && let Some(h) = self.cbv_in_place(src, kind)? {
             for (k, x) in self.raw_dwords(h, addr, count).into_iter().enumerate() {
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
@@ -10097,6 +10917,9 @@ impl<'a> Lower<'a> {
                     return Ok(h);
                 }
                 let index = self.heap_index(*load, *first, sampler)?;
+                if !sampler {
+                    self.probe_view(index);
+                }
                 let (index, bounded) = self.raw_twin(src, index, sampler, props);
                 // A waterfall loop's load at the first lane's offset reads
                 // each lane's own entry (see `resource::Waterfall`).
@@ -10158,6 +10981,9 @@ impl<'a> Lower<'a> {
             Source::Phi { block, args } => {
                 let _ = site;
                 let phi = self.descriptor_phi(*block, args, sampler, 8)?;
+                if !sampler {
+                    self.probe_view(phi);
+                }
                 let (index, bounded) = self.raw_twin(src, phi, sampler, props);
                 Ok(self.s.heap_handle_at(self.cur, index, sampler, false, props, bounded))
             }
@@ -10177,6 +11003,9 @@ impl<'a> Lower<'a> {
                 let set = self.heap_index(a, fa, sampler)?;
                 let clear = self.heap_index(b, fb, sampler)?;
                 let index = self.s.m.select(self.cur, cond, set, clear);
+                if !sampler {
+                    self.probe_view(index);
+                }
                 let (index, bounded) = self.raw_twin(src, index, sampler, props);
                 Ok(self.s.heap_handle_at(self.cur, index, sampler, false, props, bounded))
             }
@@ -10185,6 +11014,9 @@ impl<'a> Lower<'a> {
                 // reads it from the first active lane): each lane's heap
                 // index, non-uniform.
                 let index = self.lane_heap_index(src, sampler)?;
+                if !sampler {
+                    self.probe_view(index);
+                }
                 let (index, bounded) = self.raw_twin(src, index, sampler, props);
                 Ok(self.s.heap_handle_at(self.cur, index, sampler, true, props, bounded))
             }
@@ -12606,8 +13438,11 @@ impl<'a> Lower<'a> {
             let el = &mut elements(self, primitive)[id];
             el.usage |= 1 << col;
             let comp = el.comp;
+            let (kind, row) = (el.kind, el.row);
             // A pixel program's colour (SV_Target), for the NaN scrub.
-            let colour = el.kind == 16 && self.s.pixel;
+            let colour = kind == 16 && self.s.pixel;
+            // (`MUD_ZERO_PROBE`: the first target's colour.)
+            let first_target = colour && row == Some(0) && col < 3;
             // Held to the end ([`CountsAt::AtEnd`]): written there, within
             // the counts the program gives.
             if mesh && self.end_block.is_some() {
@@ -12624,6 +13459,7 @@ impl<'a> Lower<'a> {
                     };
                     // NVIDIA only (`MUD_NV_NAN_SCRUB=1`, `nv_nan_scrub`).
                     let f = if colour { self.nv_scrub_nan(f) } else { f };
+                    let f = if first_target { self.zero_probe_colour(f, col) } else { f };
                     (".f32", f)
                 }
                 _ => (".i32", x),
@@ -12808,9 +13644,17 @@ impl<'a> Lower<'a> {
             .last()
             .map_or(self.x.p.blocks[b].offset, |i| i.machine.offset);
         let term = match self.x.st.exits[b] {
+            LaneExit::Jump(t) if self.latch_next.contains_key(&b) => {
+                // (`MUD_LOOP_EXIT`: counted and limited by the branch that led here)
+                let next = self.latch_next[&b];
+                let c = self.cur;
+                self.counters.get_mut(&t).expect("header").1.push((next, c));
+                Term::Br(self.block[t].expect("reachable"))
+            }
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
                 let ok = self.count_iteration(t, pred::IULT);
                 let abort = self.abort_block();
+                self.s.m.abort_exits.push(self.cur);
                 Term::CondBr(ok, self.block[t].expect("reachable"), abort)
             }
             LaneExit::Jump(t) => {
@@ -12846,7 +13690,17 @@ impl<'a> Lower<'a> {
                     |l: &Self, to: usize| l.counters.contains_key(&to) && l.rpo[to] <= l.rpo[b];
                 // (No `xor` of a compare: a loop exit testing one hung the
                 // AMD driver.)
-                let cond = if back(self, taken) {
+                // (`MUD_LOOP_EXIT`: a latch of its own behind this branch is counted here,
+                // and the limit leaves through the branch's other side, the loop's exit)
+                let cond = if let Some(h) = self.folded_latch(b, taken, not_taken) {
+                    let (ok, next) = self.count_ahead(h, pred::IULT);
+                    self.latch_next.insert(taken, next);
+                    self.s.m.bin(self.cur, Bin::And, cond, ok)
+                } else if let Some(h) = self.folded_latch(b, not_taken, taken) {
+                    let (stop, next) = self.count_ahead(h, pred::IUGE);
+                    self.latch_next.insert(not_taken, next);
+                    self.s.m.bin(self.cur, Bin::Or, cond, stop)
+                } else if back(self, taken) {
                     let ok = self.count_iteration(taken, pred::IULT);
                     self.s.m.bin(self.cur, Bin::And, cond, ok)
                 } else if back(self, not_taken) {
@@ -12904,6 +13758,20 @@ impl<'a> Lower<'a> {
     /// [`LOOP_LIMIT`] by `p` (below: go on; at or above: stop).
     fn count_iteration(&mut self, to: usize, p: u8) -> V {
         let c = self.cur;
+        let (over, next) = self.count_ahead(to, p);
+        self.counters
+            .get_mut(&to)
+            .expect("header")
+            .1
+            .push((next, c));
+        over
+    }
+
+    /// The count of loop `to`'s next iteration and its comparison with the limit by `p`, made
+    /// in the current block: (comparison, count). The caller hands the count to the header's
+    /// phi ([`Self::count_iteration`], or a latch [`Self::folded_latch`] found).
+    fn count_ahead(&mut self, to: usize, p: u8) -> (V, V) {
+        let c = self.cur;
         let (phi, _) = self.counters[&to];
         let one = self.s.m.i32(1);
         let next = self.s.m.bin(c, Bin::Add, phi, one);
@@ -12927,14 +13795,52 @@ impl<'a> Lower<'a> {
             named => named,
         };
         let limit = self.s.m.i32(limit);
-        self.counters
-            .get_mut(&to)
-            .expect("header")
-            .1
-            .push((next, c));
         let over = self.s.m.cmp(c, p, next, limit);
         self.s.m.tag(over, Tag::Counter);
-        over
+        (over, next)
+    }
+
+    /// `MUD_LOOP_EXIT` ([`loop_exit_on`]): the loop header `latch` jumps back to, when IR
+    /// block `latch` is a latch whose only predecessor is `from` (branching to it or to
+    /// `other`) and `other` lies outside the loop. `from` then counts the iteration and leaves
+    /// through `other` at the limit, as a branch straight back to a header does: the loop keeps
+    /// its one exit, where the latch's own count would add a second one, a return from the
+    /// program ([`Self::abort_block`]). Ported from ReVictory-RDNA3 (`emit/lower.rs`
+    /// 15068-15110, from cool_fox 6becc5fc2).
+    fn folded_latch(&self, from: usize, latch: usize, other: usize) -> Option<usize> {
+        // (Not where the other side is itself a back edge, "continue" of an outer loop: that
+        // edge must keep its own count, `count_iteration`, which the fold would skip.)
+        if !loop_exit_on() || latch == from || self.rpo[other] <= self.rpo[from] {
+            return None;
+        }
+        let LaneExit::Jump(h) = self.x.st.exits[latch] else {
+            return None;
+        };
+        if !self.counters.contains_key(&h) || self.rpo[h] > self.rpo[latch] || h == latch {
+            return None;
+        }
+        let preds = |n: usize| {
+            self.x.p.blocks[n]
+                .preds
+                .iter()
+                .copied()
+                .filter(|&q| self.block[q].is_some())
+        };
+        if preds(latch).any(|q| q != from) {
+            return None;
+        }
+        // the natural loop of the back edge latch -> h (`h` starts inside, so the walk never
+        // goes past it)
+        let mut inside: HashSet<usize> = [h, latch].into_iter().collect();
+        let mut work = vec![latch];
+        while let Some(n) = work.pop() {
+            for q in preds(n) {
+                if inside.insert(q) {
+                    work.push(q);
+                }
+            }
+        }
+        (!inside.contains(&other)).then_some(h)
     }
 
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.
@@ -13146,783 +14052,5 @@ fn interp_mode(kind: Barycentric) -> Option<u8> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Lowered, Numeric, Parts, buffer_format, half_shift, lower};
-    use crate::native::{
-        ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
-    };
-    use crate::{io, ir, resource, structure};
-
-    const S_ENDPGM: u32 = 0xBF81_0000;
-
-    #[test]
-    fn shifted_thread_ids_are_uniform_only_when_every_lane_agrees() {
-        use crate::ir::Reg;
-        for shift in 0..=64u32 {
-            // v_lshrrev_b32 v7, shift, v0; s_endpgm
-            let words = [0x2C0E_0080 + shift, S_ENDPGM];
-            let code: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-            let p = ir::build(&code, true, 8).unwrap();
-            let st = structure::structure(&p).unwrap();
-            let inst = &p.blocks[0].insts[0];
-            let tid = inst.read(Reg::V(0)).unwrap();
-            let shifted = inst.writes.iter().find(|w| w.0 == Reg::V(7)).unwrap().1;
-            let uniform = super::lane_uniform(&p, &st, &[true], Some(tid));
-            let expected = (0..64u32).all(|lane| lane.wrapping_shr(shift) == 0);
-            assert_eq!(uniform.contains(&shifted), expected, "inline shift {shift}");
-        }
-    }
-
-    #[test]
-    fn a_swap_also_depends_on_its_old_destination() {
-        use crate::ir::Reg;
-        let words = [
-            0x7E02_0280, // v_mov_b32 v1, 0
-            0x7E00_CB01, // v_swap_b32 v0, v1
-            S_ENDPGM,
-        ];
-        let code: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-        let p = ir::build(&code, true, 8).unwrap();
-        let st = structure::structure(&p).unwrap();
-        let swap = &p.blocks[0].insts[1];
-        assert_eq!(swap.name(), "v_swap_b32");
-        let old_v0 = swap.read(Reg::V(0)).unwrap();
-        let new_v1 = swap.write(Reg::V(1)).unwrap();
-        let uniform = super::lane_uniform(&p, &st, &[true], Some(old_v0));
-        assert!(!uniform.contains(&new_v1));
-    }
-
-    #[test]
-    fn packed_pixel_inputs_find_their_second_row() {
-        use super::super::container::SigElement;
-        use super::half_input_partners;
-        use crate::native::{PsInput, Usage};
-        let entry = |row, row2, pack2| PsInput {
-            usage: Usage::Generic,
-            row,
-            mask: 0xF,
-            attr: row,
-            flat: false,
-            fp16: true,
-            pack2,
-            row2,
-        };
-        let element = |row| SigElement {
-            name: "TEXCOORD".into(),
-            index: row,
-            kind: 0,
-            comp: 9,
-            interp: 2,
-            row: Some(row),
-            col: 0,
-            cols: 4,
-            usage: 0,
-            half: true,
-        };
-        // Rows 0 and 3 pack and leave their second row out; 5 names its
-        // own (6). Unnamed 16-bit rows: 1, 4, 6, 7.
-        let io = StageIo::Ps {
-            inputs: vec![entry(0, 0, true), entry(3, 3, true), entry(5, 6, true)],
-            input_addr: 0,
-            db_shader_control: 0,
-            patches: vec![],
-        };
-        let sig: Vec<_> = [0, 1, 3, 4, 5, 6, 7].map(element).into();
-        let p = half_input_partners(&io, &sig);
-        assert_eq!(p.get(&0), Some(&1));
-        assert_eq!(p.get(&3), Some(&4));
-        assert_eq!(p.get(&5), None);
-    }
-
-    /// The packed pedestrian layouts of the title: an element
-    /// behind another one in its register follows in the first parameter
-    /// with a dword left, and is not a half of its register's row.
-    #[test]
-    fn packed_elements_behind_another_take_the_first_free_dword() {
-        use super::super::container::SigElement;
-        use super::packed_half;
-        let element = |index, row, col, cols| SigElement {
-            name: "TEXCOORD".into(),
-            index,
-            kind: 0,
-            comp: 9,
-            interp: 2,
-            row: Some(row),
-            col,
-            cols,
-            usage: 0,
-            half: true,
-        };
-        // MS_VS_PedTransformPreSkinD_Packed 005fe88ec1bdc0c7 and its pixel
-        // shader 93667197d3d05e1c: TEXCOORD6 is one value at register 4
-        // column 3; parameter 3 (rows 6 and 7) carries it in dword 3.
-        let sig = vec![
-            element(1, 2, 0, 4),
-            element(2, 3, 0, 4),
-            element(4, 4, 0, 3),
-            element(6, 4, 3, 1),
-            element(3, 5, 0, 4),
-            element(5, 6, 0, 4),
-            element(7, 7, 0, 2),
-            element(9, 9, 0, 3),
-            element(11, 10, 0, 3),
-            element(15, 12, 0, 4),
-        ];
-        let packs = [
-            (2, Some(3)),
-            (4, Some(5)),
-            (6, Some(7)),
-            (9, Some(10)),
-            (12, None),
-        ];
-        let at = |a, h| packed_half(&sig, &packs, a, h);
-        // Parameter 2: TEXCOORD4's three values, a zero half, TEXCOORD3.
-        assert_eq!(at(4, 2), Some((4, 2)));
-        assert_eq!(at(4, 3), None);
-        assert_eq!(at(4, 4), Some((5, 0)));
-        assert_eq!(at(4, 7), Some((5, 3)));
-        // Parameter 3: TEXCOORD5, TEXCOORD7, then TEXCOORD6 alone.
-        assert_eq!(at(6, 3), Some((6, 3)));
-        assert_eq!(at(6, 5), Some((7, 1)));
-        assert_eq!(at(6, 6), Some((4, 3)));
-        assert_eq!(at(6, 7), None);
-        // Parameters without such an element are as before.
-        assert_eq!(at(9, 3), None);
-        assert_eq!(at(9, 4), Some((10, 0)));
-        assert_eq!(at(12, 3), Some((12, 3)));
-        assert_eq!(at(12, 4), None);
-        // The common layout (29805d23a495cdf8): TEXCOORD7 is two values at
-        // register 1 columns 2-3; parameter 0 is TEXCOORD0, TEXCOORD1,
-        // TEXCOORD7.
-        let sig = vec![
-            element(0, 1, 0, 2),
-            element(7, 1, 2, 2),
-            element(1, 2, 0, 4),
-            element(2, 3, 0, 4),
-            element(4, 4, 0, 3),
-        ];
-        let packs = [(3, Some(4)), (1, Some(2))];
-        let at = |a, h| packed_half(&sig, &packs, a, h);
-        assert_eq!(at(1, 1), Some((1, 1)));
-        assert_eq!(at(1, 2), Some((2, 0)));
-        assert_eq!(at(1, 5), Some((2, 3)));
-        assert_eq!(at(1, 6), Some((1, 2)));
-        assert_eq!(at(1, 7), Some((1, 3)));
-        assert_eq!(at(3, 6), Some((4, 2)));
-        assert_eq!(at(3, 7), None);
-        // A row no element holds gives nothing, as before.
-        assert_eq!(packed_half(&sig, &[(8, None)], 8, 0), None);
-    }
-
-    /// A program that stores to a buffer and has a group barrier fences its
-    /// UAVs at group scope unless something in it lets groups talk: an
-    /// atomic on memory, a scalar store, the global data share, a cache
-    /// invalidation.
-    #[test]
-    fn group_barriers_fence_the_group_unless_groups_can_talk() {
-        const S_BARRIER: u32 = 0xBF8A_0000;
-        // buffer_store_dword v1, off, s[8:11], 0 (MUBUF 0x1c)
-        let store = [0xE070_0000u32, 0x8002_0100];
-        // buffer_atomic_add v1, off, s[8:11], 0 (MUBUF 0x32)
-        let atomic = [0xE0C8_0000u32, 0x8002_0100];
-        let program = |extra: &[u32]| -> Vec<u32> {
-            let mut w = store.to_vec();
-            w.push(S_BARRIER);
-            w.extend_from_slice(extra);
-            w.push(S_ENDPGM);
-            w
-        };
-        let build = |w: &[u32]| {
-            let code: Vec<u8> = w.iter().flat_map(|x| x.to_le_bytes()).collect();
-            ir::build(&code, false, 256).unwrap()
-        };
-        assert!(super::groups_alone(&build(&program(&[]))));
-        assert!(!super::groups_alone(&build(&program(&atomic))));
-        assert!(!super::groups_alone(&build(&program(&[0xE1C4_0000, 0]))), "buffer_gl0_inv");
-        assert!(!super::groups_alone(&build(&program(&[0xE1C8_0000, 0]))), "buffer_gl1_inv");
-        assert_eq!(super::barrier_mode(true, true), 1 | 4 | 8);
-        assert_eq!(super::barrier_mode(true, false), 1 | 2 | 8);
-        assert_eq!(super::barrier_mode(false, true), 1 | 8);
-        // (Run on the card: `valu_tests`
-        // `a_group_sees_its_own_writes_past_a_group_scope_fence`.)
-    }
-
-    /// Whether a synthetic compute program translates with these input registers.
-    fn lowers(words: &[u32], rsrc2: u32) -> Result<(), crate::ShaderError> {
-        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let native = NativeProgram {
-            stage: HwStage::Cs,
-            wave64: false,
-            vgprs: 256,
-            layout: vec![],
-            used: vec![],
-            io: StageIo::Cs(ComputeIo {
-                rsrc2,
-                threads: [1, 1, 1],
-            }),
-            code,
-        };
-        let p = ir::build(&native.code, false, 256).unwrap();
-        let st = structure::structure(&p).unwrap();
-        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
-        let io = io::raise(&p, &native).unwrap();
-        lower(&Parts {
-            native: &native,
-            p: &p,
-            st: &st,
-            io: &io,
-            res: &res,
-            inputs: vec![],
-            outputs: vec![],
-            prims: vec![],
-            mesh_stride: 0,
-        })
-        .map(|_| ())
-    }
-
-    /// Lowers a compute program with the root parameters `layout` (in user
-    /// SGPRs from s0 on) and the used resources `used`.
-    fn lower_with(
-        words: &[u32],
-        layout: Vec<RootParam>,
-        used: Vec<UsedResource>,
-    ) -> Result<Lowered, crate::ShaderError> {
-        lower_wave(words, layout, used, false)
-    }
-
-    /// [`lower_with`] in wave64 if `wave64`.
-    fn lower_wave(
-        words: &[u32],
-        layout: Vec<RootParam>,
-        used: Vec<UsedResource>,
-        wave64: bool,
-    ) -> Result<Lowered, crate::ShaderError> {
-        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let sgprs: u32 = layout.iter().map(|p| p.sgprs).sum();
-        let native = NativeProgram {
-            stage: HwStage::Cs,
-            wave64,
-            vgprs: 256,
-            layout,
-            used,
-            io: StageIo::Cs(ComputeIo {
-                // The layout's user SGPRs (at least two), 512 bytes of LDS.
-                rsrc2: 1 << 15 | sgprs.max(2) << 1,
-                threads: [1, 1, 1],
-            }),
-            code,
-        };
-        let p = ir::build(&native.code, wave64, 256).unwrap();
-        let st = structure::structure(&p).unwrap();
-        let res = resource::track(&p, &native.layout, native.stage, Some(&st))?;
-        let io = io::raise(&p, &native).unwrap();
-        lower(&Parts {
-            native: &native,
-            p: &p,
-            st: &st,
-            io: &io,
-            res: &res,
-            inputs: vec![],
-            outputs: vec![],
-            prims: vec![],
-            mesh_stride: 0,
-        })
-    }
-
-    /// Root parameter `slot` in user SGPRs from `user_data` on.
-    fn root(root: RootType, user_data: u8, slot: u8) -> RootParam {
-        RootParam {
-            root,
-            table_offset_dwords: 0,
-            sgprs: if root == RootType::Descriptor { 2 } else { 1 },
-            base_register: 0,
-            user_data,
-            slot,
-        }
-    }
-
-    /// Lowers a one-thread compute program that copies four root constants
-    /// (s0..s3) into v1..v4, runs `body`, and stores v0 to a raw buffer from a
-    /// descriptor table, so the vector instructions in `body` have an effect.
-    fn lowers_valu(body: &[u32]) -> Result<(), crate::ShaderError> {
-        let mut words = vec![
-            0xBE85_0380, // s_mov_b32 s5, 0
-            0xF408_0202, // s_load_dwordx4 s[8:11], s[4:5], 0
-            0xFA00_0000,
-        ];
-        // v_mov_b32 v1..v4, s0..s3
-        words.extend((0..4u32).map(|i| 0x7E00_0200 | (i + 1) << 17 | i));
-        words.extend_from_slice(body);
-        words.extend_from_slice(&[
-            0xE070_0000, // buffer_store_dword v0, off, s[8:11], 0
-            0x8002_0000,
-            S_ENDPGM,
-        ]);
-        let constants = RootParam {
-            sgprs: 4,
-            ..root(RootType::Constants, 0, 0)
-        };
-        let buffer = UsedResource {
-            kind: ResourceType::Uav,
-            root: RootType::Table,
-            table_offset_dwords: 0,
-            lower_bound: 0,
-            stride: 0,
-            dwords: 4,
-            user_data: 4,
-            slot: 1,
-        };
-        lower_with(
-            &words,
-            vec![constants, root(RootType::Table, 4, 1)],
-            vec![buffer],
-        )
-        .map(|_| ())
-    }
-
-    #[test]
-    fn the_24_bit_multiplies_lower_both_halves() {
-        // VOP2 `op v0, v1, v2`: v_mul_i32_i24 and v_mul_u32_u24 (the low
-        // dword) and v_mul_hi_i32_i24 and v_mul_hi_u32_u24 (the high one).
-        for op in [0x09u32, 0x0A, 0x0B, 0x0C] {
-            let word = op << 25 | 2 << 9 | 0x101;
-            lowers_valu(&[word]).unwrap_or_else(|e| panic!("VOP2 {op:#x}: {e}"));
-        }
-    }
-
-    #[test]
-    fn buffer_cache_invalidations_lower_as_no_ops() {
-        // MUBUF opcode 0x071/0x072 with no data operand: the title asks the
-        // host to invalidate its cached view of a buffer.
-        assert!(lowers(&[0xE1C4_0000, 0, S_ENDPGM], 0).is_ok(), "buffer_gl0_inv");
-        assert!(lowers(&[0xE1C8_0000, 0, S_ENDPGM], 0).is_ok(), "buffer_gl1_inv");
-    }
-
-    #[test]
-    fn sums_of_absolute_differences_lower() {
-        // VOP3 `op v0, v1, v2, v3`: v_sad_u8, v_sad_hi_u8, v_sad_u16,
-        // v_sad_u32 and v_msad_u8.
-        for op in [0x15Au32, 0x15B, 0x15C, 0x15D, 0x171] {
-            let words = [0xD400_0000 | op << 16, 0x101 | 0x102 << 9 | 0x103 << 18];
-            lowers_valu(&words).unwrap_or_else(|e| panic!("VOP3 {op:#x}: {e}"));
-        }
-    }
-
-    #[test]
-    fn a_scalar_carry_chain_reaches_the_select() {
-        // The high dword of a 64-bit add or subtract, then a select on the
-        // carry (borrow) the high half leaves in SCC, and a branch on it
-        // (only code with an effect needs its operands).
-        let add = [
-            0xBE80_03C1, // s_mov_b32 s0, -1
-            0xBE81_0380, // s_mov_b32 s1, 0
-            0x8000_8100, // s_add_u32 s0, s0, 1
-            0x8201_8001, // s_addc_u32 s1, s1, 0
-            0x8502_0001, // s_cselect_b32 s2, s1, s0
-            0xBF07_8002, // s_cmp_lg_u32 s2, 0
-            0xBF85_0001, // s_cbranch_scc1 -> s_endpgm
-            0xBE83_0380, // s_mov_b32 s3, 0
-            S_ENDPGM,
-        ];
-        let sub = [
-            0xBE80_0380, // s_mov_b32 s0, 0
-            0xBE81_0380, // s_mov_b32 s1, 0
-            0x8080_8100, // s_sub_u32 s0, s0, 1
-            0x8281_8001, // s_subb_u32 s1, s1, 0
-            0x8502_0001, // s_cselect_b32 s2, s1, s0
-            0xBF07_8002, // s_cmp_lg_u32 s2, 0
-            0xBF85_0001, // s_cbranch_scc1 -> s_endpgm
-            0xBE83_0380, // s_mov_b32 s3, 0
-            S_ENDPGM,
-        ];
-
-        for words in [add, sub] {
-            lowers(&words, 0).unwrap();
-        }
-    }
-
-    fn perm_features(selector: u32) -> u64 {
-        // Synthetic compute shader:
-        // v0 is the thread ID and can supply a dynamic selector.
-        // Store the result in LDS to keep the permutation live.
-        let words = [
-            0x7E02_02FFu32,
-            0x817F_34AB,
-            0x7E04_02FF,
-            0xFE01_56CD,
-            0xD744_0003,
-            257 | (258 << 9) | (selector << 18),
-            0x3408_0082,
-            0xD834_0000,
-            0x0000_0304,
-            S_ENDPGM,
-        ];
-
-        let code: Vec<u8> = words.iter()
-            .flat_map(|w| w.to_le_bytes())
-            .collect();
-
-        let native = NativeProgram {
-            stage: HwStage::Cs,
-            wave64: false,
-            vgprs: 256,
-            layout: vec![],
-            used: vec![],
-            io: StageIo::Cs(ComputeIo {
-                rsrc2: 1 << 15,
-                threads: [64, 1, 1],
-            }),
-            code,
-        };
-
-        let p = ir::build(&native.code, false, 256).unwrap();
-
-        assert!(p.blocks.iter()
-            .flat_map(|b| &b.insts)
-            .any(|i| i.name() == "v_perm_b32"));
-
-        let st = structure::structure(&p).unwrap();
-        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
-
-        let io = io::raise(&p, &native).unwrap();
-
-        let emitted = lower(&Parts {
-            native: &native,
-            p: &p,
-            st: &st,
-            io: &io,
-            res: &res,
-            inputs: vec![],
-            outputs: vec![],
-            prims: vec![],
-            mesh_stride: 0,
-        }).unwrap();
-
-        let container =
-            crate::Container::parse(&emitted.dxil).unwrap();
-
-        let features =
-            container.part(crate::FourCC::SFI0).unwrap();
-
-        u64::from_le_bytes(features.data.try_into().unwrap())
-    }
-
-    #[test]
-    fn perm_constant_selector_needs_no_int64() {
-        assert_eq!(perm_features(128) & 0x8000, 0);
-    }
-
-    #[test]
-    fn perm_dynamic_selector_needs_no_int64() {
-        assert_eq!(
-            perm_features(256) & 0x8000,
-            0,
-            "dynamic v_perm_b32 must not require INT64"
-        );
-    }
-
-    #[test]
-    fn a_descriptor_selected_by_scc_picks_its_heap_index() {
-        // Two buffer descriptors loaded from the table at s0, one picked by
-        // a root constant (s1) with s_cselect_b64 per half, and loaded
-        // through by index and stored to LDS so the load is needed.
-        let words = [
-            0xBE84_0300, // s_mov_b32 s4, s0
-            0xBE85_0380, // s_mov_b32 s5, 0
-            0xF408_0202,
-            0xFA00_0000, // s_load_dwordx4 s[8:11], s[4:5], null
-            0xF408_0302,
-            0xFA00_0010, // s_load_dwordx4 s[12:15], s[4:5], 0x10
-            0xBF06_8001, // s_cmp_eq_u32 s1, 0
-            0x8590_0C08, // s_cselect_b64 s[16:17], s[8:9], s[12:13]
-            0x8592_0E0A, // s_cselect_b64 s[18:19], s[10:11], s[14:15]
-            0xE030_2000,
-            0x8004_0100, // buffer_load_dword v1, v0, s[16:19], 0 idxen
-            0xD834_0000,
-            0x0000_0100, // ds_write_b32 v0, v1
-            S_ENDPGM,
-        ];
-        let layout = || vec![root(RootType::Table, 0, 0), root(RootType::Constants, 1, 1)];
-        // Both are structured buffers of dwords in the table's range.
-        let used = || {
-            vec![UsedResource {
-                kind: ResourceType::Srv,
-                root: RootType::Table,
-                table_offset_dwords: 0,
-                lower_bound: 0,
-                stride: 4,
-                dwords: 4,
-                user_data: 0,
-                slot: 0,
-            }]
-        };
-        lower_with(&words, layout(), used()).unwrap();
-    }
-
-    /// A read of title memory by address in one arm of a branch, its value
-    /// joined after it (plan-hardware-unlocks 4.9): with late fault notes the
-    /// arm ends with its note's branch, and the join's phi must name the block
-    /// after it. Without [`super::late_notes_fix`] it named the arm's first
-    /// block, and `dxil.dll` said "Module bitcode is invalid" (where there is
-    /// one, and the notes are late).
-    #[test]
-    fn late_fault_notes_leave_joins_valid_bitcode() {
-        use super::super::validator::Validator;
-        let words = [
-            0x7E00_0201, // v_mov_b32 v0, s1
-            0x7E02_0280, // v_mov_b32 v1, 0
-            0x7E04_0280, // v_mov_b32 v2, 0
-            0xBF06_8000, // s_cmp_eq_u32 s0, 0
-            0xBF85_0002, // s_cbranch_scc1 +2
-            0xDC30_8000,
-            0x027D_0000, // global_load_dword v2, v[0:1], off
-            0xDC70_8000,
-            0x007D_0200, // global_store_dword v[0:1], v2, off
-            S_ENDPGM,
-        ];
-        let constants = RootParam {
-            sgprs: 2,
-            ..root(RootType::Constants, 0, 0)
-        };
-        let dxil = |fix: bool| {
-            super::TEST_LATE_NOTES_FIX.set(Some(fix));
-            let lowered = lower_with(&words, vec![constants], vec![]);
-            super::TEST_LATE_NOTES_FIX.set(None);
-            lowered.expect("lower").dxil
-        };
-        let (before, after) = (dxil(false), dxil(true));
-        if !super::super::fault_notes_late() {
-            // Notes at once: nothing is due at a block's end.
-            assert_eq!(before, after);
-            return;
-        }
-        assert_ne!(before, after);
-        let Ok(mut v) = Validator::load(Validator::default_path().as_deref()) else {
-            eprintln!("no dxil.dll; validation skipped");
-            return;
-        };
-        let refused = v.validate(&mut before.clone()).expect_err("the phi's block is no predecessor");
-        assert!(refused.contains("bitcode is invalid"), "{refused}");
-        v.validate(&mut after.clone()).expect("valid with the fix");
-    }
-
-    /// Tables of 2D textures at s0 and samplers at s1.
-    fn texture_tables() -> (Vec<RootParam>, Vec<UsedResource>) {
-        let range = |kind, user_data, slot| UsedResource {
-            kind,
-            root: RootType::Table,
-            table_offset_dwords: 0,
-            lower_bound: 0,
-            stride: 0,
-            dwords: if kind == ResourceType::Sampler { 4 } else { 8 },
-            user_data,
-            slot,
-        };
-        (
-            vec![root(RootType::Table, 0, 0), root(RootType::Table, 1, 1)],
-            vec![
-                range(ResourceType::Srv, 0, 0),
-                range(ResourceType::Sampler, 1, 1),
-            ],
-        )
-    }
-
-    #[test]
-    fn waterfall_loops_over_per_lane_descriptors_sample_with_each_lanes_own() {
-        use crate::resource::tests::{
-            WATERFALL_FETCHED_WAVE32, WATERFALL_FETCHED_WAVE64, WATERFALL_PICKED_WAVE32,
-        };
-        for (words, wave64) in [
-            (WATERFALL_FETCHED_WAVE32, false),
-            (WATERFALL_FETCHED_WAVE64, true),
-            (WATERFALL_PICKED_WAVE32, false),
-        ] {
-            let (layout, used) = texture_tables();
-            let l = lower_wave(words, layout, used, wave64).unwrap();
-            // The loop's reads of the first lane became each lane's own
-            // dwords: no wave operation is left.
-            assert_eq!(l.nonuniform_handles, 1);
-            assert!(!l.wave_ops);
-        }
-    }
-
-    /// [`texture_tables`] with a raw buffer UAV at dword 16 of the first.
-    pub(crate) fn texture_and_uav_tables() -> (Vec<RootParam>, Vec<UsedResource>) {
-        let (layout, mut used) = texture_tables();
-        used.push(UsedResource {
-            kind: ResourceType::Uav,
-            root: RootType::Table,
-            table_offset_dwords: 16,
-            lower_bound: 0,
-            stride: 0,
-            dwords: 4,
-            user_data: 0,
-            slot: 0,
-        });
-        (layout, used)
-    }
-
-    #[test]
-    fn waterfall_loops_over_descriptors_joined_per_lane_sample_with_each_lanes_own() {
-        use crate::resource::tests::{WATERFALL_JOINED_MIXED_WAVE32, WATERFALL_JOINED_WAVE32};
-        for words in [WATERFALL_JOINED_WAVE32, WATERFALL_JOINED_MIXED_WAVE32] {
-            let (layout, used) = texture_and_uav_tables();
-            let l = lower_wave(words, layout, used, false).unwrap();
-            // One image handle, from the join's per-lane heap index.
-            assert_eq!(l.nonuniform_handles, 1);
-            assert!(!l.wave_ops);
-        }
-    }
-
-    #[test]
-    fn scalar_bit_tests_lower() {
-        // Each tests one bit of a constant into SCC and branches on it (only
-        // code with an effect needs its operands).
-        let tail = [
-            0xBF85_0001, // s_cbranch_scc1 -> s_endpgm
-            0xBE84_0380, // s_mov_b32 s4, 0
-            S_ENDPGM,
-        ];
-        let bit_tests: [&[u32]; 4] = [
-            &[0xBE81_0387, 0xBF0C_8301], // s_mov_b32 s1, 7; s_bitcmp0_b32 s1, 3
-            &[0xBE81_0387, 0xBF0D_8301], // s_mov_b32 s1, 7; s_bitcmp1_b32 s1, 3
-            &[
-                0xBE80_0387, // s_mov_b32 s0, 7
-                0xBE81_0380, // s_mov_b32 s1, 0
-                0xBF0E_8300, // s_bitcmp0_b64 s[0:1], 3
-            ],
-            &[
-                0xBE80_0387, // s_mov_b32 s0, 7
-                0xBE81_0380, // s_mov_b32 s1, 0
-                0xBF0F_8300, // s_bitcmp1_b64 s[0:1], 3
-            ],
-        ];
-        for head in bit_tests {
-            let words: Vec<u32> = head.iter().chain(&tail).copied().collect();
-            lowers(&words, 0).unwrap();
-        }
-    }
-
-    #[test]
-    #[ignore = "ours marks joins read through joins only with MUD_STRICT_JOINS (40 programs stop otherwise)"]
-    fn a_missing_value_stays_missing_through_two_live_joins() {
-        let mut words = [
-            0xF490_0180,
-            0,           // s_memtime s[6:7]
-            0xBF06_8000, // s_cmp_eq_u32 s0, 0 (s0 = group id X)
-            0xBF85_0001, // skip the first overwrite
-            0xBE86_0380, // s_mov_b32 s6, 0
-            0xBF06_8101, // s_cmp_eq_u32 s1, 1 (s1 = group id Y)
-            0xBF85_0001, // skip the second overwrite
-            0xBE86_0381, // s_mov_b32 s6, 1
-            0xBF07_8006, // s_cmp_lg_u32 s6, 0
-            0xBF85_0001, // use the result to branch
-            0xBE83_0380,
-            S_ENDPGM,
-        ];
-        let group_ids_xy = 3 << 7;
-        // Compare to a direct read so future timestamp support works in both cases.
-        let refusal = |code: &[u32]| match lowers(code, group_ids_xy) {
-            Ok(()) => None,
-            Err(crate::ShaderError::Unsupported { what, .. }) => Some(what),
-            Err(error) => panic!("{error}"),
-        };
-        let direct = [&words[..2], &words[8..]].concat();
-        assert_eq!(refusal(&words), refusal(&direct));
-        words[8] = 0xBF07_8000; // read the group id instead; the timestamp is dead
-        lowers(&words, group_ids_xy).expect("dead timestamp");
-    }
-
-    #[test]
-    fn buffer_formats_by_number() {
-        // The numbers the disassembler names 8_8_8_8_UNORM, 16_16_SNORM,
-        // 2_10_10_10_UNORM, 16_FLOAT, 32_32_32_32_FLOAT.
-        assert_eq!(buffer_format(56), Some((&[8, 8, 8, 8][..], Numeric::Unorm)));
-        assert_eq!(buffer_format(24), Some((&[16, 16][..], Numeric::Snorm)));
-        assert_eq!(
-            buffer_format(50),
-            Some((&[10, 10, 10, 2][..], Numeric::Unorm))
-        );
-        assert_eq!(buffer_format(13), Some((&[16][..], Numeric::Float)));
-        assert_eq!(
-            buffer_format(77),
-            Some((&[32, 32, 32, 32][..], Numeric::Float))
-        );
-        // Invalid, past the table.
-        assert_eq!(buffer_format(0), None);
-        assert_eq!(buffer_format(78), None);
-    }
-
-    #[test]
-    fn packed_buffer_formats_by_number() {
-        // LLVM's `UfmtGFX10`: 10_11_11 is 30-36, 11_11_10 37-43,
-        // 10_10_10_2 44-49. Channels from the lowest bits: R11G11B10_FLOAT
-        // is 10_11_11 (Mesa), 10_10_10_2 has the 2-bit channel first.
-        assert_eq!(buffer_format(30), Some((&[11, 11, 10][..], Numeric::Unorm)));
-        assert_eq!(buffer_format(36), Some((&[11, 11, 10][..], Numeric::Float)));
-        assert_eq!(buffer_format(37), Some((&[10, 11, 11][..], Numeric::Unorm)));
-        assert_eq!(buffer_format(43), Some((&[10, 11, 11][..], Numeric::Float)));
-        assert_eq!(
-            buffer_format(44),
-            Some((&[2, 10, 10, 10][..], Numeric::Unorm))
-        );
-        assert_eq!(
-            buffer_format(45),
-            Some((&[2, 10, 10, 10][..], Numeric::Snorm))
-        );
-        assert_eq!(
-            buffer_format(46),
-            Some((&[2, 10, 10, 10][..], Numeric::Uscaled))
-        );
-        assert_eq!(
-            buffer_format(47),
-            Some((&[2, 10, 10, 10][..], Numeric::Sscaled))
-        );
-        assert_eq!(
-            buffer_format(48),
-            Some((&[2, 10, 10, 10][..], Numeric::Uint))
-        );
-        assert_eq!(
-            buffer_format(49),
-            Some((&[2, 10, 10, 10][..], Numeric::Sint))
-        );
-    }
-
-    /// A half's value (sign, 5-bit exponent biased 15, 10-bit mantissa), as
-    /// `legacyF16ToF32` widens it.
-    fn half(h: u32) -> f32 {
-        let (s, e, m) = ((h >> 15) & 1, (h >> 10) & 31, h & 1023);
-        let v = match e {
-            0 => m as f32 * 2f32.powi(-24),
-            31 if m == 0 => f32::INFINITY,
-            31 => f32::NAN,
-            _ => (1024 + m) as f32 * 2f32.powi(e as i32 - 25),
-        };
-        if s == 1 { -v } else { v }
-    }
-
-    #[test]
-    fn small_floats_widen_as_halves() {
-        // Unsigned 11- and 10-bit floats: a 5-bit exponent biased 15 over a
-        // 6- or 5-bit mantissa, no sign; values from the D3D/GL spec.
-        let f11 = |x: u32| half(x << half_shift(11));
-        let f10 = |x: u32| half(x << half_shift(10));
-        assert_eq!(f11(0), 0.0);
-        assert_eq!(f11(0x001), 2f32.powi(-20)); // smallest denormal
-        assert_eq!(f11(0x03F), 63.0 * 2f32.powi(-20)); // largest denormal
-        assert_eq!(f11(0x040), 2f32.powi(-14)); // smallest normal
-        assert_eq!(f11(0x3C0), 1.0);
-        assert_eq!(f11(0x3E0), 1.5);
-        assert_eq!(f11(0x7BF), 65024.0); // largest
-        assert_eq!(f11(0x7C0), f32::INFINITY);
-        assert!(f11(0x7C1).is_nan());
-        assert_eq!(f10(0x001), 2f32.powi(-19));
-        assert_eq!(f10(0x020), 2f32.powi(-14));
-        assert_eq!(f10(0x1E0), 1.0);
-        assert_eq!(f10(0x3DF), 64512.0);
-        assert_eq!(f10(0x3E0), f32::INFINITY);
-        assert!(f10(0x3FF).is_nan());
-        // A 16-bit float is a half already, sign included.
-        assert_eq!(half(0xBC00 << half_shift(16)), -1.0);
-    }
-}
+#[path = "lower_tests.rs"]
+mod tests;

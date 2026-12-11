@@ -202,9 +202,10 @@ pub unsafe fn install(hash: &str, base: usize, size: usize) {
         // SAFETY: by the contract.
         unsafe { crate::pager::install(hash, base, size) };
     }
-    // (Readback objects, `MUD_READBACK_EVENTS`, are told by the same
-    // detours; without `MUD_FINALS` they do nothing else.)
-    if mudskipper_hle::finals_on() || mudskipper_hle::readbacks_on() {
+    // (Readback objects, `MUD_READBACK_EVENTS`, the GPU's buffers without
+    // final ranges, `MUD_HOME_GPU`, and the census, `MUD_HOME_CENSUS`, are
+    // told by the same detours; without `MUD_FINALS` nothing is made final.)
+    if wcheap::detours_wanted() {
         // SAFETY: by the contract.
         unsafe { install_wcheap(hash, base, size) };
     }
@@ -238,8 +239,9 @@ pub unsafe fn install(hash: &str, base: usize, size: usize) {
     }
     // NVIDIA Reflex (`MUD_REFLEX`, off by default; U8, 2026-12-07): after
     // the heap events and the live upscaler, whose flip and token detours
-    // it shares.
-    if mudskipper_hle::reflex::wanted() {
+    // it shares. The latency's times (`MUD_LATENCY`, off by default) take
+    // the same places.
+    if mudskipper_hle::reflex::wanted() || mudskipper_hle::latency::chain_on() {
         // SAFETY: by the contract.
         unsafe { crate::reflex_hooks::install(hash, base, size) };
     }
@@ -264,6 +266,20 @@ pub unsafe fn install(hash: &str, base: usize, size: usize) {
         });
         // SAFETY: by the contract; the imports are bound before this runs.
         unsafe { mudskipper_hle::rt_hooks::install(targets, base, size) };
+    }
+    // The F11 mod menu's call-in (2026-12-11, larp's mod menu ported at the
+    // user's request: "include the updated f1, f2, f3, f4, f5 menu and all
+    // that jazz we have in nvidia and amd larp"): the title's settings
+    // update condition, asked every frame on its update thread, calls the
+    // mod menu's update first, as larp's own detour of it does. Placed for
+    // every run, as larp's is (the menu is on by default there too); a build
+    // the table does not know gets none, and the menu then offers nothing.
+    // Before the map's hooks, which serve its waypoint.
+    #[cfg(target_arch = "x86_64")]
+    {
+        let needs_update = mudskipper_game::hooks::hooks(hash).and_then(|h| h.settings.as_ref()).map(|m| (m.needs_update.rva, m.needs_update.entry));
+        // SAFETY: by the contract; the entry's bytes are compared first.
+        unsafe { mudskipper_hle::mod_cheats::install(base, needs_update) };
     }
     // From larp: the vehicle camera held (MUD_NO_AUTO_CENTER=1; on by default again since 2026-12-07 at the user's word, as in the previous build; off from the 2026-12-06 evening merge, plan rule 1), the
     // mouse on the world map (MUD_MAP_MOUSE=1), the 1:1 mouse camera

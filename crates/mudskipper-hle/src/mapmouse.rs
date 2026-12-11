@@ -25,6 +25,17 @@
 //! cursor, drag and zoom are applied, on the title's own map thread), and
 //! the call that centres the map's cursor (kept where the mouse is). Every
 //! hook and helper waits for its prologue to match that build's bytes.
+//!
+//! The F11 mod menu's waypoint (2026-12-11, larp's mod menu ported at the
+//! user's request; this part from larp's tree, `amd/larp` and `nvidia/larp`,
+//! `crates/larp-hle/src/mapmouse.rs`): each map frame the world point under
+//! the map's own cursor (the pad's or the mouse's) is kept, a press of A or
+//! X on the map (or a click) marks it as the waypoint, and the map's first
+//! frame lines its places up with the game's (`crate::mod_cheats::map_opened`).
+//! For that the hooks above, but the cursor's centring, are placed also
+//! with `MUD_MAP_MOUSE` off ("waypoint only"): the mouse is then not on the
+//! map, nothing of the map is changed, and [`is_map_active`] stays false as
+//! before for everything else.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -83,6 +94,10 @@ const MAP_MARK_PANNED: usize = 0x0232_4120;
 const MAP_MARK_PANNED_PROLOGUE: [u8; 8] = [0x38, 0x91, 0x5b, 0x01, 0x00, 0x00, 0x75, 0x01];
 const MAP_MGR_RESET_IDLE: usize = 0x022d_dfc0;
 const MAP_MGR_RESET_IDLE_PROLOGUE: [u8; 8] = [0xc7, 0x81, 0xb8, 0x04, 0x00, 0x00, 0x00, 0x00];
+/// `MapCam`'s ground height at (x, y): the waypoint's height (larp's, for
+/// the mod menu's Teleport to waypoint; ported 2026-12-11).
+const MAP_GROUND_HEIGHT: usize = 0x022c_8290;
+const MAP_GROUND_HEIGHT_PROLOGUE: [u8; 8] = [0x80, 0xb9, 0xcc, 0x03, 0x00, 0x00, 0x01, 0x0f];
 /// The map counts as open while its handler updated this recently.
 const MAP_UPDATE_STALE_US: u64 = 250_000;
 
@@ -122,6 +137,8 @@ static LAST_MAP_UPDATE_US: AtomicU64 = AtomicU64::new(0);
 static ZOOM_OK: AtomicBool = AtomicBool::new(false);
 static HELPERS_OK: AtomicBool = AtomicBool::new(false);
 static RAYCAST_OK: AtomicBool = AtomicBool::new(false);
+/// The map's ground height call matched ([`MAP_GROUND_HEIGHT`], 2026-12-11).
+static HEIGHT_OK: AtomicBool = AtomicBool::new(false);
 static LOGGED_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LOGGED_DRAG: AtomicBool = AtomicBool::new(false);
 static LOGGED_ZOOM: AtomicBool = AtomicBool::new(false);
@@ -256,8 +273,22 @@ unsafe fn is_map_active_at(base: usize, handler: u64, map_cam_override: u64, rec
 }
 
 /// Whether the title's interactive world map is open and updating (and the
-/// F1 menu is closed).
+/// F1 menu is closed), with the mouse on it (`MUD_MAP_MOUSE=1`).
 pub fn is_map_active() -> bool {
+    // With the mouse off the map the hooks may be in for the mod menu's
+    // waypoint alone (2026-12-11): the map then counts as closed here, as
+    // before, for the mouse, the pad and the vehicle camera ([`map_open`]
+    // is the waypoint's own).
+    if !*ON {
+        return false;
+    }
+    map_open()
+}
+
+/// Whether the title's world map is open and updating (and the F1 menu is
+/// closed), whatever `MUD_MAP_MOUSE` says: for the waypoint's marks
+/// (`modules::gameinput`, 2026-12-11, larp's mod menu ported).
+pub(crate) fn map_open() -> bool {
     let base = BASE.load(Ordering::Acquire);
     if base == 0 || crate::modules::gameinput::overlay_open() {
         return false;
@@ -499,6 +530,117 @@ unsafe fn after_pan_or_zoom(base: usize, map_cam: u64, handler: u64) {
     }
 }
 
+// From larp's tree (`amd/larp` and `nvidia/larp`, `crates/larp-hle/src/mapmouse.rs`,
+// GPL-3.0-or-later), ported 2026-12-11 for the F11 mod menu's Teleport to
+// waypoint (the user's request to bring larp's menus to Mudskipper's AMD
+// build): the point under the map's cursor kept each map frame, the waypoint
+// a press marks there, and the map's places lined up with the game's when it
+// opens (`crate::mod_cheats::map_opened`). Unchanged but for the names.
+
+/// The world point (x, y, the map's ground there) under the map's cursor,
+/// kept each map frame, and the waypoint last marked with it.
+static CURSOR_WORLD: Mutex<Option<[f32; 3]>> = Mutex::new(None);
+/// Whether this opening of the map has lined its places up with the game's
+/// (`crate::mod_cheats::map_opened`).
+static MAP_PLACED: AtomicBool = AtomicBool::new(false);
+static WAYPOINT: Mutex<Option<[f32; 3]>> = Mutex::new(None);
+/// What the point was worked out from, for the log when one is marked: the
+/// map's centre in the world, the cursor's place on screen, and the screen
+/// call's points under the cursor and under the centre.
+static CURSOR_SUMS: Mutex<[f32; 9]> = Mutex::new([0.0; 9]);
+
+/// Keeps the world point under the map's own cursor. The map's centre in
+/// the world (`MapCam`'s target at +0x300, where its pan moves it), plus the
+/// way from the centre to the cursor, as the drag works it out (the screen
+/// call's points under the two, so the map's own scale; the cursor's place
+/// on screen, 0 to 1, at the handler's +0xa8 where the title's set-cursor
+/// call keeps it, `+0x23246d0`, for the pad's cursor and the mouse's alike).
+/// The height is the map's own ground there.
+///
+/// # Safety
+/// `handler` and `map_cam` are the live handler and `MapCam*`, validated
+/// this frame on the map's thread.
+unsafe fn note_cursor_world(base: usize, handler: u64, map_cam: u64) {
+    if !ptr_ok(handler) {
+        return;
+    }
+    // SAFETY: the caller's live handler and `MapCam*` on the map's thread;
+    // the calls' prologues matched at install.
+    unsafe {
+        // While the map eases to a new centre (`+0x350` set, as `+0x22da8f0`
+        // starts it), where it is going (`+0x340`): a press then is meant for there.
+        let target = if ((map_cam + 0x350) as *const u32).read_unaligned() != 0 { map_cam + 0x340 } else { map_cam + 0x300 };
+        let centre = [
+            (target as *const f32).read_unaligned(),
+            ((target + 4) as *const f32).read_unaligned(),
+            ((target + 8) as *const f32).read_unaligned(),
+        ];
+        if !centre.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let norm = [((handler + 0xa8) as *const f32).read_unaligned(), ((handler + 0xac) as *const f32).read_unaligned()];
+        let mut under = [f32::NAN; 2];
+        let mut under_centre = [f32::NAN; 2];
+        let mut way = [0.0f32; 2];
+        let vp_ctx = ((map_cam + 0x1c0) as *const u64).read_unaligned();
+        if RAYCAST_OK.load(Ordering::Relaxed) && ptr_ok(vp_ctx) && norm.iter().all(|v| v.is_finite() && (-0.5..=1.5).contains(v)) {
+            type NormToWorldFn = unsafe extern "C" fn(u64, *const [f32; 4], f32, *mut [f32; 4]) -> u8;
+            let to_world: NormToWorldFn = std::mem::transmute(base + MAP_SCREEN_NORM_TO_WORLD);
+            let a = AlignedVec4([norm[0], norm[1], 0.0, 0.0]);
+            let b = AlignedVec4([0.5, 0.5, 0.0, 0.0]);
+            let mut wa = AlignedVec4([f32::NAN; 4]);
+            let mut wb = AlignedVec4([f32::NAN; 4]);
+            if to_world(vp_ctx, &a.0, centre[2], &mut wa.0) != 0 && to_world(vp_ctx, &b.0, centre[2], &mut wb.0) != 0 {
+                under = [wa.0[0], wa.0[1]];
+                under_centre = [wb.0[0], wb.0[1]];
+                let dx = wa.0[0] - wb.0[0];
+                let dy = wa.0[1] - wb.0[1];
+                if dx.is_finite() && dy.is_finite() && dx.hypot(dy) < 20_000.0 {
+                    way = [dx, dy];
+                }
+            }
+        }
+        let x = centre[0] + way[0];
+        let y = centre[1] + way[1];
+        let mut z = centre[2];
+        if HEIGHT_OK.load(Ordering::Relaxed) {
+            type HeightFn = unsafe extern "C" fn(u64, f32, f32) -> f32;
+            let height: HeightFn = std::mem::transmute(base + MAP_GROUND_HEIGHT);
+            let ground = height(map_cam, x, y);
+            if ground.is_finite() && (-1_000.0..=5_000.0).contains(&ground) {
+                z = ground;
+            }
+        }
+        *lock(&CURSOR_WORLD) = Some([x, y, z]);
+        *lock(&CURSOR_SUMS) = [centre[0], centre[1], centre[2], norm[0], norm[1], under[0], under[1], under_centre[0], under_centre[1]];
+    }
+}
+
+/// A press that sets a destination or a marker on the map (the pad's A or X,
+/// a click): the place under the cursor becomes the waypoint.
+pub(crate) fn mark_waypoint() {
+    let under = *lock(&CURSOR_WORLD);
+    if let Some(at) = under {
+        *lock(&WAYPOINT) = Some(at);
+        let s = *lock(&CURSOR_SUMS);
+        tracing::info!(
+            x = at[0],
+            y = at[1],
+            z = at[2],
+            centre = ?[s[0], s[1], s[2]],
+            cursor = ?[s[3], s[4]],
+            under_cursor = ?[s[5], s[6]],
+            under_centre = ?[s[7], s[8]],
+            "map: waypoint marked under the map's cursor (the mod menu's teleport)"
+        );
+    }
+}
+
+/// The waypoint last marked on the map (x, y, the map's ground there), if any.
+pub(crate) fn waypoint() -> Option<[f32; 3]> {
+    *lock(&WAYPOINT)
+}
+
 fn take_map_inputs() -> (Option<DragStep>, i32) {
     (lock(&DRAG_STEP).take(), WHEEL_DELTA.swap(0, Ordering::AcqRel))
 }
@@ -524,13 +666,45 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
         let _ = take_map_inputs();
         return;
     }
-    LAST_MAP_UPDATE_US.store(now_us(), Ordering::Release);
+    // A map frame after half a second without one: the map opened again
+    // (larp's, for the mod menu's waypoint; 2026-12-11).
+    let now = now_us();
+    if now.saturating_sub(LAST_MAP_UPDATE_US.load(Ordering::Acquire)) > 500_000 {
+        MAP_PLACED.store(false, Ordering::Relaxed);
+    }
+    LAST_MAP_UPDATE_US.store(now, Ordering::Release);
     if !LOGGED_ACTIVE.swap(true, Ordering::Relaxed) {
-        tracing::info!("mouse and keyboard: the world map is open (mouse cursor, click, drag and wheel on it)");
+        if *ON {
+            tracing::info!("mouse and keyboard: the world map is open (mouse cursor, click, drag and wheel on it)");
+        } else {
+            tracing::info!("map: the world map is open (its cursor marks the mod menu's waypoint; no mouse on it)");
+        }
     }
     // While the map is still opening, keep what was queued.
     // SAFETY: `rax` is a validated live `MapCam*`.
     if unsafe { ((rax + 0x450) as *const u32).read_unaligned() } != 0 {
+        return;
+    }
+    // The map's first frame once open is centred on the player: its places
+    // and the game's are lined up from it (`crate::mod_cheats::map_opened`;
+    // larp's, 2026-12-09: the game keeps places from an origin it moves, the
+    // map from the world's own). Ported 2026-12-11 with the mod menu.
+    if !MAP_PLACED.swap(true, Ordering::Relaxed) {
+        // SAFETY: `rax` is a validated live `MapCam*`.
+        let centre = unsafe { [((rax + 0x300) as *const f32).read_unaligned(), ((rax + 0x304) as *const f32).read_unaligned()] };
+        #[cfg(target_arch = "x86_64")]
+        crate::mod_cheats::map_opened(centre);
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = centre;
+    }
+    // Where the map's cursor is in the world, every map frame: the place a
+    // Set destination (or marker) press marks for the mod menu's Teleport to
+    // waypoint (larp's, 2026-12-09; ported 2026-12-11).
+    // SAFETY: `handler` and `rax` were validated this frame.
+    let _ = std::panic::catch_unwind(|| unsafe { note_cursor_world(base, handler, rax) });
+    // The waypoint only (`MUD_MAP_MOUSE` off): nothing of the map changed.
+    if !*ON {
+        let _ = take_map_inputs();
         return;
     }
     let (drag_step, wheel_delta) = take_map_inputs();
@@ -764,7 +938,8 @@ fn queue_drag(dx: i32, dy: i32, prev_norm: [f32; 2], cur_norm: [f32; 2]) {
 
 /// The window's mouse messages (its thread). The title still gets them.
 pub(crate) fn on_message(hwnd: HWND, message: u32, wparam: usize, lparam: isize) {
-    if BASE.load(Ordering::Relaxed) == 0 {
+    // (Hooks in for the waypoint alone, 2026-12-11: no mouse on the map.)
+    if !*ON || BASE.load(Ordering::Relaxed) == 0 {
         return;
     }
     let mut ui = lock(&UI);
@@ -812,6 +987,8 @@ pub(crate) fn on_message(hwnd: HWND, message: u32, wparam: usize, lparam: isize)
                 && !held.dragged
             {
                 ui.push(Press::A, now);
+                // The waypoint for the mod menu's teleport (larp's; 2026-12-11).
+                mark_waypoint();
             }
         }
         wm::WM_MBUTTONUP => {
@@ -820,6 +997,8 @@ pub(crate) fn on_message(hwnd: HWND, message: u32, wparam: usize, lparam: isize)
                 && !held.dragged
             {
                 ui.push(Press::X, now);
+                // The waypoint for the mod menu's teleport (larp's; 2026-12-11).
+                mark_waypoint();
             }
         }
         wm::WM_RBUTTONDOWN => {
@@ -861,7 +1040,8 @@ pub(crate) fn on_focus_lost() {
 /// The map's share of one poll of the pad: the clicks' pulses.
 pub(crate) fn pad() -> MapPad {
     let mut pad = MapPad::default();
-    if BASE.load(Ordering::Relaxed) == 0 {
+    // (Hooks in for the waypoint alone, 2026-12-11: no clicks to press.)
+    if !*ON || BASE.load(Ordering::Relaxed) == 0 {
         return pad;
     }
     let mut ui = lock(&UI);
@@ -895,14 +1075,23 @@ pub(crate) fn pad() -> MapPad {
 /// hook's prologue is checked inside the image first, so another build
 /// gets no hook.
 pub unsafe fn install(base: usize) {
-    if !*ON {
+    // The F11 mod menu's waypoint wants the map's hooks too (2026-12-11,
+    // larp's mod menu ported at the user's request), once the menu's call-in
+    // is in (`crate::mod_cheats::install`, placed before this): with
+    // `MUD_MAP_MOUSE` off they are placed for it alone, and nothing of the
+    // map is changed.
+    #[cfg(target_arch = "x86_64")]
+    let waypoint = crate::mod_cheats::hooked();
+    #[cfg(not(target_arch = "x86_64"))]
+    let waypoint = false;
+    if !*ON && !waypoint {
         return;
     }
     if !bytes_match(base, MAP_UPDATE_ENTRY, &MAP_UPDATE_PROLOGUE)
         || !bytes_match(base, MAP_BIND_INPUT, &MAP_BIND_PROLOGUE)
         || !bytes_match(base, MAP_DTOR_ENTRY, &MAP_DTOR_PROLOGUE)
     {
-        tracing::info!("mouse and keyboard: not build 1.0.2.1's map: no mouse on the map");
+        tracing::info!("mouse and keyboard: not build 1.0.2.1's map: no mouse on the map (and no waypoint for the mod menu)");
         return;
     }
     BASE.store(base, Ordering::Release);
@@ -947,6 +1136,19 @@ pub unsafe fn install(base: usize) {
     ZOOM_OK.store(zoom_ok, Ordering::Release);
     let raycast_ok = bytes_match(base, MAP_SCREEN_NORM_TO_WORLD, &MAP_SCREEN_NORM_TO_WORLD_PROLOGUE);
     RAYCAST_OK.store(raycast_ok, Ordering::Release);
+    // The waypoint's height (larp's; 2026-12-11).
+    HEIGHT_OK.store(bytes_match(base, MAP_GROUND_HEIGHT, &MAP_GROUND_HEIGHT_PROLOGUE), Ordering::Release);
+    if !*ON {
+        // The waypoint alone: the cursor's centring is the mouse's, left as
+        // the title has it.
+        tracing::info!(
+            at = format_args!("{:#x}", PREFERRED + MAP_GET_CAM_SITE),
+            raycast_ok,
+            height_ok = HEIGHT_OK.load(Ordering::Relaxed),
+            "map: hooks placed for the mod menu's waypoint only (MUD_MAP_MOUSE off: no mouse on the map)"
+        );
+        return;
+    }
     let helpers_ok = bytes_match(base, MAP_SET_INTERIOR_MODE, &MAP_SET_INTERIOR_MODE_PROLOGUE)
         && bytes_match(base, MAP_ON_DRAG_POST, &MAP_ON_DRAG_POST_PROLOGUE)
         && bytes_match(base, MAP_SET_CURSOR_NORM, &MAP_SET_CURSOR_NORM_PROLOGUE)

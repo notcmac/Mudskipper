@@ -20,7 +20,10 @@
 //!   world starts when they are made. It is offered only where they fit in
 //!   this PC's memory (`larp::fits_in_play`): NVIDIA's compiler keeps 70 to
 //!   130 MB of commit for each pipeline it compiles fresh until the process
-//!   ends, which the passes give back.
+//!   ends, which the passes give back. Larp+ for AMD the same since
+//!   2026-12-11 (the user's note: "on larp+ for amd the compiling pipelines,
+//!   do it in launcher like nvidia does"): passes of its own preload mode,
+//!   its Play now always offered (`larp::no_play_now`).
 //! - **Always do this**: Compile now, and every later start compiles first
 //!   without asking (`Choices::compile_first`; Settings > Game & tools turns
 //!   it off, the launcher rework's place for it since 2026-12-10).
@@ -250,6 +253,153 @@ fn read(home: &Path) -> String {
     std::fs::read_to_string(home.join(RATE_FILE)).unwrap_or_default()
 }
 
+// The time left of a compile under way, for the launcher's bar (2026-12-11,
+// the user's note: "the eta for pipelines needs to be updated, so right now it
+// says like 181mins and that not true cuz it will shoot up so need a decent eta
+// for time to do that for both amd and nvidia"). It was the pipelines left at
+// the average rate since the pass began: the first seconds make the pipelines
+// the driver already has (fast), the rest are compiled fresh (slow), so the
+// early time was far too short and then climbed for the whole compile. Now:
+//
+// - the rate is the lower of the last 10-second slice's ([`ETA_SLICE`]) and
+//   the median of the last three slices': one fast burst does not move it
+//   (the median), and a slowing compile (later pipelines are slower) is
+//   followed at once (the last slice), a faster one once it lasts two slices;
+// - that rate is smoothed ([`ETA_SMOOTH_SECS`]) and the time shown may move
+//   by at most 5% a second beyond counting down ([`ETA_STEP`]), so it never
+//   jumps between refreshes; a quiet moment only counts it down;
+// - until there are 30 seconds of counts, and while nothing has been made for
+//   20 seconds ([`ETA_STALL`]), there is no time: "estimating" is shown.
+
+/// The slices the rate is taken in, seconds, and how many are looked at.
+const ETA_SLICE: f64 = 10.0;
+const ETA_SLICES: usize = 3;
+/// The counts kept, seconds: the slices and one more.
+const ETA_WINDOW: f64 = ETA_SLICE * (ETA_SLICES as f64 + 1.0);
+/// Pipelines made in the counts kept before a time is shown at all.
+const ETA_MIN_MADE: u64 = 10;
+/// Seconds with none made that are a stall: no time is shown then.
+const ETA_STALL: f64 = 20.0;
+/// How quickly the smoothed rate follows the measured one (seconds to about
+/// two thirds of a change).
+const ETA_SMOOTH_SECS: f64 = 10.0;
+/// How far the time shown may move in a second beyond counting down, as a
+/// share of itself (and 2 s at least).
+const ETA_STEP: f64 = 0.05;
+
+/// The time left of a compile from its counts ([`Eta::update`]).
+#[derive(Debug, Default)]
+pub(super) struct Eta {
+    /// `(seconds, made)` of the counts kept, oldest first.
+    counts: std::collections::VecDeque<(f64, u64)>,
+    /// When the count last went up.
+    moved: f64,
+    /// The smoothed rate, pipelines a second, and when it was last updated.
+    rate: Option<(f64, f64)>,
+    /// The time shown last, seconds left, and when.
+    shown: Option<(f64, f64)>,
+}
+
+impl Eta {
+    /// The count `made` of `of` at `secs` (seconds on any clock that only goes
+    /// forward, read about once a second): about how many seconds are left,
+    /// `None` while there is no honest time ("estimating"). A count that goes
+    /// down (larp's next pass counts from 0 again) starts the estimate over.
+    pub(super) fn update(&mut self, secs: f64, made: u64, of: u64) -> Option<u64> {
+        if self.counts.back().is_some_and(|&(t, m)| made < m || secs < t) {
+            *self = Eta::default();
+        }
+        if of > 0 && made >= of {
+            self.shown = Some((secs, 0.0));
+            return Some(0);
+        }
+        if self.counts.back().is_none_or(|&(_, m)| made > m) {
+            self.moved = secs;
+        }
+        self.counts.push_back((secs, made));
+        // The oldest kept is the last at or before the window's start.
+        while self.counts.len() > 2 && self.counts[1].0 <= secs - ETA_WINDOW {
+            self.counts.pop_front();
+        }
+        // A stall: no time, and the counts before it are let go, so the time
+        // after it is from the rate after it (30 seconds of it, as at the start).
+        if secs - self.moved >= ETA_STALL {
+            self.counts.clear();
+            self.counts.push_back((secs, made));
+            self.rate = None;
+            self.shown = None;
+            return None;
+        }
+        let measured = self.measured_rate(secs, made);
+        if measured.is_none() {
+            self.rate = None;
+            self.shown = None;
+            return None;
+        }
+        // A quiet moment (no slice rate, not yet a stall): the time shown
+        // counts down.
+        let counted = self.shown.map(|(at, was)| (at, was, (was - (secs - at).max(0.0)).max(0.0)));
+        let left = match (measured, counted) {
+            (Some(measured), _) if measured > 0.0 => {
+                let rate = match self.rate {
+                    Some((r, at)) => r + (measured - r) * (1.0 - (-(secs - at).max(0.0) / ETA_SMOOTH_SECS).exp()),
+                    None => measured,
+                };
+                self.rate = Some((rate, secs));
+                let target = of.saturating_sub(made) as f64 / rate;
+                match counted {
+                    Some((at, was, counted)) => {
+                        let step = (was * ETA_STEP).max(2.0) * (secs - at).max(1.0);
+                        target.clamp((counted - step).max(0.0), counted + step)
+                    }
+                    None => target,
+                }
+            }
+            (_, Some((.., counted))) => counted,
+            _ => return None,
+        };
+        self.shown = Some((secs, left));
+        Some(left.round() as u64)
+    }
+
+    /// The rate the time is worked out at ([`Eta`]'s notes), 0 in a quiet
+    /// slice; `None` before 30 seconds of counts or with too few made.
+    fn measured_rate(&self, secs: f64, made: u64) -> Option<f64> {
+        let &(first, first_made) = self.counts.front()?;
+        if secs - first < ETA_SLICE * ETA_SLICES as f64 || made.saturating_sub(first_made) < ETA_MIN_MADE {
+            return None;
+        }
+        // The count at `t`: the last one read at or before it.
+        let at = |t: f64| self.counts.iter().take_while(|&&(when, _)| when <= t).last().map_or(first_made, |&(_, m)| m);
+        let slices: Vec<f64> = (0..ETA_SLICES)
+            .map(|k| {
+                let end = secs - ETA_SLICE * k as f64;
+                at(end).saturating_sub(at(end - ETA_SLICE)) as f64 / ETA_SLICE
+            })
+            .collect();
+        let mut sorted = slices.clone();
+        sorted.sort_by(f64::total_cmp);
+        Some(slices[0].min(sorted[ETA_SLICES / 2]))
+    }
+}
+
+/// About `secs` left, in words for the bar (2026-12-11, with [`Eta`]): seconds
+/// under a minute (to 5 s), minutes under an hour, then hours and minutes (to 5
+/// minutes); `None` is "estimating time left".
+pub(super) fn time_left(secs: Option<u64>) -> String {
+    use mudskipper_core::i18n::{format, text};
+    let Some(secs) = secs else { return text("launcher.progress.eta_estimating").to_owned() };
+    if secs < 60 {
+        return format("launcher.progress.eta_seconds", &[&(secs.div_ceil(5) * 5).max(5)]);
+    }
+    let minutes = (secs + 30) / 60;
+    if minutes < 60 {
+        return format("launcher.progress.eta_minutes", &[&minutes]);
+    }
+    let fives = (minutes + 2) / 5 * 5;
+    format("launcher.progress.eta_hours", &[&(fives / 60), &(fives % 60)])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,5 +450,121 @@ mod tests {
         note(&home, Engine::Mudskipper, 10, 1.0);
         assert!((rate(&home, Engine::Mudskipper).0 - 12_345.0 / 123.4).abs() < 1e-9);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    // The time-left estimate's cases (2026-12-11, the user's note: "need a
+    // decent eta for time to do that for both amd and nvidia"), with counts
+    // made up a second apart.
+
+    /// Feeds `eta` the counts of `rate(second)` pipelines a second from
+    /// `from` to `to` seconds, starting at `made`; what it said each second
+    /// and the count reached.
+    fn feed(eta: &mut Eta, from: u64, to: u64, mut made: f64, of: u64, rate: impl Fn(u64) -> f64) -> (Vec<Option<u64>>, f64) {
+        let mut said = Vec::new();
+        for s in from..=to {
+            said.push(eta.update(s as f64, made as u64, of));
+            made += rate(s);
+        }
+        (said, made)
+    }
+
+    #[test]
+    fn a_steady_compile_is_estimated_after_30_seconds_and_counts_down() {
+        let mut eta = Eta::default();
+        let (said, made) = feed(&mut eta, 0, 120, 0.0, 6_000, |_| 10.0);
+        assert!(said[..30].iter().all(Option::is_none), "estimating first: {said:?}");
+        // 6,000 at 10 a second: 600 s in all, 480 s left at 120 s.
+        let left = said[120].unwrap();
+        assert!((470..=490).contains(&left), "{left}");
+        assert!((made - 1_210.0).abs() < 1e-9);
+        // Each second it counts down by about one.
+        for pair in said[40..].windows(2) {
+            let (a, b) = (pair[0].unwrap() as i64, pair[1].unwrap() as i64);
+            assert!((0..=2).contains(&(a - b)), "{a} then {b}");
+        }
+    }
+
+    /// The case the user saw: the first seconds fast (pipelines the driver
+    /// had), then fresh compiles at a tenth of the rate. The old estimate
+    /// (the average since the start) was far too short and climbed; this one
+    /// is near the truth once it shows a time and does not climb after.
+    #[test]
+    fn a_fast_start_does_not_make_the_time_too_short() {
+        let mut eta = Eta::default();
+        let of = 40_000;
+        let rate = |s: u64| if s < 15 { 1_000.0 } else { 10.0 };
+        let (said, made) = feed(&mut eta, 0, 300, 0.0, of, rate);
+        // What is truly left at 300 s at 10 a second.
+        let truth = (of as f64 - made) / 10.0;
+        let first = said.iter().position(Option::is_some).unwrap();
+        let shown: Vec<u64> = said[first..].iter().map(|s| s.unwrap()).collect();
+        assert!(shown[0] as f64 > truth * 0.8, "the first time shown ({}) near the truth ({truth})", shown[0]);
+        assert!(
+            (said[300].unwrap() as f64 - truth).abs() < truth * 0.05,
+            "{} against {truth}",
+            said[300].unwrap()
+        );
+        for pair in shown.windows(2) {
+            assert!(pair[1] <= pair[0] + 1, "never climbs: {} then {}", pair[0], pair[1]);
+        }
+        // The old way at 30 s: 15,150 made, 24,850 left at 505 a second.
+        let old = (of as f64 - 15_150.0) * 30.0 / 15_150.0;
+        assert!(old < truth * 0.25, "the old estimate was far too short: {old}");
+    }
+
+    /// Later pipelines slower: the time follows the slowing rate up, but by
+    /// at most 5% a second, and settles at the slower rate's time.
+    #[test]
+    fn a_slowing_compile_raises_the_time_gently() {
+        let mut eta = Eta::default();
+        let of = 20_000;
+        let (said, made) = feed(&mut eta, 0, 400, 0.0, of, |s| if s < 120 { 20.0 } else { 5.0 });
+        for pair in said[31..].windows(2) {
+            let (a, b) = (pair[0].unwrap() as f64, pair[1].unwrap() as f64);
+            assert!(b <= a + (a * ETA_STEP).max(2.0) + 1.0, "a jump from {a} to {b}");
+        }
+        let truth = (of as f64 - made) / 5.0;
+        let last = said[400].unwrap() as f64;
+        assert!((last - truth).abs() < truth * 0.05, "{last} against {truth}");
+    }
+
+    /// Nothing made for a while: "estimating" (no time) after 20 seconds of
+    /// it, a time again once the compile goes on.
+    #[test]
+    fn a_stall_shows_estimating_until_the_compile_goes_on() {
+        let mut eta = Eta::default();
+        let of = 10_000;
+        let rate = |s: u64| if (100..160).contains(&s) { 0.0 } else { 10.0 };
+        let (said, _) = feed(&mut eta, 0, 260, 0.0, of, rate);
+        assert!(said[99].is_some());
+        assert!(said[125..=160].iter().all(Option::is_none), "estimating in the stall: {:?}", &said[100..=165]);
+        assert!(said[200..].iter().all(Option::is_some), "a time again after it");
+        // From the rate after the stall: 8,600 left at 200 s at 10 a second.
+        let left = said[200].unwrap() as f64;
+        assert!((left - 860.0).abs() < 860.0 * 0.05, "{left}");
+    }
+
+    /// A new pass counts from 0 again: the estimate starts over; the end
+    /// is nothing left.
+    #[test]
+    fn a_new_pass_starts_over_and_the_end_is_nothing_left() {
+        let mut eta = Eta::default();
+        let (said, _) = feed(&mut eta, 0, 60, 0.0, 5_000, |_| 10.0);
+        assert!(said[60].is_some());
+        assert_eq!(eta.update(61.0, 3, 5_000), None, "the next pass's first count");
+        assert_eq!(eta.update(62.0, 5_000, 5_000), Some(0));
+    }
+
+    #[test]
+    fn the_time_left_is_rounded_for_reading() {
+        assert_eq!(time_left(None), "estimating time left");
+        assert_eq!(time_left(Some(0)), "about 5 s left");
+        assert_eq!(time_left(Some(42)), "about 45 s left");
+        assert_eq!(time_left(Some(89)), "about 1 min left");
+        assert_eq!(time_left(Some(90)), "about 2 min left");
+        assert_eq!(time_left(Some(59 * 60 + 20)), "about 59 min left");
+        assert_eq!(time_left(Some(59 * 60 + 40)), "about 1 h 0 min left");
+        assert_eq!(time_left(Some(181 * 60)), "about 3 h 0 min left");
+        assert_eq!(time_left(Some(2 * 3600 + 17 * 60)), "about 2 h 15 min left");
     }
 }

@@ -59,6 +59,7 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
     // The frame takes its Reflex number here when this detour is the one
     // placed (MUD_REFLEX, U8, 2026-12-07; one load when off).
     mudskipper_hle::reflex::frame_posted(token);
+    mudskipper_hle::latency::frame_posted(token);
     upscale_live::render_frame_begins();
     original(token)
 }

@@ -194,14 +194,16 @@ pub(super) const STARTS: &[Start] = &[
     // Mudskipper's FSR version, Cheats tab and variable names as start rows
     // (2026-12-07, plan UI-7): the twins of MUD_FSR_VERSION and MUD_CHEATS,
     // and of its menu's Advanced details. Auto sets nothing (the runtime's
-    // own version, as before); the Cheats tab stays shown unless 0, as before.
+    // own version, as before); the Cheats tab's row is gone (2026-12-11, below).
     Start {
         key: "fsr_version",
         store: Store::Menu,
         values: &[("", "menu.choice.auto"), ("3.1", "FSR 3.1"), ("4", "FSR 4")],
         first: Some("LARP_FSR_VERSION"),
     },
-    Start { key: "cheats", store: Store::Menu, values: ON_OFF, first: Some("LARP_CHEATS") },
+    // (The Cheats tab's start row, `cheats`, is gone with the tab:
+    // F1 has no Cheats section, 2026-12-11, the user: "also remvoe cheat
+    // section on f1". The cheats are the F11 mod menu's.)
     Start { key: "show_vars", store: Store::Menu, values: OFF_ON, first: Some("LARP_MENU_VARS") },
     Start {
         key: "stream_budget",
@@ -226,10 +228,13 @@ pub(super) const STARTS: &[Start] = &[
     },
 ];
 
-/// The Cheats tab is shown (`LARP_CHEATS`, shown unless 0; 2026-12-07, plan
+/// Whether F1 shows the Cheats tab (a start row until 2026-12-11; 2026-12-07, plan
 /// UI-7, the twin of Mudskipper's `MUD_CHEATS`).
 pub(super) fn cheats_tab() -> bool {
-    !matches!(std::env::var("LARP_CHEATS").as_deref().map(str::trim), Ok("0"))
+    // Never since 2026-12-11 (the user: "also remvoe cheat section on f1"):
+    // F1 has no Cheats section on any engine; the F11 mod menu keeps the
+    // cheats, and never read this.
+    false
 }
 
 /// The start rows name their variables (`LARP_MENU_VARS=1`; 2026-12-07, plan

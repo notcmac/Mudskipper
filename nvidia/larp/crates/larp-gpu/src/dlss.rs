@@ -210,6 +210,14 @@ pub(crate) fn why_missing(upscaler: u32) -> Option<&'static str> {
     MISSING.get(upscaler.checked_sub(1)? as usize)?.get().map(String::as_str)
 }
 
+/// Whether DLSS can upscale in this run, as far as is known (nothing said
+/// against it by [`missing`]). For the settings menu, which offers FSR on an
+/// NVIDIA card only where DLSS cannot do the job (2026-12-11, the user: "make
+/// sure its for all settings only for amd and nvidia").
+pub fn dlss_can_upscale() -> bool {
+    why_missing(DLSS).is_none()
+}
+
 /// Asks for a render size of `scale` of the output size (to the title's
 /// grid: [`render_size`]); from any thread, taken at the title's frame
 /// reset.
@@ -338,6 +346,11 @@ pub fn external_active() -> bool {
 pub fn resetting() {
     crate::slotfree::frame_reset();
     let asked = asked_for();
+    // The scale asked for while DLSS or FSR will answer, for `LARP_MIP_BIAS=auto` until the first dispatch
+    // gives the real sizes (vodka, skuza-oss/vodka, GPL-3.0-or-later, `dlss.rs` `resetting` at v0.5.5;
+    // 2026-12-11).
+    let active = wanted() && NOT_USED.get().is_none() && upscaler_of(asked) != OWN;
+    crate::sampler::set_render_ratio(active.then(|| f32::from_bits(asked as u32)));
     let was = TAKEN.swap(asked, Relaxed);
     if was != asked {
         tracing::info!(
@@ -1106,6 +1119,15 @@ fn parse_negate_jitter(value: Option<&str>) -> bool {
     larp_core::switch::word_in("LARP_DLSS_JITTER", value, &["negate"]).is_some()
 }
 
+/// `LARP_DLSS_REACTIVE`: the title's reactive mask handed to DLSS as its bias-current-colour mask. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) accc12a (Antigravity), where it is always on; here on unless set off,
+/// and off on an AMD card (round 3's pattern, `hwinfo::on_unless_amd`; DLSS runs on NVIDIA cards only, so it
+/// changes nothing there). Read once (2026-12-11).
+fn reactive_wanted() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::hwinfo::on_unless_amd("LARP_DLSS_REACTIVE"))
+}
+
 /// The title's mode pick went through the detour: `picked` is what the
 /// title's function gave, `answered` what the title is told.
 pub fn mode_picked(picked: u32, answered: u32) {
@@ -1652,6 +1674,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let resource = |offset: usize| read::<usize>(desc, offset) as This;
     let (color, depth, vectors, exposure, out) =
         (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(0x138));
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) accc12a (Antigravity, "DLSS ... reactive mask"): the
+    // title's FidelityFX reactive mask (`FfxApiResource` at 0xD8) is handed to DLSS as its bias-current-colour
+    // mask, so smoke, sparks and other see-through effects trust the new frame over history (less ghosting
+    // and smearing behind them). `LARP_DLSS_REACTIVE` (`reactive_wanted`) (2026-12-11).
+    let reactive = resource(0xD8);
     let mut jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
     if ctx.fsr.is_none() && NGX.get().is_some_and(|ngx| ngx.negate_jitter) {
         jitter = [-jitter[0], -jitter[1]];
@@ -1671,6 +1698,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     }
     for (i, v) in render.iter().chain(&upscale).enumerate() {
         SIZES[i].store(*v, Relaxed);
+    }
+    // The render width over the output's, for `LARP_MIP_BIAS=auto` (vodka `dlss.rs` `dispatch` at v0.5.5;
+    // 2026-12-11).
+    if upscale[0] > 0 && render[0] > 0 {
+        crate::sampler::set_render_ratio(Some(render[0] as f32 / upscale[0] as f32));
     }
     {
         let mut j = JITTER.lock().unwrap_or_else(|e| e.into_inner());
@@ -1741,6 +1773,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         if exposure.is_none() {
             NO_EXPOSURE.fetch_add(1, Relaxed);
         }
+        // The reactive mask's host copy, read as the other inputs are (vodka accc12a; 2026-12-11). None when
+        // the title gives none or the switch is off: DLSS is then told of no mask, as before.
+        let reactive = if reactive_wanted() { input(list, reactive) } else { None };
         let raw = list.list.as_raw();
         let wanted_render = [ctx.max_render[0].max(render[0]), ctx.max_render[1].max(render[1])];
         // The feature for these sizes, made on this list if it is not yet.
@@ -1808,6 +1843,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_resource(c"Depth", depth);
             map.set_resource(c"MotionVectors", vectors);
             map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
+            // Set each evaluation, null without one, so a mask of an earlier frame is never kept in the map
+            // (vodka accc12a; 2026-12-11).
+            map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", reactive.unwrap_or(std::ptr::null_mut()));
             map.set_f32(c"Jitter.Offset.X", jitter[0]);
             map.set_f32(c"Jitter.Offset.Y", jitter[1]);
             map.set_f32(c"MV.Scale.X", if scale[0] == 0.0 { 1.0 } else { scale[0] });

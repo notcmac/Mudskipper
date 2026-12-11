@@ -1,7 +1,9 @@
 [package]
 name = "mudskipper-menu"
 description = "One menu for both engines: the view, the painter, the GDI canvas, the overlay letters and text widths."
-version.workspace = true
+# Kept at 1.3.1 from 1.4.0 on (2026-12-11): both larp builds lock this crate by version, and the
+# user keeps those builds as they are for v1.4 ("do not touch nvidia or larp amd").
+version = "1.3.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

@@ -132,21 +132,29 @@ thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// A call being timed ([`call`]).
-pub(crate) struct Timed(Option<(Call, Instant)>);
+/// A call being timed ([`call`]); always for the recording's count of the
+/// title's time in our calls (`crate::titlecalls`).
+pub(crate) struct Timed(Option<(Call, Instant)>, #[allow(dead_code)] crate::titlecalls::Span);
 
 /// The title made the call `what` on this thread: timed until what this
 /// returns is dropped.
 pub(crate) fn call(what: Call) -> Timed {
+    use crate::titlecalls::Call as Counted;
+    let counted = crate::titlecalls::span(match what {
+        Call::Execute => Counted::Execute,
+        Call::Signal | Call::Wait => Counted::Fence,
+        Call::Present => Counted::Present,
+        Call::EventPoll | Call::EventWait => Counted::FrameEvent,
+    });
     if !on() || INSIDE.replace(true) {
-        return Timed(None);
+        return Timed(None, counted);
     }
     match what {
         Call::Present => PRESENT_AT.store(now(), Relaxed),
         Call::Execute => happened(Then::Execute),
         _ => {}
     }
-    Timed(Some((what, Instant::now())))
+    Timed(Some((what, Instant::now())), counted)
 }
 
 impl Drop for Timed {

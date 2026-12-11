@@ -25,6 +25,9 @@ use crate::host::HostList;
 use crate::object::This;
 use crate::pipeline::host::HostPipeline;
 
+/// The title-visible part of [`State`] (fps survey B1, `crate::list::split`).
+pub(crate) mod title;
+
 /// Shader interface metadata shared by every pipeline variant and draw.
 pub(crate) struct TablePlan {
     groups: Vec<TableGroup>,
@@ -124,7 +127,7 @@ impl TableGroup {
 }
 
 /// A root argument as the title set it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 enum Root {
     #[default]
     None,
@@ -175,6 +178,10 @@ thread_local! {
     /// While it does so before a bake draw whose textures are known: the
     /// slots the run is for (`crate::bake`).
     static PASS_SLOTS: std::cell::RefCell<Option<Vec<u32>>> = const { std::cell::RefCell::new(None) };
+    /// While a piece of the pass beside the lists goes over the slots the
+    /// title wrote just now, and nothing else: those slots
+    /// (`MUD_WRITTEN_LAND_US`, [`aside_texture_pass`]).
+    static WRITTEN_PIECE: std::cell::RefCell<Option<Vec<u32>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The milliseconds of every frame the pass that uploads textures picked
@@ -785,6 +792,14 @@ impl State {
     /// slots out, and up to 4,900 draws a frame went without their tables.
     /// shortcut: a list the title runs a second time without a reset then
     /// reads slots others may have taken (logged once).
+    /// The list ran (its flight landed, `MUD_MEMO_AT_LANDING`): its map of
+    /// table entries gone through goes now (its room kept for the next list,
+    /// [`ROOMS`]), not at its reset after the bury lag. Bookkeeping of the
+    /// CPU's only: nothing on the card names it.
+    pub(crate) fn memo_done(&mut self) {
+        drop(std::mem::take(&mut self.entries_ready));
+    }
+
     pub(crate) fn tables_done(&mut self) {
         if self.tables_gone && self.dynamic.is_empty() {
             return;
@@ -1190,6 +1205,719 @@ const RECHECK_FRAMES: [u64; 5] = [4, 12, 40, 120, 400];
 /// was, and that found it changed (uploaded again), since the start.
 pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
+/// Whether the textures picked by index that were uploaded whole are asked
+/// of the write journal (`crate::watch`) once a frame, and uploaded again
+/// at once when a page of theirs was written after their upload read it
+/// (`MUD_PICKED_JOURNAL=1`; off by default; with `MUD_AB` naming it in
+/// diagnostics builds, on and off phase by phase).
+///
+/// The title writes some such textures in place with its processor, and
+/// nothing tells this pass: no notice of the runtime's table of streamed
+/// pages, no write of shaders, no other view of their pages. Only the looks
+/// at their bytes found them ([`RECHECK_FRAMES`]): 202 in two minutes of
+/// play on 2026-12-09, 4 frames after the write in the middle, 18 for one in
+/// ten, 576 at the most (and never past the last look). The journal knows of
+/// every written page by its next asking. The looks stay as they are, for
+/// what the journal cannot answer.
+pub(crate) fn picked_journal() -> bool {
+    #[cfg(windows)]
+    {
+        static BIT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        if let Some(bit) = *BIT.get_or_init(|| crate::ab::bit("MUD_PICKED_JOURNAL")) {
+            return crate::ab::on(bit);
+        }
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_PICKED_JOURNAL"))
+}
+
+/// Whether the pass beside the lists shows a slot at once whose texture's
+/// copy holds what its memory holds, filled by a list's upload that has run
+/// on the card already, rather than hand it back to the lists to be shown
+/// after one of theirs (`MUD_SAME_RAN_AT_ONCE=1`; off by default; with
+/// `MUD_AB` naming it in diagnostics builds, on and off phase by phase).
+///
+/// Such a slot was handed back whenever its texture was made in the last
+/// second and its bytes came by a list, in case that list had not run: the
+/// slot showed the stand-in until a list took it on and the one after had
+/// run, a frame or two. Of the slots the title wrote whose texture waited
+/// (`MUD_WRITTEN_LAND_US`), most that missed their submission were handed
+/// back to the lists (2026-12-09: 190-245 slots a frame handed back against
+/// 36-78 given to the uploads ahead). Shown at once from a copy whose upload
+/// has run, as one made from a copy uploaded ahead is; a texture made while
+/// lists sent before may still read the slot waits for those as before
+/// (`MUD_SHOW_NEW_LATER`).
+/// On by default since 2026-12-09 (`=0` off): measured while driving at
+/// native 1440p (31 paired 3 s phases), gray slots sent to the card fell
+/// from 99.5 to 46.6 a submission, slots that missed their submission from
+/// 60 to 40 a frame, and the frame was 0.6 ms quicker (median).
+pub(crate) fn same_ran_at_once() -> bool {
+    #[cfg(windows)]
+    {
+        static BIT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        if let Some(bit) = *BIT.get_or_init(|| crate::ab::bit("MUD_SAME_RAN_AT_ONCE")) {
+            return crate::ab::on(bit);
+        }
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_SAME_RAN_AT_ONCE").is_none_or(|v| v != "0"))
+}
+
+/// Slots [`same_ran_at_once`] showed at once rather than handing them back to
+/// the lists, since the start.
+pub(crate) static SAME_RAN_SHOWN: AtomicU64 = AtomicU64::new(0);
+
+/// What wrote title memory, as far as the look that finds a texture picked
+/// by index changed asks ([`title_written_by`]; diagnostics builds).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TitleWrite {
+    /// One of the title's copies, done by us at its submission
+    /// (`crate::host`, a deferred copy).
+    Copy = 0,
+    /// A read back: texels a list copied out, put into the title's buffer
+    /// once it had run.
+    ReadBack,
+    /// A texture shaders wrote that the title reads, put into its memory
+    /// (`crate::texback`).
+    TextureBack,
+    /// Shader writes of a submission copied back into title memory (the
+    /// ranges declared to them: what differs is written).
+    CopyBack,
+    /// A file or DirectStorage read by the runtime.
+    KernelRead,
+    /// A notice that reaches this pass (`crate::descriptor::host::remapped`,
+    /// `page_written`).
+    Notice,
+}
+
+/// How many [`TitleWrite`]s there are, and what they are called.
+#[cfg(feature = "diagnostics")]
+pub(crate) const TITLE_WRITES: usize = 6;
+#[cfg(feature = "diagnostics")]
+pub(crate) const TITLE_WRITE_NAMES: [&str; TITLE_WRITES] =
+    ["title copy at submission", "read back", "texture back", "shader writes copied back", "file or DirectStorage read", "notice to the pass"];
+
+/// The unit [`title_written_by`] keeps: 256 KiB of title memory.
+#[cfg(feature = "diagnostics")]
+const TITLE_WRITE_SHIFT: usize = 18;
+
+/// By unit of title memory, the frame each [`TitleWrite`] last wrote there (0:
+/// never). Bounded: cleared past a million units.
+#[cfg(feature = "diagnostics")]
+static TITLE_WRITTEN: std::sync::Mutex<Option<std::collections::HashMap<usize, [u64; TITLE_WRITES]>>> =
+    std::sync::Mutex::new(None);
+
+/// Title memory `[at, at + len)` was written by `by` in this frame: kept for
+/// the look that finds a texture picked by index changed since its upload,
+/// to name what wrote it (diagnostics builds; nothing in others).
+pub(crate) fn title_written_by(by: TitleWrite, at: usize, len: usize) {
+    // (`MUD_UNWRITTEN_HOLD`: written. Not a notice, which may be of a
+    // mapping, and reads land through `crate::landref::landed`. Atomics
+    // alone: called with the runtime's locks held.)
+    if !matches!(by, TitleWrite::Notice | TitleWrite::KernelRead) {
+        crate::landref::wrote(at as u64, len as u64);
+    }
+    #[cfg(feature = "diagnostics")]
+    {
+        if len == 0 {
+            return;
+        }
+        // (`MUD_VOLUME_WRITERS`: its own lock, which calls nothing.)
+        crate::volwrite::wrote(by as u8, at as u64, len as u64, TITLE_WRITE_NAMES[by as usize], 0, 0);
+        let frame = crate::frame::current().max(1);
+        let mut map = TITLE_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        let map = map.get_or_insert_with(Default::default);
+        if map.len() > 1 << 20 {
+            map.clear();
+        }
+        // (Saturated: a range told up to the end of the address space.)
+        let (first, last) = (at >> TITLE_WRITE_SHIFT, at.saturating_add(len - 1) >> TITLE_WRITE_SHIFT);
+        // (At most 4 GiB of a range: what lies past is not asked about.)
+        for unit in first..=last.min(first + 16_383) {
+            map.entry(unit).or_default()[by as usize] = frame;
+        }
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = (by, at, len);
+}
+
+/// The runtime read a file or DirectStorage request into title memory
+/// `[at, at + len)`: for the look that names what wrote a stale texture
+/// ([`title_written_by`], diagnostics builds), and with `MUD_LAND_REFRESH`
+/// the textures there are made right at once (`crate::landref`).
+pub fn title_memory_read_into(at: usize, len: usize) {
+    title_written_by(TitleWrite::KernelRead, at, len);
+    // (`MUD_LAND_REFRESH`: the textures there right at once.)
+    crate::landref::landed(at, len);
+}
+
+/// The latest frame each [`TitleWrite`] wrote `[at, at + len)` (0: none known).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn title_written_since(at: usize, len: usize) -> [u64; TITLE_WRITES] {
+    let map = TITLE_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(map) = map.as_ref() else {
+        return [0; TITLE_WRITES];
+    };
+    let (first, last) = (at >> TITLE_WRITE_SHIFT, at.saturating_add(len.max(1) - 1) >> TITLE_WRITE_SHIFT);
+    let mut latest = [0; TITLE_WRITES];
+    for unit in first..=last.min(first + 16_383) {
+        if let Some(frames) = map.get(&unit) {
+            for (l, &f) in latest.iter_mut().zip(frames) {
+                *l = (*l).max(f);
+            }
+        }
+    }
+    latest
+}
+
+/// Since the start, of the textures picked by index a look found changed
+/// since their upload (diagnostics builds), at `TITLE_WRITES +`:
+/// - `0..`: by each [`TitleWrite`] that wrote their memory since the upload
+///   (one may count under several); 0: by none of them;
+/// - 1: their slot's span bit not set;
+/// - 2: of those the warning names (the first 200, then every 1,000th),
+///   memory the write journal cannot answer for;
+/// - 3: the spans not naming their slot there (no notice reaches it);
+/// - 4: their slot a table's lately (notices pass it by without
+///   [`notice_reach`]);
+/// - 5: of those named, the journal saw pages of it written since the
+///   upload (the title's own processor writes: nothing tells the pass).
+#[cfg(feature = "diagnostics")]
+pub(crate) static LOOK_SOURCES: [AtomicU64; TITLE_WRITES + 6] = [const { AtomicU64::new(0) }; TITLE_WRITES + 6];
+
+/// Whether our own writes into title memory once a list has run, which tell
+/// nothing to the texture pass, make the textures picked by index there due
+/// again (`MUD_OWN_WRITES_DUE=1`; off by default; with `MUD_AB` naming it in
+/// diagnostics builds, on and off phase by phase): read backs and textures
+/// shaders wrote that the title reads. They are written under our own
+/// write guard, so neither the write journal nor a notice told the pass,
+/// and only the looks at the textures' bytes found them (2026-12-09: about
+/// 50 in three seconds standing still, 11-12 frames late in the mean, 1,544
+/// at the most).
+pub(crate) fn own_writes_due() -> bool {
+    #[cfg(windows)]
+    {
+        static BIT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        if let Some(bit) = *BIT.get_or_init(|| crate::ab::bit("MUD_OWN_WRITES_DUE")) {
+            return crate::ab::on(bit);
+        }
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_OWN_WRITES_DUE"))
+}
+
+/// We wrote title memory `[at, at + len)` once a list had run (`by`: a read
+/// back or a texture back): noted for the look ([`title_written_by`]), and
+/// with [`own_writes_due`] the textures picked by index there are due again.
+pub(crate) fn own_write_landed(by: TitleWrite, at: usize, len: usize) {
+    title_written_by(by, at, len);
+    if len != 0 && own_writes_due() {
+        OWN_WRITES_TOLD.fetch_add(1, Ordering::Relaxed);
+        crate::descriptor::host::remapped(at, len);
+    }
+}
+
+/// Writes [`own_write_landed`] told the pass of, since the start.
+pub(crate) static OWN_WRITES_TOLD: AtomicU64 = AtomicU64::new(0);
+
+/// Whether notices of title memory written behind the guards' back
+/// (`crate::descriptor::host::remapped`, `page_written`) reach every slot of
+/// a texture picked by index there, and at once (`MUD_NOTICE_REACH=1`; off
+/// by default; with `MUD_AB` naming it in diagnostics builds, on and off
+/// phase by phase):
+/// - a slot in the queue of textures picked by index is made due although
+///   a table read it in the last 240 frames (such slots were passed by);
+/// - due in the pass that takes the notice, not in the next frame's;
+/// - a slot whose texture the pass uploaded whole is put in the spans
+///   notices are mapped to slots by, where its view was written while a
+///   table read the slot and left out of them then;
+/// - a file read that was done within its call tells the pass once more
+///   when its bytes are there ([`title_memory_read_done`]; the notice
+///   before it came before them).
+///
+/// 2026-12-09 (diagnostics build, standing still, two minutes): of 202
+/// textures picked by index a look found changed, typically 4 frames after
+/// their upload, 128 had had a notice (73 with a file or DirectStorage read)
+/// 3 frames before and their slot's span bit set, and 73 were out of the
+/// spans, nothing noted.
+pub(crate) fn notice_reach() -> bool {
+    #[cfg(windows)]
+    {
+        static BIT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        if let Some(bit) = *BIT.get_or_init(|| crate::ab::bit("MUD_NOTICE_REACH")) {
+            return crate::ab::on(bit);
+        }
+    }
+    // On by default since 2026-12-09 (`=0` off): standing still at native
+    // 1440p (30 paired 3 s phases) the textures picked by index that a look
+    // found changed fell from 168 to 36, median 13 to 4 frames late, at
+    // +0.05 ms a frame.
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_NOTICE_REACH").is_none_or(|v| v != "0"))
+}
+
+/// A file read into title memory `[at, at + len)` was done within its call:
+/// its bytes are there. With [`notice_reach`] the textures picked by index
+/// there are told so (the notice before the read came before its bytes, and
+/// a pass that took it in between uploaded what was there then).
+pub fn title_memory_read_done(at: usize, len: usize) {
+    if len != 0 && notice_reach() {
+        crate::descriptor::host::remapped(at, len);
+    }
+}
+
+/// Diagnostics builds: the asking numbered before the pass read each slot's
+/// texture for its last whole upload (by host heap and slot), for the look
+/// that finds it changed to ask the journal what was written since.
+#[cfg(feature = "diagnostics")]
+static UPLOAD_ASKED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(usize, u32), u64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Slot `index` of `host` was uploaded whole after the asking `asked`
+/// (diagnostics: [`UPLOAD_ASKED`]); with [`notice_reach`] it is put in the
+/// spans notices reach (`HostHeap::texture_slot_span`).
+fn uploaded_whole(heap: &crate::descriptor::Heap, host: &crate::descriptor::host::HostHeap, index: u32, asked: u64) {
+    #[cfg(feature = "diagnostics")]
+    {
+        let mut map = UPLOAD_ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= 1 << 18 {
+            map.clear();
+        }
+        map.insert((std::ptr::from_ref(host) as usize, index), asked);
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = asked;
+    if notice_reach()
+        && let Some(handle) = heap.handle(index)
+    {
+        host.texture_slot_span(index, handle);
+    }
+}
+
+/// Diagnostics: of the pages of `[at, at + len)`, those the write journal
+/// noted written after the asking before slot `index`'s last whole upload
+/// (`None`: that asking is not known, or the journal does not answer for
+/// the memory).
+#[cfg(feature = "diagnostics")]
+fn journal_written_since_upload(host: &crate::descriptor::host::HostHeap, index: u32, at: u64, len: u64) -> Option<usize> {
+    let asked = *UPLOAD_ASKED.lock().unwrap_or_else(|e| e.into_inner()).get(&(std::ptr::from_ref(host) as usize, index))?;
+    let (_, pages) = crate::watch::writes(at as usize, (at + len) as usize, true)?;
+    Some(pages.iter().filter(|&&(_, written)| written > asked).count())
+}
+
+/// For a texture picked by index (slot `index` of `host`, memory `at`, `len`
+/// bytes, uploaded in frame `uploaded`) a look found changed in `frame`:
+/// what wrote its memory since the upload, as frames ago each (`None`:
+/// nothing noted since), and whether a notice reaches its slot; counted in
+/// [`LOOK_SOURCES`].
+#[cfg(feature = "diagnostics")]
+fn look_sources(
+    host: &crate::descriptor::host::HostHeap,
+    index: u32,
+    at: u64,
+    len: u64,
+    uploaded: u64,
+    frame: u64,
+) -> ([Option<u64>; TITLE_WRITES], bool) {
+    let latest = title_written_since(at as usize, len as usize);
+    let since = latest.map(|f| (f != 0 && f >= uploaded).then(|| frame.saturating_sub(f)));
+    for (n, ago) in LOOK_SOURCES.iter().zip(&since) {
+        if ago.is_some() {
+            n.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    if since.iter().all(Option::is_none) {
+        LOOK_SOURCES[TITLE_WRITES].fetch_add(1, Ordering::Relaxed);
+    }
+    let spanned = host.texture_slot_spanned(index);
+    if !spanned {
+        LOOK_SOURCES[TITLE_WRITES + 1].fetch_add(1, Ordering::Relaxed);
+    }
+    if !host.texture_slot_in_spans(index, at, len) {
+        LOOK_SOURCES[TITLE_WRITES + 3].fetch_add(1, Ordering::Relaxed);
+    }
+    if host.texture_slot_tabled_lately(index) {
+        LOOK_SOURCES[TITLE_WRITES + 4].fetch_add(1, Ordering::Relaxed);
+    }
+    (since, spanned)
+}
+
+/// A texture picked by index uploaded whole and watched in the write journal
+/// ([`picked_journal`]): the record its slot held then, its memory (address,
+/// bytes), the asking numbered before its upload read that memory (or before
+/// a look found it the same since), the fingerprint of that memory then
+/// (`crate::texture::fingerprint`), the frame of the upload, and the frame
+/// it is asked about next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Picked {
+    key: u64,
+    at: u64,
+    len: u64,
+    asked: u64,
+    print: u64,
+    uploaded: u64,
+    next: u64,
+}
+
+/// The textures [`picked_journal`] watches, by host heap (its address) and
+/// slot.
+static PICKED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(usize, u32), Picked>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The most textures watched so: past it, a new one is left to the looks.
+const PICKED_MOST: usize = 1 << 15;
+
+/// Slots whose texture the journal found written at least once (by host heap
+/// and slot): asked about every frame from then on, the others every
+/// [`picked_every`] frames. At most [`PICKED_MOST`].
+static PICKED_HOT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<(usize, u32)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Slots the journal found written and made due again, for the count of
+/// what the pass then found: other bytes (uploaded again), or the same.
+static PICKED_MARKED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<(usize, u32)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Every how many frames a watched texture the journal has not found
+/// written yet is asked about (`MUD_PICKED_JOURNAL_EVERY`, 16; 1: every
+/// frame). Each frame asked about all of them, 13,859 textures on average
+/// while driving on 2026-12-09: 10.9 ms a frame of the thread beside the
+/// lists, and the frame 0.6 ms longer. Those found written once are asked
+/// about every frame (`PICKED_HOT`).
+fn picked_every() -> u64 {
+    static EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| {
+        std::env::var("MUD_PICKED_JOURNAL_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(16u64).clamp(1, 1024)
+    })
+}
+
+/// The most textures asked about in a frame (`MUD_PICKED_JOURNAL_MOST`,
+/// 2,048): those found written before first, then those due the longest;
+/// the rest wait for the next frame.
+fn picked_most() -> usize {
+    static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        std::env::var("MUD_PICKED_JOURNAL_MOST").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(2048usize).max(1)
+    })
+}
+
+/// Textures whose memory lies closer than this are asked of the kernel
+/// together, in one asking over both and what lies between; farther ones
+/// each alone (`MUD_PICKED_JOURNAL_GAP_KB`, 1,024). An asking costs a call
+/// and a look at every page it spans: fewer, wider askings or more, tighter
+/// ones. (The journal's own askings join ranges 8 MiB apart, and what they
+/// hold up meanwhile is held for all of it.)
+fn picked_gap() -> usize {
+    static GAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *GAP.get_or_init(|| {
+        std::env::var("MUD_PICKED_JOURNAL_GAP_KB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1024).min(64 << 10) << 10
+    })
+}
+
+/// A texture of at most this many bytes has a fingerprint of all of it
+/// (`crate::texture::fingerprint`): the same fingerprint, the same bytes.
+const PICKED_WHOLE_PRINT: u64 = 48 << 10;
+
+/// Since the start ([`picked_journal`]):
+/// - 0-2: textures picked by index found written since their upload by the
+///   journal and due again, with the frames after their upload in all and
+///   the most;
+/// - 3-5: the same of those found changed by a look at their bytes
+///   ([`RECHECK_FRAMES`]);
+/// - 6-9: frames the journal was asked, textures asked about, microseconds
+///   in all, and of them asking the kernel;
+/// - 10: textures the journal's quick bound said nothing of (no walk);
+/// - 11: found written but holding the same bytes by their whole
+///   fingerprint (no upload: written, not changed);
+/// - 12, 13: of those due again, the pass then found other bytes (uploaded
+///   again), or the same;
+/// - 14: askings of the kernel;
+/// - 15: textures the journal could not answer for (memory it does not
+///   watch): never found written by it.
+pub(crate) static PICKED_FOUND: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+
+/// A texture picked by index was found changed `frames` after its upload,
+/// by a look at its bytes or by the journal.
+fn picked_found(by_look: bool, frames: u64) {
+    let at = if by_look { 3 } else { 0 };
+    PICKED_FOUND[at].fetch_add(1, Ordering::Relaxed);
+    PICKED_FOUND[at + 1].fetch_add(frames, Ordering::Relaxed);
+    PICKED_FOUND[at + 2].fetch_max(frames, Ordering::Relaxed);
+}
+
+/// The pass came to slot `index` of host heap `own` and found its bytes the
+/// same as its copy's (`same`) or not: counted if the journal made it due
+/// ([`PICKED_FOUND`] 12, 13).
+fn picked_judged(own: usize, index: u32, same: bool) {
+    let marked = {
+        let mut marked = PICKED_MARKED.lock().unwrap_or_else(|e| e.into_inner());
+        !marked.is_empty() && marked.remove(&(own, index))
+    };
+    if marked {
+        PICKED_FOUND[if same { 13 } else { 12 }].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Slot `index` of `host` (title heap `heap`) was uploaded whole in `frame`
+/// from memory `at` (address, bytes) with fingerprint `print`, read after
+/// the asking `asked`: watched in the journal from now on
+/// ([`picked_journal`]); asked about next frame if it was found written
+/// before, else within [`picked_every`] frames (spread by the slot, so that
+/// as many are asked about each frame).
+#[allow(clippy::too_many_arguments)]
+fn picked_watch(
+    heap: &crate::descriptor::Heap,
+    host: &crate::descriptor::host::HostHeap,
+    index: u32,
+    at: (u64, u64),
+    asked: u64,
+    print: u64,
+    frame: u64,
+) {
+    let Some(key) = heap.handle(index).map(crate::descriptor::host::record_of).filter(|&key| key != 0) else {
+        return;
+    };
+    let own = (std::ptr::from_ref(host) as usize, index);
+    let hot = PICKED_HOT.lock().unwrap_or_else(|e| e.into_inner()).contains(&own);
+    let next = frame + 1 + if hot { 0 } else { u64::from(index) % picked_every() };
+    let mut picked = PICKED.lock().unwrap_or_else(|e| e.into_inner());
+    if picked.len() >= PICKED_MOST && !picked.contains_key(&own) {
+        return;
+    }
+    picked.insert(own, Picked { key, at: at.0, len: at.1, asked, print, uploaded: frame, next });
+}
+
+/// Byte ranges `(start, end)` joined where they lie closer than `gap`: what
+/// one asking of the kernel each takes.
+fn picked_clusters(mut ranges: Vec<(usize, usize)>, gap: usize) -> Vec<(usize, usize)> {
+    ranges.sort_unstable();
+    let mut clusters: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        match clusters.last_mut() {
+            Some(last) if start <= last.1.saturating_add(gap) => last.1 = last.1.max(end),
+            _ => clusters.push((start, end)),
+        }
+    }
+    clusters
+}
+
+/// Of `watched` (slot, what was noted of it), those the journal says were
+/// written after the asking noted of them. The kernel is asked once for each
+/// cluster of their memory ([`picked_gap`]: not over the wide gaps the
+/// journal's own askings join), as the workers ahead of the lane ask; then
+/// each is answered from the journal: by the bound of its newest note where
+/// that says nothing was written (`crate::watch::nothing_new_quick`), else
+/// by its pages' notes. View memory, which the kernel cannot watch, is
+/// guarded, so that what the title writes there counts too. (Clusters by
+/// [`picked_gap`].)
+fn picked_written(watched: &[(u32, Picked)]) -> Vec<(u32, Picked)> {
+    let asking = std::time::Instant::now();
+    let clusters = picked_clusters(watched.iter().map(|(_, p)| (p.at as usize, (p.at + p.len) as usize)).collect(), picked_gap());
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut covered = Vec::new();
+    for &cluster in &clusters {
+        covered.extend(crate::watch::ask_early_ranges(&[cluster], &stop).covered);
+    }
+    let covered = crate::watch::merge_page_ranges(covered);
+    PICKED_FOUND[9].fetch_add(asking.elapsed().as_micros() as u64, Ordering::Relaxed);
+    PICKED_FOUND[14].fetch_add(clusters.len() as u64, Ordering::Relaxed);
+    let (mut quick, mut blind) = (0, 0);
+    let written = crate::watch::with_local_ahead(&covered, || {
+        watched
+            .iter()
+            .filter(|(_, p)| {
+                let (start, end) = (p.at as usize, (p.at + p.len) as usize);
+                if crate::watch::nothing_new_quick(start, end, p.asked) == Some(true) {
+                    quick += 1;
+                    return false;
+                }
+                match crate::watch::writes(start, end, true) {
+                    Some((_, pages)) => pages.iter().any(|&(_, written)| written > p.asked),
+                    None => {
+                        blind += 1;
+                        false
+                    }
+                }
+            })
+            .copied()
+            .collect()
+    });
+    PICKED_FOUND[10].fetch_add(quick, Ordering::Relaxed);
+    PICKED_FOUND[15].fetch_add(blind, Ordering::Relaxed);
+    written
+}
+
+/// Once a frame, at the first piece of a pass over the textures picked by
+/// index ([`picked_journal`]): of the textures watched, those due to be
+/// asked about this frame ([`picked_every`], [`picked_most`]) are asked of
+/// the journal. One written since holding the same bytes by its whole
+/// fingerprint is watched on from now; one written otherwise is due again
+/// now in the pass's queue and leaves the watch until its next upload. Both
+/// are asked about every frame from then on. Those whose slot holds another
+/// record by now leave the watch.
+fn picked_journal_look(heap: &crate::descriptor::Heap, host: &crate::descriptor::host::HostHeap, frame: u64) {
+    static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+    if FRAME.swap(frame, Ordering::Relaxed) == frame {
+        return;
+    }
+    let began = std::time::Instant::now();
+    let own = std::ptr::from_ref(host) as usize;
+    let due: Vec<(u32, Picked)> = {
+        let picked = PICKED.lock().unwrap_or_else(|e| e.into_inner());
+        let hot = PICKED_HOT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut due: Vec<(bool, u32, Picked)> = picked
+            .iter()
+            .filter(|&(&(of, _), p)| of == own && p.next <= frame)
+            .map(|(&(_, index), &p)| (hot.contains(&(own, index)), index, p))
+            .collect();
+        // (The hot first, then those due the longest.)
+        due.sort_unstable_by_key(|&(hot, _, p)| (!hot, p.next));
+        due.truncate(picked_most());
+        due.into_iter().map(|(_, index, p)| (index, p)).collect()
+    };
+    if due.is_empty() {
+        return;
+    }
+    let (live, gone): (Vec<_>, Vec<_>) =
+        due.into_iter().partition(|&(index, p)| heap.handle(index).map(crate::descriptor::host::record_of) == Some(p.key));
+    let written = if live.is_empty() { Vec::new() } else { picked_written(&live) };
+    // Written: the same bytes where the fingerprint holds all of them (asked
+    // from a new asking on), else due again.
+    let mut same: Vec<(u32, Picked, u64)> = Vec::new();
+    let mut changed: Vec<(u32, Picked)> = Vec::new();
+    for (index, p) in written {
+        if p.len <= PICKED_WHOLE_PRINT {
+            let asked = crate::watch::next_asking();
+            if crate::texture::fingerprint(p.at, p.len) == p.print {
+                same.push((index, p, asked));
+                continue;
+            }
+        }
+        changed.push((index, p));
+    }
+    for &(index, p) in &changed {
+        host.texture_slot_changed(index, frame);
+        picked_found(false, frame.saturating_sub(p.uploaded));
+    }
+    if !same.is_empty() || !changed.is_empty() {
+        let mut hot = PICKED_HOT.lock().unwrap_or_else(|e| e.into_inner());
+        if hot.len() >= PICKED_MOST {
+            hot.clear();
+        }
+        hot.extend(same.iter().map(|&(index, ..)| (own, index)).chain(changed.iter().map(|&(index, _)| (own, index))));
+    }
+    if !changed.is_empty() {
+        let mut marked = PICKED_MARKED.lock().unwrap_or_else(|e| e.into_inner());
+        if marked.len() >= PICKED_MOST {
+            marked.clear();
+        }
+        marked.extend(changed.iter().map(|&(index, _)| (own, index)));
+    }
+    {
+        let every = picked_every();
+        // (Locked in this order wherever both are.)
+        let mut picked = PICKED.lock().unwrap_or_else(|e| e.into_inner());
+        let hot = PICKED_HOT.lock().unwrap_or_else(|e| e.into_inner());
+        // (Each only if not watched anew meanwhile.)
+        for &(index, p) in gone.iter().chain(&changed) {
+            if picked.get(&(own, index)) == Some(&p) {
+                picked.remove(&(own, index));
+            }
+        }
+        for &(index, p, asked) in &same {
+            if let Some(w) = picked.get_mut(&(own, index)).filter(|w| **w == p) {
+                (w.asked, w.next) = (asked, frame + 1);
+            }
+        }
+        let written: std::collections::HashSet<u32> =
+            same.iter().map(|&(index, ..)| index).chain(changed.iter().map(|&(index, _)| index)).collect();
+        for &(index, p) in &live {
+            if written.contains(&index) {
+                continue;
+            }
+            if let Some(w) = picked.get_mut(&(own, index)).filter(|w| **w == p) {
+                w.next = frame + if hot.contains(&(own, index)) { 1 } else { every };
+            }
+        }
+    }
+    PICKED_FOUND[6].fetch_add(1, Ordering::Relaxed);
+    PICKED_FOUND[7].fetch_add(live.len() as u64, Ordering::Relaxed);
+    PICKED_FOUND[11].fetch_add(same.len() as u64, Ordering::Relaxed);
+    PICKED_FOUND[8].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+}
+
+/// For the frame-rate line: what [`picked_journal`] found and cost since the
+/// line before, against the looks at the textures' bytes.
+pub(crate) fn picked_log(frames: f64) {
+    const N: usize = 16;
+    static BEFORE: std::sync::Mutex<[u64; N]> = std::sync::Mutex::new([0; N]);
+    let now = PICKED_FOUND.each_ref().map(|n| n.load(Ordering::Relaxed));
+    let was = std::mem::replace(&mut *BEFORE.lock().unwrap_or_else(|e| e.into_inner()), now);
+    let d: [u64; N] = std::array::from_fn(|i| now[i].saturating_sub(was[i]));
+    // (Diagnostics builds: what wrote the textures the looks found changed.)
+    #[cfg(feature = "diagnostics")]
+    {
+        const S: usize = TITLE_WRITES + 6;
+        static BEFORE: std::sync::Mutex<[u64; S]> = std::sync::Mutex::new([0; S]);
+        let now = LOOK_SOURCES.each_ref().map(|n| n.load(Ordering::Relaxed));
+        let was = std::mem::replace(&mut *BEFORE.lock().unwrap_or_else(|e| e.into_inner()), now);
+        let s: [u64; S] = std::array::from_fn(|i| now[i].saturating_sub(was[i]));
+        if d[3] > 0 {
+            let by: Vec<String> = s[..TITLE_WRITES].iter().zip(TITLE_WRITE_NAMES).map(|(n, name)| format!("{n} {name}")).collect();
+            tracing::info!(
+                "textures picked by index a look found changed: {}; what wrote their memory since their upload: {}, nothing noted {}; their \
+                 slot's span bit not set {}, not named by the spans there {}, a table's lately {}; of those named, memory the write journal \
+                 cannot answer for {}, pages the journal saw written since the upload {}; our own writes after a list had run told the pass \
+                 since the start (MUD_OWN_WRITES_DUE={}): {}; slots put in the spans at their upload (MUD_NOTICE_REACH={}): {}",
+                d[3],
+                by.join(", "),
+                s[TITLE_WRITES],
+                s[TITLE_WRITES + 1],
+                s[TITLE_WRITES + 3],
+                s[TITLE_WRITES + 4],
+                s[TITLE_WRITES + 2],
+                s[TITLE_WRITES + 5],
+                u8::from(own_writes_due()),
+                OWN_WRITES_TOLD.load(Ordering::Relaxed),
+                u8::from(notice_reach()),
+                crate::descriptor::host::SPAN_PICKED.load(Ordering::Relaxed),
+            );
+        }
+    }
+    if d[0] + d[3] + d[6] + d[11] == 0 {
+        return;
+    }
+    let mean = |n: u64, sum: u64| if n == 0 { 0.0 } else { sum as f64 / n as f64 };
+    let frames = frames.max(1.0);
+    tracing::info!(
+        "textures picked by index found written since their upload (MUD_PICKED_JOURNAL={}, every {} frames, at most {} a frame, askings \
+         joined {} KiB apart): by the \
+         journal {} due again ({:.1} frames after the upload in the mean; since the start the most {}), of them {} uploaded with other \
+         bytes and {} found the same bytes by the pass; {} more written with the same bytes by their whole fingerprint (no upload); by a \
+         look at their bytes {} ({:.1}; the most {}); the journal asked about {:.0} textures a frame ({:.0} by the bound of their newest \
+         note alone, {:.0} it could not answer for), {:.1} askings of the kernel, {:.0} µs a frame, {:.0} of them asking the kernel",
+        u8::from(picked_journal()),
+        picked_every(),
+        picked_most(),
+        picked_gap() >> 10,
+        d[0],
+        mean(d[0], d[1]),
+        now[2],
+        d[12],
+        d[13],
+        d[11],
+        d[3],
+        mean(d[3], d[4]),
+        now[5],
+        d[7] as f64 / frames,
+        d[10] as f64 / frames,
+        d[15] as f64 / frames,
+        d[14] as f64 / frames,
+        d[8] as f64 / frames,
+        d[9] as f64 / frames,
+    );
+}
+
 /// Slots picked by index whose texture a look again found changed at least
 /// once (by heap and slot), at most [`UNSTEADY_MOST`]: past the last of
 /// [`RECHECK_FRAMES`] they go on being looked at every
@@ -1467,6 +2195,208 @@ fn waits_whole(mapped: u64, len: u64, since: u64, now: u64, most: u64) -> bool {
 /// Looks that waited so, since the start.
 pub(crate) static WHOLE_WAITS: AtomicU64 = AtomicU64::new(0);
 
+/// Whether a texture picked by index whose view's levels are not all mapped
+/// yet is shown at once from the first level that is, with the smaller ones
+/// (`MUD_LEVELS_FIRST`, on by default, `0`: off; with `MUD_AB` naming it, on and
+/// off phase by phase), instead of waiting up to [`whole_levels_ms`] for the
+/// rest with the gray stand-in in its slot.
+///
+/// The title maps a texture's smaller levels first (they lie nearest its
+/// start, `Layout::bytes_from`), so a view whose largest levels are not
+/// there yet has its smaller ones. In the user's drive of 2026-12-10
+/// (recording 045501) 307,000 looks waited so, the slots that waited for
+/// memory took 240 ms to show on the mean (half under 166 ms), and "waits
+/// for its levels" was the third cause of slots that did not show their
+/// texture in time (69,000). Here such a texture's host copy is made from
+/// that level on ([`level_floor`], `crate::resource`'s copies begin there),
+/// its slot shows those levels (the host view leaves out levels its copy
+/// has not: `descriptor::host::from_base`), and it is looked at again soon;
+/// when more of its levels are there, or all, the copy is made again with
+/// them as for a view of a sharper level (`resource::want_level`), its slot
+/// showing the smaller ones until that upload has run. Nothing it shows is
+/// another texture's or zeros: the picture comes sharp a moment later, as
+/// it does when the title itself streams the levels in.
+///
+/// On by default since 2026-12-10 (`MUD_LEVELS_FIRST=0`: as before): in the
+/// user's drive of that day (release, RT on, `MUD_AB=20` with
+/// `MUD_TWIN_ASIDE`, recording 055514, world frames) the slots that fell back
+/// as they waited for their levels went from 8.8-9.9 a frame to 2.0-2.6, the
+/// written slots shown in time from 36-40 to 49-56 (those that fell back from
+/// 45-49 to 29-31), black slots from 10-11 to 6.4-7.6, and the hitches from
+/// 88 to 28 per 1,000 frames (66 to 34 with the twin aside); about 1,000
+/// textures in ten seconds were shown 1.7 levels short, nearly all given
+/// their levels within seconds.
+fn levels_first() -> bool {
+    crate::toggled!("MUD_LEVELS_FIRST")
+}
+
+/// Whether a texture picked by index that has a host copy already, and whose
+/// view's levels are still not all mapped once [`whole_levels_ms`] is over,
+/// is made again from the first level that is all there (as [`levels_first`]
+/// makes a new one, `resource::want_fewer` replacing the copy) instead of
+/// uploaded in part, which wrote zeros into the levels not there: black in
+/// its largest levels, the ones seen up close, until a look found the rest
+/// (`MUD_PARTLY_REMAKE`, on; `0`: uploaded in part, as before; A/B-able).
+/// With no level all there it is not uploaded, and its slot shows what it
+/// shows until more is mapped. Either way no zero the title did not write is
+/// shown: the copy's levels are read from mapped memory alone.
+///
+/// In the user's drive of 2026-12-10 (recording 062456) 114,818 uploads of
+/// textures not all mapped were made, of which about 107,000 were
+/// [`levels_first`]'s (only mapped bytes) and about 7,400 such partial
+/// uploads of textures with a copy; the user saw objects black in part and
+/// road segments black.
+fn partly_remake() -> bool {
+    crate::toggled!("MUD_PARTLY_REMAKE")
+}
+
+/// Since the last line: textures with a host copy made again from their
+/// first level all there, not uploaded as none was, and uploaded from their
+/// floor with their copy as it was ([`partly_remake`]).
+static PARTLY_COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Whether the texture placed at `address` (`resource`'s words) has a host
+/// copy.
+fn has_copy(resource: &[u32; 14], address: u64) -> bool {
+    crate::resource::texture_at(address, resource).and_then(crate::resource::made_copy).is_some()
+}
+
+/// [`levels_first`]: by texture (`This` as usize), the level its host copy
+/// begins at at least for now, and when that was set (ms).
+static FLOORS: std::sync::Mutex<Option<std::collections::HashMap<usize, (u32, u64)>>> = std::sync::Mutex::new(None);
+/// How many there are in [`FLOORS`] (a look without its lock).
+static FLOORED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Since the last line: textures shown from a later level, shown from a
+/// sharper one as more came, given all their levels; the levels left out,
+/// summed.
+static FLOOR_COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// How long a floor lasts after the pass last looked at its texture, in
+/// milliseconds: a texture whose slot went on to show another, and is not
+/// looked at here again, is not held at its smaller levels for good; one
+/// still partly there is looked at again every few frames
+/// ([`partly_look_frames`]).
+const FLOOR_MS: u64 = 2_000;
+
+/// The level at least from which `texture`'s host copy is made
+/// ([`levels_first`]; 0: none), for `crate::resource`'s copies.
+pub(crate) fn level_floor(texture: usize) -> u32 {
+    if FLOORED.load(Ordering::Relaxed) == 0 {
+        return 0;
+    }
+    let floors = FLOORS.lock().unwrap_or_else(|e| e.into_inner());
+    match floors.as_ref().and_then(|f| f.get(&texture)) {
+        Some(&(level, at)) if crate::host::now_ms().saturating_sub(at) < FLOOR_MS => level,
+        _ => 0,
+    }
+}
+
+/// How many textures have a floor now.
+fn levels_floored() -> usize {
+    FLOORED.load(Ordering::Relaxed)
+}
+
+/// [`levels_first`] for the texture placed at `address` (`resource`'s words),
+/// viewed from level `first`, `len` bytes of title memory of which not all
+/// are mapped: whether it is shown now from a later level, the first whose
+/// memory (with the smaller levels') is all there. Only for a texture with
+/// no host copy yet, or one made so before (a copy of the levels the view
+/// asks for stays, and the slot waits as before; `existing`: one with such a
+/// copy too, for [`partly_remake`]).
+fn floor_at(resource: &[u32; 14], address: u64, first: u32, len: u64, existing: bool) -> bool {
+    let Some(texture) = crate::resource::texture_at(address, resource) else {
+        return false;
+    };
+    let key = texture as usize;
+    let before = level_floor(key);
+    if !existing && before == 0 && crate::resource::made_copy(texture).is_some() {
+        return false;
+    }
+    let Some(level) = floor_level(first, len, |level| {
+        let base = crate::resource::placed_base(resource, level);
+        let need = crate::resource::placed_bytes_from(resource, base)?;
+        Some((base, need, crate::texture::mapped_bytes(address as *const u8, need as usize) >= need))
+    }) else {
+        return false;
+    };
+    let now = crate::host::now_ms();
+    // (Not raised again: what its copy holds stays shown. Looked at again,
+    // its floor lasts.)
+    let level = if before != 0 { level.min(before) } else { level };
+    {
+        let mut floors = FLOORS.lock().unwrap_or_else(|e| e.into_inner());
+        let floors = floors.get_or_insert_with(Default::default);
+        // (Those not looked at for a while go: [`FLOOR_MS`].)
+        if floors.len() >= 4096 {
+            floors.retain(|_, &mut (_, at)| now.saturating_sub(at) < FLOOR_MS);
+        }
+        floors.insert(key, (level, now));
+        FLOORED.store(floors.len(), Ordering::Relaxed);
+    }
+    if before != 0 && level == before {
+        return true;
+    }
+    FLOOR_COUNTS[if before == 0 { 0 } else { 1 }].fetch_add(1, Ordering::Relaxed);
+    FLOOR_COUNTS[3].fetch_add(u64::from(level - first), Ordering::Relaxed);
+    floors_said(now);
+    true
+}
+
+/// The first level after `first` whose host copy (`look`: the level it
+/// begins at, the bytes of title memory it reads, whether they are all
+/// mapped) reads fewer than the view's `len` bytes, all mapped; `None` if
+/// there is none.
+fn floor_level(first: u32, len: u64, look: impl Fn(u32) -> Option<(u32, u64, bool)>) -> Option<u32> {
+    for level in first + 1..16 {
+        let (base, need, mapped) = look(level)?;
+        if base <= first {
+            continue;
+        }
+        if need >= len {
+            return None;
+        }
+        if mapped {
+            return Some(level);
+        }
+    }
+    None
+}
+
+/// All the levels of the texture placed at `address` (`resource`'s words)
+/// are there: its floor goes ([`levels_first`]), and the view's levels are
+/// wanted again (`resource::want_level`, from the slot's view).
+fn lift_floor(resource: &[u32; 14], address: u64) {
+    let Some(texture) = crate::resource::texture_at(address, resource) else {
+        return;
+    };
+    let mut floors = FLOORS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(floors) = floors.as_mut()
+        && floors.remove(&(texture as usize)).is_some()
+    {
+        FLOORED.store(floors.len(), Ordering::Relaxed);
+        FLOOR_COUNTS[2].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// [`FLOOR_COUNTS`] said every ten seconds or so.
+fn floors_said(now: u64) {
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    let was = SAID.load(Ordering::Relaxed);
+    if now.saturating_sub(was) < 10_000 || SAID.compare_exchange(was, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    let [shown, sharper, whole, skipped] = FLOOR_COUNTS.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
+    let [remade, waited, as_was] = PARTLY_COUNTS.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
+    tracing::info!(
+        "textures shown from their smaller levels while the larger were not there (MUD_LEVELS_FIRST), over the last seconds: {shown} shown so \
+         ({:.1} levels left out on the mean), {sharper} shown sharper as more came, {whole} given all their levels; {} waiting for theirs now; \
+         of textures with a host copy that would have been uploaded in part, with zeros (MUD_PARTLY_REMAKE): {remade} made again from their \
+         first level all there, {as_was} uploaded from it with their copy as it was, {waited} left as they showed (no level all there)",
+        skipped as f64 / (shown + sharper).max(1) as f64,
+        levels_floored()
+    );
+}
+
 /// The most frames between looks at a texture picked by index that was
 /// uploaded with only part of its memory there (`MUD_PARTLY_LOOK_FRAMES`,
 /// 4; `0`: as long as a slot whose memory is away, up to about a second,
@@ -1480,6 +2410,53 @@ pub(crate) fn partly_look_frames() -> u64 {
     *FRAMES.get_or_init(|| {
         std::env::var("MUD_PARTLY_LOOK_FRAMES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(4u64).min(256)
     })
+}
+
+#[cfg(test)]
+mod picked_journal_tests {
+    use super::{Picked, picked_clusters, picked_written};
+
+    /// Ranges closer than the gap are asked together, farther ones apart.
+    #[test]
+    fn close_textures_are_asked_together() {
+        let ranges = vec![(5_000, 6_000), (0, 1_000), (1_500, 2_000), (20_000, 21_000)];
+        assert_eq!(picked_clusters(ranges, 1_000), vec![(0, 2_000), (5_000, 6_000), (20_000, 21_000)]);
+        assert_eq!(picked_clusters(vec![(0, 10), (5, 8)], 0), vec![(0, 10)], "one inside another");
+        assert!(picked_clusters(Vec::new(), 1).is_empty());
+    }
+
+    /// A texture picked by index is told written by the journal when a page
+    /// of its memory was written after the asking numbered before its upload
+    /// read it; not when nothing was, nor for a write beside its memory.
+    #[cfg(windows)]
+    #[test]
+    fn the_journal_tells_a_texture_written_after_its_upload() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        const MEM_WRITE_WATCH: u32 = 0x20_0000;
+        const PAGE: usize = crate::watch::PAGE;
+        // SAFETY: a fresh reservation of our own.
+        let at = unsafe { VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) } as usize;
+        assert!(at != 0);
+        let write = |offset: usize| {
+            // SAFETY: inside the reservation above.
+            unsafe { ((at + offset) as *mut u8).write_volatile(9) };
+        };
+        // Written before the upload: not after it.
+        write(10);
+        let _ = crate::watch::writes(at, at + 4 * PAGE, true);
+        let picked =
+            Picked { key: 1, at: at as u64, len: 2 * PAGE as u64, asked: crate::watch::next_asking(), print: 0, uploaded: 3, next: 4 };
+        assert!(picked_written(&[(5, picked)]).is_empty(), "nothing written since the upload");
+        write(PAGE + 100);
+        assert_eq!(picked_written(&[(5, picked)]), vec![(5, picked)], "a page of its memory written since");
+        // Watched anew after the next upload: a write beside its memory is
+        // not its.
+        let again = Picked { asked: crate::watch::next_asking(), ..picked };
+        write(3 * PAGE);
+        assert!(picked_written(&[(5, again)]).is_empty(), "written beside it");
+        // SAFETY: ours, and nothing uses it any more.
+        unsafe { VirtualFree(at as *mut _, 0, MEM_RELEASE) };
+    }
 }
 
 #[cfg(test)]
@@ -1609,6 +2586,9 @@ fn piece_ms() -> u64 {
 /// lists (`crate::host::aside::texture_pass`): piece by piece, each with
 /// the heap held, until the pass's bytes or time are spent or all that was
 /// due is served. A list that runs the pass itself has it between pieces.
+/// With `MUD_WRITTEN_LAND_US` each piece begins with one over the slots the
+/// title wrote since the last ([`crate::texture::ahead::written_for_pass`]),
+/// which the next submission waits for, and a piece ends when more come.
 pub(crate) fn aside_texture_pass(at: usize) {
     use crate::host::aside::{TEXTURE_PASS, TEXTURE_PASS_WANTED};
     let began = std::time::Instant::now();
@@ -1623,6 +2603,22 @@ pub(crate) fn aside_texture_pass(at: usize) {
         }
         let end = {
             let _held = TEXTURE_PASS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((ticket, slots)) = crate::texture::ahead::written_for_pass() {
+                let started = std::time::Instant::now();
+                let how = How::Aside { first, began, until: started + piece };
+                crate::descriptor::with_heap(at, |heap| {
+                    let host = heap.host()?;
+                    let own = std::ptr::from_ref(host) as usize;
+                    let mine = slots.iter().filter(|&&(of, _)| of == own).map(|&(_, index)| index).collect();
+                    WRITTEN_PIECE.set(Some(mine));
+                    let end = State::texture_pass(None, heap, host, how);
+                    WRITTEN_PIECE.set(None);
+                    Some(end)
+                });
+                TEXTURE_PASS_NS[0].fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                first = false;
+                crate::texture::ahead::written_served(ticket);
+            }
             let started = std::time::Instant::now();
             let how = How::Aside { first, began, until: started + piece };
             let end = crate::descriptor::with_heap(at, |heap| {
@@ -1667,6 +2663,74 @@ fn handed_textures(list: &HostList, heap: &crate::descriptor::Heap, host: &crate
 }
 
 static DROPPED: AtomicU64 = AtomicU64::new(0);
+
+/// Since the last [`nothing_behind_line`], buffers a draw or dispatch reads
+/// that have no host copy of their bytes, by kind: vertex buffers given a
+/// null view (its vertices read zeros: the draw runs and shows nothing, an
+/// object missing that is not among the draws dropped), and root views
+/// (constant buffers and buffers the title set by address) left as they
+/// were (what the command before bound there, or nothing); with the first
+/// programs that did, how often and the last title address.
+static LEFT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static LEFT_PROGRAMS: [std::sync::Mutex<Vec<(String, u64, u64)>>; 2] =
+    [const { std::sync::Mutex::new(Vec::new()) }; 2];
+/// Programs kept by name in [`LEFT_PROGRAMS`] between two lines, by kind.
+const LEFT_NAMES: usize = 8;
+
+/// A command of `p` read a buffer of kind `kind` (0 vertex, 1 root view) at
+/// title `address` with no host copy behind it.
+fn left_without_copy(kind: usize, p: &crate::pipeline::host::HostPipeline, address: u64) {
+    LEFT[kind].fetch_add(1, Ordering::Relaxed);
+    let mut programs = LEFT_PROGRAMS[kind].lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = programs.iter_mut().find(|(name, ..)| *name == p.name) {
+        found.1 += 1;
+        found.2 = address;
+    } else if programs.len() < LEFT_NAMES {
+        programs.push((p.name.clone(), 1, address));
+    }
+}
+
+/// [`left_without_copy`] of a vertex buffer.
+fn vertex_left_null(p: &crate::pipeline::host::HostPipeline, address: u64) {
+    left_without_copy(0, p, address);
+}
+
+/// [`left_without_copy`] of a root view.
+fn root_left(p: &crate::pipeline::host::HostPipeline, address: u64) {
+    left_without_copy(1, p, address);
+}
+
+/// The host line's words on draws that ran with nothing behind a buffer
+/// they read, since the last call: vertex buffers left null (no host copy)
+/// by program, and constant buffer slots left null as their host copy was
+/// not on 256 bytes (`crate::descriptor::host`). Logged only when there
+/// were some (the invisible pole of the user's drive, 2026-12-10: no draw
+/// but the builder's was dropped there).
+pub(crate) fn nothing_behind_line(frames: f64) {
+    let [vertex, root] = [0, 1].map(|k| LEFT[k].swap(0, Ordering::Relaxed));
+    let constants = crate::descriptor::host::take_constants_unaligned();
+    if vertex == 0 && root == 0 && constants == 0 {
+        return;
+    }
+    let programs = |kind: usize| {
+        let p: Vec<String> = std::mem::take(&mut *LEFT_PROGRAMS[kind].lock().unwrap_or_else(|e| e.into_inner()))
+            .into_iter()
+            .map(|(name, n, at)| format!("{name} {n} (last at {at:#x})"))
+            .collect();
+        if p.is_empty() { "none".to_owned() } else { p.join(", ") }
+    };
+    let frames = frames.max(1.0);
+    tracing::warn!(
+        "draws with nothing behind what they read: {:.1} vertex buffers a frame left null with no host copy of their bytes \
+         ({vertex} in all; by program: {}); {:.1} root views a frame left as they were with no host copy ({root} in all; \
+         by program: {}); {constants} constant buffer slots left null, their host copy not on 256 bytes (their raw twins made \
+         all the same with MUD_CONSTANT_TWINS)",
+        vertex as f64 / frames,
+        programs(0),
+        root as f64 / frames,
+        programs(1),
+    );
+}
 
 /// The depth pyramid's texture, as the frame recording found it last.
 #[cfg(feature = "diagnostics")]
@@ -1739,6 +2803,71 @@ fn set(roots: &mut Vec<Root>, slot: u32, root: Root) {
         roots.resize(slot + 1, Root::None);
     }
     roots[slot] = root;
+}
+
+/// Whether the buffer views of the title's largest view heap are made ready
+/// while it loads, before the first list that picks from the heap
+/// (`MUD_HEAP_PREWARM`, on by default since 2026-12-10; `0`: off; run 1 of
+/// 2026-12-10 14:29: the world entry frame's heap pass 292 ms against 1,009
+/// without): [`heap_buffer_pass`] on a thread of
+/// its own every 30 frames until then, its refreshes left to the first real
+/// pass. The first real pass then looks at the slots written since, not at
+/// all of them with every view and host copy made anew. The same views and
+/// copies, made earlier.
+///
+/// At world entry (play-1796907766, 13:03:29.5) that first pass took 1,009 ms
+/// over 89,153 slots inside the world's first frame.
+fn heap_prewarm() -> bool {
+    crate::toggled!("MUD_HEAP_PREWARM")
+}
+
+/// A real heap pass ran ([`State::heap_buffers_found`]): no more prewarming.
+static HEAP_PASSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A prewarming pass is under way ([`heap_prewarm_tick`]).
+static PREWARMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Since the start ([`heap_prewarm`]): prewarming passes, their slots looked
+/// at and microseconds.
+static PREWARMED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// A frame began (`crate::frame`): every 30th, before any list picked from
+/// the heap, a prewarming pass on a thread of its own ([`heap_prewarm`]).
+#[cfg(windows)]
+pub(crate) fn heap_prewarm_tick(frame: u64) {
+    use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
+    if !frame.is_multiple_of(30) || HEAP_PASSED.load(Acquire) || !heap_prewarm() || PREWARMING.swap(true, AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("mudskipper-heap-prewarm".into()).spawn(|| {
+        let started = std::time::Instant::now();
+        let looked = crate::descriptor::with_view_heap_of(|heap, host| {
+            // (Nothing much there yet, or the world has begun: left to it.)
+            if HEAP_PASSED.load(Acquire) || host.buffer_slots().len() < 1024 {
+                return 0;
+            }
+            let before = HEAP_BUFFER_LOOKED[0].load(Ordering::Relaxed);
+            drop(heap_buffer_pass(heap, host, crate::frame::current()));
+            HEAP_BUFFER_LOOKED[0].load(Ordering::Relaxed).saturating_sub(before)
+        })
+        .unwrap_or(0);
+        if looked > 0 {
+            let us = started.elapsed().as_micros() as u64;
+            let n = PREWARMED[0].fetch_add(1, Ordering::Relaxed) + 1;
+            PREWARMED[1].fetch_add(looked, Ordering::Relaxed);
+            PREWARMED[2].fetch_add(us, Ordering::Relaxed);
+            tracing::info!(
+                pass = n,
+                slots = looked,
+                ms = us / 1000,
+                "buffer views of the heap made ready before the world, while the title loads (MUD_HEAP_PREWARM)"
+            );
+        }
+        PREWARMING.store(false, Release);
+    });
+    if spawned.is_err() {
+        PREWARMING.store(false, Release);
+    }
 }
 
 /// The pass over the buffer views of `heap` that shaders pick by index
@@ -2120,6 +3249,8 @@ impl State {
         let dsv = crate::descriptor::dsv_record(depth).and_then(|record| {
             let texture = crate::resource::host_resource(record.resource)?;
             self.depth = record.resource as usize;
+            // (`MUD_AUTO_STEER`: the main depth target is the most bound.)
+            crate::steer::depth_bound(self.depth);
             self.depth_state = depth_state(texture, record.depth_desc().as_ref());
             if crate::resource::depth_and_unordered(record.resource) {
                 crate::resource::DEPTH_UNORDERED[1].fetch_add(1, Ordering::Relaxed);
@@ -2653,6 +3784,9 @@ impl State {
                     continue;
                 }
                 let Some(shadow) = crate::shadow::find_any(v.address, u64::from(v.size)) else {
+                    // (A null view: its vertices read zeros, and the draw
+                    // shows nothing. Counted, `nothing_behind_line`.)
+                    vertex_left_null(p, v.address);
                     continue;
                 };
                 shadow.refresh(list, v.address, u64::from(v.size));
@@ -2733,6 +3867,16 @@ impl State {
         let mut parts = crate::list::thin::Parts::start();
         #[cfg(feature = "diagnostics")]
         self.watch_tables.clear();
+        // (`MUD_DUMP_TARGETS`: the program whose views are made next, as
+        // the writer of the textures they write.)
+        #[cfg(feature = "diagnostics")]
+        crate::capture::writer_is(|| crate::host::costs::name_of(p));
+        // (`MUD_DEFAULT_READERS`: the program whose views are read next.)
+        #[cfg(feature = "diagnostics")]
+        crate::slotwatch::program_is(|| crate::host::costs::name_of(p));
+        // (`MUD_FG_SHADOW_MASK`: whether the views made next are the sun
+        // shadow mask's writer's; nothing without the switch.)
+        crate::fgshadow::binding(p);
         // A pass of ours since the last draw (a depth plane drawn for a
         // copy's use): the title's targets, viewports and the rest again.
         if list.take_title_state_lost() {
@@ -2852,7 +3996,22 @@ impl State {
             if t.stores && crate::picked::on() && crate::picked::picks(&stage.shader, &t.picks) {
                 crate::picked::runs_in(list);
             }
+            // (Host ray tracing: whether the tables are a replaced stage's,
+            // for the count of where its constants lie.)
+            crate::rt::bind::rt_tables(stage.rt.as_ref().is_some_and(|plan| plan.replaced));
+            // (Diagnostics, `MUD_BLANK_READS=1`: the program whose table
+            // entries are read next.)
+            #[cfg(feature = "diagnostics")]
+            if crate::descriptor::host::blank_reads_on() || crate::volwrite::on() || crate::poolread::on() {
+                crate::descriptor::host::reading_program(&stage.shader.hash);
+            }
+            // (Diagnostics, `MUD_ENTRY_WATCH`: the program whose entries are
+            // watched.)
+            #[cfg(feature = "diagnostics")]
+            crate::capture::entry_program(&stage.shader.hash, || stage.shader.program_name(), stage.shader.container());
             let made = self.tables(list, &t.tables, compute);
+            crate::rt::bind::rt_tables(false);
+            crate::rt::bind::rt_tables_done(list, t.rt.as_ref());
             STORES.set(true);
             parts.mark(Part::Tables);
             // A depth plane this draw reads was drawn just now
@@ -2886,6 +4045,16 @@ impl State {
                 && !crate::pipeline::builder_quarantined(self.pipeline as This);
             // Title memory by address: what the shader finds it by.
             let memory = if t.host.root_srvs.contains(&mudskipper_shader::emit::SLOT_MEMORY) {
+                // Host ray tracing: a program not replaced that reads title
+                // memory by address walks structure memory that holds the
+                // host's structures, not the console's (named once; dropped
+                // with `MUD_RT_SKIP_WALKERS`).
+                if crate::rt::host() && !stage.rt.as_ref().is_some_and(|plan| plan.replaced) {
+                    crate::rt::bind::walker(&stage.shader.hash, &stage.shader.program_name());
+                    if crate::rt::bind::skip_walkers() {
+                        return false;
+                    }
+                }
                 // Only through a store by address: what it stores through
                 // views is declared with them.
                 let use_ = if crate::pipeline::is_builder(self.pipeline as This) || writes && t.stores_by_address {
@@ -2993,6 +4162,9 @@ impl State {
                         continue;
                     }
                     let Some(mut gpu) = self.root_view_ready(list, address, srv, size) else {
+                        // (Left as it was: what the draw before bound
+                        // there, or nothing. Counted, `nothing_behind_line`.)
+                        root_left(p, address);
                         continue;
                     };
                     if biased {
@@ -3009,6 +4181,17 @@ impl State {
                 }
             }
             for &(slot, param) in &stage.root_uavs {
+                // Ours: where programs note the watched heap indices they
+                // make views from (`MUD_INDEX_PROBE`, `crate::indexprobe`).
+                if slot == mudskipper_shader::emit::SLOT_PROBE {
+                    // (Without the buffer the draw is skipped: a root view
+                    // left unset would be written through.)
+                    let Some(gpu) = crate::indexprobe::buffer(&stage.shader.hash, || stage.shader.program_name()) else {
+                        return false;
+                    };
+                    self.set_root_view(list, compute, param, RootKind::Uav, gpu);
+                    continue;
+                }
                 if slot == mudskipper_shader::emit::SLOT_FAULTS {
                     // Ours: where shaders note the pages they found empty.
                     // (The buffer lives as long as the process and the list
@@ -3045,6 +4228,11 @@ impl State {
                 let Some(views) = crate::rt::bind::stage(list, plan, &stage.shader.hash, heap, &view) else {
                     return false;
                 };
+                // (`MUD_RT_HEAP_FRESH`: the heap's buffers brought up to
+                // date on this list too, not only on the frame's first.)
+                if crate::rt::bind::heap_fresh() {
+                    self.heap_pass_for_rt(list);
+                }
                 for (param, uav, gpu) in views {
                     // (The list holds what each names until it is reset.)
                     self.set_root_view(list, compute, param, if uav { RootKind::Uav } else { RootKind::Srv }, gpu);
@@ -3098,6 +4286,8 @@ impl State {
         let ready = |a: u64, s: &std::sync::Arc<crate::shadow::Shadow>| {
             let len = s.left(a).min(limit);
             s.refresh(list, a, len);
+            #[cfg(feature = "diagnostics")]
+            crate::volwrite::root_uav(a, len, writes);
             if writes {
                 #[cfg(feature = "diagnostics")]
                 crate::host::wide_write(a, len, self.pipeline);
@@ -3268,6 +4458,48 @@ impl State {
         Some(read)
     }
 
+    /// Host ray tracing's replaced stages read the title's buffers through
+    /// views they pick from the heap (records, per-instance data, the
+    /// bodies' UV buffers), which the heap pass brings up to date once a
+    /// frame, on the frame's first list that picks ([`State::heap_buffers`]:
+    /// "what the title writes into such buffers between lists of one frame
+    /// is seen a frame late"). With `MUD_RT_HEAP_FRESH` (a test,
+    /// 2026-12-10): the pass is made again on each list that runs a
+    /// replaced stage, once a list, so what the title wrote this frame
+    /// before that list's submission is there, as the instances its top
+    /// levels are built from are (the title writes its instance list in
+    /// another order every frame, run of 12:43).
+    fn heap_pass_for_rt(&self, list: &HostList) {
+        const ONCE: usize = usize::MAX - 0x5f;
+        let Some(heap) = self
+            .heaps
+            .iter()
+            .filter(|&&h| h != 0)
+            .map(|&h| crate::descriptor::heap(h as This))
+            .find(|h| !h.samplers())
+        else {
+            return;
+        };
+        let Some(host) = heap.host() else { return };
+        if !list.first_use(ONCE) {
+            return;
+        }
+        crate::rt::bind::heap_fresh_made();
+        let frame = crate::frame::current();
+        if crate::host::aside::on() {
+            let at = std::ptr::from_ref(heap) as usize;
+            list.refreshes_coming(at, move || {
+                crate::descriptor::with_heap(at, |heap| heap.host().map(|h| heap_buffer_pass(heap, h, frame)))
+                    .flatten()
+                    .unwrap_or_default()
+            });
+        } else {
+            for (shadow, from, to) in heap_buffer_pass(heap, host, frame) {
+                shadow.refresh(list, from, to - from);
+            }
+        }
+    }
+
     /// [`State::heap_buffers`] looked up.
     fn heap_buffers_found(&self, list: &HostList) -> Option<u64> {
         let heap = self
@@ -3320,6 +4552,8 @@ impl State {
         if last.swap(frame, Ordering::Relaxed) == frame {
             return Some(read);
         }
+        // (No prewarming from now on: [`heap_prewarm`].)
+        HEAP_PASSED.store(true, Ordering::Release);
         let started = std::time::Instant::now();
         let mut stage = crate::timeline::span("the heap pass: begun, or done here");
         if crate::host::aside::on() {
@@ -3636,6 +4870,9 @@ impl State {
         if !*ON.get_or_init(|| std::env::var_os("MUD_HEAP_TEXTURES").is_none_or(|v| v != "0")) {
             return End::Done;
         }
+        // (A slot it holds back is due from the next frame again, not to each
+        // piece: `MUD_SHOW_FILLED_ONLY`.)
+        let _in_pass = crate::descriptor::host::InPass::mark();
         // (The queue's own steps once a pass: not again for each piece of
         // one beside the lists, nor for the slots handed back.)
         let first_piece = match how {
@@ -3646,12 +4883,9 @@ impl State {
         let aside = matches!(how, How::Aside { .. });
         let handed_back = matches!(how, How::Handed { .. });
         let memory = crate::host::host().and_then(|h| h.video_memory());
-        // `MUD_TEXTURE_STAGE_MB` sets it: a backlog of tens of thousands of
-        // textures (a scene's first minutes) then drains in fewer frames.
-        static PER_FRAME_MB: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-        let asked = *PER_FRAME_MB.get_or_init(|| {
-            std::env::var("MUD_TEXTURE_STAGE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok())
-        });
+        // The bytes a frame ([`stage_mb`]: 96 MiB, `auto` by the card's
+        // memory, or as many as asked).
+        let (asked, asked_explicit) = stage_mb();
         let per_frame = match asked {
             Some(mb) => mb << 20,
             None => {
@@ -3697,6 +4931,11 @@ impl State {
             // Slots whose texture's memory the runtime mapped, unmapped or
             // wrote since the last pass are due again.
             host.texture_slots_remapped(frame);
+            // And those whose memory the title wrote since their upload, as
+            // the write journal tells (`MUD_PICKED_JOURNAL`).
+            if picked_journal() {
+                picked_journal_look(heap, host, frame);
+            }
             host.texture_slots_short(frame);
             // The slots of textures whose first level with memory (levels on
             // demand), or whose host copy for one with more levels, changed since
@@ -3715,11 +4954,69 @@ impl State {
         // would be looked at within the frames a bake looks ahead.
         let picked = if baking { PASS_SLOTS.take() } else { None };
         let of_a_bake = picked.is_some();
+        // A piece beside the lists over the slots the title wrote just now
+        // (`MUD_WRITTEN_LAND_US`): those alone, due now.
+        let written = if aside { WRITTEN_PIECE.take() } else { None };
+        let of_written = written.is_some();
+        // (Of such a piece, what it found of each slot, for the count of
+        // those that did not show their texture in time.)
+        use crate::texture::ahead::Why;
+        let own = std::ptr::from_ref(host) as usize;
+        let found = |index: u32, why: Why| {
+            if of_written {
+                crate::texture::ahead::written_why(own, index, Some(why));
+            }
+        };
         // Slots handed back to the lists by the pass beside them, each with
         // what that pass found of it (`HostHeap::handed`).
         let mut handed: Vec<(u32, crate::host::aside::HandedSlot)> = Vec::new();
         let (mut due, on_time) = if let Some(slots) = picked {
             (host.texture_slots_due_of(&slots, frame + BAKE_AHEAD[0]), 0)
+        } else if let Some(slots) = written {
+            use crate::texture::ahead::written_why;
+            let mut due = host.texture_slots_due_of(&slots, frame);
+            // (As below: not those handed back to the lists.)
+            let mut with_lists = std::collections::HashSet::new();
+            {
+                let handed = host.handed.lock().unwrap_or_else(|e| e.into_inner());
+                if handed.len() > 0 {
+                    due.retain(|&(index, write)| {
+                        let mine = !handed.holds(index, write);
+                        if !mine {
+                            with_lists.insert(index);
+                        }
+                        mine
+                    });
+                }
+            }
+            // What was found of each before is forgotten; those not due are
+            // so, those handed back already are the lists'.
+            let due_now: std::collections::HashSet<u32> = due.iter().map(|&(index, _)| index).collect();
+            for &index in &slots {
+                let why = if due_now.contains(&index) {
+                    None
+                } else if with_lists.contains(&index) {
+                    Some(Why::Handed)
+                } else {
+                    Some(Why::NotDue)
+                };
+                written_why(own, index, why);
+            }
+            // (`MUD_WRITTEN_SMALL_FIRST`: the most slots in the piece's time.)
+            if written_small_first() {
+                smallest_first(&mut due, |index| match heap.handle(index).and_then(crate::descriptor::view) {
+                    Some(View::Placed(false, resource, desc)) => {
+                        let bytes = crate::resource::placed_bytes_from(&resource, crate::resource::first_mip(&desc))?;
+                        Some((bytes, u64::from(desc[10]) | u64::from(desc[11]) << 32))
+                    }
+                    _ => None,
+                });
+            }
+            // (`MUD_REWRITES_FIRST`: those gray where a texture was first.)
+            if rewrites_first() {
+                host.rewrites_first(&mut due);
+            }
+            (due, 0)
         } else if let How::Handed { .. } = how {
             handed = host.handed.lock().unwrap_or_else(|e| e.into_inner()).take(256);
             // (Served since by another pass, or written again: what the
@@ -3747,7 +5044,7 @@ impl State {
             }
             (due, on_time)
         };
-        if baking && !of_a_bake {
+        if baking && !of_a_bake && !of_written {
             let known: std::collections::HashSet<u32> = due.iter().map(|&(index, _)| index).collect();
             static AHEAD: AtomicU64 = AtomicU64::new(u64::MAX);
             let again = AHEAD.swap(frame, Ordering::Relaxed) == frame;
@@ -3800,16 +5097,25 @@ impl State {
         // records the frame, and making and staging 192 MB of textures took
         // 1.6-2.2 s of each of the world's first twenty frames (run 20).
         // The rest waits for the next frames, as it does past the bytes.
-        static SPAN_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-        let span = std::time::Duration::from_millis(*SPAN_MS.get_or_init(|| {
-            std::env::var("MUD_TEXTURE_STAGE_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(250)
-        }));
+        // ([`stage_ms`].)
+        let span = std::time::Duration::from_millis(stage_ms());
         // A backlog (a scene's first minutes: 22,000 slots due, 2-3 minutes of black
         // surfaces at 192 MB a frame) gets three times the bytes and the time until it
-        // drains; `MUD_TEXTURE_CATCHUP=0` keeps the plain budget.
-        static CATCHUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let catchup = *CATCHUP.get_or_init(|| std::env::var_os("MUD_TEXTURE_CATCHUP").is_none_or(|v| v != "0"));
-        let (per_frame, span) = if catchup && on_time >= 1024 { (per_frame * 3, span * 3) } else { (per_frame, span) };
+        // drains, with [`stage_catchup`] (off by default since 2026-12-10).
+        let (per_frame, span) = if stage_catchup() && on_time >= 1024 { (per_frame * 3, span * 3) } else { (per_frame, span) };
+        // (`MUD_STAGE_ADAPT`: more of both while a backlog stands and the
+        // frames hold their pace, less while a burst lengthens them; not on
+        // top of the catch-up's three times.)
+        let (per_frame, span) = if stage_adapt() && !(stage_catchup() && on_time >= 1024) {
+            let (fast, slow) = pace(frame, now);
+            let (us, bytes, stage) = adapt_stage(span.as_micros() as u64, per_frame, on_time, fast, slow, of_written);
+            if first_piece {
+                stage_chosen(stage, us);
+            }
+            (bytes, std::time::Duration::from_micros(us))
+        } else {
+            (per_frame, span)
+        };
         // A run made early (`State::early_textures`) has a budget of its
         // own: its bytes on top of what the frame has spent so far.
         // (Not `most`: that is the longest wait between looks, used below.)
@@ -3823,7 +5129,7 @@ impl State {
         // the system is short of memory, after the catch-up and early budgets;
         // not for a bake, which samples its textures at once.)
         let required = PASS_BUDGET.get().is_some_and(|(_, _, bake)| bake);
-        let bytes_at_most = if required || asked.is_some() {
+        let bytes_at_most = if required || asked_explicit {
             bytes_at_most
         } else {
             crate::residency::prefetch_limit(
@@ -3850,24 +5156,57 @@ impl State {
         // Where in `due` the pass is, for the slots handed back it did not
         // get to.
         let mut reached = 0usize;
+        // (`MUD_WRITTEN_LAND_US`: a piece beside the lists ends when the title
+        // has written slots since, which a submission waits for: the next
+        // piece goes over them first. After a millisecond of this one at
+        // least, which sorted the queue; with `MUD_WRITTEN_YIELD` after one
+        // slot, [`written_yields`].)
+        let piece_began = std::time::Instant::now();
+        // (`MUD_PICKED_JOURNAL`: a slot uploaded whole is watched in the
+        // write journal from the asking numbered before its memory is read.)
+        let journal = picked_journal();
+        // (`MUD_TEXTURE_TIERS`: background work within a cap of its own a
+        // frame.)
+        let tiers = texture_tiers();
+        // (`MUD_WRITTEN_SPAN_MS`: the piece over slots just written has a time
+        // of its own, from its start.)
+        let written_span = (of_written && written_span_ms() > 0).then(|| std::time::Duration::from_millis(written_span_ms()));
+        let over_time = || match written_span {
+            Some(own) => piece_began.elapsed() > own,
+            None => began.elapsed() > span,
+        };
+        // (Of such a piece, its slots in order: those it did not reach are
+        // told why, `Why::Spent` or `Why::NotReached`.)
+        let order: Vec<u32> = if of_written { due.iter().map(|&(index, _)| index).collect() } else { Vec::new() };
         for (index, write) in due {
             reached += 1;
-            if SPENT.load(Ordering::Relaxed) >= bytes_at_most || began.elapsed() > span {
+            // (Diagnostics builds too: the look that finds it changed asks
+            // the journal what was written since.)
+            let asked_before = if journal || cfg!(feature = "diagnostics") { crate::watch::next_asking() } else { 0 };
+            if SPENT.load(Ordering::Relaxed) >= bytes_at_most || over_time() {
                 served = false;
                 end = End::Budget;
                 break;
             }
             if until.is_some_and(|until| std::time::Instant::now() >= until)
                 || (aside && crate::host::aside::TEXTURE_PASS_WANTED.load(Ordering::Relaxed) > 0)
+                || (aside
+                    && !of_written
+                    && crate::texture::ahead::written_waits()
+                    && written_yields(reached, piece_began.elapsed()))
             {
                 served = false;
                 end = End::Piece;
                 break;
             }
             let handed_slot = handed.get(reached - 1).map(|&(_, slot)| slot);
+            // (What is found of it below says more; reached, it is no longer
+            // "not reached".)
+            found(index, Why::Other);
             // A slot that needs a list, on the thread beside the lists: left to
             // them, the queue as it is ([`crate::host::aside::Handed`]).
             let hand_back = |same: bool, soon: bool| {
+                found(index, Why::Handed);
                 HANDED_BACK.fetch_add(1, Ordering::Relaxed);
                 host.handed
                     .lock()
@@ -3934,6 +5273,8 @@ impl State {
                 if past {
                     UNSTEADY_LOOKS[2].fetch_add(1, Ordering::Relaxed);
                 }
+                // (`MUD_ZERO_UPLOADS`: of those uploaded from zeros.)
+                zero_changed(key);
                 if recheck_always() {
                     let mut set = UNSTEADY.lock().unwrap_or_else(|e| e.into_inner());
                     if set.len() < UNSTEADY_MOST && set.insert(key) {
@@ -3943,8 +5284,47 @@ impl State {
                 if recheck_soon() {
                     again_in = 1;
                 }
+                picked_found(true, frame.saturating_sub(uploaded));
+                // What wrote its memory since the upload, of what is noted
+                // (diagnostics builds).
+                #[cfg(feature = "diagnostics")]
+                let (written_by, spanned) = look_sources(host, index, at, len, uploaded, frame);
                 let n = HEAP_TEXTURES_RECHECKED[1].fetch_add(1, Ordering::Relaxed);
                 if n < 200 || n.is_multiple_of(1000) {
+                    // (Diagnostics builds: what wrote it, as frames ago since
+                    // the upload; whether a notice reaches its slot; whether
+                    // the write journal answers for its memory.)
+                    #[cfg(feature = "diagnostics")]
+                    {
+                        let answers = crate::watch::writes(at as usize, (at + len) as usize, true).is_some();
+                        if !answers {
+                            LOOK_SOURCES[TITLE_WRITES + 2].fetch_add(1, Ordering::Relaxed);
+                        }
+                        // Pages the journal saw written since the upload (the
+                        // title's own processor writes, which nothing else
+                        // tells this pass of).
+                        let journal_pages = journal_written_since_upload(host, index, at, len);
+                        if journal_pages.is_some_and(|n| n > 0) {
+                            LOOK_SOURCES[TITLE_WRITES + 5].fetch_add(1, Ordering::Relaxed);
+                        }
+                        let named: Vec<String> = written_by
+                            .iter()
+                            .zip(TITLE_WRITE_NAMES)
+                            .filter_map(|(ago, name)| ago.map(|ago| format!("{name} {ago} frames ago")))
+                            .collect();
+                        tracing::warn!(
+                            slot = index,
+                            address = format_args!("{at:#x}"),
+                            written_since_upload = if named.is_empty() { "nothing noted".to_owned() } else { named.join(", ") },
+                            notices_reach_slot = spanned,
+                            in_spans = host.texture_slot_in_spans(index, at, len),
+                            tabled_lately = host.texture_slot_tabled_lately(index),
+                            journal_answers = answers,
+                            journal_pages_written_since_upload = ?journal_pages,
+                            frames_after_upload = frame.saturating_sub(uploaded),
+                            "what wrote a texture picked by index that a look found changed"
+                        );
+                    }
                     // Whether its pages are the title's at other addresses
                     // too: what is written there is told of there alone.
                     let elsewhere = crate::inplace::shown_elsewhere(at as usize & !0xffff, (at + len) as usize);
@@ -3956,7 +5336,12 @@ impl State {
                     // shows (MUD_SOFT_PAGES), and how long ago one of them
                     // was last changed there (each change tells this pass).
                     let (table_pages, stamped) = crate::soft::texture_pages(at as usize, len as usize);
+                    // Whether the card's shader writes landed in its memory,
+                    // and how many frames ago (the runtime gives no notice
+                    // of those to this pass).
+                    let landed = crate::land::landed_since(at as usize, len as usize);
                     tracing::warn!(
+                        shader_writes_landed_frames_ago = ?landed.map(|f| frame.saturating_sub(f)),
                         first_level = first,
                         blocks_shown_elsewhere = elsewhere.len(),
                         table_pages,
@@ -3980,7 +5365,11 @@ impl State {
                 let len = crate::resource::placed_bytes_from(&resource, first).unwrap_or(1);
                 let mapped = crate::texture::mapped_bytes(address as *const u8, len as usize);
                 if mapped == 0 {
+                    found(index, Why::Away);
                     HEAP_TEXTURES_AWAY.fetch_add(1, Ordering::Relaxed);
+                    // (Away as it lies where a texture the host renders to
+                    // does, its pages kept reserved?)
+                    crate::descriptor::host::target_overlap_at("away", address, len, (resource[8], resource[4], resource[6]));
                     // Streamed out: what the slot showed is let go.
                     host.texture_slot_gone(index);
                     host.texture_slot_later(index, write, frame, most);
@@ -3992,22 +5381,48 @@ impl State {
                 if crate::soft::coming_waits() && !baking && crate::soft::coming(address as usize, (address + len) as usize) {
                     let since = host.texture_slot_since(index).map_or(0, |(since, ..)| since);
                     if waits_whole(0, len, since, crate::host::now_ms(), 500) {
+                        found(index, Why::Partly);
                         crate::soft::COMING_READ[1].fetch_add(1, Ordering::Relaxed);
                         host.texture_slot_later(index, write, frame, 4);
                         continue;
                     }
                 }
+                // (`MUD_LEVELS_FIRST`: all its levels there now, the copy of
+                // the smaller ones alone is made again with them.)
+                if mapped >= len && levels_floored() > 0 {
+                    lift_floor(&resource, address);
+                }
                 if mapped < len {
-                    // Not shown before all its levels are there
-                    // ([`whole_levels_ms`]).
+                    // Shown now from the first level that is all there, the
+                    // smaller ones; the larger come as their memory does
+                    // ([`levels_first`]). Else not shown before all its
+                    // levels are there ([`whole_levels_ms`]).
+                    let floored = !baking && levels_first() && floor_at(&resource, address, first, len, false);
                     let since = host.texture_slot_since(index).map_or(0, |(since, ..)| since);
-                    if !baking && waits_whole(mapped, len, since, crate::host::now_ms(), whole_levels_ms()) {
+                    if !floored && !baking && waits_whole(mapped, len, since, crate::host::now_ms(), whole_levels_ms()) {
+                        found(index, Why::Whole);
                         WHOLE_WAITS.fetch_add(1, Ordering::Relaxed);
                         // (Soon again, whatever the looks before.)
                         host.texture_slot_later(index, write, frame, 4);
                         continue;
                     }
-                    if mapped <= host.texture_slot_mapped(index) {
+                    // A texture with a host copy already ([`partly_remake`]):
+                    // not uploaded in part, which wrote zeros into its levels
+                    // not there; made again from the first level all there,
+                    // or, with none, left as it shows until more is there.
+                    let mut remade = false;
+                    if !floored && !baking && partly_remake() && has_copy(&resource, address) {
+                        if !floor_at(&resource, address, first, len, true) {
+                            PARTLY_COUNTS[1].fetch_add(1, Ordering::Relaxed);
+                            found(index, Why::Whole);
+                            host.texture_slot_later(index, write, frame, 4);
+                            continue;
+                        }
+                        remade = crate::resource::texture_at(address, &resource).is_some_and(crate::resource::want_fewer);
+                        PARTLY_COUNTS[if remade { 0 } else { 2 }].fetch_add(1, Ordering::Relaxed);
+                    }
+                    if !remade && mapped <= host.texture_slot_mapped(index) {
+                        found(index, Why::Partly);
                         HEAP_TEXTURES_PARTLY[0].fetch_add(1, Ordering::Relaxed);
                         // Uploaded in part, it shows its small levels: blurred
                         // until the next look finds the rest ([`partly_look_frames`]).
@@ -4109,6 +5524,7 @@ impl State {
                         true
                     });
                 if !has_its_texture && !small {
+                    found(index, Why::NoRoom);
                     refused += 1;
                     // What it would take is let go of the copies nothing
                     // holds, the least lately used first, at the next
@@ -4193,6 +5609,14 @@ impl State {
             // through a table: they upload it, and check it at every
             // submission that samples it.
             let tabled = crate::texture::is_staged(resource);
+            // Background work past its cap this frame ([`texture_tiers`]):
+            // left due as it is, for a later frame, before its bytes are
+            // read for the look below.
+            let background = tiers && background_slot(host, index, frame, of_written, handed_back);
+            if background && !background_room(frame) {
+                UPLOAD_COSTS[10].fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
             // The host copy holds these very bytes: nothing to upload.
             let first = match (&placed, &view) {
                 (Some(_), Some(View::Placed(_, _, desc))) => crate::resource::first_mip(desc),
@@ -4203,14 +5627,30 @@ impl State {
             let same = !tabled
                 && handed_slot.is_none_or(|slot| slot.same)
                 && crate::texture::unchanged(resource, first);
+            // (`MUD_PICKED_JOURNAL`: what the journal made due, written
+            // with other bytes or the same.)
+            if journal {
+                picked_judged(own, index, same);
+            }
             if same {
                 // Its bytes are in, or on the way there in a list before:
                 // shown after a list of ours, which the pass beside the lists
                 // has not.
                 let after_list =
                     late && texture.is_some_and(crate::pool::fresh) && !crate::texture::ahead::there(resource);
+                // (Its list's upload has run: there already,
+                // `MUD_SAME_RAN_AT_ONCE`.)
+                let after_list = after_list
+                    && !(list.is_none()
+                        && same_ran_at_once()
+                        && crate::resource::made_copy(resource).is_some_and(|copy| copy.fill_ran())
+                        && {
+                            SAME_RAN_SHOWN.fetch_add(1, Ordering::Relaxed);
+                            true
+                        });
                 if after_list && list.is_none() {
                     hand_back(true, again_in == 1);
+                    found(index, Why::HandedSame);
                     continue;
                 }
                 HEAP_TEXTURES_SAME.fetch_add(1, Ordering::Relaxed);
@@ -4224,6 +5664,9 @@ impl State {
                         host.texture_slot_show_after(list, index, handle);
                     }
                 } else {
+                    // (Made now, unless lists sent before may still read
+                    // the slot: `MUD_SHOW_NEW_LATER`.)
+                    found(index, Why::Lists);
                     at_once();
                 }
                 let again = partly.map(|mapped| (frame + 1, mapped));
@@ -4232,10 +5675,71 @@ impl State {
                     Some((at, len)) => {
                         let print = crate::texture::fingerprint(at, len);
                         host.texture_slot_recheck(index, write, frame + again_in, (at, len), print, 0, frame);
+                        if journal {
+                            picked_watch(heap, host, index, (at, len), asked_before, print, frame);
+                        }
+                        uploaded_whole(heap, host, index, asked_before);
                     }
                     None => host.texture_slot_done(index, write, again),
                 }
                 continue;
+            }
+            // A file or DirectStorage read on its way into its memory: not
+            // uploaded before it lands, the slot showing what it showed; the
+            // landing makes it due at once (`MUD_LAND_REFRESH`,
+            // `crate::landref`).
+            if !tabled
+                && crate::landref::on()
+                && crate::texture::title_span(resource, first).is_some_and(|(at, len)| crate::landref::in_flight(at, len))
+            {
+                crate::landref::held();
+                #[cfg(feature = "diagnostics")]
+                if let Some((at, _)) = crate::texture::title_span(resource, first) {
+                    crate::volwrite::held(at, 0);
+                }
+                found(index, Why::Whole);
+                host.texture_slot_later(index, write, frame, 1);
+                continue;
+            }
+            // Memory nothing has written yet that reads as zeros: not
+            // uploaded until a write reaches it, within 2 s
+            // (`MUD_UNWRITTEN_HOLD`, `crate::landref::unwritten`).
+            if !tabled
+                && crate::landref::unwritten_hold()
+                && let Some((at, len)) = crate::texture::title_span(resource, first)
+                && crate::landref::unwritten(at, len)
+            {
+                #[cfg(feature = "diagnostics")]
+                crate::volwrite::held(at, 1);
+                found(index, Why::Whole);
+                host.texture_slot_later(index, write, frame, 1);
+                continue;
+            }
+            // Memory that reads as zeros where an upload would read it: not
+            // filled yet, as a rule (`MUD_ZERO_UPLOADS`: counted;
+            // `MUD_ZERO_WAITS`: not uploaded until it is, within a second).
+            if !tabled && (zero_uploads_on() || zero_waits()) {
+                let key = (std::ptr::from_ref(host) as usize, index);
+                // (Or its largest level alone: a sharper level streamed in
+                // before its bytes, `zero_largest`.)
+                let zero = crate::texture::title_span(resource, first).and_then(|(at, len)| {
+                    if zero_sample(at, len) {
+                        Some((at, len, false))
+                    } else {
+                        zero_largest(at, len).then_some((at, len, true))
+                    }
+                });
+                match zero {
+                    Some((at, len, largest)) => {
+                        if zero_waits() && zero_held(key) {
+                            found(index, Why::Whole);
+                            host.texture_slot_later(index, write, frame, 1);
+                            continue;
+                        }
+                        zero_upload(key, at, len, largest, view.as_ref());
+                    }
+                    None => zero_gone(key),
+                }
             }
             // The first upload of a texture no list has used: on a queue of
             // its own, and the slot shows it as soon as that has run.
@@ -4265,6 +5769,7 @@ impl State {
             };
             if let Some(ahead) = &ahead {
                 use crate::texture::ahead::Taken;
+                found(index, Why::Ahead);
                 let (Taken::New(job) | Taken::Known(job)) = ahead;
                 if let Some(handle) = heap.handle(index) {
                     host.texture_slot_show_ahead(job, index, handle);
@@ -4285,6 +5790,9 @@ impl State {
                         break;
                     }
                     hand_back(false, again_in == 1);
+                    // (A texture a list used already, or one the copy queue
+                    // turned down.)
+                    found(index, if to_ahead { Why::Handed } else { Why::HandedOld });
                     continue;
                 };
                 if let Some(view) = &view {
@@ -4389,6 +5897,9 @@ impl State {
             };
             crate::texture::unstage(resource);
             SPENT.fetch_add(bytes, Ordering::Relaxed);
+            if background {
+                background_spent(frame, bytes);
+            }
             since_asked += bytes;
             if room && since_asked >= 32 << 20 {
                 since_asked = 0;
@@ -4401,12 +5912,22 @@ impl State {
                 Some((at, len)) => {
                     let print = crate::texture::fingerprint(at, len);
                     host.texture_slot_recheck(index, write, frame + again_in, (at, len), print, 0, frame);
+                    if journal {
+                        picked_watch(heap, host, index, (at, len), asked_before, print, frame);
+                    }
+                    uploaded_whole(heap, host, index, asked_before);
                 }
                 None => host.texture_slot_done(index, write, again),
             }
         }
-        if baking && served && !of_a_bake {
+        if baking && served && !of_a_bake && !of_written {
             BAKE_SERVED.store(host.texture_news().0 + 1, Ordering::Relaxed);
+        }
+        // The slots just written this piece did not get to (the one it broke
+        // at among them): why, for the frame's count.
+        if of_written && end != End::Done {
+            let why = if end == End::Budget { Why::Spent } else { Why::NotReached };
+            crate::texture::ahead::written_why_unset(own, order.get(reached.saturating_sub(1)..).unwrap_or_default(), why);
         }
         // The slots handed back this list did not get to: the next list's.
         if handed_back {
@@ -4565,10 +6086,13 @@ impl State {
         if crate::reads::looking() {
             self.reads_seen(p, true);
         }
+        // (`MUD_GI_BARRIERS`, a test: full waits around the GI chain's.)
+        crate::gibarrier::around(list, p, false);
         let cost = list.cost_begin(p);
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(x, y, z) };
         list.cost_end(cost);
+        crate::gibarrier::around(list, p, true);
         self.flash_direct(p, x.saturating_mul(y).saturating_mul(z), 0);
         #[cfg(feature = "diagnostics")]
         list.rt_end(rt);
@@ -5642,6 +7166,25 @@ impl State {
         // SAFETY: a descriptor slot in title memory, as `mirror` reads it.
         let words = unsafe { (handle as *const [u32; 3]).read_unaligned() };
         parts.mark(Part::EntryFind);
+        // A constant buffer of a table that keeps the title's slots, the slot
+        // made from this very record already and its view there: `mirror`
+        // would give that view at once and do nothing ([`cbv_quick`]).
+        if kept && u.kind == ResourceType::Cbv {
+            let same = host.made_from_live(index, words);
+            cbv_kept(same);
+            // (`MUD_PORT_CBV_COPIES`: a copy not in place is brought up to
+            // date when the list is submitted, and kept until it has run.)
+            if port_cbv_copies() {
+                copy_read(list, handle);
+            }
+            if same && cbv_quick() {
+                // (Its bytes not counted: the view is not looked at.)
+                crate::port_cbv::in_place(0);
+                host.slot_tabled(index);
+                parts.mark(Part::EntryDone);
+                return;
+            }
+        }
         // Made from this record already, as `mirror` would find first, and
         // gone through by this list with nothing changed since: nothing to
         // do but say so, without the view (`MUD_ENTRY_QUICK`, on; `0`:
@@ -5665,7 +7208,13 @@ impl State {
         parts.mark(Part::EntryCheck);
         // The host slot is made every time (other threads make and unmake
         // slots too); only what `readable` does is remembered.
-        let view = host.mirror(index, handle, true);
+        // (`MUD_DRAW_READ_FIRST`: a texture slot made here is not put in the
+        // queue of textures picked by index to be taken out below.)
+        let view = if crate::descriptor::host::draw_read_first() {
+            crate::descriptor::host::draw_reads(host, index, || host.mirror(index, handle, true))
+        } else {
+            host.mirror(index, handle, true)
+        };
         parts.mark(Part::EntrySlot);
         if let Some(view) = view {
             if kept && u.kind == ResourceType::Cbv {
@@ -5677,6 +7226,23 @@ impl State {
                 return;
             }
             self.entry_readable(list, u.kind, handle, words, &view);
+            // (Diagnostics, `MUD_BLANK_READS=1`: a texture the draw reads
+            // that shows the gray stand-in or nothing.)
+            #[cfg(feature = "diagnostics")]
+            if crate::descriptor::host::blank_reads_on() && crate::descriptor::host::is_texture_view(&view) {
+                // (Or a copy whose last upload read zeros: black too.)
+                match host.slot_blank(index) {
+                    Some(gray) => crate::descriptor::host::blank_read(&view, u8::from(gray)),
+                    None if host.slot_shows_zero_copy(index) => crate::descriptor::host::blank_read(&view, 2),
+                    None => {}
+                }
+            }
+            // (Diagnostics, `MUD_VOLUME_WRITERS=1`: the memory an unordered
+            // view bound here lets the shader write.)
+            #[cfg(feature = "diagnostics")]
+            if u.kind == ResourceType::Uav {
+                crate::volwrite::table_uav(&view);
+            }
             // Up to date by this draw: not the texture pass's to make.
             if crate::descriptor::host::is_texture_view(&view) {
                 host.texture_slot_tabled(index, true);
@@ -5772,18 +7338,34 @@ impl State {
                 return Err(Afresh::View);
             };
             // (The copy lent, `crate::shadow::find_with`.)
+            // (`MUD_PORT_CBV_COPIES`: or a copy not in place, a title buffer
+            // object's or a window of title memory, which `table_entry` has
+            // the list bring up to date.)
             let fits = crate::shadow::find_with(address, u64::from(size), |shadow| {
-                if !shadow.in_place() {
+                // (`MUD_RT_CBV_COPY`: a replaced RT stage's constant buffer
+                // in ported memory is copied at submission, as the tables
+                // that do not keep their slots are, not read from the twin.)
+                let rt_copy = crate::rt::bind::rt_cbv_copy() && shadow.in_place() && crate::port::holds(address, u64::from(size));
+                if rt_copy || !shadow.in_place() && !port_cbv_copies() {
                     Err(Afresh::NotInPlace)
                 } else if !crate::descriptor::host::constant_raw_fits(&shadow.buffer, shadow.gpu(address)) {
                     Err(Afresh::Unaligned)
                 } else if !host.shows_or_unmade(index, handle, &shadow.buffer) {
                     Err(Afresh::Stale)
                 } else {
+                    if !shadow.in_place() {
+                        CBV_COPIES[0].fetch_add(1, Ordering::Relaxed);
+                    }
                     Ok(())
                 }
             });
-            fits.unwrap_or(Err(Afresh::NotInPlace))?;
+            let fits = fits.unwrap_or(Err(Afresh::NotInPlace));
+            crate::rt::bind::note_rt_constant(address, size, fits.is_ok());
+            // (`MUD_CBV_AFRESH_WHY=1`: why, survey W3.)
+            if matches!(fits, Err(Afresh::NotInPlace)) && crate::waste::afresh_why() {
+                crate::waste::not_in_place(address, size);
+            }
+            fits?;
         }
         Ok(())
     }
@@ -5810,7 +7392,12 @@ impl State {
         let tested = TESTED_DEPTH.get();
         let key = (words, kind, STORES.get(), tested.0);
         let &(stamp, depth, texture) = self.entries_ready.get(&key)?;
-        if stamp != MemoStamp::now(list) {
+        let now = MemoStamp::now(list);
+        if stamp != now {
+            // (`MUD_THIN_PROFILE=1`: which part of the stamp moved, survey W11.)
+            if crate::list::thin::profiling_on() {
+                crate::waste::memo_stale(stamp.epoch != now.epoch, stamp.copies != now.copies, stamp.moment != now.moment);
+            }
             return None;
         }
         if depth {
@@ -5930,6 +7517,41 @@ impl State {
         use crate::list::thin::Part;
         // (`MUD_THIN_PROFILE=1`: where the time goes.)
         let mut parts = crate::list::thin::Parts::start();
+        // (Diagnostics, `MUD_ENTRY_WATCH`: what the watched entries show,
+        // whichever way their tables are made below: tables made afresh do
+        // not go entry by entry through `table_entry`, run CG1.)
+        // (Diagnostics, `MUD_ENTRY_FIND`: every program's entries, and the
+        // ones it picks by a root constant, that show the addresses asked.)
+        #[cfg(feature = "diagnostics")]
+        {
+            let watched = crate::capture::entry_watched();
+            let finding = crate::capture::entry_finding();
+            if watched || finding {
+                for group in &plan.groups {
+                    let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(group.slot)) else { continue };
+                    for u in &group.entries {
+                        let handle = table + u64::from(u.table_offset_dwords) * 4;
+                        let view = crate::descriptor::view(handle);
+                        if watched {
+                            let index = self.heap_of(handle).and_then(|h| h.index(handle)).unwrap_or(u32::MAX);
+                            crate::capture::entry_seen(u.table_offset_dwords * 4, u.user_data, index, view.as_ref());
+                        }
+                        if finding {
+                            crate::capture::entry_find(u.table_offset_dwords * 4, u.user_data, false, view.as_ref());
+                        }
+                    }
+                    if finding {
+                        let user_data = group.entries.first().map_or(group.slot, |u| u.user_data);
+                        for index in &group.indexed {
+                            let constant = self.user_value(compute, index.constant_slot, RootType::Constants, index.constant_dword);
+                            let k = index.byte_offset.wrapping_add(constant << index.shift) / 32;
+                            let handle = table + u64::from(k) * 32;
+                            crate::capture::entry_find(k * 32, user_data, true, crate::descriptor::view(handle).as_ref());
+                        }
+                    }
+                }
+            }
+        }
         let mut fresh = [0u64; 4];
         // Tables with constant buffers that keep the title's slots (port 5).
         let mut kept_mask = [0u64; 4];
@@ -6219,10 +7841,14 @@ impl State {
                     }
                     Some(view) => {
                         whole = false;
-                        host.make_at(index, &view);
+                        let made = host.make_at(index, &view);
                         let kind = used.map(|u| u.kind).or_else(|| {
                             selected.binary_search(&k).ok().and_then(|_| view_kind(&view))
                         });
+                        // (Not made: counted for renderer port 5's line.)
+                        if made != crate::descriptor::host::SlotMade::Made && crate::descriptor::host::is_texture_view(&view) {
+                            crate::port_cbv::fresh_not_made(made, &view, kind.is_some());
+                        }
                         if let Some(kind) = kind {
                             readable(list, kind, &view);
                         }
@@ -6473,7 +8099,8 @@ impl State {
                 // the world streams a change is under way most of the time,
                 // and this is the thread that submits.
                 let mut read = vec![0u8; n * 3 * stride];
-                let held = (!crate::host::read_into(from as *const u8, &mut read)).then(crate::watch::title_memory_reading);
+                let held = (!crate::host::read_into(from as *const u8, &mut read))
+                    .then(|| crate::watch::title_memory_reading_at(from, read.len()));
                 // SAFETY: the vertices lie in a title buffer (checked when
                 // recorded) and the scratch memory is the list's.
                 let (src, dst) = unsafe {
@@ -6971,6 +8598,10 @@ impl State {
         if crate::reads::looking() {
             self.reads_seen(p, kind == DISPATCH);
         }
+        // (`MUD_GI_BARRIERS`, a test: full waits around the GI chain's.)
+        if kind == DISPATCH {
+            crate::gibarrier::around(list, p, false);
+        }
         let cost = list.cost_begin(p);
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
@@ -6985,6 +8616,9 @@ impl State {
             )
         };
         list.cost_end(cost);
+        if kind == DISPATCH {
+            crate::gibarrier::around(list, p, true);
+        }
         #[cfg(feature = "diagnostics")]
         list.rt_end(rt);
         if kind == MESH {
@@ -7796,8 +9430,88 @@ fn listed_ready(
     }
 }
 
+/// Diagnostics: `MUD_ALIAS_WATCH=<0xaddress|format[:dimension]>[,...]` (off
+/// unless set): a view the title placed at one of those addresses, or in one
+/// of those formats (the host's numbering; with a view dimension, of it
+/// alone: `67:9` for cube views), read by a draw or dispatch is said, the
+/// first time for each address, format and dimension (128 at the most): its words, and
+/// what `crate::resource::alias_explain` finds of its texture (whether it is
+/// placed, filled by the title, what texture the host writes in its memory,
+/// what it is paired with). The env cube placed over the sky radiance
+/// cache's texture stayed zeros with `MUD_ALIAS_WRITTEN` on (2026-12-11).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn alias_watch(view: &View, seen: &'static str) {
+    /// An address, or a format with a view dimension or any (`format:dimension`).
+    enum Watch {
+        Address(u64),
+        Format(u32, Option<u32>),
+    }
+    static WATCH: std::sync::OnceLock<Vec<Watch>> = std::sync::OnceLock::new();
+    let watch = WATCH.get_or_init(|| {
+        std::env::var("MUD_ALIAS_WATCH")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|w| {
+                let w = w.trim();
+                if let Some(hex) = w.strip_prefix("0x") {
+                    return u64::from_str_radix(hex, 16).ok().map(Watch::Address);
+                }
+                let (format, dimension) = w.split_once(':').map_or((w, None), |(f, d)| (f, Some(d)));
+                let dimension = match dimension {
+                    Some(d) => Some(d.parse().ok()?),
+                    None => None,
+                };
+                format.parse().ok().map(|f| Watch::Format(f, dimension))
+            })
+            .collect()
+    });
+    if watch.is_empty() {
+        return;
+    }
+    let View::Placed(false, resource, desc) = view else {
+        return;
+    };
+    let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+    let wanted = |w: &Watch| match *w {
+        Watch::Address(a) => a == address,
+        Watch::Format(f, d) => f == desc[0] && d.is_none_or(|d| d == desc[1]),
+    };
+    if !watch.iter().any(wanted) {
+        return;
+    }
+    // (Each address, format, view dimension and way seen once; 128 at the
+    // most.)
+    static SAID: std::sync::Mutex<std::collections::BTreeSet<(u64, u32, u32, &'static str)>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    {
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        if said.len() >= 128 || !said.insert((address, desc[0], desc[1], seen)) {
+            return;
+        }
+    }
+    let explain = match crate::descriptor::host::placed_texture(view) {
+        Some(View::Shader(r, _)) => crate::resource::alias_explain(r as This),
+        _ => "no texture made for it".to_owned(),
+    };
+    tracing::warn!(
+        address = format_args!("{address:#x}"),
+        view_format = desc[0],
+        view_dimension = desc[1],
+        resource_words = ?resource,
+        view_words = ?desc,
+        seen,
+        explain = explain.as_str(),
+        "a placed view read by a draw or dispatch, and what its texture is paired with (MUD_ALIAS_WATCH)"
+    );
+}
+
 fn readable(list: &HostList, kind: ResourceType, view: &View) {
     const UNORDERED_ACCESS: u32 = 0x8;
+    #[cfg(feature = "diagnostics")]
+    alias_watch(view, "a draw or dispatch reads it");
+    // (`MUD_DEFAULT_READERS`: who reads the 1x1 defaults through tables.)
+    #[cfg(feature = "diagnostics")]
+    crate::slotwatch::default_reader(view);
     let placed = crate::descriptor::host::placed_texture(view);
     let view = placed.as_ref().unwrap_or(view);
     // Buffer views read title memory: their range is copied at submission;
@@ -7806,12 +9520,23 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
     // few copies from every translating thread was one shared count.)
     let _ = crate::descriptor::host::buffer_copy_with(view, |shadow, address, len| {
         shadow.refresh(list, address, len);
+        crate::rt::bind::note_rt_buffer(address, len, kind == ResourceType::Uav);
+        // (Diagnostics, `MUD_DUMP_TARGETS`: who reads it as a buffer.)
+        #[cfg(feature = "diagnostics")]
+        if kind != ResourceType::Uav {
+            crate::capture::note_buffer_reader(address, len);
+        }
         if kind == ResourceType::Uav {
             // A shader that cannot store to buffers leaves the range as
             // the title has it: nothing to find afterwards.
             if STORES.get() || !write_skip() {
                 #[cfg(feature = "diagnostics")]
-                crate::host::wide_write(address, len, 0);
+                {
+                    crate::host::wide_write(address, len, 0);
+                    // (`MUD_DUMP_TARGETS`: buffers shaders write, as
+                    // targets are.)
+                    crate::capture::note_buffer(shadow, address, len);
+                }
                 shadow.gpu_writes(list, address, len);
             } else {
                 #[cfg(feature = "diagnostics")]
@@ -7824,6 +9549,13 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
     });
     match (view, kind) {
         (View::Shader(resource, _), ResourceType::Srv) => {
+            // (Diagnostics, `MUD_DUMP_TARGETS`: who reads it;
+            // `MUD_POOL_READ_FIRST`: a pool texture read before a write.)
+            #[cfg(feature = "diagnostics")]
+            {
+                crate::capture::note_reader(*resource as This);
+                crate::poolread::read(*resource as This);
+            }
             // A view the title placed, in another format, in the memory of
             // a texture the host writes: that texture's texels, copied on
             // the host (title memory does not have them).
@@ -7889,7 +9621,13 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
         }
         (View::Unordered(resource, _, _), ResourceType::Uav) => {
             #[cfg(feature = "diagnostics")]
-            crate::capture::note_target(*resource as This);
+            {
+                crate::capture::note_target(*resource as This);
+                crate::capture::note_writer(*resource as This);
+            }
+            // (`MUD_FG_SHADOW_MASK`: the sun shadow mask, found as its
+            // writer binds it; nothing without the switch.)
+            crate::fgshadow::uav_texture(*resource as This);
             // Some compute-written textures are also read by the title CPU.
             list.texture_written(*resource as This);
             // Unordered access to a depth texture is its colour twin's.
@@ -8192,10 +9930,711 @@ fn frame_ms(frame: u64, now: u64) -> u64 {
     (last.2 as u64).max(1)
 }
 
+/// The texture pass's bytes a frame by default ([`stage_mb`]).
+const STAGE_MB_DEFAULT: u64 = 96;
+
+/// The bytes of textures the pass over the heap's views stages a frame
+/// (`MUD_TEXTURE_STAGE_MB`): 96 MiB whatever the card's memory, since
+/// 2026-12-10; `auto`: by the card's memory as before
+/// ([`staging_budget_per_frame`]: 384 MiB on a 24 GB card); a number: that
+/// many MiB. With the pass's time a frame ([`stage_ms`]) and catch-up
+/// ([`stage_catchup`]) at their new defaults, measured standing still at
+/// native 1440p, three minutes each (recordings 001858 and 002322 of
+/// 2026-12-10): 44 hitches against 83, median 47.2 fps against 44.8, the
+/// worst second 40.1 fps against 0.8 (a stall), the median of the "1% low
+/// over 10 s" windows 35 fps against 29, and no slot the title wrote fell
+/// back for it (0 of 1,986 against 0 of 1,902). Returns the MiB (`None`:
+/// `auto`) and whether a number was asked for (only then is the system's
+/// memory pressure left out, `crate::residency::prefetch_limit`).
+fn stage_mb() -> (Option<u64>, bool) {
+    static MB: std::sync::OnceLock<(Option<u64>, bool)> = std::sync::OnceLock::new();
+    *MB.get_or_init(|| match std::env::var("MUD_TEXTURE_STAGE_MB").ok().as_deref().map(str::trim) {
+        Some("auto") => (None, false),
+        Some(v) => match v.parse::<u64>() {
+            Ok(mb) => (Some(mb), true),
+            Err(_) => (Some(STAGE_MB_DEFAULT), false),
+        },
+        None => (Some(STAGE_MB_DEFAULT), false),
+    })
+}
+
+/// The longest a pass over the heap's views stages textures, from its first
+/// piece, in milliseconds (`MUD_TEXTURE_STAGE_MS`): 4 since 2026-12-10, 250
+/// before. Measured with [`stage_mb`]'s new default: see there.
+fn stage_ms() -> u64 {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| std::env::var("MUD_TEXTURE_STAGE_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(4))
+}
+
+/// Whether the piece over the slots the title just wrote
+/// (`MUD_WRITTEN_LAND_US`) takes them smallest texture first, the slots of
+/// one texture together (`MUD_WRITTEN_SMALL_FIRST=1`; off by default; A/B-able
+/// with `MUD_AB`). In slot order a few large textures took the piece's time
+/// and bytes, and the rest fell back to the stand-in: in the frames of a
+/// burst (release runs of 2026-12-10, after the first minute: 1.4-2.2 % of
+/// frames, 870-1,130 gray slots a submission) 150-218 written slots a frame
+/// fell back, 60 % of them "not reached". Smallest first shows the most
+/// slots in the same time.
+fn written_small_first() -> bool {
+    #[cfg(windows)]
+    if let Some(on) = crate::ab::pick("MUD_WRITTEN_SMALL_FIRST") {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_WRITTEN_SMALL_FIRST"))
+}
+
+/// Whether uploads of textures picked by index whose memory reads as zeros
+/// where the upload would read it are counted, and how many of them a later
+/// look found changed (`MUD_ZERO_UPLOADS=1`; off). Zeros are black for the
+/// block-compressed formats: a texture uploaded before the title filled its
+/// memory shows black until a look at it again (4, 12, 40 frames on) finds
+/// it changed. In the user's drives of 2026-12-10 (Test 27, launch 3) 2,001
+/// and 8,001 textures were found changed since their upload, most of them 1
+/// to 4 or 13 to 40 frames after it, while cars turned black and back.
+fn zero_uploads_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_ZERO_UPLOADS"))
+}
+
+/// Whether such a texture is not uploaded while its memory reads as zeros:
+/// looked at again the next frame, its slot showing what it showed (its
+/// copy's last bytes, or the stand-in for a copy never written), for up to
+/// [`ZERO_WAIT_MS`], then uploaded as it is, a texture that is black after
+/// all (`MUD_ZERO_WAITS=1`; off by default; A/B-able).
+fn zero_waits() -> bool {
+    #[cfg(windows)]
+    if let Some(on) = crate::ab::pick("MUD_ZERO_WAITS") {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_ZERO_WAITS"))
+}
+
+/// How long [`zero_waits`] holds an upload of zeros back, in milliseconds.
+const ZERO_WAIT_MS: u64 = 1_000;
+
+/// Since the start: uploads of textures picked by index from memory that read
+/// as zeros; of them, found changed by a later look; uploads held back by
+/// [`zero_waits`]; and those uploaded after [`ZERO_WAIT_MS`] all the same.
+static ZERO_UPLOADS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// The slots (heap, slot) uploaded from zeros, until a look finds them
+/// changed or the next upload reads other bytes ([`zero_uploads_on`]).
+static ZERO_SLOTS: std::sync::Mutex<Option<std::collections::HashSet<(usize, u32)>>> = std::sync::Mutex::new(None);
+
+/// The slots whose upload [`zero_waits`] holds back, and since when (ms).
+static ZERO_HELD: std::sync::Mutex<Option<std::collections::HashMap<(usize, u32), u64>>> = std::sync::Mutex::new(None);
+
+/// Whether the largest level of a texture uploaded from `len` bytes of title
+/// memory at `at` reads as zeros ([`zero_sample`] of the last half): the
+/// console keeps a slice's levels smallest first and the largest last, so
+/// the last half lies in it. A sharper level streamed in whose bytes have not
+/// landed yet shows black over all it covers, as the near cars' parts did
+/// (2026-12-11); the smaller levels are there.
+pub(crate) fn zero_largest(at: u64, len: u64) -> bool {
+    len >= 8 << 10 && zero_sample(at + len / 2, len / 2)
+}
+
+/// Diagnostics: the latest frame a file or DirectStorage read landed in
+/// title memory `[at, at + len)` (0: none noted; by 256 KiB, as
+/// [`title_written_by`] keeps them).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn kernel_read_frame(at: usize, len: usize) -> u64 {
+    title_written_since(at, len)[TitleWrite::KernelRead as usize]
+}
+
+/// Whether `len` bytes of title memory at `at` read as zeros: eight pieces of
+/// 512 bytes spread over them, the first and the last among them, of those
+/// that could be read whole (a piece not there is not counted); false if
+/// none could be.
+pub(crate) fn zero_sample(at: u64, len: u64) -> bool {
+    const PIECE: u64 = 512;
+    const PIECES: u64 = 8;
+    if len == 0 {
+        return false;
+    }
+    let mut piece = [0u8; PIECE as usize];
+    let mut read = 0;
+    for i in 0..PIECES {
+        let from = if len <= PIECE { 0 } else { (len - PIECE) * i / (PIECES - 1) };
+        let n = PIECE.min(len) as usize;
+        if crate::host::read_there((at + from) as *const u8, &mut piece[..n]) < n {
+            continue;
+        }
+        if piece[..n].iter().any(|&b| b != 0) {
+            return false;
+        }
+        read += 1;
+    }
+    read > 0
+}
+
+/// [`zero_waits`]: whether the upload of slot `key`, whose memory reads as
+/// zeros, waits still (since when it first did, within [`ZERO_WAIT_MS`]).
+fn zero_held(key: (usize, u32)) -> bool {
+    let now = crate::host::now_ms();
+    let mut held = ZERO_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let map = held.get_or_insert_with(Default::default);
+    let since = *map.entry(key).or_insert(now);
+    if now.saturating_sub(since) < ZERO_WAIT_MS {
+        ZERO_UPLOADS[2].fetch_add(1, Ordering::Relaxed);
+        drop(held);
+        zero_said();
+        return true;
+    }
+    map.remove(&key);
+    ZERO_UPLOADS[3].fetch_add(1, Ordering::Relaxed);
+    false
+}
+
+/// Slot `key`'s memory reads as other bytes than zeros now: no longer held
+/// back, nor one uploaded from zeros.
+fn zero_gone(key: (usize, u32)) {
+    let mut held = ZERO_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = held.as_mut().filter(|m| !m.is_empty()) {
+        map.remove(&key);
+    }
+}
+
+/// Slot `key` is uploaded from `len` bytes at `at` that read as zeros
+/// ([`zero_uploads_on`]): counted and noted, the first 16 said with what
+/// `view` is.
+fn zero_upload(key: (usize, u32), at: u64, len: u64, largest: bool, view: Option<&View>) {
+    let n = ZERO_UPLOADS[0].fetch_add(1, Ordering::Relaxed) + 1;
+    {
+        let mut slots = ZERO_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+        let set = slots.get_or_insert_with(Default::default);
+        if set.len() < 1 << 16 {
+            set.insert(key);
+        }
+    }
+    // (16 in every ten seconds, not 16 for the run: a cold start's loading
+    // took them all before; with the frame, to be matched with a Shift+F11
+    // recording's, F11 alone until 2026-12-11.)
+    static WINDOW: AtomicU64 = AtomicU64::new(u64::MAX);
+    static IN_WINDOW: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms() / 10_000;
+    let was = WINDOW.load(Ordering::Relaxed);
+    if now != was && WINDOW.compare_exchange(was, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        IN_WINDOW.store(0, Ordering::Relaxed);
+    }
+    if IN_WINDOW.fetch_add(1, Ordering::Relaxed) < 16 {
+        let (format, width, height) = match view {
+            Some(View::Placed(false, resource, desc)) => (desc[0], resource[4], resource[6]),
+            Some(View::Shader(_, Some(desc))) => (desc[0], 0, 0),
+            _ => (0, 0, 0),
+        };
+        tracing::warn!(
+            n,
+            frame = crate::frame::current(),
+            slot = key.1,
+            address = format_args!("{at:#x}"),
+            bytes = len,
+            format,
+            width,
+            height,
+            largest_level_only = largest,
+            held = zero_waits(),
+            "a texture picked by index is uploaded from memory that reads as zeros: black until a look finds it filled (MUD_ZERO_UPLOADS)"
+        );
+    }
+    zero_said();
+}
+
+/// A look found slot `key` changed since its upload: counted if that upload
+/// read zeros ([`zero_upload`]).
+fn zero_changed(key: (usize, u32)) {
+    let mut slots = ZERO_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    if slots.as_mut().is_some_and(|set| set.remove(&key)) {
+        ZERO_UPLOADS[1].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// [`ZERO_UPLOADS`] said every ten seconds or so.
+fn zero_said() {
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let was = SAID.load(Ordering::Relaxed);
+    if now.saturating_sub(was) < 10_000 || SAID.compare_exchange(was, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    let [zeros, changed, held, given] = ZERO_UPLOADS.each_ref().map(|n| n.load(Ordering::Relaxed));
+    tracing::info!(
+        "textures picked by index whose memory read as zeros where their upload reads it, since the start (MUD_ZERO_UPLOADS): {zeros} \
+         uploaded so, {changed} of them found changed by a look later (black until then); held back while it reads so \
+         (MUD_ZERO_WAITS={}): {held} looks, {given} uploaded after {ZERO_WAIT_MS} ms all the same",
+        u8::from(zero_waits())
+    );
+}
+
+/// Whether a draw's constant buffer entry of a table that keeps the title's
+/// slots ([`State::constants_in_place`]) is passed by as done when the slot
+/// was made from that very record already and its view is there, as every
+/// other entry is (`MUD_ENTRY_QUICK`), instead of asking `mirror`, which then
+/// gives the view at once and does nothing (`MUD_CBV_QUICK`, on; `0`: asked,
+/// as before; A/B-able). Its bytes are not counted for the port's line then.
+///
+/// In the scripted drive of 2026-12-10 12:19 (run C, `MUD_THIN_PROFILE=1`) the
+/// tables took 115 ms a frame of the translating threads' 180, making the
+/// host slots of the entries read directly 52 ms (68,006 a frame, 0.77 us
+/// each); about 27,000 a frame were such constant buffers, every one of them
+/// through `mirror` whatever it held.
+fn cbv_quick() -> bool {
+    #[cfg(windows)]
+    if let Some(on) = crate::ab::pick("MUD_CBV_QUICK") {
+        return on;
+    }
+    crate::toggled!("MUD_CBV_QUICK")
+}
+
+/// Whether a draw's table holding constant buffers keeps the title's slots
+/// (renderer port 5) when a constant buffer's copy is not in place (a title
+/// buffer object's copy, or a window of title memory; no copy is made for it),
+/// as when all are in place (`MUD_PORT_CBV_COPIES=1`; off by default;
+/// A/B-able): the slot's raw twin shows that copy
+/// ([`State::constants_in_place`]: it fits a raw view, and the slot shows it
+/// or is not made yet), and the list brings the constant buffer's range of it
+/// up to date when it is submitted and keeps it until it has run, as a buffer
+/// view's range read from a copy is ([`copy_read`]). The bytes the shader
+/// reads are then those a table made afresh copies.
+///
+/// About 4,000-4,500 such tables a frame were made afresh (22-40 ms of the
+/// translating threads a frame), 1,850-2,020 of them as a constant buffer had
+/// a title buffer object's copy that is not in place (`MUD_CBV_AFRESH_WHY`,
+/// 2026-12-10). With those alone (run 2 of 2026-12-10 14:33, scripted walk,
+/// 30-second phases): 2,733 tables a frame made afresh against 3,553 in the
+/// phases without it at about the same draws a frame. Windows too since:
+/// the rest with "no copy" of their own were about 30 addresses a frame, all
+/// in windows refreshed at each submission anyway.
+fn port_cbv_copies() -> bool {
+    #[cfg(windows)]
+    if let Some(on) = crate::ab::pick("MUD_PORT_CBV_COPIES") {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_PORT_CBV_COPIES"))
+}
+
+/// Since the last line ([`port_cbv_copies`]): constant buffers of tables kept
+/// that had a copy not in place, and constant buffer ranges of such copies a
+/// list was to bring up to date.
+static CBV_COPIES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// [`port_cbv_copies`]: the constant buffer the record at `handle` views, if
+/// its copy is not in place: brought up to date when `list` is submitted and
+/// kept until it has run (`crate::shadow::Shadow::refresh`, as `readable`
+/// does for a buffer view's range).
+fn copy_read(list: &HostList, handle: u64) {
+    let Some(View::Constant(address, size)) = crate::descriptor::view(handle) else {
+        return;
+    };
+    if size == 0 {
+        return;
+    }
+    let read = crate::shadow::find_with(address, u64::from(size), |shadow| {
+        if shadow.in_place() {
+            return false;
+        }
+        shadow.refresh(list, address, u64::from(size));
+        true
+    });
+    if read == Some(true) {
+        CBV_COPIES[1].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Since the last line: constant buffer entries of tables kept in place whose
+/// slot was made from another record (made now), and from the same one
+/// ([`cbv_quick`]).
+static CBV_KEPT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// One such entry ([`CBV_KEPT`]; `same`: of the same record): counted on the
+/// thread, and into [`CBV_KEPT`] every 1,024 (some 27,000 a frame, from every
+/// translating thread).
+fn cbv_kept(same: bool) {
+    thread_local! {
+        static HERE: std::cell::Cell<[u64; 2]> = const { std::cell::Cell::new([0; 2]) };
+    }
+    let mut here = HERE.get();
+    here[usize::from(same)] += 1;
+    if here[0] + here[1] >= 1024 {
+        CBV_KEPT[0].fetch_add(here[0], Ordering::Relaxed);
+        CBV_KEPT[1].fetch_add(here[1], Ordering::Relaxed);
+        here = [0; 2];
+        cbv_kept_said();
+    }
+    HERE.set(here);
+}
+
+/// [`CBV_KEPT`] said every ten seconds or so.
+fn cbv_kept_said() {
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let was = SAID.load(Ordering::Relaxed);
+    if now.saturating_sub(was) < 10_000 || SAID.compare_exchange(was, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    let [made, same] = CBV_KEPT.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
+    let [kept, read] = CBV_COPIES.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
+    tracing::info!(
+        "constant buffer entries of draws' tables kept in place, over the last seconds: {made} made from another record (made now), \
+         {same} made from the same one already, passed by as done (MUD_CBV_QUICK={}); of tables' constant buffers whose copy is not \
+         in place, {kept} let their table keep the title's slots and {read} ranges of them brought up to date by their list \
+         (MUD_PORT_CBV_COPIES={})",
+        u8::from(cbv_quick()),
+        u8::from(port_cbv_copies())
+    );
+}
+
+/// Whether the piece over the slots the title just wrote (`MUD_WRITTEN_LAND_US`)
+/// takes first those that show the gray stand-in after a texture, the title's
+/// rewrites of a slot that showed one (a white flash there until it is made),
+/// then the others (pop-in), each in the order they had
+/// (`MUD_REWRITES_FIRST=1`; off by default; A/B-able): the same bytes and time
+/// a frame, only their order. In the user's drive of 2026-12-10 11:00 (Test
+/// 16b) 132,787 written slots fell back to the stand-in as the frame's bytes
+/// or time were spent, and while driving 12.4 slots a frame went gray where a
+/// texture was (11.3 of them written), 21.2 where nothing was.
+pub(crate) fn rewrites_first() -> bool {
+    #[cfg(windows)]
+    if let Some(on) = crate::ab::pick("MUD_REWRITES_FIRST") {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_REWRITES_FIRST"))
+}
+
+/// The time the piece over the slots just written has of its own, counted
+/// from its start, in milliseconds (`MUD_WRITTEN_SPAN_MS`; 0 or unset: off,
+/// it shares [`stage_ms`] counted from the pass's first piece, as before;
+/// with `MUD_AB` naming it in diagnostics builds, 3 ms in its phase). Pieces
+/// of the pass before it spent the 4 ms, and a burst's written slots found
+/// none left. The frame's bytes ([`stage_mb`]) bound it as before.
+fn written_span_ms() -> u64 {
+    #[cfg(windows)]
+    if let Some(on) = crate::ab::pick("MUD_WRITTEN_SPAN_MS") {
+        return if on { 3 } else { 0 };
+    }
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| std::env::var("MUD_WRITTEN_SPAN_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
+}
+
+/// Whether a piece of the pass that is not over slots just written yields
+/// to a ticket of such slots ([`crate::texture::ahead::written_waits`]) as
+/// soon as it has gone over one slot (`MUD_WRITTEN_YIELD=1`; off by default;
+/// A/B-able with `MUD_AB`), not after a millisecond of it. In the release
+/// runs of 2026-12-10 about 5 written slots a frame (20-25 % of those that
+/// fell back in a burst) waited out the submission's wait ("wait over")
+/// while such a piece went on.
+fn written_yield() -> bool {
+    #[cfg(windows)]
+    if let Some(on) = crate::ab::pick("MUD_WRITTEN_YIELD") {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_WRITTEN_YIELD"))
+}
+
+/// Whether the piece, at its `reached`-th slot (counted from 1, the one about
+/// to be gone over) after `elapsed`, ends for a ticket of slots just written:
+/// [`written_yield`] once one slot is done (each piece moves on by one at
+/// least), else after a millisecond.
+fn written_yields(reached: usize, elapsed: std::time::Duration) -> bool {
+    yields_now(written_yield(), reached, elapsed)
+}
+
+/// [`written_yields`]'s rule, `at_once` for [`written_yield`].
+fn yields_now(at_once: bool, reached: usize, elapsed: std::time::Duration) -> bool {
+    if at_once { reached > 1 } else { elapsed >= std::time::Duration::from_millis(1) }
+}
+
+/// [`written_small_first`]'s order of the slots `due`: by the bytes of the
+/// texture each shows from its first level (what the pass stages), then by
+/// its address, so that slots of one texture come together; slots of no
+/// placed texture first, as they are cheap to look at. Stable.
+fn smallest_first(due: &mut [(u32, u64)], size_of: impl Fn(u32) -> Option<(u64, u64)>) {
+    due.sort_by_cached_key(|&(index, _)| size_of(index).unwrap_or((0, 0)));
+}
+
+/// Whether a backlog of 1,024 or more slots due gets three times the bytes
+/// and the time of [`stage_mb`] and [`stage_ms`] (`MUD_TEXTURE_CATCHUP=1`;
+/// off by default since 2026-12-10, on before: a burst of 400 MB and more
+/// staged in one frame set the hitches; measured with [`stage_mb`]'s new
+/// default, see there).
+fn stage_catchup() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_TEXTURE_CATCHUP").is_some_and(|v| v == "1"))
+}
+
+/// Whether the texture pass's time and bytes a frame follow the backlog and
+/// the frames' pace (`MUD_STAGE_ADAPT`, on by default, `0`: off; with `MUD_AB`
+/// naming it, on and off phase by phase): [`adapt_stage`].
+///
+/// In the user's drives of 2026-12-10 (release, RT on; recordings 044703 and
+/// 045501) the pass's time, not its bytes, held the uploads back: 6-7 MB a
+/// frame against the 96 allowed, never 90 in a frame, and the slots the
+/// title wrote that fell back "as the frame's bytes or time were spent" 13-16
+/// a frame; with a backlog of 1,000 slots and more (90 seconds of 290, up to
+/// 9,459-21,941 due) the pass did 136-146 textures a frame whether the
+/// slowest list took under 40 ms or over 100 (not the translation), and in
+/// two thirds of those frames the card and the submitting thread both left
+/// 5 ms of the frame idle. The 4 ms of [`stage_ms`] (250 before, which let a
+/// burst of 400 MB and more set the hitches) is right for a frame a burst
+/// would lengthen, short for one with a backlog and a steady pace.
+///
+/// On by default since 2026-12-10 (`MUD_STAGE_ADAPT=0`: as before): in the
+/// user's drive of that day (release, RT on, `MUD_AB=20` with
+/// `MUD_TEXTURE_TIERS`, recording 065004, world frames) it alone gave the
+/// best backlog's tail (textures due p90 1,126 against 4,946 with neither),
+/// the fewest slots gray where a texture was (19.9 a frame against 24.9),
+/// the written slots that fell back for the frame's time from 20.0 a frame
+/// to 9.9, and 37.5 fps median against 34.0; with the tiers too it was no
+/// better.
+fn stage_adapt() -> bool {
+    crate::toggled!("MUD_STAGE_ADAPT")
+}
+
+/// The frames' pace as the texture pass sees it, in milliseconds: the mean
+/// of the last few frames (fast) and of the last seconds (slow); 0 before
+/// there are two frames.
+fn pace(frame: u64, now: u64) -> (f64, f64) {
+    use std::sync::Mutex;
+    // Frame number and clock last seen; the fast and the slow means.
+    static LAST: Mutex<(u64, u64, f64, f64)> = Mutex::new((0, 0, 0.0, 0.0));
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let (was_frame, was_ms, fast, slow) = *last;
+    if frame > was_frame {
+        if was_frame != 0 {
+            let each = (now.saturating_sub(was_ms) as f64 / (frame - was_frame) as f64).clamp(1.0, 2000.0);
+            (last.2, last.3) = if fast == 0.0 { (each, each) } else { (fast * 0.7 + each * 0.3, slow * 0.98 + each * 0.02) };
+        }
+        (last.0, last.1) = (frame, now);
+    }
+    (last.2, last.3)
+}
+
+/// What [`adapt_stage`] chose for a pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stage {
+    /// As set ([`stage_ms`], [`stage_mb`]).
+    AsSet = 0,
+    /// More: a backlog, and frames that hold their pace.
+    Generous = 1,
+    /// Less: frames getting longer (a burst would hitch).
+    Tight = 2,
+}
+
+/// The texture pass's time (µs) and bytes a frame with [`stage_adapt`], from
+/// those set (`span_us`, `bytes`), for a pass with `backlog` slots due on
+/// time, in frames of `fast` and `slow` mean milliseconds ([`pace`]);
+/// `written`: a piece over slots the title just wrote.
+///
+/// - **Tight** while the last frames run a quarter longer than those of the
+///   last seconds: half of each, but for the slots just written, which keep
+///   what is set (what the frame draws now; the rest waits).
+/// - **Generous** with 512 slots due or more while the frames hold their
+///   pace (the last no longer than those of the last seconds and a twentieth):
+///   one and a half times as much at 512, twice at 1,024, three times from
+///   2,048 on (12 ms and 288 MB at the defaults, under the 250 ms and 384 MB
+///   before 2026-12-10).
+/// - As set otherwise.
+fn adapt_stage(span_us: u64, bytes: u64, backlog: usize, fast: f64, slow: f64, written: bool) -> (u64, u64, Stage) {
+    let known = fast > 0.0 && slow > 0.0;
+    if known && fast > slow * 1.25 {
+        if written {
+            return (span_us, bytes, Stage::AsSet);
+        }
+        return (span_us / 2, bytes / 2, Stage::Tight);
+    }
+    if backlog >= 512 && (!known || fast <= slow * 1.05) {
+        // In quarters: 6 at 512, 8 at 1,024, 12 from 2,048 on.
+        let quarters = 4 + 4 * backlog.min(2048) as u64 / 1024;
+        return (span_us * quarters / 4, bytes * quarters / 4, Stage::Generous);
+    }
+    (span_us, bytes, Stage::AsSet)
+}
+
+/// [`adapt_stage`]'s last choice for a pass (a [`Stage`]), which scales the
+/// background's bytes with [`texture_tiers`] ([`background_bytes`]).
+static STAGE_NOW: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Since the last line: passes as set, generous, tight; the generous ones'
+/// microseconds of time a frame, summed.
+static STAGES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// A pass's first piece chose `stage` and `us` of time: counted, and said
+/// every ten seconds or so.
+fn stage_chosen(stage: Stage, us: u64) {
+    STAGE_NOW.store(stage as u8, Ordering::Relaxed);
+    STAGES[stage as usize].fetch_add(1, Ordering::Relaxed);
+    if stage == Stage::Generous {
+        STAGES[3].fetch_add(us, Ordering::Relaxed);
+    }
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let was = SAID.load(Ordering::Relaxed);
+    if now.saturating_sub(was) < 10_000 || SAID.compare_exchange(was, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    let [set, generous, tight, us] = STAGES.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
+    tracing::info!(
+        "texture pass budget (MUD_STAGE_ADAPT) over the last seconds: passes as set {set}, generous {generous} (a mean {:.1} ms of time), tight {tight}",
+        us as f64 / 1e3 / generous.max(1) as f64
+    );
+}
+
+/// The bytes a frame background work may stage with [`texture_tiers`]:
+/// [`background_mb`], and with [`stage_adapt`] twice as many while the pass
+/// is generous and half while it is tight.
+fn background_bytes() -> u64 {
+    let bytes = background_mb() << 20;
+    if !stage_adapt() {
+        return bytes;
+    }
+    match STAGE_NOW.load(Ordering::Relaxed) {
+        1 => bytes * 2,
+        2 => bytes / 2,
+        _ => bytes,
+    }
+}
+
+/// Since the start, for the recording's frame and hitch lines (always
+/// counted; `crate::overlay::record`):
+/// - 0: microseconds the submitting thread spent bringing textures up to
+///   date at submission (reading and detiling what lists upload,
+///   `crate::host` `refresh_textures`; wall time, helpers included);
+/// - 1-3: microseconds of `MakeResident` on new memory (`crate::host`
+///   `resident`) on the threads that record lists, on the submitting
+///   thread and its helpers, on other threads;
+/// - 4-6: how many such calls, by the same threads;
+/// - 7: bytes of texture uploads recorded into lists (the graphics queue);
+/// - 8: bytes uploaded on the copy queue ahead of the lists
+///   (`crate::texture::ahead`);
+/// - 9, 10: with [`texture_tiers`], bytes the pass staged for background
+///   work, and slots of it put off to a later frame for its cap.
+pub(crate) static UPLOAD_COSTS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+
+/// Whether the texture pass's bytes a frame come in two tiers
+/// (`MUD_TEXTURE_TIERS=1`; off by default; with `MUD_AB` naming it in
+/// diagnostics builds, on and off phase by phase): slots the title wrote, or
+/// a notice of their memory made due, in this frame or the one before, and
+/// those handed back to a list that needs them, take the whole budget
+/// ([`stage_mb`]); the rest (textures written longer ago and still waiting,
+/// their prefetch; uploads again after a look found them changed; looks
+/// again) take at most [`background_mb`] a frame of it, and the rest of
+/// those wait for later frames. A burst of a new area's textures is then
+/// spread over frames without holding back what the frame is drawing.
+pub(crate) fn texture_tiers() -> bool {
+    #[cfg(windows)]
+    {
+        static BIT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        if let Some(bit) = *BIT.get_or_init(|| crate::ab::bit("MUD_TEXTURE_TIERS")) {
+            return crate::ab::on(bit);
+        }
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_TEXTURE_TIERS"))
+}
+
+/// The bytes a frame background work may stage with [`texture_tiers`]
+/// (`MUD_TEXTURE_BACKGROUND_MB`, 48).
+fn background_mb() -> u64 {
+    static MB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MB.get_or_init(|| std::env::var("MUD_TEXTURE_BACKGROUND_MB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(48))
+}
+
+/// [`texture_tiers`]: the frame and the bytes background work staged in it.
+static BACKGROUND: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Whether slot `index` is background work for [`texture_tiers`] in a pass
+/// at `frame`: not one of a piece over the slots just written, nor handed
+/// back to a list, nor written (or noticed) in this frame or the one before.
+fn background_slot(host: &crate::descriptor::host::HostHeap, index: u32, frame: u64, of_written: bool, handed_back: bool) -> bool {
+    !of_written && !handed_back && host.texture_slot_written_in(index).is_none_or(|written| written.saturating_add(1) < frame)
+}
+
+/// Whether background work may stage more in `frame` ([`background_mb`]).
+fn background_room(frame: u64) -> bool {
+    BACKGROUND[0].load(Ordering::Relaxed) != frame || BACKGROUND[1].load(Ordering::Relaxed) < background_bytes()
+}
+
+/// Background work staged `bytes` in `frame`.
+fn background_spent(frame: u64, bytes: u64) {
+    if BACKGROUND[0].swap(frame, Ordering::Relaxed) == frame {
+        BACKGROUND[1].fetch_add(bytes, Ordering::Relaxed);
+    } else {
+        BACKGROUND[1].store(bytes, Ordering::Relaxed);
+    }
+    UPLOAD_COSTS[9].fetch_add(bytes, Ordering::Relaxed);
+}
+
+/// What kind of thread this is, for [`UPLOAD_COSTS`]: 0 one that records
+/// lists (ours that translate them, or the title's own), 1 the submitting
+/// thread or one working for it, 2 any other (the texture pass, uploads
+/// ahead, ...).
+fn thread_kind() -> usize {
+    if crate::list::thin::translating() {
+        return 0;
+    }
+    match std::thread::current().name() {
+        // (The title's threads have no name of ours.)
+        None => 0,
+        Some(name) if name.starts_with("mudskipper-list") => 0,
+        Some(name)
+            if ["mudskipper-submit", "mudskipper-send", "mudskipper-late-wait", "mudskipper-relay", "mudskipper-prep", "mudskipper-wide"]
+                .iter()
+                .any(|stem| name.starts_with(stem)) =>
+        {
+            1
+        }
+        Some(_) => 2,
+    }
+}
+
+/// `MakeResident` on new memory took `us` microseconds on this thread
+/// ([`UPLOAD_COSTS`]).
+pub(crate) fn note_resident(us: u64) {
+    let kind = thread_kind();
+    UPLOAD_COSTS[1 + kind].fetch_add(us, Ordering::Relaxed);
+    UPLOAD_COSTS[4 + kind].fetch_add(1, Ordering::Relaxed);
+    // (Of the list threads, the title's own: its time in our calls. A
+    // frame of 651 ms with its present 580 ms late had 446.6 ms of
+    // MakeResident on list threads and 2.3 ms of counted calls, 2026-12-10.)
+    if kind == 0 && !crate::list::thin::translating() && std::thread::current().name().is_none() {
+        crate::titlecalls::add(crate::titlecalls::Call::Resident, std::time::Duration::from_micros(us));
+    }
+}
+
+/// Texture uploads of `bytes` were recorded into a list (`graphics`) or sent
+/// on the copy queue ahead ([`UPLOAD_COSTS`]).
+pub(crate) fn note_upload_bytes(graphics: bool, bytes: u64) {
+    if bytes != 0 {
+        UPLOAD_COSTS[if graphics { 7 } else { 8 }].fetch_add(bytes, Ordering::Relaxed);
+    }
+}
+
+/// Times the textures brought up to date at submission until dropped
+/// ([`UPLOAD_COSTS`] 0).
+pub(crate) struct RefreshTimed(std::time::Instant);
+
+impl RefreshTimed {
+    pub(crate) fn start() -> RefreshTimed {
+        RefreshTimed(std::time::Instant::now())
+    }
+}
+
+impl Drop for RefreshTimed {
+    fn drop(&mut self) {
+        UPLOAD_COSTS[0].fetch_add(self.0.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
+}
+
 /// Per-frame texture staging byte budget scaled from the adapter's local VRAM
 /// budget (`None` keeps the 192 MiB baseline). A 12 GB card's budget (about
 /// 10.5-11 GiB) takes 256 MiB since 2026-12-06 (plan-hardware-unlocks step
-/// 3.3, by estimate: the backlog drains sooner); 8 GB cards keep 192.
+/// 3.3, by estimate: the backlog drains sooner); 8 GB cards keep 192. Since
+/// 2026-12-10 only with `MUD_TEXTURE_STAGE_MB=auto` ([`stage_mb`]).
 fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
@@ -8209,7 +10648,100 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::staging_budget_per_frame;
+    use super::{staging_budget_per_frame, zero_sample};
+
+    /// The written piece's order (`MUD_WRITTEN_SMALL_FIRST`): slots of no
+    /// placed texture first, then by bytes, a texture's slots together, the
+    /// order kept among equals.
+    #[test]
+    fn written_slots_go_smallest_texture_first() {
+        let sizes = |index: u32| match index {
+            1 => Some((4 << 20, 0x9000)),
+            2 => Some((4096, 0x2000)),
+            3 => None,
+            4 => Some((4 << 20, 0x8000)),
+            5 => Some((4096, 0x2000)),
+            _ => Some((65536, 0x5000)),
+        };
+        let mut due: Vec<(u32, u64)> = [1, 2, 3, 4, 5, 6].iter().map(|&i| (i, 0)).collect();
+        super::smallest_first(&mut due, sizes);
+        assert_eq!(due.iter().map(|&(i, _)| i).collect::<Vec<_>>(), [3, 2, 5, 6, 4, 1]);
+    }
+
+    /// `MUD_LEVELS_FIRST`: the first level after the view's whose copy reads
+    /// fewer bytes than the view, all of them mapped (the smaller levels lie
+    /// nearest the start); none when no copy would begin later, none of them
+    /// is all there, or the bytes are not known.
+    #[test]
+    fn a_texture_shows_from_its_first_level_all_there() {
+        // Each level a quarter of the one before: level n reads 4^(8-n) KiB.
+        let look = |mapped: u64| {
+            move |level: u32| {
+                let need = 4u64.pow(8 - level.min(8)) << 10;
+                Some((level, need, need <= mapped))
+            }
+        };
+        let len = 4u64.pow(8) << 10;
+        assert_eq!(super::floor_level(0, len, look(70 << 10)), Some(5));
+        assert_eq!(super::floor_level(0, len, look(4 << 10)), Some(7));
+        assert_eq!(super::floor_level(2, 4u64.pow(6) << 10, look(300 << 10)), Some(4));
+        assert_eq!(super::floor_level(0, len, look(0)), None);
+        // A copy that would begin no later than the view's level.
+        assert_eq!(super::floor_level(3, len, |_| Some((3, 1, true))), None);
+        // As many bytes as the view: nothing smaller to show.
+        assert_eq!(super::floor_level(0, 100, |_| Some((1, 100, true))), None);
+        assert_eq!(super::floor_level(0, len, |_| None), None);
+    }
+
+    /// `MUD_ZERO_UPLOADS`: memory reads as zeros where every piece looked at
+    /// is zero, the first and the last among them; one byte in a piece is
+    /// enough to say it is filled; nothing readable is not zeros.
+    #[test]
+    fn memory_of_zeros_is_told_from_a_filled_one() {
+        let mut memory = vec![0u8; 64 << 10];
+        let at = memory.as_ptr() as u64;
+        let len = memory.len() as u64;
+        assert!(zero_sample(at, len));
+        assert!(zero_sample(at, 100), "smaller than a piece");
+        // The last piece is looked at.
+        *memory.last_mut().unwrap() = 1;
+        assert!(!zero_sample(memory.as_ptr() as u64, len));
+        memory.fill(0);
+        memory[0] = 7;
+        assert!(!zero_sample(memory.as_ptr() as u64, len), "the first");
+        assert!(!zero_sample(at, 0), "nothing to read");
+    }
+
+    /// `MUD_STAGE_ADAPT`: the pass's time and bytes as set with little due,
+    /// more with a backlog while the frames hold their pace (by the
+    /// backlog, at most three times), half while a burst lengthens them but
+    /// for the slots just written.
+    #[test]
+    fn the_pass_budget_follows_the_backlog_and_the_pace() {
+        use super::{Stage, adapt_stage};
+        assert_eq!(adapt_stage(4000, 96, 100, 30.0, 30.0, false), (4000, 96, Stage::AsSet));
+        assert_eq!(adapt_stage(4000, 96, 512, 30.0, 30.0, false), (6000, 144, Stage::Generous));
+        assert_eq!(adapt_stage(4000, 96, 1024, 30.0, 29.0, false), (8000, 192, Stage::Generous));
+        assert_eq!(adapt_stage(4000, 96, 9000, 30.0, 30.0, false), (12000, 288, Stage::Generous));
+        // Before the pace is known, a backlog is enough.
+        assert_eq!(adapt_stage(4000, 96, 2048, 0.0, 0.0, false).2, Stage::Generous);
+        // Frames a tenth longer than those of the last seconds: as set.
+        assert_eq!(adapt_stage(4000, 96, 9000, 33.0, 30.0, false).2, Stage::AsSet);
+        assert_eq!(adapt_stage(4000, 96, 9000, 40.0, 30.0, false), (2000, 48, Stage::Tight));
+        assert_eq!(adapt_stage(4000, 96, 9000, 40.0, 30.0, true), (4000, 96, Stage::AsSet));
+    }
+
+    /// A piece yields to slots just written after a millisecond of it,
+    /// whatever it has done; with `MUD_WRITTEN_YIELD` once it has done one
+    /// slot, however soon.
+    #[test]
+    fn a_piece_yields_to_written_slots() {
+        use std::time::Duration;
+        assert!(!super::yields_now(false, 5, Duration::from_micros(900)));
+        assert!(super::yields_now(false, 1, Duration::from_millis(1)));
+        assert!(!super::yields_now(true, 1, Duration::from_millis(5)), "one slot at least");
+        assert!(super::yields_now(true, 2, Duration::ZERO));
+    }
 
     /// Off, a draw's depth target goes as before: the write state unless
     /// its view is read-only. On, a pipeline that writes neither depth nor

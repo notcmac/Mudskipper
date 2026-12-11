@@ -51,6 +51,9 @@ pub use replay::{MAX_ADDED, detour_found, detourable, replay_bytes, replay_dirty
 pub use detour::{DetourError, call_site, call_stub, detour, near_data, patch, replace};
 pub mod constant_ring;
 mod crash;
+/// The title's environment cubes: what stops them, said and changed for
+/// tests (`MUD_CUBE_GATE_PROBE`, `MUD_CUBE_GATE_KEEP`, `MUD_CUBE_GATE_PHASE`).
+pub mod cube_gate;
 #[cfg(windows)]
 pub mod descriptor_sites;
 pub mod frame_rate;
@@ -73,7 +76,7 @@ pub mod title_quality;
 pub mod working_set;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod profile;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "diagnostics"))]
 mod stacks;
 #[cfg(windows)]
 mod threads;
@@ -100,8 +103,8 @@ pub use minidump::{watch_for_hangs, write_dumps_to};
 pub use crash::save_on_crash;
 pub use prepare::{PrepareError, PreparedImage, prepare};
 pub use resolve::{ImportResolver, Provenance, Resolution};
-#[cfg(windows)]
-pub use stacks::{dump_stacks, dump_stacks_on_schedule, stacks_text};
+#[cfg(all(windows, feature = "diagnostics"))]
+pub use stacks::{dump_stacks, dump_stacks_on_schedule, stack_of};
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use profile::profile_on_schedule;
 #[cfg(windows)]

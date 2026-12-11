@@ -110,35 +110,13 @@ pub fn use_shader_cache(dir: std::path::PathBuf) {
     #[cfg(windows)]
     {
         mudskipper_gpu::pipeline::use_pipeline_cache(dir.with_file_name("pipelines"));
-        // (The new AMD engine reads the same folder: the key holds the
-        // translator's settings, so it is served only what fits it.)
-        mudskipper_amd::shader_cache::use_shader_cache(dir.clone());
         mudskipper_gpu::shader_cache::use_shader_cache(dir);
     }
     #[cfg(not(windows))]
     let _ = dir;
 }
 
-/// Device creation in the new AMD engine (`MUD_AMD_ENGINE=new`): it ends
-/// the run through the same crash path as the old engine's failures.
-extern "system" fn create_device_new(
-    adapter: *const c_void,
-    parameters: *const u32,
-    iid: *const mudskipper_amd::object::Iid,
-    out: *mut *const mudskipper_amd::object::Object,
-) -> mudskipper_amd::object::HRESULT {
-    mudskipper_amd::memory::use_allocator(super::xmem::XMemAlloc, super::xmem::XMemFree);
-    mudskipper_amd::memory::use_page_mapper(super::xmem::map_alias);
-    mudskipper_amd::memory::use_many_page_mapper(super::xmem::map_aliases_later);
-    #[cfg(windows)]
-    mudskipper_amd::host::on_failure(host_gpu_failed);
-    mudskipper_amd::create_device(adapter, parameters, iid, out)
-}
-
 pub(crate) fn module() -> HleModule {
-    if mudskipper_amd::chosen() {
-        return module_new();
-    }
     HleModule {
         name: "d3d12x",
         dlls: &["d3d12_xs.dll"],
@@ -173,33 +151,6 @@ pub(crate) fn module() -> HleModule {
     }
 }
 
-/// The same exports bound to the new AMD engine (`MUD_AMD_ENGINE=new`,
-/// docs/amd-engine/design.md).
-fn module_new() -> HleModule {
-    tracing::info!("graphics: the new AMD engine (MUD_AMD_ENGINE=new)");
-    HleModule {
-        name: "d3d12x",
-        dlls: &["d3d12_xs.dll"],
-        exports: vec![
-            HleExport {
-                name: "D3D12ConfigureVirtualMemoryX",
-                address: mudskipper_amd::device::configure_virtual_memory as *const () as usize,
-            },
-            HleExport { name: "D3D12XboxCreateDevice", address: create_device_new as *const () as usize },
-            HleExport { name: "D3D12SerializeRootSignature", address: mudskipper_amd::root::serialize as *const () as usize },
-            HleExport {
-                name: "D3D12SerializeVersionedRootSignature",
-                address: mudskipper_amd::root::serialize_versioned as *const () as usize,
-            },
-            HleExport {
-                name: "D3D12CreateRootSignatureDeserializer",
-                address: mudskipper_amd::root::create_deserializer as *const () as usize,
-            },
-            HleExport { name: "IID_ID3D12Device", address: (&raw const mudskipper_amd::device::IID) as usize },
-        ],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,21 +171,5 @@ mod tests {
         };
         // SAFETY: the address is our static id.
         assert_eq!(unsafe { *(address as *const [u8; 16]) }, device::IID);
-    }
-
-    /// Both engines bind the same six exports, and the new one's device id is
-    /// the same id.
-    #[test]
-    fn the_new_engine_binds_the_same_exports() {
-        let names = |m: HleModule| m.exports.iter().map(|e| e.name).collect::<Vec<_>>();
-        let old = HleModule { ..module_old_for_test() };
-        assert_eq!(names(module_new()), names(old));
-        assert_eq!(mudskipper_amd::device::IID, device::IID);
-    }
-
-    fn module_old_for_test() -> HleModule {
-        // `module()` itself follows MUD_AMD_ENGINE, which a test must not set.
-        assert!(!mudskipper_amd::chosen(), "MUD_AMD_ENGINE=new set for the tests");
-        module()
     }
 }

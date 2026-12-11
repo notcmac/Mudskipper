@@ -258,6 +258,9 @@ pub(crate) struct Totals {
     pub(crate) pool: [u64; 3],
     /// Prebuilt structures: ranges alive, their bytes, slabs, their bytes.
     pub(crate) slabs: [u64; 4],
+    /// The shared slabs (not one structure's own) by how full they are: under
+    /// a quarter, a half, three quarters, and the rest.
+    pub(crate) slab_fill: [u64; 4],
 }
 
 pub(crate) fn totals() -> Totals {
@@ -274,9 +277,10 @@ pub(crate) fn totals() -> Totals {
         unmaps: get(&UNMAPS, i),
     });
     let pool = lock(&POSITIONS).as_ref().map_or([0; 3], |p| [p.ranges.size, p.ranges.used, p.ranges.most]);
-    let slabs = {
+    let (slabs, slab_fill) = {
         let s = lock(&SLABS);
-        [s.leases, s.leased, s.by_id.len() as u64, s.by_id.values().map(|b| b.len).sum()]
+        let fill = fill_quarters(s.by_id.values().filter(|b| b.len == SLAB).map(|b| b.used));
+        ([s.leases, s.leased, s.by_id.len() as u64, s.by_id.values().map(|b| b.len).sum()], fill)
     };
     Totals {
         tiled_tier: TIER.load(Ordering::Relaxed).max(0),
@@ -285,6 +289,7 @@ pub(crate) fn totals() -> Totals {
         classes,
         pool,
         slabs,
+        slab_fill,
     }
 }
 
@@ -380,7 +385,8 @@ impl Drop for Whole {
     }
 }
 
-fn buffer_desc(width: u64) -> D3D12_RESOURCE_DESC {
+/// A buffer of `width` bytes (at least 1) with unordered access.
+pub(crate) fn buffer_desc(width: u64) -> D3D12_RESOURCE_DESC {
     D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Width: width.max(1),
@@ -660,6 +666,7 @@ struct Op {
 /// finished (an ended buffer with it). Nothing to do: one atomic load.
 pub(crate) fn send(queue: &ID3D12CommandQueue) {
     if PENDING.load(Ordering::Acquire) {
+        let _timed = super::spent::time(super::spent::Part::Mappings);
         send_at(queue, crate::host::now_us());
     }
 }
@@ -921,6 +928,11 @@ unsafe impl Send for Lease {}
 unsafe impl Sync for Lease {}
 
 impl Lease {
+    /// The slab it is a range of.
+    pub(crate) fn slab(&self) -> u64 {
+        self.slab
+    }
+
     pub(crate) fn resource(&self) -> &ID3D12Resource {
         &self.resource
     }
@@ -940,6 +952,26 @@ impl Lease {
     }
 }
 
+/// How many shared slabs, of the bytes each has in use, are under a quarter
+/// full, a half, three quarters, and the rest. Pure.
+fn fill_quarters(used: impl Iterator<Item = u64>) -> [u64; 4] {
+    let mut fill = [0u64; 4];
+    for u in used {
+        fill[((4 * u / SLAB) as usize).min(3)] += 1;
+    }
+    fill
+}
+
+/// `MUD_RT_SLAB_FULLEST=1` (off by default, 2026-12-10): a structure's range
+/// is taken in the fullest shared slab with room, not the oldest, so the
+/// emptier ones may empty as their structures end and go. Run T1's slabs
+/// held 429 MB of structures in 697 MB (the recorder's slabs by fill tell
+/// how they stand). Off: the oldest with room first, as before.
+pub(crate) fn slab_fullest() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_RT_SLAB_FULLEST"))
+}
+
 /// A range for a prebuilt structure of `size` bytes: in the first slab with
 /// room, else in a new one. `None` with host ray tracing off or where no
 /// buffer could be made.
@@ -952,12 +984,59 @@ pub(crate) fn prebuilt(size: u64) -> Option<Lease> {
 
 /// [`prebuilt`] without asking [`on`] (the builds' tests).
 pub(crate) fn lease(size: u64) -> Option<Lease> {
+    lease_with(size, &[], true)
+}
+
+/// The shared slabs with fewer than `below` bytes in use, the emptiest
+/// first, at most `most` of them: (id, bytes in use).
+pub(crate) fn sparse_slabs(below: u64, most: usize) -> Vec<(u64, u64)> {
+    let s = lock(&SLABS);
+    let mut found: Vec<(u64, u64)> =
+        s.by_id.iter().filter(|(_, b)| b.len == SLAB && b.used < below).map(|(&id, b)| (id, b.used)).collect();
+    found.sort_unstable_by_key(|&(id, used)| (used, id));
+    found.truncate(most);
+    found
+}
+
+/// `MUD_RT_SLAB_MOVE` (on unless `0`, since 2026-12-11; off before): the
+/// structures that have not changed for a while are moved out of the
+/// emptiest shared slabs into fuller ones, and a slab left empty goes
+/// (`super::builds`, `moves`); new ranges are taken in the fullest slab with
+/// room, as with [`slab_fullest`]. Run T1's slabs held 429 MB of structures
+/// in 697 MB. With host compaction (`super::builds::host_compact_on`), runs
+/// VR0/VR3 of 2026-12-11: the slabs 538.5 MB holding 408 MB before, 227.6 MB
+/// holding 213 MB after; the builds' structure memory 814.6 MB, 523.9 MB.
+/// `0`: structures stay where they were made, as before.
+pub(crate) fn moves_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::var_os("MUD_RT_SLAB_MOVE").is_some_and(|v| v == "0"))
+}
+
+/// [`lease`] out of the slabs `avoid` (a structure moved out of them,
+/// [`moves_on`]): in the fullest other shared slab with room, or in a new
+/// slab where none has room if `new_slab` (`None` otherwise).
+pub(crate) fn lease_with(size: u64, avoid: &[u64], new_slab: bool) -> Option<Lease> {
     let host = crate::host::host()?;
     let (len, whole) = slab_len(size);
+    if !new_slab && len > SLAB_OWN {
+        return None;
+    }
     let mut s = lock(&SLABS);
-    let found = if len > SLAB_OWN { None } else { s.by_id.iter_mut().find_map(|(&id, b)| b.free.take(len).map(|at| (id, at))) };
+    let found = if len > SLAB_OWN {
+        None
+    } else if slab_fullest() || moves_on() || !avoid.is_empty() {
+        // The fullest slab with room first: the emptier ones are left to
+        // empty as their structures end, and go.
+        let mut order: Vec<(u64, u64)> =
+            s.by_id.iter().filter(|(id, b)| b.len == SLAB && !avoid.contains(id)).map(|(&id, b)| (b.used, id)).collect();
+        order.sort_unstable_by(|a, b| b.cmp(a));
+        order.into_iter().find_map(|(_, id)| s.by_id.get_mut(&id).and_then(|b| b.free.take(len)).map(|at| (id, at)))
+    } else {
+        s.by_id.iter_mut().find_map(|(&id, b)| b.free.take(len).map(|at| (id, at)))
+    };
     let (id, at) = match found {
         Some(f) => f,
+        None if !new_slab => return None,
         None => {
             let w = Whole::new(&host.device, whole, STRUCTURES, Class::Prebuilt)?;
             crate::host::name(&w.resource, || "host ray tracing: prebuilt structures".into());
@@ -1154,6 +1233,12 @@ pub(crate) fn positions_take(len: u64) -> Option<Range> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slabs_are_counted_by_how_full_they_are() {
+        let used = [0, SLAB / 4 - 256, SLAB / 4, SLAB / 2 + 1, SLAB - 256, SLAB];
+        assert_eq!(fill_quarters(used.into_iter()), [2, 1, 1, 2]);
+    }
 
     #[test]
     fn the_positions_pool_is_256_on_16gb_cards_and_none_on_small_ones() {

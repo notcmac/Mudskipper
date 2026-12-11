@@ -216,6 +216,7 @@ extern "system" fn flipping() -> u64 {
     // The tick's frame is built: its Reflex number goes to the render
     // thread (MUD_REFLEX, U8, 2026-12-07; one load when off).
     mudskipper_hle::reflex::frame_built();
+    mudskipper_hle::latency::frame_built();
     if !heapfeed::on() {
         return original();
     }

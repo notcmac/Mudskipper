@@ -64,7 +64,8 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "prompts",
         store: Store::Menu,
-        values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("keys", "look.prompts.keys")],
+        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5444 (abf69ac8, HolyRoses): Nintendo prompt labels and paired Joy-Con detection (2026-12-11, round 5 upstream sync).
+        values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("nintendo", "Nintendo"), ("keys", "look.prompts.keys")],
         first: Some("LARP_PROMPTS"),
     },
     Start {
@@ -208,14 +209,16 @@ pub(super) const STARTS: &[Start] = &[
     // Mudskipper's FSR version, Cheats tab and variable names as start rows
     // (2026-12-07, plan UI-7): the twins of MUD_FSR_VERSION and MUD_CHEATS,
     // and of its menu's Advanced details. Auto sets nothing (the runtime's
-    // own version, as before); the Cheats tab stays shown unless 0, as before.
+    // own version, as before); the Cheats tab's row is gone (2026-12-11, below).
     Start {
         key: "fsr_version",
         store: Store::Menu,
         values: &[("", "menu.choice.auto"), ("3.1", "FSR 3.1"), ("4", "FSR 4")],
         first: Some("LARP_FSR_VERSION"),
     },
-    Start { key: "cheats", store: Store::Menu, values: ON_OFF, first: Some("LARP_CHEATS") },
+    // (The Cheats tab's start row, `cheats`, is gone with the tab:
+    // F1 has no Cheats section, 2026-12-11, the user: "also remvoe cheat
+    // section on f1". The cheats are the F11 mod menu's.)
     Start { key: "show_vars", store: Store::Menu, values: OFF_ON, first: Some("LARP_MENU_VARS") },
     Start {
         key: "stream_budget",
@@ -240,10 +243,13 @@ pub(super) const STARTS: &[Start] = &[
     },
 ];
 
-/// The Cheats tab is shown (`LARP_CHEATS`, shown unless 0; 2026-12-07, plan
+/// Whether F1 shows the Cheats tab (a start row until 2026-12-11; 2026-12-07, plan
 /// UI-7, the twin of Mudskipper's `MUD_CHEATS`).
 pub(super) fn cheats_tab() -> bool {
-    !matches!(std::env::var("LARP_CHEATS").as_deref().map(str::trim), Ok("0"))
+    // Never since 2026-12-11 (the user: "also remvoe cheat section on f1"):
+    // F1 has no Cheats section on any engine; the F11 mod menu keeps the
+    // cheats, and never read this.
+    false
 }
 
 /// The start rows name their variables (`LARP_MENU_VARS=1`; 2026-12-07, plan
@@ -389,6 +395,7 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
             _ => None,
         },
         "prompts" => match lower.as_str() {
+            "switch" | "switch-pro" => find("nintendo"),
             "ps" | "ps5" | "dualsense" => find("playstation"),
             "mnk" | "kbm" | "keyboard" => find("keys"),
             _ => None,
@@ -869,6 +876,14 @@ mod tests {
         assert_eq!(val("fg_backend", "ngx"), Some("ngx"));
         assert_eq!(val("fg_backend", "larp"), Some("ngx"));
         assert_eq!(val("fg_backend", "unknown"), None);
+
+        for raw in ["nintendo", "switch", "switch-pro", " SWITCH-PRO "] {
+            assert_eq!(val("prompts", raw), Some("nintendo"), "{raw}");
+        }
+        assert_eq!(val("prompts", "auto"), Some("auto"));
+        assert_eq!(val("prompts", "xbox"), Some("xbox"));
+        assert_eq!(val("prompts", "ps5"), Some("playstation"));
+        assert_eq!(val("prompts", "keyboard"), Some("keys"));
 
         assert_eq!(val("advisor", "1"), Some("0"));
         assert_eq!(val("advisor", "true"), Some("0"));

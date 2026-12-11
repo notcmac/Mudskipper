@@ -260,6 +260,229 @@ impl Set {
     }
 }
 
+/// A build of the replacements other than the one for larp's view heap of
+/// 1,000,000 views, which `build.rs` writes for each program with structure
+/// views in a folder of its own beside the set (2026-12-09, the hang hunt).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variant {
+    /// For Mudskipper's view heap with raw twins (4,194,304 views): the null
+    /// slot the replacements clamp a list's slot to is the last twin, so the
+    /// raw twins the table lists name are read. Built for larp's layout they
+    /// clamp every twin (from 2^21) to slot 999,999, a null view, and every
+    /// buffer they read through a table reads zeros (`MUD_RT_REPLACE_WIDE`).
+    /// Each buffer is read at the slot of its kind (`MUD_RT_SLOT_KINDS`,
+    /// `build.rs`'s `slot_kinds`): a typed one (`Buffer<..>`, `RWBuffer<..>`)
+    /// at the title's typed view where a list names its raw twin, a raw one
+    /// at the raw twin where the title's data names the slot.
+    Wide,
+    /// Larp's layout, each of the translator's loop caps at 256 passes
+    /// instead of 4,096 (`MUD_RT_LOOP_CAP`).
+    Cap,
+    /// Both.
+    WideCap,
+    /// [`Variant::Wide`] with each ray's TMin at least 1e-3 (`MUD_RT_TMIN=3`).
+    WideTmin3,
+    /// [`Variant::Wide`] with each ray's TMin at least 1e-2 (`MUD_RT_TMIN=2`).
+    WideTmin2,
+    /// [`Variant::Wide`] with the translations' undefined values marked
+    /// (`MUD_RT_UNDEF_MARK=1`, diagnostics; `build.rs`'s `undef_marked`).
+    WideUndef,
+    /// [`Variant::Wide`] with f22a's ray-miss distance chain given its
+    /// carried value where the translation gives the undefined one
+    /// (`MUD_RT_UNDEF_KEEP=f22a`; `build.rs`'s `undef_kept`).
+    WideKeep,
+    /// [`Variant::Wide`] reading every slot as the lists or the title's data
+    /// name it, as before 2026-12-10 (`MUD_RT_SLOT_KINDS=0`; with
+    /// `MUD_RT_LOOP_CAP` too, the capped wide build, by kind).
+    WideListed,
+}
+
+impl Variant {
+    /// The one the switches ask for: `wide` (`MUD_RT_REPLACE_WIDE`), `cap`
+    /// (`MUD_RT_LOOP_CAP`), buffers read at the slots of their kinds
+    /// (`kinds`, `MUD_RT_SLOT_KINDS`); none for neither of the first two.
+    pub fn of(wide: bool, cap: bool, kinds: bool) -> Option<Variant> {
+        match (wide, cap) {
+            (false, false) => None,
+            (true, false) if kinds => Some(Variant::Wide),
+            (true, false) => Some(Variant::WideListed),
+            (false, true) => Some(Variant::Cap),
+            (true, true) => Some(Variant::WideCap),
+        }
+    }
+
+    /// Its folder beside the set (`build.rs`'s `VARIANTS`).
+    pub fn folder(self) -> &'static str {
+        match self {
+            Variant::Wide => "wide",
+            Variant::Cap => "cap",
+            Variant::WideCap => "wide-cap",
+            Variant::WideListed => "wide-listed",
+            Variant::WideTmin3 => "wide-tmin3",
+            Variant::WideTmin2 => "wide-tmin2",
+            Variant::WideUndef => "wide-undef",
+            Variant::WideKeep => "wide-keep",
+        }
+    }
+
+    /// Whether it is for Mudskipper's heap with raw twins.
+    pub fn wide(self) -> bool {
+        matches!(
+            self,
+            Variant::Wide | Variant::WideCap | Variant::WideListed | Variant::WideTmin3 | Variant::WideTmin2 | Variant::WideUndef | Variant::WideKeep
+        )
+    }
+}
+
+impl Set {
+    /// The set with each replacement's code taken from the build `variant`
+    /// (the file of the same name in its folder beside the set), its views
+    /// and interface kept; one without that build, or whose build binds
+    /// other registers, is left out (refused, with why), and how many were.
+    ///
+    /// The key stays the set's: the translations do not hold the
+    /// replacements' code (it is put in place after the shader cache,
+    /// `crate::pipeline`), and a pipeline's cached blob is kept under a name
+    /// made from its code (`crate::pipeline::library::name`), so another
+    /// build costs no translation and serves no blob of the other's.
+    pub fn with_variant(mut self, variant: Variant) -> (Self, usize) {
+        let dir = self.folder.join(variant.folder());
+        let mut left = 0;
+        let keys: Vec<(String, &'static str)> = self.files.keys().cloned().collect();
+        for key in keys {
+            let Some(base) = self.files.get(&key) else { continue };
+            let file = base.path.file_name().map(PathBuf::from).unwrap_or_default();
+            let why = match load(&dir.join(&file)) {
+                Ok(built) if built.bindings == base.bindings => {
+                    let f = self.files.get_mut(&key).expect("looked up above");
+                    f.dxil = built.dxil;
+                    f.path = built.path;
+                    continue;
+                }
+                Ok(_) => format!("its {} build binds other registers than its own", variant.folder()),
+                Err(why) => format!("no usable {} build ({why})", variant.folder()),
+            };
+            self.files.remove(&key);
+            self.refused.push((file.display().to_string(), format!("{why}; not used")));
+            left += 1;
+        }
+        (self, left)
+    }
+}
+
+/// `MUD_RT_TMIN=<3|2>` (a test, off by default, 2026-12-11): the
+/// replacements' wide build whose rays' TMin is raised to at least 1e-3 (3,
+/// or `0.001`) or 1e-2 (2, or `0.01`) world units, and to no more than each
+/// ray's TMax (`build.rs`'s `tmin_raised`, on our copies of larp's sources).
+/// The irradiance cache's gather (b58e) and the primary one (3592) walk with
+/// t min 0: in the dark launches of 2026-12-11 about 40% of b58e's used rays
+/// hit at t = 0, full occlusion where they start on a surface. Only with the
+/// wide build by kind (the default); `None` otherwise.
+fn tmin_asked() -> Option<Variant> {
+    static ASKED: std::sync::OnceLock<Option<Variant>> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let v = match std::env::var("MUD_RT_TMIN").ok()?.trim() {
+            "3" | "1e-3" | "0.001" => Variant::WideTmin3,
+            "2" | "1e-2" | "0.01" => Variant::WideTmin2,
+            other => {
+                tracing::warn!(asked = other, "MUD_RT_TMIN: 3 (1e-3) or 2 (1e-2); left off");
+                return None;
+            }
+        };
+        tracing::warn!(build = v.folder(), "host ray tracing: the rays' TMin is raised (MUD_RT_TMIN)");
+        Some(v)
+    })
+}
+
+/// `MUD_RT_UNDEF_MARK=1` (a diagnostic, diagnostics builds only, off by
+/// default, 2026-12-11): the replacements' wide build whose translations'
+/// undefined values (`static uint _587;` and kin, 0 here, where the console's
+/// register keeps what it held) are a NaN marker, 0x7FBADBAD (`build.rs`'s
+/// `undef_marked`), so that the dumps tell which outputs carry them: f22a's
+/// store at T5 +0x180, read by the screen probes' ray-miss pass alone, was 0
+/// for every ray in the dark launches. Pictures with it may show the NaNs;
+/// it is for the dumps. Only with the wide build by kind (the default).
+fn undef_asked() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let on = cfg!(feature = "diagnostics") && crate::switch::on("MUD_RT_UNDEF_MARK");
+        if on {
+            tracing::warn!("host ray tracing: the replacements' undefined values are marked 0x7FBADBAD (MUD_RT_UNDEF_MARK)");
+        }
+        on
+    })
+}
+
+/// `MUD_RT_UNDEF_KEEP=f22a` (a test, off by default, 2026-12-11): the
+/// replacements' wide build in which f22a's store at T5 +0x180 (the ray's
+/// distance out of its probe's sphere, which the screen probes' ray-miss
+/// pass alone reads) gets the value it carries on the seven branches where
+/// the translation gives its undefined value, 0 here, where the console's
+/// register still holds that value (`build.rs`'s `undef_kept`): every ray
+/// stored 0 there in the dark launches. The other programs are as in the
+/// wide build. Only with the wide build by kind (the default).
+fn keep_asked() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let on = std::env::var("MUD_RT_UNDEF_KEEP").is_ok_and(|v| matches!(v.trim(), "f22a" | "1"));
+        if on {
+            tracing::warn!("host ray tracing: f22a's ray-miss distance keeps its carried value on the undefined branches (MUD_RT_UNDEF_KEEP)");
+        }
+        on
+    })
+}
+
+/// `MUD_RT_REPLACE_WIDE` (on unless `0` since 2026-12-10): the replacements'
+/// `wide` build ([`Variant::Wide`]), where the view heaps have raw twins
+/// (`MUD_RAW_VIEWS` not `0`, and not `MUD_RT_HEAP_1M`); said and not used
+/// otherwise. Larp's own build reads every buffer of a table as zeros on
+/// those heaps (the twins past its null slot): run R18 had the right
+/// picture with the wide one, every run with larp's a dark one. `0`:
+/// larp's build, as before.
+fn wide_asked() -> bool {
+    !std::env::var_os("MUD_RT_REPLACE_WIDE").is_some_and(|v| v == "0")
+}
+
+/// `MUD_RT_SLOT_KINDS` (on unless `0`, 2026-12-10): the wide build that
+/// reads each buffer at the slot of its kind ([`Variant::Wide`]): typed
+/// loads at the title's typed views, not the raw twins the lists name,
+/// whose raw bytes they read as values (the rainbow noise on windows and
+/// paint of runs R24 to R26); raw loads at a slot the title's data names at
+/// its raw twin, which bounds them, not at the title's structured or typed
+/// view, which on AMD does not (run R27's page fault). `0`: the one that
+/// reads every slot as named ([`Variant::WideListed`]). With it on, a list
+/// naming a slot or its twin reads the same, and `MUD_RT_LIST_TYPED`
+/// changes nothing.
+fn slot_kinds_asked() -> bool {
+    !std::env::var_os("MUD_RT_SLOT_KINDS").is_some_and(|v| v == "0")
+}
+
+/// `MUD_RT_LOOP_CAP=1`: the replacements' capped build ([`Variant::Cap`]).
+fn cap_asked() -> bool {
+    crate::switch::on("MUD_RT_LOOP_CAP")
+}
+
+/// Whether the view heaps will have raw twins (`descriptor::host`'s
+/// `probe_view_limit`, which runs after the set is read): not with
+/// `MUD_RAW_VIEWS=0` nor with `MUD_RT_HEAP_1M`.
+fn twins_expected() -> bool {
+    !std::env::var_os("MUD_RAW_VIEWS").is_some_and(|v| v == "0") && !crate::switch::on("MUD_RT_HEAP_1M")
+}
+
+/// The build in use ([`Variant`]); `None` for larp's own.
+static VARIANT: OnceLock<Option<Variant>> = OnceLock::new();
+
+/// The build of the replacements in use, when a set is.
+pub fn variant() -> Option<Variant> {
+    VARIANT.get().copied().flatten().filter(|_| loaded())
+}
+
+/// Whether the replacements in use are built for Mudskipper's heap with raw
+/// twins ([`Variant::wide`]).
+pub fn wide() -> bool {
+    variant().is_some_and(Variant::wide)
+}
+
 /// `MUD_RT_REPLACE_SKIP=<hash>[,<hash>...]` (a test switch, 2026-12-07): the
 /// game programs, by the 16 hex digits of [`name_of`], that keep their
 /// translation with host ray tracing: their replacements are not used. Unset:
@@ -343,6 +566,39 @@ pub(crate) fn open(amd: bool) {
                 "host ray tracing: replacements not used, their programs keep the translation (MUD_RT_REPLACE_SKIP)"
             );
         }
+        // Another build of them (`MUD_RT_REPLACE_WIDE`, `MUD_RT_LOOP_CAP`).
+        let wide = wide_asked() && twins_expected();
+        if wide_asked() && !wide {
+            tracing::warn!(
+                "host ray tracing: MUD_RT_REPLACE_WIDE is for view heaps with raw twins; with MUD_RAW_VIEWS=0 or \
+                 MUD_RT_HEAP_1M they have none, so larp's build is used"
+            );
+        }
+        // (`MUD_RT_TMIN`: the wide build with its rays' TMin raised.)
+        // (`MUD_RT_UNDEF_MARK`: the wide build with its undefined values
+        // marked, before `MUD_RT_TMIN`.)
+        let variant = match (Variant::of(wide, cap_asked(), slot_kinds_asked()), tmin_asked()) {
+            (Some(Variant::Wide), _) if undef_asked() => Some(Variant::WideUndef),
+            (Some(Variant::Wide), _) if keep_asked() => Some(Variant::WideKeep),
+            (Some(Variant::Wide), Some(t)) => Some(t),
+            (v, _) => v,
+        };
+        let _ = VARIANT.set(variant);
+        let set = match variant {
+            Some(v) => {
+                let (set, left) = set.with_variant(v);
+                tracing::warn!(
+                    build = v.folder(),
+                    left_out = left,
+                    "host ray tracing: the replacements' {} build is used (MUD_RT_REPLACE_WIDE: for the view heap \
+                     with raw twins, each buffer read at the slot of its kind unless MUD_RT_SLOT_KINDS=0; MUD_RT_LOOP_CAP: \
+                     loops capped at 256 passes); those without it are not used",
+                    v.folder()
+                );
+                set
+            }
+            None => set,
+        };
         let c = set.census();
         for (name, why) in &set.refused {
             tracing::warn!(file = %name, "host ray tracing: replacement shader refused: {why}");
@@ -922,6 +1178,45 @@ mod tests {
         ] {
             assert!(parse_interface(bad).is_err(), "{bad:?} was taken");
         }
+    }
+
+    /// Another build (`MUD_RT_REPLACE_WIDE`, `MUD_RT_LOOP_CAP`): each
+    /// replacement's code is its file in the build's folder, its views kept
+    /// and the set's key unchanged; one without that build is left out.
+    #[test]
+    fn a_variant_build_takes_the_place_of_larps() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = ("00000000000000aa", "00000000000000bb");
+        for name in [a, b] {
+            std::fs::write(dir.path().join(format!("{name}.compute.dxil")), compiled()).unwrap();
+            std::fs::write(dir.path().join(format!("{name}.compute.views")), "0 1 8\n").unwrap();
+        }
+        let mut wide = compiled();
+        wide[4..20].fill(9);
+        std::fs::create_dir_all(dir.path().join("wide")).unwrap();
+        std::fs::write(dir.path().join("wide").join(format!("{a}.compute.dxil")), &wide).unwrap();
+
+        let set = read(dir.path());
+        let key = set.key;
+        assert_eq!(set.census().shaders, 2, "the builds' folders are not read as the set: {:?}", set.refused());
+        let (set, left) = set.with_variant(Variant::Wide);
+        assert_eq!(left, 1, "the program without a wide build is left out");
+        let r = set.get(a, "compute").expect("the program with one");
+        assert_eq!(r.dxil, wide, "its code is the wide build's");
+        assert_eq!(r.views, [View { k: 0, slot: 1, dword: 8, positions: false }], "its views are kept");
+        assert!(set.get(b, "compute").is_none());
+        assert!(set.refused().iter().any(|(n, why)| n.starts_with(b) && why.contains("wide")), "{:?}", set.refused());
+        assert_eq!(set.key, key, "the key stays: the translations do not hold the replacements' code");
+
+        assert_eq!(Variant::of(false, false, true), None);
+        assert_eq!(Variant::of(true, true, true).map(Variant::folder), Some("wide-cap"));
+        assert_eq!(Variant::of(true, false, true).map(Variant::folder), Some("wide"));
+        assert_eq!(Variant::of(true, false, false).map(Variant::folder), Some("wide-listed"));
+        assert!(Variant::WideCap.wide() && Variant::WideListed.wide() && !Variant::Cap.wide());
+        assert!(Variant::WideTmin3.wide() && Variant::WideTmin2.wide());
+        assert_eq!((Variant::WideTmin3.folder(), Variant::WideTmin2.folder()), ("wide-tmin3", "wide-tmin2"));
+        assert!(Variant::WideUndef.wide() && Variant::WideKeep.wide());
+        assert_eq!((Variant::WideUndef.folder(), Variant::WideKeep.folder()), ("wide-undef", "wide-keep"));
     }
 
     #[test]

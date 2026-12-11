@@ -53,6 +53,9 @@ use crate::emit::shader::{ROOT_CBV_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES
 
 mod more;
 mod ranges;
+/// `MUD_LEGACY_SCRUB`: legacy products of factors never no number, by a
+/// maximum and a minimum with 0.
+mod scrub;
 pub(crate) use ranges::Span;
 
 /// Dead-code elimination.
@@ -189,6 +192,31 @@ fn resolve(repl: &[Option<V>], mut v: V) -> V {
     v
 }
 
+/// The outcome of float compare `p` (`pred`, 0-15) of `a` with `b`, as
+/// LLVM defines it (ordered: false where either is a NaN; unordered: true).
+fn float_compare(p: u8, a: f32, b: f32) -> Option<bool> {
+    let uno = a.is_nan() || b.is_nan();
+    Some(match p {
+        pred::FALSE => false,
+        pred::OEQ => !uno && a == b,
+        pred::OGT => !uno && a > b,
+        pred::OGE => !uno && a >= b,
+        pred::OLT => !uno && a < b,
+        pred::OLE => !uno && a <= b,
+        pred::ONE => !uno && a != b,
+        pred::ORD => !uno,
+        pred::UNO => uno,
+        pred::UEQ => uno || a == b,
+        pred::UGT => uno || a > b,
+        pred::UGE => uno || a >= b,
+        pred::ULT => uno || a < b,
+        pred::ULE => uno || a <= b,
+        pred::UNE => uno || a != b,
+        pred::TRUE => true,
+        _ => return None,
+    })
+}
+
 /// Replaces every value `op` reads by `f` of it.
 fn map_operands(op: &mut Op, mut f: impl FnMut(V) -> V) {
     match op {
@@ -267,6 +295,14 @@ impl Module {
                     break;
                 }
             }
+        }
+        // `MUD_LEGACY_USES`: on the uses the merges left.
+        if passes & FOLD != 0 && self.legacy_uses && !self.legacy.is_empty() {
+            self.drop_tests_by_use();
+        }
+        // `MUD_LEGACY_SCRUB`: on the tests the drops left.
+        if passes & FOLD != 0 && self.legacy_scrub && !self.legacy.is_empty() {
+            self.scrub_legacy();
         }
         if passes & DEAD != 0 {
             self.drop_dead();
@@ -682,6 +718,154 @@ impl Module {
         None
     }
 
+    /// `MUD_LEGACY_USES` ([`Module::legacy_uses`]): each legacy product's
+    /// select (`select(a == 0 [|| b == 0], 0, a * b)`) whose every use gives
+    /// the same for a NaN as for 0 ([`Module::nan_as_zero`]) is replaced by
+    /// its product. The two differ only where the product is a NaN (a factor
+    /// 0, the other an infinity or a NaN) and the select 0, or in the sign
+    /// of a zero (which the legacy forms already let go): the program
+    /// computes the same for every input. Run once the merges are done, on
+    /// the uses then (a merge can give a value new uses). Returns whether a
+    /// select went.
+    fn drop_tests_by_use(&mut self) -> bool {
+        let reached = self.reached();
+        // Who reads each instruction (`u32::MAX`: a branch's condition).
+        let mut users: Vec<Vec<u32>> = vec![Vec::new(); self.insts.len()];
+        let mut placed = vec![false; self.insts.len()];
+        for (b, blk) in self.blocks.iter().enumerate() {
+            if !reached[b] {
+                continue;
+            }
+            for &i in blk.phis.iter().chain(&blk.body) {
+                placed[i as usize] = true;
+                for_each_operand(&self.insts[i as usize].op, |v| {
+                    if let V::Inst(j) = v {
+                        users[j as usize].push(i);
+                    }
+                });
+            }
+            if let Some(Term::CondBr(V::Inst(j), ..)) = blk.term {
+                users[j as usize].push(u32::MAX);
+            }
+        }
+        let mut selects: Vec<u32> = self.legacy.iter().copied().filter(|&i| placed[i as usize]).collect();
+        selects.sort_unstable();
+        let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
+        let mut changed = false;
+        for i in selects {
+            let Op::Select(cond, zero, m) = self.insts[i as usize].op else { continue };
+            if self.float_k(zero) != Some(0.0) {
+                continue;
+            }
+            let V::Inst(mi) = m else { continue };
+            let Op::Bin(Bin::Mul, a, b) = self.insts[mi as usize].op else { continue };
+            // (Only the forms of `legacy_product`: a zero test of a factor,
+            // or two joined by an `or`.)
+            let test = |c: V| match c {
+                V::Inst(ci) => matches!(self.insts[ci as usize].op,
+                    Op::Cmp(p, y, k) if p == pred::OEQ && (y == a || y == b) && self.float_k(k) == Some(0.0)),
+                _ => false,
+            };
+            let tested = test(cond)
+                || matches!(cond, V::Inst(ci) if matches!(self.insts[ci as usize].op,
+                    Op::Bin(Bin::Or, x, y) if test(x) && test(y)));
+            if !tested {
+                continue;
+            }
+            let mut seen = vec![i];
+            let mut budget = 64u32;
+            if self.nan_as_zero(V::Inst(i), &users, &mut seen, &mut budget) {
+                repl[i as usize] = Some(m);
+                changed = true;
+            }
+        }
+        if !changed {
+            return false;
+        }
+        for blk in &mut self.blocks {
+            if let Some(Term::CondBr(c, t, f)) = blk.term {
+                blk.term = Some(Term::CondBr(resolve(&repl, c), t, f));
+            }
+        }
+        let (blocks, insts) = (&self.blocks, &mut self.insts);
+        for blk in blocks {
+            for &i in blk.phis.iter().chain(&blk.body) {
+                map_operands(&mut insts[i as usize].op, |v| resolve(&repl, v));
+            }
+        }
+        true
+    }
+
+    /// Whether every use of the float `v` gives the same where `v` is a NaN
+    /// as where it is 0 (of either sign): a saturation; a maximum with a
+    /// constant not below 0 and a minimum with one not above 0 (D3D's give
+    /// the operand that is a number); a float comparison with a constant
+    /// whose outcome is the same for both; and through a bitcast, a join, a
+    /// select's arm, an absolute value, a negation, a sum with a zero
+    /// constant and a product by a finite constant other than 0 (each a NaN
+    /// for a NaN and a zero for a zero), the same of their uses. Anything
+    /// else (a store, a branch, an integer use of the bits) is not.
+    /// `seen`: the values whose uses are being looked at already (a join
+    /// met again); `budget`: how many more uses may be followed.
+    fn nan_as_zero(&self, v: V, users: &[Vec<u32>], seen: &mut Vec<u32>, budget: &mut u32) -> bool {
+        let V::Inst(vi) = v else { return false };
+        for &u in &users[vi as usize] {
+            if u == u32::MAX {
+                return false;
+            }
+            if seen.contains(&u) {
+                continue;
+            }
+            let Some(left) = budget.checked_sub(1) else { return false };
+            *budget = left;
+            let float = matches!(self.types[self.insts[u as usize].ty.0 as usize], TypeDef::Float);
+            let through = |m: &Self, seen: &mut Vec<u32>, budget: &mut u32| {
+                seen.push(u);
+                m.nan_as_zero(V::Inst(u), users, seen, budget)
+            };
+            let ok = match &self.insts[u as usize].op {
+                Op::Call(_, args) => {
+                    let Some((_, code)) = args.first().and_then(|a| self.int_k(*a)) else { return false };
+                    match (code, &args[1..]) {
+                        // Saturate: 0 for a NaN.
+                        (7, [_]) => true,
+                        // FAbs.
+                        (6, [_]) => through(self, seen, budget),
+                        // FMax, FMin with a constant.
+                        (35 | 36, [x, y]) if (*x == v) != (*y == v) => {
+                            let other = if *x == v { *y } else { *x };
+                            self.float_k(other)
+                                .is_some_and(|k| !k.is_nan() && if code == 35 { k >= 0.0 } else { k <= 0.0 })
+                        }
+                        _ => false,
+                    }
+                }
+                Op::Cast(Cast::Bitcast, _) | Op::Phi(_) => through(self, seen, budget),
+                Op::Select(c, _, _) => *c != v && through(self, seen, budget),
+                Op::Bin(Bin::Add | Bin::Sub, x, y) if float && (*x == v) != (*y == v) => {
+                    // `-0.0 - v` (a negation), `v + 0.0`, `v - 0.0`.
+                    let other = if *x == v { *y } else { *x };
+                    self.float_k(other) == Some(0.0) && through(self, seen, budget)
+                }
+                Op::Bin(Bin::Mul, x, y) if float && (*x == v) != (*y == v) => {
+                    let other = if *x == v { *y } else { *x };
+                    self.float_k(other).is_some_and(|k| k != 0.0 && k.is_finite()) && through(self, seen, budget)
+                }
+                Op::Cmp(p, x, y) if *p <= pred::TRUE && (*x == v) != (*y == v) => {
+                    let k = if *x == v { self.float_k(*y) } else { self.float_k(*x) };
+                    let Some(k) = k else { return false };
+                    let at = |z: f32| if *x == v { float_compare(*p, z, k) } else { float_compare(*p, k, z) };
+                    matches!((at(f32::NAN), at(0.0)), (Some(n), Some(z)) if n == z)
+                }
+                _ => false,
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+
     /// [`Module::bounded`], through joins whose values are all bounded (none
     /// of a loop: a join met again on the way is no bound).
     pub(crate) fn bounded_late(&self, v: V) -> bool {
@@ -785,9 +969,13 @@ impl Module {
             Op::Select(_, a, b) => bad(*a) || bad(*b),
             Op::Phi(incoming) => incoming.is_empty() || incoming.iter().any(|&(x, _)| bad(x)),
             Op::Extract(x, _) => {
+                // (`MUD_LEGACY_IMAGES`: a texture's texels are not taken
+                // to be finite.)
                 let read = match *x {
                     V::Inst(j) => matches!(&self.insts[j as usize].op, Op::Call(_, args)
-                        if args.first().and_then(|a| self.int_k(*a)).is_some_and(|(_, code)| reads_data(code))),
+                        if args.first().and_then(|a| self.int_k(*a)).is_some_and(|(_, code)| {
+                            reads_data(code) && !(self.image_reads_nonfinite && reads_image(code))
+                        })),
                     _ => false,
                 };
                 float && !read
@@ -1247,7 +1435,7 @@ impl Module {
 
     /// The binding a handle `v` was made from: (first register, space,
     /// class), class 0 a shader resource view, 1 an unordered access view.
-    fn binding_of(&self, v: V) -> Option<(u64, u64, u64)> {
+    pub(super) fn binding_of(&self, v: V) -> Option<(u64, u64, u64)> {
         let call = |v: V, name: &str| -> Option<&[V]> {
             let V::Inst(a) = v else { return None };
             let Op::Call(f, args) = &self.insts[a as usize].op else {
@@ -3032,4 +3220,10 @@ thread_local! {
 /// data, [`Module::finite_data`]).
 fn reads_data(code: u64) -> bool {
     matches!(code, 59 | 60..=66 | 68 | 73 | 74 | 116 | 139)
+}
+
+/// Of [`reads_data`], the texture reads: the samples (60 to 65), a load
+/// (66) and the gathers (73, 74).
+fn reads_image(code: u64) -> bool {
+    matches!(code, 60..=66 | 73 | 74)
 }

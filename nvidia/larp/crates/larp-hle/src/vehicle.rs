@@ -440,7 +440,13 @@ pub fn seat() -> Seat {
     };
     let code = seat as u8;
     if LAST.swap(code, Ordering::Relaxed) != code {
-        tracing::debug!(
+        // From LarpCity (larpcity/larp, GPL-3.0-or-later) #6021 (f4947489, mihalij): seat and camera changes at info in release play.log (2026-12-11, round 5 upstream sync).
+        // Info, not debug: a release build caps play.log at info however
+        // LARP_LOG is set, and the input reports that need this line (seat
+        // changes between driver and passenger, #5931/#1262) can only read
+        // it from a stock zip-logs. It fires only on change, so volume is a
+        // handful of lines per session.
+        tracing::info!(
             ?seat,
             reason,
             ped_handle = %format!("{ped_handle:#010x}"),
@@ -499,7 +505,10 @@ pub fn is_cinematic_camera_active() -> bool {
         unsafe { cinematic_camera_active_in(base) }
     };
     if LAST.swap(active, Ordering::Relaxed) != active {
-        tracing::debug!(cinematic = active, director, "vehicle controls: cinematic camera changed");
+        // Info for the same reason as the seat line above: the change-only
+        // camera state is what #5931-class input reports need from a
+        // release zip-logs, and it fires once per toggle, not per frame.
+        tracing::info!(cinematic = active, director, "vehicle controls: cinematic camera changed");
     }
     active
 }

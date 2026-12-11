@@ -103,8 +103,15 @@ fn poll_key() {
         !window.is_invalid() && GetWindowThreadProcessId(window, Some(&mut pid)) != 0 && pid == std::process::id()
     };
     if ours {
+        // F9 or F3, as the title's input reports it (`larp_hle`'s gameinput:
+        // F3 is Mudskipper's own key for the panel). This read F9 alone, so
+        // while F3 was held it said "not held" and the title's next report
+        // counted the same press again: F3 showed the panel and took it
+        // away at once (2026-12-11, the user: "the f3 is still buggy, like i
+        // click and it pops in the out").
         // SAFETY: as above.
-        key(unsafe { GetAsyncKeyState(0x78) } as u16 & 0x8000 != 0);
+        let down = |vk: i32| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0;
+        key(down(0x78) || down(0x72));
     }
 }
 

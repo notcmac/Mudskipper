@@ -14,11 +14,39 @@ pub(crate) struct LiveBool {
     state: AtomicU8,
     /// 0: not read yet; 1: off; 2: on.
     start: AtomicU8,
+    /// Its number among `MUD_AB`'s switches, which then set it phase by phase
+    /// (2 + the number; 1: not named there; 0: not looked yet). Any live
+    /// switch can so be measured on and off in one run (2026-12-09: the
+    /// card's gaps between lists; in release builds too since 2026-12-10).
+    #[cfg(windows)]
+    ab: AtomicU8,
 }
 
 impl LiveBool {
     pub(crate) const fn new(name: &'static str, init: fn() -> bool) -> LiveBool {
-        LiveBool { name, init, state: AtomicU8::new(0), start: AtomicU8::new(0) }
+        LiveBool {
+            name,
+            init,
+            state: AtomicU8::new(0),
+            start: AtomicU8::new(0),
+            #[cfg(windows)]
+            ab: AtomicU8::new(0),
+        }
+    }
+
+    /// What `MUD_AB` says of it in this phase, if it names it.
+    #[cfg(windows)]
+    #[inline]
+    fn ab_phase(&self) -> Option<bool> {
+        let at = match self.ab.load(Relaxed) {
+            0 => {
+                let at = crate::ab::bit(self.name).map_or(1, |b| 2 + b.min(250) as u8);
+                self.ab.store(at, Relaxed);
+                at
+            }
+            at => at,
+        };
+        (at >= 2).then(|| crate::ab::on(u32::from(at - 2)))
     }
 
     fn begin(&self) -> u8 {
@@ -30,6 +58,10 @@ impl LiveBool {
 
     #[inline]
     pub(crate) fn get(&self) -> bool {
+        #[cfg(windows)]
+        if let Some(on) = self.ab_phase() {
+            return on;
+        }
         match self.state.load(Relaxed) {
             0 => self.begin() == 2,
             s => s == 2,
@@ -613,10 +645,10 @@ pub(crate) static TEXTURE_FILL_WAIT: LiveF32 = LiveF32::new("MUD_TEXTURE_FILL_WA
 });
 /// A slot waiting for its new texture keeps showing one of the same
 /// description elsewhere only if its bytes are the same
-/// (`crate::descriptor::host`, `MUD_KEEP_MOVED_CHECKED=1`; off: unchecked
-/// with room, as before).
+/// (`crate::descriptor::host`, `MUD_KEEP_MOVED_CHECKED`, on by default since
+/// 2026-12-10; `0`: unchecked with room, as before).
 pub(crate) static KEEP_MOVED_CHECKED: LiveBool = LiveBool::new("MUD_KEEP_MOVED_CHECKED", || {
-    std::env::var_os("MUD_KEEP_MOVED_CHECKED").is_some_and(|v| v == "1")
+    std::env::var_os("MUD_KEEP_MOVED_CHECKED").is_none_or(|v| v != "0")
 });
 /// A slot waiting for its new texture keeps showing one of the same format
 /// and shape in another size only if the levels both have hold the same
@@ -939,6 +971,140 @@ pub(crate) static FRAMEGEN_PICTURE: LiveBool = LiveBool::new("MUD_FRAMEGEN_PICTU
 pub(crate) static FRAMEGEN_EDGE_MOTION: LiveBool = LiveBool::new("MUD_FRAMEGEN_EDGE_MOTION", || {
     std::env::var("MUD_FRAMEGEN_EDGE_MOTION").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
 });
+/// With [`FRAMEGEN_DEPTH`]: the motion path
+/// (`docs/framegen-edges-wheels.md`, step 1): where both frames are blended,
+/// and in the edge band, the samples moved along the curve this frame's motion
+/// and the last frame's make (a surface speeding up as it nears the camera, or
+/// turning), at most 3 pixels, instead of a straight line
+/// (`MUD_FRAMEGEN_PATH`; on by default since the user's drive of 2026-12-10 (it doubles, smooth, no ghosting); `0` or `off` turns it off, as the
+/// MVFG plan of 2026-12-09 says for every new rule: set and not `0` or `off`, on).
+pub(crate) static FRAMEGEN_PATH: LiveBool = LiveBool::new("MUD_FRAMEGEN_PATH", || {
+    std::env::var("MUD_FRAMEGEN_PATH").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+});
+/// With [`FRAMEGEN_DEPTH`]: stencil classes (`docs/framegen-edges-wheels.md`,
+/// step 2): the depth buffer's stencil bits [`FRAMEGEN_STENCIL_MASK`] make a
+/// class (as the game's cars); a class's surface is blended only with the same
+/// class in the last frame and only where its pictures agree closely, else the
+/// nearer real frame whole (a wheel's spokes in one place, not two)
+/// (`MUD_FRAMEGEN_STENCIL`; on by default since the user's drive of 2026-12-10 (it doubles, smooth, no ghosting); `0` or `off` turns it off: set and not
+/// `0` or `off`, on; nothing without a mask).
+pub(crate) static FRAMEGEN_STENCIL: LiveBool = LiveBool::new("MUD_FRAMEGEN_STENCIL", || {
+    std::env::var("MUD_FRAMEGEN_STENCIL").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+});
+/// The stencil bits that make a class for [`FRAMEGEN_STENCIL`], as read off
+/// debug view 6 (`MUD_FRAMEGEN_STENCIL_MASK`, 0 to 255, decimal or `0x`
+/// hex; 0 none). 255 by default, every bit, until the game's car bits are
+/// known (2026-12-07, unrecorded).
+pub(crate) static FRAMEGEN_STENCIL_MASK: LiveF32 = LiveF32::ranged(
+    "MUD_FRAMEGEN_STENCIL_MASK",
+    || std::env::var("MUD_FRAMEGEN_STENCIL_MASK").ok().and_then(|v| parse_mask(&v)).map_or(255.0, f32::from),
+    0.0,
+    255.0,
+);
+
+/// A stencil mask: decimal or `0x` hex, 0 to 255.
+fn parse_mask(v: &str) -> Option<u8> {
+    let v = v.trim();
+    match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+        Some(hex) => u8::from_str_radix(hex, 16).ok(),
+        None => v.parse().ok(),
+    }
+}
+
+/// With [`FRAMEGEN_VECTORS`]: the reactive and transparency masks the game
+/// gives the upscaler (`docs/framegen-edges-wheels.md`, step 3): a reactive
+/// point's blend (sparks, light flares, glass) pulled toward the nearer real
+/// frame by how reactive it is, instead of two half-bright copies along the
+/// motion of what is behind it (`MUD_FRAMEGEN_REACTIVE`; on by default since
+/// the user's drive of 2026-12-10; `0` or `off` turns it off: set and not `0` or `off`, on).
+pub(crate) static FRAMEGEN_REACTIVE: LiveBool = LiveBool::new("MUD_FRAMEGEN_REACTIVE", || {
+    std::env::var("MUD_FRAMEGEN_REACTIVE").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+});
+
+/// With [`FRAMEGEN_VECTORS`] and the picture checks: stricter blending with
+/// speed (the MVFG plan of 2026-12-09, G4 and G8,
+/// `docs/framegen-edges-wheels.md`). The picture checks' bar for blending
+/// falls from 0.35 at 16 render pixels a frame to 0.12 at 96 and over, and
+/// is 0.12 where the depth steps within a pixel (a pole, a sign); above it
+/// one real frame is shown whole, so a fast surface shows sharp, never as
+/// two half-bright copies (`MUD_FRAMEGEN_SPEED_STRICT`; on by default since
+/// the user's drive of 2026-12-10; `0` or `off` turns it off: set and not `0` or `off`, on).
+pub(crate) static FRAMEGEN_SPEED_STRICT: LiveBool = LiveBool::new("MUD_FRAMEGEN_SPEED_STRICT", || {
+    std::env::var("MUD_FRAMEGEN_SPEED_STRICT").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+});
+
+/// With [`FRAMEGEN_VECTORS`]'s depth checks: where neither real frame lands
+/// (the area opening behind a fast car), the frame that sees the background
+/// there moved by the tile's farthest surface's motion, not the nearer one
+/// unmoved (a strip out of place, seen as a ghost trail) (the MVFG plan of
+/// 2026-12-09, G5; `MUD_FRAMEGEN_BACKFILL`; off by default until the user's
+/// drive: set and not `0` or `off`, on).
+pub(crate) static FRAMEGEN_BACKFILL: LiveBool = LiveBool::new("MUD_FRAMEGEN_BACKFILL", || {
+    std::env::var("MUD_FRAMEGEN_BACKFILL").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+});
+
+/// With [`FRAMEGEN_VECTORS`]: where a tile around moves more than a tile a
+/// frame, the next ring of 16 tiles' motions tried too and up to 6 steps,
+/// not 3, so fast things land (the MVFG plan of 2026-12-09, G3;
+/// `MUD_FRAMEGEN_WIDE_SEARCH`; on by default since the user's drive of 2026-12-10 (it doubles, smooth, no ghosting); `0` or `off` turns it off: set
+/// and not `0` or `off`, on).
+pub(crate) static FRAMEGEN_WIDE_SEARCH: LiveBool = LiveBool::new("MUD_FRAMEGEN_WIDE_SEARCH", || {
+    std::env::var("MUD_FRAMEGEN_WIDE_SEARCH").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+});
+
+/// Even pacing of our presenting thread (`host::multi`; 3x, 4x, and 2x with
+/// `MUD_FG_OWN_PACER`): in-between frames at exact even steps of the game's
+/// frame time (a steady timeline, a high-resolution timer), late ones
+/// dropped (the MVFG plan of 2026-12-09, G7; `MUD_FRAMEGEN_EVEN_PACE`; off
+/// by default: on the lane, `MUD_FRAMEGEN_ASYNC`, the ready-first pacing the
+/// user drove with on 2026-12-10 applies anyway).
+pub(crate) static FRAMEGEN_EVEN_PACE: LiveBool = LiveBool::new("MUD_FRAMEGEN_EVEN_PACE", || crate::switch::on("MUD_FRAMEGEN_EVEN_PACE"));
+
+/// With [`FRAMEGEN_VECTORS`]: the stash's depth as log2 of nearness, not the
+/// depth itself, in its half float: precise far away, where the depth's own
+/// half float runs out and the same-surface check fails or passes wrongly
+/// on the background seen at speed (the MVFG plan of 2026-12-09, G2, done
+/// without the extra R32F texture; `MUD_FRAMEGEN_DEPTH_LOG`; on by default
+/// since the user's drive of 2026-12-10; `0` or `off` turns it off: set and not `0` or `off`, on).
+pub(crate) static FRAMEGEN_DEPTH_LOG: LiveBool = LiveBool::new("MUD_FRAMEGEN_DEPTH_LOG", || {
+    std::env::var("MUD_FRAMEGEN_DEPTH_LOG").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+});
+
+/// With [`FRAMEGEN_VECTORS`]'s depth checks: the perspective-correct place
+/// at time t. A surface nearing the camera speeds up on the screen, so it is
+/// not t of the way along a straight line; with view depth ~ 1 / nearness
+/// at both ends, the blend ((1 - t) z_B x_B + t z_C x_C) / ((1 - t) z_B +
+/// t z_C), as an offset of both samples (with the path's at most 8 pixels)
+/// (the MVFG plan of 2026-12-09, G1; `MUD_FRAMEGEN_PERSPECTIVE`; on by
+/// default since the user's drive of 2026-12-10; `0` or `off` turns it off: set and not `0` or `off`, on).
+pub(crate) static FRAMEGEN_PERSPECTIVE: LiveBool = LiveBool::new("MUD_FRAMEGEN_PERSPECTIVE", || {
+    std::env::var("MUD_FRAMEGEN_PERSPECTIVE").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+});
+
+/// With [`FRAMEGEN_VECTORS`]'s picture checks: three real frames. The frame
+/// before the last one (A) is kept as the last one (B) is (one more picture
+/// at the frame's size, made when this is on at the start), and where B and
+/// this frame (C) disagree along a surface's motion and one real frame is
+/// shown whole, it is the one A agrees with, not simply the nearer: the other
+/// saw something else there, a ghost's source (the MVFG plan of 2026-12-09,
+/// section 3; its curve through A, B and C is `MUD_FRAMEGEN_PATH`'s;
+/// `MUD_FRAMEGEN_THREE`; on by default since the user's drive of 2026-12-10 (it doubles, smooth, no ghosting); `0` or `off` turns it off: set and not
+/// `0` or `off`, on).
+pub(crate) static FRAMEGEN_THREE: LiveBool = LiveBool::new("MUD_FRAMEGEN_THREE", || {
+    std::env::var("MUD_FRAMEGEN_THREE").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+});
+
+/// With [`FRAMEGEN_VECTORS`]'s depth checks: camera cuts the game does not
+/// flag (replays, camera switches). Once per in-between frame a small pass
+/// over a 32 x 18 grid judges a cut when most points are not the surface
+/// their motion says they were, or the mean motion passes a quarter of the
+/// picture or jumps past four times the last frame's; the in-between frame
+/// is then the nearer real frame whole, not a blend of two shots (the MVFG
+/// plan of 2026-12-09, G6; `MUD_FRAMEGEN_CUT_DETECT`; on by default since
+/// the user's drive of 2026-12-10; `0` or `off` turns it off: set and not `0` or `off`, on).
+pub(crate) static FRAMEGEN_CUT_DETECT: LiveBool = LiveBool::new("MUD_FRAMEGEN_CUT_DETECT", || {
+    std::env::var("MUD_FRAMEGEN_CUT_DETECT").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
+});
 
 /// A debug view in place of our in-between frames (`crate::interp`), and
 /// only the generated frames shown while it is on (`MUD_FRAMEGEN_VIEW`;
@@ -948,9 +1114,12 @@ pub(crate) static FRAMEGEN_EDGE_MOTION: LiveBool = LiveBool::new("MUD_FRAMEGEN_E
 /// against the last one moved by the motion (dark where they match: the
 /// motion is read right), 5 with the new method ([`FRAMEGEN_VECTORS`]) how
 /// each point of its in-between frames was made (green both frames, blue this
-/// one alone, red the last one alone, yellow neither).
+/// one alone, red the last one alone, yellow neither, cyan blended along the
+/// motion path), 6 the stencil bits (each its own hue, a legend of the 8 bits
+/// at the top left) and reactive level (white) the stash keeps, with what the
+/// game hands over on the fps counter's line.
 pub(crate) static FRAMEGEN_VIEW: LiveF32 = LiveF32::new("MUD_FRAMEGEN_VIEW", || {
-    env_f32("MUD_FRAMEGEN_VIEW").map_or(0.0, |v| v.clamp(0.0, 5.0).round())
+    env_f32("MUD_FRAMEGEN_VIEW").map_or(0.0, |v| v.clamp(0.0, 7.0).round())
 });
 
 fn framegen_changed() {
@@ -1480,7 +1649,7 @@ pub(crate) fn entries() -> &'static [Entry] {
         Entry {
             group: "Textures",
             label: "Check kept textures",
-            description: "While a slot waits a frame for its new texture it keeps showing the old one only if that is the same texture (its bytes), else the neutral stand-in. Off (the default): kept unchecked, as before; a road can show another texture's surface for a frame (pink, green or black patches), but on was seen to leave gray and black road patches.",
+            description: "While a slot waits a frame for its new texture it keeps showing the old one only if that is the same texture (its bytes), else the neutral stand-in. On (the default since 2026-12-10: no cost, and no car paint changes in the user's drive). Off: kept unchecked, as before; a road or a car can show another texture's surface for a frame.",
             kind: Kind::Bool(&KEEP_MOVED_CHECKED),
             apply: None,
         },
@@ -1609,8 +1778,8 @@ pub(crate) fn entries() -> &'static [Entry] {
         Entry {
             group: "Frame generation",
             label: "Frame generation debug view",
-            description: "With frame generation on: a view of what the in-between frames are made from, in place of them, and only those frames shown. 0 off; 1 the game's motion (direction as colour, speed as brightness: 32 pixels a frame is full); 2 its depth (near is bright); 3 the HUD in red (where the frame and its HUD-less picture differ); 4 this frame against the last one moved by the game's motion (dark where they match: the motion is read right; bright only where something comes into view); 5 how each pixel was made (green both frames, blue this frame alone, red the last frame alone, yellow neither). Live.",
-            kind: number(&FRAMEGEN_VIEW, 0.0, 5.0, 0, ""),
+            description: "With frame generation on: a view of what the in-between frames are made from, in place of them, and only those frames shown. 0 off; 1 the game's motion (direction as colour, speed as brightness: 32 pixels a frame is full); 2 its depth (near is bright); 3 the HUD in red (where the frame and its HUD-less picture differ); 4 this frame against the last one moved by the game's motion (dark where they match: the motion is read right; bright only where something comes into view); 5 how each pixel was made (green both frames, blue this frame alone, red the last frame alone, yellow neither, cyan both along the motion path); 6 the game's stencil bits (each its own colour, a legend of the 8 bits, 1 to 128, at the top left) and how reactive each pixel is (white), with what the game hands over (depth format, stencil, reactive and transparency masks) on the fps counter's line. Live.",
+            kind: number(&FRAMEGEN_VIEW, 0.0, 6.0, 0, ""),
             apply: None,
         },
     ];

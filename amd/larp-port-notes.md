@@ -13,6 +13,8 @@ All are described below.
 
 - Upstream larp, branch `release/amd-v1.3.1`, commit `2554c234`
   (v1.3.1-amd-rc.4). The official build is `amd/larp-amd`.
+- Since 2026-12-11 (round 5, at the end of this file) the engine is at
+  `release/amd-v1.3.1` `87f90178`.
 - Exported without `.git`. Removed: `.github`, `AGENTS.md`, `locales/` (the
   repository root's catalogs are read instead), `docs/launchers`,
   `docs/architecture.md` and `docs/frame-generation.md`.
@@ -235,3 +237,67 @@ rendering changes.
     their lock, and failed once;
   - the fix: `mouse::test_lock()` now serializes them;
   - afterwards larp-hle passed 3 more times in a row.
+
+## 2026-12-11: round 5, Larp+ for AMD base to release/amd-v1.3.1 87f90178
+
+**Base**
+- The engine is now LarpCity's `release/amd-v1.3.1` at `87f90178` (it was
+  `2554c234`, v1.3.1-amd-rc.4). LarpCity added four commits to that branch.
+  All four are taken.
+- Method: a three-way merge of each touched file (`git merge-file`, base
+  `2554c234`, theirs `87f90178`, ours this tree). There were no conflicts.
+  Each file is touched by only one of the four commits.
+- Before our comments, the change was LarpCity's own diff: 575 lines in,
+  34 out. Our menu layer is unchanged. Each change is commented
+  "From LarpCity ... (2026-12-11)".
+- No switches. This is the official release's own code, kept equal to it.
+  None of the four changes what a player sees in normal play.
+
+**The four commits**
+- `c67dbdc6`, #3293 (turnip): `larp-core/src/i18n.rs`.
+  - The system language query (`GetUserPreferredUILanguages`) retries when
+    the language list grows between its size query and its data call. It
+    makes at most 4 data calls. Before, it fell back to English.
+  - Adds 8 tests. One of them calls Windows.
+- `63cd085b`, #3316 (turnip): `apps/larp/src/mods.rs`.
+  - When `winmm.dll` is already loaded, its path is read with a buffer that
+    grows past 520 units. Before, a longer path was cut off.
+  - Only the path in the log and the console line changes.
+  - Taken because the code it fixes (`load_winmm`) is already in this tree:
+    it is the official release's own code. No mod loading was added.
+  - Adds 6 tests.
+- `f4062aec`, #3327 (turnip): `larp-hle/src/runtime.rs`.
+  - The save space read from the title's manifest (SizeMB times 1 MiB) now
+    saturates. Before, it wrapped for SizeMB of 2^44 and up (2^44 gave 0).
+  - Sizes that fit are unchanged. Adds 2 tests.
+  - Lint-only edit: clippy's `identity_op` flagged `u64::MAX & !((1 << 20) - 1)`.
+    It is now `!((1 << 20) - 1)`, the same value.
+- `87f90178`, #5951 (Yahia Kemari; a rebuild of #3867 by BeegSchmooze):
+  `larp-gpu/src/host.rs`, `output_mode.rs`, `lib.rs` and
+  `larp-hle/src/settings.rs`.
+  - The frame generation warning is for a window smaller than the output.
+    It now names a size that `LARP_RESOLUTION` and the F10 Resolution row
+    take: the largest that the window shows whole. If none fits, it says so.
+  - Before, it named the window's own size, which those two refuse.
+  - Only the log text changes. Settings hands the resolution row's choices
+    to larp-gpu (`set_output_sizes`).
+  - Adds 3 tests.
+  - One test-only fix: in the release, the test
+    `frames_generated_says_nothing_before_a_frame_is_generated` sits inside
+    the test before it (one closing brace too late). So it never ran, and
+    rustc's `unnameable_test_items` warning fails clippy with `-D warnings`.
+    The brace was moved, so it is now a test of its own. The engine code is
+    unchanged.
+  - LarpCity's main later replaced that test in `0c006d34` (#5999), which
+    also changes `frames_generated`. It is not on the release branch, so it
+    was not taken.
+
+**Results**
+- Run on 2026-12-11 with CARGO_BUILD_JOBS=4 and `--offline --locked`.
+  `bcpack-tables.bin` was copied in from `crates/mudskipper-formats` for the
+  checks and removed afterwards.
+- `cargo clippy --workspace --all-targets -- -D warnings` passes with no
+  warnings.
+- `cargo test --workspace --no-fail-fast` passes: 32 suites, 1597 passed,
+  0 failed, 57 ignored. The 19 new tests pass.
+- Nothing was built for release or run on a card.

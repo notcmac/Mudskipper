@@ -669,7 +669,9 @@ mod tests {
     #[test]
     fn keys_split_into_caps_and_the_thanks_are_kept() {
         assert_eq!("F1 / F10".split(" / ").collect::<Vec<_>>(), ["F1", "F10"]);
-        assert!(super::super::INFO_KEYS.iter().any(|(names, _, plus)| *names == "F11" && *plus));
+        // F11's mod menu is on both engines since 2026-12-11 (larp's mod
+        // menu ported to Mudskipper's): listed, and not as Larp+ only.
+        assert!(super::super::INFO_KEYS.iter().any(|(names, _, plus)| *names == "F11" && !*plus));
         for name in ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"] {
             assert!(THANKS.contains(&name), "{name}");
         }

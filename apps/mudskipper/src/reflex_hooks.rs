@@ -3,7 +3,9 @@
 //! markers stand, and, where no other detour of ours is on the same
 //! function, its render thread's posting of a frame's token and its update
 //! thread's flip of the frame heaps, where a frame's number goes on to its
-//! present (`mudskipper_gpu::reflex`).
+//! present (`mudskipper_gpu::reflex`). The latency's times
+//! (`MUD_LATENCY`, `mudskipper_gpu::latency`) take the same places, placed
+//! for either.
 //!
 //! Added 2026-12-07 for the master plan's U8, ported from larp's
 //! `apps/larp/src/hooks.rs` `reflex` (cnf-amd, GPL-3.0-or-later). The token
@@ -14,7 +16,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mudskipper_game::hooks::Function;
-use mudskipper_hle::reflex;
+use mudskipper_hle::{latency, reflex};
 
 /// The functions as they were.
 static INGAME_TICK: AtomicUsize = AtomicUsize::new(0);
@@ -28,7 +30,9 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     // SAFETY: the function as it was; its caller passes the state alone.
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(INGAME_TICK.load(Ordering::Acquire)) };
     reflex::tick_begin();
+    latency::tick_begin();
     let result = original(state);
+    latency::tick_end();
     reflex::tick_end();
     result
 }
@@ -39,6 +43,7 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(POST_FRAME_TOKEN.load(Ordering::Acquire)) };
     reflex::frame_posted(token);
+    latency::frame_posted(token);
     original(token)
 }
 
@@ -48,6 +53,7 @@ extern "system" fn flipping() -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn() -> u64 = unsafe { std::mem::transmute(FLIP.load(Ordering::Acquire)) };
     reflex::frame_built();
+    latency::frame_built();
     original()
 }
 

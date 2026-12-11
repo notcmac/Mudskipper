@@ -295,8 +295,9 @@ pub(crate) fn declare(runs: &[&HostList]) -> Ranges {
         ranges
             .into_iter()
             .filter_map(|(id, at, len)| Some((state.shown.get(&id)?.copy.upgrade()?, at as usize, len as usize)))
-            // Of memory only the GPU uses nothing is put back to compare.
-            .filter(|(copy, _, _)| !copy.gpu_only())
+            // Of memory only the GPU uses nothing is put back to compare, nor
+            // of a copy whose shader writes stay on the card (`MUD_HOME_GPU`).
+            .filter(|(copy, _, _)| !copy.gpu_only() && !copy.home_gpu())
             .collect()
     };
     Ranges { written: of(written, 0), looked: of(looked, 1) }

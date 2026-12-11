@@ -25,7 +25,7 @@ fn bytes_of<T>(v: &[T]) -> Vec<u8> {
 }
 
 fn ask(dest: u64, inputs: &RawInputs, posts: &[Post]) -> Ask {
-    Ask { dest, inputs: inputs as *const RawInputs as u64, source: 0, posts: (posts.len() as u32, posts.as_ptr() as u64) }
+    Ask { dest, inputs: inputs as *const RawInputs as u64, source: 0, posts: (posts.len() as u32, posts.as_ptr() as u64), room: Room::default() }
 }
 
 /// The pass outputs a record held (instances rewritten, decoded inputs).
@@ -215,13 +215,13 @@ fn structures_are_built_compacted_updated_and_refused_on_the_card() {
     // A compacting copy into the block: the compacted size the card wrote.
     let compact_name = block_at + 0x3_0000;
     let rec = ranges(&card);
-    assert!(card.run(|_| builder.copy(&rec, compact_name, bottom_name, 1)));
+    assert!(card.run(|_| builder.copy(&rec, compact_name, bottom_name, 1, Room::default())));
     let copy = builder.structure(compact_name).expect("the compacted copy is named");
     assert_eq!(copy.mem.len(), compacted_size.next_multiple_of(256));
     assert!(copy.mem.len() <= built.mem.len());
     // A copy of what the host does not have is refused.
     let before = COUNTS.refused_all[Refusal::NoSource.index()].load(Relaxed);
-    assert!(card.run(|_| builder.copy(&rec, compact_name + 0x1000, refused_name, 0)));
+    assert!(card.run(|_| builder.copy(&rec, compact_name + 0x1000, refused_name, 0, Room::default())));
     assert_eq!(COUNTS.refused_all[Refusal::NoSource.index()].load(Relaxed), before + 1);
     drop(rec);
 
@@ -236,6 +236,128 @@ fn structures_are_built_compacted_updated_and_refused_on_the_card() {
          both updated, a compacting copy; the refused geometry counted and its instance given mask 0",
         sizes.ResultDataMaxSizeInBytes
     );
+}
+
+/// `MUD_RT_RANGES` against a fake arena: a destination in the arena may take
+/// no more than the range handed out there, one at no range is refused, one
+/// outside the arena is bounded by its block as before, and with the switch
+/// off nothing is asked or refused.
+#[test]
+fn ranges_refuse_what_the_arena_did_not_hand_out() {
+    fn handed_out(at: u64) -> u64 {
+        if at == 0x1_0000 { 0x300 } else { 0 }
+    }
+    fn in_arena(at: u64) -> bool {
+        (0x1_0000..0x10_0000).contains(&at)
+    }
+    let arena = Arena { handed_out, in_arena };
+    let off = room_of(0x1_0000, false, Some(&arena));
+    assert_eq!(off, Room { on: false, range: None }, "off: the arena is not asked");
+    assert_eq!(off.check(u64::MAX), Ok(()));
+
+    let room = room_of(0x1_0000, true, Some(&arena));
+    assert_eq!(room.range, Some(0x300));
+    assert_eq!(room.check(0x300), Ok(()), "the range's own size fits");
+    assert_eq!(room.check(0x301), Err(Refusal::Range), "a byte more would be written over the neighbour");
+    assert_eq!(room_of(0x1_0100, true, Some(&arena)).check(1), Err(Refusal::Unplaced), "in the arena at no range handed out");
+    assert_eq!(room_of(0x20_0000, true, Some(&arena)).check(u64::MAX), Ok(()), "outside the arena: the block bounds it");
+    assert_eq!(room_of(0x1_0000, true, None).check(u64::MAX), Ok(()), "no arena known yet");
+    assert_eq!(room_of(0, true, Some(&arena)).range, None, "a null destination is not asked");
+}
+
+/// `MUD_RT_RANGES` and a copy: a compacting copy waits for its compacted
+/// size (refused while the card has not written it), takes that size, and
+/// is bounded by the title's range; a clone takes the source's bytes. Off:
+/// as before (a compacting copy with no size yet clones the whole source).
+#[test]
+fn a_copy_takes_no_more_than_its_range_and_waits_for_its_size() {
+    let room = Room { on: true, range: Some(0x1000) };
+    assert_eq!(copy_need(true, 0, 0x4000, room), Err(Refusal::Unsized));
+    assert_eq!(copy_need(true, 0x800, 0x4000, room), Ok(0x800));
+    assert_eq!(copy_need(true, 0x1001, 0x4000, room), Err(Refusal::Range));
+    assert_eq!(copy_need(false, 0, 0x4000, room), Err(Refusal::Range), "a clone writes the whole source");
+    assert_eq!(copy_need(false, 0, 0x1000, room), Ok(0x1000));
+    let outside = Room { on: true, range: None };
+    assert_eq!(copy_need(true, 0, 0x4000, outside), Err(Refusal::Unsized), "no size yet, wherever it goes");
+    assert_eq!(copy_need(true, 0x800, 0x4000, outside), Ok(0x800));
+    let off = Room::default();
+    assert_eq!(copy_need(true, 0, 0x4000, off), Ok(0x4000), "off: as before");
+    assert_eq!(copy_need(true, 0x800, 0x4000, off), Ok(0x800));
+}
+
+/// `MUD_RT_BIND_RAN`'s note: a list that recorded a top level's build binds
+/// it until the list is reset (its holds dropped), each record counted.
+#[test]
+fn a_list_that_built_a_top_level_is_noted_until_it_is_reset() {
+    let name = 0xABCD_0000_0000;
+    assert!(!built_on(77, name));
+    let a = OnList::new(77, name);
+    let b = OnList::new(77, name);
+    assert!(built_on(77, name));
+    assert!(!built_on(78, name) && !built_on(0, name), "another list, or none");
+    drop(a);
+    assert!(built_on(77, name), "one record left");
+    drop(b);
+    assert!(!built_on(77, name));
+}
+
+/// On the card: a bottom level larger than its range is refused with
+/// `MUD_RT_RANGES` on (no host structure, counted), and built with the range
+/// it needs.
+#[test]
+fn a_build_larger_than_its_range_is_refused_on_the_card() {
+    let Some(card) = Card::new() else { return };
+    let builder = Builder::new(&card.device).expect("the builder is set up");
+    let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let indices: [u16; 4] = [0, 1, 2, 0];
+    let (mut plain, plain_at) = title_memory(256);
+    let off = (plain_at - plain.as_ptr() as u64) as usize;
+    plain[off..][..36].copy_from_slice(&bytes_of(&positions));
+    plain[off + 64..][..8].copy_from_slice(&bytes_of(&indices));
+    let copy = card.upload(&plain[off..][..256]);
+    let geometry = [Raw { vertex_format: 6, index_format: 57, indices: 3, vertices: 3, ib: plain_at + 64, vb: plain_at, stride: 12, ..Default::default() }];
+    let inputs_ = RawInputs { kind: 1, flags: 0, count: 1, layout: 0, descs: geometry.as_ptr() as u64 };
+    let size = builder.sizes(&raw const inputs_ as u64).expect("sizes").ResultDataMaxSizeInBytes.next_multiple_of(256);
+    let (_memory, name) = title_memory(4096);
+    let before = COUNTS.refused_all[Refusal::Range.index()].load(Relaxed);
+    let small = Ask { room: Room { on: true, range: Some(size - 256) }, ..ask(name, &inputs_, &[]) };
+    let rec = TestRec::new(&card, vec![(plain_at, 256, copy.clone())]);
+    assert!(card.run(|_| builder.record(&rec, &[small], false)));
+    assert!(builder.structure(name).is_none(), "refused: it would write past its range");
+    assert_eq!(COUNTS.refused_all[Refusal::Range.index()].load(Relaxed), before + 1);
+    drop(rec);
+    let fits = Ask { room: Room { on: true, range: Some(size) }, ..ask(name, &inputs_, &[]) };
+    let rec = TestRec::new(&card, vec![(plain_at, 256, copy.clone())]);
+    assert!(card.run(|_| builder.record(&rec, &[fits], false)));
+    assert!(builder.structure(name).is_some(), "built in a range of its size");
+    drop(rec);
+    builder.store().end(name, 1);
+}
+
+/// On the card, the bind rules: as before a built top level binds whether
+/// its list has run or not; `MUD_RT_BIND_RAN` gives the empty one until it
+/// has, except on the list that recorded the build; `MUD_RT_BIND_EMPTY`
+/// always the empty one.
+#[test]
+fn the_bind_rules_give_the_empty_top_level_where_they_say() {
+    let Some(card) = Card::new() else { return };
+    let builder = Builder::new(&card.device).expect("the builder is set up");
+    let t = one_triangle(&card, &builder);
+    let ran = BindRule { empty: false, ran: true };
+    let bound = |key: usize, rule: BindRule| builder.bound(t.top, key, rule, |_| {});
+    assert!(bound(0, BindRule::default()).host, "as before: built, not run yet, bound");
+    let unran = bound(0, ran);
+    assert!(!unran.host && unran.gpu == builder.empty_gpu(), "its list has not run: the empty top level");
+    let noted = OnList::new(0x1234, t.top);
+    assert!(bound(0x1234, ran).host, "on the list that recorded the build");
+    assert!(!bound(0x5678, ran).host, "on another list");
+    drop(noted);
+    assert!(!bound(0x1234, ran).host, "that list reset");
+    t.rec.land();
+    assert!(bound(0, ran).host, "its list has run");
+    let forced = bound(0, BindRule { empty: true, ran: false });
+    assert!(!forced.host && forced.gpu == builder.empty_gpu(), "MUD_RT_BIND_EMPTY: always the empty one");
+    t.end(&builder);
 }
 
 /// One triangle's structures, built by [`one_triangle`].
@@ -304,4 +426,171 @@ pub(crate) fn one_triangle<'a>(card: &'a Card, builder: &Builder) -> OneTriangle
         _memory: vec![plain, bottom_memory, instance_memory, top_memory],
         _copies: vec![plain_copy, instance_copy],
     }
+}
+
+/// `MUD_RT_HOST_COMPACT` (on by default): a bottom level the title builds
+/// once (no flags) is built with compaction allowed, its compacted size is
+/// written, and a compacting move names it at a range of that size, with
+/// its flags and copy of positions.
+#[test]
+fn a_bottom_level_built_once_is_compacted_into_its_compacted_size() {
+    let Some(card) = Card::new() else { return };
+    if !host_compact_on() {
+        return;
+    }
+    let builder = Builder::new(&card.device).expect("the builder is set up");
+    let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let indices: [u16; 4] = [0, 1, 2, 0];
+    let (mut plain, plain_at) = title_memory(256);
+    let plain_off = (plain_at - plain.as_ptr() as u64) as usize;
+    plain[plain_off..][..36].copy_from_slice(&bytes_of(&positions));
+    plain[plain_off + 64..][..8].copy_from_slice(&bytes_of(&indices));
+    let plain_copy = card.upload(&plain[plain_off..][..256]);
+    let geometry = [Raw { vertex_format: 6, index_format: 57, indices: 3, vertices: 3, ib: plain_at + 64, vb: plain_at, stride: 12, ..Default::default() }];
+    let once = RawInputs { kind: 1, flags: 0, count: 1, layout: 0, descs: geometry.as_ptr() as u64 };
+    let (_memory, bottom) = title_memory(4096);
+    let rec = TestRec::new(&card, vec![(plain_at, 256, plain_copy.clone())]);
+    assert!(card.run(|_| builder.record(&rec, &[ask(bottom, &once, &[])], false)));
+    rec.land();
+    let before = builder.structure(bottom).expect("built");
+    assert!(before.flags & inputs::ALLOW_COMPACTION != 0, "built with compaction allowed");
+    let size = before.compacted.as_ref().map_or(0, |c| c.value());
+    assert!(size > 0 && size <= before.mem.len(), "its compacted size written: {size} of {}", before.mem.len());
+
+    let moving = TestRec::new(&card, Vec::new());
+    let mut copied = 0;
+    assert!(card.run(|_| copied = builder.move_out(&moving, vec![before.clone()], &[], true, true)));
+    assert_eq!(copied, 1);
+    moving.land();
+    builder.settle_moves();
+    let after = builder.structure(bottom).expect("still there");
+    assert_eq!(after.mem.len(), size.next_multiple_of(256), "named at a range of its compacted size");
+    assert_ne!(after.gpu(), before.gpu());
+    assert_eq!(after.flags, before.flags);
+    assert!(after.positions.is_some() == before.positions.is_some());
+    drop((before, after, rec));
+    builder.store().end(bottom, 1);
+}
+
+/// The empty top level's one instance (`MUD_RT_EMPTY_INSTANCE`): identity,
+/// mask 0 (no ray includes it), naming the bottom level of one triangle.
+#[test]
+fn the_empty_top_levels_instance_is_masked_out() {
+    let (vertices, instance) = empty_inputs(0x1234_5678_9a00);
+    assert_eq!(vertices.len(), 9);
+    assert!(vertices.iter().all(|v| *v <= -1.0e5), "far from the origin, where the camera-relative rays start");
+    assert_eq!(instance[12] >> 24, 0, "mask 0");
+    assert_eq!(instance[13], 0, "no contribution, no flags");
+    assert_eq!((instance[14], instance[15]), (0x5678_9a00, 0x1234));
+    for r in 0..3 {
+        assert_eq!(instance[r * 4 + r], 1.0f32.to_bits());
+    }
+}
+
+#[test]
+fn fast_traces_keep_what_may_be_updated_or_compacted() {
+    // Off: the title's flags.
+    assert_eq!(traced_flags_as(0x9, false), 0x9);
+    // Fast build made fast trace; updates and compaction kept.
+    assert_eq!(traced_flags_as(0x9, true), 0x5);
+    assert_eq!(traced_flags_as(0x2, true), 0x6);
+    assert_eq!(traced_flags_as(0x4, true), 0x4);
+    // The least memory asked: left as asked.
+    assert_eq!(traced_flags_as(0x18, true), 0x18);
+}
+
+#[test]
+fn the_line_tells_levels_by_their_flags() {
+    let mut built = BTreeMap::new();
+    built.insert(kind_key(true, 0x4), 5);
+    built.insert(kind_key(false, 0x9 | inputs::PERFORM_UPDATE), 66);
+    let mut alive = BTreeMap::new();
+    alive.insert(kind_key(false, 0x2), (10, 3 << 20));
+    assert_eq!(
+        kinds_text(&built, &alive),
+        "by level and flags: built [bottom 0x9 66, top 0x4 5], alive [bottom 0x2 10 (3.0 MB)]"
+    );
+}
+
+/// `MUD_RT_SLAB_MOVE`: a bottom level cloned out of its slab is named at its
+/// new range once the list of its copy has run, and not before; a move of
+/// one that changed meanwhile is let go of.
+#[test]
+fn a_bottom_level_moved_out_of_its_slab_takes_its_new_range_once_its_copy_ran() {
+    let Some(card) = Card::new() else { return };
+    let builder = Builder::new(&card.device).expect("the builder is set up");
+    let t = one_triangle(&card, &builder);
+    t.rec.land();
+    let before = builder.structure(t.bottom).expect("built");
+    let Mem::Lease(lease) = &*before.mem else { panic!("a bottom level in a slab") };
+    let victim = lease.slab();
+
+    let rec = TestRec::new(&card, Vec::new());
+    let mut copied = 0;
+    assert!(card.run(|_| copied = builder.move_out(&rec, vec![before.clone()], &[victim], true, false)));
+    assert_eq!(copied, 1);
+    builder.settle_moves();
+    assert!(Arc::ptr_eq(&builder.structure(t.bottom).expect("there"), &before), "its copy has not run yet");
+    rec.land();
+    builder.settle_moves();
+    let after = builder.structure(t.bottom).expect("still there");
+    assert_ne!(after.gpu(), before.gpu(), "named at its new range");
+    let Mem::Lease(moved) = &*after.mem else { panic!("a bottom level in a slab") };
+    assert_ne!(moved.slab(), victim, "out of the slab");
+    assert!(after.ran.load(Acquire) && !after.top && after.flags == before.flags);
+
+    // Moved again, and changed while its copy ran: let go of.
+    let rec = TestRec::new(&card, Vec::new());
+    assert!(card.run(|_| copied = builder.move_out(&rec, vec![after.clone()], &[moved.slab()], true, false)));
+    assert_eq!(copied, 1);
+    let changed = Arc::new(Structure {
+        name: after.name,
+        top: false,
+        flags: after.flags,
+        mem: after.mem.clone(),
+        bottoms: None,
+        compacted: None,
+        positions: after.positions.clone(),
+        array: None,
+        ran: Arc::new(AtomicBool::new(true)),
+        shared: AtomicBool::new(false),
+    });
+    builder.store().insert(changed.clone());
+    rec.land();
+    builder.settle_moves();
+    assert!(Arc::ptr_eq(&builder.structure(t.bottom).expect("there"), &changed), "the changed one stays");
+    drop((before, after, changed));
+    t.end(&builder);
+}
+
+/// `MUD_RT_TOPS_MAP`: the map of top levels holds the one the store holds,
+/// and loses it with the store.
+#[test]
+fn the_tops_map_follows_the_store() {
+    let Some(card) = Card::new() else { return };
+    let Some(builder) = Builder::new(&card.device) else { return };
+    let built = one_triangle(&card, &builder);
+    let in_map = |b: &Builder| b.tops.read().unwrap_or_else(|e| e.into_inner()).contains_key(&built.top);
+    assert!(in_map(&builder), "a top level built is in the map");
+    builder.store().remove(built.top);
+    assert!(!in_map(&builder), "and gone from it when it ends");
+}
+
+/// A bottom level named by a top level less than 10 s ago is in use; one
+/// named before, not since; one never named, never (`MUD_RT_STRUCT_USAGE`).
+#[test]
+fn a_bottom_level_is_in_use_for_ten_seconds_after_a_top_level_names_it() {
+    assert_eq!(super::usage_class(Some(1_000), 1_000), 0);
+    assert_eq!(super::usage_class(Some(1_000), 10_999), 0);
+    assert_eq!(super::usage_class(Some(1_000), 11_000), 1);
+    assert_eq!(super::usage_class(None, 5), 2);
+}
+
+/// A range's hash samples its start, middle and end, or the whole of a
+/// short one (`MUD_RT_STRUCT_USAGE`).
+#[test]
+fn a_rehydrated_levels_inputs_are_sampled_at_start_middle_and_end() {
+    assert_eq!(super::sample_starts(0x1000, 100), vec![0x1000]);
+    assert_eq!(super::sample_starts(0x1000, super::SAMPLE), vec![0x1000]);
+    assert_eq!(super::sample_starts(0, 3 * super::SAMPLE), vec![0, super::SAMPLE, 2 * super::SAMPLE]);
 }

@@ -85,6 +85,14 @@ pub(super) fn sent_with(n: u64, send: impl FnOnce()) {
     held.retain(|&m| m != n);
 }
 
+/// [`sent_with`] for the sends of two submissions sent in one call
+/// (`MUD_JOIN_SUBMITS`), either or both.
+pub(super) fn sent_with_both(a: Option<u64>, b: Option<u64>, send: impl FnOnce()) {
+    let mut held = held();
+    send();
+    held.retain(|&m| Some(m) != a && Some(m) != b);
+}
+
 /// `buffer` is left in `state` by a list of ours, in `left` (the last state
 /// given for a buffer stands).
 pub(super) fn leave(left: &mut Vec<(ID3D12Resource, D3D12_RESOURCE_STATES)>, buffer: &ID3D12Resource, state: D3D12_RESOURCE_STATES) {
@@ -120,6 +128,19 @@ pub(super) fn sync_first(firsts: &mut [usize]) {
 }
 
 impl Host {
+    /// Two submissions' lists sent in one call (`MUD_JOIN_SUBMITS`, the send
+    /// stage): `lists` and `cuts` both of theirs, a cut between them, joined
+    /// with a joint at every cut (`MUD_JOIN_SEND`), behind `value` (the
+    /// later's); `held` both of their sends whose lists are among `lists`.
+    ///
+    /// # Safety
+    /// As [`Host::send_parts`].
+    pub(super) unsafe fn send_parts_joined(&self, lists: &[Option<ID3D12CommandList>], cuts: Vec<usize>, value: u64, held: [Option<u64>; 2]) {
+        crate::texture::ahead::land();
+        // SAFETY: the caller's.
+        sent_with_both(held[0], held[1], || unsafe { self.send_parts_now(lists, cuts, value, true) });
+    }
+
     /// [`Host::send_parts`]; with `held`, the number of a send whose list is
     /// among `lists`, that is not held once they are on the queue
     /// ([`sent_with`]: no fetch of pieces goes between).

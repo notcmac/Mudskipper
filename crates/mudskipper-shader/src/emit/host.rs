@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::core::{Interface, PCSTR};
 
 use super::HostShader;
+use crate::native::HwStage;
 use super::container::SigElement;
 use crate::dxbc::{Container, FourCC};
 
@@ -281,6 +282,17 @@ impl Host {
         &self,
         stages: &[(&HostShader, D3D12_SHADER_VISIBILITY)],
     ) -> Result<ID3D12RootSignature, String> {
+        let bytes = self.root_signature_bytes(stages)?;
+        // SAFETY: a serialized root signature.
+        unsafe { self.device.CreateRootSignature(0, &bytes).map_err(err) }
+    }
+
+    /// [`Host::root_signature_for`], serialized (as the offline tools read
+    /// a root signature: `MUD_EMIT_DUMP` with `translate --pipelines`).
+    pub fn root_signature_bytes(
+        &self,
+        stages: &[(&HostShader, D3D12_SHADER_VISIBILITY)],
+    ) -> Result<Vec<u8>, String> {
         let mut params: Vec<D3D12_ROOT_PARAMETER1> = stages
             .iter()
             .map(|&(s, vis)| D3D12_ROOT_PARAMETER1 {
@@ -381,8 +393,35 @@ impl Host {
                 blob.GetBufferPointer().cast::<u8>(),
                 blob.GetBufferSize(),
             );
-            self.device.CreateRootSignature(0, bytes).map_err(err)
+            Ok(bytes.to_vec())
         }
+    }
+
+    /// The serialized root signature of the pipeline `translate --pipelines`
+    /// makes for `shader` (alone if compute; with `stub_ps` behind a vertex
+    /// or mesh program; behind [`stub_vs`] if a pixel program), and that
+    /// partner, for offline tools (`MUD_EMIT_DUMP`).
+    pub fn pipeline_root_signature_bytes(
+        &self,
+        shader: &HostShader,
+        stub_ps: &HostShader,
+    ) -> Result<(Vec<u8>, Option<HostShader>), String> {
+        Ok(match shader.stage {
+            HwStage::Cs => (self.root_signature_bytes(&[(shader, D3D12_SHADER_VISIBILITY_ALL)])?, None),
+            HwStage::Ms => (
+                self.root_signature_bytes(&[(shader, D3D12_SHADER_VISIBILITY_MESH), (stub_ps, D3D12_SHADER_VISIBILITY_PIXEL)])?,
+                Some(stub_ps.clone()),
+            ),
+            HwStage::Ps => {
+                let vs = stub_vs(shader)?;
+                let bytes = self.root_signature_bytes(&[(&vs, D3D12_SHADER_VISIBILITY_VERTEX), (shader, D3D12_SHADER_VISIBILITY_PIXEL)])?;
+                (bytes, Some(vs))
+            }
+            _ => (
+                self.root_signature_bytes(&[(shader, D3D12_SHADER_VISIBILITY_VERTEX), (stub_ps, D3D12_SHADER_VISIBILITY_PIXEL)])?,
+                Some(stub_ps.clone()),
+            ),
+        })
     }
 
     /// A compute pipeline; user data is root parameter 0.
@@ -786,6 +825,9 @@ pub enum Root {
         srv: bool,
         data: Vec<u32>,
     },
+    /// A root UAV over a zeroed buffer of this many dwords, read back after
+    /// the heap's views ([`Host::dispatch`] only).
+    Uav(u32),
 }
 
 /// Bindings for [`Host::draw`]: root arguments and the heap contents.
@@ -1023,7 +1065,7 @@ impl Host {
                         at.ptr += (index * size) as u64;
                         list.SetGraphicsRootDescriptorTable(*param, at);
                     }
-                    Root::View { .. } => return Err("root views in a draw".into()),
+                    Root::View { .. } | Root::Uav(_) => return Err("root views in a draw".into()),
                 }
             }
             list.OMSetRenderTargets(1, Some(&rtv), false, None);
@@ -1049,11 +1091,34 @@ impl Host {
                     }]),
                 );
             }
-            if d.mesh_groups > 0 {
-                let list6: ID3D12GraphicsCommandList6 = list.cast().map_err(err)?;
-                list6.DispatchMesh(d.mesh_groups, 1, 1);
-            } else {
-                list.DrawInstanced(3, 1, 0, 0);
+            // (`DRAW_REPEAT`: the draw made that many times between two timestamps)
+            let repeat = DRAW_REPEAT.get();
+            let stamps = match repeat {
+                Some(_) => {
+                    let mut q: Option<ID3D12QueryHeap> = None;
+                    dev.CreateQueryHeap(
+                        &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2, NodeMask: 0 },
+                        &mut q,
+                    )
+                    .map_err(err)?;
+                    let q = q.ok_or("no query heap")?;
+                    let rb = make(D3D12_HEAP_TYPE_READBACK, &buf_desc(16), D3D12_RESOURCE_STATE_COPY_DEST, None)?;
+                    list.EndQuery(&q, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+                    Some((q, rb))
+                }
+                None => None,
+            };
+            for _ in 0..repeat.unwrap_or(1) {
+                if d.mesh_groups > 0 {
+                    let list6: ID3D12GraphicsCommandList6 = list.cast().map_err(err)?;
+                    list6.DispatchMesh(d.mesh_groups, 1, 1);
+                } else {
+                    list.DrawInstanced(3, 1, 0, 0);
+                }
+            }
+            if let Some((q, rb)) = &stamps {
+                list.EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                list.ResolveQueryData(q, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, rb, 0);
             }
             list.ResourceBarrier(&[transition(
                 &target,
@@ -1118,10 +1183,27 @@ impl Host {
                 out.extend_from_slice(row);
             }
             readback.Unmap(0, None);
+            if let Some((_, rb)) = &stamps {
+                let mut p = std::ptr::null_mut();
+                rb.Map(0, None, Some(&mut p)).map_err(err)?;
+                let [t0, t1] = std::ptr::read(p.cast::<[u64; 2]>());
+                rb.Unmap(0, None);
+                let hz = queue.GetTimestampFrequency().map_err(err)?;
+                DRAW_MS.set(t1.saturating_sub(t0) as f64 * 1000.0 / hz as f64);
+            }
             drop(keep);
             Ok(out)
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// With `Some(n)`, [`Host::draw`] makes its draw (or mesh dispatch) `n` times between
+    /// two timestamps and leaves the card's time for all of them in [`DRAW_MS`].
+    pub static DRAW_REPEAT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// See [`DRAW_REPEAT`]: milliseconds.
+    pub static DRAW_MS: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
 
 #[cfg(test)]
@@ -1167,7 +1249,8 @@ pub enum View<'a> {
     /// A typed RGBA16F buffer UAV of this many elements, zeroed.
     HalfUav(u32),
     /// A typed buffer UAV in `format`, elements of `bytes` bytes, holding
-    /// `data` (read back after the dispatch as the others are).
+    /// `data` (read back after the dispatch as the others are). In
+    /// `R32_TYPELESS` (`bytes` 4): a raw view.
     TypedUav { data: &'a [u32], format: DXGI_FORMAT, bytes: u32 },
     /// A constant buffer of these dwords.
     Cbv(&'a [u32]),
@@ -1485,6 +1568,12 @@ impl Host {
                             Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
                                 Buffer: D3D12_BUFFER_UAV {
                                     NumElements: n * 4 / bytes,
+                                    // (`R32_TYPELESS`: a raw view of the data)
+                                    Flags: if format == DXGI_FORMAT_R32_TYPELESS {
+                                        D3D12_BUFFER_UAV_FLAG_RAW
+                                    } else {
+                                        D3D12_BUFFER_UAV_FLAG_NONE
+                                    },
                                     ..Default::default()
                                 },
                             },
@@ -1623,6 +1712,22 @@ impl Host {
                             list.SetComputeRootConstantBufferView(*param, va);
                         }
                         keep.push(b);
+                    }
+                    Root::Uav(n) => {
+                        let bytes = u64::from(*n) * 4;
+                        let b = make(
+                            D3D12_HEAP_TYPE_DEFAULT,
+                            &buffer(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        )?;
+                        list.SetComputeRootUnorderedAccessView(*param, b.GetGPUVirtualAddress());
+                        // (read back after the heap's views)
+                        let rb = make(
+                            D3D12_HEAP_TYPE_READBACK,
+                            &buffer(bytes, D3D12_RESOURCE_FLAG_NONE),
+                            D3D12_RESOURCE_STATE_COPY_DEST,
+                        )?;
+                        uavs.push((b, None, *n, rb));
                     }
                 }
             }

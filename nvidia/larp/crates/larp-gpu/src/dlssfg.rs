@@ -240,6 +240,15 @@ fn offered_by(generator: Generator) -> Result<u32, String> {
     OFFERED[generator.index()].get().cloned().unwrap_or_else(|| Err(not_prepared(generator)))
 }
 
+/// Whether DLSS frame generation can generate in this run (an RTX 40 or 50
+/// card with its model, nothing given up). For the settings menu, which
+/// offers FSR's frame generation on an NVIDIA card only where DLSS's cannot
+/// (an RTX 20 or 30 card; 2026-12-11, the user: "make sure its for all
+/// settings only for amd and nvidia").
+pub fn dlss_generates() -> bool {
+    can(Generator::Dlss)
+}
+
 /// The generator [`ask_generator`] named; unless it named one, DLSS where it
 /// can generate, else FSR where it can.
 fn chosen() -> Generator {

@@ -411,6 +411,9 @@ pub(super) struct Panel {
     /// The compile in play's line drawn (2026-12-06, the master plan's
     /// S2.3, `crate::pipeline::play_compile`).
     play_line: Option<String>,
+    /// Larp+'s panels as painted pictures (`overlay::look`, 2026-12-11, the
+    /// user: the panels "arent 1 to 1 like nvidia").
+    look: overlay::look::Shown,
 }
 
 /// What the frame recording's mark says now (diagnostics builds).
@@ -485,6 +488,7 @@ impl Panel {
             generation: None,
             mark: None,
             play_line: None,
+            look: overlay::look::Shown::default(),
         }
     }
 
@@ -533,6 +537,9 @@ impl Panel {
         } else {
             let ms = (now - self.last).as_secs_f64() * 1e3;
             overlay::record::frame(ms as f32);
+            // (Larp+'s panels keep their own frames: the last 120 for the
+            // graph, the last minute for the lows; 2026-12-11.)
+            overlay::look::frame(ms as f32);
             self.history.push_back((t, ms as f32));
             while self.history.front().is_some_and(|h| t - h.0 > ui::GRAPH_SECONDS + 1.0) {
                 self.history.pop_front();
@@ -731,6 +738,7 @@ impl Panel {
         let mark = self.mark.as_deref();
         let play_line = self.play_line.as_deref();
         let ambient_on = crate::ambient::standing_in();
+        let look = &mut self.look;
         let mut closed = false;
         let output = ctx.run(raw, |ctx| {
             // (Switched off in the menu: gone at once.)
@@ -739,12 +747,20 @@ impl Panel {
             {
                 ui::startup_card(ctx, startup);
             }
-            if hud {
-                ui::hud(ctx, stats);
-            } else if counter {
-                ui::fps_counter(ctx, stats);
+            // F3/F9's panel (small, full, the FPS counter), F5's specs and
+            // F2's mark painted as Larp+ paints them, in its places; they
+            // wait while the F1 or F11 menu shows, as there (2026-12-11, the
+            // user: "make it look 1 to 1 same for all menus"). Where a
+            // picture cannot be painted, the egui panels draw it as before.
+            let fell = overlay::look::show(ctx, look, stats, size, pixels_per_point, menu);
+            if fell.corner {
+                if hud {
+                    ui::hud(ctx, stats);
+                } else if counter {
+                    ui::fps_counter(ctx, stats);
+                }
             }
-            if overlay::specs_shown() {
+            if fell.right && overlay::specs_shown() {
                 ui::specs(ctx, stats);
             }
             if let Some((notes, opacity)) = crate::hardware::shown() {
@@ -754,7 +770,12 @@ impl Panel {
             if let Some(text) = play_line {
                 ui::play_compile(ctx, text);
             }
-            if let Some(text) = mark {
+            // (F2's recording is on Larp+'s card above; the diagnostics
+            // builds' frame recorder, Shift+F11, keeps its own mark, as does
+            // F2's where the card could not be painted.)
+            if let Some(text) = mark
+                && (fell.right || overlay::record::corner_lines().is_empty())
+            {
                 ui::rec_mark(ctx, text);
             }
             if menu && !ui::menu(ctx, stats, state, ambient_on, actions) {

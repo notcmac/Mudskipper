@@ -20,6 +20,10 @@ use crate::resource::PAGEABLE_IIDS;
 
 #[cfg(windows)]
 pub(crate) mod thin;
+/// One title list translated on several threads: stage 0, its check
+/// (`MUD_THIN_SPLIT=verify`).
+#[cfg(windows)]
+pub(crate) mod split;
 pub(crate) mod groups;
 pub(crate) mod syncs;
 
@@ -152,7 +156,14 @@ const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
 /// is a host GPU.
 #[cfg(windows)]
 pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
-    let Some(list) = host_list(this) else { return };
+    with_state_of(this, true, f);
+}
+
+/// [`with_state`]; `open`: a reset put off is done first
+/// (`crate::host::HostList::ensure_open`), as for anything recorded.
+#[cfg(windows)]
+fn with_state_of(this: This, open: bool, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
+    let Some(list) = (if open { host_list(this) } else { host_list_unopened(this) }) else { return };
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
     // SAFETY: the title passes one of our lists.
@@ -160,6 +171,32 @@ pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut
     f(list, &mut state.lock().unwrap_or_else(|e| e.into_inner()));
     #[cfg(feature = "diagnostics")]
     crate::copystat::recorded(started);
+}
+
+/// `MUD_THIN_SPLIT` stage 1 ([`thin`]): list `this`, of ours, begins a
+/// segment of a title list split where the title had set `title`: it is reset
+/// with the pipeline bound there, as at the title's reset, takes on the
+/// rest ([`crate::draw::State::adopt`]) and puts what goes straight onto a
+/// host list on its own ([`crate::draw::State::replay`]), as after a cut at a
+/// wait. Its render targets follow in its stream.
+#[cfg(windows)]
+pub(crate) fn begin_segment(this: This, title: &crate::draw::title::TitleState) {
+    // (Only whether there is an allocator is looked at, as in `thin`.)
+    let allocator: This = std::ptr::NonNull::<u64>::dangling().as_ptr().cast_const().cast();
+    let _ = reset(this, allocator, title.pipeline());
+    with_state(this, |host, state| {
+        state.adopt(title);
+        state.replay(host);
+    });
+}
+
+/// What the title has set in list `this` (`MUD_THIN_SPLIT`'s check,
+/// [`split`]); none without a host list. Its host list is not opened.
+#[cfg(windows)]
+pub(crate) fn title_of(this: This) -> Option<crate::draw::title::TitleState> {
+    let mut title = None;
+    with_state_of(this, false, |_, state| title = Some(state.title()));
+    title
 }
 
 /// The submission of `lists` has run: each gives its descriptor tables'
@@ -182,6 +219,15 @@ pub(crate) fn tables_done(lists: &[This]) {
 /// The host list behind a title list, if there is a host GPU.
 #[cfg(windows)]
 pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
+    let host = host_list_unopened(this)?;
+    // (A reset the title put off is done now, `MUD_ALLOCATOR_POOL`.)
+    host.ensure_open();
+    Some(host)
+}
+
+/// [`host_list`] as it is: a reset put off stays put off.
+#[cfg(windows)]
+fn host_list_unopened<'a>(this: This) -> Option<&'a crate::host::HostList> {
     if this.is_null() {
         return None;
     }
@@ -218,6 +264,12 @@ impl Detached {
     /// allocator delay: preventing dynamic slot exhaustion at ~10k draws/frame.
     pub(crate) fn release_tables(&mut self) {
         self.0._state.tables_done();
+        // (`MUD_MEMO_AT_LANDING`: its map of table entries gone through too.)
+        if memo_at_landing() {
+            self.0._state.memo_done();
+        }
+        // (Its allocator too, with `MUD_ALLOCATOR_POOL`: it has run.)
+        self.0.host.landed();
     }
 }
 
@@ -245,6 +297,13 @@ static IDLE: std::sync::Mutex<(Vec<Idle>, u64)> = std::sync::Mutex::new((Vec::ne
 /// records only into a host list of its own type.
 #[cfg(windows)]
 static IDLE_COMPUTE: std::sync::Mutex<(Vec<Idle>, u64)> = std::sync::Mutex::new((Vec::new(), 0));
+
+/// For the line of RAM by owner (`crate::ram`): host lists idle (drawing,
+/// compute), each with its allocator.
+#[cfg(windows)]
+pub(crate) fn idle_counts() -> [u64; 2] {
+    [&IDLE, &IDLE_COMPUTE].map(|idle| idle.lock().unwrap_or_else(|e| e.into_inner()).0.len() as u64)
+}
 
 /// The idle host lists of type `kind`.
 #[cfg(windows)]
@@ -282,9 +341,44 @@ fn fresh_list(kind: crate::host::cq::Kind) -> Option<crate::host::HostList> {
         taken
     };
     match idle {
-        Some(Idle(list, _)) => Some(list),
+        Some(Idle(list, _)) => {
+            // (`MUD_IDLE_LAZY`: kept without an allocator; one now.)
+            list.ensure_open();
+            Some(list)
+        }
         None => crate::host::host().and_then(|h| crate::host::cq::making_as(kind, || h.new_list()).ok()),
     }
+}
+
+/// Whether a list's map of the table entries its draws went through goes
+/// when its flight lands (`MUD_MEMO_AT_LANDING`: on by default since
+/// 2026-12-10; `0`: at its reset after the bury lag, 64 flights, as before):
+/// such a map holds up to 1.9 MB (`crate::draw` `EntriesReady`), and in M8
+/// (2026-12-10) 1,956 lists waited out that lag; the process heap held 3,102
+/// MB. In the user's drives with host ray tracing on (Test 4 without it,
+/// play-1796880311; Test 5 with it and three more, play-1796882112) the
+/// heaps and the rest nothing names went from 25,822 to 24,045 MB and the
+/// working set from 22.8 to 19.6 GB.
+#[cfg(windows)]
+fn memo_at_landing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_MEMO_AT_LANDING").is_none_or(|v| v != "0"))
+}
+
+/// Whether host lists that have run wait for their next use without an
+/// allocator (`MUD_IDLE_LAZY`: on by default since 2026-12-10; `0`: off; with
+/// `MUD_ALLOCATOR_POOL`): reset as the title's reset is
+/// ([`crate::host::HostList::reset_lazily`]) and opened on one from the pool
+/// when taken ([`fresh_list`]). In M8 (2026-12-10) 243 lists waited ready to
+/// record, each holding an allocator (at least 1 MB of the PC's memory the
+/// card reads). In the user's drives (Test 4 without it, play-1796880311;
+/// Test 5 with it, play-1796882112) the allocators went from 1,017 to 787,
+/// and those made new from 262,214 to 5,756 (the idle lists no longer held
+/// the pool's).
+#[cfg(windows)]
+fn idle_lazy() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_IDLE_LAZY").is_none_or(|v| v != "0"))
 }
 
 /// Whether the title's reset leaves a list given back and untouched since
@@ -330,9 +424,15 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
             continue;
         }
         // As the title's reset does: what the list kept for its commands
-        // goes, its allocators stay.
-        host.reset();
-        host.recycled();
+        // goes, its allocators stay (`MUD_IDLE_LAZY`: its allocator goes
+        // back until it is taken).
+        if idle_lazy() {
+            host.reset_lazily();
+        } else {
+            host.reset();
+            host.recycled();
+        }
+        host.set_phase(crate::host::ListPhase::Idle);
         let bytes = host.scratch_kept();
         let mut idle = pool.lock().unwrap_or_else(|e| e.into_inner());
         if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
@@ -396,6 +496,7 @@ fn cut(this: This, wait: ValueWait) {
     }
     if let Some(done) = list.host.replace(fresh) {
         let waits = std::mem::replace(&mut list.gate, vec![wait]);
+        done.set_phase(crate::host::ListPhase::Closed);
         list.earlier.push(Part { waits, host: done });
     }
     // What the title set so far, on the new host list.
@@ -501,16 +602,23 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
         // SAFETY: one of our lists, closed and submitted: nothing records
         // into it until the title resets it.
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+        if nothing_since(list) {
+            continue;
+        }
         let Some(fresh) = fresh_list(next_kind(this, list)) else {
             continue;
         };
         // A new host list is open; the title's next call on its list is a
         // reset, which wants it closed.
-        fresh.close();
+        hand_over(&fresh);
         let Some(host) = list.host.replace(fresh) else {
             continue;
         };
+        host.set_phase(crate::host::ListPhase::Sent);
         let earlier = std::mem::take(&mut list.earlier);
+        for part in &earlier {
+            part.host.set_phase(crate::host::ListPhase::Sent);
+        }
         let gate = std::mem::take(&mut list.gate);
         let uploads = std::mem::take(&mut *list.uploads.lock().unwrap_or_else(|e| e.into_inner()));
         let state = std::mem::take(&mut *list.state.lock().unwrap_or_else(|e| e.into_inner()));
@@ -631,10 +739,92 @@ fn drawing_next(this: This, depth: &[This]) {
     crate::host::cq::split();
     if let Some(done) = list.host.replace(fresh) {
         let waits = std::mem::take(&mut list.gate);
+        done.set_phase(crate::host::ListPhase::Closed);
         list.earlier.push(Part { waits, host: done });
     }
     if let Some(host) = list.host.as_ref() {
         list.state.lock().unwrap_or_else(|e| e.into_inner()).replay(host);
+    }
+}
+
+/// Whether the host list title list `list` holds was handed it at its last
+/// submission and recorded nothing since (no reset): with
+/// `MUD_ALLOCATOR_POOL` it gave its allocator back
+/// (`crate::host::cmdpool`), and its submission again runs nothing, as the
+/// empty list it held would have done.
+#[cfg(windows)]
+fn nothing_since(list: &List) -> bool {
+    list.host.as_ref().is_some_and(|h| !h.has_allocator()) && list.earlier.is_empty()
+}
+
+/// A host list handed to a title list at its submission: closed, and with
+/// `MUD_ALLOCATOR_POOL` its allocator given back until the title's next
+/// reset (it has run nothing and is not sent before that reset).
+#[cfg(windows)]
+fn hand_over(fresh: &crate::host::HostList) {
+    fresh.close();
+    fresh.give_allocator();
+    fresh.set_phase(crate::host::ListPhase::Handed);
+}
+
+/// `MUD_HAND_LAZY=1` (off by default; `MUD_AB` can pick it; 2026-12-11):
+/// an idle host list handed to a title list at its submission ([`detach`])
+/// that waits closed and without an allocator, its reset put off
+/// (`MUD_IDLE_LAZY`, [`crate::host::HostList::opening_put_off`]), is handed
+/// as it is, which is what [`hand_over`] leaves: closed, no allocator. Not
+/// opened on an allocator from the pool only to be closed at once and the
+/// allocator given back. The title's next call on its list is its reset,
+/// which puts the opening off again ([`crate::host::HostList::reset_lazily`])
+/// until the first use, as before. In a walk of 2026-12-11
+/// (play-1796966342) the unfolding of translated submissions, which makes
+/// these hand-overs for some 200 lists a frame, took the line's thread
+/// 1.4-2.0 ms a frame. A list that is open, or new, is handed over as
+/// before. Not on by default: in an A/B walk (play-1796967556) and an A/B
+/// standing (play-1796968404) of 2026-12-11 the choosing fell by 0.85-1.0
+/// ms in every phase on, but the line's work as a whole did not follow
+/// (+1.17 and -0.16 ms): in some phases on the rest of it rose, for no
+/// cause found.
+#[cfg(windows)]
+pub(crate) fn hand_lazily() -> bool {
+    static BIT: std::sync::OnceLock<Result<bool, u32>> = std::sync::OnceLock::new();
+    match BIT.get_or_init(|| match crate::ab::bit("MUD_HAND_LAZY") {
+        Some(bit) => Err(bit),
+        None => Ok(crate::switch::on("MUD_HAND_LAZY")),
+    }) {
+        Ok(on) => *on,
+        Err(bit) => crate::ab::on(*bit),
+    }
+}
+
+/// Host lists handed over ([`detach`]) since the last line: as they waited
+/// ([`hand_lazily`]), and opened and closed to be handed.
+#[cfg(windows)]
+pub(crate) static HANDED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// A host list of `kind` to hand to a title list at its submission: an idle
+/// one as it waits if it waits closed and its opening put off, and
+/// [`hand_lazily`] is on (`true`); else one opened (an idle one, or new),
+/// which [`hand_over`] closes (`false`).
+#[cfg(windows)]
+fn list_to_hand(kind: crate::host::cq::Kind) -> Option<(crate::host::HostList, bool)> {
+    if !hand_lazily() {
+        return fresh_list(kind).map(|list| (list, false));
+    }
+    let idle = {
+        let mut idle = idle_of(kind).lock().unwrap_or_else(|e| e.into_inner());
+        let taken = idle.0.pop();
+        if let Some(Idle(_, bytes)) = &taken {
+            idle.1 -= bytes;
+        }
+        taken
+    };
+    match idle {
+        Some(Idle(list, _)) if list.opening_put_off() => Some((list, true)),
+        Some(Idle(list, _)) => {
+            list.ensure_open();
+            Some((list, false))
+        }
+        None => crate::host::host().and_then(|h| crate::host::cq::making_as(kind, || h.new_list()).ok()).map(|list| (list, false)),
     }
 }
 
@@ -654,12 +844,22 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             continue;
         }
         // SAFETY: one of our lists, closed and submitted.
-        let Some(fresh) = fresh_list(next_kind(this, unsafe { &*this.cast::<List>() })) else {
+        if nothing_since(unsafe { &*this.cast::<List>() }) {
+            continue;
+        }
+        // SAFETY: one of our lists, closed and submitted.
+        let Some((fresh, as_it_waits)) = list_to_hand(next_kind(this, unsafe { &*this.cast::<List>() })) else {
             continue;
         };
         // A new host list is open; the title's next call on its list is a
-        // reset, which wants it closed.
-        fresh.close();
+        // reset, which wants it closed. (One that waits closed, its opening
+        // put off, is handed as it is: `MUD_HAND_LAZY`.)
+        if as_it_waits {
+            fresh.set_phase(crate::host::ListPhase::Handed);
+        } else {
+            hand_over(&fresh);
+        }
+        HANDED[usize::from(!as_it_waits)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let list = this.cast_mut().cast::<List>();
         // SAFETY: one of our lists, closed and submitted: nothing records
         // into it until the title resets it.
@@ -667,6 +867,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             let Some(host) = (*list).host.replace(fresh) else {
                 continue;
             };
+            host.set_phase(crate::host::ListPhase::Sent);
             let uploads =
                 std::mem::take(&mut *(*list).uploads.lock().unwrap_or_else(|e| e.into_inner()));
             let state =
@@ -845,6 +1046,7 @@ extern "system" fn close(this: This) -> HRESULT {
     #[cfg(windows)]
     if let Some(host) = host_list(this) {
         host.close();
+        host.set_phase(crate::host::ListPhase::Closed);
     }
     S_OK
 }
@@ -872,12 +1074,15 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         list.earlier.clear();
         list.gate.clear();
     }
+    // (Not opened first: with `MUD_ALLOCATOR_POOL` the reset is put off to
+    // the list's first use, `crate::host::HostList::reset_lazily`.)
     #[cfg(windows)]
-    with_state(this, |host, state| {
+    with_state_of(this, false, |host, state| {
         // (A list reset when it was given back, untouched since: as it is,
         // `MUD_LIST_REUSE`.)
         if host.reset_again() {
-            host.reset();
+            host.reset_lazily();
+            host.set_phase(if host.has_allocator() { crate::host::ListPhase::Open } else { crate::host::ListPhase::Handed });
         } else {
             if REUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
                 tracing::info!("the first title reset that left its host list as it was (MUD_LIST_REUSE)");
@@ -1036,6 +1241,9 @@ fn legacy_kind(host: &[Barrier]) -> u8 {
 #[cfg(windows)]
 pub(crate) fn ensure_state(list: &crate::host::HostList, resource: This, state: u32) {
     use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES as State;
+    // (Diagnostics, `MUD_POOL_READ_FIRST`: a state that writes is a write.)
+    #[cfg(feature = "diagnostics")]
+    crate::poolread::state(resource, state);
     // (In a compute list, as it may name it: `crate::host::cq`.)
     let state = list.for_queue(state);
     if let Some((texture, before)) = list.transition(resource, state) {
@@ -1054,6 +1262,87 @@ pub(crate) fn ensure_state(list: &crate::host::HostList, resource: This, state: 
 const COPY_DEST: u32 = 0x400;
 #[cfg(windows)]
 const COPY_SOURCE: u32 = 0x800;
+
+/// `MUD_WRITE_WATCH=<address>[,<address>...]` (hexadecimal, diagnostics; off unless set): each
+/// of the title's list commands that writes memory over one of these addresses is logged with
+/// what it is, its destination and its source: buffer, texture and resource copies, copies by
+/// address (`CopyMemory`), the 32- and 64-bit writes by address, and render-target clears
+/// (the first 200, then every 1,000th). For a texture `len` is what its record says it spans,
+/// or 64 KiB from its start. To find what writes memory that a texture reads zeros from (the
+/// black ambient volumes of Test 31: 0xd57a20000 to 0xd57b30000).
+#[cfg(windows)]
+pub(crate) fn write_watch(what: &str, start: u64, len: u64, source: u64) {
+    // (`MUD_VOLUME_WRITERS`, diagnostics: every such command, watched or not.)
+    #[cfg(feature = "diagnostics")]
+    crate::volwrite::command(what, start, len);
+    static WATCH: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    let watch = WATCH.get_or_init(|| {
+        std::env::var("MUD_WRITE_WATCH")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|a| u64::from_str_radix(a.trim().trim_start_matches("0x"), 16).ok())
+            .collect()
+    });
+    if watch.is_empty() {
+        return;
+    }
+    let end = start.saturating_add(len.max(1));
+    let Some(&hit) = watch.iter().find(|&&a| a >= start && a < end) else {
+        return;
+    };
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n <= 200 || n.is_multiple_of(1000) {
+        tracing::warn!(
+            what,
+            watched = format_args!("{hit:#x}"),
+            start = format_args!("{start:#x}"),
+            len,
+            source = format_args!("{source:#x}"),
+            gpu_only_destination = crate::watch::gpu_only(start as usize, end as usize),
+            gpu_only_source = (source != 0) && crate::watch::gpu_only(source as usize, source.saturating_add(len.max(1)) as usize),
+            n,
+            "the title writes a watched address (MUD_WRITE_WATCH)"
+        );
+    }
+}
+
+/// [`write_watch`]'s span of title resource `this`: a buffer's bytes, else 64 KiB from its start.
+/// With `small` among `MUD_WRITE_WATCH`'s words, a write into a texture of at most 4 x 4
+/// texels is logged here whatever its address (the title's default textures, whose addresses
+/// may differ between launches).
+#[cfg(windows)]
+fn watch_span(this: This, write: Option<&str>) -> Option<(u64, u64)> {
+    if let Some((data, size)) = crate::resource::buffer_bytes(this) {
+        return Some((data as u64, size));
+    }
+    let start = crate::resource::memory_of(this)?;
+    static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let small = *SMALL.get_or_init(|| {
+        std::env::var("MUD_WRITE_WATCH").is_ok_and(|v| v.split(',').any(|w| w.trim() == "small"))
+    });
+    if small && let Some(what) = write && let Some((_, desc)) = crate::resource::texture_memory(this) {
+        let [width, height, format, levels] = desc.shape();
+        if width <= 4 && height <= 4 {
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n <= 200 || n.is_multiple_of(1000) {
+                tracing::warn!(
+                    what,
+                    start = format_args!("{start:#x}"),
+                    width,
+                    height,
+                    format,
+                    levels,
+                    n,
+                    "the title writes a small texture (MUD_WRITE_WATCH=small)"
+                );
+            }
+            return Some((start, 64 << 10));
+        }
+    }
+    Some((start, 64 << 10))
+}
 
 /// `len` bytes at `offset` of a title buffer, if they are inside it.
 #[cfg(windows)]
@@ -1102,6 +1391,7 @@ extern "system" fn copy_buffer_region(
         && let Some(to) = buffer_range(dst, dst_offset, len)
         && let Some(from) = buffer_range(src, src_offset, len)
     {
+        write_watch("CopyBufferRegion", to as u64, len, from as u64);
         buffer_copy(this, list, to, from, len as usize);
     }
     #[cfg(not(windows))]
@@ -1132,6 +1422,9 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
     #[cfg(windows)]
     {
         drawing_next(this, &[dst, src]);
+        if let Some((start, len)) = watch_span(dst, Some("CopyResource")) {
+            write_watch("CopyResource", start, len, watch_span(src, None).map_or(0, |s| s.0));
+        }
         let Some(list) = host_list(this) else {
             return;
         };
@@ -1176,6 +1469,11 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
                     );
                 });
                 return;
+            }
+            // (`MUD_COPY_BACK`: what the copy writes, into the texture's
+            // title memory too once the list has run.)
+            if crate::texback::copy_back(dst) {
+                list.texture_back(dst);
             }
             ensure_state(list, dst, COPY_DEST);
             ensure_state(list, src, COPY_SOURCE);
@@ -1229,6 +1527,15 @@ extern "system" fn copy_texture_region(
         // SAFETY: the title passes both locations (null is tolerated).
         if let (Some(d), Some(s)) = (unsafe { dst.as_ref() }, unsafe { src.as_ref() }) {
             drawing_next(this, &[d.resource, s.resource]);
+            // (`MUD_WRITE_WATCH`: a buffer destination at its footprint's offset.)
+            if let Some((start, len)) = watch_span(d.resource, Some("CopyTextureRegion")) {
+                let (start, len) = if d.kind == FOOTPRINT && crate::resource::buffer_bytes(d.resource).is_some() {
+                    (start + d.footprint.offset, d.footprint.bytes().unwrap_or(len))
+                } else {
+                    (start, len)
+                };
+                write_watch("CopyTextureRegion", start, len, watch_span(s.resource, None).map_or(0, |w| w.0));
+            }
         }
         // SAFETY: as above.
         let (Some(list), Some(&dst), Some(&src)) =
@@ -1376,6 +1683,11 @@ extern "system" fn copy_texture_region(
         if same {
             SELF_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return;
+        }
+        // (`MUD_COPY_BACK`: what the copy writes, into the texture's title
+        // memory too once the list has run.)
+        if crate::texback::copy_back(dst.resource) {
+            list.texture_back(dst.resource);
         }
         ensure_state(list, dst.resource, COPY_DEST);
         let mut to_location = dst;
@@ -1593,6 +1905,9 @@ extern "system" fn clear_rtv(
         else {
             return;
         };
+        if let Some((start, len)) = watch_span(record.resource, Some("ClearRenderTargetView")) {
+            write_watch("ClearRenderTargetView", start, len, 0);
+        }
         let (Some(texture), Some(host)) = (
             crate::resource::host_resource(record.resource),
             crate::host::host(),
@@ -1678,6 +1993,8 @@ extern "system" fn clear_dsv(
 /// `CopyMemoryToMemoryX(destination, source, size, flags)`: GPU addresses
 /// are title memory, copied at submission like buffer copies (if mapped).
 extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags: u32) {
+    #[cfg(windows)]
+    write_watch("CopyMemory", dst, len, src);
     #[cfg(windows)]
     if let Some(list) = host_list(this)
         && dst != 0
@@ -2623,6 +2940,15 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
         {
             crate::poolheap::fresh(list, &items);
         }
+        // (Diagnostics, `MUD_POOL_READ_FIRST`: pool textures taken from the
+        // undefined layout, after the discard's own moves above.)
+        #[cfg(feature = "diagnostics")]
+        if crate::poolread::on()
+            // SAFETY: as below.
+            && let Some(items) = unsafe { groups::items(count, groups.cast()) }
+        {
+            crate::poolread::fresh(&items);
+        }
         // SAFETY: the title's groups for this call, or ones carried
         // (`thin::rebuild`), or null.
         if !syncs::batch_pfp() || syncs::groups_hold_parser(unsafe { groups::items(count, groups.cast()) }.as_deref()) {
@@ -2791,6 +3117,8 @@ fn precise(list: &crate::host::HostList, count: u32, groups: *const groups::Grou
 /// the value, 2 the system timestamp, in both widths (the 32-bit form keeps
 /// the low half).
 extern "system" fn write32(this: This, address: u64, value: u32, _flush: u32, flags: u32) {
+    #[cfg(windows)]
+    write_watch("WriteValue32", address, 4, 0);
     let what = if timestamps32() {
         bop_written(u64::from(value), flags)
     } else {
@@ -2802,6 +3130,8 @@ extern "system" fn write32(this: This, address: u64, value: u32, _flush: u32, fl
     }
 }
 extern "system" fn write64(this: This, address: u64, value: u64, _flush: u32, flags: u32) {
+    #[cfg(windows)]
+    write_watch("WriteValue64", address, 8, 0);
     let what = bop_written(value, flags);
     defer_write(this, address, what, 8);
     if let Written::Value(value) = what {
@@ -2877,6 +3207,7 @@ fn value_written(this: This, address: u64, value: u64) {
             // The part so far keeps its waits; nothing stands before the
             // next one but this part itself.
             let waits = std::mem::take(&mut list.gate);
+            done.set_phase(crate::host::ListPhase::Closed);
             list.earlier.push(Part { waits, host: done });
         }
         if let Some(host) = list.host.as_ref() {

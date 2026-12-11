@@ -947,6 +947,9 @@ pub const INTERFACES: &[Interface] = &[(PROVIDER, PROVIDER, &OBJECT)];
 
 type This = *const Object;
 extern "system" fn m_get_status(_: This, b: *mut AsyncBlock, wait: u8) -> HRESULT {
+    // (For the recording: the title's waits for async work here; not its
+    // dispatches, which run its own callbacks.)
+    let _counted = (wait != 0).then(|| mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::AsyncWait));
     XAsyncGetStatus(b, wait != 0)
 }
 extern "system" fn m_get_result_size(_: This, b: *mut AsyncBlock, out: *mut usize) -> HRESULT {

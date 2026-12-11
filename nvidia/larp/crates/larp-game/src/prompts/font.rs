@@ -275,6 +275,16 @@ mod tests {
 
     use super::{EM_PIXELS, Fonts, contours};
 
+    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5444 (abf69ac8, HolyRoses): Nintendo prompt labels and paired Joy-Con detection (2026-12-11, round 5 upstream sync).
+    #[test]
+    fn the_host_font_has_every_nintendo_button_label() {
+        let fonts = Fonts::open();
+        for character in "BAYXLRZ+-".chars() {
+            let glyph = fonts.glyph(character).unwrap_or_else(|| panic!("{character}"));
+            assert!(!glyph.contours.is_empty(), "{character}");
+        }
+    }
+
     #[test]
     fn the_host_font_outlines_every_label_character_within_its_advance() {
         let fonts = Fonts::open();

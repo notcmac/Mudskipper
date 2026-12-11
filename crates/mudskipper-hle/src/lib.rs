@@ -11,7 +11,6 @@
 //! Resolution order for every import: an implementation in [`modules`],
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
-mod engine_memory;
 mod host;
 mod image_watch;
 #[cfg(windows)]
@@ -26,6 +25,12 @@ pub use title_pump::asked as title_pump_asked;
 mod title_settings;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod title_cheats;
+/// What makes the F11 mod menu's entries work: larp's mod menu engine
+/// ported (2026-12-11, the user's request to bring larp's menus "and all
+/// that jazz" to Mudskipper's AMD build), called in from the title's
+/// settings update condition.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod mod_cheats;
 /// What the title's settings update calls first when the overlay's menu may
 /// change its quality levels (`mudskipper_loader::settings_hook`).
 #[cfg(windows)]
@@ -83,48 +88,6 @@ pub mod mousehook;
 #[cfg(windows)]
 pub mod vehicle;
 pub mod modules;
-
-/// With the new AMD engine: when no present came for `MUD_HANG_STACKS`
-/// seconds (10; `0` off), every thread's stack goes to the play log, and
-/// again at twice and four times that (two runs froze at world entry,
-/// 2026-12-08, with nothing logged).
-#[cfg(windows)]
-pub fn amd_hang_watch() {
-    if !mudskipper_amd::chosen() {
-        return;
-    }
-    let secs: u64 = std::env::var("MUD_HANG_STACKS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(10);
-    if secs == 0 {
-        return;
-    }
-    let _ = std::thread::Builder::new().name("mudskipper hang watch".into()).spawn(move || {
-        let (mut last, mut since, mut dumped) = (0u64, std::time::Instant::now(), 0u32);
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            let now = mudskipper_amd::presents_shown();
-            if now != last || now == 0 {
-                (last, since, dumped) = (now, std::time::Instant::now(), 0);
-                continue;
-            }
-            if dumped < 3 && since.elapsed().as_secs() >= secs << dumped {
-                dumped += 1;
-                let stacks = mudskipper_loader::stacks_text();
-                tracing::warn!("no present for {} s after present {now}: every thread's stack follows
-{stacks}", since.elapsed().as_secs());
-                eprint!("{stacks}");
-            }
-        }
-    });
-}
-
-/// The new AMD engine's D3D12 debug layer (`MUD_D3D12_DEBUG=1`, when that
-/// engine is chosen), turned on before any device is made in the process.
-#[cfg(windows)]
-pub fn amd_debug_layer() {
-    if mudskipper_amd::chosen() {
-        mudskipper_amd::host::debug_layer();
-    }
-}
 mod registry;
 pub mod runtime;
 
@@ -153,6 +116,8 @@ pub use mudskipper_gpu::upscale_live;
 /// hooks of the title's tick, frame-heap flip and frame-token post call it.
 #[cfg(windows)]
 pub use mudskipper_gpu::reflex;
+#[cfg(windows)]
+pub use mudskipper_gpu::latency;
 /// The write-combined heap committed as it is used (`MUD_WC_DEMAND`), for
 /// the detours on its allocator.
 #[cfg(windows)]

@@ -291,6 +291,34 @@ fn hook(hwnd: HWND) {
     }
     // The title bar as the system's theme (MUD_DARK_TITLE).
     super::theme::apply(hwnd);
+    name_and_icon(hwnd);
+}
+
+/// Mudskipper's name and logo on a title's top-level window, its title bar
+/// and taskbar button, from the moment it is made (2026-12-11, the user, of
+/// the title's own text at the window's top left: "remove it and put the logo
+/// for mudskipper"): the title's own text is replaced; the logo is
+/// resource 1 of this program (`apps/mudskipper/build.rs` puts it there; a
+/// title's own window class has none), as larp's build does it. The caption's
+/// figures follow once frames are shown (`mudskipper_gpu`'s caption).
+fn name_and_icon(hwnd: HWND) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    // SAFETY: a window this thread just created; the icons are this program's
+    // own resource, loaded shared (never freed while it runs).
+    unsafe {
+        if wm::GetWindowLongPtrW(hwnd, wm::GWL_STYLE) as u32 & wm::WS_CHILD != 0 {
+            return;
+        }
+        wm::SetWindowTextW(hwnd, w!("Mudskipper"));
+        let program = GetModuleHandleW(std::ptr::null());
+        for (which, x, y) in [(wm::ICON_BIG, wm::SM_CXICON, wm::SM_CYICON), (wm::ICON_SMALL, wm::SM_CXSMICON, wm::SM_CYSMICON)] {
+            let size = (wm::GetSystemMetrics(x), wm::GetSystemMetrics(y));
+            let image = wm::LoadImageW(program, 1 as PCWSTR, wm::IMAGE_ICON, size.0, size.1, wm::LR_SHARED);
+            if !image.is_null() {
+                wm::SendMessageW(hwnd, wm::WM_SETICON, which as WPARAM, image as LPARAM);
+            }
+        }
+    }
 }
 
 extern "system" fn window_proc(
@@ -334,12 +362,21 @@ extern "system" fn window_proc(
     if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_KEYMENU as usize {
         return 0;
     }
+    // The window came to the front: the cursor over the picture goes at once
+    // (Windows sends WM_SETCURSOR only once the mouse moves). 2026-12-11,
+    // with `hide_play_cursor`.
+    if message == wm::WM_ACTIVATE && (wparam & 0xFFFF) as u32 != wm::WA_INACTIVE && hide_play_cursor(true) {
+        hide_cursor_if_over(hwnd);
+    }
     // Auto-hide the Windows cursor inside the game window's client area while
     // PC-style mouse-look lock (`~`) is active, and restore it immediately
-    // when unlocked (`~` / `Esc` / `P`).
+    // when unlocked (`~` / `Esc` / `P`). Since 2026-12-11 also whenever the
+    // game is in front (`hide_play_cursor`, larp's hidden cursor).
     if message == wm::WM_SETCURSOR && (lparam as u32 & 0xFFFF) == wm::HTCLIENT {
         static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
-        if super::gameinput::cursor_locked() {
+        // SAFETY: a plain query of the window in front.
+        let foreground = unsafe { wm::GetForegroundWindow() } == hwnd;
+        if super::gameinput::cursor_locked() || hide_play_cursor(foreground) {
             CURSOR_HIDDEN.store(true, Ordering::Relaxed);
             // SAFETY: hides the cursor only inside our client area on the UI thread.
             unsafe { wm::SetCursor(std::ptr::null_mut()) };
@@ -372,6 +409,60 @@ extern "system" fn window_proc(
         }
         let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);
         wm::CallWindowProcW(title, hwnd, message, wparam, lparam)
+    }
+}
+
+/// Whether the Windows cursor is shown over the game as before
+/// (`MUD_SHOW_CURSOR=1`, larp's `LARP_SHOW_CURSOR`; off: hidden). 2026-12-11.
+fn show_cursor() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MUD_SHOW_CURSOR").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Whether the Windows cursor is hidden over the game's picture: the game
+/// in front, unless `MUD_SHOW_CURSOR=1`. (The F1 menu shows its cursor: its
+/// own window procedure answers WM_SETCURSOR before this one,
+/// `mudskipper_gpu::overlay::input::message`.) Over another window, the
+/// title bar or the edges, and once the game is not in front (Alt+Tab),
+/// Windows' own cursor shows.
+///
+/// 2026-12-11, the user's request to bring larp's keys and panels to the
+/// Mudskipper AMD build: larp hides it so (2026-12-08, the user there: the
+/// cursor on the screen "takes away the feel like its a console game ...
+/// obvs when i alt tab i want it there"). Before, it hid only while mouse
+/// look was locked.
+fn hide_play_cursor(foreground: bool) -> bool {
+    play_cursor_hidden(foreground, mudskipper_gpu::overlay::captured(), show_cursor())
+}
+
+/// [`hide_play_cursor`] from what it reads. Pure (larp's
+/// `should_hide_play_cursor`, less the message, checked by the caller).
+fn play_cursor_hidden(foreground: bool, menu_open: bool, shown: bool) -> bool {
+    foreground && !menu_open && !shown
+}
+
+/// Hides the cursor at once when it is over `hwnd`'s client area (the
+/// window just came to the front). Larp's `hide_cursor_if_over`, 2026-12-11.
+fn hide_cursor_if_over(hwnd: HWND) {
+    use windows_sys::Win32::Foundation::POINT;
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: plain queries of the cursor, the window under it and its client
+    // area in screen coordinates (`GetWindowInfo`), on the window's own
+    // thread; the cursor is set to none only while it is over this window's
+    // client area.
+    unsafe {
+        if wm::GetCursorPos(&mut at) == 0 || wm::WindowFromPoint(at) != hwnd {
+            return;
+        }
+        let mut info: wm::WINDOWINFO = std::mem::zeroed();
+        info.cbSize = size_of::<wm::WINDOWINFO>() as u32;
+        if wm::GetWindowInfo(hwnd, &mut info) == 0 {
+            return;
+        }
+        let client = info.rcClient;
+        if at.x >= client.left && at.x < client.right && at.y >= client.top && at.y < client.bottom {
+            wm::SetCursor(std::ptr::null_mut());
+        }
     }
 }
 
@@ -510,6 +601,17 @@ mod tests {
     use super::*;
 
     extern "system" fn noop(_: u8, _: *mut c_void) {}
+
+    /// 2026-12-11, larp's hidden cursor on the Mudskipper AMD build (the
+    /// user's request): hidden over the game in front, shown with the F1
+    /// menu open, with `MUD_SHOW_CURSOR=1`, or once the game is not in front.
+    #[test]
+    fn the_cursor_hides_over_the_game_in_front_only() {
+        assert!(play_cursor_hidden(true, false, false));
+        assert!(!play_cursor_hidden(false, false, false));
+        assert!(!play_cursor_hidden(true, true, false));
+        assert!(!play_cursor_hidden(true, false, true));
+    }
 
     #[test]
     fn registrations_come_and_go() {

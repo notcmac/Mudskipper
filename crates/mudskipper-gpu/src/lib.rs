@@ -32,6 +32,14 @@ mod cardcache;
 mod late;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;
+/// Which heap indices records name, and what the heap holds there
+/// (`MUD_SLOT_WATCH`, `MUD_RECORD_INDICES`; diagnostics).
+#[cfg(all(windows, feature = "diagnostics"))]
+mod slotwatch;
+/// Which programs make views from watched heap indices (`MUD_INDEX_PROBE`;
+/// read back in diagnostics builds).
+#[cfg(windows)]
+mod indexprobe;
 mod png;
 #[cfg(windows)]
 mod compose;
@@ -47,8 +55,21 @@ pub mod console;
 mod bigalloc;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
+/// Our allocations alive by the code that asked (`MUD_HEAP_SITES`).
+#[cfg(all(windows, feature = "diagnostics"))]
+mod heapsites;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod faultbook;
+/// What writes the memory of textures filled from zeros (`MUD_VOLUME_WRITERS`).
+#[cfg(all(windows, feature = "diagnostics"))]
+mod volwrite;
+/// Pool textures read before a write after the title took them from the
+/// undefined layout (`MUD_POOL_READ_FIRST`).
+#[cfg(all(windows, feature = "diagnostics"))]
+mod poolread;
+/// The title's small read-backs as they land (`MUD_READBACK_LOG`).
+#[cfg(all(windows, feature = "diagnostics"))]
+mod readlog;
 #[cfg(windows)]
 mod finals;
 /// Whether final ranges are on (`MUD_FINALS`).
@@ -80,8 +101,30 @@ mod aftermath;
 // Where the title's frame stands (MUD_FRAME_WAITS; R2-B1, larp's twin,
 // 2026-12-06).
 pub mod framewaits;
+// Full waits around the GI chain's dispatches (MUD_GI_BARRIERS, a test,
+// off by default; 2026-12-11).
+#[cfg(windows)]
+mod gibarrier;
+// Frame generation shows the pixels whose sun shadow changed from the real
+// frame (MUD_FG_SHADOW_MASK, a test, off by default; 2026-12-11).
+#[cfg(windows)]
+mod fgshadow;
+pub mod titlecalls;
+mod refreshcost;
 #[cfg(windows)]
 pub mod antilag;
+// Input-to-present latency, measured (MUD_LATENCY, off by default;
+// 2026-12-11).
+#[cfg(windows)]
+pub mod latency;
+// Input latency lowered (MUD_INPUT_LATE, MUD_FRAME_LATENCY; off by default,
+// 2026-12-11).
+#[cfg(windows)]
+pub mod lowlag;
+// Presents not held to the screen's refresh (on by default; MUD_PRESENT_CAP=1
+// holds them; the user's word, 2026-12-11).
+#[cfg(windows)]
+mod uncapped;
 // NVIDIA Reflex for Mudskipper (MUD_REFLEX, off by default; U8, ported
 // from larp 2026-12-07).
 #[cfg(windows)]
@@ -115,6 +158,13 @@ pub mod port_descriptors;
 mod port_journal;
 #[cfg(windows)]
 mod land;
+/// Textures right as file and DirectStorage reads land (`MUD_LAND_REFRESH`).
+#[cfg(windows)]
+mod landref;
+/// A DirectStorage read was taken that will write title memory there
+/// (`MUD_LAND_REFRESH`).
+#[cfg(windows)]
+pub use landref::coming as title_memory_read_coming;
 #[cfg(windows)]
 mod ledger;
 // A framed window's picture with black bars (MUD_LETTERBOX_WINDOW).
@@ -122,6 +172,10 @@ mod ledger;
 mod letterbox;
 pub mod list;
 mod live;
+// F6 frees or locks the mouse, F8 goes through the vehicle camera's centring,
+// as in larp (2026-12-11, the user's request to bring larp's keys to the
+// Mudskipper AMD build).
+mod playkeys;
 pub mod object;
 #[cfg(windows)]
 pub mod overlay;
@@ -154,6 +208,9 @@ pub mod rootsize;
 /// Freed view slots held back from the title's pool (`MUD_SLOT_HOLD`).
 #[cfg(windows)]
 pub mod slotfree;
+/// Steering for scripted walks by the game's depth (`MUD_AUTO_STEER`).
+#[cfg(windows)]
+pub mod steer;
 /// Texture detail by distance on cards of 12 GB or less
 /// (`MUD_TEXTURE_DISTANCE`).
 #[cfg(windows)]
@@ -174,7 +231,7 @@ mod soft;
 mod tiles;
 pub mod signature;
 mod switch;
-#[cfg(all(windows, feature = "diagnostics"))]
+#[cfg(windows)]
 mod ab;
 #[cfg(windows)]
 mod tdr;
@@ -199,6 +256,8 @@ mod nv;
 #[cfg(windows)]
 mod vram;
 #[cfg(windows)]
+mod ram;
+#[cfg(windows)]
 mod others;
 /// Other programs' use of the card's memory, for the launcher's check before
 /// play (2026-12-06).
@@ -206,6 +265,9 @@ mod others;
 pub use others::card_users;
 #[cfg(windows)]
 mod watch;
+/// Diagnostics of the waste survey (docs/amd-upgrade/plan-waste.md).
+#[cfg(windows)]
+mod waste;
 /// The title's write-combined heap's events (`MUD_FINALS`), told by
 /// `apps/mudskipper`'s detours.
 #[cfg(windows)]
@@ -240,9 +302,14 @@ pub use readbacks::on as readbacks_on;
 /// `mudskipper_hle`'s `XMemVirtualAlloc`.
 #[cfg(windows)]
 pub mod reservations;
+/// One home for every page: what landing and the compare after the lists
+/// are spent on (`MUD_HOME_CENSUS`), and buffers the GPU has alone without
+/// final ranges (`MUD_HOME_GPU`).
+#[cfg(windows)]
+mod home;
 
 #[cfg(windows)]
-pub use cores::{title_named_processors, title_names_processors};
+pub use cores::{thread_on_slow_core, title_named_processors, title_names_processors};
 #[cfg(windows)]
 pub use host::on_failure;
 #[cfg(windows)]
@@ -276,8 +343,8 @@ pub fn nv_ngx_upscale(list: &windows::Win32::Graphics::Direct3D12::ID3D12Graphic
 }
 
 /// Whether `switch` is on now, if it is one of those `MUD_AB` turns on and
-/// off while the title runs (`ab`).
-#[cfg(all(windows, feature = "diagnostics"))]
+/// off while the title runs (`ab`; in release builds too since 2026-12-10).
+#[cfg(windows)]
 pub fn switched(switch: &str) -> Option<bool> {
     ab::pick(switch)
 }
@@ -306,11 +373,34 @@ pub fn no_auto_center() -> bool {
     live::NO_AUTO_CENTER.get()
 }
 
-/// The vehicle camera's hook is placed (`mudskipper_hle::vehicle`).
+/// The vehicle camera's hook is placed (`mudskipper_hle::vehicle`): F8
+/// goes through its centring from now on ([`playkeys`], 2026-12-11).
 pub fn auto_center_hooked() {
+    playkeys::hooked();
     if live::NO_AUTO_CENTER.get() {
         tracing::info!("vehicle camera auto-centre: off from the start (MUD_NO_AUTO_CENTER)");
     }
+}
+
+/// Whether the vehicle camera is held now: the F1 row Vehicle camera stays
+/// put, or F8's auto while the mouse turned it in the last 1.5 s
+/// (`mudskipper_hle::vehicle`'s hook; 2026-12-11, larp's three modes, the
+/// user's request to bring larp's keys to the Mudskipper AMD build).
+pub fn vehicle_camera_held() -> bool {
+    playkeys::camera_holds()
+}
+
+/// The mouse turned the camera (mouse look): F8's auto holds the vehicle
+/// camera 1.5 s from now (`mudskipper_hle::modules::gameinput`, 2026-12-11).
+pub fn vehicle_camera_mouse_moved() {
+    playkeys::mouse_moved();
+}
+
+/// Whether the PC-style keyboard and mouse are on, so F6 frees or locks the
+/// mouse and the lighting stand-in's F6 gives way
+/// (`mudskipper_hle::modules::gameinput`, 2026-12-11, as larp's F6).
+pub fn set_f6_mouse_key(on: bool) {
+    playkeys::set_mouse_key(on);
 }
 
 /// Frames the title has begun (its frame waits that ended), for logs.
@@ -330,6 +420,14 @@ pub use soft::{
 pub use late::landed as title_memory_landed;
 #[cfg(windows)]
 pub use texback::waiting_now as texback_waiting;
+/// A file or DirectStorage read landed in title memory (for the texture
+/// pass's looks: what wrote a stale texture; nothing without diagnostics).
+#[cfg(windows)]
+pub use draw::title_memory_read_into;
+/// A file read done within its call: its bytes are in title memory
+/// (`MUD_NOTICE_REACH`: the texture pass is told again).
+#[cfg(windows)]
+pub use draw::title_memory_read_done;
 /// NVIDIA only (`MUD_NV_NONCOHERENT_NO_BACK`): the title's graphics memory
 /// not asked to be coherent (`nv::noncoherent`).
 #[cfg(windows)]
@@ -339,6 +437,10 @@ pub use port::twin::{private_heap_made, private_heap_wanted};
 #[cfg(windows)]
 pub use watch::{
     kernel_writing, title_memory_allocated, title_memory_freed, title_memory_reading, title_memory_remapped,
-    title_memory_remapping, title_memory_splitting, title_memory_unmapping, title_memory_written,
+    title_memory_remapping, title_memory_remapping_at, title_memory_splitting, title_memory_unmapping, title_memory_written,
     title_memory_gpu_only, title_memory_gpu_only_wanted, title_memory_streamed, title_memory_write_combined, writing as kernel_will_write,
 };
+/// Speed item A2 (`MUD_ASK_COLD`): the runtime's own commits and decommits,
+/// and the kernel's writes at an asynchronous call's completion.
+#[cfg(windows)]
+pub use watch::{kernel_will_complete, title_memory_recommitting};

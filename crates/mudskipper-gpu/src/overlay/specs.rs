@@ -11,6 +11,13 @@
 //!   the card spent on our work stands in.
 //! - RAM: its size, maker and kind from the firmware's SMBIOS memory
 //!   devices (read once), and the share of it in use.
+//! - Since 2026-12-11, larp's rows too, beneath (the user's request to bring
+//!   larp's F1 to F11 keys and panels to the Mudskipper AMD build): the
+//!   card's driver ([`adapter`]), Windows ([`windows`]), the output and the
+//!   upscaler, frame generation with the rate it shows (FSR's, as larp shows
+//!   its own), and the engine, [`ENGINE`]. Ported from larp's
+//!   `crates/larp-gpu/src/overlay/specs.rs` (GPL-3.0-or-later), which took its
+//!   names and RAM line from this file.
 //!
 //! Hidden, nothing is read: the thread waits to be woken.
 
@@ -52,6 +59,10 @@ pub(crate) fn gpu_pct() -> Option<f32> {
 fn sampler() {
     // (The firmware's description of the RAM, read here and not when drawn.)
     ram();
+    // (So are the card's driver and Windows' name, 2026-12-11: the panel
+    // draws what is read already and never waits for them.)
+    adapter();
+    windows();
     let Some(query) = Query::open() else {
         tracing::warn!("the system's GPU engine counters cannot be read; the specs (F5) show the card's share of each frame");
         return;
@@ -369,9 +380,205 @@ pub(crate) fn ram_line(ram: &Ram, total: u64) -> String {
     line
 }
 
+/// The engine as the specs and the recordings name it (2026-12-11, the
+/// user's request: "AMD (Mudskipper)" beside larp's "NVIDIA (larp)").
+pub(crate) const ENGINE: &str = "AMD (Mudskipper)";
+
+/// What does not change in a run, of the card the host device is on: its
+/// name, its own memory and its driver's version. (2026-12-11, from larp's
+/// specs `Info`, for larp's Driver row and the recording's System line.)
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Adapter {
+    pub(crate) name: String,
+    pub(crate) vram: u64,
+    pub(crate) driver: String,
+}
+
+static ADAPTER: OnceLock<Adapter> = OnceLock::new();
+
+/// [`Adapter`], read once there is a host device (the specs' thread and a
+/// recording's start read it; drawing only takes what is read,
+/// [`adapter_read`]).
+pub(crate) fn adapter() -> Option<&'static Adapter> {
+    if let Some(a) = ADAPTER.get() {
+        return Some(a);
+    }
+    let host = crate::host::host()?;
+    let read = read_adapter(&host.device)?;
+    tracing::info!(gpu = %read.name, driver = %read.driver, "the specs (F5): the card and its driver");
+    Some(ADAPTER.get_or_init(|| read))
+}
+
+/// [`adapter`] if read already: nothing is asked of the system.
+pub(crate) fn adapter_read() -> Option<&'static Adapter> {
+    ADAPTER.get()
+}
+
+/// The adapter of `device`, by its LUID (as `crate::amdgen::adapter_ids`).
+fn read_adapter(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Option<Adapter> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIDevice, IDXGIFactory4};
+    use windows::core::Interface as _;
+    // SAFETY: plain queries of the device's adapter.
+    unsafe {
+        let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+            .and_then(|f| f.EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid()))
+            .ok()?;
+        let desc = adapter.GetDesc1().ok()?;
+        let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+        // (The user-mode driver's version, as larp reads it.)
+        let umd = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).ok();
+        Some(Adapter {
+            name: String::from_utf16_lossy(&desc.Description[..len]).trim().to_owned(),
+            vram: desc.DedicatedVideoMemory as u64,
+            driver: umd.map_or_else(|| "unknown".to_owned(), |v| driver_text(v as u64, desc.VendorId)),
+        })
+    }
+}
+
+/// The driver's version: the four parts, and NVIDIA's own number after
+/// them (`32.0.15.6614 (566.14)`). Larp's, 2026-12-11.
+fn driver_text(v: u64, vendor: u32) -> String {
+    let parts = [v >> 48, (v >> 32) & 0xFFFF, (v >> 16) & 0xFFFF, v & 0xFFFF];
+    let mut text = format!("{}.{}.{}.{}", parts[0], parts[1], parts[2], parts[3]);
+    if vendor == 0x10DE {
+        let n = (parts[2] % 10) * 10_000 + parts[3];
+        text.push_str(&format!(" ({}.{:02})", n / 100, n % 100));
+    }
+    text
+}
+
+static WINDOWS: OnceLock<String> = OnceLock::new();
+
+/// Windows as its settings name it: `Windows 11 Pro 24H2 (26100.2605)`,
+/// read once (larp's `os_text`, 2026-12-11).
+pub(crate) fn windows() -> &'static str {
+    WINDOWS.get_or_init(|| {
+        let product = registry_text("ProductName").unwrap_or_else(|| "Windows".to_owned());
+        let build: u32 = registry_text("CurrentBuildNumber").and_then(|b| b.trim().parse().ok()).unwrap_or(0);
+        let ubr = registry_dword("UBR");
+        windows_text(&product, registry_text("DisplayVersion").as_deref(), build, ubr)
+    })
+}
+
+/// [`windows`] if read already.
+pub(crate) fn windows_read() -> Option<&'static str> {
+    WINDOWS.get().map(String::as_str)
+}
+
+/// [`windows`]'s text from the registry's values. Pure.
+fn windows_text(product: &str, version: Option<&str>, build: u32, ubr: Option<u32>) -> String {
+    // (Windows 11 still calls itself Windows 10 there.)
+    let mut text = if build >= 22_000 { product.replacen("Windows 10", "Windows 11", 1) } else { product.to_owned() };
+    if let Some(version) = version {
+        text.push(' ');
+        text.push_str(version);
+    }
+    if build > 0 {
+        match ubr {
+            Some(ubr) => text.push_str(&format!(" ({build}.{ubr})")),
+            None => text.push_str(&format!(" ({build})")),
+        }
+    }
+    text
+}
+
+const VERSION_KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+fn registry_text(name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let (key, value) = (wide(VERSION_KEY), wide(name));
+    let mut buffer = [0u16; 256];
+    let mut size = std::mem::size_of_val(&buffer) as u32;
+    // SAFETY: names that live across the call and a buffer of `size` bytes.
+    let r = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buffer.as_mut_ptr().cast(), &mut size)
+    };
+    if r != 0 {
+        return None;
+    }
+    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    let text = String::from_utf16_lossy(&buffer[..len]).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+fn registry_dword(name: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+    let (key, value) = (wide(VERSION_KEY), wide(name));
+    let mut v = 0u32;
+    let mut size = 4u32;
+    // SAFETY: as above, a u32's room.
+    let r = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut v).cast(), &mut size)
+    };
+    (r == 0).then_some(v)
+}
+
+/// The CPU's name from CPUID, as people say it (larp's `cpu_name`,
+/// 2026-12-11, for the recording's System line).
+fn cpu_name() -> String {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::__cpuid;
+        #[allow(unused_unsafe)]
+        // SAFETY: CPUID is on every x86-64 CPU; the brand leaves exist when
+        // the highest extended leaf says so.
+        let name = unsafe {
+            if __cpuid(0x8000_0000).eax < 0x8000_0004 {
+                return "unknown".to_owned();
+            }
+            let mut bytes = Vec::with_capacity(48);
+            for leaf in 0x8000_0002u32..=0x8000_0004 {
+                let r = __cpuid(leaf);
+                for word in [r.eax, r.ebx, r.ecx, r.edx] {
+                    bytes.extend_from_slice(&word.to_le_bytes());
+                }
+            }
+            bytes
+        };
+        let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+        short_cpu(String::from_utf8_lossy(&name[..end]).trim())
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        "unknown".to_owned()
+    }
+}
+
+/// The recording's System line (larp's, 2026-12-11): the card with its
+/// memory and driver, the CPU, the RAM and Windows.
+pub(crate) fn system_line() -> String {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data, all zeros valid; the call fills it.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: as above.
+    let ram_total = if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 { 0 } else { m.ullTotalPhys };
+    let gpu = match adapter() {
+        Some(a) => format!("GPU {} ({:.1} GB, driver {})", a.name, a.vram as f64 / f64::from(1u32 << 30), a.driver),
+        None => "GPU not known yet (no device)".to_owned(),
+    };
+    format!("System: {gpu} · CPU {} · RAM {} · {}", cpu_name(), ram_line(ram(), ram_total), windows())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-11, larp's rows on the Mudskipper AMD build (the user's
+    /// request): the driver and Windows read as larp reads them.
+    #[test]
+    fn the_driver_and_windows_read_as_larps() {
+        let v = (32u64 << 48) | (15 << 16) | 6614;
+        assert_eq!(driver_text(v, 0x10DE), "32.0.15.6614 (566.14)");
+        assert_eq!(driver_text(v, 0x1002), "32.0.15.6614");
+        assert_eq!(windows_text("Windows 10 Pro", Some("24H2"), 26100, Some(2605)), "Windows 11 Pro 24H2 (26100.2605)");
+        assert_eq!(windows_text("Windows 10 Home", None, 19045, None), "Windows 10 Home (19045)");
+        assert_eq!(ENGINE, "AMD (Mudskipper)");
+    }
 
     #[test]
     fn names_are_shortened_as_people_say_them() {

@@ -120,6 +120,8 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
     if !wanted(start, len) {
         return None;
     }
+    // (`MUD_TITLE_COMMIT_ON_TOUCH`: what the card reads in place is committed.)
+    crate::reservations::precommit(start as usize, len as usize);
     let host = crate::host::host()?;
     match place_in(&host.device, start, len) {
         Ok(placed) => {

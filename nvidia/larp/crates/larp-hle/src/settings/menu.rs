@@ -349,11 +349,48 @@ pub(super) fn pick(index: usize) -> Pick {
 /// what the file says until another is chosen. From vodka (skuza-oss/vodka,
 /// GPL-3.0-or-later) 5fc8088 by Dal Cerro Enzo (endcerro), vodka PR #46,
 /// ported 2026-12-10. No switch: the layer never renders that choice there.
-pub(super) fn hidden_choice(def: &larp_game::settings::Setting, index: usize, set: usize, series_s: bool) -> bool {
-    series_s
-        && index != set
+///
+/// Since 2026-12-11 (the user: "make sure its for all settings only for amd
+/// and nvidia"), the upscaler's and frame generator's choices are one maker's
+/// for that maker's card ([`Card`]): DLSS on an NVIDIA card only; on an
+/// NVIDIA card, FSR only where DLSS cannot do that job (a GTX card's
+/// upscaling, an RTX 20 or 30 card's frame generation), so those cards keep
+/// it. The layer's own (MVFG) and DittoSR are no maker's and stay.
+pub(super) fn hidden_choice(def: &larp_game::settings::Setting, index: usize, set: usize, series_s: bool, card: Card) -> bool {
+    let native_on_s = series_s
         && matches!(def.target, Target::UpscalerScale)
-        && pick(index).is_some_and(|i| def.choices.get(i).is_some_and(|c| c.value >= 0.98))
+        && pick(index).is_some_and(|i| def.choices.get(i).is_some_and(|c| c.value >= 0.98));
+    let other_makers = matches!(def.target, Target::Upscaler | Target::FrameGenerator)
+        && pick(index).and_then(|i| def.choices.get(i)).is_some_and(|c| match c.text {
+            "dlss" => !card.nvidia,
+            "fsr" => card.nvidia && if matches!(def.target, Target::Upscaler) { card.dlss_upscales } else { card.dlss_generates },
+            _ => false,
+        });
+    index != set && (native_on_s || other_makers)
+}
+
+/// What the run's card can do, for the choices [`hidden_choice`] offers
+/// (2026-12-11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Card {
+    /// An NVIDIA card.
+    pub(super) nvidia: bool,
+    /// DLSS can upscale here.
+    pub(super) dlss_upscales: bool,
+    /// DLSS frame generation can generate here.
+    pub(super) dlss_generates: bool,
+}
+
+impl Card {
+    /// The run's card, as the GPU layer knows it.
+    pub(super) fn now() -> Card {
+        let nvidia = larp_gpu::card_is_nvidia();
+        Card {
+            nvidia,
+            dlss_upscales: nvidia && larp_gpu::dlss::dlss_can_upscale(),
+            dlss_generates: nvidia && larp_gpu::dlssfg::dlss_generates(),
+        }
+    }
 }
 
 /// The choices of option `o` the menu offers, as [`index`] counts and in
@@ -362,12 +399,12 @@ pub(super) fn hidden_choice(def: &larp_game::settings::Setting, index: usize, se
 pub(super) fn offered(s: &State, o: usize) -> Vec<usize> {
     let opt = &s.opts[o];
     let series_s = crate::console::current() == crate::console::Console::SeriesS;
-    offered_of(opt.def, index(opt.wanted), series_s)
+    offered_of(opt.def, index(opt.wanted), series_s, Card::now())
 }
 
 /// [`offered`] for a setting, the choice set and the run's console.
-fn offered_of(def: &larp_game::settings::Setting, set: usize, series_s: bool) -> Vec<usize> {
-    (0..=def.choices.len()).filter(|&i| !hidden_choice(def, i, set, series_s)).collect()
+fn offered_of(def: &larp_game::settings::Setting, set: usize, series_s: bool, card: Card) -> Vec<usize> {
+    (0..=def.choices.len()).filter(|&i| !hidden_choice(def, i, set, series_s, card)).collect()
 }
 
 /// The choice after `from` (`forward`) or before it among `offered`, going
@@ -391,12 +428,15 @@ fn native_is_not_offered_on_a_series_s_unless_it_is_set() {
     assert_ne!(native, 0, "the row has a native choice");
     let all: Vec<usize> = (0..=def.choices.len()).collect();
     // Series X: every choice. Series S: all but native.
-    assert_eq!(offered_of(def, 0, false), all);
-    let on_s = offered_of(def, 0, true);
+    // (An NVIDIA card where DLSS cannot answer yet offers every maker's
+    // choice: 2026-12-11.)
+    let card = Card { nvidia: true, dlss_upscales: false, dlss_generates: false };
+    assert_eq!(offered_of(def, 0, false, card), all);
+    let on_s = offered_of(def, 0, true, card);
     assert_eq!(on_s.len(), all.len() - 1);
     assert!(!on_s.contains(&native) && on_s.contains(&0));
     // Set to native by the file: shown until another is chosen.
-    assert_eq!(offered_of(def, native, true), all);
+    assert_eq!(offered_of(def, native, true, card), all);
     // Stepping goes round the offered ones and passes native over.
     let mut at = 0;
     for _ in 0..on_s.len() {
@@ -408,8 +448,40 @@ fn native_is_not_offered_on_a_series_s_unless_it_is_set() {
     assert_eq!(step_offered(&[], 3, true), 3);
     // No other row loses a choice.
     for other in larp_game::settings::SETTINGS.iter().filter(|s| s.key != "upscaler_mode") {
-        assert_eq!(offered_of(other, 0, true).len(), other.choices.len() + 1, "{}", other.key);
+        assert_eq!(offered_of(other, 0, true, card).len(), other.choices.len() + 1, "{}", other.key);
     }
+}
+
+/// Each card maker's upscaler and frame generator for that maker's card
+/// (2026-12-11, the user: "make sure its for all settings only for amd and
+/// nvidia").
+#[cfg(test)]
+#[test]
+fn each_makers_choices_are_offered_on_that_makers_card() {
+    let def = |key: &str| larp_game::settings::SETTINGS.iter().find(|s| s.key == key).expect(key);
+    let has = |key: &str, card: Card, word: &str| {
+        let d = def(key);
+        offered_of(d, 0, false, card).iter().any(|&i| pick(i).and_then(|c| d.choices.get(c)).is_some_and(|c| c.text == word))
+    };
+    let rtx_50 = Card { nvidia: true, dlss_upscales: true, dlss_generates: true };
+    let rtx_30 = Card { nvidia: true, dlss_upscales: true, dlss_generates: false };
+    let gtx = Card { nvidia: true, dlss_upscales: false, dlss_generates: false };
+    let other = Card { nvidia: false, dlss_upscales: false, dlss_generates: false };
+    for key in ["upscaler", "frame_generator"] {
+        // DLSS on an NVIDIA card only.
+        assert!(has(key, rtx_50, "dlss") && has(key, gtx, "dlss"), "{key}");
+        assert!(!has(key, other, "dlss") && has(key, other, "fsr"), "{key}");
+        // FSR on an RTX 40 or 50 card: neither.
+        assert!(!has(key, rtx_50, "fsr"), "{key}");
+        // A GTX card keeps FSR for both.
+        assert!(has(key, gtx, "fsr"), "{key}");
+    }
+    // An RTX 20 or 30 card: DLSS upscales, FSR generates.
+    assert!(!has("upscaler", rtx_30, "fsr") && has("frame_generator", rtx_30, "fsr"));
+    // The choice set in the file stays shown.
+    let up = def("upscaler");
+    let fsr = index(up.choices.iter().position(|c| c.text == "fsr"));
+    assert!(offered_of(up, fsr, false, rtx_50).contains(&fsr));
 }
 
 /// Whether the menu is shown (the map's mouse stays out of the way while it is).

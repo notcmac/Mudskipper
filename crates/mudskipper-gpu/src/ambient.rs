@@ -479,18 +479,23 @@ fn set() -> Set {
     *SET.get_or_init(|| parse(&std::env::var("MUD_AMBIENT").unwrap_or_default()))
 }
 
-/// Whether the stand-in is on: set, and the title's rays find nothing (the
-/// builder off, and host ray tracing, `MUD_RT_HOST=1`, off).
+/// Whether the stand-in is on: set, and the title's light rays find nothing
+/// (the builder off, and host ray tracing, `MUD_RT_HOST=1`, off or leaving
+/// the light alone: `MUD_RT_PARTS`, 2026-12-11).
 pub(crate) fn standing_in() -> bool {
-    set() != Set::Off && !crate::pipeline::builder_runs() && !crate::rt::host()
+    set() != Set::Off && !crate::pipeline::builder_runs() && !crate::rt::parts::light()
 }
 
 /// Whether [`after`] is called after the programs of a [`role`]: while the
 /// stand-in is on, and with ray tracing on while the builder runs too, to
 /// keep the traced light for the frames it rests ([`hold`]). Never while host
-/// ray tracing runs: its rays find the host's structures every frame.
+/// ray tracing traces the light: its rays find the host's structures every
+/// frame. With host ray tracing leaving the light alone (`MUD_RT_PARTS`,
+/// unset: reflections and shadows traced) the light's rays all miss, as with
+/// ray tracing off, and the stand-in lights as then; its reflections stay
+/// out while host ray tracing traces those ([`after_timed`]).
 pub(crate) fn on() -> bool {
-    set() != Set::Off && !crate::rt::host() && (hold::asked() || !crate::pipeline::builder_runs())
+    set() != Set::Off && !crate::rt::parts::light() && (hold::asked() || !crate::pipeline::builder_runs())
 }
 
 /// Whether the run asks for the stand-in at all (`MUD_AMBIENT` set and not
@@ -502,7 +507,9 @@ pub(crate) fn asked() -> bool {
 
 /// Whether F6, Shift+F6, F8 and Shift+F9 are the stand-in's (its keys on,
 /// the stand-in asked). F7 is the first-person view's either way
-/// (`crate::firstperson`; master plan UI-D4, 2026-12-07).
+/// (`crate::firstperson`; master plan UI-D4, 2026-12-07). Since 2026-12-11
+/// F6 is the mouse's where the PC-style keys are on and F8 the vehicle
+/// camera's where its hook is placed (`crate::playkeys`, larp's keys).
 pub(crate) fn keys_taken() -> bool {
     asked() && live::keys()
 }
@@ -727,6 +734,18 @@ mod live {
         for (i, act) in [Action::LightDown, Action::LightUp, Action::Crease, Action::ResetLighting].into_iter().enumerate() {
             let down = keys::pressed(act, &held);
             if DOWN[i].swap(down, Relaxed) || !down || !focused {
+                continue;
+            }
+            // F6 and F8 give way to larp's keys (2026-12-11, the user's
+            // request to bring larp's keys to the Mudskipper AMD build): F6
+            // frees or locks the mouse where the PC-style keys are on, F8
+            // goes through the vehicle camera's centring where its hook is
+            // placed (`crate::playkeys`). Only which key reaches the stand-in
+            // changes: Shift+F6, Shift+F9 and the F1 Lighting tab are as
+            // before, and nothing of the light itself.
+            if (act == Action::LightDown && crate::playkeys::f6_is_mouse())
+                || (act == Action::Crease && crate::playkeys::f8_is_camera())
+            {
                 continue;
             }
             let level = AMBIENT_LEVEL.get();
@@ -3680,11 +3699,22 @@ fn after_timed(list: &HostList, role: Role, views: &Views) -> bool {
     let lights = lights_level();
     let laser_depth = laser_depth_on();
     let particle_depth = particle_depth_on();
+    // Host ray tracing traces the reflections (`MUD_RT_PARTS`, unset:
+    // reflections and shadows) while the stand-in lights: the title's own
+    // reflections, none of ours (no resolve stand-in, no bound of the
+    // missed rays, and no gather for them); the light's own passes as with
+    // ray tracing off. As so for the lasers and the particles' collisions
+    // when it traces those.
+    let traced = crate::rt::parts::reflections();
+    let (reflect, glass, water, raymiss) = if traced { (0.0, 0.0, 0.0, 0.0) } else { (reflect, glass, water, raymiss) };
+    let (laser_depth, particle_depth) =
+        if crate::rt::parts::others() { (false, false) } else { (laser_depth, particle_depth) };
     let any_extra = reflect > 0.0 || glass > 0.0 || water > 0.0 || raymiss > 0.0 || alpha > 0.0;
     let lit = !larp && (level > 0.0 || constant > 0.0);
     let need_depth_cache = laser_depth || particle_depth;
     // Turned down to nothing while playing: the title's own output.
     let wanted = match role {
+        Role::Reflect(_) if traced => false,
         Role::Reflect(k) => match k.target {
             ReflectTarget::Opaque => any_extra && GATHERED.load(Ordering::Relaxed),
             ReflectTarget::Glass => glass > 0.0 && GATHERED.load(Ordering::Relaxed) && SKY_READY.load(Ordering::Relaxed),

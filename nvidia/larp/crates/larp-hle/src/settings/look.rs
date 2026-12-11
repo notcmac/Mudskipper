@@ -328,9 +328,24 @@ fn waits_for_restart(key: &str) -> bool {
 /// table's `HIDDEN`), and not the FSR version on an NVIDIA card (2026-12-09,
 /// the user: "remove fsr version if on nvidia"), nor AMD Anti-Lag 2 there
 /// (2026-12-10: an AMD card's, so NVIDIA's menu stays as it was).
+///
+/// Since 2026-12-11 (the user: "make sure its for all settings only for amd
+/// and nvidia"), each card maker's rows for that maker's card only: the AMD
+/// ones (FSR version, Anti-Lag 2) on an AMD card alone, so not on an Intel
+/// card either, and the NVIDIA ones ([`NVIDIA_ONLY`]) on an NVIDIA card alone.
 fn shown_key(key: &str) -> bool {
-    !rows::HIDDEN.contains(&key) && !(matches!(key, "+fsr_version" | "antilag2") && larp_gpu::card_is_nvidia())
+    !rows::HIDDEN.contains(&key)
+        && !(AMD_ONLY.contains(&key) && !larp_gpu::hwinfo::amd_card())
+        && !(NVIDIA_ONLY.contains(&key) && !larp_gpu::card_is_nvidia())
 }
+
+/// Rows only an AMD card has (2026-12-11, [`shown_key`]).
+const AMD_ONLY: [&str; 2] = ["+fsr_version", "antilag2"];
+
+/// Rows only an NVIDIA card has (2026-12-11, [`shown_key`]): Reflex, NVIDIA's
+/// driver setting, NVIDIA's shader heap; the same list Larp+ for AMD leaves
+/// out (its `look.rs`).
+const NVIDIA_ONLY: [&str; 5] = ["reflex", "nvapi_cvv", "*heap", "+fg_backend", "+mfg_unlocker"];
 
 /// The parts of options and cheats, every option shown in one of them.
 fn other_parts(s: &State) -> Vec<Part> {
@@ -406,7 +421,7 @@ fn other_parts(s: &State) -> Vec<Part> {
             None => parts.push(Part { tab: *tab, name: tab.key(), sections: vec![Section { title: tab.key(), items }], stats: Vec::new() }),
         }
     }
-    // Mudskipper's Cheats tab, last; LARP_CHEATS=0 hides it (2026-12-07,
+    // Mudskipper's Cheats tab, last, never shown since 2026-12-11 (2026-12-07,
     // plan UI-7, as MUD_CHEATS does there).
     if super::extra::cheats_tab() {
         parts.push(Part {

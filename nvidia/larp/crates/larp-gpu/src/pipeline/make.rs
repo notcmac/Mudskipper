@@ -2315,7 +2315,8 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
             unlist(&p);
             if p.queue_state.load(Ordering::Relaxed) == QUEUED {
                 queue.queued.push_back(p.clone());
-                AVAILABLE.notify_one();
+                // (All workers in play under the in-world cap, [`wake_workers`]; 2026-12-11.)
+                wake_workers();
             }
         }
     }
@@ -2871,14 +2872,14 @@ fn progress() {
     /// How often the warm-start line may repeat while a long rebuild runs.
     const WARM_EVERY: Duration = Duration::from_secs(30);
     let spawned = std::thread::Builder::new().name("larp-pipelines-progress".into()).spawn(|| {
-        // What was finished when the batch began, and since when the queue is empty.
-        let mut batch_from = FINISHED.load(Ordering::Relaxed);
-        let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
-        let mut batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
+        // The listing worker can already have finished work when this thread starts.
+        let mut batch_from = 0;
+        let mut previous = CacheCounts::default();
         let mut empty_since: Option<Instant> = None;
         // The count, and the line of the compile in play where there is one
-        // (`LARP_PLAY_COMPILE`, S2.3, 2026-12-07).
-        let mut shown: Option<(u64, u64, bool, Option<String>)> = None;
+        // (`LARP_PLAY_COMPILE`, S2.3, 2026-12-07). (2026-12-11, round 5 upstream
+        // sync: with LarpCity #6016's cache counts in place of the loading flag.)
+        let mut shown: Option<(u64, u64, CacheCounts, Option<String>)> = None;
         // (2026-12-11, round 3 upstream sync: upstream #2993, KelboLive,
         // 77482fb1, the warm-start line's clock.)
         let started = Instant::now();
@@ -2911,11 +2912,11 @@ fn progress() {
                 }
             }
             let waiting = WAITING.load(Ordering::Relaxed);
-            let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
+            let finished = FINISHED.load(Ordering::Relaxed);
+            let made = finished.saturating_sub(batch_from);
             let of = made + waiting;
-            let compiled = super::blobs::MADE.load(Ordering::Relaxed).saturating_sub(batch_made_from);
-            let loaded = super::blobs::LOADED.load(Ordering::Relaxed).saturating_sub(batch_loaded_from);
-            let loading_cache = loaded > 0 && loaded >= compiled;
+            let totals = CacheCounts::read();
+            let counts = totals.since(previous);
             let hold = HOLD.load(Ordering::Relaxed);
             // Say once whether this start is reusing the blobs on disk, so a
             // long queue from a one-time rebuild is not mistaken for a hang:
@@ -2996,9 +2997,8 @@ fn progress() {
                     super::shed_dxil();
                 }
                 if !HOLD.load(Ordering::Relaxed) {
-                    batch_from = FINISHED.load(Ordering::Relaxed);
-                    batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
-                    batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
+                    batch_from = finished;
+                    previous = totals;
                     if shown.take().is_some() {
                         crate::overlay::hide_top();
                     }
@@ -3008,13 +3008,13 @@ fn progress() {
                 empty_since = None;
             }
             let line = (!hold && super::play_compile::on()).then(|| super::play_compile::text(made, of));
-            let now = (made, of, loading_cache, line);
+            let now = (made, of, counts, line);
             // 2026-12-11: `LARP_HIDE_PIPELINE_BANNER=1` keeps the banner off the screen; the hold at the menu
             // and the making go on as before (vodka 8c65543, its issue #223). Off by default.
             if !hide_pipeline_banner() && (hold || of >= SHOWN_FROM) && shown.as_ref() != Some(&now) {
                 crate::overlay::show_at_top(match &now.3 {
                     Some(line) => play_panel(line, made, of),
-                    None => progress_panel(made, of, loading_cache),
+                    None => progress_panel(made, of, counts),
                 });
                 shown = Some(now);
             }
@@ -3043,36 +3043,83 @@ fn hide_pipeline_banner() -> bool {
     })
 }
 
+// From LarpCity (larpcity/larp, GPL-3.0-or-later) #6016 (c2f2cc12, by vanya890, with christopear
+// and RedactedMule), taken 2026-12-11 (round 5 upstream sync): the banner says how many of the
+// batch's pipelines were loaded from a cached blob, skipped (a graphics entry already on disk) and
+// made new, in place of one "compiling" or "loading" title, so a warm start's long count is not
+// taken for a rebuild. Only the in-game banner: the launcher's `PROGRESS preload` lines
+// (`apps/larp` `run.rs`) are unchanged.
+// These are cache operations, sampled independently of queue completion.
+// A warm graphics entry can be skipped without loading or creating a PSO.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CacheCounts {
+    loaded: u64,
+    skipped: u64,
+    new: u64,
+}
+
+impl CacheCounts {
+    fn read() -> Self {
+        Self {
+            loaded: super::blobs::LOADED.load(Ordering::Relaxed),
+            skipped: super::blobs::PASSED_OVER.load(Ordering::Relaxed),
+            new: super::blobs::MADE.load(Ordering::Relaxed),
+        }
+    }
+
+    fn since(self, previous: Self) -> Self {
+        Self {
+            loaded: self.loaded.saturating_sub(previous.loaded),
+            skipped: self.skipped.saturating_sub(previous.skipped),
+            new: self.new.saturating_sub(previous.new),
+        }
+    }
+}
+
 /// The progress panel: the count, and a bar under it, the panel widened
 /// for a title longer than the English one ([`crate::overlay::Panel::fit`]).
-fn progress_panel(made: u64, of: u64, loading_cache: bool) -> crate::overlay::Panel {
+/// (2026-12-11: with LarpCity #6016's line of cache counts under the title,
+/// in this tree's Mudskipper look.)
+fn progress_panel(made: u64, of: u64, counts: CacheCounts) -> crate::overlay::Panel {
     use crate::overlay::{Band, Panel, Row, Span, Tone};
-    const COLUMNS: u16 = 40;
-    let key = if loading_cache { "overlay.loading_pipelines" } else { "overlay.compiling_pipelines" };
-    let title = larp_core::i18n::text(key);
+    use larp_core::i18n::{display_width, text};
+    let title = text("overlay.preparing_pipelines");
     let count = format!("{made} / {of}");
-    let count_w = larp_core::i18n::display_width(&count) as u16;
+    let detail = format!(
+        "{} {}  {} {}  {} {}",
+        text("overlay.pipelines_loaded"), counts.loaded,
+        text("overlay.pipelines_skipped"), counts.skipped,
+        text("overlay.pipelines_new"), counts.new,
+    );
+    let count_w = display_width(&count) as u16;
+    // As wide as the longest row: the name and the count on the title band
+    // (10 columns, two between), the title, the counts (LarpCity #6016).
+    let columns = 40
+        .max(display_width(&detail) as u16)
+        .max(display_width(title) as u16)
+        .max(10 + 2 + count_w);
     // (Tidied for the code checker, 2026-12-07: same behaviour.)
     let filled = (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |f| f as u16);
     // Mudskipper's look (2026-12-08, the user: "the compling pipelines at
     // the top of the screen on game launch looks to similar to larp, make it
     // looks like mudskipper"): the name in rose on a title band, the count
-    // beside it, then what is done and a rose bar ([`MUD_BAR`]).
+    // beside it, then what is done, the cache counts and a rose bar ([`MUD_BAR`]).
     Panel {
-        columns: COLUMNS,
+        columns,
         rows: vec![
             Row {
                 band: Band::Title,
                 spans: vec![
                     Span { column: 0, text: "MUDSKIPPER".into(), tone: Tone::Value },
-                    Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Heading },
+                    Span { column: columns.saturating_sub(count_w), text: count, tone: Tone::Heading },
                 ],
             },
             Row { band: Band::Plain, spans: vec![Span { column: 0, text: title.into(), tone: Tone::Text }] },
+            Row { band: Band::Plain, spans: vec![Span { column: 0, text: detail, tone: Tone::Text }] },
             Row { band: Band::Meter { parts: vec![(filled, MUD_BAR)], mark: None, thick: 4 }, spans: Vec::new() },
         ],
     }
-    .fit(COLUMNS)
+    .fit(columns)
 }
 
 /// The compile bars' colour: Mudskipper's rose (its launcher's and HUD's),
@@ -3294,6 +3341,25 @@ impl Queue {
             }
             None => return None,
         };
+        Some(self.mark_taken(worker, p, from_list))
+    }
+
+    /// The next pipeline a draw or dispatch asks for, for worker `worker`,
+    /// marked as [`Queue::pop`] marks it; none of the queued or listed ones.
+    /// For the workers past the in-world cap ([`in_world_take`]). From vodka
+    /// (skuza-oss/vodka, GPL-3.0-or-later) `pop_requested`, after MiniXS
+    /// #501 (2026-12-11, round 5, the vodka speed gap).
+    fn pop_requested(&mut self, worker: usize) -> Option<Arc<Pending>> {
+        self.done(worker);
+        let p = std::iter::from_fn(|| self.requested.pop_front())
+            .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED)?;
+        Some(self.mark_taken(worker, p, false))
+    }
+
+    /// `p`, popped by worker `worker`, marked as being made by it (its new
+    /// shaders as being compiled, its paced-list count). [`Queue::pop`]'s
+    /// own tail, shared with [`Queue::pop_requested`] since 2026-12-11.
+    fn mark_taken(&mut self, worker: usize, p: Arc<Pending>, from_list: bool) -> Arc<Pending> {
         for key in p.stage_keys() {
             if self.started.insert(key) {
                 self.compiling.push((worker, key));
@@ -3310,7 +3376,7 @@ impl Queue {
             unlist(&p);
         }
         p.maker.store(worker_id(worker), Ordering::Release);
-        Some(p)
+        p
     }
 
     /// The first queued graphics pipeline none of whose shaders another
@@ -3371,17 +3437,33 @@ fn start(p: &Arc<Pending>, priority: u8, listed: bool) {
             PEAK.fetch_max(waiting, Ordering::Relaxed);
             HOLD_PEAK.fetch_max(waiting, Ordering::Relaxed);
         }
-        AVAILABLE.notify_one();
+        // (All workers in play under the in-world cap, [`wake_workers`]; 2026-12-11.)
+        wake_workers();
     }
 }
 
 fn next(worker: usize) -> Arc<Pending> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        if let Some(p) = queue.pop(worker, super::play_compile::may_take()) {
+        // In play, only the first workers take what is queued; the next few
+        // only what a draw or dispatch asks for (`LARP_IN_WORLD_PIPELINE_WORKERS`,
+        // [`in_world_take`]; from vodka, 2026-12-11, round 5).
+        let unbounded = unbounded_now();
+        let take = in_world_take(worker, unbounded, if unbounded { None } else { in_world_caps() });
+        let popped = match take {
+            Take::Any => queue.pop(worker, super::play_compile::may_take()),
+            Take::Requested => queue.pop_requested(worker),
+            Take::Nothing => {
+                queue.done(worker);
+                None
+            }
+        };
+        if let Some(p) = popped {
             return p;
         }
-        queue = if queue.listed.is_empty() {
+        // (A worker held back by the cap looks again in a tenth of a second,
+        // so it follows the bulk's start and end; 2026-12-11.)
+        queue = if queue.listed.is_empty() && take == Take::Any {
             AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner())
         } else {
             // The paced list waits for its pace (`LARP_PLAY_COMPILE`, S2.3,
@@ -3389,6 +3471,153 @@ fn next(worker: usize) -> Arc<Pending> {
             AVAILABLE.wait_timeout(queue, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0
         };
     }
+}
+
+// The in-world cap on the pipeline workers. From vodka (skuza-oss/vodka,
+// GPL-3.0-or-later, by skuza-oss) a89d025, after MiniXS (Androtim/MiniXS,
+// GPL-3.0-or-later) #501, as at v0.5.5 (`in_world_worker_cap`,
+// `in_world_requested_cap`, `pop_requested` in its `pipeline/make.rs`);
+// ported 2026-12-11 (round 5, the vodka speed gap). Once the title plays,
+// background compiles of what it creates no longer run on every steady worker
+// (8 on a 16-thread, 32 GB PC here) beside its own threads: the first
+// `(logical / 6).clamp(1, 3)` workers take anything, up to
+// `(logical / 3).clamp(2, 3)` take only what a draw or dispatch asks for,
+// the rest wait. The menu's hold, the render phases, a preload run and the
+// make before the title keep every worker, as before. Ours on top: a
+// worker held back waits a tenth of a second at a time, and a queued
+// pipeline in play wakes every worker ([`wake_workers`]), so one held back
+// never takes the wake-up another needed.
+
+/// What worker `worker` may take now ([`in_world_take`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Take {
+    /// Anything, as before the cap.
+    Any,
+    /// Only what a draw or dispatch asks for.
+    Requested,
+    /// Nothing: past both caps in play.
+    Nothing,
+}
+
+/// [`Take`] for worker `worker`: `unbounded` (the bulk, a preload run, the
+/// make before the title) or no `caps` take anything; else under the first
+/// cap anything, under the second only what is asked for, past it nothing
+/// (vodka's `next`, 2026-12-11).
+fn in_world_take(worker: usize, unbounded: bool, caps: Option<(usize, usize)>) -> Take {
+    match caps {
+        _ if unbounded => Take::Any,
+        None => Take::Any,
+        Some((cap, _)) if worker < cap => Take::Any,
+        Some((_, asked)) if worker < asked => Take::Requested,
+        Some(_) => Take::Nothing,
+    }
+}
+
+/// Whether every worker takes anything now: the bulk ([`bulk_building`]),
+/// a preload run (`LARP_PRELOAD`) or the make before the title (as
+/// [`offload_worker`] reads them; 2026-12-11).
+fn unbounded_now() -> bool {
+    static PRELOAD: OnceLock<bool> = OnceLock::new();
+    bulk_building()
+        || BEFORE_TITLE.load(Ordering::Relaxed)
+        || *PRELOAD.get_or_init(|| preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref()))
+}
+
+/// The in-world caps (anything, asked for only), or `None` for none:
+/// `LARP_IN_WORLD_PIPELINE_WORKERS` (vodka's name), read once and said
+/// once. Unset, vodka's counts on an NVIDIA card and no cap on an AMD one
+/// (`crate::hwinfo::amd_card`, as `crate::hwinfo::on_unless_amd`'s
+/// switches); a number is the first cap (at least 1); `0`, `off`, `false`
+/// or `no` is no cap (vodka reads `0` as 1); other text, vodka's counts
+/// (2026-12-11).
+fn in_world_caps() -> Option<(usize, usize)> {
+    static CAPS: OnceLock<Option<(usize, usize)>> = OnceLock::new();
+    *CAPS.get_or_init(|| {
+        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let value = std::env::var("LARP_IN_WORLD_PIPELINE_WORKERS").ok();
+        let caps = in_world_caps_for(value.as_deref(), logical, crate::hwinfo::amd_card);
+        tracing::info!(
+            ?caps,
+            logical,
+            set = value.is_some(),
+            "LARP_IN_WORLD_PIPELINE_WORKERS: pipeline workers in play (anything, asked for only); \
+             vodka's counts by default except on an AMD card"
+        );
+        caps
+    })
+}
+
+/// [`in_world_caps`] for `value` on `logical` processors; `amd` asked only
+/// when the value is unset or blank (2026-12-11).
+fn in_world_caps_for(value: Option<&str>, logical: usize, amd: impl FnOnce() -> bool) -> Option<(usize, usize)> {
+    let default = (logical / 6).clamp(1, 3);
+    let cap = match value.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) if ["0", "off", "false", "no"].iter().any(|off| v.eq_ignore_ascii_case(off)) => return None,
+        Some(v) => v.parse::<usize>().map_or(default, |n| n.max(1)),
+        None if amd() => return None,
+        None => default,
+    };
+    Some((cap, (logical / 3).clamp(2, 3).max(cap)))
+}
+
+/// Wakes the workers for a pipeline queued: all of them in play under the
+/// in-world cap (one held back by it may be the one woken, and would let
+/// the wake-up go), else one, as before (2026-12-11).
+fn wake_workers() {
+    if !unbounded_now() && in_world_caps().is_some() {
+        AVAILABLE.notify_all();
+    } else {
+        AVAILABLE.notify_one();
+    }
+}
+
+#[test]
+fn the_in_world_cap_follows_vodkas_counts_and_its_switch() {
+    // 2026-12-11, vodka a89d025 / MiniXS #501: 16 logical processors take 2 and 3, 12 take 2 and 3,
+    // 6 take 1 and 2; 64 stay at 3 and 3.
+    assert_eq!(in_world_caps_for(None, 16, || false), Some((2, 3)));
+    assert_eq!(in_world_caps_for(None, 12, || false), Some((2, 3)));
+    assert_eq!(in_world_caps_for(None, 6, || false), Some((1, 2)));
+    assert_eq!(in_world_caps_for(None, 64, || false), Some((3, 3)));
+    // An AMD card has none unless a count is set.
+    assert_eq!(in_world_caps_for(None, 16, || true), None);
+    assert_eq!(in_world_caps_for(Some(" "), 16, || true), None);
+    assert_eq!(in_world_caps_for(Some("4"), 16, || panic!("not asked")), Some((4, 4)));
+    assert_eq!(in_world_caps_for(Some("1"), 16, || true), Some((1, 3)));
+    for off in ["0", "off", " OFF ", "false", "no"] {
+        assert_eq!(in_world_caps_for(Some(off), 16, || panic!("not asked")), None, "{off:?}");
+    }
+    assert_eq!(in_world_caps_for(Some("on"), 16, || panic!("not asked")), Some((2, 3)));
+}
+
+#[test]
+fn workers_past_the_in_world_cap_take_only_what_is_asked_for_then_nothing() {
+    // 2026-12-11, vodka's `next`: the bulk and no cap take anything.
+    for worker in 0..8 {
+        assert_eq!(in_world_take(worker, true, Some((2, 3))), Take::Any);
+        assert_eq!(in_world_take(worker, false, None), Take::Any);
+    }
+    assert_eq!(in_world_take(0, false, Some((2, 3))), Take::Any);
+    assert_eq!(in_world_take(1, false, Some((2, 3))), Take::Any);
+    assert_eq!(in_world_take(2, false, Some((2, 3))), Take::Requested);
+    assert_eq!(in_world_take(3, false, Some((2, 3))), Take::Nothing);
+    assert_eq!(in_world_take(7, false, Some((2, 3))), Take::Nothing);
+}
+
+#[test]
+fn pop_requested_takes_only_what_a_draw_asked_for() {
+    // 2026-12-11: a worker past the first cap leaves the queued and listed ones.
+    let mut queue = Queue::new();
+    let of = |name: &str| Arc::new(Pending::new(vec![Arc::new(Shader::for_test("vertex", name))], None));
+    let (queued, asked) = (of("queued-only"), of("asked-for"));
+    assert_eq!(queue.push(&queued, QUEUED, false), Some(true));
+    assert_eq!(queue.push(&asked, REQUESTED, false), Some(true));
+    let taken = queue.pop_requested(5).expect("the one asked for");
+    assert!(Arc::ptr_eq(&taken, &asked));
+    assert_eq!(taken.queue_state.load(Ordering::Relaxed), MAKING);
+    assert!(queue.pop_requested(5).is_none());
+    assert_eq!(queued.queue_state.load(Ordering::Relaxed), QUEUED);
+    assert!(Arc::ptr_eq(&queue.pop(0, true).expect("the queued one"), &queued));
 }
 
 /// The asked-for worker counts (both, [`worker_count`]): the environment's
@@ -5064,6 +5293,34 @@ mod tests {
         assert_eq!(flush_limit_s(Some("30")), 30);
         assert_eq!(flush_limit_s(Some("30 ")), 30);
         assert_eq!(flush_limit_s(Some("soon")), PRELOAD_FLUSH_S);
+    }
+
+    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #6016 (c2f2cc12), 2026-12-11 (round 5 upstream sync).
+    #[test]
+    fn progress_distinguishes_cache_skips_from_new_creations() {
+        use larp_core::i18n::{display_width, text};
+        let warm = CacheCounts { loaded: 2000, skipped: 80000, new: 0 };
+        for counts in [
+            CacheCounts::default(),
+            CacheCounts { skipped: 100, ..Default::default() },
+            warm,
+            CacheCounts { loaded: 100, skipped: 1900, new: 58000 },
+        ] {
+            let panel = progress_panel(51000, 82000, counts);
+            // (This tree's Mudskipper look, 2026-12-11: the name and the count on the
+            // title band, the title on the row under it, the counts under that.)
+            assert_eq!(panel.rows[0].spans[0].text, "MUDSKIPPER");
+            assert_eq!(panel.rows[1].spans[0].text, text("overlay.preparing_pipelines"));
+            assert_eq!(panel.rows[0].spans[1].text, "51000 / 82000");
+            let detail = &panel.rows[2].spans[0].text;
+            assert!(detail.contains(&format!("{} {}", text("overlay.pipelines_loaded"), counts.loaded)));
+            assert!(detail.contains(&format!("{} {}", text("overlay.pipelines_skipped"), counts.skipped)));
+            assert!(detail.ends_with(&format!("{} {}", text("overlay.pipelines_new"), counts.new)));
+            assert!(display_width(detail) <= usize::from(panel.columns));
+        }
+        assert_eq!(warm.since(warm), CacheCounts::default());
+        let next = CacheCounts { new: 3, ..warm };
+        assert_eq!(next.since(warm), CacheCounts { new: 3, ..Default::default() });
     }
 
     #[test]

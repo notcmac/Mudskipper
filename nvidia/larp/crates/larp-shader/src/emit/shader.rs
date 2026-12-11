@@ -10,6 +10,10 @@ thread_local! {
     /// `(sampler, nonuniform)` of each view-heap handle made on this thread
     /// ([`Shader::heap_handle`]), for tests.
     pub(crate) static HEAP_HANDLES: std::cell::RefCell<Vec<(bool, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #1837 (ebee99cf, DanteP): s_add_i32, s_sub_i32 and s_addk_i32 set SCC to their signed overflow (2026-12-11, round 5 upstream sync).
+    /// [`Module::listing`] of the last module finished on this thread, after
+    /// its clean-up, for tests.
+    pub(crate) static LISTING: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
 /// Where the shader reads its user data: `b0` in this space.
@@ -949,6 +953,8 @@ impl Shader {
                 self.flags |= flags::WAVE_OPS;
             }
         }
+        #[cfg(test)]
+        LISTING.with(|l| l.replace(self.m.listing()));
         let mut resources = None;
         let mut bindings = Vec::new();
         let i32c = |s: &mut Self, v: u32| {

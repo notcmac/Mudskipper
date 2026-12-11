@@ -165,7 +165,7 @@ pub mod texevents;
 mod pickwatch;
 #[cfg(feature = "diagnostics")]
 mod texlevels;
-mod tdr;
+pub mod tdr;
 mod texture;
 // What the heavy background workers call first (`LARP_CORES_BG`): MiniXS
 // (Androtim/MiniXS, GPL-3.0-or-later) c057e8c, v2.1.3-rc.1, 2026-12-11.
@@ -189,7 +189,9 @@ pub use host::{
 };
 // The F1 menu's VSync row (from vodka 9ce1d88's `LARP_VSYNC`, 2026-12-10).
 pub use host::set_vsync;
-pub use output_mode::{set_default_present_cap, set_present_size};
+// `set_output_sizes` from LarpCity (larpcity/larp, GPL-3.0-or-later) #5951 (45c85098): the
+// frame-generation size warning names a size `LARP_RESOLUTION` takes (2026-12-11, round 5 upstream sync).
+pub use output_mode::{set_default_present_cap, set_output_sizes, set_present_size};
 // For `larp-hle`'s thread placement to move the heavy background workers to
 // the spare cores (MiniXS c057e8c, 2026-12-11; `LARP_CORES_BG`, off by default).
 pub use thread_hooks::on_background_thread;

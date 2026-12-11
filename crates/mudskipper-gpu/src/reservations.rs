@@ -61,6 +61,46 @@ pub fn title_reserved(at: usize, len: usize, protect: u32) {
     }
 }
 
+/// `MUD_TITLE_COMMIT_ON_TOUCH` (`mudskipper_hle`'s xmem `touch`): the
+/// functions that commit a reserved page of the title's GPU-reached memory
+/// at its first touch, and a range before the kernel or the card uses it.
+static TOUCH: std::sync::OnceLock<(fn(usize, bool) -> bool, fn(usize, usize))> = std::sync::OnceLock::new();
+
+/// Since the start, for the line of RAM by owner (`crate::ram`): pages
+/// committed at first touch and their bytes; ranges committed before the
+/// kernel or the card used them and the bytes so committed anew;
+/// reservations made without their commit and their bytes; faults whose
+/// page another had committed by their handler (made again all the same).
+pub static TOUCH_COUNTS: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+
+/// The title's memory is committed at first touch (`MUD_TITLE_COMMIT_ON_TOUCH`):
+/// `commit` commits the page an access (a write: its `bool`) faulted on if
+/// it is such memory (whether the access can be made again), `precommit` a
+/// range before the kernel or the card uses it.
+pub fn set_commit_on_touch(commit: fn(usize, bool) -> bool, precommit: fn(usize, usize)) {
+    let _ = TOUCH.set((commit, precommit));
+}
+
+/// A fault at `at` (`write`: of a write): the page committed if it is title
+/// memory committed at touch; whether the access can be made again.
+pub(crate) fn commit_on_touch(at: usize, write: bool) -> bool {
+    TOUCH.get().is_some_and(|t| (t.0)(at, write))
+}
+
+/// `[at, at + len)` is about to be opened for the card in place: what of it
+/// is committed at touch is committed now.
+pub(crate) fn precommit(at: usize, len: usize) {
+    if let Some(t) = TOUCH.get() {
+        (t.1)(at, len);
+    }
+}
+
+/// Every reservation told (base, bytes, the protection the title asked for),
+/// for the line of RAM by owner (`crate::ram`).
+pub(crate) fn all() -> Vec<(usize, usize, u32)> {
+    REGIONS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Whether all of `[at, at + len)` lies in one reservation labelled GPU
 /// coherent; a `len` of 0 asks about the byte at `at`.
 pub(crate) fn in_coherent(at: usize, len: usize) -> bool {

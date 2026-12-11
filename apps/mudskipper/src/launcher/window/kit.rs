@@ -163,6 +163,10 @@ pub(super) enum Icon {
     Up,
     Down,
     Minimize,
+    /// The window's maximise and restore buttons (2026-12-11, the user: "add a full screen
+    /// maximise option to launcher").
+    Maximize,
+    Restore,
     Close,
     Repair,
     Admin,
@@ -210,6 +214,8 @@ impl Icon {
             Icon::Up => "\u{e70e}",
             Icon::Down => "\u{e70d}",
             Icon::Minimize => "\u{e921}",
+            Icon::Maximize => "\u{e922}",
+            Icon::Restore => "\u{e923}",
             Icon::Close => "\u{e8bb}",
             Icon::Repair => "\u{e90f}",
             Icon::Admin => "\u{e7ef}",

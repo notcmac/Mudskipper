@@ -923,6 +923,8 @@ impl Feed {
                 self.u64(2);
                 self.u8(n);
             }
+            // From LarpCity (larpcity/larp, GPL-3.0-or-later) #4694 (5f05d69b, cjt42554-crypto): guest MODE.IEEE writes honoured in v_med3_f32 (2026-12-11, round 5 upstream sync).
+            Reg::ModeIeee => self.u64(3),
         }
     }
 

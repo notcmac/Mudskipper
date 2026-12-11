@@ -286,7 +286,14 @@ pub fn paint_side(v: &SideView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]
     let side_right = geo.x(SIDE_W);
     c.rect(0.0, 0.0, side_right, h as f32, SIDEBAR, 0.72, true);
     c.rect(side_right - line_t, 0.0, side_right, h as f32, PINK, 0.45, true);
-    let title_font = (TITLE_FACE, geo.px(44.0), 400);
+    let mut title_font = (TITLE_FACE, geo.px(44.0), 400);
+    // (2026-12-11, the user's note "f1 menu": "Change font": in the new,
+    // wider heading face a long title at the largest text size is drawn
+    // smaller rather than past the page list's edge.)
+    let (title_w, title_room) = (c.width(&v.title, title_font), geo.s(SIDE_W - 60.0));
+    if title_w > title_room {
+        title_font.1 = ((title_font.1 as f32 * title_room / title_w).floor() as u32).max(8);
+    }
     c.text(geo.x(40.0), geo.y(62.0), &v.title, title_font, WHITE);
     c.rect(geo.x(40.0), geo.y(92.0), geo.x(112.0), geo.y(96.0), PINK, 1.0, true);
     c.text(geo.x(40.0), geo.y(122.0), &v.engine, (BODY_FACE, geo.px(19.0), 400), DIM);
@@ -359,9 +366,11 @@ pub fn paint_side(v: &SideView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]
                 if *open {
                     c.rect(row_box.0, row_box.1 + geo.s(10.0), row_box.0 + geo.s(5.0), row_box.3 - geo.s(10.0), PINK, 1.0, true);
                 }
-                if picked && v.in_pages {
-                    c.outline(row_box.0, row_box.1, row_box.2, row_box.3, line_t, WHITE, 0.35);
-                }
+                // (No white outline round the picked group while the pages
+                // column has the focus: 2026-12-11, the user's to-do list:
+                // "f1 menu highlights first box with a white outline remove
+                // it". The pink bar still shows the picked row once the list
+                // has the focus.)
                 let ink = if lit { INK } else { WHITE };
                 if *open {
                     chevron_down(&mut c, geo.x(lx + 30.0), mid, geo.s(16.0), ink);
@@ -402,9 +411,10 @@ pub fn paint_side(v: &SideView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]
                 if lit {
                     picked_bar(&mut c, row_box, geo.s(10.0));
                 } else {
-                    if picked {
-                        c.outline(row_box.0, row_box.1, row_box.2, row_box.3, line_t, WHITE, 0.35);
-                    }
+                    // (The picked row's white outline while the pages column
+                    // has the focus is gone: 2026-12-11, the user's to-do list,
+                    // "f1 menu highlights first box with a white outline
+                    // remove it".)
                     c.rect(row_box.0 + geo.s(14.0), geo.y(y1) - line_t, row_box.2 - geo.s(14.0), geo.y(y1), WHITE, 0.10, true);
                 }
                 if *pending {

@@ -705,6 +705,7 @@ pub struct Coming(Vec<(usize, usize)>);
 /// there ([`unchanged_since`]): it may hold half of them, and the telling comes
 /// after it was read, which says nothing to who asks in between.
 pub fn title_memory_coming(ranges: &[(usize, usize)]) -> Coming {
+    let _notice = crate::titlecalls::fault_wait_span(crate::titlecalls::FaultWait::Notices);
     let ranges: Vec<(usize, usize)> = ranges
         .iter()
         .filter(|r| r.1 > 0)
@@ -782,6 +783,7 @@ pub(crate) fn coming_waits() -> bool {
 /// the same physical pages see what is written here ([`Seen::Opening`]).
 /// Called from the fault's handling.
 pub fn title_memory_soft_mapped(at: usize, len: usize, section: usize, offset: u64) {
+    let _notice = crate::titlecalls::fault_wait_span(crate::titlecalls::FaultWait::Notices);
     for page in at / PAGE..at.saturating_add(len).div_ceil(PAGE) {
         SOFT.set(page, false);
     }

@@ -64,7 +64,8 @@ pub(crate) struct KnownEnd {
 const KNOWN_ENDS: &[KnownEnd] = &[
     KnownEnd {
         rvas: &[0x3e42541],
-        cause: "the game folder has no the graphics texture database (34,411,776 bytes), so the title's lookup in the graphics texture database fails as it enters the world",
+        // The file named by what it is, not its name (2026-12-11, the user: no game file names in the repo or its history).
+        cause: "the game folder has no graphics texture database (34,411,776 bytes), so the title's lookup in the graphics texture database fails as it enters the world",
         what_helps: "restore that file from a complete game package, and check that game-dir.txt names the complete game folder",
     },
     KnownEnd {

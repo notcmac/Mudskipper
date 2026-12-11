@@ -64,14 +64,14 @@ The launcher stays open while you play and after the game closes. Your saves, se
 | Key | What it does |
 |---|---|
 | `F1` or `F10` | Settings menu |
-| `F3` or `F9` | Performance panel (frame rate, card and memory use) |
+| `F3` or `F9` | Performance panel (frame rate, card and memory use): small, full, off |
 | `F5` | Your PC's specs |
 | `F7` | First person |
 | `F2` | Start or stop recording (the frame numbers, to a file) |
 | `F4` | Mark this moment in the log (handy for bug reports) |
-| `F6` | Free or lock the mouse (Larp+) |
-| `F8` | Car camera centring (Larp+) |
-| `F11` | Mod menu (Larp+): Player, Vehicle, World and Teleport |
+| `F6` | Free or lock the mouse |
+| `F8` | Car camera centring: auto, stays put, the game's own |
+| `F11` | Mod menu: Player, Vehicle, World and Teleport |
 
 **Mod menu on a controller:** hold `RB` and press left on the d-pad. The key and the buttons can be changed in F1 > Controls > Mod menu. The launcher's **Info** page lists these keys too.
 

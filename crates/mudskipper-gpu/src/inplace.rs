@@ -181,6 +181,8 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
         STATS[6].fetch_add(1, Ordering::Relaxed);
         return None;
     }
+    // (`MUD_TITLE_COMMIT_ON_TOUCH`: what the card reads in place is committed.)
+    crate::reservations::precommit(start as usize, len as usize);
     let host = crate::host::host()?;
     match place_part(&host.device, start, len) {
         Ok(placed) => {
@@ -360,11 +362,20 @@ pub fn title_memory_section(section: usize, bytes: u64, committed: bool) {
     v.sections.push((section, bytes, committed));
 }
 
+/// The title's physical pages for the line of RAM by owner (`crate::ram`):
+/// the sections the runtime made and has not let go, their bytes, and our
+/// own views of whole sections ([`beside`]).
+pub(crate) fn sections() -> [u64; 3] {
+    let v = views();
+    [v.sections.len() as u64, v.sections.iter().map(|s| s.1).sum(), v.whole.iter().filter(|w| w.1 != 0).count() as u64]
+}
+
 /// The runtime lets go of a section, and of its handle: no view the title
 /// sees is of it any more, and [`beside`]'s view goes.
 pub fn title_memory_section_gone(section: usize) {
     let whole = {
         let mut v = views_mut();
+        v.sections.retain(|s| s.0 != section);
         let at = v.whole.iter().position(|w| w.0 == section);
         at.map(|i| v.whole.swap_remove(i).1)
     };

@@ -284,7 +284,35 @@ fn hook(hwnd: HWND) {
         }
     }
     super::theme::apply(hwnd);
+    name_and_icon(hwnd);
     detach_ime(hwnd);
+}
+
+/// Mudskipper's logo and the name "Mudskipper × Larp+" on a title's top-level
+/// window, its title bar and taskbar button, from the moment it is made, as
+/// NVIDIA's build does it (2026-12-11, the user: "remove it and put the logo
+/// for mudskipper and for nvidia make it the same but Mudskipper x Larp+"):
+/// the title's own text is replaced; the logo is resource 1 of larp.exe (its
+/// build script puts it there; a title's own window class has none).
+fn name_and_icon(hwnd: HWND) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    // SAFETY: a window this thread just created; the icons are this
+    // program's own resource, loaded shared (never freed while it runs).
+    unsafe {
+        if wm::GetWindowLongPtrW(hwnd, wm::GWL_STYLE) as u32 & wm::WS_CHILD != 0 {
+            return;
+        }
+        let name: Vec<u16> = "Mudskipper \u{00d7} Larp+\0".encode_utf16().collect();
+        wm::SetWindowTextW(hwnd, name.as_ptr());
+        let program = GetModuleHandleW(std::ptr::null());
+        for (which, x, y) in [(wm::ICON_BIG, wm::SM_CXICON, wm::SM_CYICON), (wm::ICON_SMALL, wm::SM_CXSMICON, wm::SM_CYSMICON)] {
+            let size = (wm::GetSystemMetrics(x), wm::GetSystemMetrics(y));
+            let image = wm::LoadImageW(program, 1 as PCWSTR, wm::IMAGE_ICON, size.0, size.1, wm::LR_SHARED);
+            if !image.is_null() {
+                wm::SendMessageW(hwnd, wm::WM_SETICON, which as WPARAM, image as LPARAM);
+            }
+        }
+    }
 }
 
 /// Detaches the Windows IME from `hwnd` so CJK input methods (MS Pinyin,

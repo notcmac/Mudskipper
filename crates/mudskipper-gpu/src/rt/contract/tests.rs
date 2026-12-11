@@ -461,3 +461,52 @@ fn nothing_differs_with_host_ray_tracing_off() {
     eprintln!("{checked} pipelines of replaced programs checked with host ray tracing off");
     assert!(checked > 0);
 }
+
+/// The group base larp's translation has and ours has not
+/// (`MUD_RT_GROUP_BASE`): at the first dword after the layout's, for a
+/// compute program told the x number alone in at most 20 dwords; ours from
+/// there on one later.
+#[test]
+fn the_group_base_goes_where_larps_translation_has_it() {
+    use mudskipper_shader::native::ComputeIo;
+    let program = |rsrc2: u32, layout_end: u8| NativeProgram {
+        stage: HwStage::Cs,
+        wave64: false,
+        vgprs: 8,
+        layout: vec![RootParam {
+            root: RootType::Table,
+            table_offset_dwords: 0,
+            sgprs: 1,
+            base_register: 0,
+            user_data: layout_end - 1,
+            slot: 1,
+        }],
+        used: Vec::new(),
+        io: StageIo::Cs(ComputeIo { rsrc2, threads: [32, 1, 1] }),
+        code: Vec::new(),
+    };
+    let user_sgprs = |n: u32| n << 1;
+    let x_only = 1 << 7 | user_sgprs(12);
+    let x = [true, false, false];
+    assert_eq!(group_base_at(&program(x_only, 12), x), Some(12));
+    assert_eq!(group_base_at(&program(x_only | 1 << 8 | 1 << 9, 12), x), Some(12), "y and z enabled, not read: larp reads what is read");
+    assert_eq!(group_base_at(&program(x_only, 12), [true, true, false]), None, "the group id in y read too");
+    assert_eq!(group_base_at(&program(user_sgprs(12), 12), [false; 3]), None, "no group id read");
+    assert_eq!(group_base_at(&program(1 << 7 | user_sgprs(21), 21), x), None, "a layout past 20 dwords");
+
+    let at = |h: &HostShader| h.user_data.iter().map(|u| (u.index, u.root)).collect::<Vec<_>>();
+    let moved = insert_group_base(translation(), Some(5));
+    assert_eq!(
+        at(&moved),
+        vec![
+            (0, RootType::Constants),
+            (1, RootType::Constants),
+            (2, RootType::Table),
+            (5, RootType::Other(USER_RT_GROUP_BASE)),
+            (6, RootType::Other(mudskipper_shader::emit::USER_MEMORY_BASE)),
+        ],
+        "the layout's dwords stay; ours from the group base's on move one later"
+    );
+    assert_eq!(at(&insert_group_base(moved.clone(), Some(5))), at(&moved), "put in once");
+    assert_eq!(at(&insert_group_base(translation(), None)), at(&translation()));
+}

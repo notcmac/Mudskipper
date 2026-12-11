@@ -61,6 +61,76 @@ pub(crate) fn wanted(resource: This) -> bool {
         && crate::resource::texture_kind(resource).is_some_and(|k| kinds.contains(&k))
 }
 
+/// Whether what a list's copy writes into a title texture the title fills
+/// (`CopyTextureRegion`, `CopyResource`) is copied back into the texture's
+/// title memory once the list has run, as the console's copy would have left
+/// it there, and the texture pass told (`MUD_COPY_BACK=1`; off by default;
+/// with `MUD_AB` naming it, on and off phase by phase). Textures of at most
+/// `MUD_COPY_BACK_KB` (64 by default).
+///
+/// The copy writes the host copy of the texture it names, and
+/// `crate::texture::host_written` keeps that one from being filled from
+/// title memory again. A view the title placed at the same memory (a
+/// texture picked by index, `crate::resource::texture_at`) is another
+/// texture, though, filled from title memory, which the copy never reached:
+/// zeros. `crate::resource::alias_of` pairs such views only with textures
+/// the host renders to or writes through unordered access, and the texture
+/// pass makes no copy between the two. The title's default ambient volume
+/// (1x1 RGBA8, 3D, made at load with a cluster of tiny default textures, read
+/// by the transform and skinning stages) read so: cars black on their shaded
+/// sides (Tests 31 and 32).
+pub(crate) fn copy_back_on() -> bool {
+    static BIT: OnceLock<Option<u32>> = OnceLock::new();
+    if let Some(bit) = *BIT.get_or_init(|| crate::ab::bit("MUD_COPY_BACK")) {
+        return crate::ab::on(bit);
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_COPY_BACK"))
+}
+
+/// The most bytes of title memory a texture [`copy_back`] copies back takes.
+fn copy_back_most() -> u64 {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    *MOST.get_or_init(|| {
+        std::env::var("MUD_COPY_BACK_KB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(64) << 10
+    })
+}
+
+/// Since the start: textures a list's copy wrote that were copied back
+/// ([`copy_back`]), and their bytes.
+pub(crate) static COPIED_BACK: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Whether title texture `resource`, which a list's copy writes, is to be
+/// copied back into its title memory when the list closes
+/// ([`copy_back_on`]): one the title fills, in memory, of at most
+/// `MUD_COPY_BACK_KB`. The first 32 are said.
+pub(crate) fn copy_back(resource: This) -> bool {
+    if !copy_back_on() || !crate::resource::title_fills(resource) {
+        return false;
+    }
+    let bytes = crate::resource::title_texture_bytes(resource);
+    let Some(at) = crate::resource::memory_of(resource).filter(|&at| at != 0) else {
+        return false;
+    };
+    if bytes == 0 || bytes > copy_back_most() {
+        return false;
+    }
+    let n = COPIED_BACK[0].fetch_add(1, Ordering::Relaxed);
+    COPIED_BACK[1].fetch_add(bytes, Ordering::Relaxed);
+    if n < 32 || (n + 1).is_power_of_two() {
+        let shape = crate::resource::texture_memory(resource).map(|(_, d)| d.shape());
+        tracing::info!(
+            texture = ?resource,
+            address = format_args!("{at:#x}"),
+            bytes,
+            shape = ?shape,
+            copies = n + 1,
+            "a list's copy writes a title texture the title fills: copied back into its memory once the list has run (MUD_COPY_BACK)"
+        );
+    }
+    true
+}
+
 /// An outstanding write to a specific allocation. Mapping and resource
 /// changes invalidate only the writes that could touch the replaced memory.
 struct Ticket {
@@ -266,7 +336,10 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
     // SAFETY: a live texture kept through the command list's state tracking.
     let desc = unsafe { texture.GetDesc() };
     let mips = u32::from(desc.MipLevels.max(1));
-    let subresources = mips * u32::from(desc.DepthOrArraySize.max(1));
+    // (A volume's depth is one part of each level, its slices tiled in
+    // together: `MUD_COPY_BACK`'s ambient volumes.)
+    let layers = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(desc.DepthOrArraySize.max(1)) };
+    let subresources = mips * layers;
     let n = subresources as usize;
     let mut footprints = vec![D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(); n];
     let mut rows = vec![0u32; n];
@@ -550,6 +623,13 @@ fn land_now(tiled: &Tiled, _mapping: crate::watch::Reading) {
     }
     crate::host::copy_mapped(at as *mut u8, bytes.as_ptr(), bytes.len(), true);
     drop(ticket_guard);
+    // (`MUD_COPY_BACK`: the textures picked by index there, filled from that
+    // memory before the bytes were in it, are made due again; now that they
+    // are, also when this landing waited for a mapping on a thread of its
+    // own. The notice locks one mutex and calls nothing.)
+    if copy_back_on() {
+        crate::descriptor::host::remapped(at, bytes.len());
+    }
     let copied = COPIED.fetch_add(1, Ordering::Relaxed) + 1;
     if copied == 1 || copied.is_multiple_of(128) {
         tracing::info!(copied, bytes = bytes.len(), "texture readback landed");

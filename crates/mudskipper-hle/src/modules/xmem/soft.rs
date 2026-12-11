@@ -521,7 +521,7 @@ pub(super) fn scatter_aside(wanted: &[(usize, usize)]) -> bool {
     let mut physical = super::physical();
     waited(0, began);
     let began = std::time::Instant::now();
-    let changing = crate::engine_memory::remapping();
+    let changing = mudskipper_gpu::title_memory_remapping();
     waited(1, began);
     let (unmap, map) = apply_aside(&mut physical, slices);
     drop(changing);
@@ -644,10 +644,10 @@ fn apply_aside(physical: &mut Physical, wanted: Vec<(usize, Option<Slice>)>) -> 
         }
     }
     for (at, n) in runs(changed.iter().map(|c| c.0)) {
-        crate::engine_memory::unmapping(at, n * PAGE);
+        mudskipper_gpu::title_memory_unmapping(at, n * PAGE);
     }
     for (at, n) in runs(changed.iter().filter(|c| c.2.is_some()).map(|c| c.0)) {
-        crate::engine_memory::remapped(at, n * PAGE);
+        mudskipper_gpu::title_memory_remapped(at, n * PAGE);
     }
     let shown = runs(changed.iter().filter(|c| c.2.is_some()).map(|c| c.0));
     for (at, _, new) in changed {
@@ -801,6 +801,13 @@ pub(super) fn slice_at(at: usize) -> Option<Slice> {
 }
 
 /// Whether the table shows a page of `[base, base + len)`.
+/// Whether the table shows nothing at `[base, base + len)` and no view of it
+/// is on its way out anywhere: a title map there that changes nothing of
+/// ours changes nothing here either (`MUD_MAP_QUICK`, `super::map_quick`).
+pub(super) fn quiet_at(base: usize, len: usize) -> bool {
+    LEAVES.load(Ordering::Acquire) == 0 && !shows(base, len)
+}
+
 fn shows(base: usize, len: usize) -> bool {
     ANY.load(Ordering::Acquire)
         && len > 0
@@ -851,7 +858,7 @@ pub(super) fn copies(ranges: &[(u64, u64, u64)]) -> Option<bool> {
     let _costed = super::Costed::begin(None);
     let _busy = super::Busy::begin();
     let mut physical = super::physical();
-    let changing = crate::engine_memory::remapping();
+    let changing = mudskipper_gpu::title_memory_remapping();
     let mut ok = true;
     // Each page's source as the copies before it in the call left it.
     let mut now: std::collections::HashMap<usize, Option<Slice>> = std::collections::HashMap::new();
@@ -904,7 +911,7 @@ pub(super) fn title_maps(wanted: &[(usize, usize)]) -> bool {
     let _costed = super::Costed::begin(Some(wanted.len()));
     let _busy = super::Busy::begin();
     let mut physical = super::physical();
-    let changing = crate::engine_memory::remapping();
+    let changing = mudskipper_gpu::title_memory_remapping();
     apply(&mut physical, slices);
     drop(changing);
     drop(physical);
@@ -1017,9 +1024,9 @@ fn apply(physical: &mut Physical, wanted: Vec<(usize, Option<Slice>)>) {
                 shown.note(at, PAGE, new);
             }
         }
-        crate::engine_memory::unmapping(at, PAGE);
+        mudskipper_gpu::title_memory_unmapping(at, PAGE);
         if let Some(new) = &new {
-            crate::engine_memory::remapped(at, PAGE);
+            mudskipper_gpu::title_memory_remapped(at, PAGE);
             mudskipper_gpu::title_memory_view(
                 at,
                 PAGE,
@@ -1171,7 +1178,7 @@ pub(super) fn take(physical: &mut Physical, base: usize, len: usize) {
             physical.holes.insert(at, PAGE);
         }
         super::shown_mut().forget(at, PAGE, &e.slice);
-        crate::engine_memory::unmapping(at, PAGE);
+        mudskipper_gpu::title_memory_unmapping(at, PAGE);
     }
 }
 
@@ -1196,7 +1203,7 @@ pub(super) fn freed(base: usize, len: usize) {
         return;
     }
     let mut physical = super::physical();
-    let _changing = crate::engine_memory::remapping();
+    let _changing = mudskipper_gpu::title_memory_remapping();
     take(&mut physical, base, len);
 }
 

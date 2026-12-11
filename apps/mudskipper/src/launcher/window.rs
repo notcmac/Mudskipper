@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::{LazyLock, Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 /// The launcher was closed while something ran: it closes once that has
 /// stopped (`WM_CLOSE`; 2026-12-06).
@@ -30,8 +30,8 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, GetDpiForSystem, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_ESCAPE,
-    VK_RETURN, VK_SHIFT, VK_TAB,
+    EnableWindow, GetDoubleClickTime, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_ESCAPE,
+    VK_F11, VK_RETURN, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -132,10 +132,13 @@ const INFO_KEYS: [(&str, &str, bool); 9] = [
     ("F3 / F9", "launcher.info.key.perf", false),
     ("F4", "launcher.info.key.mark", false),
     ("F5", "launcher.info.key.specs", false),
-    ("F6", "launcher.info.key.mouse", true),
+    // F6 and F8 on Mudskipper's AMD engine too since 2026-12-11 (the user's
+    // request to bring larp's keys to the Mudskipper AMD build): no longer
+    // Larp+ alone.
+    ("F6", "launcher.info.key.mouse", false),
     ("F7", "launcher.info.key.first_person", false),
-    ("F8", "launcher.info.key.car_camera", true),
-    ("F11", "launcher.info.key.mod_menu", true),
+    ("F8", "launcher.info.key.car_camera", false),
+    ("F11", "launcher.info.key.mod_menu", false), // on Mudskipper's engine too since 2026-12-11 (larp's mod menu ported)
 ];
 
 /// The link behind a button, once there is one.
@@ -226,6 +229,8 @@ enum Own {
     /// A page's tab in the top bar, or the left panel's Info button.
     Nav(Page),
     Minimize,
+    /// The window's maximise button: fills the screen or comes back (2026-12-11).
+    Maximize,
     Close,
     /// PLAY, or CANCEL while a job runs.
     Play,
@@ -496,6 +501,143 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 
 fn px(v: i32) -> i32 {
     v * DPI.load(Ordering::Relaxed) as i32 / 96
+}
+
+/// Where the drawing starts in the window, in pixels (2026-12-11, the user:
+/// "add a full screen maximise option to launcher"): (0, 0) at the window's
+/// own size; maximised or full screen, the launcher is drawn as large as the
+/// screen takes it whole, in the middle, with the night around it.
+static ORIGIN: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
+/// The scale the window opens at ([`fit_dpi`]); restored, it goes back to it.
+static NORMAL_DPI: AtomicU32 = AtomicU32::new(96);
+/// Full screen (F11, 2026-12-11): the window's style and place before it, to
+/// go back to.
+static FULL: Mutex<Option<(isize, WINDOWPLACEMENT)>> = Mutex::new(None);
+/// The last press on the top bar's empty part, to tell a double-click there
+/// (the first press starts Windows' own drag, which takes the button's
+/// release, so the system's double-click may not come).
+static LAST_BAR_PRESS: Mutex<Option<(std::time::Instant, i32, i32)>> = Mutex::new(None);
+
+fn origin() -> (i32, i32) {
+    (ORIGIN[0].load(Ordering::Relaxed), ORIGIN[1].load(Ordering::Relaxed))
+}
+
+/// Whether the window is full screen (F11).
+fn full() -> bool {
+    FULL.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// Whether the window fills the screen: maximised or full screen.
+fn filled() -> bool {
+    let window = WINDOW.load(Ordering::Relaxed);
+    // SAFETY: a window handle or null; IsZoomed takes either.
+    full() || (!window.is_null() && unsafe { IsZoomed(window) } != 0)
+}
+
+/// The launcher's window, for [`filled`] (set as it is made).
+static WINDOW: std::sync::atomic::AtomicPtr<core::ffi::c_void> = std::sync::atomic::AtomicPtr::new(null_mut());
+
+/// The scale and place of the drawing for the window's size now: its own
+/// scale at its own size; filling the screen, the largest that fits whole,
+/// in the middle (2026-12-11). The text boxes take the new scale's font.
+fn fit_window(window: HWND) {
+    let mut client = RECT::default();
+    // SAFETY: our window.
+    if unsafe { GetClientRect(window, &mut client) } == 0 {
+        return;
+    }
+    let (cw, ch) = (client.right - client.left, client.bottom - client.top);
+    if cw <= 0 || ch <= 0 {
+        return;
+    }
+    let normal = NORMAL_DPI.load(Ordering::Relaxed);
+    let big = filled();
+    let dpi = if big { fit_dpi(normal * 4, cw, ch) } else { normal };
+    let (w, h) = (WIDTH * dpi as i32 / 96, HEIGHT * dpi as i32 / 96);
+    let (ox, oy) = if big { (((cw - w) / 2).max(0), ((ch - h) / 2).max(0)) } else { (0, 0) };
+    let was = DPI.swap(dpi, Ordering::Relaxed);
+    ORIGIN[0].store(ox, Ordering::Relaxed);
+    ORIGIN[1].store(oy, Ordering::Relaxed);
+    if was != dpi {
+        refont_edits(window);
+    }
+    again(window);
+}
+
+/// The maximise button, and a double-click on the top bar: maximised or
+/// back; out of full screen first where it is that (2026-12-11).
+fn toggle_maximise(window: HWND) {
+    if full() {
+        toggle_full(window);
+        return;
+    }
+    // SAFETY: our window.
+    unsafe { ShowWindow(window, if IsZoomed(window) != 0 { SW_RESTORE } else { SW_MAXIMIZE }) };
+}
+
+/// F11: full screen, over the taskbar too, or back to where it was (as
+/// Windows' own guidance does it: the caption's style off, the monitor's
+/// whole rectangle; the style and place kept to go back to; 2026-12-11).
+fn toggle_full(window: HWND) {
+    let saved = FULL.lock().unwrap_or_else(|e| e.into_inner()).take();
+    // SAFETY: our window, filled descriptions of its place and its monitor.
+    unsafe {
+        match saved {
+            Some((style, place)) => {
+                SetWindowLongPtrW(window, GWL_STYLE, style);
+                SetWindowPlacement(window, &place);
+                SetWindowPos(window, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+                // (Rounded corners again, as the window was made.)
+                let round = 2i32;
+                DwmSetWindowAttribute(window, 33, (&raw const round).cast(), 4);
+            }
+            None => {
+                let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+                if GetWindowPlacement(window, &mut place) == 0 || GetMonitorInfoW(monitor, &mut info) == 0 {
+                    return;
+                }
+                let style = GetWindowLongPtrW(window, GWL_STYLE);
+                // (Kept before the window is moved: the WM_SIZE that comes
+                // with it fits the drawing to full screen.)
+                *FULL.lock().unwrap_or_else(|e| e.into_inner()) = Some((style, place));
+                let caption = (WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX) as isize;
+                SetWindowLongPtrW(window, GWL_STYLE, (style & !caption) | WS_POPUP as isize);
+                // (Square corners over the whole screen.)
+                let square = 1i32;
+                DwmSetWindowAttribute(window, 33, (&raw const square).cast(), 4);
+                let r = info.rcMonitor;
+                SetWindowPos(window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            }
+        }
+    }
+    fit_window(window);
+}
+
+/// The text boxes' font at the scale now (2026-12-11: the scale changes as
+/// the window fills the screen or comes back); the old font is let go.
+fn refont_edits(window: HWND) {
+    for id in EDITS {
+        // SAFETY: child controls of our window; their old font was ours.
+        unsafe {
+            let edit = GetDlgItem(window, id);
+            if edit.is_null() {
+                continue;
+            }
+            let old = SendMessageW(edit, WM_GETFONT, 0, 0);
+            SendMessageW(edit, WM_SETFONT, edit_font() as usize, 1);
+            if old != 0 {
+                DeleteObject(old as HGDIOBJ);
+            }
+        }
+    }
+}
+
+/// The text boxes' font at the scale now.
+fn edit_font() -> HFONT {
+    // SAFETY: a font by name; the caller keeps or lets it go.
+    unsafe { CreateFontW(-px(EDIT_SIZE), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr()) }
 }
 
 /// The scale the window is drawn at (as a DPI: 96 is 100%) on a screen of
@@ -1083,7 +1225,7 @@ fn advanced(what: What, larp: bool) -> Option<&'static str> {
         What::FramegenTarget | What::Cap => Some("MUD_FRAME_INTERVAL_MS"),
         What::Output => Some("MUD_OUTPUT"),
         What::Borderless => Some("MUD_BORDERLESS"),
-        What::RayTracing => Some("MUD_BVH_BUILDER"),
+        What::RayTracing => Some("MUD_RT_HOST, MUD_BVH_BUILDER"),
         What::MediumGraphics => Some("MUD_TITLE_QUALITY"),
         What::Sharpen => Some("MUD_SHARPEN"),
         What::SlowCores => Some("MUD_TITLE_SLOW_CORES"),
@@ -1447,6 +1589,27 @@ fn paint(window: HWND) {
     unsafe {
         let dc = BeginPaint(window, &mut p);
         let (w, h) = (px(WIDTH), px(HEIGHT));
+        // Filling the screen (2026-12-11): the night around the launcher,
+        // then the launcher drawn from its place in the middle.
+        let (ox, oy) = origin();
+        if (ox, oy) != (0, 0) {
+            let mut client = RECT::default();
+            GetClientRect(window, &mut client);
+            let brush = CreateSolidBrush(colour(kit::NIGHT));
+            let (right, bottom) = (client.right, client.bottom);
+            for r in [
+                RECT { left: 0, top: 0, right, bottom: oy },
+                RECT { left: 0, top: oy + h, right, bottom },
+                RECT { left: 0, top: oy, right: ox, bottom: oy + h },
+                RECT { left: ox + w, top: oy, right, bottom: oy + h },
+            ] {
+                if r.right > r.left && r.bottom > r.top {
+                    FillRect(dc, &r, brush);
+                }
+            }
+            DeleteObject(brush);
+            SetViewportOrgEx(dc, ox, oy, null_mut());
+        }
         {
             let mut tables = kit_tables();
             render(dc, w, h, &mut tables, now_ms(), |ui| {
@@ -1493,8 +1656,24 @@ fn again(window: HWND) {
 /// the page scrolls (2026-12-10, the launcher rework).
 fn place_edits(window: HWND) {
     static PLACED: Mutex<[Option<Rect>; 3]> = Mutex::new([None; 3]);
+    // (Placed again when the scale or the drawing's place changes: the
+    // window filled the screen or came back, 2026-12-11.)
+    static AT: Mutex<(u32, i32, i32)> = Mutex::new((0, 0, 0));
     let Some(now) = with(|s| s.edits.get()) else { return };
     let mut placed = PLACED.lock().unwrap_or_else(|e| e.into_inner());
+    let (ox, oy) = origin();
+    {
+        let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
+        let scale = (DPI.load(Ordering::Relaxed), ox, oy);
+        if *at != scale {
+            *at = scale;
+            *placed = [None; 3];
+            for id in EDITS {
+                // SAFETY: child controls of our window.
+                unsafe { ShowWindow(GetDlgItem(window, id), SW_HIDE) };
+            }
+        }
+    }
     for ((id, at), was) in EDITS.into_iter().zip(now).zip(placed.iter_mut()) {
         if at == *was {
             continue;
@@ -1508,7 +1687,7 @@ fn place_edits(window: HWND) {
             }
             match at {
                 Some([x, y, w, h]) => {
-                    SetWindowPos(edit, null_mut(), px(x), px(y), px(w), px(h), SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    SetWindowPos(edit, null_mut(), ox + px(x), oy + px(y), px(w), px(h), SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 }
                 None => {
                     // (A box that goes while it is typed in gives the keys
@@ -1634,6 +1813,7 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         Own::Minimize => unsafe {
             ShowWindow(window, SW_MINIMIZE);
         },
+        Own::Maximize => toggle_maximise(window),
         // SAFETY: a message to our window.
         Own::Close => unsafe {
             PostMessageW(window, WM_CLOSE, 0, 0);
@@ -2367,7 +2547,9 @@ fn read_motion() {
 unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let place = || {
         let dpi = DPI.load(Ordering::Relaxed) as i32;
-        let [x, y] = [l & 0xffff, l >> 16 & 0xffff].map(|v| i32::from(v as u16 as i16) * 96 / dpi);
+        // (Less the drawing's place where the window fills the screen, 2026-12-11.)
+        let (ox, oy) = origin();
+        let [x, y] = [(l & 0xffff, ox), (l >> 16 & 0xffff, oy)].map(|(v, o)| (i32::from(v as u16 as i16) - o) * 96 / dpi);
         (x, y)
     };
     match message {
@@ -2437,7 +2619,16 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 Some(hit) => clicked(window, hit, y, message == WM_RBUTTONDOWN),
                 // The window is dragged by the empty parts of its top bar
                 // and of its left panel.
-                None if message == WM_LBUTTONDOWN && y < BOTTOM_Y && (y < TOP_H || x < SIDE_W) => {
+                // A double-click on the top bar's empty part maximises the
+                // window or brings it back (2026-12-11, the user: "add a full
+                // screen maximise option to launcher"); the first press
+                // started the drag, so the second is told by its time here.
+                None if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && (0..WIDTH).contains(&x) && (0..TOP_H).contains(&y) && second_bar_press(message, x, y) => {
+                    toggle_maximise(window);
+                }
+                // (Not in full screen, nor from the night around the launcher
+                // where it fills the screen, 2026-12-11.)
+                None if message == WM_LBUTTONDOWN && !full() && (0..WIDTH).contains(&x) && (0..BOTTOM_Y).contains(&y) && (y < TOP_H || x < SIDE_W) => {
                     // SAFETY: standard Win32 title-bar drag initiation for our window.
                     unsafe {
                         ReleaseCapture();
@@ -2468,7 +2659,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             // SAFETY: the wheel's place is the screen's; ours is the window's.
             unsafe { ScreenToClient(window, &mut at) };
             let dpi = DPI.load(Ordering::Relaxed) as i32;
-            let (x, y) = (at.x * 96 / dpi, at.y * 96 / dpi);
+            let (ox, oy) = origin();
+            let (x, y) = ((at.x - ox) * 96 / dpi, (at.y - oy) * 96 / dpi);
             let by = -i32::from((w >> 16) as u16 as i16) * kit::WHEEL_STEP / 120;
             let Some(page) = with(|s| s.compile.asking.is_none().then_some(s.page)).flatten() else { return 0 };
             if by == 0 {
@@ -2740,6 +2932,35 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             // SAFETY: as the system called us.
             unsafe { DefWindowProcW(window, message, w, l) }
         }
+        // Maximised, full screen or back: the drawing's scale and place
+        // (2026-12-11, the user: "add a full screen maximise option to launcher").
+        WM_SIZE => {
+            fit_window(window);
+            // SAFETY: as the system called us.
+            unsafe { DefWindowProcW(window, message, w, l) }
+        }
+        // Maximised, the window fills its screen's work area exactly (the
+        // screen less the taskbar): its client area is the whole window
+        // (WM_NCCALCSIZE), so Windows' own maximised size would spill over
+        // the edges (2026-12-11).
+        WM_GETMINMAXINFO if l != 0 => {
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            // SAFETY: our window; l is the system's MINMAXINFO for it.
+            unsafe {
+                if GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info) != 0 {
+                    let limits = &mut *(l as *mut MINMAXINFO);
+                    let (work, screen) = (info.rcWork, info.rcMonitor);
+                    limits.ptMaxPosition = POINT { x: work.left - screen.left, y: work.top - screen.top };
+                    limits.ptMaxSize = POINT { x: work.right - work.left, y: work.bottom - work.top };
+                }
+            }
+            0
+        }
+        // F11: full screen, over the taskbar too, or back (2026-12-11).
+        WM_KEYDOWN if w == usize::from(VK_F11) => {
+            toggle_full(window);
+            0
+        }
         WM_DESTROY => {
             // (The frame clock stops with the window, 2026-12-11.)
             stop_ticking();
@@ -2753,6 +2974,19 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         // SAFETY: as the system called us.
         _ => unsafe { DefWindowProcW(window, message, w, l) },
     }
+}
+
+/// Whether a press on the top bar's empty part is the second of a double-
+/// click: the system's own, or one within its double-click time and a few
+/// units of the last (2026-12-11). The first is kept for the next.
+fn second_bar_press(message: u32, x: i32, y: i32) -> bool {
+    let mut last = LAST_BAR_PRESS.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: a plain query.
+    let within = std::time::Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
+    let second = message == WM_LBUTTONDBLCLK
+        || last.is_some_and(|(when, lx, ly)| when.elapsed() <= within && (x - lx).abs() <= 4 && (y - ly).abs() <= 4);
+    *last = if second { None } else { Some((std::time::Instant::now(), x, y)) };
+    second
 }
 
 /// What a text box says while it is empty (its number): what belongs in it.
@@ -2790,8 +3024,7 @@ fn edits(window: HWND) {
                 GetModuleHandleW(null()),
                 null(),
             );
-            let font = CreateFontW(-px(EDIT_SIZE), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
-            SendMessageW(edit, WM_SETFONT, font as usize, 1);
+            SendMessageW(edit, WM_SETFONT, edit_font() as usize, 1);
             // (No margins of its own: its text starts where the page draws
             // the same text under it.)
             SendMessageW(edit, EM_SETMARGINS, (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize, 0);
@@ -2853,7 +3086,9 @@ pub(super) fn run() -> Result<()> {
         // the window with its own animations, and gives it its shadow and
         // rounded corners. `WM_NCCALCSIZE` makes the whole window ours to
         // draw, so no caption shows.
-        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+        // (WS_MAXIMIZEBOX since 2026-12-11, the user: "add a full screen maximise option to
+        // launcher": Windows maximises it too, Win+Up and Win+Down.)
+        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
         // In the middle of the screen's work area (the screen less the
         // taskbar), drawn smaller where it would not fit there whole at the
         // system's scale (2026-12-11, [`fit_dpi`]): every place and size is
@@ -2867,12 +3102,16 @@ pub(super) fn run() -> Result<()> {
             let system = DPI.load(Ordering::Relaxed);
             DPI.store(fit_dpi(system, work.right - work.left, work.bottom - work.top), Ordering::Relaxed);
         }
+        // (The scale it comes back to from maximised or full screen, kept before
+        // the window is made: its first WM_SIZE comes from CreateWindowExW.)
+        NORMAL_DPI.store(DPI.load(Ordering::Relaxed), Ordering::Relaxed);
         let (w, h) = (px(WIDTH), px(HEIGHT));
         let (x, y) = (work.left + ((work.right - work.left - w) / 2).max(0), work.top + ((work.bottom - work.top - h) / 2).max(0));
         let name = wide("Mudskipper");
         let window =
             CreateWindowExW(0, class.as_ptr(), name.as_ptr(), style, x, y, w, h, null_mut(), null_mut(), instance, null());
         anyhow::ensure!(!window.is_null(), "the launcher's window could not be made");
+        WINDOW.store(window, Ordering::Relaxed);
         // Windows 11: rounded corners, a dark dusk-plum border, and a dark
         // frame for whatever the system still draws of it.
         let corner_round = 2i32; // DWMWCP_ROUND
@@ -3520,13 +3759,17 @@ mod tests {
         for (prefix, c) in [("nv", &nv_sample), ("amd", &sample)] {
             for page in Page::ALL {
                 let tables = shot(&format!("{prefix}-{page:?}").to_ascii_lowercase(), &state_of(c, page));
-                // The five tabs and the Info button, the window's two
-                // buttons, Discord, PLAY and the six checks are there to
-                // click on every page.
+                // The five tabs and the Info button, the window's three
+                // buttons (maximise since 2026-12-11), Discord, PLAY and the
+                // six checks are there to click on every page.
                 for page in Page::ALL {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Nav(page))), "{prefix} {page:?}");
                 }
-                for own in [Own::Minimize, Own::Close, Own::Play, Own::Discord, Own::Chip(0), Own::Chip(5)] {
+                // (The tabs end before the window's three buttons begin.)
+                for r in tables.regions().iter().filter(|r| matches!(r.hit, Hit::Own(Own::Nav(_))) && r.at[1] < TOP_H) {
+                    assert!(r.at[0] + r.at[2] <= WIDTH - 46 * 3, "{prefix} {page:?}: {r:?}");
+                }
+                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Play, Own::Discord, Own::Chip(0), Own::Chip(5)] {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(own)), "{prefix} {page:?}: {own:?}");
                 }
                 // Nothing clickable lies outside the window.

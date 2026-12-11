@@ -453,6 +453,15 @@ pub fn run(
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { mudskipper_loader::glass_ssr::apply_asked(image.base(), size) };
     }
+    // The title's environment cubes (MUD_CUBE_GATE_PROBE, MUD_CUBE_GATE_KEEP,
+    // MUD_CUBE_GATE_PHASE; each off without it): what stops them said, and
+    // the two gates opened for tests.
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { mudskipper_loader::cube_gate::apply_asked(image.base(), size) };
+    }
     // PlayStation button pictures and DualSense adaptive triggers, where a
     // PlayStation pad is connected or MUD_PROMPTS asks (`crate::playstation`).
     #[cfg(windows)]
@@ -475,6 +484,8 @@ pub fn run(
     // reached), a stack overflow, or the console closed: to both logs.
     mudskipper_core::last_words::init(Some(&temp.with_file_name("crashes.log")));
     mudskipper_hle::runtime::use_console_timers();
+    // `MUD_AUDIO_CAPTURE` (every build since 2026-12-11).
+    mudskipper_hle::modules::audio::capture::start();
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
     let late = LateDlls {
@@ -504,7 +515,6 @@ pub fn run(
 fn diagnostics(image: &mudskipper_loader::LoadedImage, cfg: &mudskipper_core::Config) {
     mudskipper_loader::dump_stacks_on_schedule();
     mudskipper_loader::profile_on_schedule(mudskipper_hle::frame_phase);
-    mudskipper_hle::modules::audio::capture::start();
     watch(image.base(), image.info().size_of_image as usize);
     timers(image.base(), image.info().size_of_image as usize);
     poke(image.base(), image.info().size_of_image as usize);

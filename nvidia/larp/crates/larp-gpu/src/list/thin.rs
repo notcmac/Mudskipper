@@ -58,6 +58,15 @@
 //! until the title's writes to two persistent tables outside a rewrite are
 //! shown harmless. That cannot be settled without the title, so this tree
 //! follows upstream until it has been played with the switch on.
+//!
+//! 2026-12-11 (round 5, the vodka speed gap): on by default on an NVIDIA
+//! card, as vodka (skuza-oss/vodka, GPL-3.0-or-later, by skuza-oss) has had
+//! it since 6d08b4d and still has at v0.5.5 (8c65543, `thin.rs` unchanged
+//! since v0.5.2), where it measured 6.8% more frames a second in a busy area, the card at full use;
+//! three vodka releases have shipped with it on since 0.5.2's crash fix,
+//! which this tree has. Off on an AMD card, as larpcity/larp's AMD release
+//! does not have it (`crate::hwinfo::on_unless_amd`'s rule). `0`/`off`/
+//! `false`/`no` turns it off on any card, `1`/`auto` on.
 
 use super::*;
 use std::collections::VecDeque;
@@ -83,13 +92,17 @@ const MOST_THREADS: usize = 32;
 /// What `LARP_DEFER_LISTS` asks for: whether list calls are written down, and
 /// whether who translates them is tried while the title runs (`auto`).
 ///
-/// Unset, empty or anything else: off. vodka (6d08b4d) has it on unless `0`,
-/// `off`, `false` or `no`; larpcity/larp #3863 has it off unless `1` or
-/// `auto`. Off here (2026-12-10): see the top of this file.
-fn asked_for(value: Option<&str>) -> (bool, bool) {
+/// vodka (6d08b4d) has it on unless `0`, `off`, `false` or `no`;
+/// larpcity/larp #3863 has it off unless `1` or `auto`. Off here on
+/// 2026-12-10 (see the top of this file). Since 2026-12-11 (round 5, the
+/// vodka speed gap) as `crate::hwinfo::on_unless_amd` reads a switch: unset
+/// or blank, on unless the card is AMD's (`amd`, asked only then); `0`,
+/// `off`, `false` or `no` off; `auto` on and tried; anything else on, as
+/// vodka.
+fn asked_for(value: Option<&str>, amd: impl FnOnce() -> bool) -> (bool, bool) {
     let value = value.map(|v| v.trim().to_ascii_lowercase());
     let auto = value.as_deref() == Some("auto");
-    (auto || matches!(value.as_deref(), Some("1" | "on" | "true" | "yes")), auto)
+    (auto || crate::hwinfo::switch_on_unless_amd(value.as_deref(), amd), auto)
 }
 
 /// Whether list calls are only written down (`LARP_DEFER_LISTS=1` or `auto`,
@@ -98,7 +111,15 @@ pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let asked = std::env::var("LARP_DEFER_LISTS").ok().map(|v| v.trim().to_ascii_lowercase());
-        let (enabled, auto) = asked_for(asked.as_deref());
+        // (2026-12-11, round 5: on by default except on an AMD card, as vodka
+        // on NVIDIA; said once, as the round-3 switches are.)
+        let (enabled, auto) = asked_for(asked.as_deref(), crate::hwinfo::amd_card);
+        tracing::info!(
+            on = enabled,
+            auto,
+            set = asked.is_some(),
+            "LARP_DEFER_LISTS: on by default except on an AMD card (vodka's default on NVIDIA)"
+        );
         if !enabled {
             return false;
         }
@@ -1834,17 +1855,23 @@ mod upload_tests {
 
     /// What the switch asks for (2026-12-10: off unless asked for in this
     /// tree, as larpcity/larp #3863; vodka 6d08b4d has it on unless refused).
+    /// 2026-12-11 (round 5, the vodka speed gap): unset is on for an NVIDIA
+    /// card and off for an AMD one; a value wins on either card.
     #[test]
-    fn the_switch_is_off_unless_asked_for() {
+    fn the_switch_is_on_unless_refused_or_on_an_amd_card() {
         use super::asked_for;
-        for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no"), Some("2"), Some("maybe")] {
-            assert_eq!(asked_for(off), (false, false), "{off:?}");
+        for unset in [None, Some(""), Some("  ")] {
+            assert_eq!(asked_for(unset, || false), (true, false), "{unset:?} on NVIDIA");
+            assert_eq!(asked_for(unset, || true), (false, false), "{unset:?} on AMD");
         }
-        for on in ["1", "on", "ON", " true ", "yes"] {
-            assert_eq!(asked_for(Some(on)), (true, false), "{on:?}");
+        for off in [Some("0"), Some("off"), Some(" OFF "), Some("false"), Some("no")] {
+            assert_eq!(asked_for(off, || panic!("not asked")), (false, false), "{off:?}");
+        }
+        for on in ["1", "on", "ON", " true ", "yes", "2", "maybe"] {
+            assert_eq!(asked_for(Some(on), || true), (true, false), "{on:?}");
         }
         for auto in ["auto", " AUTO\t"] {
-            assert_eq!(asked_for(Some(auto)), (true, true), "{auto:?}");
+            assert_eq!(asked_for(Some(auto), || true), (true, true), "{auto:?}");
         }
     }
 

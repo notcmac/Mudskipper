@@ -185,6 +185,192 @@ pub(crate) struct Translated {
     /// holds in place of the translation's, and whose bindings `host` was
     /// made to offer (`crate::rt::contract`). `None` everywhere else.
     pub(crate) rt: Option<crate::rt::contract::Applied>,
+    /// With [`code_let_go_secs`]: the host code, moved out of `host.dxil`
+    /// (empty then), let go while unused and read back from the shader
+    /// cache ([`Translated::dxil`]).
+    code: Code,
+}
+
+/// [`Translated::code`].
+#[cfg(windows)]
+#[derive(Default)]
+struct Code {
+    /// The shader cache's entry the translation came from: where its code
+    /// is read back from.
+    entry: Option<std::path::PathBuf>,
+    /// Whether the code was moved out of `host.dxil` (and lives here).
+    moved: std::sync::atomic::AtomicBool,
+    /// The code, `None` while let go.
+    held: Mutex<Option<Arc<Vec<u8>>>>,
+    /// When it was last asked for (`crate::host::now_ms`).
+    used: std::sync::atomic::AtomicU64,
+}
+
+/// A translation's host code ([`Translated::dxil`]): borrowed from it, or
+/// held while it is read back from the shader cache.
+#[cfg(windows)]
+pub(crate) enum DxilRef<'a> {
+    Borrowed(&'a [u8]),
+    Held(Arc<Vec<u8>>),
+}
+
+#[cfg(windows)]
+impl std::ops::Deref for DxilRef<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            DxilRef::Borrowed(bytes) => bytes,
+            DxilRef::Held(bytes) => bytes,
+        }
+    }
+}
+
+/// `MUD_SHADER_LET_GO=<seconds>` (60 by default since 2026-12-11; `0`:
+/// off; release builds too; read once): a translation's host code (DXIL, kept for every
+/// pipeline made from it later: 240 MB of 5,289 in play-1796950690's
+/// census, 200 MB of `shader_cache::decode` in the heap sites of
+/// play-1796954038) is let go once no pipeline was made from it for that
+/// long, and read back from the shader cache's entry when one is
+/// ([`Translated::dxil`]): each read-back is said with its time. Not for a
+/// translation whose code a ray-tracing replacement gave (the cache does
+/// not hold that), nor one that was not served from the cache. In the
+/// auto-steer walk play-1796959646 (release, at 60, with
+/// `MUD_DSTORAGE_IDLE_FREE=1`, against play-1796959920): 239 MB held apart
+/// and all of it let go (5,266 translations), none read back; the private
+/// working set 0.12 to 0.26 GB lower at matching times with both.
+fn code_let_go_secs() -> u64 {
+    static SECS: OnceLock<u64> = OnceLock::new();
+    *SECS.get_or_init(|| code_let_go_secs_of(std::env::var("MUD_SHADER_LET_GO").ok().as_deref()))
+}
+
+/// [`code_let_go_secs`] for the variable's text: unset or not a number 60;
+/// `0` off.
+fn code_let_go_secs_of(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse().ok()).unwrap_or(60)
+}
+
+/// Since the start: host code let go (times, bytes), read back (times,
+/// bytes, microseconds, the longest), read-backs that failed, and bytes
+/// held apart ([`Translated::hold_code`]).
+pub(crate) static CODE: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+#[cfg(windows)]
+impl Translated {
+    /// Its host code: as made, or held ([`code_let_go_secs`]), read back
+    /// from the shader cache if it was let go (said, with its time). Empty
+    /// if it cannot be read back (counted; the pipeline is then refused).
+    pub(crate) fn dxil(&self) -> DxilRef<'_> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !self.code.moved.load(Relaxed) {
+            return DxilRef::Borrowed(&self.host.dxil);
+        }
+        self.code.used.store(crate::host::now_ms(), Relaxed);
+        let mut held = self.code.held.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(code) = held.as_ref() {
+            return DxilRef::Held(code.clone());
+        }
+        let began = std::time::Instant::now();
+        let read = self.code.entry.as_deref().and_then(crate::shader_cache::host_code_from);
+        let us = began.elapsed().as_micros() as u64;
+        let Some(code) = read else {
+            CODE[6].fetch_add(1, Relaxed);
+            tracing::warn!(entry = ?self.code.entry, "a shader's host code could not be read back from the shader cache (MUD_SHADER_LET_GO)");
+            return DxilRef::Held(Arc::new(Vec::new()));
+        };
+        CODE[2].fetch_add(1, Relaxed);
+        CODE[3].fetch_add(code.len() as u64, Relaxed);
+        CODE[4].fetch_add(us, Relaxed);
+        CODE[5].fetch_max(us, Relaxed);
+        tracing::info!(
+            us,
+            bytes = code.len(),
+            entry = %self.code.entry.as_deref().map(|e| e.display().to_string()).unwrap_or_default(),
+            "a shader's host code read back from the shader cache (MUD_SHADER_LET_GO)"
+        );
+        let code = Arc::new(code);
+        *held = Some(code.clone());
+        DxilRef::Held(code)
+    }
+
+    /// With [`code_let_go_secs`]: the host code moved out of `host.dxil`
+    /// into [`Code`], if it can be read back (an entry, no replacement).
+    fn hold_code(&mut self, entry: Option<std::path::PathBuf>) {
+        self.hold_code_with(code_let_go_secs() > 0, entry);
+    }
+
+    /// [`Translated::hold_code`], `on` as the switch says.
+    pub(crate) fn hold_code_with(&mut self, on: bool, entry: Option<std::path::PathBuf>) {
+        if !on || self.rt.is_some() || entry.is_none() || self.host.dxil.is_empty() {
+            return;
+        }
+        let code = std::mem::take(&mut self.host.dxil);
+        CODE[7].fetch_add(code.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.code.entry = entry;
+        *self.code.held.get_mut().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(code));
+        self.code.used.store(crate::host::now_ms(), std::sync::atomic::Ordering::Relaxed);
+        self.code.moved.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Lets its host code go if nothing asked for it in `secs` seconds;
+    /// the bytes let go.
+    pub(crate) fn let_code_go(&self, now: u64, secs: u64) -> u64 {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !self.code.moved.load(Relaxed) || now.saturating_sub(self.code.used.load(Relaxed)) < secs * 1000 {
+            return 0;
+        }
+        let mut held = self.code.held.lock().unwrap_or_else(|e| e.into_inner());
+        // (Pipelines being made hold their own reference meanwhile.)
+        held.take().map_or(0, |code| code.len() as u64)
+    }
+}
+
+/// [`code_let_go_secs`]'s sweep, at most once a second (from
+/// `crate::pool::room`): the host code of translations nothing asked for
+/// since let go.
+#[cfg(windows)]
+pub(crate) fn let_code_go() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let secs = code_let_go_secs();
+    if secs == 0 {
+        return;
+    }
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let last = LAST.load(Relaxed);
+    if now < last + 1000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let shaders: Vec<Arc<Shader>> = SHADERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|m| m.values().cloned().collect()).unwrap_or_default();
+    for shader in shaders {
+        if let Some(Some(t)) = shader.translated.get() {
+            let bytes = t.let_code_go(now, secs);
+            if bytes > 0 {
+                CODE[0].fetch_add(1, Relaxed);
+                CODE[1].fetch_add(bytes, Relaxed);
+            }
+        }
+    }
+    // Every ten seconds, a line.
+    static LINE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let line = LINE.load(Relaxed);
+    if now >= line + 10_000 && LINE.compare_exchange(line, now, Relaxed, Relaxed).is_ok() {
+        let c: [u64; 8] = std::array::from_fn(|i| CODE[i].load(Relaxed));
+        let mb = |b: u64| b as f64 / f64::from(1u32 << 20);
+        tracing::info!(
+            "shaders' host code let go when unused for {secs} s (MUD_SHADER_LET_GO), since the start: held apart {:.0} MB, let go {} times \
+             ({:.0} MB), read back from the shader cache {} times ({:.0} MB, {:.0} us on average, the longest {} us), {} could not be read \
+             back; held now about {:.0} MB",
+            mb(c[7]),
+            c[0],
+            mb(c[1]),
+            c[2],
+            mb(c[3]),
+            c[4] as f64 / c[2].max(1) as f64,
+            c[5],
+            c[6],
+            mb((c[7] + c[3]).saturating_sub(c[1])),
+        );
+    }
 }
 
 #[cfg(windows)]
@@ -194,9 +380,12 @@ impl Shader {
     pub(crate) fn translated(&self) -> Option<&Translated> {
         self.translated
             .get_or_init(|| {
-                let done = {
+                let (done, entry) = {
                     let _translation = crate::timeline::span("pipeline: translate a shader");
-                    translate(&self.container)
+                    match translate(&self.container) {
+                        Ok((t, entry)) => (Ok(t), entry),
+                        Err(e) => (Err(e), None),
+                    }
                 };
                 // `MUD_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
                 // translated (`.dxil`), by the hash crash reports name it with
@@ -214,6 +403,11 @@ impl Shader {
                 // translator's own (`crate::rt::contract`; nothing without a
                 // replacement for this program).
                 let done = crate::rt::contract::apply(&self.hash, self.stage, &self.container, done);
+                // (`MUD_SHADER_LET_GO`: its code held apart, to be let go.)
+                let done = done.map(|mut t| {
+                    t.hold_code(entry);
+                    t
+                });
                 if let Ok(t) = &done {
                     KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
@@ -269,7 +463,7 @@ impl Shader {
 
 /// [`Shader::program_name`] of `container`.
 #[cfg(any(test, windows))]
-fn program_name(container: &[u8]) -> String {
+pub(crate) fn program_name(container: &[u8]) -> String {
     for run in container.split(|b| !(b.is_ascii_alphanumeric() || *b == b'_')) {
         if run.len() > 8 && run.ends_with(b"_Wrapped") {
             let text = String::from_utf8_lossy(&run[..run.len() - 8]).into_owned();
@@ -303,7 +497,7 @@ impl Shader {
 }
 
 #[cfg(windows)]
-fn translate(container: &[u8]) -> Result<Translated, String> {
+fn translate(container: &[u8]) -> Result<(Translated, Option<std::path::PathBuf>), String> {
     use mudskipper_shader::{Container, FourCC};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
@@ -312,8 +506,10 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         Some(part) => mudskipper_shader::native_programs(part.data).map_err(|e| e.to_string())?,
         None => Vec::new(),
     };
-    let host = crate::shader_cache::host_shader(container)?;
-    Ok(translated_from(programs, host))
+    // (With the cache's entry it came from: `MUD_SHADER_LET_GO` reads its
+    // code back from there.)
+    let (host, entry) = crate::shader_cache::host_shader_at(container)?;
+    Ok((translated_from(programs, host), entry))
 }
 
 /// The translation `host` of a container whose console programs are
@@ -352,6 +548,7 @@ pub(crate) fn translated_from(
         image_stores,
         picks: Default::default(),
         rt: None,
+        code: Code::default(),
     }
 }
 
@@ -639,7 +836,13 @@ pub(crate) fn bound(this: This) {
     }
     let frame = crate::frame::current();
     for shader in &p.shaders {
-        tracing::info!(pipeline = ?this, frame, stage = shader.stage, size = shader.container.len(), hash = %shader.hash, "first bind");
+        // (With the program's name from its container: which programs a
+        // launch runs, by name, 2026-12-11.)
+        #[cfg(windows)]
+        let name = shader.program_name();
+        #[cfg(not(windows))]
+        let name = "";
+        tracing::info!(pipeline = ?this, frame, stage = shader.stage, size = shader.container.len(), hash = %shader.hash, name = %name, "first bind");
     }
 }
 
@@ -700,7 +903,7 @@ pub(crate) fn check_counts(shader: &Arc<Shader>) {
                     let Ok(maxima) = mudskipper_shader::emit::translate_with_maxima(&shader.container) else {
                         continue;
                     };
-                    let told_maxima = maxima.dxil == used.host.dxil;
+                    let told_maxima = maxima.dxil[..] == used.dxil()[..];
                     COUNTS_CHECKED[usize::from(told_maxima)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if told_maxima {
                         let why = mudskipper_shader::emit::mesh_counts_why(&shader.container)
@@ -1061,6 +1264,10 @@ pub mod known;
 pub mod play_compile;
 #[cfg(windows)]
 mod blobs;
+/// Why a pipeline compiled in play was not made ahead (`MUD_FRESH_WHY`;
+/// diagnostics).
+#[cfg(all(windows, feature = "diagnostics"))]
+mod fresh;
 #[cfg(windows)]
 mod library;
 #[cfg(windows)]
@@ -1130,6 +1337,16 @@ pub fn save_pipeline_cache() {
 
 #[cfg(test)]
 mod tests {
+    /// `MUD_SHADER_LET_GO`: 60 seconds unless given another number; `0` off.
+    #[cfg(windows)]
+    #[test]
+    fn shader_code_is_let_go_after_a_minute_unless_told() {
+        assert_eq!(super::code_let_go_secs_of(None), 60);
+        assert_eq!(super::code_let_go_secs_of(Some("0")), 0);
+        assert_eq!(super::code_let_go_secs_of(Some("soon")), 60);
+        assert_eq!(super::code_let_go_secs_of(Some(" 30 ")), 30);
+    }
+
     /// The console's own subobjects (type then 4-byte aligned data, padded
     /// to 8) are stepped over instead of ending the stream.
     #[test]

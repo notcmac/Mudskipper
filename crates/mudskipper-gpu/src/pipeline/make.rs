@@ -68,6 +68,10 @@ pub(crate) struct Pending {
     /// ([`wait_for`]): its later draws wait within the frame's budget only
     /// (2026-12-07, Round 5 R5-1.5).
     gave_up: AtomicBool,
+    /// Started at the title's creation of it ([`early`]; diagnostics,
+    /// `MUD_FRESH_WHY`).
+    #[cfg(feature = "diagnostics")]
+    early: AtomicBool,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -94,6 +98,8 @@ impl Pending {
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
             gave_up: AtomicBool::new(false),
+            #[cfg(feature = "diagnostics")]
+            early: AtomicBool::new(false),
         }
     }
 
@@ -120,7 +126,20 @@ impl Pending {
                 let _building = crate::timeline::span("pipeline: build a host pipeline");
                 let began = Instant::now();
                 let made = HostPipeline::new(&self.shaders, self.graphics.as_deref());
-                super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
+                let ms = began.elapsed().as_millis() as u64;
+                super::library::note_time(&self.key, ms);
+                // (`MUD_FRESH_WHY`: why one compiled was not made ahead.)
+                #[cfg(feature = "diagnostics")]
+                super::fresh::made(
+                    &self.key,
+                    &self.shaders,
+                    self.graphics.is_some(),
+                    self.screen,
+                    self.used.load(Ordering::Relaxed),
+                    self.early.load(Ordering::Relaxed),
+                    ms,
+                    made.is_some(),
+                );
                 made
             };
             let _ = self.made.set(made);
@@ -563,6 +582,8 @@ pub(crate) fn early(p: &Arc<Pending>) {
     }
     if !p.shaders.is_empty() && super::library::wanted_early(&p.key) {
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "diagnostics")]
+        p.early.store(true, Ordering::Relaxed);
         start(p, EARLY);
     }
 }

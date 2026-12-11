@@ -44,6 +44,8 @@ struct Entry {
     made: u64,
     /// What was told of it since ([`note`]).
     notes: String,
+    /// Where the CPU sees a buffer mapped ([`mapped`]; 0: not mapped).
+    mapped: usize,
 }
 
 #[derive(Default)]
@@ -98,7 +100,7 @@ impl Book {
         if size > LONG {
             self.long.push(id);
         }
-        self.live.insert(id, Entry { start, size, what, made: now, notes: String::new() });
+        self.live.insert(id, Entry { start, size, what, made: now, notes: String::new(), mapped: 0 });
         if object != 0 {
             self.by_object.insert(object, id);
         }
@@ -387,6 +389,102 @@ pub(crate) fn note(raw: usize, what: impl FnOnce() -> String) {
     });
 }
 
+/// [`note`] for `resource`.
+pub(crate) fn note_resource(resource: &ID3D12Resource, what: impl FnOnce() -> String) {
+    if !on() {
+        return;
+    }
+    if let Ok(object) = resource.cast::<ID3D12Object>() {
+        note(object.as_raw() as usize, what);
+    }
+}
+
+/// Buffer `resource` (in the book) is mapped at `data`: at a loss its bytes
+/// are read for addresses of what is gone there ([`at_loss`], [`values_in`]).
+/// Only buffers that hold what we write (upload memory, what the CPU writes
+/// in the card's memory): copies of title memory are skipped by their name.
+pub(crate) fn mapped(resource: &ID3D12Resource, data: *mut u8) {
+    if !on() || data.is_null() {
+        return;
+    }
+    let Ok(object) = resource.cast::<ID3D12Object>() else { return };
+    let raw = object.as_raw() as usize;
+    with(|b| {
+        if let Some(id) = b.by_object.get(&raw).copied()
+            && let Some(e) = b.live.get_mut(&id)
+        {
+            e.mapped = data as usize;
+        }
+    });
+}
+
+/// Where in `bytes` (on 4 bytes) an eight-byte value lies in `[start,
+/// start + size)`: the place and the value.
+fn values_in(bytes: &[u8], start: u64, size: u64) -> Vec<(usize, u64)> {
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        let v = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap_or([0; 8]));
+        if v >= start && v - start < size {
+            found.push((i, v));
+        }
+        i += 4;
+    }
+    found
+}
+
+/// The live mapped buffers of ours (not copies of title memory) read for
+/// eight-byte values in `[start, start + size)`, for [`at_loss`]: what was
+/// read, how long it took, and up to 16 finds.
+fn mapped_holding(start: u64, size: u64) -> String {
+    const CHUNK: usize = 64 << 10;
+    // (Copied out of the book's lock: the reads are long.)
+    let regions: Vec<(usize, u64, u64, String, u64)> = with(|b| {
+        b.live
+            .values()
+            .filter(|e| e.mapped != 0 && !e.what.starts_with("title "))
+            .map(|e| (e.mapped, e.size, e.start, e.what.clone(), e.made))
+            .collect()
+    });
+    let began = std::time::Instant::now();
+    let (mut read, mut finds) = (0u64, Vec::new());
+    let mut buf = vec![0u8; CHUNK + 4];
+    'regions: for (cpu, len, gpu, what, made) in &regions {
+        let mut off = 0u64;
+        while off < *len {
+            // (4 bytes more: a value across the chunk's end.)
+            let take = (*len - off).min(CHUNK as u64 + 4) as usize;
+            // SAFETY: a guarded read (`read_into` fails on memory not there).
+            if !crate::host::read_into((*cpu + off as usize) as *const u8, &mut buf[..take]) {
+                break;
+            }
+            read += take.min(CHUNK) as u64;
+            for (i, v) in values_in(&buf[..take], start, size) {
+                if i < CHUNK && finds.len() < 16 {
+                    finds.push(format!(
+                        "[{what} {gpu:#x}+{:#x} holds {v:#x} ({:#x} into the gone; made at {:.3} s)",
+                        off + i as u64,
+                        v - start,
+                        *made as f64 / 1e3
+                    ));
+                }
+            }
+            off += CHUNK as u64;
+            if began.elapsed().as_secs() > 20 {
+                break 'regions;
+            }
+        }
+    }
+    format!(
+        "; our mapped buffers read for values inside the gone {start:#x}+{size:#x}: {} buffers, {} MB in {:.1} s, {} found{}",
+        regions.len(),
+        read >> 20,
+        began.elapsed().as_secs_f64(),
+        finds.len(),
+        if finds.is_empty() { String::new() } else { format!(": {}", finds.join(" ")) }
+    )
+}
+
 /// A name for something made before.
 pub(crate) fn named(object: &ID3D12Object, what: impl FnOnce() -> String) {
     let raw = object.as_raw() as usize;
@@ -605,6 +703,12 @@ pub(crate) fn at_loss(va: u64) -> String {
         text.push_str(&format!("; now {:.3} s, submissions (begun, finished) {:?}, {} alive, {} gone", crate::host::now_ms() as f64 / 1e3, crate::host::submissions(), b.live.len(), b.gone.len()));
         text
     });
+    // What of ours the CPU wrote still names the gone memory there (R27 of
+    // 2026-12-10: a window read by its address 12.5 s after it went, which
+    // no slot reached).
+    if let Some((start, size)) = with(|b| b.gone_at(va, 1).first().map(|(e, _)| (e.start, e.size))) {
+        text.push_str(&mapped_holding(start, size));
+    }
     {
         let roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
         let mut near: Vec<(u64, u64, u64)> = roots.iter().filter(|r| r.1 <= va && va - r.1 < 4 << 30).copied().collect();
@@ -675,6 +779,19 @@ pub(crate) fn at_loss(va: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Eight-byte values inside a gone range are found on any 4 bytes, and
+    /// none outside it.
+    #[test]
+    fn addresses_of_what_went_are_found_in_bytes() {
+        let (start, size) = (0x6_5f4c_0000u64, 0x80_0000u64);
+        let mut bytes = vec![0u8; 64];
+        bytes[8..16].copy_from_slice(&(start + 0x77_f000).to_le_bytes());
+        bytes[36..44].copy_from_slice(&start.to_le_bytes());
+        bytes[48..56].copy_from_slice(&(start + size).to_le_bytes());
+        assert_eq!(values_in(&bytes, start, size), vec![(8, start + 0x77_f000), (36, start)]);
+        assert!(values_in(&bytes[..7], start, size).is_empty());
+    }
 
     /// The two descriptors of the card that were read (a texture of 64x64 and
     /// one of 2048x2048, RX 7900 XTX) and a raw buffer's.

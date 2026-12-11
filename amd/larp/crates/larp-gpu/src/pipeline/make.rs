@@ -1980,6 +1980,14 @@ fn progress() {
         let mut shown: Option<(u64, u64, bool)> = None;
         let mut last_commit_sample = Instant::now();
         let mut commit_warning_active = false;
+        // Ported from nvidia/larp's `preload_before_title` (2026-12-11, the
+        // user's note: "on larp+ for amd the compiling pipelines, do it in
+        // launcher like nvidia does"): in a preload run (`LARP_PRELOAD=1`) the
+        // count goes to stdout as `PROGRESS preload <made> <of>`, the line the
+        // launcher reads for its bar and time left, each time it moves. Only
+        // that line is added: what is made, and how, is unchanged.
+        let preload_run = preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref());
+        let mut progress_said: Option<(u64, u64)> = None;
         loop {
             std::thread::sleep(Duration::from_millis(250));
             let paused = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
@@ -2012,6 +2020,13 @@ fn progress() {
             let loaded = super::blobs::LOADED.load(Ordering::Relaxed).saturating_sub(batch_loaded_from);
             let loading_cache = loaded > 0 && loaded >= compiled;
             let hold = HOLD.load(Ordering::Relaxed);
+            // The launcher's count (2026-12-11, above): while the title is
+            // held, before `preload_done` leaves. A write that fails is let go.
+            if preload_run && hold && progress_said != Some((made, of)) {
+                use std::io::Write as _;
+                let _ = writeln!(std::io::stdout(), "{}", preload_progress_line(made, of));
+                progress_said = Some((made, of));
+            }
             if waiting == 0 {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
@@ -3401,6 +3416,14 @@ fn preload_done(made: u64) {
 
 const PRELOAD_FLUSH_S: u64 = 120;
 
+/// The line a preload run says its count in, `PROGRESS preload <made> <of>`:
+/// nvidia/larp's (`preload_before_title`), which Mudskipper's launcher reads
+/// for its bar (2026-12-11, the user's note: "on larp+ for amd the compiling
+/// pipelines, do it in launcher like nvidia does").
+fn preload_progress_line(made: u64, of: u64) -> String {
+    format!("PROGRESS preload {made} {of}")
+}
+
 /// Whether `LARP_PRELOAD`'s value asks for a preload run, which leaves
 /// before any input: only `1` (or `on`, `true`, `yes`), case and
 /// surrounding whitespace ignored. Anything else, empty and `0 ` (cmd
@@ -3678,6 +3701,14 @@ mod tests {
         for on in ["1", " 1 ", "on", "True", "yes"] {
             assert!(preload_asked(Some(on)), "{on:?}");
         }
+    }
+
+    /// The launcher reads nvidia/larp's line (2026-12-11, the user's note: "on
+    /// larp+ for amd the compiling pipelines, do it in launcher like nvidia
+    /// does"): the same words and order here.
+    #[test]
+    fn a_preload_run_says_its_count_as_the_launcher_reads_it() {
+        assert_eq!(preload_progress_line(1_000, 88_255), "PROGRESS preload 1000 88255");
     }
 
     #[test]

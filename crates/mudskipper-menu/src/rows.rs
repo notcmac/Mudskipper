@@ -122,9 +122,11 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             ("look.section.effects", &["vignette", "film_grain", "lens_flares", "depth_of_field", "aim_vignette", "dark_edges", "heat_haze"]),
             ("look.section.fov", &["fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle"]),
             ("look.section.weather", &["weather_fix"]),
-            // larp's Cheats tab and variable-name rows (2026-12-07, plan UI-7);
-            // larp v1.3.1's recommended settings review (`*recommend`, 2026-12-09).
-            ("look.section.menu", &["*recommend", "+cheats", "+show_vars"]),
+            // larp's variable-name row (2026-12-07, plan UI-7); larp v1.3.1's
+            // recommended settings review (`*recommend`, 2026-12-09). (The
+            // Cheats tab's row, `+cheats`, is gone with the tab: 2026-12-11,
+            // the user: "also remvoe cheat section on f1".)
+            ("look.section.menu", &["*recommend", "+show_vars"]),
         ],
     ),
     (

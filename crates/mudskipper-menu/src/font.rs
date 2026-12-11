@@ -6,6 +6,20 @@
 //! it), drawn here by hand. `#` is a pixel set; rows top to bottom, split
 //! by `/`. [`glyph`] smooths them to ten by eighteen (Scale2x), which
 //! rounds the diagonals.
+//!
+//! 2026-12-11, the user's note "f1 menu": "Change font", with "make it look
+//! 1 to 1 same for all menus": the grid's text (larp's classic panels on both
+//! of larp's builds: the classic F1 menu, its controls and review pages, and
+//! the panels drawn where the painted look cannot start) no longer uses these
+//! pixel letters. [`cell_mask`] draws every character in a system face
+//! through GDI, smoothed at the output's own size. The grid lays its text out
+//! in cells of one width (a character's advance is the cell's, `CELL_W` in
+//! `larp-gpu` `overlay.rs`), so the face is a monospace one made for screens:
+//! Cascadia Mono, or Consolas where it is missing ([`MONO_FACES`]); a
+//! proportional face would leave gaps in narrow letters and crowd wide ones.
+//! The menus that measure each word (the painter's `paint`, `side`, `panel`)
+//! use the proportional faces of `paint.rs`. [`glyph`] stays, unchanged, for
+//! where GDI cannot draw (off Windows, or a failed set-up).
 
 /// Glyphs from 0x20 (space) to 0x7E (tilde).
 const GLYPHS: [&str; 95] = [
@@ -177,6 +191,46 @@ pub fn glyph(c: char) -> [[bool; 2 * WIDTH]; 2 * HEIGHT] {
     out
 }
 
+/// The grid's monospace faces, the first one installed taken (2026-12-11, the
+/// user's note "f1 menu": "Change font"): Cascadia Mono, Windows' own screen
+/// face for code and terminals (Windows 11), then Consolas (every Windows
+/// since Vista), then the older fixed faces.
+pub const MONO_FACES: [&str; 4] = ["Cascadia Mono", "Consolas", "Lucida Console", "Courier New"];
+
+/// Where a glyph's baseline is, in rows of [`HEIGHT`] scaled to the cell's
+/// height: 14 of 18 down, as [`glyph`]'s, so a head row's large first span and
+/// the small spans standing on its baseline still line up (2026-12-11).
+pub const BASELINE_OF_18: u32 = 14;
+
+/// `c`'s coverage in a grid cell `width_px` x `height_px` of the output
+/// (0..=255, rows top to bottom, `width_px` a row): the cell is the
+/// character's columns wide (one, or two for a wide character) and the glyph's
+/// height high (18 before scaling, twice that in a head row's large span).
+///
+/// 2026-12-11, the user's note "f1 menu": "Change font" ("make it look 1 to 1
+/// same for all menus"): a character one column wide is drawn in the first of
+/// [`MONO_FACES`] installed, smoothed by GDI at this very size (crisp at every
+/// scale, no pixel letters blown up), centred across the cell, its baseline
+/// [`BASELINE_OF_18`] of 18 down; a wide one (CJK) as [`rasterize_unicode`]
+/// draws it. Each character and size is drawn once and kept: a panel drawn
+/// again costs a look-up per character. `None` off Windows or where GDI
+/// fails: the caller draws [`glyph`] instead.
+pub fn cell_mask(c: char, width_px: u32, height_px: u32, traditional_cjk: bool) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        if crate::i18n::char_width(c) == 2 {
+            windows_gdi::rasterize(c, width_px, height_px, traditional_cjk)
+        } else {
+            windows_gdi::rasterize_cell(c, width_px, height_px)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (c, width_px, height_px, traditional_cjk);
+        None
+    }
+}
+
 /// Rasterises a non-ASCII Unicode character into a `width_px` x `height_px`
 /// greyscale coverage mask (0..=255) using Windows GDI, cached per character
 /// and size. Returns `None` on non-Windows targets or if GDI setup fails.
@@ -267,11 +321,21 @@ mod windows_gdi {
         fn GetTextExtentPoint32W(hdc: *mut c_void, text: *const u16, count: i32, size: *mut GdiSize) -> i32;
         fn GetTextFaceW(hdc: *mut c_void, count: i32, face: *mut u16) -> i32;
         fn GdiFlush() -> i32;
+        // For the grid's monospace cells (2026-12-11, the user's note "f1
+        // menu": "Change font"): the text placed by its baseline and middle.
+        fn SetTextAlign(hdc: *mut c_void, align: u32) -> u32;
     }
 
     const TRANSPARENT: i32 = 1;
     const ANTIALIASED_QUALITY: u32 = 4;
     const FW_NORMAL: i32 = 400;
+    // (2026-12-11, the cells: a fixed-pitch face asked for, so that a missing
+    // one is stood in for by another fixed one; text placed by its baseline,
+    // centred on the point given.)
+    const FIXED_PITCH: u32 = 1;
+    const FF_MODERN: u32 = 0x30;
+    const TA_CENTER: u32 = 6;
+    const TA_BASELINE: u32 = 24;
 
     fn installed(families: &[&str]) -> Vec<u16> {
         let wide = |name: &str| name.encode_utf16().chain([0]).collect::<Vec<u16>>();
@@ -321,7 +385,62 @@ mod windows_gdi {
         }
     }
 
-    type CacheKey = (char, u32, u32, bool);
+    /// The grid cells' face: the first of [`super::MONO_FACES`] installed
+    /// (2026-12-11, the user's note "f1 menu": "Change font").
+    fn mono_face() -> &'static [u16] {
+        static MONO: OnceLock<Vec<u16>> = OnceLock::new();
+        MONO.get_or_init(|| installed(&super::MONO_FACES))
+    }
+
+    /// What a mask was drawn for: the character, the cell's size and how
+    /// (2026-12-11: the cells' monospace drawing beside the wide characters',
+    /// each cached under its own kind).
+    type CacheKey = (char, u32, u32, Kind);
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum Kind {
+        /// A wide character, simplified or traditional Chinese faces.
+        Wide { traditional_cjk: bool },
+        /// A one-column character in the grid's monospace face.
+        Cell,
+    }
+
+    static CACHE: OnceLock<Mutex<HashMap<CacheKey, Vec<u8>>>> = OnceLock::new();
+
+    /// The mask kept for `key`, or drawn by `draw` and kept.
+    fn cached(key: CacheKey, draw: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return Some(hit.clone());
+        }
+        let mask = draw()?;
+        cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, mask.clone());
+        Some(mask)
+    }
+
+    /// `c` in a grid cell, monospace (2026-12-11, the user's note "f1 menu":
+    /// "Change font"; see [`super::cell_mask`]).
+    pub fn rasterize_cell(c: char, width_px: u32, height_px: u32) -> Option<Vec<u8>> {
+        if width_px == 0 || height_px == 0 {
+            return None;
+        }
+        cached((c, width_px, height_px, Kind::Cell), || {
+            // The em: 15.5 of the glyph's 18 rows, so the descenders (a quarter
+            // of the em) end inside the cell's foot with the baseline 14 down,
+            // and no wider than the cell allows (a monospace advance is 0.55 to
+            // 0.6 of the em; 0.62 keeps a stand-in face inside too).
+            let em = (height_px as f32 * 15.5 / 18.0).min(width_px as f32 / 0.62).round().max(6.0) as i32;
+            let baseline = (height_px as f32 * super::BASELINE_OF_18 as f32 / 18.0).round() as i32;
+            let pitch = FIXED_PITCH | FF_MODERN;
+            draw_mask(c, (width_px, height_px), mono_face(), em, pitch, |dc, units| {
+                // SAFETY: the DC is `draw_mask`'s, alive for this call; the text is ours.
+                unsafe {
+                    SetTextAlign(dc, TA_CENTER | TA_BASELINE);
+                    TextOutW(dc, width_px as i32 / 2, baseline, units.as_ptr(), units.len() as i32);
+                }
+            })
+        })
+    }
 
     pub fn rasterize(
         c: char,
@@ -332,20 +451,36 @@ mod windows_gdi {
         if width_px == 0 || height_px == 0 {
             return None;
         }
-        static CACHE: OnceLock<Mutex<HashMap<CacheKey, Vec<u8>>>> = OnceLock::new();
-        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        let key = (c, width_px, height_px, traditional_cjk);
-        if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-            return Some(hit.clone());
-        }
+        cached((c, width_px, height_px, Kind::Wide { traditional_cjk }), || {
+            // Font height slightly below cell height so ascenders/descenders fit cleanly.
+            let font_px = ((height_px as f32 * 0.88).round() as i32).max(8);
+            draw_mask(c, (width_px, height_px), face_for(c, traditional_cjk), font_px, 0, |dc, units| {
+                let mut extent = GdiSize { cx: 0, cy: 0 };
+                // SAFETY: the DC is `draw_mask`'s, alive for this call; the text and size are ours.
+                unsafe {
+                    GetTextExtentPoint32W(dc, units.as_ptr(), units.len() as i32, &mut extent);
+                    let x = ((width_px as i32 - extent.cx) / 2).max(0);
+                    let y = ((height_px as i32 - extent.cy) / 2).max(0);
+                    TextOutW(dc, x, y, units.as_ptr(), units.len() as i32);
+                }
+            })
+        })
+    }
 
-        let face = face_for(c, traditional_cjk);
+    /// `c` drawn white by `place` (given the DC and `c` in UTF-16) in `face` at
+    /// `em` pixels into a black `width_px` x `height_px` picture, as coverage.
+    /// (The DIB and font set-up the wide characters had, shared with the
+    /// cells' since 2026-12-11; `pitch` is CreateFontW's pitch and family.)
+    fn draw_mask(
+        c: char,
+        (width_px, height_px): (u32, u32),
+        face: &[u16],
+        em: i32,
+        pitch: u32,
+        place: impl FnOnce(*mut c_void, &[u16]),
+    ) -> Option<Vec<u8>> {
         let mut utf16 = [0u16; 2];
         let units = c.encode_utf16(&mut utf16);
-        let count = units.len() as i32;
-
-        // Font height slightly below cell height so ascenders/descenders fit cleanly.
-        let font_px = ((height_px as f32 * 0.88).round() as i32).max(8);
 
         let info = BitmapInfo {
             header: BitmapInfoHeader {
@@ -381,7 +516,7 @@ mod windows_gdi {
                 return None;
             }
             let old_bmp = SelectObject(dc, bmp);
-            let font = CreateFontW(-font_px, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, face.as_ptr());
+            let font = CreateFontW(-em, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, pitch, face.as_ptr());
             if font.is_null() {
                 SelectObject(dc, old_bmp);
                 DeleteObject(bmp);
@@ -395,11 +530,7 @@ mod windows_gdi {
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, 0x00FF_FFFF);
 
-            let mut extent = GdiSize { cx: 0, cy: 0 };
-            GetTextExtentPoint32W(dc, units.as_ptr(), count, &mut extent);
-            let x = ((width_px as i32 - extent.cx) / 2).max(0);
-            let y = ((height_px as i32 - extent.cy) / 2).max(0);
-            TextOutW(dc, x, y, units.as_ptr(), count);
+            place(dc, units);
             GdiFlush();
 
             let raw = std::slice::from_raw_parts(bits_ptr.cast::<u32>(), total);
@@ -420,10 +551,73 @@ mod windows_gdi {
             true
         };
 
-        if !ok {
-            return None;
+        ok.then_some(alpha)
+    }
+}
+
+// 2026-12-11, the user's note "f1 menu": "Change font": the grid's letters now
+// come from a system monospace face through GDI ([`cell_mask`]); these check
+// that a letter comes out, inside its cell, on the baseline the head rows
+// line up by, and that a second draw is the kept one.
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// The rows and columns of `mask` (`w` wide) with any ink: (top, bottom, left, right).
+    fn inked(mask: &[u8], w: usize) -> Option<(usize, usize, usize, usize)> {
+        let mut out: Option<(usize, usize, usize, usize)> = None;
+        for (i, &a) in mask.iter().enumerate() {
+            if a > 64 {
+                let (x, y) = (i % w, i / w);
+                out = Some(match out {
+                    None => (y, y, x, x),
+                    Some((t, b, l, r)) => (t.min(y), b.max(y), l.min(x), r.max(x)),
+                });
+            }
         }
-        cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, alpha.clone());
-        Some(alpha)
+        out
+    }
+
+    #[test]
+    fn a_cell_letter_is_drawn_inside_its_cell_at_every_menu_scale() {
+        // The grid's cell (12 x 18 before scaling) at the scales the panels
+        // use: 1080p, 1440p, 4K, and a head row's large span at 4K.
+        for (w, h) in [(12u32, 18u32), (16, 24), (24, 36), (48, 72)] {
+            for c in ['H', 'M', 'W', 'g', 'y', '0', '%', '@', 'ã', 'ß'] {
+                let mask = cell_mask(c, w, h, false).expect("GDI draws the letter");
+                assert_eq!(mask.len(), (w * h) as usize);
+                let (top, bottom, left, right) = inked(&mask, w as usize).unwrap_or_else(|| panic!("{c:?} at {w}x{h} has ink"));
+                // Nothing cut at the cell's sides or (for ASCII, which has no
+                // accents over its letters) its top; a letter without a
+                // descender leaves the cell's foot clear (the descenders' room).
+                assert!(left > 0 && right < w as usize - 1, "{c:?} at {w}x{h} stays inside its columns: {left}..{right}");
+                assert!(top > 0 || !c.is_ascii(), "{c:?} at {w}x{h} is not cut at the top");
+                if "HMW0".contains(c) {
+                    let base = (h as f32 * BASELINE_OF_18 as f32 / 18.0).round() as usize;
+                    assert!(bottom < base + 1, "{c:?} at {w}x{h} ends at {bottom}, over the descenders' room");
+                }
+            }
+            // Capitals stand on the baseline, 14 of 18 down; a 'g' goes below it.
+            let base = (h as f32 * BASELINE_OF_18 as f32 / 18.0).round() as usize;
+            let (_, bottom, ..) = inked(&cell_mask('H', w, h, false).unwrap(), w as usize).unwrap();
+            assert!(bottom + 1 >= base && bottom < base + 1, "'H' at {w}x{h} ends at {bottom}, baseline {base}");
+            let (_, below, ..) = inked(&cell_mask('g', w, h, false).unwrap(), w as usize).unwrap();
+            assert!(below > base, "'g' at {w}x{h} reaches under the baseline");
+        }
+    }
+
+    #[test]
+    fn a_space_is_empty_and_a_letter_drawn_again_is_the_kept_one() {
+        assert!(cell_mask(' ', 12, 18, false).unwrap().iter().all(|&a| a == 0));
+        assert_eq!(cell_mask('Q', 13, 19, false), cell_mask('Q', 13, 19, false));
+        assert!(cell_mask('Q', 0, 18, false).is_none());
+    }
+
+    #[test]
+    fn a_wide_character_keeps_its_own_faces() {
+        // A Chinese character takes two cells and the Chinese face, as before.
+        let mask = cell_mask('中', 24, 18, false).expect("GDI draws it");
+        assert_eq!(mask, rasterize_unicode('中', 24, 18, false).unwrap());
+        assert!(mask.iter().any(|&a| a > 64));
     }
 }

@@ -274,7 +274,9 @@ fn compile_question(c: &Choices, cache: CacheHealth) -> Option<compile::Question
         && let Ok(engine) = larp::find_for(&here(), c)
     {
         let missing = larp::to_compile(&engine, c, &home);
-        let no_play_now = larp::fits_in_play(missing).err();
+        // (Always offered on Larp+ for AMD, whose pipelines the launcher
+        // compiles too since 2026-12-11: `larp::no_play_now`.)
+        let no_play_now = larp::no_play_now(&engine, missing);
         return compile::Question::new(compile::Engine::Larp, missing, &home, no_play_now);
     }
     let cache = if cache == CacheHealth::Checking { probe_cache_sync(c).unwrap_or(CacheHealth::Cold) } else { cache };
@@ -658,10 +660,10 @@ fn play_command(c: &Choices, game: &Path, env: &BTreeMap<String, (String, String
     if c.series_s {
         cmd.args(["--console", "series-s"]);
     }
-    // Straight to loading only with `MUD_SKIP_INTRO=1`, as for larp
-    // (2026-12-07, the user: the start screen and intro video as intended;
-    // `choices::skip_intro`). Without it, as before: no title arguments.
-    if choices::skip_intro(c) {
+    // Straight to loading by default since 2026-12-10 (the user: "make this
+    // default MUD_SKIP_INTRO=1"); `MUD_SKIP_INTRO=0` keeps the start screen
+    // and intro video (`choices::skip_intro_mudskipper`). larp unchanged.
+    if choices::skip_intro_mudskipper(c) {
         cmd.args(["--", "-skipToIIS"]);
     }
     cmd.env_clear();
@@ -856,7 +858,10 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
             // The game waits at its start screen for a press (2026-12-07: no
             // longer skipped, `choices::skip_intro`); said, so that it is not
             // taken for a hang as on a friend's PC on 6 Dec.
-            if job == Job::Play && !choices::skip_intro(&c) {
+            // Mudskipper's engine skips it by default since 2026-12-10
+            // (`choices::skip_intro_mudskipper`); larp as before.
+            let skips = if larp::chosen(&c) { choices::skip_intro(&c) } else { choices::skip_intro_mudskipper(&c) };
+            if job == Job::Play && !skips {
                 said = format!("{said} {}", mudskipper_core::i18n::format("launcher.status.press_start", &[]));
             }
             window::status(target as HWND, &said);
@@ -1119,6 +1124,17 @@ fn keep(c: &Choices) -> Result<()> {
 fn kept() -> Choices {
     let mut c = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
     c.exe = game_to_play(&c.exe, &here()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    // The choices the game's F1 menu changed where larp plays (the frame cap,
+    // frame generation, the upscaler and the rest it shares), as the
+    // launcher's own, and kept (2026-12-11, the user: "needs to be on same
+    // switch", then "the fps cap in the f1 menu doesnt work needs to be same
+    // switch as launcher"; [`larp::follow_menu`]).
+    if let Ok(home) = home()
+        && larp::follow_menu(&mut c, &home)
+        && let Err(e) = keep(&c)
+    {
+        tracing::warn!("the choices from the game's menu not kept: {e:#}");
+    }
     c
 }
 

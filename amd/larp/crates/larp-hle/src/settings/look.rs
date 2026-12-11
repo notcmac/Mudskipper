@@ -416,7 +416,7 @@ fn other_parts(s: &State) -> Vec<Part> {
             None => parts.push(Part { tab: *tab, name: tab.key(), sections: vec![Section { title: tab.key(), items }], stats: Vec::new() }),
         }
     }
-    // Mudskipper's Cheats tab, last; LARP_CHEATS=0 hides it (2026-12-07,
+    // Mudskipper's Cheats tab, last, never shown since 2026-12-11 (2026-12-07,
     // plan UI-7, as MUD_CHEATS does there).
     if super::extra::cheats_tab() {
         parts.push(Part {
@@ -1586,7 +1586,10 @@ fn view(s: &mut State) -> SideView {
     let mut v = SideView {
         chinese,
         title: t("look.title").to_owned(),
-        engine: t("look.engine").to_owned(),
+        // "AMD engine": this build plays on AMD cards (2026-12-11, the user:
+        // "1 to 1 but still different based on nvidia or amd"; it read the
+        // NVIDIA build's "NVIDIA engine"). The key is in all nine languages.
+        engine: t("look.engine.amd").to_owned(),
         pages: pages.iter().map(|p| t(PAGES[p.def].name).to_owned()).collect(),
         page: at_page,
         in_pages: s.menu.look.in_pages,

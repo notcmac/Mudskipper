@@ -81,6 +81,10 @@ pub(crate) const DEFAULT_CHARSET: u32 = 1;
 
 pub(crate) type Font = (&'static str, u32, i32);
 
+/// How much of the size asked the heading face is drawn at (2026-12-11, the
+/// user's note "f1 menu": "Change font"; see [`Canvas::drawn_px`]).
+pub(crate) const HEAD_SCALE: f32 = 0.86;
+
 /// A DIB section to paint on: shapes into its pixels, text with GDI as it
 /// comes (GDI leaves the alpha byte of the pixels it touched at 0, which
 /// [`Canvas::finish`] makes solid).
@@ -140,12 +144,28 @@ impl Canvas {
         }
     }
 
-    pub(crate) fn font(&mut self, (face, px, weight): Font) -> *mut c_void {
+    /// The pixels `font` is drawn at: the size asked, but the heading face at
+    /// [`HEAD_SCALE`] of it.
+    ///
+    /// 2026-12-11, the user's note "f1 menu": "Change font": the heading face
+    /// is Segoe UI Semibold now (`crate::paint::HEAD_FACE`). The painters' head
+    /// sizes were set for Bahnschrift SemiBold Condensed, whose letters are
+    /// about a third narrower; drawn a little smaller, the titles, pages,
+    /// groups and the foot's words keep inside the places made for them at
+    /// every text size (the largest is 1.4 times). Chinese text keeps its own
+    /// face at the size asked, as before.
+    pub(crate) fn drawn_px(&self, (face, px, _): Font) -> f32 {
+        if !self.chinese && face == HEAD_FACE { px as f32 * HEAD_SCALE } else { px as f32 }
+    }
+
+    pub(crate) fn font(&mut self, font: Font) -> *mut c_void {
+        let (face, px, weight) = font;
+        let em = self.drawn_px(font).round() as i32;
         let face = if self.chinese { CHINESE_FACE } else { face };
         *self.fonts.entry((face, px, weight)).or_insert_with(|| {
             let name: Vec<u16> = face.encode_utf16().chain([0]).collect();
             // SAFETY: a font of our own, deleted in `drop`.
-            unsafe { CreateFontW(-(px as i32), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, name.as_ptr()) }
+            unsafe { CreateFontW(-em, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, name.as_ptr()) }
         })
     }
 
@@ -165,7 +185,15 @@ impl Canvas {
     pub(crate) fn text(&mut self, x: f32, mid: f32, text: &str, font: Font, (r, g, b): Rgb) {
         let f = self.font(font);
         let wide: Vec<u16> = text.encode_utf16().collect();
-        let top = mid - font.1 as f32 * if font.0 == BODY_FACE { 0.70 } else { 0.62 };
+        // (2026-12-11, the user's note "f1 menu": "Change font": the heading
+        // face is Segoe UI Semibold now, whose rise is the body's, so every
+        // face sits by 0.70 of the size it is drawn at; 0.62 was Bahnschrift's,
+        // kept for Chinese text, which is drawn as before.)
+        let top = if self.chinese {
+            mid - font.1 as f32 * if font.0 == BODY_FACE { 0.70 } else { 0.62 }
+        } else {
+            mid - self.drawn_px(font) * 0.70
+        };
         // SAFETY: our DC and font; the text is ours.
         unsafe {
             SelectObject(self.dc, f);

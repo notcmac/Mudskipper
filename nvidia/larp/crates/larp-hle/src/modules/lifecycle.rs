@@ -304,6 +304,12 @@ fn icon(hwnd: HWND) {
         if wm::GetWindowLongPtrW(hwnd, wm::GWL_STYLE) as u32 & wm::WS_CHILD != 0 {
             return;
         }
+        // The name too, from the moment the window is made, in place of the
+        // title's own text (2026-12-11, the user: "remove it and put the logo
+        // for mudskipper and for nvidia make it the same but Mudskipper x
+        // Larp+"); the caption's figures follow once frames are shown.
+        let name: Vec<u16> = "Mudskipper \u{00d7} Larp+\0".encode_utf16().collect();
+        wm::SetWindowTextW(hwnd, name.as_ptr());
         let program = GetModuleHandleW(std::ptr::null());
         for (which, x, y) in [(wm::ICON_BIG, wm::SM_CXICON, wm::SM_CYICON), (wm::ICON_SMALL, wm::SM_CXSMICON, wm::SM_CYSMICON)] {
             let size = (wm::GetSystemMetrics(x), wm::GetSystemMetrics(y));

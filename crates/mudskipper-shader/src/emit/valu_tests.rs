@@ -1271,6 +1271,54 @@ fn v_cvt_u32_and_i32_f32_saturate_to_the_top() {
     }
 }
 
+/// `MUD_CVT_MAX_NAN` (`lower::cvt_max_nan_on`): `v_cvt_u32_f32` without its
+/// NaN test gives what the console gives for every kind of input, NaNs of
+/// either sign and kind among them (the clamp's FMax with 0 makes them 0),
+/// and is smaller than with the test.
+#[test]
+fn v_cvt_u32_f32_without_its_nan_test_gives_what_the_console_gives() {
+    let cases: &[(u32, u32)] = &[
+        // (input bits, u32 result)
+        (f32::NAN.to_bits(), 0),
+        (0x7FC0_0000, 0),                 // quiet NaN
+        (0xFFC0_0000, 0),                 // quiet NaN, sign set
+        (0x7F80_0001, 0),                 // signalling NaN
+        (0xFF80_0001, 0),                 // signalling NaN, sign set
+        (0x7FFF_FFFF, 0),                 // the largest NaN payload
+        (f32::INFINITY.to_bits(), 0xFFFF_FFFF),
+        (f32::NEG_INFINITY.to_bits(), 0),
+        (4_294_967_040.0f32.to_bits(), 0xFFFF_FF00),
+        (4_294_967_296.0f32.to_bits(), 0xFFFF_FFFF),
+        (3.0e38f32.to_bits(), 0xFFFF_FFFF),
+        (0x8000_0000, 0),                 // -0
+        (0x0000_0001, 0),                 // the smallest denormal
+        ((-1.5f32).to_bits(), 0),
+        ((-3.0e38f32).to_bits(), 0),
+        (0.5f32.to_bits(), 0),
+        (1.5f32.to_bits(), 1),
+        (255.0f32.to_bits(), 255),
+        (16_777_216.0f32.to_bits(), 16_777_216),
+        (16_777_218.0f32.to_bits(), 16_777_218),
+        (2_147_483_648.0f32.to_bits(), 0x8000_0000),
+    ];
+    lower::TEST_CVT_MAX_NAN.set(Some(false));
+    let with_test = build_valu_cs(&[vop1(0x007, 0, vgpr(1))]);
+    lower::TEST_CVT_MAX_NAN.set(Some(true));
+    let shader = build_valu_cs(&[vop1(0x007, 0, vgpr(1))]);
+    lower::TEST_CVT_MAX_NAN.set(None);
+    assert!(
+        shader.dxil.len() < with_test.dxil.len(),
+        "without the NaN test: {} bytes, with it: {}",
+        shader.dxil.len(),
+        with_test.dxil.len()
+    );
+    let inputs: Vec<[u32; 4]> = cases.iter().map(|c| [c.0, 0, 0, 0]).collect();
+    run_cases(&shader, &inputs, |backend, i, _, got| {
+        let want = cases[i].1;
+        assert_eq!(got, want, "{backend}: v_cvt_u32_f32({:#010x}) = {got:#010x}, want {want:#010x}", cases[i].0);
+    });
+}
+
 #[test]
 fn v_cvt_f16_u16_and_i16_widen_the_integer_first() {
     // v_mov_b32 v0, 0; v_cvt_f16_u16 / v_cvt_f16_i16 v0, v1 (VOP1 0x050 / 0x051).
@@ -2412,7 +2460,7 @@ fn whole_wave_f64_sum_and_cvt_f32_f64() {
 
 /// Whether the hardware adapter is an AMD RDNA card's: what the translator
 /// writes for one ([`super::rdna`]) holds there.
-fn rdna_card() -> bool {
+pub(super) fn rdna_card() -> bool {
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::*;
     let Ok(host) = Host::new(false) else { return false };
@@ -2493,6 +2541,199 @@ fn rdna_forms_give_what_the_spelled_out_ones_give() {
             assert!(same, "{name} of {:?}: {x} ({was:#x}), now {y} ({is:#x})", case.map(f32::from_bits));
         }
     }
+}
+
+/// `MUD_LEGACY_USES` (`lower::legacy_uses_on`, `bitcode::opt::Module::legacy_uses`):
+/// a legacy product whose every use gives the same for a NaN as for 0 loses its zero test,
+/// and the program gives what it gave with the test for every input: zeros of either
+/// sign, the smallest denormal, the largest floats, infinities and NaN as either factor,
+/// the factor that may not be finite (a reciprocal) at 0 and at infinity among them. A
+/// product a sum reads keeps its test (written alike with the switch on and off).
+#[test]
+fn legacy_products_whose_uses_take_a_nan_as_0_lose_their_test_and_give_the_same() {
+    use super::lower::{LegacyMul, TEST_LEGACY_MUL, TEST_LEGACY_USES, TEST_RDNA};
+    const ZERO: u16 = 128;
+    const TWO: u16 = 244;
+    let (a, b, c) = (vgpr(1), vgpr(2), vgpr(3));
+    // v_rcp_f32 v2, v2: a factor that may be an infinity (a quotient).
+    let rcp = vop1(0x02a, 2, b);
+    let legacy = |dst: u8, clamp: bool| vop3_mod(0x107, dst, a, b, 0, 0, 0, 0, clamp);
+    let then = |x: [u32; 2], y: &[u32]| [&[rcp], &x[..], y].concat();
+    // (name, body, whether the test goes, whether the result is a float)
+    let bodies: [(&str, Vec<u32>, bool, bool); 7] = [
+        ("saturated", [vec![rcp], legacy(0, true).to_vec()].concat(), true, true),
+        ("maximum with 0", then(legacy(5, false), &vop3(0x110, 0, vgpr(5), ZERO, 0)), true, true),
+        ("converted to an unsigned integer", then(legacy(5, false), &[vop1(0x007, 0, vgpr(5))]), true, false),
+        // v_cmp_lt_f32 s6, 0, v5; v_cndmask_b32 v0, v1, v3, s6
+        (
+            "compared with 0",
+            then(legacy(5, false), &[vop3(0x001, 6, ZERO, vgpr(5), 0), vop3(0x101, 0, a, c, 6)].concat()),
+            true,
+            true,
+        ),
+        // v_mul_f32 v0, -|v5|, 2.0 clamp
+        (
+            "negated, absolute, doubled and saturated",
+            then(legacy(5, false), &vop3_mod(0x108, 0, vgpr(5), TWO, 0, 1, 1, 0, true)),
+            true,
+            true,
+        ),
+        // v_add_f32 v0, v5, v3: a NaN and 0 give different sums.
+        ("added", then(legacy(5, false), &vop3(0x103, 0, vgpr(5), c, 0)), false, true),
+        // v_max_f32 v0, v5, v3: the other operand is no constant.
+        ("maximum with a value", then(legacy(5, false), &vop3(0x110, 0, vgpr(5), c, 0)), false, true),
+    ];
+    let numbers = [
+        0.0f32,
+        -0.0,
+        1.0,
+        -1.0,
+        0.3,
+        f32::from_bits(1),
+        -2.5e-7,
+        3e38,
+        f32::MAX,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ];
+    let mut cases = Vec::new();
+    for (i, x) in numbers.iter().enumerate() {
+        for (j, y) in numbers.iter().enumerate() {
+            let z = numbers[(5 * i + j) % numbers.len()];
+            cases.push([x.to_bits(), y.to_bits(), z.to_bits(), 0]);
+        }
+    }
+    TEST_LEGACY_MUL.set(Some(LegacyMul::Data));
+    TEST_RDNA.set(Some(super::rdna::ALL));
+    for (name, body, goes, float) in bodies {
+        let mut written = Vec::new();
+        let mut got: Vec<std::collections::HashMap<(String, usize), u32>> = Vec::new();
+        for on in [false, true] {
+            TEST_LEGACY_USES.set(Some(on));
+            let shader = build_valu_cs(&body);
+            TEST_LEGACY_USES.set(None);
+            let mut all = std::collections::HashMap::new();
+            run_cases(&shader, &cases, |backend, i, _, r| {
+                all.insert((backend.to_string(), i), r);
+            });
+            written.push(shader.dxil);
+            got.push(all);
+        }
+        if goes {
+            assert!(
+                written[1].len() < written[0].len(),
+                "{name}: the test stayed ({} bytes with the switch, {} without)",
+                written[1].len(),
+                written[0].len()
+            );
+        } else {
+            assert_eq!(written[0], written[1], "{name}: written differently");
+        }
+        for (key, &was) in &got[0] {
+            let Some(&is) = got[1].get(key) else { continue };
+            let (x, y) = (f32::from_bits(was), f32::from_bits(is));
+            let same = was == is || float && (x.is_nan() && y.is_nan() || x == 0.0 && y == 0.0);
+            assert!(
+                same,
+                "{name} on {} of {:?}: {x} ({was:#x}) with the test, {y} ({is:#x}) without",
+                key.0,
+                cases[key.1].map(f32::from_bits)
+            );
+        }
+    }
+    TEST_LEGACY_MUL.set(None);
+    TEST_RDNA.set(None);
+}
+
+/// `MUD_LEGACY_SCRUB` (`lower::legacy_scrub_on`, `bitcode::opt::Module::scrub_legacy`): a
+/// legacy product whose factors are never no number (a read, data's model, times a
+/// reciprocal or a reciprocal square root of a square) is written as a maximum and a
+/// minimum with 0 instead of its zero test, and gives what it gave with the test for every
+/// input the model allows (every finite float as what is read): zeros of either sign, the
+/// smallest denormal and the largest floats among them, so the reciprocal at 0 (an infinity)
+/// and of the largest (a denormal the card may flush to 0). (Beyond the model, an infinity
+/// read, the scrubbed form is the console's where data's test is not: -inf times the
+/// reciprocal of the largest float, flushed to 0, is 0 on the console and scrubbed, no number
+/// with data's one test.) A factor that may be no number (a square root of a read, which may
+/// be below 0) keeps its test (written alike with the switch on and off).
+#[test]
+fn legacy_products_of_factors_never_no_number_are_scrubbed_and_give_the_same() {
+    use super::lower::{LegacyMul, TEST_LEGACY_MUL, TEST_LEGACY_SCRUB, TEST_RDNA};
+    let (a, b) = (vgpr(1), vgpr(2));
+    let legacy = vop3(0x107, 0, a, b, 0); // v_mul_legacy_f32 v0, v1, v2
+    // (name, body, whether the test goes)
+    let bodies: [(&str, Vec<u32>, bool); 4] = [
+        // v_rcp_f32 v2, v2
+        ("times a reciprocal", [&[vop1(0x02a, 2, b)][..], &legacy[..]].concat(), true),
+        // v_rcp_f32 v2, v2; v_mul_f32 v2, v2, v2: an infinity squared is one, never no number
+        (
+            "times a reciprocal squared",
+            [&[vop1(0x02a, 2, b)][..], &vop3(0x108, 2, b, b, 0)[..], &legacy[..]].concat(),
+            true,
+        ),
+        // v_mul_f32 v2, v1, v1; v_rsq_f32 v2, v2: a normalisation
+        (
+            "times a reciprocal length",
+            [&vop3(0x108, 2, a, a, 0)[..], &[vop1(0x02e, 2, b)][..], &legacy[..]].concat(),
+            true,
+        ),
+        // v_sqrt_f32 v2, v2: no number below 0
+        ("times a square root", [&[vop1(0x033, 2, b)][..], &legacy[..]].concat(), false),
+    ];
+    let numbers = [
+        0.0f32,
+        -0.0,
+        1.0,
+        -1.0,
+        0.3,
+        f32::from_bits(1),
+        -2.5e-7,
+        3e38,
+        f32::MAX,
+        -f32::MAX,
+    ];
+    let mut cases = Vec::new();
+    for x in numbers {
+        for y in numbers {
+            cases.push([x.to_bits(), y.to_bits(), 0, 0]);
+        }
+    }
+    TEST_LEGACY_MUL.set(Some(LegacyMul::Data));
+    TEST_RDNA.set(Some(super::rdna::ALL));
+    for (name, body, goes) in bodies {
+        let mut written = Vec::new();
+        let mut got: Vec<std::collections::HashMap<(String, usize), u32>> = Vec::new();
+        for on in [false, true] {
+            TEST_LEGACY_SCRUB.set(Some(on));
+            let shader = build_valu_cs(&body);
+            TEST_LEGACY_SCRUB.set(None);
+            let mut all = std::collections::HashMap::new();
+            run_cases(&shader, &cases, |backend, i, _, r| {
+                all.insert((backend.to_string(), i), r);
+            });
+            written.push(shader.dxil);
+            got.push(all);
+        }
+        if goes {
+            assert_ne!(written[0], written[1], "{name}: the test stayed");
+        } else {
+            assert_eq!(written[0], written[1], "{name}: written differently");
+        }
+        for (key, &was) in &got[0] {
+            let Some(&is) = got[1].get(key) else { continue };
+            let (x, y) = (f32::from_bits(was), f32::from_bits(is));
+            let same = was == is || x.is_nan() && y.is_nan() || x == 0.0 && y == 0.0;
+            assert!(
+                same,
+                "{name} on {} of {:?}: {x} ({was:#x}) with the test, {y} ({is:#x}) scrubbed",
+                key.0,
+                cases[key.1].map(f32::from_bits)
+            );
+        }
+    }
+    TEST_LEGACY_MUL.set(None);
+    TEST_RDNA.set(None);
 }
 
 /// `s_setreg_imm32_b32 hwreg(HW_REG_MODE, 2, 2), mode`: the rounding of

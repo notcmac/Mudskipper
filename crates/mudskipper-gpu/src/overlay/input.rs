@@ -140,6 +140,12 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
     if key_down || key_up {
         let vk = wparam as u16;
         let repeat = lparam & (1 << 30) != 0;
+        // The F11 mod menu's key, and its own keys while it shows (ported
+        // from larp's mod menu, 2026-12-11, the user's request to bring the
+        // Larp+ menus to this engine): `super::modmenu::key`.
+        if super::modmenu::key(vk, key_down, repeat) {
+            return Some(0);
+        }
         // The shared hotkey table (`mudskipper_menu::keys`, plan UI-9,
         // 2026-12-07): each key acts with exactly its modifiers, as in larp.
         // F1 and F10 the menu; F3 and F9 the HUD; F5 the specs; F2 the
@@ -150,6 +156,14 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
         // test (`super::script`). Shift+F9 is the indirect-light stand-in's
         // reset while its keys are on (`crate::ambient` reads it), else the
         // HUD's as F9. F6, Shift+F6 and F8 are the stand-in's alone.
+        // Since 2026-12-11 (the user's request to bring larp's F1 to F11 keys
+        // and panels to the Mudskipper AMD build): F3 and F9 go through the
+        // performance panel's sizes as larp's F9 (small, full, off); F8 goes
+        // through the vehicle camera's centring where its hook is placed
+        // (`crate::playkeys`, larp's F8), the stand-in's creases then stay
+        // with the F1 Lighting tab; F6 frees or locks the mouse where the
+        // PC-style keys are on (`mudskipper_hle`'s gameinput reads it, the
+        // title still gets it as before).
         use mudskipper_menu::keys::Action;
         let act = u8::try_from(vk).ok().and_then(|key| mudskipper_menu::keys::action(key, &held_modifiers()));
         let now = key_down && !repeat;
@@ -162,12 +176,14 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
         };
         let taken = match act {
             Some(Action::Menu) => run(|| super::set_menu(!super::captured())),
-            Some(Action::Panel) => run(super::toggle_hud),
-            Some(Action::ResetLighting) if !crate::ambient::keys_taken() => run(super::toggle_hud),
+            Some(Action::Panel) => run(super::cycle_hud),
+            Some(Action::ResetLighting) if !crate::ambient::keys_taken() => run(super::cycle_hud),
             Some(Action::Specs) => run(super::toggle_specs),
             Some(Action::Recording) => run(super::record::toggle),
             Some(Action::Mark) => run(super::record::mark),
             Some(Action::FirstPerson) if crate::firstperson::available() => run(crate::firstperson::key),
+            // F8: the vehicle camera's centring (2026-12-11, larp's F8).
+            Some(Action::Crease) if !super::captured() && crate::playkeys::f8_is_camera() => run(crate::playkeys::cycle_camera),
             // `MUD_TEST_KEYS=0` gives `[` back to the title (2026-12-07, plan UI-9).
         Some(Action::TestKey) if !super::captured() && test_keys() => run(crate::interp::shoot),
             Some(Action::TimedTest) if !super::captured() => run(super::script::press),
@@ -179,9 +195,18 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
         if !super::captured() {
             return None;
         }
-        if key_down && vk == VK_ESCAPE && !super::ui::wants_keyboard() {
+        // Esc closes the menu, unless the F1 menu takes it as its own back
+        // (from a page's rows to the page list, out of a value's list or the
+        // reset question; larp's back, 2026-12-11, the user's request to
+        // bring larp's F1 to this engine): it goes to the menu as a key then.
+        if key_down && vk == VK_ESCAPE && !super::ui::wants_keyboard() && !super::shared_menu::takes_back() {
             super::set_menu(false);
             return Some(0);
+        }
+        // A key of the keyboard: the F1 menu's foot shows the keys again, as
+        // larp's does (2026-12-11, the user's "1 to 1" request).
+        if key_down {
+            super::shared_menu::from_pad(false);
         }
         push(
             Raw::Key {
@@ -218,6 +243,11 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
                 } else {
                     ReleaseCapture();
                 }
+            }
+            // A click: the F1 menu's foot shows the keys, not the pad's
+            // buttons (2026-12-11, larp's, the user's "1 to 1" request).
+            if pressed {
+                super::shared_menu::from_pad(false);
             }
             push(
                 Raw::Button {
@@ -284,6 +314,11 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
 pub(crate) fn menu_changed(open: bool) {
     QUEUE.lock().unwrap_or_else(|e| e.into_inner()).clear();
     HIGH.store(0, Relaxed);
+    // The F1 menu opens in its page list, every group closed, as larp's
+    // (2026-12-11, the user's request to bring larp's F1 to this engine).
+    if open {
+        super::shared_menu::opened();
+    }
     if !open {
         set_cursor(Cursor::Arrow);
     }
@@ -301,10 +336,11 @@ pub(crate) fn menu_changed(open: bool) {
 
 /// The presenting thread's look at the keys while no message came through
 /// [`message`] (no window procedure of ours in front of the title's): F1,
-/// F3, Esc, F2, F4, `[`, `]`, F5, F7 and F9, and with the menu open the
+/// F3, Esc, F2, F4, `[`, `]`, F5, F7, F9 and (2026-12-11, larp's F8, where
+/// the vehicle camera's hook is placed) F8, and with the menu open the
 /// arrows, Enter, the cursor and the left button.
 pub(crate) fn poll() {
-    static DOWN: [AtomicBool; 16] = [const { AtomicBool::new(false) }; 16];
+    static DOWN: [AtomicBool; 17] = [const { AtomicBool::new(false) }; 17];
     static AT: Mutex<Option<(i32, i32)>> = Mutex::new(None);
     if SEEN.load(Relaxed) || !super::enabled() {
         return;
@@ -313,33 +349,48 @@ pub(crate) fn poll() {
     let Some(hwnd) = foreground else {
         return;
     };
+    // The F11 mod menu's keys here too; while its panel shows they are its
+    // own (2026-12-11, the port of larp's mod menu): the keys below are
+    // still followed, so a key it took (F1 over it) is not taken again here.
+    let taken = super::modmenu::poll();
     for (i, vk) in [
         VK_F1, VK_F3, VK_ESCAPE, VK_LBUTTON, VK_F2, VK_F4, VK_OEM_4, VK_OEM_6, VK_F5, VK_F7, VK_F9,
-        VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN,
+        VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_F8,
     ]
     .into_iter()
     .enumerate()
     {
         // SAFETY: a plain query.
         let down = unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
-        if DOWN[i].swap(down, Relaxed) == down {
+        if DOWN[i].swap(down, Relaxed) == down || taken {
             continue;
         }
         match (i, down) {
             (0, true) => super::set_menu(!super::captured()),
-            (1, true) => super::toggle_hud(),
+            // (F3 and F9 the panel's sizes since 2026-12-11, larp's F9.)
+            (1, true) => super::cycle_hud(),
             (4, true) => super::record::toggle(),
             // (Not with Alt: Alt+F4 is the window's.)
             // SAFETY: a plain query.
             (5, true) if unsafe { GetAsyncKeyState(i32::from(VK_MENU)) } >= 0 => {
                 super::record::mark()
             }
+            // Esc as the F1 menu's own back while it takes it (2026-12-11,
+            // larp's back), else it closes the menu.
+            (2, true) if super::captured() && super::shared_menu::takes_back() => {
+                push(Raw::Key { vk, pressed: true, repeat: false }, mods_async());
+                push(Raw::Key { vk, pressed: false, repeat: false }, mods_async());
+            }
             (2, true) if super::captured() => super::set_menu(false),
             (6, true) if !super::captured() => crate::interp::shoot(),
             (7, true) if !super::captured() => super::script::press(),
             (8, true) => super::toggle_specs(),
             (9, true) => crate::firstperson::key(),
-            (10, true) if !(crate::ambient::keys_taken() && shift_down()) => super::toggle_hud(),
+            (10, true) if !(crate::ambient::keys_taken() && shift_down()) => super::cycle_hud(),
+            // F8 alone: the vehicle camera's centring (2026-12-11, larp's F8).
+            (16, true) if !super::captured() && crate::playkeys::f8_is_camera() && !any_modifier_async() => {
+                crate::playkeys::cycle_camera()
+            }
             // The menu's rows by keys (`super::ui` navigation).
             (11..=15, _) if super::captured() => push(
                 Raw::Key {
@@ -363,7 +414,7 @@ pub(crate) fn poll() {
             _ => {}
         }
     }
-    if super::captured() {
+    if super::captured() && !taken {
         let mut pos = POINT::default();
         // SAFETY: room for the answer.
         if unsafe { GetCursorPos(&mut pos) } != 0 {
@@ -396,6 +447,13 @@ fn held_modifiers() -> Vec<u8> {
 fn shift_down() -> bool {
     // SAFETY: a plain query.
     unsafe { GetAsyncKeyState(i32::from(VK_SHIFT)) < 0 }
+}
+
+/// Whether Shift, Ctrl or Alt is held now (for [`poll`]'s F8, 2026-12-11:
+/// the shared table's keys act with exactly their modifiers).
+fn any_modifier_async() -> bool {
+    // SAFETY: plain queries.
+    [VK_SHIFT, VK_CONTROL, VK_MENU].into_iter().any(|k| unsafe { GetAsyncKeyState(i32::from(k)) } < 0)
 }
 
 fn mods_async() -> Mods {
@@ -522,6 +580,13 @@ pub fn pad(buttons: u32) {
     if !super::enabled() {
         return;
     }
+    // The F11 mod menu's pad chord (RB and the d-pad's left by default), and
+    // its buttons while its panel shows (2026-12-11, the port of larp's mod
+    // menu): `super::modmenu::pad`. What was held is kept for the menu's keys.
+    if super::modmenu::pad(buttons) {
+        HELD.store(buttons, Relaxed);
+        return;
+    }
     let before = HELD.swap(buttons, Relaxed);
     let pressed = buttons & !before;
     let chord = |c: u32| buttons & c == c && pressed & c != 0;
@@ -531,6 +596,11 @@ pub fn pad(buttons: u32) {
     }
     if !super::captured() {
         return;
+    }
+    // A button of the pad: the F1 menu's foot shows the pad's buttons, as
+    // larp's does once its pad is used (2026-12-11, the user's "1 to 1").
+    if pressed != 0 {
+        super::shared_menu::from_pad(true);
     }
     let tap = |vk: u16, repeat: bool| {
         push(Raw::Key { vk, pressed: true, repeat }, Mods::default());
@@ -560,8 +630,26 @@ pub fn pad(buttons: u32) {
     if pressed & A != 0 {
         tap(VK_RETURN, false);
     }
-    if pressed & B != 0 && !super::ui::wants_keyboard() {
+    // B: the F1 menu's own back while it takes it (larp's: rows, then the
+    // page list, then closed; 2026-12-11, the user's request to bring
+    // larp's F1 to this engine), else it closes the menu as before.
+    if pressed & B != 0 && super::shared_menu::takes_back() {
+        tap(VK_ESCAPE, false);
+    } else if pressed & B != 0 && !super::ui::wants_keyboard() {
         super::set_menu(false);
+    }
+    // X resets the picked row and Y asks to reset the page, as on larp's F1
+    // (Space and F there; 2026-12-11). The egui menu (`MUD_MENU=old`) gets
+    // neither, as before.
+    if super::shared_menu::asked() {
+        const X: u32 = 0x10;
+        const Y: u32 = 0x20;
+        if pressed & X != 0 {
+            tap(VK_SPACE, false);
+        }
+        if pressed & Y != 0 {
+            tap(u16::from(b'F'), false);
+        }
     }
     if pressed & LB != 0 {
         tap(u16::from(b'Q'), false);

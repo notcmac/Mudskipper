@@ -29,8 +29,16 @@ pub(crate) const TRACK_PICKED: Rgb = (176, 162, 194);
 pub(crate) const TRACK: Rgb = (112, 96, 130);
 pub(crate) const DIALOG: Rgb = (70, 32, 68);
 
-pub(crate) const TITLE_FACE: &str = "Bahnschrift SemiBold Condensed";
-pub(crate) const HEAD_FACE: &str = "Bahnschrift SemiBold Condensed";
+// 2026-12-11, the user's note "f1 menu": "Change font", with "make it look 1
+// to 1 same for all menus": the titles, tabs, pages, groups, headings and the
+// foot's words are Segoe UI Semibold, the body's face at its semibold weight,
+// in place of Bahnschrift SemiBold Condensed, so every menu this painter draws
+// (the F1 menu's both looks and the mod menu, on all three engines) reads in
+// one clean family. These menus measure every word (`Canvas::width`, by GDI)
+// and lay it out by that, so a proportional face fits them; the grid's cells
+// (`crate::font::cell_mask`) take a monospace one instead.
+pub(crate) const TITLE_FACE: &str = "Segoe UI Semibold";
+pub(crate) const HEAD_FACE: &str = "Segoe UI Semibold";
 pub(crate) const BODY_FACE: &str = "Segoe UI";
 pub(crate) const CHINESE_FACE: &str = "Microsoft YaHei UI";
 

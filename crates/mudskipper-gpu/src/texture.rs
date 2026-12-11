@@ -240,6 +240,11 @@ struct Last {
     /// first checks, and after the hash found a change the guard had not
     /// seen ([`hot_textures`]). 0: not checked under the guard yet.
     hot_until: u64,
+    /// With [`split_on`], for a texture read in place: the digest `hash` was
+    /// then, and the [`wide_digest`] of the same bytes. Trusted only while
+    /// `hash` is still that digest: a refresh by another way changes `hash`
+    /// and so leaves it behind.
+    wide: Option<(Digest, Digest)>,
 }
 
 /// Frames a guarded texture is hashed at every check from its first check,
@@ -289,6 +294,30 @@ struct Through {
 
 /// The most levels times layers [`alias`] copies (a cube of nine levels).
 const ALIAS_PARTS: u32 = 54;
+
+/// [`alias`] cannot copy `source` (host copy `of_from`) into `placed`
+/// (`of_to`) for `why`: said for the first 32 pairs (the view is then filled
+/// from title memory, or, when the host writes it by its flags, holds
+/// nothing).
+fn alias_refused(placed: This, source: This, why: &str, of_from: &D3D12_RESOURCE_DESC, of_to: &D3D12_RESOURCE_DESC) {
+    static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 32 {
+        tracing::warn!(
+            view = ?placed,
+            texture = ?source,
+            why,
+            written = format_args!(
+                "{}x{} f{} levels {} layers {}",
+                of_from.Width, of_from.Height, of_from.Format.0, of_from.MipLevels, of_from.DepthOrArraySize
+            ),
+            read = format_args!(
+                "{}x{} f{} levels {} layers {}",
+                of_to.Width, of_to.Height, of_to.Format.0, of_to.MipLevels, of_to.DepthOrArraySize
+            ),
+            "a view placed in the memory of a texture the host writes cannot be copied from it"
+        );
+    }
+}
 
 // SAFETY: a device-local buffer only lists record copies with.
 unsafe impl Send for Through {}
@@ -373,6 +402,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                 };
                 let parts = count(&of_from);
                 if parts == 0 || parts > ALIAS_PARTS || parts != count(&of_to) {
+                    alias_refused(placed, source, "levels times layers differ, or too many", &of_from, &of_to);
                     return false;
                 }
                 let mut rows = [(); 2]
@@ -409,6 +439,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                             == (fb.Width, fb.Height, fb.Depth, fb.RowPitch)
                 });
                 if bytes[0] == 0 || bytes[0] != bytes[1] || !alike {
+                    alias_refused(placed, source, "their rows differ", &of_from, &of_to);
                     return false;
                 }
                 let Some(buffer) = host.uav_buffer(bytes[0]) else {
@@ -691,6 +722,110 @@ fn with_read<R>(size: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
     })
 }
 
+/// `MUD_TEXTURE_SPLIT=1` (off by default; `MUD_AB` can pick it): the refresh
+/// of a texture of [`SPLIT_MIN`] bytes or more is spread over the kept
+/// threads (`crate::shadow::wide_each`). Its title memory is read in parts
+/// ([`read_split`]); its digest and its later levels' digests are taken
+/// beside the detiling; each subresource is detiled on a thread of its own
+/// ([`Staging::detile_split`]). The bytes and the digests are those of one
+/// thread. Why: a flush of refreshes lasts as long as its longest refresh
+/// (the diagnostics run of 09:00 on 2026-12-11, play-1796979270: the longest
+/// refresh of each flush 3.4-4.4 ms a frame of 4.7-5.8 from the flushes'
+/// starts to their ends), and in the walk RE1 (recording 091721) the longest
+/// was a texture of 5.2 MB in 0.7-0.9 ms (or 4.1 MB in as long), with
+/// textures 88% of the refreshes' time on all threads. What changes: when
+/// a subresource cannot be detiled, the others are detiled all the same (on
+/// one thread those after it were left as they were); said either way.
+fn split_on() -> bool {
+    static BIT: std::sync::OnceLock<Result<bool, u32>> = std::sync::OnceLock::new();
+    match BIT.get_or_init(|| match crate::ab::bit("MUD_TEXTURE_SPLIT") {
+        Some(bit) => Err(bit),
+        None => Ok(split_of(std::env::var("MUD_TEXTURE_SPLIT").ok().as_deref())),
+    }) {
+        Ok(on) => *on,
+        Err(bit) => crate::ab::on(*bit),
+    }
+}
+
+/// [`split_on`] as set: on for `1`.
+fn split_of(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+/// Since the last frame-rate line ([`split_on`]): detilings spread over
+/// the kept threads, the subresources they detiled, the parts title
+/// memory was read in, the textures read in place looked at by their
+/// [`wide_digest`], and of them those found as they were.
+pub(crate) static SPLITS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// The fewest bytes of a texture whose refresh is spread ([`split_on`]).
+const SPLIT_MIN: usize = 1 << 20;
+/// About this many bytes of title memory to a part of [`read_split`].
+const SPLIT_READ: usize = 1 << 20;
+
+/// Whether the refresh of a texture of `size` bytes is spread
+/// ([`split_on`]).
+fn split_wanted(size: usize) -> bool {
+    size >= SPLIT_MIN && split_on()
+}
+
+/// The parts of [`read_split`] of `len` bytes: (offset, bytes), each of at
+/// least [`SPLIT_READ`] bytes (the last takes the rest), so that each is
+/// read as the whole was (`crate::host::copy_mapped` reads around pages that
+/// are not there in the same way from 64 KiB on).
+fn read_parts(len: usize) -> Vec<(usize, usize)> {
+    let n = (len / SPLIT_READ).max(1);
+    (0..n).map(|i| (i * SPLIT_READ, if i + 1 == n { len - i * SPLIT_READ } else { SPLIT_READ })).collect()
+}
+
+/// `crate::host::copy_mapped` of title memory at `memory` into all of
+/// `read`, in parts on the kept threads ([`split_on`]).
+fn read_split(read: &mut [u8], memory: *const u8) {
+    let (dst, src) = (read.as_mut_ptr() as usize, memory as usize);
+    let parts = read_parts(read.len());
+    SPLITS[2].fetch_add(parts.len() as u64, std::sync::atomic::Ordering::Relaxed);
+    crate::shadow::wide_each_own(parts.len(), move |i| {
+        let (at, len) = parts[i];
+        // (`wide_each_own` returns when every part is done: `read` outlives
+        // them; the parts lie apart.)
+        crate::host::copy_mapped((dst + at) as *mut u8, (src + at) as *const u8, len, false);
+    });
+}
+
+/// [`split_on`]'s look at whether a texture read in place holds other bytes
+/// than before: the [`digest`] of each part of [`read_parts`] (taken on the
+/// kept threads), then the digest of those and of the length. Not
+/// [`digest`]'s value. That one stays what it was: it is sequential, and it
+/// is the key of the store of textures kept across runs
+/// (`crate::texstore`) and what other places are told by (`holds`,
+/// [`Staging::keep_from`]). This one is kept beside it ([`Last::wide`]).
+/// Read in place, `bytes` lies under the caller's hold on title memory's
+/// mappings (`crate::watch::title_memory_reading_at`), which holds for
+/// every thread.
+fn wide_digest(bytes: &[u8]) -> Digest {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    let parts = read_parts(bytes.len());
+    let count = parts.len();
+    let sums: Arc<Vec<[AtomicU64; 2]>> = Arc::new((0..count).map(|_| [AtomicU64::new(0), AtomicU64::new(0)]).collect());
+    let (at, out) = (bytes.as_ptr() as usize, sums.clone());
+    crate::shadow::wide_each_own(count, move |i| {
+        let (from, len) = parts[i];
+        // SAFETY: `wide_each_own` returns when every part is done, before
+        // the borrow of `bytes` ends; the parts lie inside it.
+        let piece = unsafe { std::slice::from_raw_parts((at + from) as *const u8, len) };
+        let sum = digest(piece).0;
+        out[i][0].store(sum as u64, Relaxed);
+        out[i][1].store((sum >> 64) as u64, Relaxed);
+    });
+    let mut all = Vec::with_capacity(16 * count + 8);
+    for sum in sums.iter() {
+        all.extend_from_slice(&sum[0].load(Relaxed).to_le_bytes());
+        all.extend_from_slice(&sum[1].load(Relaxed).to_le_bytes());
+    }
+    all.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    digest(&all)
+}
+
 /// Whether a texture all of whose memory is mapped is read through the
 /// kernel's copy instead of in place (`MUD_TEXTURE_COPY=1`; off by
 /// default). Round 3 of the memory work read every such texture that way
@@ -734,7 +869,7 @@ impl Drop for Staging {
 
 /// For the memory line: staging buffers alive, their bytes, and how many
 /// of them their texture still has (the others wait for a list's reset).
-#[cfg(feature = "diagnostics")]
+/// Also the line of RAM by owner (`crate::ram`).
 pub(crate) fn memory() -> [u64; 3] {
     use std::sync::atomic::Ordering::Relaxed;
     let kept = STAGING
@@ -749,7 +884,7 @@ pub(crate) fn memory() -> [u64; 3] {
 static LET_GO: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// For the memory line: staging buffers let go as idle, and their bytes.
-#[cfg(feature = "diagnostics")]
+/// Also the line of RAM by owner (`crate::ram`).
 pub(crate) fn let_go() -> [u64; 2] {
     use std::sync::atomic::Ordering::Relaxed;
     [LET_GO[0].load(Relaxed), LET_GO[1].load(Relaxed)]
@@ -773,6 +908,9 @@ pub(crate) fn let_go_idle() {
         return;
     }
     let idle_ms = crate::host::ram_idle_ms(crate::host::available_ram());
+    // (Over the staging blocks' cap, `MUD_STAGE_CAP_FRAMES`: as with less
+    // memory free.)
+    let idle_ms = if crate::pool::staging_over_cap() { idle_ms.min(crate::pool::STAGE_CAP_IDLE_MS) } else { idle_ms };
     // A list that recorded an upload or a check holds the staging until it
     // is reset: one only the table holds is named by no list, recorded or
     // running.
@@ -877,6 +1015,104 @@ pub(crate) fn placed_in_host_written(address: u64, desc: &[u32; 14]) {
             );
         }
     }
+}
+
+/// `MUD_DEFAULT_VOLUME_FILL=<RRGGBBAA>` and `MUD_DEFAULT_CUBE_FILL=<RRGGBBAA>`
+/// (tests, off by default, 2026-12-10): a texture of 8-bit RGBA (formats
+/// 27-29) whose memory reads all zeros as it is detiled gets that texel in
+/// every texel instead: a 3D texture of at most 4 x 4 x 4 for the first, a
+/// 1 x 1 cube (a 2D array of 6 slices, or a multiple of 6) for the second.
+/// The shader agent and the hitch agent (Test 31): the default ambient
+/// volume (1 x 1 x 1 RGBA8 at 0xd57a80000, view slot 41) reads as zeros,
+/// read by the transform vertex stages (`MS_VS_TransformD`,
+/// `MS_VS_TransformTerrainNormalTint`) and the cascade shadow stages: zero
+/// ambient, shaded sides of cars and every shadow black. The test is
+/// whether a value there lights them (what the console holds there is not
+/// known yet). Hex in memory order: `80808080` is gray with alpha one half.
+fn default_fills() -> (Option<[u8; 4]>, Option<[u8; 4]>) {
+    static FILLS: std::sync::OnceLock<(Option<[u8; 4]>, Option<[u8; 4]>)> = std::sync::OnceLock::new();
+    *FILLS.get_or_init(|| {
+        let fills = (fill_of(std::env::var("MUD_DEFAULT_VOLUME_FILL").ok().as_deref()), fill_of(std::env::var("MUD_DEFAULT_CUBE_FILL").ok().as_deref()));
+        if fills.0.is_some() || fills.1.is_some() {
+            tracing::warn!(volume = ?fills.0, cube = ?fills.1, "tiny RGBA8 volumes and cubes whose memory reads as zeros get a texel instead (MUD_DEFAULT_VOLUME_FILL, MUD_DEFAULT_CUBE_FILL)");
+        }
+        fills
+    })
+}
+
+/// [`default_fills`]' texel for the variable's text: eight hex digits
+/// (`RRGGBBAA`, a leading `0x` allowed); anything else none.
+fn fill_of(text: Option<&str>) -> Option<[u8; 4]> {
+    let t = text?.trim();
+    let t = t.strip_prefix("0x").unwrap_or(t);
+    if t.len() != 8 {
+        return None;
+    }
+    u32::from_str_radix(t, 16).ok().map(u32::to_be_bytes)
+}
+
+/// `MUD_DEFAULT_FILL_ONLY=<hex address>[,...]` (with the fills above; unset:
+/// all, 2026-12-11): only the tiny textures at those title addresses are
+/// filled, to find which one of the zero defaults lights the shade (slots
+/// 41, 46, 47 and 51 of the view heap at 0xd57a80000, 0xd57ae0000,
+/// 0xd57af0000 and 0xd57b30000 in the runs of 2026-12-11).
+fn fill_only(memory: u64) -> bool {
+    static ONLY: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    let only = ONLY.get_or_init(|| fill_only_of(std::env::var("MUD_DEFAULT_FILL_ONLY").ok().as_deref()));
+    only.is_empty() || only.contains(&memory)
+}
+
+/// [`fill_only`]'s addresses for the variable's text. Pure.
+fn fill_only_of(text: Option<&str>) -> Vec<u64> {
+    text.unwrap_or_default()
+        .split(',')
+        .filter_map(|a| {
+            let a = a.trim();
+            u64::from_str_radix(a.strip_prefix("0x").or_else(|| a.strip_prefix("0X")).unwrap_or(a), 16).ok()
+        })
+        .collect()
+}
+
+/// Textures filled by [`default_fills`] since the start: volumes, cubes.
+pub(crate) static DEFAULT_FILLED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Where the textures [`default_fills`] filled lie in title memory, and
+/// whether each is a cube (for `crate::capture`'s readers of them).
+pub(crate) static DEFAULT_FILLED_AT: std::sync::Mutex<Vec<(u64, bool)>> = std::sync::Mutex::new(Vec::new());
+
+/// The texel a texture of `desc` and host format `format` whose memory
+/// `tiled` holds gets instead ([`default_fills`]); `None` for most.
+fn default_fill(desc: &mudskipper_formats::texture::Desc, format: Option<i32>, tiled: &[u8], memory: u64) -> Option<[u8; 4]> {
+    use mudskipper_formats::texture::Dimension;
+    let (volume, cube) = default_fills();
+    if volume.is_none() && cube.is_none() {
+        return None;
+    }
+    if !matches!(format, Some(27..=29)) || desc.element_bytes != 4 || desc.block != 1 {
+        return None;
+    }
+    let (texel, kind) = match desc.dimension {
+        Dimension::Tex3d if desc.width <= 4 && desc.height <= 4 && desc.depth <= 4 => (volume?, 0),
+        Dimension::Tex2d if desc.width == 1 && desc.height == 1 && desc.depth >= 6 && desc.depth.is_multiple_of(6) => (cube?, 1),
+        _ => return None,
+    };
+    if tiled.iter().any(|&b| b != 0) {
+        return None;
+    }
+    if !fill_only(memory) {
+        return None;
+    }
+    let n = DEFAULT_FILLED[kind].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    {
+        let mut at = DEFAULT_FILLED_AT.lock().unwrap_or_else(|e| e.into_inner());
+        if at.len() < 64 && !at.iter().any(|&(m, _)| m == memory) {
+            at.push((memory, kind == 1));
+        }
+    }
+    if n < 8 {
+        tracing::warn!(kind = ["volume", "cube"][kind], memory = format_args!("{memory:#x}"), width = desc.width, height = desc.height, depth = desc.depth, ?texel, "a tiny RGBA8 texture whose memory reads as zeros is given a texel (MUD_DEFAULT_VOLUME_FILL, MUD_DEFAULT_CUBE_FILL)");
+    }
+    Some(texel)
 }
 
 /// Whether the host GPU wrote `resource` by a copy or resolve
@@ -1148,6 +1384,18 @@ impl PreludeUpload {
             // the one this upload goes with: never too early a number.)
             let after = crate::host::submissions().0 + crate::queue::queued() + 1;
             self.staging.note_filled(&self.copy, after);
+            // (Diagnostics, `MUD_BLANK_READS=1`: filled from memory that
+            // reads as zeros, or not.)
+            #[cfg(feature = "diagnostics")]
+            if crate::descriptor::host::blank_reads_on() || crate::volwrite::on() || crate::volwrite::dump_tiny_on() {
+                let (memory, read) = self.staging.memory();
+                let zero = crate::draw::zero_sample(memory as u64, read as u64);
+                // (Or its largest level alone: a sharper level not landed.)
+                let largest = !zero && crate::draw::zero_largest(memory as u64, read as u64);
+                crate::descriptor::host::copy_filled(&self.copy.texture, zero || largest);
+                crate::volwrite::upload(&self.copy.texture, memory, read, zero, largest);
+                crate::volwrite::tiny(memory, read, self.staging.layout(), zero);
+            }
         }
         Some(first_upload)
     }
@@ -1527,6 +1775,13 @@ impl Staging {
         (self.memory as usize, self.read)
     }
 
+    /// Diagnostics (`crate::volwrite`'s `MUD_DUMP_TINY`): the console layout
+    /// it detiles from.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn layout(&self) -> &mudskipper_formats::texture::Layout {
+        &self.layout
+    }
+
     /// The title's level and the array slice of the staging buffer's part
     /// `i`.
     fn part(&self, i: usize) -> (u32, u32) {
@@ -1556,7 +1811,7 @@ impl Staging {
         use std::sync::atomic::Ordering::Relaxed;
         let started = std::time::Instant::now();
         let _texture = crate::timeline::span("a texture's refresh");
-        let read = self.refresh_now();
+        let read = crate::refreshcost::texture(|| self.refresh_now());
         #[cfg(feature = "diagnostics")]
         self.note_occlusion(read);
         let preparing = &crate::host::PREPARING;
@@ -1614,6 +1869,7 @@ impl Staging {
         let start = self.memory as usize;
         let mut last = waited(0, || self.last.lock().unwrap_or_else(|e| e.into_inner()));
         let last = &mut *last;
+        if ahead::refresh_turn(self, last) { return 0; } // (`MUD_REFRESH_EARLY`: `ahead::refresh_early`.)
         self.began.store(crate::watch::next_asking(), std::sync::atomic::Ordering::Relaxed);
         crate::soft::read_coming(start, size);
         let alone = self.once.load(std::sync::atomic::Ordering::Relaxed);
@@ -1635,7 +1891,6 @@ impl Staging {
             // Read through the copy, which stands unmapped pages: memory of
             // big pools is too slow to ask page by page.
             with_read(size, |read| {
-                crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false);
                 // A host copy of the later levels alone may be replaced by
                 // one with more levels, which takes the levels both have
                 // from it while title memory still holds what it was filled
@@ -1646,6 +1901,14 @@ impl Staging {
                 // bytes (`crate::descriptor::host`, `MUD_KEEP_MOVED`),
                 // and one of before would say nothing changed. Only textures
                 // whose memory was written come here.
+                // (`MUD_TEXTURE_SPLIT`: read in parts, the digest taken
+                // beside the detiling, on the kept threads.)
+                if split_wanted(size) {
+                    read_split(read, self.memory);
+                    last.hash = Some(self.detile_split(read, true).unwrap_or_else(|| digest(read)));
+                    return;
+                }
+                crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false);
                 last.hash = Some(digest(read));
                 self.detile(read);
             });
@@ -1707,7 +1970,7 @@ impl Staging {
             // texture is read through the kernel instead, whole or not at
             // all (`no_wait`). One never filled is, within the frame's
             // budget (`fill_wait_us`): it has nothing older to show.
-            match crate::watch::title_memory_reading_now() {
+            match crate::watch::title_memory_reading_now_at(start, size) {
                 Some(mapped) => mapped,
                 None if last.hash.is_none() => {
                     FIRST_FILLS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1719,7 +1982,7 @@ impl Staging {
                 None => return self.refresh_unlocked(last, size),
             }
         } else {
-            waited(2, crate::watch::title_memory_reading)
+            waited(2, || crate::watch::title_memory_reading_at(start, size))
         };
         if !committed(self.memory, size) {
             // Partly mapped: a streamed texture with only some mips' pages
@@ -1737,7 +2000,12 @@ impl Staging {
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
             let changed = with_read(size, |read| {
-                crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false);
+                // (`MUD_TEXTURE_SPLIT`: in parts on the kept threads.)
+                if split_wanted(size) {
+                    read_split(read, self.memory);
+                } else {
+                    crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false);
+                }
                 let hash = digest(read);
                 if last.hash == Some(hash) {
                     return false;
@@ -1746,7 +2014,11 @@ impl Staging {
                 if read.iter().all(|&b| b == 0) {
                     return false;
                 }
-                self.detile(read);
+                if split_wanted(size) {
+                    self.detile_split(read, false);
+                } else {
+                    self.detile(read);
+                }
                 self.read_at.store(0, std::sync::atomic::Ordering::Relaxed);
                 true
             });
@@ -1763,6 +2035,10 @@ impl Staging {
         // mapped: read through it, never in place, which would map them.)
         if through_copy() || crate::soft::any(start, start + size) {
             return with_title(self.memory, size, |tiled| {
+                // (`MUD_TEXTURE_SPLIT`: told by the wide digest.)
+                if split_wanted(size) {
+                    return self.refresh_wide(last, tiled, &found_blind);
+                }
                 let hash = digest(tiled);
                 #[cfg(feature = "diagnostics")]
                 crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
@@ -1781,6 +2057,10 @@ impl Staging {
         // SAFETY: committed memory of the texture's layout size, and it
         // stays committed while `_mapped` is held.
         let tiled = unsafe { std::slice::from_raw_parts(self.memory, size) };
+        // (`MUD_TEXTURE_SPLIT`: told by the wide digest.)
+        if split_wanted(size) {
+            return self.refresh_wide(last, tiled, &found_blind);
+        }
         let hash = digest(tiled);
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
@@ -1790,6 +2070,57 @@ impl Staging {
         last.hash = Some(hash);
         found_blind(last);
         self.detile(tiled);
+        self.keep_whole(tiled);
+        #[cfg(feature = "diagnostics")]
+        crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
+        size
+    }
+
+    /// With [`split_on`], a texture read in place (`tiled`, under the hold
+    /// on title memory's mappings) whose digest says whether it changed:
+    /// told by its [`wide_digest`] instead, taken on the kept threads.
+    /// - The same as the one kept with the digest it holds: as it was,
+    ///   nothing done (as an equal digest says).
+    /// - Another: it changed. The digest is taken beside the detiling
+    ///   ([`Staging::detile_split`]), and kept as without the switch.
+    /// - None kept with the digest it holds (its first look, or a refresh
+    ///   another way since): the digest decides, as without the switch.
+    ///
+    /// Returns the bytes read. What changes: none of what is kept or told
+    /// (the digest, `holds`, the store's keys), and a texture the title
+    /// writes while it is read meets the same race as with the digest (a
+    /// change between the look and the detiling is seen at the next look
+    /// that finds other bytes).
+    fn refresh_wide(&self, last: &mut Last, tiled: &[u8], found_blind: &dyn Fn(&mut Last)) -> usize {
+        use std::sync::atomic::Ordering::Relaxed;
+        let size = tiled.len();
+        let wide = wide_digest(tiled);
+        SPLITS[3].fetch_add(1, Relaxed);
+        #[cfg(feature = "diagnostics")]
+        crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
+        let kept = last.wide.filter(|&(with, _)| last.hash == Some(with)).map(|(_, wide)| wide);
+        if kept == Some(wide) {
+            SPLITS[4].fetch_add(1, Relaxed);
+            return size;
+        }
+        let hash = if kept.is_some() {
+            // Other bytes than those it holds.
+            let hash = self.detile_split(tiled, true).unwrap_or_else(|| digest(tiled));
+            last.hash = Some(hash);
+            found_blind(last);
+            hash
+        } else {
+            let hash = digest(tiled);
+            if last.hash == Some(hash) {
+                last.wide = Some((hash, wide));
+                return size;
+            }
+            last.hash = Some(hash);
+            found_blind(last);
+            self.detile_split(tiled, false);
+            hash
+        };
+        last.wide = Some((hash, wide));
         self.keep_whole(tiled);
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::TexChanged, size as u64);
@@ -1900,6 +2231,67 @@ impl Staging {
     /// Detiles `tiled` (the texture's memory) into the staging buffer.
     fn detile(&self, tiled: &[u8]) {
         *self.parts.lock().unwrap_or_else(|e| e.into_inner()) = level_digests(&self.layout, self.first, tiled);
+        let (held, kept) = self.detile_begin(tiled);
+        self.detile_levels(tiled, held, 0..kept);
+        // (`MUD_DEFAULT_VOLUME_FILL`, `MUD_DEFAULT_CUBE_FILL`: a tiny volume
+        // or cube read as zeros gets the asked texel instead.)
+        if let Some(texel) = default_fill(&self.layout.desc, self.footprints.first().map(|f| f.Footprint.Format.0), tiled, self.memory as u64) {
+            self.fill_texel(texel, held, 0..kept);
+        }
+    }
+
+    /// [`Staging::detile`] on the kept threads ([`split_on`]): the later
+    /// levels' digests (and with `whole` the digest of all of `tiled`,
+    /// returned) taken by one job, each subresource detiled by one of its
+    /// own, beside each other. The same digests and bytes as
+    /// [`Staging::detile`]'s; `None` without `whole`. `tiled` is a read
+    /// buffer of ours or title memory read in place: the hold on title
+    /// memory's mappings its caller has (`crate::watch::title_memory_reading_at`)
+    /// holds for every thread.
+    fn detile_split(&self, tiled: &[u8], whole: bool) -> Option<Digest> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (held, kept) = self.detile_begin(tiled);
+        let subs: Vec<usize> = (0..self.footprints.len()).filter(|&i| (0..kept).contains(&self.part(i).0)).collect();
+        // The digests' job's answer: the whole's (with `whole`), the later
+        // levels'.
+        type Found = Option<(Option<Digest>, Vec<(usize, Digest)>)>;
+        let found: Arc<Mutex<Found>> = Arc::default();
+        let (this, at, len, out, count) = (std::ptr::from_ref(self) as usize, tiled.as_ptr() as usize, tiled.len(), found.clone(), subs.len());
+        crate::shadow::wide_each_own(1 + count, move |i| {
+            // SAFETY: `wide_each_own` returns when every job is done, before the
+            // borrows of `self` and `tiled` end; the subresources' parts of
+            // the staging buffer lie apart, and the digests only read.
+            let (this, tiled) = unsafe { (&*(this as *const Staging), std::slice::from_raw_parts(at as *const u8, len)) };
+            match i.checked_sub(1) {
+                None => {
+                    let digests = (whole.then(|| digest(tiled)), level_digests(&this.layout, this.first, tiled));
+                    *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(digests);
+                }
+                Some(sub) => {
+                    this.detile_part(subs[sub], tiled, held);
+                }
+            }
+        });
+        // (Taken here if the job did not give them.)
+        let (hash, levels) = found
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_else(|| (whole.then(|| digest(tiled)), level_digests(&self.layout, self.first, tiled)));
+        *self.parts.lock().unwrap_or_else(|e| e.into_inner()) = levels;
+        SPLITS[0].fetch_add(1, Relaxed);
+        SPLITS[1].fetch_add(count as u64, Relaxed);
+        if let Some(texel) = default_fill(&self.layout.desc, self.footprints.first().map(|f| f.Footprint.Format.0), tiled, self.memory as u64) {
+            self.fill_texel(texel, held, 0..kept);
+        }
+        hash
+    }
+
+    /// What [`Staging::detile`] does before it detiles: the staging buffer
+    /// is due and read as of now, the levels held judged (levels on demand),
+    /// and those left to a copy on the card known. The levels held (a bit a
+    /// level) and the first level left (the title's number).
+    fn detile_begin(&self, tiled: &[u8]) -> (u32, u32) {
         self.dirty.store(true, std::sync::atomic::Ordering::Release);
         // (Read whole, unless the caller says otherwise after this.)
         let began = self.began.load(std::sync::atomic::Ordering::Relaxed);
@@ -1929,42 +2321,76 @@ impl Staging {
                 "a sampled texture's memory is all zero (not streamed yet, or a failed BCPack read)"
             );
         }
-        self.detile_levels(tiled, held, 0..kept);
+        (held, kept)
+    }
+
+    /// Writes `texel` into every texel of the levels `levels` held
+    /// (`held`, a bit a level) of the staging buffer ([`default_fill`]).
+    fn fill_texel(&self, texel: [u8; 4], held: u32, levels: std::ops::Range<u32>) {
+        for (i, (footprint, &rows)) in self.footprints.iter().zip(&self.rows).enumerate() {
+            let (mip, _) = self.part(i);
+            if !levels.contains(&mip) || (mip < 32 && held & (1 << mip) == 0) {
+                continue;
+            }
+            let f = footprint.Footprint;
+            let (pitch, rows) = (f.RowPitch as u64, u64::from(rows));
+            for z in 0..u64::from(f.Depth) {
+                for y in 0..rows {
+                    let at = footprint.Offset + (z * rows + y) * pitch;
+                    let len = 4 * u64::from(f.Width);
+                    if at + len > self.bytes {
+                        return;
+                    }
+                    for x in 0..u64::from(f.Width) {
+                        // SAFETY: within the mapped staging buffer (checked
+                        // against its size above).
+                        unsafe { std::ptr::copy_nonoverlapping(texel.as_ptr(), self.data.add((at + 4 * x) as usize), 4) };
+                    }
+                }
+            }
+        }
     }
 
     /// Detiles the levels `levels` of `tiled` (the title's level numbers)
     /// into the staging buffer; of them those not in `held` (a bit a level)
     /// are zeros.
     fn detile_levels(&self, tiled: &[u8], held: u32, levels: std::ops::Range<u32>) {
-        for (i, (footprint, &rows)) in self.footprints.iter().zip(&self.rows).enumerate() {
-            let (mip, slice) = self.part(i);
-            if !levels.contains(&mip) {
+        for i in 0..self.footprints.len().min(self.rows.len()) {
+            if !levels.contains(&self.part(i).0) {
                 continue;
             }
-            let f = footprint.Footprint;
-            let pitch = f.RowPitch as usize;
-            // The last row of the last subresource is not padded to its pitch
-            // (VIctory 4fc9d70): to the end of the buffer at most, where a
-            // block of the pool goes on with another texture's.
-            let len = (pitch * rows as usize * f.Depth as usize)
-                .min(self.bytes.saturating_sub(footprint.Offset) as usize);
-            // SAFETY: the subresource's part of the mapped staging buffer.
-            let linear = unsafe {
-                std::slice::from_raw_parts_mut(self.data.add(footprint.Offset as usize), len)
-            };
-            if mip < 32 && held & (1 << mip) == 0 {
-                // Not the title's: zeros, not what lies in that memory.
-                linear.fill(0);
-                continue;
-            }
-            if let Err(e) =
-                self.layout
-                    .detile(tiled, mip, slice, linear, pitch, pitch * rows as usize)
-            {
-                tracing::warn!(?e, mip, slice, "texture not detiled");
+            if !self.detile_part(i, tiled, held) {
                 return;
             }
         }
+    }
+
+    /// Detiles the staging buffer's part `i` (a subresource) from `tiled`;
+    /// zeros for a level not in `held` (a bit a level). `false` (said) if
+    /// it could not be detiled.
+    fn detile_part(&self, i: usize, tiled: &[u8], held: u32) -> bool {
+        let (Some(footprint), Some(&rows)) = (self.footprints.get(i), self.rows.get(i)) else {
+            return true;
+        };
+        let (mip, slice) = self.part(i);
+        let f = footprint.Footprint;
+        let pitch = f.RowPitch as usize;
+        // The last row of the last subresource is not padded to its pitch
+        // (VIctory 4fc9d70): to the end of the buffer at most, where a
+        // block of the pool goes on with another texture's.
+        let len = (pitch * rows as usize * f.Depth as usize).min(self.bytes.saturating_sub(footprint.Offset) as usize);
+        // SAFETY: the subresource's part of the mapped staging buffer.
+        let linear = unsafe { std::slice::from_raw_parts_mut(self.data.add(footprint.Offset as usize), len) };
+        if mip < 32 && held & (1 << mip) == 0 {
+            // Not the title's: zeros, not what lies in that memory.
+            linear.fill(0);
+            return true;
+        }
+        if let Err(e) = self.layout.detile(tiled, mip, slice, linear, pitch, pitch * rows as usize) {
+            tracing::warn!(?e, mip, slice, "texture not detiled");
+            return false;
+        }
+        true
     }
 
     /// The first level (the title's number) that a detiling of `tiled` leaves
@@ -2248,8 +2674,13 @@ fn another_place_is_told_by_the_digest_of_what_the_copy_holds() {
 /// no run lies alike (another swizzle mode, an array) or none has a digest;
 /// `Unreadable` where not all of it could be read.
 pub(crate) fn holds_at_size(resource: This, other: &[u32; 14], address: u64, first: u32) -> HeldThere {
-    /// Bytes read at most.
-    const MOST: usize = 8 << 20;
+    // Bytes read at most (`MUD_KEEP_SIZED_CHECK_KB`).
+    holds_at_size_within(resource, other, address, first, crate::descriptor::host::sized_check_bytes())
+}
+
+/// [`holds_at_size`], reading `most` bytes at most (`crate::descriptor::host`'s
+/// `MUD_SHOW_KNOWN_BYTES` asks of the texture's own place and description).
+pub(crate) fn holds_at_size_within(resource: This, other: &[u32; 14], address: u64, first: u32, most: usize) -> HeldThere {
     let Some(copy) = crate::resource::made_copy(resource) else {
         return HeldThere::Unknown;
     };
@@ -2272,7 +2703,7 @@ pub(crate) fn holds_at_size(resource: This, other: &[u32; 14], address: u64, fir
     if let Some((_, parts)) = copy.levels.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(of, _)| *of == held) {
         digests.extend(parts.iter().copied());
     }
-    let Some((n, held)) = sized_run(a, from, (b, crate::resource::read_from(b, first)), &digests, MOST) else {
+    let Some((n, held)) = sized_run(a, from, (b, crate::resource::read_from(b, first)), &digests, most) else {
         return HeldThere::Unknown;
     };
     let mut read = vec![0u8; n];
@@ -3053,6 +3484,20 @@ mod allocation_costs {
     /// The digest tells every length and every changed byte apart, zeros
     /// among them.
     #[test]
+    fn fill_only_reads_hex_addresses() {
+        assert_eq!(crate::texture::fill_only_of(Some("0xd57a80000, d57ae0000")), vec![0xd57a80000, 0xd57ae0000]);
+        assert!(crate::texture::fill_only_of(None).is_empty());
+    }
+
+    #[test]
+    fn a_fill_reads_eight_hex_digits_in_memory_order() {
+        assert_eq!(crate::texture::fill_of(Some("80808080")), Some([0x80; 4]));
+        assert_eq!(crate::texture::fill_of(Some("0x11223344")), Some([0x11, 0x22, 0x33, 0x44]));
+        assert_eq!(crate::texture::fill_of(Some("123")), None);
+        assert_eq!(crate::texture::fill_of(None), None);
+    }
+
+    #[test]
     fn a_digest_tells_bytes_apart() {
         use super::digest;
         let zeros = [0u8; 400];
@@ -3399,5 +3844,42 @@ mod keep_levels_tests {
             let same = (0..rows as usize).all(|r| staged[r * pitch..r * pitch + row] == expected[r * pitch..r * pitch + row]);
             assert!(same, "level {level}");
         }
+    }
+}
+
+/// `MUD_TEXTURE_SPLIT`: off unless `1`; title memory read in parts of at
+/// least `SPLIT_READ` bytes each (the last takes the rest), the whole
+/// covered once.
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    #[test]
+    fn a_texture_read_in_parts_covers_it_once_with_parts_of_a_mib_at_least() {
+        assert!(!split_of(None) && !split_of(Some("0")) && split_of(Some("1")) && split_of(Some(" 1 ")));
+        for len in [SPLIT_READ, SPLIT_READ + 1, 5_242_880, 4 * SPLIT_READ - 4096, 4 * SPLIT_READ] {
+            let parts = read_parts(len);
+            let mut at = 0;
+            for &(from, n) in &parts {
+                assert_eq!(from, at);
+                assert!(n >= SPLIT_READ, "{len}: a part of {n}");
+                at += n;
+            }
+            assert_eq!(at, len);
+        }
+        assert_eq!(read_parts(5_242_880).len(), 5);
+    }
+
+    /// The wide digest of textures read in place: the same for the same
+    /// bytes, another for a byte changed in a later part or one byte fewer.
+    #[test]
+    fn the_wide_digest_tells_bytes_apart_and_alike() {
+        let mut bytes: Vec<u8> = (0..3 * SPLIT_READ + 12_345).map(|i| (i * 31 % 251) as u8).collect();
+        let first = wide_digest(&bytes);
+        assert_eq!(first, wide_digest(&bytes.clone()));
+        bytes[2 * SPLIT_READ + 7] ^= 1;
+        let changed = wide_digest(&bytes);
+        assert_ne!(first, changed);
+        assert_ne!(wide_digest(&bytes[..bytes.len() - 1]), changed);
     }
 }

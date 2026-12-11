@@ -5,11 +5,21 @@
 //!
 //! `MUD_OVERLAY` (on unless `0`): with it off none shows, and F1/F3/F5
 //! do nothing. On, both start hidden:
-//! - F3 shows and hides the HUD (`MUD_PANEL=1`: shown from the start).
+//! - F3 or F9 goes through the performance panel's sizes: small (the
+//!   one-line fps counter), full (the HUD), off (`MUD_PANEL=1`: the HUD from
+//!   the start, `MUD_PANEL=mini`: the counter). It showed and hid the HUD
+//!   until 2026-12-11; the sizes are larp's F9 (the user's request to bring
+//!   larp's F1 to F11 keys and panels to the Mudskipper AMD build).
 //! - F5 shows and hides the system specs in the upper right corner: the
-//!   CPU, GPU and RAM by name with their load ([`specs`]).
+//!   CPU, GPU and RAM by name with their load, and since 2026-12-11 larp's
+//!   rows too (driver, Windows, output, upscaler, frame generation and the
+//!   engine, "AMD (Mudskipper)") ([`specs`]). Since later that day the
+//!   panels (F3/F9, F5, F2's mark) are painted by Larp+'s own drawing code
+//!   with Larp+ for AMD's rows, the loads no longer among them ([`look`];
+//!   the user: "make it look 1 to 1 same for all menus").
 //! - F2 starts and stops the live recording of the numbers, F4 marks it
-//!   ([`record`]).
+//!   ([`record`]); without a recording F4 writes its mark to the log
+//!   (2026-12-11, as larp's F4 does).
 //! - F1 opens and closes the menu (Esc closes it too). While it is open it
 //!   has the keyboard and the mouse: the title gets neither (the window's
 //!   input messages stop at our window procedure, [`input::message`], and
@@ -33,6 +43,10 @@ pub mod feed;
 pub static STORAGE_FAULTS: [std::sync::atomic::AtomicU64; 5] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 pub mod input;
+// Larp+'s F3/F9, F5 and F2 panels drawn by its own drawing code (2026-12-11,
+// the user: the panels "arent 1 to 1 like nvidia ... make it look 1 to 1 same
+// for all menus").
+pub(crate) mod look;
 pub(crate) mod paint;
 pub(crate) mod pictures;
 pub(crate) mod record;
@@ -43,10 +57,14 @@ mod shared_menu;
 mod shots;
 pub(crate) mod specs;
 pub(crate) mod lang;
+// The F11 mod menu ported from larp's tree (2026-12-11, the user's request
+// to bring the Larp+ builds' menus, the mod menu among them, to this engine):
+// its panel, keys and what makes its entries work (`mudskipper_hle::mod_cheats`).
+pub mod modmenu;
 pub(crate) mod ui;
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
 /// Whether the overlay is there at all (`MUD_OVERLAY`, on unless `0`).
 pub(crate) fn enabled() -> bool {
@@ -128,9 +146,13 @@ static EXPORTED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec
 /// Larp's start rows on Mudskipper (2026-12-07, plan UI-7): the values the
 /// menu kept for the mouse and the HUD at start, set as their switches before
 /// anything reads them, unless set. Called once at the start of a run.
+///
+/// 2026-12-11 (the user's request to bring larp's F1 to this engine): also
+/// the F1 menu's ray-traced effects row (`rt_parts`, `MUD_RT_PARTS`, read
+/// once by `crate::rt::parts`), which the launcher does not set itself.
 pub fn export_start_rows() {
     for (key, var) in
-        [("mouse_sens", "MUD_MOUSE_SENS"), ("mouse_invert_y", "MUD_MOUSE_INVERT_Y"), ("wheel_invert", "MUD_MAP_WHEEL_INVERT"), ("panel_at_start", "MUD_PANEL"), ("prompts", "MUD_PROMPTS"), ("ds_triggers", "MUD_DS_TRIGGERS")]
+        [("mouse_sens", "MUD_MOUSE_SENS"), ("mouse_invert_y", "MUD_MOUSE_INVERT_Y"), ("wheel_invert", "MUD_MAP_WHEEL_INVERT"), ("panel_at_start", "MUD_PANEL"), ("prompts", "MUD_PROMPTS"), ("ds_triggers", "MUD_DS_TRIGGERS"), ("rt_parts", "MUD_RT_PARTS")]
     {
         if std::env::var_os(var).is_some() {
             continue;
@@ -150,32 +172,53 @@ pub(crate) fn exported(var: &str) -> bool {
     EXPORTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&var)
 }
 
-/// The HUD is shown.
-static HUD: AtomicBool = AtomicBool::new(false);
+/// The performance panel's size: [`HUD_OFF`], [`HUD_SMALL`] (the one-line
+/// fps counter) or [`HUD_FULL`] (the HUD). It was on or off until 2026-12-11:
+/// F3 and F9 now go through the sizes as larp's F9 does (small, full, off),
+/// the user's request to bring larp's F1 to F11 keys and panels to the
+/// Mudskipper AMD build.
+static HUD: AtomicU8 = AtomicU8::new(HUD_OFF);
+const HUD_OFF: u8 = 0;
+const HUD_SMALL: u8 = 1;
+const HUD_FULL: u8 = 2;
 /// The system specs are shown (F5).
 static SPECS: AtomicBool = AtomicBool::new(false);
 /// The menu is open (and has the input).
 static MENU: AtomicBool = AtomicBool::new(false);
 
+/// The panel's size at the start for `MUD_PANEL`'s value: `mini` or
+/// `small` the one-line counter (larp's `LARP_PERF_OVERLAY=mini`, added
+/// 2026-12-11 with the sizes), else on unless unset or `0` as before. Pure.
+fn hud_size_at_start(value: Option<&str>) -> u8 {
+    match value.map(|v| v.trim().to_ascii_lowercase()) {
+        None => HUD_OFF,
+        Some(v) if v == "0" => HUD_OFF,
+        Some(v) if v == "mini" || v == "small" => HUD_SMALL,
+        Some(_) => HUD_FULL,
+    }
+}
+
 fn hud_at_start() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        if crate::switch::on("MUD_PANEL") {
-            HUD.store(true, Relaxed);
-        }
+        let value = std::env::var_os("MUD_PANEL").map(|v| v.to_string_lossy().into_owned());
+        HUD.store(hud_size_at_start(value.as_deref()), Relaxed);
     });
 }
 
-/// Whether the compact HUD is shown.
+/// Whether the compact HUD is shown (the panel's full size).
 pub(crate) fn hud_shown() -> bool {
     hud_at_start();
-    enabled() && HUD.load(Relaxed)
+    enabled() && HUD.load(Relaxed) == HUD_FULL
 }
 
-/// Whether the small fps counter is shown ([`crate::live::FPS_COUNTER`]),
+/// Whether the small fps counter is shown: the panel's small size (F3/F9,
+/// 2026-12-11), or [`crate::live::FPS_COUNTER`] while the panel is off;
 /// not while the full HUD is.
 pub(crate) fn counter_shown() -> bool {
-    enabled() && crate::live::FPS_COUNTER.get() && !HUD.load(Relaxed)
+    hud_at_start();
+    let size = HUD.load(Relaxed);
+    enabled() && (size == HUD_SMALL || (size == HUD_OFF && crate::live::FPS_COUNTER.get()))
 }
 
 /// Whether the system specs are shown (F5).
@@ -200,13 +243,61 @@ pub fn captured() -> bool {
     MENU.load(Relaxed)
 }
 
+/// The menu's HUD button: the full HUD shown, or the panel off.
 pub(crate) fn toggle_hud() {
     hud_at_start();
-    let shown = !HUD.fetch_xor(true, Relaxed);
+    let shown = HUD.load(Relaxed) != HUD_FULL;
+    HUD.store(if shown { HUD_FULL } else { HUD_OFF }, Relaxed);
     tracing::info!(shown, "overlay: the HUD (F3)");
 }
 
+/// The size after `size` as F3 and F9 go: small, full, off, small again
+/// (larp's F9 order). Pure.
+fn next_hud_size(size: u8) -> u8 {
+    match size {
+        HUD_OFF => HUD_SMALL,
+        HUD_SMALL => HUD_FULL,
+        _ => HUD_OFF,
+    }
+}
+
+/// F3 or F9: the performance panel's next size (2026-12-11, the user's
+/// request to bring larp's panels to the Mudskipper AMD build: larp's F9 goes
+/// small, full, off; it was the HUD on and off here).
+pub(crate) fn cycle_hud() {
+    hud_at_start();
+    let size = next_hud_size(HUD.load(Relaxed));
+    HUD.store(size, Relaxed);
+    let size_name = ["off", "small (the fps counter)", "full (the HUD)"][usize::from(size.min(2))];
+    tracing::info!(size = size_name, "overlay: the performance panel (F3/F9)");
+}
+
+/// The F11 mod menu's panel shows in the menu's place ([`modmenu`]; added
+/// 2026-12-11 with the port of larp's mod menu, at the user's request).
+static MOD: AtomicBool = AtomicBool::new(false);
+
+/// Whether the menu that is open is the mod menu's panel.
+pub(crate) fn mod_menu_shown() -> bool {
+    MOD.load(Relaxed) && menu_open()
+}
+
+/// The mod menu's panel in the menu's place, or the F1 menu's (F1 over the
+/// panel, as on larp); the menu stays open.
+pub(crate) fn set_mod(shown: bool) {
+    MOD.store(shown, Relaxed);
+}
+
+/// Opens the menu with the mod menu's panel in it (its key or pad chord).
+pub(crate) fn open_mod_menu() {
+    MOD.store(true, Relaxed);
+    set_menu(true);
+}
+
 pub(crate) fn set_menu(open: bool) {
+    // (The mod menu's panel closes with the menu, 2026-12-11.)
+    if !open {
+        MOD.store(false, Relaxed);
+    }
     if !enabled() || MENU.swap(open, Relaxed) == open {
         return;
     }
@@ -280,6 +371,21 @@ pub(crate) fn pixels_per_point(height: u32, user: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-11, the user's request to bring larp's panels to the
+    /// Mudskipper AMD build: F3/F9 go small, full, off as larp's F9 does, and
+    /// `MUD_PANEL=mini` starts with the small one.
+    #[test]
+    fn the_panel_goes_small_full_off_as_larps_f9() {
+        assert_eq!(next_hud_size(HUD_OFF), HUD_SMALL);
+        assert_eq!(next_hud_size(HUD_SMALL), HUD_FULL);
+        assert_eq!(next_hud_size(HUD_FULL), HUD_OFF);
+        assert_eq!(hud_size_at_start(None), HUD_OFF);
+        assert_eq!(hud_size_at_start(Some("0")), HUD_OFF);
+        assert_eq!(hud_size_at_start(Some("1")), HUD_FULL);
+        assert_eq!(hud_size_at_start(Some(" Mini ")), HUD_SMALL);
+        assert_eq!(hud_size_at_start(Some("small")), HUD_SMALL);
+    }
 
     #[test]
     fn the_size_follows_the_picture() {

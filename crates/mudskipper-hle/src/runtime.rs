@@ -10,6 +10,9 @@ static MAIN_IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 /// `GetModuleHandle(NULL)` and friends to return this, not our own exe.
 pub fn set_main_image(base: usize) {
     MAIN_IMAGE_BASE.store(base, Ordering::Release);
+    // SAFETY: the loader's mapped image (for the count of the faults its
+    // code takes in our guards, `mudskipper_gpu::titlecalls`).
+    unsafe { mudskipper_gpu::titlecalls::set_image(base) };
     crate::image_watch::start(base);
     #[cfg(windows)]
     crate::title_stream::start(base);

@@ -12,8 +12,32 @@
 //! (`nvidia\larp\shaders\replace` of this tree). A file is compiled again
 //! when its output is missing or older than it or than any include
 //! (`*.hlsli`, `*.h`) of the folder. Outputs whose source is gone are taken
-//! out. The script only passes paths to the compiler and copies files: it
-//! never reads what they hold.
+//! out. The script passes paths to the compiler and copies files; it reads
+//! what a source holds only to write the loop-capped copy below.
+//!
+//! Each program with structure views (a `.views` file) is also compiled in
+//! four other builds, each in a folder of its own in `shader-replace`
+//! (`src/rt/replace.rs`, `Variant`; 2026-12-09, the hang hunt):
+//! - `wide`: for Mudskipper's view heap with raw twins (4,194,304 views; a
+//!   `view_heap_layout.hlsli` of ours beside the copy compiled, `WIDE_LAYOUT`):
+//!   the null slot the replacements clamp a list's slot to is then the last
+//!   twin, so the raw twins their table lists name are read, where larp's
+//!   layout (1,000,000 views) sends every one of them to slot 999,999, a
+//!   null view; an index from the title's data is clamped within the views
+//!   (2^21 - 1), not into the twins (`MUD_RT_REPLACE_WIDE`); and each buffer
+//!   it takes from `ResourceDescriptorHeap` is read at the slot of its kind
+//!   (`slot_kinds`, `MUD_RT_SLOT_KINDS`): a typed one (`Buffer<..>`,
+//!   `RWBuffer<..>`) at the title's own typed view where a list names its
+//!   raw twin (`mud_typed_slot`), a raw one (`ByteAddressBuffer`,
+//!   `RWByteAddressBuffer`) at the raw twin where the title's data names
+//!   its slot (`mud_raw_slot`), so each read has its view's format and
+//!   bounds;
+//! - `wide-listed`: `wide` reading every slot as the lists or the data name
+//!   it (`MUD_RT_SLOT_KINDS=0`);
+//! - `cap`: larp's layout, with each of the translator's loop caps
+//!   (`_<n> < 4096u)`, `_<n> >= 4096u)`) at `MUD_RT_LOOP_CAP` (256) instead,
+//!   from a copy written in `OUT_DIR` (`MUD_RT_LOOP_CAP`);
+//! - `wide-cap`: both.
 //!
 //! The compiler is dxc: the one `DXC` names, else the newest of the Windows
 //! Kits, else `dxc` on the path. The flags are larp's (`apps\larp\build.rs`):
@@ -129,10 +153,446 @@ enum Failed {
     Refused(String),
 }
 
+/// One file to compile: source, output, errors file, profile and the
+/// compiler's other words (defines, an include folder).
+struct Job {
+    from: PathBuf,
+    to: PathBuf,
+    errors: PathBuf,
+    profile: &'static str,
+    extra: Vec<String>,
+}
+
+/// The other builds of a program with structure views: its folder in the
+/// output, whether it is for Mudskipper's heap with raw twins, whether its
+/// loops are capped, whether its buffers are read at the slots of their
+/// kinds (`slot_kinds`), the least TMin its rays get (`tmin_raised`,
+/// `MUD_RT_TMIN`), and what becomes of its undefined values ([`UNDEF_AS`]:
+/// as they are, marked by `undef_marked` (`MUD_RT_UNDEF_MARK`), or the
+/// carried value on the chains `undef_kept` names (`MUD_RT_UNDEF_KEEP`))
+/// (`src/rt/replace.rs`, `Variant`).
+const VARIANTS: [(&str, bool, bool, bool, Option<&str>, u8); 8] = [
+    ("wide", true, false, true, None, UNDEF_AS[0]),
+    ("cap", false, true, false, None, UNDEF_AS[0]),
+    ("wide-cap", true, true, true, None, UNDEF_AS[0]),
+    ("wide-listed", true, false, false, None, UNDEF_AS[0]),
+    ("wide-tmin3", true, false, true, Some("1.0e-3f"), UNDEF_AS[0]),
+    ("wide-tmin2", true, false, true, Some("1.0e-2f"), UNDEF_AS[0]),
+    ("wide-undef", true, false, true, None, UNDEF_AS[1]),
+    ("wide-keep", true, false, true, None, UNDEF_AS[2]),
+];
+
+/// What a build does with the translations' undefined values: leaves them
+/// (0), marks them ([`undef_marked`]), keeps the carried value on the named
+/// chains ([`undef_kept`]).
+const UNDEF_AS: [u8; 3] = [0, 1, 2];
+
+/// The chains [`undef_kept`] mends (`MUD_RT_UNDEF_KEEP`, a test,
+/// 2026-12-11): the program, the value stored (the chain's root, followed
+/// back through plain copies `a = b;`), and the value it carries, whose
+/// register the console's undefined branches still hold. f22a's store at
+/// T5 +0x180 (`_3495`, the screen probes' ray-miss pass's only source of
+/// it) carries `_1932` (the distance where the ray leaves the probe's
+/// sphere, `sqrt`) through ten nested branches; on seven of them the
+/// translation assigns its undefined `_587` (0 here), and every ray stored
+/// 0 in the dark launches.
+const KEPT_CHAINS: [(&str, &str, &str); 1] = [("f22a76fcb967ee59", "_3495", "_1932")];
+
+/// The variable [`undef_kept`] keeps the carried value in: a static of the
+/// program, which is the thread's own in HLSL.
+const KEPT: &str = "mud_kept";
+
+/// `text` of the program `name` with each chain of [`KEPT_CHAINS`] mended:
+/// the chain's variables (its root and every variable it copies, back
+/// through `a = b;` lines, not through the undefined value or the carried
+/// one) take [`KEPT`] where the translation gives them its undefined value,
+/// and [`KEPT`] is set right after each assignment of the carried value.
+/// How many undefined assignments were replaced; 0 (and `text` as it is)
+/// for another program or a chain not found.
+fn undef_kept(text: &str, name: &str) -> (String, usize) {
+    let Some(&(_, root, carried)) = KEPT_CHAINS.iter().find(|c| name.starts_with(c.0)) else {
+        return (text.to_owned(), 0);
+    };
+    // The undefined value: the first `static uint _N;`.
+    let Some(undef) = text.lines().find_map(|l| l.strip_prefix("static uint ").and_then(|r| r.strip_suffix(';'))).map(str::to_owned)
+    else {
+        return (text.to_owned(), 0);
+    };
+    // Plain copies `a = b;`, by the variable assigned.
+    let copy = |line: &str| -> Option<(String, String)> {
+        let (a, b) = line.trim().strip_suffix(';')?.split_once(" = ")?;
+        let plain = |s: &str| s.starts_with('_') && s.len() > 1 && s[1..].bytes().all(|c| c.is_ascii_digit());
+        (plain(a) && plain(b)).then(|| (a.to_owned(), b.to_owned()))
+    };
+    let mut sources: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for line in text.lines() {
+        if let Some((a, b)) = copy(line) {
+            sources.entry(a).or_default().push(b);
+        }
+    }
+    let mut chain = std::collections::HashSet::new();
+    let mut todo = vec![root.to_owned()];
+    while let Some(v) = todo.pop() {
+        if !chain.insert(v.clone()) {
+            continue;
+        }
+        for s in sources.get(&v).into_iter().flatten() {
+            if *s != undef && s != carried {
+                todo.push(s.clone());
+            }
+        }
+    }
+    let mut out = String::with_capacity(text.len() + 1024);
+    let mut n = 0;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\r', '\n']);
+        let indent = &body[..body.len() - body.trim_start().len()];
+        let end = &line[body.len()..];
+        match copy(body) {
+            Some((a, b)) if b == undef && chain.contains(&a) => {
+                out.push_str(&format!("{indent}{a} = {KEPT};{end}"));
+                n += 1;
+            }
+            _ => {
+                out.push_str(line);
+                if body.trim_start().starts_with(&format!("static uint {undef};")) {
+                    out.push_str(&format!("static uint {KEPT} = 0u;{end}"));
+                } else if body.trim_start().starts_with(&format!("{carried} = ")) && body.ends_with(';') {
+                    out.push_str(&format!("{indent}{KEPT} = {carried};{end}"));
+                }
+            }
+        }
+    }
+    (out, n)
+}
+
+/// The marker [`undef_marked`] gives the translations' undefined values: a
+/// quiet NaN of a pattern nothing else makes, so that dumps tell where an
+/// undefined value reached an output.
+const UNDEF_MARK: &str = "0x7FBADBADu";
+
+/// `text` with each of the translation's undefined values (a `static uint`
+/// or `static int` declared without a value, `static uint _587;`, read on
+/// the paths where the console's register was not written) given
+/// [`UNDEF_MARK`] instead of 0, and how many there were
+/// (`MUD_RT_UNDEF_MARK`, a diagnostic, 2026-12-11: f22a's store at T5
+/// +0x180, which only the screen probes' ray-miss pass reads, held 0 for
+/// every ray, its value carried through ten branches whose other side
+/// assigns `_587`). A `static bool` stays.
+fn undef_marked(text: &str) -> (String, usize) {
+    let mut out = String::with_capacity(text.len() + 256);
+    let mut n = 0;
+    for line in text.split_inclusive('\n') {
+        match undef_line(line) {
+            Some(marked) => {
+                out.push_str(&marked);
+                n += 1;
+            }
+            None => out.push_str(line),
+        }
+    }
+    (out, n)
+}
+
+/// [`undef_marked`] for one line: `None` where it declares no undefined
+/// `uint` or `int`.
+fn undef_line(line: &str) -> Option<String> {
+    let body = line.trim_end_matches(['\r', '\n']);
+    let rest = body.strip_prefix("static uint ").or_else(|| body.strip_prefix("static int "))?;
+    let name = rest.strip_suffix(';')?;
+    let digits = name.strip_prefix('_')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let kind = if body.starts_with("static uint ") { "uint" } else { "int" };
+    let mark = if kind == "uint" { UNDEF_MARK.to_owned() } else { format!("int({UNDEF_MARK})") };
+    Some(format!("static {kind} {name} = {mark};{}", &line[body.len()..]))
+}
+
+/// `text` with the TMin of each ray made by an initialiser
+/// (`RayDesc name = {origin, tmin, direction, tmax};`, one a line) raised
+/// to at least `least`, and to no more than the ray's TMax, and how many
+/// there were (`MUD_RT_TMIN`, 2026-12-11: about 40% of b58e's used rays hit
+/// at t = 0 in the dark launches; its walks have t min 0). An initialiser
+/// not of four parts stays as it is.
+fn tmin_raised(text: &str, least: &str) -> (String, usize) {
+    let mut out = String::with_capacity(text.len() + 4096);
+    let mut n = 0;
+    for line in text.split_inclusive('\n') {
+        match tmin_line(line, least) {
+            Some(raised) => {
+                out.push_str(&raised);
+                n += 1;
+            }
+            None => out.push_str(line),
+        }
+    }
+    (out, n)
+}
+
+/// [`tmin_raised`] for one line: `None` where it holds no initialiser of a
+/// ray of four parts.
+fn tmin_line(line: &str, least: &str) -> Option<String> {
+    let at = line.find("RayDesc ")?;
+    let open = line[at..].find(" = {")? + at + 4;
+    let close = line[open..].find("};")? + open;
+    let inner = &line[open..close];
+    let mut parts: Vec<&str> = Vec::new();
+    let (mut depth, mut start) = (0i32, 0usize);
+    for (i, c) in inner.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&inner[start..]);
+    if parts.len() != 4 {
+        return None;
+    }
+    let (tmin, tmax) = (parts[1].trim(), parts[3].trim());
+    Some(format!("{}{}, max({tmin}, min({least}, {tmax})),{},{}{}", &line[..open], parts[0], parts[2], parts[3], &line[close..]))
+}
+
+/// The wide builds' `view_heap_layout.hlsli`, beside their copies (it is
+/// found before the folder's own): Mudskipper's view heap with raw twins,
+/// 2^21 views and their twins. The null slot a list's slot is clamped to is
+/// the last twin, which is never made; an index the title's data names is
+/// clamped to the null slot at the end of the views (2^21 - 1), as the
+/// translations clamp theirs, and never reaches the twins; the heap view of
+/// larp's in-place constants is no slot of ours (the lists never ask for it).
+const WIDE_LAYOUT: &str = "#ifndef LARP_VIEW_HEAP_LAYOUT_INCLUDED
+#define LARP_VIEW_HEAP_LAYOUT_INCLUDED
+// Written by mudskipper-gpu's build.rs: Mudskipper's view heap with raw twins.
+static const uint NULL_SLOT = 4194303u;
+static const uint TITLE_LIMIT = 2097151u;
+static const uint HEAP_VIEW_SLOT = 4194303u;
+// Where the raw twins of the slots begin: a typed buffer is read at its own
+// slot (the lists name the twins), a raw one at its slot's twin (the title's
+// data names the slots).
+static const uint RAW_TWINS = 2097152u;
+uint mud_typed_slot(uint i) { return (i >= RAW_TWINS && i < 2u * RAW_TWINS) ? i - RAW_TWINS : i; }
+uint mud_raw_slot(uint i) { return i < RAW_TWINS ? i + RAW_TWINS : i; }
+#endif
+";
+
+/// Writes `text` at `path` unless it holds it already (its time then stays).
+fn write_if_changed(path: &Path, text: &str) -> std::io::Result<()> {
+    if std::fs::read_to_string(path).ok().as_deref() == Some(text) {
+        return Ok(());
+    }
+    std::fs::write(path, text)
+}
+
+/// The loop cap of the capped builds.
+const LOOP_CAP: &str = "256u";
+
+/// `text` with each of the translator's loop caps (`_<n> < 4096u)` and
+/// `_<n> >= 4096u)`) made `MUD_RT_LOOP_CAP` (defined first, unless the
+/// compiler is given it), and how many there were. Nothing else changes:
+/// a `4096u` in any other place (a bit mask) stays.
+fn capped(text: &str) -> (String, usize) {
+    const CAP: &str = "4096u)";
+    let mut out = String::with_capacity(text.len() + 96);
+    out.push_str(&format!("#ifndef MUD_RT_LOOP_CAP\n#define MUD_RT_LOOP_CAP {LOOP_CAP}\n#endif\n"));
+    let mut rest = text;
+    let mut n = 0;
+    while let Some(at) = rest.find(CAP) {
+        let before = &rest[..at];
+        let counter = [" < ", " >= "].iter().any(|op| {
+            before.strip_suffix(op).is_some_and(|b| {
+                let digits = b.bytes().rev().take_while(u8::is_ascii_digit).count();
+                let name = &b[..b.len() - digits];
+                digits > 0
+                    && name.ends_with('_')
+                    && !name[..name.len() - 1].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            })
+        });
+        out.push_str(before);
+        out.push_str(if counter { "MUD_RT_LOOP_CAP)" } else { CAP });
+        n += usize::from(counter);
+        rest = &rest[at + CAP.len()..];
+    }
+    out.push_str(rest);
+    (out, n)
+}
+
+/// `text` with the index of each buffer taken from the view heap
+/// (`<type> name = ResourceDescriptorHeap[i]`) put through the slot of its
+/// kind (`WIDE_LAYOUT`), inside a `NonUniformResourceIndex(..)` where there
+/// is one, and how many there were (typed, raw):
+/// - a typed one (`Buffer<..>`, `RWBuffer<..>`) through `mud_typed_slot`:
+///   the table lists name the raw twin of every buffer view of the title's
+///   slots, which a typed load reads as raw bytes (the rainbow noise on
+///   windows and paint of runs R24 to R26, 2026-12-10, gone in R25 with
+///   the lists naming the typed slots themselves); its own slot holds the
+///   title's typed view;
+/// - a raw one (`ByteAddressBuffer`, `RWByteAddressBuffer`) through
+///   `mud_raw_slot`: an index from the title's data names the slot itself,
+///   whose structured or typed view a raw load reads past its end on AMD
+///   (offsets up to 2^31 in larp's code; run R27's page fault 8 MB past a
+///   4 KB structured view); its twin bounds the read, as the translations'
+///   raw reads by computed index are (`mudskipper_shader::emit::raw_views`).
+///
+/// Textures, structure views and the in-place constants' view are as they
+/// were.
+fn slot_kinds(text: &str) -> (String, [usize; 2]) {
+    const AT: &str = "= ResourceDescriptorHeap[";
+    let mut out = String::with_capacity(text.len() + 1024);
+    let mut rest = text;
+    let mut n = [0; 2];
+    while let Some(at) = rest.find(AT) {
+        let (before, after) = rest.split_at(at + AT.len());
+        out.push_str(before);
+        // The declaration: what follows the last `{`, `;` or line start.
+        let line = &before[..at];
+        let from = line.rfind(['\n', '{', ';']).map_or(0, |k| k + 1);
+        let declared = line[from..].trim();
+        let ty = declared.rsplit_once(char::is_whitespace).map_or("", |(ty, _)| ty.trim());
+        let kind = if ty.starts_with("Buffer<") || ty.starts_with("RWBuffer<") {
+            Some(0)
+        } else if ty == "ByteAddressBuffer" || ty == "RWByteAddressBuffer" {
+            Some(1)
+        } else {
+            None
+        };
+        // The index, to its `]`.
+        let mut depth = 0usize;
+        let mut end = None;
+        for (k, c) in after.char_indices() {
+            match c {
+                '[' => depth += 1,
+                ']' if depth == 0 => {
+                    end = Some(k);
+                    break;
+                }
+                ']' => depth -= 1,
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            rest = after;
+            break;
+        };
+        let index = &after[..end];
+        if let Some(kind) = kind {
+            n[kind] += 1;
+            let slot = ["mud_typed_slot", "mud_raw_slot"][kind];
+            match index.strip_prefix("NonUniformResourceIndex(").and_then(|i| i.strip_suffix(')')) {
+                Some(inner) => out.push_str(&format!("NonUniformResourceIndex({slot}({inner}))")),
+                None => out.push_str(&format!("{slot}({index})")),
+            }
+        } else {
+            out.push_str(index);
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    (out, n)
+}
+
+/// Each accessor of `text` that [`slot_kinds`] gave a slot of its kind
+/// (`<type> <name>(uint i) { <type> r = ResourceDescriptorHeap[mud_<kind>_slot(i)]; return r; }`)
+/// with a twin after it, `<name>__mudnu`, that marks the slot it reads
+/// non-uniform, and the names of those accessors. A call
+/// `<name>(NonUniformResourceIndex(x))` marks `x`, which dxc does not carry
+/// through the slot's arithmetic inside the accessor: such calls go to the
+/// twin ([`nonuniform_calls`]), whose handle is non-uniform again (the wide
+/// build of 6d7fe7745ab9c6d8 had 6 of its 20 such handles left).
+fn nonuniform_twins(text: &str) -> (String, Vec<String>) {
+    const END: &str = "(i)]; return r; }";
+    let mut out = String::with_capacity(text.len() + 1024);
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(END) {
+        let (head, tail) = rest.split_at(at + END.len());
+        out.push_str(head);
+        rest = tail;
+        let line = &head[head.rfind('\n').map_or(0, |k| k + 1)..];
+        let Some((sig, body)) = line.split_once(" { ") else { continue };
+        let Some(sig) = sig.trim().strip_suffix("(uint i)") else { continue };
+        let Some((ty, name)) = sig.rsplit_once(' ') else { continue };
+        let Some(slot) = ["mud_typed_slot", "mud_raw_slot"].into_iter().find(|f| body.ends_with(&format!("[{f}{END}"))) else {
+            continue;
+        };
+        out.push_str(&format!(
+            "\n{ty} {name}__mudnu(uint i) {{ {ty} r = ResourceDescriptorHeap[NonUniformResourceIndex({slot}(i))]; return r; }}"
+        ));
+        names.push(name.to_owned());
+    }
+    out.push_str(rest);
+    (out, names)
+}
+
+/// `text` with each call `<name>(NonUniformResourceIndex(` of an accessor
+/// of `names` made `<name>__mudnu((`, its twin ([`nonuniform_twins`]).
+fn nonuniform_calls(text: &str, names: &[String]) -> String {
+    let mut text = text.to_owned();
+    for name in names {
+        let call = format!("{name}(NonUniformResourceIndex(");
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(&call) {
+            let whole = !rest[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            out.push_str(&rest[..at]);
+            out.push_str(&if whole { format!("{name}__mudnu((") } else { call.clone() });
+            rest = &rest[at + call.len()..];
+        }
+        out.push_str(rest);
+        text = out;
+    }
+    text
+}
+
+/// [`slot_kinds`] and the non-uniform accessors' twins of `text`
+/// ([`nonuniform_twins`]), its calls with `NonUniformResourceIndex` sent to
+/// them, those of `names` (the includes') too.
+fn by_kind(text: &str, names: &[String]) -> String {
+    let (text, mut own) = nonuniform_twins(&slot_kinds(text).0);
+    own.extend(names.iter().cloned());
+    nonuniform_calls(&text, &own)
+}
+
+/// The includes of `sources` (`*.hlsli`, `*.h`, not the view heap layout's,
+/// which the wide builds have their own of) written into `here` by kind
+/// ([`by_kind`]): found before the sources' own. The newest time of what is
+/// there after, and the names of their accessors with a non-uniform twin,
+/// for the sources' calls.
+fn kind_includes(sources: &Path, here: &Path, warnings: &mut Vec<String>) -> (Option<SystemTime>, Vec<String>) {
+    let mut read = Vec::new();
+    for entry in std::fs::read_dir(sources).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
+        if !(name.ends_with(".hlsli") || name.ends_with(".h")) || name == "view_heap_layout.hlsli" {
+            continue;
+        }
+        match std::fs::read_to_string(&path) {
+            Ok(text) => read.push((name, text)),
+            Err(_) => warnings.push(format!("{}: unreadable; the builds by kind read it as it is", path.display())),
+        }
+    }
+    let names: Vec<String> = read.iter().flat_map(|(_, text)| nonuniform_twins(&slot_kinds(text).0).1).collect();
+    let mut newest = None;
+    for (name, text) in &read {
+        let copy = here.join(name);
+        if let Err(e) = write_if_changed(&copy, &by_kind(text, &names)) {
+            warnings.push(format!("{}: {e}", copy.display()));
+            continue;
+        }
+        newest = newest.max(modified(&copy));
+    }
+    (newest, names)
+}
+
 /// One file compiled; written beside the output and renamed, so a reader
 /// never sees half a file. On failure the output is taken out (the set is
 /// then without it) and dxc's words go to `<name>.dxc-errors.txt`.
-fn compile(dxc: &Path, from: &Path, to: &Path, errors: &Path, profile: &str) -> Result<(), Failed> {
+fn compile(dxc: &Path, job: &Job) -> Result<(), Failed> {
+    let Job { from, to, errors, profile, extra } = job;
     let part = to.with_extension("dxil.part");
     let run = Command::new(dxc)
         // `-enable-16bit-types` (2026-12-11, with the user's word for this one line in this
@@ -140,6 +600,8 @@ fn compile(dxc: &Path, from: &Path, to: &Path, errors: &Path, profile: &str) -> 
         // `float16_t`, and larp's own build passes this flag since; without it 49 of the
         // shared replacements failed to compile here and the AMD engine lost them.
         .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-enable-16bit-types", "-O3", "-Qstrip_reflect"])
+        // The job's own flags after (the AMD engine's upgrade, merged 2026-12-11).
+        .args(extra)
         .arg(from)
         .arg("-Fo")
         .arg(&part)
@@ -212,8 +674,24 @@ fn replacements(root: &Path) {
     newest_include(&sources, &mut include);
     // What the output folder is to hold, and the sources still to compile.
     let mut wanted: Vec<String> = Vec::new();
-    let mut work: Vec<(PathBuf, PathBuf, PathBuf, &'static str)> = Vec::new();
+    let mut work: Vec<Job> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
+    // The other builds' folders and what each is to hold; the capped copies'.
+    let mut wanted_variants: Vec<Vec<String>> = vec![Vec::new(); VARIANTS.len()];
+    let copies = std::env::var_os("OUT_DIR").map(|d| PathBuf::from(d).join("replace-builds"));
+    // (The builds by kind's own copies of the includes: the newest time
+    // there, by build.)
+    let mut kind_include = vec![None; VARIANTS.len()];
+    let mut include_names: Vec<Vec<String>> = vec![Vec::new(); VARIANTS.len()];
+    for (v, &(folder, _, _, kinds, _, _)) in VARIANTS.iter().enumerate() {
+        let _ = std::fs::create_dir_all(out.join(folder));
+        if let Some(copies) = &copies {
+            let _ = std::fs::create_dir_all(copies.join(folder));
+            if kinds {
+                (kind_include[v], include_names[v]) = kind_includes(&sources, &copies.join(folder), &mut warnings);
+            }
+        }
+    }
     for path in &paths {
         let (Some(name), Some(kind)) =
             (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
@@ -243,13 +721,65 @@ fn replacements(root: &Path) {
         }
         wanted.push(format!("{name}.dxil"));
         wanted.push(format!("{name}.dxc-errors.txt"));
+        let fresh = |to: &Path| modified(to).is_some_and(|made| Some(made) >= from && Some(made) >= include);
         let to = out.join(format!("{name}.dxil"));
-        if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+        if !fresh(&to) {
+            work.push(Job { from: path.clone(), to, errors: out.join(format!("{name}.dxc-errors.txt")), profile, extra: Vec::new() });
+        }
+        // The other builds, for a program with structure views.
+        if !sources.join(format!("{name}.views")).is_file() {
             continue;
         }
-        work.push((path.clone(), to, out.join(format!("{name}.dxc-errors.txt")), profile));
+        for (v, &(folder, wide, cap, kinds, tmin, undef)) in VARIANTS.iter().enumerate() {
+            wanted_variants[v].push(format!("{name}.dxil"));
+            wanted_variants[v].push(format!("{name}.dxc-errors.txt"));
+            let dir = out.join(folder);
+            let to = dir.join(format!("{name}.dxil"));
+            // Each build compiles a copy of the source in `OUT_DIR`, which
+            // finds the folder's includes by `-I`, the wide ones our view
+            // heap layout's header beside it first.
+            let Some(copies) = &copies else { continue };
+            let here = copies.join(folder);
+            let layout = here.join("view_heap_layout.hlsli");
+            if wide && let Err(e) = write_if_changed(&layout, WIDE_LAYOUT) {
+                warnings.push(format!("{}: {e}; no {folder} build of {name}", layout.display()));
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(path) else {
+                warnings.push(format!("{}: unreadable; no {folder} build of it", path.display()));
+                continue;
+            };
+            let text = if cap { capped(&text).0 } else { text };
+            let text = if kinds { by_kind(&text, &include_names[v]) } else { text };
+            let text = match tmin {
+                Some(least) => tmin_raised(&text, least).0,
+                None => text,
+            };
+            let text = match undef {
+                1 => undef_marked(&text).0,
+                2 => undef_kept(&text, name).0,
+                _ => text,
+            };
+            let copy = here.join(format!("{name}.hlsl"));
+            if let Err(e) = write_if_changed(&copy, &text) {
+                warnings.push(format!("{}: {e}; no {folder} build of it", copy.display()));
+                continue;
+            }
+            // (Built again when its copy, our header or the includes by kind
+            // changed: each is written only when what it holds does.)
+            let header = if wide { modified(&layout) } else { None };
+            let newest = [header, modified(&copy), kind_include[v]].into_iter().flatten().max();
+            if fresh(&to) && newest.is_none_or(|h| modified(&to).is_some_and(|made| made >= h)) {
+                continue;
+            }
+            let extra = vec!["-I".to_owned(), sources.display().to_string()];
+            work.push(Job { from: copy, to, errors: dir.join(format!("{name}.dxc-errors.txt")), profile, extra });
+        }
     }
     prune(&out, &wanted);
+    for (v, (folder, _, _, _, _, _)) in VARIANTS.iter().enumerate() {
+        prune(&out.join(folder), &wanted_variants[v]);
+    }
     if !work.is_empty() {
         let compiler = dxc();
         let next = std::sync::atomic::AtomicUsize::new(0);
@@ -260,8 +790,8 @@ fn replacements(root: &Path) {
                 s.spawn(|| {
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((from, to, errors, profile)) = work.get(i) else { break };
-                        if let Err(f) = compile(&compiler, from, to, errors, profile) {
+                        let Some(job) = work.get(i) else { break };
+                        if let Err(f) = compile(&compiler, job) {
                             let stop = matches!(f, Failed::NoCompiler(_));
                             failed.lock().unwrap_or_else(|e| e.into_inner()).push(f);
                             if stop {
@@ -278,8 +808,8 @@ fn replacements(root: &Path) {
         if let Some(Failed::NoCompiler(why)) = failed.iter().find(|f| matches!(f, Failed::NoCompiler(_))) {
             warnings.push(format!("{why}; {} replacement shaders are not compiled", work.len()));
             // Outputs older than their sources are not served in their place.
-            for (_, to, _, _) in &work {
-                let _ = std::fs::remove_file(to);
+            for job in &work {
+                let _ = std::fs::remove_file(&job.to);
             }
         }
         for f in &failed {

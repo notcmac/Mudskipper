@@ -43,7 +43,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result};
 use windows_sys::Win32::Foundation::HWND;
 
-use super::choices::{ANTILAG, Choices, GRAPHICS, Maker, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, SHARPEN};
+use super::choices::{ANTILAG, Choices, GRAPHICS, Maker, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
 
 /// What larp needs to start: its program, beside it `D3D12\D3D12Core.dll`
 /// (the Agility SDK runtime its exports name, `nvidia/larp/apps/larp/src/
@@ -229,6 +229,9 @@ fn complete_as(exe: PathBuf, official_amd: bool) -> Result<Larp, String> {
 fn frame_rate(cap: &str) -> (&'static str, &'static str) {
     let rate = cap.trim().parse::<f64>().ok().filter(|ms| ms.is_finite() && *ms > 0.0).map(|ms| (1000.0 / ms).round() as u32);
     match rate {
+        // 20, larp's F1's lowest (vodka's), read back from it since
+        // 2026-12-11 ([`follow_menu`]): handed on as 20, not uncapped.
+        Some(20) => ("20", "a cap of 20 fps chosen"),
         Some(30) => ("30", "a cap of 30 fps chosen"),
         Some(40) => ("40", "a cap of 40 fps chosen"),
         Some(60) => ("60", "a cap of 60 fps chosen"),
@@ -648,6 +651,8 @@ fn amd_env(c: &Choices, own: &Path, fsr: &Path, card: &str) -> (BTreeMap<String,
     set("LARP_DATA_DIR", own.join("data").display().to_string(), "its saves and settings");
     let rate = match frame_rate(&c.cap).0 {
         r @ ("30" | "40") => r,
+        // (20, from Larp+'s F1 since 2026-12-11: its nearest, 30.)
+        "20" => "30",
         _ => "60",
     };
     set("LARP_FRAME_RATE", rate.to_owned(), "its options.ini: 30, 40 or 60");
@@ -704,6 +709,9 @@ fn amd_menu(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> Vec<ForMenu> {
             if m.key == "frame_rate" {
                 let rate = match m.value.as_str() {
                     r @ ("30" | "40" | "60" | "120") => r.to_owned(),
+                    // (20, from NVIDIA's F1 list since 2026-12-11: this
+                    // build's lowest, 30.)
+                    "20" => "30".to_owned(),
                     "90" => "60".to_owned(),
                     "144" => "120".to_owned(),
                     _ => "240".to_owned(),
@@ -727,34 +735,15 @@ fn rx9000(card: &str) -> bool {
 /// `bin\launch.ps1` does (`run <game> --execute`, `--console series-s` for a
 /// Series S, `-- -skipToIIS` where the intro is skipped), with [`amd_env`]'s
 /// switches only, in its own folder `home\larp-amd` with Mudskipper's saves
-/// copied in on its first start. No preload passes (it has none: it makes its
-/// pipelines while the title is held at its menu, as its package does), no
-/// menu files and none of our build's switches. Its exit code.
+/// copied in on its first start. Its pipelines compiled first in the
+/// launcher's preload passes since 2026-12-11 where many are left (below), no
+/// menu files of our NVIDIA build and none of its switches. Its exit code.
 fn play_amd(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path: &Path, window: HWND) -> Result<u32> {
     let own = larp.own(home);
     std::fs::create_dir_all(own.join("cache"))?;
     std::fs::create_dir_all(own.join("data"))?;
     let seeded = seed_saves(c, home, &own.join("data"));
-    let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
-    let fsr = amd_fsr(larp, home)?;
-    let (mut env, said) = amd_env(c, &own, &fsr, &card);
-    // Larp+ for AMD (built with our F1, F3 and F11 menus, `build.rs`'s
-    // `larp_amd_pack`, 2026-12-11): the launcher's choices go to its F1 menu
-    // as on NVIDIA ([`amd_menu`], [`hand_to_menu`]), so the menu can change
-    // them in the game. The frame cap then too, not as a switch (a switch
-    // greys the menu's row out), unless typed in Extra.
-    let ours = larp.exe.parent().is_some_and(|d| d.join("LARP-PLUS.txt").is_file());
-    let handed = if ours {
-        if !typed(&c.extra).contains_key("LARP_FRAME_RATE") {
-            env.remove("LARP_FRAME_RATE");
-        }
-        if mudskipper_menu::store::asked("MUD_SETTINGS_STORE") {
-            env.insert(STORE_SWITCH.to_owned(), "1".to_owned());
-        }
-        hand_to_menu(&own, &amd_menu(c, larp, home, &fsr), &mut env)
-    } else {
-        Vec::new()
-    };
+    let (env, said, handed) = amd_switches(larp, c, home, &own)?;
     let mut out = std::fs::File::create(log_path)?;
     let _console = super::console::follow(log_path);
     writeln!(out, "{}", super::window::found().line)?;
@@ -774,7 +763,67 @@ fn play_amd(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path: &Path,
     for line in &handed {
         writeln!(out, "larp menu      {line}")?;
     }
+    // The pipelines compiled first in the launcher, in passes of its preload
+    // mode, with the bar, CANCEL and PLAY NOW, as on NVIDIA (2026-12-11, the
+    // user's note: "on larp+ for amd the compiling pipelines, do it in
+    // launcher like nvidia does"; [`preload`]). Only where the compile-before-
+    // play question would ask (`compile::ASK_FROM` or more to make): with
+    // fewer, or "Always compile pipelines before playing" off (PLAY_NOW,
+    // `window::go`), the game makes them at its menu as before.
+    if to_compile(larp, c, home) >= super::compile::ASK_FROM {
+        let prepared = preload(larp, c, game, &own, &env, &mut out, window);
+        super::window::progress(window, None);
+        // (Its game has no play-while-compiling switch: what is left is made
+        // at its menu, as always.)
+        MADE_IN_GAME.store(false, std::sync::atomic::Ordering::Release);
+        if !prepared? {
+            return Ok(super::CANCELLED_CODE);
+        }
+    }
     super::window::status(window, "The game ...");
+    let mut cmd = amd_command(larp, c, game, &own, &env);
+    cmd.stdout(out.try_clone()?).stderr(out);
+    let mut child = cmd.spawn().with_context(|| format!("larp could not be started ({})", larp.exe.display()))?;
+    super::window::playing(window);
+    Ok(child.wait()?.code().unwrap_or(-1) as u32)
+}
+
+/// Larp's official AMD release's switches for a start in `own` and what was
+/// said of them: [`amd_env`]'s, and the launcher's choices handed to Larp+ for
+/// AMD's F1 menu. Taken out of [`play_amd`] 2026-12-11 for the launcher's
+/// warm too ([`warm`]; the user's note: "on larp+ for amd the compiling
+/// pipelines, do it in launcher like nvidia does"); unchanged.
+#[allow(clippy::type_complexity)]
+fn amd_switches(larp: &Larp, c: &Choices, home: &Path, own: &Path) -> Result<(BTreeMap<String, String>, Vec<String>, Vec<String>)> {
+    let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
+    let fsr = amd_fsr(larp, home)?;
+    let (mut env, said) = amd_env(c, own, &fsr, &card);
+    // Larp+ for AMD (built with our F1, F3 and F11 menus, `build.rs`'s
+    // `larp_amd_pack`, 2026-12-11): the launcher's choices go to its F1 menu
+    // as on NVIDIA ([`amd_menu`], [`hand_to_menu`]), so the menu can change
+    // them in the game. The frame cap then too, not as a switch (a switch
+    // greys the menu's row out), unless typed in Extra.
+    let ours = larp.exe.parent().is_some_and(|d| d.join("LARP-PLUS.txt").is_file());
+    let handed = if ours {
+        if !typed(&c.extra).contains_key("LARP_FRAME_RATE") {
+            env.remove("LARP_FRAME_RATE");
+        }
+        if mudskipper_menu::store::asked("MUD_SETTINGS_STORE") {
+            env.insert(STORE_SWITCH.to_owned(), "1".to_owned());
+        }
+        hand_to_menu(own, &amd_menu(c, larp, home, &fsr), &mut env)
+    } else {
+        Vec::new()
+    };
+    Ok((env, said, handed))
+}
+
+/// Larp's official AMD release on `game` with the run's switches `env`, in its
+/// own folder `own`, without a console, as its `bin\launch.ps1` starts it
+/// ([`play_amd`]). Taken out of `play_amd` 2026-12-11 for its preload passes
+/// too ([`preload`]; the user's note: "on larp+ for amd the compiling
+/// pipelines, do it in launcher like nvidia does"); unchanged.
+fn amd_command(larp: &Larp, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<String, String>) -> Command {
     let mut cmd = Command::new(&larp.exe);
     cmd.arg("run").arg(game).arg("--execute");
     if c.series_s {
@@ -791,13 +840,10 @@ fn play_amd(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path: &Path,
             cmd.env(k, v);
         }
     }
-    cmd.envs(&env);
-    cmd.current_dir(&own);
+    cmd.envs(env);
+    cmd.current_dir(own);
     cmd.stdin(Stdio::null()).creation_flags(super::CREATE_NO_WINDOW);
-    cmd.stdout(out.try_clone()?).stderr(out);
-    let mut child = cmd.spawn().with_context(|| format!("larp could not be started ({})", larp.exe.display()))?;
-    super::window::playing(window);
-    Ok(child.wait()?.code().unwrap_or(-1) as u32)
+    cmd
 }
 
 /// The game's own ray tracing settings for a level of `RT_LEVELS` above Off
@@ -1072,6 +1118,234 @@ fn written_last(own: &Path) -> BTreeMap<String, String> {
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .collect()
+}
+
+/// The launcher's choices and the game's F1 menu as one setting each where
+/// larp plays (2026-12-11, the user: "the frame cap in nvidia launcher needs
+/// to behave same as f1 menu frame cap as right now f1 superseeds launcher,
+/// needs to be on same switch"; then, the same evening, "the fps cap in the f1
+/// menu doesnt work needs to be same switch as launcher": F1 had turned frame
+/// generation off while the launcher still showed 2x, so the game ran at about
+/// 33 frames a second where a cap of 60 had made 60 with 2x before). Before, a
+/// choice changed in F1 stayed in the game while the launcher kept showing its
+/// own, and choosing that same value again in the launcher changed nothing.
+/// Now, when the launcher reads its choices (at its start and when a run is
+/// over, before its window can be used), each of [`FOLLOWED`] that F1 changed
+/// since the launcher last wrote it ([`MENU_MARK`]) becomes the launcher's
+/// choice where the launcher can hold it (it would hand the same value on
+/// again: [`handed`]), and the mark is set to it. So the launcher shows what
+/// the game plays, and a choice changed in the launcher differs from the mark
+/// and is written ([`hand_to_menu`]). Both Larp+ builds (NVIDIA's in
+/// `home\larp`, Larp+ for AMD's in `home\larp-amd`). Mudskipper's own engine
+/// already shares its F1's (read back by `Choices::read`). Whether anything
+/// changed.
+pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
+    if !chosen(c) {
+        return false;
+    }
+    let own = home.join(if c.maker == Maker::Amd { "larp-amd" } else { "larp" });
+    let mut last = written_last(&own);
+    if last.is_empty() {
+        // Nothing written yet: the launcher's choices go to the game at the
+        // next start, as before.
+        return false;
+    }
+    let files = title_settings(&own);
+    let store = store_for(c);
+    // A file's text: the settings store's part, else the title's file F1
+    // wrote last (one per title folder).
+    let text = |file: MenuFile| -> String {
+        let paths: Vec<PathBuf> = files.iter().map(|f| f.with_file_name(file.name())).collect();
+        if let Some(store) = &store {
+            use mudskipper_menu::store::{LARP, LARP_MENU};
+            return store.read_or_take(if file == MenuFile::Settings { LARP } else { LARP_MENU }, &paths);
+        }
+        paths
+            .iter()
+            .filter_map(|f| Some((std::fs::metadata(f).and_then(|m| m.modified()).ok()?, f)))
+            .max_by_key(|(when, _)| *when)
+            .and_then(|(_, f)| std::fs::read_to_string(f).ok())
+            .unwrap_or_default()
+    };
+    let (settings, menu) = (text(MenuFile::Settings), text(MenuFile::Menu));
+    let mut followed = false;
+    // The upscaler turned back on in F1: its mode as F1 has it, changed or
+    // not (the launcher had none while it was off).
+    let mut with_it = false;
+    for &(key, file) in &FOLLOWED {
+        let now = ini_value(if file == MenuFile::Settings { &settings } else { &menu }, key);
+        let (Some(now), Some(wrote)) = (now, last.get(key).cloned()) else {
+            continue;
+        };
+        if same_value(key, &now, &wrote, c.maker) && !(with_it && key == "upscaler_mode") {
+            continue;
+        }
+        let mut next = c.clone();
+        if adopt(&mut next, key, &now) && handed(&next, home, key).is_some_and(|v| same_value(key, &v, &now, c.maker)) {
+            tracing::info!(key, menu = %now, launcher = %wrote, "changed in the game's F1 menu: the launcher's choice follows");
+            with_it |= key == "upscaler" && c.fsr == 0 && next.fsr != 0;
+            *c = next;
+            last.insert(key.to_owned(), now);
+            followed = true;
+        }
+    }
+    if followed {
+        let mark = own.join(MENU_MARK);
+        // (As [`hand_to_menu`] writes it.)
+        let text: String = last.iter().map(|(k, v)| format!("{k} = {v}\r\n")).collect();
+        if let Err(e) = std::fs::write(&mark, text) {
+            tracing::warn!("{} not written ({e})", mark.display());
+        }
+    }
+    followed
+}
+
+/// The choices the launcher and larp's F1 menu share, followed back from F1
+/// ([`follow_menu`], 2026-12-11), by the key and file larp keeps each in.
+/// In this order: the upscaler before its mode, and both before frame
+/// generation, which needs one.
+const FOLLOWED: [(&str, MenuFile); 13] = [
+    ("resolution", MenuFile::Settings),
+    ("upscaler", MenuFile::Settings),
+    ("upscaler_mode", MenuFile::Settings),
+    ("upscaler_sharpening", MenuFile::Settings),
+    ("frame_generation", MenuFile::Settings),
+    ("frame_rate", MenuFile::Settings),
+    ("reflex", MenuFile::Settings),
+    ("antilag2", MenuFile::Settings),
+    ("graphics_preset", MenuFile::Settings),
+    ("fsr_version", MenuFile::Menu),
+    ("ray_tracing", MenuFile::Menu),
+    ("display_mode", MenuFile::Menu),
+    ("perf_overlay", MenuFile::Menu),
+];
+
+/// Whether F1's value `a` and `b` of `key` are the same choice (2026-12-11,
+/// [`follow_menu`]): caps by their rate ([`cap_of_rate`]), the rest by word.
+fn same_value(key: &str, a: &str, b: &str, maker: Maker) -> bool {
+    if key == "frame_rate" {
+        return cap_of_rate(a, maker) == cap_of_rate(b, maker);
+    }
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+/// The launcher's choices `c` changed to larp's F1 value `v` of `key`
+/// (2026-12-11, [`follow_menu`]); false for a value the launcher has no
+/// choice for. [`follow_menu`] then checks that the launcher would hand the
+/// same value on ([`handed`]) before it keeps the change.
+fn adopt(c: &mut Choices, key: &str, v: &str) -> bool {
+    let v = v.trim();
+    let is = |k: &str| k.eq_ignore_ascii_case(v);
+    match key {
+        "resolution" => OUTPUTS.iter().position(|o| !o.0.is_empty() && is(o.0)).map(|at| c.output = at).is_some(),
+        "upscaler" => match v.to_ascii_lowercase().as_str() {
+            "off" => {
+                c.fsr = 0;
+                true
+            }
+            word @ ("dlss" | "fsr") => {
+                c.dlss = word == "dlss";
+                // (Its mode follows, next: quality until then.)
+                if c.fsr == 0 {
+                    c.fsr = 1;
+                }
+                true
+            }
+            _ => false,
+        },
+        // (Only with the upscaler on: a mode left in F1's file with it off
+        // does not turn it back on.)
+        "upscaler_mode" if c.fsr != 0 => (1..PROFILE_SCALES.len()).find(|&at| is(upscaler_mode(at))).map(|at| c.fsr = at).is_some(),
+        "upscaler_sharpening" => {
+            let v = if is("off") { "0" } else { v };
+            SHARPEN.iter().position(|s| s.0 == v).map(|at| c.sharpen = at).is_some()
+        }
+        "frame_generation" => match v.to_ascii_lowercase().as_str() {
+            "off" => {
+                c.framegen = false;
+                true
+            }
+            "2x" | "3x" | "4x" => {
+                c.framegen = true;
+                c.framegen_times = v.as_bytes()[0] - b'0';
+                true
+            }
+            _ => false,
+        },
+        "frame_rate" => cap_of_rate(v, c.maker).map(|cap| c.cap = cap).is_some(),
+        "reflex" => REFLEX.iter().position(|r| is(r.0)).map(|at| c.reflex = at).is_some(),
+        "antilag2" => ANTILAG.iter().position(|a| is(a.0)).map(|at| c.antilag = at == 1).is_some(),
+        "graphics_preset" => GRAPHICS.iter().position(|g| is(g.0)).map(|at| c.graphics = at).is_some(),
+        "fsr_version" => match v {
+            "4" | "3.1" => {
+                c.fsr4 = v == "4";
+                true
+            }
+            _ => false,
+        },
+        "ray_tracing" => match v {
+            "0" => {
+                c.ray_tracing = false;
+                c.rt_level = 0;
+                true
+            }
+            "1" => {
+                c.ray_tracing = true;
+                // (On from off: High, as an unsaved large card's.)
+                if c.rt_level == 0 {
+                    c.rt_level = RT_LEVELS.len() - 1;
+                }
+                true
+            }
+            _ => false,
+        },
+        "display_mode" => match v.to_ascii_lowercase().as_str() {
+            "borderless" => {
+                c.borderless = true;
+                true
+            }
+            "windowed" => {
+                c.borderless = false;
+                true
+            }
+            _ => false,
+        },
+        "perf_overlay" => PERF_OVERLAY.iter().position(|p| is(p.1)).map(|at| c.perf_overlay = at).is_some(),
+        _ => false,
+    }
+}
+
+/// The value of `key` the launcher would hand larp's F1 menu for the choices
+/// `c` (2026-12-11, [`follow_menu`]): as [`larp_env`] makes them, or
+/// [`amd_menu`] for Larp+ for AMD; none where it hands none.
+fn handed(c: &Choices, home: &Path, key: &str) -> Option<String> {
+    let larp = Larp { exe: PathBuf::new(), shaders: PathBuf::new(), official_amd: c.maker == Maker::Amd };
+    let menu = if larp.official_amd { amd_menu(c, &larp, home, Path::new("")) } else { larp_env(c, &larp, home, Path::new("")).2 };
+    menu.into_iter().find(|m| m.key == key).map(|m| m.value)
+}
+
+/// The launcher's cap (`choices::CAPS`' milliseconds) for larp's F1 frame
+/// cap `rate` on a card of `maker` (2026-12-11, [`follow_menu`]):
+/// `uncapped` (or 0) none; on an AMD card 240, Larp+ for AMD's highest, none
+/// too, as [`amd_menu`] hands none on as 240. Not a rate: nothing.
+fn cap_of_rate(rate: &str, maker: Maker) -> Option<String> {
+    let rate = rate.trim();
+    if rate.eq_ignore_ascii_case("uncapped") || (maker == Maker::Amd && rate == "240") {
+        return Some(super::choices::UNCAPPED.to_owned());
+    }
+    let r = rate.parse::<f64>().ok().filter(|r| r.is_finite() && *r >= 0.0)?;
+    Some(if r == 0.0 { super::choices::UNCAPPED.to_owned() } else { format!("{:.3}", 1000.0 / r) })
+}
+
+/// `key`'s value in `text` (larp's settings file: `key = value` lines in
+/// sections, `;` and `#` comments), trimmed; none without the key
+/// (2026-12-11, [`follow_menu`]).
+fn ini_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let body = l.split([';', '#']).next().unwrap_or("");
+        let (k, v) = body.split_once('=')?;
+        k.trim().eq_ignore_ascii_case(key).then(|| v.trim().to_owned())
+    })
 }
 
 /// Whether larp keeps its files in the one settings store for the choices
@@ -1580,7 +1854,15 @@ fn preload(
     // The commit before the passes: what PLAY NOW's game would start from
     // (a pass's own commit is given back when it is ended).
     let used_before = commit().map(|(used, _)| used);
-    super::PLAY_NOW_FITS.store(false, Ordering::Release);
+    // Larp+ for AMD (2026-12-11, below): PLAY NOW may always end the passes:
+    // its game has always made the rest at its menu, and the commit NVIDIA's
+    // compiler keeps (`fits`) is not AMD's.
+    super::PLAY_NOW_FITS.store(larp.official_amd, Ordering::Release);
+    // The time left on the bar, from the recent rate across the passes
+    // (2026-12-11, the user's note: "need a decent eta for time to do that for
+    // both amd and nvidia"; `super::compile::Eta`).
+    let mut eta = super::compile::Eta::default();
+    let passes_began = std::time::Instant::now();
     for pass in 1..=PRELOAD_PASSES {
         let before = blobs();
         let began = std::time::Instant::now();
@@ -1594,12 +1876,19 @@ fn preload(
                  launcher stops it) ..."
             ),
         );
-        let mut cmd = command(larp, c, game, own, env);
+        // Larp+ for AMD's passes (2026-12-11, the user's note: "on larp+ for
+        // amd the compiling pipelines, do it in launcher like nvidia does"):
+        // its program started as `play_amd` starts it ([`amd_command`]), with
+        // its own preload mode (`LARP_PRELOAD=1`: the title held at its menu
+        // while the listed pipelines are made, then it leaves). Neither switch
+        // below: its compiler's worker cap (8, larp #208) stays, and it has no
+        // blob queue bound.
+        let mut cmd = if larp.official_amd { amd_command(larp, c, game, own, env) } else { command(larp, c, game, own, env) };
         cmd.env("LARP_PRELOAD", "1").stdout(log.try_clone()?).stderr(log.try_clone()?);
         // Every processor for the compiles (2026-12-06): with a list the
         // title does not start in a pass (larp's `preload_before_title`), so
         // nothing else needs them; larp's own default is three quarters.
-        if !env.contains_key("LARP_PRELOAD_THREADS") {
+        if !larp.official_amd && !env.contains_key("LARP_PRELOAD_THREADS") {
             cmd.env("LARP_PRELOAD_THREADS", "max");
         }
         // No bound on the pipeline blob writer's queue while the launcher prepares
@@ -1608,7 +1897,7 @@ fn preload(
         // queue small while the game runs), and a dropped blob is made again in the
         // game, a hitch. Nothing else runs during a pass, so the memory is free; in
         // the game the bound stays. `LARP_PIPELINE_BLOB_QUEUE_MB` typed in Extra wins.
-        if !env.contains_key("LARP_PIPELINE_BLOB_QUEUE_MB") {
+        if !larp.official_amd && !env.contains_key("LARP_PIPELINE_BLOB_QUEUE_MB") {
             cmd.env("LARP_PIPELINE_BLOB_QUEUE_MB", "0");
         }
         let mut child = cmd.spawn().with_context(|| format!("larp could not be started ({})", larp.exe.display()))?;
@@ -1620,11 +1909,13 @@ fn preload(
             // The count larp prints (`PROGRESS preload <made> <of>`) in the
             // launcher's bar: how many of the PC's listed pipelines are
             // ready (2026-12-06, "it shows you ... how many are available").
-            if let Some(p) = preload_progress(&said_since(&log_path, from), pass, began.elapsed().as_secs()) {
+            if let Some(p) =
+                preload_progress(&said_since(&log_path, from), pass, began.elapsed().as_secs(), &mut eta, passes_began.elapsed().as_secs_f64())
+            {
                 // PLAY NOW is offered while what is left fits in the game's
-                // own process (2026-12-06, `fits`).
+                // own process (2026-12-06, `fits`); always on AMD (above).
                 let left = p.total.saturating_sub(p.done) as u64;
-                super::PLAY_NOW_FITS.store(fits(left, used_before).is_ok(), Ordering::Release);
+                super::PLAY_NOW_FITS.store(larp.official_amd || fits(left, used_before).is_ok(), Ordering::Release);
                 super::window::progress(window, Some(p));
             }
             if super::CANCELLED.load(Ordering::Acquire) {
@@ -1725,12 +2016,13 @@ impl Drop for PassRate {
 /// or there is no list yet: on a first start the title has to run to create
 /// its set, which the first pass does as before.
 pub(super) fn to_compile(larp: &Larp, c: &Choices, home: &Path) -> u64 {
-    // None for larp's official AMD release (2026-12-11): it has no preload
-    // passes and makes its pipelines while the title is held at its menu.
-    if larp.official_amd {
-        return 0;
-    }
-    let pipelines = home.join("larp").join("cache").join("pipelines");
+    // Larp+ for AMD's too since 2026-12-11 (the user's note: "on larp+ for amd
+    // the compiling pipelines, do it in launcher like nvidia does"), in its
+    // own folder ([`Larp::own`]); it was none, its pipelines made only while
+    // the title was held at its menu. Its list is the same kind of file as
+    // NVIDIA's larp's (records of the title's creations), so the count is
+    // read the same way ([`LISTED_EACH`]).
+    let pipelines = larp.own(home).join("cache").join("pipelines");
     let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
     if listed == 0 {
         return 0;
@@ -1777,11 +2069,26 @@ pub(super) fn cache_health(larp: &Larp, c: &Choices, home: &Path) -> super::Cach
 /// nothing": larp's run passed them over). The same preload passes Play runs
 /// first ([`preload`]), with the same switches and settings as a start.
 pub(super) fn warm(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path: &Path, window: HWND) -> Result<u32> {
-    // Larp's official AMD release has no preload passes (2026-12-11): it makes
-    // its pipelines at its menu when the game starts.
+    // Larp+ for AMD's pipelines made ahead too, in the same passes as its
+    // Play ([`play_amd`]; 2026-12-11, the user's note: "on larp+ for amd the
+    // compiling pipelines, do it in launcher like nvidia does"). It said
+    // "nothing to do here" before: its game made them at its menu only.
     if larp.official_amd {
-        std::fs::write(log_path, "larp's official AMD release makes its pipelines at the game's start menu, on Play; nothing to do here\r\n")?;
-        return Ok(0);
+        let own = larp.own(home);
+        std::fs::create_dir_all(own.join("cache"))?;
+        std::fs::create_dir_all(own.join("data"))?;
+        let (env, _, handed) = amd_switches(larp, c, home, &own)?;
+        let mut out = std::fs::File::create(log_path)?;
+        let _console = super::console::follow(log_path);
+        writeln!(out, "{}", super::window::found().line)?;
+        writeln!(out, "warm           Larp+ for AMD's pipelines made ahead, without play: {}", larp.exe.display())?;
+        for line in &handed {
+            writeln!(out, "larp menu      {line}")?;
+        }
+        let prepared = preload(larp, c, game, &own, &env, &mut out, window);
+        super::window::progress(window, None);
+        MADE_IN_GAME.store(false, std::sync::atomic::Ordering::Release);
+        return Ok(if prepared? { 0 } else { super::CANCELLED_CODE });
     }
     let own = home.join("larp");
     std::fs::create_dir_all(own.join("cache"))?;
@@ -1818,6 +2125,16 @@ const FRESH_COMMIT: u64 = 130 << 20;
 /// which is what the passes are for. (2026-12-06, the plan's S2.2.)
 pub(super) fn fits_in_play(missing: u64) -> Result<(), String> {
     fits(missing, commit().map(|(used, _)| used))
+}
+
+/// Why the compile-before-play question's Play now is not offered for `larp`
+/// with `missing` pipelines to make ([`fits_in_play`]), else `None`. Always
+/// offered on Larp+ for AMD (2026-12-11, with its passes, the user's note: "on
+/// larp+ for amd the compiling pipelines, do it in launcher like nvidia
+/// does"): its game has always made them at its menu, and the commit NVIDIA's
+/// compiler keeps for each ([`FRESH_COMMIT`]) is not AMD's.
+pub(super) fn no_play_now(larp: &Larp, missing: u64) -> Option<String> {
+    if larp.official_amd { None } else { fits_in_play(missing).err() }
 }
 
 /// [`fits_in_play`] with the commit in use `used` (`None`: not known).
@@ -1965,19 +2282,28 @@ fn driver_cache_check() -> bool {
 /// The launcher's bar for a preload pass, from the last count larp printed
 /// in `said` (`PROGRESS preload <made> <of>`, larp's run before the title;
 /// 2026-12-06): made of all listed, the pass, the time and about how long
-/// is left at the rate so far. `None` before the first count (a first
-/// start, the title creating its set, prints none).
-fn preload_progress(said: &str, pass: u32, secs: u64) -> Option<super::Progress> {
+/// is left. `None` before the first count (a first start, the title
+/// creating its set, prints none).
+///
+/// The time left is `eta`'s, fed the count at `now` (seconds since the passes
+/// began) since 2026-12-11 (the user's note: "the eta for pipelines needs to
+/// be updated, so right now it says like 181mins and that not true cuz it will
+/// shoot up so need a decent eta for time to do that for both amd and
+/// nvidia"): it was the pipelines left at the average rate since the pass
+/// began, which the fast first seconds made far too short, so it climbed for
+/// the whole compile. Now from the recent rate, steady, and "estimating"
+/// until it can tell (`super::compile::Eta`).
+fn preload_progress(said: &str, pass: u32, secs: u64, eta: &mut super::compile::Eta, now: f64) -> Option<super::Progress> {
     let line = said.lines().rev().find(|l| l.starts_with("PROGRESS preload "))?;
     let mut numbers = line["PROGRESS preload ".len()..].split_whitespace().map(|n| n.trim().parse::<usize>());
     let (Some(Ok(made)), Some(Ok(of))) = (numbers.next(), numbers.next()) else { return None };
-    let left = (made > 0 && of > made && secs > 0).then(|| (of - made) as u64 * secs / made as u64);
+    let left = eta.update(now, made as u64, of as u64);
     let detail = format!(
         "{} / {} pipelines ready  \u{00b7}  pass {pass}  \u{00b7}  {}{}",
         super::fmt_num(made),
         super::fmt_num(of),
         super::fmt_elapsed(secs),
-        left.map(|s| format!("  \u{00b7}  about {} left", super::fmt_elapsed(s))).unwrap_or_default()
+        if of > made { format!("  \u{00b7}  {}", super::compile::time_left(left)) } else { String::new() }
     );
     Some(super::Progress {
         step: 1,
@@ -2351,11 +2677,24 @@ mod tests {
     #[test]
     fn a_preload_pass_shows_how_many_pipelines_are_ready() {
         let said = "pipelines      made before the title\nPROGRESS preload 1000 88255\nnoise\nPROGRESS preload 22000 88255\n";
-        let p = preload_progress(said, 2, 60).expect("a count");
+        let mut eta = super::super::compile::Eta::default();
+        let p = preload_progress(said, 2, 60, &mut eta, 60.0).expect("a count");
         assert_eq!((p.done, p.total), (22_000, 88_255));
-        assert!(p.detail.contains("22,000 / 88,255") && p.detail.contains("pass 2") && p.detail.contains("left"), "{}", p.detail);
-        assert!(preload_progress("title boots, no count yet\n", 1, 5).is_none());
-        assert!(preload_progress("PROGRESS preload x 3\n", 1, 5).is_none());
+        // (2026-12-11: no time from one count, "estimating" until there are
+        // 30 seconds of counts; `compile::Eta`.)
+        assert!(p.detail.contains("22,000 / 88,255") && p.detail.contains("pass 2") && p.detail.contains("estimating"), "{}", p.detail);
+        let mut made = 22_000;
+        for s in 61..=100 {
+            made += 100;
+            let said = format!("PROGRESS preload {made} 88255\n");
+            let p = preload_progress(&said, 2, s, &mut eta, s as f64).expect("a count");
+            if s == 100 {
+                // 62,255 left at 100 a second: about 10 minutes.
+                assert!(p.detail.ends_with("about 10 min left"), "{}", p.detail);
+            }
+        }
+        assert!(preload_progress("title boots, no count yet\n", 1, 5, &mut eta, 101.0).is_none());
+        assert!(preload_progress("PROGRESS preload x 3\n", 1, 5, &mut eta, 101.0).is_none());
     }
 
     #[test]
@@ -2468,6 +2807,33 @@ mod tests {
         assert_eq!(to_compile(&larp, &c, home.path()), 0, "covered by finished passes");
     }
 
+    /// Larp+ for AMD's pipelines are counted too, in its own folder, and its
+    /// Play now is always offered (2026-12-11, the user's note: "on larp+ for
+    /// amd the compiling pipelines, do it in launcher like nvidia does").
+    #[test]
+    fn larp_plus_for_amd_counts_its_own_pipelines() {
+        let home = tempfile::tempdir().unwrap();
+        let larp = Larp { exe: home.path().join("larp.exe"), shaders: home.path().join("shaders"), official_amd: true };
+        let c = Choices { maker: Maker::Amd, amd_larp: true, ..Choices::default() };
+        assert_eq!(to_compile(&larp, &c, home.path()), 0, "no list: a first start");
+        // NVIDIA's folder is not AMD's.
+        let nvidia = home.path().join("larp").join("cache").join("pipelines");
+        std::fs::create_dir_all(&nvidia).unwrap();
+        std::fs::write(nvidia.join("created-pipelines.bin"), vec![0u8; (LISTED_EACH * 1000) as usize]).unwrap();
+        assert_eq!(to_compile(&larp, &c, home.path()), 0);
+        let pipelines = home.path().join("larp-amd").join("cache").join("pipelines");
+        std::fs::create_dir_all(pipelines.join("blobs-windows-v1-amd").join("ab")).unwrap();
+        std::fs::write(pipelines.join("created-pipelines.bin"), vec![0u8; (LISTED_EACH * 500) as usize]).unwrap();
+        for n in 0..20 {
+            std::fs::write(pipelines.join("blobs-windows-v1-amd").join("ab").join(n.to_string()), b"x").unwrap();
+        }
+        assert_eq!(to_compile(&larp, &c, home.path()), 480);
+        assert_eq!(no_play_now(&larp, 1_000_000), None);
+        let mark = Mark::now(&larp, c.maker, LISTED_EACH * 500, 20);
+        std::fs::write(pipelines.join(PRELOAD_MARK), mark.text()).unwrap();
+        assert_eq!(to_compile(&larp, &c, home.path()), 0, "covered by finished passes");
+    }
+
     /// The launcher's cache line on NVIDIA reads larp's own cache (2026-12-08,
     /// the user's "cache is cold" with larp's full): cold with nothing, to
     /// make while pipelines are left, warm when finished passes cover the list.
@@ -2491,6 +2857,100 @@ mod tests {
         std::fs::write(pipelines.join(PRELOAD_MARK), mark.text()).unwrap();
         let CacheHealth::Warm(all) = cache_health(&larp, &c, home.path()) else { panic!("all made") };
         assert_eq!((all.used_total, all.used_missing), (100, 0));
+    }
+
+    /// The launcher's frame cap follows one the game's F1 menu changed since
+    /// the launcher last wrote one, and then a cap changed in the launcher is
+    /// written again (2026-12-11, the user: "needs to be on same switch").
+    #[test]
+    fn the_launchers_frame_cap_follows_f1s() {
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("larp");
+        let title = own.join("data").join("T");
+        std::fs::create_dir_all(&title).unwrap();
+        let settings = title.join("settings.ini");
+        let mut c = Choices { maker: Maker::NvidiaRtx, cap: "16.667".into(), ..Choices::default() };
+        // Nothing written by the launcher yet: its own cap stands.
+        std::fs::write(&settings, "[picture]\r\nframe_rate = 120\r\n").unwrap();
+        assert!(!follow_menu(&mut c, home.path()));
+        assert_eq!(c.cap, "16.667");
+        // The launcher wrote 60, F1 then chose 120: the launcher shows 120.
+        std::fs::write(own.join(MENU_MARK), "frame_rate = 60\r\nresolution = 1920x1080\r\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!(c.cap, "8.333");
+        assert_eq!(written_last(&own).get("frame_rate").map(String::as_str), Some("120"));
+        assert_eq!(written_last(&own).get("resolution").map(String::as_str), Some("1920x1080"), "the other keys kept");
+        assert!(!follow_menu(&mut c, home.path()), "once");
+        // Choosing 60 in the launcher again now differs from the mark, so
+        // it is written to the game's file.
+        c.cap = "16.667".into();
+        let (_, _, menu) = larp_env(&c, &Larp { exe: PathBuf::new(), shaders: PathBuf::new(), official_amd: false }, home.path(), Path::new(""));
+        let mut env = BTreeMap::new();
+        hand_to_menu(&own, &menu, &mut env);
+        assert_eq!(ini_value(&std::fs::read_to_string(&settings).unwrap(), "frame_rate").as_deref(), Some("60"));
+        // F1's 20 and uncapped.
+        std::fs::write(&settings, "[picture]\r\nframe_rate = 20\r\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!((c.cap.as_str(), frame_rate(&c.cap).0), ("50.000", "20"));
+        std::fs::write(&settings, "[picture]\r\nframe_rate = uncapped\r\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!(c.cap, super::super::choices::UNCAPPED);
+        // Mudskipper's own engine is not larp's: nothing read.
+        let mut amd = Choices { maker: Maker::Amd, amd_larp: false, cap: "16.667".into(), ..Choices::default() };
+        assert!(!follow_menu(&mut amd, home.path()));
+        // Larp+ for AMD: its own folder, and its 240 is uncapped.
+        let amd_own = home.path().join("larp-amd");
+        std::fs::create_dir_all(amd_own.join("data").join("T")).unwrap();
+        std::fs::write(amd_own.join(MENU_MARK), "frame_rate = 60\r\n").unwrap();
+        std::fs::write(amd_own.join("data").join("T").join("settings.ini"), "[picture]\r\nframe_rate = 240\r\n").unwrap();
+        amd.amd_larp = true;
+        assert!(follow_menu(&mut amd, home.path()));
+        assert_eq!(amd.cap, super::super::choices::UNCAPPED);
+        assert_eq!(cap_of_rate("40", Maker::Amd).as_deref(), Some("25.000"));
+        assert_eq!(cap_of_rate("fast", Maker::NvidiaRtx), None);
+    }
+
+    /// The other choices the launcher shares with larp's F1 menu follow it
+    /// too (2026-12-11, the user: "the fps cap in the f1 menu doesnt work
+    /// needs to be same switch as launcher": F1 had turned frame generation
+    /// off while the launcher still showed 2x); one the launcher cannot hold
+    /// is left.
+    #[test]
+    fn the_launchers_shared_choices_follow_f1s() {
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join("larp");
+        let title = own.join("data").join("T");
+        std::fs::create_dir_all(&title).unwrap();
+        let settings = title.join("settings.ini");
+        let mut c = Choices { maker: Maker::NvidiaRtx, fsr: 1, framegen: true, framegen_times: 2, reflex: 1, ..Choices::default() };
+        std::fs::write(own.join(MENU_MARK), "frame_generation = 2x\r\nupscaler_mode = quality\r\nreflex = on\r\n").unwrap();
+        std::fs::write(&settings, "[picture]\r\nframe_generation = off\r\nupscaler_mode = balanced\r\nreflex = boost\r\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!((c.framegen, c.fsr, c.reflex), (false, 2, 2));
+        let last = written_last(&own);
+        assert_eq!(
+            (last["frame_generation"].as_str(), last["upscaler_mode"].as_str(), last["reflex"].as_str()),
+            ("off", "balanced", "boost")
+        );
+        // 3x from F1: the launcher's 3x.
+        std::fs::write(&settings, "[picture]\r\nframe_generation = 3x\r\nupscaler_mode = balanced\r\nreflex = boost\r\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!((c.framegen, c.framegen_times), (true, 3));
+        // A word the launcher has no choice for: left as it is.
+        std::fs::write(&settings, "[picture]\r\nframe_generation = 3x\r\nupscaler_mode = balanced\r\nreflex = sometimes\r\n").unwrap();
+        assert!(!follow_menu(&mut c, home.path()));
+        assert_eq!(c.reflex, 2);
+        // The upscaler off in F1: off in the launcher, and the mode left in
+        // F1's file does not turn it back on.
+        std::fs::write(own.join(MENU_MARK), "upscaler = fsr\r\nupscaler_mode = performance\r\n").unwrap();
+        std::fs::write(&settings, "[picture]\r\nupscaler = off\r\nupscaler_mode = balanced\r\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!(c.fsr, 0);
+        // Back on in F1: its mode with it, though the mode is the one the
+        // launcher last wrote.
+        std::fs::write(&settings, "[picture]\r\nupscaler = fsr\r\nupscaler_mode = performance\r\n").unwrap();
+        assert!(follow_menu(&mut c, home.path()));
+        assert_eq!((c.fsr, c.dlss), (3, false));
     }
 
     /// Larp's fix for blocky sun shadows goes to its settings file on an

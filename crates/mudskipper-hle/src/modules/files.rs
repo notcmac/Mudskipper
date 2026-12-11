@@ -22,6 +22,8 @@ use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
 use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
 
 use crate::{HleExport, HleModule, hle_export};
+/// The title's time in our calls, for the recording.
+use mudskipper_gpu::titlecalls;
 
 /// The host's own function: what the import would have been bound to.
 macro_rules! host {
@@ -269,6 +271,7 @@ pub extern "system" fn CreateFileW(
     flags: u32,
     template: Handle,
 ) -> Handle {
+    let _counted = titlecalls::span(titlecalls::Call::FileOpen);
     let p = wide(path);
     host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
         p.ptr(),
@@ -290,6 +293,7 @@ pub extern "system" fn CreateFileA(
     flags: u32,
     template: Handle,
 ) -> Handle {
+    let _counted = titlecalls::span(titlecalls::Call::FileOpen);
     match narrow(path) {
         Some(p) => {
             host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
@@ -324,6 +328,7 @@ pub extern "system" fn CreateFile2(
     disposition: u32,
     params: *const c_void,
 ) -> Handle {
+    let _counted = titlecalls::span(titlecalls::Call::FileOpen);
     let p = wide(path);
     host!("kernel32.dll", "CreateFile2": extern "system" fn(*const u16, u32, u32, u32, *const c_void) -> Handle)(
         p.ptr(),
@@ -499,6 +504,7 @@ pub extern "system" fn SetCurrentDirectoryA(path: *const c_char) -> i32 {
 // The C runtime (ucrtbase, which the title's CRT imports bind to).
 
 pub extern "C" fn _wfopen(path: *const u16, mode: *const u16) -> File {
+    let _counted = titlecalls::span(titlecalls::Call::FileOpen);
     let p = wide(path);
     host!("ucrtbase.dll", "_wfopen": extern "C" fn(*const u16, *const u16) -> File)(p.ptr(), mode)
 }
@@ -535,9 +541,14 @@ pub extern "system" fn ReadFile(
     read: *mut u32,
     overlapped: *mut c_void,
 ) -> i32 {
+    // (For the recording: the title's time here, and ours before the read.)
+    let (_counted, ours) = (titlecalls::span(titlecalls::Call::FileRead), std::time::Instant::now());
     super::xmem::before_kernel_write(buffer as usize, len as usize);
     before_overlapped(overlapped);
     let writing = mudskipper_gpu::kernel_writing(buffer as usize, len as usize);
+    // (For the GPU side's looks at stale textures, diagnostics builds.)
+    mudskipper_gpu::title_memory_read_into(buffer as usize, len as usize);
+    titlecalls::add(titlecalls::Call::FileReadOurs, ours.elapsed());
     let host_read = host!("kernel32.dll", "ReadFile": extern "system" fn(*mut c_void, *mut u8, u32, *mut u32, *mut c_void) -> i32);
     let mut done = host_read(file, buffer, len, read, overlapped);
     // The call's error is the title's to ask for.
@@ -578,6 +589,11 @@ pub extern "system" fn ReadFile(
         }
     }
     drop(writing);
+    // Done within the call: the bytes are there now (the GPU side was told
+    // before them; with `MUD_NOTICE_REACH` its textures there again now).
+    if done != 0 {
+        mudskipper_gpu::title_memory_read_done(buffer as usize, len as usize);
+    }
     // SAFETY: as above.
     unsafe { windows_sys::Win32::Foundation::SetLastError(error) };
     done
@@ -595,6 +611,9 @@ fn no_access(error: u32) -> bool {
 fn before_overlapped(overlapped: *mut c_void) {
     if !overlapped.is_null() {
         super::xmem::before_kernel_write(overlapped as usize, 32);
+        // (Not read-only for being quiet when the kernel writes it: the GPU
+        // side's quiet blocks, `MUD_TWIN_COLD`, `MUD_ASK_COLD`.)
+        mudskipper_gpu::kernel_will_complete(overlapped as usize, 32);
     }
 }
 
@@ -703,9 +722,12 @@ pub extern "system" fn ReadFileEx(
     overlapped: *mut c_void,
     done: *const c_void,
 ) -> i32 {
+    let (_counted, ours) = (titlecalls::span(titlecalls::Call::FileRead), std::time::Instant::now());
     super::xmem::before_kernel_write(buffer as usize, len as usize);
     before_overlapped(overlapped);
     let _writing = mudskipper_gpu::kernel_writing(buffer as usize, len as usize);
+    mudskipper_gpu::title_memory_read_into(buffer as usize, len as usize);
+    titlecalls::add(titlecalls::Call::FileReadOurs, ours.elapsed());
     host!("kernel32.dll", "ReadFileEx": extern "system" fn(*mut c_void, *mut u8, u32, *mut c_void, *const c_void) -> i32)(
         file, buffer, len, overlapped, done,
     )
@@ -744,6 +766,7 @@ pub extern "system" fn ReadFileScatter(
     reserved: *mut u32,
     overlapped: *mut c_void,
 ) -> i32 {
+    let _counted = titlecalls::span(titlecalls::Call::FileRead);
     let pages = segments(list, len);
     for &page in &pages {
         super::xmem::before_kernel_write(page, 4096);
@@ -804,14 +827,22 @@ pub extern "C" fn setvbuf(stream: File, buffer: *mut c_char, mode: i32, size: us
 /// call is done, as for [`ReadFile`]. (A failed write would be a short read
 /// to the title, with nothing tried again.)
 pub extern "C" fn fread(buffer: *mut u8, size: usize, count: usize, stream: File) -> usize {
+    let (_counted, ours) = (titlecalls::span(titlecalls::Call::FileRead), std::time::Instant::now());
     super::xmem::before_kernel_write(buffer as usize, size.saturating_mul(count));
-    let _writing = mudskipper_gpu::kernel_writing(buffer as usize, size.saturating_mul(count));
-    host!("ucrtbase.dll", "fread": extern "C" fn(*mut u8, usize, usize, File) -> usize)(
+    let writing = mudskipper_gpu::kernel_writing(buffer as usize, size.saturating_mul(count));
+    mudskipper_gpu::title_memory_read_into(buffer as usize, size.saturating_mul(count));
+    titlecalls::add(titlecalls::Call::FileReadOurs, ours.elapsed());
+    let read = host!("ucrtbase.dll", "fread": extern "C" fn(*mut u8, usize, usize, File) -> usize)(
         buffer, size, count, stream,
-    )
+    );
+    drop(writing);
+    // The bytes are there now (see `ReadFile`).
+    mudskipper_gpu::title_memory_read_done(buffer as usize, read.saturating_mul(size));
+    read
 }
 
 pub extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> File {
+    let _counted = titlecalls::span(titlecalls::Call::FileOpen);
     match narrow(path) {
         Some(p) => host!("ucrtbase.dll", "_wfopen": extern "C" fn(*const u16, *const u16) -> File)(
             p.as_ptr(),

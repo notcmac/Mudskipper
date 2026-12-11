@@ -538,6 +538,13 @@ pub(crate) fn queued() -> u64 {
     behind::queued()
 }
 
+/// Whether anything of the title's stands in the line besides the entry
+/// being done now ([`behind`]; `crate::host::pace`).
+#[cfg(windows)]
+pub(crate) fn line_waiting() -> bool {
+    behind::waiting()
+}
+
 /// The microseconds the title's threads have waited at presents for room in
 /// the line so far (`MUD_ASYNC_SUBMIT`; for the recording,
 /// `crate::overlay::record`).
@@ -561,6 +568,7 @@ pub(crate) fn line_so_far() -> [u64; 8] {
 pub(crate) fn behind_line(frames: f64) {
     if behind::on() {
         crate::list::thin::line(frames);
+        crate::list::split::line(frames);
         behind::line(frames);
     }
 }
@@ -668,11 +676,26 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
     // ahead of the card (`crate::port::twin`, NVIDIA with `MUD_PORT_TWIN=1`;
     // nothing without it).
     #[cfg(windows)]
-    crate::port::twin::title_submits();
+    {
+        // (For the recording: what in the title's call took its time; with
+        // no twin, nothing.)
+        let began = std::time::Instant::now();
+        // (Its copies handed to a thread of ours only when the submission
+        // goes to the line, which waits for them: `MUD_TWIN_ASIDE`.)
+        crate::port::twin::title_submits(behind::on() && !this.is_null());
+        let took = began.elapsed();
+        if took > std::time::Duration::from_micros(2) {
+            crate::titlecalls::part(crate::titlecalls::Part::ExTwin, took);
+        }
+    }
     #[cfg(windows)]
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
+        // (`MUD_LIST_PAIRS=1`: counted by how they were recorded.)
+        crate::list::thin::submitted_together(lists);
+        // (While the card's costs are measured: when the title called.)
+        crate::host::costs::title_submitted(lists);
         if behind::on() && !this.is_null() {
             behind::submit(this, lists);
             return;
@@ -1105,6 +1128,9 @@ extern "system" fn present(
     // (When the title asked, for the recording's frame lines.)
     #[cfg(windows)]
     let asked = std::time::Instant::now();
+    // The frame's number for the latency's times (MUD_LATENCY; 0 when off).
+    #[cfg(windows)]
+    let latency = crate::latency::title_present();
     let called = crate::timeline::span("the title's Present");
     // (MUD_FRAME_WAITS, R2-B1, 2026-12-06: the frame's millisecond count
     // starts here.)
@@ -1132,6 +1158,13 @@ extern "system" fn present(
         release_held(forces());
     }
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    // (The present's number the latency's times find the frame by, on our
+    // line and on our pacer's thread: `crate::latency`.)
+    #[cfg(windows)]
+    crate::latency::title_frame(latency, frame);
+    // (`MUD_RT_LATE_PROBE`: what the replaced RT stages' tables name, again.)
+    #[cfg(windows)]
+    crate::rt::bind::late_writes_present();
     #[cfg(windows)]
     crate::overlay::record::game_present(frame, asked);
     if frame.is_power_of_two() {
@@ -1208,13 +1241,23 @@ extern "system" fn present(
             this,
             texture.map(|(_, copy, state)| (copy, state)),
             overlay.map(|(_, copy, state)| (copy, state)),
-            Shown { frame, resource },
+            Shown { frame, resource, latency },
         );
+        crate::latency::title_returned(latency);
+        crate::lowlag::title_presented();
+        // (`MUD_RT_THROTTLE`: until the frame's replaced RT stages' inputs
+        // are copied.)
+        crate::rt::bind::rt_throttle(frame);
         called.end();
         #[cfg(feature = "diagnostics")]
         frame_ends();
         #[cfg(not(feature = "diagnostics"))]
-        crate::flash::presented();
+        {
+            crate::flash::presented();
+            // (`MUD_AB` in release builds: its phases, `crate::ab`.)
+            crate::ab::presented(|_, _, _| {});
+            crate::cores::follow_plan();
+        }
         return S_OK;
     }
     #[cfg(windows)]
@@ -1246,7 +1289,7 @@ extern "system" fn present(
             texture,
             state,
             overlay.as_ref().map(|(_, tex, st)| (*tex, *st)),
-            Shown { frame, resource: resource as usize },
+            Shown { frame, resource: resource as usize, latency },
         );
         crate::resource::host_transition(resource, state);
         if let Some((over_res, _, over_state)) = overlay {
@@ -1254,13 +1297,23 @@ extern "system" fn present(
         }
         let _ = host;
     }
+    #[cfg(windows)]
+    {
+        crate::latency::title_returned(latency);
+        crate::lowlag::title_presented();
+    }
     #[cfg(not(windows))]
     let _ = (planes, plane_parameters);
     called.end();
     #[cfg(all(windows, feature = "diagnostics"))]
     frame_ends();
     #[cfg(all(windows, not(feature = "diagnostics")))]
-    crate::flash::presented();
+    {
+        crate::flash::presented();
+        // (`MUD_AB` in release builds: its phases, `crate::ab`.)
+        crate::ab::presented(|_, _, _| {});
+        crate::cores::follow_plan();
+    }
     S_OK
 }
 
@@ -1302,6 +1355,7 @@ fn frame_ends() {
             }
         }
     }
+    crate::cores::follow_plan();
 }
 
 /// The frame a present shows, and the title's resource it shows.
@@ -1310,6 +1364,8 @@ fn frame_ends() {
 struct Shown {
     frame: u64,
     resource: usize,
+    /// The frame's number for `crate::latency` (0: not measured).
+    latency: u64,
 }
 
 /// Shows `texture` (with optional `overlay` plane blended over it) in our window.
@@ -1326,6 +1382,7 @@ fn show_planes(
     // Reflex's submit-end and present markers around the present
     // (MUD_REFLEX, U8, 2026-12-07; one load when off).
     let reflex = crate::reflex::present_begin();
+    crate::latency::line_shows(what.latency);
     let shown = host.present_planes(texture, state, overlay, what.frame);
     crate::reflex::present_end(reflex);
     #[cfg(feature = "diagnostics")]

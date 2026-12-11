@@ -114,8 +114,11 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State) {
         x += at[2] + 6;
     }
 
-    // Minimise and close, top right.
-    for (n, (own, icon)) in [(Own::Close, Icon::Close), (Own::Minimize, Icon::Minimize)].into_iter().enumerate() {
+    // Minimise, maximise and close, top right. Maximise shows the restore
+    // picture while the window fills the screen, maximised or full screen
+    // (2026-12-11, the user: "add a full screen maximise option to launcher").
+    let size_icon = if super::filled() { Icon::Restore } else { Icon::Maximize };
+    for (n, (own, icon)) in [(Own::Close, Icon::Close), (Own::Maximize, size_icon), (Own::Minimize, Icon::Minimize)].into_iter().enumerate() {
         let at = [WIDTH - 46 * (n as i32 + 1), 0, 46, 32];
         let hover = ui.hit(at, own);
         let fill = if own == Own::Close { with_alpha(CLOSE_RGB, hover) } else { with_alpha(0xffffff, 0.12 * hover) };

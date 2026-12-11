@@ -34,9 +34,12 @@ pub(crate) fn held(index: u32) -> bool {
     (index == RESERVED[0] || index == RESERVED[1]) && on()
 }
 
-/// Whether the slots are kept null: host ray tracing is on.
+/// Whether the slots are kept null: host ray tracing is on with larp's build
+/// of the replacements. Their `wide` build (`MUD_RT_REPLACE_WIDE`,
+/// `super::replace::Variant`) clamps to the last raw twin and reads neither
+/// slot as null, so there the title's views are made in them as everywhere.
 pub(crate) fn on() -> bool {
-    super::contract::on()
+    super::contract::on() && !super::replace::wide()
 }
 
 /// A slot of a view heap the card does not see, which takes what would have

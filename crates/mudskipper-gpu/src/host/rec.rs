@@ -71,11 +71,72 @@ pub(crate) fn more() -> bool {
 
 /// Barriers held. Their resources are borrowed: the list's states hold the
 /// textures (`HostList::transition`), and the title's barriers name what
-/// the title keeps alive until the list has run.
-struct Held(Vec<D3D12_RESOURCE_BARRIER>);
+/// the title keeps alive until the list has run. Ahead of them, in order,
+/// what a list of barriers alone held before (`MUD_FOLD_BARRIER_LISTS`):
+/// joined barriers and global barriers ([`Rec::global`]).
+struct Held(Vec<D3D12_RESOURCE_BARRIER>, Vec<Barriers>);
 
 // SAFETY: borrowed interface pointers of free-threaded objects.
 unsafe impl Send for Held {}
+
+/// Barriers of a list held in order: a call of joined ones, or one global
+/// barrier (enhanced barriers, `ID3D12GraphicsCommandList7`).
+pub(crate) enum Barriers {
+    Legacy(Vec<D3D12_RESOURCE_BARRIER>),
+    Global(D3D12_GLOBAL_BARRIER),
+}
+
+/// Records `steps` on `list` in order; a global barrier through `list7`
+/// (cast from `list` if not given).
+///
+/// # Safety
+/// An open list; the barriers' resources alive until it has run.
+pub(crate) unsafe fn record_barriers(
+    list: &ID3D12GraphicsCommandList,
+    list7: Option<&ID3D12GraphicsCommandList7>,
+    steps: &[Barriers],
+) {
+    let mut cast: Option<ID3D12GraphicsCommandList7> = None;
+    for step in steps {
+        match step {
+            Barriers::Legacy(barriers) if !barriers.is_empty() => {
+                // SAFETY: the caller's.
+                unsafe { list.ResourceBarrier(barriers) };
+            }
+            Barriers::Legacy(_) => {}
+            Barriers::Global(barrier) => {
+                if list7.is_none() && cast.is_none() {
+                    cast = windows::core::Interface::cast(list).ok();
+                }
+                let group = D3D12_BARRIER_GROUP {
+                    Type: D3D12_BARRIER_TYPE_GLOBAL,
+                    NumBarriers: 1,
+                    Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: barrier },
+                };
+                match list7.or(cast.as_ref()) {
+                    // SAFETY: the caller's; the barrier outlives the call.
+                    Some(list7) => unsafe { list7.Barrier(&[group]) },
+                    // (Not met: a global barrier is held only of a list that
+                    // takes enhanced barriers, and every list of the device
+                    // does. A wait for all unordered writes, the nearest.)
+                    None => {
+                        let wait = D3D12_RESOURCE_BARRIER {
+                            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                                    pResource: std::mem::ManuallyDrop::new(None),
+                                }),
+                            },
+                        };
+                        // SAFETY: the caller's; names no resource.
+                        unsafe { list.ResourceBarrier(&[wait]) };
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// Since the last frame-rate line: barrier calls asked for while held, calls
 /// made of them, and state changes folded into a held one ([`more`]).
@@ -96,6 +157,10 @@ pub(crate) struct Rec {
     /// Closed with nothing but state recorded, and allowed to be left out
     /// of its submission ([`Rec::close_list`]).
     left: AtomicBool,
+    /// Closed with nothing recorded but the barriers it held, which it keeps
+    /// here for its submission to record elsewhere at its place
+    /// (`MUD_FOLD_BARRIER_LISTS`, [`Rec::close_list_folding`]).
+    folded: Mutex<Held>,
 }
 
 impl Rec {
@@ -109,9 +174,10 @@ impl Rec {
             list6,
             list7,
             any: AtomicBool::new(false),
-            held: Mutex::new(Held(Vec::new())),
+            held: Mutex::new(Held(Vec::new(), Vec::new())),
             work: AtomicBool::new(false),
             left: AtomicBool::new(false),
+            folded: Mutex::new(Held(Vec::new(), Vec::new())),
         }
     }
 
@@ -131,13 +197,50 @@ impl Rec {
     /// Closes the list, what is held recorded first; `may_leave`: it may be
     /// left out of its submission if nothing but state was recorded
     /// ([`Rec::left`]).
+    #[cfg(test)]
     pub(crate) fn close_list(&self, may_leave: bool) -> windows::core::Result<()> {
+        self.close_list_folding(may_leave, false)
+    }
+
+    /// [`Rec::close_list`]; with `fold`, a list in which nothing was recorded
+    /// but the barriers it holds (the title's own, and the state changes the
+    /// host asked for) is closed without them, and keeps them for its
+    /// submission to record where the list would have run them
+    /// ([`Rec::take_folded`], `super::lean`): the list itself then holds
+    /// nothing and is not sent.
+    pub(crate) fn close_list_folding(&self, may_leave: bool, fold: bool) -> windows::core::Result<()> {
         if self.any.load(Relaxed) {
-            self.flush();
+            if fold && !self.work.load(Relaxed) {
+                let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+                let mut folded = self.folded.lock().unwrap_or_else(|e| e.into_inner());
+                // (In order: what was held ahead, global barriers among it,
+                // then the barriers held last.)
+                folded.1 = std::mem::take(&mut held.1);
+                let last = std::mem::take(&mut held.0);
+                if !last.is_empty() {
+                    folded.1.push(Barriers::Legacy(last));
+                }
+                self.any.store(false, Relaxed);
+            } else {
+                self.flush();
+            }
         }
         self.left.store(may_leave && !self.work.load(Relaxed), Relaxed);
         // SAFETY: our list.
         unsafe { self.list.Close() }
+    }
+
+    /// Whether nothing was recorded but barriers still held: such a list may
+    /// be folded at its close ([`Rec::close_list_folding`]).
+    pub(crate) fn barriers_alone(&self) -> bool {
+        self.any.load(Relaxed) && !self.work.load(Relaxed)
+    }
+
+    /// The barriers [`Rec::close_list_folding`] kept, in order, taken (empty
+    /// if none): they name resources the list's states and the title keep
+    /// alive until its submission has run, as held ones do.
+    pub(crate) fn take_folded(&self) -> Vec<Barriers> {
+        std::mem::take(&mut self.folded.lock().unwrap_or_else(|e| e.into_inner()).1)
     }
 
     /// Opens the closed list again on `allocator`: nothing recorded in it.
@@ -149,6 +252,8 @@ impl Rec {
         let reset = unsafe { self.list.Reset(allocator, None) };
         self.work.store(false, Relaxed);
         self.left.store(false, Relaxed);
+        self.folded.lock().unwrap_or_else(|e| e.into_inner()).1.clear();
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).1.clear();
         reset
     }
 
@@ -197,11 +302,7 @@ impl Rec {
                             && named(b).is_some_and(|r| held.0.iter().filter_map(named).any(|h| h == r))
                     });
                 if conflict {
-                    self.work.store(true, Relaxed);
-                    // SAFETY: as in `flush`.
-                    unsafe { self.list.ResourceBarrier(&held.0) };
-                    STATS[1].fetch_add(1, Relaxed);
-                    held.0.clear();
+                    self.put_first(&mut held);
                 }
                 for (i, b) in barriers.iter().enumerate() {
                     if keep & (1u64 << i) != 0 {
@@ -222,20 +323,50 @@ impl Rec {
             // A resource whose state changes again: what is held goes first, so
             // that no call holds two changes of one resource.
             if rest.iter().filter_map(|b| named(b)).any(|r| held.0.iter().filter_map(named).any(|h| h == r)) {
-                if !held.0.is_empty() {
-                    self.work.store(true, Relaxed);
-                    // SAFETY: as in `flush`.
-                    unsafe { self.list.ResourceBarrier(&held.0) };
-                    STATS[1].fetch_add(1, Relaxed);
-                }
-                held.0.clear();
+                self.put_first(&mut held);
             }
             // SAFETY: a plain copy of the descriptions; nothing is released
             // through them (their pointers are borrowed, `ManuallyDrop`).
             held.0.extend(rest.iter().map(|b| unsafe { std::ptr::read(*b) }));
         }
         STATS[0].fetch_add(1, Relaxed);
-        self.any.store(!held.0.is_empty(), Relaxed);
+        self.any.store(!held.0.is_empty() || !held.1.is_empty(), Relaxed);
+    }
+
+    /// What is held goes ahead of barriers that change a resource it changes
+    /// again: recorded now, or, in a list of barriers alone so far with
+    /// `MUD_FOLD_BARRIER_LISTS`, kept in order ahead of what is held next
+    /// (the same order on the card, and the list may still be folded).
+    fn put_first(&self, held: &mut Held) {
+        if held.0.is_empty() {
+            return;
+        }
+        if !self.work.load(Relaxed) && super::lean::fold_barriers_on() {
+            held.1.push(Barriers::Legacy(std::mem::take(&mut held.0)));
+            return;
+        }
+        self.emit(held);
+    }
+
+    /// What is held goes to the list, in order: what was held ahead, then
+    /// the barriers held last.
+    fn emit(&self, held: &mut Held) {
+        if held.0.is_empty() && held.1.is_empty() {
+            return;
+        }
+        self.work.store(true, Relaxed);
+        if !held.1.is_empty() {
+            let ahead = std::mem::take(&mut held.1);
+            // SAFETY: the barriers were asked for on this open list, in
+            // order; their resources are alive (`Held`).
+            unsafe { record_barriers(&self.list, self.list7.as_ref(), &ahead) };
+        }
+        if !held.0.is_empty() {
+            // SAFETY: as above.
+            unsafe { self.list.ResourceBarrier(&held.0) };
+            held.0.clear();
+            STATS[1].fetch_add(1, Relaxed);
+        }
     }
 
     /// The list for state that no barrier has to go before: the root
@@ -277,6 +408,21 @@ impl Rec {
     /// # Safety
     /// An open list.
     pub(crate) unsafe fn global(&self, barrier: &D3D12_GLOBAL_BARRIER) -> bool {
+        // (`MUD_FOLD_BARRIER_LISTS`: in a list of barriers alone so far it is
+        // held too, in order after what is held, so that the list may be
+        // folded; recorded at the list's next use as before. The game's
+        // barriers are mostly these, with precise barriers: 84 of its 166
+        // lists a frame held nothing else, 2026-12-10.)
+        if self.list7.is_some() && on() && !self.work.load(Relaxed) && super::lean::fold_barriers_on() {
+            let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+            let last = std::mem::take(&mut held.0);
+            if !last.is_empty() {
+                held.1.push(Barriers::Legacy(last));
+            }
+            held.1.push(Barriers::Global(*barrier));
+            self.any.store(true, Relaxed);
+            return true;
+        }
         if self.any.load(Relaxed) {
             self.flush();
         }
@@ -294,19 +440,12 @@ impl Rec {
         true
     }
 
-    /// What is held goes to the list, in one call.
+    /// What is held goes to the list (what was held ahead first, in order;
+    /// the barriers held last in one call).
     fn flush(&self) {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         self.any.store(false, Relaxed);
-        if held.0.is_empty() {
-            return;
-        }
-        self.work.store(true, Relaxed);
-        // SAFETY: the barriers were asked for on this open list, in order;
-        // their resources are alive (`Held`).
-        unsafe { self.list.ResourceBarrier(&held.0) };
-        held.0.clear();
-        STATS[1].fetch_add(1, Relaxed);
+        self.emit(&mut held);
     }
 }
 
@@ -561,6 +700,56 @@ mod tests {
             list.list.barriers(&[change(&a, srv, common), change(&b, dest, common)]);
         }
         list.close();
+    }
+
+    /// Folded barriers recorded elsewhere, in order: joined ones and a global
+    /// barrier, on a list of the device (through its enhanced barriers, or
+    /// the nearest wait without them); the list closes.
+    #[test]
+    fn folded_steps_record_on_another_list() {
+        let Some(host) = crate::host::host() else { return };
+        let Some(a) = buffer() else { return };
+        let Ok(list) = host.new_list() else { return };
+        let global = D3D12_GLOBAL_BARRIER {
+            SyncBefore: D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+            SyncAfter: D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+            AccessBefore: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+            AccessAfter: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+        };
+        let (common, dest) = (D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        let steps = [
+            Barriers::Legacy(vec![change(&a, common, dest)]),
+            Barriers::Global(global),
+            Barriers::Legacy(vec![change(&a, dest, common)]),
+        ];
+        // SAFETY: an open list, a live buffer.
+        unsafe { record_barriers(&list.list.list, None, &steps) };
+        list.list.close_list(false).unwrap();
+    }
+
+    /// A list holding barriers alone, closed folding, keeps them for its
+    /// submission and records nothing; taken once. Closed without folding, it
+    /// records them as before.
+    #[test]
+    fn a_list_of_barriers_alone_keeps_them_for_its_submission() {
+        let Some(host) = crate::host::host() else { return };
+        let Some(a) = buffer() else { return };
+        let Ok(list) = host.new_list() else { return };
+        let hold = |list: &crate::host::HostList| {
+            // (Held as joining holds them, `on`.)
+            list.list.held.lock().unwrap().0.push(change(&a, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST));
+            list.list.any.store(true, Relaxed);
+        };
+        hold(&list);
+        list.list.close_list_folding(false, true).unwrap();
+        assert!(!list.list.recorded(), "nothing recorded in the list");
+        assert_eq!(list.list.take_folded().len(), 1);
+        assert!(list.list.take_folded().is_empty(), "taken once");
+        // SAFETY: the list never ran.
+        unsafe { list.list.reset(&list.allocator.now()) }.unwrap();
+        hold(&list);
+        list.list.close_list_folding(false, false).unwrap();
+        assert!(list.list.recorded() && list.list.take_folded().is_empty(), "recorded as before");
     }
 
     /// A list given state alone (through `quiet`) may be left out; one with

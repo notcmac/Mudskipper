@@ -206,11 +206,11 @@ apply would overwrite it.
   Display, Graphics, Inputs, UI, Gameplay) at +0xcc..+0xe8 of a UI object. Looks like settings
   telemetry/notification bookkeeping, not a menu definition.
 - **"Profile Settings"** (+0x28bbbb0) is the save-file display name fallback.
-- a package archive: the title's archive format (its four-byte magic); see section 5 for reading them.
+- a package archive: the title's archive format (its own four-byte magic); see section 5 for reading them.
 
 ## 5. The settings menu in the game data (second pass)
 
-**Reading the archives.** A package archive starts with its four-byte magic, then three u32 sizes (+4: the header
+**Reading the archives.** A package archive starts with its four-byte magic (`MAGIC` in `mudskipper-game`'s `package.rs`), then three u32 sizes (+4: the header
 region, +8: the table of contents part, +0xc), and a table of contents from +0x40 that is not
 plain (`+0x1fb2600` reads it, `+0xfc2540` opens the archive). The entries are plain: each is
 one or more zlib streams (header `78 xx`) at 16-byte aligned offsets, the same streams the title

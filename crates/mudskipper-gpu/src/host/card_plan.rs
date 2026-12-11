@@ -3,6 +3,68 @@
 //! ([`Host::card_before`]). Moved here from `host.rs` as it was.
 
 use super::*;
+use std::sync::atomic::AtomicU64;
+
+/// Since the start, the line's time in [`Host::card_before`] by part (all
+/// of it; taking what changed out of the CPU sides, `send::take`; recording
+/// the list that sends it up and hashes it; recording the compare) in
+/// nanoseconds, and its calls.
+static PLAN_NS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// Since the start: compares recorded in a drawing list, and in a compute
+/// list (behind a submission whose last list is one, `cq` stage 2: on the
+/// compute queue), and in a compute list for the compare's own queue
+/// (`MUD_COMPARE_QUEUE`, [`compare_queue`]).
+static COMPARES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Adds the time from its making to its drop to [`PLAN_NS`]`[.1]`.
+struct Timed(std::time::Instant, usize);
+
+impl Timed {
+    fn new(part: usize) -> Timed {
+        Timed(std::time::Instant::now(), part)
+    }
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        PLAN_NS[self.1].fetch_add(self.0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
+
+/// For the lists' steps line (every build): the line's copies in the card's
+/// memory per frame since the last call: the plan by part, and
+/// `crate::shadow::card_dirty`'s looks (`MUD_CARD_DIRTY_QUEUE`).
+pub(super) fn plan_line(frames: f64) {
+    static LAST: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+    let now: [u64; 12] = std::array::from_fn(|i| match i {
+        0..5 => PLAN_NS[i].load(Ordering::Relaxed),
+        5..9 => crate::shadow::CARD_DIRTY_STATS[i - 5].load(Ordering::Relaxed),
+        _ => COMPARES[i - 9].load(Ordering::Relaxed),
+    });
+    let d: [f64; 12] = std::array::from_fn(|i| now[i].saturating_sub(LAST[i].swap(now[i], Ordering::Relaxed)) as f64 / frames.max(1e-9));
+    if d[4] == 0.0 {
+        return;
+    }
+    tracing::info!(
+        "the line's copies in the card's memory per frame: {:.2} ms planning them in {:.1} plans; of it what changed {:.2} ms \
+         ({:.0} copies looked at, {:.0} with ranges taken; MUD_CARD_DIRTY_QUEUE), taken out of the CPU sides {:.2}, the list that \
+         sends and hashes them {:.2}, the compare {:.2}; the rest of the recording's part \"copies in the card's memory\" is the \
+         views picked, the declared writes, the placed copies and the read-backs; compares recorded {:.1} in drawing lists, {:.1} in \
+         compute lists (on the compute queue, cq stage 2), {:.1} on the compare's own queue (MUD_COMPARE_QUEUE)",
+        d[0] / 1e6,
+        d[4],
+        d[8] / 1e6,
+        d[6],
+        d[7],
+        d[1] / 1e6,
+        d[2] / 1e6,
+        d[3] / 1e6,
+        d[9],
+        d[10],
+        d[11],
+    );
+}
 
 impl Host {
     /// Before a submission's lists run, for copies in the card's memory
@@ -22,7 +84,11 @@ impl Host {
     /// behind it.
     pub(super) fn card_before(&self, declared: &[Declared], picked: &crate::picked::Ranges, flown: bool, compute: bool) -> Option<CardPlan> {
         use std::sync::Arc;
-        let kind = if compute && cq::stage() >= 2 { D3D12_COMMAND_LIST_TYPE_COMPUTE } else { cq::DRAWING };
+        let _whole = Timed::new(0);
+        PLAN_NS[4].fetch_add(1, Ordering::Relaxed);
+        // (With `MUD_COMPARE_QUEUE`: on the compare's own compute queue.)
+        let queued = compare_queue::on(&self.device);
+        let kind = if compute && cq::stage() >= 2 || queued { D3D12_COMMAND_LIST_TYPE_COMPUTE } else { cq::DRAWING };
         // A free list of the compare's of that type, or a new one.
         let check_list = |pool: &mut Vec<Prelude>| {
             // SAFETY: a plain query.
@@ -84,7 +150,9 @@ impl Host {
         let mut stamps: Vec<costs::RingStamp> = Vec::new();
         // The bytes as they are now, whatever later submissions put there.
         let taking = crate::timeline::span("copies in the card's memory: taken");
+        let taken = Timed::new(1);
         let own = if send::own() { send::take(self, &dirty) } else { None };
+        drop(taken);
         taking.end();
         if !dirty.is_empty() {
             // With `sync_in_job` the list goes in its submission's call,
@@ -103,6 +171,7 @@ impl Host {
                 fail(format_args!("no host list to bring host copies in the card's memory up to date"));
             };
             let _recording = crate::timeline::span("copies in the card's memory: the list");
+            let _listed = Timed::new(2);
             let (allocator, list) = &sync;
             // SAFETY: the list's last run finished (it ran ahead of a
             // submission that was waited for, and came back after that);
@@ -144,7 +213,8 @@ impl Host {
                         let sides: Vec<_> = dirty.iter().map(|(shadow, _)| shadow.card_sides()).collect();
                         let mut ranges: Vec<upq::Range<'_>> = Vec::new();
                         for ((shadow, rs), side) in dirty.iter().zip(&sides) {
-                            if let Some((staging, _, _)) = side {
+                            // (None with no CPU side: below.)
+                            if let Some((Some(staging), _, _)) = side {
                                 ranges.extend(rs.iter().map(|&(a, b)| (&shadow.buffer, a as u64, *staging, (b - a) as u64)));
                             }
                         }
@@ -157,7 +227,17 @@ impl Host {
                         let Some((staging, before, _)) = shadow.card_sides() else {
                             continue;
                         };
-                        if own.is_none() && up.is_none() {
+                        // No CPU side (`MUD_CARD_SIDES_BARE`), and no memory
+                        // of the submission's own that title memory was
+                        // read into: they go up with the next submission.
+                        if own.is_none() && staging.is_none() {
+                            shadow.unsent(ranges);
+                            continue;
+                        }
+                        if own.is_none()
+                            && up.is_none()
+                            && let Some(staging) = staging
+                        {
                             for &(a, b) in ranges {
                                 list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
                             }
@@ -243,6 +323,8 @@ impl Host {
                         }
                         CARD_PASSES[0].fetch_add(runs.len() as u64, Ordering::Relaxed);
                         CARD_PASSES[1].fetch_add(runs.iter().map(|r| u64::from(r.pieces)).sum::<u64>(), Ordering::Relaxed);
+                        // (`MUD_HOME_CENSUS`: by the copy's memory and buffer.)
+                        crate::home::hashed(shadow.census_name(), runs.iter().map(|r| u64::from(r.pieces)).sum());
                         for run in runs {
                             card_pass(list, &run, size as u32, 0, 0);
                         }
@@ -256,7 +338,13 @@ impl Host {
                     }
                     list.Close()?;
                     if in_job {
-                        in_job_list = Some(list.cast()?);
+                        let cast: ID3D12CommandList = list.cast()?;
+                        // (While the card's costs are measured: when the
+                        // call that takes it is made, `costs::called`.)
+                        if let Some(s) = uploading {
+                            costs::await_call(&cast, &s);
+                        }
+                        in_job_list = Some(cast);
                     } else {
                         // (With `cq` stage 2: behind the compute submissions
                         // on the card that use those copies.)
@@ -281,6 +369,7 @@ impl Host {
         let mut plan = CardPlan {
             ranges: Vec::new(),
             check: None,
+            queued: false,
             probe: None,
             _synced: dirty.into_iter().map(|(shadow, _)| shadow).collect(),
             _flight_guards: card_guards,
@@ -407,6 +496,7 @@ impl Host {
         // (Counted out from here: `Host::card_done` gives it back.)
         plan.results_half = work.area.took(at);
         if plan.ranges.iter().any(|r| r.compared) {
+            let _compared = Timed::new(3);
             if probes::empty_wanted()
                 && let Some(e) = check_list(&mut work.check)
             {
@@ -420,6 +510,8 @@ impl Host {
                 fail(format_args!("no host list for the compare of host copies in the card's memory"));
             };
             let (allocator, list) = &check;
+            COMPARES[if queued { 2 } else { usize::from(kind == D3D12_COMMAND_LIST_TYPE_COMPUTE) }].fetch_add(1, Ordering::Relaxed);
+            plan.queued = queued;
             // SAFETY: the list's last run finished (its submission was
             // waited for, and it came back after that); live buffers; the
             // compare's own root signature.
@@ -454,11 +546,26 @@ impl Host {
                 })()
             };
             match recorded {
-                Ok(list) => plan.check = Some(list),
+                Ok(list) => {
+                    // (While the card's costs are measured: when the call that
+                    // takes it is made, to tell a late call from the list's
+                    // own start, `costs::called`.)
+                    if let Some(s) = &comparing {
+                        costs::await_call(&list, s);
+                    }
+                    plan.check = Some(list);
+                }
                 Err(e) => fail(format_args!("the compare of host copies in the card's memory could not be recorded ({e})")),
             }
             plan.stamps.extend(comparing.into_iter().chain(barrier));
             plan.lists.push((true, check));
+            // The census (`MUD_HOME_CENSUS`): each range compared, by the
+            // memory and the title's buffer it lies in.
+            if crate::home::census_on() {
+                for r in plan.ranges.iter().filter(|r| r.compared) {
+                    crate::home::compared(r.declared.0, r.shadow.census_name(), r.span.pieces);
+                }
+            }
         }
         Some(plan)
     }

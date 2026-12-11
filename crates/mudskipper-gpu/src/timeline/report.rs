@@ -90,6 +90,19 @@ pub(super) struct Names {
     symbols: Option<Symbols>,
 }
 
+/// The name of the function `address` (a return address) lies in, from the
+/// system's symbol library loaded once (`crate::heapsites`' lines).
+pub(crate) fn symbol_name(address: usize) -> Option<String> {
+    struct Shared(Option<Symbols>);
+    // SAFETY: the library's functions and the process handle, used under
+    // the lock below only.
+    unsafe impl Send for Shared {}
+    static SHARED: std::sync::OnceLock<std::sync::Mutex<Shared>> = std::sync::OnceLock::new();
+    let shared = SHARED.get_or_init(|| std::sync::Mutex::new(Shared(Symbols::load())));
+    let s = shared.lock().unwrap_or_else(|e| e.into_inner());
+    s.0.as_ref()?.name(address)
+}
+
 /// The system's symbol library (asked for when a timeline is written, not
 /// at start).
 struct Symbols {

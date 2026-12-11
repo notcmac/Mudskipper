@@ -39,6 +39,9 @@ pub mod wcdemand;
 /// (`MUD_PAGER`, from larp).
 pub mod pager;
 mod soft;
+/// The title's GPU-reached memory committed at first touch
+/// (`MUD_TITLE_COMMIT_ON_TOUCH`).
+mod touch;
 
 const MIB: usize = 1 << 20;
 
@@ -83,6 +86,26 @@ const MEM_WRITE_WATCH: u32 = 0x20_0000;
 /// title memory there, and its ray-tracing structures must be (
 /// the title's BVH builder refuses one above; the title asks for its GPU heap
 /// with no field). Decision 0001.
+/// `MUD_TITLE_LAYOUT=low|high` (off unless set): where the title's 24 GiB
+/// reservation of 64 KiB pages (asked as protection 0x801 and flags 0x3, a
+/// placeholder: the page pool its GPU memory is mapped into; the line
+/// "title memory asked for" gives the host's kind, 0x42000, not the title's)
+/// is placed from:
+/// `low` 0x7_0000_0000, where the system put it in most launches; `high`
+/// 0x9_06d0_0000, where it was in the one launch of four whose shade was lit
+/// (2026-12-11 09:07, play-1796980031: everything the title reserved after
+/// it lay elsewhere too). The lowest free address from there; the system's
+/// choice otherwise. To tell whether the shade follows the layout.
+fn title_layout_start(asked: u32, placeholder: bool, flags: u64, size: usize) -> Option<usize> {
+    static START: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let start = (*START.get_or_init(|| match std::env::var("MUD_TITLE_LAYOUT").as_deref() {
+        Ok("low") => Some(0x7_0000_0000),
+        Ok("high") => Some(0x9_06d0_0000),
+        _ => None,
+    }))?;
+    (asked == 0x801 && placeholder && flags == 0x3 && size >= 1 << 30).then_some(start)
+}
+
 fn address_range(flags: u64) -> (usize, usize) {
     let bits = match (flags & ADDRESS_32BIT, flags >> 12 & 7) {
         (0, 0) => 40,
@@ -238,6 +261,8 @@ pub extern "system" fn XMemVirtualAlloc(
     flags: u64,
     protect: u32,
 ) -> *mut c_void {
+    // (For the recording: the title's time in our calls.)
+    let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::MemoryAlloc);
     // The title's graphics heap as private memory ([`private_heap`]; only
     // with an exact twin of it asked for).
     if base.is_null()
@@ -286,6 +311,12 @@ pub extern "system" fn XMemVirtualAlloc(
         }
         protect = PAGE_NOACCESS;
     }
+    // (`MUD_TITLE_LAYOUT`: the page pool's reservation, a placeholder of
+    // 64 KiB pages, from a fixed address.)
+    let fixed_start = if base.is_null() { title_layout_start(asked, placeholder, flags, size) } else { None };
+    if let Some(start) = fixed_start {
+        requirements.LowestStartingAddress = start as *mut c_void;
+    }
     let mut kind = kind & !(PAGES_2M | PAGES_64K_BIT);
     if placeholder {
         kind |= MEM_RESERVE | MEM_RESERVE_PLACEHOLDER;
@@ -315,6 +346,12 @@ pub extern "system" fn XMemVirtualAlloc(
     if on_demand {
         kind &= !MEM_COMMIT;
     }
+    // (`MUD_TITLE_COMMIT_ON_TOUCH`: memory the GPU reaches the title asks to
+    // have committed is reserved, its pages committed at first touch.)
+    let on_touch = constrained && !on_demand && !placeholder && kind & MEM_COMMIT != 0 && touch::wanted(asked, size);
+    if on_touch {
+        kind &= !MEM_COMMIT;
+    }
     // SAFETY: the title's own arguments, cleaned of console bits; the
     // parameter points at `requirements`, which outlives the call.
     let mut at = unsafe {
@@ -336,6 +373,14 @@ pub extern "system" fn XMemVirtualAlloc(
     if at.is_null() && constrained && flags & ADDRESS_32BIT != 0 && release_low4g_cushion() {
         // SAFETY: as above.
         at = unsafe { VirtualAlloc2(GetCurrentProcess(), base, size, kind, protect, &mut parameter, 1) };
+    }
+    if let Some(start) = fixed_start {
+        tracing::info!(
+            asked_from = format_args!("{start:#x}"),
+            at = format_args!("{at:p}"),
+            mb = size >> 20,
+            "the title's page pool reserved from a fixed address (MUD_TITLE_LAYOUT)"
+        );
     }
     if at.is_null() {
         let error = std::io::Error::last_os_error();
@@ -394,6 +439,17 @@ pub extern "system" fn XMemVirtualAlloc(
     // kind, flags and protection together are that heap's alone.
     if on_demand && !at.is_null() {
         wcdemand::reserved(at as usize, size, protect);
+        // (`MUD_TITLE_COMMIT_ON_TOUCH`: its allocations are committed at
+        // touch too, `wcdemand::allocated`.)
+        if touch::on() {
+            touch::reserved(at as usize, size, protect);
+        }
+    }
+    if on_touch && !at.is_null() {
+        touch::reserved(at as usize, size, protect);
+    } else if !at.is_null() && constrained && !on_demand {
+        // A new reservation where a range committed at touch was.
+        touch::gone(at as usize, size);
     }
     if !at.is_null() && asked == WC_HEAP_PROTECTION && asked_kind == WC_HEAP_KIND && flags == WC_HEAP_FLAGS {
         mudskipper_gpu::wcheap::title_memory_wc_heap(at as usize, size);
@@ -561,6 +617,8 @@ pub extern "system" fn XMemFree(address: *mut c_void, attributes: u64) {
 
 /// The system allocator behind [`XMemAlloc`].
 pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_void {
+    // (For the recording: ours, not the title's own hook's.)
+    let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::MemoryAlloc);
     if attributes & ALLOC_32BIT != 0 {
         return XMemVirtualAlloc(
             std::ptr::null_mut(),
@@ -596,6 +654,7 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
 
 /// Frees what [`XMemAllocDefault`] returned, given the same attributes.
 pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
+    let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::MemoryAlloc);
     if address.is_null() {
         return;
     }
@@ -780,6 +839,73 @@ impl Physical {
     fn shown_at(&self, at: usize) -> Option<Slice> {
         soft::slice_at(at).or_else(|| self.slice_at(at))
     }
+
+    /// What a change of `[base, base + len)` touches: that range and the
+    /// whole of every view that meets it ([`unmap`] takes such a view away
+    /// whole and maps again what stays of it), start and end.
+    fn extent(&self, base: usize, len: usize) -> (usize, usize) {
+        let end = base.saturating_add(len);
+        let (mut from, mut to) = (base, end);
+        if let Some((&at, &(size, _))) = self.views.range(..=base).next_back()
+            && at + size > base
+        {
+            (from, to) = (at, to.max(at + size));
+        }
+        for (&at, &(size, _)) in self.views.range(base..end) {
+            to = to.max(at + size);
+        }
+        (from, to)
+    }
+
+    /// Whether a view of ours touches `[base, base + len)` (views do not
+    /// overlap: the last one that starts before the end is the only one to
+    /// look at).
+    fn touches(&self, base: usize, len: usize) -> bool {
+        let end = base.saturating_add(len);
+        self.views.range(..end).next_back().is_some_and(|(at, (size, _))| at + size > base)
+    }
+
+    /// Whether a title map of `n` pages at `base` (`slices`: what each is to
+    /// show; `None`: unmapped) changes nothing: an unmap where no view of
+    /// ours is, or a map of the pages each place shows already, the table of
+    /// streamed pages having nothing there ([`map_quick`]).
+    fn changes_nothing(&self, base: usize, n: usize, slices: Option<&[Option<Slice>]>) -> bool {
+        n != 0 && soft::quiet_at(base, n * PAGE) && self.as_asked(base, n, slices)
+    }
+
+    /// [`Physical::changes_nothing`] of the views alone: no view where an
+    /// unmap is asked, or each page showing what a map asks.
+    fn as_asked(&self, base: usize, n: usize, slices: Option<&[Option<Slice>]>) -> bool {
+        match slices {
+            None => !self.touches(base, n * PAGE),
+            Some(slices) => slices.iter().enumerate().all(|(k, asked)| {
+                asked.as_ref().is_some_and(|asked| {
+                    self.slice_at(base + k * PAGE)
+                        .is_some_and(|now| Arc::ptr_eq(&now.section, &asked.section) && now.index == asked.index)
+                })
+            }),
+        }
+    }
+}
+
+/// Whether a title map that changes nothing ([`Physical::changes_nothing`]:
+/// an unmap where nothing of ours is mapped, or a map of what each page
+/// shows already however the views are cut) returns before the change's
+/// write lock (`MUD_MAP_QUICK=1`; off by default; with `MUD_AB` naming it,
+/// on and off phase by phase). That lock waits for every read of title
+/// memory in place of ours (texture refreshes, copies), and the unmaps and
+/// maps behind it tell the GPU side of a change. As it is, a map of the same
+/// pages is left only when one view shows exactly them (`MUD_MAP_SAME`), and
+/// an unmap of nothing takes the lock and tells nothing. In a walk of
+/// 2026-12-10 (release) a quarter second at the world's entry had 295 ms of
+/// the title's threads in 50,494 mapping calls.
+fn map_quick() -> bool {
+    #[cfg(windows)]
+    if let Some(on) = mudskipper_gpu::switched("MUD_MAP_QUICK") {
+        return on;
+    }
+    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("MUD_MAP_QUICK").is_some_and(|v| v == "1"));
+    *ON
 }
 
 /// The title's pages by number.
@@ -864,6 +990,9 @@ pub(crate) fn streaming_1155() -> bool {
 /// shows there are mapped first, since the kernel's write does not fault
 /// (`soft`). Nothing with the table off (11:55 had no such step).
 pub(crate) fn before_kernel_write(at: usize, len: usize) {
+    // (`MUD_TITLE_COMMIT_ON_TOUCH`: the kernel fails a call on a page not
+    // committed; it faults into no handler.)
+    touch::precommit(at, len);
     if legacy::on() {
         return;
     }
@@ -924,6 +1053,8 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     count: *mut usize,
     pages: *mut usize,
 ) -> BOOL {
+    let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::MemoryMap);
+    let _whole = mudskipper_gpu::titlecalls::map_span(mudskipper_gpu::titlecalls::MapPart::PagesAndFrees);
     if count.is_null() || pages.is_null() {
         return 0;
     }
@@ -998,6 +1129,8 @@ const FRAMES: usize = PAGE >> 12;
 
 /// Pages still mapped stay readable through their views until unmapped.
 pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> BOOL {
+    let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::MemoryMap);
+    let _whole = mudskipper_gpu::titlecalls::map_span(mudskipper_gpu::titlecalls::MapPart::PagesAndFrees);
     if pages.is_null() {
         return 0;
     }
@@ -1283,17 +1416,19 @@ fn tell_written(shown: Vec<(usize, usize)>) {
     TOLD.with_borrow_mut(|told| told.extend(&shown));
     for (at, bytes) in shown {
         #[cfg(all(windows, feature = "diagnostics"))]
-        crate::engine_memory::landed(at, bytes);
+        mudskipper_gpu::title_memory_landed(at, bytes);
         if stream_notice() {
-            crate::engine_memory::kernel_will_write(at, bytes);
+            mudskipper_gpu::kernel_will_write(at, bytes);
         } else {
-            crate::engine_memory::written(at, bytes, true);
+            mudskipper_gpu::title_memory_written(at, bytes, true);
         }
     }
 }
 
 /// [`before_kernel_write`], of memory the kernel is about to read.
 pub(crate) fn before_kernel_read(at: usize, len: usize) {
+    // (As [`before_kernel_write`].)
+    touch::precommit(at, len);
     if legacy::on() {
         return;
     }
@@ -1352,16 +1487,33 @@ enum Call {
 /// counted: the copier's line says them per page.
 static CALLS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
-/// Runs `f`, a system call, and counts it while the streaming log is on.
+/// Runs `f`, a system call, and counts it while the streaming log is on;
+/// timed always inside a call of the title's, for the recording's parts of
+/// its mapping calls (`mudskipper_gpu::titlecalls::MapPart`).
 fn counted<T>(call: Call, f: impl FnOnce() -> T) -> T {
     CALLS[call as usize - Call::Unmap as usize].fetch_add(1, Ordering::Relaxed);
-    if !super::dstorage::stream_log::on() {
+    let log = super::dstorage::stream_log::on();
+    let title = mudskipper_gpu::titlecalls::inside();
+    if !log && !title {
         return f();
     }
     let started = std::time::Instant::now();
     let done = f();
-    MAPPING[call as usize].fetch_add(1, Ordering::Relaxed);
-    MAPPING[call as usize + 1].fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    let took = started.elapsed();
+    if title {
+        use mudskipper_gpu::titlecalls::MapPart;
+        let part = match call {
+            Call::Unmap => MapPart::HostUnmap,
+            Call::Split => MapPart::HostSplit,
+            Call::Map => MapPart::HostMap,
+            Call::Commit => MapPart::HostCommit,
+        };
+        mudskipper_gpu::titlecalls::map_part(part, took);
+    }
+    if log {
+        MAPPING[call as usize].fetch_add(1, Ordering::Relaxed);
+        MAPPING[call as usize + 1].fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
+    }
     done
 }
 
@@ -1546,9 +1698,14 @@ pub extern "system" fn XMemMapPhysicalPages(
     n: usize,
     pages: *const usize,
 ) -> *mut c_void {
+    let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::MemoryMap);
+    // (For the recording: what in the call took the time, counted only.)
+    use mudskipper_gpu::titlecalls::{MapPart, map_part, map_span};
+    let _whole = map_span(MapPart::Map);
     // In the private graphics heap ([`private_heap`]): its memory stays, the
     // physical pages the title gives for it stay unused.
     if in_private_heap(address as usize, n * PAGE) {
+        map_part(MapPart::Private, std::time::Duration::ZERO);
         return address;
     }
     // The table of streamed pages off: the maps of 11:55 (docs/streaming-paths.md).
@@ -1558,7 +1715,10 @@ pub extern "system" fn XMemMapPhysicalPages(
     let base = address as usize;
     // After the page-mapping copies asked before that change these pages
     // ([`map_aliases_later`], [`wait_aliases_over`]).
-    wait_aliases_over(base, n * PAGE);
+    {
+        let _waiting = map_span(MapPart::Aliases);
+        wait_aliases_over(base, n * PAGE);
+    }
     // Read before any lock is taken: a fault in title memory may wait for
     // the mapping call that holds them.
     // SAFETY: the title passes `n` page numbers, or null.
@@ -1566,6 +1726,7 @@ pub extern "system" fn XMemMapPhysicalPages(
     // Into the title's page pool, with `MUD_SOFT_PAGES=2`: in the table
     // of streamed pages, mapped when touched (`soft`).
     if n > 0 && soft::takes_title_maps((0..n).map(|k| base + k * PAGE)) {
+        let _soft = map_span(MapPart::Soft);
         let wanted: Vec<(usize, usize)> =
             (0..n).map(|k| (base + k * PAGE, pages.as_ref().map_or(0, |pages| pages[k]))).collect();
         return if soft::title_maps(&wanted) { address } else { std::ptr::null_mut() };
@@ -1578,7 +1739,9 @@ pub extern "system" fn XMemMapPhysicalPages(
     let mut costed = Costed::begin(Some(n));
     let _called = mudskipper_gpu::timeline::span("the title's XMemMapPhysicalPages");
     let _busy = Busy::begin();
+    let locking = std::time::Instant::now();
     let mut physical = physical();
+    map_part(MapPart::Lock, locking.elapsed());
     if let Some(costed) = &mut costed {
         costed.waited = costed.started.elapsed().as_nanos() as u64;
     }
@@ -1604,11 +1767,32 @@ pub extern "system" fn XMemMapPhysicalPages(
         })
     {
         SAME_MAPS.fetch_add(1, Ordering::Relaxed);
+        map_part(MapPart::Same, std::time::Duration::ZERO);
         return address;
     }
-    let _changing = crate::engine_memory::remapping();
+    // (`MUD_MAP_QUICK`: a call that changes nothing goes before the change's
+    // write lock, which waits for our reads in place.)
+    if map_quick() && physical.changes_nothing(base, n, slices.as_deref()) {
+        map_part(if slices.is_some() { MapPart::Same } else { MapPart::NothingToUnmap }, std::time::Duration::ZERO);
+        return address;
+    }
+    let readers = std::time::Instant::now();
+    // (With `MUD_REMAP_RANGE_LOCK` the change waits only for the reads in
+    // place that meet what it touches, the views' extent; where the table of
+    // streamed pages has pages or views on their way out, for all, as
+    // without it.)
+    let _changing = if soft::quiet_at(base, n * PAGE) {
+        let (from, to) = physical.extent(base, n * PAGE);
+        mudskipper_gpu::title_memory_remapping_at(from, to - from)
+    } else {
+        mudskipper_gpu::title_memory_remapping()
+    };
+    map_part(MapPart::Readers, readers.elapsed());
     // (Pages the table of streamed pages shows there: shown by it no longer.)
-    soft::take(&mut physical, base, n * PAGE);
+    {
+        let _told = map_span(MapPart::SoftTake);
+        soft::take(&mut physical, base, n * PAGE);
+    }
     unmap(&mut physical, base, n * PAGE);
     let Some(slices) = slices else {
         return address;
@@ -1655,6 +1839,8 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
     n: usize,
     pages: *const usize,
 ) -> BOOL {
+    let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::MemoryMap);
+    let _whole = mudskipper_gpu::titlecalls::map_span(mudskipper_gpu::titlecalls::MapPart::Scatter);
     if addresses.is_null() {
         return 0;
     }
@@ -1742,7 +1928,7 @@ pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
     let _busy = Busy::begin();
     let mut physical = physical();
     // As in `XMemMapPhysicalPages`: no read in place meets the gap.
-    let _changing = crate::engine_memory::remapping();
+    let _changing = mudskipper_gpu::title_memory_remapping();
     // The sources first: the table may show them, and stops showing `to`.
     let sources: Vec<Option<Slice>> =
         (0..len).step_by(PAGE).map(|k| (from != 0).then(|| physical.shown_at(from + k)).flatten()).collect();
@@ -1805,7 +1991,7 @@ pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
             ops.push(Op::new(to, slice.flatten()));
             at += 1;
         }
-        let _changing = crate::engine_memory::remapping();
+        let _changing = mudskipper_gpu::title_memory_remapping();
         ok &= change(&mut physical, ops);
     }
     ok
@@ -2535,7 +2721,7 @@ fn alias_mapper() {
             let mut physical = physical();
             COPIER[9].fetch_add(timed_us(asked), Ordering::Relaxed);
             let asked = std::time::Instant::now();
-            let _changing = crate::engine_memory::remapping();
+            let _changing = mudskipper_gpu::title_memory_remapping();
             COPIER[10].fetch_add(timed_us(asked), Ordering::Relaxed);
             let calls = std::time::Instant::now();
             ok &= if copy_outside_on() {
@@ -2605,7 +2791,7 @@ fn scatter(wanted: &[(usize, usize)]) -> bool {
         if let Some(costed) = &mut costed {
             costed.pages = Some(ops.len());
         }
-        let _changing = crate::engine_memory::remapping();
+        let _changing = mudskipper_gpu::title_memory_remapping();
         ok &= change(&mut physical, ops);
     }
     ok
@@ -2876,7 +3062,7 @@ fn map_run(physical: &mut Physical, run: Vec<Op>) -> Result<(), Vec<Op>> {
         if let Some((size, shown)) = physical.views.remove(&at) {
             shown_mut().forget(at, size, &shown);
         }
-        crate::engine_memory::unmapping(at, size);
+        mudskipper_gpu::title_memory_unmapping(at, size);
         // SAFETY: a view we mapped; it becomes a placeholder again.
         let gone = counted(Call::Unmap, || unsafe {
             UnmapViewOfFile2(GetCurrentProcess(), MEMORY_MAPPED_VIEW_ADDRESS { Value: at as *mut c_void }, MEM_PRESERVE_PLACEHOLDER)
@@ -2916,7 +3102,7 @@ fn map_run(physical: &mut Physical, run: Vec<Op>) -> Result<(), Vec<Op>> {
     }
     // As in `map`.
     shown_mut().note(base, len, &slice);
-    crate::engine_memory::remapped(base, len);
+    mudskipper_gpu::title_memory_remapped(base, len);
     mudskipper_gpu::title_memory_view(base, len, slice.section.handle as usize, (slice.index * PAGE) as u64);
     physical.views.insert(base, (len, slice));
     Ok(())
@@ -3020,7 +3206,7 @@ fn prepare(physical: &mut Physical, ops: Vec<Op>) -> Vec<Op> {
                 if let Some((size, slice)) = physical.views.remove(&op.at) {
                     shown_mut().forget(op.at, size, &slice);
                 }
-                crate::engine_memory::unmapping(op.at, PAGE);
+                mudskipper_gpu::title_memory_unmapping(op.at, PAGE);
                 physical.holes.remove(&op.at);
                 (op.had, op.own) = (true, lean());
             }
@@ -3051,7 +3237,7 @@ fn tell(done: &[(Op, bool)]) {
     for (op, done) in done {
         if let (Some(slice), true) = (&op.slice, *done) {
             shown_mut().note(op.at, PAGE, slice);
-            crate::engine_memory::remapped(op.at, PAGE);
+            mudskipper_gpu::title_memory_remapped(op.at, PAGE);
             mudskipper_gpu::title_memory_view(op.at, PAGE, slice.section.handle as usize, (slice.index * PAGE) as u64);
         }
     }
@@ -3202,12 +3388,15 @@ fn map(physical: &mut Physical, base: usize, len: usize, slice: Slice) -> bool {
     if !show(base, len, &slice, own) {
         return false;
     }
+    // (For the recording, inside a call of the title's: our notices' time.)
+    let _told = mudskipper_gpu::titlecalls::inside()
+        .then(|| mudskipper_gpu::titlecalls::map_span(mudskipper_gpu::titlecalls::MapPart::Notices));
     // Noted before the GPU side is told: bytes DirectStorage put in earlier,
     // without notice at these addresses ([`pages_written`]), are there by
     // the time the copies of them go.
     shown_mut().note(base, len, &slice);
     // New contents, read-write: the GPU side's copies no longer guard it.
-    crate::engine_memory::remapped(base, len);
+    mudskipper_gpu::title_memory_remapped(base, len);
     // What the range shows now, for the GPU side's in-place census.
     mudskipper_gpu::title_memory_view(base, len, slice.section.handle as usize, (slice.index * PAGE) as u64);
     physical.views.insert(base, (len, slice));
@@ -3365,12 +3554,18 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
         let Some((size, slice)) = physical.views.remove(&at) else {
             continue;
         };
-        shown_mut().forget(at, size, &slice);
-        if at < base || at + size > end {
-            // Parts of it stay, and are mapped again below.
-            mudskipper_gpu::title_memory_splitting(at, size);
+        {
+            // (For the recording, inside a call of the title's: our notices'
+            // time.)
+            let _told = mudskipper_gpu::titlecalls::inside()
+                .then(|| mudskipper_gpu::titlecalls::map_span(mudskipper_gpu::titlecalls::MapPart::Notices));
+            shown_mut().forget(at, size, &slice);
+            if at < base || at + size > end {
+                // Parts of it stay, and are mapped again below.
+                mudskipper_gpu::title_memory_splitting(at, size);
+            }
+            mudskipper_gpu::title_memory_unmapping(at, size);
         }
-        crate::engine_memory::unmapping(at, size);
         // SAFETY: a view we mapped; it becomes a placeholder again.
         let gone = counted(Call::Unmap, || unsafe {
             UnmapViewOfFile2(
@@ -3483,6 +3678,8 @@ pub extern "system" fn XMemTransferMemory(kind: u32, size: usize) -> BOOL {
 /// The title's own `VirtualFree`. What the GPU side noted of the memory goes
 /// first: the address may be other memory's the moment it is free.
 extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u32) -> BOOL {
+    let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::MemoryMap);
+    let _whole = mudskipper_gpu::titlecalls::map_span(mudskipper_gpu::titlecalls::MapPart::PagesAndFrees);
     const MEM_COALESCE_PLACEHOLDERS: u32 = 1;
     // The title splitting or joining its graphics heap where it is private
     // memory ([`private_heap`]): nothing to split.
@@ -3509,8 +3706,12 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
         if !legacy::on() {
             soft::freed(address as usize, size);
         }
-        crate::engine_memory::freed(address as usize, size);
+        mudskipper_gpu::title_memory_freed(address as usize, size);
         aliasreserve::gone(address as usize, size);
+        // (A release: no range of it is committed at touch any more.)
+        if kind & windows_sys::Win32::System::Memory::MEM_RELEASE != 0 {
+            touch::gone(address as usize, size);
+        }
     }
     // SAFETY: the title's own arguments.
     unsafe { VirtualFree(address, size, kind) }
@@ -3550,6 +3751,36 @@ mod tests {
         assert!(low4g_cushion_wanted(Some(" 1 "), false));
         assert!(!low4g_cushion_wanted(Some("0"), true));
         assert!(low4g_cushion_wanted(Some("junk"), true));
+    }
+
+    /// A title map that changes nothing (`MUD_MAP_QUICK`): an unmap where no
+    /// view is, a map of the pages a view shows already (a part of it); not
+    /// an unmap that touches a view, other pages, another section, or pages
+    /// past the view.
+    #[test]
+    fn a_map_that_changes_nothing_is_told_apart() {
+        let section = |pages: usize| {
+            Arc::new(Section {
+                handle: std::ptr::null_mut(),
+                pages,
+                window: std::sync::OnceLock::new(),
+                committed: (0..1).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
+            })
+        };
+        let (one, other) = (section(8), section(8));
+        let slice = |s: &Arc<Section>, index: usize| Some(Slice { section: s.clone(), index });
+        let mut physical = Physical::default();
+        let base = 0x7000_0000_0000_usize;
+        physical.views.insert(base, (4 * PAGE, Slice { section: one.clone(), index: 2 }));
+        assert!(physical.as_asked(base + 8 * PAGE, 2, None), "an unmap where nothing is");
+        assert!(physical.as_asked(base - 2 * PAGE, 2, None), "an unmap that ends where the view starts");
+        assert!(!physical.as_asked(base + 3 * PAGE, 2, None), "an unmap that touches the view");
+        assert!(physical.as_asked(base + PAGE, 2, Some(&[slice(&one, 3), slice(&one, 4)])), "the same pages");
+        assert!(!physical.as_asked(base + PAGE, 2, Some(&[slice(&one, 4), slice(&one, 5)])), "other pages");
+        assert!(!physical.as_asked(base + PAGE, 2, Some(&[slice(&other, 3), slice(&other, 4)])), "another section");
+        assert!(!physical.as_asked(base + 3 * PAGE, 2, Some(&[slice(&one, 5), slice(&one, 6)])), "past the view");
+        assert!(!physical.as_asked(base, 1, Some(&[None])), "a page not known");
+        assert!(!physical.changes_nothing(base + 8 * PAGE, 0, None), "nothing asked");
     }
 
     /// Reserved below 4 GiB, given back once, and a second give-back finds none.
@@ -3626,6 +3857,11 @@ mod tests {
         assert!(!p.is_null());
         assert_eq!(p as usize % (2 * MIB), 0);
         assert!((p as usize) < 1 << 40);
+        // (`MUD_TITLE_COMMIT_ON_TOUCH`, on by default: memory the GPU reaches
+        // is committed at its first touch, and reads zeros; a read commits
+        // the first pages.)
+        // SAFETY: the title's memory just handed out, read-write.
+        assert_eq!(unsafe { p.cast::<u32>().read_volatile() }, 0);
         let info = query(p);
         assert_eq!(info.host.State, MEM_COMMIT);
         assert_eq!(info.host.Protect, PAGE_READWRITE);

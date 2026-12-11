@@ -715,9 +715,16 @@ fn translate_programs(container: &Container, programs: Vec<NativeProgram>, examp
                 if let (Some(r), Some(i), Some(s)) = (res, raised, structured) {
                     let label = || format!("{} {:?}", example(), p.stage);
                     *counter(t, p.stage, 0) += 1;
-                    match emit::emit_with_retries(container, &p, &program, &s, &i, &r) {
+                    // (`MUD_INDEX_PROBE`: every program probed here, to check the form.)
+                    let emitted = if emit::index_probe_slots().is_empty() {
+                        emit::emit_with_retries(container, &p, &program, &s, &i, &r)
+                    } else {
+                        emit::with_index_probe(&[], || emit::emit_with_retries(container, &p, &program, &s, &i, &r))
+                    };
+                    match emitted {
                         Ok(shader) => {
                             census_line(&label(), &p, &program, &shader);
+                            console_dump(t, &label(), &p, &program);
                             *counter(t, p.stage, 1) += 1;
                             check(shader, t, checks, label);
                         }
@@ -774,7 +781,7 @@ fn census_line(label: &str, native: &NativeProgram, p: &ir::Program, shader: &em
         };
         console[k] += 1;
     }
-    let mut line = format!("{label}\twave64={}", u8::from(native.wave64));
+    let mut line = format!("{label}\twave64={}\tvgprs={}", u8::from(native.wave64), native.vgprs);
     for (name, n) in ["c_total", "c_valu", "c_sop", "c_smem", "c_buffer", "c_image", "c_ds", "c_sopp", "c_other"].iter().zip(console) {
         line.push_str(&format!("\t{name}={n}"));
     }
@@ -783,6 +790,39 @@ fn census_line(label: &str, native: &NativeProgram, p: &ir::Program, shader: &em
     }
     line.push('\n');
     let _ = lock(out).write_all(line.as_bytes());
+}
+
+/// A dumped shader's path without its extension: `dir`, then the label's
+/// last 100 characters with all but letters and digits as `_`.
+fn dump_stem(dir: &str, label: &str) -> String {
+    let name: String = label.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    format!("{dir}/{}", &name[name.len().saturating_sub(100)..])
+}
+
+/// `MUD_EMIT_DUMP` with `--list`: the console program in SP3 text beside
+/// its translation (`<stem>.sp3`; each block headed by its byte offset), to
+/// read the two side by side and count what the translation adds. A block's
+/// copies (which share its offset) are written once.
+fn console_dump(t: &Tally, label: &str, native: &NativeProgram, p: &ir::Program) {
+    use std::fmt::Write as _;
+    if !t.list {
+        return;
+    }
+    let Ok(dir) = std::env::var("MUD_EMIT_DUMP") else {
+        return;
+    };
+    let mut text = String::new();
+    let mut seen = std::collections::HashSet::new();
+    for b in &p.blocks {
+        if !seen.insert(b.offset) {
+            continue;
+        }
+        let _ = writeln!(text, "label_{:x}:", b.offset);
+        for inst in &b.insts {
+            let _ = writeln!(text, "  {}", inst.machine.text(native.wave64));
+        }
+    }
+    let _ = std::fs::write(format!("{}.sp3", dump_stem(&dir, label)), text);
 }
 
 /// Validates an emitted shader if asked to.
@@ -805,14 +845,18 @@ fn check(
     if t.list
         && let Ok(dir) = std::env::var("MUD_EMIT_DUMP")
     {
-        let name: String = label()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        let _ = std::fs::write(
-            format!("{dir}/{}.dxil", &name[name.len().saturating_sub(100)..]),
-            &shader.dxil,
-        );
+        let stem = dump_stem(&dir, &label());
+        let _ = std::fs::write(format!("{stem}.dxil"), &shader.dxil);
+        // With `--pipelines`: the pipeline's root signature, serialized, and
+        // the stub program beside it, for offline tools (Radeon GPU Analyzer).
+        if let Some((h, stub_ps)) = &checks.host
+            && let Ok((root, partner)) = h.pipeline_root_signature_bytes(&shader, stub_ps)
+        {
+            let _ = std::fs::write(format!("{stem}.rs.bin"), root);
+            if let Some(partner) = partner {
+                let _ = std::fs::write(format!("{stem}.partner.dxil"), &partner.dxil);
+            }
+        }
     }
     if let Some((h, stub_ps)) = &checks.host {
         let made = match shader.stage {
