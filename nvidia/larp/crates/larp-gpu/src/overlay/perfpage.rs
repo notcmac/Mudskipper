@@ -129,7 +129,9 @@ fn steps(f: Option<&super::perf::Figures>, card: Option<(f32, f32)>) -> Vec<Stat
         _ => text("perfpage.upscaler_own"),
     };
     stats.push(stat(text("perfpage.output"), format!("{size} · {upscaler}"), false));
-    let generation = if crate::dlssfg::generated_each() > 0 {
+    // (Any frame generation that makes frames, Streamline's DLSS-G and XeSS's among it: MiniXS
+    // c057e8c, 2026-12-11; ours only before.)
+    let generation = if super::perf::generation().0 > 1 {
         super::specs::generation_text()
     } else {
         text("menu.choice.off").to_owned()

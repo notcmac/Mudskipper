@@ -232,6 +232,67 @@ pub fn detect() -> Hardware {
     }
 }
 
+/// Whether this run's card is AMD's: the host device's adapter once it is made, else the card [`detect`] finds
+/// first (the order the host device takes them in), read once. As the host's own check, an adapter that calls
+/// itself NVIDIA is not AMD's whatever its vendor number.
+///
+/// Added 2026-12-11 for the vodka v0.5.3 to v0.5.5 ports (round 3): the speed and behaviour changes taken from
+/// vodka start on for an NVIDIA card and off for an AMD one ([`on_unless_amd`]), as upstream's AMD release does
+/// not have them.
+pub fn amd_card() -> bool {
+    // (Only a host already made: asking would make the device, too early for what is read before it.)
+    if let Some(host) = crate::host::host_if_initialized() {
+        return host.is_amd();
+    }
+    first_card_amd()
+}
+
+/// [`amd_card`] before the host device is made: the first card [`card`] finds, read once (2026-12-11).
+#[cfg(windows)]
+fn first_card_amd() -> bool {
+    static AMD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AMD.get_or_init(|| card().is_some_and(|(name, vendor, ..)| vendor == Vendor::Amd && !name.to_ascii_uppercase().contains("NVIDIA")))
+}
+
+#[cfg(not(windows))]
+fn first_card_amd() -> bool {
+    false
+}
+
+/// A switch that is on by default except on an AMD card ([`amd_card`]): `0`, `off`, `false` or `no` turn it
+/// off, any other value turns it on, unset (or blank) leaves the card's default. Added 2026-12-11 for the
+/// vodka round-3 ports (`LARP_MOUSE_RAW_THREAD`, `LARP_TURN_LIMIT`'s patch, `LARP_ALIAS_OVERLAP_LIMIT`,
+/// `LARP_COMPILE_RAM_GUARD`); each says so once in the log.
+pub fn on_unless_amd(var: &str) -> bool {
+    let value = std::env::var(var).ok();
+    let on = switch_on_unless_amd(value.as_deref(), amd_card);
+    tracing::info!(on, set = value.is_some(), "{var}: on by default except on an AMD card");
+    on
+}
+
+/// [`on_unless_amd`]'s reading of a value, with `amd` asked only when the value leaves the default.
+fn switch_on_unless_amd(value: Option<&str>, amd: impl FnOnce() -> bool) -> bool {
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => !(v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no")),
+        None => !amd(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_switch_on_unless_amd_follows_its_value_then_the_card() {
+    // 2026-12-11, vodka round 3: unset is on for NVIDIA, off for AMD; a value wins on either.
+    assert!(switch_on_unless_amd(None, || false));
+    assert!(!switch_on_unless_amd(None, || true));
+    assert!(!switch_on_unless_amd(Some("  "), || true));
+    assert!(switch_on_unless_amd(Some("1"), || true));
+    assert!(switch_on_unless_amd(Some("on"), || true));
+    assert!(!switch_on_unless_amd(Some("0"), || panic!("not asked")));
+    assert!(!switch_on_unless_amd(Some(" OFF "), || false));
+    assert!(!switch_on_unless_amd(Some("false"), || false));
+    assert!(!switch_on_unless_amd(Some("no"), || false));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

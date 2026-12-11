@@ -22,11 +22,11 @@ It brings together the best of the open-source work on this title: the larp engi
 |---|---|---|
 | **NVIDIA RTX** (and any card that is not AMD) | **Larp+**, packed inside `mudskipper.exe` | DLSS, DLSS frame generation, Reflex |
 | **AMD Radeon** | **Mudskipper**'s own engine (the default) | FSR 4 (RX 9000 cards) or FSR 3.1, FSR frame generation |
-| **AMD Radeon**, Engine: **Larp+** (new, still being tested on AMD) | **Larp+**, as on NVIDIA | FSR 4 or FSR 3.1, FSR frame generation, AMD Anti-Lag 2 |
+| **AMD Radeon**, Engine: **Larp+** (new, still being tested on AMD) | **Larp+ for AMD**: larp's own AMD release, engine unchanged, with our F1, F3 and F11 menus and keys, packed inside `mudskipper.exe` | FSR 4 or FSR 3.1, FSR frame generation (3.1 on RX 9000 cards) |
 
 The launcher picks the engine for your card by itself. On an AMD card you can switch between the two on its Home page.
 
-**Larp+** is our build of [larp](https://git.larpcity.xyz/larpcity/larp): upstream's newest fixes, plus speed and memory work from the vodka, MiniXS and larp-amd forks, plus our own F1 settings menu and F11 mod menu. **Mudskipper's own engine** grew from [VIctory](https://github.com/Marvisak/VIctory) and is tuned for Radeon cards.
+**Larp+** is our build of [larp](https://git.larpcity.xyz/larpcity/larp): upstream's newest fixes, plus speed and memory work from the vodka, MiniXS and larp-amd forks, plus our own F1 settings menu and F11 mod menu. On an AMD card it is larp's own AMD release, engine unchanged, with the same F1, F3 and F11 menus and keys added. **Mudskipper's own engine** grew from [VIctory](https://github.com/Marvisak/VIctory) and is tuned for Radeon cards.
 
 ## What makes it easy
 
@@ -98,8 +98,10 @@ You need [Rust](https://rustup.rs/) (the version is pinned in `rust-toolchain.to
 git clone <this repository's URL> mudskipper
 cd mudskipper
 
-# 1. Larp+. Build it first: mudskipper.exe packs it inside.
+# 1. Larp+ for NVIDIA, and for AMD. Build them first: mudskipper.exe packs them inside.
 cd nvidia\larp
+cargo build --locked --release -p larp
+cd ..\..\amd\larp
 cargo build --locked --release -p larp
 cd ..\..
 
@@ -107,7 +109,7 @@ cd ..\..
 cargo build --locked --release -p mudskipper
 ```
 
-The program is `target\release\mudskipper.exe`. To pack NVIDIA's DLSS files into it, put them in a `dlss` folder at the top of the repository before step 2 (they are not in the repository). Without them, NVIDIA cards use FSR instead.
+The program is `target\release\mudskipper.exe`. To pack NVIDIA's DLSS files into it, put them in a `dlss` folder at the top of the repository before step 2 (they are not in the repository). Without them, NVIDIA cards use FSR instead. For Larp+ on AMD cards, unpack larp's official Windows AMD package (`larp-v1.3.1-amd-rc.4-windows-amd-FULL.zip` from its releases) into `amd\larp-amd` before step 2: its runtime files and replacement shaders are packed beside the `larp.exe` built in `amd\larp`. Without it, AMD cards play Mudskipper's engine.
 
 Before sending changes, run the checks in [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -118,6 +120,7 @@ Before sending changes, run the checks in [CONTRIBUTING.md](CONTRIBUTING.md).
 | `apps/mudskipper` | The launcher and the program that runs the game |
 | `crates/` | Mudskipper's own engine: graphics, shader translation, loader, runtime services, the shared menu |
 | `nvidia/larp` | Larp+, built from larp's GPL source ([what we brought in, change by change](nvidia/larp-port-notes.md)) |
+| `amd/larp` | Larp+ for AMD cards: larp's AMD release source with our menus added ([what we added](amd/larp-port-notes.md)) |
 | `docs/` | The documentation. Start at [docs/README.md](docs/README.md) |
 | `locales/` | The launcher's and menus' text in nine languages |
 | `xtask/` | The repository's own checks |

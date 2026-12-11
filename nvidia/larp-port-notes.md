@@ -3074,3 +3074,720 @@ settings-by-spec reports and larp's own findings.
 - No new `MUD_*`/`LARP_*` switch.
 - Checks (MSVC, offline, locked): `cargo clippy -p larp-hle -p larp --all-targets -D warnings` clean;
   `cargo test -p larp-hle -p larp` passed (larp 137, larp-hle 518).
+
+## 2026-12-11: round 3, MiniXS rc.8 and its AMD hang fixes
+
+Branch `sync3/minixs` (from `main` 559e32d). Source: MiniXS (Androtim/MiniXS, GPL-3.0-or-later, by Androtim and
+its contributors), branch `v2.1` at bd01c3c (tag `v2.1.2-rc.8`, #601). Round 2 above took MiniXS to rc.7 (c3edca5) and
+left its AMD fixes to the larp-amd pass; this round takes them, after a tester's AMD run that hung the card.
+
+The run: an RX 9070 XT (RDNA 4, PCI 1002:7550, 16 GB, driver 32.0.32029.2010), a Ryzen 9800X3D, 31 GB of RAM; ray
+tracing off (`LARP_RT=off`), FSR 4 upscaling with FSR frame generation 2x, Anti-Lag 2 on, 1080p windowed. About
+20,500 pipelines were made from their blobs while the title was held (about 4 minutes, 12 workers); 8 s into the
+world the device was removed, `DXGI_ERROR_DEVICE_HUNG` (0x887A0006), DRED off, 1.2 s after frame generation found
+the pipeline that draws into the presented picture (its HUD-less colour), with 33 lists of one graphics submission
+on the card.
+
+Every port has its own switch and MiniXS's default for AMD cards. NVIDIA keeps what it had, except where MiniXS
+has a fix on for every card (said in the table). Every change carries a comment dated 2026-12-11 naming MiniXS's
+commit and the original source.
+
+### MiniXS's AMD hang fixes
+
+| What | Source | Files | Switch | AMD | NVIDIA |
+|---|---|---|---|---|---|
+| With ray tracing off, programs translated with ray queries are dropped, not run on the empty top level (no instance; every ray misses). Windows AMD drivers hung (0x887A0006) on dispatches over an empty top level. | MiniXS ccf6498 (#567, Androtim) | `larp-gpu` `rt.rs` (`empty_tlas_fallback_enabled_for`, `off_drops_queries`, `structure`, `heap_structures`) | `LARP_EMPTY_TLAS_FALLBACK` (`1` binds the empty top level, `0` drops; also `on`/`off`, `true`/`false`, `yes`/`no`) | Native Windows: dropped. Wine/Proton (RADV): bound, as before | Bound, as before |
+| Overlapping runs of copies on the copy queue go in one list with global enhanced barriers between them only where allowed; otherwise a list and an `ExecuteCommandLists` each (the fallback that was already there). AMD's copy engine (SDMA) hung on the global barriers. | MiniXS ccf6498 (#567), after larpcity/larp #2593 | `larp-gpu` `host.rs` (`copy_send_refs`, `copy_enhanced_barrier_enabled_for`) | `LARP_COPY_ENHANCED_BARRIER` (`1`/`0`) | Off: one list per run | On, as before |
+| At most 4 pipeline workers (at the menu and in play) on an RX 9000 card when no count is asked. AMD's compiler (`amdxc64.dll`) hung and crashed with many pipelines made at once on RDNA 4. | MiniXS e7a8ae4 (#482) and c7ae275 (#490), Androtim | `larp-gpu` `pipeline/make.rs` (`worker_count`, `rdna4_worker_cap`) | `LARP_PRELOAD_RDNA4_CAP` (`0`/`off` no cap, a number that cap; `LARP_PRELOAD_THREADS` and its twins still win) | RDNA 4 under native Windows: 4. RDNA 2 and 3, Wine: unchanged | Unchanged |
+| FSR frame generation pinned to FSR 3.1 on an RX 9000 card when `LARP_FSR_FG_VERSION` is unset: FSR 4.0's frame generation hung the card there (0x887A0005 / 0x887A0006). A default, not a recommendation, because the reason is a hang. | MiniXS 81345dc (#522, Androtim); larp-amd pins 3.1 under AMD's swap chain for the same RX 9070 XT hang | `larp-gpu` `fsrfg.rs` (`fg_version_wanted`, `RDNA4_FG_VERSION`, `Context::make`) | `LARP_FSR_FG_VERSION` (`default` takes the runtime's newest, `4.0` asks for it; `default` is now taken as such on every card, where it was matched as a version name and said "no match") | RDNA 4: 3.1 (newest 3.1.x offered; a failed 3.1 context retries unpinned, as before). Other AMD: unchanged | Unchanged (NVIDIA does not use FSR frame generation by default) |
+| A view-heap slot made null again (`HostHeap::unmake`) also has its shift cleared. A slot that had shown a ray-tracing structure kept `SHIFT_STRUCTURE`, so a program that picks structures from the heap took the null view for one and traced it. | MiniXS 0c335c9 (#473, Androtim, its "AMD RDNA 2 RT guard") | `larp-gpu` `descriptor/host.rs` (`unmake`, `unmake_shift_reset`) | `LARP_UNMAKE_SHIFT_RESET` (on unless `0`) | On | On (MiniXS has it on every card; a pure fix) |
+| A buffer view made by element that would end past a buffer's first 4 GiB is made a null view (same format, stride and flags; one element), said once. Microsoft's runtime removes the device for such a view. Not under Wine, as upstream's AMD release. | MiniXS 3112463 (#446, Androtim), from larp-amd 05e4140; upstream's AMD release has the same (larpcity/larp 59e84336) | `larp-gpu` `byteviews.rs` (`LIMIT`, `element_view_end`, `safe_null_buffer_desc`, `big_view_null`) | `LARP_BIG_VIEW_NULL` (on unless `0`) | On | On (MiniXS and upstream's AMD release have it on every card; a device with byte offset views never takes this path) |
+
+Already here, nothing to port: RDNA 2 detection by PCI device id (`amdgen.rs`, from larp-amd in round 2), coherent
+views on AMD (`LARP_COHERENT_VIEWS`, `lower.rs`), the RX 9000 mesh program left out (MiniXS's `RDNA4_SKIP`,
+8e223f7, is this tree's `LARP_AMD_LEAVE_OUT` from larp-amd, and the run's log shows it in effect), and the rest of
+ccf6498: the cross-queue order of ray-tracing reads and writes (`note_rt_read`, `note_rt_write`) and the barriers
+before a structure copy (`pre_copy_uav_targets`) came with upstream #5484 and #5507. Searched in MiniXS's `v2.1`
+history (subjects and diffs naming 0x887A, hangs, device removal, RDNA, AMD) for any other AMD device-removal fix:
+none other.
+
+### MiniXS rc.8 (bd01c3c), engine parts
+
+Read by file against this tree. Its launcher, CLI branding and README are out of scope.
+
+Taken:
+
+- **The field-of-view hook's fast path** (`LARP_FOV_FAST`; MiniXS's own, its `WORK_ACTIVE`). `larp-hle` `fov.rs`:
+  while no FOV row has a value and the eased factor has settled at 1, the viewport hook returns after one atomic
+  load. `set` takes the eased state's lock (MiniXS's audit fix) so the hook's turning the work off cannot lose a
+  value set meanwhile. A speed change, so as this tree's rule: unset, on with an NVIDIA card (`larp_gpu::card_is_nvidia`)
+  and off on others (upstream's AMD release does not have it); `1` or `0` decides on any card. Off, the hook is as
+  before. One test.
+
+Already here (round 2 or before, in this tree's form):
+
+- The lock-free `made_ready` look in `HostHeap::make_from` and its clears, among them `unmake`'s (vodka 43d60e8,
+  `LARP_MAKE_FROM_FAST`). MiniXS's added clears in `make_null` and `make_null_for` change nothing here: this tree's
+  one `make_null` call follows a clear, and `make_null_for` is used for a list's own slots only.
+- The per-list byte-view cache, cleared in `tables_done` (MiniXS's other audit fix; vodka 2d1dc51 in round 2), the
+  standing-table fast path (`LARP_STANDING_FAST`, vodka 6ccc959) and the hoisted draw context; the other draw.rs CPU
+  paths of vodka v0.5.0 are here in round 2's forms.
+- `rt.rs`: `compactable_after_build` (this tree never strips `ALLOW_COMPACTION`, round 2's note), reads of title memory
+  in place (`host::read_to`), the zero-clone live table (`live_parts`).
+- Streamline: `eWarnOutOfVRAM` (39) accepted, the `BUFFER_BACKBUFFER` subrect (#5193).
+- The fence-wait detour's 25 ms (`LARP_FENCE_WAIT_MS`, #5602) and the 1.5 ms spin margin (`frame.rs`).
+
+Left to the two other round 3 passes running at the same time (their sources, so as not to port them twice):
+
+- Upstream larp merged after round 2's 0e2680dc: 1c319030 (#2268, the overlay's `UploadSlot` pool, flat squeeze
+  taps, the F9 overlay's frame drop), c682b660 (#4409, Streamline's kept inputs at `buffers() + 2` with
+  `host::retire`, Wine's `setDynamicMFGParams` log lines), 11d75f2a (#3372, card waits in 1 s slices with a device
+  removal check in release builds, `host/card_wait.rs`) and 762f6076 (#2776, descriptor list words packed in 4-byte
+  steps in a list's scratch, `scratch_words`). The upstream pass.
+- vodka v0.5.3 to v0.5.5: the `HWND_MESSAGE` raw-input mouse thread (`LARP_MOUSE_RAW_THREAD`), `AtomicPair` and the
+  dual-camera latch (79a6612), and the cold-outlined `cardzones::times` (8c65543). The vodka pass.
+
+Left out by rule: the tier-aware stream pool floor (1800 or 2400 MiB) and card target margin (1/16 at 7 GiB and
+over) in `pager.rs` and `cardmem.rs`, which set budgets by the card's size.
+
+### What the run shows, against these ports
+
+Most likely, **FSR 4.0's frame generation on RDNA 4** (now pinned to 3.1 there):
+
+- The FidelityFX runtime offered frame generation 4.0.2 and 3.1.6, nothing pinned it, so the runtime took 4.0.2.
+- MiniXS made the 3.1 pin for exactly this card class and these codes, and larp-amd pinned 3.1 after an RX 9070 XT
+  went down when its 4.0 frame generation was made.
+- The removal came 1.2 s after the HUD-less pipeline was found, from which frame generation is fed the colour
+  without the interface: a new input on its own dispatches.
+- Frame generation's work is recorded by the FidelityFX runtime, not in larp's host lists, so the removal report's
+  33 lists (the title's compute and draws) would not name it; DRED was off.
+
+Second, **ray queries traced over the empty top level with rays off**:
+
+- `LARP_RT=off` made Ready with only the empty top level bound ("host ray tracing: off, only the empty top level is
+  bound"), so every ray-query program of the title ran over it, which is what ccf6498 removes on native Windows AMD.
+- Upstream's AMD release (v1.3.1-amd-rc.4) has no ray-tracing-off path: it never runs these programs this way.
+- Darner's light stand-in (on only with rays off) first ran at 15:20:14.0 to 14.6, 1.7 to 2.4 s before the removal;
+  its own passes ran for those frames without a fault.
+
+Less likely for this run:
+
+- The copy queue's global barriers: the submission at the removal was the graphics queue's; a copy-engine hang
+  would show as the graphics queue waiting on the copy fence, which the report cannot tell apart, so it is not ruled
+  out.
+- The RDNA 4 worker cap: the hang came with no pipeline creation running ("pipelines: no creation running"), and
+  the cap is against the driver's compiler crashing on the CPU, not a card hang. It will make a first start slower
+  on RDNA 4: 4 workers where the run had 12.
+- The 4 GiB guard: this card has byte offset views (`byte_offset_views=true`), so it never makes views by element.
+- The shift reset: it matters for programs that pick structures from the heap after a slot was made null; with rays
+  off and the drop above those programs no longer run on native Windows AMD.
+
+Differences from upstream's AMD release that are on for this card, not changed here (the AMD defaults are the
+coordinator's):
+
+- **View heaps of 2,097,152** (the run: `views=2097152 missing_wide_variants=0`). Upstream's AMD release, and MiniXS
+  since 4997a46, use 1,000,000 unless `LARP_VIEW_HEAP=uncapped`. MiniXS's reason (the replacement shaders' built-in
+  slots read garbage, a black picture on RDNA 3) is answered here by the wide replacement variants (the
+  `heap-2097152` folder), but the larger heap is not what upstream's AMD release was tested with.
+- **No pipeline worker cap on AMD below RDNA 4**: upstream's AMD release caps AMD at 8 (larp #208, the same compiler
+  crashes); the run had 12. Round 2's larp-amd pass did not take that cap.
+- **Ray tracing off with Darner's stand-in** (`LARP_RT=off`, `crate::light`): no such path upstream.
+- **The vodka submission switches on for AMD**: `LARP_FOLD_SENDS` and `LARP_SEND_AS_PREPARED` were on in the run,
+  with the other vodka speed switches; upstream's AMD release has none of them. A run with `LARP_FOLD_SENDS=0` and
+  `LARP_SEND_AS_PREPARED=0` would tell whether any of them takes part.
+- The run also said "memory value not met at a present" at 15:20:08 and 09, before the stand-in and the HUD-less
+  pipeline.
+
+To tell the first two apart on the next AMD run: `LARP_D3D12_DRED=1`, and once with `LARP_FSR_FG_VERSION=default`
+(the old frame generation version) and once with `LARP_EMPTY_TLAS_FALLBACK=1` (the old ray query binding).
+
+### Notes
+
+- Darner's lighting (`crate::light`) is not changed. With the drop on native Windows AMD, the title's ray-query
+  programs leave what their images last held instead of misses, the condition MiniXS runs the same estimate under
+  (its `ambient.rs`) and the one Darner's own text describes ("what the probes' memory held"). If it looks different
+  on AMD, `LARP_EMPTY_TLAS_FALLBACK=1` gives the old binding.
+- New switches, all run-time only and in the warm manifest's `RUNTIME_ONLY` list (`LARP_PRELOAD_RDNA4_CAP` by its
+  `LARP_PRELOAD_` prefix): `LARP_EMPTY_TLAS_FALLBACK`, `LARP_COPY_ENHANCED_BARRIER`, `LARP_PRELOAD_RDNA4_CAP`,
+  `LARP_UNMAKE_SHIFT_RESET`, `LARP_BIG_VIEW_NULL`, `LARP_FOV_FAST`. Each is in `docs/environment-variables.md`, and
+  `LARP_FSR_FG_VERSION`'s row says the RDNA 4 default. They have no Mudskipper twin; `docs/parity-classes.txt` (not
+  in this branch's scope) needs a line each.
+- Tests: `empty_tlas_fallback_defaults_off_on_native_windows_amd_and_honors_override` and
+  `the_switch_reads_yes_and_no_words_only` (`rt.rs`), `copy_enhanced_barrier_defaults_off_on_amd_and_honors_override`
+  (`host.rs`), `rdna4_caps_the_workers_at_four_unless_set` (`make.rs`),
+  `rdna4_defaults_to_fsr_31_when_unset_while_allowing_explicit_opt_in` (`fsrfg.rs`),
+  `the_unmake_shift_reset_is_on_unless_turned_off` (`descriptor/host.rs`), `element_view_end_guards_4gib_limit` and
+  `safe_null_buffer_desc_resets_range_and_preserves_kind` (`byteviews.rs`), `a_value_set_gives_the_hook_work`
+  (`fov.rs`). MiniXS's where it had one.
+- Checks (MSVC, offline, locked, in `nvidia/larp`): `cargo clippy --workspace --all-targets -- -D warnings` clean;
+  `cargo test --workspace` passed (2,278 tests in 40 suites, none failed; larp-gpu 919, larp-hle 519);
+  `cargo build --release -p larp` built. The game was not run: the ports are untested on an AMD card.
+
+## 2026-12-11: round 3, vodka v0.5.3 to v0.5.5
+
+Branch `sync3/vodka`. Source: vodka (skuza-oss/vodka, GPL-3.0-or-later, by skuza-oss) `v0.5.2..v0.5.5`: cde79c7
+(mirror makeup, larpcity/larp #3260 + #3261), 79a6612 (v0.5.3), 901ec6c (v0.5.4) and 8c65543 (v0.5.5). Every item
+was compared with this tree by content. Fixes are on by default, as vodka has them. Speed and behaviour changes
+sit behind a `LARP_*` switch (vodka's name where it has one): on by default on an NVIDIA card where vodka has
+them on, and **off on an AMD card**, as upstream's AMD release does not have them. The card is read by
+`larp-gpu` `hwinfo::amd_card` (the host device's adapter once it is made, else the first card DXGI lists), and
+the switches by `hwinfo::on_unless_amd`: `0`/`off`/`false`/`no` turns one off, any other value on, unset leaves
+the card's default, and each says once in the log how it stands. Nothing was run in the game.
+
+Ported:
+
+- **Borderless window 1 px short** (79a6612, its PR #196 by endcerro, vodka issue #207). `larp-gpu` `host.rs`
+  (`switch_borderless`, `Borderless::composed`; the `OVERSIZED_SWAPCHAIN` static is gone). `LARP_NO_TEARING` and a
+  swap chain larger than the monitor no longer make the borderless window 1 px short; only
+  `LARP_BORDERLESS_COMPOSED=1` does. A fix: on every card.
+- **DLSS-G's out-of-VRAM warning** (901ec6c, vodka issue #205). `larp-gpu` `slfg.rs` (the most frames read at the
+  switch, and `after_present`). `slDLSSGGetState` returning `eWarnOutOfVRAM` (39) is a filled state, as
+  `slDLSSGSetOptions` already took it: the most-frames count and the shown-frames count are read from it instead
+  of falling back to one frame or skipping the present. A fix; no switch. Our Streamline backend only (opt-in).
+- **Reflex paused while XeSS frame generation runs** (79a6612, vodka issue #224). `larp-gpu` `reflex.rs`
+  (`wanted_now`, `reflex_with_xefg`). XeSS FG runs its own XeLL pacer and doubles the presents; the driver's
+  Reflex sleep is off while it is asked for. `LARP_REFLEX_WITH_XEFG=1` keeps both. A fix: on by default (Reflex
+  is an NVIDIA call, so nothing changes on AMD). The menu's status line is not changed (its text is an i18n key
+  and the locale files are outside this port's paths).
+- **Hide the pipelines banner** (8c65543, vodka issue #223). `larp-gpu` `pipeline/make.rs`
+  (`hide_pipeline_banner`). `LARP_HIDE_PIPELINE_BANNER=1` keeps the progress banner off the screen; the hold and
+  the making go on. Default off, the same on every card. No F1 row (no new strings).
+- **Compile RAM guard** (901ec6c, vodka issue #239). `larp-gpu` `pipeline/make.rs` (`compile_ram_guard`,
+  `ram_guarded`, `waits_for_phys`, `avail_phys_bytes`, `wait_for_commit_headroom`). On a PC of more than 24 and
+  up to 32 GiB at most 8 workers make pipelines at once (12 before; a number in `LARP_PRELOAD_THREADS` and the
+  like is not capped), and the workers past the first two also wait while the free physical memory is under
+  2 GiB, until it is back over 3 GiB. Switch `LARP_COMPILE_RAM_GUARD` (ours; vodka has it always on): on, **off
+  on AMD**.
+- **The commit wait ends with the bulk** (79a6612, its PR #209 by Ioneelll). `pipeline/make.rs`
+  `wait_for_commit_headroom`: a worker waiting for commit headroom goes on once the hold and the render phases are
+  over. Ours already waited before taking a pipeline (the deadlock half of that PR). A fix; no switch.
+- **DirectStorage workers at normal priority** (79a6612, vodka issue #185). `larp-hle` `modules/dstorage.rs`
+  (`worker_priority`, `work`, the doc of `dstorage_workers_for`, the test). Unset, `LARP_DSTORAGE_PRIORITY` is now
+  normal (was below normal); `below` is the way back, `normal` stays normal. On every card, by the coordinator's
+  word: the in-world one-second hitches had no pipeline work behind them while the card sat underused, and with
+  the title's threads uncapped (`LARP_TITLE_PRIORITY_MAX`) on 16 threads below-normal decompression can starve.
+- **Alias-pool overlap limit** (79a6612, larpcity/larp #1816 by hasmangreg and ivorycrayon, vodka issue #215).
+  `larp-gpu` `poolheap.rs` (`One::bytes`/`spans`, the `allow` matrix in `lay_out`, `pack_one_order`,
+  `pack_alias_heaps_within`, `alias_overlap_limit`, `allowed_overlap`). Two members that share a page overlap on
+  the host by no more than the bytes they have in common on the title's pages, scaled to their host sizes: the
+  bright red, blue and purple outlines along water's edges. The heaps may take a little more memory. Switch
+  `LARP_ALIAS_OVERLAP_LIMIT` (vodka's): on, **off on AMD**.
+- **Oversized bottom levels in a slab** (79a6612, its PR #178 by Jaerin, vodka issue #158). `larp-gpu` `rt.rs`
+  (`Placement`, `needs_blas_slab`, `placed`, `built`, `copied`, `record_jobs`). A bottom level larger than the
+  range the title gave it is built or copied into a range of a slab (as a prebuilt structure is; a top level's
+  instances are turned into host addresses through the map) instead of being refused. With it: a copy checks
+  its source was not replaced between the sizing and the record, holds both slab ranges until the list has run,
+  an update goes only into the structure it updates, a slab range is reused for an update whatever its length,
+  and a structure's size is its own, not its range's. A fix: on every card; `LARP_BLAS_SLAB=0` (ours) refuses
+  them as before.
+- **Camera turn-rate limit removed** (79a6612, its issue #117; from SAS CNF LARP LAUNCHER 1.4.2 by SASKOMANDO,
+  GPL-3.0, 3c3ed03, via larpcity/larp #3362). `larp-game` `hooks.rs` (`Hooks::turn_limit`, title+0x8752D4, a
+  `ja rel32` made six nops, and its test) and `apps/larp` `hooks.rs` `turn_limit`, called from `run.rs` after
+  `first_person`. Fast turns keep full motion vectors (less ghosting in the upscaler and frame generation).
+  `LARP_TURN_LIMIT=1` keeps the limit, `=0` removes it; unset it is removed on NVIDIA and **kept on AMD**.
+- **Raw mouse input on its own thread** (79a6612). New `larp-hle` `modules/gameinput/mouse/raw_thread.rs`
+  (thread `larp-raw-mouse`: a message-only window, `RIDEV_INPUTSINK`, above normal priority); `mouse.rs`
+  (`raw_thread_wanted`, `register_raw_mouse_inner` notes the window without registering it while the thread has
+  the input, `add_raw_motion` taken out of the `WM_INPUT` arm unchanged, `raw_thread_input` counts a report only
+  while the title's window has the mouse captured and the focus). The counts no longer wait for the title's
+  once-a-frame message pump. Should the thread not start within half a second, the title's window is used as
+  before. Never started in tests. Switch `LARP_MOUSE_RAW_THREAD` (vodka's): on, **off on AMD**.
+- **AtomicPair and the same-tick latch** (79a6612). `larp-hle` `mousehook.rs`: the direct camera's counts are one
+  `AtomicU64` (`AtomicPair`, so a report's dx and dy go to the same frame), and with `LARP_MOUSE_RAW_THREAD` on a
+  second camera of the same title tick gets the same motion up to 50 ms later (`share_latched`, with the tick
+  from `ENGINE_TIME_MS`), as within 1.5 ms before. The stick path's two counters in `gameinput/mouse.rs` stay as
+  they are (a split report only moves counts to the next poll there, through a smoothing filter, and the tests
+  read those counters directly).
+- **Camera look locked by the title** (8c65543, vodka's `mouselook.rs` `LOOK_LOCKED_BY_BLOCK`), fitted to our
+  Darner look hook: `larp-hle` `mousehook.rs` (`look_returned`, `camera_live`). When the title's look function
+  runs with the look turned off on its block (`[block + 0x34c]` zero, or a zero look scale), no mouse motion is
+  put on the camera and the mouse goes to the right stick for the minigame. A fix: on every card, no switch.
+- **The title's language** (8c65543, its issue #231, after its PR #137 by megumiss). `larp-hle`
+  `modules/kernel.rs` (`GetUserDefaultLocaleName`, served for kernel32, kernelbase and the
+  `api-ms-win-core-localization-*` API sets; `parse_game_language`, `game_language_override`,
+  `write_locale_wide`, tests) and `modules/xpackage.rs` (`user_locale`, slot 0x58). `LARP_GAME_LANGUAGE=<tag>`
+  (`es-MX`, `zh-CN`, `fr-FR`...) is the locale the title is told. Unset (or `auto`/`default`/`system`):
+  Windows' own answer as before, and the package runtime's user locale stays not implemented, where vodka
+  answers Windows' locale there too (that would change the title with no switch set). Not the layer's own menu
+  language (`LARP_LANGUAGE`). Default off, the same on every card. No F1 row and no launcher field (no new
+  strings; the launcher is not part of this port).
+- **Warm manifest**: our `pipeline/manifest.rs` is upstream's, a superset of vodka's. Taken: its run-time
+  switches (`LARP_VSYNC`, `LARP_WEATHER_FIX`, `LARP_KEPT_MIPS_MB`, `LARP_GAME_LANGUAGE`, `LARP_HIDE_PIPELINE_BANNER`,
+  `LARP_MOUSE_RAW_THREAD`) and this round's (`LARP_TURN_LIMIT`, `LARP_REFLEX_WITH_XEFG`, `LARP_COMPILE_RAM_GUARD`,
+  `LARP_ALIAS_OVERLAP_LIMIT`, `LARP_BORDERLESS_COMPOSED`, `LARP_DSTORAGE_PRIORITY`, `LARP_BLAS_SLAB`) leave the
+  manifest's identity, in a list of their own (`RUNTIME_ONLY_VODKA_ROUND3`) so the shared list merges as it is.
+
+Already here (compared, nothing to change): the mirror makeup (cde79c7: compact pixel exports to the enabled
+`SV_Target` rows and the bounded scalar table reads); upstream's #5461, #5464, #5466, #5470/#5122, #5473, #5488,
+#5490, #5504, #5507 and #5522 (through the upstream and MiniXS rounds); startup worker scaling with
+`LARP_PRELOAD_THREADS`/`LARP_PRELOAD_CPU`; the alias pool's heaps at high residency priority
+(`LARP_RESIDENCY_ALIAS_POOL`); `slDLSSGSetOptions` taking 39; the live F10 frame cap (upstream #3563's `set_cap`,
+vodka #219); `RESULT_WARN_OUT_OF_VRAM` already 39; the KBM prompts (ours draws unbound right-stick prompts as
+vector mouse icons already).
+
+Left out, and why:
+
+- vodka's `narrow_guarded_selects` dead-select fix (8c65543, the red smoke): the coordinator ports it.
+- Async-compute graphics-only states and the Async Compute Queue toggle (79a6612): no host compute queue here
+  (`computecheck.rs` reports only; the host's compute queue is a direct queue).
+- Stuck-FG recovery and the two-frame `dlssg_rearm` split (79a6612, 8c65543): our Streamline backend has no
+  watchdog or re-arm; DLSS-G goes through our NGX path by default.
+- The RR moire fix (8c65543, `rr/convert.rs`, PR #242 by Jaerin): there is no ray reconstruction converter here.
+- The XeSS `frame_generator = xess` ini fix (8c65543, #265): our frame generator choices are DLSS, FSR, MVFG and
+  DittoSR (3 is MVFG); XeSS FG stays on `LARP_XESS_FG`.
+- 16:10 presets and the ultrawide changes (8c65543, PR #233 by SixEyedVixen): they rest on vodka's vendored
+  ultrawide patcher's hosted mode (`start_at`, `settle`, `ui_size`, its options file) started from its
+  `mods.rs`; ours is a different port of that mod (no options file, opt-in `LARP_ULTRAWIDE`, no back-buffer
+  budget hook to size), so the Resolution choices are left as they are.
+- The control-enabled bit and the minigame right-stick list (8c65543, `native_actions.rs`): there is no such
+  module here.
+- Retired `.dxil` overrides (8c65543, #227): vodka's packaging; nothing ships them here.
+- Never ported, by the brief: vodka's launcher and scripts (the launcher language, auto-minimize, the texture
+  retention field, the pagefile check of 901ec6c), `apps/larp/src/mods.rs` native mod loading, MFG-Unlocker
+  detection (`LARP_MFG_STREAMLINE_MOST`), OptiScaler, the winmm/dxgi proxies, `LARP_HOST_NAME`, anything that
+  downloads at run time.
+
+Shader translation: nothing here changes what the translator emits (the mirror makeup was already in), so no
+pipeline is translated or compiled again for this round.
+Checks (MSVC, `--offline --locked`, in `nvidia\larp`, `CARGO_BUILD_JOBS=4`): `cargo clippy --workspace --all-targets
+-- -D warnings` clean; `cargo test --workspace` passed (40 suites, 2280 passed, 0 failed, 64 ignored; no flaky
+test); `cargo build --release -p larp` built. Nothing was run.
+
+## 2026-12-11: round 3, ours: the clothing fix, the hitch report, Larp+ on AMD as larp's AMD release
+
+(Later the same day this tree stopped playing on AMD cards at all: Larp+ on an AMD card is now larp's own AMD
+release built in `amd/larp` with our menus added, `amd/larp-port-notes.md`. The tester's RX 9070 XT blacked out
+both screens on this tree run in the "AMD mode" below. `AMD_AS_LARP_AMD` was removed; the blob-queue line at its
+end still holds for the NVIDIA preload.)
+
+Branch `fix/amd-crash-clothing-hitches` (from `main` 559e32d), with the MiniXS and vodka sections above merged in.
+The user's report of 2026-12-11: clothes (chains, shirts, hats) drawn deformed in some situations; an AMD tester's
+Larp+ run that hung the card; hitches of about a second in the world.
+
+- **Clothing: `narrow_guarded_selects` no longer rewrites through a dead select** (`larp-shader`
+  `emit/bitcode/opt.rs`, the `SELECTS` pass). From vodka (skuza-oss/vodka, GPL-3.0-or-later) 8c65543 (v0.5.5, its
+  #222, isolated by Heyguys34): values already dead give back the uses they hold before the backward walk, and a
+  select no live code reads is skipped. Without it, rewriting a dead select changed an operand it shared with a
+  live arm, so the live value came out wrong (vodka: red smoke and explosions; here the likely cause of the
+  deformed clothing). Two tests: vodka's, changed to read its inputs through `dx.op.loadInput.i32` (through
+  `bufferLoad` the interpreter reads zeroed memory, so the cases were all alike and it passed without the fix), and
+  ours, which fails without the fix. A translator change: every shader is translated again once; pipelines whose
+  DXIL is unchanged keep their blobs.
+- **Hitch report** (`larp-gpu` `stall.rs`, ours): a frame not done after 500 ms has what our threads wait for said
+  at info level while it lasts (`hitch: a frame not done after ...`, the stall report's lines, without
+  `stalls.log`), once a frame and for at most 60 frames a run. No switch: on with the stall watcher (`LARP_STALL_S`
+  not 0). The user's run had in-world frames of 0.8 to 1 s with no pipeline work and the card part idle, and
+  nothing said what they waited for. "0 threads of ours noted a wait" points at the title's own threads (streaming).
+  The DirectStorage workers at normal priority (vodka #185, in its section above) are the change made for them.
+- **Pipeline worker caps, merged** (`larp-gpu` `pipeline/make.rs`): MiniXS's RDNA 4 cap passed any count asked, and
+  the launcher asks for `max` while it prepares the pipelines, so the cap would never have applied during the
+  preload. Merged with vodka's compile RAM guard: both caps apply unless a number is asked (vodka's escape hatch).
+- **The launcher's AMD mode** (`apps/mudskipper` `launcher/larp.rs`, `AMD_AS_LARP_AMD`): with an AMD card, Larp+
+  starts with the switches of the NVIDIA-only fork ports that change what is sent to the card or how its memory,
+  views and shaders are made set to their own off, and `LARP_SHADER_OPT=0x7f` (upstream's AMD release's passes:
+  DEAD to FIXED; vodka's translator passes off), `LARP_D3D12_DRED=1` (a lost device names where each list
+  stopped). larp-amd's fixes and upstream's own switches are left alone. The user: "larp nvidia cannot run an amd
+  card, larp amd can". A switch typed in Extra wins. The launcher also sets `LARP_PIPELINE_BLOB_QUEUE_MB=0` for
+  its preload passes only: the 256 MB bound (vodka's) dropped a blob in the user's preload of 89,700 pipelines,
+  and a dropped blob is compiled again in the game.
+
+## 2026-12-11: round 3, upstream larp (both mains to ddeceb8c / 4e2e51ad)
+
+Checked against larpcity/larp (GPL-3.0-or-later) on 2026-12-11. Base: this tree's `nvidia\larp` as of 559e32d,
+which is the forge's `main` 0e2680dc (round 2 above) with `release/v1.3.1` 072601bb (#4870). New heads: the
+forge's `main` ddeceb8c and GitHub's `main` 4e2e51ad, which is ddeceb8c plus one commit (#3522). Past 0e2680dc
+that is 162 commits and 14 pull-request merges on the forge's `main`, among them #5804 (lysergia25, e04f8f0a),
+which merges `release/v1.3.1` into `main`.
+
+How: a real three-way merge, in a scratch clone of upstream. A branch at 0e2680dc got this tree's `nvidia\larp`
+as one commit (files that differed from upstream by line endings only were put back first). Then the forge's
+`main` was merged into it, then GitHub's `main`. Whole-file conflicts (files both sides added, from the release
+merge) were merged again with `git merge-file` on LF copies, with 072601bb as their base. Every conflict was
+resolved by hand. Only the files the merge changed were copied back here, byte for byte, so every other file
+keeps its bytes (the replacement shaders' bytes are part of cache keys). After the merge, every upstream commit's
+added lines that upstream's `main` still has were checked against the result, line by line: what is missing is
+written below, under "Done by hand" or "Left out". No `Cargo.toml` or `Cargo.lock` changed upstream in this
+range, so no new crate was needed.
+
+Taken (PR, author, commits):
+
+- **AMD device removal and hangs.**
+  - #3372 (larping-clanker; merge 11d75f2a; c7b642a4, 96a02bf9, ce38c9cf, 2544e5b0): the wait for the card is
+    made one second at a time in every build, not one endless wait in a release build. A removed device ends
+    the run with its reason; a long wait is logged after 10 s and every 60 s after; the synchronous submission
+    wait is bounded the same way.
+  - #5930 (Yahia Kemari, a06698e2, a rebuild of byburak3525's #3640): the dynamic descriptor ring finds a free
+    run that lies across its search start. Before, it refused one while the ring had room.
+  - #4123 (volkra, 98afe781, the fix of #3845): each thick 3D depth slab gets its whole mip chain again, as
+    addrlib gives it.
+  - #5401, #3169 and #3541 of the list for this round were in already (round 2).
+- **Shader translator.** All of these are in as upstream wrote them (each one's lines checked); none of them
+  changes `emit/bitcode/opt.rs`.
+  - #5912 (vanya890, ca056094): `readfirstlane` with no lane in EXEC returned the upper half's lane 0.
+  - #2096 (egemego, ddeceb8c): wave32 `lane_uniform` tracks the implicit destination VGPR reads; the DPP
+    `row_mask` uses `console_lane`.
+  - #5918 (Yahia Kemari, 2d9f0628, a rebuild of #4915): an inline float of a 64-bit operand is read as a double.
+  - #2068 (YoshiNb, be8a6e74): operandless VOP1, and the VOP3 CMPX execution mask, decoded.
+  - #5604 (jstBRA, ee93df2d): ballot extracts in conditional regions rewritten; `WAVE_READ_AT` wraps its lane
+    mod 64.
+  - #2088 (YoshiNb, 59c31ead): decode slots set up only as control flow reaches them.
+  - #5601 (Christopher Pearce, 28560643): `CS_ShadowRenderTiledCascadesAlphaCB` keeps its whole-wave filter
+    decision on NVIDIA.
+  - #5603 (jstBRA, 9e7b1c3c): the structured `-O3` form of `191ecaed66eea3b1.compute.hlsl`, against the
+    Blackwell ptxas out-of-memory failure (`STRUCTURED_O3_MAX_BYTES`).
+  - #5378 (dtoasted, 7aca5240): `larp-shader`'s tests link on hosts that are not Windows.
+- **Stability, crashes, leaks and stutter (graphics).** #1485 global barriers deduplicated (eyyun, 17cbb1e7);
+  #1025 `Held::retain` and the finals' allocations (SteamEngineAmur, d6310f96); #2776 descriptor list words packed
+  in command-list scratch (Anon0ne, 717ed750, acb0cc33, 568f06e0); #3035 mip store trims once per title frame
+  (Anon0ne, af15a7e6, 15b2254a); #3328 write-combined demand tracking (Assaf112, 70b35b72 to 4eab6e0c); #2676 the
+  memory account at info when the card passes its budget (BeegSchmooze, 73e365cb to 36b2e01c); #2268 the
+  overlay's upload pool (Kisanae, 2e5ab085, 3ddf94da, 9c8abfa4); #4974 pages past the directory offsets left
+  unmapped (Saurabh Bhoir, bc1f1dbb); #1998 cached alias layouts checked against the resources (egemego, 5345a1c9);
+  #2004 meshlet decode bounds and NaN/Inf vertices before BLAS builds (egemego, c5f9a1d1); #4620 pooled heap growth
+  retried after a passing out-of-memory (cjt42554-crypto, f6c29944); #4927 the console prebuild call guarded
+  (Saurabh Bhoir, de4ae5b4); #2891 pending descriptor work recorded while table entries are rebuilt (0nezer0,
+  f558d4a7); #5409 a list's table constant fills checked at its close (SnakeD, ce8bda10); #5119 buffer objects'
+  uploaded copies in the layer's card heaps (liam-mcelhaney122, 8e8c8aaf); #4448 the mip lock let go before
+  upload memory is read (o w s, 13d9b4f1); #1945 the pipeline catalogs mapped, not copied (KelboLive, 0427db34;
+  `LARP_CATALOG_MMAP`); #2993 the warm start says whether it reuses blobs (KelboLive, 77482fb1); #5890, #5003,
+  #5011 the warm manifest kept across the launchers' input knobs, `LARP_DSP_REVERB`, `LARP_SUBRENDER_WORKERS`
+  and the input script's path (Yahia Kemari, ec83def5; Saurabh Bhoir, f882d559, 443a1fa7); #4925 the
+  `preload_threads` setting (Saurabh Bhoir, f331b99e); #5891 every thread's stack at the first stall report
+  (Yahia Kemari, b63acff4); #5894 compute roots of dropped indirect dispatches (Yahia Kemari, 512af788); #5120
+  only presents the swap chain took counted (liam-mcelhaney122, cb8246a6); #4909 the frame line's copy time in
+  nanoseconds (s3lverd, d471e943); #3000 GPU time by render phase under `LARP_CARD_TIMES` (Juliano Laranjeira,
+  f7a5e70d); #1812 streamed content given up, at info in every build (GreatJack12, aea0b5d9); #4409 frame
+  generation's evicted kept inputs retired, and Streamline's per-present line under Wine quieted (chrisohearn,
+  c682b660); #4681 the radar viewport with screen-edge layout (Assaf112, c4e236a2); #3004, #3010 fewer
+  allocations (vanya890, 8bad4943, d166e2f1); #3756 FSR dispatch slots on the stack (Youness El Alami, d5d83e63);
+  #5821 host tests skipped on a card the start refuses (lysergia25, 2e8eac1d); #3165 physical RAM in the F9 panel
+  (vanya890, c0938a20).
+- **System layer, loader and core.** #2144 memcheck, a checked reader of title memory for the input hooks
+  (Nicolas Ferreira, fdec0c3f, 0d90d285, 2139d1b3, d48bc818, b011e16a); #2264 AVX2+FMA in the partitioned
+  convolution (Kisanae, e902f10e); #4887 the host-abort line (Pavan Rikhi, 6a0612c0); #2314 the driver's shader
+  heap size reported exactly (amazedturnip, dce9910b); #4359 title DLL import names kept inside the title folder
+  (s3lverd, 1670208a); #2265, #3323, #5126 crash and stub-page checks (turnip, d8d21dec, 7d241d31;
+  liam-mcelhaney122, 58f9c9c6); #3303, #5847 `LARP_LOG`/`RUST_LOG` parse warnings and trimming (turnip, 67c88eae;
+  RedactedMule, cdbdb3b8); #1274, #5876, #5848, #5856, #5853 padded and non-text switch values (skid, eff554d7;
+  vanya890, 5993224a; RedactedMule, f8e92431, ae120169, 7f7f6c68); #3335 Agility SDK version (turnip, 0c18380f);
+  #3517, #5863, #5914 DirectStorage bounds (turnip, ed1373a7; RedactedMule, 2e1e2055; Yahia Kemari, 9344c6e9);
+  #3702, #4096, #3944, #4929, #3091 XG and XMem bounds and buffers (Assaf112, 095bf0e5, 8adda889, 6d3cdb61; Saurabh
+  Bhoir, 39ae98e6; vanya890, fda23670); #3639 `..` on short virtual-drive paths (byburak3525, 0168450d); #3946,
+  #5129, #4558, #3557 saves and storage (Youness El Alami, 64c7f0d3; liam-mcelhaney122, 944f5b59; cjt42554-crypto,
+  b86ec277; turnip, 3a8ea84f); #4970, #2205 relaunch handle and the `WM_CLOSE` target (Saurabh Bhoir, 9f925240,
+  85cebaae); #4222 manifest TitleId parsing (turnip, 7c263453); #2232 PE entry point check (turnip, 2b09866f);
+  #3309 nvprofile query failures (turnip, 3370524b); #2783 the picture's window erased black (scratchyone,
+  0a937028); #4486 repeated spatial endpoint warnings counted (Youness El Alami, ad3d6654); #2697 the recording
+  threads' TLS cache (Bryan Valverde, c726e095); #5875 zip-logs takes the launcher's stderr file (vanya890,
+  15cc1ce4); #5854 `LARP_TRACY_WAIT` checked (RedactedMule, 213cf2c0); #3522 a process-unique temp name for
+  `write_if_changed` (turnip, 4e2e51ad, GitHub's `main` only). Tests: #5722 (Assaf112, f9373ede), #1829 the switch
+  registry (Daan, 3c89278c, 7fb6e54b, ea4fd37a), #3111 (turnip, d3df288f), #5855 (RedactedMule, 519e1a0b).
+- **Input and the F10 menu.** #2228 (Mike, 984f8ded); #1262 seat probe states logged (vanya890, f071be55); #2702
+  input script steps timed from when the title gets input (arthurbcanfild, 6f1211db); #2087 PlayStation pads keep
+  their rumble slots (YoshiNb, ab5927c5); #2258 keyboard map routing and the Ctrl alias (Saurabh Bhoir, 38636f3d);
+  #3562 the still cursor hidden in controller play (Samim D., 3e9fdb0d); #3189 the cursor clip put back (Jeff
+  Mitchell, f4c3c8ab); #4215 the Default hint names the profile's key (Pedro Castro, bc1bccdb); #2756 the world
+  map ring on ultrawide (Jean-François Morin, 3363f3ad); #2149 action names for the logs (Nicolas, 013fcd68);
+  #2626 controls no longer revert after a rebind (Youness El Alami, 792dc65c); #2535 extra bindings kept in backups
+  (Andper, b31fd01d); #3401 an invalid size variable no longer hides `LARP_RESOLUTION` (turnip, ac7a3986); #3649
+  session and total playtime (Youness El Alami, 8351b169); #5840, #5844, #5878 locale keys for a setting, the HUD
+  placement choices and every start reason (RedactedMule, ad1d0288, 49351f92; vanya890, 8a363853); #5869 vehicle
+  bindings of older Classic profiles (vanya890, d54186ec); #5872 an explicit 4K kept by `recommend` (vanya890,
+  dc522b9b).
+- **Docs.** #3608 exit `-805306369` is Windows ending a hung `larp.exe` (BeegSchmooze, ed8d2d65); #4248 two
+  signatures of `+0x2219650` (Youness El Alami, d3079367); #5728 checking extracted archives (Mert Bak, ca740a91);
+  #5729 the loader's hint for the same (Mert Bak, 067066f2); #4809, #4152 keys in the controls page
+  (bangforyourbuck-sudo, 690874fc, 8ed653cc); #3177 Steam Controller on Windows (Youness El Alami, d0508671);
+  #2574 NVIDIA driver cache sizing (Youness El Alami, d62a65b6); #5730 the decoded cache's disk-space guard (Mert
+  Bak, d2df6634); #1988, #1852 the nested `AGENTS.md` guides and `docs/agents/` (Tevan Carrell, 63fb3322; Pavan
+  Rikhi, fe6457b6).
+- **The release merge #5804** (lysergia25, e04f8f0a). Most of `release/v1.3.1` was here already from the
+  release-line syncs (round 2 and before), so most of the merge changed nothing here. What it has beyond them
+  came in, except what "Left out" names.
+
+Done by hand (each with a dated comment where it is):
+
+- **#3372** `larp-gpu` `host.rs`: upstream's bounded wait takes the place of this tree's diagnostics-only 10 s
+  line and the release build's endless wait. `LARP_CARD_WAIT` (vodka b766927, off unless set) keeps its report
+  and watchdog.
+- **#5930** `descriptor/host.rs`: this tree searches the ring with vodka 468eb24's bitset (`DynamicSlots::take`,
+  and slot by slot with `LARP_DYNAMIC_BITSET=0`). Upstream fixed its own slot-by-slot search (`free_run`); here
+  both of this tree's ways take upstream's second bound (`search_back`, from its `search_order`). `free_run`
+  stays as a test-only reference, and a new test checks that both ways find what it finds, for every start and
+  length on rings of 4 to 130 slots.
+- **#4620** `heaps.rs`: the search moved from `take` to `Pool::request` as upstream; vodka 4880fc4's
+  `empty_since` mark moved with it; upstream's test heaps carry the field.
+- **#2676** `hostmem.rs`: `wanted` keeps `LARP_MEMORY_EVERY_MS` (R2-B3). The short line's "over the budget" flag
+  is its own (`SHORT_OVER`): with one flag for both, the short line hid every pass from the account. This tree's
+  test module is `every_tests` beside upstream's `tests`.
+- **#2268** `overlay.rs`: each place's upload is a pooled `Held`, in this tree's per-place recording.
+- **#3000** `cardzones.rs`: the costs line still goes through `logged` (F2 recordings); the render-phase line is
+  upstream's.
+- **#1945** `pipeline/created.rs`: the mapped `Catalog` feeds this tree's parallel hashing (vodka 6d08b4d,
+  `hash_containers`) in `shader_index_with`. `read_complete`, which upstream dropped, stays for MiniXS's reading
+  back of one container (`LARP_SHED_DXIL`). The test's `ListedRead` has the two new fields; its loop covers
+  `most` 2 and 8.
+- **#4925** `pipeline/make.rs`: this tree's memory-capped worker presets stay. `resolve_asked_workers` takes the
+  variable first, then the `preload_threads` setting, both through this tree's `requested_workers`, so a named
+  mode from the setting is capped by memory as the variable's is. Upstream's `asked_workers` is not taken; its
+  tests are adapted (one more: `max` on 15 GB gives 4 and 4).
+- **#2993**, **#2702** `make.rs`: the warm-start line and the input script's hold release fit this tree's
+  `started`/`warm_at` and `end_hold`.
+- **#5890** `manifest.rs`: `RUNTIME_ONLY` is this tree's names plus #5890's five (43).
+- **#5891** `stall.rs`: the first report dumps the stacks, as upstream now has it, unless vodka's
+  `LARP_STALL_STACKS_FIRST=0` keeps them for the second; the second always dumps (`stack_reason_at`, with
+  upstream's test on it).
+- **#1998** `texture.rs`: the staleness check covers both kinds of this tree's alias plan (`AliasPlan::Direct`
+  from vodka, and `Through`); a stale plan is dropped and logged, so a `CopyResource` is never made between
+  textures that no longer match. Upstream's tests are at the end of the file.
+- **#2004** `rt.rs`: `POSITIONS_ROOT` and the meshlet bounds tests beside this tree's pool tests.
+- **#5603** `191ecaed66eea3b1.compute.hlsl`: upstream's structured form, with vodka efcd2ae's
+  `LARP_TILE_LIST_UINT` build carried over (the unsigned tile list, the atomic marks).
+- **#5601** `by_hash.rs`: `rule_for_host` (upstream's NVIDIA rule) before this tree's `rule_with` (the SSR pre
+  passes).
+- **#2626**, **#2535** `settings/extra.rs`, `settings/look.rs`: the controls store and `selection` are upstream's;
+  this tree's F1 side card reads `selection` (a sensitivity between the presets shows as it is). `look.rs`'s
+  tests module is `pub(super)` for `share`'s tests. This tree's test of #4570 checks `selection` now.
+- **#3649** `settings/menu.rs`: the playtime line shows on the classic panel only, and only once `menu.playtime`
+  is in the catalogue. The side card's painter (`mudskipper_menu`) has no place for it and is not changed here.
+  The menu is drawn again when the playtime's minute turns; the Performance tab still once a second.
+- **#5844** `settings.rs`: `display_choice` falls back to the English text when a key is not in the catalogue.
+- **#5878** `settings/file.rs`: a start reason whose key is not in the catalogue shows its English sentence, not
+  the key. Upstream's test passes over this tree's own two reasons (the translated screen effects and the code
+  patches), which have no catalogue sentence.
+- **#3401** `settings.rs`: `env_with` with upstream's fall-through, which also takes this tree's
+  `LARP_RESOLUTION_ANY` sizes (`any_size`). The warning keeps this tree's wording (upstream lists the values with
+  the release line's `env_values`, which is not here).
+- **#3557** `xgamesave.rs`: `read_blob` with MiniXS's retries of passing file errors.
+- **#1262** `vehicle.rs`: the seat probe's reasons and handles, with this tree's bicycle seat (`Seat::Rider`).
+- **#2228** `gameinput.rs`: both doc texts of `host()`.
+- **#2697** `subrender.rs`: upstream's tests join this tree's module; one `*` before an auto-deref dropped for
+  clippy.
+- **#5848** `sparse.rs`: upstream's `wine_no_sparse` test beside this tree's.
+- **#4409** `slfg.rs`: the kept inputs and the Wine log line are in; the release line's #4478 count of frames
+  frame generation did not show is out (below).
+- **#5120** `overlay/perf.rs`: its test-only `presents` is this tree's `presents` already.
+- **The release merge** `host.rs`: two commit-line tests it brings a second time are not taken twice.
+- Test modules moved to the end of their files for clippy (`items_after_test_module`): #5854 `larp-tracy`,
+  #1274 `capture.rs`, #1998 `texture.rs`, #4222 `runtime.rs`. Two `is_multiple_of` and one `slice::from_ref` in
+  upstream's tests (#2004, #1945), and `..` in #1945's `ListedRead` pattern, for the same reason.
+- `dstorage/store.rs` (#3517's test) names its fake file `wrap.bin`, and `.gitignore` leaves out the game
+  archive pattern: no file kind of the title is named.
+- Docs: `troubleshooting-and-crashes.md` takes #3608's row, #4248's second signature (this tree's Series S entry
+  is the first), and #5728's check worded without the game's file names. `environment-variables.md` takes the
+  `preload_threads` setting (#4925), `LARP_CATALOG_MMAP` (#1945), `LARP_SUBRENDER_WORKERS` (#5003, with this
+  tree's `LARP_SMALL_CPU` note) and the input script's manifest note (#5011). `faq.md` keeps this tree's
+  numbering; its playtime line says it is the classic panel's. `controls-and-input.md` and
+  `setup-and-quickstart.md` keep this tree's text where they conflicted.
+
+Left out:
+
+- Tools, CI, Linux and Nix: `tools/` (#5290, #5307, #5842, #5837, #5845, #3829, #3037, #5870), CI (#5811,
+  #5899), the Linux scripts, Nix flake and `docs/linux.md` (#5806), `SECURITY.md` (#5025) and the `CLAUDE.md`
+  of #1852 (the `AGENTS.md` guides are in).
+- On the list of things not to port: #4478 of the release line (OptiScaler and MFG Unlocker use and their
+  detection: `fgtools.rs`, `mfg.rs`, the frame-generation count that rests on them, the F10 row,
+  `docs/frame-generation.md` and the MFG Unlocker docs); #2209 (`winmm` classification for mods); #3360 (shared
+  mod folders on Proton). `mods.rs` and the README stay this tree's.
+- Docs for packages and tools this tree's players do not use: #5727 (the rc.3 `user.env` notes) and #4673 (a
+  third-party launcher).
+- The release line's HDR rows (settings, F10 and their variables' docs): this tree has its own HDR from Darner.
+  The release line's texture-detail lines by card size in `recommend`: nothing lowers textures by card size here
+  (2026-12-08). Its first-start offer of recommended settings: this tree's `recommend --json`/`--now` (above) stays
+  as it is.
+- #2220 (gaoxin, d85f89c8): the F9 panel's VRAM target and remaining budget. This tree's VRAM row is its own (use
+  and budget with a bar), with no target row to label.
+- Credit lines of the weather module that name the game.
+- The root catalogues (`locales\*.json`, outside `nvidia\larp`) are not changed here. The new keys the merged code
+  reads (`menu.choice.centered`, `menu.choice.screen_edges`, `menu.playtime`, and four start reasons) are in a
+  separate patch with upstream's words in every language this repository has (choice names with a capital, as
+  the others). Until it is applied the code shows English or nothing (above), and #5878's test
+  `every_start_reason_in_the_table_has_a_localised_sentence` fails (the weather fix's and the local shadows'
+  reasons have no sentence).
+
+New switches: `LARP_CATALOG_MMAP` (#1945, on; `0` copies the catalogs as before) and the `preload_threads` setting
+(#4925). Names only tests read: `LARP_TEST_F10_CONTROLS_CHILD` (#2626), `LARP_SYNTHETIC_CATALOG_MMAP` (#1945),
+`LARP_SWITCH_TEST_EXPECT_DRED`, `LARP_SWITCH_TEST_EXPECT_NAMES`, `LARP_SWITCH_TEST_WARN_CASE` (#5848, #5856), and
+the switch registry test's samples (`LARP_DLC`, `LARP_FOO`, `LARP_FOO_BAR`, `LARP_KEPT`, `LARP_A`, `LARP_B`;
+#1829). `docs/parity-classes.txt` (not changed here) has a line for none of them yet.
+
+The switch registry test (#1829) holds every name in `docs/environment-variables.md` to a mention in this tree's
+code. It found two rows of this tree's: the display refresh row (read nowhere; dropped) and the name of upstream's
+switch for keeping the title's TAA in this tree's `LARP_SKIP_GAME_TAA` row (no such switch here; reworded).
+
+Checks (MSVC, offline, locked, in `nvidia\larp`): `cargo clippy --workspace --all-targets -- -D warnings` clean;
+`cargo build --release -p larp` built; `cargo test --workspace --no-fail-fast` passed but for #5878's
+`every_start_reason_in_the_table_has_a_localised_sentence`, which needs the catalogue patch. With that patch's
+catalogues, in a scratch copy, `cargo test -p larp-core -p larp-game -p larp-hle --lib` passed (57, 97, 600).
+
+## 2026-12-11: round 3 upstream sync merged into this tree, and round 4, upstream larp to e2123dc7
+
+**Round 3 into this tree.** The round 3 upstream sync (the section above) was made in a worktree from 559e32d,
+beside the MiniXS and vodka round 3 ports and this tree's own fixes (the clothing fix in `opt.rs`, the hitch
+report). Each file it changed was merged here three ways: this tree's file, 559e32d's, and the worktree's; a file
+this tree had not changed was copied. Conflicts, each kept on both sides:
+
+- `larp-gpu` `pipeline/manifest.rs`: `RUNTIME_ONLY` has MiniXS's five names and upstream #5890's five (48 in
+  all); vodka's round 3 list stays a list of its own.
+- `larp-gpu` `stall.rs`: upstream's typed `said` (`0u32`) with the hitch report's state beside it.
+- `larp-game` `hooks.rs`, `larp-hle` `mousehook.rs`, `larp-hle` `modules/kernel.rs`: the test modules have vodka's
+  tests and upstream's (render phases, HUD names, `host_abort_line`) side by side.
+- This notes file: both 2026-12-11 sections.
+- The root catalogues: the round 3 catalogue patch is applied (seven keys the merged code reads, in all nine
+  languages). The ten launcher keys changed here today are as they were.
+- `docs/parity-classes.txt`: a line for `LARP_CATALOG_MMAP` (#1945) and for the names only tests read
+  (`LARP_SYNTHETIC_CATALOG_MMAP`, `LARP_TEST_F10_CONTROLS_CHILD`, `LARP_SWITCH_TEST_EXPECT_NAMES`,
+  `LARP_SWITCH_TEST_WARN_CASE`, and the switch registry test's `LARP_DLC`, `LARP_FOO`, `LARP_FOO_BAR`,
+  `LARP_KEPT`); `docs/parity-matrix.md` written again by `cargo xtask switches --parity`.
+
+**Round 4.** Checked against larpcity/larp (GPL-3.0-or-later) on 2026-12-11: the forge's `main` and GitHub's `main`
+are both e2123dc7, 16 commits past 4e2e51ad (round 3's GitHub head). Each file the taken commits change was merged
+three ways: this tree's file, 4e2e51ad's, and e2123dc7's (for `docs/environment-variables.md`, 4e2e51ad's with
+#5952's change only, as #2273 is left out). `opt.rs` would not line up that way (this tree's is three times
+upstream's, with the vodka passes), so #5929's patch was applied to it hunk by hunk.
+
+Taken:
+
+- **#1642** (ebd92b72): a pipeline already dropped in this frame by the wait budget (`LARP_PIPELINE_WAIT_MS`)
+  returns at once (`SkipInFlight`) instead of escalating into a same-frame full wait or an inline compile; the
+  guard is the frame of the last drop (`dropped_frame`) in place of a flag; `peek` for the draw paths that must
+  not queue or wait (`draw.rs`, `hudless.rs`, `list.rs`, `pipeline.rs`, `pipeline/make.rs`).
+- **#3327** (1c272a7d): the manifest's `SizeMB` saturates into the storage size instead of wrapping.
+- **#4276** (9ca2288e): a pad keeps the map cursor until the mouse is used on purpose (4 counts or more, a click,
+  the wheel); synthetic stationary mouse moves are ignored (`mapmouse.rs`, `gameinput.rs`, `gameinput/mouse.rs`).
+- **#5945** (99fc252f): the bindings are read by each control's key with its other spellings from `CONTROLS`, in
+  one order shared by the runtime and the F10 backup (`gameinput/mouse.rs`, `settings/share.rs`'s tests).
+- **#5929** (5a5ff148): flipped comparisons (`b > a`, `a < b`) are one value for `merge` and for the dominated
+  facts; `learn` resolves the replacements as it walks.
+- **#4764** (79781057): the AVX2/BMI2 BCPack decoder, picked at run time, with the first decoder kept for the tests
+  (`bcpack.rs`, `bcpack/avx2.rs`, `bcpack/bc7_fast.rs`, `bcpack/reference.rs`).
+- **#5956** (938a268f): an SSE2 path for the shadow copies' changed runs on processors without AVX2.
+- **#5948** (e2123dc7): the view-heap probe logs its HRESULT.
+- **#3293** (316c125b): the preferred UI languages are asked again when the list grows between the two calls.
+- **#5925** (fc99aeea): `larp nv-profile` can isolate NVIDIA's DXCache folder (`--isolate-dxcache`,
+  `--dxcache-dir`) and cap its size (`--dxcache-mb`), all opt-in; it no longer changes another program's NVIDIA
+  profile unless `--allow-existing-profile` is given.
+- **#5952** (88c6e169): `larp config` also shows the compiled pipeline folder and what chose it.
+
+Done by hand:
+
+- `pipeline/make.rs` `ready`: #1642's re-check after `start` and its `run_budgeted_wait`, with this tree's
+  `start(.., false)`, the culling chain's full wait (`LARP_CULL_FIRST`) and the give-up rule
+  (`LARP_PIPELINE_WAIT_MOST_S`) inside it. `run_budgeted_wait` keeps upstream's eight arguments
+  (`allow(clippy::too_many_arguments)`).
+- `gameinput/mouse.rs`: #4276's motion check is in `add_raw_motion`, which the title's window and vodka's raw input
+  thread both call (upstream has it in the `WM_INPUT` arm). #5945's bindings replace this tree's lists of
+  spellings. The tests' lock is upstream's `INPUT_TEST_LOCK`, shared with `mapmouse`'s tests.
+- `bcpack/bc7_fast.rs`: the rotation through this tree's `rotation`, so `LARP_BC7_ROTATION_FIX=1` holds on the fast
+  BC7 path too. `bcpack.rs` keeps the rotation fix's test beside upstream's. Two doc comments of #4764 changed for
+  clippy (an empty line after one, one over nothing).
+- `runtime.rs`: #3327's test module after #4222's, both at the end.
+- `opt.rs`: `canonical_cmp` after vodka's `Tree` helpers; the facts walk calls `learn` with the replacements;
+  vodka's `learn_or_pairs` and its `DescriptorKey` (for `PLACE` and `HOIST`) are as they were, as upstream changes
+  only `merge`'s keys and the facts. `narrow_guarded_selects` and its two tests are unchanged.
+- `nvprofile.rs`: the DXCache settings are on a line of their own after the heap's. Upstream puts them on the heap's
+  line, which the Mudskipper launcher reads (`heap_in`): an unset DXCache folder's "not set" there would read as
+  the driver's 512 MiB heap.
+- `shadow.rs`: one `vec!` in #5956's test made an array, for clippy.
+- `docs/environment-variables.md`: #5952's rows.
+
+Left out: #2273 (Unix data folder), #2608 (CI), #3316 (`winmm` mod host path: mods are not ported), #5927 (release
+process in `AGENTS.md`), #5864 (larp's own German catalogue; this tree uses the root catalogues, and all 28 keys it
+translates are in them already, so no key was added).
+
+No new switch in round 4 (the names in #4764's tests were there before).
+Checks (MSVC, offline, locked, `CARGO_BUILD_JOBS=8`, in `nvidia\larp` with its own `target`): `cargo clippy
+--workspace --all-targets -- -D warnings` clean (after four clippy fixes in upstream code: #4764's two doc comments,
+#1642's argument count, #5956's `vec!`, #3327's `u64::MAX &`); `cargo test --workspace --no-fail-fast` passed, every
+test binary (larp 166, larp-core 65, larp-formats 87, larp-game 98, larp-gpu 1031, larp-hle 614, larp-loader 113,
+larp-shader 341 and its test files, the rest), among them the clothing fix's two `narrow_guarded_selects` tests and
+#5929's four; `cargo build --release -p larp` built, with `target\shader-replace` compiled again for the changed
+`191ecaed66eea3b1` source. In the repository root: `cargo test -p xtask` passed (12) after the parity classes
+above, and `cargo xtask switches --parity` wrote `docs/parity-matrix.md` (1383 rows).
+
+## 2026-12-11: MiniXS v2.1.3-rc.1
+
+Source: MiniXS (Androtim/MiniXS, GPL-3.0-or-later, by Androtim and its contributors), tag `v2.1.3-rc.1`, c057e8c
+("multi-CCD/hybrid CPU offload, Streamline FG HUD readout & upstream #4927/#5011", its #608; co-authored by
+CaullenOmdahl and ramon-victor). Round 3 above took MiniXS to bd01c3c, which is also the tag `v2.1.2`, so c057e8c is
+the only new commit. Every file it changes was read against this tree. Every change carries a comment dated
+2026-12-11 naming MiniXS and c057e8c. MiniXS says the release does not change the shader cache; nothing here
+changes what the translator emits either, so no pipeline is translated or compiled again.
+
+### Taken
+
+- **`LARP_CORES=ccd0`** (`larp-hle` `modules/placement.rs`: `Mode::Ccd0`, `ccd0_of`, `one_cache_mask`, `better`
+  now takes the process's processors). MiniXS's own, for its issue #607 (CaullenOmdahl). As `fast`, but where the
+  largest third-level caches are alike over several core complexes (a Ryzen with two complexes and no stacked
+  cache), one complex is taken whatever its size: the one with the most of the process's processors, the
+  lowest-numbered at a tie (MiniXS's `plan_masks`). A new word of an existing switch, used only when typed, so
+  nothing changes by default. Read with the caches whatever `LARP_CACHE_CORES` says (the word asks for one cache).
+- **`LARP_CORES_BG`** (new switch, **off**; `1`/`on`/`true`/`yes` turns it on; on in MiniXS). With `LARP_CORES`
+  `fast` or `ccd0` binding the title's threads and at least 4 of the process's processors left over (Intel's
+  E-cores, a Ryzen's second complex; MiniXS's `MIN_BACKGROUND_THREADS`), the layer's heavy background workers are
+  bound to those: the pipeline workers kept for play, the pipeline blob writer and the DirectStorage workers.
+  `larp-hle` `placement.rs` (`Plan`, `plan`, `background_of`, `cores_bg`, `bind_mask`, `background_thread`,
+  `Side::Background`, the diagnostics report's fourth count), `modules/dstorage.rs` (each worker calls
+  `placement::background_thread` first); `larp-gpu` new `thread_hooks.rs` (`on_background_thread`, MiniXS's whole
+  pattern beside `on_frame_thread`), `lib.rs` (the module and its export), `pipeline/blobs.rs` (the writer),
+  `pipeline/make.rs` (`offload_worker`, called in `spawn_worker`'s loop). Off by default, the parity rule: it is
+  a change of where threads run, not a fix, and the DirectStorage workers stream the world, so on slow cores they
+  may stream it later (the in-world hitches of round 3 were streaming waits). Off, nothing is registered and
+  every hook returns at once (`background_thread` reads the switch first, so a test that starts a DirectStorage
+  worker asks the host nothing). With `LARP_TITLE_SLOW_CORES=2` on an Intel hybrid the title's job workers share
+  those cores with them.
+  - Differs from MiniXS: MiniXS binds its in-world pipeline workers as they start (outside a preload). Here a
+    worker kept for play (index under the steady count) moves once the bulk is made (the menu's hold and the
+    render phases, `bulk_building`), looked at as it takes its next pipeline, so the menu's hold keeps every core
+    for the bulk as MiniXS keeps its preload bursts; the hold's extra workers leave and never move; a preload run
+    (`LARP_PRELOAD`, and the preload before the title) moves none. A worker does not move back.
+  - Not here to bind: MiniXS's cache pruner (`cacheprune.rs`, this tree has none) and its separate catalog
+    writer thread (this tree saves the list on the one blob writer).
+- **The shown frame rate with any frame generation** (no switch; a display fix). MiniXS's F9 HUD readout of
+  Streamline's DLSS-G (`compute_shown_fg_fps`). This tree's F9 panel already multiplied the title's rate by
+  Streamline's and XeSS's shown frames (`overlay/perf.rs` `generation`), and is unchanged. The F1 performance
+  page (`perfpage.rs`: the "presented" rate and the frame generation line), the recording's per-second line
+  (`record.rs`) and the frame generation text of the specs panel and the recording's header (`specs.rs`
+  `generation_text`) read our own frame generation only, so with DLSS-G through Streamline or XeSS's they said
+  "off" and showed no shown rate. They now read `perf::generation` through one rule, `perf::shown_fg_fps`:
+  through Streamline's or XeSS's swap chain the title's rate times the frames shown for each, with ours the rate
+  of our presents; nothing while none is generated. For our own frame generation the text and the rates are as
+  before. No new strings; `crates/mudskipper-menu` and the locales are not touched.
+- **Warm manifest** (`larp-gpu` `pipeline/manifest.rs`, `RUNTIME_ONLY_MINIXS_213`): `LARP_CORES` and
+  `LARP_CORES_BG` leave the manifest's identity, as in MiniXS's list (in a list of their own so the shared list
+  merges as it is). `LARP_CORES` was in the identity here, so a run that sets it saves the manifest once anew.
+- Docs: `docs/environment-variables.md` has rows for `LARP_CORES` (none before) and `LARP_CORES_BG`.
+
+### Already here, or left to the upstream pass
+
+- `LARP_CORES=fast` taking the first complex of two alike when it has the console's 14 processors (MiniXS's
+  "fixes symmetric dual-CCD Ryzen pinning"): already here as upstream's `largest_cache_mask` (R5-3 merge,
+  2026-12-07). MiniXS's version picks by the process's processors rather than the lowest number; the same on a
+  PC whose processors are all the process's, so `fast` is left as upstream has it.
+- larpcity/larp #4927 (de4ae5b, `bvh.rs`: the console prebuild call guarded when nothing is bound, a null `info`
+  written safely, an empty packed index buffer sized without the format's maximum) and #5011 (443a1fa,
+  `LARP_INPUT_SCRIPT` out of the warm manifest's identity, its docs row): both are in upstream `main` before
+  e2123dc7, which the upstream pass running now merges; not ported here so they are not taken twice. #5011's
+  `LARP_INPUT_SCRIPT` is in this tree's runtime-only list already; this tree's `packed_indices_len` already
+  stands apart (from an earlier upstream merge) without #4927's empty-buffer case and its two guards.
+- `LARP_MOUSE_RAW_THREAD` as runtime-only (MiniXS's list): already in `RUNTIME_ONLY_VODKA_ROUND3`.
+
+### Left out
+
+- MiniXS's `NOTICE` entry (#46) and README: its own credits; this section names the sources.
+- Nothing in c057e8c touches mod loaders, proxies, downloads, texture budgets by card size or Darner's lighting.
+
+### Notes
+
+- New switch: `LARP_CORES_BG` (no Mudskipper twin; `docs/parity-classes.txt` in the main tree needs a line). New
+  word: `ccd0` for `LARP_CORES`, whose line there names its counterparts already.
+- Tests: `ccd0_takes_one_complex_and_the_background_takes_the_rest` (`placement.rs`, MiniXS's ten topologies on
+  this tree's pieces), `ccd0` in `cores_mode_reads_each_word_whatever_its_case`,
+  `only_workers_kept_for_play_move_to_the_spare_cores_after_the_bulk` (`make.rs`, MiniXS's with the bulk),
+  `shown_fg_fps_covers_streamline_xess_and_ours` (`perf.rs`, MiniXS's on this tree's counts), and the manifest's
+  `runtime_knobs_never_name_a_description_input` over the new list.
+- Checks (MSVC, `--offline --locked`, in `nvidia\larp`, `CARGO_BUILD_JOBS=6`): `cargo clippy --workspace
+  --all-targets -- -D warnings` clean; `cargo test --workspace` passed (40 suites, 2,294 passed, 0 failed, 64
+  ignored); `cargo build --release -p larp` built. Nothing was run in the game; `LARP_CORES_BG` and `ccd0` are
+  untested on a hybrid or two-complex processor.
+- Merged into this tree on 2026-12-11 after the round 4 upstream pass (each file three ways: this tree's, the snapshot's base and its result); only this notes file conflicted (both sections kept). `docs/parity-classes.txt` has `LARP_CORES_BG`, the `ccd0` word on the `LARP_CORES` line, and `LARP_CORESX` (the manifest test's longer name).

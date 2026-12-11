@@ -560,7 +560,9 @@ fn system32() -> PathBuf {
 fn gather(c: &Choices) -> Facts {
     let here = super::here();
     let home = super::home().unwrap_or_default();
-    let [larp_pack, dlss_pack, fsr_pack] = super::larp::pack::carried(&home);
+    // On an AMD card larp's official AMD release is the one Larp+ plays
+    // (2026-12-11), so that is the one looked for.
+    let [larp_pack, dlss_pack, fsr_pack] = super::larp::pack::carried(&home, c.maker == Maker::Amd);
     let larp = super::larp::chosen(c);
     let named = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let engine = if larp { larp_found(&here, named("MUD_LARP_EXE").as_deref(), larp_pack) } else { Found::default() };

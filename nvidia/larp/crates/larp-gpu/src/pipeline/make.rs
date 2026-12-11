@@ -39,6 +39,9 @@ use std::time::{Duration, Instant};
 use super::{PipelineKey, Shader};
 use super::host::{GraphicsState, HostPipeline};
 
+/// Sentinel for [`Pending::dropped_frame`] when no budgeted wait has missed yet.
+const NO_DROPPED_FRAME: u64 = u64::MAX;
+
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
     shaders: Vec<Arc<Shader>>,
@@ -65,11 +68,14 @@ pub(crate) struct Pending {
     /// first and the last frame ([`note_dropped`]).
     #[cfg(feature = "diagnostics")]
     dropped: Mutex<Option<(u64, u64, u64)>>,
-    /// A budgeted wait already dropped a draw or dispatch with this
-    /// pipeline: never budget-drop it again (`ready` waits in full), so a
-    /// one-time draw unknown to [`Pending::lasting`] can only be lost once
-    /// per pipeline, not forever (#335).
-    dropped_once: AtomicBool,
+    /// Latest title frame in which a budgeted wait (`LARP_PIPELINE_WAIT_MS`)
+    /// dropped a draw with this pipeline (`NO_DROPPED_FRAME` while never
+    /// dropped). Tracking the latest missed frame instead of a boolean
+    /// prevents same-frame repeats (including zero-budget returns and
+    /// out-of-order concurrent misses) from escalating into an unbounded
+    /// `wait_for` / inline `claim()` while a worker is building the PSO, while
+    /// preserving strictly-later-frame full-wait protection (#335).
+    dropped_frame: AtomicU64,
     /// The quad mask variant of this one's pipeline ([`Pending::quad_of`]),
     /// made with its graphics state.
     base: Option<Arc<Pending>>,
@@ -115,7 +121,7 @@ impl Pending {
             world: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
-            dropped_once: AtomicBool::new(false),
+            dropped_frame: AtomicU64::new(NO_DROPPED_FRAME),
             base: None,
             listed: AtomicBool::new(false),
             in_play: AtomicBool::new(false),
@@ -139,7 +145,7 @@ impl Pending {
             world: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
-            dropped_once: AtomicBool::new(false),
+            dropped_frame: AtomicU64::new(NO_DROPPED_FRAME),
             base: Some(base.clone()),
             listed: AtomicBool::new(false),
             in_play: AtomicBool::new(false),
@@ -713,6 +719,22 @@ fn keep_graphics_pipelines() -> bool {
     KEEP_GRAPHICS_PIPELINES.get().copied().unwrap_or(false)
 }
 
+/// The pipeline worker count asked for in the settings file's `[layer]`
+/// `preload_threads`, set once at startup (`larp run` reads it there, as it
+/// reads `keep_graphics_pipelines`). `LARP_PRELOAD_THREADS` (or
+/// `LARP_PRELOAD_CPU`) still wins over it in [`worker_count`].
+static PRELOAD_THREADS: OnceLock<Option<String>> = OnceLock::new();
+
+/// Sets the settings file's pipeline worker count before any host pipelines
+/// are created, as [`configure_graphics_pipeline_residency`] sets residency.
+pub fn configure_preload_threads(value: Option<String>) {
+    let _ = PRELOAD_THREADS.set(value);
+}
+
+fn configured_preload_threads() -> Option<&'static str> {
+    PRELOAD_THREADS.get().and_then(|v| v.as_deref())
+}
+
 struct SystemCommit {
     used: u64,
     limit: u64,
@@ -943,6 +965,21 @@ fn entry_offsets(bytes: usize, entry: usize, next: impl Fn(usize) -> u32) -> Vec
     out
 }
 
+/// The process's peak committed private memory and peak working set, for
+/// the startup phase line: two counters, no walk of the working set. `None`
+/// where the system does not report them.
+fn peak_memory() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut c = PROCESS_MEMORY_COUNTERS {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: our own process and a sized structure.
+    let filled = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0;
+    filled.then_some((c.PeakPagefileUsage as u64, c.PeakWorkingSetSize as u64))
+}
+
 impl SystemCommit {
     fn sample() -> Option<Self> {
         // This tree's shared query, with upstream #2469's ceiling (the room the
@@ -1051,6 +1088,42 @@ fn waits_for_commit(worker: usize, headroom: u64, waiting: bool) -> bool {
     worker >= 2 && headroom < if waiting { BULK_COMMIT_RESUME } else { BULK_COMMIT_LOW }
 }
 
+/// The free physical memory under which the workers past the first two wait with the compile RAM guard on
+/// ([`compile_ram_guard`]), and over which they go on: vodka 901ec6c's 2 and 3 GiB (#239), 2026-12-11.
+const BULK_PHYS_LOW: u64 = 2 << 30;
+const BULK_PHYS_RESUME: u64 = 3 << 30;
+
+/// Whether `worker` waits for physical memory: as [`waits_for_commit`], with the free physical memory `free`
+/// (none: not read, or the guard off) against [`BULK_PHYS_LOW`] / [`BULK_PHYS_RESUME`] (2026-12-11).
+fn waits_for_phys(worker: usize, free: Option<u64>, waiting: bool) -> bool {
+    worker >= 2 && free.is_some_and(|free| free < if waiting { BULK_PHYS_RESUME } else { BULK_PHYS_LOW })
+}
+
+/// The free physical memory now (`GlobalMemoryStatusEx`'s `ullAvailPhys`), for the compile RAM guard; none
+/// when it cannot be read. From vodka 901ec6c (#239), 2026-12-11.
+fn avail_phys_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut mem = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: `dwLength` is initialized to the struct's exact size.
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some(mem.ullAvailPhys)
+}
+
+#[cfg(test)]
+#[test]
+fn workers_past_two_wait_for_free_physical_memory_with_the_guard() {
+    // 2026-12-11, vodka 901ec6c (#239).
+    const GIB: u64 = 1 << 30;
+    assert!(!waits_for_phys(1, Some(0), false), "the first two never wait");
+    assert!(waits_for_phys(2, Some(2 * GIB - 1), false));
+    assert!(!waits_for_phys(2, Some(2 * GIB), false));
+    assert!(waits_for_phys(2, Some(3 * GIB - 1), true), "a waiting worker waits until 3 GiB");
+    assert!(!waits_for_phys(2, Some(3 * GIB), true));
+    assert!(!waits_for_phys(5, None, true), "not read, or the guard off");
+}
+
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 5120b1b, its issue #129
 /// (2026-12-10): while the bulk of the pipelines is made, each driver compile
 /// takes hundreds of MB of commit, and on a PC of many cores the workers took
@@ -1073,7 +1146,12 @@ fn wait_for_commit_headroom(worker: usize) {
         return;
     }
     let Some(mut commit) = SystemCommit::sample() else { return };
-    if !waits_for_commit(worker, commit.headroom(), low) {
+    // 2026-12-11: with the compile RAM guard on, the free physical memory is minded as well as the commit
+    // (vodka 901ec6c, its issue #239).
+    let guard = compile_ram_guard();
+    let phys = || if guard { avail_phys_bytes() } else { None };
+    let mut free = phys();
+    if !waits_for_commit(worker, commit.headroom(), low) && !waits_for_phys(worker, free, low) {
         return;
     }
     LOW.store(true, Ordering::Relaxed);
@@ -1081,17 +1159,24 @@ fn wait_for_commit_headroom(worker: usize) {
         tracing::warn!(
             headroom_mib = commit.headroom() >> 20,
             limit_mib = commit.limit >> 20,
-            "host pipeline workers: Windows commit headroom is low; the workers past the first two wait while it \
-             stays under {} MB (LARP_PIPELINE_COMMIT_WAIT; said once)",
-            BULK_COMMIT_RESUME >> 20
+            free_phys_mib = ?free.map(|f| f >> 20),
+            "host pipeline workers: Windows commit headroom (or, with LARP_COMPILE_RAM_GUARD, free memory) is low; \
+             the workers past the first two wait while it stays under {} MB of commit (or {} MB free) \
+             (LARP_PIPELINE_COMMIT_WAIT; said once)",
+            BULK_COMMIT_RESUME >> 20,
+            BULK_PHYS_RESUME >> 20
         );
     }
-    while waits_for_commit(worker, commit.headroom(), true) {
+    // 2026-12-11: and only while the bulk is made: once the hold and the render phases are over, a waiting
+    // worker goes on at once instead of sleeping on a low figure for the rest of the run (vodka 79a6612, its
+    // PR #209 by Ioneelll: "exiting cleanly once bulk startup finishes").
+    while (waits_for_commit(worker, commit.headroom(), true) || waits_for_phys(worker, free, true)) && bulk_building() {
         std::thread::sleep(Duration::from_millis(100));
         match SystemCommit::sample() {
             Some(next) => commit = next,
             None => break,
         }
+        free = phys();
     }
     LOW.store(false, Ordering::Relaxed);
 }
@@ -1221,6 +1306,12 @@ fn traces_rays(dxil: &[u8]) -> bool {
         .is_some_and(|flags| u64::from_le_bytes(flags) & TIER_1_1 != 0)
 }
 
+/// Non-blocking peek of `p`'s host pipeline: returns `Some` only if already
+/// made, without queuing, waiting, or updating drop state.
+pub(crate) fn peek(p: &Pending) -> Option<&HostPipeline> {
+    p.made.get()?.as_ref()
+}
+
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
@@ -1239,48 +1330,61 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         start(p, REQUESTED, false);
-        // The culling chain (depth pyramid, count resets, culls): waited for
-        // in full, past the opt-in frame budget, so its indirect draws never
-        // read another frame's counts; a compile given up on
-        // (`LARP_PIPELINE_WAIT_MOST_S`) goes the usual way below.
-        // `LARP_CULL_FIRST`, from vodka 64253c8 (DropItLikeItsHot's
-        // `cullwatch`), ported 2026-12-10.
-        if p.culls() && !p.gave_up.load(Ordering::Relaxed) {
-            wait_for(p, frame);
-            return p.made.get()?.as_ref();
-        }
-        match budgeted_wait(
-            p.lasting(),
-            p.base.is_some(),
-            p.dropped_once.load(Ordering::Relaxed),
-            pipeline_wait_budget(),
-            quad_variant_waits(),
-        ) {
-            BudgetedWait::SkipQuadVariant => {
-                // `quad_mask` variant: `draw::State::quad_pipeline` seamlessly falls
-                // back to the already-compiled `base` pipeline while workers compile
-                // this variant in the background. Spend 0 ms of the frame's wait
-                // budget so normal pipelines keep the full budget.
+        // 2026-12-11 (round 4 upstream sync, upstream #1642, ebd92b72): when
+        // worker spawning failed (`!workers()`), `start` already built `p`
+        // synchronously; re-check before applying any budget/wait path. Our
+        // culling-chain wait and our give-up rule are kept inside it; the
+        // drop guard is upstream's frame number now (`dropped_frame`, through
+        // `run_budgeted_wait`) in place of the old `dropped_once` flag, so a
+        // pipeline already dropped this frame returns at once (`SkipInFlight`)
+        // instead of escalating into a same-frame full wait.
+        if p.made.get().is_none() {
+            // The culling chain (depth pyramid, count resets, culls): waited for
+            // in full, past the opt-in frame budget, so its indirect draws never
+            // read another frame's counts; a compile given up on
+            // (`LARP_PIPELINE_WAIT_MOST_S`) goes the usual way below.
+            // `LARP_CULL_FIRST`, from vodka 64253c8 (DropItLikeItsHot's
+            // `cullwatch`), ported 2026-12-10.
+            if p.culls() && !p.gave_up.load(Ordering::Relaxed) {
+                wait_for(p, frame);
+                return p.made.get()?.as_ref();
             }
-            BudgetedWait::Wait(budget) => {
-                wait_budgeted(p, frame, budget);
-                if p.made.get().is_none() {
-                    // This pipeline has now lost a draw to the budget once;
-                    // the next ask waits in full (below), so an unknown
-                    // one-time draw can only be lost once, never forever.
-                    p.dropped_once.store(true, Ordering::Relaxed);
+            match run_budgeted_wait(
+                p.lasting(),
+                p.base.is_some(),
+                &p.dropped_frame,
+                frame,
+                pipeline_wait_budget(),
+                quad_variant_waits(),
+                |budget| wait_budgeted(p, frame, budget),
+                || p.made.get().is_some(),
+            ) {
+                BudgetedWait::SkipQuadVariant => {
+                    // `quad_mask` variant: `draw::State::quad_pipeline` seamlessly falls
+                    // back to the already-compiled `base` pipeline while workers compile
+                    // this variant in the background. Spend 0 ms of the frame's wait
+                    // budget so normal pipelines keep the full budget.
                 }
-            }
-            BudgetedWait::DefaultPath => {
-                // (One whose wait reached `LARP_PIPELINE_WAIT_MOST_S` waits as
-                // without the feed from then on: R5-1.5, 2026-12-07, kept in
-                // the R5-3 merge.)
-                if waits_for_all() && !p.gave_up.load(Ordering::Relaxed) {
-                    wait_for(p, frame);
-                } else {
-                    wait(p, frame);
-                    if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
-                        wait_lasting(p, frame);
+                BudgetedWait::SkipInFlight => {
+                    // Already queued and dropped earlier in this frame: return `None`
+                    // immediately (0 us) without spending more frame budget or
+                    // escalating into a same-frame `wait_for` / inline `claim()`.
+                }
+                BudgetedWait::Wait(_) => {
+                    // `run_budgeted_wait` already ran `wait_budgeted` and recorded
+                    // `dropped_frame` if `p.made` is still empty.
+                }
+                BudgetedWait::DefaultPath => {
+                    // (One whose wait reached `LARP_PIPELINE_WAIT_MOST_S` waits as
+                    // without the feed from then on: R5-1.5, 2026-12-07, kept in
+                    // the R5-3 merge.)
+                    if waits_for_all() && !p.gave_up.load(Ordering::Relaxed) {
+                        wait_for(p, frame);
+                    } else {
+                        wait(p, frame);
+                        if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
+                            wait_lasting(p, frame);
+                        }
                     }
                 }
             }
@@ -1292,20 +1396,35 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BudgetedWait {
     SkipQuadVariant,
+    SkipInFlight,
     Wait(Duration),
     DefaultPath,
 }
 
-/// A quad mask variant that is not lasting is never waited for unless
-/// `LARP_QUAD_VARIANT_WAIT=1` ([`quad_variant_waits`]), with or without a
-/// wait budget: its draw has the base pipeline meanwhile
-/// (`draw::State::quad_pipeline`). A lasting one (its pixel program bakes
-/// into a target kept across frames) keeps the default wait: drawn whole
-/// there, the pixels the mask leaves out would stay.
+/// Wait policy for pipelines not yet ready in [`ready`]:
+///
+/// - `lasting` pipelines (compute + `BAKE_PIXEL_SHADERS`, including lasting
+///   quad mask variants) always use `DefaultPath`.
+/// - Non-lasting quad mask variants are never waited for unless
+///   `LARP_QUAD_VARIANT_WAIT=1` ([`quad_variant_waits`], #1640) — and even then
+///   skip the budget under `LARP_PIPELINE_WAIT_MS` (#1277) because
+///   `draw::State::quad_pipeline` falls back to the base pipeline.
+/// - Without `LARP_PIPELINE_WAIT_MS` (unset or `0`), all other pipelines use
+///   `DefaultPath`.
+/// - Under `LARP_PIPELINE_WAIT_MS > 0`:
+///   - First miss (`dropped_frame == NO_DROPPED_FRAME`) spends up to `budget`
+///     so fast PSOs still complete in-frame.
+///   - Same-frame repeats (`frame <= dropped_frame`, also covering any earlier
+///     concurrent frame when a newer frame already missed) take `SkipInFlight`
+///     instead of escalating to same-frame `wait_for` / inline `claim()`.
+///   - Strictly later frames (`frame > dropped_frame`) fall back to
+///     `DefaultPath` to preserve Issue #335 cross-frame protection for unknown
+///     one-time passes.
 fn budgeted_wait(
     lasting: bool,
     is_quad_variant: bool,
-    dropped_once: bool,
+    dropped_frame: u64,
+    frame: u64,
     budget: Option<Duration>,
     quad_variant_waits: bool,
 ) -> BudgetedWait {
@@ -1316,8 +1435,9 @@ fn budgeted_wait(
         return BudgetedWait::SkipQuadVariant;
     }
     match budget {
-        Some(_) if !lasting && is_quad_variant => BudgetedWait::SkipQuadVariant,
-        Some(d) if !lasting && !dropped_once => BudgetedWait::Wait(d),
+        Some(_) if is_quad_variant => BudgetedWait::SkipQuadVariant,
+        Some(d) if dropped_frame == NO_DROPPED_FRAME => BudgetedWait::Wait(d),
+        Some(_) if frame <= dropped_frame => BudgetedWait::SkipInFlight,
         _ => BudgetedWait::DefaultPath,
     }
 }
@@ -1338,6 +1458,61 @@ fn quad_variant_waits() -> bool {
         }
         on
     })
+}
+
+/// Records the latest frame in which a pipeline missed its budgeted wait.
+/// Uses a monotonic CAS (`fetch_update`) from `NO_DROPPED_FRAME` to the
+/// highest missed frame so out-of-order concurrent misses cannot regress the
+/// marker to an earlier frame and re-expose a later already-dropped frame to
+/// same-frame `DefaultPath` escalation. Because [`budgeted_wait`] only returns
+/// `Wait` while `dropped_frame == NO_DROPPED_FRAME`, only threads already
+/// inside a budgeted wait before the first miss publishes can call this; once
+/// those in-flight misses settle at `F_max`, every strictly later frame
+/// (`frame > F_max`) escalates to `DefaultPath` (#335).
+fn record_budget_miss(dropped_frame: &AtomicU64, frame: u64) {
+    // Clamp below the sentinel so a pathological `u64::MAX` frame can never
+    // re-open `BudgetedWait::Wait`.
+    let recorded = frame.min(NO_DROPPED_FRAME - 1);
+    let _ = dropped_frame.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+        if cur == NO_DROPPED_FRAME || recorded > cur {
+            Some(recorded)
+        } else {
+            None
+        }
+    });
+}
+
+/// Evaluates [`budgeted_wait`] against a pipeline's `dropped_frame` atomic,
+/// invokes `wait_fn` on `BudgetedWait::Wait`, and records the miss via
+/// [`record_budget_miss`] if `is_ready()` is still false afterward.
+// (2026-12-11, round 4 upstream sync: upstream #1642's eight arguments, as
+// upstream has them; clippy's limit is seven.)
+#[allow(clippy::too_many_arguments)]
+fn run_budgeted_wait(
+    lasting: bool,
+    is_quad_variant: bool,
+    dropped_frame: &AtomicU64,
+    frame: u64,
+    budget: Option<Duration>,
+    quad_variant_waits: bool,
+    wait_fn: impl FnOnce(Duration),
+    is_ready: impl FnOnce() -> bool,
+) -> BudgetedWait {
+    let action = budgeted_wait(
+        lasting,
+        is_quad_variant,
+        dropped_frame.load(Ordering::Acquire),
+        frame,
+        budget,
+        quad_variant_waits,
+    );
+    if let BudgetedWait::Wait(d) = action {
+        wait_fn(d);
+        if !is_ready() {
+            record_budget_miss(dropped_frame, frame);
+        }
+    }
+    action
 }
 
 fn parse_wait_budget(raw: Option<&str>) -> Option<Duration> {
@@ -2361,17 +2536,19 @@ fn listed() {
             }
             p
         }));
-        let without_shader = match read {
+        let (without_shader, catalog_bytes, catalog_mapped) = match read {
             Some(Ok(read)) => {
                 let n = read.without_shader;
+                let bytes = read.catalog_bytes;
+                let mapped = read.catalog_mapped;
                 super::created::seed(read);
-                n
+                (n, bytes, mapped)
             }
             Some(Err(e)) => {
                 tracing::warn!(error = %e, "pipelines: the listed creations could not be read");
-                0
+                (0, 0, false)
             }
-            None => 0,
+            None => (0, 0, false),
         };
         // (Ours, [`keep_all`]: the variants of those drawing to a target set
         // some known variant draws to, now the whole list is read; R5-3
@@ -2382,13 +2559,18 @@ fn listed() {
                 variants += 1;
             }
         }
+        let (peak_private, peak_working) = peak_memory().unwrap_or((0, 0));
         tracing::info!(
+            catalog_bytes,
+            catalog_mmap = catalog_mapped,
             listed = queued + without_shader,
             queued,
             quad_mask_variants = variants,
             their_target_sets = variant_sets.len(),
             without_a_stored_shader = without_shader,
             ms = began.elapsed().as_millis() as u64,
+            peak_private_mib = peak_private >> 20,
+            peak_working_mib = peak_working >> 20,
             "pipelines: those of the title's creations in earlier runs are queued"
         );
         LISTED_QUEUED.store(true, Ordering::Relaxed);
@@ -2495,6 +2677,27 @@ pub fn holding_input() -> bool {
 
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
 
+/// When the menu's hold ended ([`holding_input`]); unset until then. Set
+/// once and never cleared: the title is held once a process.
+static INPUT_GIVEN: OnceLock<Instant> = OnceLock::new();
+
+/// Ends the menu's hold: opens the world-load window ([`note_hold_ended`]),
+/// gives the title its input, and only then publishes the moment
+/// ([`input_given_at`]), so whoever sees the moment also sees the hold over.
+fn end_hold() {
+    note_hold_ended();
+    HOLD.store(false, Ordering::Relaxed);
+    let _ = INPUT_GIVEN.set(Instant::now());
+}
+
+/// When the title got its input: the end of the menu's hold
+/// ([`holding_input`]), however long the pipelines took. `None` while the
+/// hold has not ended, or not begun; it begins at the title's first
+/// creation of a pipeline. Once `Some`, [`holding_input`] reads `false`.
+pub fn input_given_at() -> Option<Instant> {
+    INPUT_GIVEN.get().copied()
+}
+
 /// The title's render phases are built ([`wait_until_all_made`] returned):
 /// its creations from then are in play.
 static PHASES_DONE: AtomicBool = AtomicBool::new(false);
@@ -2557,6 +2760,106 @@ fn finished() {
     }
 }
 
+/// Whether a startup is warming from the blobs on disk or rebuilding them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WarmKind {
+    /// At least a quarter of all completed pipelines were created from their
+    /// blobs (or none had to be made: everything asked for was loaded).
+    WarmReuse,
+    /// Nothing was made and nothing was loaded: every listed pipeline's entry
+    /// was already on disk and the manifest passed it over undescribed. A
+    /// fully warm start, though `loaded` is 0.
+    ManifestSkip,
+    /// Almost nothing was loaded from a blob for this build, driver or shader
+    /// set: the pipelines are being made again, as after a one-time
+    /// invalidation.
+    ColdRebuild,
+}
+
+impl WarmKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::WarmReuse => "warm reuse",
+            Self::ManifestSkip => "manifest skip",
+            Self::ColdRebuild => "cold rebuild",
+        }
+    }
+}
+
+/// Classifies a start by `loaded` successful creations from blobs, `skipped`
+/// entries the manifest passed over because their file was already on disk,
+/// and `compiled` made without one. A cold rebuild makes nearly everything
+/// without a blob, as after a one-time blob-identity change; a warm start
+/// loads at least a quarter of all completed pipelines (`loaded + compiled`)
+/// from blobs, so `3 * loaded >= compiled`. Making nothing is warm too: a
+/// listed start whose entries were all on disk compiles nothing, and no load
+/// is needed when nothing is drawn or prefetched.
+fn warm_kind(loaded: u64, skipped: u64, compiled: u64) -> WarmKind {
+    if compiled == 0 {
+        return if loaded > 0 {
+            WarmKind::WarmReuse
+        } else if skipped > 0 {
+            WarmKind::ManifestSkip
+        } else {
+            WarmKind::ColdRebuild
+        };
+    }
+    if loaded > 0 && loaded.saturating_mul(3) >= compiled {
+        WarmKind::WarmReuse
+    } else {
+        WarmKind::ColdRebuild
+    }
+}
+
+/// The fields and message of the warm-start INFO line. `loaded` is successful
+/// `create(Some(&blob))` calls; `skipped` is entries found on disk and passed
+/// over without being created, which is not a reuse of the blob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WarmReport {
+    loaded: u64,
+    skipped: u64,
+    compiled: u64,
+    kind: WarmKind,
+}
+
+impl WarmReport {
+    fn new(loaded: u64, skipped: u64, compiled: u64) -> Self {
+        Self {
+            loaded,
+            skipped,
+            compiled,
+            kind: warm_kind(loaded, skipped, compiled),
+        }
+    }
+
+    /// `pipelines: warm start reusing N blobs, K made without (...); S
+    /// already on disk and skipped`.
+    fn message(self) -> String {
+        format!(
+            "pipelines: warm start reusing {} blobs, {} made without ({}); {} already on disk and skipped",
+            self.loaded,
+            self.compiled,
+            self.kind.as_str(),
+            self.skipped
+        )
+    }
+}
+
+/// Whether the progress thread may publish the warm-start line. The listed
+/// scan runs in the background while the first created pipelines can already
+/// be made, so wait for it before classifying the whole start; after that,
+/// say it at the first drain or at most every 30 s while a long rebuild runs.
+fn should_say_warm_start(
+    hold: bool,
+    made: u64,
+    listed: bool,
+    due: bool,
+    drained: bool,
+    said: bool,
+) -> bool {
+    hold && made > 0 && listed && (due || (drained && !said))
+}
+
 /// Starts the thread that shows the queue's progress across the top of
 /// the picture while pipelines are being made, a bar and "made / of" for
 /// the batch since the queue was last empty (while the title is held, and
@@ -2565,6 +2868,8 @@ fn progress() {
     /// A batch smaller than this after the hold is not shown: a handful
     /// made in play would flash the bar.
     const SHOWN_FROM: u64 = 10;
+    /// How often the warm-start line may repeat while a long rebuild runs.
+    const WARM_EVERY: Duration = Duration::from_secs(30);
     let spawned = std::thread::Builder::new().name("larp-pipelines-progress".into()).spawn(|| {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
@@ -2574,6 +2879,10 @@ fn progress() {
         // The count, and the line of the compile in play where there is one
         // (`LARP_PLAY_COMPILE`, S2.3, 2026-12-07).
         let mut shown: Option<(u64, u64, bool, Option<String>)> = None;
+        // (2026-12-11, round 3 upstream sync: upstream #2993, KelboLive,
+        // 77482fb1, the warm-start line's clock.)
+        let started = Instant::now();
+        let mut warm_at: Option<Instant> = None;
         let mut last_commit_sample = Instant::now();
         let mut commit_warning_active = false;
         loop {
@@ -2608,11 +2917,39 @@ fn progress() {
             let loaded = super::blobs::LOADED.load(Ordering::Relaxed).saturating_sub(batch_loaded_from);
             let loading_cache = loaded > 0 && loaded >= compiled;
             let hold = HOLD.load(Ordering::Relaxed);
+            // Say once whether this start is reusing the blobs on disk, so a
+            // long queue from a one-time rebuild is not mistaken for a hang:
+            // at the first drain, or every 30 s while a long rebuild runs,
+            // but only once the whole listed queue has been published.
+            let drained = waiting == 0 && made > 0;
+            let due = warm_at.map_or(
+                started.elapsed() >= WARM_EVERY,
+                |at| at.elapsed() >= WARM_EVERY,
+            );
+            let listed = LISTED_QUEUED.load(Ordering::Relaxed);
+            if should_say_warm_start(hold, made, listed, due, drained, warm_at.is_some()) {
+                warm_at = Some(Instant::now());
+                let report = WarmReport::new(
+                    super::blobs::LOADED.load(Ordering::Relaxed),
+                    super::blobs::PASSED_OVER.load(Ordering::Relaxed),
+                    super::blobs::MADE.load(Ordering::Relaxed),
+                );
+                tracing::info!(
+                    loaded_from_blob = report.loaded,
+                    already_on_disk_skipped = report.skipped,
+                    made_without_blob = report.compiled,
+                    warm = report.kind.as_str(),
+                    "{}",
+                    report.message()
+                );
+            }
             if waiting == 0 {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
-                    note_hold_ended();
-                    HOLD.store(false, Ordering::Relaxed);
+                    // (2026-12-11, round 3 upstream sync: upstream #2702,
+                    // arthurbcanfild, 6f1211db, ends the hold in `end_hold`,
+                    // which also stamps the moment the title got its input.)
+                    end_hold();
                     // The driver's compiler below normal from now on
                     // (`LARP_THROTTLE_NV_COMPILER=1`; vodka abd2817, 2026-12-10).
                     sync_driver_compiler_priority(false);
@@ -2672,7 +3009,9 @@ fn progress() {
             }
             let line = (!hold && super::play_compile::on()).then(|| super::play_compile::text(made, of));
             let now = (made, of, loading_cache, line);
-            if (hold || of >= SHOWN_FROM) && shown.as_ref() != Some(&now) {
+            // 2026-12-11: `LARP_HIDE_PIPELINE_BANNER=1` keeps the banner off the screen; the hold at the menu
+            // and the making go on as before (vodka 8c65543, its issue #223). Off by default.
+            if !hide_pipeline_banner() && (hold || of >= SHOWN_FROM) && shown.as_ref() != Some(&now) {
                 crate::overlay::show_at_top(match &now.3 {
                     Some(line) => play_panel(line, made, of),
                     None => progress_panel(made, of, loading_cache),
@@ -2683,9 +3022,25 @@ fn progress() {
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread for their progress, the title is not held at its menu");
-        note_hold_ended();
-        HOLD.store(false, Ordering::Relaxed);
+        end_hold();
     }
+}
+
+/// `LARP_HIDE_PIPELINE_BANNER` (`1`, `on`, `true` or `yes`; off by default): the pipelines' progress banner at
+/// the top of the screen is not shown, while the hold at the menu and the making in the background go on. From
+/// vodka (skuza-oss/vodka, GPL-3.0-or-later) 8c65543, its issue #223; ported 2026-12-11. A look only, so the
+/// same on every card.
+fn hide_pipeline_banner() -> bool {
+    static HIDE: OnceLock<bool> = OnceLock::new();
+    *HIDE.get_or_init(|| {
+        let hide = std::env::var("LARP_HIDE_PIPELINE_BANNER")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+        if hide {
+            tracing::info!("pipelines: the progress banner is hidden (LARP_HIDE_PIPELINE_BANNER)");
+        }
+        hide
+    })
 }
 
 /// The progress panel: the count, and a bar under it, the panel widened
@@ -3036,6 +3391,27 @@ fn next(worker: usize) -> Arc<Pending> {
     }
 }
 
+/// The asked-for worker counts (both, [`worker_count`]): the environment's
+/// value when it names one, else the settings file's (`preload_threads`, set
+/// by `larp run` before the title starts; see [`configure_preload_threads`]).
+/// Each is read by [`requested_workers`]: the modes capped by the PC's
+/// memory, a number clamped to 1 to 32, anything else (`default` too) no
+/// count.
+///
+/// 2026-12-11 (round 3 upstream sync): upstream #4925 (Saurabh Bhoir,
+/// f331b99e) reads both through its `asked_workers`, which has no memory cap;
+/// this tree's named modes are capped (2026-12-08, the RAM reports), so its
+/// `requested_workers` reads both here and `asked_workers` is not taken.
+fn resolve_asked_workers(
+    env: Option<&str>,
+    setting: Option<&str>,
+    logical: usize,
+    ram_gib: Option<u64>,
+) -> Option<(usize, usize)> {
+    env.and_then(|value| requested_workers(value, logical, ram_gib))
+        .or_else(|| setting.and_then(|value| requested_workers(value, logical, ram_gib)))
+}
+
 /// How many workers make pipelines: three quarters of the logical
 /// processors, 2 to 24. A worker is busy for the whole of a compile (the
 /// driver's compiler runs on the calling thread), and the whole set is
@@ -3054,7 +3430,10 @@ fn next(worker: usize) -> Arc<Pending> {
 /// count, of which those past the first leave when the hold ends.
 /// `LARP_PRELOAD_THREADS` (or `LARP_PRELOAD_CPU`, or vodka's
 /// `LARP_PIPELINE_WORKERS`) sets one count for both: `low`, `medium`,
-/// `high`, `max` or a number.
+/// `high`, `max` or a number; where no variable names a count, the
+/// settings file's `preload_threads` ([`resolve_asked_workers`]) does, and
+/// where that asks for none the counts above stand (upstream #4925,
+/// 2026-12-11).
 fn worker_count() -> (usize, usize) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let ram_gib = total_ram_gib();
@@ -3069,9 +3448,10 @@ fn worker_count() -> (usize, usize) {
     // Named modes capped by the PC's memory, a number as asked (larp's
     // test branch memory-capped-preload-presets, taken 2026-12-08 for the
     // RAM reports); our small-card and small-CPU limits kept as they were.
-    let asked = env_val
-        .as_deref()
-        .and_then(|value| requested_workers(value, logical, ram_gib));
+    // 2026-12-11 (round 3 upstream sync): upstream #4925 (Saurabh Bhoir,
+    // f331b99e) asks the settings file's `preload_threads` where no variable
+    // names a count; it is read by the same memory-capped rule.
+    let asked = resolve_asked_workers(env_val.as_deref(), configured_preload_threads(), logical, ram_gib);
     let (workers, while_held) = match asked {
         Some(both) => both,
         // Four on a card of 10 GB or less with `LARP_SMALL_CARD=1`
@@ -3084,8 +3464,49 @@ fn worker_count() -> (usize, usize) {
             if limited != default { (limited, limited) } else { (default, hold_workers_for(logical, ram_gib)) }
         }
     };
-    tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
+    // Which counts the two caps below leave alone (2026-12-11, the merge of round 3's MiniXS
+    // and vodka passes): a number asked for, the escape hatch vodka keeps for its guard. A named
+    // count (`max`, which the launcher asks for while it prepares the pipelines) and none get
+    // both caps. MiniXS lets any asked count pass its RDNA 4 cap, but here the launcher always
+    // asks for `max`, so that cap would never have applied during the preload.
+    let numeric = env_val.as_deref().is_some_and(|v| v.trim().parse::<usize>().is_ok());
+    // At most 4 of each on an RX 9000 card under native Windows unless a number is asked
+    // (`LARP_PRELOAD_RDNA4_CAP`; 2026-12-11). From MiniXS (Androtim/MiniXS,
+    // GPL-3.0-or-later) e7a8ae4 (#482) and c7ae275 (#490, its RDNA 4 worker cap), both
+    // Androtim: AMD's compiler (`amdxc64.dll`) hung and crashed with many pipelines made side
+    // by side on RDNA 4. RDNA 2 and 3, Wine/Proton,
+    // NVIDIA and Intel keep the counts above. Slower to make a whole set of pipelines there.
+    let rdna4 = !crate::host::on_wine()
+        && crate::host::host().and_then(|h| h.amd_generation()) == Some(crate::amdgen::AmdGen::Rdna4);
+    let cap = if numeric { None } else { rdna4_worker_cap(std::env::var("LARP_PRELOAD_RDNA4_CAP").ok().as_deref(), rdna4) };
+    let (workers, while_held) = match cap {
+        Some(cap) => (workers.min(cap), while_held.min(cap)),
+        None => (workers, while_held),
+    };
+    // 2026-12-11: the compile RAM guard's cap of 8 on a 32 GB PC (vodka 901ec6c, its issue #239), for every
+    // count but a number asked for, which stays the escape hatch it was.
+    let (workers, while_held) = if numeric { (workers, while_held) } else { ram_guarded(workers, while_held, ram_gib, compile_ram_guard()) };
+    tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, rdna4_cap = ?cap, "host pipeline workers: started");
     (workers, while_held)
+}
+
+/// The default pipeline workers on a native Windows RDNA 4 card (MiniXS's `WIN_AMD_BUSY_CAP`,
+/// e7a8ae4, c7ae275; 2026-12-11).
+const RDNA4_WORKERS: usize = 4;
+
+/// The most workers of each count on a native Windows RDNA 4 card (`rdna4`), from
+/// `LARP_PRELOAD_RDNA4_CAP` (`asked`): unset or empty, [`RDNA4_WORKERS`]; `0`/`off`/`false`/`no`,
+/// no cap; a number from 1, that cap (at most 32). Another word is taken as unset. `None` on
+/// every other card. 2026-12-11, from MiniXS c7ae275 (Androtim/MiniXS, GPL-3.0-or-later).
+fn rdna4_worker_cap(asked: Option<&str>, rdna4: bool) -> Option<usize> {
+    if !rdna4 {
+        return None;
+    }
+    let asked = asked.map(str::trim).unwrap_or_default().to_ascii_lowercase();
+    match asked.as_str() {
+        "0" | "off" | "false" | "no" => None,
+        n => Some(n.parse::<usize>().ok().filter(|&n| n > 0).map_or(RDNA4_WORKERS, |n| n.min(32))),
+    }
 }
 
 /// Parses an explicit preload setting. Named presets respect the installed-RAM
@@ -3151,6 +3572,44 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
     }
 }
 
+/// `LARP_COMPILE_RAM_GUARD` (on by default, except on an AMD card: `crate::hwinfo::on_unless_amd`): the
+/// pipeline workers mind the PC's physical memory as well as Windows' commit. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 901ec6c, its issue #239, ported 2026-12-11: on 32 GB PCs with other apps open the startup
+/// compiles ran the free memory out and the page file thrashed while the commit still looked well. With it on,
+/// a PC of more than 24 and up to 32 GiB makes at most 8 at once ([`ram_guarded`]), and the workers past the
+/// first two also wait while the free physical memory is under 2 GiB, until it is back over 3 GiB
+/// ([`waits_for_phys`]). Off, the counts and the wait are as before. vodka has it always on; a switch here, as
+/// upstream's AMD release does not have it.
+fn compile_ram_guard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::hwinfo::on_unless_amd("LARP_COMPILE_RAM_GUARD"))
+}
+
+/// `(workers, while_held)` under the compile RAM guard ([`compile_ram_guard`]): at most 8 each on a PC of more
+/// than 24 and up to 32 GiB (vodka 901ec6c's `memory_cap`, 2026-12-11); unchanged otherwise or with it off.
+fn ram_guarded(workers: usize, while_held: usize, ram_gib: Option<u64>, guard: bool) -> (usize, usize) {
+    const CAP_32_GIB: usize = 8;
+    if guard && ram_gib.is_some_and(|gb| (25..=32).contains(&gb)) {
+        (workers.min(CAP_32_GIB), while_held.min(CAP_32_GIB))
+    } else {
+        (workers, while_held)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_compile_ram_guard_caps_a_32_gib_pc_at_eight() {
+    // 2026-12-11, vodka 901ec6c (#239): 12 steady and 12 held on 12 threads and 32 GiB become 8 and 8.
+    let (steady, held) = (default_workers_for(12, Some(31)), hold_workers_for(12, Some(31)));
+    assert_eq!(ram_guarded(steady, held, Some(31), true), (8, 8));
+    assert_eq!(ram_guarded(steady, held, Some(31), false), (steady, held));
+    // Other sizes are left to `memory_cap`.
+    assert_eq!(ram_guarded(4, 4, Some(15), true), (4, 4));
+    assert_eq!(ram_guarded(6, 6, Some(23), true), (6, 6));
+    assert_eq!(ram_guarded(16, 16, Some(63), true), (16, 16));
+    assert_eq!(ram_guarded(8, 8, None, true), (8, 8));
+}
+
 /// How many workers make pipelines while the title is held at its menu
 /// ([`holding_input`]): one for each logical processor, up to 24 and to what
 /// the memory lets ([`memory_cap`]). The title draws its menu and nothing
@@ -3163,6 +3622,16 @@ fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
 /// ([`hold_workers_for`]), once the hold is over.
 fn leaves(index: usize, steady: usize, holding: bool) -> bool {
     index >= steady && !holding
+}
+
+/// Whether worker `index` moves to the spare cores now (`LARP_CORES_BG=1`): one of those kept
+/// for play (below `steady`), in a run that plays (not a preload, `preload`), once the bulk is
+/// made (the menu's hold and the render phases, `bulk`). From MiniXS (Androtim/MiniXS,
+/// GPL-3.0-or-later) c057e8c's `offload_worker` (v2.1.3-rc.1, its issue #607), 2026-12-11.
+/// MiniXS binds its in-world workers as they start; here they move when the bulk is over, so
+/// the menu's hold keeps every core for the bulk, as MiniXS keeps its preload bursts.
+fn offload_worker(index: usize, steady: usize, preload: bool, bulk: bool) -> bool {
+    !preload && !bulk && index < steady
 }
 
 /// The pipeline workers' stack size, if not the default (2 MiB).
@@ -3469,6 +3938,8 @@ fn spawn_worker(i: usize, steady: usize) -> std::io::Result<()> {
     if let Some(stack) = worker_stack() {
         builder = builder.stack_size(stack);
     }
+    // A preload run (`LARP_PRELOAD`) keeps every worker on every core (MiniXS c057e8c, 2026-12-11).
+    let preload_run = preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref());
     builder
         .spawn(move || {
             register_worker(i);
@@ -3485,6 +3956,9 @@ fn spawn_worker(i: usize, steady: usize) -> std::io::Result<()> {
                 _ => (&spare.0, &spare.1),
             };
             let mut raised: Option<bool> = None;
+            // Whether this worker has been moved to the spare cores ([`offload_worker`];
+            // MiniXS c057e8c, 2026-12-11).
+            let mut offloaded = false;
             loop {
                 if leaves(i, steady, holding_input()) {
                     // Its shaders being compiled are not any more (larp's #4434,
@@ -3503,6 +3977,19 @@ fn spawn_worker(i: usize, steady: usize) -> std::io::Result<()> {
                 }
                 let asked = Instant::now();
                 let p = next(i);
+                // From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) c057e8c (v2.1.3-rc.1, its
+                // issue #607), 2026-12-11: a worker kept for play moves to the spare cores
+                // (Intel's E-cores, a Ryzen's second complex) once the bulk is made, so play's
+                // compiles leave the title's cores to the title. Looked at once it has a pipeline
+                // in hand (`next` waits for one), so it makes the first of play there too. Only
+                // with `LARP_CORES_BG=1` (off here; `larp-hle` `placement`): otherwise the hook
+                // does nothing.
+                if !offloaded
+                    && offload_worker(i, steady, preload_run || BEFORE_TITLE.load(Ordering::Relaxed), bulk_building())
+                {
+                    crate::thread_hooks::background_thread();
+                    offloaded = true;
+                }
                 // A draw asked for it before this worker took it: raised
                 // from the start, and set back after it ([`after_made`]).
                 if boost_on_pop(lock, mark, &p, || set_own_thread_priority(true)) {
@@ -4158,6 +4645,22 @@ fn flushed(queued: u64, waited: Duration, limit: Duration) -> bool {
 mod tests {
     use super::*;
 
+    /// `LARP_PRELOAD_RDNA4_CAP` (2026-12-11, after MiniXS c7ae275's test; Androtim/MiniXS,
+    /// GPL-3.0-or-later): 4 on a native Windows RDNA 4 card unless set; nothing elsewhere.
+    #[test]
+    fn rdna4_caps_the_workers_at_four_unless_set() {
+        assert_eq!(rdna4_worker_cap(None, true), Some(RDNA4_WORKERS));
+        assert_eq!(rdna4_worker_cap(Some(""), true), Some(4));
+        assert_eq!(rdna4_worker_cap(Some("6"), true), Some(6));
+        assert_eq!(rdna4_worker_cap(Some("99"), true), Some(32));
+        assert_eq!(rdna4_worker_cap(Some("lots"), true), Some(4));
+        assert_eq!(rdna4_worker_cap(Some("0"), true), None);
+        assert_eq!(rdna4_worker_cap(Some("off"), true), None);
+        // Another card (RDNA 2 and 3, NVIDIA, Intel, or Wine): never capped.
+        assert_eq!(rdna4_worker_cap(None, false), None);
+        assert_eq!(rdna4_worker_cap(Some("2"), false), None);
+    }
+
     /// `LARP_PIPELINE_COMMIT_WAIT` (from vodka (skuza-oss/vodka,
     /// GPL-3.0-or-later) 5120b1b, #129; 2026-12-10): the first two workers
     /// never wait; the others start under 4 GiB of headroom and go on over 6.
@@ -4244,6 +4747,73 @@ mod tests {
     }
 
     #[test]
+    fn warm_kind_separates_reuse_from_a_cold_rebuild() {
+        // Nothing compiled and nothing loaded: either a cold rebuild with
+        // nothing done yet, or a fully manifest-warm start.
+        assert_eq!(warm_kind(0, 0, 0), WarmKind::ColdRebuild);
+        assert_eq!(warm_kind(0, 88_000, 0), WarmKind::ManifestSkip);
+        assert_eq!(warm_kind(0, 1, 0), WarmKind::ManifestSkip);
+        assert_eq!(warm_kind(5, 88_000, 0), WarmKind::WarmReuse);
+        assert_eq!(warm_kind(0, 0, 88_000), WarmKind::ColdRebuild);
+        assert_eq!(warm_kind(0, 2, 88_000), WarmKind::ColdRebuild);
+        // A quarter of all completed pipelines (loaded + compiled) is warm;
+        // one in five is not, even though it is one load per four compiles.
+        assert_eq!(warm_kind(1, 0, 3), WarmKind::WarmReuse);
+        assert_eq!(warm_kind(1, 0, 4), WarmKind::ColdRebuild);
+        assert_eq!(warm_kind(1, 0, 5), WarmKind::ColdRebuild);
+        assert_eq!(warm_kind(88_000, 0, 0), WarmKind::WarmReuse);
+        assert_eq!(warm_kind(88_000, 0, 4_000), WarmKind::WarmReuse);
+        assert_eq!(warm_kind(u64::MAX, 0, 0), WarmKind::WarmReuse);
+        assert_eq!(warm_kind(u64::MAX, u64::MAX, u64::MAX), WarmKind::WarmReuse);
+    }
+
+    #[test]
+    fn warm_report_keeps_loads_separate_from_skipped_entries() {
+        // Successful blob loads with few compiles are warm reuse.
+        let warm = WarmReport::new(880, 1, 20);
+        assert_eq!((warm.loaded, warm.skipped, warm.compiled), (880, 1, 20));
+        assert_eq!(warm.kind, WarmKind::WarmReuse);
+        assert_eq!(
+            warm.message(),
+            "pipelines: warm start reusing 880 blobs, 20 made without (warm reuse); 1 already on disk and skipped"
+        );
+
+        // Many entries on disk, nothing made and nothing loaded: the best
+        // possible warm start, not the cold rebuild this line exists to flag.
+        let skipped_only = WarmReport::new(0, 88_000, 0);
+        assert_eq!(skipped_only.kind, WarmKind::ManifestSkip);
+        assert_eq!(
+            skipped_only.message(),
+            "pipelines: warm start reusing 0 blobs, 0 made without (manifest skip); 88000 already on disk and skipped"
+        );
+
+        // No loads and many compiles is a cold rebuild.
+        let cold = WarmReport::new(0, 2, 88_000);
+        assert_eq!((cold.loaded, cold.skipped, cold.compiled), (0, 2, 88_000));
+        assert_eq!(cold.kind, WarmKind::ColdRebuild);
+        assert_eq!(
+            cold.message(),
+            "pipelines: warm start reusing 0 blobs, 88000 made without (cold rebuild); 2 already on disk and skipped"
+        );
+    }
+
+    #[test]
+    fn warm_start_waits_for_the_listed_scan_before_any_verdict() {
+        // `made` can be nonzero before `listed()` publishes its queue, and
+        // the 30 s due branch must not classify those partial counters.
+        assert!(!should_say_warm_start(true, 10, false, true, false, false));
+        assert!(!should_say_warm_start(true, 10, false, false, true, false));
+        // Once the list is published, the first drain or the 30 s tick says it.
+        assert!(should_say_warm_start(true, 10, true, true, false, false));
+        assert!(should_say_warm_start(true, 10, true, false, true, false));
+        // Only once at the first drain, and never without work or the hold.
+        assert!(!should_say_warm_start(true, 10, true, false, true, true));
+        assert!(!should_say_warm_start(true, 10, true, false, false, false));
+        assert!(!should_say_warm_start(false, 10, true, true, false, false));
+        assert!(!should_say_warm_start(true, 0, true, true, true, false));
+    }
+
+    #[test]
     fn a_warmed_pipeline_is_queued_again_only_for_the_world_load() {
         assert!(!queue_skips_warmed(false, false));
         assert!(!queue_skips_warmed(false, true));
@@ -4266,6 +4836,39 @@ mod tests {
         // Past the time limit: closed.
         assert!(in_world_load(true, false, false, ended, ended + WORLD_LOAD_WINDOW_MS - 1));
         assert!(!in_world_load(true, false, false, ended, ended + WORLD_LOAD_WINDOW_MS));
+    }
+
+    #[test]
+    fn asked_workers_names_the_modes_and_clamps_a_number() {
+        // 2026-12-11 (round 3 upstream sync): upstream #4925's test of its
+        // `asked_workers`, on this tree's `requested_workers` with memory enough
+        // that no mode is capped (the cap has its own test below).
+        let asked = |value: Option<&str>| value.and_then(|v| requested_workers(v, 16, Some(255))).map(|(n, _)| n);
+        assert_eq!(asked(Some("low")), Some(4));
+        assert_eq!(asked(Some(" LOW ")), Some(4));
+        assert_eq!(asked(Some("medium")), Some(8));
+        assert_eq!(asked(Some("med")), Some(8));
+        assert_eq!(asked(Some("high")), Some(12));
+        assert_eq!(asked(Some("max")), Some(16));
+        assert_eq!(asked(Some("full")), Some(16));
+        assert_eq!(asked(Some("3")), Some(3));
+        assert_eq!(asked(Some("0")), Some(1));
+        assert_eq!(asked(Some("99")), Some(32));
+        assert_eq!(asked(Some("default")), None);
+        assert_eq!(asked(Some("garbage")), None);
+        assert_eq!(asked(None), None);
+    }
+
+    #[test]
+    fn the_environment_wins_over_the_settings_file_asked_workers() {
+        // (Upstream #4925's test, with this tree's memory argument and both counts.)
+        let ram = Some(255);
+        assert_eq!(resolve_asked_workers(Some("low"), Some("max"), 16, ram), Some((4, 4)));
+        assert_eq!(resolve_asked_workers(Some("garbage"), Some("low"), 16, ram), Some((4, 4)));
+        assert_eq!(resolve_asked_workers(None, Some("3"), 16, ram), Some((3, 3)));
+        assert_eq!(resolve_asked_workers(None, None, 16, ram), None);
+        // The settings file's mode is capped by the memory as the variable's is.
+        assert_eq!(resolve_asked_workers(None, Some("max"), 32, Some(15)), Some((4, 4)));
     }
 
     #[test]
@@ -4654,6 +5257,23 @@ mod tests {
         assert!(leaves(11, 9, false));
     }
 
+    /// MiniXS c057e8c's `in_world_workers_only_offload_outside_preload`, fitted to the move
+    /// after the bulk (2026-12-11): only the workers kept for play, outside a preload, once the
+    /// bulk is made.
+    #[test]
+    fn only_workers_kept_for_play_move_to_the_spare_cores_after_the_bulk() {
+        assert!(offload_worker(0, 3, false, false));
+        assert!(offload_worker(2, 3, false, false));
+        // The hold's extra workers leave; they never move.
+        assert!(!offload_worker(3, 3, false, false));
+        assert!(!offload_worker(15, 3, false, false));
+        // A preload keeps every worker on every core.
+        assert!(!offload_worker(0, 3, true, false));
+        assert!(!offload_worker(2, 3, true, false));
+        // While the bulk is made (the menu's hold, the render phases): not yet.
+        assert!(!offload_worker(0, 3, false, true));
+    }
+
     #[test]
     fn a_preload_run_leaves_when_the_writer_has_none_queued_or_at_its_limit() {
         let s = Duration::from_secs;
@@ -4745,28 +5365,42 @@ mod tests {
     }
 
     #[test]
-    fn quad_mask_variants_skip_wait_budget_while_normal_pipelines_keep_dropped_once_guard() {
+    fn quad_mask_variants_skip_wait_budget_and_same_frame_retries_skip_in_flight() {
         let b = Some(Duration::from_millis(8));
         // With LARP_QUAD_VARIANT_WAIT=1, an unset budget keeps the default path.
         for lasting in [false, true] {
             for is_quad in [false, true] {
-                for dropped_once in [false, true] {
-                    assert_eq!(budgeted_wait(lasting, is_quad, dropped_once, None, true), BudgetedWait::DefaultPath);
+                for dropped_frame in [u64::MAX, 10, 11] {
+                    assert_eq!(
+                        budgeted_wait(lasting, is_quad, dropped_frame, 11, None, true),
+                        BudgetedWait::DefaultPath
+                    );
                 }
             }
         }
-        // Lasting pipelines keep the default wait path.
-        assert_eq!(budgeted_wait(true, false, false, b, true), BudgetedWait::DefaultPath);
-        assert_eq!(budgeted_wait(true, true, false, b, true), BudgetedWait::DefaultPath);
-        // Non-lasting quad_mask variants skip spending wait budget (base fallback).
-        assert_eq!(budgeted_wait(false, true, false, b, true), BudgetedWait::SkipQuadVariant);
-        assert_eq!(budgeted_wait(false, true, true, b, true), BudgetedWait::SkipQuadVariant);
-        // Normal non-lasting pipelines spend budget once, then fall back to DefaultPath.
+        // Lasting pipelines always keep the default wait path.
+        for is_quad in [false, true] {
+            for dropped_frame in [u64::MAX, 10, 11] {
+                assert_eq!(
+                    budgeted_wait(true, is_quad, dropped_frame, 11, b, true),
+                    BudgetedWait::DefaultPath
+                );
+            }
+        }
+        // Non-lasting quad_mask variants skip spending wait budget immediately (#1277).
+        assert_eq!(budgeted_wait(false, true, u64::MAX, 10, b, true), BudgetedWait::SkipQuadVariant);
+        assert_eq!(budgeted_wait(false, true, 10, 10, b, true), BudgetedWait::SkipQuadVariant);
+        assert_eq!(budgeted_wait(false, true, 10, 11, b, true), BudgetedWait::SkipQuadVariant);
+        // Normal non-lasting pipelines spend budget on first miss, skip repeats in the
+        // same frame (and 1-frame stale reads across ORIGIN), and fall back to DefaultPath
+        // on strictly later frames to preserve Issue #335 cross-frame protection.
         assert_eq!(
-            budgeted_wait(false, false, false, b, true),
+            budgeted_wait(false, false, u64::MAX, 10, b, true),
             BudgetedWait::Wait(Duration::from_millis(8))
         );
-        assert_eq!(budgeted_wait(false, false, true, b, true), BudgetedWait::DefaultPath);
+        assert_eq!(budgeted_wait(false, false, 10, 10, b, true), BudgetedWait::SkipInFlight);
+        assert_eq!(budgeted_wait(false, false, 11, 10, b, true), BudgetedWait::SkipInFlight);
+        assert_eq!(budgeted_wait(false, false, 10, 11, b, true), BudgetedWait::DefaultPath);
     }
 
     #[test]
@@ -4782,17 +5416,23 @@ mod tests {
     fn quad_mask_variants_are_not_waited_for_by_default() {
         let b = Some(Duration::from_millis(8));
         for budget in [None, b] {
-            for dropped_once in [false, true] {
-                assert_eq!(budgeted_wait(false, true, dropped_once, budget, false), BudgetedWait::SkipQuadVariant);
+            for dropped_frame in [u64::MAX, 10, 11] {
+                assert_eq!(
+                    budgeted_wait(false, true, dropped_frame, 11, budget, false),
+                    BudgetedWait::SkipQuadVariant
+                );
                 // A lasting variant (a bake target) keeps the default wait.
-                assert_eq!(budgeted_wait(true, true, dropped_once, budget, false), BudgetedWait::DefaultPath);
+                assert_eq!(
+                    budgeted_wait(true, true, dropped_frame, 11, budget, false),
+                    BudgetedWait::DefaultPath
+                );
             }
         }
         // Other pipelines are unchanged by it.
-        assert_eq!(budgeted_wait(false, false, false, None, false), BudgetedWait::DefaultPath);
-        assert_eq!(budgeted_wait(true, false, false, None, false), BudgetedWait::DefaultPath);
+        assert_eq!(budgeted_wait(false, false, u64::MAX, 10, None, false), BudgetedWait::DefaultPath);
+        assert_eq!(budgeted_wait(true, false, u64::MAX, 10, None, false), BudgetedWait::DefaultPath);
         assert_eq!(
-            budgeted_wait(false, false, false, b, false),
+            budgeted_wait(false, false, u64::MAX, 10, b, false),
             BudgetedWait::Wait(Duration::from_millis(8))
         );
     }
@@ -5363,6 +6003,286 @@ mod tests {
         // The successor's own guard clears it.
         drop(Making::new(&taken.maker, worker_id(5)));
         assert_eq!(taken.maker.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn dropped_frame_state_transitions_across_same_and_next_frame() {
+        let b = Some(Duration::from_millis(8));
+
+        // 1. A pipeline that finishes within its budgeted wait keeps `NO_DROPPED_FRAME`.
+        let fast = pending("vertex", "v_fast");
+        let mut waited = 0usize;
+        assert_eq!(
+            run_budgeted_wait(
+                fast.lasting(),
+                fast.base.is_some(),
+                &fast.dropped_frame,
+                10,
+                b,
+                false,
+                |_| waited += 1,
+                || true,
+            ),
+            BudgetedWait::Wait(Duration::from_millis(8))
+        );
+        assert_eq!(waited, 1);
+        assert_eq!(fast.dropped_frame.load(Ordering::Acquire), NO_DROPPED_FRAME);
+
+        // 2. First miss on frame 10 records `10`; same-frame repeat returns
+        //    `SkipInFlight` without re-waiting; next frame escalates to
+        //    `DefaultPath` (#335).
+        let slow = pending("vertex", "v_slow");
+        let mut wait_calls = 0usize;
+        assert_eq!(
+            run_budgeted_wait(
+                slow.lasting(),
+                slow.base.is_some(),
+                &slow.dropped_frame,
+                10,
+                b,
+                false,
+                |_| wait_calls += 1,
+                || false,
+            ),
+            BudgetedWait::Wait(Duration::from_millis(8))
+        );
+        assert_eq!(wait_calls, 1);
+        assert_eq!(slow.dropped_frame.load(Ordering::Acquire), 10);
+
+        // Same-frame repeat skips immediately (0 us, wait_fn not called).
+        assert_eq!(
+            run_budgeted_wait(
+                slow.lasting(),
+                slow.base.is_some(),
+                &slow.dropped_frame,
+                10,
+                b,
+                false,
+                |_| wait_calls += 1,
+                || false,
+            ),
+            BudgetedWait::SkipInFlight
+        );
+        assert_eq!(wait_calls, 1);
+
+        // Strictly later frame escalates to DefaultPath (#335).
+        assert_eq!(
+            run_budgeted_wait(
+                slow.lasting(),
+                slow.base.is_some(),
+                &slow.dropped_frame,
+                11,
+                b,
+                false,
+                |_| wait_calls += 1,
+                || false,
+            ),
+            BudgetedWait::DefaultPath
+        );
+        assert_eq!(wait_calls, 1);
+
+        // 3. Frame 0 transitions cleanly out of `NO_DROPPED_FRAME` without
+        //    sentinel collision: repeat on 0 skips, frame 1 escalates.
+        let zero = pending("vertex", "v_zero");
+        let mut zero_waits = 0usize;
+        assert_eq!(
+            run_budgeted_wait(
+                zero.lasting(),
+                zero.base.is_some(),
+                &zero.dropped_frame,
+                0,
+                b,
+                false,
+                |_| zero_waits += 1,
+                || false,
+            ),
+            BudgetedWait::Wait(Duration::from_millis(8))
+        );
+        assert_eq!(zero_waits, 1);
+        assert_eq!(zero.dropped_frame.load(Ordering::Acquire), 0);
+        assert_eq!(
+            run_budgeted_wait(
+                zero.lasting(),
+                zero.base.is_some(),
+                &zero.dropped_frame,
+                0,
+                b,
+                false,
+                |_| zero_waits += 1,
+                || false,
+            ),
+            BudgetedWait::SkipInFlight
+        );
+        assert_eq!(
+            run_budgeted_wait(
+                zero.lasting(),
+                zero.base.is_some(),
+                &zero.dropped_frame,
+                1,
+                b,
+                false,
+                |_| zero_waits += 1,
+                || false,
+            ),
+            BudgetedWait::DefaultPath
+        );
+        assert_eq!(zero_waits, 1);
+    }
+
+    #[test]
+    fn out_of_order_budget_misses_preserve_latest_frame() {
+        let b = Some(Duration::from_millis(8));
+
+        // Scenario 1: later frame (12) drops first, then a delayed concurrent
+        // miss from earlier frame (11) arrives second. The marker must keep 12
+        // so repeats in frame 12 (and 11) still skip instead of escalating to
+        // same-frame `DefaultPath`, while strictly later frame 13 retries.
+        let p = pending("vertex", "v_race_12_11");
+        record_budget_miss(&p.dropped_frame, 12);
+        assert_eq!(p.dropped_frame.load(Ordering::Acquire), 12);
+        record_budget_miss(&p.dropped_frame, 11);
+        assert_eq!(p.dropped_frame.load(Ordering::Acquire), 12);
+
+        let mut wait_calls = 0usize;
+        assert_eq!(
+            run_budgeted_wait(
+                p.lasting(),
+                p.base.is_some(),
+                &p.dropped_frame,
+                12,
+                b,
+                false,
+                |_| wait_calls += 1,
+                || false,
+            ),
+            BudgetedWait::SkipInFlight
+        );
+        assert_eq!(
+            run_budgeted_wait(
+                p.lasting(),
+                p.base.is_some(),
+                &p.dropped_frame,
+                11,
+                b,
+                false,
+                |_| wait_calls += 1,
+                || false,
+            ),
+            BudgetedWait::SkipInFlight
+        );
+        assert_eq!(
+            run_budgeted_wait(
+                p.lasting(),
+                p.base.is_some(),
+                &p.dropped_frame,
+                13,
+                b,
+                false,
+                |_| wait_calls += 1,
+                || false,
+            ),
+            BudgetedWait::DefaultPath
+        );
+        assert_eq!(wait_calls, 0);
+
+        // Scenario 2: frame 12 drops first, concurrent frame 13 drops next,
+        // then a delayed frame 12 report arrives. The marker must advance to
+        // and stay at 13 so frame 13 repeats still skip, while frame 14 retries.
+        let q = pending("vertex", "v_race_12_13_12");
+        record_budget_miss(&q.dropped_frame, 12);
+        assert_eq!(q.dropped_frame.load(Ordering::Acquire), 12);
+        record_budget_miss(&q.dropped_frame, 13);
+        assert_eq!(q.dropped_frame.load(Ordering::Acquire), 13);
+        record_budget_miss(&q.dropped_frame, 12);
+        assert_eq!(q.dropped_frame.load(Ordering::Acquire), 13);
+
+        assert_eq!(
+            run_budgeted_wait(
+                q.lasting(),
+                q.base.is_some(),
+                &q.dropped_frame,
+                13,
+                b,
+                false,
+                |_| wait_calls += 1,
+                || false,
+            ),
+            BudgetedWait::SkipInFlight
+        );
+        assert_eq!(
+            run_budgeted_wait(
+                q.lasting(),
+                q.base.is_some(),
+                &q.dropped_frame,
+                12,
+                b,
+                false,
+                |_| wait_calls += 1,
+                || false,
+            ),
+            BudgetedWait::SkipInFlight
+        );
+        assert_eq!(
+            run_budgeted_wait(
+                q.lasting(),
+                q.base.is_some(),
+                &q.dropped_frame,
+                14,
+                b,
+                false,
+                |_| wait_calls += 1,
+                || false,
+            ),
+            BudgetedWait::DefaultPath
+        );
+        assert_eq!(wait_calls, 0);
+    }
+
+    #[test]
+    fn peek_returns_none_without_side_effects_on_cold_pipeline() {
+        let p = pending("vertex", "v_cold");
+        assert!(peek(&p).is_none());
+        assert_eq!(p.asked.load(Ordering::Relaxed), u64::MAX);
+        assert_eq!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+        assert_eq!(p.dropped_frame.load(Ordering::Relaxed), u64::MAX);
+    }
+
+    #[test]
+    fn frame_budget_exhausts_within_frame_and_resets_next_frame() {
+        let spent: Mutex<FrameSpent> = Mutex::new((None, Duration::ZERO));
+        let budget = Duration::from_millis(8);
+        let mut ran = 0usize;
+
+        // First caller sleeps past the budget, exhausting frame 100.
+        run_with_frame_budget(&spent, budget, 100, |left| {
+            assert_eq!(left, budget);
+            ran += 1;
+            std::thread::sleep(Duration::from_millis(12));
+        });
+        assert_eq!(ran, 1);
+
+        // Second caller in the same frame sees zero remaining budget and skips closure.
+        run_with_frame_budget(&spent, budget, 100, |_| {
+            ran += 1;
+        });
+        assert_eq!(ran, 1);
+
+        // Concurrent caller while budget is held by another thread also skips immediately.
+        {
+            let mut guard = spent.lock().unwrap();
+            *guard = (Some(101), budget);
+        }
+        run_with_frame_budget(&spent, budget, 101, |_| {
+            ran += 1;
+        });
+        assert_eq!(ran, 1);
+
+        // Next frame resets the shared budget cleanly.
+        run_with_frame_budget(&spent, budget, 102, |left| {
+            assert_eq!(left, budget);
+            ran += 1;
+        });
+        assert_eq!(ran, 2);
     }
 }
 

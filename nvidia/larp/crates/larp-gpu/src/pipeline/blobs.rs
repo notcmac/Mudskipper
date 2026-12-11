@@ -1056,6 +1056,10 @@ fn send(job: Job) -> bool {
     let writer = WRITER.get_or_init(|| {
         let (sender, jobs) = channel::<Job>();
         let spawned = std::thread::Builder::new().name("larp-pipeline-blobs".into()).spawn(move || {
+            // On the spare cores with `LARP_CORES_BG=1` (nothing otherwise): the writer only
+            // writes files, nothing a frame waits on. From MiniXS (Androtim/MiniXS,
+            // GPL-3.0-or-later) c057e8c (v2.1.3-rc.1, its issue #607), 2026-12-11.
+            crate::thread_hooks::background_thread();
             // Below the title's threads and ours that it waits for.
             // SAFETY: a plain call on our own thread.
             unsafe {

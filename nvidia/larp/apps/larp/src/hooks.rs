@@ -1458,12 +1458,13 @@ extern "system" fn phase_invoke(phase: usize) -> u64 {
     result
 }
 
-/// In a build that is a profiler's client: detours the title's call of a
-/// render phase in the image at `base`, if it is a build we have it for,
-/// so the zones of the card's time are grouped by the phase whose work
-/// they are. Call before the title runs.
+/// In a build that is a profiler's client or when `LARP_CARD_TIMES=1` sums
+/// GPU time by render phase: detours the title's call of a render phase in
+/// the image at `base`, if it is a build we have it for, so the zones of
+/// the card's time are grouped by the phase whose work they are. Call
+/// before the title runs.
 pub fn render_phases(blake3_hex: &str, base: usize) {
-    if !larp_tracy::ON {
+    if !larp_hle::cardzones::on() {
         return;
     }
     const WITHOUT: &str = "the zones of the card's time are not grouped by the title's phases";
@@ -2814,6 +2815,35 @@ pub fn first_person(blake3_hex: &str, base: usize) {
     } {
         Ok(()) => tracing::debug!("hook: the camera selector at title+{:#x} (first-person view, F7 or the menu)", f.rva),
         Err(e) => tracing::warn!("hook: the camera selector at title+{:#x} not placed: {e}; the first-person option does nothing", f.rva),
+    }
+}
+
+/// Removes the title's limit on the camera's turn between two frames (`larp_game::hooks::Hooks::turn_limit`),
+/// which made the motion vectors of fast turns far too short, so the upscaler and frame generation ghosted and
+/// broke the character up in quick flicks. From SAS CNF LARP LAUNCHER 1.4.2 (SASKOMANDO, GPL-3.0, 3c3ed03; via
+/// larpcity/larp #3362), as vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612 took it (its issue #117); ported
+/// 2026-12-11. `LARP_TURN_LIMIT=1` leaves the limit in place, `=0` removes it; unset, it is removed on an
+/// NVIDIA card (vodka's default) and left on an AMD card, as upstream's AMD release has no such change. Call
+/// before the title runs.
+pub fn turn_limit(blake3_hex: &str, base: usize) {
+    let Some(l) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.turn_limit) else {
+        tracing::warn!("hook: none for this build (turn limit): the motion vectors of fast turns stay short");
+        return;
+    };
+    let asked = std::env::var("LARP_TURN_LIMIT").ok().filter(|v| !v.trim().is_empty());
+    let keep = match asked {
+        Some(_) => larp_core::switch::on("LARP_TURN_LIMIT"),
+        None => larp_gpu::hwinfo::amd_card(),
+    };
+    if keep {
+        tracing::info!("hook: the title's limit on the camera's turn between frames is left (LARP_TURN_LIMIT, or an AMD card)");
+        return;
+    }
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title code runs yet; the
+    // bytes are checked before they are changed.
+    match unsafe { larp_loader::patch(base + l.rva, l.old, l.new) } {
+        Ok(()) => tracing::info!("hook: motion vectors follow the camera through fast turns (title+{:#x}; LARP_TURN_LIMIT=1 keeps the limit)", l.rva),
+        Err(e) => tracing::warn!("hook: the turn limit at title+{:#x} not patched: {e}; the motion vectors of fast turns stay short", l.rva),
     }
 }
 

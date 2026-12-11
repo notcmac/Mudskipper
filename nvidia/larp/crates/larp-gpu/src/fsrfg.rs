@@ -280,7 +280,22 @@ impl Context {
             Vec::new()
         };
         let requested = std::env::var("LARP_FSR_FG_VERSION").ok();
-        let pinned = resolve_fg_version_override(library, requested.as_deref(), &offered);
+        // On an RX 9000 card (RDNA 4) frame generation is pinned to FSR 3.1 when
+        // `LARP_FSR_FG_VERSION` is unset: FSR 4.0's frame generation hung the card there
+        // (0x887A0005 / 0x887A0006). `default` keeps the runtime's newest, `4.0` asks for it.
+        // 2026-12-11, from MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 81345dc (#522,
+        // Androtim); larp-amd (iceboerg00/larp-amd) pins 3.1 under AMD's swap chain for the same
+        // RX 9070 XT hang. Every other card is as before (no pin unless asked).
+        let rdna4 = library == ffx::Library::Amd
+            && crate::host::host().and_then(|h| h.amd_generation()) == Some(crate::amdgen::AmdGen::Rdna4);
+        let wanted = fg_version_wanted(requested.as_deref(), rdna4);
+        if rdna4 && wanted.as_deref() == Some(RDNA4_FG_VERSION) && requested.as_deref().is_none_or(|r| r.trim().is_empty()) {
+            tracing::info!(
+                "FSR frame generation: an RX 9000 card (RDNA 4): FSR 3.1's frame generation by default, FSR 4.0's \
+                 hung the card (LARP_FSR_FG_VERSION=default or 4.0 takes the newest)"
+            );
+        }
+        let pinned = resolve_fg_version_override(library, wanted.as_deref(), &offered);
         let mut handle = create_fg_context_with_fallback(library, pinned.as_ref(), &offered, |override_id| {
             let mut ov = override_id.map(|id| ffx::OverrideVersion {
                 header: Header::new(ffx::OVERRIDE_VERSION),
@@ -415,6 +430,22 @@ fn version_matches(requested: &str, offered: &str) -> bool {
             && off.as_bytes().get(req.len()) == Some(&b'.'))
 }
 
+/// The frame generation version an RX 9000 card (RDNA 4) takes when `LARP_FSR_FG_VERSION` is
+/// unset (2026-12-11, MiniXS 81345dc).
+const RDNA4_FG_VERSION: &str = "3.1";
+
+/// The version to look for among the offered ones: `LARP_FSR_FG_VERSION` (`requested`) as
+/// asked, none for `default` (the runtime's newest, asked for), and when unset or empty
+/// [`RDNA4_FG_VERSION`] on an RDNA 4 card, none elsewhere. 2026-12-11, from MiniXS
+/// (Androtim/MiniXS, GPL-3.0-or-later) 81345dc (#522, Androtim), its `resolve_pinned_version`.
+fn fg_version_wanted(requested: Option<&str>, rdna4: bool) -> Option<String> {
+    match requested.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(asked) if asked.eq_ignore_ascii_case("default") => None,
+        Some(asked) => Some(asked.to_owned()),
+        None => rdna4.then(|| RDNA4_FG_VERSION.to_owned()),
+    }
+}
+
 /// Resolves `LARP_FSR_FG_VERSION` against AMD's offered frame-generation providers.
 /// Ignored on non-AMD runtimes (e.g. DittoSR).
 fn resolve_fg_version_override(
@@ -522,6 +553,25 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MiniXS 81345dc's test (2026-12-11; Androtim/MiniXS, GPL-3.0-or-later), on this tree's
+    /// two steps: RDNA 4 takes 3.1 when unset, `default` and `4.0` still choose.
+    #[test]
+    fn rdna4_defaults_to_fsr_31_when_unset_while_allowing_explicit_opt_in() {
+        let offered = vec![(0x4002, "4.0.2".to_owned()), (0x3106, "3.1.6".to_owned())];
+        let pick = |requested: Option<&str>, rdna4: bool| {
+            resolve_fg_version_override(ffx::Library::Amd, fg_version_wanted(requested, rdna4).as_deref(), &offered)
+        };
+        assert_eq!(pick(None, true), Some((0x3106, "3.1.6".to_owned())));
+        assert_eq!(pick(Some(" "), true), Some((0x3106, "3.1.6".to_owned())));
+        // Other cards (NVIDIA, RDNA 2 and 3, Intel): untouched.
+        assert_eq!(pick(None, false), None);
+        // `default` and `4.0` opt an RDNA 4 card into FSR 4.
+        assert_eq!(pick(Some("default"), true), None);
+        assert_eq!(pick(Some("DEFAULT"), false), None);
+        assert_eq!(pick(Some("4.0"), true), Some((0x4002, "4.0.2".to_owned())));
+        assert_eq!(pick(Some("3.1"), false), Some((0x3106, "3.1.6".to_owned())));
+    }
 
     #[test]
     fn resolve_fg_version_override_picks_newest_matching_amd_provider() {

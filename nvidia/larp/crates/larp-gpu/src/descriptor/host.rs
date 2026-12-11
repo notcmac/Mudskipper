@@ -328,6 +328,21 @@ fn make_from_fast() -> bool {
             .unwrap_or(true)
     })
 }
+
+/// Whether [`HostHeap::unmake`] also clears the slot's shift (`LARP_UNMAKE_SHIFT_RESET`, on
+/// unless `0`/`off`/`false`/`no`, on every card as MiniXS has it). 2026-12-11, from MiniXS
+/// (Androtim/MiniXS, GPL-3.0-or-later) 0c335c9 (#473, Androtim).
+fn unmake_shift_reset() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| switch_on(std::env::var("LARP_UNMAKE_SHIFT_RESET").ok().as_deref()))
+}
+
+/// An on-by-default switch's value: off only for `0`/`off`/`false`/`no` (2026-12-11, for
+/// [`unmake_shift_reset`]).
+fn switch_on(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
 /// Who makes a title slot's host slot ([`HostHeap::mirror_by`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum By {
@@ -481,7 +496,7 @@ pub(crate) fn probe_view_limit() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let Some(host) = host() else { return };
-        let fits = |count: u32| {
+        let fits = |count: u32| -> windows::core::Result<()> {
             // SAFETY: plain heap creation; the heap is released at once.
             let made: windows::core::Result<ID3D12DescriptorHeap> = unsafe {
                 host.device
@@ -492,17 +507,21 @@ pub(crate) fn probe_view_limit() {
                         NodeMask: 0,
                     })
             };
-            made.is_ok()
+            made.map(drop)
         };
         let missing_wide_variants = crate::shader_replace::missing_wide_variants();
-        let views = if missing_wide_variants == 0 && fits(UNCAPPED_VIEWS) {
-            UNCAPPED_VIEWS
+        let (views, uncapped_probe_hresult) = if missing_wide_variants == 0 {
+            match fits(UNCAPPED_VIEWS) {
+                Ok(()) => (UNCAPPED_VIEWS, None),
+                Err(error) => (PORTABLE_VIEWS, Some(error.code())),
+            }
         } else {
-            PORTABLE_VIEWS
+            (PORTABLE_VIEWS, None)
         };
         tracing::info!(
             views,
             missing_wide_variants,
+            uncapped_probe_hresult = ?uncapped_probe_hresult,
             "host view heaps: hold {views} views, view indices are clamped to the null slot at the end from the first \
              shader on"
         );
@@ -1245,21 +1264,30 @@ impl DynamicSlots {
     }
 
     /// `n` free slots in a row, taken: the first's index. Searched from
-    /// `next` to the end, then from the start up to `next`; a run does not
-    /// wrap past the end, nor lie across `next`. `fast`: by words
+    /// `next` to the end, then from the start up to `n - 1` slots past
+    /// `next` ([`search_back`]), so a run that lies across `next` is found
+    /// too; a run does not wrap past the end. `fast`: by words
     /// ([`dynamic_bitset`]); else slot by slot, as the search was before.
+    ///
+    /// 2026-12-11 (round 3 upstream sync): upstream #5930 (Yahia Kemari,
+    /// a06698e2, a rebuild of byburak3525's #3640) fixed the ring search,
+    /// which came back only up to `next` and so refused a free run that began
+    /// before `next` and ran past it while the ring had room. Upstream fixed
+    /// its slot-by-slot search (`free_run`); this tree searches here (vodka
+    /// 468eb24's words), so both of its ways take the same second bound.
     fn take(&mut self, n: usize, fast: bool) -> Option<usize> {
         let len = self.len as usize;
         if n == 0 || n > len {
             return None;
         }
-        let next = self.next as usize;
+        let next = (self.next as usize).min(len);
+        let back = search_back(len, next, n);
         let first = if !fast {
-            self.find_run_slowly(next, len, n).or_else(|| self.find_run_slowly(0, next, n))?
+            self.find_run_slowly(next, len, n).or_else(|| self.find_run_slowly(0, back, n))?
         } else if n == 1 {
             self.find_one(next)?
         } else {
-            self.find_run_in(next, len, n).or_else(|| self.find_run_in(0, next, n))?
+            self.find_run_in(next, len, n).or_else(|| self.find_run_in(0, back, n))?
         };
         self.set_range(first, n);
         self.next = ((first + n) % len) as u32;
@@ -1400,6 +1428,50 @@ fn dynamic_refusal_due(failures: u64) -> bool {
     failures == 1 || failures.is_multiple_of(1024)
 }
 
+/// The slots a search for a free run of `n` looks at, in order: from `next` to
+/// the end of the ring, then from the start up to `n - 1` slots past `next`,
+/// so a free run that lies across `next` is found too. From `next == 0` the
+/// first part is the whole ring and there is nothing before `next` to come
+/// back for.
+#[cfg(test)]
+fn search_order(len: usize, next: usize, n: usize) -> impl Iterator<Item = usize> {
+    let next = next.min(len);
+    (next..len).chain(0..search_back(len, next, n))
+}
+
+/// Where the second part of a ring search from `next` (at most `len`) ends:
+/// `n - 1` slots past `next`, or nowhere from `next == 0` (#5930). 2026-12-11
+/// (round 3 upstream sync): upstream's bound out of `search_order`, so that
+/// [`DynamicSlots::take`] (this tree's search) uses the same one.
+fn search_back(len: usize, next: usize, n: usize) -> usize {
+    if next == 0 { 0 } else { (next + n - 1).min(len) }
+}
+
+/// The first of `n` free slots in a row in `taken` (a ring of `taken.len()`
+/// slots), searched from `next` ([`search_order`]). A run does not wrap past
+/// the end of the ring. 2026-12-11 (round 3 upstream sync): upstream #5930's
+/// search over a list of `bool`s; this tree searches with
+/// [`DynamicSlots::take`], so here it is what the tests hold that against.
+#[cfg(test)]
+fn free_run(taken: &[bool], next: usize, n: usize) -> Option<usize> {
+    let len = taken.len();
+    if n == 0 || n > len {
+        return None;
+    }
+    let (mut run, mut last) = (0, usize::MAX);
+    for at in search_order(len, next, n) {
+        if at != last.wrapping_add(1) {
+            run = 0;
+        }
+        last = at;
+        run = if taken[at] { 0 } else { run + 1 };
+        if run == n {
+            return Some(at + 1 - n);
+        }
+    }
+    None
+}
+
 impl HostHeap {
     /// `n` consecutive free dynamic slots (view heaps only), taken until
     /// [`HostHeap::release`]: the first's index.
@@ -1415,8 +1487,10 @@ impl HostHeap {
         let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
         let enough = self.free.load(std::sync::atomic::Ordering::Relaxed) >= n
             && n < self.too_long.load(std::sync::atomic::Ordering::Relaxed);
-        // Search from `next` on, then from the start; the slots found are
-        // taken and `next` moved behind them. (From vodka 468eb24: by words
+        // Search from `next` on, then from the start to `n - 1` slots past
+        // `next` (upstream #5930, 2026-12-11: a run across `next` is found
+        // too); the slots found are taken and `next` moved behind them.
+        // (From vodka 468eb24: by words
         // of 64 slots, [`DynamicSlots::take`]; slot by slot as before with
         // `LARP_DYNAMIC_BITSET=0`, 2026-12-10.)
         let found = if enough { guard.take(n as usize, dynamic_bitset()) } else { None };
@@ -1691,6 +1765,15 @@ impl HostHeap {
             }
         }
         self.keep(index, None);
+        // The slot's shift goes with its view (2026-12-11; `LARP_UNMAKE_SHIFT_RESET`, on unless
+        // `0`). A slot that showed a ray-tracing structure kept `SHIFT_STRUCTURE` in the shift
+        // table after it was made null here, so a program that picks structures from the heap
+        // took the null view for one and traced it (a fault on the card). From MiniXS
+        // (Androtim/MiniXS, GPL-3.0-or-later) 0c335c9 (#473, Androtim, its "AMD RDNA 2 RT
+        // guard"); MiniXS does it on every card, so it is on for every card here too.
+        if unmake_shift_reset() {
+            self.set_shift(index, 0);
+        }
     }
 
     /// The title slots that hold buffer views.
@@ -4824,6 +4907,17 @@ fn give_back<T>(
 mod tests {
     use super::*;
 
+    /// `LARP_UNMAKE_SHIFT_RESET` (2026-12-11, MiniXS 0c335c9): on unless one of the off words.
+    #[test]
+    fn the_unmake_shift_reset_is_on_unless_turned_off() {
+        assert!(switch_on(None));
+        assert!(switch_on(Some("1")));
+        assert!(switch_on(Some("")));
+        assert!(!switch_on(Some("0")));
+        assert!(!switch_on(Some(" Off ")));
+        assert!(!switch_on(Some("no")));
+    }
+
     #[test]
     fn typed_views_reach_the_ray_tile_lists_overflow_within_their_copy() {
         // The fog's two-class ray-tile list: 7200 R32 entries, 80 written past them.
@@ -6206,5 +6300,101 @@ mod tests {
         // Only dropping the final handle releases the backing buffer.
         drop(stage_side);
         assert!(dropped.load(Ordering::SeqCst));
+    }
+}
+
+/// The free-run search of [`super::HostHeap::dynamic`], on its own.
+#[cfg(test)]
+mod free_run_tests {
+    use super::{free_run, search_order};
+
+    fn ring(taken: &str) -> Vec<bool> {
+        taken.bytes().map(|b| b == b'x').collect()
+    }
+
+    /// A run that begins before `next` and runs past it is found: the first
+    /// part of the search (from `next` to the end) cannot see it.
+    #[test]
+    fn a_run_that_lies_across_next_is_found() {
+        let t = ring("xx....xx");
+        assert_eq!(free_run(&t, 2, 4), Some(2));
+        // The same ring with `next` past the run's end: found from the start.
+        assert_eq!(free_run(&t, 6, 4), Some(2));
+        // One free slot short of a run: none.
+        assert_eq!(free_run(&t, 2, 5), None);
+        // A run never wraps past the end of the ring: the free slots 6, 7, 0 and 1
+        // are four, but not in a row on the ring.
+        assert_eq!(free_run(&ring("..xxxx.."), 6, 4), None);
+        // From the start the first fit is the run at 0, not the wrap.
+        assert_eq!(free_run(&ring("..xxxx.."), 0, 2), Some(0));
+    }
+
+    /// From 0 each slot is looked at once: a failed search on a fragmented
+    /// ring does not go over its first slots again under the lock.
+    #[test]
+    fn from_zero_each_slot_is_looked_at_once() {
+        assert!(search_order(8, 0, 3).eq(0..8));
+        assert_eq!(free_run(&ring(".x.x.x.x"), 0, 3), None);
+        // From elsewhere the search comes back n - 1 slots past `next`.
+        assert!(search_order(8, 5, 3).eq((5..8).chain(0..7)));
+        assert!(search_order(8, 9, 3).eq(0..8));
+    }
+
+    #[test]
+    fn nothing_free_or_too_long() {
+        assert_eq!(free_run(&ring("xxxx"), 1, 1), None);
+        assert_eq!(free_run(&ring("...."), 0, 5), None);
+        assert_eq!(free_run(&ring("...."), 0, 0), None);
+        assert_eq!(free_run(&ring("...."), 9, 4), Some(0));
+    }
+
+    /// 2026-12-11 (round 3 upstream sync, #5930): this tree's search
+    /// ([`super::DynamicSlots::take`], vodka 468eb24's words and the slot by
+    /// slot way of `LARP_DYNAMIC_BITSET=0`) finds what upstream's `free_run`
+    /// finds, for every start and length on rings across words of 64, the
+    /// run across `next` among them.
+    #[test]
+    fn the_bitset_search_finds_what_free_run_finds() {
+        use super::DynamicSlots;
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rings: Vec<Vec<bool>> = vec![ring("xx....xx"), ring("..xxxx.."), ring(".x.x.x.x"), ring("xxxx")];
+        for len in [5usize, 63, 64, 65, 130] {
+            for _ in 0..6 {
+                rings.push(
+                    (0..len)
+                        .map(|_| {
+                            seed ^= seed << 13;
+                            seed ^= seed >> 7;
+                            seed ^= seed << 17;
+                            seed.is_multiple_of(3)
+                        })
+                        .collect(),
+                );
+            }
+        }
+        for t in &rings {
+            let len = t.len();
+            for next in 0..len {
+                for n in 1..=len.min(70) {
+                    let want = free_run(t, next, n);
+                    for fast in [true, false] {
+                        let mut s = DynamicSlots::new(len as u32, 0);
+                        for (at, &taken) in t.iter().enumerate() {
+                            if taken {
+                                s.set_range(at, 1);
+                            }
+                        }
+                        s.next = next as u32;
+                        assert_eq!(s.take(n, fast), want, "len {len} next {next} n {n} fast {fast}");
+                    }
+                }
+            }
+        }
+        // The case #5930 names: a run that begins before `next` and runs past it.
+        let mut s = DynamicSlots::new(8, 0);
+        s.set_range(0, 2);
+        s.set_range(6, 2);
+        s.next = 3;
+        assert_eq!(s.take(4, true), Some(2));
     }
 }

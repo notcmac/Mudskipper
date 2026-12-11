@@ -302,6 +302,10 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         size: u64,
         alignment: u64,
         heap: usize,
+        /// The title's bytes of it, and the part of each of its pages it lies on (page, from, to), for the
+        /// overlap limit (larpcity/larp #1816 via vodka 79a6612, 2026-12-11).
+        bytes: u64,
+        spans: Vec<([usize; 2], usize, usize)>,
     }
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
     // SAFETY: a plain query into a structure of the size given.
@@ -343,7 +347,22 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
                 info.Alignment.max(castable.map_or(0, |c| c.1)).max(PAGE as u64),
             )
         };
-        ones.push(One { address, desc: m.desc, size, alignment, heap: if one_heap { 0 } else { kind(&m.desc) } });
+        // (Where on each of its pages it lies, for the overlap limit below: 2026-12-11.)
+        let first = pages.partition_point(|p| p.0 < address & !(PAGE - 1));
+        let spans = pages[first..]
+            .iter()
+            .take_while(|p| p.0 < m.end)
+            .map(|p| (p.1, address.max(p.0) - p.0, m.end.min(p.0 + PAGE) - p.0))
+            .collect();
+        ones.push(One {
+            address,
+            desc: m.desc,
+            size,
+            alignment,
+            heap: if one_heap { 0 } else { kind(&m.desc) },
+            bytes: (m.end - address) as u64,
+            spans,
+        });
     }
     let mut shares: Vec<Vec<bool>> = vec![vec![false; ones.len()]; ones.len()];
     for there in by_page.values() {
@@ -359,9 +378,44 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     // GPL-3.0-or-later, 429399a, its #545; 2026-12-10) six more orders of the
     // same rule, of which the one that takes the least heap is kept
     // ([`pack_alias_heaps`]; `LARP_ALIAS_PACK=0`: the first alone).
+    //
+    // 2026-12-11: and by no more host bytes than the two have in common on the title's pages, scaled to their
+    // host sizes (`LARP_ALIAS_OVERLAP_LIMIT`). Two members that share a page mostly share only part of their
+    // bytes, and the title reads bytes it kept from the part they do not share, even across an undefined
+    // barrier; any overlap on the host wrote over those, and bright red, blue and purple outlines showed along
+    // water's edges and around what stood over water. From larpcity/larp #1816 (hasmangreg, ivorycrayon), as
+    // vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612 took it (its issue #215). On by default except on an
+    // AMD card (upstream's AMD release has no such limit); the heaps may take a little more memory with it.
+    let allow: Vec<Vec<u64>> = if alias_overlap_limit() {
+        let mut on_page: HashMap<[usize; 2], Vec<(usize, usize, usize)>> = HashMap::new();
+        for (i, one) in ones.iter().enumerate() {
+            for &(page, from, to) in &one.spans {
+                on_page.entry(page).or_default().push((i, from, to));
+            }
+        }
+        let mut common = vec![vec![0u64; ones.len()]; ones.len()];
+        for there in on_page.values() {
+            for &(i, a0, a1) in there {
+                for &(j, b0, b1) in there {
+                    if i != j && a1.min(b1) > a0.max(b0) {
+                        common[i][j] += (a1.min(b1) - a0.max(b0)) as u64;
+                    }
+                }
+            }
+        }
+        (0..ones.len())
+            .map(|i| {
+                (0..ones.len())
+                    .map(|j| allowed_overlap(common[i][j], ones[i].bytes, ones[i].size, ones[j].bytes, ones[j].size))
+                    .collect()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let heaps_n = if one_heap { 1 } else { 3 };
     let items: Vec<(u64, u64, usize, usize)> = ones.iter().map(|o| (o.size, o.alignment, o.heap, o.address)).collect();
-    let (offsets, placed, largest_first) = pack_alias_heaps(&items, &shares, heaps_n, alias_pack());
+    let (offsets, placed, largest_first) = pack_alias_heaps_within(&items, &shares, &allow, heaps_n, alias_pack());
     let flags: [D3D12_HEAP_FLAGS; 3] = if one_heap {
         [D3D12_HEAP_FLAG_NONE; 3]
     } else {
@@ -439,6 +493,51 @@ fn alias_pack() -> bool {
     })
 }
 
+/// `LARP_ALIAS_OVERLAP_LIMIT` (on by default except on an AMD card; `0` or `off` turns it off, `1` on): two
+/// alias-pool members overlap on the host by no more than the bytes they have in common on the title's pages,
+/// scaled to their host sizes ([`allowed_overlap`]). From larpcity/larp #1816 (hasmangreg, ivorycrayon) via
+/// vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612, its issue #215; ported 2026-12-11.
+fn alias_overlap_limit() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::hwinfo::on_unless_amd("LARP_ALIAS_OVERLAP_LIMIT"))
+}
+
+/// The most host bytes two alias-pool members that have `common` bytes in common on the title's pages may
+/// overlap by: those bytes scaled to each one's host size (title `bytes_*` to host `size_*`), the smaller of
+/// the two. From vodka 79a6612 (larpcity/larp #1816), 2026-12-11.
+fn allowed_overlap(common: u64, bytes_a: u64, size_a: u64, bytes_b: u64, size_b: u64) -> u64 {
+    let scaled = |bytes: u64, size: u64| (u128::from(common.min(bytes)) * u128::from(size) / u128::from(bytes.max(1))) as u64;
+    scaled(bytes_a, size_a).min(scaled(bytes_b, size_b))
+}
+
+#[cfg(test)]
+#[test]
+fn allowed_overlap_scales_common_title_bytes_to_host_size() {
+    // From vodka 79a6612 (2026-12-11). 1 MiB in common of a 4 MiB (host 4 MiB) and a 2 MiB (host 3 MiB)
+    // member: min(1 MiB, 1.5 MiB).
+    assert_eq!(allowed_overlap(1 << 20, 4 << 20, 4 << 20, 2 << 20, 3 << 20), 1 << 20);
+    // Nothing in common: no overlap, even where pages are shared.
+    assert_eq!(allowed_overlap(0, 4 << 20, 4 << 20, 2 << 20, 2 << 20), 0);
+    // All in common: at most the smaller one's host size.
+    assert_eq!(allowed_overlap(2 << 20, 4 << 20, 4 << 20, 2 << 20, 2 << 20), 2 << 20);
+}
+
+#[cfg(test)]
+#[test]
+fn the_overlap_limit_moves_a_member_past_one_it_shares_too_little_with() {
+    // 2026-12-11: two 1 MiB members that share a page but only 64 KiB of bytes: without a limit the second
+    // lies on the first; held to 64 KiB it goes after it.
+    const M: u64 = 1 << 20;
+    let items = [(M, 0x1_0000, 0, 0x1000), (M, 0x1_0000, 0, 0x2000)];
+    let shares = vec![vec![false, true], vec![true, false]];
+    let (free, _, _) = pack_alias_heaps_within(&items, &shares, &[], 1, false);
+    assert_eq!(free, [0, 0]);
+    let allow = vec![vec![0, 0x1_0000], vec![0x1_0000, 0]];
+    let (held, _, bytes) = pack_alias_heaps_within(&items, &shares, &allow, 1, true);
+    assert_eq!(held, [0, M]);
+    assert_eq!(bytes, 2 * M);
+}
+
 /// The places of one way of placing `items` (`(size, alignment, heap, tie
 /// key)`) in `heaps_n` heaps: in `order`, each at an offset (0, or the end
 /// of one placed) where everything placed that it would overlap shares a
@@ -448,13 +547,20 @@ fn alias_pack() -> bool {
 /// to come). The offsets, what is placed in each heap (from, to, item) and
 /// the bytes the heaps take. From MiniXS (Androtim/MiniXS, GPL-3.0-or-later)
 /// 429399a (its #545), 2026-12-10; the first way is this tree's as it was.
+///
+/// 2026-12-11: `allow` (empty: no limit) is the most host bytes each two that share a page may overlap by
+/// (`LARP_ALIAS_OVERLAP_LIMIT`, larpcity/larp #1816 via vodka 79a6612); an offset that would overlap one by
+/// more is not taken.
 fn pack_one_order(
     items: &[(u64, u64, usize, usize)],
     shares: &[Vec<bool>],
+    allow: &[Vec<u64>],
     heaps_n: usize,
     order: &[usize],
     most_shared: bool,
 ) -> (Vec<u64>, Vec<Vec<(u64, u64, usize)>>, u64) {
+    // (Whether `i` may lie over `j` by `overlap` bytes: they share a page, within the limit.)
+    let may_share = |i: usize, j: usize, overlap: u64| shares[i][j] && (allow.is_empty() || overlap <= allow[i][j]);
     let mut placed: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); heaps_n];
     let mut ends: Vec<Vec<u64>> = vec![vec![0]; heaps_n];
     let mut tops: Vec<u64> = vec![0; heaps_n];
@@ -466,7 +572,9 @@ fn pack_one_order(
             ends[heap]
                 .iter()
                 .map(|&end| end.next_multiple_of(alignment))
-                .find(|&at| there.iter().all(|&(from, to, j)| to <= at || from >= at + size || shares[i][j]))
+                .find(|&at| {
+                    there.iter().all(|&(from, to, j)| to <= at || from >= at + size || may_share(i, j, to.min(at + size) - from.max(at)))
+                })
                 .unwrap_or(0)
         } else {
             // (The new top, the bytes shared, the offset.)
@@ -485,11 +593,12 @@ fn pack_one_order(
                     if to <= at || from >= to_at {
                         continue;
                     }
-                    if !shares[i][j] {
+                    let overlap = to.min(to_at) - from.max(at);
+                    if !may_share(i, j, overlap) {
                         may = false;
                         break;
                     }
-                    shared += to.min(to_at) - from.max(at);
+                    shared += overlap;
                 }
                 if !may {
                     continue;
@@ -533,16 +642,29 @@ fn pack_one_order(
 /// Every one places by the same rule, so members overlap only where the
 /// title has them share a page whichever is kept. With them, the bytes
 /// largest first alone takes. From MiniXS 429399a (its #545), 2026-12-10.
+#[cfg(test)]
 fn pack_alias_heaps(
     items: &[(u64, u64, usize, usize)],
     shares: &[Vec<bool>],
     heaps_n: usize,
     several: bool,
 ) -> (Vec<u64>, Vec<Vec<(u64, u64, usize)>>, u64) {
+    pack_alias_heaps_within(items, shares, &[], heaps_n, several)
+}
+
+/// The places of the alias pool's members as above, with each two members' overlap held to `allow` (empty: no limit; [`pack_one_order`],
+/// 2026-12-11, larpcity/larp #1816 via vodka 79a6612).
+fn pack_alias_heaps_within(
+    items: &[(u64, u64, usize, usize)],
+    shares: &[Vec<bool>],
+    allow: &[Vec<u64>],
+    heaps_n: usize,
+    several: bool,
+) -> (Vec<u64>, Vec<Vec<(u64, u64, usize)>>, u64) {
     let n = items.len();
     let mut by_size: Vec<usize> = (0..n).collect();
     by_size.sort_by_key(|&i| (std::cmp::Reverse(items[i].0), items[i].3));
-    let first = pack_one_order(items, shares, heaps_n, &by_size, false);
+    let first = pack_one_order(items, shares, allow, heaps_n, &by_size, false);
     let largest_first = first.2;
     if !several || n <= 2 {
         return (first.0, first.1, largest_first);
@@ -575,7 +697,7 @@ fn pack_alias_heaps(
     for (order, most_shared) in
         [(&by_size, true), (&by_apart, false), (&by_apart, true), (&by_sharing, false), (&by_sharing, true), (&by_product, true)]
     {
-        let one = pack_one_order(items, shares, heaps_n, order, most_shared);
+        let one = pack_one_order(items, shares, allow, heaps_n, order, most_shared);
         if one.2 < best.2 {
             best = one;
         }

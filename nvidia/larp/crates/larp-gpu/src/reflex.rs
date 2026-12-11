@@ -181,7 +181,27 @@ pub fn status() -> String {
 /// which needs Reflex.
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
+    // 2026-12-11: while XeSS frame generation runs (its own XeLL pacer on Intel's swap chain, which doubles
+    // the presents), the driver's Reflex sleep is paused so the two sleepers do not fight over present counts
+    // that do not match; `LARP_REFLEX_WITH_XEFG=1` keeps both. From vodka (skuza-oss/vodka, GPL-3.0-or-later)
+    // 79a6612, its issue #224. A fix, so on by default; Reflex is an NVIDIA call, so nothing changes on AMD.
+    if crate::xefg::on() && !reflex_with_xefg() {
+        if wanted != Mode::Off as u8 {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Relaxed) {
+                tracing::info!("Reflex: paused while XeSS frame generation uses Intel XeLL (LARP_REFLEX_WITH_XEFG=1 keeps both)");
+            }
+        }
+        return Mode::Off as u8;
+    }
     if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0 { Mode::On as u8 } else { wanted }
+}
+
+/// `LARP_REFLEX_WITH_XEFG=1`: Reflex is not paused while XeSS frame generation runs ([`wanted_now`]). From vodka
+/// 79a6612 (2026-12-11).
+fn reflex_with_xefg() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_REFLEX_WITH_XEFG").is_some_and(|v| v == "1"))
 }
 
 fn api() -> Option<&'static Api> {

@@ -193,13 +193,12 @@ pub(crate) fn upscaler_text() -> &'static str {
     }
 }
 
-/// Frame generation as it runs now: `DLSS 2x`, or `off`.
+/// Frame generation as it runs now: `DLSS 2x`, or `off`. By `super::perf::generation`, so
+/// DLSS-G through Streamline and XeSS's frame generation are named too (MiniXS c057e8c,
+/// v2.1.3-rc.1, its Streamline HUD readout, 2026-12-11; ours only before, the same text for it).
 pub(crate) fn generation_text() -> String {
-    let each = crate::dlssfg::generated_each();
-    match crate::dlssfg::running() {
-        Some(g) if each > 0 => format!("{} {}x", g.name(), each + 1),
-        _ => "off".to_owned(),
-    }
+    let (each, name, _, _) = super::perf::generation();
+    if each > 1 { format!("{name} {each}x") } else { "off".to_owned() }
 }
 
 /// The output's size, if there is a window.

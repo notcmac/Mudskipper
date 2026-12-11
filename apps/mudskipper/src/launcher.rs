@@ -271,7 +271,7 @@ fn play_now() -> bool {
 fn compile_question(c: &Choices, cache: CacheHealth) -> Option<compile::Question> {
     let home = home().ok()?;
     if larp::chosen(c)
-        && let Ok(engine) = larp::find(&here())
+        && let Ok(engine) = larp::find_for(&here(), c)
     {
         let missing = larp::to_compile(&engine, c, &home);
         let no_play_now = larp::fits_in_play(missing).err();
@@ -311,7 +311,7 @@ fn probe_cache_sync(c: &Choices) -> Result<CacheHealth> {
     // reads (2026-12-08, the user's "cache is cold" with larp's full;
     // `larp::cache_health`).
     if larp::chosen(c)
-        && let Ok(engine) = larp::find(&here)
+        && let Ok(engine) = larp::find_for(&here, c)
     {
         return Ok(larp::cache_health(&engine, c, &home()?));
     }
@@ -936,7 +936,7 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
     // Mudskipper's shader and pipeline jobs, which larp does not read, are
     // passed over. Mudskipper where larp's files are not found.
     if larp::chosen(c) {
-        match larp::find(&here) {
+        match larp::find_for(&here, c) {
             Ok(engine) if job == Job::Play => {
                 back_up_saves(c, &home, true);
                 return larp::play(&engine, c, game, &home, &log_path, window);
@@ -1146,7 +1146,7 @@ fn game_in(dir: &Path) -> Option<PathBuf> {
 }
 
 /// The executable a package's manifest in `dir` names (`MicrosoftGame.config`:
-/// `<ExecutableList><Executable Name="…"`): how the launcher knows the game
+/// `<ExecutableList><Executable Name="Ã¢â‚¬Â¦"`): how the launcher knows the game
 /// without naming any of its files (the user, 2026-12-06).
 fn manifest_executable(dir: &Path) -> Option<String> {
     executable_in(&manifest_text(&std::fs::read(dir.join("MicrosoftGame.config")).ok()?))
@@ -1171,7 +1171,7 @@ fn manifest_text(bytes: &[u8]) -> String {
     }
 }
 
-/// The `Name` of the first `<Executable …>` element in a manifest's text, as
+/// The `Name` of the first `<Executable Ã¢â‚¬Â¦>` element in a manifest's text, as
 /// a file name.
 fn executable_in(manifest: &str) -> Option<String> {
     let mut rest = manifest;
@@ -1355,7 +1355,7 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     };
     println!("graphics card  {card}: {engine}");
     if larp::chosen(&c) {
-        match larp::find(&here) {
+        match larp::find_for(&here, &c) {
             Ok(engine) => println!("larp           {}", engine.describe()),
             Err(why) => println!("larp           NOT FOUND, Mudskipper plays instead: {why}"),
         }

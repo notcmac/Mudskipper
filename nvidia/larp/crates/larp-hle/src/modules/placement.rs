@@ -40,6 +40,17 @@
 //!   is not a Windows thread: it takes its creator's mask (Linux), which is
 //!   all of the process's processors unless a bound thread created it. A host
 //!   whose cores are all alike to the process binds nothing.
+//! - `ccd0` (from MiniXS, Androtim/MiniXS, GPL-3.0-or-later, c057e8c,
+//!   v2.1.3-rc.1, its issue #607; 2026-12-11): as `fast`,
+//!   but where the largest third-level caches are alike over several core
+//!   complexes (a Ryzen with two complexes and no stacked cache), one of them
+//!   is taken whatever its size ([`one_cache_mask`]): the one with the most
+//!   of the process's processors, the lowest-numbered at a tie. `fast` takes
+//!   one only where it has the console's fourteen processors (upstream's
+//!   [`largest_cache_mask`]), so a twelve-core part (two complexes of six
+//!   cores) stays on all of them there; `ccd0` is the opt-in for it. Read as
+//!   `fast` reads its caches, whatever `LARP_CACHE_CORES` says (the word asks
+//!   for one cache).
 //! - `title`: the process is not bound, and a mask of console processors is
 //!   translated: each console processor is one host core, taken in the
 //!   host's order, and the thread may run on every hardware thread of the
@@ -54,6 +65,19 @@
 //! `LARP_CACHE_CORES=0` (2026-12-06, the twin of Mudskipper's
 //! `MUD_CACHE_CORES`): in `fast`, the better cores are every core of the
 //! fastest class, the largest cache not looked at ([`cache_cores`]).
+//!
+//! `LARP_CORES_BG=1` (off unless set; on in MiniXS, which this is from:
+//! c057e8c, v2.1.3-rc.1, its issue #607; 2026-12-11): in `fast` or `ccd0`,
+//! where the title's threads are bound and at least
+//! [`MIN_BACKGROUND_THREADS`] of the process's processors are left over (an
+//! Intel processor's E-cores, a Ryzen's second complex), the layer's heavy
+//! background workers are bound to those ([`background_thread`]): the
+//! pipeline workers kept for play once the bulk is made, the pipeline blob
+//! writer, and the DirectStorage workers. Every other thread is as above.
+//! Off by default here as a change of where threads run (the parity rule): the
+//! DirectStorage workers stream the world, and on slow cores they may stream
+//! it later. With `LARP_TITLE_SLOW_CORES=2` on an Intel hybrid the title's
+//! job workers share those cores with them.
 //!
 //! `LARP_TITLE_SLOW_CORES=2` (off unless set; from Mudskipper's
 //! `MUD_TITLE_SLOW_CORES=2`, plan-hardware-unlocks step 4.8), whatever
@@ -229,7 +253,11 @@ fn largest_cache_mask(caches: &[(u64, u64)], fast: u64) -> u64 {
 /// sizes differ, or one sufficiently large domain when equal-sized L3 caches
 /// span multiple CCDs; otherwise all of that class. `None` where the host
 /// does not describe its cores or has several processor groups.
-fn better() -> Option<u64> {
+///
+/// With `LARP_CORES=ccd0` ([`Mode::Ccd0`]), one of caches alike whatever its
+/// size, chosen within `allowed`, the process's processors ([`ccd0_of`];
+/// MiniXS c057e8c, 2026-12-11).
+fn better(allowed: u64) -> Option<u64> {
     /// A cache's entry: its level at 8, its size at 12, its processors'
     /// mask at 40 and their group at 48.
     const ENTRY: usize = 56;
@@ -241,7 +269,57 @@ fn better() -> Option<u64> {
         .filter(|entry| entry.len() >= ENTRY && entry[8] == 3 && word(entry, 48, 2) == 0)
         .map(|entry| (word(entry, 12, 4), word(entry, 40, 8)))
         .collect();
+    if mode() == Mode::Ccd0 {
+        return ccd0_of(&cores, &caches, allowed);
+    }
     better_of(&cores, &caches, cache_cores())
+}
+
+/// [`better`] with `LARP_CORES=ccd0`: of `cores` of the fastest class, those
+/// under one third-level cache of the largest size ([`one_cache_mask`]), else
+/// all of that class. From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) c057e8c's
+/// `plan_masks` (v2.1.3-rc.1, its issue #607), 2026-12-11.
+fn ccd0_of(cores: &[(u8, u64)], caches: &[(u64, u64)], allowed: u64) -> Option<u64> {
+    let fastest = cores.iter().map(|core| core.0).max()?;
+    let fast = cores.iter().filter(|core| core.0 == fastest).fold(0, |all, core| all | core.1);
+    let one = one_cache_mask(caches, fast, allowed);
+    Some(if one & fast != 0 { one & fast } else { fast })
+}
+
+/// Of the third-level caches of the largest size over `fast` processors, the
+/// processors (of `fast`) under one: the one with the most of `allowed`, the
+/// lowest-numbered at a tie; 0 with none, or none over `allowed`. One cache
+/// listed twice under different sizes counts at its larger. Upstream's
+/// [`largest_cache_mask`] takes one of caches alike only where it has the
+/// console's fourteen processors; this takes one whatever its size. From
+/// MiniXS c057e8c's `plan_masks` (Androtim/MiniXS, GPL-3.0-or-later), 2026-12-11.
+fn one_cache_mask(caches: &[(u64, u64)], fast: u64, allowed: u64) -> u64 {
+    // (size, processors of `fast`) of each cache over them, each set of processors once, at
+    // its largest size (MiniXS's `fast_caches`).
+    let mut over: Vec<(u64, u64)> = Vec::new();
+    for &(size, mask) in caches {
+        let under = mask & fast;
+        if under == 0 {
+            continue;
+        }
+        match over.iter_mut().find(|(_, seen)| *seen == under) {
+            Some(seen) => seen.0 = seen.0.max(size),
+            None => over.push((size, under)),
+        }
+    }
+    let Some(largest) = over.iter().map(|(size, _)| *size).max() else {
+        return 0;
+    };
+    over.into_iter()
+        .filter(|&(size, mask)| size == largest && mask & allowed != 0)
+        .map(|(_, mask)| mask)
+        .max_by(|&a, &b| {
+            (a & allowed)
+                .count_ones()
+                .cmp(&(b & allowed).count_ones())
+                .then_with(|| (b & allowed).trailing_zeros().cmp(&(a & allowed).trailing_zeros()))
+        })
+        .unwrap_or(0)
 }
 
 /// [`better`] of `cores` (each one's class and processors) and `caches`
@@ -288,6 +366,9 @@ fn cache_cores() -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
     Fast,
+    /// `ccd0`: as `Fast`, one complex of caches alike whatever its size (MiniXS c057e8c,
+    /// 2026-12-11).
+    Ccd0,
     Title,
     Free,
 }
@@ -304,47 +385,97 @@ fn mode() -> Mode {
     })
 }
 
-/// `LARP_CORES` (`fast`, `title` or `free`), as [`larp_core::switch::word`]
-/// reads it: anything else is [`Mode::Fast`].
+/// `LARP_CORES` (`fast`, `ccd0`, `title` or `free`), as [`larp_core::switch::word`]
+/// reads it: anything else is [`Mode::Fast`]. (`ccd0` from MiniXS c057e8c, 2026-12-11.)
 fn parse_mode(value: Option<&std::ffi::OsStr>) -> Mode {
-    match larp_core::switch::word_in("LARP_CORES", value, &["fast", "title", "free"]) {
+    match larp_core::switch::word_in("LARP_CORES", value, &["fast", "ccd0", "title", "free"]) {
+        Some("ccd0") => Mode::Ccd0,
         Some("title") => Mode::Title,
         Some("free") => Mode::Free,
         _ => Mode::Fast,
     }
 }
 
-/// Reads the mode and, in [`Mode::Fast`], which processors threads are
-/// bound to, and has the layer's frame threads bound as they start. Called
-/// once, before any title code runs.
+/// Reads the mode and, in [`Mode::Fast`] or [`Mode::Ccd0`], which processors
+/// threads are bound to, and has the layer's frame threads bound as they
+/// start, and with `LARP_CORES_BG=1` its heavy background workers (MiniXS
+/// c057e8c, 2026-12-11). Called once, before any title code runs.
 pub fn start() {
-    if bound_to().is_some() {
+    let plan = plan();
+    if plan.title.is_some() {
         larp_gpu::on_frame_thread(frame_thread);
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(report);
     }
+    if plan.background.is_some() {
+        larp_gpu::on_background_thread(background_thread);
+    }
+}
+
+/// Where threads are bound (MiniXS c057e8c's `PlacementPlan`, 2026-12-11): the title's
+/// and the layer's frame threads ([`bound_to`]) and the layer's heavy background workers
+/// ([`background_bound_to`]); `None` binds nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Plan {
+    title: Option<u64>,
+    background: Option<u64>,
+}
+
+/// The plan, read when first asked ([`start`]): in [`Mode::Fast`] or
+/// [`Mode::Ccd0`] the host's ([`chosen`]), otherwise nothing bound.
+fn plan() -> Plan {
+    static PLAN: OnceLock<Plan> = OnceLock::new();
+    *PLAN.get_or_init(|| if matches!(mode(), Mode::Fast | Mode::Ccd0) { chosen() } else { Plan::default() })
 }
 
 /// The processors the title's threads and the layer's frame threads are
-/// bound to (the module's text): in [`Mode::Fast`] the host's better cores
-/// within the process's processors, where they are fewer than those;
-/// otherwise none, and nothing is bound.
+/// bound to (the module's text): in [`Mode::Fast`] (or [`Mode::Ccd0`]) the
+/// host's better cores within the process's processors, where they are fewer
+/// than those; otherwise none, and nothing is bound.
 fn bound_to() -> Option<usize> {
-    static BOUND: OnceLock<Option<usize>> = OnceLock::new();
-    *BOUND.get_or_init(|| if mode() == Mode::Fast { chosen() } else { None })
+    plan().title.map(|mask| mask as usize)
 }
 
-fn chosen() -> Option<usize> {
+/// The processors the layer's heavy background workers are bound to
+/// (`LARP_CORES_BG=1`, the module's text), if any (MiniXS c057e8c, 2026-12-11).
+fn background_bound_to() -> Option<usize> {
+    plan().background.map(|mask| mask as usize)
+}
+
+/// The fewest processors left over from the title's that the heavy
+/// background workers are bound to (MiniXS c057e8c's, 2026-12-11): fewer, and
+/// they stay on all of the process's processors.
+const MIN_BACKGROUND_THREADS: u32 = 4;
+
+/// `LARP_CORES_BG` (off unless `1`/`on`/`true`/`yes`; on in MiniXS, off here
+/// as a change of where threads run, the parity rule), read once. From MiniXS
+/// (Androtim/MiniXS, GPL-3.0-or-later) c057e8c, v2.1.3-rc.1, its issue #607;
+/// 2026-12-11.
+fn cores_bg() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::on("LARP_CORES_BG"))
+}
+
+/// The processors the heavy background workers are bound to: those of
+/// `allowed` (the process's) not in `title` (the title's), where there are at
+/// least [`MIN_BACKGROUND_THREADS`] and `on` (`LARP_CORES_BG`). From MiniXS
+/// c057e8c's `plan_masks`, 2026-12-11.
+fn background_of(allowed: u64, title: u64, on: bool) -> Option<u64> {
+    let spare = allowed & !title;
+    (on && title != 0 && spare.count_ones() >= MIN_BACKGROUND_THREADS).then_some(spare)
+}
+
+fn chosen() -> Plan {
     let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
     let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
     let (mut allowed, mut system) = (0usize, 0usize);
     if get(process, &mut allowed, &mut system) == 0 {
         tracing::warn!("thread placement: the host would not say the process's processors; nothing is bound");
-        return None;
+        return Plan::default();
     }
-    let Some(better) = better() else {
+    let Some(better) = better(allowed as u64) else {
         tracing::info!("thread placement: the host does not describe its cores in one group; nothing is bound");
-        return None;
+        return Plan::default();
     };
     // (Inside what the process was started with.)
     let wanted = better & allowed as u64;
@@ -353,35 +484,64 @@ fn chosen() -> Option<usize> {
             processors = listed(allowed as u64),
             "thread placement: the host's cores are all alike to the process; nothing is bound"
         );
-        return None;
+        return Plan::default();
     }
-    tracing::info!(
-        bound = listed(wanted),
-        free = listed(allowed as u64),
-        "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
-         as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host \
-         libraries' threads) runs on all of the process's processors"
-    );
-    Some(wanted as usize)
+    // `LARP_CORES_BG=1` (MiniXS c057e8c, 2026-12-11): the heavy background workers on what
+    // is left over.
+    let background = background_of(allowed as u64, wanted, cores_bg());
+    match background {
+        Some(spare) => tracing::info!(
+            bound = listed(wanted),
+            background = listed(spare),
+            free = listed(allowed as u64),
+            "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
+             as each starts; the layer's heavy background workers (pipeline compiles in play, the blob writer, \
+             DirectStorage) to the cores left over (LARP_CORES_BG); every other thread runs on all of the process's \
+             processors"
+        ),
+        None => tracing::info!(
+            bound = listed(wanted),
+            free = listed(allowed as u64),
+            "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
+             as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host \
+             libraries' threads) runs on all of the process's processors"
+        ),
+    }
+    if cores_bg() && background.is_none() {
+        tracing::info!(
+            "thread placement: LARP_CORES_BG asked, but fewer than {MIN_BACKGROUND_THREADS} processors are left over \
+             from the title's; the background workers run on all of the process's processors"
+        );
+    }
+    Plan { title: Some(wanted), background }
 }
 
 /// Whose a bound thread is.
 #[derive(Clone, Copy)]
 enum Side {
-    Title,
-    Layer,
+    Title = 0,
+    Layer = 1,
+    /// A heavy background worker (`LARP_CORES_BG`; MiniXS c057e8c, 2026-12-11).
+    Background = 2,
 }
 
-/// Threads bound so far: the title's, the layer's frame threads; and binds
-/// the host refused.
-static BOUND_THREADS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// Threads bound so far: the title's, the layer's frame threads, its heavy
+/// background workers (MiniXS c057e8c, 2026-12-11); and binds the host
+/// refused.
+static BOUND_THREADS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// Binds `thread` to [`bound_to`]'s processors, if any.
 fn bind(thread: *mut c_void, side: Side) {
-    let Some(mask) = bound_to() else { return };
+    bind_mask(thread, bound_to(), side);
+}
+
+/// Binds `thread` to `mask`'s processors, if any (split out of [`bind`] for
+/// the background workers' mask, MiniXS c057e8c, 2026-12-11).
+fn bind_mask(thread: *mut c_void, mask: Option<usize>, side: Side) {
+    let Some(mask) = mask else { return };
     let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
     if set(thread, mask) == 0 {
-        if BOUND_THREADS[2].fetch_add(1, Relaxed) == 0 {
+        if BOUND_THREADS[3].fetch_add(1, Relaxed) == 0 {
             tracing::warn!(
                 error = %std::io::Error::last_os_error(),
                 "thread placement: the host refused to bind a thread; it runs on all of the process's processors"
@@ -390,6 +550,19 @@ fn bind(thread: *mut c_void, side: Side) {
         return;
     }
     BOUND_THREADS[side as usize].fetch_add(1, Relaxed);
+}
+
+/// Binds the calling thread, one of the layer's heavy background workers (a
+/// pipeline worker kept for play, the blob writer, a DirectStorage worker), to
+/// the processors left over from the title's, with `LARP_CORES_BG=1` (the
+/// module's text); nothing otherwise. From MiniXS (Androtim/MiniXS,
+/// GPL-3.0-or-later) c057e8c, v2.1.3-rc.1, its issue #607; 2026-12-11.
+pub fn background_thread() {
+    // (Off: no plan is read, so a worker started in a test asks the host nothing.)
+    if !cores_bg() {
+        return;
+    }
+    bind_mask(current_thread(), background_bound_to(), Side::Background);
 }
 
 fn current_thread() -> *mut c_void {
@@ -474,8 +647,9 @@ fn frame_thread() {
 /// The report's line, when threads were bound since the last one.
 #[cfg(feature = "diagnostics")]
 fn report() {
-    static SAID: Mutex<[u64; 3]> = Mutex::new([0; 3]);
-    let now: [u64; 3] = std::array::from_fn(|i| BOUND_THREADS[i].load(Relaxed));
+    // (The background workers' count with `LARP_CORES_BG`, MiniXS c057e8c, 2026-12-11.)
+    static SAID: Mutex<[u64; 4]> = Mutex::new([0; 4]);
+    let now: [u64; 4] = std::array::from_fn(|i| BOUND_THREADS[i].load(Relaxed));
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     if *said == now {
         return;
@@ -483,10 +657,11 @@ fn report() {
     *said = now;
     tracing::debug!(
         "thread placement: bound to the better cores so far: {} title threads, {} of the layer's frame threads; \
-         {} binds refused",
+         {} background workers to the cores left over; {} binds refused",
         now[0],
         now[1],
-        now[2]
+        now[2],
+        now[3]
     );
 }
 
@@ -639,7 +814,8 @@ pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i3
     host!("kernel32.dll", "SetProcessPriorityBoost": extern "system" fn(*mut c_void, i32) -> i32)(process, disable)
 }
 
-/// A title image's mask for a thread: in [`Mode::Fast`] not passed on (the
+/// A title image's mask for a thread: in [`Mode::Fast`] (and [`Mode::Ccd0`],
+/// MiniXS c057e8c, 2026-12-11) not passed on (the
 /// module's text; the answer is the mask the thread is taken to have, the
 /// better cores); in the other modes the host's call as it is.
 pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -> usize {
@@ -1008,6 +1184,72 @@ mod our_tests {
         assert_eq!(better_of(&[], &caches, true), None);
     }
 
+    /// `LARP_CORES=ccd0` and `LARP_CORES_BG=1`: MiniXS c057e8c's
+    /// `topology_plan_handles_single_ccd_dual_ccd_x3d_and_intel_hybrid`
+    /// (v2.1.3-rc.1, its issue #607), on this tree's pieces (`ccd0_of`,
+    /// `better_of`, `background_of`), 2026-12-11.
+    #[test]
+    fn ccd0_takes_one_complex_and_the_background_takes_the_rest() {
+        const MB: u64 = 1 << 20;
+        // The title's and the background's masks as `chosen` makes them.
+        let plan = |better: Option<u64>, allowed: u64, bg: bool| {
+            let wanted = better.unwrap_or(0) & allowed;
+            if wanted == 0 || wanted == allowed {
+                return Plan::default();
+            }
+            Plan { title: Some(wanted), background: background_of(allowed, wanted, bg) }
+        };
+        let both = |cores: &[(u8, u64)], caches: &[(u64, u64)], allowed: u64, bg: bool| {
+            (plan(better_of(cores, caches, true), allowed, bg), plan(ccd0_of(cores, caches, allowed), allowed, bg))
+        };
+        // One complex of eight cores (a 9800X3D): nothing bound either way.
+        let eight: Vec<(u8, u64)> = (0..8).map(|c| (0, 0b11 << (2 * c))).collect();
+        assert_eq!(both(&eight, &[(96 * MB, 0xffff)], 0xffff, true), (Plan::default(), Plan::default()));
+        // Two complexes of eight, the stacked cache on the first (a 9950X3D): the first for the
+        // title either way, the second for the background when asked.
+        let sixteen: Vec<(u8, u64)> = (0..16).map(|c| (0, 0b11 << (2 * c))).collect();
+        let x3d = [(96 * MB, 0xffff), (32 * MB, 0xffff_0000)];
+        let split = Plan { title: Some(0xffff), background: Some(0xffff_0000) };
+        assert_eq!(both(&sixteen, &x3d, u64::from(u32::MAX), true), (split, split));
+        // Off (the default here): the title's as before, nothing for the background.
+        let title_only = Plan { title: Some(0xffff), background: None };
+        assert_eq!(both(&sixteen, &x3d, u64::from(u32::MAX), false), (title_only, title_only));
+        // Caches alike, two complexes of eight (a 9950X): sixteen processors each, so `fast`
+        // takes one already (upstream's rule); `ccd0` the same.
+        let even16 = [(32 * MB, 0xffff), (32 * MB, 0xffff_0000)];
+        assert_eq!(both(&sixteen, &even16, u64::from(u32::MAX), true), (split, split));
+        // Caches alike, two complexes of six (a 9900X): twelve each, under the console's
+        // fourteen: `fast` binds nothing, `ccd0` takes the first.
+        let twelve: Vec<(u8, u64)> = (0..12).map(|c| (0, 0b11 << (2 * c))).collect();
+        let even12 = [(32 * MB, 0x0fff), (32 * MB, 0x00ff_f000)];
+        assert_eq!(
+            both(&twelve, &even12, 0x00ff_ffff, true),
+            (Plan::default(), Plan { title: Some(0x0fff), background: Some(0x00ff_f000) })
+        );
+        // ... the complex with more of the process's processors, at a tie the first.
+        assert_eq!(ccd0_of(&twelve, &even12, 0x00ff_f00f), Some(0x00ff_f000));
+        // An Intel hybrid of 8 P-cores and 16 E-cores (a 14900K): the P-cores for the title,
+        // the E-cores for the background.
+        let hybrid: Vec<(u8, u64)> = (0..8).map(|c| (1, 0b11 << (2 * c))).chain((16..32).map(|p| (0, 1u64 << p))).collect();
+        let shared = [(36 * MB, 0xffff_ffff)];
+        assert_eq!(both(&hybrid, &shared, u64::from(u32::MAX), true), (split, split));
+        // 6 P-cores and 2 E-cores: under four left over, the background is not bound.
+        let small: Vec<(u8, u64)> = (0..6).map(|c| (1, 0b11 << (2 * c))).chain((12..14).map(|p| (0, 1u64 << p))).collect();
+        let small_split = Plan { title: Some(0x0fff), background: None };
+        assert_eq!(both(&small, &[(24 * MB, 0x3fff)], 0x3fff, true), (small_split, small_split));
+        // The process kept to the second complex beforehand: nothing bound either way.
+        assert_eq!(both(&sixteen, &x3d, 0xffff_0000, true), (Plan::default(), Plan::default()));
+        assert_eq!(both(&sixteen, &even16, 0xffff_0000, true), (Plan::default(), Plan::default()));
+        // Two complexes of four cores (Zen 2, 16 MB each): eight each, `fast` binds nothing.
+        assert_eq!(plan(better_of(&eight, &[(16 * MB, 0x00ff), (16 * MB, 0xff00)], true), 0xffff, true), Plan::default());
+        // One cache listed twice, at 32 and 96 MB: its larger size counts.
+        let twice = [(32 * MB, 0xffff), (96 * MB, 0xffff), (32 * MB, 0xffff_0000)];
+        assert_eq!(ccd0_of(&sixteen, &twice, u64::from(u32::MAX)), Some(0xffff));
+        // No cache known: every core of the fastest class.
+        assert_eq!(ccd0_of(&sixteen, &[], u64::from(u32::MAX)), Some(0xffff_ffff));
+        assert_eq!(ccd0_of(&[], &x3d, u64::from(u32::MAX)), None);
+    }
+
     #[test]
     fn an_amd_hybrid_uses_its_slow_cores_only_when_asked() {
         // Ryzen AI 9 HX 370: four Zen 5 cores (class 1), eight Zen 5c (class 0).
@@ -1051,6 +1293,9 @@ mod tests {
         assert_eq!(mode("free"), Mode::Free);
         assert_eq!(mode("FREE"), Mode::Free);
         assert_eq!(mode(" Title\r"), Mode::Title);
+        // (`ccd0`, MiniXS c057e8c, 2026-12-11.)
+        assert_eq!(mode("ccd0"), Mode::Ccd0);
+        assert_eq!(mode(" CCD0 "), Mode::Ccd0);
     }
 
     #[test]

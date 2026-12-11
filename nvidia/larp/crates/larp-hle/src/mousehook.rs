@@ -19,7 +19,7 @@
 //! prologue matches that build's bytes.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
@@ -40,9 +40,10 @@ const LOCAL_PLAYER: usize = 0x0ab5_6e38;
 const UI_HUD_MGR: usize = 0x0999_abd8;
 const HUD_STD_STATE_VFN: usize = 0x04df_8430;
 
-const HUD_QUICK_SELECT: u32 = 0x2c79_0e9c; // joaat("hud_quick_select"): weapon / equipment / radio wheel
-const HUD_PAUSE_MENU: u32 = 0x01c4_6ad2; // joaat("pause_menu")
-const HUD_SHOP_MENU: u32 = 0x4ce0_2008; // joaat("shop_menu")
+/// The weapon / equipment / radio wheel.
+const HUD_QUICK_SELECT: u32 = crate::namehash::joaat("hud_quick_select");
+const HUD_PAUSE_MENU: u32 = crate::namehash::joaat("pause_menu");
+const HUD_SHOP_MENU: u32 = crate::namehash::joaat("shop_menu");
 
 /// Radians per mouse count at `sensitivity = 1.0` (Darner's default).
 const DEFAULT_CAMERA_SENS: f32 = 0.0015;
@@ -60,13 +61,65 @@ static AFTER: AtomicUsize = AtomicUsize::new(0);
 /// walking the HUD table on the camera thread.
 static RADIAL_WHEEL_CACHED: AtomicBool = AtomicBool::new(false);
 static RADIAL_WHEEL_CACHED_US: AtomicU64 = AtomicU64::new(0);
-/// Mouse counts not yet given to the camera.
-static CAM_DX: AtomicI32 = AtomicI32::new(0);
-static CAM_DY: AtomicI32 = AtomicI32::new(0);
+/// Mouse counts not yet given to the camera, as one pair (2026-12-11: was two counters, see
+/// [`AtomicPair`]).
+static CAM: AtomicPair = AtomicPair::new();
+
+/// Two `i32` mouse counts packed into one `AtomicU64`, so `(dx, dy)` are added and taken as one:
+/// with the raw input thread (`LARP_MOUSE_RAW_THREAD`) adding while the camera takes, two
+/// counters could hand a report's `dx` to one frame and its `dy` to the next (a diagonal that
+/// tears). From vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612 (`mouselook.rs`); ported
+/// 2026-12-11.
+struct AtomicPair(AtomicU64);
+
+impl AtomicPair {
+    const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    fn pack(dx: i32, dy: i32) -> u64 {
+        u64::from(dx as u32) | (u64::from(dy as u32) << 32)
+    }
+
+    fn unpack(bits: u64) -> (i32, i32) {
+        (bits as u32 as i32, (bits >> 32) as u32 as i32)
+    }
+
+    fn add(&self, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let mut cur = self.0.load(Ordering::Relaxed);
+        loop {
+            let (cx, cy) = Self::unpack(cur);
+            let next = Self::pack(cx.wrapping_add(dx), cy.wrapping_add(dy));
+            match self.0.compare_exchange_weak(cur, next, Ordering::Release, Ordering::Relaxed) {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    fn take(&self) -> (i32, i32) {
+        Self::unpack(self.0.swap(0, Ordering::AcqRel))
+    }
+
+    fn clear(&self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
+}
 /// When the title last asked for the camera (µs since [`START`]; 0: never).
 static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
-/// `(block, when, dx, dy)` of the last hand-out, for the second camera.
-static BLEND_LATCH: Mutex<(usize, u64, i32, i32)> = Mutex::new((0, 0, 0, 0));
+/// The title's own look function ran with the camera's look turned off on the block itself (`[block + 0x34c]`
+/// zero, or a zero look scale at `+0x20/+0x24` or `+0x30/+0x34`): a camera-locked interaction or minigame
+/// (a hijack, a lock to pick) that still asks for the camera every frame. The mouse then goes to the right
+/// stick ([`camera_live`]) and none of its motion is put on the camera. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 8c65543 (its `mouselook.rs`, `LOOK_LOCKED_BY_BLOCK`); ported 2026-12-11 to this tree's
+/// Darner look hook (the same function, title+0xe4e3d0).
+static LOOK_LOCKED_BY_BLOCK: AtomicBool = AtomicBool::new(false);
+/// `(block, when, title tick, dx, dy)` of the last hand-out, for the second camera (the tick
+/// added 2026-12-11, vodka 79a6612).
+static BLEND_LATCH: Mutex<(usize, u64, u32, i32, i32)> = Mutex::new((0, 0, 0, 0, 0));
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 fn parse_direct_camera(value: Option<&str>) -> bool {
@@ -147,22 +200,21 @@ fn cached_radial_wheel_active() -> bool {
 /// Raw mouse motion (counts), from `WM_INPUT` while the mouse is captured.
 pub fn add_motion(dx: i32, dy: i32) {
     if BASE.load(Ordering::Relaxed) != 0 {
-        CAM_DX.fetch_add(dx, Ordering::Relaxed);
-        CAM_DY.fetch_add(dy, Ordering::Relaxed);
+        CAM.add(dx, dy);
     }
 }
 
 /// Drops motion not yet given to the camera (the mouse was let go).
 pub fn clear_motion() {
-    CAM_DX.store(0, Ordering::Relaxed);
-    CAM_DY.store(0, Ordering::Relaxed);
+    CAM.clear();
 }
 
 /// Whether the mouse turns the camera directly now: the hook is in, the
 /// title asked for the camera lately, and no weapon / radio wheel is open.
 /// Otherwise the mouse goes to the right stick.
 pub fn camera_live() -> bool {
-    if BASE.load(Ordering::Relaxed) == 0 || mouse::right_stick_mouse_active() {
+    // (2026-12-11: nor while the title has the look turned off on the block, vodka 8c65543.)
+    if BASE.load(Ordering::Relaxed) == 0 || mouse::right_stick_mouse_active() || LOOK_LOCKED_BY_BLOCK.load(Ordering::Relaxed) {
         return false;
     }
     let last = LAST_LOOK_US.load(Ordering::Relaxed);
@@ -172,19 +224,35 @@ pub fn camera_live() -> bool {
 /// The motion since the last hand-out; repeated for the second camera that
 /// asks within [`BLEND_US`]. Motion gathered while the camera was not asked
 /// for (menus, the map) is dropped, so the view does not jump afterwards.
-fn take_motion(block: usize) -> (i32, i32) {
+///
+/// 2026-12-11: `engine_ms` is the title's tick (its engine time in ms, 0 when not read); with the
+/// raw input thread on (`LARP_MOUSE_RAW_THREAD`), a second camera of the same tick gets the same
+/// motion up to 50 ms later as well ([`share_latched`], vodka 79a6612).
+fn take_motion(block: usize, engine_ms: u32) -> (i32, i32) {
     let now = now_us();
     let last = LAST_LOOK_US.swap(now, Ordering::Relaxed);
     let mut latch = BLEND_LATCH.lock().unwrap_or_else(|e| e.into_inner());
-    let (last_block, last_us, last_dx, last_dy) = *latch;
-    if block != last_block && last_block != 0 && now.saturating_sub(last_us) < BLEND_US {
+    let (last_block, last_us, last_ms, last_dx, last_dy) = *latch;
+    if share_latched(last_block, block, last_us, now, (last_ms, engine_ms), mouse::raw_thread_wanted()) {
         return (last_dx, last_dy);
     }
-    let dx = CAM_DX.swap(0, Ordering::AcqRel);
-    let dy = CAM_DY.swap(0, Ordering::AcqRel);
+    let (dx, dy) = CAM.take();
     let (dx, dy) = if last == 0 || now.saturating_sub(last) >= LIVE_US { (0, 0) } else { (dx, dy) };
-    *latch = (block, now, dx, dy);
+    *latch = (block, now, engine_ms, dx, dy);
     (dx, dy)
+}
+
+/// Whether `block`'s run of the look at `now` gets the motion the last run (on `last_block`, at
+/// `last_us`) was given: another camera within [`BLEND_US`], as before; with `by_tick`, also
+/// another camera of the same title tick (`ticks`: the last run's and this one's, 0 when not
+/// read) within 50 ms. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612 (`share_latched`),
+/// 2026-12-11.
+fn share_latched(last_block: usize, block: usize, last_us: u64, now: u64, ticks: (u32, u32), by_tick: bool) -> bool {
+    if last_block == 0 || block == last_block {
+        return false;
+    }
+    let dt = now.saturating_sub(last_us);
+    dt < BLEND_US || (by_tick && ticks.1 != 0 && ticks.0 == ticks.1 && dt < 50_000)
 }
 
 unsafe extern "C" fn look_entered(regs: *mut Regs) {
@@ -205,6 +273,29 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     // SAFETY: `after_code`'s return-address slot on the stack.
     unsafe { *slot = ret };
 
+    // 2026-12-11, vodka 8c65543: the title's `look_pull` zeroes the heading and pitch when `[block + 0x34c]` is
+    // 0 (title+0xa050a6), and multiplies them by `[block + 0x20..+0x28]` and `[block + 0x30..+0x38]`
+    // (title+0xe4e51a, +0xe4e52c). With the look turned off there, no mouse motion is put on the camera, and the
+    // mouse goes to the right stick for the minigame ([`LOOK_LOCKED_BY_BLOCK`]).
+    // SAFETY: `block` is the live `LookInputBlock` the title's function just read these fields of.
+    let block_locked = unsafe {
+        let at = |offset: usize| (block as *const u8).add(offset);
+        let count = at(0x34c).cast::<u32>().read_unaligned();
+        let s20 = at(0x20).cast::<f32>().read_unaligned();
+        let s24 = at(0x24).cast::<f32>().read_unaligned();
+        let s30 = at(0x30).cast::<f32>().read_unaligned();
+        let s34 = at(0x34).cast::<f32>().read_unaligned();
+        count == 0 || (s20 == 0.0 && s24 == 0.0) || (s30 == 0.0 && s34 == 0.0)
+    };
+    if LOOK_LOCKED_BY_BLOCK.swap(block_locked, Ordering::Relaxed) != block_locked {
+        tracing::info!(locked = block_locked, "mouse camera: the title's look is turned off on its block (a minigame): the mouse goes to the right stick");
+    }
+    if block_locked {
+        clear_motion();
+        LAST_LOOK_US.store(now_us(), Ordering::Relaxed);
+        return;
+    }
+
     if !mouse::mouse_captured() {
         clear_motion();
         LAST_LOOK_US.store(now_us(), Ordering::Relaxed);
@@ -218,7 +309,11 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
         LAST_LOOK_US.store(now_us(), Ordering::Relaxed);
         return;
     }
-    let (dx, dy) = take_motion(block as usize);
+    // (The title's tick, for a second camera of the same tick: 2026-12-11, vodka 79a6612.)
+    let tick_base = BASE.load(Ordering::Relaxed);
+    // SAFETY: `BASE` is set only for the known build; `ENGINE_TIME_MS` lies in its `.data`.
+    let engine_ms = if tick_base != 0 { unsafe { ((tick_base + ENGINE_TIME_MS) as *const u32).read_unaligned() } } else { 0 };
+    let (dx, dy) = take_motion(block as usize, engine_ms);
     if dx == 0 && dy == 0 {
         return;
     }
@@ -379,6 +474,47 @@ pub unsafe fn install(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::parse_direct_camera;
+
+    // From vodka 79a6612 (2026-12-11).
+    #[test]
+    fn a_second_camera_shares_the_motion_within_the_blend_or_with_the_tick() {
+        use super::share_latched;
+        // The same camera never takes the last run's motion again.
+        assert!(!share_latched(0x1000, 0x1000, 10_000, 10_500, (500, 500), true));
+        // Another within 1.5 ms shares, tick or not, switch or not.
+        assert!(share_latched(0x1000, 0x2000, 10_000, 11_000, (0, 0), false));
+        // Another later in the same tick shares only with the switch on.
+        assert!(share_latched(0x1000, 0x2000, 10_000, 18_000, (500, 500), true));
+        assert!(!share_latched(0x1000, 0x2000, 10_000, 18_000, (500, 500), false));
+        // A new tick, or more than 50 ms on: fresh motion.
+        assert!(!share_latched(0x1000, 0x2000, 10_000, 43_333, (500, 533), true));
+        assert!(!share_latched(0x1000, 0x2000, 10_000, 70_000, (500, 500), true));
+        // Nothing handed out yet.
+        assert!(!share_latched(0, 0x2000, 10_000, 10_100, (500, 500), true));
+    }
+
+    #[test]
+    fn atomic_pair_adds_and_takes_signed_counts_without_a_carry_between_them() {
+        let pair = super::AtomicPair::new();
+        assert_eq!(pair.take(), (0, 0));
+        // A negative dx must not borrow from dy, and a negative dy keeps its sign.
+        pair.add(-12, 7);
+        pair.add(-3, -20);
+        pair.add(5, 1);
+        assert_eq!(pair.take(), (-10, -12));
+        assert_eq!(pair.take(), (0, 0));
+        pair.add(42, -99);
+        pair.clear();
+        assert_eq!(pair.take(), (0, 0));
+    }
+
+    /// The HUD names hash to the values the title's HUD manager keys by.
+    #[test]
+    fn hud_names_hash_to_the_titles_keys() {
+        assert_eq!(super::HUD_QUICK_SELECT, 0x2c79_0e9c);
+        assert_eq!(super::HUD_PAUSE_MENU, 0x01c4_6ad2);
+        assert_eq!(super::HUD_SHOP_MENU, 0x4ce0_2008);
+    }
 
     #[test]
     fn direct_camera_defaults_on_with_stick_opt_out() {

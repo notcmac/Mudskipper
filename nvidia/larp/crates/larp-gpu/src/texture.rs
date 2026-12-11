@@ -28,6 +28,13 @@ macro_rules! once {
     }};
 }
 
+/// One part of a [`Through`]: its layout in the written texture's format,
+/// then in the read one's.
+type AliasPart = (
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+);
+
 /// The buffer a texture the host writes is copied through into the texture
 /// of a view the title placed in its memory in another format
 /// ([`alias`]): every level of every layer as each of the two formats lays
@@ -35,11 +42,35 @@ macro_rules! once {
 /// texture's layout first.
 struct Through {
     buffer: ID3D12Resource,
-    parts: Vec<(
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
-    )>,
+    written: D3D12_RESOURCE_DESC,
+    read: D3D12_RESOURCE_DESC,
+    parts: Vec<AliasPart>,
 }
+
+/// Levels times layers of a texture of `d` (a volume's slices are one part).
+fn alias_parts(d: &D3D12_RESOURCE_DESC) -> u32 {
+    let layers = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+        1
+    } else {
+        u32::from(d.DepthOrArraySize)
+    };
+    u32::from(d.MipLevels) * layers
+}
+
+/// Whether the cached [`Through`] descriptions still match the current
+/// source (`written`) and view (`read`) textures.
+fn through_fits(
+    cached_written: &D3D12_RESOURCE_DESC,
+    cached_read: &D3D12_RESOURCE_DESC,
+    written: &D3D12_RESOURCE_DESC,
+    read: &D3D12_RESOURCE_DESC,
+) -> bool {
+    cached_written == written && cached_read == read
+}
+
+/// Since the start: alias layouts rebuilt because the textures they were made
+/// for changed ([`through_fits`]).
+static THROUGH_STALE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The most levels times layers [`alias`] copies (a cube of nine levels).
 const ALIAS_PARTS: u32 = 54;
@@ -155,9 +186,42 @@ fn direct_copy_compatible(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> b
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548: how [`alias`]
 /// copies a placed view's texture: by one `CopyResource`, or through a
 /// buffer (2026-12-10).
+///
+/// 2026-12-11 (round 3 upstream sync): upstream #1998 (egemego, 5345a1c9)
+/// keeps with a cached layout the two descriptions it was made for and makes
+/// it again when the textures at that place change ([`through_fits`]). The
+/// one-copy plan keeps them too, so the same check finds it stale: a
+/// `CopyResource` between textures that no longer share a shape is not
+/// recorded.
 enum AliasPlan {
-    Direct,
+    Direct { written: D3D12_RESOURCE_DESC, read: D3D12_RESOURCE_DESC },
     Through(Through),
+}
+
+impl AliasPlan {
+    /// The source's (written) and the view's (read) descriptions the plan
+    /// was made for.
+    fn made_for(&self) -> (&D3D12_RESOURCE_DESC, &D3D12_RESOURCE_DESC) {
+        match self {
+            Self::Direct { written, read } => (written, read),
+            Self::Through(through) => (&through.written, &through.read),
+        }
+    }
+
+    /// Whether the plan still holds for these textures (upstream #1998's
+    /// `Through::fits`, for both kinds; 2026-12-11).
+    fn fits(&self, written: &D3D12_RESOURCE_DESC, read: &D3D12_RESOURCE_DESC) -> bool {
+        let (made_written, made_read) = self.made_for();
+        through_fits(made_written, made_read, written, read)
+    }
+
+    /// The copies the plan makes: one, or one a part each way.
+    fn parts(&self) -> usize {
+        match self {
+            Self::Direct { .. } => 1,
+            Self::Through(through) => through.parts.len(),
+        }
+    }
 }
 
 /// The copy plans of [`alias`], by the placed view's texture. (From vodka
@@ -170,11 +234,9 @@ static THROUGH: Mutex<Option<HashMap<usize, Arc<AliasPlan>>>> = Mutex::new(None)
 /// with what the host wrote to `source`: the texels of every level and
 /// layer are copied as they are, through a buffer (the host copies between
 /// two formats of one texel width in no other way). Recorded the first time
-/// the list reads the view
-/// and again whenever the list used `source` in another way since (wrote
-/// it).
-/// False if the copy cannot be made: the view shows what `placed`'s own
-/// host copy holds.
+/// the list reads the view and again whenever the list used `source` in
+/// another way since (wrote it). False if the copy cannot be made: the view
+/// shows what `placed`'s own host copy holds.
 pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     let (Some(to), Some(from)) = (
         crate::resource::host_resource(placed),
@@ -183,14 +245,34 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
         return false;
     };
     let Some(host) = host() else { return false };
+    // SAFETY: live textures.
+    let (of_from, of_to) = unsafe { (from.GetDesc(), to.GetDesc()) };
     let plan = 'plan: {
         let mut map = THROUGH.lock().unwrap_or_else(|e| e.into_inner());
         let map = map.get_or_insert_with(HashMap::new);
+        let stale = match map.get(&(placed as usize)) {
+            Some(through) if through.fits(&of_from, &of_to) => None,
+            Some(_) => map.remove(&(placed as usize)),
+            None => None,
+        };
+        if let Some(stale) = stale {
+            let n = THROUGH_STALE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n <= 8 || n.is_power_of_two() {
+                tracing::debug!(
+                    times = n,
+                    view = ?placed,
+                    texture = ?source,
+                    parts = stale.parts(),
+                    made_for = ?(stale.made_for().0.Format.0, stale.made_for().1.Format.0),
+                    formats_now = ?(of_from.Format.0, of_to.Format.0),
+                    parts_now = ?(alias_parts(&of_from), alias_parts(&of_to)),
+                    "alias copies: cached layouts no longer match source/view textures; rebuilding"
+                );
+            }
+        }
         match map.get(&(placed as usize)) {
             Some(plan) => plan.clone(),
             None => {
-                // SAFETY: live textures.
-                let (of_from, of_to) = unsafe { (from.GetDesc(), to.GetDesc()) };
                 // From vodka (skuza-oss/vodka, GPL-3.0-or-later) fb9c548:
                 // one `CopyResource` where it copies the same bits
                 // (`LARP_ALIAS_DIRECT`) (2026-12-10).
@@ -204,21 +286,12 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                         read_as = of_to.Format.0,
                         "alias copies: copied texture to texture in one copy (LARP_ALIAS_DIRECT)"
                     );
-                    let plan = Arc::new(AliasPlan::Direct);
+                    let plan = Arc::new(AliasPlan::Direct { written: of_from, read: of_to });
                     map.insert(placed as usize, plan.clone());
                     break 'plan plan;
                 }
-                // Levels times layers (a volume's slices are one part).
-                let count = |d: &D3D12_RESOURCE_DESC| {
-                    let layers = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
-                        1
-                    } else {
-                        u32::from(d.DepthOrArraySize)
-                    };
-                    u32::from(d.MipLevels) * layers
-                };
-                let parts = count(&of_from);
-                if parts == 0 || parts > ALIAS_PARTS || parts != count(&of_to) {
+                let parts = alias_parts(&of_from);
+                if parts == 0 || parts > ALIAS_PARTS || parts != alias_parts(&of_to) {
                     return false;
                 }
                 let mut rows = [(); 2]
@@ -279,6 +352,8 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                 let [of_written, of_read] = rows;
                 let plan = Arc::new(AliasPlan::Through(Through {
                     buffer,
+                    written: of_from,
+                    read: of_to,
                     parts: of_written.into_iter().zip(of_read).collect(),
                 }));
                 map.insert(placed as usize, plan.clone());
@@ -319,7 +394,7 @@ fn alias_copy(
     // need (the source readable by a copy, the view's texture in the
     // common layout) (2026-12-10).
     let through = match plan {
-        AliasPlan::Direct => {
+        AliasPlan::Direct { .. } => {
             crate::formatviews::add(crate::formatviews::N::Copies, 1);
             #[cfg(feature = "diagnostics")]
             list.note_op(|| format!("alias copy of {source:?} into {placed:?} in one copy"));
@@ -338,9 +413,13 @@ fn alias_copy(
             SubresourceIndex: index as u32,
         },
     };
+    crate::formatviews::add(crate::formatviews::N::Copies, 1);
+    #[cfg(feature = "diagnostics")]
+    list.note_op(|| format!("alias copy of {source:?} into {placed:?}"));
+    let buffer = &through.buffer;
     let rows = |row: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT| D3D12_TEXTURE_COPY_LOCATION {
         // SAFETY: as above.
-        pResource: unsafe { std::mem::transmute_copy(&through.buffer) },
+        pResource: unsafe { std::mem::transmute_copy(buffer) },
         Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
         Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
             PlacedFootprint: *row,
@@ -351,9 +430,6 @@ fn alias_copy(
         D3D12_RESOURCE_STATE_COPY_SOURCE,
         D3D12_RESOURCE_STATE_COPY_DEST,
     );
-    crate::formatviews::add(crate::formatviews::N::Copies, 1);
-    #[cfg(feature = "diagnostics")]
-    list.note_op(|| format!("alias copy of {source:?} into {placed:?}"));
     // The timing run's slowest programs: what this copy moves.
     #[cfg(feature = "diagnostics")]
     if crate::host::timing_run()
@@ -373,14 +449,14 @@ fn alias_copy(
             )
         };
         // SAFETY: a live buffer.
-        let bytes = unsafe { through.buffer.GetDesc() }.Width;
+        let bytes = unsafe { buffer.GetDesc() }.Width;
         crate::copystat::where_note(
             key,
             format!(
                 "from {source:?} ({}) through a buffer of {bytes:#x} bytes ({}) into {placed:?} ({}): two texture copies \
                  of {} parts, {}",
                 side(from),
-                crate::host::heap_kind(&through.buffer),
+                crate::host::heap_kind(buffer),
                 side(to),
                 through.parts.len(),
                 if first { "the list's first read of the view" } else { "the source was used another way since the last copy" }
@@ -391,21 +467,21 @@ fn alias_copy(
     // the footprints and rests in the common state between copies.
     unsafe {
         list.list
-            .ResourceBarrier(&[crate::host::transition(&through.buffer, common, written)]);
+            .ResourceBarrier(&[crate::host::transition(buffer, common, written)]);
         for (index, (of_written, _)) in through.parts.iter().enumerate() {
             list.list
                 .CopyTextureRegion(&rows(of_written), 0, 0, 0, &part(from, index), None);
         }
         list.list
-            .ResourceBarrier(&[crate::host::transition(&through.buffer, written, read)]);
+            .ResourceBarrier(&[crate::host::transition(buffer, written, read)]);
         for (index, (_, of_read)) in through.parts.iter().enumerate() {
             list.list
                 .CopyTextureRegion(&part(to, index), 0, 0, 0, &rows(of_read), None);
         }
         list.list
-            .ResourceBarrier(&[crate::host::transition(&through.buffer, read, common)]);
+            .ResourceBarrier(&[crate::host::transition(buffer, read, common)]);
     }
-    list.keep(&through.buffer);
+    list.keep(buffer);
     true
 }
 
@@ -710,4 +786,86 @@ pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
         block += n;
     }
     there
+}
+
+// (2026-12-11, round 3 upstream sync: upstream #1998's tests, egemego, 5345a1c9,
+// at the end of the file, where clippy wants a test module.)
+#[cfg(test)]
+mod alias_layout_tests {
+    use super::{alias_parts, through_fits};
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+
+    fn texture(
+        format: DXGI_FORMAT,
+        levels: u16,
+        layers: u16,
+        width: u64,
+        height: u32,
+    ) -> D3D12_RESOURCE_DESC {
+        D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: width,
+            Height: height,
+            DepthOrArraySize: layers,
+            MipLevels: levels,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn alias_layouts_rebuild_when_source_or_view_changes() {
+        let written = texture(DXGI_FORMAT_R32_UINT, 3, 1, 256, 256);
+        let read = texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 3, 1, 256, 256);
+        assert!(through_fits(&written, &read, &written, &read));
+
+        // Different format of the same texel width at the same address.
+        let other_fmt = texture(DXGI_FORMAT_R16G16_FLOAT, 3, 1, 256, 256);
+        assert!(!through_fits(&written, &read, &other_fmt, &read));
+
+        // Different mip count on either side.
+        let fewer_written = texture(DXGI_FORMAT_R32_UINT, 2, 1, 256, 256);
+        assert!(!through_fits(&written, &read, &fewer_written, &read));
+        let fewer_read = texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 1, 1, 256, 256);
+        assert!(!through_fits(&written, &read, &written, &fewer_read));
+
+        // Different dimensions with the same format and mip count.
+        let resized = texture(DXGI_FORMAT_R32_UINT, 3, 1, 128, 256);
+        assert!(!through_fits(&written, &read, &resized, &read));
+
+        // Different resource dimension, sample desc, or texture layout.
+        let mut as_3d = written;
+        as_3d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        assert!(!through_fits(&written, &read, &as_3d, &read));
+        let mut msaa = written;
+        msaa.SampleDesc.Count = 4;
+        assert!(!through_fits(&written, &read, &msaa, &read));
+        let mut row_major = read;
+        row_major.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        assert!(!through_fits(&written, &read, &written, &row_major));
+    }
+
+    #[test]
+    fn alias_layouts_reject_same_part_count_with_different_mip_layer_split() {
+        // Both shapes have alias_parts() == 4 and identical mip-0 dimensions,
+        // but 2 layers x 2 mips has 128x128 subresources while 4 layers x 1 mip
+        // has four 256x256 slices.
+        let written_2x2 = texture(DXGI_FORMAT_R32_UINT, 2, 2, 256, 256);
+        let read_2x2 = texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 2, 2, 256, 256);
+        let written_4x1 = texture(DXGI_FORMAT_R32_UINT, 1, 4, 256, 256);
+        let read_4x1 = texture(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 1, 4, 256, 256);
+
+        assert_eq!(alias_parts(&written_2x2), 4);
+        assert_eq!(alias_parts(&written_4x1), 4);
+        assert_eq!(alias_parts(&read_2x2), 4);
+        assert_eq!(alias_parts(&read_4x1), 4);
+
+        assert!(through_fits(&written_2x2, &read_2x2, &written_2x2, &read_2x2));
+        assert!(!through_fits(&written_2x2, &read_2x2, &written_4x1, &read_4x1));
+        assert!(!through_fits(&written_2x2, &read_2x2, &written_4x1, &read_2x2));
+        assert!(!through_fits(&written_2x2, &read_2x2, &written_2x2, &read_4x1));
+    }
 }

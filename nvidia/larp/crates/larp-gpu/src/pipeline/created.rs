@@ -36,7 +36,10 @@
 //! ([`save`]: the blobs' writer, and the end). A run's first save scans the files
 //! and works out every record's key, on the saving thread. A file's
 //! reading ends at the first record that does not read (one a kill cut
-//! short), and the next append writes over it.
+//! short), and the next append writes over it. The files are read through
+//! a read-only mapping of their length at open (`LARP_CATALOG_MMAP=0`
+//! copies them instead), so a start keeps only the keys and hashes, not
+//! the catalogs' bytes, in private memory.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
@@ -47,6 +50,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
+use super::catalog::Catalog;
 use super::{PipelineKey, Shader};
 use super::host::GraphicsState;
 
@@ -247,7 +251,7 @@ static DISK: Mutex<Option<Disk>> = Mutex::new(None);
 
 /// A catalog file as it was read, to tell later whether it still holds the
 /// exact same bytes without re-parsing its records: missing, or its length
-/// and BLAKE3 content hash ([`read_fingerprinted`]). Using a content digest
+/// and BLAKE3 content hash ([`catalog_fingerprint`]). Using a content digest
 /// instead of filesystem metadata avoids timestamp-resolution and delayed-
 /// write-time holes (such as FAT's 2 s granularity or same-length in-place
 /// overwrites with an unchanged mtime).
@@ -312,31 +316,16 @@ impl Default for SeedFingerprints {
     }
 }
 
-/// The file's bytes and its content fingerprint from one open file: empty and
-/// [`FileFingerprint::Missing`] for a missing file, any other error returned.
-fn read_fingerprinted(path: &Path) -> io::Result<(Vec<u8>, FileFingerprint)> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), FileFingerprint::Missing)),
-        Err(error) => return Err(error),
-    };
-    let cap = file.metadata().ok().and_then(|meta| usize::try_from(meta.len()).ok()).unwrap_or(0);
-    let mut bytes = Vec::with_capacity(cap);
-    file.read_to_end(&mut bytes)?;
-    let fingerprint = FileFingerprint::Present { len: bytes.len() as u64, hash: blake3::hash(&bytes) };
-    Ok((bytes, fingerprint))
-}
-
 impl Disk {
     fn read(dir: &Path) -> io::Result<Self> {
-        let bytes = list_bytes_in(dir)?;
+        let catalog = Catalog::open(&dir.join(FILE), list_whole)?;
         let mut keys = HashSet::new();
         let mut states = GraphicsStates::default();
-        let whole = visit_listed(&bytes, |record| {
+        let whole = visit_listed(catalog.bytes(), |record| {
             keys.insert(record.key_cached(&mut states));
         });
         drop(states);
-        drop(bytes);
+        drop(catalog);
         let (shaders, shaders_whole) = shader_index(&dir.join(SHADERS_FILE))?;
         Ok(Self {
             keys,
@@ -414,7 +403,10 @@ impl Disk {
     /// still lose each other's appends after that, as they could before
     /// seeding.
     fn seeded(dir: &Path, read: ListedRead) -> io::Result<Self> {
-        let ListedRead { keys, whole, shaders, shaders_whole, fingerprints, without_shader: _ } = read;
+        // (2026-12-11, round 3 upstream sync: upstream #1945's `..` passes over
+        // its two new fields and `without_shader` alike; naming that one too
+        // is a clippy finding here.)
+        let ListedRead { keys, whole, shaders, shaders_whole, fingerprints, .. } = read;
         Ok(Self {
             keys,
             whole,
@@ -463,7 +455,13 @@ fn seed_into(disk: &Mutex<Option<Disk>>, dir: &Path, read: ListedRead) -> bool {
 
 fn open_at(path: &Path, whole: u64) -> io::Result<File> {
     let mut file = OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
-    file.set_len(whole)?;
+    // Truncate a torn tail, but not a file that already ends at `whole`: a
+    // clean catalog may be mapped while its append runs, and Windows
+    // refuses to truncate a mapped file. A clean file is only extended
+    // (which a mapping allows).
+    if file.metadata()?.len() != whole {
+        file.set_len(whole)?;
+    }
     file.seek(SeekFrom::Start(whole))?;
     Ok(file)
 }
@@ -670,12 +668,22 @@ fn append_quads(path: &Path, keys: &[PipelineKey]) -> io::Result<()> {
     file.write_all(batch.as_bytes())
 }
 
-fn read_complete(input: &mut impl Read, bytes: &mut [u8]) -> io::Result<bool> {
-    match input.read_exact(bytes) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(error) => Err(error),
+/// The shader file's valid length: its tag and every whole container.
+/// Allocation-free, so that [`Catalog`] can cut the file before the first
+/// record a kill left short without reading any container twice.
+fn shader_whole(bytes: &[u8]) -> u64 {
+    if !bytes.starts_with(SHADERS_TAG) {
+        return 0;
     }
+    let mut at = Reader(&bytes[SHADERS_TAG.len()..]);
+    let mut whole = SHADERS_TAG.len();
+    while let Some(len) = at.u32() {
+        if at.bytes(len as usize).is_none() {
+            break;
+        }
+        whole += 4 + len as usize;
+    }
+    whole as u64
 }
 
 /// The most threads that hash the stored containers at once
@@ -756,95 +764,31 @@ fn hash_containers(containers: &[&[u8]], most: usize) -> Vec<blake3::Hash> {
     hashed.into_iter().flatten().collect()
 }
 
-/// The bytes of whole records [`shader_index`] holds at once before it hashes them: what
-/// bounds its memory, with a container longer than this hashed straight from the file.
-const INDEX_BATCH_BYTES: usize = 16 << 20;
-
-/// Hash the saved containers. Only complete records advance the append boundary, even
-/// when a length was torn.
+/// Hash the saved containers in place in the mapped catalog. Only complete
+/// records advance the append boundary, even when a length was torn.
 fn shader_index(path: &Path) -> io::Result<(HashSet<String>, u64)> {
-    shader_index_with(path, index_threads(), INDEX_BATCH_BYTES)
+    shader_index_with(path, index_threads())
 }
 
-/// [`shader_index`] on up to `most` threads, holding at most `batch_bytes` of records.
+/// [`shader_index`] on up to `most` threads.
 ///
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6d08b4d, after larpcity/larp #4038: the
-/// hashing on several threads. Vodka's reads the whole store into memory first; this tree
-/// streams it (upstream's `shader_index`), so here whole records are gathered up to
-/// `batch_bytes`, hashed together ([`hash_containers`]), and the buffer is used again: the
-/// memory held is that bound however large the store. A record longer than the bound is
-/// hashed in place in the read buffer, as every record was before; so is every record with
-/// one thread. The hashes and the boundary are those of the one-thread scan (2026-12-10).
-fn shader_index_with(path: &Path, most: usize, batch_bytes: usize) -> io::Result<(HashSet<String>, u64)> {
+/// hashing on several threads ([`hash_containers`]; one thread hashes them in order, as the
+/// scan before the port did). The hashes and the boundary are those of the one-thread scan
+/// (2026-12-10).
+///
+/// 2026-12-11 (round 3 upstream sync): upstream #1945 (KelboLive, 0427db34) reads the store
+/// through a read-only mapping of the file ([`Catalog`], a private copy with
+/// `LARP_CATALOG_MMAP=0` or a torn last record) in place of the buffered stream. The pages are
+/// the file's, so this tree's bounded batches (`INDEX_BATCH_BYTES`, which kept the stream's
+/// memory bounded) are no longer needed: the mapped containers are hashed where they lie.
+fn shader_index_with(path: &Path, most: usize) -> io::Result<(HashSet<String>, u64)> {
+    let catalog = Catalog::open(path, shader_whole)?;
     let mut shaders = HashSet::new();
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((shaders, 0)),
-        Err(error) => return Err(error),
-    };
-    let mut reader = BufReader::with_capacity(CATALOG_BUFFER_CAPACITY, file);
-    let mut tag = [0; SHADERS_TAG.len()];
-    if !read_complete(&mut reader, &mut tag)? || &tag != SHADERS_TAG {
-        return Ok((shaders, 0));
+    let (containers, whole) = shader_slices(catalog.bytes());
+    for hash in hash_containers(&containers, most) {
+        shaders.insert(hash.to_hex()[..16].to_owned());
     }
-    let mut whole = SHADERS_TAG.len() as u64;
-    let mut length = [0; 4];
-    // The whole records waiting to be hashed, end to end, and where each ends.
-    let mut batch: Vec<u8> = Vec::new();
-    let mut ends: Vec<usize> = Vec::new();
-    let hash_batch = |batch: &mut Vec<u8>, ends: &mut Vec<usize>, shaders: &mut HashSet<String>| {
-        let mut from = 0;
-        let containers: Vec<&[u8]> = ends
-            .iter()
-            .map(|&end| {
-                let container = &batch[from..end];
-                from = end;
-                container
-            })
-            .collect();
-        for hash in hash_containers(&containers, most) {
-            shaders.insert(hash.to_hex()[..16].to_owned());
-        }
-        batch.clear();
-        ends.clear();
-    };
-    while read_complete(&mut reader, &mut length)? {
-        let len = u32::from_le_bytes(length);
-        if most <= 1 || len as usize > batch_bytes {
-            // In place in the read buffer (the scan as it was before the port). The records
-            // gathered so far are whole whether or not this one is.
-            let mut left = len as usize;
-            let mut hash = blake3::Hasher::new();
-            while left > 0 {
-                let bytes = reader.fill_buf()?;
-                let count = left.min(bytes.len());
-                if count == 0 {
-                    hash_batch(&mut batch, &mut ends, &mut shaders);
-                    return Ok((shaders, whole));
-                }
-                hash.update(&bytes[..count]);
-                reader.consume(count);
-                left -= count;
-            }
-            shaders.insert(hash.finalize().to_hex()[..16].to_owned());
-            whole += 4 + u64::from(len);
-            continue;
-        }
-        if batch.len() + len as usize > batch_bytes {
-            hash_batch(&mut batch, &mut ends, &mut shaders);
-        }
-        let start = batch.len();
-        // (at most `len` bytes, which fit the bound: a torn length cannot make it read more)
-        let got = reader.by_ref().take(u64::from(len)).read_to_end(&mut batch)?;
-        if got < len as usize {
-            // A record cut short: not counted, and the scan ends as it did before.
-            batch.truncate(start);
-            break;
-        }
-        ends.push(batch.len());
-        whole += 4 + u64::from(len);
-    }
-    hash_batch(&mut batch, &mut ends, &mut shaders);
     Ok((shaders, whole))
 }
 
@@ -875,6 +819,7 @@ fn visit_shaders<'a>(bytes: &'a [u8], mut visit: impl FnMut(blake3::Hash, &'a [u
 }
 
 /// The file's bytes; none for a missing file, any other error returned.
+#[cfg(test)]
 fn read_or_empty(path: &Path) -> io::Result<Vec<u8>> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(bytes),
@@ -912,6 +857,19 @@ struct ShaderIndex {
 }
 
 static SHADER_AT: Mutex<Option<ShaderIndex>> = Mutex::new(None);
+
+/// Fills `bytes` from `input`: false at the end of the input before they are
+/// whole. 2026-12-11 (round 3 upstream sync): upstream #1945 (KelboLive,
+/// 0427db34) dropped this with its streamed reads, the catalogs being mapped
+/// now; the reading back of one container here (the index above and the scan
+/// below, `LARP_SHED_DXIL`) still reads the file in pieces, so it stays.
+fn read_complete(input: &mut impl Read, bytes: &mut [u8]) -> io::Result<bool> {
+    match input.read_exact(bytes) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 
 /// Indexes the whole records of the containers' file from `start` (0: its
 /// beginning) into `at`; how far whole records go.
@@ -1043,6 +1001,7 @@ fn container_bytes_in(dir: &Path) -> io::Result<Vec<u8>> {
 
 /// The list of saved creations: empty without a file; an error other than a
 /// missing file is returned.
+#[cfg(test)]
 fn list_bytes_in(dir: &Path) -> io::Result<Vec<u8>> {
     read_or_empty(&dir.join(FILE))
 }
@@ -1402,6 +1361,22 @@ pub(crate) struct ListedRead {
     /// Content fingerprints of the files as read, for the first save to verify ([`Disk::still_seeded`]).
     fingerprints: SeedFingerprints,
     pub(crate) without_shader: u64,
+    /// The valid bytes of both catalogs, and whether they were mapped, for
+    /// the startup line.
+    pub(crate) catalog_bytes: u64,
+    pub(crate) catalog_mapped: bool,
+}
+
+/// The fingerprint of a catalog's file as it was opened: its full length and
+/// a content hash. A torn file's catalog holds only the valid prefix, so its
+/// fingerprint's length is the file's and never matches the valid boundary;
+/// the first save then reads the file itself and repairs it.
+fn catalog_fingerprint(catalog: &Catalog) -> FileFingerprint {
+    if catalog.is_missing() {
+        FileFingerprint::Missing
+    } else {
+        FileFingerprint::Present { len: catalog.full_len(), hash: blake3::hash(catalog.bytes()) }
+    }
 }
 
 /// Reads the stored containers and the list in `dir`, hands each record whose
@@ -1411,12 +1386,14 @@ pub(crate) fn read_listed(
     dir: &Path,
     mut hand: impl FnMut(super::make::Pending) -> Arc<super::make::Pending>,
 ) -> io::Result<ListedRead> {
-    let (bytes, shaders_fingerprint) = read_fingerprinted(&dir.join(SHADERS_FILE))?;
-    let (mut stored, shaders_whole) = ListedShaders::new(&bytes);
-    let (list, list_fingerprint) = read_fingerprinted(&dir.join(FILE))?;
+    let shaders_catalog = Catalog::open(&dir.join(SHADERS_FILE), shader_whole)?;
+    let (mut stored, shaders_whole) = ListedShaders::new(shaders_catalog.bytes());
+    let shaders_fingerprint = catalog_fingerprint(&shaders_catalog);
+    let list_catalog = Catalog::open(&dir.join(FILE), list_whole)?;
+    let list_fingerprint = catalog_fingerprint(&list_catalog);
     let mut states = GraphicsStates::default();
     let (mut keys, mut without_shader) = (HashSet::new(), 0);
-    let whole = visit_listed(&list, |listed| {
+    let whole = visit_listed(list_catalog.bytes(), |listed| {
         let shaders: Option<Vec<Arc<Shader>>> =
             listed.shaders().iter().map(|&(stage, hash)| stored.resolve(stage, hash)).collect();
         let (graphics, described) = listed.graphics_cached(&mut states);
@@ -1431,7 +1408,16 @@ pub(crate) fn read_listed(
         keys.insert(if same { p.key() } else { listed.key_with(described) });
     });
     let fingerprints = SeedFingerprints { list: list_fingerprint, shaders: shaders_fingerprint };
-    Ok(ListedRead { keys, whole, shaders: stored.hashes(), shaders_whole, fingerprints, without_shader })
+    Ok(ListedRead {
+        keys,
+        whole,
+        shaders: stored.hashes(),
+        shaders_whole,
+        fingerprints,
+        without_shader,
+        catalog_bytes: shaders_catalog.len() as u64 + list_catalog.len() as u64,
+        catalog_mapped: shaders_catalog.mapped() && list_catalog.mapped(),
+    })
 }
 
 #[cfg(test)]
@@ -1439,6 +1425,54 @@ fn parse(bytes: &[u8]) -> (Vec<Listed<'_>>, u64) {
     let mut records = Vec::new();
     let whole = visit_listed(bytes, |record| records.push(record));
     (records, whole)
+}
+
+/// The pipelines file's valid length: its tag and every whole, readable
+/// record. Allocation-free, so that [`Catalog`] can cut the file before a
+/// record a kill left short or that a change to the reading no longer
+/// takes, without decoding every record twice.
+fn list_whole(bytes: &[u8]) -> u64 {
+    if !bytes.starts_with(TAG) {
+        return 0;
+    }
+    let mut at = Reader(&bytes[TAG.len()..]);
+    let mut whole = TAG.len();
+    while let Some(len) = at.u32() {
+        let Some(body) = at.bytes(len as usize) else { break };
+        if !valid_listed(body) {
+            break;
+        }
+        whole += 4 + len as usize;
+    }
+    whole as u64
+}
+
+/// Whether [`listed`] would read `body`, without building its record.
+fn valid_listed(body: &[u8]) -> bool {
+    let mut at = Reader(body);
+    let Some(count) = at.u8() else { return false };
+    for _ in 0..count {
+        let Some(stage) = at.u8() else { return false };
+        if usize::from(stage) >= STAGES.len() || at.u64().is_none() {
+            return false;
+        }
+    }
+    match at.u8() {
+        None => false,
+        Some(0) => true,
+        Some(_) => {
+            while !at.0.is_empty() {
+                if at.u32().is_none() {
+                    return false;
+                }
+                let Some(len) = at.u32() else { return false };
+                if at.bytes(len as usize).is_none() {
+                    return false;
+                }
+            }
+            true
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1501,7 +1535,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(SHADERS_FILE);
-        assert_eq!(shader_index_with(&path, 8, INDEX_BATCH_BYTES).unwrap(), (HashSet::new(), 0));
+        assert_eq!(shader_index_with(&path, 8).unwrap(), (HashSet::new(), 0));
         let (store, bodies) = synthetic_store(2000);
         let expected: HashSet<String> =
             bodies.iter().map(|b| blake3::hash(b).to_hex()[..16].to_owned()).collect();
@@ -1512,23 +1546,23 @@ mod tests {
             let mut file = store.clone();
             file.extend_from_slice(tail);
             std::fs::write(&path, &file).unwrap();
-            let streamed = shader_index_with(&path, 1, INDEX_BATCH_BYTES).unwrap();
+            let streamed = shader_index_with(&path, 1).unwrap();
             assert_eq!(streamed, (expected.clone(), store.len() as u64));
-            for batch_bytes in [0, 1000, 64 * 1024, INDEX_BATCH_BYTES] {
-                for most in [2, 8] {
-                    assert_eq!(
-                        shader_index_with(&path, most, batch_bytes).unwrap(),
-                        streamed,
-                        "{most} threads, batches of {batch_bytes}, a tail of {}",
-                        tail.len()
-                    );
-                }
+            // (2026-12-11, round 3 upstream sync: the store is read through upstream
+            // #1945's mapped catalog, so the batch bounds this loop went through are gone.)
+            for most in [2, 8] {
+                assert_eq!(
+                    shader_index_with(&path, most).unwrap(),
+                    streamed,
+                    "{most} threads, a tail of {}",
+                    tail.len()
+                );
             }
             let (listed, listed_whole) = ListedShaders::new(&file);
             assert_eq!((listed.hashes(), listed_whole), streamed);
         }
         std::fs::write(&path, b"not a store").unwrap();
-        assert_eq!(shader_index_with(&path, 8, INDEX_BATCH_BYTES).unwrap(), (HashSet::new(), 0));
+        assert_eq!(shader_index_with(&path, 8).unwrap(), (HashSet::new(), 0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1561,6 +1595,370 @@ mod tests {
         assert_eq!(visit_listed(&file, |_| visited += 1), whole);
         assert_eq!(visited, 1);
         assert_eq!(visit_listed(b"wrong tag", |_| panic!("unexpected recipe")), 0);
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "larp-catalog-mmap-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn catalog_file(tag: &[u8], bodies: &[Vec<u8>]) -> Vec<u8> {
+        let mut file = tag.to_vec();
+        for body in bodies {
+            file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            file.extend_from_slice(body);
+        }
+        file
+    }
+
+    fn recipe(shaders: &[(u8, u64)]) -> Vec<u8> {
+        let mut body = vec![shaders.len() as u8];
+        for (stage, hash) in shaders {
+            body.push(*stage);
+            body.extend_from_slice(&hash.to_le_bytes());
+        }
+        body.push(0);
+        body
+    }
+
+    #[test]
+    fn mapped_catalogs_parse_in_place_and_share_containers() {
+        let dir = temp_dir("mapped");
+        let first = b"synthetic mapped container one";
+        let second = b"synthetic mapped container two";
+        let shaders = catalog_file(SHADERS_TAG, &[first.to_vec(), second.to_vec(), first.to_vec()]);
+        let shaders_path = dir.join(SHADERS_FILE);
+        std::fs::write(&shaders_path, &shaders).unwrap();
+        let catalog = Catalog::open_with(&shaders_path, true, shader_whole).unwrap();
+        #[cfg(windows)]
+        assert!(catalog.mapped());
+        #[cfg(not(windows))]
+        assert!(!catalog.mapped(), "a mapping request is the owned fallback off Windows");
+        assert_eq!(catalog.len(), shaders.len());
+        let mut seen = 0;
+        assert_eq!(
+            visit_shaders(catalog.bytes(), |_, _| seen += 1),
+            shaders.len() as u64
+        );
+        assert_eq!(seen, 3);
+        let (mut stored, _) = ListedShaders::new(catalog.bytes());
+        let hash = blake3::hash(first).to_hex()[..16].to_owned();
+        let vertex = stored.resolve_hex("vertex", &hash).unwrap();
+        let pixel = stored.resolve_hex("pixel", &hash).unwrap();
+        assert!(Arc::ptr_eq(&vertex, &pixel), "the same container resolves once");
+        assert!(stored.resolve_hex("pixel", "ffffffffffffffff").is_none());
+
+        let recipes = catalog_file(TAG, &[recipe(&[(0, 7)]), recipe(&[(1, 9), (5, 11)])]);
+        let recipes_path = dir.join(FILE);
+        std::fs::write(&recipes_path, &recipes).unwrap();
+        let catalog = Catalog::open_with(&recipes_path, true, list_whole).unwrap();
+        #[cfg(windows)]
+        assert!(catalog.mapped());
+        #[cfg(not(windows))]
+        assert!(!catalog.mapped(), "a mapping request is the owned fallback off Windows");
+        assert_eq!(catalog.len(), recipes.len());
+        let (listed, whole) = parse(catalog.bytes());
+        assert_eq!(listed.len(), 2);
+        assert_eq!(whole, recipes.len() as u64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_and_missing_catalogs_are_empty() {
+        let dir = temp_dir("empty");
+        for path in [dir.join(FILE), dir.join(SHADERS_FILE)] {
+            let missing = Catalog::open_with(&path, true, list_whole).unwrap();
+            assert_eq!(missing.len(), 0);
+            assert!(!missing.mapped());
+            assert!(missing.bytes().is_empty());
+        }
+        let path = dir.join(FILE);
+        std::fs::write(&path, []).unwrap();
+        let empty = Catalog::open_with(&path, true, list_whole).unwrap();
+        assert_eq!(empty.len(), 0);
+        assert!(!empty.mapped());
+        assert!(empty.bytes().is_empty());
+        assert_eq!(visit_listed(empty.bytes(), |_| panic!("no record")), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn torn_last_records_are_cut_and_copied_before_the_writer_can_repair_them() {
+        let dir = temp_dir("torn");
+        let data = b"synthetic torn container";
+        let mut shaders = catalog_file(SHADERS_TAG, &[data.to_vec()]);
+        let shaders_whole = shaders.len();
+        shaders.extend_from_slice(&11u32.to_le_bytes());
+        shaders.extend_from_slice(&[1, 2, 3]);
+        let shaders_path = dir.join(SHADERS_FILE);
+        std::fs::write(&shaders_path, &shaders).unwrap();
+        let catalog = Catalog::open_with(&shaders_path, true, shader_whole).unwrap();
+        assert!(!catalog.mapped(), "a torn catalog must not keep a mapping the repair truncates");
+        assert_eq!(catalog.len(), shaders_whole);
+        let mut seen = 0;
+        assert_eq!(visit_shaders(catalog.bytes(), |_, _| seen += 1), shaders_whole as u64);
+        assert_eq!(seen, 1);
+
+        let mut recipes = catalog_file(TAG, &[recipe(&[(0, 7)])]);
+        let recipes_whole = recipes.len();
+        recipes.extend_from_slice(&9u32.to_le_bytes());
+        recipes.extend_from_slice(&[4, 5]);
+        let recipes_path = dir.join(FILE);
+        std::fs::write(&recipes_path, &recipes).unwrap();
+        let catalog = Catalog::open_with(&recipes_path, true, list_whole).unwrap();
+        assert!(!catalog.mapped());
+        assert_eq!(catalog.len(), recipes_whole);
+        let (listed, whole) = parse(catalog.bytes());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(whole, recipes_whole as u64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn append_after_map_keeps_the_mapped_snapshot() {
+        let dir = temp_dir("append");
+        let path = dir.join(FILE);
+        let first = recipe(&[(0, 7)]);
+        // (2026-12-11, round 3 upstream sync: upstream #1945's test, with
+        // `slice::from_ref` for clippy.)
+        let file = catalog_file(TAG, std::slice::from_ref(&first));
+        std::fs::write(&path, &file).unwrap();
+        let catalog = Catalog::open_with(&path, true, list_whole).unwrap();
+        #[cfg(windows)]
+        assert!(catalog.mapped());
+        #[cfg(not(windows))]
+        assert!(!catalog.mapped(), "a mapping request is the owned fallback off Windows");
+        let snapshot = catalog.len();
+        let second = recipe(&[(1, 9)]);
+        let whole = append(&path, snapshot as u64, TAG, [second.as_slice()].into_iter()).unwrap();
+        // The mapping reads what it opened, not what was appended since.
+        assert_eq!(catalog.len(), snapshot);
+        assert_eq!(parse(catalog.bytes()).0.len(), 1);
+        assert_eq!(whole as usize, file.len() + 4 + second.len());
+        let reopened = Catalog::open_with(&path, true, list_whole).unwrap();
+        assert_eq!(reopened.len(), whole as usize);
+        assert_eq!(parse(reopened.bytes()).0.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fallback_copies_exactly_what_the_mapping_reads() {
+        let dir = temp_dir("fallback");
+        let path = dir.join(SHADERS_FILE);
+        let data = b"synthetic fallback container";
+        let file = catalog_file(SHADERS_TAG, &[data.to_vec()]);
+        std::fs::write(&path, &file).unwrap();
+        let mapped = Catalog::open_with(&path, true, shader_whole).unwrap();
+        let copied = Catalog::open_with(&path, false, shader_whole).unwrap();
+        #[cfg(windows)]
+        assert!(mapped.mapped());
+        #[cfg(not(windows))]
+        assert!(!mapped.mapped(), "a mapping request is the owned fallback off Windows");
+        assert!(!copied.mapped());
+        assert_eq!(mapped.bytes(), copied.bytes());
+        assert_eq!(mapped.len(), copied.len());
+        let mut mapped_seen = 0;
+        let mut copied_seen = 0;
+        visit_shaders(mapped.bytes(), |_, _| mapped_seen += 1);
+        visit_shaders(copied.bytes(), |_, _| copied_seen += 1);
+        assert_eq!(mapped_seen, copied_seen);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_torn_catalog_is_repaired_at_the_valid_length_before_appending() {
+        let dir = temp_dir("repair");
+        let path = dir.join(FILE);
+        let mut file = catalog_file(TAG, &[recipe(&[(0, 7)])]);
+        let whole = file.len();
+        file.extend_from_slice(&13u32.to_le_bytes());
+        file.extend_from_slice(&[8, 9, 10]);
+        std::fs::write(&path, &file).unwrap();
+        let catalog = Catalog::open_with(&path, true, list_whole).unwrap();
+        assert!(!catalog.mapped());
+        assert_eq!(catalog.len(), whole);
+        let next = recipe(&[(5, 11)]);
+        let end = append(&path, whole as u64, TAG, [next.as_slice()].into_iter()).unwrap();
+        let repaired = std::fs::read(&path).unwrap();
+        assert_eq!(repaired.len(), end as usize);
+        assert_eq!(parse(&repaired).1, end);
+        assert_eq!(parse(&repaired).0.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The process's private bytes, working set, and their peaks; zeroes
+    /// where the system does not report them.
+    #[cfg(windows)]
+    fn process_counters() -> (u64, u64, u64, u64) {
+        use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut c = PROCESS_MEMORY_COUNTERS {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: our own process and a sized structure.
+        if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } == 0 {
+            return (0, 0, 0, 0);
+        }
+        (
+            c.PagefileUsage as u64,
+            c.WorkingSetSize as u64,
+            c.PeakPagefileUsage as u64,
+            c.PeakWorkingSetSize as u64,
+        )
+    }
+
+    #[cfg(not(windows))]
+    fn process_counters() -> (u64, u64, u64, u64) {
+        (0, 0, 0, 0)
+    }
+
+    /// Reads a file through a small buffer: its pages are in the system's
+    /// cache without the test holding the catalog in private memory.
+    fn warm_file(path: &Path) {
+        use std::io::Read as _;
+        let mut file = std::fs::File::open(path).unwrap();
+        let mut buffer = [0u8; 64 << 10];
+        while file.read(&mut buffer).unwrap() > 0 {}
+    }
+
+    fn write_synthetic_shaders(path: &Path, containers: usize, len: usize) -> u64 {
+        use std::io::Write as _;
+        let mut out = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+        out.write_all(SHADERS_TAG).unwrap();
+        let mut written = SHADERS_TAG.len() as u64;
+        let mut data = vec![0u8; len];
+        for container in 0..containers {
+            let mut x = (container as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            for word in data.chunks_exact_mut(8) {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                word.copy_from_slice(&x.to_le_bytes());
+            }
+            out.write_all(&(len as u32).to_le_bytes()).unwrap();
+            out.write_all(&data).unwrap();
+            written += 4 + len as u64;
+        }
+        out.flush().unwrap();
+        written
+    }
+
+    fn write_synthetic_recipes(path: &Path, recipes: usize, state_len: usize) -> u64 {
+        use std::io::Write as _;
+        let mut out = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+        out.write_all(TAG).unwrap();
+        let mut written = TAG.len() as u64;
+        let mut body = Vec::new();
+        for recipe in 0..recipes {
+            body.clear();
+            body.push(1);
+            body.push(0);
+            body.extend_from_slice(&(recipe as u64).to_le_bytes());
+            body.push(1);
+            body.extend_from_slice(&2u32.to_le_bytes());
+            body.extend_from_slice(&(state_len as u32).to_le_bytes());
+            body.resize(body.len() + state_len, recipe as u8);
+            out.write_all(&(body.len() as u32).to_le_bytes()).unwrap();
+            out.write_all(&body).unwrap();
+            written += 4 + body.len() as u64;
+        }
+        out.flush().unwrap();
+        written
+    }
+
+    #[test]
+    #[ignore = "offline synthetic benchmark: writes about 95 MB to the temp folder"]
+    fn compare_synthetic_catalog_mmap() {
+        const CONTAINERS: usize = 16_384;
+        const CONTAINER_LEN: usize = 4_096;
+        const RECIPES: usize = 32_000;
+        const STATE_LEN: usize = 1_000;
+        let dir = temp_dir("synthetic-bench");
+        let shaders_path = dir.join(SHADERS_FILE);
+        let recipes_path = dir.join(FILE);
+        let shaders_len = write_synthetic_shaders(&shaders_path, CONTAINERS, CONTAINER_LEN);
+        let recipes_len = write_synthetic_recipes(&recipes_path, RECIPES, STATE_LEN);
+        warm_file(&shaders_path);
+        warm_file(&recipes_path);
+        // A fresh process per mode gives each its own peak counters; unset
+        // measures both in one process, in this order.
+        let modes = match std::env::var("LARP_SYNTHETIC_CATALOG_MMAP").ok().as_deref() {
+            Some("1") => vec![true],
+            Some("0") => vec![false],
+            _ => vec![true, false],
+        };
+        let mut expected = None;
+        for mmap in modes {
+            let (private_before, working_before, peak_private_before, peak_working_before) = process_counters();
+            let began = std::time::Instant::now();
+            let shaders = Catalog::open_with(&shaders_path, mmap, shader_whole).unwrap();
+            let recipes = Catalog::open_with(&recipes_path, mmap, list_whole).unwrap();
+            let opened = began.elapsed();
+            let began = std::time::Instant::now();
+            let (stored, _) = ListedShaders::new(shaders.bytes());
+            let mut fingerprint = blake3::Hasher::new();
+            let mut keys: Vec<u64> = stored.0.keys().copied().collect();
+            keys.sort_unstable();
+            for hash in keys {
+                fingerprint.update(&hash.to_le_bytes());
+            }
+            let mut listed = 0u64;
+            visit_listed(recipes.bytes(), |record| {
+                listed += 1;
+                for &(stage, hash) in record.shaders() {
+                    fingerprint.update(stage.as_bytes());
+                    fingerprint.update(&hash.to_le_bytes());
+                }
+                std::hint::black_box(&record);
+            });
+            let parsed = began.elapsed();
+            let (private_after, working_after, peak_private_after, peak_working_after) = process_counters();
+            assert_eq!(shaders.len() as u64, shaders_len);
+            assert_eq!(recipes.len() as u64, recipes_len);
+            assert_eq!(stored.0.len(), CONTAINERS);
+            assert_eq!(listed as usize, RECIPES);
+            let digest = fingerprint.finalize().to_hex()[..16].to_owned();
+            if let Some((expected_digest, expected_shaders, expected_recipes)) = &expected {
+                assert_eq!(&digest, expected_digest);
+                assert_eq!(shaders_len, *expected_shaders);
+                assert_eq!(recipes_len, *expected_recipes);
+            } else {
+                expected = Some((digest.clone(), shaders_len, recipes_len));
+            }
+            let mib = |bytes: u64| bytes as f64 / (1 << 20) as f64;
+            println!(
+                "SYNTHETIC_CATALOG mmap={} mapped={} catalog_bytes={} shaders_bytes={} pipelines_bytes={} \
+                 containers={} recipes={} open_ms={:.1} parse_ms={:.1} total_ms={:.1} private_delta_mib={:.1} \
+                 working_delta_mib={:.1} peak_private_delta_mib={:.1} peak_working_delta_mib={:.1} fingerprint={}",
+                u8::from(mmap),
+                u8::from(shaders.mapped() && recipes.mapped()),
+                shaders_len + recipes_len,
+                shaders_len,
+                recipes_len,
+                CONTAINERS,
+                RECIPES,
+                opened.as_secs_f64() * 1000.0,
+                parsed.as_secs_f64() * 1000.0,
+                (opened + parsed).as_secs_f64() * 1000.0,
+                mib(private_after.saturating_sub(private_before)),
+                mib(working_after.saturating_sub(working_before)),
+                mib(peak_private_after.saturating_sub(peak_private_before)),
+                mib(peak_working_after.saturating_sub(peak_working_before)),
+                digest,
+            );
+            drop(stored);
+            drop((recipes, shaders));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2199,6 +2597,9 @@ mod seed_tests {
             shaders_whole: 1,
             fingerprints: SeedFingerprints::default(),
             without_shader: 0,
+            // (2026-12-11, round 3 upstream sync: upstream #1945's two fields.)
+            catalog_bytes: 0,
+            catalog_mapped: false,
         };
         assert!(!seed_into(&disk, &dir, other()));
         assert_eq!(disk.lock().unwrap().as_ref(), Some(&existing));

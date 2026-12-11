@@ -1392,6 +1392,13 @@ pub struct Hooks {
     /// The title's population density getters (`apps/larp` `hooks.rs` `population`). From
     /// vodka 225e47f (2026-12-10).
     pub population: Option<Population>,
+    /// The jump to where the title turns the last frame's camera towards this one when the turn between them
+    /// is above a rate (~330 deg/s) times the frame's time. The motion vectors come from that clamped camera,
+    /// so fast turns gave far too short ones: ghosting and breakup in the upscaler and frame generation. Made
+    /// nops (`apps/larp` `hooks.rs` `turn_limit`). From SAS CNF LARP LAUNCHER 1.4.2 (SASKOMANDO, GPL-3.0,
+    /// 3c3ed03; via larpcity/larp #3362), as vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612 took it, its
+    /// issue #117; ported 2026-12-11.
+    pub turn_limit: Option<Load>,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -1612,6 +1619,7 @@ const HOOKS: &[Hooks] = &[Hooks {
             (33, "terrain virtual texture"),
             (34, "height map"),
             (35, "g-buffer"),
+            (36, "sky and environment prepass"),
             (38, "ped damage"),
             (40, "rain update"),
             (41, "rain collision map"),
@@ -1626,12 +1634,14 @@ const HOOKS: &[Hooks] = &[Hooks {
             (64, "end of the frame's draws"),
             (65, "g-buffer, depth prepass"),
             (66, "g-buffer, first"),
+            (67, "g-buffer, opaque"),
             (69, "g-buffer, batch lod"),
             (70, "g-buffer, lod"),
             (73, "g-buffer, cutout"),
             (74, "g-buffer, decals"),
             (76, "g-buffer, trees"),
             (77, "g-buffer, grass"),
+            (78, "g-buffer, ray-tracing structures"),
             (79, "g-buffer, hair"),
             (82, "g-buffer, last"),
         ],
@@ -2169,6 +2179,9 @@ const HOOKS: &[Hooks] = &[Hooks {
             rip_relative: &[4],
         },
     }),
+    // ja +326h becomes nops (fast mouse turns keep full motion vectors). From vodka 79a6612, after
+    // larpcity/larp #3362 (SASKOMANDO); 2026-12-11.
+    turn_limit: Some(Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0, 0], new: &[0x90; 6] }),
 }];
 
 /// The darker vignette when aiming or moving fast (the `aim_vignette` option, `apps/larp`
@@ -2323,6 +2336,36 @@ mod tests {
         for f in [p.ped_desired_scale, p.ped_density, p.ped_scenario_density, p.vehicle_density, p.vehicle_parked_density] {
             assert!((5..=19).contains(&f.entry.len()), "{:#x}", f.rva);
             assert!(f.rip_relative.iter().all(|&at| at + 4 <= f.entry.len()), "{:#x}", f.rva);
+        }
+    }
+
+    /// The turn limit is one `ja rel32` made nops of the same length: the way of a slow turn, with nothing else
+    /// in the function moved. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 79a6612 (2026-12-11).
+    #[test]
+    fn the_turn_limit_is_a_ja_made_nops_of_its_length() {
+        for h in HOOKS {
+            let Some(l) = h.turn_limit else { continue };
+            assert_eq!(l.old.len(), l.new.len());
+            assert_eq!(l.old[..2], [0x0F, 0x87], "a ja rel32");
+            assert!(l.new.iter().all(|&b| b == 0x90));
+        }
+        let l = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.turn_limit)
+            .expect("the build's turn_limit entry");
+        assert_eq!(l.rva, 0x87_52D4);
+        assert_eq!(l.old, [0x0F, 0x87, 0x26, 0x03, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn retail_render_phases_include_decoded_labels_in_sorted_order() {
+        let phases = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.render_phases.as_ref())
+            .expect("build 1.0.2.1 render phases");
+        assert!(phases.names.contains(&(36, "sky and environment prepass")));
+        assert!(phases.names.contains(&(67, "g-buffer, opaque")));
+        assert!(phases.names.contains(&(78, "g-buffer, ray-tracing structures")));
+        for pair in phases.names.windows(2) {
+            assert!(pair[0].0 < pair[1].0, "phase IDs must stay strictly sorted and unique");
         }
     }
 }

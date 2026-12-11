@@ -244,6 +244,32 @@ fn after_s() -> u64 {
     *S.get_or_init(|| parse_stall_s(std::env::var("LARP_STALL_S").ok().as_deref()))
 }
 
+/// The stacks' reason at the `said`-th report of one stall: the first report
+/// and the second, so a stall that ends before three times `LARP_STALL_S` -
+/// a tester's 20.7 s gap on a 20 s threshold, whose submitting thread sat
+/// between submissions while a DirectStorage thread held the guards' lock -
+/// still dumps every thread's stack, which names the waiter behind the lock
+/// and not only the victim. [`stacks`] keeps it once per run either way.
+///
+/// 2026-12-11 (round 3 upstream sync): upstream #5891 (Yahia Kemari, b63acff4)
+/// dumps them at the first report and again at the second; this tree had the
+/// first already (vodka 968eb93, [`stacks_at_report`]), whose
+/// `LARP_STALL_STACKS_FIRST=0` keeps them at the second alone. Both stand:
+/// the first report asks unless the switch is off, the second always asks.
+fn stack_reason(said: u32) -> Option<&'static str> {
+    stack_reason_at(said, stacks_at_report())
+}
+
+/// [`stack_reason`] where the stacks are first asked for at report `from`
+/// (1, or 2 with `LARP_STALL_STACKS_FIRST=0`).
+fn stack_reason_at(said: u32, from: u32) -> Option<&'static str> {
+    match said {
+        1 if from <= 1 => Some("no frame for a while"),
+        2 => Some("still no frame"),
+        _ => None,
+    }
+}
+
 /// `LARP_STALL_S`'s value in seconds, 20 when unset or not a number.
 /// Trimmed like the other env numbers: `set LARP_STALL_S=0 && ...` in
 /// cmd keeps the space, and a padded `0` must still turn the watcher off.
@@ -282,15 +308,33 @@ pub(crate) fn start() {
             let mut since = std::time::Instant::now();
             // Said at the time, and once more at three times it (what
             // moved between the two tells a slow wait from a stuck one).
-            let mut said = 0;
+            // (2026-12-11, main-tree merge of the round 3 upstream sync:
+            // upstream's typed `0u32` kept beside our hitch report's state.)
+            let mut said = 0u32;
+            // Whether this frame's hitch was said ([`HITCH_MS`]), and how many
+            // were so far (2026-12-11).
+            let (mut hitch_said, mut hitches) = (false, 0u32);
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 COARSE.store(now_ms(), Relaxed);
                 crate::host::tick();
                 let now = crate::frame::current();
                 if now != frame {
-                    (frame, since, said) = (now, std::time::Instant::now(), 0);
+                    (frame, since, said, hitch_said) = (now, std::time::Instant::now(), 0, false);
                     continue;
+                }
+                // A frame that has taken half a second so far (2026-12-11): what our
+                // threads wait for while it lasts, said once for the frame and for the
+                // first [`HITCH_REPORTS`] of the run. The user's run of 2026-12-11 had
+                // in-world frames of about 1 s ("drops down and stutters for a second")
+                // with no pipeline work and the card part idle, and nothing said what
+                // the frame waited for; the frame's end only says how long it took.
+                // "0 threads of ours noted a wait" then points at the title itself
+                // (its streaming, its own threads), anything else names our wait.
+                let ms = since.elapsed().as_millis();
+                if !hitch_said && ms >= HITCH_MS && hitches < HITCH_REPORTS {
+                    (hitch_said, hitches) = (true, hitches + 1);
+                    say_hitch(&format!("a frame not done after {ms} ms (frame {frame}, report {hitches} of at most {HITCH_REPORTS})"));
                 }
                 let s = since.elapsed().as_secs();
                 if (said == 0 && s >= after_s()) || (said == 1 && s >= 3 * after_s()) {
@@ -300,8 +344,9 @@ pub(crate) fn start() {
                     // stacks at the first report (20 s by default), before the title's own
                     // 30 s watchdog ends the process and the second report never comes;
                     // `LARP_STALL_STACKS_FIRST=0` keeps them at the second (2026-12-10).
-                    if said == stacks_at_report() {
-                        stacks(if said == 1 { "no frame begun" } else { "still no frame" });
+                    // Upstream #5891 asks at the second too (`stack_reason`; 2026-12-11).
+                    if let Some(reason) = stack_reason(said) {
+                        stacks(reason);
                     }
                 }
             }
@@ -320,11 +365,13 @@ pub(crate) fn stacks_with(dump: fn()) {
 
 /// Every thread's stack, once per run: where each thread waits during a
 /// stall (at a lock of ours, the title's, or in the system). At the first
-/// report of a stall, `LARP_STALL_S` without a frame (from vodka 968eb93,
-/// issue #122, 2026-12-10; at the second, three times it, with
-/// `LARP_STALL_STACKS_FIRST=0`): a title that has stopped for good says
-/// nothing else, and no debugger attaches from outside under Proton.
-/// `LARP_STACKS` (diagnostics builds) prints them at set times instead.
+/// report of a stall, `LARP_STALL_S` without a frame, and again at the
+/// second, three times it (the guard above makes the second a no-op; upstream
+/// #5891, 2026-12-11). The first is from vodka 968eb93 (issue #122,
+/// 2026-12-10); with `LARP_STALL_STACKS_FIRST=0` only the second asks: a
+/// title that has stopped for good says nothing else, and no debugger
+/// attaches from outside under Proton. `LARP_STACKS` (diagnostics builds)
+/// prints them at set times instead.
 fn stacks(why: &str) {
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let Some(dump) = STACKS.get() else { return };
@@ -362,9 +409,53 @@ fn name_of(thread: u32) -> String {
     }
 }
 
+/// How long a frame runs before [`say_hitch`] looks at our threads (ms;
+/// 2026-12-11). Below a second, so that a 1 s hitch is seen while it lasts.
+const HITCH_MS: u128 = 500;
+
+/// The most hitches said in a run ([`say_hitch`]), loading screens included
+/// (2026-12-11): enough for a session's hitches, not a log of them all.
+const HITCH_REPORTS: u32 = 60;
+
+/// Says what our threads wait for during a long frame (2026-12-11): the
+/// lines of [`say`] at info and without `stalls.log`, as a hitch is not a
+/// stall. Only with the stall watcher on (`LARP_STALL_S` not 0).
+fn say_hitch(why: &str) {
+    let (head, lines) = report(&format!("hitch: {why}"));
+    tracing::info!("{head}");
+    for line in &lines {
+        tracing::info!("  hitch: {line}");
+    }
+}
+
 /// Says what every thread with a slot is waiting for, and the locks'
 /// state, under `why`.
 pub(crate) fn say(why: &str) {
+    let (head, lines) = report(&format!("stall: {why}"));
+    // Into a file of its own first (`stalls.log` in `LARP_DATA_DIR`):
+    // if what stopped the title is the log itself (a writer that no
+    // longer reads the output), the lines below never come out.
+    if let Some(dir) = larp_core::config::env_path("LARP_DATA_DIR") {
+        use std::io::Write;
+        if let Ok(mut file) =
+            std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("stalls.log"))
+        {
+            let _ = writeln!(file, "{head}");
+            for line in &lines {
+                let _ = writeln!(file, "  {line}");
+            }
+        }
+    }
+    tracing::warn!("{head}");
+    for line in &lines {
+        tracing::warn!("  stall: {line}");
+    }
+}
+
+/// The head line and the per-thread and queue lines of a report under
+/// `why` (the part of [`say`] that [`say_hitch`] shares; split out
+/// 2026-12-11, the lines unchanged).
+fn report(why: &str) -> (String, Vec<String>) {
     let now = now_ms();
     let taken = (TAKEN.load(Relaxed) as usize).min(SLOTS);
     let mut lines = Vec::new();
@@ -397,7 +488,7 @@ pub(crate) fn say(why: &str) {
         format!("last taken by thread {t} \"{}\" {} ms ago", name_of(t as u32), now.saturating_sub(at))
     };
     let head = format!(
-        "stall: {why}; {}; {} threads of ours noted a wait ({idle} more idle); guards' lock {} ({}), journal's {} ({}); {}",
+        "{why}; {}; {} threads of ours noted a wait ({idle} more idle); guards' lock {} ({}), journal's {} ({}); {}",
         crate::host::submitting_now(),
         lines.len(),
         if locks.0 { "held" } else { "free" },
@@ -406,30 +497,14 @@ pub(crate) fn say(why: &str) {
         taker(1),
         locks.2
     );
-    // Into a file of its own first (`stalls.log` in `LARP_DATA_DIR`):
-    // if what stopped the title is the log itself (a writer that no
-    // longer reads the output), the lines below never come out.
-    if let Some(dir) = larp_core::config::env_path("LARP_DATA_DIR") {
-        use std::io::Write;
-        if let Ok(mut file) =
-            std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("stalls.log"))
-        {
-            let _ = writeln!(file, "{head}");
-            for line in lines.iter().chain(&queues) {
-                let _ = writeln!(file, "  {line}");
-            }
-        }
-    }
-    tracing::warn!("{head}");
-    for line in lines.iter().chain(&queues) {
-        tracing::warn!("  stall: {line}");
-    }
+    lines.extend(queues);
+    (head, lines)
 }
 
 // The tests last in the file (clippy's own fix, the same behaviour; 2026-12-08).
 #[cfg(test)]
 mod tests {
-    use super::{parse_stall_s, stacks_report};
+    use super::{parse_stall_s, stack_reason_at, stacks_report};
 
     #[test]
     fn parse_stall_s_reads_a_padded_number_and_defaults_to_20() {
@@ -451,5 +526,21 @@ mod tests {
         assert_eq!(stacks_report(Some("0")), 2);
         assert_eq!(stacks_report(Some(" Off")), 2);
         assert_eq!(stacks_report(Some("no")), 2);
+    }
+
+    /// The first report dumps the stacks as well as the second, so a stall
+    /// that ends between `LARP_STALL_S` and three times it still names what
+    /// the threads were waiting on; after the second there is nothing new to
+    /// dump (`stacks` is once per run). (Upstream #5891's test, on
+    /// `stack_reason_at`: with `LARP_STALL_STACKS_FIRST=0` the first report
+    /// does not ask; 2026-12-11.)
+    #[test]
+    fn both_stall_reports_dump_the_stacks_and_later_ones_do_not() {
+        assert_eq!(stack_reason_at(1, 1), Some("no frame for a while"));
+        assert_eq!(stack_reason_at(2, 1), Some("still no frame"));
+        assert_eq!(stack_reason_at(3, 1), None);
+        assert_eq!(stack_reason_at(0, 1), None);
+        assert_eq!(stack_reason_at(1, 2), None);
+        assert_eq!(stack_reason_at(2, 2), Some("still no frame"));
     }
 }
