@@ -61,6 +61,9 @@ pub use larp_gpu::cardzones;
 pub use larp_gpu::dlss;
 pub use larp_gpu::dlssfg;
 pub use larp_gpu::ffx;
+// (For the global table hook under `LARP_DEFER_LISTS`: larpcity/larp #3863,
+// as in vodka a6ec222; 2026-12-10.)
+pub use larp_gpu::list::thin_drain;
 pub use larp_gpu::fsr;
 pub use larp_gpu::sharpen;
 pub use larp_gpu::smallcard;

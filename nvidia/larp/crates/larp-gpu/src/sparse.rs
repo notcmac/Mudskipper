@@ -516,6 +516,10 @@ pub(crate) fn send(host: &crate::host::Host) {
     let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
     // Whether a chunk of the pieces' buffers is among those mapped (module comment).
     let mut geometry = false;
+    // Whether any mapping or unmapping is of the pieces' buffers, which the copy queue writes.
+    // (From larp-amd, iceboerg00/larp-amd, GPL-3.0-or-later, be97eb5 by larp-amd-fix;
+    // 2026-12-10, see `tiles_after_copies`.)
+    let mut geometry_any = false;
     let mut back: Vec<crate::heaps::Tiles> = Vec::new();
     let mut ended: Vec<ID3D12Resource> = Vec::new();
     {
@@ -529,6 +533,7 @@ pub(crate) fn send(host: &crate::host::Host) {
             }
             k.mapped = true;
             geometry |= e.class == Class::Geometry;
+            geometry_any |= e.class == Class::Geometry;
             let tiles = (e.chunk / TILE) as u32;
             maps.push(Op {
                 resource: e.resource.clone(),
@@ -549,6 +554,7 @@ pub(crate) fn send(host: &crate::host::Host) {
                 continue;
             }
             let Some(k) = e.chunks.remove(&c) else { continue };
+            geometry_any |= e.class == Class::Geometry;
             let tiles = (e.chunk / TILE) as u32;
             unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
             back.push(k.tiles);
@@ -559,6 +565,7 @@ pub(crate) fn send(host: &crate::host::Host) {
         }
         for id in std::mem::take(dead) {
             let Some(e) = buffers.remove(&id) else { continue };
+            geometry_any |= e.class == Class::Geometry;
             let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
             for (c, k) in e.chunks {
                 unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
@@ -573,6 +580,19 @@ pub(crate) fn send(host: &crate::host::Host) {
         }
         PENDING.store(!to_map.is_empty() || !idle.is_empty() || !dead.is_empty(), Ordering::Release);
     }
+    // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) be97eb5, by larp-amd-fix
+    // (2026-12-10): the copy queue writes other chunks of the pieces' buffers while the graphics
+    // queue maps or unmaps theirs. D3D12's debug layer calls a mapping of a resource while
+    // another queue has writes to it in the air a race (message 1047; larp-amd issue 698 saw 41
+    // of them before a page fault on an RX 9070 XT; measured there over 8 minutes: 37 warnings
+    // before, 0 after, at the same frame rate). The graphics queue goes behind the copies sent
+    // so far first. The copy queue only waits for mappings signalled before this
+    // (`Host::copies_behind_tiles`), so neither waits for the other. Unmaps already went behind
+    // the copies here (upstream #2378, `Host::tiles_send`); this adds the new mappings, on every
+    // card. `LARP_TILES_AFTER_COPIES=0` leaves it out.
+    if geometry_any && (!unmaps.is_empty() || !maps.is_empty()) && tiles_after_copies() {
+        host.tiles_behind_copies();
+    }
     if !unmaps.is_empty() {
         host.tiles_send(true, |queue| update(queue, &mut unmaps));
     }
@@ -586,6 +606,19 @@ pub(crate) fn send(host: &crate::host::Host) {
     if !back.is_empty() || !ended.is_empty() {
         crate::host::retire((ended, back));
     }
+}
+
+/// Whether the pieces' mappings go behind the copy queue's writes ([`send`]): on unless
+/// `LARP_TILES_AFTER_COPIES=0`. From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) be97eb5,
+/// with its default (2026-12-10).
+fn tiles_after_copies() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| tiles_after_copies_for(std::env::var("LARP_TILES_AFTER_COPIES").ok().as_deref()))
+}
+
+/// [`tiles_after_copies`] of the switch's value.
+fn tiles_after_copies_for(value: Option<&str>) -> bool {
+    value.is_none_or(|v| v.trim() != "0")
 }
 
 /// `ops` on `queue`: one `UpdateTileMappings` a buffer and heap (to NULL: a buffer).
@@ -663,7 +696,7 @@ pub(crate) fn counts(class: Class) -> Counts {
 
 #[cfg(test)]
 mod span_tests {
-    use super::{geometry_whole_fits, round_up_to_chunk, span_chunks};
+    use super::{geometry_whole_fits, round_up_to_chunk, span_chunks, tiles_after_copies_for};
 
     #[test]
     fn geometry_whole_threshold_includes_16gb_cards_with_os_reserve_and_excludes_12gb() {
@@ -700,5 +733,16 @@ mod span_tests {
     fn overflowing_span_end_saturates_at_buffer_end() {
         assert_eq!(span_chunks(16, 4, 15, u64::MAX), Some((3, 3)));
         assert_eq!(span_chunks(16, 4, 8, u64::MAX), Some((2, 3)));
+    }
+
+    /// `LARP_TILES_AFTER_COPIES` (larp-amd be97eb5, 2026-12-10): on unless it is `0`.
+    #[test]
+    fn tile_mappings_go_behind_the_copies_unless_told_not_to() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("00")] {
+            assert!(tiles_after_copies_for(on), "{on:?}");
+        }
+        for off in [Some("0"), Some(" 0 ")] {
+            assert!(!tiles_after_copies_for(off), "{off:?}");
+        }
     }
 }

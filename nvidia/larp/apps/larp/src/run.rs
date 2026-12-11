@@ -119,7 +119,15 @@ pub fn run(
     // The title's Bink exports go through the movie skipper when
     // LARP_SKIP_BINK / LARP_SKIP_INTRO ask for it (bound as before otherwise).
     let with_dlls = larp_hle::modules::bink::SkipMovies { inner: &with_dlls };
-    let show = |name: &str, report: BindReport| {
+    // From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) ce56e2f, by Arthur (its
+    // #552): a DLL of the title's that the imports ask for and whose file is
+    // not in the title's folder is named, with how many imports it leaves
+    // unbound. Before, a copy of the title without one of its DLLs showed
+    // only as a list of `missing` symbols and then stopped at the first one
+    // called (2026-12-10). The closure owns what it reads: the title's later
+    // `LoadLibrary` calls use it too.
+    let (show_host, show_dir) = (resolver.host.clone(), title_dir.to_path_buf());
+    let show = move |name: &str, report: BindReport| {
         println!(
             "bound          {name}: {} hle, {} host, {} title, {} missing",
             report.hle,
@@ -129,6 +137,18 @@ pub fn run(
         );
         for m in &report.missing {
             println!("  missing      {}!{}", m.dll, m.symbol);
+        }
+        let wanted = |dll: &str| title_dll(&show_host, dll);
+        // A Windows DLL outside the host policy is no file of the title's.
+        let system = std::env::var_os("SystemRoot").map(|root| Path::new(&root).join("System32"));
+        let elsewhere =
+            |dll: &str| show_dir.join(dll).is_file() || system.as_ref().is_some_and(|s| s.join(dll).is_file());
+        for (dll, imports) in absent_title_dlls(report.missing.iter().map(|m| m.dll.as_str()), &wanted, &elsewhere) {
+            println!(
+                "title files    incomplete: {dll} is not in {} ({imports} of {name}'s imports are left unbound, \
+                 and the title stops at the first it calls); restore the file from the title's own package",
+                show_dir.display()
+            );
         }
     };
     for (name, dll) in &dlls {
@@ -229,7 +249,17 @@ pub fn run(
     // not asked here, 2026-12-09: Mudskipper's launcher chooses the settings
     // before the start, and a second set of suggestions over them would only
     // confuse. The review stays a row of the F1 menu, opened by choice.)
-    if let Some(res) = larp_hle::settings::requested_resolution() {
+    // Ultrawide output by VI-Ultrawide's edits (`LARP_ULTRAWIDE=1`, off by
+    // default; from vodka 0e0b3ca and e414efc, 2026-12-10): for the size asked
+    // for, else the monitor's. The edits size the output, its pools and the
+    // HUD themselves, and go in after every hook of ours (below), so the
+    // layer's own output paths here stay out for the run.
+    let ultrawide = crate::ultrawide::size(larp_hle::settings::requested_resolution());
+    if let Some((width, height)) = ultrawide {
+        // The window's picture is that size whatever planes the title shows
+        // (its UI plane is larger with the HUD at 4K proportions).
+        larp_gpu::set_present_size(width, height);
+    } else if let Some(res) = larp_hle::settings::requested_resolution() {
         let series_s = matches!(console, Console::SeriesS);
         if uses_native_ultrawide(res) {
             let legacy = if larp_hle::modules::d3d12x::virtual_hud() {
@@ -355,6 +385,19 @@ pub fn run(
             larp_loader::title_patches::stream_limits::apply_asked(image.base(), size);
         }
     }
+    // VI-Ultrawide's edits (`LARP_ULTRAWIDE=1`; from vodka 0e0b3ca and e414efc,
+    // 2026-12-10), last: they compare every byte they change, so code a hook
+    // above already changed is adapted to or the whole list is left out. Left
+    // out with a custom output size asked for, the UI pool is sized for it as
+    // without ultrawide, so the title still starts.
+    if let Some(res) = ultrawide {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the mapped image, after every hook of ours; no title thread runs yet.
+        let written = unsafe { crate::ultrawide::apply(image.base(), size, res)? };
+        if !written && larp_hle::settings::requested_resolution() == Some(res) {
+            crate::hooks::ui_pool_for_resolution(&hash, image.base(), matches!(console, Console::SeriesS), res);
+        }
+    }
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
@@ -364,7 +407,7 @@ pub fn run(
         lock: LoaderLock::default(),
     };
     larp_hle::runtime::set_title_dll_loader(Box::new(move |file| {
-        late.load(file, show).map_err(|e| format!("{e:#}"))
+        late.load(file, &show).map_err(|e| format!("{e:#}"))
     }));
     // The launcher's preload pass (`LARP_PRELOAD=1`) with a list of earlier
     // runs: the pipelines are made here, with the run's own settings, and
@@ -739,6 +782,27 @@ mod keep_awake_tests {
 fn diagnostics() {
     larp_loader::dump_stacks_on_schedule();
     larp_hle::modules::audio::timing_probe();
+}
+
+/// From MiniXS ce56e2f, by Arthur (its #552, 2026-12-10): the title's own
+/// DLLs among an image's unbound imports whose file `found` does not see (in
+/// the title's folder, or Windows' own), each with the count of imports it
+/// leaves unbound, in the order first met.
+fn absent_title_dlls<'a>(
+    missing: impl Iterator<Item = &'a str>,
+    wanted: &dyn Fn(&str) -> bool,
+    found: &dyn Fn(&str) -> bool,
+) -> Vec<(String, usize)> {
+    let mut absent: Vec<(String, usize)> = Vec::new();
+    for dll in missing {
+        let dll = dll.to_ascii_lowercase();
+        if let Some((_, imports)) = absent.iter_mut().find(|(name, _)| *name == dll) {
+            *imports += 1;
+        } else if wanted(&dll) && !found(&dll) {
+            absent.push((dll, 1));
+        }
+    }
+    absent
 }
 
 /// DLLs the host or our runtime provide are never taken from the title.
@@ -1128,7 +1192,22 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
     // (HDR paper white's line removed, Round 5 R5-5; upstream's rows taken
     // in with the R5-3 merge, 2026-12-07.)
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 23] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 26] = [
+        // The F1 menu's Ultrawide rows (`ultrawide.rs`; VI-Ultrawide by way of
+        // vodka 0e0b3ca, 2026-12-10).
+        ("ultrawide", "LARP_ULTRAWIDE", |v| (v == "1").then_some("1")),
+        ("ultrawide_hud", "LARP_ULTRAWIDE_HUD", |v| match v {
+            "0.8" => Some("0.8"),
+            "0.9" => Some("0.9"),
+            "1.1" => Some("1.1"),
+            "1.2" => Some("1.2"),
+            "1.5" => Some("1.5"),
+            "2" => Some("2"),
+            _ => None,
+        }),
+        // The F1 menu's VSync row (`larp_gpu::host` `LARP_VSYNC`; from vodka
+        // 9ce1d88, 2026-12-10).
+        ("vsync", "LARP_VSYNC", |v| (v == "1").then_some("1")),
         // The F1 menu's ray tracing row (`larp_gpu::rt`, `LARP_RT=off`).
         ("ray_tracing", "LARP_RT", |v| (v == "0").then_some("off")),
         ("controls", "LARP_CONTROLS", |v| match v {
@@ -1386,5 +1465,29 @@ mod quiet_title_watchdog_tests {
             worker: Some(worker),
         });
         assert!(finished.load(Ordering::Acquire));
+    }
+}
+
+// From MiniXS ce56e2f, by Arthur (its #552, 2026-12-10), with made-up file
+// names in place of its test's.
+#[cfg(test)]
+mod absent_dll_tests {
+    use super::*;
+
+    #[test]
+    fn absent_title_dlls_are_named_once_with_their_unbound_imports() {
+        let host = larp_hle::HostPolicy::default();
+        let wanted = |dll: &str| title_dll(&host, dll);
+        let missing = ["TitleBuilder.dll", "OLEAUT32.dll", "titlebuilder.dll", "kernel32.dll", "titlevideo.dll"];
+        // The builder's file is gone; the video DLL's is there (an export it
+        // lacks, not a file), and `oleaut32.dll` is Windows' own.
+        let there = |dll: &str| dll == "titlevideo.dll" || dll == "oleaut32.dll";
+        assert_eq!(
+            absent_title_dlls(missing.into_iter(), &wanted, &there),
+            [("titlebuilder.dll".to_owned(), 2)],
+        );
+        // A DLL the host serves is never looked for in the title's folder.
+        assert!(absent_title_dlls(["KERNEL32.dll"].into_iter(), &wanted, &|_| false).is_empty());
+        assert!(absent_title_dlls([].into_iter(), &wanted, &|_| false).is_empty());
     }
 }

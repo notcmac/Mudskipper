@@ -32,7 +32,7 @@ use super::State;
 // tab look (`mudskipper_menu::paint`) stays Mudskipper's own menu's.
 use mudskipper_menu::input::{Hit, Hits};
 use mudskipper_menu::rows;
-use mudskipper_menu::side::{Ask, SideLine, SideView, SideWords, paint_side};
+use mudskipper_menu::side::{Ask, SideLine, SideView, SideWords, paint_side, side_scroll};
 use mudskipper_menu::view::Control;
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
 
@@ -43,6 +43,12 @@ pub(super) struct Place {
     page: usize,
     /// Per page of [`PAGES`]: the line picked (an index into its entries).
     row: Vec<usize>,
+    /// Per page of [`PAGES`]: how far its list stands scrolled, in the look's
+    /// reference pixels (`mudskipper_menu::side::side_scroll`). Kept so that
+    /// moving back up from the bottom moves the highlight inside the list
+    /// instead of dragging the list with it (upstream larp #4408, 5cfdc250, by
+    /// Altroo; 2026-12-10).
+    scroll: Vec<f32>,
     /// The keys move in the page list (true; where the menu opens) or in
     /// the page's lines (2026-12-09).
     in_pages: bool,
@@ -311,6 +317,8 @@ fn waits_for_restart(key: &str) -> bool {
             | "sensitivity"
             | "invert_y"
             | "wheel_invert"
+            // (VSync is read at every present: vodka 9ce1d88, 2026-12-10.)
+            | "vsync"
     ) || key.starts_with("panel_")
         || (key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live())
         || (key == "vehicle_auto_center" && crate::vehicle::auto_center_hook_active()))
@@ -479,7 +487,13 @@ fn t(key: &str) -> &str {
 /// the help lists them; none for a row whose value is not chosen here.
 fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
     match *item {
-        Item::Opt(o) if s.opts[o].env.is_none() => Some((s.opts[o].def.choices.len() + 1, menu::index(s.opts[o].wanted))),
+        // The choices the menu offers (all but Native on a Series S: vodka
+        // 5fc8088, 2026-12-10), and where the one set stands among them.
+        Item::Opt(o) if s.opts[o].env.is_none() => {
+            let offered = menu::offered(s, o);
+            let set = menu::index(s.opts[o].wanted);
+            Some((offered.len(), offered.iter().position(|&i| i == set).unwrap_or(0)))
+        }
         Item::Style => Some((2, usize::from(menu::classic(s)))),
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
         Item::Heap => {
@@ -506,6 +520,8 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
 fn set_to(s: &mut State, item: Item, to: usize) {
     match item {
         Item::Opt(o) => {
+            // `to` counts the offered choices ([`values_of`]; vodka 5fc8088, 2026-12-10).
+            let Some(&to) = menu::offered(s, o).get(to) else { return };
             if menu::index(s.opts[o].wanted) != to {
                 menu::change(s, o, menu::pick(to));
             }
@@ -910,9 +926,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 Some(var) => s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var])),
                 None if act & RESET != 0 => menu::change(s, o, None),
                 None => {
-                    let count = s.opts[o].def.choices.len() + 1;
+                    // Round the offered choices (vodka 5fc8088, 2026-12-10).
                     let now = menu::index(s.opts[o].wanted);
-                    let next = if back { (now + count - 1) % count } else { (now + 1) % count };
+                    let next = menu::step_offered(&menu::offered(s, o), now, !back);
                     menu::change(s, o, menu::pick(next));
                 }
             },
@@ -1241,9 +1257,14 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
                     default: false,
                 },
                 None => {
+                    // Only the choices offered (vodka 5fc8088, 2026-12-10); the
+                    // one set is always among them.
+                    let offered = menu::offered(s, o);
+                    let set = offered.iter().position(|&i| i == menu::index(opt.wanted)).unwrap_or(0);
                     let values: Vec<String> = std::iter::once(default_name(opt))
                         .chain((0..opt.def.choices.len()).map(|i| opt.display_text(Some(i))))
                         .enumerate()
+                        .filter(|(j, _)| offered.contains(j))
                         .map(|(j, v)| with_size(s, opt, j.checked_sub(1), v))
                         .collect();
                     let texts: Vec<&str> = opt.def.choices.iter().map(|c| c.text).collect();
@@ -1253,7 +1274,7 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
                     };
                     let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
                     *pending_any |= pending;
-                    let value = values[menu::index(opt.wanted)].clone();
+                    let value = values[set].clone();
                     SideLine::Row { label, value, values, control, dim: unused(s, opt), pending, default: opt.wanted.is_none() }
                 }
             }
@@ -1394,7 +1415,14 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             // The default first, as "Default · High" (2026-12-09).
             let default_text = format!("{} · {}", t("menu.value.default"), default_name(opt));
             let mut options = vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())];
-            options.extend((0..opt.def.choices.len()).map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))));
+            // The choices offered, in the order [`values_of`] counts them
+            // (Native left out on a Series S: vodka 5fc8088, 2026-12-10).
+            let offered = menu::offered(s, o);
+            options.extend(
+                (0..opt.def.choices.len())
+                    .filter(|i| offered.contains(&(i + 1)))
+                    .map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))),
+            );
             let mut notes = Vec::new();
             if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
                 let (w, h) = output_size(s);
@@ -1460,7 +1488,7 @@ fn foot_buttons(s: &State) -> Vec<(String, char)> {
     out
 }
 
-fn view(s: &State) -> SideView {
+fn view(s: &mut State) -> SideView {
     let chinese = larp_core::i18n::language().starts_with("zh");
     let pages = pages(s);
     let at_page = page_at(s, &pages);
@@ -1543,7 +1571,8 @@ fn view(s: &State) -> SideView {
     } else {
         None
     };
-    SideView {
+    let def = page.def;
+    let mut v = SideView {
         chinese,
         title: t("look.title").to_owned(),
         engine: t("look.engine").to_owned(),
@@ -1553,6 +1582,7 @@ fn view(s: &State) -> SideView {
         heading: t(PAGES[page.def].name).to_owned(),
         lines,
         picked,
+        scroll: 0.0,
         help_title,
         help_text,
         options,
@@ -1571,7 +1601,13 @@ fn view(s: &State) -> SideView {
             default: t("menu.value.default").to_uppercase(),
             pages_hint: t("look.foot.switch_page").to_owned(),
         },
-    }
+    };
+    // Upstream larp #4408 (5cfdc250, taken 2026-12-10): the page's list stays
+    // where it stood, moved only as far as the picked line needs; kept per page.
+    s.menu.look.scroll.resize(PAGES.len(), 0.0);
+    v.scroll = side_scroll(&v.lines, v.picked, s.menu.look.scroll[def]);
+    s.menu.look.scroll[def] = v.scroll;
+    v
 }
 
 /// A cheat row's value, its values and its control: god mode a switch, the
@@ -1668,7 +1704,7 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
 
 /// Shows the menu as it stands, from the next present on. False if it
 /// cannot be (the caller shows the classic panel).
-pub(super) fn show(s: &State) -> bool {
+pub(super) fn show(s: &mut State) -> bool {
     if s.opts.is_empty() {
         return false;
     }

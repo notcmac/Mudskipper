@@ -340,6 +340,77 @@ pub(super) fn pick(index: usize) -> Pick {
     index.checked_sub(1)
 }
 
+/// Whether the menu leaves choice `index` (as [`index`] counts) of `def`
+/// out: Native / DLAA (a render size of the output's, 0.98 and over) while
+/// the run's console is a Series S (`series_s`), where the title asserts at
+/// a native render size and `larp_gpu::dlss` answers it as Quality anyway.
+/// The choice the row is set to (`set`) is never left out, so the row shows
+/// what the file says until another is chosen. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 5fc8088 by Dal Cerro Enzo (endcerro), vodka PR #46,
+/// ported 2026-12-10. No switch: the layer never renders that choice there.
+pub(super) fn hidden_choice(def: &larp_game::settings::Setting, index: usize, set: usize, series_s: bool) -> bool {
+    series_s
+        && index != set
+        && matches!(def.target, Target::UpscalerScale)
+        && pick(index).is_some_and(|i| def.choices.get(i).is_some_and(|c| c.value >= 0.98))
+}
+
+/// The choices of option `o` the menu offers, as [`index`] counts and in
+/// that order (the default first): all but those [`hidden_choice`] leaves
+/// out (vodka 5fc8088, 2026-12-10).
+pub(super) fn offered(s: &State, o: usize) -> Vec<usize> {
+    let opt = &s.opts[o];
+    let series_s = crate::console::current() == crate::console::Console::SeriesS;
+    offered_of(opt.def, index(opt.wanted), series_s)
+}
+
+/// [`offered`] for a setting, the choice set and the run's console.
+fn offered_of(def: &larp_game::settings::Setting, set: usize, series_s: bool) -> Vec<usize> {
+    (0..=def.choices.len()).filter(|&i| !hidden_choice(def, i, set, series_s)).collect()
+}
+
+/// The choice after `from` (`forward`) or before it among `offered`, going
+/// round; `from` itself where it is alone or none is offered. A `from` that
+/// is not offered counts as the first (vodka 5fc8088, 2026-12-10).
+pub(super) fn step_offered(offered: &[usize], from: usize, forward: bool) -> usize {
+    let n = offered.len();
+    if n == 0 {
+        return from;
+    }
+    let at = offered.iter().position(|&i| i == from).unwrap_or(0);
+    offered[if forward { (at + 1) % n } else { (at + n - 1) % n }]
+}
+
+#[cfg(test)]
+#[test]
+fn native_is_not_offered_on_a_series_s_unless_it_is_set() {
+    // From vodka 5fc8088 (Dal Cerro Enzo), 2026-12-10.
+    let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == "upscaler_mode").expect("the upscaler mode");
+    let native = index(def.choices.iter().position(|c| c.value >= 0.98));
+    assert_ne!(native, 0, "the row has a native choice");
+    let all: Vec<usize> = (0..=def.choices.len()).collect();
+    // Series X: every choice. Series S: all but native.
+    assert_eq!(offered_of(def, 0, false), all);
+    let on_s = offered_of(def, 0, true);
+    assert_eq!(on_s.len(), all.len() - 1);
+    assert!(!on_s.contains(&native) && on_s.contains(&0));
+    // Set to native by the file: shown until another is chosen.
+    assert_eq!(offered_of(def, native, true), all);
+    // Stepping goes round the offered ones and passes native over.
+    let mut at = 0;
+    for _ in 0..on_s.len() {
+        at = step_offered(&on_s, at, true);
+        assert_ne!(at, native);
+    }
+    assert_eq!(at, 0, "once round");
+    assert_eq!(step_offered(&on_s, 0, false), *on_s.last().unwrap());
+    assert_eq!(step_offered(&[], 3, true), 3);
+    // No other row loses a choice.
+    for other in larp_game::settings::SETTINGS.iter().filter(|s| s.key != "upscaler_mode") {
+        assert_eq!(offered_of(other, 0, true).len(), other.choices.len() + 1, "{}", other.key);
+    }
+}
+
 /// Whether the menu is shown (the map's mouse stays out of the way while it is).
 pub fn is_open() -> bool {
     super::menu_open()
@@ -722,11 +793,13 @@ fn act_on(s: &mut State, act: u32) {
         return;
     }
     if let Some(e) = s.menu.edit.filter(|_| !special(o)) {
-        let n = s.opts[o].def.choices.len() + 1;
+        // Past the choices the menu leaves out (Native on a Series S: vodka
+        // 5fc8088, 2026-12-10).
+        let offered = offered(s, o);
         if act & (UP | LEFT) != 0 {
-            s.menu.edit = Some((e + n - 1) % n);
+            s.menu.edit = Some(step_offered(&offered, e, false));
         } else if act & (DOWN | RIGHT) != 0 {
-            s.menu.edit = Some((e + 1) % n);
+            s.menu.edit = Some(step_offered(&offered, e, true));
         } else if act & CONFIRM != 0 {
             s.menu.edit = None;
             change(s, o, pick(e));
@@ -1383,7 +1456,9 @@ fn show_controls(s: &State) {
 
 /// The menu as it stands, shown from the next present: the new look, or
 /// the classic panel if it is chosen or the new look cannot be painted.
-fn show(s: &State) {
+/// (`&mut`: the new look keeps where each page's list stands scrolled,
+/// upstream larp #4408, taken 2026-12-10.)
+fn show(s: &mut State) {
     // The mod menu's panel (2026-12-09); if GDI cannot paint it, nothing is
     // shown (the menu's input still closes it).
     if s.menu.panel.open {
@@ -1403,8 +1478,8 @@ fn show(s: &State) {
 /// The menu drawn again if it is open (a cheat's outcome came back,
 /// `crate::title_cheats`). (Kept through the R5-3 merge, 2026-12-07.)
 pub(crate) fn reshow() {
-    let guard = state();
-    if let Some(s) = guard.as_ref()
+    let mut guard = state();
+    if let Some(s) = guard.as_mut()
         && s.menu.open
     {
         show(s);

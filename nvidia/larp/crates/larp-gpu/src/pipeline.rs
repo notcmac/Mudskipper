@@ -146,6 +146,11 @@ pub(crate) struct Shader {
     container: Mutex<Option<Vec<u8>>>,
     persisted: std::sync::atomic::AtomicBool,
     translated: OnceLock<Option<Translated>>,
+    /// The translation alone, without its replacement: made only when the
+    /// host refuses a pipeline that used the replacement
+    /// ([`Shader::unreplaced_translated`], `LARP_REPLACE_FALLBACK`). From
+    /// vodka (skuza-oss/vodka, GPL-3.0-or-later) 490597c, ported 2026-12-10.
+    unreplaced: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
     /// Builds or consumes data in the title's culling chain: waited for in
@@ -165,8 +170,92 @@ impl std::fmt::Debug for Shader {
 static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None);
 
 /// For the memory lines: containers kept and their bytes, translations
-/// kept and the bytes of their host code. None of them is ever let go.
+/// kept and the bytes of their host code. A container is let go once it is
+/// stored and translated (`try_release_container`), and host code once the
+/// start's pipelines are made (`shed_dxil`, `LARP_SHED_DXIL`).
 static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 179d80e (its #553), which
+// took it from Praisser 03ad2d8: the host code (DXIL) of the
+// translations is let go once the start's pipelines are made, and read back
+// from the shader cache on disk when a later pipeline needs it. Only
+// pipeline creation reads the code; what a draw reads (the bindings, the
+// resources used, the plan) stays. MiniXS counted 19,170 programs and 820 MB
+// let go after its warm-up, with no failed read back (2026-12-10).
+//
+// Off unless asked for here, where MiniXS has it on: this tree lets most
+// pipelines go again after the start on a PC without a great deal of RAM
+// (`make`'s keeps) and makes them again at their first draw, so reading code
+// back is the common case in play, not the rare one, and each reading costs
+// a container read and a cache read on the thread that makes the pipeline.
+// What that does to hitches needs a run with the title.
+
+/// `LARP_SHED_DXIL` (off unless `1`, `on`, `true` or `yes`; on in MiniXS):
+/// whether translations' host code is let go after the start's pipelines
+/// are made.
+fn shed_dxil_enabled_from(val: Option<&str>) -> bool {
+    val.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
+pub(super) fn shed_dxil_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| shed_dxil_enabled_from(std::env::var("LARP_SHED_DXIL").ok().as_deref()))
+}
+
+/// Set once [`shed_dxil`] ran: a pipeline made later lets its stages' code
+/// go again when it is made (`host::HostPipeline`'s creation).
+static WARMUP_SHED_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn warmup_shed_active() -> bool {
+    WARMUP_SHED_ACTIVE.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Whether translations are kept on disk, so host code that was let go can
+/// be read back. The shader cache counts a hit or a miss only when it is
+/// open (`shader_cache::cached`), and by the time the start's pipelines are
+/// made thousands of programs went through it. Asked this way because
+/// `shader_cache.rs` is itself part of the cache's key: a function added
+/// there would translate every program again (2026-12-10).
+fn shader_cache_on_disk() -> bool {
+    let (hits, misses) = crate::shader_cache::counts();
+    hits + misses > 0
+}
+
+/// Lets go of the host code of every translation that can be read back
+/// ([`Shader::shed_dxil_if_safe`]), once the start's pipelines are made
+/// (`make`'s "every queued one is made"). Nothing without a shader cache on
+/// disk, or without `LARP_SHED_DXIL=1`.
+pub(crate) fn shed_dxil() {
+    if !shed_dxil_enabled() || !shader_cache_on_disk() {
+        return;
+    }
+    // First where each stored container lies, on this thread: reading host
+    // code back needs its container, and without the index each one reads
+    // the whole of `created-shaders.bin` (`created::index_shaders`).
+    created::index_shaders();
+    WARMUP_SHED_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
+    let snapshot: Vec<Arc<Shader>> = {
+        let guard = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|m| m.values().cloned().collect()).unwrap_or_default()
+    };
+    let (mut count, mut freed) = (0u64, 0u64);
+    for s in &snapshot {
+        for quad in [false, true] {
+            if let Some(bytes) = s.shed_dxil_if_safe(quad) {
+                count += 1;
+                freed += bytes;
+            }
+        }
+    }
+    if count > 0 {
+        tracing::info!(
+            count,
+            freed_mb = format_args!("{:.1}", freed as f64 / (1024.0 * 1024.0)),
+            "shader translations: host code let go now that the start's pipelines are made, read back from the \
+             shader cache when a later pipeline needs it (LARP_SHED_DXIL)"
+        );
+    }
+}
 
 /// What the shader table keeps in memory: containers and their bytes,
 /// translations and their bytes.
@@ -233,6 +322,8 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 container: Mutex::new(Some(bytes.to_vec())),
                 persisted: std::sync::atomic::AtomicBool::new(false),
                 translated: OnceLock::new(),
+                // (Made only after a refusal: vodka 490597c, 2026-12-10.)
+                unreplaced: OnceLock::new(),
                 quad: OnceLock::new(),
                 // The culling chain's programs, by the name the container
                 // carries (`LARP_CULL_FIRST`; vodka 64253c8, 2026-12-10).
@@ -260,9 +351,103 @@ pub(crate) struct Translated {
     pub(crate) threads: Option<[u32; 3]>,
     /// Its code is a replacement's (`crate::shader_replace`), not the translation's.
     pub(crate) replaced: bool,
+    /// Its host code (DXIL), taken out of `host.dxil` when the translation
+    /// is kept ([`Translated::store_dxil`]): let go after the start's
+    /// pipelines are made ([`shed_dxil`]) and read back from the shader
+    /// cache when asked for again ([`Shader::dxil_bytes`]). Readers go
+    /// through `dxil_bytes`, never `host.dxil`, which is empty from then on
+    /// (MiniXS 179d80e, 2026-12-10).
+    dxil: Mutex<Option<Arc<[u8]>>>,
+}
+
+impl Translated {
+    /// Moves `host.dxil` into the slot it can be let go from, and counts it
+    /// in [`KEPT`] (MiniXS 179d80e, 2026-12-10).
+    fn store_dxil(&mut self) {
+        let bytes: Arc<[u8]> = Arc::from(std::mem::take(&mut self.host.dxil));
+        let len = bytes.len() as u64;
+        *self.dxil.lock().unwrap_or_else(|e| e.into_inner()) = Some(bytes);
+        KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        KEPT[3].fetch_add(len, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl Shader {
+    /// [`Shader::dxil_bytes`] for one making of a pipeline: with `fallback`, a
+    /// replaced program's own translation ([`Shader::unreplaced_translated`],
+    /// whose code is never let go), as `pipeline::host`'s `stage_translation`
+    /// picks it. (2026-12-10, the merge of MiniXS 179d80e, which reads every
+    /// stage's code through its slot, with vodka 490597c, which makes a refused
+    /// pipeline again from the translations: both kept.)
+    pub(crate) fn dxil_bytes_for(&self, quad: bool, fallback: bool) -> Option<Arc<[u8]>> {
+        if !quad && fallback && self.translated().is_some_and(|t| t.replaced) {
+            let t = self.unreplaced_translated()?;
+            return t.dxil.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        }
+        self.dxil_bytes(quad)
+    }
+
+    /// The host code (DXIL) of its translation, or of its quad mask variant
+    /// with `quad`, for making a pipeline: the bytes held, or read back from
+    /// the shader cache once they were let go ([`shed_dxil`]; they are not
+    /// kept again). None if it does not translate, or its code cannot be
+    /// read back, which is said (MiniXS 179d80e, 2026-12-10).
+    pub(crate) fn dxil_bytes(&self, quad: bool) -> Option<Arc<[u8]>> {
+        let t = if quad { self.quad_translated()? } else { self.translated()? };
+        if let Some(bytes) = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            return Some(Arc::clone(bytes));
+        }
+        let Some(container) = self.load_container_vec() else {
+            tracing::warn!(
+                stage = self.stage,
+                hash = %self.hash,
+                quad,
+                "shader: its host code was let go and its container cannot be read back (LARP_SHED_DXIL)"
+            );
+            return None;
+        };
+        let reloaded = if quad {
+            crate::shader_cache::host_shader_quad_masked(&container)
+        } else {
+            crate::shader_cache::host_shader(&container)
+        };
+        match reloaded {
+            Ok(host) => Some(Arc::from(host.dxil)),
+            Err(e) => {
+                tracing::warn!(
+                    stage = self.stage,
+                    hash = %self.hash,
+                    quad,
+                    error = %e,
+                    "shader: its host code was let go and could not be read back from the shader cache (LARP_SHED_DXIL)"
+                );
+                None
+            }
+        }
+    }
+
+    /// Lets go of the host code this shader's translation holds (its quad
+    /// mask variant's with `quad`) where [`Shader::dxil_bytes`] can read the
+    /// same bytes back: a program of the title's (it has a container), with
+    /// a shader cache on disk, whose code is the translation's and not a
+    /// replacement's (a replacement's bytes are not in the cache). The bytes
+    /// let go (MiniXS 179d80e, 2026-12-10).
+    pub(crate) fn shed_dxil_if_safe(&self, quad: bool) -> Option<u64> {
+        if self.container_len == 0 || !shed_dxil_enabled() || !shader_cache_on_disk() {
+            return None;
+        }
+        let slot = if quad { &self.quad } else { &self.translated };
+        let t = slot.get()?.as_ref()?;
+        if t.replaced {
+            return None;
+        }
+        let taken = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        let len = taken.len() as u64;
+        KEPT[2].fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        KEPT[3].fetch_sub(len, std::sync::atomic::Ordering::Relaxed);
+        Some(len)
+    }
+
     #[cfg(test)]
     pub(super) fn for_test(stage: &'static str, hash: &str) -> Self {
         Self {
@@ -274,6 +459,8 @@ impl Shader {
             container: Mutex::new(None),
             persisted: std::sync::atomic::AtomicBool::new(false),
             translated: OnceLock::new(),
+            // (Made only after a refusal: vodka 490597c, 2026-12-10.)
+            unreplaced: OnceLock::new(),
             quad: OnceLock::new(),
             // (`LARP_CULL_FIRST`'s mark: none in tests; 2026-12-10.)
             cull: false,
@@ -412,7 +599,7 @@ impl Shader {
                     }
                     Err(_) => crate::shader_replace::untranslated(&self.hash, self.stage),
                 }
-                if let Ok(t) = &done {
+                if let Ok(t) = &mut done {
                     crate::halves::translated(&self.hash, self.stage, &t.host);
                     #[cfg(feature = "diagnostics")]
                     if let [made, left] = t.host.lds_meetings
@@ -430,8 +617,9 @@ impl Shader {
                              since they met"
                         );
                     }
-                    KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    // Its host code goes into the slot it can be let go from, counted
+                    // there as it was here (`LARP_SHED_DXIL`; MiniXS 179d80e, 2026-12-10).
+                    t.store_dxil();
                 }
                 match &done {
                     Ok(t) => tracing::trace!(
@@ -493,6 +681,53 @@ impl Shader {
         out
     }
 
+    /// The translation of the console program alone, without its
+    /// replacement (`crate::shader_replace`), made on first use: what a
+    /// pipeline is made from once more when the host refused it with the
+    /// replacement (`host::HostPipeline::new`, `LARP_REPLACE_FALLBACK`). A
+    /// replacement of another build of the layer or of a foreign pack can ask
+    /// for a root signature or bindings this host refuses (0x80070057), and
+    /// every draw of its pipelines was dropped: a black world. None where the
+    /// program does not translate (a replacement with an interface of its
+    /// own has nothing to fall back to). From vodka (skuza-oss/vodka,
+    /// GPL-3.0-or-later) 490597c, ported 2026-12-10; here the container is
+    /// read back from the created-shaders file when it was let go.
+    pub(crate) fn unreplaced_translated(&self) -> Option<&Translated> {
+        timed(&self.unreplaced, || {
+            let Some(container) = self.load_container_vec() else {
+                tracing::warn!(
+                    stage = self.stage,
+                    hash = %self.hash,
+                    "shader: container bytes unavailable for the translation without its replacement"
+                );
+                return None;
+            };
+            let zone = larp_tracy::zone!("shader translation (without its replacement)", "{} {}", self.stage, self.hash);
+            let done = translate(&container, false);
+            drop(zone);
+            match done {
+                Ok(mut t) => {
+                    // Counted and noted as the first translation is.
+                    crate::halves::translated(&self.hash, self.stage, &t.host);
+                    // Its host code into its slot, counted there (2026-12-10, the merge of
+                    // MiniXS 179d80e with vodka 490597c): a pipeline made again without the
+                    // replacement reads it through `dxil_bytes_for`. Nothing lets this one go.
+                    t.store_dxil();
+                    Some(t)
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        stage = self.stage,
+                        hash = %self.hash,
+                        error = %e,
+                        "shader: does not translate without its replacement, nothing to fall back to"
+                    );
+                    None
+                }
+            }
+        })
+    }
+
     /// A pixel program's quad mask variant, made on first use: its translation
     /// that begins by killing the pixels the draw's quad sample mask leaves out
     /// and is depth-tested after it runs
@@ -525,7 +760,8 @@ impl Shader {
                 let done = translate(&container, true);
                 drop(zone);
                 match done {
-                    Ok(t) => {
+                    // (`mut`: its host code goes into its slot below; MiniXS 179d80e, 2026-12-10.)
+                    Ok(mut t) => {
                         let first = depth_first(&container);
                         let stores = t.stores || t.stores_images;
                         tracing::trace!(
@@ -536,6 +772,7 @@ impl Shader {
                         );
                         #[cfg(feature = "diagnostics")]
                         crate::draw::quad_variant_translated(first, stores);
+                        t.store_dxil();
                         Some(t)
                     }
                     Err(e) => {
@@ -601,13 +838,19 @@ fn depth_first(container: &[u8]) -> bool {
 /// its first stage `first` (`larp_shader::emit::quad_mask_ps`): it reads
 /// nothing of the title's and stores nothing.
 pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
-    let host = match larp_shader::emit::quad_mask_ps(&first.translated()?.host.dxil) {
+    // The first stage's code through its slot: held, or read back once let
+    // go (`LARP_SHED_DXIL`; MiniXS 179d80e, 2026-12-10).
+    let first_dxil = first.dxil_bytes(false)?;
+    let mut host = match larp_shader::emit::quad_mask_ps(&first_dxil) {
         Ok(host) => host,
         Err(e) => {
             tracing::warn!(first = %first.hash, error = %e, "quad mask variant: no pixel stage made");
             return None;
         }
     };
+    // This stage has no container to read its code back from: it keeps it
+    // (`shed_dxil_if_safe` passes over a shader without a container).
+    let dxil: Arc<[u8]> = Arc::from(std::mem::take(&mut host.dxil));
     let translated = OnceLock::new();
     let _ = translated.set(Some(Translated {
         host,
@@ -617,6 +860,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stores_images: false,
         threads: None,
         replaced: false,
+        dxil: Mutex::new(Some(dxil)),
     }));
     Some(Arc::new(Shader {
         stage: "pixel",
@@ -628,6 +872,8 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         container: Mutex::new(None),
         persisted: std::sync::atomic::AtomicBool::new(true),
         translated,
+        // (Ours, never replaced: no fallback; vodka 490597c, 2026-12-10.)
+        unreplaced: OnceLock::new(),
         quad: OnceLock::new(),
         // (Ours, not the title's: not in its culling chain; 2026-12-10.)
         cull: false,
@@ -686,7 +932,8 @@ fn native_half(host: larp_shader::emit::HostShader, programs: Vec<larp_shader::N
         })
         .map(|p| p.used)
         .unwrap_or_default();
-    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false }
+    // (`dxil`: filled when the translation is kept, `Translated::store_dxil`; MiniXS 179d80e, 2026-12-10.)
+    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, dxil: Mutex::new(None) }
 }
 
 /// The console's ray-tracing structure builder (the console's ray-tracing structure builder DLL; its programs are the
@@ -1212,6 +1459,9 @@ static FUNCTIONS: Table<24> = {
 
 mod blobs;
 mod guard;
+// A fault of the driver's compiler in a creation, caught (`LARP_COMPILER_SEH`; from larp-amd
+// fdfe2bd, 2026-12-10).
+mod seh;
 pub(crate) mod static_samplers;
 pub(crate) use blobs::{WindowsIdentity, set_windows_identity};
 mod created;
@@ -1267,6 +1517,15 @@ pub fn holding_input() -> bool {
 /// (`make::wait_until_all_made`).
 pub fn wait_until_all_made() {
     make::wait_until_all_made();
+}
+
+/// How many of `max` threads that compile host pipelines may compile at
+/// once with Windows' commit headroom now (`make::effective_compile_slots`):
+/// for an offline warm of the cache (`larp translate --pipelines`), by the
+/// same line a run's bulk compile is held at. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 9ce1d88, its PR #153 by NAJEMWEHBE; ported 2026-12-10.
+pub fn compile_slots(max: usize) -> usize {
+    make::effective_compile_slots(max, make::commit_headroom_now())
 }
 
 /// The detour that calls [`wait_until_all_made`] is placed
@@ -1537,5 +1796,75 @@ mod key_and_container_tests {
         assert_eq!(created::load_shader_bytes_in(&dir, target_a).as_deref(), Some(payload_a.as_slice()));
         assert_eq!(created::load_shader_bytes_in(&dir, target_b).as_deref(), Some(payload_b.as_slice()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // After MiniXS 179d80e (2026-12-10): `LARP_SHED_DXIL`'s words (off unless set here).
+    #[test]
+    fn shed_dxil_flag_parser_defaults_off_and_accepts_on_values() {
+        assert!(!shed_dxil_enabled_from(None));
+        assert!(!shed_dxil_enabled_from(Some("")));
+        assert!(shed_dxil_enabled_from(Some("1")));
+        assert!(shed_dxil_enabled_from(Some(" TRUE ")));
+        assert!(shed_dxil_enabled_from(Some("on")));
+        assert!(shed_dxil_enabled_from(Some("yes")));
+        assert!(!shed_dxil_enabled_from(Some("0")));
+        assert!(!shed_dxil_enabled_from(Some("off")));
+        assert!(!shed_dxil_enabled_from(Some("no")));
+    }
+
+    /// A shader with no container (a quad mask stage of ours, a test's) and
+    /// one that was never translated have no host code to let go.
+    #[test]
+    fn nothing_is_let_go_of_a_shader_without_a_container_or_a_translation() {
+        let synthetic = Shader::for_test("pixel", "0000000000000001");
+        assert_eq!(synthetic.shed_dxil_if_safe(false), None);
+        assert_eq!(synthetic.shed_dxil_if_safe(true), None);
+        let untranslated = shader("pixel", b"a container nothing translated yet, for the shed test");
+        assert_eq!(untranslated.shed_dxil_if_safe(false), None);
+        assert_eq!(untranslated.shed_dxil_if_safe(true), None);
+    }
+
+    /// From MiniXS 179d80e (its `store_dxil_moves_host_dxil_into_sheddable_slot`,
+    /// 2026-12-10), with the read through `Shader::dxil_bytes` added: a kept
+    /// translation's host code leaves `host.dxil` for its slot, is counted,
+    /// and is what a pipeline's creation is given while it is held.
+    #[test]
+    fn a_kept_translations_host_code_moves_to_its_slot_and_is_read_from_it() {
+        let host = larp_shader::emit::HostShader {
+            stage: larp_shader::HwStage::Ps,
+            dxil: vec![1, 2, 3, 4],
+            user_data: Vec::new(),
+            samplers: Vec::new(),
+            static_samplers: Vec::new(),
+            root_cbvs: Vec::new(),
+            root_srvs: Vec::new(),
+            root_uavs: Vec::new(),
+            root_indexed_views: Vec::new(),
+            half_views: Vec::new(),
+            half_accesses: 0,
+            lds_meetings: [0; 2],
+            constant_reads: Vec::new(),
+            slot_views: Vec::new(),
+        };
+        let mut t = Translated {
+            host,
+            used: Vec::new(),
+            stores: false,
+            stores_by_address: false,
+            stores_images: false,
+            threads: None,
+            replaced: false,
+            dxil: Mutex::new(None),
+        };
+        t.store_dxil();
+        assert!(t.host.dxil.is_empty());
+        assert_eq!(t.dxil.lock().unwrap().as_deref(), Some(&[1u8, 2, 3, 4][..]));
+
+        let shader = shader("pixel", b"a container for the test of the host code's slot");
+        assert!(shader.translated.set(Some(t)).is_ok());
+        assert_eq!(shader.dxil_bytes(false).as_deref(), Some(&[1u8, 2, 3, 4][..]));
+        // Held: asked again, the same bytes, and still in the slot.
+        assert_eq!(shader.dxil_bytes(false).as_deref(), Some(&[1u8, 2, 3, 4][..]));
+        assert!(shader.translated().is_some_and(|t| t.dxil.lock().unwrap().is_some()));
     }
 }

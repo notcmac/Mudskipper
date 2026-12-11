@@ -24,8 +24,9 @@
 //! or more is listed, and every copy that asked at all by the kind of
 //! creation at its start. Logged in the frame lines ([`report`]).
 //!
-//! Outside diagnostics builds only [`Who`] and a zero-sized [`Ask`] exist,
-//! so that the callers need no conditions.
+//! Outside diagnostics builds only [`Who`] and an [`Ask`] of that one byte
+//! exist, so that the callers need no conditions (the byte since 2026-12-10,
+//! for `crate::cardmem::placeline`).
 
 #![cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 
@@ -87,11 +88,11 @@ const WHO_WORDS: [&str; WHOS] = [
 ];
 
 /// What a refresh was scheduled for: who, and the bytes from its address
-/// the title's call declares (`None`: no size is known). Zero-sized
-/// outside diagnostics builds.
+/// the title's call declares (`None`: no size is known). Outside
+/// diagnostics builds only who: the placement mover reads it
+/// (`crate::cardmem::placeline`, vodka 64253c8, 2026-12-10).
 #[derive(Clone, Copy)]
 pub(crate) struct Ask {
-    #[cfg(feature = "diagnostics")]
     who: Who,
     /// `u64::MAX`: unknown.
     #[cfg(feature = "diagnostics")]
@@ -108,8 +109,8 @@ impl Ask {
     #[cfg(not(feature = "diagnostics"))]
     #[inline]
     pub(crate) fn new(who: Who, declared: Option<u64>) -> Ask {
-        let _ = (who, declared);
-        Ask {}
+        let _ = declared;
+        Ask { who }
     }
 
     /// Declaring `bytes`.
@@ -130,8 +131,7 @@ impl Ask {
         WHO_WORDS[self.who as usize]
     }
 
-    /// Who asked.
-    #[cfg(feature = "diagnostics")]
+    /// Who asked (in every build since 2026-12-10: the placement mover).
     pub(crate) fn who(&self) -> Who {
         self.who
     }

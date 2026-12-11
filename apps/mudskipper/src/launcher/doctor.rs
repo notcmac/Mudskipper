@@ -515,8 +515,10 @@ pub(super) fn explain(text: &str, code: Option<u32>) -> Option<Finding> {
             // (no game file is named in the repository, 2026-12-06).
             issue: "The game's folder is not the whole game: DLLs the game's executable needs are not beside it."
                 .to_owned(),
+            // (The launcher's places by their names since 2026-12-10, the
+            // launcher rework: Home, or Settings > Game & tools.)
             fix: "Extract the whole game into one folder, put mudskipper.exe in it and start it from there (or choose \
-                  the game's executable in that folder under Game & Tools)."
+                  the game's executable in that folder on Home, or under Settings > Game & tools)."
                 .to_owned(),
         });
     }
@@ -576,8 +578,10 @@ pub(super) fn explain(text: &str, code: Option<u32>) -> Option<Finding> {
         return Some(Finding {
             key: "crash",
             issue: "The game crashed.".to_owned(),
-            fix: "Press Defaults (Game & Tools) to put the settings back, update the graphics driver and start it again. \
-                  If it crashes again, send %LOCALAPPDATA%\\mudskipper\\logs\\launcher-output.txt."
+            // (Restore defaults is under Settings > Performance since
+            // 2026-12-10, the launcher rework.)
+            fix: "Restore the defaults (Settings > Performance > Restore defaults), update the graphics driver and start \
+                  it again. If it crashes again, send %LOCALAPPDATA%\\mudskipper\\logs\\launcher-output.txt."
                 .to_owned(),
         });
     }

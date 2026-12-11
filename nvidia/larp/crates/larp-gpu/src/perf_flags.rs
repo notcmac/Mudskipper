@@ -73,6 +73,17 @@ pub(crate) fn opt_skip_untouched_lists() -> bool {
     )
 }
 
+/// Whether a group of a submission that no list is left in takes the fence
+/// mark of the group before it, with no call of no lists and no signal of
+/// its own (`LARP_REUSE_MARKS`, on unless `0`/`off`; `crate::host`
+/// `plan_group_actions`). From vodka (skuza-oss/vodka, GPL-3.0-or-later)
+/// 7a943dd, which has no switch for it; ported 2026-12-10.
+#[inline]
+pub(crate) fn reuse_marks() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_REUSE_MARKS", "empty submission groups take the mark before them")
+}
+
 #[cfg(test)]
 mod tests {
     use super::flag_on;

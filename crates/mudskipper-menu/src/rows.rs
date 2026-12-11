@@ -97,7 +97,15 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                     "+display_mode",
                     "resolution",
                     "frame_rate",
+                    // larp's VSync row, after the frame-rate cap (vodka 9ce1d88's
+                    // explicit VSync, skuza-oss/vodka, GPL-3.0-or-later; added
+                    // 2026-12-10). A row the engine does not have is passed over.
+                    "+vsync",
                     "+stretch",
+                    // larp's Ultrawide rows (VI-Ultrawide by outcome, by way of vodka
+                    // 0e0b3ca, skuza-oss/vodka, GPL-3.0-or-later; added 2026-12-10).
+                    "+ultrawide",
+                    "+ultrawide_hud",
                     "hud_placement",
                     "hud_scale",
                     "*text",

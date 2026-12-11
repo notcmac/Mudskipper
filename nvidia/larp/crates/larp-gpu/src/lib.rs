@@ -18,6 +18,8 @@
 mod submitzones;
 // AMD Anti-Lag 2 (upstream larp's AMD releases, 2026-12-10).
 pub mod antilag;
+// An AMD card's generation by its PCI device id (larp-amd 9e3068f, 2026-12-10).
+mod amdgen;
 pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
@@ -34,6 +36,9 @@ mod sparse;
 pub mod cardmem;
 mod cardsend;
 mod commit;
+/// What the title's compute lists hold that a true compute queue could not run, counted
+/// (`LARP_ASYNC_COMPUTE=report`; why vodka's fb9c548 is not ported as it is; 2026-12-10).
+mod computecheck;
 mod hostmem;
 /// NVIDIA's mapped shader cache out of the working set (`LARP_DRIVER_CACHE_TRIM`; from
 /// DropItLikeItsHot 46fd9740, ported 2026-12-10).
@@ -67,6 +72,8 @@ pub mod ffx;
 pub mod fsr;
 mod fsrfg;
 mod mvfg;
+// Intel XeSS frame generation (`LARP_XESS_FG`, from larp-amd e1a7de8; 2026-12-10).
+mod xefg;
 pub mod capture;
 /// Diagnostics: textures that pop (`LARP_POP_WATCH`), the twin of
 /// Mudskipper's (the master plan's S4.1, ported 2026-12-06).
@@ -176,6 +183,8 @@ pub use host::{
     WindowMessageHandler, alt_enter, dispatch_presenter_message, on_alt_enter, on_every_report,
     on_failure, on_frame_thread, on_presenter_message, on_report, set_borderless,
 };
+// The F1 menu's VSync row (from vodka 9ce1d88's `LARP_VSYNC`, 2026-12-10).
+pub use host::set_vsync;
 pub use output_mode::{set_default_present_cap, set_present_size};
 pub use hostmem::title_wc_heap;
 

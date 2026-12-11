@@ -776,6 +776,14 @@ struct State {
     kept: Vec<Box<dyn std::any::Any + Send>>,
     /// Render, motion-vector and output sizes of the last usable present.
     previous_sizes: Option<[[u32; 2]; 3]>,
+    /// The most frames DLSS-G took after it refused a higher count (0: it
+    /// refused none): later asks are held to it, so its options are not
+    /// asked again and refused at every present ([`step_down`]; from vodka
+    /// 9ce1d88, 2026-12-10).
+    stepped_down: u32,
+    /// The result of the last `slDLSSGSetOptions` that was refused (0: the
+    /// last one was taken): a refusal is said once, not at every present.
+    refused: i32,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -785,6 +793,25 @@ static TAGGED: AtomicU64 = AtomicU64::new(0);
 static UNTAGGED: AtomicU64 = AtomicU64::new(0);
 static SHOWN: AtomicU64 = AtomicU64::new(0);
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
+
+/// Where the picture is in a back buffer of `size`: the part `bars` (the
+/// window's aspect viewport) covers, or all of it where there are no bars.
+fn picture_in(bars: Option<D3D12_VIEWPORT>, size: [u32; 2]) -> abi::Extent {
+    bars.map_or(abi::Extent::sized(size), |v| picture_extent(&v))
+}
+
+/// The back buffer's pixels a viewport covers (the pixels whose centres
+/// are inside it), as Streamline's extent.
+fn picture_extent(v: &D3D12_VIEWPORT) -> abi::Extent {
+    let edge = |x: f32| (x - 0.5).ceil().max(0.0) as u32;
+    let (left, top) = (edge(v.TopLeftX), edge(v.TopLeftY));
+    abi::Extent {
+        top,
+        left,
+        width: edge(v.TopLeftX + v.Width).saturating_sub(left),
+        height: edge(v.TopLeftY + v.Height).saturating_sub(top),
+    }
+}
 
 /// Before the present of frame `frame` (its Reflex number) of a picture of
 /// `size` (the back buffer's): the frame's constants and tags, and frame
@@ -826,9 +853,17 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         }
         let mut depth = abi::Resource::texture(f.depth.as_raw(), INPUT_STATE);
         let mut vectors = abi::Resource::texture(f.vectors.as_raw(), INPUT_STATE);
+        // Where the picture is in the back buffer: all of it, or the middle
+        // with bars where the window's aspect differs (`planes::aspect_viewport`).
+        // Untold, DLSS-G lays the depth and vectors over the whole buffer, the
+        // bars included, so they miss the picture and every edge that moves
+        // gets a halo in the generated frames (a 2560x1440 swap chain on a
+        // 3440x1440 monitor: each vector 1.34x too wide).
+        let picture = picture_in(crate::planes::aspect_viewport(size), size);
         let tags = [
             abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
             abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
+            abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, abi::VALID_UNTIL_PRESENT, picture),
         ];
         // SAFETY: tags of live textures of ours in their state of rest;
         // the lists that wrote them were submitted before this present.
@@ -849,13 +884,14 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             depth_inverted = constants.depth_inverted,
             jitter = ?constants.jitter_offset,
             mvec_scale = ?constants.mvec_scale,
+            picture = ?picture,
             "Streamline: the first frame with depth and motion vectors tagged"
         );
         true
     });
     if !tagged && state.on {
         // A menu, load or rejected input invalidates the previous tags.
-        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
+        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_BACKBUFFER]
             .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
         // SAFETY: null tags.
         unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
@@ -888,29 +924,87 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         state.most = if code == 0 { s.num_frames_to_generate_max.max(1) } else { 1 };
         tracing::info!(most = state.most, code, "Streamline: DLSS Frame Generation: most frames generated to each on this card");
     }
-    let generated = if on { wanted.min(state.most.max(1)) } else { 0 };
+    // Held to what DLSS-G took before, where it refused more ([`step_down`];
+    // from vodka 9ce1d88, 2026-12-10).
+    let asked = if on { wanted.min(state.most.max(1)) } else { 0 };
+    let generated = held_to(asked, state.stepped_down, step_down());
     if on == state.on && generated == state.generated {
         return;
     }
-    let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
-    options.num_frames_to_generate = generated.max(1);
-    options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
-    options.num_back_buffers = buffers();
-    options.color_width = size[0];
-    options.color_height = size[1];
-    options.on_error_callback = Some(present_error);
-    // SAFETY: filled options for viewport 0, on the presenting thread.
-    let code = unsafe { set_options(&viewport, &options) };
-    tracing::info!(on, times = if on { generated + 1 } else { 1 }, code, result = abi::result_name(code), "Streamline: DLSS Frame Generation switched");
-    if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM {
+    let mut count = generated;
+    let code = loop {
+        let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
+        options.num_frames_to_generate = count.max(1);
+        options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
+        options.num_back_buffers = buffers();
+        options.color_width = size[0];
+        options.color_height = size[1];
+        options.on_error_callback = Some(present_error);
+        // SAFETY: filled options for viewport 0, on the presenting thread.
+        let code = unsafe { set_options(&viewport, &options) };
+        let taken = code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM;
+        // Refused with more than one frame asked for: one fewer, as vodka
+        // does, down to one (9ce1d88, 2026-12-10).
+        if !taken && on && count > 1 && step_down() {
+            count -= 1;
+            continue;
+        }
+        break code;
+    };
+    let taken = code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM;
+    // A refusal is said once for its result, not at every present it is
+    // asked again at (2026-12-10).
+    if taken || std::mem::replace(&mut state.refused, code) != code {
+        tracing::info!(on, times = if on { count + 1 } else { 1 }, code, result = abi::result_name(code), "Streamline: DLSS Frame Generation switched");
+    }
+    if taken {
+        state.refused = 0;
+        if on && count < asked {
+            state.stepped_down = count;
+            tracing::info!(
+                asked,
+                taken = count,
+                "Streamline: DLSS Frame Generation took fewer frames than asked for; later asks are held to that \
+                 (LARP_SL_STEP_DOWN=0 asks for the full count each time)"
+            );
+        }
         state.on = on;
-        state.generated = generated;
+        state.generated = count;
         // For the frame clock's cap (`crate::frame`, 2026-12-08).
-        GENERATING.store(if on { generated } else { 0 }, Relaxed);
+        GENERATING.store(if on { count } else { 0 }, Relaxed);
         if !on {
             FG_PER.store(1, Relaxed);
         }
     }
+}
+
+/// `LARP_SL_STEP_DOWN` (on unless `0` or `off`): a count of generated frames
+/// DLSS-G refuses is asked again one lower, down to one, and what it then
+/// takes is kept for the run. Off: the count is asked as it is, at every
+/// present while it is refused, as before. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 9ce1d88 (`streamline.rs` `dlssg`: its persisted
+/// step-down, so cards of two generations ago are not asked for options
+/// they refuse at every present), ported 2026-12-10.
+fn step_down() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_SL_STEP_DOWN", "Streamline DLSS-G keeps a stepped-down frame count")
+}
+
+/// `asked` frames held to `stepped_down` (0: none kept) where the step-down
+/// is `on`; 0 (off) stays 0.
+fn held_to(asked: u32, stepped_down: u32, on: bool) -> u32 {
+    if on && stepped_down != 0 { asked.min(stepped_down) } else { asked }
+}
+
+#[cfg(test)]
+#[test]
+fn a_stepped_down_count_holds_later_asks() {
+    // From vodka 9ce1d88 (2026-12-10).
+    assert_eq!(held_to(3, 0, true), 3, "nothing refused yet");
+    assert_eq!(held_to(3, 1, true), 1, "DLSS-G took one after refusing three");
+    assert_eq!(held_to(1, 2, true), 1, "an ask under what it took stays");
+    assert_eq!(held_to(0, 1, true), 0, "off stays off");
+    assert_eq!(held_to(3, 1, false), 3, "LARP_SL_STEP_DOWN=0: asked as it is");
 }
 
 unsafe extern "C" fn present_error(error: *const i32) {
@@ -938,12 +1032,38 @@ pub(crate) fn after_present() {
     }
     FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
     SHOWN.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
+    // Whether DLSS-G can hold its presents to the refresh, for `LARP_VSYNC`
+    // (`crate::host::present_params`; from vodka 9ce1d88, 2026-12-10).
+    let vsync = if state.is_vsync_support_available != 0 { 2 } else { 1 };
+    if VSYNC_SUPPORTED.swap(vsync, Relaxed) != vsync {
+        tracing::info!(
+            supported = vsync == 2,
+            asked = crate::host::vsync_requested(),
+            "Streamline: DLSS Frame Generation says whether it supports VSync"
+        );
+    }
     let before = FG_STATUS.swap(state.status, Relaxed);
     if state.status != before {
         tracing::warn!(
             status = format_args!("{:#x}", state.status),
             "Streamline: DLSS Frame Generation status changed (0 ok, 1 output too small, 2 Reflex not seen, 4 HDR format, 8 constants invalid, 16 back buffer index not asked)"
         );
+    }
+}
+
+/// What DLSS-G last said of VSync (`is_vsync_support_available`): 0 not
+/// said yet, 1 not supported, 2 supported. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 9ce1d88, ported 2026-12-10.
+static VSYNC_SUPPORTED: AtomicU32 = AtomicU32::new(0);
+
+/// Whether DLSS-G through Streamline can present at the screen's refresh
+/// (`LARP_VSYNC`), as it last said; `None` before it said (vodka 9ce1d88,
+/// 2026-12-10).
+pub(crate) fn dlssg_vsync_supported() -> Option<bool> {
+    match VSYNC_SUPPORTED.load(Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
     }
 }
 
@@ -1028,6 +1148,26 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_barred_picture_is_its_part_of_the_back_buffer() {
+        // 2560x1440 shown on 3440x1440: 1905.1 wide, centred.
+        let w = 2560.0 * (2560.0 / 1440.0) / (3440.0 / 1440.0);
+        let v = D3D12_VIEWPORT { TopLeftX: (2560.0 - w) / 2.0, TopLeftY: 0.0, Width: w, Height: 1440.0, MinDepth: 0.0, MaxDepth: 1.0 };
+        let e = picture_extent(&v);
+        assert_eq!((e.top, e.height), (0, 1440));
+        assert!(e.width == 1905 || e.width == 1906, "{e:?}");
+        assert!(e.left.abs_diff(2560 - e.left - e.width) <= 1, "{e:?}");
+        // 2560x1440 shown on 1920x1200: 1296 high, 72 rows of bar above and below.
+        let v = D3D12_VIEWPORT { TopLeftX: 0.0, TopLeftY: 72.0, Width: 2560.0, Height: 1296.0, MinDepth: 0.0, MaxDepth: 1.0 };
+        assert_eq!(picture_extent(&v), abi::Extent { top: 72, left: 0, width: 2560, height: 1296 });
+        // No bars (a matching aspect, or LARP_STRETCH=1): the whole buffer, not an empty extent.
+        assert_eq!(picture_in(None, [2560, 1440]), abi::Extent::sized([2560, 1440]));
+        assert_eq!(picture_in(Some(v), [2560, 1440]), picture_extent(&v));
+        // A viewport over all of it: the whole buffer too.
+        let whole = D3D12_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: 2560.0, Height: 1440.0, MinDepth: 0.0, MaxDepth: 1.0 };
+        assert_eq!(picture_extent(&whole), abi::Extent::sized([2560, 1440]));
+    }
 
     #[test]
     fn backend_variable_asks_streamline_only_by_its_names() {

@@ -89,7 +89,19 @@ fn build() -> &'static [u8; 32] {
             u8::from(larp_shader::emit::bvh_fences_enabled()),
             u8::from(larp_shader::emit::coherent_views_enabled()),
             u8::from(larp_shader::emit::heap_first_lane_enabled()),
+            // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 9c7e942: joined descriptors
+            // left per lane on an AMD host (`LARP_AMD_SPLIT_JOINS`), as this host takes it
+            // (2026-12-10).
+            u8::from(larp_shader::emit::amd_split_joins_enabled()),
         ]);
+        // And the programs whose heap indices are marked non-uniform: their default list
+        // depends on the host (an RX 6000 card), not only on `LARP_HEAP_NONUNIFORM`. Nothing
+        // where the list is empty, so other hosts' keys do not move for it. (From larp-amd,
+        // iceboerg00/larp-amd, GPL-3.0-or-later, 39da78c; 2026-12-10.)
+        for program in larp_shader::emit::heap_nonuniform_programs() {
+            hash.update(b"LARP_HEAP_NONUNIFORM:");
+            hash.update(&program.to_le_bytes());
+        }
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.

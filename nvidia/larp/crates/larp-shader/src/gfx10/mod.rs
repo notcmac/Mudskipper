@@ -74,6 +74,10 @@ pub struct CodeFeatures {
     pub bvh: bool,
     pub perm_or_indexed_vgpr: bool,
     pub backward_branch: bool,
+    /// A `v_readfirstlane_b32`: with `emit::UNIFORM_FIRST` (vodka's "S5", skuza-oss/vodka,
+    /// GPL-3.0-or-later, 15818ed) a compute program's first-lane reads go by `emit/alike.rs`,
+    /// so its cache key takes that file (`by_hash::uniform_first_gate`, 2026-12-11).
+    pub first_lane_read: bool,
 }
 
 impl CodeFeatures {
@@ -81,10 +85,12 @@ impl CodeFeatures {
         bvh: true,
         perm_or_indexed_vgpr: true,
         backward_branch: true,
+        // (2026-12-11, with the field)
+        first_lane_read: true,
     };
 
     fn is_all(self) -> bool {
-        self.bvh && self.perm_or_indexed_vgpr && self.backward_branch
+        self.bvh && self.perm_or_indexed_vgpr && self.backward_branch && self.first_lane_read
     }
 }
 
@@ -100,6 +106,11 @@ pub fn scan_features(code: &[u8]) -> CodeFeatures {
         }
         if name.is_some_and(|n| n == "v_perm_b32" || n.starts_with("v_movrel")) {
             features.perm_or_indexed_vgpr = true;
+        }
+        // (vodka 15818ed's "S5", skuza-oss/vodka, GPL-3.0-or-later: the reads `UNIFORM_FIRST`
+        // can change, by the name the lowering asks for, 2026-12-11)
+        if name == Some("v_readfirstlane_b32") {
+            features.first_lane_read = true;
         }
         // Treat `s_setpc_b64` conservatively: worklist walk order can visit `s_setpc_b64`
         // before its preceding `s_getpc_b64`+add run, whereas `ir::build` resolves `far_jump`
@@ -560,6 +571,17 @@ mod tests {
             scan_features(&bvh),
             CodeFeatures { bvh: true, ..CodeFeatures::default() }
         );
+
+        // (2026-12-11, for vodka 15818ed's "S5", skuza-oss/vodka, GPL-3.0-or-later)
+        // v_readfirstlane_b32 s4, v0 (VOP1 op 0x02) + s_endpgm; v_readlane_b32 is not one.
+        let first = to_bytes(&[0x7E00_0000 | (4 << 17) | (0x02 << 9) | 256, 0xBF81_0000]);
+        assert_eq!(
+            scan_features(&first),
+            CodeFeatures { first_lane_read: true, ..CodeFeatures::default() }
+        );
+        let lane = to_bytes(&[0xD760_0004, 0x0001_0100, 0xBF81_0000]);
+        assert_eq!(decode(&lane).unwrap()[0].name(), Some("v_readlane_b32"));
+        assert_eq!(scan_features(&lane), CodeFeatures::default());
 
         // Forward-visited s_setpc_b64 whose far_jump resolves backward only after sorting:
         // 0x00: s_cbranch_scc0 +1 (-> 0x08, fallthrough 0x04 walked first)

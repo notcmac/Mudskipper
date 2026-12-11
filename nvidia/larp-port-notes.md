@@ -183,7 +183,7 @@ copied to `apps/larp/assets/mudskipper.ico`). The game's window gets that icon w
   (Mudskipper: 29), commit about 41 GB. GPU 6-14 ms and preparing 4-7 ms of a ~30 ms frame, on a 280 Hz display
   with tearing on, so the limit is neither the GPU nor a refresh cap. The first start loaded for ~10 minutes while
   ~10,000 new pipelines compiled; later starts find them on disk.
-- **Deployed** 23:55 into `D:\<game folder>`: `mudskipper.exe` (launcher built 23:52; the old one is
+- **Deployed** 23:55 into `<game folder>`: `mudskipper.exe` (launcher built 23:52; the old one is
   `mudskipper.exe.before-larp-20261205-2355`) and `larp\` (`larp.exe`, `D3D12\`, `SDL3.dll`, `shader-replace\`).
 - **Speed.** Where the rest of the ~30 ms goes: a run with the pipelines all on disk, then frame generation off and
   Reflex off for comparison.
@@ -1104,3 +1104,1973 @@ Next RC (written, not wired, kept out of this branch): the PC SETUP tab of vodka
 570d8d6): page file, hardware-accelerated GPU scheduling, NVIDIA driver version, the GPU used on two-GPU PCs,
 controller remappers and overlays, memory and disk, NVIDIA shader heap and cache, with fix buttons asking first
 for administrator rights or a restart; and a first-start setup page.
+
+## 2026-12-10: round 2, how work is sent to the graphics card
+
+Branch `port2/vodka-submit`. What is ported comes first; the plan after it covers what is not done yet, in the
+order to do it. Checked: clippy (`-D warnings`) and tests for `larp-gpu`, `larp` and `larp-hle`. Not built for
+release, not run in game.
+
+Ported:
+
+- **Deferred command lists** (`LARP_DEFER_LISTS`, **off**; `1`/`on`/`true`/`yes` on; `auto` tries threads of ours
+  and the title's in turn and keeps the faster. `LARP_THIN_THREADS`: translating threads, default half the logical
+  processors, 2 to 8).
+  - What it does: a title list call only writes its arguments down; threads of ours (`larp-list-N`) replay the
+    stream through the list methods there were, on a list of ours. `ExecuteCommandLists` takes the lists of ours,
+    each translated to its end.
+  - Sources: larpcity/larp #3863 by Jonas G. Morsch, the lock per persistent table by happyrain01 (forge branch
+    `JonasGMorsch/split/defer`, 679812f4 on 9b3d8db9). vodka (skuza): a6ec222 the port, 8d16ed3 per-thread stream
+    pool, 2d1dc51 one lock a chunk, 225e47f the thread count, 9ac7af7 batch-stealing `thin::submitted` with
+    promotion, 9ce1d88 (0.5.2) COM objects pinned until a recording is translated.
+  - How: a real three-way merge of the upstream branch from 9b3d8db9 into ours (10 files, one conflict, in
+    `list.rs` `with_state` against our `with_state_raw`), then vodka's `thin.rs` taken whole with upstream's PIX
+    methods kept in its table test. `thin/adapt.rs` is the same in both.
+  - Where: new `larp-gpu` `list/thin.rs`, `list/thin/adapt.rs`; hooks in `list.rs`, `queue.rs` `execute`,
+    `draw.rs` (`set_table_noted`, `table_reading`), `descriptor.rs` and `tablefill.rs` (`will_write`), `host.rs`
+    (`thin_frame`), `dlssfg.rs`, `larp-hle` `lib.rs`, `apps/larp` `hooks.rs` (the global table hook).
+  - Ours on top: the F2 pictures (`overlay/pictures.rs`) key a copy by the list the submission will name
+    (`submitted_as`), as frame generation's inputs are.
+  - Why off: vodka turned it on in 6d08b4d, but all of its commits for this are dated 2026-12-10 and 0.5.2
+    already fixed a crash in it. Upstream keeps it off and experimental until the title's writes to persistent
+    tables 32 and 33 outside a rewrite are locked or shown harmless. That needs the title.
+  - Why it should be right with the switch on: every method of our list table is written down or kept on purpose
+    (upstream's test passes on our table). What follows `execute` (`submit_cut`, `LARP_SEND_AS_PREPARED`,
+    `LARP_FOLD_SENDS`, the frame generation hook) sees only lists of ours. No hook added to `hooks.rs` since
+    9b3d8db9 touches a list. The thread-locals new in our tree are set and read inside one call.
+  - Left for vodka-host's area: vodka 2d1dc51 takes `table_reading` after the standing-table fast path
+    (`LARP_STANDING_FAST`) instead of before it. Only speed, and only with the switch on.
+
+- **Card wait** (`LARP_CARD_WAIT`, **off**; `report`; `1`/`on`/`watchdog`. `LARP_CARD_WAIT_BOUND_S`, 30; `0` no
+  bound). New `larp-gpu` `host/cardwait.rs`; `host.rs` `wait_card` and the wait of a synchronous submission.
+  - `report`: a wait for the card that took a second or more is said when it ends.
+  - `watchdog`: the wait is made a second at a time. A removed device ends the run with that reason. After five
+    seconds a diagnostics build lists what the card holds. After the bound the run ends with what was waited for.
+  - From vodka b766927, its port of GIMZZY's card wait. With it: the listing of unfinished flights no longer
+    waits for the line's lock (a diagnostics build only).
+  - Ours on top: the bound counts the one-second waits that ran out, not the clock, so a PC that slept in the
+    middle of a wait is not taken for a stuck card.
+  - Why off where vodka has the watchdog on: the bound ends a run that today goes on once the card answers, and
+    our tree feeds the title's watchdog during long pipeline builds. That needs the title to judge.
+  - `host/sweepfree.rs` of the same commit (`LARP_SWEEP`, `LARP_BURY_LAG`) is not ported: upstream's sweep
+    already runs without settling the flights (the VRAM section above says the same).
+- **Empty groups take the mark before them** (`LARP_REUSE_MARKS`, **on**; `0`/`off` off). `larp-gpu` `host.rs`
+  `Host::send_groups`, `plan_group_actions`. A group of a submission that no list is left in (a title list of
+  state and a value write alone, left out of the call) was sent as an `ExecuteCommandLists` of no lists with a
+  fence signal of its own. It now takes the signal behind the group before it; a leading one is signalled with
+  no call. The moment the mark is reached is the same: nothing runs in between. From vodka 7a943dd with its
+  test; on because vodka has it with no switch and the plan is tested. The rest of that commit's list skipping
+  is already here (`LARP_SKIP_EMPTY_LISTS`, `LARP_OPT_SKIP_UNTOUCHED_LISTS`), on `rec::Rec`, which counts every
+  use of a host list as work and needs no flag set at each command.
+- **Async compute check** (`LARP_ASYNC_COMPUTE=report`, off; counts only). New `larp-gpu` `computecheck.rs`,
+  hooks in `list.rs` (`barrier`, `barrier_groups`), `barriers.rs` `title_groups` and the periodic lines in
+  `host.rs`. On title lists of the compute kind it counts the barriers the host is about to be given by what a
+  true compute queue could not take: graphics-only layouts, the direct queue's layouts, graphics-only accesses,
+  graphics stages to wait for, copies to depth twins, and the layout pairs seen. Nothing is changed.
+  `LARP_ASYNC_COMPUTE=1` is said once and left off.
+
+Not ported, and why: **the true async compute queue** (vodka fb9c548, on by default since 6d08b4d).
+
+- vodka does not make the layouts legal. `barriers::record` rewrites every barrier on a compute list by value,
+  whatever layout the texture is in; D3D12 wants `LayoutBefore` to be the texture's layout. Graphics-only
+  layouts become `COMMON`.
+- Its tables are wrong against D3D12's own numbers (read from the `windows` 0.62.2 crate; `computecheck`'s
+  tests pin them). It takes layouts 16 to 21 for the direct queue's and adds 8: they are 18 to 23, and the
+  compute queue's are 24 to 29. So `DIRECT_QUEUE_GENERIC_READ` becomes `COMPUTE_QUEUE_SHADER_RESOURCE`, and
+  `DIRECT_QUEUE_COPY_SOURCE` and `_DEST` become `COMMON`. Its valid access bits name 0x10_0000 and 0x20_0000
+  as the acceleration structure's read and write: those are 0x4000 and 0x8000, so both are stripped. Its valid
+  sync bits miss ray tracing (0x100), all shading (0x1000), non-pixel shading (0x2000) and two more.
+- It runs on NVIDIA cards because their driver does little at a layout change. larp also runs on AMD cards,
+  which do real work there (target to read, depth to read).
+- The layer itself records on the title's compute lists at submission (fills, copies back, the compare), and a
+  depth twin's refresh is a draw. Each has to be checked against what a compute list may hold.
+
+Plan for a later run, in this order (best gain for risk first):
+
+1. **Play with `LARP_ASYNC_COMPUTE=report`** for a few minutes in the world and read the line "async compute
+   check" in the log. All zero: step 4a. Anything else: step 4b.
+2. **Play `LARP_DEFER_LISTS=1`**, then decide its default. Watch for: one-frame black or missing textures,
+   flicker on surfaces lit by global tables, a hang at a loading screen or when minimised, DLSS frame generation
+   losing its inputs, F2 pictures that never arrive.
+3. **Sprint 5 to 8 list counts** (vodka a7bcea2, 94e8ede, 3898acf, 4880fc4; `host.rs` 421, 366, 317 and 177
+   lines, plus `barriers.rs`, `rt.rs`, `copyback.rs`). They build on each other: one commit and one switch each.
+   Our `Host::submit` around `sync_list`, `HostList::prelude` and `record_behind` still reads like vodka's
+   before sprint 5, so the hunks map by hand, with our extra branches (`opt_skip_untouched_lists`, `rec::goes`,
+   `hudless`, send-as-prepared, the fold of sends).
+   - First count what there is to gain, no behaviour change: title lists sent, left out, barrier-only, and
+     preludes, sync lists, copies back and compares a frame.
+   - Sprint 5 (a7bcea2): (a) a title list that recorded nothing but title barriers is not sent; its barrier
+     calls are replayed, in order, on one shared small list with the fills of the lists around it
+     (`PreludeWork`, `queue_prelude`, `queue_barriers`, `flush_prelude`; vodka's three tests come with it).
+     Detect "nothing but title barriers" on `rec::Rec`: no use through `Deref`, and as many uses of `list7()`
+     as barrier calls noted. Do not port vodka's `note_gpu_work()` at every command: one missed call drops a
+     list that had work. (b) The compare is recorded on the open copy-back list, not on a list of its own.
+   - Sprints 6 to 8: "pending close". The title's close leaves the host list open (at most 64 parked); the
+     submitter appends the next list's prelude, then the copies back and the compare, to its tail
+     (`SubmissionTail`, `prelude_target`, `close_title`, `finish_pending_close`). Hard here: an open list holds
+     its allocator alone (`allocators.rs`: a second open list on a thread takes a second allocator), the parked
+     list is appended to from another thread, and with `LARP_DEFER_LISTS` the closing thread is a translator.
+4. **True async compute queue**.
+   - Plumbing, a straight port of fb9c548: a third allocator kind, `HostList::compute`, `new_list_for`, a second
+     pool of small lists, `copy_back_list` and `open_side` by kind, `queues::compute_type`.
+   - 4a, the check found nothing: on a compute list narrow only sync and access to what a compute list may name
+     (graphics stages to `SYNC_ALL`; `computecheck` has the bit sets) and never touch a layout. If a
+     graphics-only layout shows up after all, end the run with that reason; do not rewrite it.
+   - 4b, the check found some: such a barrier must run on the graphics queue. Cut the title list there
+     (`list::cut` makes parts already), put the barrier in a direct list on the graphics queue between the two
+     compute parts, and order the three with fence waits (`Host::order`). A pair that leaves a graphics-only
+     layout and comes back within one flight can be joined into one compute barrier. New design, not a port.
+   - Before either: an ignored hardware test that records these barriers on a compute list with the D3D12
+     debug layer on (this PC has `d3d12SDKLayers.dll`; `pipeline/blobs/hardware_test.rs` shows how a device is
+     made) and fails on any debug message.
+   - Default off until played on both an NVIDIA and an AMD card.
+
+## 2026-12-10: round 2, ray tracing and replacement shaders
+
+Branch `port2/vodka-rt`. Source: vodka (skuza-oss/vodka, GPL-3.0-or-later, to `origin/main` 9ce1d88, v0.5.2), each
+piece traced to where vodka took it from in larpcity/larp's pull-request branches. Checked with clippy
+(`-D warnings`) and tests for `larp-shader` (full suite), `larp-gpu` and the `larp` app, whose build compiles every
+replacement shader with dxc. Not run in the game.
+
+Ported, each behind its own switch at vodka's default:
+
+- **Shadow-mask atlas layout, #2806** (vodka efcd2ae, which is larpcity/larp #3096 by eipastel, branch
+  `eipastel/fix/2806-shadow-atlas-layout`; vodka's lines were checked equal to that patch). With
+  `rt_local_shadows` at medium or above the title's constant-cost local shadow passes store each atlas byte as
+  `class << 6 | round(63 sqrt(v))`, and the tiled lighting reads the byte as a plain visibility: a fully shadowed
+  pixel (0xC0) is lit at 75% and shadows stay only in square blocks around local lights. Every writer and reader
+  now uses `round(63 sqrt(v)) << 2 | class`:
+  - the seven replacements 96ccb14ef981fd85, 0e64f14fae060d04, 002e93a6cc2aa355, 07c93bfb77fecebb,
+    dbdbf36298727135, b1eb5db361c10621, c07823591d4c66c0: `#ifdef LARP_SHADOW_ATLAS_PACKED` blocks, built a second
+    time into `shader-replace/shadow-atlas-packed/` (both heap sizes; `apps/larp/build.rs` `SHADOW_ATLAS`). The
+    builds beside the others keep the console's layout and are byte-identical to the ones before (checked with dxc);
+  - the two translated writers e6ac855a4cddb16d and eb9a057a81d18c42: four rules in
+    `larp-shader` `emit/by_hash/code.rs`, which `code_rules` leaves out when the console's layout is kept, so the
+    rules digest and the kept translations follow the switch;
+  - `larp-gpu` `shader_replace.rs` (`ATLAS`, `settle_atlas`) settles one layout for the run before any program is
+    translated: the layer's only where the folder has that build of all seven, else the console's for all (an
+    older replacement set, or `LARP_SHADER_REPLACE=0`). Never some of each.
+  - Switch **`LARP_SHADOW_ATLAS`**: `packed` by default (vodka has no other), `console`/`0`/`off` for the old
+    layout. Tests: vodka's `tests/shadow_atlas.rs`, adapted to read each build's lines;
+    `the_shadow_atlas_switch_is_on_unless_told_off_and_names_rules_that_exist` (`by_hash.rs`);
+    `the_shadow_atlas_layout_needs_its_build_of_all_seven` (`shader_replace.rs`).
+  - Known about it upstream: #3096 was never merged. A community build (tags `v1.3.0-hdr.*`, a112db84) backed it
+    out for #3854 (Pyiner, branch `Pyiner/fix/linear-local-shadow-visibility`), which keeps the console's layout
+    in the raw atlas and stores linear visibility, `round(63 v) << 2 | class`, in the final atlas only, saying
+    #3096 "lets shadows brighten and turn noisy with a still camera". #3854 changes the lowering of image stores
+    (`emit/lower.rs`, `by_hash.rs` `Lowering`), the translator's files, and is not in vodka: not taken here. The
+    same branch runs the local shadow tile classifier 2620618869072a85 as lane pairs (fa3870da, `whole.rs`),
+    "clearing the 16-pixel wall grid" on an RTX 4090: also the translator's.
+- **Fast trace** (vodka b766927 `LARP_RT_FAST_TRACE`, with its fix #66, f12cd37): `larp-gpu` `rt.rs`
+  `fast_trace_flags` in `host_inputs`, so a structure's size, build and updates get the same flags. Top-level
+  structures are built with `PREFER_FAST_TRACE` in place of `PREFER_FAST_BUILD`; bottom levels keep the title's
+  flags (a static one built for fast tracing is about 1.47 times the size on NVIDIA, its copy into the title's
+  range is refused, and sunlight leaks indoors). Switch **`LARP_RT_FAST_TRACE`**: unset, top levels only;
+  `all`/`blas`, static bottom levels too; `0`/`off`, the title's flags. Both card makers.
+- **Live table slab** (vodka c446437 "LiveSlab", which is larpcity/larp PR #1444 by eyyun, 48743bf4, with
+  af7b7b75's 8 MiB cap): `rt.rs`. The table of live bottom levels goes once per change into a slice of a 2 MiB
+  slab the card reads (CPU-visible VRAM where the host has it), not into each list's scratch for each top-level
+  build; `live()` takes an unchanged snapshot under a shared lock; the instance pass reads an entry in one
+  `Load4`. Switch **`LARP_RT_LIVE_SLAB`**, on. It is not tied to the replacement shaders, as the last round
+  thought.
+- **Cascade tile list as an unsigned view** (vodka efcd2ae; larpcity/larp's "bind the cascade tile list as
+  R32_UINT", owsware 89c7a4bd): 191ecaed66eea3b1 reads and marks the tile list (table 0 +0x780) through
+  `RWBuffer<uint>` with one `InterlockedOr`, in a second build under `tile-list-uint/` (both heap sizes, `-O3`
+  and the `-Od` sidecar). The view there is the R32_UINT one the classifiers' translations already take as
+  unsigned (`uint_buffer: (4, 480)`), so the float handle was of another class than the view's format. The
+  typed-buffer atomics change it was said to need (`view_kind`, `VIEW_INTEGER`) was already here from upstream.
+  Switch **`LARP_TILE_LIST_UINT`**, on; the build without it is byte-identical to before.
+- **Placeline** (vodka 64253c8, its port of GIMZZY's `placeline`, GIMZZY's larp fork v3.0.0): new
+  `larp-gpu` `cardmem/placeline.rs`, with `cardmem.rs` (`placement_room`), `shadow.rs` (`Shadow::place`,
+  `card_for`'s `spilled`, `mirrored`'s `card_only`, `place_move`), `askwhy.rs` (`Ask` keeps who asked in every
+  build) and one line in `host.rs` `Host::submit` (the submission agent's function: `placeline::mover()` right
+  after the submission lock). A mirrored title buffer whose copy fell back to the PC's memory when the card was
+  full is made again with a side on the card once the budget has room, if it was bound read-only in the last two
+  frames; at most 64 MiB a frame, never a copy shaders write. Switch **`LARP_PLACE_MOVE`**: off here, on in
+  vodka (`1`/`on` turns it on). Off because it is adapted (windows outside buffers are left out: ours have a
+  third placement and their own use notes) and the swap could not be tried in the title. What makes the swap
+  sound here: `buffers_mut()` ends every answer the bind path kept, so new bindings find the new copy.
+
+Left out, and why:
+
+- **The placed-view shape ring** (vodka b766927 `descriptor/setnames.rs`, `LARP_VIEW_SHAPES`, GIMZZY's):
+  temporary names (ring slot and epoch, reused after 300 idle frames) for placed buffer views of per-frame
+  memory, so that shapes seen in few frames are not numbered for good. Not ported: a ring name is a new kind of
+  record, and this tree decodes placed records in six places (`descriptor.rs` `placed_of`, `placed_address`;
+  `descriptor/stage.rs` `quick`, `take`, `find`, `carry`), four of them in a staging path vodka did not have in
+  that form; a stale name reads as no view, which shows as a missing buffer only in the title. What it cures is
+  slow here: descriptions are normalized, the shapes' table holds 4,194,304, and `views' table: placed views'
+  shapes N of 4194304` is logged every five minutes, so a long session's log says whether it is needed. To port
+  it: teach those six places the ring's shape number (`SHAPES - 1`), lower the shapes' limit by one, and run
+  vodka's `recent_reads_extend_slot_life...` test with ours.
+- **#3854** (linear visibility in the final shadow atlas) and the **lane-pairs rule for the local shadow tile
+  classifier**: see the shadow-mask atlas item above. Both are upstream pull requests, not vodka's, and live in
+  the translator's files. (2026-12-11: the lane-pairs row is in now; see the last section.)
+- vodka's `bvh::arena_entry` cache and `copy_known` first in `rt::read`/`bvh::read` (abd2817, 2d1dc51): this
+  tree's `host::read_to` already reads title memory in place where it is known readable; the rest is two
+  pointer reads a structure call.
+
+Already here, nothing to port:
+
+- v0.5.2's "RT compaction" (9ce1d88 `compactable_after_build`, PR #154 by NAJEMWEHBE): it repairs vodka's own strip
+  of `ALLOW_COMPACTION` on in-place updates (6640001). This tree never strips it (upstream keeps the update's own
+  compacted size, `Structure::updated`), so a structure stays compactable across its updates. v0.5.2 has no other
+  ray-tracing change.
+- From upstream, in other forms: the sorted instance-table cursor (#2167), the zero-clone live table
+  (`live_parts`), build barrier batching (`batch_needs_barrier`), targeted UAV barriers, reads of title memory in
+  place (`host::read_to`).
+- GIMZZY's leak cures (vodka b766927): placed-description normalization, the ownerless cap, the placed-twins
+  tables behind diagnostics, striped made locks (`MadeStripe`): all here from upstream. Its `renderopt.rs` (view
+  mirror, release-held) is opt-in in vodka, which measured it slower; upstream's own forms are here
+  (`LARP_OPT_VIEW_MIRROR`, `LARP_OPT_RELEASE_HELD`). Sweep-free and cardwait: as the last round found (the
+  upstream sweep does not settle; cardwait is the submission agent's).
+- Replacement shaders: this tree has every file vodka has but the 13 retired graphics-stage ones and the four
+  dropped meshes (and their three includes), which stay out. A line-by-line check of all 166 files against
+  vodka's `origin/main` (ignoring `precise` and the heap constants) found no code line of vodka's own that is
+  missing here: what differs is old base code that upstream has changed since, and vodka's rewrite of
+  7c649c422f6208e4, declined last round.
+
+Overlaps with other agents' files: `larp-shader` `emit/by_hash.rs` (the switch and one filter line in
+`code_rules`), `emit/mod.rs` (one re-export) and `by_hash/code.rs` (four rules at the end): the translator
+agent's; `larp-gpu` `host.rs` `Host::submit` (one line): the submission agent's.
+
+To try in the title: with *Ray-traced local shadows* at Medium or High (the launcher keeps it at Low on NVIDIA
+RTX cards: `apps/mudskipper/src/launcher/larp.rs` `NVIDIA_RT_SHADOWS`), shadows of lamps and other local lights
+indoors and at night should be whole, with no square blocks; `LARP_SHADOW_ATLAS=console` brings the blocks back
+for comparison. The sun's shadows (cascade tiles) with `LARP_TILE_LIST_UINT` on and off. Indoor rooms by day for
+sunlight leaking in (fast trace). `LARP_PLACE_MOVE=1` in a dense area after a long load, watching for geometry
+that flickers or goes stale.
+
+## 2026-12-10: round 2, vodka v0.5.2 and the user-facing leftovers
+
+Branch `port2/vodka-052`. Source: vodka (skuza-oss/vodka, GPL-3.0-or-later, by skuza-oss) `v0.5.1..v0.5.2`: 490597c
+(the shader-replacement safeguard) and 9ce1d88 (the v0.5.2 release), and the leftovers of the first round's
+features list. Every item was compared with this tree by content. Checked with clippy (`-D warnings`) and the
+tests of every crate touched and of the `larp` app; nothing was run in the game.
+
+Ported from v0.5.2:
+
+- **Shader-replacement safeguard** (490597c). `larp-gpu` `pipeline.rs` (`Shader::unreplaced_translated`, a second
+  `OnceLock` beside the translation) and `pipeline/host.rs` (`HostPipeline::build`, `stage_translation`,
+  `can_fall_back`, `Stage::fallback`). When D3D12 refuses a root signature or a compute, mesh or graphics pipeline
+  state that has a replacement shader in it (a replacement of another build or a foreign pack: 0x80070057, and every
+  draw of that pipeline was dropped, a black 3D world), the pipeline is made once more from the programs' own
+  translations. A stage that fell back no longer counts as picking structures from the view heap. Ours differs in
+  one way: the container is read back from the created-shaders file when it was let go after the first translation.
+  Switch `LARP_REPLACE_FALLBACK`, default on (vodka has it always on); `0`/`off` keeps a refused pipeline refused.
+  The launcher half of 490597c (a list of shipped replacements, a "remove foreign shaders" button) is vodka's
+  launcher code and is not ported.
+- **Explicit VSync** (9ce1d88, vodka issue #145). `larp-gpu` `host.rs` (`vsync_requested`, `present_params`,
+  `set_vsync`, `Host::present_swap_chain`, the one place every present goes through, frame generation's pacer
+  included) and `slfg.rs` (`dlssg_vsync_supported`, read from `slDLSSGGetState`). With VSync on, presents go at
+  interval 1 with no tearing flag; with Streamline's DLSS-G saying it has no VSync support the present stays at
+  interval 0 without tearing, as vodka does. Switch `LARP_VSYNC`, default off (vodka's). F1 row `+vsync`
+  (Display > Display, after the frame-rate cap); here it applies at once and is kept (vodka reads the variable
+  once). Risk: the present is made under the graphics queue's lock (upstream #5673), so with VSync on a present
+  that waits for the refresh holds back submissions for that time; off, nothing changes.
+- **DLSS pre-exposure** (9ce1d88, PR #151 by NAJEMWEHBE, vodka issue #88). `larp-gpu` `dlss.rs`
+  `sanitize_pre_exposure`: a NaN, infinite or negative pre-exposure is given to DLSS as 1, as a 0 already was. No
+  switch: only values DLSS cannot use change.
+- **Blob writer's queue bound** (9ce1d88, PR #153 by NAJEMWEHBE, vodka issues #149 and #129). `larp-gpu`
+  `pipeline/blobs.rs` (`ByteGate`, `room_for`, `keep`, `forget`) and `pipeline/make.rs` (each worker calls
+  `blobs::waits_for_room`). The blobs handed to the writer and not written yet are held to 256 MiB or an eighth
+  of Windows' commit headroom (at least 16 MiB): a pipeline worker waits up to 5 s for room before it takes the
+  map, a title thread never waits and its blob is then not kept (compiled again by the next run). Ours has one
+  writer below normal priority where vodka has several, so the backlog was likelier here. Switch
+  `LARP_PIPELINE_BLOB_QUEUE_MB`, default 256 (vodka's, which has no switch); `0` is no bound, as before. Vodka's
+  writers at the workers' priority while the title is held, and its save of the list ahead of queued entries, are
+  not taken (ours has one writer and its own priorities).
+- **One host device for `larp translate --pipelines`** (9ce1d88, the other half of PR #153): `apps/larp`
+  `translate.rs` (`open_host`, `pool`, `worker_threads`) and `larp-gpu` `pipeline.rs` `compile_slots`,
+  `pipeline/make.rs` `effective_compile_slots`. The offline check made a device for each worker, up to one per
+  logical processor at once; now one is made for the batch and shared, and with `--pipelines` the workers are
+  three quarters of the processors (2 to 24, an explicit `--jobs` 1 to 24), two while Windows' commit headroom is
+  under 4 GiB. A developer tool here (no launcher step runs it). Switch `LARP_TRANSLATE_ONE_HOST`, default on;
+  `0` is a device for each worker and a worker for each processor, as before. Vodka's batches of its
+  `prepare-shaders` command have no counterpart (no such command here).
+- **Stepped-down DLSS-G count** (9ce1d88, `streamline.rs` `dlssg`), for our opt-in Streamline backend only:
+  `larp-gpu` `slfg.rs` `switch`. A count `slDLSSGSetOptions` refuses is asked again one lower, down to one, what
+  it takes is kept for the run, and a refusal is logged once (it was asked and logged at every present). Switch
+  `LARP_SL_STEP_DOWN`, default on.
+- **Placement room** (9ce1d88, PR #150 by NAJEMWEHBE, vodka issues #114 and #99): `larp-gpu` `cardmem.rs`
+  `placement_cap`. On a card with a budget under 10 GiB, with frames being generated, 512 MiB fewer copies of
+  title memory are placed on the card. Switch `LARP_UPSCALER_ROOM`, **default off** against vodka's always on: it
+  is a budget that follows the card's size, which the user's rule leaves to the user. Ray Reconstruction's part
+  of PR #150 (its descriptor ring) has nothing here.
+
+Ported from the leftovers:
+
+- **Native not offered on a Series S** (vodka 5fc8088 by Dal Cerro Enzo, endcerro, vodka PR #46): `larp-hle`
+  `settings/menu.rs` (`hidden_choice`, `offered`, `step_offered`) and `settings/look.rs`. Both looks of the F1
+  menu leave the Native upscaler mode out while the run's console is a Series S (the layer answers it as Quality
+  there since the first round); a Native set by the file stays shown until another mode is chosen. No switch.
+- **Ultrawide and any-resolution output** (vodka 0e0b3ca and e414efc: VI-Ultrawide v0.1.9 by outcome,
+  github.com/outcome/VI-Ultrawide, built in). New crate `crates/larp-ultrawide` (the edits of the title's code:
+  output size and shape, camera aspect, HUD and menus at 4K proportions, pause map, loading art, the stretched
+  full-screen canvases, the pools they need; `plan` compares every byte first and returns the list or why not),
+  `apps/larp/src/ultrawide.rs` (asks for the list and writes it) and `run.rs`. Without what the first round
+  named: no miniz_oxide (the one module that needed it is left out), nothing renamed or written in the game's
+  folder (the source's restore of a patched executable, its options file and its config reads are gone), no mod
+  loader and no patcher thread (the list is written once, after our hooks, before the title starts). With it on,
+  the layer's own output paths stay out for the run (`hooks::ultrawide_output`, the UI pool of a custom size, the
+  virtual HUD), and `larp_core::NATIVE_OUTPUT` is not set. The output is the size asked for (the Resolution row
+  or `LARP_RESOLUTION`), else the monitor's own. Switches: `LARP_ULTRAWIDE` (**off**; vodka's is off too),
+  `LARP_ULTRAWIDE_HUD` (0.8 to 2, HUD and menu size), `LARP_ULTRAWIDE_LOADING` (`fit` or `fill`). F1 rows
+  `+ultrawide` and `+ultrawide_hud` (Display > Display, after Stretch to the window), read at the start.
+  Left out against vodka's crate: the lighting past 4096 render pixels (its `tiles` module rewrote the title's
+  shaders as they reached the device; here that belongs in `pipeline.rs`, and only outputs rendered wider than
+  4096 pixels need it), the borderless watcher (ours has borderless and stretch), `fov_scale` (the F1 menu has
+  field of view rows) and `disable_upscaling` (the upscaler rows). Not checked against the title: this tree has
+  more hooks than vodka's base (the settings hook the edits read as "the UI size is forced on Series S", the page
+  pool and capacities, the map mouse), so the first run may say "the title's code differs at ..." and write
+  nothing; the offsets it names say which hook to reconcile.
+
+Compared, nothing to port:
+
+- **COM use-after-free** (9ce1d88, `list/thin.rs`): the fix pins the COM objects named in vodka's deferred command
+  lists until their translator threads have replayed them. This tree has no deferred lists (`LARP_DEFER_LISTS` was
+  not ported), so there is nothing to fix. If the deferred lists are ported (the submission work), they must come
+  from v0.5.2 or later, which has the pins.
+- **DLSS frame generation pacing** (9ce1d88, `dlssfg.rs`, `streamline.rs`): vodka shows DLSS frames only through
+  Streamline, and v0.5.2 goes back from its v0.5.0 design (queue made through Streamline's device proxy, 4 back
+  buffers, tags valid until present) to its earlier one (the host's own queue, the factory upgraded, 2 back
+  buffers, tags copied on a list, a HUD-less picture). Here DLSS frame generation is NGX evaluated by the layer and
+  paced by its own thread (`dlssfg.rs`: the map at the frame cap, the 2x pacing hook, the pillarbox handling), and
+  none of the fix touches that path; nothing changed in `dlssfg.rs`. Our opt-in Streamline backend
+  (`LARP_FG_BACKEND=streamline`, `slfg.rs`, its menu row hidden) is upstream's design, the one vodka left. Of the
+  parts: Reflex Off to On with frame generation is here (`reflex.rs`); the debug text flag is passed;
+  `resizing()` is here; the shown count is what DLSS-G reports, never made up; the input copies are one set
+  rewritten in queue order, so vodka's 12 slots have nothing to widen; the step-down is ported (above).
+  `LARP_SL_BUFFERS` stays at 4 (vodka's 2 goes with its own queue): to be tried in game before it is changed.
+- **Weather fix** (9ce1d88, `apps/larp/src/weather.rs`, 1,359 lines): vodka's is its port of sov87/larp-weather-fix
+  (LarpCity PR #3715, maxdoorman): one byte patch and ten detours, all placed or none. Ours (`larp-hle`
+  `weather.rs`, upstream 58a568f2) is upstream's later answer to the same PRs: one hook at the weather update with
+  23 instructions and 4 entries checked first, tables read through copies, expired holds cleared with the title's
+  own test, a forced weather left behind let go, the season of the chapter asked through the title's own call;
+  upstream chose it over #3715 after review. Both are off by default behind `LARP_WEATHER_FIX`, and both hook the
+  same update function, so they cannot run together. What only vodka's has: the overtime persist patch, the
+  seasonal lookup of a weather type, the day-0 wrap of the previous day's pattern, the time-offset fixes of the
+  overtime release and the forecast, the empty reset-overrides call filled in. Kept ours.
+- **PR #152** (the particle light atlas, 2561af9577c47289): vodka restores the 1,721 `precise` qualifiers it had
+  stripped. This tree never stripped them (1,723 in the file).
+- **PR #151, the rest**: depth bounds are already set on the list's `ID3D12GraphicsCommandList7`; the tag arrays of
+  our `slfg.rs` are already on the stack; DLSS-G's most is asked once and never lowered.
+- **PR #154**: the ray tracing part (`compactable` kept across in-place updates) is the ray tracing agent's; the
+  rest is vodka's launcher and build script.
+- **Alias pool residency** (vodka 43d60e8: no HIGH priority under 10 GiB, citing larpcity #4650). Recommendation:
+  keep ours, change nothing. Upstream's own fix for #4650 (1c20dc23, a day earlier) is the opposite and measured:
+  an RTX 3070 Ti 8 GB fell from 25.9 to 7.7 fps with the card's wait at 98 ms with the heap at the default
+  priority, and to 18-20 fps with waits of 3-15 ms with it high; #3789's kernel trace shows that heap moved off
+  the card. Vodka's commit gives no figure. Here the other hot heaps are high, so a default-priority alias pool
+  would rank under them and go first.
+
+Not ported, for a later run:
+
+- **Other user-facing parts of vodka this tree lacks**: DLSS Ray Reconstruction (`rr.rs` and `rr/`, 1,667 lines,
+  a `ray_reconstruction` row; needs `nvngx_dlssd.dll`), XeSS upscaling and frame generation (`xess.rs`,
+  `xefg.rs`; the user must supply Intel's files, vodka's download is never ported), the sharpener choice
+  (`upscaler_sharpener`, RCAS or CAS). Already covered here: borderless stretch (`LARP_STRETCH`), the overlay's
+  look (our panels), mouse and keyboard (upstream's controls), the DualSense rows. Never ported: `LARP_MODS_DIR`,
+  `LARP_DLSS_INT8`.
+- **The Streamline backend's other design** (vodka's list-tagged path): only if that backend is wanted.
+- **Ultrawide's lighting past 4096 render pixels**, and a look at its "differs at" offsets after the first run.
+
+New switches: `LARP_REPLACE_FALLBACK` (on), `LARP_VSYNC` (off), `LARP_PIPELINE_BLOB_QUEUE_MB` (256),
+`LARP_TRANSLATE_ONE_HOST` (on), `LARP_SL_STEP_DOWN` (on), `LARP_UPSCALER_ROOM` (off), `LARP_ULTRAWIDE` (off),
+`LARP_ULTRAWIDE_HUD` (unset), `LARP_ULTRAWIDE_LOADING` (unset). None is in the parity files yet.
+
+## 2026-12-10: round 2, host, descriptor, heap-feed and upload paths
+
+Branch `port2/vodka-host`. From vodka (skuza-oss/vodka, GPL-3.0-or-later, by skuza-oss) and, where vodka carries
+an upstream pull request, from that request itself. Checked with clippy (`-D warnings`) and the tests of `larp-gpu`
+and `larp`; not run in the game. What is not done yet stands at the end as a plan.
+
+### The fed heap through 8 shards, with coalescing (`larp-gpu` `heapfeed.rs`)
+
+Sources:
+
+- larpcity/larp #3859 by Jonas G. Morsch (branch `forge/JonasGMorsch/split/heapfeed`, head 022b33e5) with its
+  review's two fixes, a4e63ad3 by moistman7. vodka bcda79b carries the request **without** the two fixes, so the
+  request itself was merged: three ways with `git merge-file` against its base (upstream 9b3d8db9), 4 conflicts.
+- vodka 45c0aaf (the shards' small writes) and 82fd387 (its "barrier-aware" coalescer), merged three ways on top
+  (base vodka bcda79b, 12 conflicts), then reworked as said below.
+
+What it does:
+
+- Each title thread announces heap writes through one of 8 shards (a lock, upload memory and a queue of its own),
+  not through the feed's one lock. Every copy takes a number from one counter; a submission takes all the shards'
+  queues with every shard held and sends the copies in number order, so a later copy of the same bytes lands
+  later. A large write's bytes are taken with the shard's lock let go, and the submission waits for those writers.
+- A small write (4 KiB or less) is snapshotted into the shard's cached memory. The submission coalesces all the
+  shards' small writes into few copies with no lock of the feed's or a shard's held, bridging gaps of up to
+  `LARP_HEAP_GAP` bytes as the feed's own coalescer does.
+- Both go through our `drain_for_send`, so `take_for_send`, `send`, `LARP_FOLD_SENDS` and send-as-prepared are
+  untouched; `LARP_HEAP_COALESCE` and `LARP_HEAP_GAP` work as before.
+
+Switches:
+
+- `LARP_OPT_FEED_UNLOCKED` (upstream's and vodka's name): on unless set off. Off is the path as it was: every
+  announcement under the feed's one lock.
+- `LARP_HEAP_SHARD_COALESCE` (new): on unless `0`/`off`. Off, a shard's small write is a copy of its own, as #3859
+  alone has it (more copies a frame).
+
+Where ours differs from vodka on purpose (each is a way vodka can leave older bytes on the card):
+
+- A shard's small write takes its number before its bytes are read. vodka reads first: another thread can write,
+  announce and be numbered in between, and the small write then lands later with the older bytes.
+- With the shards on, the feed keeps no small writes of its own: one kept is numbered only when flushed, behind
+  shard copies numbered since. (The feed's way still runs for an announcement that meets the heap's fill.)
+- vodka's `staged_offset` (a7bcea2: a later write grows the last queued copy in place, with no new number) is
+  left out; with the shards it hardly runs.
+- vodka holds every small write against every large copy, again until nothing moves. Here the writes are sorted
+  once and cut into runs that overlap, and each large copy finds the runs it meets by bisection: the same
+  outcome (a test holds it against vodka's loop over 2,000 random cases).
+- A shard keeps at most 8,192 small writes (vodka bounds only their bytes, 1 MiB).
+
+Why it is correct here: a small write that shares bytes with no large copy, and with no small write that does,
+shares bytes with nothing else sent, so its place among the copies does not matter; a gap is bridged only where
+the card owns nothing and no other copy of the submission lies. The other small writes are cut at the numbers of
+the large copies they meet, coalesced with no gap bridged, numbered by their latest write, and the queue is
+sorted by number again. The coalescing is written over two closures (make a copy, read title memory), so the
+tests run the code a submission runs over plain memory: 600 random submissions of small and large writes over 1
+to 8 shards against every write applied in number order, plus fixed cases; breaking the final sort, the gap
+barriers or the partition each fails them. Upstream's five tests and vodka's two came with it.
+
+Cost: each shard and the coalescer keep upload arenas of their own (16 MiB each, let go after five idle seconds):
+PC memory, not card memory. To watch in the game: constants or instances wrong for a frame on moving things,
+flicker, missing objects; the log line "a submission waited for title threads still copying" (then
+`LARP_OPT_FEED_UNLOCKED=0`).
+
+### Dynamic descriptor slots by bitset (`larp-gpu` `descriptor/host.rs`)
+
+From vodka 468eb24 (`DynamicSlots`, `kept_dynamic`). `LARP_DYNAMIC_BITSET`, on unless `0`/`off`.
+
+- Which dynamic slots are taken is a bit a slot, not a `bool` each. The search for free slots passes 64 taken
+  slots with one compare and hands out the same slots as before: a test holds the search by words against the
+  search slot by slot (which `LARP_DYNAMIC_BITSET=0` runs) over random takes and releases. vodka's two tests came
+  with it.
+- A release takes a slot's lock only where the slot keeps something. vodka keeps a second bitset beside the heap
+  (`kept_dynamic`) and sets its bits after the slot's lock is let go; that did not fit our striped `KeptSlots`.
+  Here `KeptSlots` has the bit itself, for every slot, changed under the slot's stripe lock right after the slot,
+  and `KeptSlots::take` reads it with no lock. `give_back` keeps its order: what the slots kept is taken while
+  they still read taken, under `next`.
+- Correct because a list's dynamic slots are given back only after the list is reset, so whatever its owner kept
+  there is in place, and its bit with it, before the release looks. A slot another thread fills at that very
+  moment reads empty, as it would have with the lock taken a moment sooner.
+- To watch in the game: nothing new should show. A leak would show as card memory that grows over minutes (a
+  kept resource not retired), a wrong take as textures missing on objects drawn with single slots.
+
+### Table layouts decoded in one pass (`larp-gpu` `tablefill.rs`)
+
+- From vodka 2df037d: `entries()` writes a layout's entries in one pass into room reserved for all of them, with
+  no push and no check an entry, and publishes them only if none names a slot past the table's size; a layout
+  that does goes through the old loop, which leaves those out. The same entries either way. `LARP_TABLE_BULK`,
+  on unless `0`/`off`. vodka's test came with it.
+- From vodka 2d1dc51: `add` is an inlined check and a cold body (`add_slow`). Nothing is counted differently, so
+  it has no switch.
+- vodka's `will_write` there belongs to the tables' rewrite guard in `list.rs` (the submit agent's) and was left.
+
+### Host copies looked at without waiting for one another (`larp-gpu` `resource.rs`)
+
+From vodka abd2817 (its lock-free `resource::hosted`), with another means. `LARP_HOSTED_SHARED`, on unless
+`0`/`off` (off: every look takes the copy's lock alone, as the mutex did).
+
+- vodka makes a texture's host copy a write-once cell that `hosted` reads with no lock. That cannot be had here:
+  `sweep_placed_at` takes the copy out again when a placed texture is evicted, and it may do so only while nobody
+  else holds a reference, which it counts under the copy's lock.
+- So the copy's mutex became a lock many may read under at once. `hosted` takes a copy already made under the
+  shared lock (what nearly every call finds), and the lock alone only to make one; the eviction asks for it alone
+  with `try_write` where it used `try_lock`. Threads recording with the same texture no longer wait for one
+  another, which was the aim; an uncontended look costs what it did.
+- A design with no lock at all was worked out and not taken: a write-once pair of `Weak`s that a look upgrades,
+  then reads `evicted`, while the eviction sets `evicted` and then counts the references. It saves one locked
+  instruction a look and needs that handshake to be exactly right for no texture to be used after its eviction.
+- Correct because nothing can take a reference to the copy while the eviction holds the lock alone, so its count
+  of who holds the copy is exact, as before. The eviction test now also asks that a look makes nothing and that
+  an evicted texture is given no copy.
+
+### Placed views' shapes found by tag (`larp-gpu` `descriptor.rs`)
+
+From vodka 8d16ed3 (tagged `SHAPE_INDEX`) and 43d60e8 (its two-way `shape_number` list). `LARP_SHAPE_TAGS`, on
+unless `0`/`off` (off: no tags and one shape a place, as before).
+
+- An entry of the shapes' index keeps 9 bits of the shape's hash above its number, so a search passes a place
+  another shape took without a look at that shape (its page, then a compare of 116 bytes).
+- A thread's own list of the shapes it named last keeps two shapes a place, the one found last first, and holds
+  the hash against a shape's before its bytes. Ours keeps as many places as before (512); vodka's 4,096 are a
+  megabyte a thread.
+- A shape's number never changes and is found the same way by all three paths; a test names shapes that share a
+  place and asks for the same number from the thread's list, from the index and at the first naming.
+- Not taken from 8d16ed3: the `compiler_fence` in `read_record` (an acquire fence already costs nothing on
+  x86-64) and the two 16-byte loads for a whole record.
+
+### A change passes over frame sets it cannot meet (`larp-gpu` `descriptor/stage.rs`)
+
+From vodka c446437 (`RangeFilter`). `LARP_FRAME_FILTER`, on unless `0`/`off` (off: a change looks through every
+open set's views, as before).
+
+- `stage::changed` runs with the copies' table locked and walked every view of every open frame set, each view
+  through its own pointer. Each set now keeps, beside its lock, the lowest start and highest end of its views and
+  a 256-bit bloom filter of the 64 KiB blocks they lie in; a change passes over a set the filter says it cannot
+  meet, with no lock taken. The others' views are walked as ranges kept side by side, and the open sets are held
+  on the stack (a list on the heap only past 16).
+- Correct because the filter only ever grows and is written, sequentially consistent, before the view is among
+  the set's, at the point where the sets' common bounds already are: a change either sees the view's bits, or
+  the view's making sees the change in the log, as before. It may say a change meets a set that it does not,
+  never the other way. vodka's three tests came with it (edges and wide views, a plain search over random
+  views, a view added while a change looks); its benchmark was left.
+### A list's reset passes over what its recording never locked (`larp-gpu` `host.rs`)
+
+From vodka 45c0aaf (its `HostList` dirty mask), by another means. `LARP_LIST_TOUCHED`, on unless `0`/`off` (off:
+a reset takes and empties every lock of the list, as before).
+
+- vodka sets a bit at each writer of a list's field, and `clear` skips the fields whose bit is not set. Our
+  `HostList` has other fields and other writers, and one writer missed would leave a reset list holding what its
+  last recording put there (textures named, layouts, notes).
+- Here nine of the list's locks (`named`, `entries`, `away`, `twins`, `pipelines`, `card_reads`,
+  `card_constants`, `notes`, `scratch`) are a wrapper, `Touched`, whose `lock()` notes that it was taken, with
+  the lock held. No call site changed, so no writer can be missed. `clear` takes and empties a lock only if it
+  was taken since the last reset. A reader's lock is noted too: one emptying more, never one less.
+- Correct because what is behind a lock nobody took is what the last reset left, and every emptying leaves that
+  same state. Two tests: a lock never taken is passed over; a lock taken while a reset holds it is seen by the
+  next reset.
+### Already here
+
+- **Upload deduplication** (vodka 931cd1d): `Host::submit` already sends each object once a submission
+  (`sent_objects`), from the upstream sync.
+- vodka never changed `bufobj.rs`, `wcheap.rs` or `byteviews.rs`; its `safecopy.rs`, `slotfree.rs` and
+  `copystat.rs` hold nothing ours lacks (but the `rep movsq` round 1 left out).
+
+### Not done yet, in this order
+
+1. **`cold_skip`** (7bb2154; vodka's `shadow/cold_skip.rs`, `LARP_COLD_SKIP`): left to the port of the striped
+   `watch.rs`. The module and its tests stand alone, but its two ends do not: vodka's `shadow.rs` asks `watch.rs`
+   for the journal's chunk marks through calls that only the striped file has (`writes_marked`,
+   `writes_guarded_marked`), and plans a refresh in one function with the 4 KiB dirty bits (`plan_stale_spans`
+   with `subs`, `LARP_DIRTY_4K`). vodka's `watch.rs` names `crate::shadow::cold_skip::Written` itself, so that
+   port cannot come without it. Ported here too, both would rewrite `update_free` and `copy_stale`. For that
+   port: in our `shadow.rs` a page of `Shadow::copied` is only ever set to a later asking, never back, so a
+   chunk found fresh stays fresh until the journal notes a write in it, which is what `cold_skip` needs.
+2. **The expanded standing-table form** (vodka's `stage_lists` since abd2817 and 9ac7af7; `draw.rs`). Three
+   parts, each a way to bind a stale table if wrong: (a) vodka's `Lasts` has `Buffers` and `Textures` where ours
+   has one `Counts`, each list keeps a mask of the kinds its entries have (`lasts_mask`), and a list stands
+   through a change of counts none of its entries depends on (`Counts::dirty_mask`); (b) a list that owes work
+   stands for a stage that reads none of the owing entries; (c) `own_table_cache`, a stage's own copy of a table
+   with byte views kept for the list. It needs `stand()` and `read_entry` read line by line in both trees and
+   the split of `Counts` proved for every way an entry is made here. Keep `LARP_STANDING_FAST` and
+   `LARP_BYTE_VIEW_CACHE` working.
+3. **`descriptor/stage.rs`, two more**: vodka's table of entries in pages with a bitmap and a sweep that takes
+   no lock (468eb24), and its shared map of kept views under read-write locks (efcd2ae; ours has 64 shards under
+   mutexes). **`descriptor/host.rs`**: 41 places differ from vodka after the three-way merge; beyond the
+   allocator they were not read one by one.
+4. **Seen and left**: `staging.rs` keeps at most four idle arenas (vodka c446437, its #1403; upstream main does
+   not have it, ours lets idle arenas go after five seconds); `allocators.rs` has the recording flag as an atomic
+   (command allocators, the submit agent's); `hostmem.rs` has a ray reconstruction pool and `LARP_MEM_LOG`.
+   v0.5.2 changed one thing in this area, `depth_bounds` on the list's own `ID3D12GraphicsCommandList7`, which
+   is already here; its `host.rs` changes are the swap chain, VSync and Streamline. Not read: `host.rs` between
+   9ac7af7 and v0.5.1 (125 lines) and vodka's `descriptor/setnames.rs`.
+
+## 2026-12-10: round 2, larp-amd
+
+Branch `port2/larp-amd`. Source: iceboerg00/larp-amd (GPL-3.0-or-later), `origin/main` 6b5c936 (amd-4.6.1,
+2026-12-08), by larp-amd-fix and the authors of its pull requests, named per row. Read: README, CHANGELOG (to
+4.3-test1), the release notes of 4.5, 4.5.1, 4.6 and 4.6.1, all 292 commits by subject, the newest 120 measured
+line by line against this tree's files, and the diff of each one that touches AMD cards, frame generation,
+memory, saves or input. larp-amd is built on the gamingwithhomie fork (v1.0.10 to v1.1.12) with upstream pull requests
+picked in; this tree is upstream main (712074ef) with upstream's own AMD line (`release/amd-v1.3.1` rc.4), so
+most of what larp-amd has for AMD cards is here already through upstream. The work below is what only larp-amd
+has. Nothing here was run in the game.
+
+Each port has its own switch. AMD-only ones act on an AMD card only (`VendorId` 0x1002), so an NVIDIA card runs
+as before.
+
+### Ported
+
+- **Tile mappings behind the copy queue's writes** (`LARP_TILES_AFTER_COPIES`, on; `0` off; every card). From
+  be97eb5, larp-amd-fix. `larp-gpu` `sparse.rs` `send` and `host.rs` `tiles_behind_copies`: before the graphics
+  queue maps or unmaps tiles of the streamed-geometry (pieces') buffers, it goes behind every copy the copy queue
+  was sent so far, which writes other chunks of the same buffers. Upstream's #2378, already here, did this for
+  unmaps of every class; this adds the new mappings of the geometry class. The copy queue only waits for
+  mappings signalled earlier (`copies_behind_tiles`), so neither queue waits for the other. Measured in larp-amd
+  with D3D12's debug layer over 8 minutes: 37 race warnings before, 0 after, the same frame rate; its issue 698
+  saw 41 before a page fault on an RX 9070 XT. Default as the source's: the change is its own lines, and the
+  wait is the one the unmaps already make. Held sends (`LARP_FOLD_SENDS`) still go out ahead of the mappings.
+- **The budget for small placed copies reserved in one step** (`LARP_PLACE_RESERVE`, on; `0` off; every card).
+  From b53f699, TibixDev (larp-amd pull request 727). `larp-gpu` `cardmem.rs` `may_place`: the check against
+  four fifths of the card's budget and the count of what was placed are one atomic step (`reserve_placement`),
+  so two threads placing at once cannot both take the last bytes, and no sum wraps. With its test, and one of
+  ours that a thread at a time is allowed exactly what the sum allowed. The source has no switch; the switch
+  is ours. This changes no budget, only which of two racing copies is refused.
+- **Joined descriptors stay per lane on an AMD card** (`LARP_AMD_SPLIT_JOINS`; unset: on with an AMD card, off
+  with another; `0` off, `1` on for any card). From 9c7e942, DanOSG (larp-amd pull request 419). `larp-shader`
+  `emit/lower.rs` `split_join`: where a scalar descriptor is joined after a per-lane skip, a compute program's
+  skip is taken wave-wide (upstream's 4f38159, here). AMD's shader compiler crashed on that widened form while
+  pipelines were made (an access violation in the driver, RX 9060 XT, 9070 and 9070 XT; compute program
+  c1eee35dbc50a9ef; larp-amd issue 348 and about 20 more: the crash while the shaders are built that 4.6 fixed).
+  On an AMD host the handle is each lane's own instead (`NonUniformResourceIndex`), which is what every host
+  already does where it cannot widen (a wave64 program on an NVIDIA card, a group of several waves). Confirmed
+  in larp-amd in the game on two RX 9070 XT. With its test, which here also checks that another host still
+  widens. Part of the shader cache's key (`larp_shader::SWITCHES`, and as the host takes it in
+  `larp-gpu` `shader_cache.rs`). The source has no switch; the switch is ours. As `larp-shader`'s sources
+  changed, every PC translates its shaders once more at the first start.
+- **The compare of card copies in a call of its own on an AMD card** (`LARP_COMPARE_OWN_CALL`; unset: on with
+  an AMD card, off with another; `0` off, `1` on for any card). From 2d92bfd, larp-amd-fix, there from
+  MrEikka/jaxe v2026.12.06.14 (GPL-3.0). `larp-gpu` `host.rs` (the submission, `compare_own_call`,
+  `end_group_before`, `call_groups`): the list that compares card copies after a submission's lists reads each
+  copy's buffer as a root SRV with no barrier, counting on the buffer being in the common state. A buffer keeps
+  the state an earlier list gave it until the `ExecuteCommandLists` call ends, so after a list of the same call
+  wrote it, that read is in an invalid state (D3D12 debug layer id 538). An RX 6750 XT lost the device at it
+  right after the loading screen. The compare list now begins a group of its own: sent ahead, a group ends
+  before it (the fence is signalled there, as it already is behind a list that ends at a write); sent
+  synchronously, two calls. The source does it on every card; here it is AMD-only so NVIDIA's call count stays
+  (one more call and signal a submission that compares). With three tests of the switch and the grouping.
+  Not covered by it: with `LARP_FOLD_SENDS` (on) the layer's own lists sent ahead share the title lists' call,
+  which larp-amd does not do; if an RX 6000 still loses the device right after loading, try `LARP_FOLD_SENDS=0`.
+- **RX 6000: one compute program's heap indices marked non-uniform** (`LARP_HEAP_NONUNIFORM`; unset or
+  `default`: compute program 3e28ebd6128bd351 on an AMD RX 6000 card, none on another card; `off`/`0`/`none`;
+  `on`/`1`: that program on any card; or a list of 16-digit program hashes, `default` among them adding the
+  default). From 39da78c and 9e3068f, larp-amd-fix. `larp-shader` `emit/lower.rs` (`heap_nonuniform_programs`,
+  `set_host_rdna2`) and `emit/shader.rs` `heap_handle`: every non-constant descriptor heap index of a listed
+  program is made with `NonUniformResourceIndex`. In that program lanes of one wave hold different indices
+  without the mark; on RDNA 2 the wave then read a slot holding another kind of view and the device was lost in
+  the first cutscene and at damage effects (larp-amd issue 13; an RX 6650 XT ran it marked without the fault).
+  The mark only tells the driver the truth about an index, so it cannot change a picture; the list stays one
+  program because marking every compute program crashed AMD's compiler on an RX 7800 XT. New `larp-gpu`
+  `amdgen.rs`: the card's generation from its PCI device id (Navi ranges), because an RX 9070 XT with an old
+  driver looked like an RX 6000 by its driver alone (larp-amd issue 80); `host.rs` tells the translator and
+  the AMD start line in the log now names the card id, generation, driver version and every AMD workaround as
+  taken. An RX 7000 or RX 9000 with a driver too old to offer byte offset views gets a line asking to update
+  it. With larp-amd's tests and one of ours for the handle. Keyed in the shader cache only where the list is
+  not empty, so only an RX 6000 PC's key moves for it.
+- **A leave-out list for an AMD card** (`LARP_AMD_LEAVE_OUT`; unset or `default`: mesh program
+  06a8af4c912176a2 on an RX 9000 card and nothing on another, as in larp-amd; `off`/`0`/`none`: nothing;
+  `on`/`1`: that program on any AMD card; 16-digit hashes add programs, as `default,4cc64e0e379e2541`). From
+  a8ec6b5, larp-amd-fix. `larp-gpu` `pipeline/make.rs` (`amd_leave_out`, beside the glass prepass and
+  `LARP_LEAVE_OUT`) and `host.rs` `amd_generation`: the pipelines of a listed program are not made and their
+  draws are skipped, said once in the log. larp-amd's RX 9000 crash records stopped at that mesh program's
+  dispatch (the gun shop, the boat mission, mission cutscenes). The default is the source's, which Mudskipper's
+  AMD engine has too (`MUD_AMD_LEAVE_OUT`), so both engines treat an RX 9000 alike. (The port's first commit
+  had it off unless set; a later commit of the same day put the source's default back.) What it costs is
+  whatever that mesh program draws on an RX 9000. Worth a test with `LARP_AMD_LEAVE_OUT=off`: the same
+  program's device loss on RX 7000 ended with the first-lane heap index read (larp-amd b5dd532, issue 247),
+  which is on for every AMD card here, and upstream's AMD releases draw this program. With larp-amd's test.
+- **A limit for archive reads at once** (`LARP_DSTORAGE_FILE_READS=<1..64>`, off unless set, as in the source;
+  every card). From 40a2ad9, PotatoOfDoom (larp-amd pull request 323). `larp-hle` `modules/dstorage.rs`
+  `read_from`: a permit is held for each file read, apart from the workers that decode. For a game on a slow
+  SSD or a hard disk (larp-amd's advice: try `2`). With two tests (the values; never more permits out than
+  the limit).
+- **Faults of the driver's shader compiler caught** (`LARP_COMPILER_SEH`; unset: on with an AMD card, off with
+  another; `0` off, `1` on for any card). From fdfe2bd, Gabriel (larp-amd pull request 584), where the switch
+  is `LARP_COMPILER_GUARD`, on by default on AMD; that name is this tree's other guard, so this one has its own.
+  New `larp-gpu` `d3d12ma/seh_guard.c` (MSVC `__try`/`__except`, built by `build.rs`), `pipeline/seh.rs`, and
+  one wrap in `pipeline/blobs.rs` `pipeline()`: an access violation, in-page error, illegal instruction, divide
+  fault or escaping C++ exception inside a host `Create*PipelineState` is caught, the pipeline is named in the
+  log with the faulting module and offset, the creation answers `E_FAIL` and the run goes on with that
+  pipeline's draws skipped. Caught live in larp-amd on an RX 9070 XT, where 9,677 pipelines were made after it.
+  It works beside `pipeline/guard.rs` (`LARP_COMPILER_GUARD`, Mudskipper's, on for every card): that vectored
+  handler is asked first and takes a null access on a worker; this takes what it passes on (another address,
+  another kind of fault, a title thread's own compile). The callback is `extern "C-unwind"`, as the fault is
+  unwound through it. Tests here raise a real null read and a real divide fault through the same closure path
+  and check they are caught and that the guard works again afterwards. Left out: `LARP_LOG_PIPELINE_COMPILE`.
+  A driver that faulted may hold a lock of its own, so a later compile could hang; larp-amd did not see it.
+- **Intel XeSS frame generation** (`LARP_XESS_FG=2..4`, **off unless set**, as in larp-amd since 4.6.1; with
+  `LARP_XESS_PATH`, the folder holding Intel's `libxess_fg.dll` and `libxell.dll`; every card). From e1a7de8
+  and d4dbf22, larp-amd-fix (there ported from MrEikka/jaxe), 53134c9, Not4Eric, and 4dad2cf, nomfpv (larp-amd
+  pull request 639). **Nothing is fetched**: larp-amd's engine never downloaded the DLLs, its launcher did, and
+  that part is not ported; the player takes the two files from Intel's XeSS SDK (3.0 or later). New `larp-gpu`
+  `xefg.rs`, as larp-amd has it; hooks in `host.rs` (`presenter`: Intel's proxy swap chain in place of a plain
+  one; `present`: the frame tagged on the list that copies it to the back buffer, the picture taken to the
+  exact COPY_SOURCE layout for the tag, the tagged depth and motion vectors held until the list has run, the
+  present id around `Present`), `dlssfg.rs` (`take_for_xefg`: the upscaler dispatch's copies of depth and motion
+  vectors, jitter, scale and camera; larp's own generators stand aside; the F1 status), `antilag.rs` (Anti-Lag 2
+  yields, XeSS brings Intel's own latency library), `overlay/perf.rs` (F9 counts its frames). Two status texts
+  in all nine locales (`status.fg_xess_active`, `status.fg_xess_waiting`). This tree's present path matched
+  larp-amd's line for line at the places hooked, which is why the port is the source's code. Ours: it is not
+  started where Streamline's frame generation owns the swap chain; the inputs are gathered only while Intel's
+  swap chain presents; a run without it takes no lock at its presents. It needs the layer's upscaler on (FSR,
+  DLSS), since that dispatch gives the inputs. Known from larp-amd: it costs about 400 MB of VRAM and on 8 GB
+  cards lost more frames than it made (an RX 7600 fell from 22 to 8 fps); it recommends it on cards of 12 GB or
+  more. Intel's swap chain presents from a thread of its own, outside this tree's graphics-queue lock (upstream
+  #5673), as Streamline's does. Not run here: no card, no DLLs.
+- **Three swap-chain buffers while frame generation is asked for** (`LARP_SWAP_BUFFERS=2..4`; unset: 3 while
+  larp's own frame generation or XeSS's is asked for when the swap chain is made or resized, 2 as before
+  without; every card). From b4cab91, missionaryj (larp-amd pull request 384). `larp-gpu` `host.rs`
+  `buffers()`. With frame generation two or more pictures are presented to each of the title's; with two
+  buffers a present can wait for a buffer to come free, and here that wait is under the presenting side's lock
+  (`dlssfg.rs` `PRESENTING`, which the title's present waits for) and under the graphics queue's lock
+  (`present_swap_chain`, which every submission takes). A third buffer takes that wait away. larp-amd makes
+  three for every run; here a run without frame generation keeps two, so nothing changes for it. A swap chain
+  Streamline owns keeps its own count (`LARP_SL_BUFFERS`). Measured in larp-amd with both halves of the pull
+  request, FSR 2x at about 21 fps on an RX 7800 XT: the title's presents came every 45-48 ms instead of
+  67-73 ms, varying by 7-8 ms instead of 70-75 ms. **Its other half is not ported**: there only the pacer
+  presents and the presenting lock is never held across a present; this tree's pacer is upstream's later one
+  (midframe pacing, anchors), where that would be a rewrite. With two tests.
+- **Slots that show released render targets are let go** (`LARP_RELEASED_SLOTS`, on; `0` off; every card).
+  From 88c323f and 5c926aa, larp-amd-fix. `larp-gpu` `descriptor.rs` (`released`, a thread of its own),
+  `descriptor/host.rs` (`unmake_released`) and `resource.rs` (the title's release of a texture). A host
+  descriptor slot holds the resource it shows until the title writes the slot again. At a frame reset (a
+  respawn, a change of upscaler mode in the menu) the title makes its render targets anew in other slots and
+  never writes the old ones, so about 100 targets of the old size, 0.4 to 0.9 GB, stayed on the card for the
+  rest of the run; near the card's budget the driver then moved hot resources to the PC's memory: 2 to 8 fps
+  until a restart (larp-amd issues 369, 389, 351, 341; on an RX 7800 XT at 4K, Quality to Native gave 12.1 fps
+  instead of 2.5, and a 40-minute run kept VRAM flat). Two seconds after a release the slots that still show
+  the texture are made null under the lock every making holds, with the primitive the texture registry's
+  linger already uses (`unmake`); a slot the title uses again is made again. **Ours, narrower than the source**:
+  larp-amd notes every texture the title releases; here only those whose contents exist on the host alone
+  (targets, depth, unordered access, and their twins), and none at a loaded handle. A texture filled from
+  title memory belongs to the registry (`texevents`), whose slots have their own linger and can be shown
+  again; nulling those behind it could leave a live texture black. Upstream has no such fix. Not run in the
+  game here. Nothing is lowered by it: memory the title gave up is freed.
+- **The small streamed categories keep their budget** (`LARP_STREAM_SMALL_KEEP`, on; `0` off; every card; it
+  only acts where a stream budget is lowered). From 730235c, larp-amd-fix after oloStar1337's analysis.
+  `larp-gpu` `pager.rs` `scale_categories`: the title's categories of 32 MiB or less (16, 8, 16 and 1 MB) are
+  not lowered in the pool's ratio. Lowering them gained about 15 MB and starved what the map and the interface
+  stream: with a lowered budget the map and the pause menu stayed on a blue screen on cards of 8 GB (larp-amd
+  issue 376). It raises four small budgets back to the title's own and lowers nothing. With a test beside
+  vodka's. **Its other half is not taken**: a loan of up to 384 MiB past a lowered pool while the title is
+  paused. Here the pool is not lowered at all (vodka's `LARP_STREAM_NATIVE_POOL`, on), which answers the same
+  refusals at the pool.
+- **The warm manifest keeps across these switches**: `pipeline/manifest.rs` lists the run-time ones of this
+  section as run-time only (and `LARP_XESS_PATH` as a place), so setting one for play and not for a preload
+  pass does not throw the manifest away. `LARP_AMD_SPLIT_JOINS`, `LARP_HEAP_NONUNIFORM` and
+  `LARP_AMD_LEAVE_OUT` change what is made and stay in its identity.
+
+### What larp-amd has, and where it is here
+
+| larp-amd | Commit, author | Here |
+|---|---|---|
+| A descriptor joined after a per-lane skip is non-uniform on AMD, not widened (RX 9000 crash while shaders are built, exit -1073741819 in the driver's compiler; larp-amd issue 348 and about 20 more) | 9c7e942, DanOSG (pull request 419) | Taken: `LARP_AMD_SPLIT_JOINS`, on with an AMD card (above) |
+| The graphics queue goes behind the copy queue's writes before it maps tiles of the streamed-geometry buffers (page-fault device loss on an RX 9070 XT, issue 698) | be97eb5, larp-amd-fix | Taken: `LARP_TILES_AFTER_COPIES`, on (above). Upstream's #2378, already here, ordered unmaps only |
+| The budget for small placed copies reserved atomically | b53f699, TibixDev (pull request 727) | Taken: `LARP_PLACE_RESERVE`, on (above) |
+| RX 6000: the card's compare list in an ExecuteCommandLists call of its own | 2d92bfd, larp-amd-fix, from MrEikka/jaxe v2026.12.06.14 | Taken: `LARP_COMPARE_OWN_CALL`, on with an AMD card (above) |
+| RX 6000: compute program 3e28ebd6128bd351 has its heap indices marked non-uniform (`LARP_HEAP_NONUNIFORM`), and the card's generation by its PCI device id | 39da78c, 9e3068f, larp-amd-fix | Taken: `LARP_HEAP_NONUNIFORM`, with larp-amd's default, and `amdgen.rs` (above) |
+| RX 9000: mesh program 06a8af4c912176a2 left out (`LARP_AMD_LEAVE_OUT`) | a8ec6b5, larp-amd-fix | Taken: `LARP_AMD_LEAVE_OUT`, with larp-amd's default (above) |
+| A limit for DirectStorage archive reads at once, for slow disks (`LARP_DSTORAGE_FILE_READS`) | 40a2ad9, PotatoOfDoom (pull request 323) | Taken: `LARP_DSTORAGE_FILE_READS`, off unless set (above) |
+| FSR frame generation black flicker (issues 569, 574 and others) | a4d98c2, fernandosutter (pull request 622) | Left out: every part of it is for AMD's own frame generation swap chain (`LARP_FSR_FG_PROXY`, below), which is not here. FSR frame generation paced by larp, the only way here, is what 4.5.1 and 4.6.1 made the default again because of this flicker |
+| FSR frame generation through AMD's swap chain (`LARP_FSR_FG_PROXY`, `LARP_FSR_SWAPCHAIN_VERSION`), from larp-linux | 72e34e0, 2d8dbef, 7c64f48, 7fdb03c, larp-amd-fix | Left out: off by default in 4.6.1 (stutter, flicker, black frames; an RX 9070 XT lost at its start with the 4.0 chain), and it replaces this tree's swap chain, pacing and present path, which differ from larp-amd's |
+| Intel XeSS frame generation (`LARP_XESS_FG`, `LARP_XESS_PATH`) | e1a7de8, d4dbf22 (from MrEikka/jaxe), 53134c9 Not4Eric, 4dad2cf nomfpv (pull request 639) | Taken, off unless set, for DLLs the player supplies (above). The launcher's download of them is never ported |
+| Series S with an ultrawide output grows its UI memory pool | 7a24699, larp-amd-fix | Already here another way: `apps/larp/src/hooks.rs` `ultrawide_output` sizes the pool for both consoles (`ui_pool_bytes_for_layout`, with its test) |
+| Native Hor+ ultrawide output | f3db608, benni2250 (pull request 172) | Already here another way (upstream's `ultrawide_output` and `hud_virtual.rs`) |
+| Saves: old files kept when a blob cannot be read | 126c170, TibixDev (pull request 725; upstream 71db814) | Already here (`xgamesave.rs`) |
+| A descriptor reference retired before its slot is reused | c7d9aa1, TibixDev (pull request 726; upstream b3d429e) | Already here (`descriptor/host.rs` `give_back`) |
+| AZERTY: a `bindings.ini` key at a letter place is matched by its place only | 42f2cf5, larp-amd-fix (issue 741, fix by wardpauwels) | Does not apply: the fault is in larp-amd's second keyboard path (`gameinput/mnk.rs`, Darner's, `LARP_MNK`), which matched a key by its place or by its letter. This tree has one path (`gameinput/mouse.rs`, `controls.ini`), which matches by the letter the layout prints only, so no key can act twice. On AZERTY the default keys are where the letters W, A, S, D are printed; F1 > Controls rebinds them |
+| 'pictures shown' counts no longer wrap | 5c1c78a, larp-amd-fix | Does not apply: that log line is not in this tree's `dlssfg.rs` |
+| Anti-Lag 2 in the menu, and its F9 row saying on, paused (frame generation), not available or waiting | 493d193 gabrielcorreabsb, 719755d, ee36990, cf78829, bc065f6 | Already here from upstream (`antilag.rs`): the F1 row shows why it is not running (`status()`: driver, frame generation, next tick). The F9 row is not here |
+| Heap indices read as one value for the wave, in pixel programs, on every AMD card (`LARP_HEAP_FIRST_LANE`) | f6954fc, 5d7f95f, b5dd532 | Already here from upstream's AMD line |
+| Killed pixels leave at the kill on AMD (`LARP_NO_LIVE_QUADS`) | 5d0aa7e, 1b44bb3, a36fdaf | Here from upstream's AMD line, with upstream's default: every such program on an AMD card. larp-amd takes five programs only (35dff73759428365, 43fc2af1f70920f1, 59b1ba494f18c894, b37565055f2f7d3b, c10e7d95d8266d2a), because `all` made AMD's driver compile for hours on a first start in its 4.4. Left as upstream has it (forge-larp's area); if the first shader build on an AMD card takes hours, set `LARP_NO_LIVE_QUADS` to those five |
+| A device removal notes the stopped pixel program, and the next start takes it too | 4157f79, 0873478 mishap | Does not apply while every program is taken (row above) |
+| BVH builder fences, coherent views, AMD root signatures, the glass prepass left out, the low-4-GiB cushion before the device is made | 19bb0d2, 29f5236 and others | Already here from upstream |
+| The view heap at 1,000,000 views on AMD (`LARP_VIEW_HEAP`) | 45cc4f6 | Already here another way: the replacement shaders are built for both heap sizes (`shader_replace::missing_wide_variants`) |
+| A sampler's record kept out of a heap of views | 2d92bfd (second part) | Already here (`descriptor/host.rs` `sampler_in_views`) |
+| Pipelines: at most 8 workers on AMD | 76d0bb8 | Not here. Upstream's AMD line has the same cap: left to forge-larp |
+| A guard around the driver's compiler (`LARP_COMPILER_GUARD`, `seh_guard.c`), `LARP_LOG_PIPELINE_COMPILE` | fdfe2bd, Gabriel (pull request 584) | Taken as `LARP_COMPILER_SEH`, on with an AMD card (above), beside this tree's own `LARP_COMPILER_GUARD`. The compile log line is left out |
+| The copy into a readback block takes the subresource's own layout (phone photos) | 8116a80, 3db0348, laranjeirajulianoo (upstream pull request 2259) | Upstream's: left to forge-larp |
+| Small streamed categories keep their budget; a paused title may pass a lowered budget by 384 MiB (blue map on 8 GB cards) | 730235c, larp-amd-fix with oloStar1337 | The first taken: `LARP_STREAM_SMALL_KEEP`, on (above). The loan left out: the pool is not lowered here (`LARP_STREAM_NATIVE_POOL`, from vodka) |
+| Host slots that showed textures the title released are made null (the slowdown for the rest of the session after a respawn or a change of upscaler mode) | 88c323f, 5c926aa, larp-amd-fix | Taken for render targets: `LARP_RELEASED_SLOTS`, on (above) |
+| The stream budget lowered on cards under 10 GiB | c2ccc10, skid (upstream #1122) | Not ported. It is in this tree already through upstream (`pager.rs` `auto_stream_budget`): on a card under 10 GiB the category budgets are lowered to a third of the card, the pool staying the title's (`LARP_STREAM_NATIVE_POOL`). Flagged in the report against the user's rule that nothing lowers budgets by card size; not changed here |
+| Frame generation: only the pacer presents, 3 swap-chain buffers | b4cab91, missionaryj (pull request 384) | The buffers taken: `LARP_SWAP_BUFFERS`, three while frame generation is asked for (above). The pacer's rewrite left out: this tree's pacer (`dlssfg.rs`) is upstream's later one |
+| `LARP_KEEP_DRAWN`, `LARP_PIPELINE_HOLD=drawn`, `LARP_PIPELINE_BACKGROUND_THREADS` | 4ea01a7, 3408d50, 60657da | The first is here as upstream's `LARP_KEEP_DRAWN_PIPELINES`. The hold for drawn pipelines only is not ported: this tree's start differs (warm manifest, `LARP_PLAY_COMPILE`) |
+| Shader cache keyed on the translator's code without comments | 3be4257, 3682a94 | Not ported: build machinery (`src_hash.rs`, a manifest) that this tree's key (`larp_shader::sources`) does not have. A candidate: it would spare a re-translation after comment-only changes |
+| Game TAA off under an upscaler, upscaler mode "native", borderless fixes, DPI-true monitor compare, PlayStation rumble slots, prompts for mouse and keyboard, first-person view, HUD-less frame generation, kept mips cap, memory lines, audio fixes | 798bcfd, f381bee and others | Upstream's or the gamingwithhomie fork's, most here through upstream; the rest left to forge-larp |
+| HDR luminance of every display | 877c2b3, Sahil A Singh (pull request 235) | Does not apply: HDR is removed here |
+| Under Wine an AMD card's `LARP_NO_LIVE_QUADS` lists are off; the Linux part of 4.6.1 | 434ceb0 | Left out: Linux only (and upstream's `live_quads_host` here already leaves Wine out) |
+| The launcher (`launcher.cmd`), `options.ini`, the recommended-settings button, export and import, the XeSS download | the release packages | Not in the repository's Rust code; the launcher here is Mudskipper's. The XeSS download is never ported (nothing is fetched at run time) |
+| Test dumps for an AMD host (`LARP_DUMP_PROGRAMS`, `LARP_DUMP_WAVE`), `LARP_MESH_COUNTS`, `LARP_DEFER_DISCARDS`, `LARP_DSP_GAIN`, `LARP_DSP_CONVOLVE` | 60d4cf6, bbf3ef4, 91a0ffe, e49298a | Left out: test switches off by default there (`LARP_MESH_COUNTS` "did not fix the crash it was tried for"; `LARP_DEFER_DISCARDS` still made the driver compile for over an hour) |
+
+### The switches of this section
+
+| Switch | Default | Cards | What it does |
+|---|---|---|---|
+| `LARP_AMD_SPLIT_JOINS` | on with an AMD card | AMD | A descriptor joined after a per-lane skip stays per lane (shader cache key) |
+| `LARP_HEAP_NONUNIFORM` | one compute program on an RX 6000 | AMD RX 6000 | Its heap indices marked non-uniform (shader cache key); twin of `MUD_HEAP_NONUNIFORM` |
+| `LARP_AMD_LEAVE_OUT` | `default`: one mesh program on an RX 9000 | AMD RX 9000 | That program's pipelines left out; `off` draws it; twin of `MUD_AMD_LEAVE_OUT` |
+| `LARP_COMPARE_OWN_CALL` | on with an AMD card | AMD | The compare of card copies in a call of its own |
+| `LARP_COMPILER_SEH` | on with an AMD card | AMD | A fault of the driver's compiler in a pipeline's creation is caught |
+| `LARP_TILES_AFTER_COPIES` | on | all | Streamed-geometry tile mappings behind the copy queue's writes |
+| `LARP_PLACE_RESERVE` | on | all | The small placed copies' budget reserved in one step |
+| `LARP_RELEASED_SLOTS` | on | all | Slots that show released render targets are let go |
+| `LARP_STREAM_SMALL_KEEP` | on | all | Small streamed categories keep their budget where a stream budget is lowered |
+| `LARP_SWAP_BUFFERS` | 3 with frame generation asked for, else 2 | all | The swap chain's buffers (2 to 4) |
+| `LARP_XESS_FG` | off | all | Intel XeSS frame generation, 2 to 4 |
+| `LARP_XESS_PATH` | unset | all | The folder with Intel's two DLLs, supplied by the player |
+| `LARP_DSTORAGE_FILE_READS` | off | all | A limit for archive reads at once, 1 to 64 |
+
+Each has a row in `nvidia/larp/docs/environment-variables.md`. The parity files are the integrator's: the
+root `cargo test -p xtask` names nine of these as unpaired without a class (`LARP_AMD_SPLIT_JOINS`,
+`LARP_COMPARE_OWN_CALL`, `LARP_COMPILER_SEH`, `LARP_DSTORAGE_FILE_READS`, `LARP_PLACE_RESERVE`,
+`LARP_SWAP_BUFFERS`, `LARP_TILES_AFTER_COPIES`, `LARP_XESS_FG`, `LARP_XESS_PATH`; `LARP_RELEASED_SLOTS` and
+`LARP_STREAM_SMALL_KEEP` came after that run and will join them). `LARP_HEAP_NONUNIFORM` and
+`LARP_AMD_LEAVE_OUT` pair with the AMD engine's switches, whose class lines still say larp runs on NVIDIA only.
+
+### Left for a later run
+
+- **FSR frame generation through AMD's own swap chain** (`LARP_FSR_FG_PROXY`, 72e34e0 and five more, with
+  pull request 622's flicker fix, a4d98c2). Only as one piece: wrap the swap chain with FidelityFX's
+  (`ffxCreateContextDescFrameGenerationSwapChainWrapDX12`) in `host.rs` `presenter` where XeSS's proxy is made
+  now, give it a present callback that draws the interface planes and the panels over every picture
+  (`fsrfg.rs`), size its context from the composed back buffer and generate in the scene's viewport, pin its
+  version to 3.1. Off by default in larp-amd since 4.6.1, so it would come in off.
+- **Only the pacer presents** (the other half of pull request 384): `dlssfg.rs` holds its presenting lock
+  across `Present`, and the title's present shows a late picture itself (`catch_up`). The rewrite needs a
+  second lock held from recording to `Present` and the presenting lock let go before it, in a pacer that has
+  upstream's midframe pacing. To be done with a card to measure on. `LARP_SWAP_BUFFERS` is its smaller half.
+- **`LARP_PIPELINE_HOLD=drawn`** (60657da): hold the title at its menu only for the pipelines earlier runs
+  drew, make the rest in the background. Needs the drawn and dispatched lists (`pipeline/created.rs`) and a
+  second worker phase in `pipeline/make.rs`; this tree has `LARP_PLAY_COMPILE` for the same wish.
+- **The shader cache keyed on the translator's code without comments** (3be4257, 3682a94): a build script
+  that hashes `larp-shader`'s sources stripped of comments and tests, so a comment-only change translates
+  nothing again. Every port that touches `larp-shader` costs players one re-translation today.
+- **An F9 row for Anti-Lag 2** (cf78829, bc065f6): the F1 row already says why it is not running.
+- **`LARP_LOG_PIPELINE_COMPILE`** (part of fdfe2bd): a line flushed before every creation.
+- **Keys by place on other keyboard layouts**: larp-amd's second keyboard path reads the letter keys by their
+  place, so W, A, S, D are under the same fingers on AZERTY. This tree reads the letter a layout prints, and a
+  player on AZERTY rebinds in F1 > Controls. A default that follows the layout (`larp_core::pad`
+  `letter_in_layout` is there for it) would be a small feature of its own.
+- **For the launcher** (another agent's): a row for XeSS frame generation that asks for the DLLs' folder and
+  sets `LARP_XESS_FG` and `LARP_XESS_PATH`, never a download; and `LARP_SWAP_BUFFERS` needs nothing.
+
+### What to try on an AMD card
+
+- RX 9000: a first start with an empty shader cache. The crash while pipelines are made (exit -1073741819
+  in the driver's compiler) should not come; if a compile still faults, the log has a line "a fault of the
+  driver's shader compiler was caught" and the game goes on. Then the gun shop, the boat mission and mission
+  cutscenes with the default, and once with `LARP_AMD_LEAVE_OUT=off` to see what that mesh program draws.
+- RX 6000: entering the world right after the loading screen, the first cutscene, and damage effects
+  (explosions). If the device is still lost right after loading, `LARP_FOLD_SENDS=0`.
+- Any card of 8 to 12 GB: change the upscaler mode in F1 or respawn a few times, then watch VRAM and fps in
+  F9: they should come back to where they were (`LARP_RELEASED_SLOTS=0` for the old way).
+- Frame generation (FSR 2x): evenness against `LARP_SWAP_BUFFERS=2`.
+- XeSS frame generation on a card of 12 GB or more: Intel's two DLLs in a folder, `LARP_XESS_PATH` to it,
+  `LARP_XESS_FG=2`, FSR as the upscaler. The log says "its swap chain presents" and then "generating"; F9
+  shows XeSS 2x.
+- The start line in the log on an AMD card names the card id, generation, driver and each workaround taken.
+
+### Checks run (2026-12-10, MSVC, offline, locked)
+
+At the branch's last code commit, in larp's workspace: `cargo clippy -p larp-shader -p larp-core -p larp-gpu
+-p larp-hle -p larp --all-targets -- -D warnings`: no warnings. `cargo test --no-fail-fast` of each:
+larp-shader 166 passed, 5 ignored (and its seven integration test files, all passed); larp-core 40 passed;
+larp-gpu 762 passed, 39 ignored; larp-hle 490 passed, 8 ignored; larp 121 passed, 1 ignored, then 8 and 3.
+Each port also had its own run before its commit. `cargo xtask policy --staged` passed for every commit. The
+root `cargo test -p xtask`: 10 passed, 2 failed, both expected on this branch (the asset policy over the
+untracked build folders, and the parity classes of the new switches, which are the integrator's file).
+Nothing was built for release and nothing was run in the game or on an AMD card.
+
+## 2026-12-10: round 2, upstream larp (main, the forge's main, the release line)
+
+Checked against larpcity/larp (GPL-3.0-or-later) on 2026-12-10, late: GitHub `main` 3575cd33, the forge's own
+`main` (git.larpcity.xyz) 0e2680dc, `release/v1.3.1` 072601bb. Since the sync above the two mains were made one:
+79882ff8 ("Bring over the 80 PRs merged on GitHub after the move", #5536) merges GitHub's `main` at 712074ef
+into the forge's, and GitHub's `main` now follows the forge's; 0e2680dc is three more merges past 3575cd33. No
+new release tag: `v1.3.1-rc.4` and `v1.3.1-amd-rc.4` are still the newest. `release/amd-v1.3.1` (2554c234) has
+not moved; `release/arc-v1.3.1` and `release/linux-v1.3.1` are out of scope as before.
+
+What was new for this tree is the forge's merges after dd35cab6, in its first-parent order (through the sync
+merges d985b1fd, c9a42a01, bb22ce43, 6ed194f6), and one commit of the release line. Each was applied with
+`git apply --3way --directory=nvidia/larp` from the diff of its merge against its first parent, the three-way
+base read from the upstream clone's objects; a conflict was resolved by hand against upstream's own merged
+file. Where this tree's file had no change of its own, upstream's merged file was taken whole.
+
+Taken, in upstream's order (PR, merge, commits, author):
+
+| PR | Merge | Commits | What |
+|---|---|---|---|
+| #4426 | 659cc5b1 | 332aebdd, a905289e, 8adb43f3, ac74f011, 63c9f683 (aptenstudio) | The sun shadow's min/max mips were built one texel off on NVIDIA (dark 16x16 squares with soft shadows on): point samples through a rounding sampler move by half a 1/256 texel step, in the one program listed (`by_hash/rounded_point_samples.rs`, 52a86f2c41d1882b). Only that program's DXIL and cache key change. |
+| #4581 | 491a9eb2 | 11b82f72, 3d84911a, a02c3003 (aptenstudio) | `monitorx`/`mwaitx` patched in place the first time they fault, on a processor without them (Intel), instead of an exception per turn of the title's wait loops. `LARP_PATCH_WAITS` (on; `0` emulates each time). |
+| #5457 | 5616ce07 | 91bd9f75 (xinsys), 905c8040, 321ac4f3, 5ea84561 (aptenstudio) | The ray-tracing replacement shaders: `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES` at every `TraceRayInline`, `-enable-16bit-types` with `float16_t`, `Load4` candidate loops; a replacement that needs native 16-bit shader ops is refused on a device without them (the translation runs); the lane counters compiled as their own `rt-counts/` variant that only a diagnostics build loads. |
+| #5460 | 36a6c686 | eba0bf25 (xinsys), c41a3b27, e5e38979, 236f4d10, 9c6f2613 (aptenstudio) | The translator: mesh lowering, the raw-view shift packed into bits 28..29 of a table list's word (translated programs no longer read the shift table; replacements get the words without it), more DXIL clean-up passes (eight rounds, `factor_select_i1`, `coalesce_raw_loads`), and the legacy multiply keeping +0 for a zero factor on NVIDIA. Every translated program's DXIL changes: the shader and pipeline caches are made again once. |
+| #2574 | 7c4f39f2 | db2c7a8f (Altroo) | FAQ: NVIDIA's driver shader cache size and repeat starts (question 13 here). |
+| #2633 | 7b50a114 | 68e98355, 6929f307 (Roget Benjamin) | Tests of the transient pool's page marks. |
+| #2670 | 2bae08ac | ce0419e3 (Altroo) | The map's drag check no longer overflows on large coordinate differences. |
+| #2911 | fcd49b93 | 9e856bac (Jordan) | A global barrier from a non-common texture access to `ACCESS_COMMON` is rewritten (debug layer message 1331). |
+| #3110 | 9f54bd04 | e72ed1fc (Josh Davey) | Test order only (d16 read-back after its store). |
+| #3695 | 6a4fae5a | 2223b832, 4bd35803, 3066b597 (Assaf112) | `media::local` refuses mixed-slash UNC paths and accepts mixed-slash extended drive paths. |
+| #3263 | acd1bb88 | 8420fecf (Assaf112) | Loader TLS: tests of the register slots. |
+| #3271 | f81a1697 | 8006882e, 06c4828d (Assaf112) | Loader detours: a call stub checks its inputs and the target's protection before it takes a slot. |
+| #3162 | d32de20d | a54f688b (Assaf112) | Loader relocation search: tests. |
+| #4169 | 94468dce | 2e99de0e (LuCz) | Tightly packed linear texture slices up to 64 KiB copied in one pass. |
+| #4238 | 43c6d159 | ee63ec59 (amazedturnip) | DIR64 relocation targets with checked arithmetic. |
+| #4283 | c119cc1b | a17f1384 (jfm1894) | A thread still on an older frame takes none of a newer frame's pipeline wait budget (two budgets were waited in one frame). |
+| #3575 | d9371287 | a390a7a4 (mihalij) | The log names the value an unmet present wait stood at. |
+| #4003 | b9f9d8cd | d05cbb74 (Assaf112) | A suspended thread's stack bounds are read safely. |
+| #4065 | ce351af9 | 08717e13 (cloph-dsp) | The trigger hardware test runs in a process of its own. |
+| #4353 | 33e9831b | 5fe3f14a, dd1abcda, ecb4426c (s3lverd, T3 Code server) | The outside-the-source-tree check follows a dangling link in a path's tail. |
+| #4124 | 9363614b | d368012f (Claude, bangforyourbuck-sudo) | Troubleshooting: native ultrawide and VI-Ultrawide are not combined. |
+| #4275 | b2711e1e | 41387cbd (amazedturnip) | An in-memory prompt movie whose address span wraps is refused. |
+| #4303 | 49f9c9e1 | e5fe8367 (Altroo) | An empty DRED report is said as such, without a guessed cause. |
+| #4356 | 6b80e545 | 0df30d47, e755cc2f (s3lverd, T3 Code server) | The bcpack table reader returns an error where it panicked. |
+| #4428 | fc110ca7 | 441c81e7, 2e553bd5 (Altroo) | Diagnostic command notes skip constants the card owns. |
+| #4461 | ffd25591 | 803b5264 (Altroo) | Diagnostics: bytes left in loose windows for unsized root views. |
+| #2802 | cf7b0760 | e5881452, 47d22951, 55d28164 (Altroo) | Troubleshooting: the title-image read at `+0x56edab` (section 2G here). |
+| #4054 | ae064f2e | c9c7801a, 9be57c6b (cloph-dsp) | The sampler debug-layer test runs in a process of its own. |
+| #3130 | 836b292c | 03ef5596 (liandraraiane) | `LARP_CARD_TIMES` logs the card clock's breakdown at info. |
+| #3235 | a273b2bc | fea92809 (amazedturnip) | bcpack: a reference past the dictionary is refused. |
+| #4373 | 3575cd33 | f13fbbd0 (s3lverd) | DirectStorage: no scheduler where no worker started. |
+| #4380 | e0ebbc41 | 7bd9f525 (s3lverd) | XMem's byte counters saturate instead of wrapping. |
+| #4011 | 9b517e6d | f93a07e9 (mynzjerko) | A list keeps the depth twins and owned textures its legacy barriers name alive. |
+| #5193 | 0e2680dc | 8f2fc939, e3bf5308 (RiceDee) | Streamline DLSS frame generation is told where the picture is when it has bars. |
+| #4870 | 072601bb (release/v1.3.1) | dd88d30d (Altroo) | `larp recommend` shows the processor's model. |
+
+Done by hand, and what was kept:
+
+- **#4581** `larp-loader` `console_insn.rs`: upstream's own merge of it with #5616's `insertq` thunk (d985b1fd),
+  whole; this tree's file was upstream's.
+- **#5457** `apps/larp/build.rs`: this tree's `resources()` (the icon and version block) kept. Vodka's build-time
+  `LARP_RT_COUNTS=1` (`build_defines`, the `defines.txt` stamp; the vodka section above) is **replaced** by
+  upstream's variant: a plain build still ships the six RaytraceVBuffer replacements without their lane counters,
+  and a diagnostics build loads the counted ones from `rt-counts/`, with no build variable. In those six shaders
+  the counter block is upstream's (`#ifdef LARP_RT_COUNTS` around the buffer, its offset and `rt_count`; `#define
+  rt_count(i, lanes)` otherwise); vodka's other changes there (the shift read once, the table-list loads, the
+  per-bin lane counts) stay. 48 `TraceRayInline` lines conflicted because vodka had put the flag on the
+  `RayQuery` template only: upstream's line (the flag in both places) was taken. The eight replacements this tree
+  has from vodka use no 16-bit type; all 94 sources and the six counted variants compile with dxc.
+- **#5460** `larp-gpu` `draw.rs`: the byte-view cache (vodka 2d1dc51) keeps the packed word, not the bare slot;
+  the standing-list fast path (vodka 6ccc959, `LARP_STANDING_FAST`) is not taken by a replacement program whose
+  list has a packed shift, so it still gets the stripped copy. `descriptor/host.rs`: `shift_of` reads the pair's
+  second field, as upstream's merge c9a42a01. `shader_replace.rs`: upstream's `SLOT_SHIFTS` rule before this
+  tree's tidied `find`. `larp-shader` `opt.rs`: this tree's dominator tree kept across rounds stays (the two new
+  passes only read terminators; its test follows the eight rounds), as does `legacy.rs` (`LARP_LEGACY_MUL=data`).
+  `lower.rs`: `LARP_LEGACY_MUL=data` first, then upstream's rules; `written_too` (coherent views) kept with the
+  cached result type. Seven clippy findings in upstream's new code fixed without a change of behaviour
+  (`bitcode.rs`, `shader.rs`, `opt.rs`, `buffer_tests.rs`).
+- **#2574** FAQ: the recording-thread question becomes 12 (it stood as a second 13), the new one 13.
+- **#2633** `heap_events.rs`: upstream's tests under `pool_mark_tests`; this file had a `tests` module already.
+- **#3162**, **#4238** `relocate.rs`, `prepare.rs`: upstream's merged files whole (this tree's only change was
+  the same tidy-up; `prepare.rs` had none).
+- **#4353** `policy.rs`: this tree's rule stays (the tree is found by its marker, no source path compiled in).
+- **#4373** `dstorage.rs`: upstream's `workers_started` with this tree's fuller log line.
+- **#3130**, **#4011** `host.rs`, `list.rs`: upstream's tests beside this tree's.
+- **#4124**, **#2802** docs: upstream's lines put into this tree's text by hand; upstream's section F is G here.
+
+Left out:
+
+- **#4023** 36707622 (d2f9f347, `host_name.rs`: overflowing `UNICODE_STRING` lengths): `LARP_HOST_NAME` is on
+  the list of things not to port; its file is in this tree from an earlier sync and was left as it is.
+- **#4284** c19780ea (`tools/frame-report`) and **#3614** 3e59f26d (the packaged `.cmd` launcher's
+  `options.ini` errors: this tree's players start larp from Mudskipper's launcher).
+- The sync merges' own resolutions (d985b1fd: `cardmem.rs`, `dlssfg.rs`, `rt.rs`, `mouse.rs`, `extra.rs`;
+  c9a42a01: `descriptor/host.rs`; 6ed194f6: `prepare.rs`) were compared with this tree: the section above had
+  joined the same pairs by hand (#5690/#3169/#5653, #2577, #4570). One difference was found in `mouse.rs`: GitHub
+  main's a844865c (#5524) was not here; see "Upstream commits the earlier syncs had passed over" below.
+
+New switch: `LARP_PATCH_WAITS` (upstream's default: on where the processor lacks `monitorx`/`mwaitx`; `0`
+emulates them each time). Two names only tests read: `LARP_TEST_DS_TRIGGERS_CHILD`,
+`LARP_TEST_SAMPLER_LAYER_CHILD`. Gone: the build-time `LARP_RT_COUNTS` variable (above).
+
+### The two menu fixes left from the section above (#3574, #4408)
+
+Their code is the shared menu's (`crates/mudskipper-menu`).
+
+- **#3574** 7c9ff1ee (Magn-coder): the tab shown is solid on a see-through menu. `paint.rs`: the tab's shape
+  raises the picture's alpha (`true` for `!active`), with upstream's test. The side-panel look (`side.rs`) has
+  no tab strip, and its picked page was solid already.
+- **#4408** 5cfdc250 (Altroo, b485fb52, 7096fbfc): moving back up from the bottom moves the highlight inside the
+  list instead of dragging the list with it. `side.rs` (larp's look): `SideView::scroll` is where the list stood,
+  `side_scroll` the rule; larp keeps it per page (`larp-hle` `settings/look.rs` `Place::scroll`; `view`, `show`
+  and `menu.rs` `show` take the state mutably, as upstream). `paint.rs` (the older painter): `list_scroll` and
+  `paint_hits_from`; `View` and `paint_hits` are unchanged, because the AMD engine builds `View` by a struct
+  literal (`mudskipper-gpu` `overlay/shared_menu.rs`, another developer's), so its menu keeps the old behaviour
+  until it keeps the offset and calls `paint_hits_from`. Upstream's two tests are ported to both painters, with
+  a painted test each.
+
+### Upstream commits the earlier syncs had passed over
+
+Every non-merge commit of upstream since this tree's base (`deb2a0d..0e2680dc`, 753 that add lines under
+`crates/`, `apps/` or `shaders/`) was measured again: which of the lines it adds upstream's newest tree still
+has and this tree lacks. 145 commits have such lines. Most are this tree's own forms of the same code (the
+shared menu, the audio from Mudskipper, the vodka ports, tidied lines, removed HDR). The ones that were real
+gaps are taken now, in upstream's order:
+
+| Commit | PR | What | Here |
+|---|---|---|---|
+| cf400d3d | #5197 | Test: every settings field fits the title's block. | Clean; one arm added for this tree's `Target::DrawScale` (it has no field of its own). |
+| 2afe538a | #4516 | Test: the XMA stereo fixture's two-bit trailer. | Clean. |
+| 15e1720e | #4355 | The shader cache syncs a written entry to disk and refuses an empty one (a cut-off write no longer leaves an empty translation). | Clean (`larp-pipeline` `cache.rs`). |
+| f69f15d4 | #4406 | The first apply logs the title's own value of every option (one line in `play.log`). | By hand in `larp-hle` `settings.rs`: beside this tree's frame cap and draw scale. |
+| df136262 | #5173 | `larp-pe`: an export address at or past `SizeOfImage` is refused. | Clean. |
+| 9213ef43 | #5133 | Test: a kill at any step of a save leaves the old container or the new one. | Three-way, no conflict. |
+| 2533ecb4 | #5386 | `larp-pe`: the TLS directory is found in a section with `VirtualSize` 0. | Clean after #5173. |
+| 5253e0d9 | #5393 (ruoye) | The title's quality values 4 and 5 are named where the menu shows the title's own value ("Game (Custom)" in place of "Game (4)"). | By hand in both `settings.rs`; `menu.choice.custom` and `menu.choice.special` in all nine `locales/*.json` with upstream's translations, written with a capital as this catalog writes choices; the tests expect this catalog's words. |
+| a844865c | #5524 (Vezlin1) | With the radial wheel open while driving, W and S no longer latch the triggers and LMB no longer fires RB, so the mouse buttons cycle items in a slot. | By hand in `mouse.rs` `apply_driving_overrides`: the lean stays with the gameplay camera only, as this tree has it. With its test. |
+| bcec2b08 | #5572 | Test: the link-limit test is skipped where the temp folder allows more links. | Clean. |
+
+Looked at and left as they are:
+
+- a115547a (#5303, a variable's unusable value names the values it takes): a log line's wording; its list must
+  mirror the variable parsing, which differs here (no HDR rows, the draw and density scales).
+- 06a065e5 (#4824, F7 in diagnostics builds): diagnostics builds only.
+- dc607460 (#5602, the fence wait's time-out 25 ms): here as vodka's `LARP_FENCE_WAIT_MS`, default 25.
+- 65f63e3b, 524087cb (`LARP_KEPT_MIPS_MB`) and e15cd818 (#1162, new card copies gated on a RAM floor): limits
+  by the card's or the PC's size, taken out of this tree on purpose.
+- ee741fe2, 0890fd30, 10a1313d, 7b14e1d9, d92ec636, dde8d86d (MFG Unlocker), 95974ea7 (the mods folder),
+  d2f9f347, a7c84442, bf53ca5d (`LARP_HOST_NAME`), 047666f8, e9eb3b7f (`ru`, `it`): not ported, as before.
+- 40578334 (#5374, comments in `audio.rs`): the audio module is Mudskipper's here.
+
+The audit's scripts are not in the repository; its measure is "the trimmed line is in the same file", so a
+commit whose lines this tree wrote another way shows as a gap until read.
+
+### The forge's open pull requests
+
+The forge (git.larpcity.xyz) had 990 branches not merged into its `main` on 2026-12-10; its labels were read
+through its API (`reviewed-ready`, `pr:maintainer`, `pr:review`, `goal:frame-pacing-perf`,
+`goal:stability-crashes`). Very few open pull requests carry an approval: two are `reviewed-ready` and one is
+`pr:maintainer`, and none of the three could be taken as it stands (below). Taken are the ones that are one
+change in one place, come with tests that run here, and could be read to the end; each behind its own switch.
+
+Taken (commits b9673e3, 36d4702 and 518ef67 of this branch):
+
+| PR | Branch, commits, author | What | Switch |
+|---|---|---|---|
+| #3431 | `prikhi/title-two-samplers`, 4847d3c1, c8405084, 0d7d47f4, 253a2dd6, cd435d16, 7c7c932f (Pavan Rikhi); CI passed upstream, approval pending | The title has 27 distinct static samplers and upstream's fixed order (`pipeline/samplers.rs`) listed 25. On NVIDIA a pipeline with one of the other two got a name of its run's own and was compiled again at every start. Both are appended (the 25 places and every blob name made with them stay). And when the driver refuses one sampler, the ones placed before it keep their places, where the whole order was dropped. | `LARP_STATIC_SAMPLERS_ALL`, on (the source has no switch; the port is the source's code and its tests pass here). `0`: only the first 25 are placed, with the names and the manifest identity as before. NVIDIA on Windows only, as the order itself. |
+| #3732 | `ZerefDragnee1l/fix/texevents-read-late-byte-accounting`, d23c56e4, f090aee3 (ZerefDragnee1l); 17 review comments, not approved yet | The texture thread counts a late read's bytes against the upload bound before it reads them. A release of that memory meanwhile left them counted until the next drain, so the thread took the queue for fuller than it was and left reads to the drain (the submitting thread). Such a read now gives its bytes back, within the drain it reserved in, and a read already released cuts no upload memory. | `LARP_LATE_READ_UNDO`, on (as the source, which has no switch; by hand into this tree's `texevents.rs`, its four tests and one of ours pass). `0`: counted as before. Listed in the warm manifest's `RUNTIME_ONLY`. Every card. |
+| issue #3919 | `s3lverd/perf/heap-pass-burst`, 5086b3d0 (s3lverd); the sizes are the ones the issue's reporter played with | The pass over the buffer views shaders pick by index reads two logs (changed host copies, ended views) and looks at every buffer slot of the heap, 83,000 to 95,000 of them, when a log has lost entries: about 0.1 s, 1.3 s in the report. A frame that streams a lot (loading, aiming) tells more than the 4,096 and 16,384 they kept. Both keep 262,144 now (up to 10 MiB together); what recording threads ask of the log reads no more of it than before. | `LARP_CHANGE_LOG_LONG`, on (as the source). `0`: the sizes before. Runtime only. Every card. |
+| issue #2935 | `TallTeezSteez/fix/ssr-prepass-wave-wide`, 4579c98b, e9603856 (TallTeezSteez); A/B captures on an RTX 4080 | The screen-space reflections' two ray pre-passes (7168dd781ca7efb9, d2b169b82f67ec5b) ran in their stripped forms on cards with 32-lane waves, and their masks came out in 4x4 steps: small square blocks in reflections on paint and glass. `by_hash/whole.rs` runs both wave-wide, as the console does. | `LARP_SSR_PREPASS_WAVE_WIDE`, on (as the source; its test and one of ours pass). `0`: no rule for the two, as before. The rule is in each program's own cache key, so only those two are translated again. What it costs a frame is not measured. |
+| (none) | `moistman7/fix/dlssg-jitter-pixels`, f7829817, f586e590, f2034abf (moistman7) | DLSS frame generation through larp's own backend (the default here) was given the upscaler's jitter in clip space, about a thousandth of its value in pixels; the pull request gives it in render pixels, as Streamline's constants are documented, against shimmer on thin bright edges in generated frames. With it, a log line of the exact values at each change of size. | `LARP_DLSSG_JITTER_PIXELS`, **off** (the source has it always): which units NVIDIA's library reads could not be checked here without a run of the game. `1` to try it. Runtime only. NVIDIA only. |
+| issue #3322 | `BeegSchmooze/fix/bink-skipped-loop-paced`, 6668ffde (BeegSchmooze) | With `LARP_SKIP_BINK=all`, a skipped looping movie answered every `BinkWait` with "now": the title's movie thread spun through its frame loop holding one of the title's locks, and the watchdog ended the run. The wait is answered at the movie's own frame rate. | `LARP_BINK_SKIP_PACED`, on (as the source). `0`: as before. Runtime only. Every card. |
+
+Looked at and not taken:
+
+- **#4294** `brunofgmag/fix/heap-buffer-null-slot` (`reviewed-ready`; null buffer views for a heap slot that holds
+  no buffer view): written from a Linux fault report its author could not tie to this path, run only under
+  Proton, its cost per frame not measured (5,303 programs grow), and it sits on the lowering before #5460.
+- **#2340** `Vancete/feat/dittosr-fg-multiframe` (`reviewed-ready`; DittoSR frame generation up to 5x): only with
+  DittoSR's runtime, which Mudskipper's launcher neither ships nor selects.
+- **#2289** `KleiinMoretti/feat/intel-console-insn` (`pr:maintainer`; `clzero` loops and waits patched in place
+  on processors without them, 1,652 lines): it rewrites `console_insn.rs`, which #4581 (merged, taken above) has
+  just changed for the waits; upstream has to join the two first. The gain is for Intel processors.
+- **github-pr/5476** (xinsys, taken over by aptenstudio; barriers, uploads, RT builds, 1,774 lines): the
+  maintainer is still taking parts of it back (six fixes on 2026-12-10), and it is in `barriers.rs`, `host.rs`,
+  `list.rs` and `rt.rs`, where this tree has its own changes. **github-pr/5477** (`LARP_UNIFIED_ROOTS`): opt-in
+  upstream, and it moves the static samplers' registers, which this tree orders itself.
+- **#3367** `zeref/fix-recset-16bit-overflow-guard` (a guard on the title's 16-bit record-set size, from
+  GIMZZY's larp V4): changes requested twice, never run in the game, and it calls two of the title's functions.
+- **#3638** `byburak3525/fix/xasync-terminate-from-own-task`: no case of the hang in play is known.
+- **#5549** `switchboy/fix-2989-empty-take` (the crash at `+0x8f67e7`): under Wine/Proton only.
+- **#3756** `Altroo/perf/3741-fsr-dispatch-slots`: three small allocations a frame.
+- **#3557** `amazedturnip/larp-ap/fix-xgamesave-blob-size-truncation`: save blobs over 4 GiB.
+- **#2022** `RussianSanta12/supersede/654` (`LARP_SOUND_THREADS`, the sound threads in Windows' Pro Audio
+  class): it is written into upstream's `audio.rs`; this tree's audio module is Mudskipper's.
+- **#3753** `Skid-ster/pr/heapfeed-coalesce` (pad and gap fill on top of #936, 764 lines),
+  `Arutemu2099/feat/avx2-bcpack` (an AVX2 BCPack decoder, 3,262 lines, beside the competing #1881),
+  **github-pr/5400** (small shadow copies in owned slabs, no description), `Kisanae/perf/host-overlap-copy-before-texture`
+  (#2253), `sagita88123/perf/gpu-keep-batch`, `molodayamama/perf/gpu-draw-submit-hotpath`,
+  `RodriMora/perf/small-list-reap-offload`, `AidenCB/perf/translator-byte-identical`: each is in a file this
+  tree changed with the vodka ports (`heapfeed.rs`, `host.rs`, `draw.rs`, `allocators.rs`, the translator), so
+  each is a port by hand that needs a run in the game to judge. Candidates for a next round, the BCPack decoder
+  and #3753 first (texture streaming and upload cost).
+- ZerefDragnee1l's large pull requests (#3945, #3908, #3906, #3896, #3728, #3667, #3462, #2886, #2883, #2604,
+  #2563): several topics each; vodka carries much of that line and its agent covers it (#3906's frame timer,
+  #3896's leaks and #2563's sliders are already here).
+
+All 854 unmerged branches with a change under `crates/`, `apps/` or `shaders/` were also tried against this tree:
+151 apply as they are (the four above among them). Of those, read and left for a next round: github-pr/5449
+(mesh shaders whose lanes never meet as one wave of 32, 0.3 ms a frame on an RTX 4080, in the mesh lowering
+#5460 has just changed), `muffincobra/perf/table-list-carry` (three bind-path savings from a profile, no
+before and after), `RomanFama592/fix/cube-grad-min-lod`, `larping-clanker/fix/release-card-wait-timeout`,
+`Yoshi-233/fix/playstation-slot-ownership`; the maintainers' own open branches (ExzoTikStyle's shader
+clean-up passes, composite slot words, #1688, the scoped warm manifest) sit on the lowering before #5460 or
+are still changing; and the ones without a word of description (`rison1337/fix/texture-overlap-refresh`,
+`BrandonCasa/fix/sparse-geometry-queue-ordering`, `vsf16/mcp/sdl-hotplug-scan-v2`,
+`xmorvay/fix/native-render-dimensions`, `XG2020/fix/tiled-shadow-sync-602`) were not judged. #5585
+(`agent/gpt6-dlss-ultra-quality-classification-20261211`, DLSS Ultra Quality as NGX value 4) was opened the
+same evening with no run behind it.
+
+`release/amd-v1.3.1` has not moved since the section above (2554c234). What that section left for a next AMD
+pass is still open and still only on that line: `LARP_LOOP_EXIT` / `LARP_JOIN_EDGES`, the second translation
+with 32-lane forms (`translate_for_host`), the compute retry without early-outs, `LARP_DEFER_DISCARDS`,
+`LARP_EVEN_PACING`, and the replacement 0aa7934094794dbf.
+
+## 2026-12-10: round 2, MiniXS
+
+Branch `port2/minixs`. Source: MiniXS (Androtim/MiniXS, GPL-3.0-or-later, by Androtim and its contributors), a larp
+fork: `origin/main` 8a58d63 (its v2.1.0 plus #531) and the newer branch `v2.1` c3edca5 (tag `v2.1.2-rc.7`, 29 commits
+past `main`). Read: its README, NOTICE (its list of every source it ported), `docs/releases.md`, the 82 commits of its
+v2 line (5e66af0 to c3edca5), and its eight branches. Its history has two engines. Up to 2026-12-04 it is "MiniVI v1",
+built on VIctory (`crates/victory-*`). On 2026-12-06 (5e66af0) it started again from larp f782a04, and nearly all of
+v2 is ports of larp pull requests and of other forks; MiniXS's own code is its CLI, its memory presets and governor,
+and its RT-off stand-in lighting. Compared by content with this tree (upstream `main` 712074ef and round 1's vodka
+ports).
+
+Ported, each behind its own switch. The first three are at MiniXS's behaviour (on; MiniXS has no switch for them):
+
+- **A freed address that is no block of ours is left alone** (`LARP_XMEM_FREE_GUARD`, on; `0`/`off`: as before).
+  MiniXS 60a9e38, by Arthur (its #557). `larp-hle` `modules/xmem.rs` `XMemFreeDefault`, `header_block`. The title's
+  own upscaler frees a marker value through `XMemFree` when its stored compute pipelines are refused; the block header
+  read below it was an access violation at an address outside the address space. Now an address above the user range
+  or not 16-byte aligned is logged once and not touched. Its test came with it.
+- **Save steps tried again on a sharing error** (`LARP_SAVE_RETRY`, on; `0`/`off`: each step once, as before).
+  MiniXS b33d725, by Androtim (its #501, "save retries"). `larp-hle` `modules/xgamesave.rs`: listing a container,
+  reading its manifest, count and blobs, the staging folder, the commit's rename and the delete's rename are retried
+  for about 290 ms (10 to 50 ms steps) on `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION` or `ERROR_LOCK_VIOLATION`,
+  which an antivirus or the indexer gives for a moment on a file just written. Any other error is returned at once.
+  Its three tests came with it; upstream #5264's blob count stays as it is.
+- **mimalloc gives memory back sooner** (`LARP_MIMALLOC_TUNE`, on; `0`/`off`: mimalloc's defaults). MiniXS 179d80e
+  (its #553), from Praisser 03ad2d8. `apps/larp` `main.rs` `tune_allocator`: before anything else,
+  mimalloc's default purge delay goes from 1000 ms to 200 ms and `page_commit_on_demand` from 0 to 1. The option
+  numbers (15 and 40) were checked against the `mimalloc.h` of libmimalloc-sys 0.1.49, the version this tree locks
+  (the same as MiniXS's); with no `MIMALLOC_*` variable an option is "defaulted" after load, so the call takes effect,
+  and a `MIMALLOC_*` variable still wins. MiniXS measured 635 to 950 MB less private commit in play on an 8 GB card.
+
+- **Translations' host code let go after the start** (`LARP_SHED_DXIL`, **off**; `1`/`on` turns it on; on in MiniXS).
+  MiniXS 179d80e (its #553), from Praisser 03ad2d8. `larp-gpu` `pipeline.rs`, `pipeline/host.rs`,
+  `pipeline/make.rs`, `pipeline/created.rs`. A translation's DXIL now lives in a slot beside its bindings
+  (`Translated::dxil`) and every reader goes through `Shader::dxil_bytes`. With the switch on, once the start's
+  pipelines are made (`make`'s "every queued one is made") the code of every translation that is not a replacement's
+  is let go, and a pipeline made later reads its stages' code back from the shader cache and lets it go again. MiniXS
+  counted 19,170 programs and 820 MB.
+  - Ours beside it: reading code back needs the container, and upstream's `load_shader_bytes_in` reads and hashes the
+    whole of `created-shaders.bin` for each one. The file gets an index of where each container lies (made when the
+    code is let go, each answer checked against the container's hash, the old scan behind it), as MiniXS's
+    `SHADER_AT` does; used only with the switch on.
+  - `shader_cache.rs` is not touched, because its text is part of the cache's key: "is there a cache on disk" is
+    asked through its hit and miss counts.
+  - Why off here: MiniXS keeps its drawn pipelines resident. This tree lets most pipelines go again after the start on
+    a PC without 60 GiB of RAM and makes them again at their first draw, so a read back (a container read and a cache
+    read, on the thread that makes the pipeline) is the common case in play. Whether that shows as hitches needs a
+    run; with the switch off nothing is let go and nothing is read back.
+
+- **A title DLL whose file is missing is named** (no switch: a log line). MiniXS ce56e2f, by Arthur (its #552).
+  `apps/larp` `run.rs` (`absent_title_dlls`, the `show` closure): where an image's unbound imports name a DLL of the
+  title's whose file is neither in the title's folder nor Windows' own, the `bound` lines say which file, how many
+  imports it leaves unbound, and to restore it from the title's own package. Before, such a copy showed a list of
+  missing symbols and stopped at the first one called. Its test came with it, with made-up file names.
+- **Tight alignment for placed textures** (`LARP_TIGHT_ALIGNMENT`, **off**; `1`/`on` turns it on; on in MiniXS).
+  MiniXS f3e870a (its #577), from VictoryX-dev/Revive 2b176f0 and 4087b70 (Szabolcs05). `larp-gpu` `d3d12ma/shim.cpp`
+  (`on_tight`, `tight_alignment_supported`, `larp_d3d12ma_tight`) and `texheap.rs`. Where the runtime and the driver
+  have D3D12's tight alignment, a texture that is no target is asked for with the tight-alignment flag and placed in
+  the size the device answers, not a multiple of 64 KiB (on this PC's card: 393,216 bytes for a 512x512 BC7 texture
+  with its levels, which is about 349,500 bytes of data). Nothing is cut but padding. The flag and the feature are
+  named by value in the shim, as MiniXS does: the SDK headers larp is built with here are older than the Agility
+  runtime it runs on, so the allocator's own tight alignment is compiled out. Ours beside it: a texture made smaller
+  goes to the pool its size has under `LARP_TEX_POOLS` (the small-texture pool only at 128 KiB or less; MiniXS puts
+  all of them up to 1 MiB there), and the switch is read in Rust. Why off: it changes how every streamed texture is
+  placed, on a driver feature MiniXS turned on only on 2026-12-10. A hardware test, ignored by default
+  (`tight_alignment_places_textures_in_no_more_than_the_default`), places the same textures with and without it; the
+  tests run on the system's D3D12 runtime, which has not got the feature, so there both place alike.
+- **Storage workers' priority as a choice** (`LARP_DSTORAGE_PRIORITY`, `below`; `normal` is MiniXS's). MiniXS b33d725
+  (its #501). `larp-hle` `modules/dstorage.rs` `worker_priority`. The default is unchanged (below normal): vodka took
+  MiniXS's normal priority and went back in 0.5.1. For a PC with six cores where the world streams in late.
+- **A removal report names the lists in the line** (no switch: a report, read with `LARP_D3D12_DRED`). MiniXS
+  398c650, by Arthur (its #566). `larp-gpu` `host.rs` (`removal_data_in_line`, `in_flight`). A thread that found the
+  device removed outside a submission asked for the device-removed data with no lists, so every list read `None` and
+  every command `no marker`; it now passes the lists of the flights still in the line, if the line is free (it is
+  never waited for). The commands in flight are bounded by a barrier of either kind, as the host lists record the
+  newer one. Its test came with it and fails without the second change.
+- **The write journal's pruning keeps what it had no grounds to drop** (no switch: a fix of ours, in the watch that
+  runs by default). `larp-gpu` `watch.rs` (`note_remapped`, `prune_written`'s `horizon`, `prune_journal`). Found while
+  the pruning (larp PR #3896) was written again for the striped watch. A full list of remapped ranges (4,096) was
+  folded into one range from its lowest page to its highest, which covers pages that were never remapped, so their
+  entries went whether or not every copy over them had taken the page; and an entry noted after the list of copies
+  was gathered could sit under a copy made since, and went as a page under no copy. A copy that misses an entry
+  never sees that write: a buffer or texture left stale. A full list now takes no more (what is left out keeps its
+  entries until the copies over them have taken their pages), and entries newer than the asking that stood when the
+  copies were gathered stay for that round. Both only ever keep more entries, so no refresh can miss more than
+  before; the cost is a journal that is a little larger while the world streams in. Three tests with it.
+- **The alias pool placed in the order that takes least heap** (`LARP_ALIAS_PACK`, on; `0` is largest first alone).
+  MiniXS 429399a (its #545). `larp-gpu` `poolheap.rs` (`pack_one_order`, `pack_alias_heaps`, `alias_pack`). The pool's
+  members (render targets and depth buffers the title has share pages, on a card that shares the pool) were placed
+  largest first, each at the lowest offset where all it overlaps shares a page with it. Six more orders of the same
+  rule are tried (by what a member cannot share with, by how few it shares with, and placing each where the heap's top
+  stays lowest and it lies over most bytes it shares) and the one whose heaps take least is kept; largest first stays
+  at a tie. MiniXS measured 23 MB less at 1080p and 55 MB less at 4K. Every order places by the same rule, so members
+  still overlap only where the title has them share a page; MiniXS's test and two of ours (400 random pools: the
+  rule, the alignment, never more than largest first) check it. On because MiniXS has it on, it is the same rule, and
+  it changes only where in its heaps a member goes. The debug line of each layout says what it saved.
+- **The mouse wheel zooms a rifle's scope** (`LARP_SCOPE_WHEEL_ZOOM` where set, else `scroll_scope_zoom` in
+  `controls.ini`; on, as in MiniXS). MiniXS c3edca5 (its #587), from larpcity/larp PR #3931. `larp-hle`
+  `modules/gameinput/scopezoom.rs` (new, MiniXS's whole with its six tests), `mouse.rs` (`wheel_buttons`, `mnk_pad`),
+  `vehicle.rs` (`SCOPED_RIFLES`, `is_scoped_rifle`). Aiming (left trigger held) a sniper or marksman rifle on foot
+  (one of six weapon hashes, read through the weapon read that is already here), the wheel presses D-pad Up and Down,
+  a pad's zoom for a scope, instead of D-pad Left and Right: one press a notch, held 80 ms with a 50 ms gap, after the
+  scope has been up 150 ms, at most three waiting, dropped when the scope goes down or the wheel turns back. Outside a
+  scope the wheel is as before (notch a press, the radial panels). No F10 row: the menu's rows are in
+  `crates/mudskipper-menu`, which this branch may not touch; a row there would need `look.start.scroll_scope_zoom.*`
+  in the nine locales.
+- **An Xbox pad's trigger motors** (`LARP_IMPULSE_TRIGGERS`, on, as in MiniXS; `0` drops them as before). MiniXS
+  c3edca5 (its #587), after CaullenOmdahl/Boxon #222. `larp-hle` `modules/gameinput.rs` (the four levels go to the
+  rumble thread together) and `gameinput/sdl.rs` (`SDL_RumbleGamepadTriggers`, looked up as optional so an older
+  `SDL3.dll` still loads). The title asks four motor levels and the two trigger levels were dropped; SDL's pads now
+  get them. XInput has no trigger motors, PlayStation pads take the levels as before.
+
+What MiniXS has, against this tree:
+| MiniXS item | Source it names | Here |
+|---|---|---|
+| Freed marker address guard (#557) | its own (Arthur) | **Taken** (`LARP_XMEM_FREE_GUARD`) |
+| Save retries (#501) | its own | **Taken** (`LARP_SAVE_RETRY`) |
+| mimalloc purge delay and commit on demand (#553) | Praisser 03ad2d8 | **Taken** (`LARP_MIMALLOC_TUNE`) |
+| 64-way striped write watch, 4 KiB dirty tracking, 2 MiB `cold_skip`, bounded backoff (#482, #501) | Boxon 19db553 | **Taken, off by default** (`LARP_WATCH_STRIPED=1`), from vodka's version; see below |
+| High-performance adapter for the start-up VRAM estimate (#531) | its own (Shashank Mahajan) | Already here. The fix is in MiniXS's own `play.rs` CLI, which this tree does not have; ours reads the card through `larp-gpu` `hwinfo.rs` `card()` and `adapter.rs`, which ask DXGI for the high-performance adapter first and skip software and remote adapters |
+| Sync pipeline wait by default (#502) | its own | Already here. MiniXS turned its own async in-world compile (`LARP_COMPILE_ASYNC`, from DropItLikeItsHot) off again after objects went missing; this tree never took it and has always waited (`LARP_PIPELINE_WAIT_MOST_S`, `LARP_CULL_FIRST`) |
+| "General Smart Memory Engine" (#500, #502, #527, #539): stream budget by a formula from the card's memory, category scaling, 4-stage governor that caps textures at 2048, 1024, 512 px and drops mip bands, tighter card-copy share under 9 GiB | its own | Left out: every part lowers textures or budgets by card size, which the user's rule forbids. Its one neutral part, 32 MiB texture heaps on small cards, is here from vodka (`LARP_TEX_POOLS`) |
+| 6-core scheduler (#501): relay and lander threads at normal priority, 250 us frame spin, title priority cap 1, DirectStorage workers at normal priority | its own | Already here in the later form: vodka 0.5.1 (f57e5a4) took these values back as regressions (stutter, crackle), and round 1 ported vodka's result (`LARP_MMCSS_RELAY`, `LARP_FRAME_SPIN_US` 1500, `LARP_TITLE_PRIORITY_MAX`, below-normal DirectStorage workers). MiniXS's normal priority for those workers is now a choice: `LARP_DSTORAGE_PRIORITY=normal` |
+| Async pipeline scaling, `in_world_worker_cap` (#501), `LARP_PIPELINE_SKIP_MS` (#527, off again in #539), `used-pipelines.txt`, `try_ready` | DropItLikeItsHot, wizardslop 48bbe9f | Left out: they rest on the async in-world compile above, which MiniXS itself turned off for flicker and missing geometry |
+| Fence references kept across held waits (#501) | larp #3033 | Already here (`fence.rs` `FenceRef`) |
+| Post-warmup DXIL shedding (`LARP_SHED_DXIL`, #553), about 820 MB of RAM in its run | Praisser 03ad2d8 | **Taken, off by default** (`LARP_SHED_DXIL=1`); see above |
+| Mip texture creation on its own thread (`larp-mips-textures`, #527) | wizardslop ca05808, from vodka (`Early`, `EarlyTrack`, `Undrained`, vodka efcd2ae) | Left to vodka-submit: it is vodka's early texture creation, which round 1 left to the submit agent (`texevents.rs`, `mips.rs`). MiniXS's `main` branch no longer has it; its v2.1 releases do |
+| Fold sends, denormals, DXCache trim, cull first, filled levels, XMA lead and hold, AVX2 safecopy, fence wait, DirectStorage priorities, O(1) XMA cursor, #4434, #5264, #5399, #5414, #5629, #5690, weather fix, FOV rows, the 2026-12-10 hardening ports | wizardslop, DropItLikeItsHot, larp | Already here, from upstream or from round 1 (the sections above) |
+| Staged descriptor slots nulled before retirement (#479) | CNF-KittyGasm 8482ade | Already here (`descriptor/stage.rs` `Kept::drop`, `null_for_retired`) |
+| Best-fit texture heap packing (`LARP_TEXHEAP_FIT`, #545) | LarpCeption 009337a | Already here (`d3d12ma/shim.cpp`, `ALLOCATION_FLAG_STRATEGY_MIN_MEMORY`, with `LARP_TEX_POOLS`) |
+| D3D12 tight alignment for placed textures (`LARP_TIGHT_ALIGNMENT`, #577) | VictoryX-dev/Revive 2b176f0, 4087b70 | **Taken, off by default** (`LARP_TIGHT_ALIGNMENT=1`); see above |
+| Multi-order alias-pool packer (#545) | its own | **Taken** (`LARP_ALIAS_PACK`, on); see above |
+| Lazy depth twins (#545): a depth texture's UAV twin made at its first UAV view or barrier, not at its making | its own | Left out: 240 lines across `resource.rs` and `barriers.rs`, on paths that run on many threads at once, in files other agents change this round; it saves memory only for depth textures that are made able to be written by shaders and never are. Needs a run to trust |
+| A set of the same render targets skipped (#545, with gamingwithhomie/larp #4477) | ExzoTikStyle | Left out: it skips setting the targets on the host list when the views are those set last. Here a title list's targets are set again on each host list it is split into and after a target's host copy is made again, and the skip would have to know of both; a missing target shows only in the title |
+| Card heaps of 64 then 32 MiB, RT-aware placement share, kept-mip cap, tight 4K slabs under 9 GiB (#527, #545) | its own | Left out: budgets and shares cut by card size |
+| Device-local RT counters (#545) | LarpCeption dc1fbbe | Left to vodka-rt (ray tracing) |
+| Empty-mesh guard in the RT `vertex()` shader, DXR `TMin` guards (#485) | tester Sott | The `TMin` guards are in our two replacement shaders already; the one-line `vertices == 0u` guard in `rt.rs` is not, and is left to vodka-rt, whose file it is |
+| RT-off stand-in lighting (`ambient.rs`, `LARP_AMBIENT*`, `LARP_HW_RT`, empty TLAS fallback) | VIctory line (Belobug, VIctory-xmem #186, ReVIctory 40b5f9c) | Left out: a 16-switch compute lighting path for play with ray tracing off; this tree's `LARP_RT=off` only makes every ray miss. Too large to check without the title |
+| Intel XeSS frame generation (`LARP_XESS_FG`) | jaxe, larp-amd | Left out: also in vodka, whose port needed a run-time download (never ported) |
+| AMD fixes: `LARP_TILES_AFTER_COPIES`, `LARP_COPY_ENHANCED_BARRIER`, `LARP_EMPTY_TLAS_FALLBACK`, RDNA 2 detection, RDNA 4 worker cap and FSR 3.1 default, coherent views | larp-amd, CNF-KittyGasm, arthurvanl | Left to larp-amd; `LARP_COHERENT_VIEWS` is already here |
+| Stale cache pruner (`LARP_CACHE_PRUNE`, #529) | its own | Left out: it deletes shader and pipeline cache files by age and size, and a pipeline deleted too soon is compiled again in play |
+| DirectStorage unpacked disk cache (`LARP_DSTORAGE_HIT_DIRECT`) | DropItLikeItsHot | Left out: it keeps a ring file of unpacked data of up to 8 GiB on disk, a lot of disk for a gain not measured here |
+| F12 full-size screenshots (#499), mini HUD and its corner (#553), doctor tags (#529), launcher and F10 sync (#580), `--res native`, `LARP_SET_<KEY>` | its own, VIda-LARP | Left out: MiniXS's own CLI and launcher features; this tree has its own launcher, F1 menu and panels |
+| Scope zoom on the wheel (#587) | larp PR #3931 | **Taken** (`LARP_SCOPE_WHEEL_ZOOM` / `scroll_scope_zoom`, on); see above |
+| Xbox impulse triggers (#587) | CaullenOmdahl/Boxon #222 | **Taken** (`LARP_IMPULSE_TRIGGERS`, on); see above |
+| AZERTY and QWERTZ by physical key (#587) | iceboerg00/larp-amd 42f2cf5 | Left to larp-amd, whose source it is |
+| Rebind a key in the menu by pressing it (#587) | its own | Already here in this tree's F10 Controls (`mouse.rs` rebind capture); MiniXS's version is for its "Modern" profile |
+| Six upstream fixes in #587: #5664, #5663, #5681, #5676, #5712, #5710 | larp | Already here (the upstream sync above) |
+| 6 GB streaming fix (#587): stream pool floor 2400 MiB, card target margin 1/32, far textures thinned first under pressure | its own, after larp #5690 | Left out: it thins textures by distance under memory pressure, which the user's rule forbids; upstream #5690 itself is here |
+| A title DLL missing from the title's folder is named (#552) | its own (Arthur) | **Taken** (a log line, no switch) |
+| The C runtime linked into the executable (#549): without it a PC with no Visual C++ redistributable ends every command with 0xC0000135 | its own (Arthur) | Left for whoever owns the builds: it is a `rustflags` line (`+crt-static`) in a workspace's `.cargo/config.toml`, the launcher's workspace needs the same line or the launcher fails first, and it wants a release build to check. Worth doing, since friends get only the one exe |
+| The lists of the flights in the line named in a device-removed report (#566) | its own (Arthur) | **Taken** (a report, no switch) |
+| Pad input keeps the display awake (#563) | its own (Arthur) | Covered: `LARP_KEEP_AWAKE` (vodka f12cd37) keeps the display on for the whole run |
+| MFG unlocker wiring (#555), `LARP_LOAD_DLLS`, `LARP_HOST_NAME` | | Never ported (user rules) |
+| `exp/minixs-x-vodka` (83be6c9): vodka 0.4.15's replacement shaders and DXIL passes | vodka | Left to vodka-translator and vodka-rt |
+
+Its four feature branches are all against the old VIctory-based engine (`crates/victory-gpu`, `apps/victory`), were
+never merged, and MiniXS dropped that engine two to four days after they were written:
+
+| Branch | State | Here |
+|---|---|---|
+| `feat/auto-cold-cache-warmup` (ba6a9d3, 2026-12-02) | One commit in the old CLI. v2 later made `shaders` and `preload` no-ops | Already here in another place: the launcher runs larp's preload passes before play and runs them again for a new build, driver or pipeline list (`preload` in `apps/mudskipper/src/launcher/larp.rs`) |
+| `feat/pool-sparse-compaction` (e3065e2, 2026-12-02) | One commit against VIctory's `pool.rs`; checked there with two 90 s runs | Not portable: larp has no such pool (textures come from D3D12 Memory Allocator heaps). Its v2 successor is the best-fit packing above |
+| `fix/gpu-card-bump-pool-recycling` (b86ec6b, d31fa43, 2026-12-02) | Two commits against VIctory's `ahead.rs` bump-only card pool | Nothing to fix: larp has no bump-only card pool (`heaps.rs` recycles card heaps) |
+| `perf/xmem-hot-chunk-pinning` (8ca08ab and two fixes, 2026-12-03) | Three commits plus a merge against VIctory's `memory.rs` fault queues, `Quiet` compare skip and `card.check` | Not portable: none of those structures exist in larp. Its `FastMap` part is in larp already |
+
+### The striped write watch (`LARP_WATCH_STRIPED`, off)
+
+Last round left this out as a 3,000-line rewrite of the code that keeps title memory and the card's copies alike.
+It is in now, as a second watch beside the first, chosen once at the start.
+
+- **Sources.** Vodka 7bb2154 and a89d025 (skuza), its port of MiniXS e7a8ae4 (#482, with its fix commit) and b33d725
+  (#501, the bounded backoff), by Androtim, from CaullenOmdahl/Boxon 19db553. MiniXS's later changes to the file are
+  03446a0 (#512, a diagnostics lookup) and 179d80e (#553, upstream #5414).
+- **Which version, and why.** Vodka's `watch.rs` is the base. It stands on upstream #1587 (56e8ad00), as this tree's
+  does, where MiniXS's stands on the older file. It also fixes an ordering fault MiniXS still has: MiniXS numbers a
+  whole asking ahead before its kernel calls (`step_now`), so a page that another thread asked about and copied in
+  between can be noted with the older number and its write missed; vodka numbers each kernel call under its stripe
+  lock and takes the stripe locks in `wrote`. `cold_skip.rs` is the same file in both. MiniXS's `wait_until` and
+  vodka's `bounded_spin` do the same thing.
+- **Where it went.**
+  - `larp-gpu` `watch/striped.rs` (new): vodka's file, less what `watch.rs` already has and both can share (the
+    spans, the counters, the diagnostics' call table, the helpers that ask Windows about memory), used through
+    `super::`.
+  - `larp-gpu` `shadow/cold_skip.rs` (new): vodka's file whole with its tests, at vodka's path.
+  - `watch.rs`: `mod striped`, `striped_on()`, and a three-line hand-over at the top of the 18 entry points that
+    differ. Nothing else in it changed with this port, so other branches' edits to it still merge. (The pruning fix
+    above came after, and is three small places in it.)
+  - `shadow.rs`: `Shadow::verified` and `clean_spans`, `plan_stale_spans`, `plan_stale_piece_spans`,
+    `update_free_striped`, `copy_stale_planned`, `copy_stale_pieces_planned`, and the hand-over in `update_free` and
+    `update_pieces`. The refresh as it was is untouched.
+- **What it changes with the switch on.** One journal lock becomes 64, by 64 MiB address stripe; the asking counter
+  is an atomic and the asked-ahead ranges have their own lock. The guards' mutex becomes a read-write lock with 64
+  stripes of 1 MiB of blocks; view blocks clean under the guards are published in a lock-free bitmap, so a refresh of
+  clean view memory takes no lock; a write fault on a block with no alias is opened with the guards' lock released,
+  and dirty blocks are made read-only again the same way. A span a refresh left clean is passed over while its
+  blocks' epochs have not moved.
+- **Its own switches** (read only with the watch on, each at the source's default): `LARP_DIRTY_4K` (on; `0` off):
+  a refresh copies only the 4 KiB pages the kernel reported, where nothing else of the 64 KiB page can have changed
+  since the copy took it. `LARP_COLD_SKIP` (on; `0` off, `alt` alternates every 20 s for an A/B): a refresh passes
+  over 2 MiB chunks no write was noted in since it last walked them. `LARP_LIGHT_REFRESH` (on; `0` off): the
+  lock-free bitmap. `LARP_EPOCH_SHIFT` (16; 16 to 30): the size of an epoch block.
+- **Carried over from this tree** (vodka has none of these):
+  - The journal's pruning (larp PR #3896), written again for 64 journals and the 4 KiB entries. Two things are
+    stricter than in `watch.rs`: an entry noted after the copies were gathered is never dropped (a copy made in
+    between is not in the list, and an entry noted after its first refresh would have gone as "under no copy"); and a
+    full list of remapped ranges takes no more, where `watch.rs` folds it into one range from its lowest page to its
+    highest, which covers pages that were never remapped. Both were then fixed in `watch.rs` too (the pruning item
+    above).
+  - Upstream #5414's check of what a run to guard holds under Wine (`protect_views`).
+  - Upstream #5646's `writes_into` and `asked_any`, so `shadow.rs`'s other callers need no change.
+  - The remap hooks (`placed_memory_remapped`, `texevents::remapped`) and the call count (`record_stats::watch`).
+  - `read_only_why` answers 0 to 3 as here; vodka's fourth answer is for its own `safecopy`.
+  - The table of region epochs starts at zero and is read as one more: the same answers, without 8 MiB of ones in
+    the executable.
+- **Why it should be right here.** Only `shadow.rs` reads the journal (through `writes_into`, `asked_any` and,
+  with the switch on, the striped watch's own calls); `copied`
+  only ever grows (no path sets a page back to "never taken"), which is what the chunk marks and the clean spans
+  rest on. Every write still reaches the journal before a refresh can call the page clean: the kernel's answers
+  under the stripe lock that also orders them, the guards' through a pending note that other refreshes of the same
+  pages wait for, ours through `wrote`. Vodka's and MiniXS's tests pass here (write faults on mapped views from
+  eight threads at once, the off-lock arming races, pending notes, the journals across a stripe boundary, the
+  plans, 20,000 random refreshes with and without the chunk skip), and five of ours (pruning, remapped ranges,
+  `writes_into`/`asked_any`, the epochs, and the kernel's write watch on real memory).
+- **Why it is off.** Vodka and MiniXS have it always on. Here it was fitted to four later upstream changes and to
+  this tree's pruning, and what it replaces sits under every buffer and texture the title writes. A write it missed
+  would show as a stale buffer or texture, in the title only. It needs a run before it is the default.
+- **Boundary with vodka-host.** This branch has all of it: the watch, `shadow/cold_skip.rs` and the three refresh
+  functions in `shadow.rs` that use the marks (`update_free_striped`, `copy_stale_planned`,
+  `copy_stale_pieces_planned`). If vodka-host also ported `cold_skip` for the CPU upload path, its
+  `shadow/cold_skip.rs` should be the same file (this one adds `Written::pages_mut`), and its changes to
+  `update_free` and `copy_stale` are the ones to drop in favour of the hand-over here, since the marks exist only in
+  the striped journals.
+
+## 2026-12-10: round 2, shader translator (vodka)
+
+Source: vodka (skuza-oss/vodka, GPL-3.0-or-later), tag `v0.5.2` (9ce1d88; the clone's `HEAD` is the older v0.5.1).
+Each pass goes in as its own commit once `larp-shader`'s full tests pass with it. What is not in yet stands below as
+a plan, in the order to do it in, and moves up to "Ported" as it lands.
+
+### Merged onto upstream #5460 (2026-12-11)
+
+This section's branch was made on the old base (`d173168`). On 2026-12-11 it was merged onto the translator branch,
+which already had upstream larp's newer translator (larpcity/larp #5460, GPL-3.0-or-later: in `opt.rs` the eight
+rounds, `factor_select_i1` (in `FOLD`) and `coalesce_raw_loads` (in `LOADS`); in `lower.rs` the mesh count plan
+"M1", `find_mesh_alloc` and `emit_mesh_alloc`; and the raw views' shifts packed into `t252`). Upstream's code is the
+base; each pass of ours was compared with what #5460 does:
+
+- **Dropped as a duplicate: `meshexact` (`LARP_MESH_EXACT`).** Upstream's M1 tells the host a mesh program's own
+  counts, clamped to the maxima, from the same console request (`s_sendmsg` 9, `m0 = vertices | primitives << 12`),
+  and does more: constant or packed `m0`, a count made from several scalars, counts not proven the same in the
+  whole group passed through LDS from thread 0, an empty group returned early, the same guards on exports and
+  indices, and a cull of primitives past the count. Gone with it: `emit/meshexact.rs`, `emit/meshcounts.rs`, their
+  hooks in `lower.rs`, `shader.rs` (the count report's buffer), `bitcode.rs` (`block_count`), `emit/mod.rs` and
+  `lib.rs`, and the switch from `SWITCHES` (so the cache's key no longer has it). Upstream's M1 has no switch: it
+  is always on. The test `a_mesh_program_with_a_count_request_tells_its_own_counts` now checks that upstream's
+  plan takes the program the port's test was written for: its two clamps come right before `setMeshOutputCounts`,
+  the module is the same on a second run, a program without a request tells the maxima, and both pass the
+  validator.
+- **Kept beside upstream's: `WIDE`.** Upstream's `coalesce_raw_loads` (`LOADS`) joins only one-dword loads, read by
+  their first lane, through the host's own tables (`t252`, `t253`, `t255`) or the memory and heap views within one
+  16-byte granule, at most 24 bytes apart, and refuses any other raw SRV, because a joined load that crosses the
+  end of a view may read 0 for all of it on some drivers. Vodka's `WIDE` joins loads of one, two or three dwords
+  through any raw SRV into one of up to four (see "Raw loads" below for the same risk, which vodka ships with). The two had the same name: vodka's
+  is now `coalesce_wide_raw_loads`, still bit **4096**, and runs after upstream's in a round (the rounds' passes
+  that follow the walk). Upstream's test `p3c2_wider_mask_narrowing_cse_and_post_clamp_s3c_coalescing` runs
+  `optimise(ALL)` and expects loads that `WIDE` joins (title SRV loads more than 24 bytes apart or out of order)
+  to stay apart; see the test's comment for how it was adapted.
+- **Kept: `SELECTS`.** One of its four rules, `select(c1, or(c2, x), x)` to `or(c1 & c2, x)`, is upstream's
+  `factor_select_i1`'s second form; upstream's runs first in a round and only where the inner `or` is read once,
+  in the same block, after `c1`, so vodka's still finds the rest. The other three rules and
+  `narrow_guarded_selects` have no counterpart upstream.
+- **Kept: `RAW_READS`, `NARROW`, `GUARDS`, `BARRIERS`, `PLACE`, `f16native`, `host_max_wave`.** Nothing in #5460
+  does the same. Upstream's wider-mask reuse of raw loads in `merge` is common-subexpression work and does not join
+  or narrow loads.
+- **Bits.** Upstream's bits (`DEAD` 1, `FOLD` 2, `REUSE` 4, `FACTS` 8, `LOADS` 16, `FIRST` 32, `FIXED` 64) are as
+  they were; none of ours is the same, so no bit was moved. `MODULE` and `ALL` keep every bit of both.
+- **Rounds.** `optimise` has upstream's eight rounds (vodka's four), `factor_select_i1` before the walk and
+  upstream's `coalesce_raw_loads` after it, then vodka's `SELECTS` and the round passes; the effects are made
+  again at the top of a round where a pass of ours has added a function.
+- **Packed shifts.** Upstream now reads a raw view's shift from `t252` bits 28..29 as `(entry >> 26) & 12` in
+  place of a `t253` load. The shared helpers' bound of 12 on a `t253` dword still holds where `t253` is read,
+  and the packed form is bounded by its own mask, so the address splits of `WIDE` stay exact. `PLACE` may find
+  fewer `t253` reads to move: that only leaves work undone.
+
+- **Tests adapted to the newer base** (each with a dated comment): vodka's `a_branch_on_a_constant_goes_one_way`
+  (upstream's `simplify_cfg` now threads an empty block with one way in past itself, so the join's value comes
+  from the entry), vodka's `raw_load_mask_narrows_trailing_lanes_and_keeps_leading_ones` (upstream's walk folds the
+  2 GiB clamp of a literal address to the literal), upstream's `p3c2_...` (above) and the dominator-tree test
+  (upstream's rounds with `ROUNDS`).
+- **Set A, merged after (2026-12-11).** `merge` has both upstream's reuse of a raw load by a wider one
+  (`known_raw` over the dominator tree for reads that cannot change, `read_raw` in the block) and vodka's
+  `DOM_LOADS` and heap-index kinds; the walk's undo marks hold all of them and vodka's or-pairs. Vodka's `class`
+  takes reads of the host's tables as values without an effect, so upstream's wider-mask reuse was made to look
+  at those reads too (else upstream's `p3c2` test loses a reuse); `fixed_read` has vodka's stricter binding test,
+  which already counts the memory table upstream added; `learn` keeps upstream's depth of 32 (the or-pairs keep
+  vodka's 8). Tests of set A adapted, with dated comments: the integer-bound test runs without `FOLD` (upstream's
+  `simplify` now drops that clamp too), the late-reuse test expects upstream's wider-mask reuse to take the first
+  of two reads before `RAW_READS` can join them (one read more than vodka leaves in that case), and the or-pairs
+  test takes upstream's `flag & (p | q)` for the join's select.
+- **Set B, merged after (2026-12-11).** It merged without a conflict, but `SCAN` no longer found its loop: the
+  loop leaves through an empty block on each side into the join, and upstream's `simplify_cfg` (step 4) threads
+  such blocks away in the rounds before `SCAN` runs, so a real program would never have matched either. The
+  matcher now takes each way out with or without its empty block; vodka's tests, including the one that runs the
+  old and the new loop on random lists, pass with all bits on.
+
+The SET 1 / SET A / SET B regions of `opt.rs`, their stubs, bits and calls are as they were.
+
+Ported:
+
+- **Rectangle lists as a four-vertex strip** (vodka 513dffb, Antigravity, its sprint 3 "S4"): `emit/rect.rs` is
+  vodka's file (this tree's was still the common ancestor's), with its two tests. A rectangle's geometry stage emits
+  one strip of four vertices in place of two cut triangles of six; flat values are the first input's on all four;
+  a pixel shader that reads barycentrics or per-vertex inputs keeps the two triangles. Switch:
+  **`LARP_RECT_STRIP`**, on unless `0` (ours; vodka has none and always does). The stage is made with its pipeline
+  and is no kept translation, so the switch is not in `larp_shader::SWITCHES` and no shader cache is rebuilt; a
+  pipeline the host kept keeps the stage it was made with. To look at in the game: anything drawn as rectangles
+  (menus, the map, full-screen effects, tiled lighting) for a missing half or a wrong flat colour.
+- **Sampler waterfall collapse** (vodka 15818ed, Antigravity, sprint 3 "S1"): `resource.rs` `track` and
+  `Tracer::sampler_waterfall_is_dead`, merged without a conflict, with vodka's test
+  (`resolved_sampler_waterfall_collapses_only_when_its_words_are_local`, which now also checks the switch off). A
+  sampler the code keeps per lane is resolved once, yet the console compiler's waterfall around its sample still
+  compares the sampler's four dwords lane by lane. Where those words and masks are used by nothing outside that
+  loop, and the loop holds nothing but the sample, fixed table loads, the first-lane reads, the compares and the
+  mask arithmetic, the loop is proven like any other waterfall and the sample runs once. Switch: bit **65536** of
+  `LARP_SHADER_OPT` (`emit::SAMPLER_WATERFALL`, ours; vodka has none), on by default as the port is vodka's code
+  unchanged. The shader cache is rebuilt once (the switch's value and `resource.rs` are in its key). To look at:
+  texture sampling in compute passes (reflections, volumetrics, water) for wrong or missing textures.
+- **#4038 parallel shader indexing** (vodka 6d08b4d, after larpcity/larp #4038): `larp-gpu`
+  `pipeline/created.rs`. Vodka hashed its old `parse_shaders`' containers on up to 8 threads after reading the whole
+  store into memory. Here `hash_containers` is vodka's scheme (a thread for every 64 containers, chunks of 16 to
+  256 taken by whichever thread is free, one thread for a small store) and both readers use it: the listed thread's
+  `ListedShaders::new`, whose bytes are in memory already, and the saves' `shader_index`, which still streams the
+  file and now gathers whole records up to 16 MiB (`INDEX_BATCH_BYTES`), hashes them together and uses the buffer
+  again, so its memory stays bounded however large the store. A record longer than the bound, and every record with
+  one thread, is hashed in place in the read buffer as before. Switch: **`LARP_SHADER_INDEX_THREADS`** (ours):
+  unset, the logical processors up to 8 as vodka; a number, that many; `1`, the scan as it was. Three tests: the
+  hashes match one thread's in order, the batched index equals the streamed one for several bounds and torn ends,
+  the switch's values. No translation changes: nothing to look at in the game but a slightly shorter start.
+- **The optimiser's tests against an interpreter** (vodka efcd2ae, its `pr3145_tests`): `opt.rs` now ends with
+  that module: vodka's tests of the passes this tree had, and an interpreter that runs 400 random structured
+  programs on six inputs before and after every set of passes and compares what they store. They passed on this
+  tree's optimiser unchanged. Each pass below added its own tests there and its bit to the interpreter test.
+- **`dedup_barriers`** (vodka efcd2ae, #3145): of two group barriers in a block with no memory read or write
+  between them, the one whose flags the other covers is left out. Exact: every thread that passes one passes the
+  other and nothing touches memory between them. Bit **131072** (`opt::BARRIERS`, ours; vodka runs it with bit 1),
+  on by default, vodka's code unchanged, its test plus the bit off.
+- (Left out on 2026-12-11, when this branch met upstream #5460: upstream's mesh count plan does the same, always
+  on; see "Merged onto upstream #5460" above. The bullet below is what the port was.)
+  **`meshexact`: exact mesh output counts** (vodka b766927, which took it from GIMZZY v3.0.0): new
+  `emit/meshexact.rs` (the switch, the count plan, the tallies) and `emit/meshcounts.rs` (the lowering's side, a
+  child module of `lower.rs`), both vodka's files, with its hooks in `lower.rs` (`mesh_prologue`, whose culls are
+  now `mesh_pre_cull`, `export`, `emit_indices`, the block loop, `Lowered`), `shader.rs`, `bitcode.rs`
+  (`block_count`), `emit/mod.rs` and `lib.rs`. The mesh lowering here was still the common ancestor's, whose own
+  comment asked for this ("pass the program's own counts if that shows in frame time"). A mesh program tells the
+  host the declared maxima and culls every unused primitive one by one. With the port, a program whose console code
+  asks for its outputs in the usual way (one `s_sendmsg` 9 from a branch only thread 0 takes, with
+  `m0 = vertices | primitives << 12` made of two scalars set before that branch) makes `setMeshOutputCounts` with
+  those two scalars, clamped to the maxima, at the exit of the block before the branch, which every lane runs once
+  and no loop holds; a lane at or past a count writes nothing, and a primitive naming a vertex past the vertex
+  count is culled. Any other mesh program keeps the maxima, counted by reason (`emit::mesh_exact_summary`).
+  Switch: **`LARP_MESH_EXACT`**, in `SWITCHES` (the cache's key): unset, `1` or `on` is live, as vodka's default;
+  `0` or `off` keeps the maxima. Vodka's `report` and `verify` modes add to a buffer the host must show; neither
+  vodka nor this tree has that half (GIMZZY's `meshreport`), so here they are read as off and named as not known,
+  and their lowering stays in the file. Tests: vodka's switch test, and ours
+  (`a_mesh_program_with_a_count_request_tells_its_own_counts`): a synthetic program with the request has a plan in
+  the right block, its live module differs from the maxima one, both pass `dxil.dll`'s validation, and a program
+  without a request is the same module either way. **This is the first thing to look at in the game**: the world's
+  materials are mesh pipelines. Look for missing or torn geometry (buildings, roads, vehicles, plants, people) and
+  compare with `LARP_MESH_EXACT=0`. What vouches for it besides the tests: the counts are the scalars the console
+  itself allocates its outputs by, and vodka has shipped it live since its 0.3.0 on NVIDIA cards. It has not run
+  on an AMD card anywhere.
+- **`GUARDS`: guarded select elimination** (vodka c89b114, Antigravity, sprint 8, the pass its notes credit with
+  13,959 instructions, 5.36 % of its corpus): `Demand`, `propagates_demand`, `remove_guarded_selects` and the
+  helper `rewrite_values`, vodka's code unchanged, in `opt.rs`. The lowering guards every register write with the
+  lane's condition (`select(c, new, old)`) and then reads that register behind the same condition again. A select
+  whose result is read only where its own condition holds (or only where it fails), straight or through
+  arithmetic of the lane's own values, is replaced by the arm it gives there. Exact for what is read: the lanes
+  where the value differs are those nothing reads it in. Reads through memory, handles, wave and quad operations,
+  joins and branch conditions count as reading it always. It runs after the rounds with the dead code gone, and
+  one more walk looks at what it changed, as in vodka. Bit **2048** of `LARP_SHADER_OPT` (`opt::GUARDS`, vodka's
+  number), on by default. Tests: vodka's three, and the interpreter test with the bit in three of its sets.
+- **`SELECTS`: select trees** (vodka efcd2ae, #3145): `simplify_select_trees` and `narrow_guarded_selects`,
+  vodka's code unchanged. `select(c1, select(c2, a, b), b)` becomes `select(c1 & c2, a, b)`, and its mirror with
+  `or`; a select, `and` or `or` that both arms of a select share is taken out of it; and in the arm a select takes
+  where its condition holds (or fails), through values read once that only compute, another select on the same
+  condition gives its arm for that case. All of it is plain algebra on selects, the same value for every input.
+  They follow the walk in every round, as in vodka. Bit **262144** (`opt::SELECTS`, ours; vodka runs them with bit
+  2), on by default. Tests: vodka's (seven nested selects come down to two) and the interpreter test with the bit
+  in two more sets.
+- **The optimiser laid out for three people** (388fbc9, 6004a32): every pass still to port had its
+  `LARP_SHADER_OPT` bit reserved, its call put into `optimise` (`round_passes`, `after_rounds`) in vodka's order
+  and a stub in its set's part of `opt.rs`; vodka's small readers that several passes share went into one block,
+  unchanged; the dominator tree keeps vodka's `idom` and `depth`; `Module` has vodka's `fast_fp`,
+  `strict_outputs`, `allow_fmad_contract` and `whole_quad`; `host_max_wave` is vodka's. The bits 256 and 512
+  (vodka's fast multiply and fast maths, not exact) are off unless named. The rest of the port was split three
+  ways (set 1 here; sets A and B on their own branches, each with its own section below).
+- **Raw loads: `WIDE`, `RAW_READS`, `NARROW`** (vodka 513dffb, 175d868, 2a524c5, efcd2ae; `narrow_raw_loads` as
+  968eb93 leaves it, PR #142 by nuntax), vodka's code: `coalesce_raw_loads` with `raw_load_terms_offset` and
+  `raw_addr_base_offset`; `coalesce_raw_reads` with `widen_raw_reads`, `raw_read`, `raw_read_args`,
+  `split_byte_address` and `struct RawRead`; `narrow_raw_loads`. `WIDE` (bit **4096**, vodka's number) joins the
+  raw SRV loads of a block, between two writes, through one handle, at addresses that are the same terms plus
+  literal offsets no more than a dword apart, into one load of up to four dwords at the first one's place; the
+  extracts of the others read their lanes of it. `RAW_READS` (bit **1<<24**) does the same for adjacent masked
+  reads. `NARROW` (bit **1<<25**) cuts a wide raw load down to the components up to the last one read, never
+  moving its start (the RTX 50 white-cutscene fault of PR #142 came from moving it). Why they hold: the joined load
+  reads the same bytes (the views are contiguous and read-only: SRVs, and no write stands between); an address
+  is split only where its sum provably cannot wrap; a clamp of the address below 2 GiB is taken off and put back
+  on the joined address. One difference remains in principle: a separate load of a dword past the end of a view
+  gives 0 while the dword before it gives its value; in a joined load a driver that checks bounds for the whole
+  load rather than per dword could give 0 for both. Vodka ships these on with that; so does this port. All on by
+  default, as vodka. Tests: vodka's eight
+  (joining two, three and four dwords; offsets that may overlap are not joined; across a linear edge until a
+  barrier; stores, atomics, barriers and status reads stop a run; wrapping or saturating adds are not taken as
+  affine; tagged heap entries and view shifts; scalar raw SRV loads unless a write stands between; trailing
+  lanes narrowed, leading ones kept), the last with its address check adapted (this tree's lowering keeps raw
+  load addresses below 2 GiB with a `UMin`), and the interpreter test over the bits. Two upstream tests were
+  adapted: the dominator-tree test compares the rounds as they were, and the idempotence test leaves `NARROW` out
+  (a narrowed load leaves room for one more join on a second run; with it a second run never adds instructions).
+  To look at in the game: anything reading constants and structured data in compute passes (lighting, culling,
+  particles); a wrong value shows as flicker, missing objects or black or white surfaces, and on RTX 50 cards
+  white cutscenes (the PR #142 case). To compare, `LARP_SHADER_OPT=0x7CFF2CFF` is the default without these three
+  bits (the default is `0x7FFF3CFF` once every bit is in).
+- **Descriptor expressions: `PLACE`, `FOUR_LANE`** (vodka 513dffb, sprint 3 "S3"; the four-lane reads of 6d08b4d,
+  OceanDrive), vodka's `place_descriptors`, `descriptor_op` and `key_of` (here `descriptor_key`, with its key type
+  `DescriptorKey`, as this tree has no `Key`). `PLACE` (bit **1<<20**; vodka runs it with `FIXED`) numbers, over the
+  whole program, the expressions that are the same for the draw: arithmetic on constants and user-data rows, reads
+  of the host tables, heap handles of a uniform index. Those read or made in more than one block, or inside a loop,
+  are made once in the block that dominates every place they were, outside the outermost loop; the copies go.
+  `FOUR_LANE` (bit **1<<23**) lets a table read of two, three or four dwords move as well (without it: one dword,
+  as 513dffb). Why it holds here: only constants and values already proved the same take part, so a loop's phi, a
+  lane read or a buffer the program reads stops it; a moved read gives the value it gave at its own place, as
+  nothing in the program writes these tables. Moving a read to where it was not made before is safe because of
+  bounds this tree's host gives: `t<SLOT_TABLES>` is a view of the list chunk in a one-view table (`larp-gpu`
+  `draw.rs`), which has bounds, and a slot read at a literal offset is filled for the draw; the stride and shift
+  tables are root views without bounds of `SLOT_STRIDES_COUNT` dwords each (`descriptor/host.rs`), and a read of
+  them moves only where its address is proved inside that (the lowering clamps the heap index with a `UMin`). A
+  four-dword read is one the program made itself or `WIDE` joined from reads it made, so its slots are named by
+  the program too. Both on by default, as vodka. Tests: vodka's two (a loop with table reads and heap handles on
+  both sides of a branch: one of each before the loop, what varies stays; the same slot read on both sides of a
+  branch: one read left), and one of ours for the four-lane reads (two, three and four dwords move only with the
+  bit; a mask that is not a run from the first dword never). To look at in the game: anything that picks textures
+  or buffers through descriptor tables (most of the frame); a wrong slot shows as wrong textures, black objects
+  or a device removal. To compare, `LARP_SHADER_OPT=0x7F6F3CFF` is the default without these two bits.
+- **Loop-invariant code and sibling heap handles: `HOIST`** (vodka 513dffb, Antigravity, sprint 3 "S3", as
+  at v0.5.2; upstream's newer translator, #5460, has neither): vodka's `hoist_loop_invariant`,
+  `is_hoistable_pure`, `operands_outside_loop` and `hoist_heap_handles`. Bit **1<<21** (`opt::HOIST`, ours;
+  vodka runs them with `REUSE`), on by default, in every round as in vodka. The first moves what a loop computes
+  the same way on every pass (handles, annotations, arithmetic of values made before the loop) into the block
+  that dominates the loop and branches only to its header; the second makes a uniform heap handle (and the
+  arithmetic of its index, and its annotation) that two sides of a branch each make once in their common
+  dominator. Why they hold: an instruction moves only if every operand is made outside the loop (or dominates the
+  common block), so it gives the same value there; it reads nothing a store can change and asks nothing of the
+  other lanes; the preheader runs exactly when the loop is entered. Adapted in three places, each stricter than
+  vodka: (1) this tree's `class` does not take a host table's read as pure (vodka's does; set A owns `class`),
+  so `is_hoistable_pure` asks `is_host_table_read` itself and the answer is vodka's; (2) a read that is pure
+  only because the program writes nothing there (a constant buffer's row, a size query, a constant table's
+  element) moves only from the loop's header, as vodka already moves the host tables' reads: from a block the
+  loop runs on some paths only it would read where the program never did, perhaps at a row the path kept in
+  range (a root view has no bounds); (3) `hoist_heap_handles` moves an integer division or remainder of an
+  index only by a literal that cannot fault (not 0, and for a signed one not -1). Vodka's `Key` is this tree's
+  `DescriptorKey`. What the argument rests on: a uniform heap handle's index is a value of the wave's scalars
+  (the lowering marks any other one non-uniform), so it is the same for every lane where it is moved to.
+  Tests: vodka's two (a loop with a table handle, a host table read and heap handles: the invariant ones go
+  before the loop, the read at the counter and the non-uniform handle stay; the same handle chain on both sides
+  of a branch made once before it), each also with the bit off; ours for the adaptations (a row read on one
+  side of a loop's branch and a division there stay, the header's read and plain sums go; an index divided by
+  16 moves with its handle, by a value or signed by -1 it stays); the interpreter test with the bit, and a
+  count that random programs do hold loop-invariant code that moves (more than 10 of 400) and store the same.
+  To look at in the game: anything; a wrong move shows as wrong textures or values in loops (lighting, culling,
+  particles). To compare, `LARP_SHADER_OPT=0x7FDF3CFF` is the default without this bit.
+- **Small diamonds as selects: `DIAMONDS`** (vodka 6d08b4d, which took it from OceanDrive 73a5cfdb78; upstream's
+  newer translator, #5460, has no such pass: its `simplify_cfg` folds only diamonds whose arms are dead): vodka's
+  `fold_simple_diamonds`, unchanged but that it says whether it folded, then this tree's `simplify_cfg` in place
+  of vodka's `merge_linear_blocks` (the same join of a block with its only successor). Bit **1<<22**
+  (`opt::DIAMONDS`, ours), on by default, once after the rounds with `DEAD` (vodka: with `FIXED`, `FOLD` and
+  `DEAD`, after `place_descriptors`). A branch whose two arms are one block each, with no other way in and no join
+  of their own, that run into the same block, hold only arithmetic, casts, compares, selects and extracts (no
+  division) and four instructions between them at most, becomes straight code: both arms run and each join takes
+  a select on the branch's condition. Only where the condition is a sign test (`x < 0`, what the heap's view
+  shift leaves once `PLACE` has moved its reads) or an arm takes apart a value made before it. Why it holds:
+  nothing in the arms can fault, read or write, a value of an arm is read only by the join, and every lane
+  selects on its own condition. Vodka has no test of it; ours: a sign-test diamond becomes one select (and a join
+  of the same value from both arms none) and stores the same for inputs at the range's edges; a diamond on any
+  condition taking a value apart folds; one whose join is a loop's latch folds and the loop stores the same, and
+  `optimise` leaves it with the bit off; what stays (a division, a call, a store, five instructions, a second
+  way into an arm, an unsigned compare or a compare with 1 and no extract); 200 random arms of every operation the
+  pass moves store the same folded, over the interpreter; the interpreter test of set 1 with the bit. To look at
+  in the game: anything drawn through the heap's views; a wrong fold shows as wrong values where a shader picks
+  between two (a texture or a colour from the wrong side). To compare, `LARP_SHADER_OPT=0x7FBF3CFF` is the
+  default without this bit.
+- **The wave-wide retry as vodka has it: `LARP_WIDEN_SEEDED`** (vodka b766927, `emit/mod.rs`, which runs it without
+  a switch; the switch is ours). Upstream's newer translator (#5460) seeds the retry from the branches the first
+  attempt names, as this tree did already (upstream #1769), but has none of the rest. With the switch on (the
+  default, as vodka; `0` or `off` gives this tree's retry as it was): (1) `widen_seeded`: where the first per-lane
+  attempt names no branch to widen, its error stands and nothing is lowered again; else the rounds start with those
+  branches wide and keep the attempt's IO (`io::raise` of the program is the same whichever branch is wide);
+  (2) `BARRIER_IN_WIDE`: a program whose console waves are the host's is widened in a group of several waves only
+  while no group barrier (`s_barrier`) stands in a widened branch's region (`barrier_in_wide`, by
+  `lower::branch_regions`), as a wave that skips the branch would leave the others waiting at the barrier: a
+  hang; such a program goes on to its other forms, and the SCC case is refused rather than translated into a
+  barrier only some waves reach; (3) where the retry fails for another reason than the mask while the program has
+  edges to thread, each lane's own descriptors (split joins) wait until the threaded form has been tried; (4) the
+  threaded form, stopped by a lane mask in a compute program, is retried wave-wide before split joins. Part of the
+  shader cache's key (`SWITCHES`). Tests: vodka's `widen_tests.rs` (five: the SCC program, one wave with and
+  without a barrier, several waves without one, a barrier after the join, a barrier in the region refused in 64
+  threads of wave32 and 128 of either), with the host's wave set rather than taken from the thread; ours: the
+  named skip widened in one pass on and off, the barrier case widened with the switch off and refused with it on,
+  and the switch's values. `buffer_tests.rs`'s widening tests pass unchanged. To look at in the game: compute
+  passes with group barriers (culling, light lists, tiled lighting) translating where they did not, or a program
+  now refused (its pass missing) where it translated before; a hang that went away. `LARP_WIDEN_SEEDED=0` to
+  compare.
+- **The classifiers' tile flags: `LARP_CLASSIFIER_UINT`** (vodka's `by_hash.rs` as at v0.5.2; upstream's newer
+  translator, #5460, types them always, without a switch). The shadow and raster classifiers read packed tile
+  flags (user data 4, dword 480), typed `R32_UINT` by the rule upstream merged. Vodka types them only when the
+  switch is set, because with them typed the tiled shadows broke on an RTX 5060 (the scene lost most of its
+  shadows). **Default here: on** (typed unless `0` or `off`), which is not vodka's: upstream's typing is in this
+  tree and on, and a default is not turned off without the user's word. `LARP_CLASSIFIER_UINT=0` is vodka's form;
+  note that vodka turns it on for any value set, this tree off for `0`/`off` only. Part of the shader cache's key
+  (`SWITCHES`; the three programs' own digests change with it too). Test: the switch's values, the three programs
+  typed on and untyped off, no other program changed. To look at in the game: the tiled shadows (sun shadows over
+  the scene) on NVIDIA. If they go missing or break, try `LARP_CLASSIFIER_UINT=0`; if that mends them, the
+  default should follow vodka.
+- **Not ported this round** (the helpers' sets ran out before anything was committed; the coordinator dropped
+  them): set A (`INT_RANGE` 128, `DOM_LOADS` 8192, `PEEPHOLES` 1<<19, the walk's part of `IDIOMS` 1024) and set B
+  (`WAVE_UNIFORM` 1<<26, `SCAN` 1<<27, the after-rounds part of `IDIOMS`, `MINMAX` 1<<28, `UNIFORM_FIRST` 1<<29,
+  `NATIVE_OPS` 1<<30, `FAST_MUL_LEGACY` 256, `FAST_FP` 512). Their bits are reserved and do nothing; their
+  stubs say "STUB". (Set 1's last items followed in a second pass the same day: see the entries above and below.)
+- **Set 1 joined up** (2026-12-10, second pass): every set-1 item is in (`WIDE`, `RAW_READS`, `NARROW`, `PLACE`,
+  `FOUR_LANE`, `HOIST`, `DIAMONDS`, `LARP_WIDEN_SEEDED`, `LARP_CLASSIFIER_UINT`). Before each, upstream's newer
+  translator (#5460, the tree it is being merged onto) was read for the same work: it has none of these passes or
+  switches (its `simplify_cfg` folds dead diamonds only; its retry is seeded as this tree's was), so nothing was
+  left out for being upstream's already. The dominator tree's `idom` and `depth` lost their `allow(dead_code)` (set
+  1's passes read them), as did set 1's test imports; `LARP_SHADER_OPT`'s description in `emit/mod.rs` names the
+  two new bits. Still to do when sets A and B are merged (not set 1's to do alone): drop the shared helper block's
+  `allow(dead_code)` in `opt.rs`, keep one copy of `low_zero_bits`/`nonwrapping_max_sum` (set 1's are
+  `set1_low_zero_bits`/`set1_nonwrapping_max_sum`), drop the `allow(dead_code)` of `Module`'s `fast_fp`,
+  `strict_outputs`, `allow_fmad_contract` and `whole_quad` in `bitcode.rs` (set B's file), and port
+  `tests/scalar_scc.rs` with vodka's `sign_set` in `lower.rs` (set B's file).
+- **`interphigh`** (vodka b766927, after GIMZZY): nothing to port. This tree's `v_interp_p2_f16` already writes
+  the half `op_sel[3]` names and applies the output modifier and the clamp before the one rounding (upstream's
+  form, always on, with its tests `interp_p2_f16_op_sel_writes_the_high_half_and_keeps_the_low` and
+  `interp_p2_f16_clamp_and_omod_apply_before_the_rounding`). Vodka's `LARP_INTERP_HIGH_HALF` switch and its
+  tally are left out: they would only add a way to turn a fix off.
+- **`f16native`: the short 16-bit float narrowing** (vodka b766927, which took it from GIMZZY v3.0.0): new
+  `emit/f16native.rs` (the switch, the tallies, CPU models of both sequences and their tests) and, in `lower.rs`,
+  `f16_bits` split into `f16_emulated` (the 43 operations as they were, byte for byte) and `f16_short` (19 to 24
+  operations), with `kind` and `exact` passed at the ten call sites as vodka has them, and
+  `emit/mod.rs` (`begin`/`attempt`/`settle`), `bitcode.rs` (`inst_count`), `lib.rs`. Every 16-bit float result of
+  the console code is computed as an f32 and rounded to 16 bits on its bits. The emulation spends most of its
+  operations on results below the smallest normal half (a variable shift, a sticky bit, a tie test). The short
+  form takes `|x| * 2^24` exactly (24 added to the exponent field), rounds it to an integer with the host's
+  `Round_ne` or `Round_z`, which D3D fixes exactly, and converts that integer; the normal halves, infinities and
+  NaNs go as before. Results that are always a half already (`EXACT_KINDS`: max, min, median, the roundings to an
+  integer, without an output modifier) skip the rounding. Vodka's one-operation `legacyF32ToF16` path under its
+  `FAST_FP` is not ported. Switch: **`LARP_F16_NATIVE`**, in `SWITCHES`: unset, `1` or `on` is the short form,
+  as vodka's default; `0` or `off` the emulation; `report` counts only (`emit::f16_native_summary`). Tests:
+  vodka's five (every half round-trips in every form; sampled f32s give the same bits as the emulation and as IEEE
+  rounding; NaNs and infinities; each producing operation), its ignored `f16_every_f32` over all 2^32 inputs in
+  both rounding modes, run once here in release, and upstream's interpolation test made to hold in both forms. The
+  typed buffer tests that run on this PC's card (`d16` data) pass with the short form live. To look at: banding
+  or speckles in dark gradients, skies, fog and post effects (16-bit maths is everywhere in the pixel programs);
+  compare with `LARP_F16_NATIVE=0`.
+- **Switch bits**: `LARP_SHADER_OPT` bits that are no pass over the module start at `1 << 16`
+  (`emit::BEFORE_MODULE`), so vodka's own numbers (128 to 8192) keep their meaning. Tests set the switch for their
+  thread with `emit::with_shader_opt`.
+
+How to merge (found this round):
+
+- The common ancestor is vodka ce75e9b ("base: upstream cnf src_3"), the same as upstream's first import 85b5b41a in
+  every `larp-shader` file but `by_hash/code.rs`. Take base and vodka's files with `git archive -o`, turn CRLF into
+  LF (the clones check out with autocrlf), then `git merge-file --diff3 ours base theirs` file by file.
+- Conflicts of that trial merge: `opt.rs` 40, `lower.rs` 31, `emit/mod.rs` 18, `structure.rs` 12, `ir.rs` 7,
+  `by_hash.rs` 6, `lib.rs` 5, `bitcode.rs` 4, `shader.rs` 3, `alike.rs` 2, `whole.rs` 2, `gfx10/mod.rs` 2 and one
+  each in `sites.rs`, `code.rs`, `idle_lds_reads.rs`, `stripped_gone.rs`. `container.rs` and `halves.rs` are already
+  vodka's byte for byte; `rayquery.rs` and `gfx10/fields.rs` merge to this tree's file.
+- Most conflicts are both sides porting the same community or upstream change, and this tree has the later, reviewed
+  form: **keep ours** there. Checked: `structure.rs` (vodka's BDD hash chains against upstream's open-addressed
+  tables and `forced_vars`, #3436; the cleanly merged leftovers of vodka's are dead code), `gfx10/mod.rs` (no line
+  of vodka's is missing here), `ir.rs` and `by_hash.rs` (#432: vodka's `LOOPS_OPEN` list and `ir::with_loops_open`
+  must **not** be ported; upstream 2fb7dd36 dropped that half, "leaving its cautious half out hung the card"),
+  `opt.rs` `simplify_cfg` (vodka's own port of #3758; ours is upstream's with its 14 tests).
+- Only vodka's own work is to be ported: Antigravity's sprints, the GIMZZY ports (`meshexact`, `interphigh`,
+  `f16native`), OceanDrive's pass, larpcity #3145 as vodka holds it (no branch of the upstream clone carries it) and
+  PR #142.
+
+Still to port, in order of gain for risk (each its own commit, `larp-shader`'s full tests after each):
+
+1. (done, above: the sampler waterfall collapse)
+2. (done, above: #4038 parallel shader indexing)
+3. **`opt.rs`**, with this tree's file as the body. Vodka's has 227 functions against 74 here; about 180 are pure
+   additions and 14 shared ones differ and need a merge by hand: `simplify` (1,143 lines against 206), `merge`,
+   `learn` (`or_pairs`, selects of bits), `optimise`, `class`, `fixed_read`, `fixed_funcs`, `usage`,
+   `inst_key_hash`/`inst_key_eq` (vodka's `KeyCtx` lets float sums commute under fast math), `dominator_tree`,
+   `Facts::new`, `drop_unused_functions` (2bfa923). Keep what only this tree has: `retype_float_phis` and the bitcast
+   helpers (#3883), the dominator tree kept across rounds, `dead_clean`, and the `legacy` hooks
+   (`self.legacy`, `nonfinite_cache`). Vodka's bits: 128 `INT_RANGE` (def3cc7), 1024 `IDIOMS` (250f2de, 2a524c5),
+   2048 `GUARDS` (c89b114), 4096 `WIDE`, 8192 `DOM_LOADS` (513dffb, 175d868, efcd2ae). Its other passes run under
+   the old bits only and need bits of their own here (from `1 << 16`, leaving vodka's numbers free):
+   `dedup_barriers`, `merge_linear_blocks`, `place_descriptors` with `hoist_loop_invariant` and
+   `hoist_heap_handles` ("S3"), `fold_simple_diamonds`, `coalesce_raw_reads`, `narrow_raw_loads`,
+   `simplify_select_trees` with `narrow_guarded_selects`, `fold_uniform_wave_reads` with
+   `collapse_invariant_wave_waterfalls`, `rewrite_interval_scan_loops`. Order inside: `dedup_barriers` (done,
+   above); `merge_linear_blocks` is not needed on its own, as this tree's `simplify_cfg` already joins a block
+   with its only successor (run `simplify_cfg` after `fold_simple_diamonds`); then `place_descriptors`, then
+   **`fold_simple_diamonds`**
+   (OceanDrive 73a5cfdb78 by vodka 6d08b4d; it needs `place_descriptors`, `op_of`, `rewrite_values`) and the
+   **4-lane descriptor load** (one line of the same commit in `place_descriptors`' safety test: a table load mask of
+   1, 3, 7 or 15), then `coalesce_raw_loads` and **`narrow_raw_loads` only as 968eb93 leaves it** (PR #142 by
+   nuntax: no shifting of leading components), then the rest. Later fixes to take with them: 2bfa923, c3fd1d4,
+   6afd6b4 (`heap_index_kinds`), 4cfce85. **Check first**: `unsigned_max` (the heart of `INT_RANGE`, and used by
+   `place_descriptors`' `fixed_table_offset`) takes a `SLOT_SHIFTS` dword to be at most 12, a tagged table entry
+   times 16 to be below `CONSTANTS_REACH`, and every literal table slot to be filled by the host for the draw. Here
+   a `SLOT_SHIFTS` dword is `SHIFT_STRUCTURE` (0x80) for a slot that shows a ray-tracing structure (no raw read goes
+   through such a slot, so it may still hold; it has to be argued, not assumed), and the host's side of the other
+   two is `larp-gpu`'s. Vodka's tests for these passes (`mod tests`, lines 9271 to 9534 and 8837 to 9216 of its
+   `opt.rs`) build their modules by hand; they do not test those host facts.
+4. **256 `FAST_MUL_LEGACY` and 512 `FAST_FP`** (15818ed, 99b03b8; `bitcode.rs` fast-math flags, `lower.rs`
+   `legacy_product`): not exact by design. Vodka had to guard them (f9586a2, the water foam fault) and to take
+   the multiply-add contraction out again for position invariance (c3fd1d4). This tree has `LARP_LEGACY_MUL=data`
+   for the same idea. Port them off by default.
+5. **`lower.rs`**: the cleanly merged part of vodka's is 1,477 lines added and 216 removed; the last conflict is
+   the test module (1,281 lines here, 706 in vodka's). Vodka's own there: max/min with a clamp or a normal constant
+   and the uniform first-lane read of a native wave (15818ed; with `alike.rs`'s stricter `rule`: the accumulator of
+   `v_fmac`/`v_mac`, the lane bit of `v_cndmask`, the longer `alike_nowhere`), the native intrinsics of sprints 4
+   to 6 (`legacyF32ToF16`, `IBfe`/`UBfe`, `IsNaN`/`IsInf`/`IsFinite`), and the hooks of item 6. d45aa95's
+   `USER_ZERO` is here already (#2811).
+6. (done, above: `meshexact`, `f16native`; `interphigh` was here already; `widen_seeded` with `widen_tests.rs`,
+   2026-12-10, above.) Left of b766927: `tests/scalar_scc.rs` (it tests vodka's SCC of a signed scalar add or
+   subtract, `sign_set` in `lower.rs`, where this tree still answers "the carry of a scalar operation": a
+   `lower.rs` change, set B's file this round, not the widening's), and the host's half of the mesh count report
+   (GIMZZY's `meshreport`).
+   Upstream c41a3b27 ("keep the integer f32-to-f16 conversion; drop native 16-bit", newer than this tree's sync)
+   is about true 16-bit float types, not this integer short form; when it is synced, `f16_emulated` is where its
+   side lands.
+7. (done, 2026-12-10, above: `LARP_CLASSIFIER_UINT`, this tree's default kept on.) Vodka types the classifiers'
+   tile flags `R32_UINT` only when asked, as the tiled shadows broke with it on an RTX 5060. Which default is right
+   needs a game run.
+
+Not this agent's: `tests/shadow_atlas.rs` and the two `by_hash/code.rs` patches (#2806, vodka-rt); `emit/host.rs`'s
+v0.5.2 note on one device shared by every thread belongs with vodka's PR #153 in `apps/larp` (vodka-052).
+
+Before item 3: upstream main, after this tree's sync, has eba0bf25 (xinsys), which adds 2,811 lines to `opt.rs`,
+1,049 to `bitcode.rs` and rewrites about 4,000 of `lower.rs`. It is another line of the same optimiser. Decide which
+comes first; the two meet in the same functions.
+
+## 2026-12-10: round 2, shader translator (vodka), set A
+
+Source: vodka (skuza-oss/vodka, GPL-3.0-or-later), tag `v0.5.2`; line numbers are those of its
+`crates/larp-shader/src/emit/bitcode/opt.rs` there. Branch `port2/translator-a`, from 786c1d0. This takes the place of
+the "not ported this round" line above for set A. Every bit is on by default (`LARP_SHADER_OPT` unset), and each pass
+runs in the dominator-tree walk of `merge`. Each one came with vodka's tests and one of ours for the bit off, and its
+bit is in the interpreter test (`set_a_leaves_what_random_programs_store`).
+
+Since the coordinator's word, only what upstream's newer optimiser (larpcity/larp #5460) does not do itself is
+ported. That optimiser's `simplify` and `learn` are newer than this tree's, and the branch is to be merged onto it.
+
+Ported:
+
+- **`INT_RANGE`, bit 128** (def3cc7, Antigravity's sprint 2): `simplify_integer` (2072) and `nonwrapping_max_sum`
+  (2058), unchanged, after the folds. They drop guards the lowering put on byte offsets where the unsigned bounds
+  show the guard cannot change the value: the wrap test of a sum that cannot wrap, a UMax or UMin that changes
+  nothing, an `and` that clears no bit the value can have. Chains of integer casts become one. The bounds rest on two
+  host facts, checked in `larp-gpu`: a tagged table entry times 16 is within `CONSTANTS_REACH`, and every
+  `SLOT_SHIFTS` dword that a raw read goes through is 0, 4, 8 or 12. Commit c3e5a5a.
+- **`DOM_LOADS`, bit 8192** (efcd2ae, #3145 as vodka holds it): `memory_regions` (3523) and the walk's reuse of a raw
+  SRV load from a dominating block while no write, atomic or barrier stands between. The key is a tuple
+  (`raw_srv_key`) because this tree has no `Key`. Also vodka's `class` (3326): a read of the host's own root tables
+  is a value without an effect. Commit ee2a819.
+- **`IDIOMS`, the walk's part, bit 1024** (250f2de, 2a524c5, sprints 6 and 7): `fold_idiom` (1654) with
+  `uniform_inst` (3744), and vodka's `fixed_read` (3688) and `fixed_funcs` (3384). These rewrite to the host's own
+  operations:
+  - shift-and-mask as Ubfe/Ibfe;
+  - counts of low ones as their width;
+  - the two-half lane count as the lane clamped to the wave;
+  - a half-float round trip (fast maths only);
+  - first-lane and lane reads of values every lane holds alike.
+
+  `has_effect` reads a function made during the walk off the function itself, because the folds create `dx.op`
+  declarations after the round's effects were taken (vodka takes them anew). Set B owns the after-rounds part of
+  the bit. Commit 34dc99e.
+- **`PEEPHOLES`, bit 1<<19** (vodka's folds under `FOLD`, its `simplify` 2152-3294; 15818ed, 99b03b8, 175d868,
+  250f2de, c3fd1d4). They live in `peephole`, which runs right after `simplify`, so the merge keeps both trees'
+  `simplify` as they are.
+  - **Integer and call folds** (commit 1bb34c5), with the helpers `match_mbcnt_excess_32` (1256), `u32_upper_bound`
+    (1284), `split_add_sub_k` (1353), `low_zero_bits` (1382) and `is_wave_uniform_handle_index` (1400):
+    - masks within the value's bound;
+    - multiplication by a power of two as a shift;
+    - `x - x`;
+    - the lane-count and countbits pairs;
+    - shift pairs;
+    - constant runs of add, `and` and `or`;
+    - comparisons against a bound, and of a count or a UMin with zero;
+    - ballot words past the host's wave;
+    - Countbits, FirstbitLo and Bfrev of constants;
+    - the IMax/IMin/UMax and IMad/UMad identities;
+    - the Ubfe folds;
+    - a heap handle of a wave-uniform index marked uniform.
+
+    Vodka's `call_commutes` (166) keys commuting calls either way round. Here `commute_call_operands` puts their
+    operands in one order instead (constant last), so the shared key functions stay as upstream has them. With it
+    comes `heap_index_kinds` (4216; 6afd6b4, 4cfce85): a heap index used uniformly and one used non-uniformly are
+    never joined, because that crashes AMD's compiler. This matters here as larp can run on an AMD card.
+  - **Float folds** (commit f6a9086): Bin (2156-2211), FMax/FMin (2987-3175), FMad (3176-3253), and Saturate/FAbs
+    (3254-3289), with `negated_float` (1444), `unary_float_arg` (3296) and `is_unit_interval` (3304). Vodka's
+    `f32_value` is copied in as `set_a_f32_value`, because `bitcode.rs` is set B's. Without fast maths only exact
+    folds happen:
+    - FMax/FMin of two finite constants (never a +0/-0 pair);
+    - FMax/FMin of a bounded value with itself;
+    - nested FMax/FMin absorbed or with their constants joined;
+    - FMad of three constants, unless the zero's sign could differ.
+
+    The rest needs `FAST_FP` (512, off by default, wired by set B).
+  - **Pairs that hold** (commit 82e364a): vodka's `or_pairs` in `Facts` (528-571), `bool_not` (1029) and
+    `fold_with_facts` (1116). Below a branch, a pair of bits of which one holds makes an `or` of them true and
+    collapses an execution-mask select to its arm. The pairs are found by `learn_or_pairs`, which takes vodka's
+    `learn` (1045) steps that lead to a pair. It runs apart from `learn`, which stays as both trees have it.
+    Upstream's `learn` reads i1 selects but keeps no pairs. The pairs need `FACTS` too.
+
+Upstream has these since #5460, so they were not ported:
+
+- division and remainder by a power of two;
+- an `xor` of an `xor` with constants;
+- `and`/`or` absorption, and a value with its own `not`;
+- an inverted select condition, and i1 selects as `and`/`or`/`xor`;
+- the UMin identities and bounds (`known_u32_max`);
+- the bitcast folds (upstream's refuse signalling-NaN patterns; vodka's `fold_bitcast` does not);
+- `learn`'s i1 select arm and common conjuncts.
+
+Vodka's tests that asked for those folds were adapted and say so where they do: `% 32` became `& 31`, and the select
+and division parts of two tests and the exit condition of the pairs test (written as the `or` this tree's `learn`
+reads) were left out. The uniform heap handle check of `folds_add_sub_shift_mask_bfrev_...` belongs to set B's
+`WAVE_UNIFORM`. Two lowering tests in `lower.rs` that count instructions now count them under
+`emit::with_shader_opt` with these bits off, because they are about the lowering:
+
+- `wave32_pixel_lane_number_stays_in_the_console_wave` (`INT_RANGE` and `PEEPHOLES`);
+- `a_reciprocal_is_corrected_only_where_a_rounding_reads_it_soon` (also `IDIOMS`).
+
+Known gap: vodka's `optimise` (759-763) also drops unused declarations when `DEAD` is off; this tree's does not. It
+only matters for a pass set without `DEAD`. The `allow(dead_code)` marks on shared items stay, as set B may still
+leave some of them unused.
+
+To look at in the game, and the switch value that turns each one off (from the default `0x7FFF3CFF`):
+
+| Bit | Turned off | What a fault would look like |
+| --- | --- | --- |
+| `INT_RANGE` | `0x7FFF3C7F` | wrong textures, black objects or a device removal |
+| `DOM_LOADS` | `0x7FFF1CFF` | flicker or stale data where compute passes read a buffer |
+| `IDIOMS` | `0x7FFF38FF` | wrong per-lane or per-wave results (lighting tiles, culling); this value also turns off set B's half |
+| `PEEPHOLES` | `0x7FF73CFF` | wrong clamps or textures. On an AMD card, a driver crash at pipeline creation is what `heap_index_kinds` guards against |
+
+`0x7FF7187F` turns all four off.
+
+## 2026-12-10: round 2, shader translator (vodka), set B
+
+From vodka (skuza-oss/vodka, GPL-3.0-or-later), as at v0.5.2 (9ce1d887). Line numbers are vodka's at v0.5.2
+(`emit/bitcode/opt.rs` unless named). Before each pass, upstream larp's newer translator (#5460) was checked; only
+what it lacks is ported.
+
+- **`WAVE_UNIFORM`** (1<<26, on): `wave_uniform_set` (6264), `fold_uniform_wave_reads` (6457),
+  `collapse_invariant_wave_waterfalls` (6688), with vodka's seven tests (11516, 11660, 11769, 12132, 12223, 12332,
+  12392). Ours:
+  - a value made in a loop whose lanes leave it apart is not uniform after it;
+  - the first-lane heap indices the AMD host guard wants stay (`heap_first_lane_enabled`);
+  - a waterfall whose way out is its own preheader stays;
+  - only instructions still in blocks are looked at (removed ones keep stale function numbers).
+- **`IDIOMS`, after the rounds** (on): `retype_float_joins` (1792), and `fold_quad_derivatives` (1741, with
+  `quad_difference` 1720) in the blocks the lowering marks whole-quad (`Module::mark_whole_quad`; lowering:
+  `quad_read`). Vodka's tests 8527, 8594 and 8646.
+  - Ours: an integer constant with a signalling NaN's bits keeps its join an integer (`can_free_bitcast`; a host may
+    quiet such a float constant), so vodka's test 8594 runs its sNaN case as an integer.
+- **`MINMAX`** (1<<28): not ported, upstream has it since #5460 (its `max_min` leaves out the ±0 fix-up for
+  `a == b`, normal, infinite and NaN constants, and operands that cannot be negative). The bit stays inert here.
+- **`NATIVE_OPS`** (1<<30, on; vodka's lowering, `lower.rs` 114, 187, 5823, 6112). It covers:
+  - `UBfe`/`IBfe` for a constant width of 1 to 31 (and a constant `s_bfe` operand or `v_bfe` width kept
+    constant);
+  - `IMul`/`UMul`'s high dword;
+  - `UMad`/`IMad` for `v_mad_*32_*24`;
+  - `IsNaN`/`IsInf`/`IsFinite`/`IsNormal` or one compare of the bits for a constant class mask, with abs/neg
+    applied to the bits.
+
+  Every case gives the console's bits. Tests: vodka's 8249, and ours over every constant width and offset. Vodka
+  has these always; here they are behind the bit.
+- **`UNIFORM_FIRST`** (1<<29): only `alike.rs`'s stricter reading of vodka 15818ed is in (`rule` 477,
+  `alike_nowhere` 586, test 629). It applies to the `by_hash::ALIKE` programs, which may now take the halves'
+  exchange where they took a lane's own value. "S5" itself (a compute program's first-lane read of an alike value as
+  the lane's own) is not in, and the bit is inert. It would make `alike.rs` part of every compute translation,
+  while the cache key takes it only for `by_hash::ALIKE` programs (`lib.rs` `scoped_sources`, `by_hash`'s
+  digest, `tests/sources.rs`). Those files are outside this part of the port. Making "S5" right needs `alike.rs`
+  keyed for every compute program and the one more reference listed in `tests/sources.rs`. (2026-12-11: "S5" is
+  in now; see the last section.)
+- **`SCAN`** (1<<27, on): `rewrite_interval_scan_loops` (7058), vodka's matcher. The rewrite is ours, for the same
+  result in every lane:
+  - a lane reads the record at its place among the running lanes (a prefix count), a round takes as many records
+    as lanes run, and hits are taken by least index (`WaveActiveMin`). Vodka's lane index, 32 records a round and
+    first ballot word skip records when a wave runs fewer than 32 lanes;
+  - a count of 0 reads one record, as the old loop does (its test is at the bottom);
+  - a record whose index is -1 ends the search;
+  - an `or` out of the loop must be made of counts only;
+  - nothing in the loop may write;
+  - only programs with thread indices qualify (no helper lanes);
+  - the old load's own arguments are used.
+
+  `Shader::finish` sets the wave-operations flag wherever they are used (vodka's), since the scan can add them.
+  Tests: vodka's 11555 (it asks for the prefix count, not a ballot) and 12457. Ours: a lockstep wave interpreter
+  checks waves of 1 to 64 lanes against each lane's own run of the old loop, and the cases that must stay are
+  checked too.
+- **`FAST_FP`** (512) and **`FAST_MUL_LEGACY`** (256): both off unless named (`OFF_BY_DEFAULT`; vodka has them
+  on). Neither is exact.
+  - `Shader::finish` sets `fast_fp`, `strict_outputs` and `allow_fmad_contract`. The strict outputs are position,
+    render-target and viewport index, and depth. Ours adds clip and cull distance, which vodka's comment names and
+    its list leaves out.
+  - `strict_fp_insts` and `may_be_non_finite` (vodka `bitcode.rs` 562, 499).
+  - The writer's fast flags, 0x1f (`bitcode.rs` 1375).
+  - `contract_non_strict_fmad` (5766): it does nothing without both fields.
+  - The lowering's short forms (`lower.rs` 5601, 5651, 5906, 6089): max/min without the signed-zero fix-up,
+    `legacyF32ToF16`, med3 as a clamp or min/max, and turn sine/cosine without the exact zeros.
+  - `FAST_MUL_LEGACY`'s plain product (`lower.rs` 6137, with `has_class_check` 3577). `LARP_LEGACY_MUL` works as
+    before without it.
+  - Tests: vodka's 9696 and 12912. Vodka's 9536 and 9634 test the folding of fast-maths `simplify` arms, which are
+    set A's.
+- Commit 73799ff wrote 16 comment lines of `lower.rs` with their non-ASCII characters encoded twice; 8716d44 puts
+  them back.
+
+## 2026-12-11: round 2, shader translator, the last item ("S5") and upstream's lane-pairs row
+
+- **`UNIFORM_FIRST`** (1<<29, on): vodka's "S5" (skuza-oss/vodka, GPL-3.0-or-later, 15818ed; `lower.rs` 3567,
+  3659 and 11899 at v0.5.2) is in. Upstream's newer translator has nothing like it.
+  - Where a compute program's console wave runs as one host wave and nothing is exchanged, `Lower::new` runs
+    `alike::find` for a program with a `v_readfirstlane_b32`. One host wave means the declared wave size, or a
+    wave32 program on a 32-lane host.
+  - `alike` is then kept with no exchange (`is_none_or`). A first-lane read of an alike value is the lane's own
+    value, with no `WaveReadLaneFirst`. A scalar or constant source keeps its wave operation when nothing is
+    exchanged (`self.exchange.is_some()`).
+  - Ours: it sits behind the bit, which vodka does not have. With the bit off the lowering is the old one.
+  - It was already in the default set (not in `OFF_BY_DEFAULT`) but did nothing; it stays on, as in vodka.
+  - To compare with it off: `LARP_SHADER_OPT=0x5fff3cff` (the default without 1<<29).
+  - Cache key: `alike.rs` stays scoped. Tag 12 now also keys every compute program with a first-lane read
+    (`by_hash::uniform_first_gate`, from the new `CodeFeatures::first_lane_read` of the patched code; with no
+    program it fails closed). It is wider than the lowering's own test, so every program S5 can change keys the
+    file. `tests/sources.rs` lists the second `alike::find` site.
+  - Tests: vodka's only test for S5 (`scalar_math_propagates...`, `alike.rs`) was in already. Ours:
+    - `uniform_first_takes_a_first_lane_read_of_an_alike_value_as_the_lanes_own` (`lower.rs`): bit on and off,
+      the lane's own value, a scalar source, a wider host;
+    - `the_uniform_first_bit_is_on_by_default_and_can_be_left_out` (`mod.rs`);
+    - `tag12_for_compute_programs_with_a_first_lane_read`, and the alike slot of
+      `flipping_each_scoped_digest_changes_only_matching_programs` (`by_hash.rs`);
+    - the first-lane case in `scan_features_detects_...` (`gfx10`);
+    - `scoped_reachability_witness` now has a first-lane body: `alike::find` runs for an unlisted program only
+      where tag 12 keys it.
+  - Not in the interpreter test (`random_programs_keep_their_stores`): that test runs the module passes, and S5
+    changes the lowering. `SAMPLER_WATERFALL` and `NATIVE_OPS`, also lowering bits, are not there either.
+- **Lane pairs for the local shadow tile classifier** 2620618869072a85 (larpcity/larp, GPL-3.0-or-later, Pyiner's
+  branch `fix/linear-local-shadow-visibility`, fa3870da, from the local upstream clone):
+  - Its `whole.rs` row and comment, placed after the shadow-mask rows as upstream has it. The branch says it clears
+    the 16-pixel wall grid on an RTX 4090.
+  - It applies only on a 32-lane host, where the first form is stuck. If lane pairs refuse the program, the other
+    forms follow.
+  - It is not in `STRIPPED_GONE` or any other list, as upstream. #3854's atlas change stays out.
+  - The comment leaves out the effect-file prefix of the program's name.
+- Checks (MSVC, offline, locked): `cargo clippy -p larp-shader --all-targets -D warnings` clean;
+  `cargo test -p larp-shader --no-fail-fast` all passed; `cargo clippy -p larp-gpu -p larp --all-targets -D warnings`
+  clean; `cargo test -p larp-gpu` 911 passed.
+
+## 2026-12-11: `larp recommend --json` and `--now`, for the launcher's recommended settings
+
+The launcher's PC Checks page now has a "Recommended settings for lower-end PCs" card. The release packages'
+recommended-settings button (in "Left out" above) now has a counterpart. The card does not copy larp's table: it runs
+the larp built into the launcher, `larp recommend --json`, off the window's thread with a 20 s limit. Nothing is ever
+applied by itself. The table is larp's (CNF-Larp, GPL-3.0-or-later), built from the LarpCity community's
+settings-by-spec reports and larp's own findings.
+
+- `apps/larp/src/main.rs`, `apps/larp/src/recommend.rs`: two flags on `recommend`.
+  - `--json`: one line of JSON in place of the text: `version` (1), `hardware` (the line, card, VRAM in MB, RAM,
+    threads, OS, display), `family`, `tier`, the `settings` file, every change (`place` `settings`/`menu`, `key`,
+    `from`, `to`, `why` as the message key, `reason`, `evidence`), the `advice`, and `applied`. `applied` is the
+    number written with `--apply`, else null.
+  - `--now KEY=VALUE` (repeatable): what this start will have for a key. It goes before the files' value.
+    The launcher writes the output size, the upscaler's mode and frame generation at every start, and names the
+    console with `--console`. A pair with no `=` or no key is refused.
+  - The text output is unchanged without the flags.
+  - Tests: `now_pairs_are_read_by_key_and_bad_ones_refused`, `now_values_go_before_the_files`,
+    `the_json_is_one_line_with_every_change`, `control_characters_are_escaped`.
+- Where Apply puts a line (launcher side, `apps/mudskipper/src/launcher/recommend.rs` and `larp.rs`):
+  - The console, output, upscaler mode and frame generation go into the launcher's own choices, so the Settings page
+    shows them and the next Play writes them. Their marks are forgotten so that write wins over an F1 change.
+  - The rest goes into larp's `settings.ini` or `menu_style.ini` as larp's own `--apply` writes it, or into the one
+    settings store where that is on. No title folder is made.
+  - On Mudskipper's engine only the output, the mode and frame generation apply; the rest is shown as Larp+ only.
+- Kept as larp has it: the frame-generation line's guard is "only where unset" (`Is("default")`). The launcher
+  always names frame generation, so the line does not show under the launcher.
+- No new `MUD_*`/`LARP_*` switch.
+- Checks (MSVC, offline, locked): `cargo clippy -p larp-hle -p larp --all-targets -D warnings` clean;
+  `cargo test -p larp-hle -p larp` passed (larp 137, larp-hle 518).

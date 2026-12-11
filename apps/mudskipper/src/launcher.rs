@@ -9,13 +9,26 @@ mod backup;
 mod choices;
 /// The compile-before-play question (the master plan's S2.2, 2026-12-06).
 mod compile;
+/// The Console page's lines (2026-12-10, the launcher rework).
+mod console;
 /// A failed run's likely cause in plain words, from its exit code and the
 /// engine's crash log (2026-12-10, from vodka's launcher).
 mod crash;
 mod doctor;
+/// What a page tells the side bar and the bottom bar (2026-12-10, the
+/// launcher rework).
+mod health;
 mod larp;
 /// The card memory plan: what the game should take on this PC (2026-12-06).
 mod memory;
+/// The PC Checks page's checks of this PC (2026-12-10, the launcher rework).
+mod pcchecks;
+/// The PC Checks page's recommended settings for lower-end PCs, larp's own
+/// proposal, applied only on the player's word (2026-12-11).
+mod recommend;
+/// The Runtimes page's list of what each engine and card needs (2026-12-10,
+/// the launcher rework).
+mod runtimes;
 /// The launcher's own updates from GitHub Releases, asked first (2026-12-10,
 /// from vodka's launcher).
 mod update;
@@ -753,6 +766,11 @@ fn run_with_progress(
         let log = std::sync::Arc::clone(&log);
         std::thread::spawn(move || {
             for line in BufReader::new(err).lines().map_while(Result::ok) {
+                // The Console page shows each line as it arrives
+                // (2026-12-10, the launcher rework; modelled on vodka's
+                // launcher, skuza-oss/vodka, GPL-3.0-or-later, f779d93). The
+                // log gets what it always got.
+                console::line(&line);
                 if let Ok(mut f) = log.lock() {
                     let _ = writeln!(f, "{line}");
                 }
@@ -777,6 +795,11 @@ fn run_with_progress(
     let mut warmed = None;
     if let Some(out) = child.stdout.take() {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
+            // The Console page shows each line as it arrives (2026-12-10).
+            // The `PROGRESS` lines too, which the log never gets: the
+            // console keeps a run of them as one row that counts up
+            // (`console::Buffer::push`).
+            console::line(&line);
             if matches!(job, Job::Warm | Job::WarmAll) {
                 warmed = warm_done(&line).or(warmed);
             }
@@ -802,6 +825,9 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
     if BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
+    // The window the Console page's lines are shown in: it is told when new
+    // ones come in (2026-12-10, the launcher rework).
+    console::attach(window);
     CANCELLED.store(false, Ordering::Release);
     PLAY_NOW_FITS.store(true, Ordering::Release);
     let target = window as usize;
@@ -834,7 +860,15 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
                 said = format!("{said} {}", mudskipper_core::i18n::format("launcher.status.press_start", &[]));
             }
             window::status(target as HWND, &said);
-            match one(job, prep_idx, prep_steps, &c, target as HWND) {
+            // The Console page's own two lines around a job's output: which
+            // job this is, and how it ended (2026-12-10; in the console
+            // only, the log files are as they were).
+            console::note(console::Level::Plain, &format!("=== {} ===", job.name()));
+            let how = one(job, prep_idx, prep_steps, &c, target as HWND);
+            let by_play_now = job != Job::Play && PLAY_NOW.load(Ordering::Acquire) && !CANCELLED.load(Ordering::Acquire);
+            let (level, said) = ended(job, &how, by_play_now);
+            console::note(level, &said);
+            match how {
                 Ok(0) => {}
                 // Ended by PLAY NOW (2026-12-06): on to the game.
                 Ok(_) if job != Job::Play && PLAY_NOW.load(Ordering::Acquire) && !CANCELLED.load(Ordering::Acquire) => {}
@@ -856,6 +890,22 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
     });
 }
 
+/// The Console page's line for how `job` ended (2026-12-10, the launcher
+/// rework), and how it is shown: red where it failed or could not start.
+/// In English, as the log's lines are. `by_play_now`: a translate or warm
+/// ended by PLAY NOW, the game following.
+fn ended(job: Job, how: &Result<u32>, by_play_now: bool) -> (console::Level, String) {
+    use console::Level::{Error, Plain};
+    let name = job.name();
+    match how {
+        Ok(0) => (Plain, format!("=== {name}: finished ===")),
+        Ok(_) if by_play_now => (Plain, format!("=== {name}: ended by PLAY NOW ===")),
+        Ok(CANCELLED_CODE) => (Plain, format!("=== {name}: stopped ===")),
+        Ok(code) => (Error, format!("=== {name}: ended with exit code {code:#010X} ===")),
+        Err(why) => (Error, format!("=== {name}: not started: {why:#} ===")),
+    }
+}
+
 fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result<u32> {
     let game = Path::new(&c.exe);
     let dir = game.parent().filter(|p| p.is_dir()).context("The game's executable was not found.")?;
@@ -865,9 +915,11 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
     // game's but incomplete is told after the run, from what it says).
     if !whole(game) && !dir.join("MicrosoftGame.config").is_file() && !has_dlls(dir) {
         anyhow::bail!(
+            // (Where the game is chosen named as the launcher has it since
+            // 2026-12-10, the launcher rework: Home, or Settings > Game & tools.)
             "This is not the whole game: {} has no MicrosoftGame.config naming this executable. Choose the game's \
-             executable in the folder the whole game was extracted to (Game & Tools), or put mudskipper.exe in that \
-             folder and start it from there.",
+             executable in the folder the whole game was extracted to (on Home, or Settings > Game & tools), or put \
+             mudskipper.exe in that folder and start it from there.",
             dir.display()
         );
     }
@@ -903,6 +955,11 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
         let backed_up = back_up_saves(c, &home, false);
         let mut cmd = play_command(c, game, &env, &here)?;
         let mut out = std::fs::File::create(&log_path)?;
+        // The game writes straight into this file, through no pipe: the
+        // Console page follows it as it grows, from here (the file is new)
+        // until the game has ended, when this is let go of (2026-12-10, the
+        // launcher rework; `console::follow`). The file itself is as before.
+        let _console = console::follow(&log_path);
         // What the launcher detected, first in the run's output.
         writeln!(out, "{}", window::found().line)?;
         if let Some(line) = backed_up {
@@ -1603,5 +1660,17 @@ mod tests {
         let w = parse_progress("PROGRESS warm 1280 2000 420 860 75", Job::Warm, 2, 2).unwrap();
         assert_eq!((w.done, w.total), (1280, 2000));
         assert!(w.detail.contains("1,280 / 2,000") && w.detail.contains("420 cached") && w.detail.contains("1m 15s"));
+    }
+
+    /// (2026-12-10) The Console page's line for how a job ended.
+    #[test]
+    fn the_consoles_line_says_how_a_job_ended() {
+        use console::Level::{Error, Plain};
+        assert_eq!(ended(Job::Play, &Ok(0), false), (Plain, "=== The game: finished ===".to_owned()));
+        assert_eq!(ended(Job::Warm, &Ok(CANCELLED_CODE), true), (Plain, "=== Warming the pipelines you have used: ended by PLAY NOW ===".to_owned()));
+        assert_eq!(ended(Job::Shaders, &Ok(CANCELLED_CODE), false), (Plain, "=== Translating shaders: stopped ===".to_owned()));
+        assert_eq!(ended(Job::Play, &Ok(0xC000_0005), false), (Error, "=== The game: ended with exit code 0xC0000005 ===".to_owned()));
+        let (level, said) = ended(Job::Play, &Err(anyhow::anyhow!("no such file").context("larp could not be started")), false);
+        assert_eq!((level, said.as_str()), (Error, "=== The game: not started: larp could not be started: no such file ==="));
     }
 }

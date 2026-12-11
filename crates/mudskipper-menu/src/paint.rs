@@ -203,9 +203,68 @@ pub fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     paint_hits(v, w, h).map(|(w, h, px, _)| (w, h, px))
 }
 
+/// The list's sight in reference pixels: its first line's top and its foot.
+const LIST_TOP: f32 = 171.0;
+const LIST_BOTTOM: f32 = 850.0;
+
+/// Each line's top and bottom in reference pixels, and where they end: rows
+/// always 68 high (the list scrolls), a heading 68 high with 30 before it.
+fn list_bounds(lines: &[Line]) -> (Vec<(f32, f32)>, f32) {
+    let mut ys: Vec<(f32, f32)> = Vec::with_capacity(lines.len());
+    let mut y = LIST_TOP;
+    for (i, l) in lines.iter().enumerate() {
+        if matches!(l, Line::Heading(_)) && i > 0 {
+            y += 30.0;
+        }
+        ys.push((y, y + 68.0));
+        y += 68.0;
+    }
+    (ys, y)
+}
+
+/// How far the list is scrolled so the line picked (and a heading over it)
+/// is in sight, starting from where it stood (`previous`).
+fn scroll_from(lines: &[Line], ys: &[(f32, f32)], end: f32, picked: usize, previous: f32) -> f32 {
+    let most = (end - LIST_BOTTOM).max(0.0);
+    // (A kept offset that is no number, or past a list that got shorter.)
+    let mut scroll = if previous.is_finite() { previous.clamp(0.0, most) } else { 0.0 };
+    if let Some(&(_, bottom)) = ys.get(picked) {
+        let first = if picked > 0 && matches!(lines[picked - 1], Line::Heading(_)) { picked - 1 } else { picked };
+        if bottom - scroll > LIST_BOTTOM {
+            scroll = bottom - LIST_BOTTOM;
+        }
+        if ys[first].0 - scroll < LIST_TOP {
+            scroll = ys[first].0 - LIST_TOP;
+        }
+    }
+    scroll.clamp(0.0, most)
+}
+
+/// Where a tab's list stands scrolled for `picked`, having stood at
+/// `previous` (reference pixels): for an engine to keep per tab and hand to
+/// [`paint_hits_from`].
+///
+/// From upstream larp #4408 (5cfdc250, by Altroo; 2026-12-10): the list stays
+/// where it was unless the picked line would leave the sight, so moving back
+/// up from the bottom moves the highlight inside the list instead of dragging
+/// the list with it. With `previous` 0 it is the rule as it was.
+pub fn list_scroll(lines: &[Line], picked: usize, previous: f32) -> f32 {
+    let (ys, end) = list_bounds(lines);
+    scroll_from(lines, &ys, end, picked, previous)
+}
+
 /// [`paint`], with where it put what a mouse can use (2026-12-07, plan
-/// UI-4): the same picture, and the places for [`Hits::at`].
+/// UI-4): the same picture, and the places for [`Hits::at`]. The list is laid
+/// out anew each time (no offset kept): see [`paint_hits_from`].
 pub fn paint_hits(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>, Hits)> {
+    paint_hits_from(v, w, h, 0.0)
+}
+
+/// [`paint_hits`] with the list standing where the engine kept it
+/// (`previous`, from [`list_scroll`]; upstream larp #4408, 2026-12-10). The
+/// view itself is unchanged, so an engine that keeps no offset goes on
+/// calling [`paint_hits`] and gets the picture it got before.
+pub fn paint_hits_from(v: &View, w: u32, h: u32, previous: f32) -> Option<(u32, u32, Vec<[u8; 4]>, Hits)> {
     let mut hits = Hits::default();
     if w < 64 || h < 36 {
         return None;
@@ -283,7 +342,10 @@ pub fn paint_hits(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>, H
         let active = i == v.tab;
         let (hh, s) = (ty1 - ty0, slant);
         // Both sides lean as "/": the bottom further left than the top.
-        c.shape((x0 - s, ty0, x1 + s, ty1), WHITE, if active { 1.0 } else { 0.16 }, !active, |px, py| {
+        // From upstream larp #3574 (7c9ff1ee, by Magn-coder; 2026-12-10): the tab shown is solid
+        // too. It was drawn without raising the picture's alpha, so on a see-through menu the
+        // white tab let the game show through under its dark letters.
+        c.shape((x0 - s, ty0, x1 + s, ty1), WHITE, if active { 1.0 } else { 0.16 }, true, |px, py| {
             let off = s * ((py - ty0) / hh - 0.5);
             (x0 - off - px).max(px - (x1 - off)).max(ty0 - py).max(py - ty1)
         });
@@ -328,30 +390,12 @@ pub fn paint_hits(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>, H
         c.text(kx - kw / 2.0, tmid, kname, kf, INK);
     }
 
-    // The list: rows always 68 high (the list scrolls), a heading 68 high with 30 before it.
-    let (top, bottom): (f32, f32) = (171.0, 850.0);
-    let mut ys: Vec<(f32, f32)> = Vec::with_capacity(v.lines.len());
-    let mut y = top;
-    for (i, l) in v.lines.iter().enumerate() {
-        if matches!(l, Line::Heading(_)) && i > 0 {
-            y += 30.0;
-        }
-        ys.push((y, y + 68.0));
-        y += 68.0;
-    }
-    let content_end = y;
-    let mut scroll: f32 = 0.0;
-    if let Some(&(_, end)) = ys.get(v.picked) {
-        let at = v.picked;
-        let first = if at > 0 && matches!(v.lines[at - 1], Line::Heading(_)) { at - 1 } else { at };
-        if end > bottom {
-            scroll = end - bottom;
-        }
-        if ys[first].0 - scroll < top {
-            scroll = ys[first].0 - top;
-        }
-    }
-    scroll = scroll.clamp(0.0, (content_end - bottom).max(0.0));
+    // The list: rows always 68 high (the list scrolls), a heading 68 high with 30 before it
+    // (`list_bounds`), standing where it stood unless the picked line needs it moved
+    // (`scroll_from`; upstream larp #4408, 2026-12-10).
+    let (top, bottom): (f32, f32) = (LIST_TOP, LIST_BOTTOM);
+    let (ys, content_end) = list_bounds(&v.lines);
+    let scroll = scroll_from(&v.lines, &ys, content_end, v.picked, previous);
     let (lx0, lx1): (f32, f32) = (33.0, 970.0);
     let arrow_right = 925.0;
     // The on/off words come in the view (2026-12-07, UI-1: this painter no
@@ -517,4 +561,117 @@ pub fn paint_hits(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>, H
         hits = Hits::default();
     }
     Some((w, h, c.finish(), hits))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::Words;
+
+    fn row(label: &str) -> Line {
+        Line::Row { label: label.into(), value: "b".into(), values: vec!["a".into(), "b".into()], control: Control::Choice, dim: false, pending: false }
+    }
+
+    fn sample(rows: usize) -> View {
+        let mut lines = vec![Line::Heading("H".into())];
+        lines.extend((0..rows).map(|i| row(&format!("Setting {i}"))));
+        View {
+            chinese: false,
+            title: "MUDSKIPPER".into(),
+            engine: "AMD engine".into(),
+            tabs: (0..7).map(|i| format!("TAB NUMBER {i}")).collect(),
+            tab: 5,
+            lines,
+            picked: 1,
+            help_title: "T".into(),
+            help_text: "some help text that wraps".into(),
+            options: Vec::new(),
+            choosing: None,
+            notes: Vec::new(),
+            foot_note: None,
+            pad: false,
+            ask_reset: false,
+            see: 20,
+            text: 1.0,
+            words: Words {
+                options: "Options".into(),
+                buttons: [('Y', "RESET TAB"), ('X', "RESET"), ('T', "TAB"), ('A', "SELECT"), ('B', "BACK")].map(|(k, w)| (w.to_owned(), k)),
+                reset_title: "RESET?".into(),
+                reset_text: String::new(),
+                yes: "YES".into(),
+                no: "NO".into(),
+                on: "On".into(),
+                off: "Off".into(),
+            },
+        }
+    }
+
+    /// Upstream larp #3574's test (7c9ff1ee; 2026-12-10), with this menu's white.
+    #[test]
+    fn the_tab_shown_is_solid_on_a_see_through_background() {
+        let mut v = sample(2);
+        (v.tab, v.see) = (0, 80);
+        let (w, _, px) = paint(&v, 1920, 1080).expect("painted");
+        // Inside the first tab, left of its name.
+        assert_eq!(px[(80 * w + 84) as usize], [WHITE.0, WHITE.1, WHITE.2, 255]);
+        // A tab not shown stays a light see-through block: not solid.
+        v.tab = 1;
+        let (w, _, px) = paint(&v, 1920, 1080).expect("painted");
+        assert!(px[(80 * w + 84) as usize][3] < 255);
+    }
+
+    /// Upstream larp #4408's tests (5cfdc250; 2026-12-10), on the list's rule.
+    #[test]
+    fn moving_up_from_the_bottom_moves_the_highlight_inside_the_list() {
+        let lines: Vec<Line> = (0..24).map(|i| row(&format!("Setting {i}"))).collect();
+        let (ys, end) = list_bounds(&lines);
+        assert!(end > LIST_BOTTOM, "the list is longer than its sight");
+        // The last line: scrolled to, at the foot.
+        let last = list_scroll(&lines, 23, 0.0);
+        assert_eq!(ys[23].1 - last, LIST_BOTTOM);
+        // One up from there: the list stays, the highlight moves up inside it.
+        let up = list_scroll(&lines, 22, last);
+        assert_eq!(up, last);
+        assert!(ys[22].1 - up < LIST_BOTTOM);
+        // Laid out anew, the picked line is at the foot again (as `paint_hits` does).
+        assert_eq!(ys[22].1 - list_scroll(&lines, 22, 0.0), LIST_BOTTOM);
+        // The rule holds what it gave, and stays inside the list.
+        for (picked, from) in [(23, 0.0), (22, last), (2, last), (0, 5000.0), (12, f32::NAN)] {
+            let once = list_scroll(&lines, picked, from);
+            assert_eq!(list_scroll(&lines, picked, once), once);
+            assert!((0.0..=end - LIST_BOTTOM).contains(&once));
+        }
+    }
+
+    #[test]
+    fn scrolling_up_keeps_the_heading_with_its_first_row() {
+        let mut lines: Vec<Line> = (0..24).map(|i| row(&format!("Setting {i}"))).collect();
+        lines[9] = Line::Heading("section".into());
+        let (ys, _) = list_bounds(&lines);
+        let bottom = list_scroll(&lines, 23, 0.0);
+        let up = list_scroll(&lines, 10, bottom);
+        assert_eq!(ys[9].0 - up, LIST_TOP);
+        // A list that fits is not scrolled, whatever stood before.
+        assert_eq!(list_scroll(&lines[..3], 2, up), 0.0);
+    }
+
+    #[test]
+    fn the_painter_keeps_the_list_where_the_engine_says_it_stood() {
+        let mut v = sample(30);
+        let line_y = |hits: &Hits, line: usize| hits.rows.iter().find(|&&(_, l)| l == line).map(|(r, _)| r.y0).expect("the line is drawn");
+        // At the last row, then one row up with the list where it stood.
+        v.picked = v.lines.len() - 1;
+        let kept = list_scroll(&v.lines, v.picked, 0.0);
+        let (.., at_bottom) = paint_hits_from(&v, 1920, 1080, kept).expect("painted");
+        let was = line_y(&at_bottom, v.picked - 1);
+        v.picked -= 1;
+        let kept = list_scroll(&v.lines, v.picked, kept);
+        let (.., one_up) = paint_hits_from(&v, 1920, 1080, kept).expect("painted");
+        assert_eq!(line_y(&one_up, v.picked), was, "the line stays where it was drawn");
+        // With no offset kept the picture is the one `paint_hits` always gave.
+        let anew = paint_hits_from(&v, 1920, 1080, 0.0).expect("painted");
+        let plain = paint_hits(&v, 1920, 1080).expect("painted");
+        assert!(anew.2 == plain.2, "the same picture");
+        assert!(line_y(&plain.3, v.picked) > was);
+    }
 }

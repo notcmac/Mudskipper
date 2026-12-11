@@ -217,6 +217,14 @@ pub fn ask_scale(scale: f64) {
     ASKED_SCALE.store((scale as f32).to_bits(), Relaxed);
 }
 
+/// The render scale last asked for ([`ask_scale`]; 0.5 until one is): for
+/// the runner's ultrawide edits, which size the title's render pools for a
+/// native render where the scale is well above the title's own two thirds
+/// (`apps/larp` `ultrawide`, `LARP_ULTRAWIDE`; 2026-12-10).
+pub fn scale_asked() -> f32 {
+    f32::from_bits(ASKED_SCALE.load(Relaxed))
+}
+
 /// The title's frame reset is hooked ([`resetting`] is called from it) and
 /// its request is the byte at `request`.
 pub fn reset_hooked(request: usize) {
@@ -1808,7 +1816,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_f32(c"Sharpness", 0.0);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
-            map.set_f32(c"DLSS.Pre.Exposure", if pre_exposure == 0.0 { 1.0 } else { pre_exposure });
+            // (A NaN, infinite or negative one too, not only 0: vodka 9ce1d88, PR #151; 2026-12-10.)
+            map.set_f32(c"DLSS.Pre.Exposure", sanitize_pre_exposure(pre_exposure));
             map.set_f32(c"DLSS.Exposure.Scale", 1.0);
             map.set_f32(c"FrameTimeDeltaInMsec", frame_ms);
             // SAFETY: an open host list, a live feature and its map.
@@ -1862,6 +1871,28 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         }
     }
     code
+}
+
+/// The title's pre-exposure where DLSS can use it (finite and above 0),
+/// else 1: a NaN, an infinity, a 0 or a negative one would darken or blank
+/// the picture DLSS hands back (only 0 was caught before). From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) 9ce1d88, its PR #151 by NAJEMWEHBE
+/// (issue #88), ported 2026-12-10. No switch: only values DLSS cannot use
+/// are changed.
+fn sanitize_pre_exposure(pre_exposure: f32) -> f32 {
+    if pre_exposure.is_finite() && pre_exposure > 0.0 { pre_exposure } else { 1.0 }
+}
+
+#[cfg(test)]
+#[test]
+fn a_pre_exposure_dlss_cannot_use_becomes_one() {
+    // From vodka 9ce1d88 (PR #151), 2026-12-10.
+    for bad in [0.0, -0.0, -2.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(sanitize_pre_exposure(bad), 1.0, "{bad}");
+    }
+    for good in [f32::MIN_POSITIVE, 0.25, 4.0] {
+        assert_eq!(sanitize_pre_exposure(good), good);
+    }
 }
 
 #[cfg(test)]

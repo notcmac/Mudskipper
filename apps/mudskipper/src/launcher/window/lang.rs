@@ -1,87 +1,94 @@
 //! The launcher's text in the display language (`mudskipper_core::i18n`,
-//! `MUD_LANGUAGE`, as the F1 menu chose it): the widgets' names and help by
-//! their catalog keys, and the status lines the launcher compares. The
-//! English catalog holds the text the widgets had, so English reads as
-//! before; the log and `launcher-output.txt` keep the English in the code.
+//! `MUD_LANGUAGE`, as the F1 menu chose it): the rows' and buttons' names,
+//! short explanations and full help by their catalog keys, and the status
+//! lines the launcher compares. The log and `launcher-output.txt` keep the
+//! English in the code.
 
 use mudskipper_core::i18n::{self, text as t};
 
-use super::{What, Widget};
+use super::What;
 
-/// The catalog keys of a widget's name and help.
-fn keys(what: What) -> (&'static str, &'static str) {
+/// The stem of a row's or a button's catalog keys: its name is
+/// `<stem>.label`, its one or two lines of plain explanation `<stem>.short`,
+/// its full help `<stem>.help`, and a button's own text `<stem>.button`
+/// (2026-12-10, the launcher rework: rows in the shape "name, a short
+/// explanation, the control", the full help on asking).
+fn stem(what: What) -> &'static str {
     match what {
-        What::TabHome => ("launcher.tab.home.label", "launcher.tab.home.help"),
-        What::TabGraphics => ("launcher.tab.graphics.label", "launcher.tab.graphics.help"),
-        What::TabPerformance => ("launcher.tab.performance.label", "launcher.tab.performance.help"),
-        What::TabTools => ("launcher.tab.tools.label", "launcher.tab.tools.help"),
-        // The Info tab and its links (2026-12-10).
-        What::TabInfo => ("launcher.tab.info.label", "launcher.tab.info.help"),
-        What::Discord => ("launcher.discord.label", "launcher.discord.help"),
-        What::Github => ("launcher.github.label", "launcher.github.help"),
+        What::Discord => "launcher.discord",
+        What::Github => "launcher.github",
         // The launcher's own updates (2026-12-10, from vodka's updater).
-        What::UpdateCheck => ("launcher.update_check.label", "launcher.update_check.help"),
-        What::Minimize => ("launcher.minimize.label", "launcher.minimize.help"),
-        What::Close => ("launcher.close.label", "launcher.close.help"),
-        What::HomeHardware => ("launcher.home.hardware.label", "launcher.home.hardware.help"),
-        What::HomeSettings => ("launcher.home.settings.label", "launcher.home.settings.help"),
-        What::HomeSummary => ("launcher.home.summary.label", "launcher.home.summary.help"),
-        What::Fsr => ("launcher.fsr.label", "launcher.fsr.help"),
-        What::FsrVersion => ("launcher.fsr_version.label", "launcher.fsr_version.help"),
-        What::Framegen => ("launcher.framegen.label", "launcher.framegen.help"),
-        What::FramegenTimes => ("launcher.framegen_times.label", "launcher.framegen_times.help"),
-        What::FramegenTarget => ("launcher.framegen_target.label", "launcher.framegen_target.help"),
+        What::UpdateCheck => "launcher.update_check",
+        What::Fsr => "launcher.fsr",
+        What::FsrVersion => "launcher.fsr_version",
+        What::Framegen => "launcher.framegen",
+        What::FramegenTimes => "launcher.framegen_times",
+        What::FramegenTarget => "launcher.framegen_target",
         // Larp's own rows (2026-12-08).
-        What::FramegenLevel => ("launcher.framegen_level.label", "launcher.framegen_level.help"),
-        What::Reflex => ("launcher.reflex.label", "launcher.reflex.help"),
-        What::AntiLag => ("launcher.antilag.label", "launcher.antilag.help"),
-        What::Engine => ("launcher.engine.label", "launcher.engine.help"),
-        What::PerfOverlay => ("launcher.perf_overlay.label", "launcher.perf_overlay.help"),
-        What::Sharpen => ("launcher.sharpen.label", "launcher.sharpen.help"),
-        What::Output => ("launcher.output.label", "launcher.output.help"),
-        What::Cap => ("launcher.cap.label", "launcher.cap.help"),
-        What::Console => ("launcher.console.label", "launcher.console.help"),
-        What::Borderless => ("launcher.borderless.label", "launcher.borderless.help"),
-        What::RayTracing => ("launcher.ray_tracing.label", "launcher.ray_tracing.help"),
-        What::MediumGraphics => ("launcher.graphics.label", "launcher.graphics.help"),
-        What::Fast => ("launcher.fast.label", "launcher.fast.help"),
-        What::Stream => ("launcher.stream.label", "launcher.stream.help"),
-        What::Soft => ("launcher.soft.label", "launcher.soft.help"),
-        What::Log => ("launcher.log.label", "launcher.log.help"),
-        What::GpuOpt => ("launcher.gpu_opt.label", "launcher.gpu_opt.help"),
-        What::SlowCores => ("launcher.slow_cores.label", "launcher.slow_cores.help"),
-        What::Safe => ("launcher.safe.label", "launcher.safe.help"),
-        What::Defaults => ("launcher.defaults.label", "launcher.defaults.help"),
+        What::FramegenLevel => "launcher.framegen_level",
+        What::Reflex => "launcher.reflex",
+        What::AntiLag => "launcher.antilag",
+        What::Engine => "launcher.engine",
+        What::PerfOverlay => "launcher.perf_overlay",
+        What::Sharpen => "launcher.sharpen",
+        What::Output => "launcher.output",
+        What::Cap => "launcher.cap",
+        What::Console => "launcher.console",
+        What::Borderless => "launcher.borderless",
+        What::RayTracing => "launcher.ray_tracing",
+        What::MediumGraphics => "launcher.graphics",
+        What::Fast => "launcher.fast",
+        What::Stream => "launcher.stream",
+        What::Soft => "launcher.soft",
+        What::Log => "launcher.log",
+        What::GpuOpt => "launcher.gpu_opt",
+        What::SlowCores => "launcher.slow_cores",
+        What::Safe => "launcher.safe",
+        What::Defaults => "launcher.defaults",
+        // (2026-12-10: the launch overrides, a row of its own.)
+        What::Overrides => "launcher.overrides",
         // 2026-12-07, plan UI-11.
-        What::Browse => ("launcher.browse.label", "launcher.browse.help"),
-        What::Prepare => ("launcher.prepare.label", "launcher.prepare.help"),
+        What::Browse => "launcher.browse",
+        What::Prepare => "launcher.prepare",
         // The compile-before-play question's "Always do this" (2026-12-06).
-        What::CompileFirst => ("launcher.compile_first.label", "launcher.compile_first.help"),
-        What::Shaders => ("launcher.shaders.label", "launcher.shaders.help"),
-        What::Warm => ("launcher.warm.label", "launcher.warm.help"),
-        What::WarmAll => ("launcher.warm_all.label", "launcher.warm_all.help"),
-        What::ToolsLogs => ("launcher.logs.label", "launcher.logs.help"),
+        What::CompileFirst => "launcher.compile_first",
+        What::Shaders => "launcher.shaders",
+        What::Warm => "launcher.warm",
+        What::WarmAll => "launcher.warm_all",
+        What::ToolsLogs => "launcher.logs",
         // The master plan's S3.7 (2026-12-06).
-        What::BugReport => ("launcher.bug_report.label", "launcher.bug_report.help"),
-        What::DlssFiles => ("launcher.dlss_files.label", "launcher.dlss_files.help"),
-        What::StatusArea => ("launcher.status_area.label", "launcher.status_area.help"),
-        What::Play => ("launcher.play.label", "launcher.play.help"),
+        What::BugReport => "launcher.bug_report",
+        What::DlssFiles => "launcher.dlss_files",
+        What::Play => "launcher.play",
     }
 }
 
-/// What the launcher calls `w`.
-pub(super) fn label(w: &Widget) -> &'static str {
-    t(keys(w.what).0)
+/// The text of `<stem>.<part>`, or nothing where the catalogs have none.
+fn part(what: What, part: &str) -> &'static str {
+    i18n::lookup(&format!("{}.{part}", stem(what))).unwrap_or("")
 }
 
-/// `w`'s help (on hover, and in the inspector).
-pub(super) fn help(w: &Widget) -> &'static str {
-    t(keys(w.what).1)
+/// What the launcher calls `what`.
+pub(super) fn label(what: What) -> &'static str {
+    part(what, "label")
 }
 
-/// `text` in capitals (for English as before: only its ASCII letters).
-pub(super) fn upper(text: &str) -> String {
-    if i18n::is_english() { text.to_ascii_uppercase() } else { text.to_uppercase() }
+/// `what`'s full help (shown when its row is opened).
+pub(super) fn help(what: What) -> &'static str {
+    part(what, "help")
+}
+
+/// One or two lines of plain explanation under `what`'s name.
+pub(super) fn short(what: What) -> &'static str {
+    part(what, "short")
+}
+
+/// The text on `what`'s button, where it is another than its name.
+pub(super) fn button(what: What) -> &'static str {
+    match part(what, "button") {
+        "" => label(what),
+        text => text,
+    }
 }
 
 /// Whether the status line says the last job failed: "Ended with ..." or
@@ -101,16 +108,36 @@ pub(super) fn is_idle(status: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::choices::{Choices, Maker};
+    use super::super::Tab;
+    use super::super::settings::{self, Item, Kind};
     use super::*;
 
-    /// The English catalog is the widgets' own text, so the English
-    /// launcher reads as it did.
+    /// Every row the Settings page can show, on any card and engine, has a
+    /// name, a short explanation and its full help in the catalog; a
+    /// button's row has its button's text; a short explanation is short.
     #[test]
-    fn the_widgets_english_is_their_text() {
-        for w in &super::super::WIDGETS {
-            let (label, help) = keys(w.what);
-            assert_eq!(i18n::english(label), Some(w.label), "{label}");
-            assert_eq!(i18n::english(help), Some(w.help), "{help}");
+    fn every_row_has_its_name_its_short_explanation_and_its_help() {
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            for amd_larp in [false, true] {
+                let c = Choices { maker, amd_larp, ..Choices::default() };
+                let larp = super::super::super::larp::chosen(&c);
+                for tab in Tab::ALL {
+                    for item in settings::items(tab, &c, larp) {
+                        let Item::Row(what) = item else { continue };
+                        assert!(!label(what).is_empty(), "{what:?}: no name");
+                        assert!(!short(what).is_empty(), "{what:?}: no short explanation");
+                        assert!(short(what).chars().count() <= 110, "{what:?}: its short explanation is long: {}", short(what));
+                        assert!(!help(what).is_empty(), "{what:?}: no help");
+                        if settings::kind_of(what) == Kind::Button {
+                            assert!(!button(what).is_empty(), "{what:?}: no button text");
+                        }
+                    }
+                }
+            }
+        }
+        for what in [What::Engine, What::Play] {
+            assert!(!label(what).is_empty(), "{what:?}");
         }
     }
 

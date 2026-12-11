@@ -9,6 +9,7 @@ fn main() {
     println!("cargo:rerun-if-changed=d3d12ma/D3D12MemAlloc.cpp");
     println!("cargo:rerun-if-changed=d3d12ma/D3D12MemAlloc.h");
     println!("cargo:rerun-if-changed=d3d12ma/shim.cpp");
+    println!("cargo:rerun-if-changed=d3d12ma/seh_guard.c");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -20,4 +21,8 @@ fn main() {
         .file("d3d12ma/shim.cpp")
         .warnings(false)
         .compile("larp_d3d12ma");
+    // The guard around the driver's compiler (`src/pipeline/seh.rs`, `LARP_COMPILER_SEH`): plain
+    // C, for MSVC's `__try`/`__except`. From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later)
+    // fdfe2bd, by Gabriel (2026-12-10).
+    cc::Build::new().file("d3d12ma/seh_guard.c").warnings(false).compile("larp_seh_guard");
 }

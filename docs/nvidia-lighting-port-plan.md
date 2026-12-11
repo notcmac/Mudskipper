@@ -30,7 +30,7 @@ What the user asked for (2026-12-05):
   of Darner stays behind. Once in, the lighting is never changed or removed
   unless the user asks.
 - The work goes into this tree. The user calls the exe in the game folder
-  (`D:\<game folder>\mudskipper.exe`) the most up to date one.
+  (`<game folder>\mudskipper.exe`) the most up to date one.
   The message wrote `mudskipper.exe~`; no file of that name exists, so this
   plan takes it to mean `mudskipper.exe`.
 
@@ -683,7 +683,7 @@ The AMD proof. The list's SHA-256 must equal
 
 ```powershell
 $env:MUD_HOST_WAVE = '64'; $env:MUD_HOST_RDNA = '1'; $env:MUD_VIEW_LIMIT = '2097151'
-target\release\mudskipper.exe translate D:\<game folder>\a package archive --list > amd-list.txt
+target\release\mudskipper.exe translate <game folder>\a package archive --list > amd-list.txt
 Get-FileHash amd-list.txt -Algorithm SHA256
 ```
 
@@ -692,7 +692,7 @@ a time):
 
 ```powershell
 $env:MUD_HOST_WAVE = '32'; $env:MUD_WAVE_WHY = '1'
-target\release\mudskipper.exe translate D:\<game folder>\a package archive --list > nvidia-list.txt 2> wave-why.txt
+target\release\mudskipper.exe translate <game folder>\a package archive --list > nvidia-list.txt 2> wave-why.txt
 powershell -File "$env:LOCALAPPDATA\mudskipper\nvidia-port\tools\wave64-per-program.ps1" -Hashes cs-hashes.txt -Out per -Parallel 12
 ```
 

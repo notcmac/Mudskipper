@@ -792,6 +792,180 @@ fn set_ini(text: &str, key: &str, value: &str) -> String {
     lines.join("\r\n") + "\r\n"
 }
 
+// ---- Recommended settings for lower-end PCs (2026-12-11) ----------------
+//
+// The PC Checks page's "Recommended settings for lower-end PCs"
+// (`super::recommend`) asks larp's own `recommend --json` for the proposal
+// of larp's table (larp's, built from the LarpCity community's
+// settings-by-spec reports: `nvidia/larp/docs/recommended-settings.md`), so
+// it is exactly larp's logic. What the launcher itself writes at every
+// start is given to it as `--now`; what the player applies goes into the
+// launcher's own choices where the launcher owns the setting, and into
+// larp's files where larp's own apply would put it.
+
+/// The keys larp's table proposes that the launcher's own choices write at
+/// every start ([`larp_env`]'s `ForMenu`): the next start has the
+/// launcher's value for them, so it is their value now (2026-12-11). The
+/// console is the launcher's too (`--console series-s`, [`command`]).
+pub(super) const RECOMMEND_OWN: [&str; 3] = ["resolution", "upscaler_mode", "frame_generation"];
+
+/// Each title's `settings.ini` in larp's data folder `own\data` (the files
+/// [`hand_to_menu`] writes; 2026-12-11).
+fn title_settings(own: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(own.join("data"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.path().join("settings.ini"))
+        .collect()
+}
+
+/// What the launcher wrote last into larp's files ([`MENU_MARK`]), by key
+/// (read as [`hand_to_menu`] reads it; 2026-12-11).
+fn written_last(own: &Path) -> BTreeMap<String, String> {
+    std::fs::read_to_string(own.join(MENU_MARK))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+        .collect()
+}
+
+/// Whether larp keeps its files in the one settings store for the choices
+/// `c` (as [`larp_env`] and [`hand_to_menu`] decide it; 2026-12-11).
+fn store_for(c: &Choices) -> Option<mudskipper_menu::store::Store> {
+    let typed = typed(&c.extra);
+    let on = match typed.get(STORE_SWITCH) {
+        Some(v) => v.trim() == "1",
+        None => mudskipper_menu::store::asked("MUD_SETTINGS_STORE") || mudskipper_menu::store::asked(STORE_SWITCH),
+    };
+    on.then(mudskipper_menu::store::Store::in_user_dir).flatten()
+}
+
+/// The `--now` pairs for larp's `recommend` where larp plays with the
+/// choices `c` (2026-12-11): each of [`RECOMMEND_OWN`] as the next start
+/// will have it. A key the launcher wrote last time with the same value is
+/// left out: [`hand_to_menu`] leaves it as the game's F1 menu has it, and
+/// larp reads that from its file itself. With no upscaling chosen no mode
+/// is used ("off"); the console is Series S where the launcher names it.
+pub(super) fn recommend_now(c: &Choices, home: &Path) -> Vec<(String, String)> {
+    let none = PathBuf::new();
+    let larp = Larp { exe: none.clone(), shaders: none.clone() };
+    let (_, _, menu) = larp_env(c, &larp, home, &none);
+    let own = home.join("larp");
+    let has_files = !title_settings(&own).is_empty();
+    let last = written_last(&own);
+    let mut now = Vec::new();
+    for key in RECOMMEND_OWN {
+        match menu.iter().find(|m| m.key == key) {
+            Some(m) if has_files && last.get(key) == Some(&m.value) => {}
+            Some(m) => now.push((key.to_owned(), m.value.clone())),
+            None if key == "upscaler_mode" && c.fsr == 0 => now.push((key.to_owned(), "off".to_owned())),
+            None => {}
+        }
+    }
+    if c.series_s {
+        now.push(("console".to_owned(), "series-s".to_owned()));
+    }
+    now
+}
+
+/// Larp's `recommend --json` for the choices `c` with `now` (2026-12-11): as
+/// [`command`] starts larp (this PC's environment without Mudskipper's or
+/// larp's switches, no console window), with larp's own data folder, so it
+/// reads the same `settings.ini` a launcher run plays with, and the game's
+/// executable, so it finds the title's. It reads and prints; nothing is
+/// written (no `--apply`).
+pub(super) fn recommend_command(larp: &Larp, c: &Choices, home: &Path, now: &[(String, String)]) -> Command {
+    let own = home.join("larp");
+    let mut cmd = Command::new(&larp.exe);
+    cmd.args(["recommend", "--json"]);
+    for (key, value) in now {
+        cmd.arg("--now").arg(format!("{key}={value}"));
+    }
+    let game = c.exe.trim();
+    if !game.is_empty() {
+        cmd.arg(game);
+    }
+    cmd.env_clear();
+    for (k, v) in std::env::vars_os() {
+        let upper = k.to_string_lossy().to_ascii_uppercase();
+        if !(upper.starts_with("LARP_") || upper.starts_with("MUD_") || mudskipper_core::names::is_old(&upper)) {
+            cmd.env(k, v);
+        }
+    }
+    cmd.env("LARP_DATA_DIR", own.join("data"));
+    cmd.env("LARP_CACHE_DIR", own.join("cache"));
+    if store_for(c).is_some() {
+        cmd.env(STORE_SWITCH, "1");
+    }
+    if own.is_dir() {
+        cmd.current_dir(&own);
+    }
+    cmd.stdin(Stdio::null()).creation_flags(super::CREATE_NO_WINDOW);
+    cmd
+}
+
+/// Forgets what the launcher wrote last for `keys` ([`MENU_MARK`]), so the
+/// next start writes the launcher's choice for each into larp's files even
+/// where it is the same as before (2026-12-11: a recommended setting applied
+/// to the launcher's choices also puts right a value the game's F1 menu had
+/// changed). Nothing to do where nothing was written yet.
+pub(super) fn forget_written(home: &Path, keys: &[&str]) -> std::io::Result<()> {
+    let mark = home.join("larp").join(MENU_MARK);
+    let Ok(text) = std::fs::read_to_string(&mark) else { return Ok(()) };
+    let kept: String = text
+        .lines()
+        .filter(|l| !l.split_once('=').is_some_and(|(k, _)| keys.contains(&k.trim())))
+        .map(|l| format!("{l}\r\n"))
+        .collect();
+    std::fs::write(&mark, kept)
+}
+
+/// Writes recommended lines the launcher does not own into larp's files, as
+/// larp's own `recommend --apply` does (2026-12-11): `(menu, key, value)`,
+/// `menu` for its menu's file (`menu_style.ini`, where `default` takes the
+/// line out) and else `settings.ini`. Into each title's files under larp's
+/// data folder, or the one settings store where larp keeps them there; no
+/// title folder is made (the first start copies the saves into a new one,
+/// [`seed_saves`]). The number written; why not, where a file could not be.
+pub(super) fn write_recommended(c: &Choices, home: &Path, lines: &[(bool, String, String)]) -> std::result::Result<usize, String> {
+    let files = title_settings(&home.join("larp"));
+    let store = store_for(c);
+    let mut n = 0;
+    for (menu, key, value) in lines {
+        let file = if *menu { MenuFile::Menu } else { MenuFile::Settings };
+        let edit = |text: &str| match (file, value.as_str()) {
+            (MenuFile::Menu, "default") => without_key(text, key),
+            (MenuFile::Menu, v) => Some(set_line(text, key, v)),
+            (MenuFile::Settings, v) => Some(set_ini(text, key, v)),
+        };
+        if let Some(store) = &store {
+            use mudskipper_menu::store::{LARP, LARP_MENU};
+            let ns = if *menu { LARP_MENU } else { LARP };
+            let old: Vec<PathBuf> = files.iter().map(|f| f.with_file_name(file.name())).collect();
+            if let Some(new) = edit(&store.read_or_take(ns, &old)) {
+                store.write(ns, &new).map_err(|e| format!("{}: {e}", store.path().display()))?;
+            }
+            n += 1;
+            continue;
+        }
+        if files.is_empty() {
+            continue;
+        }
+        for settings in &files {
+            let path = settings.with_file_name(file.name());
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            if let Some(new) = edit(&text) {
+                std::fs::write(&path, new).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+        }
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// Copies Mudskipper's saves and the title's local storage into larp's data
 /// folder for each title larp has none of yet, so a first larp start goes on
 /// from Mudskipper's progress. Mudskipper's files are only read. What was
@@ -846,6 +1020,11 @@ pub(super) fn play(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path:
     let (mut env, said, menu) = larp_env(c, larp, home, &fsr);
     let handed = hand_to_menu(&own, &menu, &mut env);
     let mut out = std::fs::File::create(log_path)?;
+    // The launcher's lines and then larp's own output go straight into this
+    // file: the Console page follows it as it grows, from here (the file is
+    // new) until the game has ended (2026-12-10, the launcher rework;
+    // `super::console::follow`). The file itself is as before.
+    let _console = super::console::follow(log_path);
     writeln!(out, "{}", super::window::found().line)?;
     if c.maker == Maker::NvidiaRtx {
         writeln!(out, "engine         larp (NVIDIA RTX card): {}", larp.exe.display())?;
@@ -982,14 +1161,16 @@ fn shader_heap(larp: &Larp, out: &mut std::fs::File, window: HWND) {
 
 /// The shader heap to set for a card of `card_mb`: 2048 MiB, 1024 under
 /// 10 GB (larp's notes: "`--mb 2048` (1024 on 8 GB cards)").
-fn heap_for(card_mb: u64) -> u32 {
+// (Seen by `pcchecks` too since 2026-12-10, for the PC Checks page's shader
+// heap check and its fixes: this, `heap_now`, `elevated` and `runs_dlss_g`.)
+pub(super) fn heap_for(card_mb: u64) -> u32 {
     if card_mb > 0 && card_mb < 10 * 1024 { 1024 } else { 2048 }
 }
 
 /// The shader heap the driver's profile gives `larp.exe`: `Some(Some(mb))`
 /// where it is set, `Some(None)` at the driver's 512 MiB, `None` where it
 /// cannot be read (larp's `nv-profile` status, run without a window).
-fn heap_now(exe: &Path) -> Option<Option<u32>> {
+pub(super) fn heap_now(exe: &Path) -> Option<Option<u32>> {
     let output = Command::new(exe)
         .arg("nv-profile")
         .stdin(Stdio::null())
@@ -1015,7 +1196,7 @@ fn heap_in(text: &str) -> Option<Option<u32>> {
 
 /// Runs `exe` with `args` as an administrator, hidden, and waits for it: its
 /// exit code, or why it did not run (Windows' prompt answered No).
-fn elevated(exe: &Path, args: &str, window: HWND) -> std::result::Result<u32, String> {
+pub(super) fn elevated(exe: &Path, args: &str, window: HWND) -> std::result::Result<u32, String> {
     use std::os::windows::ffi::OsStrExt as _;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
@@ -1141,6 +1322,10 @@ fn preload(
     )?;
     let log_path = own.join("preload.log");
     let log = std::fs::File::create(&log_path)?;
+    // What larp says in its passes goes to this file: the Console page
+    // follows it too, for as long as the passes run (2026-12-10, the
+    // launcher rework; `super::console::follow`).
+    let _console = super::console::follow(&log_path);
     let mut idle = 0;
     // This PC's compile rate, kept however the passes end, for the
     // compile-before-play question's time (2026-12-06, `super::compile`).
@@ -1336,6 +1521,9 @@ pub(super) fn warm(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path:
     let (mut env, _, menu) = larp_env(c, larp, home, &fsr);
     let handed = hand_to_menu(&own, &menu, &mut env);
     let mut out = std::fs::File::create(log_path)?;
+    // The Console page follows the warm's output as the file grows, until
+    // the passes are over (2026-12-10; as in `play`).
+    let _console = super::console::follow(log_path);
     writeln!(out, "{}", super::window::found().line)?;
     writeln!(out, "warm           larp's pipelines made ahead, without the game: {}", larp.exe.display())?;
     for line in &handed {
@@ -1619,7 +1807,10 @@ fn this_card_runs_dlss_g() -> bool {
 /// and 50 (Ada and Blackwell, the workstation cards by those names too);
 /// not RTX 20 and 30 (Turing and Ampere). A name the rule does not read is
 /// given the benefit of the doubt, as before.
-fn runs_dlss_g(name: &str) -> bool {
+// (Seen by the launcher's Runtimes page too, which lists DLSS frame
+// generation's file only for a card that runs it: `launcher::runtimes`,
+// 2026-12-10, the launcher rework; and by `pcchecks`, see `heap_for`.)
+pub(super) fn runs_dlss_g(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     if upper.contains("ADA") || upper.contains("BLACKWELL") {
         return true;

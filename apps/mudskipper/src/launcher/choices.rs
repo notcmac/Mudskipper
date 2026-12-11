@@ -288,9 +288,10 @@ pub(super) struct Choices {
     pub prepare: bool,
     /// Every pipeline still to be made compiled before each start without
     /// asking: the plan's compile-before-play question (S2.2) answered
-    /// "Always do this" (Game & Tools: "Always compile pipelines before
-    /// playing"). Off by default: Play asks when many are to be made
-    /// (`super::compile`). Added 2026-12-06 evening, both engines.
+    /// "Always do this" (Settings > Game & tools since 2026-12-10: "Always
+    /// compile pipelines before playing"). Off by default: Play asks when
+    /// many are to be made (`super::compile`). Added 2026-12-06 evening,
+    /// both engines.
     pub compile_first: bool,
     /// NVIDIA Reflex where larp plays: an index of [`REFLEX`] (Off, On, On +
     /// Boost). On by default, as the launcher always set it on an RTX card;

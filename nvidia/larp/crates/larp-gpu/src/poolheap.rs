@@ -353,31 +353,15 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             }
         }
     }
-    // Largest first, each at the lowest offset (0, or the end of one
-    // placed) where everything placed that it would overlap shares a page
-    // with it.
-    let mut order: Vec<usize> = (0..ones.len()).collect();
-    order.sort_by_key(|&i| (std::cmp::Reverse(ones[i].size), ones[i].address));
+    // Each at an offset (0, or the end of one placed) where everything
+    // placed that it would overlap shares a page with it: largest first at
+    // the lowest such offset, as before, and (from MiniXS, Androtim/MiniXS,
+    // GPL-3.0-or-later, 429399a, its #545; 2026-12-10) six more orders of the
+    // same rule, of which the one that takes the least heap is kept
+    // ([`pack_alias_heaps`]; `LARP_ALIAS_PACK=0`: the first alone).
     let heaps_n = if one_heap { 1 } else { 3 };
-    let mut placed: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); heaps_n];
-    let mut ends: Vec<Vec<u64>> = vec![vec![0]; heaps_n];
-    let mut offsets = vec![0u64; ones.len()];
-    for &i in &order {
-        let one = &ones[i];
-        let there = &mut placed[one.heap];
-        let at = ends[one.heap]
-            .iter()
-            .map(|&end| end.next_multiple_of(one.alignment))
-            .find(|&at| there.iter().all(|&(from, to, j)| to <= at || from >= at + one.size || shares[i][j]))
-            .unwrap_or(0);
-        offsets[i] = at;
-        there.push((at, at + one.size, i));
-        let end = at + one.size;
-        let ends = &mut ends[one.heap];
-        if let Err(spot) = ends.binary_search(&end) {
-            ends.insert(spot, end);
-        }
-    }
+    let items: Vec<(u64, u64, usize, usize)> = ones.iter().map(|o| (o.size, o.alignment, o.heap, o.address)).collect();
+    let (offsets, placed, largest_first) = pack_alias_heaps(&items, &shares, heaps_n, alias_pack());
     let flags: [D3D12_HEAP_FLAGS; 3] = if one_heap {
         [D3D12_HEAP_FLAG_NONE; 3]
     } else {
@@ -423,9 +407,11 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     LAST[0].store(ones.len() as u64, Relaxed);
     LAST[1].store(own, Relaxed);
     LAST[2].store(held, Relaxed);
+    // (What largest first alone would have held: MiniXS 429399a, 2026-12-10.)
     tracing::debug!(
         "alias pool: {:#x}+{:#x} laid out on the host: {} members of {} with pages under them, {} MB with memory of its \
-         own each, {} MB in {} heap(s), members overlapping only where the title has them share a page",
+         own each, {} MB in {} heap(s) ({} KB less than largest first alone), members overlapping only where the title \
+         has them share a page",
         range.0,
         range.1 - range.0,
         ones.len(),
@@ -433,6 +419,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         own >> 20,
         held >> 20,
         heaps.len(),
+        largest_first.saturating_sub(held) >> 10,
     );
     let places = ones
         .iter()
@@ -440,6 +427,160 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         .map(|(i, o)| (o.address, Place { heap: o.heap, offset: offsets[i], desc: o.desc }))
         .collect();
     Ok(Layout { range, placement, heaps, places })
+}
+
+/// `LARP_ALIAS_PACK` (on; `0` or `off`: largest first alone, as before
+/// 2026-12-10): the alias pool's members are placed in the order, of seven,
+/// that takes the least heap ([`pack_alias_heaps`]). MiniXS has no switch.
+fn alias_pack() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_ALIAS_PACK").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off"))
+    })
+}
+
+/// The places of one way of placing `items` (`(size, alignment, heap, tie
+/// key)`) in `heaps_n` heaps: in `order`, each at an offset (0, or the end
+/// of one placed) where everything placed that it would overlap shares a
+/// page with it (`shares`): the lowest such offset, or with `most_shared`
+/// the one that leaves the heap's top lowest and then lies over most bytes
+/// of those it shares with (which leaves the room nothing shares for those
+/// to come). The offsets, what is placed in each heap (from, to, item) and
+/// the bytes the heaps take. From MiniXS (Androtim/MiniXS, GPL-3.0-or-later)
+/// 429399a (its #545), 2026-12-10; the first way is this tree's as it was.
+fn pack_one_order(
+    items: &[(u64, u64, usize, usize)],
+    shares: &[Vec<bool>],
+    heaps_n: usize,
+    order: &[usize],
+    most_shared: bool,
+) -> (Vec<u64>, Vec<Vec<(u64, u64, usize)>>, u64) {
+    let mut placed: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); heaps_n];
+    let mut ends: Vec<Vec<u64>> = vec![vec![0]; heaps_n];
+    let mut tops: Vec<u64> = vec![0; heaps_n];
+    let mut offsets = vec![0u64; items.len()];
+    for &i in order {
+        let (size, alignment, heap, _) = items[i];
+        let there = &mut placed[heap];
+        let at = if !most_shared {
+            ends[heap]
+                .iter()
+                .map(|&end| end.next_multiple_of(alignment))
+                .find(|&at| there.iter().all(|&(from, to, j)| to <= at || from >= at + size || shares[i][j]))
+                .unwrap_or(0)
+        } else {
+            // (The new top, the bytes shared, the offset.)
+            let mut best: Option<(u64, u64, u64)> = None;
+            let mut last = u64::MAX;
+            for &end in &ends[heap] {
+                let at = end.next_multiple_of(alignment);
+                if at == last {
+                    continue;
+                }
+                last = at;
+                let to_at = at + size;
+                let mut shared = 0u64;
+                let mut may = true;
+                for &(from, to, j) in there.iter() {
+                    if to <= at || from >= to_at {
+                        continue;
+                    }
+                    if !shares[i][j] {
+                        may = false;
+                        break;
+                    }
+                    shared += to.min(to_at) - from.max(at);
+                }
+                if !may {
+                    continue;
+                }
+                let top = tops[heap].max(to_at);
+                if best.is_none_or(|(b_top, b_shared, b_at)| {
+                    top < b_top || (top == b_top && (shared > b_shared || (shared == b_shared && at < b_at)))
+                }) {
+                    best = Some((top, shared, at));
+                }
+            }
+            best.map_or(0, |(_, _, at)| at)
+        };
+        offsets[i] = at;
+        let end = at + size;
+        there.push((at, end, i));
+        tops[heap] = tops[heap].max(end);
+        let ends = &mut ends[heap];
+        if let Err(spot) = ends.binary_search(&end) {
+            ends.insert(spot, end);
+        }
+    }
+    // (As `lay_out` sizes each heap.)
+    let bytes = placed
+        .iter()
+        .map(|there| {
+            let top = there.iter().map(|p| p.1).max().unwrap_or(0).max(PAGE as u64).next_multiple_of(PAGE as u64);
+            let alignment = there.iter().map(|p| items[p.2].1).max().unwrap_or(PAGE as u64);
+            top.next_multiple_of(alignment)
+        })
+        .sum();
+    (offsets, placed, bytes)
+}
+
+/// The places of the alias pool's members ([`pack_one_order`]): largest
+/// first at the lowest offset, as before; with `several`, also largest
+/// first with the most shared, and by what a member cannot share with
+/// (those bytes, or its size times their number) or by how few it shares
+/// with, each both ways: the one of the seven whose heaps take the least
+/// (the first of them at a tie, so largest first where nothing beats it).
+/// Every one places by the same rule, so members overlap only where the
+/// title has them share a page whichever is kept. With them, the bytes
+/// largest first alone takes. From MiniXS 429399a (its #545), 2026-12-10.
+fn pack_alias_heaps(
+    items: &[(u64, u64, usize, usize)],
+    shares: &[Vec<bool>],
+    heaps_n: usize,
+    several: bool,
+) -> (Vec<u64>, Vec<Vec<(u64, u64, usize)>>, u64) {
+    let n = items.len();
+    let mut by_size: Vec<usize> = (0..n).collect();
+    by_size.sort_by_key(|&i| (std::cmp::Reverse(items[i].0), items[i].3));
+    let first = pack_one_order(items, shares, heaps_n, &by_size, false);
+    let largest_first = first.2;
+    if !several || n <= 2 {
+        return (first.0, first.1, largest_first);
+    }
+    // Of the others in a member's heap: the bytes and the number of those
+    // it shares no page with, and the number of those it does.
+    let mut apart_bytes = vec![0u64; n];
+    let mut apart = vec![0u64; n];
+    let mut sharing = vec![0usize; n];
+    for i in 0..n {
+        for j in 0..n {
+            if i == j || items[i].2 != items[j].2 {
+                continue;
+            }
+            if shares[i][j] {
+                sharing[i] += 1;
+            } else {
+                apart_bytes[i] = apart_bytes[i].saturating_add(items[j].0);
+                apart[i] += 1;
+            }
+        }
+    }
+    let mut by_apart: Vec<usize> = (0..n).collect();
+    by_apart.sort_by_key(|&i| (std::cmp::Reverse(apart_bytes[i]), std::cmp::Reverse(items[i].0), items[i].3));
+    let mut by_sharing: Vec<usize> = (0..n).collect();
+    by_sharing.sort_by_key(|&i| (sharing[i], std::cmp::Reverse(items[i].0), items[i].3));
+    let mut by_product: Vec<usize> = (0..n).collect();
+    by_product.sort_by_key(|&i| (std::cmp::Reverse(items[i].0.saturating_mul(apart[i] + 1)), items[i].3));
+    let mut best = first;
+    for (order, most_shared) in
+        [(&by_size, true), (&by_apart, false), (&by_apart, true), (&by_sharing, false), (&by_sharing, true), (&by_product, true)]
+    {
+        let one = pack_one_order(items, shares, heaps_n, order, most_shared);
+        if one.2 < best.2 {
+            best = one;
+        }
+    }
+    (best.0, best.1, largest_first)
 }
 
 /// The size and alignment of a texture of `desc` made castable to `casts`,
@@ -496,4 +637,116 @@ pub(crate) fn report() {
         c[BUSY],
         c[NO_HEAP],
     );
+}
+
+// The packer's tests: the first from MiniXS (Androtim/MiniXS,
+// GPL-3.0-or-later) 429399a (its #545), the others ours (2026-12-10).
+#[cfg(test)]
+mod tests {
+    use super::{PAGE, pack_alias_heaps};
+
+    /// No two members overlap unless they share, each is at its alignment,
+    /// and the offsets are those of what is placed.
+    fn check(items: &[(u64, u64, usize, usize)], shares: &[Vec<bool>], offsets: &[u64], placed: &[Vec<(u64, u64, usize)>]) {
+        assert_eq!(placed.iter().map(Vec::len).sum::<usize>(), items.len());
+        for (heap, there) in placed.iter().enumerate() {
+            for &(a_from, a_to, i) in there {
+                assert_eq!(items[i].2, heap);
+                assert_eq!(offsets[i], a_from);
+                assert_eq!(a_to - a_from, items[i].0);
+                assert_eq!(a_from % items[i].1, 0);
+                for &(b_from, b_to, j) in there {
+                    if i != j && a_from < b_to && b_from < a_to {
+                        assert!(shares[i][j], "members {i} and {j} overlap and share no page");
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the heaps of `placed` take, as `lay_out` sizes them.
+    fn bytes(items: &[(u64, u64, usize, usize)], placed: &[Vec<(u64, u64, usize)>]) -> u64 {
+        placed
+            .iter()
+            .map(|there| {
+                let top = there.iter().map(|p| p.1).max().unwrap_or(0).max(PAGE as u64).next_multiple_of(PAGE as u64);
+                top.next_multiple_of(there.iter().map(|p| items[p.2].1).max().unwrap_or(PAGE as u64))
+            })
+            .sum()
+    }
+
+    #[test]
+    fn multi_order_packer_respects_sharing_alignment_and_beats_or_matches_greedy() {
+        let m = PAGE as u64;
+        // Item 0 (4 pages) shares with 1 (3 pages) and 2 (3 pages); 1 and 2 do NOT share.
+        // Item 3 (3 pages) shares ONLY with 1; item 4 (3 pages) shares ONLY with 2.
+        let items = vec![(4 * m, m, 0, 0x1000), (3 * m, m, 0, 0x2000), (3 * m, m, 0, 0x3000), (3 * m, m, 0, 0x4000), (3 * m, m, 0, 0x5000)];
+        let mut shares = vec![vec![false; 5]; 5];
+        for (a, b) in [(0, 1), (0, 2), (1, 3), (2, 4), (3, 4)] {
+            shares[a][b] = true;
+            shares[b][a] = true;
+        }
+        let (offsets, placed, baseline) = pack_alias_heaps(&items, &shares, 1, true);
+        let packed_top = placed[0].iter().map(|p| p.1).max().unwrap_or(0);
+        assert!(packed_top <= baseline, "packed {packed_top} exceeded baseline {baseline}");
+        check(&items, &shares, &offsets, &placed);
+    }
+
+    /// Random pools: whichever order is kept places by the rule, takes no
+    /// more than largest first alone, and with the switch off is largest
+    /// first alone.
+    #[test]
+    fn every_order_kept_places_by_the_rule_and_takes_no_more_than_largest_first() {
+        let m = PAGE as u64;
+        let mut seed = 0x2026_1210_u64;
+        let mut next = move |most: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % most
+        };
+        let mut less = 0;
+        for round in 0..400 {
+            let n = 1 + next(40) as usize;
+            let heaps_n = if round % 3 == 0 { 3 } else { 1 };
+            let items: Vec<(u64, u64, usize, usize)> = (0..n)
+                .map(|i| {
+                    let alignment = if next(4) == 0 { 4 * m } else { m };
+                    ((1 + next(64)) * m, alignment, next(heaps_n as u64) as usize, 0x1000 * (i + 1))
+                })
+                .collect();
+            let mut shares = vec![vec![false; n]; n];
+            let odds = 2 + next(6);
+            for a in 0..n {
+                for b in 0..a {
+                    let share = next(odds) == 0;
+                    shares[a][b] = share;
+                    shares[b][a] = share;
+                }
+            }
+            let (alone_offsets, alone_placed, alone) = pack_alias_heaps(&items, &shares, heaps_n, false);
+            check(&items, &shares, &alone_offsets, &alone_placed);
+            assert_eq!(bytes(&items, &alone_placed), alone);
+            let (offsets, placed, largest_first) = pack_alias_heaps(&items, &shares, heaps_n, true);
+            check(&items, &shares, &offsets, &placed);
+            assert_eq!(largest_first, alone, "the bytes of largest first alone, either way");
+            let kept = bytes(&items, &placed);
+            assert!(kept <= alone, "round {round}: {kept} bytes kept, {alone} largest first alone");
+            if kept == alone {
+                assert_eq!(offsets, alone_offsets, "a tie keeps largest first");
+            }
+            less += usize::from(kept < alone);
+        }
+        assert!(less > 0, "no pool of 400 was placed in less than largest first alone");
+    }
+
+    #[test]
+    fn nothing_and_a_single_member_are_placed_at_the_start() {
+        let m = PAGE as u64;
+        let (offsets, placed, bytes) = pack_alias_heaps(&[], &[], 1, true);
+        assert!(offsets.is_empty() && placed[0].is_empty());
+        assert_eq!(bytes, m);
+        let (offsets, placed, bytes) = pack_alias_heaps(&[(3 * m, m, 0, 0x1000)], &[vec![false]], 3, true);
+        assert_eq!(offsets, [0]);
+        assert_eq!(placed[0], [(0, 3 * m, 0)]);
+        assert_eq!(bytes, 3 * m + 2 * m);
+    }
 }

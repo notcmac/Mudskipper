@@ -20,6 +20,42 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, RwLock};
 
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154 and a89d025, by
+// skuza, its port of MiniXS (Androtim/MiniXS) #482 and #501, from
+// CaullenOmdahl/Boxon (2026-12-10): the write watch with its journal and
+// its guards' locks striped by address, 4 KiB dirty tracking and chunk
+// marks, as a second watch beside this one (`striped.rs` has what it
+// changes). One of the two serves the whole run: [`striped_on`] is read
+// once, and each entry point below that differs hands over to it first.
+// This file is otherwise as it was, so with the switch off nothing changes.
+mod striped;
+
+// What only the striped watch has, for `crate::shadow`'s refresh under it. To be called with
+// [`striped_on`] alone: the watch as it was keeps none of what they read.
+pub(crate) use striped::{clean_ahead_or_journal, clean_guarded_or_journal, subpages, writes_guarded_marked, writes_marked};
+
+/// `LARP_WATCH_STRIPED` (off unless `1`, `on`, `true` or `yes`; on in vodka
+/// and MiniXS, which have no switch for it): whether the striped watch
+/// (`striped`) serves this run in place of this one. Off here until it has
+/// had a run with the title: it replaces the code that keeps title memory
+/// and the card's copies alike, it was fitted to this tree's later changes
+/// (upstream #5414 and #5646, the journal's pruning), and a write it missed
+/// would show as stale buffers or textures that no test here can see.
+pub(crate) fn striped_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_WATCH_STRIPED")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+        if on {
+            tracing::info!(
+                "write watch: the striped one (LARP_WATCH_STRIPED=1): 64 journals and guard stripes by address, \
+                 4 KiB dirty tracking (LARP_DIRTY_4K) and chunk marks (LARP_COLD_SKIP)"
+            );
+        }
+        on
+    })
+}
+
 /// The unit tracked and copied: 64 KiB, the console's page (the kernel's
 /// 4 KiB pages fold into it). Finer units made the checks of the world's
 /// big buffers cost more than the copies they saved.
@@ -101,6 +137,14 @@ fn queue_remapped_pages(at: usize, len: usize) {
     }
     let epoch = JOURNAL_ASKED.load(Ordering::Acquire);
     let mut pending = PENDING_REMAPS.lock().unwrap_or_else(|e| e.into_inner());
+    note_remapped(&mut pending, first, last, epoch);
+}
+
+/// Adds pages `[first, last)`, remapped while asking `epoch` stood, to the
+/// list for the next pruning: joined to the last range where they touch
+/// under the same asking, else a range of their own while the list has room.
+/// (Taken out of [`queue_remapped_pages`] as it was, for its test, 2026-12-10.)
+fn note_remapped(pending: &mut Vec<(usize, usize, u64)>, first: usize, last: usize, epoch: u64) {
     if let Some(prev) = pending.last_mut()
         && prev.2 == epoch
         && prev.1 >= first
@@ -110,19 +154,30 @@ fn queue_remapped_pages(at: usize, len: usize) {
         prev.1 = prev.1.max(last);
     } else if pending.len() < JOURNAL_FOUND_MAX_CAP {
         pending.push((first, last, epoch));
-    } else {
-        let min_f = pending.iter().map(|r| r.0).min().unwrap_or(first).min(first);
-        let max_l = pending.iter().map(|r| r.1).max().unwrap_or(last).max(last);
-        let max_e = pending.iter().map(|r| r.2).max().unwrap_or(epoch).max(epoch);
-        pending.clear();
-        pending.push((min_f, max_l, max_e));
     }
+    // Full: this range is left out, and its entries stay until the copies
+    // over them have taken their pages (2026-12-10; found while the pruning
+    // was written again for the striped watch). The list used to be folded
+    // into one range from its lowest page to its highest with its newest
+    // asking. That range also covers the pages between two remapped ranges,
+    // which were not remapped: their entries were then dropped whether or
+    // not every copy over them had taken the page, and a copy that had not
+    // would never see that write. The pruning runs once a second and the
+    // title remaps hundreds of times a frame while the world streams in, so
+    // the list does fill.
 }
 
+// (`horizon`, 2026-12-10: an entry noted after the asking that stood when
+// `active_shadows` was gathered is kept whatever the lists say. A copy made
+// since is not in that list, and an entry noted after its first refresh on a
+// page under no other copy would be dropped as a page under no copy; the
+// copy would never see that write. A copy made since took its pages after
+// `horizon`, so it needs no entry at or before it.)
 fn prune_written(
     written: &mut BTreeMap<usize, u64>,
     remaps: &mut [(usize, usize, u64)],
     active_shadows: &[(usize, usize, u64)],
+    horizon: u64,
 ) {
     if written.is_empty() {
         return;
@@ -138,6 +193,9 @@ fn prune_written(
     let mut remap_idx = 0usize;
     let mut shadow_idx = 0usize;
     written.retain(|&page, &mut write| {
+        if write > horizon {
+            return true;
+        }
         while remap_idx < remaps.len() && remaps[remap_idx].1 <= page {
             remap_idx += 1;
         }
@@ -167,6 +225,10 @@ fn prune_written(
 /// Prunes [`Journal::written`] entries superseded by remapped memory or
 /// older than all covering active watched shadows.
 pub(crate) fn prune_journal() {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::prune_journal();
+    }
     let mut remaps = {
         let mut pending = PENDING_REMAPS.lock().unwrap_or_else(|e| e.into_inner());
         if pending.is_empty() {
@@ -178,14 +240,20 @@ pub(crate) fn prune_journal() {
     if WRITTEN_COUNT.load(Ordering::Acquire) == 0 {
         return;
     }
+    // Before the copies are gathered ([`prune_written`]'s `horizon`; 2026-12-10).
+    let horizon = JOURNAL_ASKED.load(Ordering::Acquire);
     let active = crate::shadow::watched_snapshot();
     let mut j = journal_write();
-    prune_written(&mut j.written, &mut remaps, &active);
+    prune_written(&mut j.written, &mut remaps, &active, horizon);
     sync_written_bounds(&j.written);
 }
 
 /// Whether a submission-wide `ask_once` is currently active.
 pub(crate) fn kept() -> bool {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::kept();
+    }
     KEPT.load(Ordering::Acquire)
 }
 
@@ -204,6 +272,10 @@ const AHEAD_MAX: usize = (1 << 30) / PAGE;
 /// 456 ms, in one run). Ranges that are not write-watched, or lie alone, are
 /// left to `writes`.
 pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::ask_ahead(ranges);
+    }
     if kept() {
         return;
     }
@@ -371,6 +443,10 @@ pub(crate) fn slow_asks() -> [u64; 3] {
 
 /// The submission's refreshes are done: `writes` asks the kernel again.
 pub(crate) fn ask_ahead_done() {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::ask_ahead_done();
+    }
     if kept() {
         return;
     }
@@ -398,6 +474,10 @@ pub(crate) fn ask_ahead_done() {
 /// writes into title memory while preparing are told to the journal
 /// ([`wrote`]) or end the asking ([`ask_once_end`]).
 pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::ask_once(ranges);
+    }
     let _zone = larp_tracy::zone!("write watch: one asking");
     ask_once_end();
     ask_ahead(ranges);
@@ -441,6 +521,10 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
 /// The submission's one asking stands no longer: its refreshes are done,
 /// or title memory was written in a way the journal was not told.
 pub(crate) fn ask_once_end() {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::ask_once_end();
+    }
     if !kept() {
         return;
     }
@@ -456,6 +540,10 @@ pub(crate) fn ask_once_end() {
 /// stands (the title's buffer copies, done at submission): its pages count
 /// as written after that asking, so the refreshes that follow copy them.
 pub(crate) fn wrote(at: usize, len: usize) {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::wrote(at, len);
+    }
     if !kept() || len == 0 {
         return;
     }
@@ -574,6 +662,10 @@ pub(crate) fn asked_any(
     end: usize,
     pred: impl FnMut(usize, u64) -> bool,
 ) -> Option<bool> {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::asked_any(start, end, pred);
+    }
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     let j = journal_read();
     asked_any_in(&j, first, last, pred)
@@ -586,6 +678,10 @@ pub(crate) fn asked_any(
 /// `None` if the memory is neither write-watched nor view memory, which is
 /// guarded.
 pub(crate) fn writes_into(start: usize, end: usize, out: &mut Vec<(usize, u64)>) -> Option<u64> {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::writes_into(start, end, out);
+    }
     let _zone = larp_tracy::zone_fine!("write watch: writes in a range");
     use windows_sys::Win32::System::Memory::GetWriteWatch;
     const WRITE_WATCH_FLAG_RESET: u32 = 1;
@@ -879,6 +975,10 @@ fn locked<T>(lock: &'static Mutex<T>, which: usize) -> std::sync::MutexGuard<'st
 /// held now, and what can be seen without waiting (reads in place and
 /// changes of mapping).
 pub(crate) fn locks_state() -> (bool, bool, String) {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::locks_state();
+    }
     let mut text = String::new();
     let guards_held = matches!(GUARDS.try_lock(), Err(std::sync::TryLockError::WouldBlock));
     let journal_held = matches!(JOURNAL.try_write(), Err(std::sync::TryLockError::WouldBlock));
@@ -1253,6 +1353,10 @@ fn protect_run(g: &mut Guards, from: usize, to: usize) {
 /// unseen. Such blocks are noted written (no protection changes: they stay
 /// read-only, and their next check reports them and guards the new view).
 pub(crate) fn views_mapped(at: usize, len: usize) {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::views_mapped(at, len);
+    }
     if len == 0 {
         return;
     }
@@ -1297,6 +1401,10 @@ pub(crate) fn views_mapped(at: usize, len: usize) {
 /// is memory the guards do not keep (write-watched heaps, windows outside
 /// title memory, anything else).
 pub(crate) fn read_only_why(at: usize, len: usize) -> u8 {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::read_only_why(at, len);
+    }
     if len == 0 {
         return 3;
     }
@@ -1429,6 +1537,10 @@ fn open(g: &mut Guards, start: usize, end: usize) -> bool {
 /// bytes turn out to need no write counts as written at its copy's next
 /// refresh, which then copies it once more.
 pub(crate) fn opening(ranges: impl Iterator<Item = (usize, usize)>) {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::opening(ranges);
+    }
     // What shaders wrote goes back there: not final any longer
     // (`crate::finals`).
     let ranges: Vec<(usize, usize)> = ranges.collect();
@@ -1560,6 +1672,10 @@ impl Drop for Writing {
 /// opened. It tells no consumer of the bytes: [`write_told`] does, once they are
 /// in.
 fn write_begins(at: usize, len: usize) {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::write_begins(at, len);
+    }
     // Not final any longer (`crate::finals`): the guards see this write.
     crate::finals::written(at, len, false);
     // The length is the title's (`fread`'s size times count, saturated).
@@ -1597,6 +1713,10 @@ fn write_told(at: usize, len: usize) {
 /// the copies that took the block before it keep the old bytes. Either
 /// way for good: the block stays clean.
 pub(crate) fn our_write<R>(at: usize, len: usize, write: impl FnOnce() -> R) -> R {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::our_write(at, len, write);
+    }
     // What shaders wrote, put back: not final any longer
     // (`crate::finals`; a title copy done here was told so already).
     crate::finals::written(at, len, true);
@@ -1949,6 +2069,10 @@ pub fn title_memory_reading_now(at: usize, len: usize) -> Option<Reading> {
 /// shows is new and read-write, so it is no longer guarded (nor known
 /// unmapped).
 pub fn title_memory_remapped(at: usize, len: usize) {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::title_memory_remapped(at, len);
+    }
     crate::finals::remapped(at, len);
     crate::resource::placed_memory_remapped(at, len);
     crate::texevents::remapped(at, len);
@@ -1967,6 +2091,10 @@ pub fn title_memory_remapped(at: usize, len: usize) {
 /// guards there are given up, and the views the runtime told us of are
 /// forgotten until it tells them again. Called before the view goes.
 pub fn title_memory_view_again(at: usize, len: usize) {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::title_memory_view_again(at, len);
+    }
     unguarded(at, len);
 }
 
@@ -2155,6 +2283,10 @@ static OBSERVED: Mutex<BTreeMap<usize, u32>> = Mutex::new(BTreeMap::new());
 /// read-only again.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn observe(start: usize, end: usize) {
+    // The striped watch serves this run (`LARP_WATCH_STRIPED=1`; 2026-12-10).
+    if striped_on() {
+        return striped::observe(start, end);
+    }
     use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
     if !crate::writers::observing() || start >= end {
         return;
@@ -2891,7 +3023,8 @@ mod tests {
             (38, 45, u64::MAX),
             (48, 55, 0),
         ];
-        prune_written(&mut written, &mut remaps, &shadows);
+        // (A horizon past every entry: the lists alone decide, as before 2026-12-10.)
+        prune_written(&mut written, &mut remaps, &shadows, u64::MAX);
         assert!(!written.contains_key(&10));
         assert_eq!(written.get(&12), Some(&80));
         assert!(!written.contains_key(&15));
@@ -2899,6 +3032,47 @@ mod tests {
         assert!(!written.contains_key(&30));
         assert!(!written.contains_key(&40));
         assert_eq!(written.get(&50), Some(&10));
+    }
+
+    /// 2026-12-10: an entry noted after the copies were gathered stays, even
+    /// on a page under no copy that was known then or in a remapped range.
+    #[test]
+    fn journal_pruning_keeps_what_was_noted_after_the_copies_were_gathered() {
+        let mut written = BTreeMap::from([
+            (30usize, 40u64), // under no copy, noted before the horizon: pruned
+            (31usize, 61u64), // under no copy known then, noted after it: kept
+            (15usize, 70u64), // in a range remapped at 75, noted after the horizon: kept
+            (16usize, 55u64), // in that range, noted before it: pruned
+        ]);
+        let mut remaps = vec![(14, 18, 75)];
+        prune_written(&mut written, &mut remaps, &[], 60);
+        assert_eq!(written.into_iter().collect::<Vec<_>>(), [(15, 70), (31, 61)]);
+    }
+
+    /// 2026-12-10: remapped ranges that touch under one asking are one
+    /// range; a full list takes no more, and is never folded into one range
+    /// over the pages between its ranges.
+    #[test]
+    fn a_full_list_of_remapped_ranges_is_not_folded_over_the_pages_between() {
+        let mut pending = Vec::new();
+        note_remapped(&mut pending, 10, 12, 5);
+        note_remapped(&mut pending, 12, 13, 5);
+        note_remapped(&mut pending, 13, 14, 6);
+        note_remapped(&mut pending, 40, 41, 6);
+        assert_eq!(pending, [(10, 13, 5), (13, 14, 6), (40, 41, 6)]);
+
+        let mut pending = Vec::new();
+        for i in 0..JOURNAL_FOUND_MAX_CAP + 8 {
+            note_remapped(&mut pending, 1000 + 2 * i, 1001 + 2 * i, 7);
+        }
+        assert_eq!(pending.len(), JOURNAL_FOUND_MAX_CAP);
+        assert!(pending.iter().all(|r| r.1 - r.0 == 1), "each range is one page, none spans the pages between");
+        // An entry on a page between two of them, not remapped and noted
+        // before the newest remap, under a copy that has not taken it since:
+        // it stays (the fold dropped it).
+        let mut written = BTreeMap::from([(1001usize, 6u64)]);
+        prune_written(&mut written, &mut pending, &[(900, 20_000, 3)], u64::MAX);
+        assert_eq!(written.get(&1001), Some(&6));
     }
 
     // Upstream #5646's tests (b99238c7), beside this tree's #3896 ones (2026-12-10).

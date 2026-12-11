@@ -26,6 +26,10 @@ larp-tracy = { path = "crates/larp-tracy" }
 # sources in `third-party/` (2026-12-10).
 larp-deflate = { path = "crates/larp-deflate" }
 larp-opus = { path = "crates/larp-opus" }
+# From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0e0b3ca and e414efc: VI-Ultrawide
+# v0.1.9 by outcome, its edits of the title's code as a list the runner writes
+# (LARP_ULTRAWIDE=1; 2026-12-10).
+larp-ultrawide = { path = "crates/larp-ultrawide" }
 # The menu shared with Mudskipper (2026-12-07, plan UI-1).
 mudskipper-menu = { path = "../../crates/mudskipper-menu" }
 

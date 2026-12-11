@@ -35,6 +35,8 @@ mod haptics;
 mod taps;
 mod playstation;
 mod ps5_trigger;
+// The wheel as a scope's zoom (MiniXS c3edca5, larp PR #3931; 2026-12-10).
+mod scopezoom;
 mod script;
 mod sdl;
 mod stats;
@@ -448,7 +450,10 @@ trait Source: Send {
     fn rumbler(&self) -> Rumbler;
 }
 
-type Rumbler = Box<dyn FnMut(usize, u16, u16) + Send>;
+/// Sets the host's motor speeds for a slot: `(slot, low, high, left_trigger,
+/// right_trigger)`. (The trigger motors' too since MiniXS, Androtim/MiniXS,
+/// GPL-3.0-or-later, c3edca5, its #587, from CaullenOmdahl/Boxon #222; 2026-12-10.)
+type Rumbler = Box<dyn FnMut(usize, u16, u16, u16, u16) + Send>;
 
 fn fallback(keys: &[KeyState]) -> PadState {
     if mouse::mnk_enabled() {
@@ -1028,10 +1033,11 @@ pub struct Hub {
     source: Mutex<Box<dyn Source>>,
     /// Sets motor speeds on the host; taken by the rumble thread alone.
     rumbler: Mutex<Rumbler>,
-    /// The motor levels the title asked for last on each pad and the rumble
-    /// thread has not set yet: [`RUMBLE_SET`], the low motor's level << 16,
-    /// the high's.
-    rumble: [AtomicU64; PADS],
+    /// The motor levels `(low, high, left_trigger, right_trigger)` the title
+    /// asked for last on each pad and the rumble thread has not set yet, all
+    /// four at once. (Four levels since MiniXS c3edca5, 2026-12-10; it was an
+    /// atomic of the two with a set bit.)
+    pending_rumble: Mutex<[Option<(u16, u16, u16, u16)>; PADS]>,
     state: Mutex<State>,
     /// A device callback returned.
     returned: Condvar,
@@ -1063,7 +1069,7 @@ impl Hub {
             },
             devices: std::array::from_fn(Device::new),
             rumbler: Mutex::new(source.rumbler()),
-            rumble: [const { AtomicU64::new(0) }; PADS],
+            pending_rumble: Mutex::new([None; PADS]),
             source: Mutex::new(source),
             state: Mutex::new(State {
                 mapped: true,
@@ -1110,12 +1116,13 @@ impl Hub {
     }
 
     /// Sets on the host the motor levels the title asked for since the last
-    /// time, the newest per pad.
+    /// time, the newest per pad (all four motors at once: MiniXS c3edca5,
+    /// 2026-12-10).
     fn rumble(&self) {
-        for (slot, wanted) in self.rumble.iter().enumerate() {
-            let wanted = wanted.swap(0, Ordering::Relaxed);
-            if wanted & RUMBLE_SET != 0 {
-                (lock(&self.rumbler))(slot, (wanted >> 16) as u16, wanted as u16);
+        let pending = std::mem::take(&mut *lock(&self.pending_rumble));
+        for (slot, speeds) in pending.into_iter().enumerate() {
+            if let Some((low, high, left_trigger, right_trigger)) = speeds {
+                (lock(&self.rumbler))(slot, low, high, left_trigger, right_trigger);
             }
         }
     }
@@ -1733,9 +1740,11 @@ extern "system" fn device_status(this: *const Device) -> u32 {
         0
     }
 }
-// shortcut: trigger motors are dropped. XInput has none; SDL drives them
-// (`SDL_RumbleGamepadTriggers`) on pads that have them, and is not asked to.
-// The title sends trigger levels in slot 0x50.
+// The title sends trigger levels in slot 0x50. XInput has no trigger motors;
+// SDL drives them (`SDL_RumbleGamepadTriggers`) on pads that have them, with
+// `LARP_IMPULSE_TRIGGERS` on (`sdl::impulse_triggers`; MiniXS c3edca5,
+// 2026-12-10: they were dropped), and PlayStation pads take the levels as
+// adaptive-trigger levels (`playstation::set_levels`).
 extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // SAFETY: one of our devices.
     let device = unsafe { &*this };
@@ -1757,12 +1766,12 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // this from its input update; the host's call can block, and under the
     // source's lock it held up the readings as well.
     let asked = Instant::now();
-    let wanted = RUMBLE_SET | u64::from(speed(low)) << 16 | u64::from(speed(high));
-    device.hub().rumble[device.index].store(wanted, Ordering::Relaxed);
+    // (With the trigger motors' levels: MiniXS c3edca5, 2026-12-10.)
+    lock(&device.hub().pending_rumble)[device.index] =
+        Some((speed(low), speed(high), speed(left_trigger), speed(right_trigger)));
     stats::rumble(asked.elapsed());
 }
 
-const RUMBLE_SET: u64 = 1 << 32;
 extern "system" fn unsupported<const SLOT: usize>(_: *const c_void) -> HRESULT {
     tracing::warn!(
         slot = format_args!("{SLOT:#x}"),
@@ -2064,8 +2073,9 @@ mod host {
             keys()
         }
 
+        // (XInput has no trigger motors: their levels are dropped here.)
         fn rumbler(&self) -> Rumbler {
-            Box::new(|slot, low, high| {
+            Box::new(|slot, low, high, _left_trigger, _right_trigger| {
                 let ps_id = PS_SLOT_IDS[slot].load(Ordering::Relaxed);
                 if ps_id != u64::MAX {
                     super::playstation::rumble(ps_id, low, high);

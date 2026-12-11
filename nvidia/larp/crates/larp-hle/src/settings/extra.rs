@@ -174,6 +174,21 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("LARP_DISPLAY_MODE"),
     },
     Start { key: "stretch", store: Store::Menu, values: OFF_ON, first: Some("LARP_STRETCH") },
+    // Explicit VSync (`larp_gpu::set_vsync`, `LARP_VSYNC`): at once, and kept
+    // for the next starts. From vodka (skuza-oss/vodka, GPL-3.0-or-later)
+    // 9ce1d88, its launcher's VSync toggle (issue #145); a row here, 2026-12-10.
+    Start { key: "vsync", store: Store::Menu, values: OFF_ON, first: Some("LARP_VSYNC") },
+    // Ultrawide output by VI-Ultrawide's edits (`apps/larp` `ultrawide.rs`,
+    // `LARP_ULTRAWIDE`, `LARP_ULTRAWIDE_HUD`), read at the start. From vodka
+    // (skuza-oss/vodka, GPL-3.0-or-later) 0e0b3ca, its launcher's Ultrawide
+    // toggle and VI-Ultrawide's `hud_scale` option; rows here, 2026-12-10.
+    Start { key: "ultrawide", store: Store::Menu, values: OFF_ON, first: Some("LARP_ULTRAWIDE") },
+    Start {
+        key: "ultrawide_hud",
+        store: Store::Menu,
+        values: &[("", "100%"), ("0.8", "80%"), ("0.9", "90%"), ("1.1", "110%"), ("1.2", "120%"), ("1.5", "150%"), ("2", "200%")],
+        first: Some("LARP_ULTRAWIDE_HUD"),
+    },
     // Mudskipper's rows on larp (2026-12-07, plan UI-7): the pipeline wait and
     // F2's pictures, as start rows (larp reads their switches once); the
     // default is larp's own. (HDR paper white, here too, removed by Round 5's
@@ -515,6 +530,12 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         // Also at once, as Alt+Enter does.
         let now = larp_gpu::set_borderless(value == "borderless");
         println!("settings       menu: display_mode -> {}{}", name(o.values[to].1), if now { "" } else { " at the next start" });
+        return;
+    }
+    if o.key == "vsync" {
+        // At once: every present reads it (vodka 9ce1d88's VSync, 2026-12-10).
+        larp_gpu::set_vsync(value == "1");
+        println!("settings       menu: vsync -> {}", name(o.values[to].1));
         return;
     }
     if o.key == "ds_trigger_strength" {

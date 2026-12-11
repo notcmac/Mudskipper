@@ -49,14 +49,18 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLA
 use windows::core::{HRESULT, Interface};
 
 unsafe extern "C" {
-    // (`segregated`: the size-segregated pools, `LARP_TEX_POOLS`; vodka ed07de8, 2026-12-10.)
+    // (`segregated`: the size-segregated pools, `LARP_TEX_POOLS`; vodka ed07de8, 2026-12-10.
+    // `tight`: tight alignment where the device has it, `LARP_TIGHT_ALIGNMENT`; MiniXS f3e870a,
+    // 2026-12-10.)
     fn larp_d3d12ma_create(
         device: *mut c_void,
         adapter: *mut c_void,
         block: u64,
         segregated: i32,
+        tight: i32,
         heaps: *mut *mut c_void,
     ) -> HRESULT;
+    fn larp_d3d12ma_tight(heaps: *mut c_void) -> i32;
     fn larp_d3d12ma_texture(
         heaps: *mut c_void,
         device: *mut c_void,
@@ -106,6 +110,17 @@ fn segregated() -> bool {
     crate::perf_flags::env_bool(&ON, "LARP_TEX_POOLS", "placed textures in size-segregated heap pools")
 }
 
+/// `LARP_TIGHT_ALIGNMENT` (off unless `1`, `on`, `true` or `yes`; on in MiniXS, where `0` turns it
+/// off): textures that are no targets are placed with D3D12's tight alignment where the runtime and
+/// the driver have it (`d3d12ma/shim.cpp` `on_tight`), in the size the device answers for that and
+/// not a multiple of 64 KiB. From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) f3e870a, from
+/// VictoryX-dev/Revive 2b176f0 and 4087b70 (Szabolcs05), ported 2026-12-10. It cuts no texture: only
+/// the padding around it. Off here until it has had a run: it changes how every streamed texture is
+/// placed, on a driver feature MiniXS itself turned on only on 2026-12-10.
+fn tight_alignment_asked(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
 /// The largest heap of the pools: `LARP_TEX_BLOCK_MB` where that is a number
 /// of MB from 8 to 256, else [`SMALL_CARD_BLOCK`] on a card of under 10 GiB
 /// of its own memory (`dedicated`, upstream larp #5690's [`block_for`]) or,
@@ -153,6 +168,8 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     let segregated = segregated();
     let asked_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
     let tight = segregated && crate::cardmem::tight_budget();
+    // (MiniXS f3e870a, 2026-12-10.)
+    let tight_alignment = tight_alignment_asked(std::env::var("LARP_TIGHT_ALIGNMENT").ok().as_deref());
     ALLOCATOR
         .get_or_init(|| {
             // SAFETY: plain queries and object creation; the allocator
@@ -172,9 +189,24 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                         adapter.as_raw(),
                         block,
                         segregated.into(),
+                        tight_alignment.into(),
                         &mut allocator,
                     )
                     .ok()?;
+                    // Asked for: whether the device has it is said either way (MiniXS f3e870a, 2026-12-10).
+                    if tight_alignment {
+                        if larp_d3d12ma_tight(allocator) != 0 {
+                            tracing::info!(
+                                "placed textures: tight alignment in use (LARP_TIGHT_ALIGNMENT=1): textures that are no \
+                                 targets take the size the device answers for it, not a multiple of 64 KiB"
+                            );
+                        } else {
+                            tracing::info!(
+                                "placed textures: tight alignment asked for (LARP_TIGHT_ALIGNMENT=1) and not there on \
+                                 this driver or runtime: textures are placed as before"
+                            );
+                        }
+                    }
                     Ok(Allocator { raw: allocator, block })
                 })()
             };
@@ -313,5 +345,116 @@ mod tests {
         assert_eq!(block_size(Some("16"), false, true, 8 << 30), 16 << 20);
         // An unknown card size (0) leaves it to the budget test.
         assert_eq!(block_size(None, true, false, 0), BLOCK);
+    }
+
+    /// `LARP_TIGHT_ALIGNMENT` is off unless asked for (MiniXS f3e870a, where
+    /// it is on unless `0`; 2026-12-10).
+    #[test]
+    fn tight_alignment_is_off_unless_asked_for() {
+        assert!(!tight_alignment_asked(None));
+        assert!(!tight_alignment_asked(Some("")));
+        assert!(!tight_alignment_asked(Some("0")));
+        assert!(!tight_alignment_asked(Some("off")));
+        assert!(tight_alignment_asked(Some("1")));
+        assert!(tight_alignment_asked(Some(" ON ")));
+        assert!(tight_alignment_asked(Some("true")));
+        assert!(tight_alignment_asked(Some("yes")));
+    }
+
+    /// Against a real card (ours, 2026-12-10; `cargo test -p larp-gpu -- --ignored
+    /// tight_alignment_places`): the same textures placed through two
+    /// allocators, one with tight alignment asked for. Where the device has
+    /// it, every texture is still placed, none takes more than without it,
+    /// and those over 64 KiB that are no multiple of it take less. Where it
+    /// has not, both allocators place alike.
+    #[test]
+    #[ignore = "requires a D3D12 hardware adapter"]
+    fn tight_alignment_places_textures_in_no_more_than_the_default() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_STATE_COMMON, D3D12CreateDevice, ID3D12Device,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT, DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC7_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+        };
+        // SAFETY: a device of the default adapter and its DXGI adapter.
+        let (device, adapter) = unsafe {
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
+            let device = device.unwrap();
+            let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+                .unwrap()
+                .EnumAdapterByLuid(device.GetAdapterLuid())
+                .unwrap();
+            (device, adapter)
+        };
+        let make = |tight: bool| {
+            let mut heaps = std::ptr::null_mut();
+            // SAFETY: live device and adapter; the out pointer is ours.
+            unsafe { larp_d3d12ma_create(device.as_raw(), adapter.as_raw(), BLOCK, 1, tight.into(), &mut heaps) }.ok().unwrap();
+            heaps
+        };
+        let (plain, tight) = (make(false), make(true));
+        // SAFETY: allocators made above.
+        let (has, has_plain) = unsafe { (larp_d3d12ma_tight(tight) != 0, larp_d3d12ma_tight(plain) != 0) };
+        assert!(!has_plain, "not asked for, not in use");
+        let texture = |width: u64, height: u32, mips: u16, format: DXGI_FORMAT| D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: width,
+            Height: height,
+            DepthOrArraySize: 1,
+            MipLevels: mips,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        let place = |heaps: *mut c_void, desc: &D3D12_RESOURCE_DESC| {
+            let mut raw = std::ptr::null_mut();
+            let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
+            // SAFETY: live allocator and device; a whole description; out pointers of ours.
+            let made = unsafe {
+                larp_d3d12ma_texture(
+                    heaps,
+                    device.as_raw(),
+                    desc,
+                    D3D12_RESOURCE_STATE_COMMON.0,
+                    1,
+                    &mut raw,
+                    &mut bytes,
+                    &mut how,
+                    &mut saved,
+                )
+            };
+            assert!(made.is_ok() && !raw.is_null(), "placed: {made:?}");
+            // SAFETY: a reference the call gave us; dropped at the end of the test.
+            (unsafe { ID3D12Resource::from_raw(raw) }, bytes, how, saved)
+        };
+        let descs = [
+            texture(64, 64, 7, DXGI_FORMAT_BC7_UNORM),
+            texture(300, 300, 1, DXGI_FORMAT_R8G8B8A8_UNORM),
+            texture(512, 512, 10, DXGI_FORMAT_BC7_UNORM),
+            texture(1024, 1024, 11, DXGI_FORMAT_BC1_UNORM),
+            texture(2048, 2048, 12, DXGI_FORMAT_BC7_UNORM),
+        ];
+        let mut kept = Vec::new();
+        let mut less = 0;
+        for desc in &descs {
+            let (a, plain_bytes, plain_how, _) = place(plain, desc);
+            let (b, tight_bytes, tight_how, saved) = place(tight, desc);
+            println!(
+                "{}x{} {} levels: {plain_bytes} bytes (how {plain_how}) plain, {tight_bytes} bytes (how {tight_how}, saved \
+                 {saved}) with tight alignment asked for (in use: {has})",
+                desc.Width, desc.Height, desc.MipLevels
+            );
+            assert!(tight_bytes <= plain_bytes, "never more than without it");
+            if !has {
+                assert_eq!((tight_bytes, tight_how), (plain_bytes, plain_how), "not there: placed alike");
+            }
+            less += usize::from(tight_bytes < plain_bytes);
+            kept.push((a, b));
+        }
+        if has {
+            assert!(less > 0, "the device has tight alignment and no texture took less");
+        }
     }
 }

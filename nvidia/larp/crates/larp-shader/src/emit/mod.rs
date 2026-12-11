@@ -101,15 +101,32 @@ mod bitcode;
 /// Typed buffer accesses run on the host GPU (normalized codes, d16 data).
 #[cfg(test)]
 mod buffer_tests;
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927: its tests of the wave-wide retry by
+// thread-group size, for `LARP_WIDEN_SEEDED` ([`widen_seeded_on`]; 2026-12-10).
+/// The wave-wide retry of SCC joined behind a per-lane skip, by thread-group size.
+#[cfg(test)]
+mod widen_tests;
 pub(crate) mod by_hash;
-pub use by_hash::{code_key, rules_for};
+// (`shadow_atlas_packed` and its setter: the shadow atlas' layout, from vodka efcd2ae, 2026-12-10.)
+pub use by_hash::{code_key, rules_for, set_shadow_atlas_packed, shadow_atlas_packed};
 pub mod sites;
 mod container;
 mod counted;
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, after GIMZZY v3.0.0: the console's
+// 16-bit float results narrowed by a shorter sequence that gives the same bits
+// (`LARP_F16_NATIVE`) (2026-12-10).
+mod f16native;
+pub use f16native::{
+    F16Native, f16_native, f16_native_live, f16_native_setting,
+    program_lines as f16_native_programs, summary as f16_native_summary,
+};
 #[cfg(any(feature = "host", all(test, windows)))]
 pub mod host;
 mod lower;
 mod made;
+// (2026-12-11: vodka's `meshexact`, `LARP_MESH_EXACT` (b766927, after GIMZZY v3.0.0), is not
+// here: upstream larp #5460's mesh count plan in `lower.rs` (`find_mesh_alloc`,
+// `emit_mesh_alloc`) tells the host a mesh program's own counts the same way, always on.)
 mod own_bits;
 // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 16cf2f1/c8f4ca2, after Darner (TrustNo1): the
 // screen effects a translation leaves out at the settings' request (2026-12-10).
@@ -127,10 +144,14 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use sampler::StaticSampler;
+// (`amd_split_joins_enabled`: from larp-amd 9c7e942, for the shader cache's key, 2026-12-10.
+// `heap_nonuniform_programs`, `set_host_rdna2`: from larp-amd 39da78c, 2026-12-10.)
 pub use lower::{
-    bvh_fences_enabled, coherent_views_enabled, heap_first_lane_enabled, host_float_bits, host_nvidia, host_uses_wave32, set_host_amd, set_host_max_wave,
-    set_host_nvidia,
+    amd_split_joins_enabled, bvh_fences_enabled, coherent_views_enabled, heap_first_lane_enabled, heap_nonuniform_programs, host_float_bits,
+    host_nvidia, host_uses_wave32, set_host_amd, set_host_max_wave, set_host_nvidia, set_host_rdna2,
 };
+// (From vodka b766927: the host's wave size, for its optimiser's lane folds; 2026-12-10.)
+pub use lower::host_max_wave;
 pub use rect::rect_list_gs;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
@@ -229,7 +250,7 @@ thread_local! {
 /// is exact, so the switch is for telling a translator fault from a
 /// clean-up fault, and for measuring what the clean-up is worth.
 /// `LARP_SHADER_OPT`:
-/// - unset: every pass.
+/// - unset: every pass (but the two bits that are not exact, 256 and 512, below).
 /// - `0`: none (the module as the lowering made it).
 /// - a number (decimal or `0x` hex): those passes; 1 dead code, 2 constants
 ///   and identities, 4 one instruction for one value, 8 what a branch taken
@@ -238,15 +259,116 @@ thread_local! {
 ///   which half has a lane (where every lane has one).
 ///   64 one read for one place of a buffer the program cannot change,
 ///   over the blocks above it.
+///   65536 ([`SAMPLER_WATERFALL`]) a kept sampler's waterfall loop left out
+///   where its words stay inside the loop.
+///   131072 (`bitcode::opt::BARRIERS`) of two group barriers with no memory
+///   access between them, one.
+///   2048 (`bitcode::opt::GUARDS`, vodka's number) a select read only where its
+///   own condition decides it gives that arm.
+///   262144 (`bitcode::opt::SELECTS`) nested selects joined, and what both arms
+///   of a select share taken out of it.
+///   4096 (`bitcode::opt::WIDE`, vodka's number) raw SRV loads of one block at
+///   adjacent places joined into one wide load; 16777216 (`bitcode::opt::RAW_READS`)
+///   the same for masked raw reads; 33554432 (`bitcode::opt::NARROW`) a wide raw
+///   load cut to the components up to the last one read (its start kept, vodka's
+///   PR #142).
+///   1048576 (`bitcode::opt::PLACE`) host table reads and uniform heap handles
+///   that are the same over the program read once, where they all are, before
+///   any loop; 8388608 (`bitcode::opt::FOUR_LANE`) with it, table reads of up
+///   to four dwords too (vodka 6d08b4d), not one only.
+///   2097152 (`bitcode::opt::HOIST`) what a loop computes alike on every pass made
+///   before the loop, and a uniform heap handle both sides of a branch make made once
+///   above them (vodka 513dffb); 4194304 (`bitcode::opt::DIAMONDS`) a small branch of
+///   plain arithmetic on both sides made straight code with selects (vodka 6d08b4d)
+///   (both in since 2026-12-10).
+///   536870912 ([`UNIFORM_FIRST`], vodka 15818ed's "S5", in since 2026-12-11) a compute
+///   program's first-lane read of a value every lane holds alike taken as the lane's own,
+///   with no wave operation, where its console wave runs as one host wave; leaving it out
+///   gives the lowering as before (from the default, `0x5fff3cff`).
+///   The bits of the passes of vodka's still being ported have their numbers
+///   already and do nothing until their pass is in: 128, 1024, 8192,
+///   `1 << 19` and `1 << 26`, `1 << 27` in `bitcode::opt`, and here 256 ([`FAST_MUL_LEGACY`])
+///   and 512 ([`FAST_FP`]), which are not exact and so off unless named, and
+///   `1 << 28` and `1 << 30` ([`MINMAX`], [`NATIVE_OPS`]). (2026-12-11: [`UNIFORM_FIRST`] taken
+///   out of this list, as its change is in.)
 ///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
 /// does).
 pub fn shader_opt() -> u32 {
+    #[cfg(test)]
+    if let Some(passes) = TEST_SHADER_OPT.get() {
+        return passes;
+    }
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *PASSES.get_or_init(|| parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref()))
 }
 
-/// `LARP_SHADER_OPT`'s value; every pass when it is unset or
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`shader_opt`], for its thread only (as
+    /// [`TEST_LEGACY_MUL_DATA`]): the ported passes are tested on and off (2026-12-10).
+    pub(crate) static TEST_SHADER_OPT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with [`shader_opt`] giving `passes` on this thread (tests).
+#[cfg(test)]
+pub(crate) fn with_shader_opt<R>(passes: u32, f: impl FnOnce() -> R) -> R {
+    let before = TEST_SHADER_OPT.replace(Some(passes));
+    let r = f();
+    TEST_SHADER_OPT.set(before);
+    r
+}
+
+/// Bits of `LARP_SHADER_OPT` that are no pass over the module (as `bitcode::opt::FIRST` is
+/// none): speed-ups in the stages before it, ported from vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later), which runs them without a switch. They start at `1 << 16` so that
+/// vodka's own numbers (128 to 8192) keep their meaning here (2026-12-10).
+///
+/// [`SAMPLER_WATERFALL`]: vodka 15818ed, Antigravity (its sprint 3, "S1"). A sampler the code
+/// keeps per lane is resolved once, but the console compiler's waterfall around its sample
+/// still compares the sampler's four dwords lane by lane; where those words and masks are used
+/// by nothing but that loop, the loop is proven (`resource::track`) and the sample runs once.
+pub(crate) const SAMPLER_WATERFALL: u32 = 1 << 16;
+
+// The bits of vodka's lowering changes still being ported, kept here in one place so that
+// several people can port at once (as in `bitcode::opt`): a bit whose change is not in yet
+// does nothing (2026-12-10).
+
+/// Vodka's `FAST_MUL_LEGACY` (15818ed, guarded in f9586a2): the host's float multiply for
+/// the legacy multiply family. Not exact (a zero times an infinity), so **off unless
+/// asked** here ([`OFF_BY_DEFAULT`]); vodka has it on. This tree's `LARP_LEGACY_MUL=data`
+/// is the same idea with the zero tests kept where a factor may not be finite.
+pub(crate) const FAST_MUL_LEGACY: u32 = 256;
+/// Vodka's `FAST_FP` (99b03b8, c3fd1d4, f9586a2): fast-maths flags on f32 arithmetic and
+/// the host's own max, min, fraction, f32-to-f16 and multiply-add where no strict output
+/// hangs on them. Not exact, so **off unless asked** here ([`OFF_BY_DEFAULT`]); vodka has
+/// it on.
+pub(crate) const FAST_FP: u32 = 512;
+/// The max/min shortcuts of vodka 15818ed in the lowering: `v_max_f32`/`v_min_f32` of a
+/// value with itself under a clamp is the clamp, and with a normal constant the host's own
+/// `FMax`/`FMin`. Ours as a bit.
+pub(crate) const MINMAX: u32 = 1 << 28;
+/// Vodka's "S5" (15818ed): a first-lane read of a value every lane holds alike in a compute
+/// program whose console waves are the host's (`alike::find` for them too). Ours as a bit.
+///
+/// In since 2026-12-11 (vodka, skuza-oss/vodka, GPL-3.0-or-later, 15818ed as at v0.5.2;
+/// `lower.rs`, `Lower::new` and the `v_readfirstlane_b32` lowering): on by default, as vodka
+/// runs it always; exact, as `alike` takes a value as alike only where every lane of the
+/// console wave holds it. The shader cache keys `alike.rs` for every compute program with a
+/// first-lane read (`by_hash::uniform_first_gate`).
+pub(crate) const UNIFORM_FIRST: u32 = 1 << 29;
+/// The host's own bit-field, multiply-add, multiply-high and float-class operations in the
+/// lowering (vodka 99b03b8, 175d868, 250f2de: `IBfe`/`UBfe`, `IMad`, `UMulHi`,
+/// `IsNaN`/`IsInf`/`IsFinite`) in place of their emulations. Ours as a bit.
+pub(crate) const NATIVE_OPS: u32 = 1 << 30;
+
+/// Every bit of `LARP_SHADER_OPT` outside `bitcode::opt`.
+const BEFORE_MODULE: u32 =
+    SAMPLER_WATERFALL | FAST_MUL_LEGACY | FAST_FP | MINMAX | UNIFORM_FIRST | NATIVE_OPS;
+/// The bits that are off unless `LARP_SHADER_OPT` names them: what is not exact.
+const OFF_BY_DEFAULT: u32 = FAST_MUL_LEGACY | FAST_FP;
+
+/// `LARP_SHADER_OPT`'s value; every pass but [`OFF_BY_DEFAULT`]'s when it is unset or
 /// unreadable.
 fn parse_shader_opt(value: Option<&str>) -> u32 {
     let parsed = value
@@ -255,7 +377,83 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
             Some(hex) => u32::from_str_radix(hex, 16).ok(),
             None => v.parse().ok(),
         });
-    parsed.map_or(bitcode::opt::ALL, |n| n & bitcode::opt::ALL)
+    // (the bits outside `bitcode::opt` too: [`BEFORE_MODULE`], 2026-12-10)
+    let all = bitcode::opt::ALL | BEFORE_MODULE;
+    parsed.map_or(all & !OFF_BY_DEFAULT, |n| n & all)
+}
+
+/// The two bits that are not exact are off unless named, and every other bit is on
+/// (2026-12-10).
+#[cfg(test)]
+#[test]
+fn the_inexact_bits_are_off_unless_asked() {
+    assert_eq!(parse_shader_opt(None) & (FAST_MUL_LEGACY | FAST_FP), 0);
+    assert_eq!(parse_shader_opt(None) | OFF_BY_DEFAULT, bitcode::opt::ALL | BEFORE_MODULE);
+    assert_eq!(parse_shader_opt(Some("0x100")), FAST_MUL_LEGACY);
+    assert_eq!(parse_shader_opt(Some("512")), FAST_FP);
+    assert_eq!(parse_shader_opt(Some("0xffffffff")), bitcode::opt::ALL | BEFORE_MODULE);
+    // No two bits are one.
+    let bits = [
+        bitcode::opt::DEAD,
+        bitcode::opt::FOLD,
+        bitcode::opt::REUSE,
+        bitcode::opt::FACTS,
+        bitcode::opt::LOADS,
+        bitcode::opt::FIRST,
+        bitcode::opt::FIXED,
+        bitcode::opt::INT_RANGE,
+        FAST_MUL_LEGACY,
+        FAST_FP,
+        bitcode::opt::IDIOMS,
+        bitcode::opt::GUARDS,
+        bitcode::opt::WIDE,
+        bitcode::opt::DOM_LOADS,
+        SAMPLER_WATERFALL,
+        bitcode::opt::BARRIERS,
+        bitcode::opt::SELECTS,
+        bitcode::opt::PEEPHOLES,
+        bitcode::opt::PLACE,
+        bitcode::opt::HOIST,
+        bitcode::opt::DIAMONDS,
+        bitcode::opt::FOUR_LANE,
+        bitcode::opt::RAW_READS,
+        bitcode::opt::NARROW,
+        bitcode::opt::WAVE_UNIFORM,
+        bitcode::opt::SCAN,
+        MINMAX,
+        UNIFORM_FIRST,
+        NATIVE_OPS,
+    ];
+    assert!(bits.iter().all(|b| b.count_ones() == 1));
+    assert_eq!(bits.iter().fold(0, |all, b| all | b).count_ones() as usize, bits.len());
+}
+
+/// The switch for vodka's sampler waterfall collapse: on unless `LARP_SHADER_OPT` leaves its
+/// bit out, and alone when only its bit is given (2026-12-10).
+#[cfg(test)]
+#[test]
+fn the_sampler_waterfall_bit_is_on_by_default_and_can_be_left_out() {
+    assert_ne!(parse_shader_opt(None) & SAMPLER_WATERFALL, 0);
+    assert_ne!(parse_shader_opt(Some("unreadable")) & SAMPLER_WATERFALL, 0);
+    assert_eq!(parse_shader_opt(Some("0x10000")), SAMPLER_WATERFALL);
+    assert_eq!(parse_shader_opt(Some("65536")), SAMPLER_WATERFALL);
+    assert_eq!(parse_shader_opt(Some("0")), 0);
+    assert_eq!(parse_shader_opt(Some("127")) & SAMPLER_WATERFALL, 0);
+}
+
+/// The switch for vodka's "S5" (skuza-oss/vodka, GPL-3.0-or-later, 15818ed): on by default as in
+/// vodka, alone when only its bit is given, and `0x5fff3cff` is the default without it, the
+/// value for comparing a run with it off (2026-12-11).
+#[cfg(test)]
+#[test]
+fn the_uniform_first_bit_is_on_by_default_and_can_be_left_out() {
+    assert_ne!(parse_shader_opt(None) & UNIFORM_FIRST, 0);
+    assert_ne!(parse_shader_opt(Some("unreadable")) & UNIFORM_FIRST, 0);
+    assert_eq!(OFF_BY_DEFAULT & UNIFORM_FIRST, 0);
+    assert_eq!(parse_shader_opt(Some("0x20000000")), UNIFORM_FIRST);
+    assert_eq!(parse_shader_opt(Some("536870912")), UNIFORM_FIRST);
+    assert_eq!(parse_shader_opt(Some("0x5fff3cff")), parse_shader_opt(None) & !UNIFORM_FIRST);
+    assert_eq!(parse_shader_opt(Some("0")) & UNIFORM_FIRST, 0);
 }
 
 /// `LARP_SHADER_LOOP_LIMIT`'s value; the default when it is unset,
@@ -728,7 +926,10 @@ pub fn emit(
     res: &resource::Resources,
 ) -> Result<HostShader, ShaderError> {
     let _zone = larp_tracy::zone!("shader: emit");
-    ir::with_gone(by_hash::stripped_gone(c), || {
+    // From vodka b766927 (after GIMZZY): `LARP_F16_NATIVE` (report or 1): the narrowings of
+    // the form that stands, counted once (2026-12-10).
+    f16native::begin();
+    let r = ir::with_gone(by_hash::stripped_gone(c), || {
         match emit_forms(c, native, p, st, io, res) {
             // A descriptor only measured: once more with eight-dword loads taken for 2D
             // images ([`lower::with_measured_descriptors`]).
@@ -737,7 +938,13 @@ pub fn emit(
             }
             r => r,
         }
-    })
+    });
+    if f16native::f16_native() != f16native::F16Native::Off
+        && let Ok(shader) = &r
+    {
+        f16native::settle(by_hash::hash(c), native.stage, &shader.dxil);
+    }
+    r
 }
 
 /// [`emit`]: the forms tried.
@@ -967,19 +1174,49 @@ fn emit_forms(
     // trace programs), or a scalar descriptor joined there (`lower::Lower::split_join`): right
     // once the wave takes that skip together ([`widen`]; the lowering has named the skipped
     // blocks).
+    //
+    // `LARP_WIDEN_SEEDED` on ([`widen_seeded_on`], the default): as vodka (skuza-oss/vodka,
+    // GPL-3.0-or-later) b766927 has it ([`widen_seeded`]): the retry starts from the per-lane
+    // attempt just made (and makes nothing again where it names no branch to widen), it
+    // refuses a group barrier in a widened branch in a group of several console waves
+    // ([`BARRIER_IN_WIDE`]), and where it fails for a reason other than the mask itself while
+    // the program has edges to thread, each lane's own descriptors wait until the threaded
+    // form below has been tried (`deferred_split_joins`) (2026-12-10).
+    let seeded = widen_seeded_on();
+    let mut deferred_split_joins = false;
     let original = match original {
-        Err(ShaderError::Unsupported { what, .. })
+        Err(ShaderError::Unsupported { offset, what })
             if native.stage == HwStage::Cs && what == lower::LANE_MASK =>
         {
             let initial_needs = lower::take_needs();
-            let initial_wide = if initial_needs.is_empty() {
-                Vec::new()
+            let again = if seeded {
+                widen_seeded(
+                    c,
+                    native,
+                    p,
+                    (st, io, res),
+                    Err(ShaderError::Unsupported { offset, what }),
+                    &initial_needs,
+                )
             } else {
-                lower::branches_around_of(p, st, res, &initial_needs).unwrap_or_default()
+                let initial_wide = if initial_needs.is_empty() {
+                    Vec::new()
+                } else {
+                    lower::branches_around_of(p, st, res, &initial_needs).unwrap_or_default()
+                };
+                widen_with(c, native, p, false, initial_wide, Some((st, io, res)))
             };
-            let again = widen_with(c, native, p, false, initial_wide, Some((st, io, res)));
             match again {
                 Ok(_) => again,
+                // (vodka b766927: the threaded form first, see above)
+                Err(ShaderError::Unsupported { what: w, .. })
+                    if seeded
+                        && w != lower::LANE_MASK
+                        && !threading::constant_edges(p, st).is_empty() =>
+                {
+                    deferred_split_joins = true;
+                    again
+                }
                 // (a descriptor joined after a per-lane skip: each lane's own, non-uniform,
                 // rather than no translation)
                 Err(_) => lower::with_split_joins(|| emit_program(c, native, p, st, io, res)),
@@ -996,6 +1233,46 @@ fn emit_forms(
     let edges = threading::constant_edges(p, st);
     if edges.is_empty() {
         return original;
+    }
+    // (`LARP_WIDEN_SEEDED` on: vodka b766927's threaded form. A LANE_MASK there is retried
+    // wave-wide in a compute program as above, before each lane's own descriptors; and where
+    // the threaded form fails, the split joins the retry above deferred are made on the
+    // program as it was; 2026-12-10.)
+    if seeded {
+        let threaded = (|| -> Result<HostShader, ShaderError> {
+            let tp = ir::thread_edges(p, &edges)?;
+            let tst = structure::structure(&tp)?;
+            let tio = io::raise(&tp, native)?;
+            let tres = resource::track(&tp, &native.layout, native.stage, Some(&tst))?;
+            lower::take_needs();
+            let attempt = emit_program(c, native, &tp, &tst, &tio, &tres);
+            let tneeds = lower::take_needs();
+            let split = || lower::with_split_joins(|| emit_program(c, native, &tp, &tst, &tio, &tres));
+            let out = match attempt {
+                Err(ShaderError::Unsupported { offset, what }) if what == lower::LANE_MASK => {
+                    if native.stage == HwStage::Cs {
+                        widen_seeded(
+                            c,
+                            native,
+                            &tp,
+                            (&tst, &tio, &tres),
+                            Err(ShaderError::Unsupported { offset, what }),
+                            &tneeds,
+                        )
+                        .or_else(|_| split())
+                    } else {
+                        split()
+                    }
+                }
+                r => r,
+            };
+            out.map(|(shader, _)| shader)
+        })();
+        if threaded.is_err() && deferred_split_joins {
+            return lower::with_split_joins(|| emit_program(c, native, p, st, io, res))
+                .map(|(shader, _)| shader);
+        }
+        return threaded;
     }
     let p = ir::thread_edges(p, &edges)?;
     let st = structure::structure(&p)?;
@@ -1016,6 +1293,114 @@ fn emit_forms(
 thread_local! {
     /// How many branches the last [`widen`] on this thread took wave-wide, for tests.
     pub(super) static WIDENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many widened `emit_program` iterations the last [`widen`] on this thread ran, for
+    /// tests. (From vodka, skuza-oss/vodka, GPL-3.0-or-later, b766927; 2026-12-10.)
+    pub(super) static WIDEN_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// A test's choice for [`widen_seeded_on`], for its thread only (2026-12-10).
+    pub(super) static TEST_WIDEN_SEEDED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_WIDEN_SEEDED`: the wave-wide retry of [`emit_forms`] as vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) b766927 has it, which it runs without a switch ([`widen_seeded`]): seeded
+/// from the per-lane attempt, a group barrier in a widened branch of a group of several console
+/// waves refused ([`BARRIER_IN_WIDE`]), each lane's own descriptors after the threaded form, and
+/// the threaded form retried wave-wide. On unless `0` or `off`, as vodka; off, the retry as this
+/// tree had it before the port. Part of the shader cache's key ([`crate::SWITCHES`]): it
+/// changes what some compute programs translate to. Ours, the switch (2026-12-10).
+fn widen_seeded_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_WIDEN_SEEDED.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| widen_seeded_from(std::env::var("LARP_WIDEN_SEEDED").ok().as_deref()))
+}
+
+/// [`widen_seeded_on`] for the switch's value `v` (`None`: unset): on unless `0` or `off`.
+fn widen_seeded_from(v: Option<&str>) -> bool {
+    !v.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off"))
+}
+
+/// What [`widen`] stops with for a group barrier in a widened branch's region in a thread group
+/// of several console waves. (From vodka, skuza-oss/vodka, GPL-3.0-or-later, b766927, unchanged;
+/// with `LARP_WIDEN_SEEDED` on; 2026-12-10.)
+const BARRIER_IN_WIDE: ShaderError = ShaderError::Unsupported {
+    offset: 0,
+    what: "a group barrier in a wave-wide branch in a thread group of several console waves",
+};
+
+/// Whether a group barrier (`s_barrier`) of `p` stands in the region of one of the branches
+/// `wide` names (closing those IR blocks); where the regions are not known (an indirect exit),
+/// whether `p` has a group barrier at all. (From vodka, skuza-oss/vodka, GPL-3.0-or-later,
+/// b766927, unchanged; 2026-12-10.)
+fn barrier_in_wide(
+    p: &ir::Program,
+    st: &structure::Structured,
+    wide: &std::collections::HashSet<usize>,
+) -> bool {
+    let barrier = |blk: &ir::Block| blk.insts.iter().any(|i| i.name() == "s_barrier");
+    if wide.is_empty() || !p.blocks.iter().any(barrier) {
+        return false;
+    }
+    let Some(regions) = lower::branch_regions(st, true) else {
+        return true;
+    };
+    regions.iter().filter(|(b, _)| wide.contains(b)).any(|(_, region)| {
+        region
+            .iter()
+            .enumerate()
+            .any(|(blk, &inside)| inside && p.blocks.get(blk).is_some_and(barrier))
+    })
+}
+
+/// Whether [`widen`] may take `native`'s branches wave-wide at all (what [`widen_with`] asked
+/// first, split off as vodka b766927 split it; the same answer; 2026-12-10).
+fn widen_can_run(native: &NativeProgram) -> Result<(), ShaderError> {
+    const NOT: ShaderError = ShaderError::Unsupported {
+        offset: 0,
+        what: "wave-wide branches in a thread group of several console waves",
+    };
+    match native.io {
+        // (a program whose waves are the host's meets no one: no barrier, any group; a barrier
+        // in a widened region of a group of several waves is refused in the rounds, with
+        // `LARP_WIDEN_SEEDED`: [`BARRIER_IN_WIDE`])
+        crate::native::StageIo::Cs(_) if !(native.wave64 && host_uses_wave32()) => Ok(()),
+        crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 64 => Ok(()),
+        _ => Err(NOT),
+    }
+}
+
+/// [`widen`] seeded from an already-run per-lane attempt `first` (`p`'s structure, IO and
+/// resources) that failed with `initial` and left `initial_needs`: where those name no branch
+/// to widen, `initial` stands (the attempt is not made again); else the rounds start with the
+/// branches they name wide and keep the attempt's IO.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, over this tree's [`widen_with`],
+/// which already starts from named branches (upstream larp #1769) (2026-12-10).
+fn widen_seeded(
+    c: &Container,
+    native: &NativeProgram,
+    p: &ir::Program,
+    first: (&structure::Structured, &io::Io, &resource::Resources),
+    initial: Result<(HostShader, Option<u32>), ShaderError>,
+    initial_needs: &[usize],
+) -> Result<(HostShader, Option<u32>), ShaderError> {
+    widen_can_run(native)?;
+    let (st, _, res) = first;
+    let wide = if initial_needs.is_empty() {
+        Vec::new()
+    } else {
+        lower::branches_around_of(p, st, res, initial_needs).unwrap_or_default()
+    };
+    if wide.is_empty() {
+        #[cfg(test)]
+        {
+            WIDENED.set(0);
+            WIDEN_PASSES.set(0);
+        }
+        return initial;
+    }
+    widen_with(c, native, p, false, wide, Some(first))
 }
 
 /// `p` (a console wave64 compute program on a host of 32-lane waves) with the per-lane
@@ -1025,6 +1410,14 @@ thread_local! {
 /// it translates or a branch cannot be widened. Only where a thread group is one console
 /// wave: with several, the waves of a group would decide differently and a barrier inside
 /// such a branch would wait for threads that never come.
+///
+/// A program whose console waves are the host's (the first arm of [`widen_can_run`]) is taken
+/// wave-wide in a group of several waves too: each wave then takes a widened branch on its own,
+/// as the console's waves do, and nothing has the waves meet. That holds only while no group
+/// barrier (`s_barrier`) of the program stands in a widened branch's region: a wave that does
+/// not enter would leave the others waiting there. With `LARP_WIDEN_SEEDED` on such a program
+/// is not widened ([`BARRIER_IN_WIDE`]); `emit_forms` then goes on with the program's other
+/// forms. (From vodka, skuza-oss/vodka, GPL-3.0-or-later, b766927; 2026-12-10.)
 ///
 /// `per_lane_resources`: the resources are tracked on the per-lane form of the program
 /// instead of the widened one. A waterfall loop is proven on what a lane knows where it
@@ -1055,16 +1448,19 @@ fn widen_with(
     initial_wide: Vec<usize>,
     first: Option<(&structure::Structured, &io::Io, &resource::Resources)>,
 ) -> Result<(HostShader, Option<u32>), ShaderError> {
-    const NOT: ShaderError = ShaderError::Unsupported {
-        offset: 0,
-        what: "wave-wide branches in a thread group of several console waves",
+    // (split off as [`widen_can_run`], unchanged, 2026-12-10)
+    widen_can_run(native)?;
+    let seeded = widen_seeded_on();
+    // (vodka b766927, with `LARP_WIDEN_SEEDED`: a group of several console waves, where a
+    // group barrier in a widened region is refused below; 2026-12-10)
+    let several_waves = match native.io {
+        crate::native::StageIo::Cs(cs) => {
+            cs.threads.iter().product::<u32>() > if native.wave64 { 64 } else { 32 }
+        }
+        _ => false,
     };
-    match native.io {
-        // (a program whose waves are the host's meets no one: no barrier, any group)
-        crate::native::StageIo::Cs(_) if !(native.wave64 && host_uses_wave32()) => {}
-        crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 64 => {}
-        _ => return Err(NOT),
-    }
+    #[cfg(test)]
+    let mut passes = 0usize;
     let mut wide: std::collections::HashSet<usize> = initial_wide.into_iter().collect();
     let per_lane = if per_lane_resources {
         let st = structure::structure(p)?;
@@ -1072,21 +1468,32 @@ fn widen_with(
     } else {
         None
     };
+    // (with `LARP_WIDEN_SEEDED`, vodka b766927: the caller's IO of `p` serves every round,
+    // its first wide or not, as `io::raise` of `p` is the same whichever branch is wide;
+    // 2026-12-10)
+    let caller_io = first.filter(|_| seeded).map(|(_, io, _)| io);
     // (a first round with no branch wide is `structure(p)`: the caller's, when it has it)
     let mut first = first.filter(|_| !per_lane_resources && wide.is_empty());
     // `io::raise` of `p` (no branch made wide changes it), raised where the first round
     // without the caller's asks for it and kept for every round after.
     let mut raised: Option<io::Io> = None;
     loop {
+        #[cfg(test)]
+        {
+            passes += 1;
+        }
         let (made_st, tracked);
         let (st, io, res) = match first.take() {
             Some(f) => f,
             None => {
                 made_st = structure::structure_wide(p, &wide)?;
-                if raised.is_none() {
+                if raised.is_none() && caller_io.is_none() {
                     raised = Some(io::raise(p, native)?);
                 }
-                let made_io = raised.as_ref().expect("raised above");
+                let made_io = match caller_io {
+                    Some(io) => io,
+                    None => raised.as_ref().expect("raised above"),
+                };
                 let res = match &per_lane {
                     Some(res) => res,
                     None => {
@@ -1097,6 +1504,10 @@ fn widen_with(
                 (&made_st, made_io, res)
             }
         };
+        // (vodka b766927, with `LARP_WIDEN_SEEDED`: see [`BARRIER_IN_WIDE`]; 2026-12-10)
+        if seeded && several_waves && barrier_in_wide(p, st, &wide) {
+            return Err(BARRIER_IN_WIDE);
+        }
         lower::take_needs();
         let r = emit_program(c, native, p, st, io, res);
         let needs = lower::take_needs();
@@ -1120,7 +1531,10 @@ fn widen_with(
                 }
             }
             #[cfg(test)]
-            WIDENED.set(wide.len());
+            {
+                WIDENED.set(wide.len());
+                WIDEN_PASSES.set(passes);
+            }
             return r;
         }
         let more: Vec<usize> = lower::branches_around_of(p, st, res, &needs)
@@ -1130,7 +1544,10 @@ fn widen_with(
             .collect();
         if more.is_empty() {
             #[cfg(test)]
-            WIDENED.set(wide.len());
+            {
+                WIDENED.set(wide.len());
+                WIDEN_PASSES.set(passes);
+            }
             return r;
         }
         wide.extend(more);
@@ -1269,7 +1686,10 @@ fn emit_program(
         prims,
         mesh_stride,
     };
-    let l = lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || lower::lower(&parts))?;
+    let mut l = lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || lower::lower(&parts))?;
+    // (From vodka b766927, after GIMZZY: this attempt's 16-bit narrowings, kept for
+    // [`f16native::settle`] if its module is the one that stands; 2026-12-10.)
+    f16native::attempt(&l.dxil, std::mem::take(&mut l.f16_sites));
     let wave_size = l.wave_size;
     let shader = HostShader {
         stage: native.stage,

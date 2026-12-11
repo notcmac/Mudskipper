@@ -237,6 +237,23 @@ pub(crate) fn prepare(here: &Path, asked: bool) -> std::io::Result<Prepared> {
     Ok(Prepared::Copied)
 }
 
+/// The `D3D12Core.dll` a run with the switch on takes, next to the program
+/// (`here`), as [`prepare`] goes: the `D3D12\` folder's own where the
+/// launcher did not put it there, else the one in `agility\`. Read only, for
+/// the launcher's Runtimes page (2026-12-10, the launcher rework).
+pub(crate) fn source(here: &Path) -> PathBuf {
+    let folder = here.join(FOLDER);
+    let own = folder.join(CORE);
+    if own.exists() && !folder.join(MARK).exists() { own } else { here.join(SOURCE).join(CORE) }
+}
+
+/// The Agility SDK version the `D3D12Core.dll` at `dll` exports, as
+/// [`choose`] reads it; `None` where there is no such file or it is no
+/// runtime (2026-12-10, the launcher's Runtimes page).
+pub(crate) fn version_of(dll: &Path) -> Option<u32> {
+    exported_u32(&std::fs::read(dll).ok()?, "D3D12SDKVersion")
+}
+
 fn gone(e: std::io::Error) -> std::io::Result<()> {
     if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }
 }

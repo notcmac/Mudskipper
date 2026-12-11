@@ -25,6 +25,10 @@
 //!   creation is the map of blobs still queued, held for a lookup, an
 //!   insert or a removal and never over a disk call. What the queue holds
 //!   when the process is killed is lost and compiled again by the next run.
+//!   The queue's bytes are bounded ([`ByteGate`], `LARP_PIPELINE_BLOB_QUEUE_MB`;
+//!   from vodka 9ce1d88, its PR #153, 2026-12-10): a pipeline worker waits
+//!   for room before it takes the map, a title thread never waits and its
+//!   blob is then not kept.
 //! - The host refuses a blob of another adapter, driver or vkd3d-proton
 //!   build (`D3D12_ERROR_ADAPTER_NOT_FOUND`, `D3D12_ERROR_DRIVER_VERSION_MISMATCH`,
 //!   also for a blob it finds damaged) or of another description
@@ -44,7 +48,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+// (`Condvar`: the writer's queue of bounded bytes, vodka 9ce1d88 PR #153, 2026-12-10.)
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -628,6 +633,12 @@ struct Counts {
     /// Entries in the writer's queue now, and the most at once.
     queue: AtomicU64,
     queue_peak: AtomicU64,
+    /// The most bytes queued at once ([`QUEUED_BYTES`]); blobs not kept for
+    /// want of room; the workers' waits for room of a millisecond or more
+    /// (vodka 9ce1d88, PR #153; 2026-12-10).
+    queue_bytes_peak: AtomicU64,
+    no_room: AtomicU64,
+    room_wait: Timed,
     write: Timed,
     get_blob: Timed,
     read: Timed,
@@ -652,6 +663,9 @@ static COUNTS: Counts = Counts {
     blob_failed: AtomicU64::new(0),
     queue: AtomicU64::new(0),
     queue_peak: AtomicU64::new(0),
+    queue_bytes_peak: AtomicU64::new(0),
+    no_room: AtomicU64::new(0),
+    room_wait: Timed::new(),
     write: Timed::new(),
     get_blob: Timed::new(),
     read: Timed::new(),
@@ -701,7 +715,15 @@ pub(crate) fn pipeline(
     // and none kept (`super::static_samplers`).
     // Made again after the driver ran out of memory, on a small card with
     // `LARP_SMALL_CARD=1` (`crate::smallcard::retried`); else as made.
-    let create = |cached: Option<&[u8]>| crate::smallcard::retried(|| create(cached));
+    // A fault of the driver's compiler in the creation is caught where `LARP_COMPILER_SEH` is
+    // on (an AMD card): the creation then fails as a refusal does (`super::seh`; from larp-amd,
+    // iceboerg00/larp-amd, GPL-3.0-or-later, fdfe2bd by Gabriel; 2026-12-10).
+    let create = |cached: Option<&[u8]>| {
+        crate::smallcard::retried(|| {
+            let mode = if cached.is_some() { "load" } else { "make" };
+            super::seh::guarded(name, kind, mode, label_now, || create(cached))
+        })
+    };
     if super::static_samplers::skip_blob() {
         MADE.fetch_add(1, Relaxed);
         return create(None);
@@ -831,9 +853,153 @@ enum Job {
     Created,
 }
 
+// The writer's queue, bounded by its bytes. From vodka (skuza-oss/vodka,
+// GPL-3.0-or-later) 9ce1d88, its PR #153 by NAJEMWEHBE (issues #149, #129),
+// ported 2026-12-10. Unbounded, the queue outgrew the writer: many compiling
+// workers against one writer, each blob held in memory until written, and
+// the commit charge rose with them (32 GB used up while pipelines compiled).
+
+/// The bytes of the blobs handed to the writer and not written yet, and the
+/// creating threads waiting for room among them ([`keep`]).
+struct ByteGate {
+    bytes: Mutex<u64>,
+    room: Condvar,
+}
+
+impl ByteGate {
+    const fn new() -> ByteGate {
+        ByteGate { bytes: Mutex::new(0), room: Condvar::new() }
+    }
+
+    /// Counts `len` bytes in once they fit under `cap`, waiting up to
+    /// `patience` for the writer to make room: whether they were. A blob
+    /// larger than `cap` goes when nothing else is queued, so no blob waits
+    /// for room that can never be.
+    fn acquire(&self, len: u64, cap: u64, patience: Duration) -> bool {
+        let deadline = Instant::now() + patience;
+        let mut bytes = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if *bytes == 0 || bytes.saturating_add(len) <= cap {
+                *bytes += len;
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            bytes = self.room.wait_timeout(bytes, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    /// `len` bytes were written (or will never be): room for those waiting.
+    fn release(&self, len: u64) {
+        let mut bytes = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        *bytes = bytes.saturating_sub(len);
+        self.room.notify_all();
+    }
+
+    fn queued(&self) -> u64 {
+        *self.bytes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The blobs' bytes queued for the writer ([`ByteGate`]).
+static QUEUED_BYTES: ByteGate = ByteGate::new();
+
+/// The most the queue holds when `LARP_PIPELINE_BLOB_QUEUE_MB` is not set
+/// (vodka's 256 MiB), and the least an eighth of the commit headroom is
+/// taken for ([`queue_cap`]).
+const QUEUE_MB_DEFAULT: u64 = 256;
+const QUEUE_FLOOR: u64 = 16 << 20;
+
+/// How long a pipeline worker (`super::make`) waits for room before its
+/// blob is not kept. Bounds the wait where the writer has stopped or the
+/// disk does not answer. A blob not kept is compiled again by the next run.
+const ROOM_PATIENCE: Duration = Duration::from_secs(5);
+
+thread_local! {
+    /// This thread is a pipeline worker, which waits for room ([`waits_for_room`]).
+    static WAITS_FOR_ROOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Called by each pipeline worker as it starts: its blobs wait up to
+/// [`ROOM_PATIENCE`] for room in the writer's queue. Every other thread (the
+/// title's, making a pipeline a draw waits for) waits for none: with the
+/// queue full, its blob is not kept.
+pub(crate) fn waits_for_room() {
+    WAITS_FOR_ROOM.set(true);
+}
+
+/// How long this thread's blobs wait for room ([`waits_for_room`]).
+fn room_patience() -> Duration {
+    if WAITS_FOR_ROOM.get() { ROOM_PATIENCE } else { Duration::ZERO }
+}
+
+/// The most bytes the queue may hold as `LARP_PIPELINE_BLOB_QUEUE_MB` says
+/// (MiB; unset or not a number: [`QUEUE_MB_DEFAULT`]); 0: no bound, as
+/// before the port.
+fn queue_most(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(QUEUE_MB_DEFAULT).saturating_mul(1 << 20)
+}
+
+fn queue_most_now() -> u64 {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    *MOST.get_or_init(|| queue_most(std::env::var("LARP_PIPELINE_BLOB_QUEUE_MB").ok().as_deref()))
+}
+
+/// What the writer's queue may hold: an eighth of Windows' commit headroom,
+/// between [`QUEUE_FLOOR`] and `most`; `most` if the headroom is not known.
+fn queue_cap(most: u64, headroom: Option<u64>) -> u64 {
+    headroom.map_or(most, |h| (h / 8).clamp(QUEUE_FLOOR.min(most), most))
+}
+
+/// Windows' commit headroom now, by this tree's figure
+/// (`crate::host::system_commit`); vodka reads the same through
+/// `GlobalMemoryStatusEx`.
+fn commit_headroom() -> Option<u64> {
+    crate::host::system_commit().map(|(used, limit)| limit.saturating_sub(used))
+}
+
+/// Room in the writer's queue for a blob of `len` bytes, waited for as this
+/// thread may ([`room_patience`]); false: there is none, and the blob is not
+/// kept. Always true with the bound off (`most` 0: nothing is counted).
+fn room_for(len: u64, most: u64) -> bool {
+    if most == 0 {
+        return true;
+    }
+    let cap = queue_cap(most, commit_headroom());
+    let patience = room_patience();
+    let began = Instant::now();
+    let room = QUEUED_BYTES.acquire(len, cap, patience);
+    let waited = began.elapsed();
+    if waited >= Duration::from_millis(1) {
+        COUNTS.room_wait.add(waited);
+    }
+    if room {
+        COUNTS.queue_bytes_peak.fetch_max(QUEUED_BYTES.queued(), Relaxed);
+    } else if COUNTS.no_room.fetch_add(1, Relaxed) == 0 {
+        tracing::warn!(
+            queued_mb = QUEUED_BYTES.queued() / 1_000_000,
+            cap_mb = cap / 1_000_000,
+            waited_ms = patience.as_millis() as u64,
+            "pipeline blobs: the writer's queue had no room for a blob, it is not kept and is compiled again by \
+             the next run (the first; the counts line has them all; LARP_PIPELINE_BLOB_QUEUE_MB sets the bound)"
+        );
+    }
+    room
+}
+
 /// Publishes the blob for this process and, when scoped, for later runs;
 /// with no folder for them, retained in process within a cap ([`retain`]).
 fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
+    // Room in the writer's queue first, waited for before `pending` is
+    // taken so that the lookups of other creating threads go on meanwhile
+    // (vodka 9ce1d88, PR #153; 2026-12-10). Only where there is a writer.
+    let most = if store.entries.is_some() { queue_most_now() } else { 0 };
+    let len = blob.len() as u64;
+    if !room_for(len, most) {
+        return;
+    }
     let mut pending = store.pending.lock().unwrap_or_else(|e| e.into_inner());
     let Some(dir) = &store.entries else {
         let mut retained = store.retained.lock().unwrap_or_else(|e| e.into_inner());
@@ -851,6 +1017,10 @@ fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
     }) {
         pending.remove(name);
         COUNTS.queue.fetch_sub(1, Relaxed);
+        // Never written: its bytes leave the queue (2026-12-10).
+        if most != 0 {
+            QUEUED_BYTES.release(len);
+        }
     }
 }
 
@@ -865,8 +1035,14 @@ pub(crate) fn queue_peak() -> u64 {
     COUNTS.queue_peak.load(Relaxed)
 }
 
-/// Removes a completed job's blob if a later job has not replaced it.
+/// Removes a completed job's blob if a later job has not replaced it, and
+/// gives its bytes back to the queue ([`QUEUED_BYTES`]): by its own blob,
+/// which a replacement under the same name does not change (vodka 9ce1d88,
+/// PR #153; 2026-12-10).
 fn forget(pending: &Pending, name: &str, blob: &Arc<[u8]>) {
+    if queue_most_now() != 0 {
+        QUEUED_BYTES.release(blob.len() as u64);
+    }
     let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
     if pending.get(name).is_some_and(|entry| Arc::ptr_eq(entry, blob)) {
         pending.remove(name);
@@ -1010,6 +1186,10 @@ fn say(at: &str) {
         no_blob_from_host = COUNTS.blob_failed.load(Relaxed),
         queue_now = COUNTS.queue.load(Relaxed),
         queue_peak = COUNTS.queue_peak.load(Relaxed),
+        // (The queue's bytes, bounded: vodka 9ce1d88, PR #153; 2026-12-10.)
+        queue_peak_mb = format_args!("{:.1}", COUNTS.queue_bytes_peak.load(Relaxed) as f64 / 1e6),
+        not_kept_no_room = COUNTS.no_room.load(Relaxed),
+        waits_for_room = %COUNTS.room_wait.text(),
         writes = %COUNTS.write.text(),
         get_cached_blob = %COUNTS.get_blob.text(),
         reads = %COUNTS.read.text(),
@@ -1018,13 +1198,157 @@ fn say(at: &str) {
         blob_mb = %blob_mb,
         "pipeline blobs since the start: pipelines created with their blob and made without one (no entry \
          on disk, a damaged entry, or a blob the host refused, by result code), entries written by the writer \
-         thread and their MB, its queue now and at most, and the times: writes, GetCachedBlob, reads, creation \
-         with a blob and without by kind, and the MB of the blobs created with by kind"
+         thread and their MB, its queue now and at most (entries and MB), blobs not kept for want of room in it, \
+         and the times: waits for room, writes, GetCachedBlob, reads, creation with a blob and without by kind, \
+         and the MB of the blobs created with by kind"
     );
 }
 
-/// The diagnostics report's line (`copystat`).
+/// The diagnostics report's line (`copystat`). (Above the tests since 2026-12-11: the
+/// merge of two ports left it after them, which clippy's all-features run refuses.)
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report() {
     say("the diagnostics report");
+}
+
+#[cfg(test)]
+mod gate_tests {
+    //! The writer's queue of bounded bytes. From vodka (skuza-oss/vodka,
+    //! GPL-3.0-or-later) 9ce1d88, its PR #153, ported 2026-12-10.
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+
+    /// Whether `f`, run on a thread of its own, returns within `within`.
+    fn returns_within<T: Send + 'static>(
+        f: impl FnOnce() -> T + Send + 'static,
+        within: Duration,
+    ) -> (std::sync::mpsc::Receiver<T>, bool) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        match rx.recv_timeout(within) {
+            Ok(v) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let _ = tx.send(v);
+                (rx, true)
+            }
+            Err(_) => (rx, false),
+        }
+    }
+
+    #[test]
+    fn producers_wait_for_room_and_go_on_when_the_writer_drains() {
+        let gate = Arc::new(ByteGate::new());
+        assert!(gate.acquire(60, 100, Duration::from_secs(5)));
+        let waiting = Arc::clone(&gate);
+        let (rx, returned) =
+            returns_within(move || waiting.acquire(60, 100, Duration::from_secs(10)), Duration::from_millis(200));
+        assert!(!returned, "a producer over the cap must wait for room");
+        assert_eq!(gate.queued(), 60);
+        gate.release(60);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true), "room made, the producer goes on");
+        assert_eq!(gate.queued(), 60);
+        gate.release(60);
+        assert_eq!(gate.queued(), 0);
+    }
+
+    #[test]
+    fn a_blob_over_the_cap_goes_alone_and_a_wait_is_bounded() {
+        let gate = ByteGate::new();
+        // Larger than the cap, into an empty queue: never a deadlock.
+        assert!(gate.acquire(500, 100, Duration::from_millis(50)));
+        // Nothing else fits beside it; the wait ends and the blob is not kept.
+        let began = Instant::now();
+        assert!(!gate.acquire(1, 100, Duration::from_millis(50)));
+        assert!(began.elapsed() < Duration::from_secs(5));
+        assert_eq!(gate.queued(), 500, "a blob refused room is not counted");
+        gate.release(500);
+        assert!(gate.acquire(1, 100, Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn only_pipeline_workers_wait_for_room() {
+        // A title thread (any thread not marked) never waits.
+        assert_eq!(room_patience(), Duration::ZERO);
+        let gate = ByteGate::new();
+        assert!(gate.acquire(90, 100, room_patience()));
+        let began = Instant::now();
+        assert!(!gate.acquire(20, 100, room_patience()));
+        assert!(began.elapsed() < Duration::from_secs(1));
+        // A pipeline worker does, up to its patience.
+        let worker = std::thread::spawn(|| {
+            waits_for_room();
+            room_patience()
+        });
+        assert_eq!(worker.join().unwrap(), ROOM_PATIENCE);
+        assert_eq!(room_patience(), Duration::ZERO, "marked on the worker's thread only");
+    }
+
+    #[test]
+    fn the_cap_tightens_as_commit_headroom_drops_and_follows_the_switch() {
+        let most = QUEUE_MB_DEFAULT * MIB;
+        assert_eq!(queue_cap(most, None), most);
+        assert_eq!(queue_cap(most, Some(64 * GIB)), most);
+        assert_eq!(queue_cap(most, Some(GIB)), GIB / 8);
+        assert_eq!(queue_cap(most, Some(0)), QUEUE_FLOOR);
+        let mut last = 0;
+        for headroom in (0..=8 * GIB).step_by(64 * MIB as usize) {
+            let cap = queue_cap(most, Some(headroom));
+            assert!(cap >= last && (QUEUE_FLOOR..=most).contains(&cap));
+            last = cap;
+        }
+        // A bound under the floor is the bound itself, whatever the headroom.
+        assert_eq!(queue_cap(4 * MIB, Some(0)), 4 * MIB);
+        assert_eq!(queue_cap(4 * MIB, Some(64 * GIB)), 4 * MIB);
+        // LARP_PIPELINE_BLOB_QUEUE_MB: unset or not a number is vodka's 256 MiB, 0 is no bound.
+        assert_eq!(queue_most(None), 256 * MIB);
+        assert_eq!(queue_most(Some("junk")), 256 * MIB);
+        assert_eq!(queue_most(Some(" 64 ")), 64 * MIB);
+        assert_eq!(queue_most(Some("0")), 0);
+    }
+
+    #[test]
+    fn with_the_bound_off_no_blob_is_refused() {
+        // (`most` 0: the gate is not asked, whatever the size.)
+        assert!(room_for(u64::MAX / 2, 0));
+    }
+
+    #[test]
+    fn a_writer_drains_producers_under_the_cap() {
+        let gate = Arc::new(ByteGate::new());
+        let (tx, rx) = std::sync::mpsc::channel::<u64>();
+        let peak = Arc::new(AtomicU64::new(0));
+        let writer = {
+            let (gate, peak) = (Arc::clone(&gate), Arc::clone(&peak));
+            std::thread::spawn(move || {
+                for len in rx {
+                    peak.fetch_max(gate.queued(), Relaxed);
+                    std::thread::sleep(Duration::from_micros(200));
+                    gate.release(len);
+                }
+            })
+        };
+        let producers: Vec<_> = (0..8)
+            .map(|_| {
+                let (gate, tx) = (Arc::clone(&gate), tx.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        assert!(gate.acquire(1024, 8 * 1024, Duration::from_secs(30)));
+                        tx.send(1024).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for p in producers {
+            p.join().unwrap();
+        }
+        drop(tx);
+        let (_, stopped) = returns_within(move || writer.join().is_ok(), Duration::from_secs(30));
+        assert!(stopped, "the writer stops once its senders are gone");
+        assert_eq!(gate.queued(), 0);
+        assert!(peak.load(Relaxed) <= 8 * 1024, "never more queued than the cap");
+    }
 }

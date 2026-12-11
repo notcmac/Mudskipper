@@ -252,6 +252,7 @@ pub(crate) struct Types {
     pub bind: Ty,
     pub cbuf_ret: Ty,
     pub res_ret: Ty,
+    pub res_ret_i32: Ty,
 }
 
 /// What a mesh shader declares beyond its thread-group size.
@@ -391,6 +392,7 @@ impl Shader {
         let bind = m.named_struct("dx.types.ResBind", vec![i32, i32, i32, i8]);
         let cbuf_ret = m.named_struct("dx.types.CBufRet.i32", vec![i32, i32, i32, i32]);
         let res_ret = m.named_struct("dx.types.ResRet.f32", vec![f32, f32, f32, f32, i32]);
+        let res_ret_i32 = m.named_struct("dx.types.ResRet.i32", vec![i32, i32, i32, i32, i32]);
         let main_ty = m.func_ty(void, vec![]);
         m.ptr(main_ty);
         let main = m.function("main", main_ty, None, true);
@@ -407,6 +409,7 @@ impl Shader {
                 bind,
                 cbuf_ret,
                 res_ret,
+                res_ret_i32,
             },
             pixel,
             inputs: Vec::new(),
@@ -479,6 +482,49 @@ impl Shader {
         opcode: u32,
         args: &[V],
     ) -> V {
+        self.op_inner(block, name, attr, ret, opcode, args, true)
+    }
+
+    /// Calls `dx.op.rawBufferLoad.i32` (opcode 139) returning
+    /// `%dx.types.ResRet.i32`. When `proven_in_bounds` is true, the caller has
+    /// statically proved `byte_offset <= 0x7fff_ffc0`, so the Blackwell
+    /// `UMin(0x7fff_ffc0)` clamp is safely omitted.
+    pub fn raw_buffer_load_i32(
+        &mut self,
+        block: usize,
+        handle: V,
+        byte_offset: V,
+        mask: u8,
+        align: u32,
+        proven_in_bounds: bool,
+    ) -> V {
+        let iu = self.m.undef(self.t.i32);
+        let m = self.m.i8(mask);
+        let a = self.m.i32(align);
+        let ret = self.t.res_ret_i32;
+        self.op_inner(
+            block,
+            "rawBufferLoad.i32",
+            Attr::ReadOnly,
+            ret,
+            139,
+            &[handle, byte_offset, iu, m, a],
+            !proven_in_bounds,
+        )
+    }
+
+    // (Allowed for the code checker, 2026-12-10: upstream larp #5460's signature, kept.)
+    #[allow(clippy::too_many_arguments)]
+    fn op_inner(
+        &mut self,
+        block: usize,
+        name: &str,
+        attr: Attr,
+        ret: Ty,
+        opcode: u32,
+        args: &[V],
+        clamp: bool,
+    ) -> V {
         #[cfg(test)]
         record(|| name.to_owned());
         // A buffer offset or element index stays below 2 GiB of bytes.
@@ -492,13 +538,17 @@ impl Shader {
         // project's pull requests 526 and 542 measured the same on an RTX
         // 5090). Clamped, the access is still past every host buffer, which
         // is bounded as before.
+        // Only raw buffer opcodes (139/140, cap 0x7fff_ffc0) may omit the
+        // clamp when statically proven in bounds; typed ops (68/69, cap
+        // 0x07ff_ffff) and atomics (78/79) always stay clamped.
+        let clamp = clamp || !matches!(opcode, 139 | 140);
         let mut bounded_stack = [V::Const(0); 16];
         let bounded_heap: Vec<V>;
         let args = match opcode {
             // rawBufferLoad, rawBufferStore: bytes. bufferLoad, bufferStore:
             // elements of at most 16 bytes. atomicCompareExchange, atomicBinOp:
             // the first coordinate.
-            139 | 140 | 68 | 69 | 79 | 78 => {
+            139 | 140 | 68 | 69 | 79 | 78 if clamp => {
                 let at = if opcode == 78 { 2 } else { 1 };
                 let most = if matches!(opcode, 68 | 69) { 0x07ff_ffff } else { 0x7fff_ffc0 };
                 let i32t = self.t.i32;
@@ -740,6 +790,14 @@ impl Shader {
         // view-heap page faults. Limited to pixel shaders so compute shaders
         // keep per-lane values intact (iceboerg00/larp-amd `5d7f95f`). Taken
         // in from upstream larp's AMD releases on 2026-12-10; off on NVIDIA.
+        //
+        // Programs named in `heap_nonuniform_programs` (an RX 6000 card: a compute program
+        // whose lanes hold different indices without the mark, compute 3e28ebd6128bd351
+        // faulted on an RX 6650 XT) have every non-constant index marked instead; marking
+        // every compute program's made AMD's shader compiler crash on an RX 7800 XT while the
+        // pipelines were made, so it is a list. From larp-amd (iceboerg00/larp-amd,
+        // GPL-3.0-or-later) 39da78c, by larp-amd-fix (`LARP_HEAP_NONUNIFORM`, 2026-12-10).
+        let nonuniform = nonuniform || (!matches!(index, V::Const(_)) && super::lower::heap_nonuniform_here());
         let index = if first_lane
             && self.pixel
             && !nonuniform
@@ -853,6 +911,21 @@ impl Shader {
         // The clean-up, before anything is declared about the code: a
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) c3fd1d4 and f9586a2, as at v0.5.2:
+        // `FAST_FP` (off unless named) writes fast-maths flags and lets the clean-up contract
+        // a multiply and an add, but never in what feeds the position, the render-target and
+        // viewport indices or the depth. Ours: the clip and cull distances (6, 7) too, which
+        // vodka's comment names and its list leaves out (2026-12-10).
+        let fast_fp = super::shader_opt() & super::FAST_FP != 0;
+        self.m.fast_fp = fast_fp;
+        self.m.strict_outputs = self
+            .outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, el)| matches!(el.kind, 3..=7 | 17..=19))
+            .map(|(id, _)| id as u32)
+            .collect();
+        self.m.allow_fmad_contract = fast_fp;
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
@@ -868,6 +941,12 @@ impl Shader {
                 if !used {
                     self.flags &= !flag;
                 }
+            }
+            // From vodka (skuza-oss/vodka, GPL-3.0-or-later), as at v0.5.2: a pass can add wave
+            // operations to a program that had none (`SCAN`'s scan), and the validator wants
+            // the flag wherever they are used (2026-12-10).
+            if used.wave_ops {
+                self.flags |= flags::WAVE_OPS;
             }
         }
         let mut resources = None;
@@ -1399,6 +1478,41 @@ mod tests {
             ps_lp.heap_handle_with_first_lane(entry, dyn_idx, false, false, (11, 0), true);
         });
         assert_eq!(ps_lp.flags & flags::WAVE_OPS, 0);
+    }
+
+    /// `LARP_HEAP_NONUNIFORM` (larp-amd 39da78c, 2026-12-10): in a program of the list every
+    /// handle of a non-constant index is non-uniform, in a pixel program too (no first-lane
+    /// read then); a constant index and every other program stay as they are. Does not touch
+    /// the process-wide host or environment variables.
+    #[test]
+    fn heap_handles_of_a_listed_program_are_non_uniform() {
+        const LISTED: u64 = 0x3e28_ebd6_128b_d351;
+        const OTHER: u64 = 0x3e7c_51f5_a390_d0f0;
+        static PROGRAMS: [u64; 1] = [LISTED];
+        // The handles made (`(sampler, nonuniform)`) and the flags, for a dynamic and a constant
+        // index in a compute (`pixel` false) or pixel program whose hash is `hash`.
+        let made = |hash: u64, pixel: bool| {
+            let was = crate::emit::lower::TEST_HEAP_NONUNIFORM.replace(Some(&PROGRAMS));
+            let _hash = crate::emit::by_hash::enter_hash(hash);
+            HEAP_HANDLES.with(|h| h.borrow_mut().clear());
+            let mut s = Shader::new(pixel);
+            let entry = s.entry;
+            let zero = s.m.i32(0);
+            let dyn_idx = s.op(entry, "threadId.i32", Attr::ReadNone, s.t.i32, 93, &[zero]);
+            s.heap_handle_with_first_lane(entry, dyn_idx, false, false, (11, 0), true);
+            let c_idx = s.m.i32(42);
+            s.heap_handle_with_first_lane(entry, c_idx, false, false, (11, 0), true);
+            crate::emit::lower::TEST_HEAP_NONUNIFORM.set(was);
+            (HEAP_HANDLES.with(|h| h.take()), s.flags & flags::WAVE_OPS != 0)
+        };
+        // Listed: the dynamic index is marked, the constant one is not; no first-lane read.
+        assert_eq!(made(LISTED, false), (vec![(false, true), (false, false)], false));
+        assert_eq!(made(LISTED, true), (vec![(false, true), (false, false)], false));
+        // Another program: nothing marked; a pixel program's dynamic index is read first-lane.
+        assert_eq!(made(OTHER, false), (vec![(false, false), (false, false)], false));
+        assert_eq!(made(OTHER, true), (vec![(false, false), (false, false)], true));
+        // No program entered (hash 0): as another program.
+        assert_eq!(made(0, false), (vec![(false, false), (false, false)], false));
     }
 
     use crate::emit::bitcode::{Bin, Term};
