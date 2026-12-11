@@ -95,3 +95,7 @@ Thumbs.db
 # NVIDIA's DLSS and Streamline files, packed into the launcher by apps/mudskipper/build.rs
 # (2026-12-06): NVIDIA's binaries and licences, kept beside the repo, never in it.
 /dlss/
+
+# Larp's official Windows AMD package (larp-v<version>-windows-amd-FULL.zip from its releases), unpacked here and packed
+# into the launcher by apps/mudskipper/build.rs: the engine Larp+ runs on an AMD card (2026-12-11). Not ours to commit.
+/amd/larp-amd/

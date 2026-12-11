@@ -231,14 +231,22 @@ extern "system" fn create_queue(
     )
 }
 
+/// The staging size override in MiB, clamped to the documented 16..512
+/// (None leaves the title's requested size). The parse is widened to
+/// `u128` so a value past `u64` clamps like a valid-huge one instead of
+/// falling through to the default.
+fn staging_mb(value: Option<&str>) -> Option<u64> {
+    let mb = value?.trim().parse::<u128>().ok()?;
+    Some(mb.clamp(16, 512) as u64)
+}
+
 fn staging_override() -> Option<u64> {
     static BYTES: OnceLock<Option<u64>> = OnceLock::new();
     *BYTES.get_or_init(|| {
-        std::env::var("LARP_DSTORAGE_STAGING_MB")
+        let value = std::env::var("LARP_DSTORAGE_STAGING_MB")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_STAGING_MB"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|mb| mb.clamp(16, 512) << 20)
+            .ok();
+        staging_mb(value.as_deref()).map(|mb| mb << 20)
     })
 }
 
@@ -606,7 +614,8 @@ fn available_memory_cap(available_gib: Option<u64>) -> usize {
 /// A second cap uses currently available physical RAM at first scheduler use:
 /// 1 worker below 2 GiB, 2 below 4 GiB, and 4 below 8 GiB. If that query fails,
 /// the installed-memory cap remains in effect. Workers run at
-/// `THREAD_PRIORITY_BELOW_NORMAL` (`LARP_DSTORAGE_PRIORITY=normal`: at normal). Explicit `LARP_DSTORAGE_WORKERS` /
+/// `THREAD_PRIORITY_NORMAL` (`LARP_DSTORAGE_PRIORITY=below`: below normal; [`worker_priority`], 2026-12-11,
+/// vodka 79a6612 #185). Explicit `LARP_DSTORAGE_WORKERS` /
 /// `DARNER_DSTORAGE_WORKERS` overrides stay uncapped by RAM (`clamp(1, 64)`).
 fn dstorage_workers_for(
     ram_gib: Option<u64>,
@@ -662,7 +671,13 @@ fn scheduler() -> Option<&'static Scheduler> {
             .filter(|i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
+                    .spawn(|| {
+                        // On the spare cores with `LARP_CORES_BG=1` (nothing otherwise). From
+                        // MiniXS (Androtim/MiniXS, GPL-3.0-or-later) c057e8c (v2.1.3-rc.1, its
+                        // issue #607), 2026-12-11.
+                        crate::modules::placement::background_thread();
+                        work(scheduler);
+                    })
                     .is_ok()
             })
             .count();
@@ -714,20 +729,27 @@ fn depth_now() -> (usize, usize) {
 }
 
 /// `LARP_DSTORAGE_PRIORITY`: the workers' thread priority. `below` (the
-/// default, as before) keeps decompression below the title's threads;
+/// default until 2026-12-11) keeps decompression below the title's threads;
 /// `normal` is MiniXS's value (Androtim/MiniXS, GPL-3.0-or-later, b33d725,
 /// its #501, "DirectStorage priority fixes"), which says below-normal
 /// workers are starved behind normal-priority threads on a 6-core
 /// processor, so the world and its animations stream in late there. The
-/// default stays, since vodka took MiniXS's value and went back to
-/// below-normal in its 0.5.1 (f57e5a4) with its pacing fixes; the switch is
-/// for trying it where loading is slow on six cores (2026-12-10).
+/// default stayed below normal then, since vodka took MiniXS's value and went
+/// back to below-normal in its 0.5.1 (f57e5a4) with its pacing fixes; the
+/// switch was for trying it where loading is slow on six cores (2026-12-10).
+///
+/// 2026-12-11: the default is normal now. Vodka went back to normal in its 0.5.3 (skuza-oss/vodka,
+/// GPL-3.0-or-later, 79a6612, its issue #185: audio and world streaming slowed on busy processors, while its
+/// audio threads stay at highest / time critical), and the in-world one-second hitches seen here had no
+/// pipeline work behind them while the card sat underused: with the title's threads uncapped
+/// (`LARP_TITLE_PRIORITY_MAX`) on a 16-thread processor, below-normal decompression can starve. A fix, so on
+/// every card. `below` is the way back to below normal; `normal`, unset or anything else is normal.
 #[cfg(windows)]
 fn worker_priority(value: Option<&str>) -> i32 {
     use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("normal") => THREAD_PRIORITY_NORMAL,
-        _ => THREAD_PRIORITY_BELOW_NORMAL,
+        Some("below") => THREAD_PRIORITY_BELOW_NORMAL,
+        _ => THREAD_PRIORITY_NORMAL,
     }
 }
 
@@ -735,10 +757,16 @@ fn worker_priority(value: Option<&str>) -> i32 {
 fn work(scheduler: &'static Scheduler) {
     #[cfg(windows)]
     {
-        // (Below normal unless `LARP_DSTORAGE_PRIORITY=normal`: MiniXS b33d725, 2026-12-10.)
+        // (`LARP_DSTORAGE_PRIORITY`: MiniXS b33d725, 2026-12-10. 2026-12-11: unset is normal, `below` the way
+        // back, vodka 79a6612 (#185); said once in the log.)
         static PRIORITY: OnceLock<i32> = OnceLock::new();
-        let priority = *PRIORITY.get_or_init(|| worker_priority(std::env::var("LARP_DSTORAGE_PRIORITY").ok().as_deref()));
-        // SAFETY: pseudo-handle is valid for the current thread; keep decompression below title threads.
+        let priority = *PRIORITY.get_or_init(|| {
+            let value = std::env::var("LARP_DSTORAGE_PRIORITY").ok();
+            let priority = worker_priority(value.as_deref());
+            tracing::info!(priority, asked = value.as_deref().unwrap_or(""), "DirectStorage: worker thread priority (LARP_DSTORAGE_PRIORITY)");
+            priority
+        });
+        // SAFETY: pseudo-handle is valid for the current thread; the priority picked above.
         unsafe {
             windows_sys::Win32::System::Threading::SetThreadPriority(
                 windows_sys::Win32::System::Threading::GetCurrentThread(),
@@ -1445,9 +1473,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         // Opening title pages before file I/O leaves them exposed throughout
         // the disk wait, and reports a write even if no bytes could be read.
         let bytes = if options & MEMORY_SOURCE == 0 {
-            let mut data = vec![0; size];
-            read_into(request, &mut data).map_err(|hr| fail(hr, "reading the plain source"))?;
-            Some(data)
+            Some(read_file_bytes(request).map_err(|hr| fail(hr, "reading the plain source"))?)
         } else { None };
         return stats::timed(Phase::Write, || {
             into_destination(request, into, size, |out| {
@@ -1670,6 +1696,31 @@ fn load_bcpack_tables() -> Result<Tables, String> {
     Tables::builtin().map_err(|e| format!("the built-in BCPack tables: {e}"))
 }
 
+/// Reads `request.source`'s file for `source_size` bytes at `offset`.
+///
+/// The range is checked against the file's length first: a request past the
+/// end fails with [`END_OF_FILE`] instead of allocating the size it asked for
+/// (a title ask can be `u32::MAX`, 4 GiB) on the way to failing.
+fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
+    let size = request.source_size as usize;
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+    // SAFETY: a file object we created; the title keeps it open.
+    let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
+    let file_len = state.file.metadata().map_err(|error| from_win32(&error))?.len();
+    if request
+        .offset
+        .checked_add(u64::from(request.source_size))
+        .is_none_or(|end| end > file_len)
+    {
+        return Err(END_OF_FILE);
+    }
+    let mut bytes = vec![0; size];
+    read_into(request, &mut bytes)?;
+    Ok(bytes)
+}
+
 /// A compressed request's source: borrowed from memory, or read from the
 /// file.
 fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
@@ -1680,9 +1731,7 @@ fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
         return Ok(Cow::Borrowed(bytes));
     }
-    let mut bytes = vec![0; size];
-    read_into(request, &mut bytes)?;
-    Ok(Cow::Owned(bytes))
+    Ok(Cow::Owned(read_file_bytes(request)?))
 }
 
 /// Fills `out` (the source size) from the request's file or memory.
@@ -1982,6 +2031,28 @@ mod queue_tests {
         assert_eq!(size(ZLIB), 8 << 20);
         assert_eq!(size(ZLIB | 2), STAGING);
         assert_eq!(size(MEMORY_SOURCE | ZLIB | 2), 24 << 20);
+    }
+
+    #[test]
+    fn staging_mb_is_clamped_to_the_documented_range() {
+        assert_eq!(staging_mb(Some("16")), Some(16));
+        assert_eq!(staging_mb(Some("512")), Some(512));
+        assert_eq!(staging_mb(Some("15")), Some(16));
+        assert_eq!(staging_mb(Some("513")), Some(512));
+        assert_eq!(staging_mb(Some(" 100 ")), Some(100));
+    }
+
+    #[test]
+    fn a_staging_size_past_u64_clamps_like_a_valid_huge_one() {
+        // u64::MAX, 2^64, and u128::MAX: past the old parse width a value
+        // used to fall through to the title's size instead of clamping.
+        assert_eq!(staging_mb(Some("18446744073709551615")), Some(512));
+        assert_eq!(staging_mb(Some("18446744073709551616")), Some(512));
+        assert_eq!(staging_mb(Some("340282366920938463463374607431768211455")), Some(512));
+        assert_eq!(staging_mb(Some("abc")), None);
+        assert_eq!(staging_mb(Some("-5")), None);
+        assert_eq!(staging_mb(Some("")), None);
+        assert_eq!(staging_mb(None), None);
     }
 
     /// Workers reading one file at once each read through a handle of
@@ -2850,6 +2921,35 @@ mod queue_tests {
         assert_eq!(release::<File>(file), 0);
         std::fs::remove_file(&path).unwrap();
     }
+
+    /// A file read whose range runs past the file's end fails with
+    /// `END_OF_FILE` before the request's size is allocated.
+    #[test]
+    fn a_past_eof_file_read_fails_without_allocating_source_size() {
+        let path = std::env::temp_dir().join(format!("larp-dstorage-eof-{}.bin", std::process::id()));
+        std::fs::write(&path, b"hello").unwrap();
+        let state = File::new(std::fs::File::open(&path).unwrap(), None, None);
+        let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
+        let request = Request {
+            options: 0,
+            destination: std::ptr::null_mut(),
+            _page_offset: 0,
+            destination_size: u32::MAX,
+            source: file.cast_const(),
+            offset: 2,
+            source_size: u32::MAX,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        assert_eq!(read_file_bytes(&request), Err(END_OF_FILE));
+        assert_eq!(read_source(&request).unwrap_err(), END_OF_FILE);
+        // A range that fits is still read, and its bytes still come back.
+        let in_range = Request { offset: 1, source_size: 4, ..request };
+        assert_eq!(read_file_bytes(&in_range).unwrap(), b"ello");
+        release::<File>(file.cast());
+        std::fs::remove_file(&path).unwrap();
+    }
 }
 
 // `LARP_DSTORAGE_PRIORITY` (MiniXS b33d725's value as a choice, 2026-12-10).
@@ -2859,13 +2959,15 @@ mod worker_priority_tests {
 
     use super::worker_priority;
 
+    // 2026-12-11: normal unless `below` is asked for (vodka 79a6612, #185).
     #[test]
-    fn workers_stay_below_normal_unless_normal_is_asked_for() {
-        assert_eq!(worker_priority(None), THREAD_PRIORITY_BELOW_NORMAL);
-        assert_eq!(worker_priority(Some("")), THREAD_PRIORITY_BELOW_NORMAL);
-        assert_eq!(worker_priority(Some("below")), THREAD_PRIORITY_BELOW_NORMAL);
-        assert_eq!(worker_priority(Some("high")), THREAD_PRIORITY_BELOW_NORMAL);
+    fn workers_are_normal_unless_below_is_asked_for() {
+        assert_eq!(worker_priority(None), THREAD_PRIORITY_NORMAL);
+        assert_eq!(worker_priority(Some("")), THREAD_PRIORITY_NORMAL);
+        assert_eq!(worker_priority(Some("high")), THREAD_PRIORITY_NORMAL);
         assert_eq!(worker_priority(Some("normal")), THREAD_PRIORITY_NORMAL);
         assert_eq!(worker_priority(Some(" Normal ")), THREAD_PRIORITY_NORMAL);
+        assert_eq!(worker_priority(Some("below")), THREAD_PRIORITY_BELOW_NORMAL);
+        assert_eq!(worker_priority(Some(" Below ")), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }

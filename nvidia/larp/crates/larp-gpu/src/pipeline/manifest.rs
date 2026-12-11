@@ -51,7 +51,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging, stall and crash diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 38] = [
+const RUNTIME_ONLY: [&str; 48] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -113,7 +113,62 @@ const RUNTIME_ONLY: [&str; 38] = [
     "LARP_DLSSG_JITTER_PIXELS",
     // (And how a skipped looping movie's waits are answered.)
     "LARP_BINK_SKIP_PACED",
+    // Ours, 2026-12-11 (with the MiniXS round 3 ports and their AMD hang fixes): whether ray
+    // queries run on the empty top level with rays off, how copy runs are sent, a slot's shift
+    // when it is made null, null views past 4 GiB, and the FOV hook's fast path. None reaches
+    // a pipeline's description. (`LARP_PRELOAD_RDNA4_CAP` is a `LARP_PRELOAD_` name.)
+    "LARP_EMPTY_TLAS_FALLBACK",
+    "LARP_COPY_ENHANCED_BARRIER",
+    "LARP_UNMAKE_SHIFT_RESET",
+    "LARP_BIG_VIEW_NULL",
+    "LARP_FOV_FAST",
+    // (2026-12-11, round 3 upstream sync: upstream #5890, Yahia Kemari,
+    // ec83def5, below; merged into the main tree beside the MiniXS round 3
+    // entries above, so the list's length is both sides' five added to 38.)
+    // The input mapping and button prompts, and the mouse and driving knobs
+    // with them: the play launchers set different values of the first four
+    // (mnk/pad, keys/xbox/playstation) and of the last two between them, and
+    // all of them are read in `larp_hle`'s input module (`gameinput`) or in
+    // the host's window - none reaches a pipeline's description or a
+    // translation's settings. Leaving them in the identity threw the warm
+    // manifest away every time a run switched between launchers (say
+    // keyboard/mouse to a pad), and the whole description of the drawn
+    // pipelines was then made again: a minute or more of worker time, on
+    // every change of controller.
+    "LARP_CONTROLS",
+    "LARP_PROMPTS",
+    "LARP_MOUSE_CAMERA",
+    "LARP_KEYBOARD_DRIVING",
+    "LARP_VEHICLE_AUTO_CENTER",
 ];
+/// Nor do these, the run-time switches of the vodka v0.5.3 to v0.5.5 ports (2026-12-11; skuza-oss/vodka,
+/// GPL-3.0-or-later, 79a6612, 901ec6c and 8c65543), kept apart from [`RUNTIME_ONLY`] so that list merges as
+/// it is. From vodka's own list (8c65543's `manifest.rs`): the present's sync interval, the weather fix, the
+/// kept mips' budget, the game's language, the banner and the raw mouse thread. Ours: the turn-rate patch,
+/// Reflex beside XeSS frame generation, the compile RAM guard, the alias-overlap limit (where heaps are
+/// placed, not what a pipeline is), the composed borderless window, the streaming workers' priority and the
+/// slab for oversized ray tracing bottom levels. None
+/// reaches a pipeline's description, so setting one for play and not for a preload pass keeps the manifest.
+const RUNTIME_ONLY_VODKA_ROUND3: [&str; 13] = [
+    "LARP_VSYNC",
+    "LARP_WEATHER_FIX",
+    "LARP_KEPT_MIPS_MB",
+    "LARP_GAME_LANGUAGE",
+    "LARP_HIDE_PIPELINE_BANNER",
+    "LARP_MOUSE_RAW_THREAD",
+    "LARP_TURN_LIMIT",
+    "LARP_REFLEX_WITH_XEFG",
+    "LARP_COMPILE_RAM_GUARD",
+    "LARP_ALIAS_OVERLAP_LIMIT",
+    "LARP_BORDERLESS_COMPOSED",
+    "LARP_DSTORAGE_PRIORITY",
+    "LARP_BLAS_SLAB",
+];
+/// Nor do these, where the threads run: `LARP_CORES` and `LARP_CORES_BG` (`larp-hle` `placement`). From
+/// MiniXS (Androtim/MiniXS, GPL-3.0-or-later) c057e8c's runtime-only list (v2.1.3-rc.1), 2026-12-11; kept
+/// apart from [`RUNTIME_ONLY`] so that list merges as it is. (Its other two names, `LARP_INPUT_SCRIPT`
+/// from larpcity/larp #5011 and `LARP_MOUSE_RAW_THREAD`, are in the lists above already.)
+const RUNTIME_ONLY_MINIXS_213: [&str; 2] = ["LARP_CORES", "LARP_CORES_BG"];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
 /// Nor do these folders and files, which say where larp keeps or finds
@@ -641,6 +696,10 @@ fn affects_blobs(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
     (key.starts_with("LARP_") || key.starts_with("VKD3D_"))
         && !RUNTIME_ONLY.contains(&key.as_str())
+        // (The vodka round-3 switches, 2026-12-11.)
+        && !RUNTIME_ONLY_VODKA_ROUND3.contains(&key.as_str())
+        // (Where threads run, MiniXS c057e8c, 2026-12-11.)
+        && !RUNTIME_ONLY_MINIXS_213.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -778,6 +837,39 @@ mod tests {
         }
     }
 
+    /// The launchers' input mapping and button prompts (and the mouse and
+    /// driving knobs they also set) are read only by `larp_hle`'s input
+    /// module and the host's window, so switching launcher - keyboard/mouse
+    /// to a pad, keys to xbox prompts - keeps the warm manifest, where it
+    /// used to throw it away and describe every drawn pipeline again.
+    #[test]
+    fn input_mapping_and_prompts_keep_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for (key, value) in [
+            ("LARP_CONTROLS", "mnk"),
+            ("LARP_CONTROLS", "pad"),
+            ("LARP_PROMPTS", "keys"),
+            ("LARP_PROMPTS", "xbox"),
+            ("LARP_PROMPTS", "playstation"),
+            ("LARP_MOUSE_CAMERA", "direct"),
+            ("LARP_KEYBOARD_DRIVING", "1"),
+            ("LARP_VEHICLE_AUTO_CENTER", "0"),
+        ] {
+            let mut recording = base.clone();
+            recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
+            let entries = decode(&bytes, &recording.identity())
+                .unwrap_or_else(|| panic!("{key}={value} invalidated the manifest"));
+            assert_eq!(entries.get(&name(1)), Some(&name(2)));
+        }
+        // A description input still changes the identity.
+        let mut changed = base.clone();
+        changed.env.extend(blob_env(
+            [("LARP_SHADER_REPLACE", "1")].into_iter().map(|(k, v)| (OsString::from(k), OsString::from(v))),
+        ));
+        assert!(decode(&bytes, &changed.identity()).is_none());
+    }
+
     /// The stall, stack-dump and watchdog switches only change what a run
     /// reports or whether the title's watchdog may end it, so turning one on
     /// for a diagnostic run keeps the normal run's manifest, and the other
@@ -835,8 +927,12 @@ mod tests {
         for input in inputs {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");
             assert!(!RUNTIME_ONLY.contains(&input), "{input} is listed as runtime-only");
+            // (2026-12-11: and not among the vodka round-3 switches.)
+            assert!(!RUNTIME_ONLY_VODKA_ROUND3.contains(&input), "{input} is listed as runtime-only");
+            // (2026-12-11: nor among MiniXS c057e8c's.)
+            assert!(!RUNTIME_ONLY_MINIXS_213.contains(&input), "{input} is listed as runtime-only");
         }
-        for knob in RUNTIME_ONLY {
+        for knob in RUNTIME_ONLY.into_iter().chain(RUNTIME_ONLY_VODKA_ROUND3).chain(RUNTIME_ONLY_MINIXS_213) {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }
         for place in PLACES {
@@ -845,6 +941,8 @@ mod tests {
         // Whole names only: a longer name that starts with one still counts.
         assert!(affects_blobs(OsStr::new("LARP_INPUT_SCRIPT_2")));
         assert!(affects_blobs(OsStr::new("LARP_CAPTURE_WORLD")));
+        // (MiniXS c057e8c, 2026-12-11: and one longer than `LARP_CORES`.)
+        assert!(affects_blobs(OsStr::new("LARP_CORESX")));
     }
 
     /// A run with its data, captures and input script somewhere else (as a

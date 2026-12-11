@@ -277,6 +277,18 @@ extern "system" fn enumerate(
     S_OK
 }
 
+/// `XPackageGetUserLocale(size_t localeSize, char* locale)`: the title's language asked for with
+/// `LARP_GAME_LANGUAGE` (`super::kernel::game_language_override`). From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 8c65543, its issue #231; ported 2026-12-11. Unset, the method stays as it was (not
+/// implemented, said in the log): vodka answers Windows' own locale then, which would change what the title
+/// does with no switch set.
+extern "system" fn user_locale(this: This, size: usize, out: *mut c_char) -> HRESULT {
+    match super::kernel::game_language_override() {
+        Some(locale) => put_string(locale, size, out.cast::<u8>(), std::ptr::null_mut()),
+        None => missing::<11>(this),
+    }
+}
+
 static VTABLE: Methods<40> = Methods([
     missing::<0> as *const (),
     add_ref as *const (),
@@ -289,7 +301,7 @@ static VTABLE: Methods<40> = Methods([
     missing::<8> as *const (),          // 0x40 update a monitor
     register_progress as *const (),     // 0x48
     missing::<10> as *const (),         // 0x50 unregister it
-    missing::<11> as *const (),         // 0x58 user locale
+    user_locale as *const (),           // 0x58 user locale (2026-12-11)
     find_availability as *const (),     // 0x60
     missing::<13> as *const (),         // 0x68 enumerate chunk availability
     change_order as *const (),          // 0x70

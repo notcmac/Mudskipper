@@ -315,8 +315,10 @@ FSR 3.1, frame generation on, Uncapped, Extra GPU optimizations on.
 
 ### AMD with the Larp+ engine (new)
 
-Only if you set Home's **Engine** row to **Larp+** (new in 1.3, still being tested on AMD). Then the NVIDIA
-rules apply, with FSR in place of DLSS:
+Only if you set Home's **Engine** row to **Larp+** (new in 1.3, still being tested on AMD). Since
+1.3.1 Larp+ on an AMD card is larp's own AMD release (v1.3.1-amd-rc.4), its engine unchanged, with our
+F1, F3 and F11 menus and keys added; frame caps 30, 40, 60, 120 or 240, and FSR frame generation 3.1 on
+RX 9000 cards, as larp's AMD notes advise. The NVIDIA rules apply, with FSR in place of DLSS:
 
 - **Console:** Xbox Series S on 12 GB or less; Xbox Series X on 16 GB or more.
 - **Upscaler:** FSR Balanced on 8 GB; FSR Quality on 12 GB or more. **Upscaled by:** FSR 4 on RX

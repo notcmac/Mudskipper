@@ -46,7 +46,7 @@ LARP_COHERENT_VIEWS engine-specific: read in larp's shader translator (nvidia/la
 LARP_REFLEX counterpart: MUD_ANTILAG on AMD; Mudskipper has no Reflex yet (U8) (S5, checked 2026-12-06)
 LARP_KEEP_PIPELINES counterpart: none needed; Mudskipper never lets a made pipeline go (S2.5, docs/pipelines.md; checked 2026-12-06; larp keeps them all by default only with 64 GB of memory since 2026-12-08)
 LARP_DSP_STEREO counterpart: Mudskipper's own convolver, always on there; larp's stereo streams go through a copy of it (S5, checked 2026-12-06)
-LARP_CORES counterpart: MUD_TITLE_FREE and MUD_FAST_CORES, where the title's and the engine's threads run (S5, checked 2026-12-06)
+LARP_CORES counterpart: MUD_TITLE_FREE and MUD_FAST_CORES, where the title's and the engine's threads run (S5, checked 2026-12-06) (word ccd0 larp only, MiniXS c057e8c, 2026-12-11)
 MUD_AMD_GLASS_PREPASS_SKIP counterpart: LARP_AMD_GLASS_PREPASS (larp leaves the same program out on AMD by default, =1 makes it; here off unless set, the plan's H3 name; checked 2026-12-06)
 LARP_AMD_GLASS_PREPASS counterpart: MUD_AMD_GLASS_PREPASS_SKIP (the plan's H3; Mudskipper's compiler guard catches the crash without it; checked 2026-12-06)
 
@@ -1175,3 +1175,31 @@ LARP_F16_NATIVE engine-specific: the short 16-bit float narrowing, live by defau
 LARP_RECT_STRIP engine-specific: rectangle lists drawn as a geometry shader strip, on unless 0 (larp-shader emit/rect.rs, vodka 513dffb, 2026-12-10); larp's translator only
 LARP_SHADER_INDEX_THREADS engine-specific: threads that hash the shader containers at the start, by default the logical processors up to 8 (larp-gpu pipeline/created.rs, vodka 6d08b4d after larpcity #4038, 2026-12-10); larp only
 LARP_WIDEN_SEEDED engine-specific: vodka's seeded wave-wide retry with the barrier refusal, on unless 0 or off (larp-shader, vodka b766927, 2026-12-10); larp's translator only
+LARP_EMPTY_TLAS_FALLBACK hardware-only: with ray tracing off, ray-query programs are dropped instead of run over the empty top level on native Windows AMD, bound elsewhere (larp-gpu rt.rs, MiniXS ccf6498; 0x887A0006 on Windows AMD drivers, 2026-12-11); AMD cards only
+LARP_COPY_ENHANCED_BARRIER hardware-only: overlapping copy-queue runs go in one list with global enhanced barriers, off with an AMD card (larp-gpu host.rs, MiniXS ccf6498, larpcity/larp #2593; SDMA hangs, 2026-12-11); AMD cards only
+LARP_PRELOAD_RDNA4_CAP hardware-only: at most 4 pipeline workers on an RX 9000 card under native Windows unless set (larp-gpu pipeline/make.rs, MiniXS e7a8ae4, c7ae275; amdxc64 compiler crashes, 2026-12-11); AMD cards only
+LARP_UNMAKE_SHIFT_RESET engine-specific: a view-heap slot made null again has its shift cleared, on unless 0 (larp-gpu descriptor/host.rs, MiniXS 0c335c9, 2026-12-11); larp only
+LARP_BIG_VIEW_NULL engine-specific: a buffer view by element ending past 4 GiB is made null, on unless 0 (larp-gpu byteviews.rs, MiniXS 3112463, larp-amd 05e4140, larpcity/larp 59e84336, 2026-12-11); larp only
+LARP_FOV_FAST engine-specific: the field-of-view hook returns at once while no FOV value is set, on with an NVIDIA card (larp-hle fov.rs, MiniXS bd01c3c, 2026-12-11); larp only
+LARP_REFLEX_WITH_XEFG hardware-only: NVIDIA Reflex stays on while Intel XeSS frame generation runs, off unless 1 (larp-gpu reflex.rs, vodka 79a6612 #224, 2026-12-11); Reflex is NVIDIA-only
+LARP_HIDE_PIPELINE_BANNER engine-specific: larp's "compiling pipelines" banner hidden, off unless 1 (larp-gpu pipeline/make.rs, vodka 8c65543 #223, 2026-12-11); larp only
+LARP_COMPILE_RAM_GUARD engine-specific: larp's pipeline workers at most 8 on a PC of 24 to 32 GB and held while free RAM is low, on with an NVIDIA card (larp-gpu pipeline/make.rs, vodka 901ec6c #239, 2026-12-11); larp only
+LARP_ALIAS_OVERLAP_LIMIT engine-specific: alias-pool overlaps bounded to each pair's common console bytes, on with an NVIDIA card (larp-gpu poolheap.rs, vodka 79a6612 #215, larpcity/larp #1816, 2026-12-11); larp only
+LARP_BLAS_SLAB engine-specific: an oversized bottom-level structure goes into a slab instead of being refused, on unless 0 (larp-gpu rt.rs, vodka 79a6612 #158, 2026-12-11); larp only
+LARP_TURN_LIMIT engine-specific: 1 keeps the title's camera turn-rate limit, which larp removes by default on an NVIDIA card (larp-game hooks.rs, vodka 79a6612 #117, larpcity/larp #3362, 2026-12-11); larp only
+LARP_MOUSE_RAW_THREAD engine-specific: raw mouse input read on a thread of its own, on with an NVIDIA card (larp-hle gameinput/mouse.rs, vodka 79a6612, 2026-12-11); larp only
+LARP_GAME_LANGUAGE engine-specific: the language larp tells the game, Windows' own when unset (larp-hle kernel.rs, xpackage.rs, vodka 8c65543 #231, 2026-12-11); larp only
+MUD_LARP_AMD_PACK engine-specific: build switch for the AMD larp pack, read in apps/mudskipper/build.rs; the engines have no switch of that name (2026-12-11)
+MUD_LARP_AMD_DIR engine-specific: build switch naming the AMD larp package folder, read in apps/mudskipper/build.rs (2026-12-11)
+MUD_LARP_AMD_OFFICIAL engine-specific: build switch packing larp AMD's own larp.exe in place of our build, read in apps/mudskipper/build.rs (2026-12-11)
+LARP_CATALOG_MMAP engine-specific: the pipeline catalogs read through a file mapping instead of copied, on unless 0 (larp-gpu pipeline/created.rs, upstream larp #1945, round 3 upstream sync, 2026-12-11); larp only
+LARP_SYNTHETIC_CATALOG_MMAP diagnostic: a test-only name the mapped catalog test reads (larp-gpu pipeline/created.rs, upstream larp #1945, 2026-12-11); tests only
+LARP_TEST_F10_CONTROLS_CHILD diagnostic: the F10 unit tests set it to the parent test process (larp-hle settings/look.rs, upstream larp #2626, 2026-12-11); tests only
+LARP_SWITCH_TEST_EXPECT_NAMES diagnostic: a name only the switch warning tests read (larp-gpu host.rs, upstream larp #5848 and #5856, 2026-12-11); tests only
+LARP_SWITCH_TEST_WARN_CASE diagnostic: a name only the switch warning tests read (larp-gpu host.rs, upstream larp #5848 and #5856, 2026-12-11); tests only
+LARP_DLC diagnostic: a sample name in the switch registry test, no switch (larp-core tests/switch_registry.rs, upstream larp #1829, 2026-12-11); tests only
+LARP_FOO diagnostic: a sample name in the switch registry test, no switch (larp-core tests/switch_registry.rs, upstream larp #1829, 2026-12-11); tests only
+LARP_FOO_BAR diagnostic: a sample name in the switch registry test, no switch (larp-core tests/switch_registry.rs, upstream larp #1829, 2026-12-11); tests only
+LARP_KEPT diagnostic: a sample name in the switch registry test, no switch (larp-core tests/switch_registry.rs, upstream larp #1829, 2026-12-11); tests only
+LARP_CORES_BG engine-specific: larp's heavy background workers (pipeline workers kept for play once the bulk is made, the blob writer, DirectStorage) on the cores left over from the title's, off unless 1 (larp-hle placement.rs, MiniXS c057e8c #607, 2026-12-11); larp only
+LARP_CORESX diagnostic: a sample name in the warm manifest's test (a name longer than LARP_CORES still counts), no switch (larp-gpu pipeline/manifest.rs, MiniXS c057e8c, 2026-12-11); tests only

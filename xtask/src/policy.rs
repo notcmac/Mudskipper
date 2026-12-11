@@ -30,7 +30,9 @@ const ALLOWED_NAMES: &[&str] = &[
 ];
 
 // LARP's separately maintained source tree is embedded under this marker.
-const OUT_OF_SCOPE_PREFIXES: &[&str] = &["nvidia/larp/"];
+// And larp's AMD release source with our menus, `amd/larp` (2026-12-11):
+// the same kind of tree, kept as upstream ships it.
+const OUT_OF_SCOPE_PREFIXES: &[&str] = &["nvidia/larp/", "amd/larp/"];
 
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
 const EXCEPTIONS: &[(&str, &str)] = &[

@@ -15,8 +15,8 @@
 //! has zoomed in (none from [`ZOOM_VERTICAL`] down, a weapon's scope). A
 //! choice never narrows the title's view.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use larp_game::settings::FovView;
@@ -47,6 +47,29 @@ const EASE_SECONDS: f32 = 0.15;
 
 /// The horizontal degrees chosen for each view, `f32` bits; 0 the title's.
 static CHOSEN: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+/// Whether the hook has work: false while no view has a value chosen and the eased factor has
+/// settled at 1, so a session at the title's own field of view pays one atomic load a viewport
+/// (with [`fast`] on). 2026-12-11, from MiniXS (Androtim/MiniXS, GPL-3.0-or-later) bd01c3c
+/// (v2.1.2-rc.8, #601, Androtim), its `WORK_ACTIVE`.
+static WORK_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// `LARP_FOV_FAST`: the hook returns at once while it has no work ([`WORK_ACTIVE`]). A speed
+/// change, so as this tree's rule for them: unset, on with an NVIDIA card (MiniXS has it on)
+/// and off on others, which upstream's AMD release does not have it for; `1`/`on`/`true`/`yes`
+/// or `0`/`off`/`false`/`no` decide on any card. Off, the hook is as before (2026-12-11).
+fn fast() -> bool {
+    static ASKED: OnceLock<Option<bool>> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        let v = std::env::var("LARP_FOV_FAST").ok()?;
+        match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "on" | "true" | "yes" => Some(true),
+            "0" | "off" | "false" | "no" => Some(false),
+            _ => None,
+        }
+    });
+    // (The card is known from the host device's making on; the hook runs in play after it.)
+    asked.unwrap_or_else(larp_gpu::card_is_nvidia)
+}
 
 fn slot(view: FovView) -> usize {
     match view {
@@ -59,7 +82,13 @@ fn slot(view: FovView) -> usize {
 
 /// The option's value for `view` (`crate::settings`); `None` the title's.
 pub fn set(view: FovView, horizontal: Option<f32>) {
+    // Under the eased state's lock, so the hook's turning [`WORK_ACTIVE`] off never loses a
+    // value set meanwhile (2026-12-11, MiniXS bd01c3c's audit fix).
+    let _eased = EASED.lock().unwrap_or_else(PoisonError::into_inner);
     CHOSEN[slot(view)].store(horizontal.map_or(0, f32::to_bits), Ordering::Release);
+    if horizontal.is_some() || CHOSEN.iter().any(|c| c.load(Ordering::Acquire) != 0) {
+        WORK_ACTIVE.store(true, Ordering::Release);
+    }
 }
 
 /// The factor on the tangent of the half angle that makes the title's
@@ -138,11 +167,22 @@ fn adjusted(fov: f32) -> f32 {
     let now = Instant::now();
     let seconds = eased.at.replace(now).map_or(0.0, |was| now.duration_since(was).as_secs_f32());
     let factor = eased.step(view, wanted, seconds);
+    // Settled at the title's view with nothing chosen: no work until a value is set
+    // ([`WORK_ACTIVE`], with [`fast`] on; 2026-12-11, MiniXS bd01c3c).
+    if factor == 1.0 && fast() && CHOSEN.iter().all(|c| c.load(Ordering::Acquire) == 0) {
+        eased.at = None;
+        WORK_ACTIVE.store(false, Ordering::Release);
+    }
     widened(fov, factor)
 }
 
 /// Before the viewport is made: the camera frame's field of view widened.
 unsafe extern "C" fn making_viewport(regs: *mut Regs) {
+    // No value chosen and the factor settled: nothing to do (`LARP_FOV_FAST`; 2026-12-11,
+    // MiniXS bd01c3c).
+    if !WORK_ACTIVE.load(Ordering::Acquire) && fast() {
+        return;
+    }
     // SAFETY: `callhook`'s saved registers.
     let frame = unsafe { (*regs).rdx } as usize;
     if frame == 0 {
@@ -219,6 +259,18 @@ mod tests {
         let next = eased.step(Some(FovView::ThirdVehicle), 2.0, 0.016);
         assert!(next > 1.5 && next < 2.0, "{next}");
         assert_eq!(eased.step(None, 1.0, 0.016), 1.0);
+    }
+
+    /// `LARP_FOV_FAST`'s gate (2026-12-11, MiniXS bd01c3c): a value set gives the hook work, and
+    /// the work stays while any view has a value.
+    #[test]
+    fn a_value_set_gives_the_hook_work() {
+        set(FovView::FirstVehicle, Some(90.0));
+        assert!(WORK_ACTIVE.load(Ordering::Acquire));
+        set(FovView::FirstVehicle, None);
+        // Cleared values leave the hook to settle the factor first (`adjusted`).
+        assert!(WORK_ACTIVE.load(Ordering::Acquire));
+        assert!(CHOSEN.iter().all(|c| c.load(Ordering::Acquire) == 0));
     }
 
     #[test]

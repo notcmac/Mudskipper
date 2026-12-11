@@ -183,6 +183,7 @@ struct Rebind {
 #[derive(Default)]
 pub(super) struct Menu {
     open: bool,
+    playtime: Option<crate::playtime::Minutes>,
     page: usize,
     /// Per page: the option the cursor is on and the first one shown.
     cursor: [usize; PAGE_COUNT],
@@ -661,6 +662,8 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         } else {
             s.menu.open = true;
             super::set_menu_open(true);
+            #[cfg(windows)]
+            mouse::on_settings_opened();
             s.menu.swallow = None;
             // The page list has the keys and every group is closed at each
             // opening; what waits for a restart now is noted (2026-12-09).
@@ -709,10 +712,13 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     }
     if act != 0 {
         act_on(s, act);
-        if s.menu.open {
-            show(s);
-        }
-    } else if !s.menu.panel.open && super::perftab::due() && super::look::on_performance(s) {
+    }
+    // (2026-12-11, round 3 upstream sync: upstream #3649, Youness El Alami,
+    // 8351b169, draws the menu again when the playtime's minute turns; this
+    // tree's Performance tab is still drawn again once a second.)
+    if s.menu.open && (act != 0 || s.menu.playtime != crate::playtime::minutes(now)) {
+        show(s);
+    } else if act == 0 && !s.menu.panel.open && super::perftab::due() && super::look::on_performance(s) {
         // The Performance tab's figures, drawn again once a second while it shows.
         show(s);
     }
@@ -1397,7 +1403,8 @@ fn show_controls(s: &State) {
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         format!(
             "Default: {}. Applies immediately and updates controls.ini (keycap prompts update on restart).",
-            mouse::CONTROLS[i].default_text
+            mouse::default_hint_text(mouse::profile(), mouse::CONTROLS[i].key)
+                .unwrap_or_else(|| mouse::CONTROLS[i].default_text.to_owned())
         )
     } else {
         "Applies immediately and updates controls.ini. Hotkeys while captured: [ / ] adjust sensitivity."
@@ -1448,10 +1455,30 @@ fn show_controls(s: &State) {
         "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    overlay::show(Panel {
-        columns: COLUMNS,
-        rows,
-    });
+    show_rows(rows, s);
+}
+
+/// The session's and the total playtime, for the classic panel's last row
+/// (upstream #3649, Youness El Alami, 8351b169).
+///
+/// 2026-12-11 (round 3 upstream sync): shown only once its words
+/// (`menu.playtime`) are in the catalogue, which lives in the repository's
+/// `locales` that this sync does not change: without them the row would show
+/// the key. The new look's card (`mudskipper_menu::side`) has no place for
+/// it, so it shows on the classic panel only.
+pub(super) fn playtime_line(s: &State) -> Option<String> {
+    larp_core::i18n::lookup("menu.playtime")?;
+    let minutes = s.menu.playtime?;
+    let time = |minutes: u64| format!("{}:{:02}", minutes / 60, minutes % 60);
+    let total = minutes.total.map_or_else(|| "?".to_owned(), time);
+    Some(larp_core::i18n::format("menu.playtime", &[&time(minutes.session), &total]))
+}
+
+fn show_rows(mut rows: Vec<Row>, s: &State) {
+    if let Some(line) = playtime_line(s) {
+        rows.push(row(Band::Plain, vec![span(1, line, Tone::Dim)]));
+    }
+    overlay::show(Panel { columns: COLUMNS, rows });
 }
 
 /// The menu as it stands, shown from the next present: the new look, or
@@ -1459,6 +1486,8 @@ fn show_controls(s: &State) {
 /// (`&mut`: the new look keeps where each page's list stands scrolled,
 /// upstream larp #4408, taken 2026-12-10.)
 fn show(s: &mut State) {
+    // (The playtime as it stands, for its line: upstream #3649, 2026-12-11.)
+    s.menu.playtime = crate::playtime::minutes(Instant::now());
     // The mod menu's panel (2026-12-09); if GDI cannot paint it, nothing is
     // shown (the menu's input still closes it).
     if s.menu.panel.open {
@@ -1638,10 +1667,7 @@ fn show_classic(s: &State) {
         larp_core::i18n::text("menu.hints.browse")
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    overlay::show(Panel {
-        columns: COLUMNS,
-        rows,
-    });
+    show_rows(rows, s);
 }
 
 #[cfg(test)]

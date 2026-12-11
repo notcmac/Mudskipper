@@ -279,6 +279,7 @@ pub extern "system" fn OutputDebugStringW(text: *const u16) {
 pub extern "C" fn exit(code: i32) -> ! {
     tracing::info!(code, from = %host::callers(), "title: exits");
     super::gameinput::shutdown();
+    crate::playtime::checkpoint();
     host::exit(code)
 }
 
@@ -303,10 +304,12 @@ pub extern "C" fn _invalid_parameter_noinfo_noreturn() -> ! {
     host::abort()
 }
 
-/// Logs where the host C runtime's `abort` was called from: an exit with
-/// code 3 that the title's own hooks above never see, from inside a host
-/// DLL the title passes through to (its C++ runtime terminating on an
-/// exception nothing catches, a library's own fatal check) or from ours.
+/// Logs where the host C runtime's `abort` was called from: an exit (code 3,
+/// or the fast-fail exception 0xC0000409 when the C runtime reports the
+/// fault, as the Windows C runtime does by default in release builds) that
+/// the title's own hooks above never see, from inside a host DLL the title
+/// passes through to (its C++ runtime terminating on an exception nothing
+/// catches, a library's own fatal check) or from ours.
 /// Under Proton the title vanished this way during its first load with
 /// nothing in any log. The handler returns, and the abort goes on.
 pub fn report_host_aborts() {
@@ -324,17 +327,23 @@ pub fn report_host_aborts() {
             .iter()
             .map(|&f| larp_loader::locate(f as usize))
             .collect();
-        let thread = std::thread::current();
-        larp_loader::log_crash(&format!(
-            "host abort (the process exits with code 3) on thread {:?} ({}): {}",
-            thread.id(),
-            thread.name().unwrap_or("unnamed"),
-            stack.join(" < ")
-        ));
+        larp_loader::log_crash(&host_abort_line(&std::thread::current(), &stack));
     }
     const SIGABRT: i32 = 22;
     // SAFETY: the C runtime's `signal` with a handler of the right type.
     unsafe { signal(SIGABRT, on_abort) };
+}
+
+/// The crash-log line for a host abort on `thread`, its stack innermost
+/// first.
+fn host_abort_line(thread: &std::thread::Thread, stack: &[String]) -> String {
+    format!(
+        "host abort (the process ends with exit code 3, or 0xC0000409 if the C runtime reports \
+         the fault) on thread {:?} ({}): {}",
+        thread.id(),
+        thread.name().unwrap_or("unnamed"),
+        stack.join(" < ")
+    )
 }
 
 /// The title's unhandled-exception filter. Ours stands in front of it and
@@ -363,6 +372,7 @@ extern "system" fn report_unhandled(info: *const c_void) -> i32 {
 pub extern "system" fn TerminateProcess(process: *mut c_void, code: u32) -> i32 {
     if process as isize == -1 {
         tracing::info!(code, from = %host::callers(), "title: terminates the process");
+        crate::playtime::checkpoint();
         super::gameinput::shutdown();
     }
     host::terminate_process(process, code)
@@ -440,28 +450,41 @@ struct TitleArgs {
 
 static TITLE_ARGS: std::sync::OnceLock<TitleArgs> = std::sync::OnceLock::new();
 
+/// Builds the value in `cell` on the first call only: `get_or_init` never
+/// runs a later call's closure, so a repeat [`set_title_args`] allocates
+/// nothing (the title-args test counts builds to pin this).
+fn init_once<T>(cell: &std::sync::OnceLock<T>, build: impl FnOnce() -> T) -> &T {
+    cell.get_or_init(build)
+}
+
 /// The title's executable and the arguments given for it. Set once, before
 /// the title starts; without it the title reads ours from the host's C
 /// runtime, where its first argument is our subcommand (the title compares
 /// `argv[1]` alone with `-skipToIIS`, title+0x2216220).
 pub fn set_title_args(exe: &std::path::Path, args: &[String]) {
-    let strings: Vec<*mut std::ffi::c_char> = std::iter::once(exe.to_string_lossy().into_owned())
-        .chain(args.iter().cloned())
-        .filter_map(|arg| std::ffi::CString::new(arg).ok())
-        .map(std::ffi::CString::into_raw)
-        .collect();
-    let argc = Box::leak(Box::new(strings.len() as i32));
-    // The vector ends with a null pointer, as the C runtime's does.
-    let vector: &'static mut [*mut std::ffi::c_char] = Box::leak(
-        strings
-            .into_iter()
-            .chain(std::iter::once(std::ptr::null_mut()))
-            .collect(),
-    );
-    let argv = Box::leak(Box::new(vector.as_mut_ptr()));
-    let _ = TITLE_ARGS.set(TitleArgs {
-        argc: std::ptr::from_mut(argc) as usize,
-        argv: std::ptr::from_mut(argv) as usize,
+    // Set once: `init_once` runs the building closure exactly once, so
+    // concurrent repeat calls neither race a check-then-set nor allocate
+    // and leak a losing set of strings/vector into the process.
+    init_once(&TITLE_ARGS, || {
+        let strings: Vec<*mut std::ffi::c_char> =
+            std::iter::once(exe.to_string_lossy().into_owned())
+                .chain(args.iter().cloned())
+                .filter_map(|arg| std::ffi::CString::new(arg).ok())
+                .map(std::ffi::CString::into_raw)
+                .collect();
+        let argc = Box::leak(Box::new(strings.len() as i32));
+        // The vector ends with a null pointer, as the C runtime's does.
+        let vector: &'static mut [*mut std::ffi::c_char] = Box::leak(
+            strings
+                .into_iter()
+                .chain(std::iter::once(std::ptr::null_mut()))
+                .collect(),
+        );
+        let argv = Box::leak(Box::new(vector.as_mut_ptr()));
+        TitleArgs {
+            argc: std::ptr::from_mut(argc) as usize,
+            argv: std::ptr::from_mut(argv) as usize,
+        }
     });
 }
 
@@ -496,6 +519,65 @@ pub extern "C" fn _register_thread_local_exe_atexit_callback(_callback: usize) {
 const ERROR_MOD_NOT_FOUND: u32 = 126;
 const ERROR_PROC_NOT_FOUND: u32 = 127;
 
+// The title's own text and subtitle language (`LARP_GAME_LANGUAGE`, a locale tag such as `es-MX`, `zh-CN` or
+// `fr-FR`; unset, `auto`, `default` or `system`: Windows' own, as before). From vodka (skuza-oss/vodka,
+// GPL-3.0-or-later) 8c65543, its issue #231, building on its PR #137 by megumiss; ported 2026-12-11. The title
+// asks `GetUserDefaultLocaleName` at its start (then `LocaleNameToLCID`) and the package runtime's user locale
+// (`xpackage`); both answer the tag when it is set. Not the layer's own menu language (`LARP_LANGUAGE`).
+
+/// A locale tag from `LARP_GAME_LANGUAGE`, `_` read as `-`; none for empty, `auto`, `default`, `system` or a
+/// value that is not a tag (letters, digits, `-` and `_`, at most 32). From vodka 8c65543 (2026-12-11).
+fn parse_game_language(raw: Option<&str>) -> Option<String> {
+    let tag = raw?.trim();
+    if tag.is_empty() || ["auto", "default", "system"].iter().any(|word| tag.eq_ignore_ascii_case(word)) {
+        return None;
+    }
+    if tag.len() <= 32 && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        Some(tag.replace('_', "-"))
+    } else {
+        tracing::warn!(value = tag, "LARP_GAME_LANGUAGE: not a locale tag, not used");
+        None
+    }
+}
+
+/// The title's language asked for with `LARP_GAME_LANGUAGE`, if any (read once; vodka 8c65543, 2026-12-11).
+pub(crate) fn game_language_override() -> Option<&'static str> {
+    static LANG: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    LANG.get_or_init(|| {
+        let parsed = parse_game_language(std::env::var("LARP_GAME_LANGUAGE").ok().as_deref());
+        if let Some(locale) = &parsed {
+            tracing::info!(locale = %locale, "game language: the title is told this locale (LARP_GAME_LANGUAGE)");
+        }
+        parsed
+    })
+    .as_deref()
+}
+
+/// Writes `locale` as NUL-terminated UTF-16 into `out[..cap]`: the code units written with the NUL, or 0 when
+/// it does not fit (vodka 8c65543, 2026-12-11).
+fn write_locale_wide(locale: &str, out: *mut u16, cap: i32) -> i32 {
+    let wide: Vec<u16> = locale.encode_utf16().chain(Some(0)).collect();
+    if out.is_null() || cap <= 0 || (cap as usize) < wide.len() {
+        return 0;
+    }
+    // SAFETY: the caller's `out` is writable for `cap` UTF-16 code units, checked above against the length.
+    unsafe { std::ptr::copy_nonoverlapping(wide.as_ptr(), out, wide.len()) };
+    wide.len() as i32
+}
+
+/// `int GetUserDefaultLocaleName(LPWSTR lpLocaleName, int cchLocaleName)`: `LARP_GAME_LANGUAGE`'s tag when it is
+/// set, else Windows' own answer (vodka 8c65543, 2026-12-11).
+pub extern "system" fn GetUserDefaultLocaleName(out: *mut u16, cap: i32) -> i32 {
+    if let Some(locale) = game_language_override() {
+        let written = write_locale_wide(locale, out, cap);
+        if written == 0 {
+            host::set_last_error(ERROR_INSUFFICIENT_BUFFER);
+        }
+        return written;
+    }
+    host!("kernelbase.dll", "GetUserDefaultLocaleName": extern "system" fn(*mut u16, i32) -> i32)(out, cap)
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "kernel",
@@ -503,6 +585,8 @@ pub(crate) fn module() -> HleModule {
             "kernel32.dll",
             "kernelbase.dll",
             "api-ms-win-core-libraryloader-*",
+            // (`GetUserDefaultLocaleName` from the API set too: vodka 8c65543, 2026-12-11.)
+            "api-ms-win-core-localization-*",
             "api-ms-win-core-processthreads-*",
             "api-ms-win-core-debug-*",
             "api-ms-win-core-errorhandling-*",
@@ -513,6 +597,8 @@ pub(crate) fn module() -> HleModule {
             hle_export!(GetModuleHandleA),
             hle_export!(GetModuleFileNameW),
             hle_export!(GetModuleFileNameA),
+            // (`LARP_GAME_LANGUAGE`, vodka 8c65543, 2026-12-11.)
+            hle_export!(GetUserDefaultLocaleName),
             hle_export!(LoadLibraryExA),
             hle_export!(LoadLibraryExW),
             hle_export!(LoadLibraryA),
@@ -677,7 +763,34 @@ mod host {
 
 #[cfg(test)]
 mod tests {
-    use super::wide_to_code_page;
+    // (2026-12-11, main-tree merge of the round 3 upstream sync: upstream's
+    // `host_abort_line` import beside vodka's language helpers.)
+    use super::{host_abort_line, wide_to_code_page};
+    use super::{parse_game_language, write_locale_wide};
+
+    // `LARP_GAME_LANGUAGE`, from vodka (skuza-oss/vodka, GPL-3.0-or-later) 8c65543 (2026-12-11).
+    #[test]
+    fn game_language_override_accepts_locale_tags_and_ignores_auto_or_invalid() {
+        assert_eq!(parse_game_language(None), None);
+        assert_eq!(parse_game_language(Some("")), None);
+        assert_eq!(parse_game_language(Some("auto")), None);
+        assert_eq!(parse_game_language(Some("Default")), None);
+        assert_eq!(parse_game_language(Some("system")), None);
+        assert_eq!(parse_game_language(Some("es-MX")).as_deref(), Some("es-MX"));
+        assert_eq!(parse_game_language(Some(" zh_CN ")).as_deref(), Some("zh-CN"));
+        assert_eq!(parse_game_language(Some("bad locale!")), None);
+    }
+
+    #[test]
+    fn locale_wide_writes_nul_terminated_utf16_and_checks_capacity() {
+        let mut buf = [0u16; 16];
+        let len = write_locale_wide("fr-FR", buf.as_mut_ptr(), buf.len() as i32);
+        assert_eq!(len, 6);
+        assert_eq!(String::from_utf16_lossy(&buf[..5]), "fr-FR");
+        assert_eq!(buf[5], 0);
+        assert_eq!(write_locale_wide("fr-FR", buf.as_mut_ptr(), 5), 0);
+        assert_eq!(write_locale_wide("fr-FR", std::ptr::null_mut(), 16), 0);
+    }
 
     #[test]
     fn module_filename_a_uses_the_requested_ansi_code_page() {
@@ -685,5 +798,68 @@ mod tests {
             wide_to_code_page("C:\\Larp\\café.exe", 1252),
             b"C:\\Larp\\caf\xe9.exe"
         );
+    }
+
+    #[test]
+    fn host_abort_line_names_both_ways_the_process_ends() {
+        let stack = ["larp.exe+0x10".to_owned(), "ucrtbase.dll+0x20".to_owned()];
+        let victim = std::thread::Builder::new().name("victim".to_owned());
+        let (line, id) = victim
+            .spawn(move || {
+                let thread = std::thread::current();
+                (host_abort_line(&thread, &stack), thread.id())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(
+            line,
+            format!(
+                "host abort (the process ends with exit code 3, or 0xC0000409 if the C runtime \
+                 reports the fault) on thread {id:?} (victim): larp.exe+0x10 < ucrtbase.dll+0x20"
+            )
+        );
+    }
+
+    #[test]
+    fn title_args_are_set_once() {
+        super::set_title_args(
+            std::path::Path::new(r"C:\first\game.exe"),
+            &["-skipToIIS".to_owned()],
+        );
+        super::set_title_args(std::path::Path::new(r"C:\second\game.exe"), &[]);
+        let argc = super::__p___argc();
+        assert!(!argc.is_null());
+        assert_eq!(unsafe { *argc }, 2);
+        let argv = super::__p___argv();
+        assert!(!argv.is_null());
+        let first = unsafe { **argv };
+        assert!(!first.is_null());
+        assert_eq!(
+            unsafe { std::ffi::CStr::from_ptr(first) }.to_string_lossy(),
+            r"C:\first\game.exe"
+        );
+    }
+
+    /// The losing closure never runs: counting builds proves a repeat
+    /// `set_title_args` allocates nothing, which the first-call-wins
+    /// assertion above cannot (the old allocate-then-set code leaked the
+    /// second build while still keeping the first).
+    #[test]
+    fn repeat_title_args_builds_nothing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cell = std::sync::OnceLock::new();
+        let builds = AtomicUsize::new(0);
+        let first = super::init_once(&cell, || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            2
+        });
+        let second = super::init_once(&cell, || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            1
+        });
+        assert_eq!(*first, 2);
+        assert!(std::ptr::eq(first, second));
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
     }
 }
