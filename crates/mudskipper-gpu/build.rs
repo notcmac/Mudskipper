@@ -17,7 +17,7 @@
 //!
 //! The compiler is dxc: the one `DXC` names, else the newest of the Windows
 //! Kits, else `dxc` on the path. The flags are larp's (`apps\larp\build.rs`):
-//! `-T cs_6_6` (or the stage's), `-E main`, `-HV 2021`, `-O3`,
+//! `-T cs_6_6` (or the stage's), `-E main`, `-HV 2021`, `-enable-16bit-types`, `-O3`,
 //! `-Qstrip_reflect`, with validation on, which writes the container's
 //! digest. When the folder or the compiler is missing, or a file does not
 //! compile, the build goes on with a warning and without that file (what
@@ -135,7 +135,11 @@ enum Failed {
 fn compile(dxc: &Path, from: &Path, to: &Path, errors: &Path, profile: &str) -> Result<(), Failed> {
     let part = to.with_extension("dxil.part");
     let run = Command::new(dxc)
-        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect"])
+        // `-enable-16bit-types` (2026-12-11, with the user's word for this one line in this
+        // crate): upstream larp's ray-tracing replacements (#5457, synced 2026-12-10) use
+        // `float16_t`, and larp's own build passes this flag since; without it 49 of the
+        // shared replacements failed to compile here and the AMD engine lost them.
+        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-enable-16bit-types", "-O3", "-Qstrip_reflect"])
         .arg(from)
         .arg("-Fo")
         .arg(&part)

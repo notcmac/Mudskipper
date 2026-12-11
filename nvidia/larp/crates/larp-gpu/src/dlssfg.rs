@@ -296,6 +296,15 @@ fn generator_number(which: Option<u32>) -> u32 {
 /// For the settings menu: how frame generation stands against what was
 /// asked for, and which generator generates; empty while none is asked for.
 pub fn status() -> String {
+    // Intel's swap chain generates in this run (`crate::xefg`, asked for at the start with
+    // `LARP_XESS_FG`): the menu's frame generation rows wait for a run without it. (From larp-amd
+    // d4dbf22, 2026-12-10; its English lines made locale texts here.)
+    if crate::xefg::presents() {
+        return match crate::xefg::status() {
+            Some((version, shown)) => larp_core::i18n::format("status.fg_xess_active", &[&version, &shown]),
+            None => larp_core::i18n::text("status.fg_xess_waiting").to_owned(),
+        };
+    }
     let asked = asked();
     if asked == 0 {
         return String::new();
@@ -949,8 +958,10 @@ pub(crate) const CARD_INPUTS: &str = "layer: frame generation's copies of depth 
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    // Streamline's frame generation (`crate::slfg`) tags the same copies.
-    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) {
+    // Streamline's frame generation (`crate::slfg`) tags the same copies. So does Intel's XeSS
+    // frame generation where its swap chain presents (`crate::xefg`; from larp-amd e1a7de8,
+    // 2026-12-10).
+    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) && !crate::xefg::presents() {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -994,7 +1005,10 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         vectors_at_output: d.vectors_at_output,
         camera: CAMERA_SOURCE.get().and_then(|read| read()),
     };
-    let key = title_list as usize;
+    // (The list the submission will name: with calls written down, not the
+    // title's, `crate::list::thin`. The title's own with `LARP_DEFER_LISTS`
+    // off. From larpcity/larp #3863, as in vodka a6ec222; 2026-12-10.)
+    let key = crate::list::submitted_as(title_list) as usize;
     let mut pending = held(&PENDING);
     // A list may record another upscaler dispatch before it is submitted.
     pending.retain(|(k, _)| *k != key);
@@ -1040,6 +1054,47 @@ pub(crate) fn submitted(lists: &[This]) {
     }
     PENDING_ANY.store(!pending.is_empty(), Relaxed);
 }
+
+/// What XeSS frame generation ([`crate::xefg`]) takes of the frame the title presents next: our
+/// copies of its depth and motion vectors (kept by the layer until the next dispatch), the part
+/// of the motion vectors used, their scale, the jitter, a reset, the flags, and the camera as
+/// world-to-view and view-to-clip matrices (row vectors, row-major), if the title's record is its
+/// camera. From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) e1a7de8, there from
+/// MrEikka/jaxe (2026-12-10).
+pub(crate) struct XefgInputs {
+    pub(crate) depth: ID3D12Resource,
+    pub(crate) vectors: ID3D12Resource,
+    pub(crate) vectors_size: [u32; 2],
+    pub(crate) vectors_scale: [f32; 2],
+    pub(crate) jitter: [f32; 2],
+    pub(crate) reset: bool,
+    pub(crate) depth_inverted: bool,
+    pub(crate) vectors_jittered: bool,
+    pub(crate) vectors_at_output: bool,
+    pub(crate) camera: Option<([[f32; 4]; 4], [[f32; 4]; 4])>,
+}
+
+/// The inputs of the last frame submitted, taken. Our copies rest in [`INPUT_REST`] between
+/// lists. (larp-amd e1a7de8, 2026-12-10.)
+pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
+    let i = held(&SUBMITTED).take()?;
+    let camera = i.camera.as_ref().and_then(|c| View::of(c, &i)).map(|v| (single(&v.from_world), single(&v.to_clip)));
+    Some(XefgInputs {
+        depth: i.copies.depth.clone(),
+        vectors: i.copies.vectors.clone(),
+        vectors_size: i.vectors_size,
+        vectors_scale: i.vectors_scale,
+        jitter: i.jitter,
+        reset: i.reset,
+        depth_inverted: i.depth_inverted,
+        vectors_jittered: i.vectors_jittered,
+        vectors_at_output: i.vectors_at_output,
+        camera,
+    })
+}
+
+/// The state our input copies rest in between lists, for [`crate::xefg`].
+pub(crate) const XEFG_INPUT_STATE: D3D12_RESOURCE_STATES = INPUT_REST;
 
 #[cfg(test)]
 #[test]
@@ -2019,6 +2074,178 @@ struct Evaluation<'a> {
     hudless: Option<&'a ID3D12Resource>,
 }
 
+/// The DLSS-G scalars that follow from the upscaler's dispatch: what goes in
+/// `DLSSG.JitterOffsetX/Y` and `DLSSG.MvecScaleX/Y`.
+#[derive(Debug, PartialEq)]
+struct DlssgScalars {
+    jitter: [f32; 2],
+    vectors_scale: [f32; 2],
+}
+
+/// The DLSS-G scalars for a dispatch at `render` pixels with the upscaler's
+/// `jitter` (render pixels) and motion vector scale `vectors_scale` (0: 1).
+///
+/// The jitter is the upscaler's, unchanged: in render pixels, with the same
+/// signs. It used to be converted to clip space (`2 * jitter / render`, y
+/// negated), about a thousandth of the pixel value, so DLSS-G took the
+/// jittered frames as still and thin, bright edges (road markings, cloud
+/// edges) shimmered in generated frames. Why pixels, and why y keeps its sign:
+/// - Streamline's `sl::Constants::jitterOffset` is documented as "pixel space
+///   jitter offset" (`include/sl_consts.h`). Its common constants are set once a
+///   frame and read by both its DLSS and its DLSS-G features, so DLSS-G reads
+///   the same value, signs included, that DLSS is given. larp's Streamline path
+///   passes the raw jitter (`ForStreamline::constants`).
+/// - larp's NGX upscaler gets the same raw jitter in `Jitter.Offset.X/Y`
+///   (`crate::dlss`), y unchanged, and its picture is right. So the y sign is
+///   the title's pixel convention (y down, as its motion vectors), the one DLSS
+///   reads. The old negation came only from going to clip space, where y is up;
+///   it has no place in pixels.
+/// - An open reimplementation of that library over FidelityFX hands
+///   `DLSSG.JitterOffsetX/Y` on to FidelityFX's
+///   `jitterOffset`, which is in pixels, and `DLSSG.MvecScaleX/Y` to its
+///   `motionVectorScale`, a scale to pixels. So the vector scale stays as the
+///   upscaler has it, not normalized over the vector size as Streamline's
+///   `mvecScale` is (normalizing it broke the background up on camera turns).
+///
+/// Ported 2026-12-10 from larpcity/larp's open pull request by moistman7
+/// (branch `fix/dlssg-jitter-pixels`, f7829817, f586e590 and f2034abf;
+/// GPL-3.0-or-later) behind `LARP_DLSSG_JITTER_PIXELS` ([`jitter_in_pixels`]).
+/// `pixels` false gives the clip-space value this layer gave before.
+fn dlssg_scalars(render: [u32; 2], jitter: [f32; 2], vectors_scale: [f32; 2], pixels: bool) -> DlssgScalars {
+    let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
+    let jitter = if pixels {
+        // In render pixels: it does not depend on the render size.
+        jitter
+    } else {
+        // As before the port: in clip space as the title gives it to its
+        // shaders, twice it, with y down, over the size.
+        let (width, height) = (render[0].max(1) as f32, render[1].max(1) as f32);
+        [2.0 * jitter[0] / width, -2.0 * jitter[1] / height]
+    };
+    DlssgScalars { jitter, vectors_scale: vectors_scale.map(scale) }
+}
+
+/// `LARP_DLSSG_JITTER_PIXELS` (off; `1` or `on`: NGX's DLSS frame generation
+/// is given the upscaler's jitter in render pixels, [`dlssg_scalars`]). Off
+/// by default here although the source has it always: the units NVIDIA's own
+/// `nvngx_dlssg.dll` reads could not be checked without a run of the game
+/// (the pull request reasons from Streamline's constants and from an open
+/// reimplementation of that library). Worth an A/B where generated frames shimmer on thin,
+/// bright edges (road markings, cloud edges). NVIDIA cards only, as DLSS
+/// frame generation itself; Streamline's backend already passes pixels.
+fn jitter_in_pixels() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_DLSSG_JITTER_PIXELS")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+        if on {
+            tracing::info!("DLSS frame generation: the jitter is given in render pixels (LARP_DLSSG_JITTER_PIXELS)");
+        }
+        on
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn dlssg_jitter_is_the_upscalers_in_render_pixels() {
+    // A dispatch at 2000x832 with a jitter of (0.5, -0.25) pixels and vectors in
+    // pixels. The clip-space conversion gave (0.0005, 0.0006): a thousandth, and
+    // y turned. DLSS-G gets what the upscaler gets, as Streamline does.
+    let s = dlssg_scalars([2000, 832], [0.5, -0.25], [0.0, 0.0], true);
+    assert_eq!(s.jitter, [0.5, -0.25]);
+    assert_eq!(s.vectors_scale, [1.0, 1.0]);
+    // A title's own scale passes through, not over the render or vector size.
+    let s = dlssg_scalars([1280, 720], [-0.125, 0.375], [-1280.0, 720.0], true);
+    assert_eq!(s, DlssgScalars { jitter: [-0.125, 0.375], vectors_scale: [-1280.0, 720.0] });
+    // With the switch off (ours, 2026-12-10; the default): the clip-space value
+    // as before the port, and the same vector scale.
+    let s = dlssg_scalars([2000, 832], [0.5, -0.25], [0.0, 0.0], false);
+    assert_eq!(s.jitter, [2.0 * 0.5 / 2000.0, -2.0 * -0.25 / 832.0]);
+    assert_eq!(s.vectors_scale, [1.0, 1.0]);
+    let s = dlssg_scalars([0, 0], [0.5, 0.5], [2.0, 0.0], false);
+    assert_eq!(s, DlssgScalars { jitter: [1.0, -1.0], vectors_scale: [2.0, 1.0] });
+}
+
+/// When the jitter and sizes given to NGX's DLSS-G are logged: the first
+/// evaluation, each change of the render or output size (dynamic resolution),
+/// and the first [`ScalarsLog::DETAILED`] evaluations after each, so a capture
+/// can be matched with the exact values NGX read.
+#[derive(Default)]
+struct ScalarsLog {
+    /// Render and output size last logged.
+    sizes: Option<([u32; 2], [u32; 2])>,
+    /// Evaluations since `sizes` changed.
+    since: u32,
+}
+
+impl ScalarsLog {
+    const DETAILED: u32 = 16;
+
+    /// Whether the evaluation at `render` into `output` changes the sizes
+    /// (logged at info), is one of the first after a change (debug), or neither
+    /// (trace).
+    fn note(&mut self, render: [u32; 2], output: [u32; 2]) -> tracing::Level {
+        if self.sizes != Some((render, output)) {
+            self.sizes = Some((render, output));
+            self.since = 0;
+            return tracing::Level::INFO;
+        }
+        self.since = self.since.saturating_add(1);
+        if self.since < Self::DETAILED { tracing::Level::DEBUG } else { tracing::Level::TRACE }
+    }
+}
+
+static SCALARS_LOG: Mutex<ScalarsLog> = Mutex::new(ScalarsLog { sizes: None, since: 0 });
+
+/// Logs what NGX's DLSS-G is given for generated frame `index`: the render and
+/// output size, the upscaler's jitter and vector scale as they came, and the
+/// exact `DLSSG.JitterOffsetX/Y` and `DLSSG.MvecScaleX/Y` values set.
+fn log_scalars(inputs: &Inputs, output: [u32; 2], scalars: &DlssgScalars, index: u32) {
+    let level = held(&SCALARS_LOG).note(inputs.render, output);
+    macro_rules! say {
+        ($lvl:ident, $msg:literal) => {
+            tracing::$lvl!(
+                render = format_args!("{}x{}", inputs.render[0], inputs.render[1]),
+                output = format_args!("{}x{}", output[0], output[1]),
+                motion_vectors = format_args!("{}x{}", inputs.vectors_size[0], inputs.vectors_size[1]),
+                upscaler_jitter = format_args!("{:?} {:?}", inputs.jitter[0], inputs.jitter[1]),
+                upscaler_vectors_scale = format_args!("{:?} {:?}", inputs.vectors_scale[0], inputs.vectors_scale[1]),
+                jitter_offset = format_args!("{:?} {:?}", scalars.jitter[0], scalars.jitter[1]),
+                mvec_scale = format_args!("{:?} {:?}", scalars.vectors_scale[0], scalars.vectors_scale[1]),
+                index,
+                $msg
+            )
+        };
+    }
+    match level {
+        tracing::Level::INFO => say!(
+            info,
+            "DLSS frame generation: render or output size changed; the jitter and vector scale given to NGX"
+        ),
+        tracing::Level::DEBUG => {
+            say!(debug, "DLSS frame generation: the jitter and vector scale given to NGX")
+        }
+        _ => say!(trace, "DLSS frame generation: the jitter and vector scale given to NGX"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dlssg_scalars_logged_on_size_change() {
+    use tracing::Level;
+    let mut log = ScalarsLog::default();
+    assert_eq!(log.note([1280, 720], [2560, 1440]), Level::INFO);
+    for _ in 1..ScalarsLog::DETAILED {
+        assert_eq!(log.note([1280, 720], [2560, 1440]), Level::DEBUG);
+    }
+    assert_eq!(log.note([1280, 720], [2560, 1440]), Level::TRACE);
+    // Dynamic resolution: a new render size is logged again, then detailed again.
+    assert_eq!(log.note([1152, 648], [2560, 1440]), Level::INFO);
+    assert_eq!(log.note([1152, 648], [2560, 1440]), Level::DEBUG);
+    // So is a new output size at the same render size.
+    assert_eq!(log.note([1152, 648], [3440, 1440]), Level::INFO);
+}
+
 /// Evaluates NGX's generated frame `index` (from 1) on `list`; the result
 /// code.
 fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32 {
@@ -2029,8 +2256,6 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     let from_clip = single(&view.from_clip);
     let identity = single(&[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]);
     let [right, up, forward, at] = view.axes();
-    let (width, height) = (inputs.render[0].max(1) as f32, inputs.render[1].max(1) as f32);
-    let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
     let _held = crate::dlss::lock();
     map.set_resource(c"DLSSG.Backbuffer", e.pictures.kept.as_raw());
     map.set_resource(c"DLSSG.MVecs", inputs.copies.vectors.as_raw());
@@ -2053,12 +2278,15 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     map.set_pointer(c"DLSSG.ClipToLensClip", identity.as_ptr().cast());
     map.set_pointer(c"DLSSG.ClipToPrevClip", e.clip_to_earlier.as_ptr().cast());
     map.set_pointer(c"DLSSG.PrevClipToClip", e.earlier_to_clip.as_ptr().cast());
-    // The upscaler's jitter is in render pixels; in clip space as the title
-    // gives it to its shaders: twice it, with y down, over the size.
-    map.set_f32(c"DLSSG.JitterOffsetX", 2.0 * inputs.jitter[0] / width);
-    map.set_f32(c"DLSSG.JitterOffsetY", -2.0 * inputs.jitter[1] / height);
-    map.set_f32(c"DLSSG.MvecScaleX", scale(inputs.vectors_scale[0]));
-    map.set_f32(c"DLSSG.MvecScaleY", scale(inputs.vectors_scale[1]));
+    // In render pixels, as the upscaler is given them, with
+    // `LARP_DLSSG_JITTER_PIXELS`; else in clip space as before. See
+    // [`dlssg_scalars`] for the units and the y sign.
+    let scalars = dlssg_scalars(inputs.render, inputs.jitter, inputs.vectors_scale, jitter_in_pixels());
+    map.set_f32(c"DLSSG.JitterOffsetX", scalars.jitter[0]);
+    map.set_f32(c"DLSSG.JitterOffsetY", scalars.jitter[1]);
+    map.set_f32(c"DLSSG.MvecScaleX", scalars.vectors_scale[0]);
+    map.set_f32(c"DLSSG.MvecScaleY", scalars.vectors_scale[1]);
+    log_scalars(inputs, [e.pictures.made_for.0, e.pictures.made_for.1], &scalars, index);
     map.set_f32(c"DLSSG.CameraPinholeOffsetX", 0.0);
     map.set_f32(c"DLSSG.CameraPinholeOffsetY", 0.0);
     for (names, v) in [
@@ -2402,6 +2630,11 @@ pub(crate) fn present(
     // here whether or not this frame is generated: a copy of an earlier
     // frame's composite is never taken for a later one's.
     let hudless = crate::hudless::presented(&shown.texture);
+    if crate::xefg::presents() {
+        // Intel's swap chain generates (`crate::xefg`): one generator at a time. (From larp-amd
+        // e1a7de8, 2026-12-10.)
+        return false;
+    }
     let target = wanted();
     if target.1 == 0 && generated_each() == 0 {
         // Off, and nothing of ours is left.

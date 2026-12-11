@@ -24,6 +24,8 @@ use std::sync::atomic::{
 };
 use std::time::Instant;
 
+// (MiniXS c3edca5, 2026-12-10.)
+use super::scopezoom::ScopeZoom;
 use super::{
     A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK,
     UP, VIEW, X, Y, KeyState,
@@ -101,6 +103,12 @@ static CONFIG_REV: AtomicU64 = AtomicU64::new(0);
 static SENS_BITS: AtomicU32 = AtomicU32::new(0);
 static INVERT_Y: AtomicBool = AtomicBool::new(false);
 static WHEEL_INVERT: AtomicBool = AtomicBool::new(false);
+/// `LARP_SCOPE_WHEEL_ZOOM` where set, else `scroll_scope_zoom` in `controls.ini` (on by
+/// default): aiming through a sniper or marksman scope on foot, wheel up and down press D-pad Up
+/// and Down, the scope's zoom (`super::scopezoom`), in place of D-pad Left and Right. From MiniXS
+/// (Androtim/MiniXS, GPL-3.0-or-later) c3edca5 (its #587), from larp PR #3931 (2026-12-10).
+static SCOPE_WHEEL_ZOOM: AtomicBool = AtomicBool::new(true);
+static SCOPE_ZOOM: Mutex<ScopeZoom> = Mutex::new(ScopeZoom::new());
 /// `lmb_melee` / `LARP_LMB_MELEE` (off by default): on foot and unarmed, the
 /// left mouse button also presses X (melee). Needs the weapon read
 /// (`crate::vehicle::is_unarmed`, build 1.0.2.1).
@@ -820,6 +828,8 @@ struct LiveStore {
     sens: f32,
     invert_y: bool,
     wheel_invert: bool,
+    // (MiniXS c3edca5, 2026-12-10.)
+    scope_wheel_zoom: bool,
     vehicle_auto_center: AutoCenterMode,
     keyboard_driving: bool,
     enabled: bool,
@@ -1082,6 +1092,7 @@ fn sync_atomics(s: &LiveStore) {
     SENS_BITS.store(s.sens.to_bits(), Ordering::Relaxed);
     INVERT_Y.store(s.invert_y, Ordering::Relaxed);
     WHEEL_INVERT.store(s.wheel_invert, Ordering::Relaxed);
+    SCOPE_WHEEL_ZOOM.store(s.scope_wheel_zoom, Ordering::Relaxed);
     VEHICLE_AUTO_CENTER_MODE.store(s.vehicle_auto_center as u8, Ordering::Relaxed);
     crate::vehicle::set_auto_center_mode(s.vehicle_auto_center);
     KEYBOARD_DRIVING.store(s.keyboard_driving, Ordering::Relaxed);
@@ -1226,6 +1237,13 @@ fn store() -> &'static Mutex<LiveStore> {
             .or_else(|| env_f32("LARP_STICK_DRAG_RANGE"))
             .unwrap_or(DEFAULT_DRAG_RANGE)
             .clamp(50.0, 5000.0);
+        // MiniXS c3edca5 (2026-12-10): `scroll_scope_zoom`, on by default; here
+        // `LARP_SCOPE_WHEEL_ZOOM` goes first where it is set.
+        let scope_wheel_zoom = std::env::var("LARP_SCOPE_WHEEL_ZOOM")
+            .ok()
+            .map(|v| on_off(v.trim()))
+            .or_else(|| custom.get("scroll_scope_zoom").map(|v| on_off(v)))
+            .unwrap_or(true);
         // #4559: on by default; `wheel_phone_back = 0` keeps Ctrl a lean key at the wheel.
         let wheel_phone_back = custom.get("wheel_phone_back").is_none_or(|v| on_off(v));
         FLIGHT_MOUSE.store(flight_mouse, Ordering::Relaxed);
@@ -1262,6 +1280,7 @@ fn store() -> &'static Mutex<LiveStore> {
             sensitivity = sens,
             invert_y,
             wheel_invert = wheel_inv,
+            scroll_scope_zoom = scope_wheel_zoom,
             binds = bindings.buttons.len(),
             profile = profile.as_str(),
             "mouse & keyboard config ready"
@@ -1275,6 +1294,7 @@ fn store() -> &'static Mutex<LiveStore> {
             sens,
             invert_y,
             wheel_invert: wheel_inv,
+            scope_wheel_zoom,
             vehicle_auto_center: auto_center,
             keyboard_driving,
             enabled,
@@ -1941,6 +1961,8 @@ fn default_controls_ini_text(keyboard_driving: bool) -> String {
         "sensitivity = 1.00".to_owned(),
         "invert_y = 0".to_owned(),
         "wheel_invert = 0".to_owned(),
+        // (MiniXS c3edca5, 2026-12-10.)
+        "scroll_scope_zoom = 1".to_owned(),
         format!(
             "keyboard_driving = {}",
             if keyboard_driving { "1" } else { "0" }
@@ -1961,6 +1983,7 @@ pub(crate) fn reset_defaults() -> Result<PathBuf, String> {
         s.sens = 1.0;
         s.invert_y = false;
         s.wheel_invert = false;
+        s.scope_wheel_zoom = true;
         s.vehicle_auto_center = default_vehicle_auto_center();
         s.enabled = controls_mode() != ControlsMode::Pad;
         apply_profile_to(&mut s.raw_text, &mut s.entries, Profile::Classic);
@@ -2081,6 +2104,8 @@ pub(super) fn discard_motion() {
     // otherwise clears this. Leave it set and the F10 Controls row (and
     // `[` / `]` adjustment) would read the ADS-scaled sensitivity.
     ARMED_AIMING.store(false, Ordering::Relaxed);
+    // (Nothing waiting for the scope's zoom: MiniXS c3edca5, 2026-12-10.)
+    SCOPE_ZOOM.lock().unwrap_or_else(|e| e.into_inner()).reset();
     RIGHT_STICK_MOUSE_ACTIVE.store(false, Ordering::Relaxed);
     *DRAG.lock().unwrap_or_else(|e| e.into_inner()) = DragSticks::default();
     crate::mousehook::clear_motion();
@@ -2117,11 +2142,12 @@ fn ads_multiplier() -> f32 {
     }
 }
 
-/// Whether the weapon-aware extras (`lmb_melee`, `ads_sensitivity`) want the
-/// equipped weapon read (`crate::vehicle::install`).
+/// Whether the weapon-aware extras (`lmb_melee`, `ads_sensitivity`, the
+/// scope's zoom since MiniXS c3edca5, 2026-12-10) want the equipped weapon
+/// read (`crate::vehicle::install`).
 pub fn weapon_read_wanted() -> bool {
     let _ = load_config();
-    LMB_MELEE.load(Ordering::Relaxed) || ads_multiplier() != 1.0
+    LMB_MELEE.load(Ordering::Relaxed) || ads_multiplier() != 1.0 || SCOPE_WHEEL_ZOOM.load(Ordering::Relaxed)
 }
 
 /// On foot and unarmed, LMB also presses X (melee) when `lmb_melee` is on.
@@ -3334,14 +3360,23 @@ fn apply_driving_overrides(
     // sends A (in `eval_buttons`). In normal driving, LMB fires RB without RMB
     // strobing the LB wheel; in Cinematic Camera, RMB / LMB stay LT / RT so
     // `SPEED 1 / 2 / 3 [RMB] [LMB]` prompts work directly alongside W / S.
+    // While the radial wheel is open, leave the on-foot LT / RT triggers
+    // (RMB / LMB) intact for cycling items inside a slot without letting W / S
+    // latch the triggers or LMB fire RB. (Upstream larp #5524, a844865c, by
+    // Vezlin1; taken 2026-12-10: an earlier sync had passed it over. The lean
+    // below stays where this tree has it, with the gameplay camera only.)
     if cinematic {
-        *left_trigger = (*left_trigger).max(held_f32(keys, mb, &cfg.move_down));
-        *right_trigger = (*right_trigger).max(held_f32(keys, mb, &cfg.move_up));
+        if !radial_wheel_active {
+            *left_trigger = (*left_trigger).max(held_f32(keys, mb, &cfg.move_down));
+            *right_trigger = (*right_trigger).max(held_f32(keys, mb, &cfg.move_up));
+        }
     } else {
-        *left_trigger = on(cfg.left_trigger_vk).max(held_f32(keys, mb, &cfg.move_down));
-        *right_trigger = on(cfg.right_trigger_vk).max(held_f32(keys, mb, &cfg.move_up));
-        if !radial_wheel_active && (mb & MB_LEFT) != 0 {
-            *buttons |= RIGHT_SHOULDER;
+        if !radial_wheel_active {
+            *left_trigger = on(cfg.left_trigger_vk).max(held_f32(keys, mb, &cfg.move_down));
+            *right_trigger = on(cfg.right_trigger_vk).max(held_f32(keys, mb, &cfg.move_up));
+            if (mb & MB_LEFT) != 0 {
+                *buttons |= RIGHT_SHOULDER;
+            }
         }
         // Lean only with the gameplay camera; in a non-gameplay one the move keys
         // keep the left stick (menu up / down) and Shift / Ctrl their bindings.
@@ -3679,6 +3714,23 @@ fn wheel_scroll_buttons(wheel: i32, wheel_open: bool, radial_panels: bool) -> u3
     }
 }
 
+/// What the wheel presses: the scope's zoom while `zooming` (D-pad Up / Down,
+/// `wheel` all the wheel moved since the last poll), else [`wheel_scroll_buttons`]
+/// (`wheel` one notch, [`wheel_press`]). From MiniXS (Androtim/MiniXS,
+/// GPL-3.0-or-later) c3edca5's `wheel_buttons`, with this tree's left / right
+/// mapping kept (2026-12-10).
+fn wheel_buttons(zoom: &mut ScopeZoom, wheel: i32, zooming: bool, wheel_open: bool, radial_panels: bool, now: u64) -> u32 {
+    if zooming {
+        return match zoom.poll(wheel, now) {
+            1 => UP,
+            -1 => DOWN,
+            _ => 0,
+        };
+    }
+    zoom.reset();
+    wheel_scroll_buttons(wheel, wheel_open, radial_panels)
+}
+
 /// Builds a `PadState` from PC Mouse & Keyboard when `LARP_CONTROLS=mnk` or mouse is captured.
 pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let cfg = load_config();
@@ -3728,11 +3780,6 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         eval_buttons(&cfg, keys, mb, driving, cinematic, direct_active)
     };
 
-    // A notch a press (upstream #3364, merged into release/v1.3.1 rc.4), mapped
-    // by upstream #5660's wheel_scroll_buttons; merged by hand 2026-12-10.
-    let wheel = wheel_press();
-    buttons |= wheel_scroll_buttons(wheel, wheel_open, WHEEL_RADIAL_PANELS.load(Ordering::Relaxed));
-
     // Triggers: a mouse-button bind (e.g. `rt = Mouse4`) is read from the
     // mouse buttons; the hard LMB/RMB claims only stand while that trigger
     // is not itself bound to a mouse button and, in the pilot's seat, while no
@@ -3741,6 +3788,35 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         trigger_for_seat(keys, mb, cfg.left_trigger_vk, MB_RIGHT, 0x02, flying, &cfg.flight);
     let mut right_trigger =
         trigger_for_seat(keys, mb, cfg.right_trigger_vk, MB_LEFT, 0x01, flying, &cfg.flight);
+
+    // A notch a press (upstream #3364, merged into release/v1.3.1 rc.4), mapped
+    // by upstream #5660's wheel_scroll_buttons; merged by hand 2026-12-10.
+    // Aiming a scoped rifle on foot, the wheel is the scope's zoom instead
+    // (MiniXS c3edca5, 2026-12-10): it takes all the wheel moved, and the
+    // switch is read first so the title's memory is read only while aiming.
+    // (Below the triggers now, which it needs; nothing between reads the buttons.)
+    let zooming = SCOPE_WHEEL_ZOOM.load(Ordering::Relaxed)
+        && left_trigger > 0.5
+        && !wheel_open
+        && !map_open
+        && !driving
+        && !flying
+        && crate::vehicle::seat() == crate::vehicle::Seat::None
+        && crate::vehicle::equipped_weapon_hash().is_some_and(crate::vehicle::is_scoped_rifle);
+    let wheel = if zooming {
+        WHEEL_GAP.store(false, Ordering::Relaxed);
+        WHEEL_ACCUM.swap(0, Ordering::Relaxed)
+    } else {
+        wheel_press()
+    };
+    buttons |= wheel_buttons(
+        &mut SCOPE_ZOOM.lock().unwrap_or_else(|e| e.into_inner()),
+        wheel,
+        zooming,
+        wheel_open,
+        WHEEL_RADIAL_PANELS.load(Ordering::Relaxed),
+        super::now(),
+    );
     let mut left_y = held_f32(keys, mb, &cfg.move_up) - held_f32(keys, mb, &cfg.move_down);
     let mut left_x = held_f32(keys, mb, &cfg.move_right) - held_f32(keys, mb, &cfg.move_left);
     if driving {
@@ -4886,6 +4962,36 @@ mod tests {
         let (mut cin_buttons, mut cin_lt, mut cin_rt, mut cin_ly) = (0u32, 1.0, 1.0, 0.0);
         apply_driving_overrides(&cfg, &[], MB_LEFT | MB_RIGHT, false, true, &mut cin_buttons, &mut cin_lt, &mut cin_rt, &mut cin_ly);
         assert_eq!((cin_buttons, cin_lt, cin_rt), (0, 1.0, 1.0));
+    }
+
+    // Upstream larp #5524's test (a844865c, taken 2026-12-10).
+    #[test]
+    fn driving_radial_wheel_keeps_mouse_triggers_without_ws_latching() {
+        let cfg = default_bindings();
+
+        // While driving with the radial wheel open, on-foot mouse triggers
+        // (RMB -> LT, LMB -> RT) stay intact for cycling items in a slot,
+        // and LMB must not fire RB.
+        let (mut buttons, mut lt, mut rt, mut ly) = (0u32, 1.0, 0.0, 0.0);
+        apply_driving_overrides(&cfg, &[], MB_RIGHT, true, false, &mut buttons, &mut lt, &mut rt, &mut ly);
+        assert_eq!((buttons, lt, rt), (0, 1.0, 0.0));
+
+        let (mut buttons, mut lt, mut rt, mut ly) = (0u32, 0.0, 1.0, 0.0);
+        apply_driving_overrides(&cfg, &[], MB_LEFT, true, false, &mut buttons, &mut lt, &mut rt, &mut ly);
+        assert_eq!((buttons, lt, rt), (0, 0.0, 1.0));
+
+        // Holding W / S while the radial wheel is open must not latch RT / LT
+        // (which would otherwise block fresh LMB / RMB clicks or cycle items).
+        let ws = [ks(b'W'), ks(b'S')];
+        for cinematic in [false, true] {
+            let (mut buttons, mut lt, mut rt, mut ly) = (0u32, 0.0, 0.0, 0.0);
+            apply_driving_overrides(&cfg, &ws, 0, true, cinematic, &mut buttons, &mut lt, &mut rt, &mut ly);
+            assert_eq!(
+                (buttons, lt, rt),
+                (0, 0.0, 0.0),
+                "W/S must not drive LT/RT while radial wheel is open (cinematic={cinematic})"
+            );
+        }
     }
 
     #[test]
@@ -6325,5 +6431,22 @@ mod tests {
         discard_motion();
         assert!(!RIGHT_STICK_MOUSE_ACTIVE.load(Ordering::Relaxed));
         assert_eq!(*DRAG.lock().unwrap_or_else(|e| e.into_inner()), DragSticks::default());
+    }
+
+    /// MiniXS c3edca5's test of the wheel through a scope (2026-12-10), with
+    /// this tree's radial-panel arguments.
+    #[test]
+    fn wheel_zooms_through_a_scope_and_is_left_and_right_otherwise() {
+        let mut zoom = ScopeZoom::new();
+        assert_eq!(wheel_buttons(&mut zoom, 120, false, false, false, 1_000_000), LEFT);
+        assert_eq!(wheel_buttons(&mut zoom, -120, false, false, false, 1_000_000), RIGHT);
+        assert_eq!(wheel_buttons(&mut zoom, 0, false, false, false, 1_000_000), 0);
+        assert_eq!(wheel_buttons(&mut zoom, 0, true, false, false, 2_000_000), 0);
+        assert_eq!(wheel_buttons(&mut zoom, 120, true, false, false, 3_000_000), UP);
+        assert_eq!(wheel_buttons(&mut zoom, 0, false, false, false, 3_010_000), 0);
+        assert_eq!(wheel_buttons(&mut zoom, 0, true, false, false, 3_020_000), 0);
+        assert_eq!(wheel_buttons(&mut zoom, -120, true, false, false, 4_000_000), DOWN);
+        // The radial wheel's panels are as before outside a scope (upstream #5660).
+        assert_eq!(wheel_buttons(&mut zoom, 120, false, true, true, 5_000_000), LEFT_SHOULDER);
     }
 }

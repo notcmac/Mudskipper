@@ -51,6 +51,19 @@ const START_WAIT: Duration = Duration::from_secs(10);
 /// the title changes it, and ends by itself should this thread stop.
 const RUMBLE_HOLD_MS: u32 = 2000;
 const RUMBLE_RESEND: Duration = Duration::from_secs(1);
+
+/// `LARP_IMPULSE_TRIGGERS` (on; `0` or `off`: the trigger levels are dropped, as
+/// before): the levels the title asks of an Xbox pad's trigger motors are set
+/// through `SDL_RumbleGamepadTriggers`. From MiniXS (Androtim/MiniXS,
+/// GPL-3.0-or-later) c3edca5 (its #587), from CaullenOmdahl/Boxon #222; MiniXS
+/// has no switch (2026-12-10).
+fn impulse_triggers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_IMPULSE_TRIGGERS")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
 /// A trigger at least this far down (of 32767) counts as down in the edge
 /// lines: half way, as XInput's 128 of 255.
 const TRIGGER_DOWN: i16 = 16384;
@@ -98,21 +111,32 @@ const HINTS: [(&CStr, &CStr); 3] = [
 type Gamepad = *mut c_void;
 type Export = unsafe extern "system" fn() -> isize;
 
-/// The SDL functions used, with their signatures from SDL 3.4's headers.
+/// The SDL functions used, with their signatures from SDL 3.4's headers;
+/// those after `; opt` may be missing (`None`), as in an older `SDL3.dll`.
+/// (The optional ones from MiniXS, Androtim/MiniXS, GPL-3.0-or-later,
+/// c3edca5, its #587; 2026-12-10.)
 macro_rules! api {
-    ($($field:ident: $name:literal => $ty:ty,)*) => {
+    ($($field:ident: $name:literal => $ty:ty,)* ; opt $($opt_field:ident: $opt_name:literal => $opt_ty:ty,)*) => {
         struct Api {
             $($field: $ty,)*
+            $($opt_field: Option<$opt_ty>,)*
         }
 
         impl Api {
-            fn bind(find: impl Fn(&CStr) -> Result<Export, String>) -> Result<Api, String> {
+            fn bind(
+                find: impl Fn(&CStr) -> Result<Export, String>,
+                find_opt: impl Fn(&CStr) -> Option<Export>,
+            ) -> Result<Api, String> {
                 Ok(Api {
                     $($field: {
                         let f = find($name)?;
                         // SAFETY: SDL's export of that name, of that signature.
                         unsafe { std::mem::transmute::<Export, $ty>(f) }
                     },)*
+                    $($opt_field: find_opt($opt_name).map(|f| {
+                        // SAFETY: SDL's export of that name, of that signature.
+                        unsafe { std::mem::transmute::<Export, $opt_ty>(f) }
+                    }),)*
                 })
             }
         }
@@ -138,6 +162,9 @@ api! {
     get_gamepad_button: c"SDL_GetGamepadButton" => unsafe extern "C" fn(Gamepad, c_int) -> bool,
     get_gamepad_axis: c"SDL_GetGamepadAxis" => unsafe extern "C" fn(Gamepad, c_int) -> i16,
     rumble_gamepad: c"SDL_RumbleGamepad" => unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
+    ; opt
+    // (MiniXS c3edca5, 2026-12-10.)
+    rumble_gamepad_triggers: c"SDL_RumbleGamepadTriggers" => unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
 }
 
 impl Api {
@@ -163,11 +190,17 @@ impl Api {
                 std::io::Error::last_os_error()
             ));
         }
-        let api = Api::bind(|name| {
-            // SAFETY: a loaded module and a terminated name.
-            unsafe { GetProcAddress(module, name.as_ptr().cast()) }
-                .ok_or_else(|| format!("{} has no {}", path.display(), name.to_string_lossy()))
-        })?;
+        let api = Api::bind(
+            |name| {
+                // SAFETY: a loaded module and a terminated name.
+                unsafe { GetProcAddress(module, name.as_ptr().cast()) }
+                    .ok_or_else(|| format!("{} has no {}", path.display(), name.to_string_lossy()))
+            },
+            |name| {
+                // SAFETY: a loaded module and a terminated name.
+                unsafe { GetProcAddress(module, name.as_ptr().cast()) }
+            },
+        )?;
         Ok((api, path))
     }
 
@@ -220,9 +253,9 @@ struct Snapshot {
 /// Between the thread and the source.
 struct Shared {
     pads: Mutex<[Option<Snapshot>; PADS]>,
-    /// The motor speeds the title asked for last per slot (low, high) that
-    /// the thread has not sent yet.
-    rumble: Mutex<[Option<(u16, u16)>; PADS]>,
+    /// The motor speeds the title asked for last per slot (low, high,
+    /// left trigger, right trigger) that the thread has not sent yet.
+    rumble: Mutex<[Option<(u16, u16, u16, u16)>; PADS]>,
 }
 
 /// The source: SDL's pads, the keyboard as with XInput.
@@ -248,7 +281,9 @@ impl Source for Sdl {
     /// Leaves the speeds for the thread, which owns SDL.
     fn rumbler(&self) -> Rumbler {
         let shared = self.shared.clone();
-        Box::new(move |slot, low, high| lock(&shared.rumble)[slot] = Some((low, high)))
+        Box::new(move |slot, low, high, left_trigger, right_trigger| {
+            lock(&shared.rumble)[slot] = Some((low, high, left_trigger, right_trigger));
+        })
     }
 }
 
@@ -322,8 +357,9 @@ struct Pad {
     gamepad: Gamepad,
     name: String,
     raw: Raw,
-    /// The speeds being held, and when they were last sent.
-    rumble: Option<((u16, u16), Instant)>,
+    /// The speeds being held (low, high, left trigger, right trigger), and
+    /// when they were last sent.
+    rumble: Option<((u16, u16, u16, u16), Instant)>,
 }
 
 /// A pad's state as SDL gives it: our button bits, the axes.
@@ -525,8 +561,12 @@ impl Thread<'_> {
     }
 
     /// Sends the speeds the title asked for, and again those held (a request
-    /// for an empty slot is dropped, as XInput's fails); 0, 0 stops.
+    /// for an empty slot is dropped, as XInput's fails); all zeros stop. The
+    /// trigger motors' with `LARP_IMPULSE_TRIGGERS` on, where this SDL has the
+    /// call ([`impulse_triggers`]; MiniXS c3edca5, 2026-12-10); a pad without
+    /// them refuses it, which is not said.
     fn rumble(&mut self) {
+        let triggers_on = impulse_triggers() && self.api.rumble_gamepad_triggers.is_some();
         let asked = std::mem::take(&mut *lock(&self.shared.rumble));
         for (slot, pad) in self.pads.iter_mut().enumerate() {
             let Some(pad) = pad else {
@@ -536,10 +576,13 @@ impl Thread<'_> {
                 .rumble
                 .filter(|(_, sent)| sent.elapsed() >= RUMBLE_RESEND)
                 .map(|(speeds, _)| speeds);
-            let Some(speeds @ (low, high)) = asked[slot].or(held) else {
+            let Some((low, high, left_trigger, right_trigger)) = asked[slot].or(held) else {
                 continue;
             };
-            let stop = speeds == (0, 0);
+            // (Off: the trigger levels are dropped, and all is as before.)
+            let (left_trigger, right_trigger) = if triggers_on { (left_trigger, right_trigger) } else { (0, 0) };
+            let speeds = (low, high, left_trigger, right_trigger);
+            let stop = low == 0 && high == 0;
             // SAFETY: an open gamepad.
             let sent = unsafe {
                 (self.api.rumble_gamepad)(
@@ -557,7 +600,14 @@ impl Thread<'_> {
                     self.api.error()
                 );
             }
-            pad.rumble = (!stop).then(|| (speeds, Instant::now()));
+            let stop_triggers = left_trigger == 0 && right_trigger == 0;
+            if triggers_on && let Some(rumble_triggers) = self.api.rumble_gamepad_triggers {
+                // SAFETY: an open gamepad.
+                let _ = unsafe {
+                    rumble_triggers(pad.gamepad, left_trigger, right_trigger, if stop_triggers { 0 } else { RUMBLE_HOLD_MS })
+                };
+            }
+            pad.rumble = (!(stop && stop_triggers)).then(|| (speeds, Instant::now()));
         }
     }
 

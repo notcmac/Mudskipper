@@ -192,12 +192,65 @@ fn version_number(name: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) b33d725, by Androtim (its
+// #501, "save retries"): a save's folder steps (listing, reading, the
+// commit's rename) are tried again for about 290 ms when Windows answers
+// with a sharing or access error, as it does for a moment while an
+// antivirus or the indexer holds a file just written. Before, the first
+// such answer failed the title's save or load (2026-12-10).
+const TRANSIENT_FS_BACKOFFS_MS: [u64; 8] = [10, 20, 30, 40, 50, 50, 50, 50];
+
+fn is_transient_fs_error(e: &std::io::Error) -> bool {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    e.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(
+            e.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+        )
+}
+
+fn retry_transient_fs_with<T>(
+    mut op: impl FnMut() -> std::io::Result<T>,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> std::io::Result<T> {
+    let mut backoff_ms = TRANSIENT_FS_BACKOFFS_MS.iter().copied();
+    loop {
+        match op() {
+            Ok(v) => return Ok(v),
+            Err(e) if is_transient_fs_error(&e) => {
+                let Some(ms) = backoff_ms.next() else {
+                    return Err(e);
+                };
+                sleep(std::time::Duration::from_millis(ms));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// `LARP_SAVE_RETRY` (on unless `0` or `off`, as MiniXS has it always): the
+/// retries above. Off: each step is tried once, as before (2026-12-10).
+fn save_retry() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !matches!(std::env::var("LARP_SAVE_RETRY").as_deref().map(str::trim), Ok("0" | "off")))
+}
+
+fn retry_transient_fs<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    if !save_retry() {
+        return op();
+    }
+    retry_transient_fs_with(op, std::thread::sleep)
+}
+
 /// VIctory's recovery rule: establish a readable version before pruning
 /// any older one. A broken newer directory keeps its number, not its priority.
 fn current(dir: &Path) -> std::io::Result<Option<Version>> {
     let mut committed = Vec::new();
     let mut highest = 0;
-    for entry in std::fs::read_dir(dir)? {
+    // (The `retry_transient_fs` wrappers in this file: MiniXS b33d725, 2026-12-10.)
+    for entry in retry_transient_fs(|| std::fs::read_dir(dir))? {
         let entry = entry?;
         let file = entry.file_name();
         let file = file.to_string_lossy();
@@ -211,7 +264,7 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
     committed.sort_unstable_by(|a, b| b.cmp(a));
     for (i, number) in committed.iter().enumerate() {
         let path = dir.join(format!("v{number}"));
-        let manifest = match std::fs::read(path.join(MANIFEST)) {
+        let manifest = match retry_transient_fs(|| std::fs::read(path.join(MANIFEST))) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
@@ -222,7 +275,7 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
         // A manifest cut at a string boundary parses with fewer blob names
         // whose files are here; the count, written before it, tells. None:
         // a version written before the count.
-        match std::fs::read(path.join(BLOB_COUNT)) {
+        match retry_transient_fs(|| std::fs::read(path.join(BLOB_COUNT))) {
             Ok(count) if count == (blobs.len() as u32).to_le_bytes() => {}
             Ok(_) => continue,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -233,7 +286,7 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
             continue;
         }
         let complete = (0..blobs.len()).try_fold(true, |ok, b| -> std::io::Result<bool> {
-            match std::fs::metadata(path.join(b.to_string())) {
+            match retry_transient_fs(|| std::fs::metadata(path.join(b.to_string()))) {
                 Ok(m) => Ok(ok && m.is_file()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
                 Err(e) => Err(e),
@@ -260,6 +313,12 @@ fn current_named(dir: &Path, name: &str) -> std::io::Result<Option<Version>> {
     }
 }
 
+/// Where a crash test stops the process (test builds only).
+fn step() {
+    #[cfg(test)]
+    crash_tests::crash_point();
+}
+
 /// A blob of a new version: new data, or the previous version's file.
 enum Source<'a> {
     Data(&'a [u8]),
@@ -275,10 +334,19 @@ fn commit(
     blobs: &[(&str, Source<'_>)],
 ) -> std::io::Result<()> {
     let staged = dir.join(format!("v{number}.new"));
-    if staged.exists() {
+    // MiniXS b33d725 (2026-12-10): the staging steps and the commit's rename
+    // are retried on a sharing or access error (`LARP_SAVE_RETRY`); with the
+    // switch off they run as before.
+    if save_retry() {
+        match retry_transient_fs(|| std::fs::remove_dir_all(&staged)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    } else if staged.exists() {
         std::fs::remove_dir_all(&staged)?;
     }
-    std::fs::create_dir_all(&staged)?;
+    retry_transient_fs(|| std::fs::create_dir_all(&staged))?;
     let write = |path: PathBuf, data: &[u8]| -> std::io::Result<()> {
         let mut file = std::fs::File::create(path)?;
         file.write_all(data)?;
@@ -292,11 +360,16 @@ fn commit(
             Source::Kept(from) => std::fs::hard_link(from, &path)
                 .or_else(|_| std::fs::copy(from, &path).map(drop))?,
         }
+        step();
     }
     let names: Vec<&str> = blobs.iter().map(|(n, _)| *n).collect();
     write(staged.join(BLOB_COUNT), &(names.len() as u32).to_le_bytes())?;
     write(staged.join(MANIFEST), &manifest(name, display, &names))?;
-    std::fs::rename(&staged, dir.join(format!("v{number}")))?;
+    step();
+    // (Retried on a sharing or lock error: MiniXS b33d725, 2026-12-10; the crash test's steps kept.)
+    let committed_dir = dir.join(format!("v{number}"));
+    retry_transient_fs(|| std::fs::rename(&staged, &committed_dir))?;
+    step();
     Ok(())
 }
 
@@ -534,6 +607,7 @@ impl Update {
         // The old version is garbage now; a crash here leaves it for later.
         if let Some(old) = &current {
             let _ = std::fs::remove_dir_all(&old.dir);
+            step();
         }
         S_OK
     }
@@ -747,9 +821,12 @@ fn delete(root: &Path, name: &str) -> HRESULT {
     }
     let gone = dir.with_extension("gone");
     let _ = std::fs::remove_dir_all(&gone);
-    if let Err(e) = std::fs::rename(&dir, &gone) {
+    step();
+    // (Retried on a sharing or lock error: MiniXS b33d725, 2026-12-10.)
+    if let Err(e) = retry_transient_fs(|| std::fs::rename(&dir, &gone)) {
         return io_error(&dir, &e);
     }
+    step();
     let _ = std::fs::remove_dir_all(&gone);
     S_OK
 }
@@ -765,7 +842,7 @@ fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8
         .into_iter()
         .map(|name| {
             let i = version.blobs.iter().position(|b| *b == name).ok_or(BLOB_NOT_FOUND)?;
-            let data = std::fs::read(version.blob(i)).map_err(|e| io_error(&c.dir, &e))?;
+            let data = retry_transient_fs(|| std::fs::read(version.blob(i))).map_err(|e| io_error(&c.dir, &e))?;
             Ok((name, data))
         })
         .collect()
@@ -1185,3 +1262,241 @@ static VTABLE: Methods<30> = Methods([
     submit_async as *const (),         // 0xe0
     submit_result as *const (),        // 0xe8
 ]);
+
+/// A process killed in the middle of a save leaves the old container or
+/// the new one, whole. The test runs the save in a child process (this test
+/// binary, `crash_child`) that stops for good at the n-th step ([`step`]),
+/// for every n until the save finishes, and reads what is left.
+/// (Ported from VIctory, GPL-3.0-or-later.)
+#[cfg(test)]
+mod crash_tests {
+    use std::io::BufRead as _;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    static STEPS: AtomicU32 = AtomicU32::new(0);
+
+    /// In a child process of the crash test, stops for good at the step
+    /// `XGAMESAVE_TEST_STOP` names and says so.
+    pub(super) fn crash_point() {
+        let Ok(stop) = std::env::var("XGAMESAVE_TEST_STOP") else {
+            return;
+        };
+        if stop.parse() == Ok(STEPS.fetch_add(1, Ordering::SeqCst) + 1) {
+            println!("STOPPED");
+            let _ = std::io::stdout().flush();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        }
+    }
+
+    /// A folder of its own under the temp folder.
+    fn scratch(name: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("larp-save-{name}-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn update(root: &Path, display: &str, changes: &[(&str, Option<&str>)]) -> HRESULT {
+        Update {
+            name: "Slot".into(),
+            dir: container_dir(root, "Slot"),
+            display: Some(display.into()),
+            changes: changes
+                .iter()
+                .map(|(n, d)| (n.to_string(), d.map(|d| d.as_bytes().to_vec())))
+                .collect(),
+        }
+        .submit()
+    }
+
+    /// The container `Slot`: display name and blobs.
+    fn state(root: &Path) -> Option<(String, Vec<(String, String)>)> {
+        let c = Provider { root: root.into() }.container("Slot");
+        let display = current_named(&c.dir, "Slot").unwrap()?.display;
+        let blobs = read(&c, None).unwrap();
+        let text = |(n, d): (String, Vec<u8>)| (n, String::from_utf8(d).unwrap());
+        Some((display, blobs.into_iter().map(text).collect()))
+    }
+
+    fn old_state() -> Option<(String, Vec<(String, String)>)> {
+        Some(("one".into(), vec![("a".into(), "old a".into()), ("b".into(), "old b".into())]))
+    }
+
+    /// Run by the crash test in a child process; does nothing otherwise.
+    #[test]
+    fn crash_child() {
+        let (Ok(root), Ok(op)) = (std::env::var("XGAMESAVE_TEST_CHILD"), std::env::var("XGAMESAVE_TEST_OP")) else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let hr = if op == "update" {
+            update(&root, "two", &[("a", Some("new a")), ("b", None), ("c", Some("new c"))])
+        } else {
+            delete(&root, "Slot")
+        };
+        assert_eq!(hr, S_OK);
+        println!("FINISHED");
+    }
+
+    /// Kills a process in the middle of an update (and of a deletion) at
+    /// every step: what is left is the whole old container or the whole
+    /// new one.
+    #[test]
+    fn a_kill_at_any_step_leaves_old_or_new() {
+        let new = Some(("two".into(), vec![("a".into(), "new a".into()), ("c".into(), "new c".into())]));
+        for (op, after) in [("update", new), ("delete", None)] {
+            let mut seen = (0, 0);
+            for stop in 1.. {
+                assert!(stop < 100, "{op}: never finished");
+                let root = scratch("crash");
+                assert_eq!(update(&root, "one", &[("a", Some("old a")), ("b", Some("old b"))]), S_OK);
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "modules::xgamesave::crash_tests::crash_child", "--nocapture"])
+                    .args(["--test-threads=1"])
+                    .env("XGAMESAVE_TEST_CHILD", &root)
+                    .env("XGAMESAVE_TEST_OP", op)
+                    .env("XGAMESAVE_TEST_STOP", stop.to_string())
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let out = std::io::BufReader::new(child.stdout.take().unwrap());
+                let mut finished = false;
+                for line in out.lines() {
+                    let line = line.unwrap();
+                    if line.contains("STOPPED") {
+                        break;
+                    }
+                    finished |= line.contains("FINISHED");
+                }
+                let _ = child.kill();
+                child.wait().unwrap();
+                let left = state(&root);
+                let _ = std::fs::remove_dir_all(&root);
+                if left == old_state() {
+                    seen.0 += 1;
+                } else {
+                    assert_eq!(left, after, "{op}, killed at step {stop}");
+                    seen.1 += 1;
+                }
+                if finished {
+                    break;
+                }
+            }
+            assert!(seen.0 > 0 && seen.1 > 1, "{op}: {seen:?}");
+        }
+    }
+
+    /// A kept blob that cannot be hard-linked (NTFS allows 1024 links to a
+    /// file) is copied into the new version with its exact bytes.
+    #[cfg(windows)]
+    #[test]
+    fn a_kept_blob_past_the_link_limit_is_copied() {
+        let root = scratch("links-root");
+        let links = scratch("links");
+        assert_eq!(update(&root, "one", &[("a", Some("old a")), ("b", Some("old b"))]), S_OK);
+        const NTFS: &str = "the temp folder must be on NTFS, which allows 1024 links to a file";
+        let old_b = container_dir(&root, "Slot").join("v1").join("1");
+        for i in 0..1023 {
+            std::fs::hard_link(&old_b, links.join(i.to_string())).expect(NTFS);
+        }
+        // Under Wine the temp folder is on a Linux file system, which allows far
+        // more links to a file. The blob never runs out of links there, so the
+        // copy cannot be reached.
+        let Err(full) = std::fs::hard_link(&old_b, links.join("full")) else {
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::remove_dir_all(&links);
+            eprintln!("skipped: the temp folder allows more than 1024 links to a file");
+            return;
+        };
+        assert_eq!(full.kind(), std::io::ErrorKind::TooManyLinks, "{NTFS}");
+
+        assert_eq!(update(&root, "two", &[("a", Some("new a"))]), S_OK);
+
+        let new = ("two".into(), vec![("a".into(), "new a".into()), ("b".into(), "old b".into())]);
+        let left = state(&root);
+        let old_gone = !old_b.exists();
+        let kept = std::fs::read(links.join("0")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&links);
+        assert_eq!(left, Some(new));
+        assert!(old_gone);
+        assert_eq!(kept, b"old b");
+    }
+}
+
+// From MiniXS b33d725 (its #501, 2026-12-10): the retry helper's tests.
+#[cfg(test)]
+mod retry_tests {
+    use std::io;
+    use std::time::Duration;
+
+    use super::{TRANSIENT_FS_BACKOFFS_MS, is_transient_fs_error, retry_transient_fs_with};
+
+    #[test]
+    fn retries_transient_errors_with_backoff_and_succeeds() {
+        let mut attempts = 0usize;
+        let mut sleeps = Vec::new();
+        let out = retry_transient_fs_with(
+            || {
+                attempts += 1;
+                if attempts <= 3 {
+                    let err = match attempts {
+                        1 => io::Error::new(io::ErrorKind::PermissionDenied, "AV scan lock"),
+                        2 => io::Error::from_raw_os_error(32), // ERROR_SHARING_VIOLATION
+                        _ => io::Error::from_raw_os_error(5),  // ERROR_ACCESS_DENIED
+                    };
+                    Err(err)
+                } else {
+                    Ok(42usize)
+                }
+            },
+            |d| sleeps.push(d),
+        );
+        assert_eq!(out.unwrap(), 42);
+        assert_eq!(attempts, 4);
+        assert_eq!(sleeps, vec![Duration::from_millis(10), Duration::from_millis(20), Duration::from_millis(30)]);
+
+        assert!(is_transient_fs_error(&io::Error::from_raw_os_error(33)));
+    }
+
+    #[test]
+    fn exhausts_budget_when_transient_error_persists() {
+        let mut attempts = 0usize;
+        let mut sleeps = Vec::new();
+        let err = retry_transient_fs_with(
+            || -> io::Result<()> {
+                attempts += 1;
+                Err(io::Error::from_raw_os_error(32))
+            },
+            |d| sleeps.push(d),
+        )
+        .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(32));
+        assert_eq!(attempts, TRANSIENT_FS_BACKOFFS_MS.len() + 1);
+        let expected: Vec<Duration> = TRANSIENT_FS_BACKOFFS_MS.iter().map(|&ms| Duration::from_millis(ms)).collect();
+        assert_eq!(sleeps, expected);
+    }
+
+    #[test]
+    fn non_transient_errors_propagate_immediately_without_sleep() {
+        for kind in [io::ErrorKind::NotFound, io::ErrorKind::StorageFull] {
+            let mut attempts = 0usize;
+            let mut sleeps = 0usize;
+            let err = retry_transient_fs_with(
+                || -> io::Result<()> {
+                    attempts += 1;
+                    Err(io::Error::new(kind, "permanent failure"))
+                },
+                |_| sleeps += 1,
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), kind);
+            assert_eq!(attempts, 1);
+            assert_eq!(sleeps, 0);
+        }
+    }
+}

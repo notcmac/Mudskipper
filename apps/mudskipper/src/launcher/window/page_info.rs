@@ -1,0 +1,680 @@
+//! The Info page (2026-12-10, the launcher rework): short cards that are
+//! easy to read, in a scroll view. From the top: the keys in the game as a
+//! grid of key caps, the mod menu in three lines, what Mudskipper is, what
+//! Larp+ adds to standard larp, the credits, the community's links and the
+//! licence line.
+//!
+//! The user, 2026-12-10, about the tab this replaces (three columns of small
+//! text): "make it much easier to read as i cant read that too much text,
+//! hard to read, small, make it look nicer", "add the discord link", "make
+//! the github say coming soon", "remove the check for updates - make it say
+//! coming soon as github not public yet".
+//!
+//! The page keeps nothing of its own but where its scroll view stands, and
+//! the kit keeps that. `draw` runs while the window's state is locked: it
+//! calls nothing of the window that takes a window; `click` does.
+
+#[cfg(not(test))]
+use mudskipper_core::i18n::text as t;
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Graphics::Gdi::{DRAW_TEXT_FORMAT, DT_CENTER, DT_WORDBREAK};
+
+use super::super::choices::{Choices, Maker};
+use super::kit::{BUTTON_H, Button, CHIP_H, DIM, INK, Icon, LINE, ROSE, Rect, SUBTEXT, TEAL, Tone, Ui};
+// (In the tests the text is looked up in the language the test asks for, on
+// its own thread: the display language itself is shared by every test.)
+#[cfg(test)]
+use tests::t;
+
+/// The scroll view's name in the kit.
+const VIEW: &str = "info";
+
+/// What can be clicked here: the numbers `click` gets back.
+const DISCORD: u32 = 1;
+const GITHUB: u32 = 2;
+const UPDATES: u32 = 3;
+
+/// The gap between two cards, a card's margin inside, the height of its
+/// title (from its top to its content), and the room under the last card.
+const GAP: i32 = 16;
+const PAD: i32 = 20;
+const TITLE_H: i32 = 54;
+const FOOT: i32 = 20;
+/// How far the scroll view reaches into the page's right margin: its thumb
+/// stands beside the cards, not on them.
+const THUMB_ROOM: i32 = 14;
+
+/// A key cap: its height, its least width, and the gap between two.
+const CAP_H: i32 = 30;
+const CAP_W: i32 = 42;
+const CAP_GAP: i32 = 6;
+/// The keys stand three in a row.
+const KEY_COLS: usize = 3;
+
+/// The engine's name on its tag: a name, the same in every language.
+const LARP_PLUS: &str = "Larp+";
+
+/// Credits (2026-12-10): the projects whose work Mudskipper carries, and
+/// the people the Info tab has thanked by name since its first day. Names,
+/// the same in every language; the words around them are the catalogs'.
+const WORK_FROM: [&str; 7] = ["larp-amd", "vodka", "MiniXS", "Darner", "GIMZZY", "DropItLikeItsHot", "OceanDrive"];
+// (Darner is named once, under the work we carry; 2026-12-10.)
+const THANKS: [&str; 5] = ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"];
+
+/// A text's size, weight and colour.
+#[derive(Clone, Copy)]
+struct Style {
+    size: i32,
+    weight: i32,
+    rgb: u32,
+}
+
+const fn style(size: i32, weight: i32, rgb: u32) -> Style {
+    Style { size, weight, rgb }
+}
+
+// Body text is 14 (13 for a note), never under 12: the tab this replaces
+// was hard to read at 11 and 12.
+const TITLE: Style = style(16, 600, INK);
+const MAIN: Style = style(14, 400, INK);
+const BODY: Style = style(14, 400, SUBTEXT);
+const NOTE: Style = style(13, 400, SUBTEXT);
+const LABEL: Style = style(12, 600, DIM);
+
+/// Draws the page in `area` (layout units: everything right of the left
+/// panel, under the top bar and above the bottom bar) for the choices `c`.
+/// Called at every paint.
+pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
+    let [x, y, w, h] = ui.page_header(area, t("launcher.nav.info"), t("launcher.info.sub"));
+    // Whether larp's engine (Larp+) plays the next run: the keys and the
+    // mod menu only it has are lit then, and each card says its own.
+    let larp = super::super::larp::chosen(c);
+    let amd = c.maker == Maker::Amd;
+    let half = (w - GAP) / 2;
+    let right = x + w - half;
+
+    // Measured first, then drawn: a card's ground is drawn before what
+    // stands on it, and two cards side by side are as high as the higher.
+    let keys_h = keys(ui, false, [x, 0, w], larp);
+    let second = mod_menu(ui, false, [x, 0, half], larp).max(about(ui, false, [right, 0, half]));
+    let third = plus(ui, false, [x, 0, half], amd).max(credits(ui, false, [right, 0, half]));
+    let community_h = community(ui, false, [x, 0, w]);
+    let licence_h = licence(ui, false, [x, 0, w]);
+    let total = keys_h + GAP + second + GAP + third + GAP + community_h + GAP + licence_h + FOOT;
+
+    let view = [x, y, w + THUMB_ROOM, h];
+    #[cfg(test)]
+    let sent = tests::send(ui, view, total);
+    let top = ui.scroll_begin(VIEW, view);
+    #[cfg(test)]
+    drop(sent);
+    let mut at = top;
+    if ui.visible(at, keys_h) {
+        ui.card([x, at, w, keys_h]);
+        keys(ui, true, [x, at, w], larp);
+    }
+    at += keys_h + GAP;
+    if ui.visible(at, second) {
+        ui.card([x, at, half, second]);
+        mod_menu(ui, true, [x, at, half], larp);
+        ui.card([right, at, half, second]);
+        about(ui, true, [right, at, half]);
+    }
+    at += second + GAP;
+    if ui.visible(at, third) {
+        ui.card([x, at, half, third]);
+        plus(ui, true, [x, at, half], amd);
+        ui.card([right, at, half, third]);
+        credits(ui, true, [right, at, half]);
+    }
+    at += third + GAP;
+    if ui.visible(at, community_h) {
+        ui.card([x, at, w, community_h]);
+        community(ui, true, [x, at, w]);
+    }
+    at += community_h + GAP;
+    licence(ui, true, [x, at, w]);
+    at += licence_h + FOOT;
+    debug_assert_eq!(at - top, total);
+    ui.scroll_end(at - top);
+}
+
+/// A click on one of this page's own regions: `id` is the number the page
+/// gave when it drew it. The window paints again afterwards.
+pub(super) fn click(window: HWND, id: u32, c: &Choices) {
+    let _ = c;
+    match id {
+        DISCORD => super::open_link(window, super::DISCORD_URL),
+        // (Drawn as buttons only once there is something behind them.)
+        GITHUB => {
+            if let Some(url) = super::github_link() {
+                super::open_link(window, url);
+            }
+        }
+        UPDATES => super::check_for_updates(window),
+        _ => {}
+    }
+}
+
+/// The mouse wheel turned over this page: the kit moves the scroll view.
+pub(super) fn wheel(by: i32) -> bool {
+    let _ = by;
+    false
+}
+
+/// For the pictures (tests only): 0, the page from its top; 1, scrolled to
+/// its end; 2 and up, a view's height further down each.
+#[cfg(test)]
+pub(super) fn sample(n: u32) {
+    tests::SAMPLE.set(n);
+}
+
+/// One line of text that has to fit its place (the tests look, in every
+/// language: nothing on this page may be cut off).
+fn line(ui: &Ui, text: &str, at: Rect, style: Style, format: DRAW_TEXT_FORMAT) {
+    #[cfg(test)]
+    tests::fits(text, ui.c.text_width(text, style.size, style.weight), at[2]);
+    ui.c.text(text, at, style.size, style.weight, style.rgb, LINE | format);
+}
+
+/// Text wrapped to the width `w` from `x`, `y` down: drawn where `paint`.
+/// Returns its height.
+fn para(ui: &Ui, paint: bool, text: &str, [x, y, w]: [i32; 3], style: Style) -> i32 {
+    let h = ui.c.text_height(text, w, style.size, style.weight);
+    if paint && ui.visible(y, h) {
+        ui.c.text(text, [x, y, w, h], style.size, style.weight, style.rgb, DT_WORDBREAK);
+    }
+    h
+}
+
+/// A card's title: a picture in the accent and the name, with `tag` (a
+/// small word on a tinted ground) at the right where there is one. Returns
+/// the y the card's content begins at.
+fn title(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], icon: Icon, name: &str, tag: Option<&str>) -> i32 {
+    if paint {
+        let tag_w = tag.map_or(0, |word| ui.tag_w(word) + 10);
+        ui.icon(icon, [x + PAD, y + 16, 22, 26], 16, ROSE);
+        line(ui, name, [x + PAD + 32, y + 16, w - 2 * PAD - 32 - tag_w, 26], TITLE, 0);
+        if let Some(word) = tag {
+            ui.tag(x + w - PAD - ui.tag_w(word), y + 19, word, Tone::Accent);
+        }
+    }
+    y + TITLE_H
+}
+
+/// The width a key's cap takes.
+fn cap_width(ui: &Ui, key: &str) -> i32 {
+    (ui.c.text_width(key, 13, 600) + 22).max(CAP_W)
+}
+
+/// The width the caps of `names` take ("F1 / F10" is two keys).
+fn caps_width(ui: &Ui, names: &str) -> i32 {
+    names.split(" / ").map(|key| cap_width(ui, key) + CAP_GAP).sum::<i32>() - CAP_GAP
+}
+
+/// The caps of `names` from `x`, `y`: each a key seen from above, its face
+/// a shade lighter than the rim under it. Quieter where not `lit` (a key
+/// the engine chosen does not have).
+fn caps(ui: &Ui, names: &str, x: i32, y: i32, lit: bool) {
+    let (rim, edge, face, ink) = if lit { (0x16ffffff, 0x40ffffff, 0x1cffffff, INK) } else { (0x0cffffff, 0x20ffffff, 0x0cffffff, DIM) };
+    let mut cx = x;
+    for key in names.split(" / ") {
+        let w = cap_width(ui, key);
+        ui.c.round_argb([cx, y, w, CAP_H], 7, rim);
+        ui.c.stroke_round_argb([cx, y, w, CAP_H], 7, 1.0, edge);
+        ui.c.round_argb([cx + 2, y + 2, w - 4, CAP_H - 7], 5, face);
+        ui.c.text(key, [cx, y - 2, w, CAP_H], 13, 600, ink, LINE | DT_CENTER);
+        cx += w + CAP_GAP;
+    }
+}
+
+/// Keys in the game: a grid of key caps, each with what it does in a word
+/// or two, and "Larp+ only" under the ones larp's engine alone has
+/// (`super::INFO_KEYS`). Under the grid, what that means for the engine the
+/// next run plays. Returns the card's height.
+fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], larp: bool) -> i32 {
+    let mut at = title(ui, paint, [x, y, w], Icon::Keyboard, t("launcher.info.heading.keys"), None);
+    let inner = w - 2 * PAD;
+    let col_w = (inner - (KEY_COLS as i32 - 1) * GAP) / KEY_COLS as i32;
+    // The words begin at the same place in every cell: after the widest caps.
+    let caps_w = super::INFO_KEYS.iter().map(|(names, ..)| caps_width(ui, names)).max().unwrap_or(CAP_W);
+    let (label_x, label_w) = (caps_w + 14, col_w - caps_w - 14);
+    let only = t("launcher.info.keys.only");
+    // Each key's words: their height (two lines where a language needs
+    // them), and with the line under them.
+    let heights: Vec<(i32, i32)> = super::INFO_KEYS
+        .iter()
+        .map(|(_, what, plus)| {
+            let label_h = ui.c.text_height(t(what), label_w, 14, 600);
+            (label_h, label_h + if *plus { 18 } else { 0 })
+        })
+        .collect();
+    for (keys, heights) in super::INFO_KEYS.chunks(KEY_COLS).zip(heights.chunks(KEY_COLS)) {
+        let row_h = heights.iter().map(|(_, block_h)| *block_h).max().unwrap_or(0).max(CAP_H) + 16;
+        if paint && ui.visible(at, row_h) {
+            for (col, ((names, what, plus), (label_h, block_h))) in keys.iter().zip(heights).enumerate() {
+                let cx = x + PAD + col as i32 * (col_w + GAP);
+                let lit = larp || !*plus;
+                caps(ui, names, cx, at + (row_h - CAP_H) / 2, lit);
+                let ty = at + (row_h - block_h) / 2;
+                ui.c.text(t(what), [cx + label_x, ty, label_w, *label_h], 14, 600, if lit { INK } else { DIM }, DT_WORDBREAK);
+                if *plus {
+                    line(ui, only, [cx + label_x, ty + label_h, label_w, 18], style(12, 600, ROSE), 0);
+                }
+            }
+        }
+        at += row_h;
+    }
+    at += 6;
+    if paint {
+        ui.hairline(x + PAD, at, inner);
+    }
+    at += 13;
+    let note = t(if larp { "launcher.info.keys.note_on" } else { "launcher.info.keys.note_off" });
+    at += para(ui, paint, note, [x + PAD, at, inner], NOTE);
+    at + 16 - y
+}
+
+/// One of a card's short lines: a picture, then the words (wrapped).
+/// Returns its height.
+fn step(ui: &mut Ui, paint: bool, icon: Icon, tint: u32, text: &str, [x, y, w]: [i32; 3], style: Style) -> i32 {
+    let h = ui.c.text_height(text, w - 34, style.size, style.weight).max(20);
+    if paint && ui.visible(y, h) {
+        ui.icon(icon, [x, y, 22, 20], 15, tint);
+        ui.c.text(text, [x + 34, y, w - 34, h], style.size, style.weight, style.rgb, DT_WORDBREAK);
+    }
+    h
+}
+
+/// Mod menu: how to open it on a keyboard and on a controller, and where
+/// to change that; with Mudskipper's own engine chosen, that it needs
+/// Larp+. Returns the card's height.
+fn mod_menu(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], larp: bool) -> i32 {
+    let mut at = title(ui, paint, [x, y, w], Icon::Repair, t("launcher.info.heading.mod_menu"), Some(LARP_PLUS));
+    let place = |at: i32| [x + PAD, at, w - 2 * PAD];
+    for (icon, key) in [
+        (Icon::Keyboard, "launcher.info.mod_menu.keyboard"),
+        (Icon::Game, "launcher.info.mod_menu.controller"),
+        (Icon::Settings, "launcher.info.mod_menu.change"),
+    ] {
+        at += step(ui, paint, icon, ROSE, t(key), place(at), MAIN) + 12;
+    }
+    if !larp {
+        if paint {
+            ui.hairline(x + PAD, at, w - 2 * PAD);
+        }
+        at += 12;
+        at += step(ui, paint, Icon::Info, DIM, t("launcher.info.mod_menu.needs"), place(at), NOTE) + 12;
+    }
+    at - 12 + 18 - y
+}
+
+/// What Mudskipper is: two or three short sentences, each on its own, the
+/// first in the main ink. Returns the card's height.
+fn about(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
+    let mut at = title(ui, paint, [x, y, w], Icon::Info, t("launcher.info.heading.about"), None);
+    for (n, sentence) in t("launcher.info.about").lines().enumerate() {
+        at += para(ui, paint, sentence, [x + PAD, at, w - 2 * PAD], if n == 0 { MAIN } else { BODY }) + 10;
+    }
+    at - 10 + 18 - y
+}
+
+/// Larp+ and standard larp: a line on what Larp+ is, then what it adds, one
+/// short line each. The line on AMD's upscaler and the one on AMD's default
+/// engine show on an AMD card alone (`amd`). Returns the card's height.
+fn plus(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], amd: bool) -> i32 {
+    let mut at = title(ui, paint, [x, y, w], Icon::Bolt, t("launcher.info.heading.differs"), None);
+    let place = |at: i32| [x + PAD, at, w - 2 * PAD];
+    at += para(ui, paint, t("launcher.info.differs"), place(at), BODY) + 14;
+    let adds = [
+        (true, "launcher.info.plus.fixes"),
+        (true, "launcher.info.plus.speed"),
+        (amd, "launcher.info.plus.amd"),
+        (true, "launcher.info.plus.menus"),
+        (true, "launcher.info.plus.prompts"),
+        (true, "launcher.info.plus.shaders"),
+        (true, "launcher.info.plus.saves"),
+        (true, "launcher.info.plus.sheet"),
+    ];
+    for (_, key) in adds.into_iter().filter(|(shown, _)| *shown) {
+        at += step(ui, paint, Icon::Check, TEAL, t(key), place(at), MAIN) + 8;
+    }
+    if amd {
+        at += 6;
+        at += para(ui, paint, t("launcher.info.plus.amd_default"), place(at), NOTE) + 8;
+    }
+    at - 8 + 18 - y
+}
+
+/// Names as small pills, one after another, onto the next line where the
+/// width is used up; `tail` (words without a pill) after the last. Returns
+/// the height they take.
+fn pills(ui: &Ui, paint: bool, names: &[&str], tail: &str, [x, y, w]: [i32; 3]) -> i32 {
+    const H: i32 = 26;
+    const BETWEEN: i32 = 6;
+    let (mut cx, mut cy) = (x, y);
+    let mut place = |width: i32| {
+        if cx > x && cx + width > x + w {
+            (cx, cy) = (x, cy + H + BETWEEN);
+        }
+        let at = [cx, cy, width, H];
+        cx += width + BETWEEN;
+        at
+    };
+    for name in names {
+        let at = place(ui.c.text_width(name, 13, 600) + 22);
+        if paint && ui.visible(at[1], H) {
+            ui.c.round_argb(at, H / 2, 0x14ffffff);
+            ui.c.stroke_round_argb(at, H / 2, 1.0, 0x2affffff);
+            line(ui, name, [at[0], at[1] - 1, at[2], H], style(13, 600, INK), DT_CENTER);
+        }
+    }
+    if !tail.is_empty() {
+        let at = place(ui.c.text_width(tail, 13, 400) + 6);
+        if paint && ui.visible(at[1], H) {
+            line(ui, tail, [at[0] + 2, at[1] - 1, at[2], H], NOTE, 0);
+        }
+    }
+    cy + H - y
+}
+
+/// Credits: who made Mudskipper, what it is built on, whose work it
+/// carries and who is thanked. Returns the card's height.
+fn credits(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
+    let mut at = title(ui, paint, [x, y, w], Icon::Heart, t("launcher.info.heading.credits"), None);
+    let (left, inner) = (x + PAD, w - 2 * PAD);
+    // A small word over each group.
+    let label = |ui: &Ui, key: &'static str, at: i32| {
+        if paint && ui.visible(at, 18) {
+            line(ui, t(key), [left, at, inner, 18], LABEL, 0);
+        }
+        22
+    };
+    at += para(ui, paint, t("launcher.info.by"), [left, at, inner], style(17, 600, INK)) + 14;
+    at += label(ui, "launcher.info.credits.built_label", at);
+    at += para(ui, paint, t("launcher.info.credits.built"), [left, at, inner], MAIN) + 14;
+    at += label(ui, "launcher.info.credits.work_label", at);
+    at += pills(ui, paint, &WORK_FROM, t("launcher.info.credits.others"), [left, at + 2, inner]) + 2 + 14;
+    at += label(ui, "launcher.info.credits.thanks_label", at);
+    at += pills(ui, paint, &THANKS, "", [left, at + 2, inner]) + 2 + 10;
+    at += para(ui, paint, t("launcher.info.credits.thanks"), [left, at, inner], NOTE);
+    at + 18 - y
+}
+
+/// "Coming soon" where a button will be: a chip, so it reads as not here
+/// yet, not as a button that does nothing.
+fn soon(ui: &mut Ui, x: i32, y: i32, room: i32) {
+    let word = t("launcher.info.soon");
+    #[cfg(test)]
+    tests::fits(word, ui.chip_w(word), room);
+    let _ = room;
+    ui.chip(x, y + (BUTTON_H - CHIP_H) / 2, word, Tone::Accent);
+}
+
+/// Community: Discord with its button (live); GitHub and Updates, each
+/// "coming soon" until there is a link (`super::github_link`) or the update
+/// check is on (`super::updates_live`), and a button from then on. Returns
+/// the card's height.
+fn community(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
+    const BETWEEN: i32 = 12;
+    const TILE_PAD: i32 = 16;
+    let top = title(ui, paint, [x, y, w], Icon::People, t("launcher.info.heading.community"), None);
+    let tile_w = (w - 2 * PAD - 2 * BETWEEN) / 3;
+    let text_w = tile_w - 2 * TILE_PAD;
+    let (github, updates) = (super::github_link().is_some(), super::updates_live());
+    let tiles = [
+        (Icon::Chat, "Discord", t("launcher.info.discord.text")),
+        (Icon::Code, "GitHub", t(if github { "launcher.info.github.live" } else { "launcher.info.github.text" })),
+        (Icon::Sync, t("launcher.info.updates.title"), t(if updates { "launcher.info.updates.live" } else { "launcher.info.updates.text" })),
+    ];
+    // The three stand in line: as high as the longest text needs.
+    let text_h = tiles.iter().map(|(_, _, text)| ui.c.text_height(text, text_w, 13, 400)).max().unwrap_or(0);
+    let tile_h = 14 + 24 + 8 + text_h + 14 + BUTTON_H + TILE_PAD;
+    if paint && ui.visible(top, tile_h) {
+        for (n, (icon, name, text)) in tiles.into_iter().enumerate() {
+            let tx = x + PAD + n as i32 * (tile_w + BETWEEN);
+            ui.c.round_argb([tx, top, tile_w, tile_h], 8, 0x0cffffff);
+            ui.c.stroke_round_argb([tx, top, tile_w, tile_h], 8, 1.0, 0x1cffffff);
+            let left = tx + TILE_PAD;
+            ui.icon(icon, [left, top + 14, 20, 24], 16, ROSE);
+            line(ui, name, [left + 30, top + 14, text_w - 30, 24], style(15, 600, INK), 0);
+            ui.c.text(text, [left, top + 46, text_w, text_h], 13, 400, SUBTEXT, DT_WORDBREAK);
+            let at = [left, top + 46 + text_h + 14, text_w, BUTTON_H];
+            let (button, id) = match n {
+                0 => (Some((t("launcher.nav.discord"), Icon::Chat)), DISCORD),
+                1 => (github.then(|| (t("launcher.info.github.open"), Icon::Open)), GITHUB),
+                _ => (updates.then(|| (t("launcher.info.updates.check"), Icon::Sync)), UPDATES),
+            };
+            match button {
+                Some((label, icon)) => {
+                    // (Discord's is the page's one thing to do: the accent.)
+                    let b = if n == 0 { Button::primary(label) } else { Button::secondary(label) };
+                    let b = b.icon(icon);
+                    #[cfg(test)]
+                    tests::fits(label, ui.button_w(&b), at[2]);
+                    ui.button(at, &b, id);
+                }
+                None => soon(ui, at[0], at[1], at[2]),
+            }
+        }
+    }
+    top + tile_h + PAD - y
+}
+
+/// The licence line: small but readable, under the last card. Returns its
+/// height.
+fn licence(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
+    let text = t("launcher.info.official").replace("{0}", super::version());
+    if paint && ui.visible(y, 20) {
+        ui.icon(Icon::Page, [x + PAD, y, 18, 20], 13, DIM);
+    }
+    para(ui, paint, &text, [x + PAD + 30, y, w - 2 * PAD - 30], style(13, 400, DIM))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::ptr::null_mut;
+    use std::sync::{Mutex, MutexGuard};
+
+    use mudskipper_core::i18n;
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::Graphics::GdiPlus::*;
+
+    use super::super::kit::{self, Canvas, Hit, Rect, Tables};
+    use super::super::{HEIGHT, PAGE, WIDTH};
+    use super::*;
+
+    thread_local! {
+        /// The sample the page is drawn in on this thread ([`sample`]).
+        pub(super) static SAMPLE: Cell<u32> = const { Cell::new(0) };
+        /// The language this thread's page is drawn in; `None`: the
+        /// display language, as outside the tests.
+        static LANGUAGE: Cell<Option<&'static str>> = const { Cell::new(None) };
+        /// The texts that did not fit their place in this thread's draws.
+        static TIGHT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// The text of `key` in this thread's language.
+    pub(super) fn t(key: &'static str) -> &'static str {
+        match LANGUAGE.get() {
+            Some(tag) => i18n::messages(tag).and_then(|all| all.binary_search_by(|(k, _)| (*k).cmp(key)).ok().map(|n| all[n].1)).unwrap_or(key),
+            None => i18n::text(key),
+        }
+    }
+
+    /// Notes a text `width` wide that has `room` to stand in, where it does
+    /// not fit.
+    pub(super) fn fits(text: &str, width: i32, room: i32) {
+        if width > room {
+            TIGHT.with_borrow_mut(|tight| tight.push(format!("{text:?} is {width} wide in {room}")));
+        }
+    }
+
+    /// The kit's requests to a scroll view are kept by the view's name for
+    /// every thread together: one draw of this page at a time passes from
+    /// here to its `scroll_begin`.
+    static SENDING: Mutex<()> = Mutex::new(());
+
+    /// For a picture of the page scrolled down ([`sample`]). New tables do
+    /// not know the content's height yet, and a view cannot be sent further
+    /// than that: so the view is begun and ended once left of the window,
+    /// only to tell the tables the height, and then sent where the sample
+    /// wants it.
+    pub(super) fn send(ui: &mut Ui, view: Rect, total: i32) -> MutexGuard<'static, ()> {
+        let guard = SENDING.lock().unwrap_or_else(|e| e.into_inner());
+        let n = SAMPLE.get() as i32;
+        if n > 0 {
+            ui.scroll_begin(VIEW, [-4 * view[2], view[1], view[2], view[3]]);
+            ui.scroll_end(total);
+            kit::scroll_to(VIEW, if n == 1 { total } else { (n - 1) * (view[3] - 40) });
+        }
+        guard
+    }
+
+    /// The page drawn off screen as the window draws it, on the window's
+    /// ground, in `language` for the choices `c` and the sample `sample`;
+    /// written to the shots folder's `info` folder as `name`.bgra where one
+    /// is asked for (`MUD_LAUNCHER_SHOTS`). Returns the regions it made and
+    /// the texts that did not fit.
+    fn picture(name: &str, language: &'static str, c: &Choices, sample: u32) -> (Tables, Vec<String>) {
+        static GDIPLUS: std::sync::Once = std::sync::Once::new();
+        GDIPLUS.call_once(|| {
+            let mut token = 0;
+            let startup = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
+            // SAFETY: GDI+ is started once for this process's tests.
+            unsafe { assert_eq!(GdiplusStartup(&mut token, &startup, null_mut()), Ok) };
+        });
+        let instant = |mut tables: Tables| {
+            tables.instant = true;
+            tables
+        };
+        let mut tables = instant(Tables::default());
+        LANGUAGE.set(Some(language));
+        SAMPLE.set(sample);
+        TIGHT.take();
+        // SAFETY: a 32-bit picture of ours with GDI+ on it, drawn into and
+        // released here (as the window's own test draws its pictures).
+        unsafe {
+            let screen = GetDC(null_mut());
+            let dc = CreateCompatibleDC(screen);
+            let header = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: WIDTH, biHeight: -HEIGHT, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..Default::default() };
+            let info = BITMAPINFO { bmiHeader: header, ..Default::default() };
+            let mut bits: *mut std::ffi::c_void = null_mut();
+            let dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            assert!(!dib.is_null() && !bits.is_null());
+            let old = SelectObject(dc, dib);
+            SetBkMode(dc, TRANSPARENT as i32);
+            let mut graphics = null_mut();
+            assert_eq!(GdipCreateFromHDC(dc, &mut graphics), Ok);
+            GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+            {
+                let canvas = Canvas::new(graphics, dc);
+                let mut ui = Ui::new(&canvas, &mut tables, 5_000);
+                super::super::shell::backdrop(&mut ui);
+                ui.bound(PAGE);
+                draw(&mut ui, PAGE, c);
+                ui.unbound();
+                ui.finish();
+            }
+            GdipDeleteGraphics(graphics);
+            GdiFlush();
+            if let Some(dir) = std::env::var_os("MUD_LAUNCHER_SHOTS").map(|dir| std::path::PathBuf::from(dir).join("info")) {
+                let _ = std::fs::create_dir_all(&dir);
+                let raw = std::slice::from_raw_parts(bits as *const u8, (WIDTH * HEIGHT * 4) as usize);
+                let _ = std::fs::write(dir.join(format!("{name}.bgra")), raw);
+            }
+            SelectObject(dc, old);
+            DeleteObject(dib);
+            DeleteDC(dc);
+            ReleaseDC(null_mut(), screen);
+        }
+        LANGUAGE.set(None);
+        SAMPLE.set(0);
+        assert_eq!(tables.motion(), kit::Motion::Still, "{name}: nothing moves once everything is at rest");
+        (tables, TIGHT.take())
+    }
+
+    /// The cards the page is drawn for: an NVIDIA RTX card (larp plays), an
+    /// AMD card with Mudskipper's own engine and with Larp+, and any other.
+    fn cards() -> [(&'static str, Choices); 4] {
+        let of = |maker, amd_larp| Choices { maker, amd_larp, ..Choices::default() };
+        [("nv", of(Maker::NvidiaRtx, false)), ("amd", of(Maker::Amd, false)), ("amd-larp", of(Maker::Amd, true)), ("other", of(Maker::Other, false))]
+    }
+
+    fn offers(tables: &Tables, id: u32) -> bool {
+        tables.regions().iter().any(|r| r.hit == Hit::Page(id))
+    }
+
+    /// Every catalog key this file names is in the English catalog (and so
+    /// in all nine: `mudskipper_core::i18n`'s own test), the keys' names
+    /// too.
+    #[test]
+    fn every_text_this_page_names_is_in_the_catalog() {
+        let source = include_str!("page_info.rs");
+        let mut seen = 0;
+        for piece in source.split("\"launcher.").skip(1) {
+            let rest = piece.split('"').next().unwrap_or_default();
+            // (This test's own pieces of a key are no keys.)
+            if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.') {
+                continue;
+            }
+            let key = format!("launcher.{rest}");
+            assert!(i18n::english(&key).is_some(), "{key} is not in locales/en.json");
+            seen += 1;
+        }
+        assert!(seen > 40, "{seen}");
+        for (_, what, _) in super::super::INFO_KEYS {
+            assert!(i18n::english(what).is_some(), "{what} is not in locales/en.json");
+        }
+    }
+
+    /// In all nine languages and on every card: no text is cut off, the
+    /// page is longer than its view and scrolls to its end, and what can be
+    /// clicked is what is live. Discord always; GitHub and Updates only
+    /// once there is a link and the update check is on, "coming soon"
+    /// until then.
+    #[test]
+    fn the_page_fits_and_offers_what_is_live_in_every_language() {
+        for (tag, _) in i18n::languages() {
+            for (card, c) in cards() {
+                for sample in [0, 2, 1] {
+                    let name = format!("{tag}-{card}-{sample}");
+                    let (tables, tight) = picture(&name, tag, &c, sample);
+                    assert!(tight.is_empty(), "{name}: {tight:?}");
+                    for r in tables.regions() {
+                        let [x, y, w, h] = r.at;
+                        assert!(x >= PAGE[0] && y >= PAGE[1] && x + w <= PAGE[0] + PAGE[2] && y + h <= PAGE[1] + PAGE[3], "{name}: {r:?}");
+                    }
+                    // The community's card is the last: under the fold from
+                    // the top, in view at the end.
+                    let (github, updates) = (super::super::github_link().is_some(), super::super::updates_live());
+                    match sample {
+                        0 => assert!(!offers(&tables, DISCORD), "{name}: the page is longer than its view"),
+                        1 => {
+                            assert!(offers(&tables, DISCORD), "{name}: Discord's button is live");
+                            assert_eq!((offers(&tables, GITHUB), offers(&tables, UPDATES)), (github, updates), "{name}");
+                        }
+                        _ => {}
+                    }
+                    assert!(github || !offers(&tables, GITHUB), "{name}: GitHub is coming soon, not a button");
+                    assert!(updates || !offers(&tables, UPDATES), "{name}: Updates are coming soon, not a button");
+                }
+            }
+        }
+    }
+
+    /// "F1 / F10" is two keys' caps, side by side; the names thanked are
+    /// the ones the Info tab had.
+    #[test]
+    fn keys_split_into_caps_and_the_thanks_are_kept() {
+        assert_eq!("F1 / F10".split(" / ").collect::<Vec<_>>(), ["F1", "F10"]);
+        assert!(super::super::INFO_KEYS.iter().any(|(names, _, plus)| *names == "F11" && *plus));
+        for name in ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"] {
+            assert!(THANKS.contains(&name), "{name}");
+        }
+        for name in ["larp-amd", "vodka", "MiniXS", "Darner", "GIMZZY", "DropItLikeItsHot", "OceanDrive"] {
+            assert!(WORK_FROM.contains(&name), "{name}");
+        }
+    }
+}

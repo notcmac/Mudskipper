@@ -62,6 +62,9 @@ const AUX: &[&str] = &[
     "emit/host.rs",
     "emit/rect.rs",
     "emit/validator.rs",
+    // (vodka b766927's tests of the wave-wide retry, skuza-oss/vodka, GPL-3.0-or-later;
+    // 2026-12-10)
+    "emit/widen_tests.rs",
     "ir/tests.rs",
 ];
 
@@ -190,6 +193,12 @@ fn core_reaches_scoped_only_at_known_sites() {
         ("emit/lower.rs", "alike = super::alike::find(p, x.st, &x.res.waterfall.reads);"),
         ("emit/lower.rs", "let own_bits: super::own_bits::OwnBits = match &exchange {"),
         ("emit/lower.rs", "super::own_bits::find(p, x.st)"),
+        // (2026-12-11) vodka's "S5" (skuza-oss/vodka, GPL-3.0-or-later, 15818ed;
+        // `emit::UNIFORM_FIRST`): `alike::find` for a compute program with a first-lane read
+        // whose console wave is one host wave. Its key takes `alike.rs` by tag 12 for every
+        // compute program with such a read (`by_hash::uniform_first_gate`), as
+        // `tag12_for_compute_programs_with_a_first_lane_read` there checks.
+        ("emit/lower.rs", "alike = super::alike::find(p, x.st, &x.res.waterfall.reads);"),
         ("emit/lower.rs", "&& counted.get_or_insert_with(|| super::counted::Counted::new(p)).passes(b, back).is_none();"),
         ("emit/lower.rs", "self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;"),
         ("emit/lower.rs", "self.spanned(inst, live, |l| l.bvh(inst, b, i)).map_err(|why| unsupported(offset, why))?;"),

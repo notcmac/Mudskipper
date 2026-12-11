@@ -52,6 +52,11 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use crate::host::{HostList, host};
 use crate::watch::PAGE;
 
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154, MiniXS #482 (Androtim/MiniXS e7a8ae4), from
+// CaullenOmdahl/Boxon (2026-12-10): the chunk marks a refresh passes over cold memory by
+// (`LARP_COLD_SKIP`), kept by the striped write watch's journals (`LARP_WATCH_STRIPED=1`).
+pub(crate) mod cold_skip;
+
 /// A title buffer's host copy.
 pub(crate) struct Shadow {
     pub(crate) buffer: ID3D12Resource,
@@ -66,7 +71,17 @@ pub(crate) struct Shadow {
     /// Per page of title memory from `start`'s on: the write-watch asking
     /// after which it was last copied (0: never).
     copied: Mutex<Vec<u64>>,
-    /// Whether the memory is write-watched: unknown, yes, no.
+    /// With the striped write watch (`LARP_WATCH_STRIPED=1`; vodka 7bb2154, MiniXS #482,
+    /// 2026-12-10), per 2 MiB chunk (`cold_skip::CHUNK_PAGES`) from `start`: the journal
+    /// mark seen when a walk last left every page of the chunk fresh. Empty until then.
+    verified: Mutex<Vec<u64>>,
+    /// With the striped write watch: spans `(from, to)` a refresh left clean, each with
+    /// whether it is guarded view memory, the asking it was left at, and the hash of its
+    /// blocks' epochs then (`crate::watch::region_epoch`), for a refresh that finds
+    /// nothing moved to pass over the span without walking `copied`.
+    clean_spans: Mutex<std::collections::HashMap<(usize, usize), (bool, u64, u64)>>,
+    /// Whether the memory is write-watched: unknown, yes, no; with the striped write
+    /// watch also 3, guarded view memory ([`WATCHED_GUARDED`]).
     watched: AtomicU8,
     /// Ranges shaders of a submission not yet copied back may be writing:
     /// title memory there is older than the copy.
@@ -142,6 +157,10 @@ pub(crate) struct Shadow {
     held: crate::finals::Held,
     /// Its place in a heap shared with other copies (`crate::ownedslab`).
     slab: Option<crate::ownedslab::Placed>,
+    /// Whether it fell back to the PC's memory for want of room on the card, and when it was
+    /// last bound read-only: for the placement mover (`crate::cardmem::placeline`, vodka
+    /// 64253c8, 2026-12-10).
+    pub(crate) place: crate::cardmem::placeline::Mark,
 }
 
 /// The host heap a copy's buffer is placed in, from [`LEAD`] to its end,
@@ -383,7 +402,12 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
 /// copy, if the copy is to be there: the size is at least [`CARD_LEAST`]
 /// and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`).
-fn card_for(size: u64) -> Option<ID3D12Resource> {
+///
+/// `spilled` is set where only the card's room refused it (the layer's
+/// budget or [`CARD_MOST`]): the copy the caller then makes in the PC's
+/// memory is one the placement mover may move later
+/// (`crate::cardmem::placeline`, vodka 64253c8, 2026-12-10).
+fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
     let (least, most) = card_limits();
     if size < least || size >= 1 << 30 {
         return None;
@@ -401,10 +425,12 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
     // Only while the card has room by the layer's budget
     // (`crate::cardmem::may_place`), and [`CARD_MOST`] at most.
     if !crate::cardmem::may_place(size) {
+        *spilled = true;
         return None;
     }
     if CARD_BYTES[0].fetch_add(size, Ordering::Relaxed) + size > most {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
+        *spilled = true;
         return None;
     }
     let buffer = host.uav_buffer(crate::hostmem::Pool::Copies, size);
@@ -1094,6 +1120,317 @@ fn give_back(v: Vec<u8>) {
 
 const NOT_WATCHED: u8 = 2;
 
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154, by skuza, as MiniXS has it (Androtim/MiniXS e7a8ae4, its
+// #482, by Androtim, from CaullenOmdahl/Boxon 19db553), ported 2026-12-10: the refresh of a copy under the striped
+// write watch (`LARP_WATCH_STRIPED=1`). Which pages are stale is worked out first (`plan_stale_spans`,
+// `plan_stale_piece_spans`), then copied: whole 64 KiB pages as before, or only the 4 KiB pages the kernel reported
+// where it can be told that nothing else of the page changed since the copy took it (`LARP_DIRTY_4K`), passing over
+// 2 MiB chunks no write was noted in since they were last walked (`LARP_COLD_SKIP`). With the watch as it was,
+// none of this runs.
+
+/// `Shadow::watched`: view memory, known to be guarded (the kernel's write watch is not asked about it).
+const WATCHED_GUARDED: u8 = 3;
+
+/// Whether `copy_stale` skips 2 MiB chunks with unchanged journal marks
+/// (`LARP_COLD_SKIP=0` disables, `LARP_COLD_SKIP=alt` alternates; on by default).
+fn cold_skip() -> bool {
+    match cold_skip::mode() {
+        0 => false,
+        1 => true,
+        _ => {
+            static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            let on = (EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs() / 20)
+                .is_multiple_of(2);
+            static LAST: AtomicU8 = AtomicU8::new(2);
+            if LAST.swap(u8::from(on), Ordering::Relaxed) != u8::from(on) {
+                tracing::info!(
+                    "refreshes pass over chunks with no write since from now (LARP_COLD_SKIP=alt): {}",
+                    if on {
+                        "ON"
+                    } else {
+                        "off, every page looked at as usual"
+                    }
+                );
+            }
+            on
+        }
+    }
+}
+
+/// With [`cold_skip`], since the last log: pages looked at one by one, pages
+/// passed over without walking.
+static COLD_SKIP: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Logs [`cold_skip`] stats alongside periodic frame metrics when active.
+#[cfg(feature = "diagnostics")]
+fn cold_skip_log(frames: f64) {
+    let [walked, passed] = COLD_SKIP.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
+    if walked + passed == 0 {
+        return;
+    }
+    let frames = frames.max(1.0);
+    tracing::info!(
+        "refreshes with LARP_COLD_SKIP per frame: {:.0} pages of 64 KiB passed over, {:.0} looked at ({:.1}% passed over)",
+        passed as f64 / frames,
+        walked as f64 / frames,
+        passed as f64 * 100.0 / (walked + passed) as f64
+    );
+}
+
+struct StalePlan {
+    runs: Vec<(usize, usize)>,
+    #[cfg(feature = "diagnostics")]
+    why: Vec<(usize, usize, bool)>,
+    walked: usize,
+    passed: usize,
+}
+
+#[derive(Clone, Copy)]
+enum PiecePage {
+    Clean,
+    Whole,
+    Sub(u16),
+}
+
+fn push_contiguous_run(runs: &mut Vec<(usize, usize)>, a: usize, b: usize) {
+    if a >= b {
+        return;
+    }
+    if let Some(last) = runs.last_mut()
+        && a <= last.1
+    {
+        last.1 = last.1.max(b);
+    } else {
+        runs.push((a, b));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_stale_spans(
+    start: usize,
+    len: usize,
+    copied: &mut [u64],
+    verified: Option<&mut Vec<u64>>,
+    from: usize,
+    to: usize,
+    now: u64,
+    written: &[(usize, u64)],
+    subs: &[(usize, u64, u64, u16)],
+    marks: Option<&[(usize, u64)]>,
+) -> StalePlan {
+    const KERNEL_PAGE: usize = 4096;
+    const SUB_PAGES: usize = PAGE / KERNEL_PAGE;
+    let base = start / PAGE;
+    let end = start + len;
+    let pages = base..base + copied.len();
+    let mut chunks = marks
+        .zip(verified)
+        .map(|(marks, v)| cold_skip::Chunks::new(v, pages, marks));
+    let mut writes = written.iter().peekable();
+    let mut sub_iter = subs.iter().peekable();
+    let (mut runs, mut run): (Vec<(usize, usize)>, Option<usize>) = (Vec::new(), None);
+    #[cfg(feature = "diagnostics")]
+    let mut why = Vec::new();
+    let (mut walked, mut passed) = (0usize, 0usize);
+    let last = (to - 1) / PAGE;
+    for span in cold_skip::spans(from / PAGE, last) {
+        if chunks.as_ref().is_some_and(|c| c.unchanged(&span)) {
+            if let Some(first) = run.take() {
+                push_contiguous_run(&mut runs, (first * PAGE).max(from), (span.start * PAGE).min(to));
+            }
+            passed += span.len();
+            continue;
+        }
+        walked += span.len();
+        let mut all_fresh = true;
+        for page in span.clone() {
+            while writes.peek().is_some_and(|w| w.0 < page) {
+                writes.next();
+            }
+            let write = match writes.peek() {
+                Some(&&(p, w)) if p == page => {
+                    writes.next();
+                    w
+                }
+                _ => 0,
+            };
+            while sub_iter.peek().is_some_and(|s| s.0 < page) {
+                sub_iter.next();
+            }
+            let sub = sub_iter
+                .peek()
+                .filter(|s| s.0 == page && s.1 == write && write != 0)
+                .map(|s| (s.2, s.3));
+            let at = &mut copied[page - base];
+            let taken = *at;
+            if taken == 0 || write > taken {
+                #[cfg(feature = "diagnostics")]
+                {
+                    let (x, y) = ((page * PAGE).max(from), ((page + 1) * PAGE).min(to));
+                    why.push((x, y, taken == 0));
+                }
+                if (page * PAGE).max(start) >= from && ((page + 1) * PAGE).min(end) <= to {
+                    *at = now;
+                }
+                all_fresh &= cold_skip::fresh(*at, write);
+                if let Some((prev_ask, bits)) = sub
+                    && taken != 0
+                    && prev_ask <= taken
+                    && bits != 0
+                    && bits != u16::MAX
+                {
+                    if let Some(first) = run.take() {
+                        push_contiguous_run(&mut runs, (first * PAGE).max(from), (page * PAGE).min(to));
+                    }
+                    let mut k = 0usize;
+                    while k < SUB_PAGES {
+                        if bits & (1 << k) == 0 {
+                            k += 1;
+                            continue;
+                        }
+                        let k_start = k;
+                        while k < SUB_PAGES && (bits & (1 << k)) != 0 {
+                            k += 1;
+                        }
+                        let sub_from = (page * PAGE + k_start * KERNEL_PAGE).max(from);
+                        let sub_to = (page * PAGE + k * KERNEL_PAGE).min(to);
+                        push_contiguous_run(&mut runs, sub_from, sub_to);
+                    }
+                } else {
+                    run.get_or_insert(page);
+                }
+            } else {
+                all_fresh &= cold_skip::fresh(*at, write);
+                if let Some(first) = run.take() {
+                    push_contiguous_run(&mut runs, (first * PAGE).max(from), (page * PAGE).min(to));
+                }
+            }
+        }
+        if let Some(chunks) = chunks.as_mut() {
+            chunks.walked(&span, all_fresh);
+        }
+    }
+    if let Some(first) = run {
+        push_contiguous_run(&mut runs, (first * PAGE).max(from), ((last + 1) * PAGE).min(to));
+    }
+    StalePlan {
+        runs,
+        #[cfg(feature = "diagnostics")]
+        why,
+        walked,
+        passed,
+    }
+}
+
+// (Eight arguments, as its twin above has ten: allowed for the code checker here, 2026-12-10.)
+#[allow(clippy::too_many_arguments)]
+fn plan_stale_piece_spans(
+    start: usize,
+    len: usize,
+    copied: &mut [u64],
+    pieces: &[(usize, usize)],
+    span: (usize, usize),
+    now: u64,
+    written: &[(usize, u64)],
+    subs: &[(usize, u64, u64, u16)],
+) -> (Vec<(usize, usize)>, Vec<(usize, usize, bool)>) {
+    const KERNEL_PAGE: usize = 4096;
+    const SUB_PAGES: usize = PAGE / KERNEL_PAGE;
+    let base = start / PAGE;
+    let end = start + len;
+    let first = pieces[0].0 / PAGE;
+    let last = (pieces[pieces.len() - 1].1 - 1) / PAGE;
+    let mut writes = written.iter().skip_while(|&&(p, _)| p < first).peekable();
+    let mut sub_iter = subs.iter().skip_while(|s| s.0 < first).peekable();
+    let mut stale: Vec<(PiecePage, bool)> = Vec::with_capacity(last + 1 - first);
+    for page in first..=last {
+        let write = match writes.peek() {
+            Some(&&(p, w)) if p == page => {
+                writes.next();
+                w
+            }
+            _ => 0,
+        };
+        while sub_iter.peek().is_some_and(|s| s.0 < page) {
+            sub_iter.next();
+        }
+        let sub = sub_iter
+            .peek()
+            .filter(|s| s.0 == page && s.1 == write && write != 0)
+            .map(|s| (s.2, s.3));
+        let at = &mut copied[page - base];
+        let taken = *at;
+        if taken == 0 || write > taken {
+            let entry = if let Some((prev_ask, bits)) = sub
+                && taken != 0
+                && prev_ask <= taken
+                && bits != 0
+                && bits != u16::MAX
+            {
+                PiecePage::Sub(bits)
+            } else {
+                PiecePage::Whole
+            };
+            stale.push((entry, taken == 0));
+            if (page * PAGE).max(start) >= span.0 && ((page + 1) * PAGE).min(end) <= span.1 {
+                *at = now;
+            }
+        } else {
+            stale.push((PiecePage::Clean, false));
+        }
+    }
+    let mut runs = Vec::new();
+    let mut why = Vec::new();
+    for &(a, b) in pieces {
+        let mut run: Option<usize> = None;
+        let (lo, hi) = (a / PAGE, (b - 1) / PAGE);
+        for page in lo..=hi {
+            let (kind, first_copy) = stale[page - first];
+            match kind {
+                PiecePage::Clean => {
+                    if let Some(r) = run.take() {
+                        push_contiguous_run(&mut runs, (r * PAGE).max(a), (page * PAGE).min(b));
+                    }
+                }
+                PiecePage::Whole => {
+                    let (x, y) = ((page * PAGE).max(a), ((page + 1) * PAGE).min(b));
+                    if cfg!(feature = "diagnostics") && x < y {
+                        why.push((x, y, first_copy));
+                    }
+                    run.get_or_insert(page);
+                }
+                PiecePage::Sub(bits) => {
+                    let (x, y) = ((page * PAGE).max(a), ((page + 1) * PAGE).min(b));
+                    if cfg!(feature = "diagnostics") && x < y {
+                        why.push((x, y, first_copy));
+                    }
+                    if let Some(r) = run.take() {
+                        push_contiguous_run(&mut runs, (r * PAGE).max(a), (page * PAGE).min(b));
+                    }
+                    let mut k = 0usize;
+                    while k < SUB_PAGES {
+                        if bits & (1 << k) == 0 {
+                            k += 1;
+                            continue;
+                        }
+                        let k_start = k;
+                        while k < SUB_PAGES && (bits & (1 << k)) != 0 {
+                            k += 1;
+                        }
+                        let sub_from = (page * PAGE + k_start * KERNEL_PAGE).max(a);
+                        let sub_to = (page * PAGE + k * KERNEL_PAGE).min(b);
+                        push_contiguous_run(&mut runs, sub_from, sub_to);
+                    }
+                }
+            }
+        }
+        if let Some(r) = run {
+            push_contiguous_run(&mut runs, (r * PAGE).max(a), ((hi + 1) * PAGE).min(b));
+        }
+    }
+    (runs, why)
+}
+
 // Fixed-size equality compiles to two SIMD comparisons on Windows x64.
 // Only the first or last unequal chunk needs a byte-wise search.
 const DIFF_CHUNK: usize = 32;
@@ -1546,6 +1883,9 @@ static BACK_CLASS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 /// where the card does the search ([`CARD_LEAST`]); a
 /// window outside buffers cannot as the code stands.
 pub(crate) fn back_line(frames: f64) {
+    // (The striped write watch's cold-skip counts, with the diagnostics; vodka 7bb2154, 2026-12-10.)
+    #[cfg(feature = "diagnostics")]
+    cold_skip_log(frames);
     #[cfg(feature = "diagnostics")]
     {
         let s = STORED.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames);
@@ -2196,6 +2536,8 @@ impl Shadow {
     /// use of it while a write lock on it is open (a lock may open between
     /// two uses).
     pub(crate) fn used_by(self: &Arc<Self>, list: &HostList, address: u64, len: u64, ask: crate::askwhy::Ask) {
+        // (the placement mover's mark of a recent read-only binding: vodka 64253c8, 2026-12-10)
+        self.place.asked(ask.who());
         self.used_again();
         if let Some(object) = &self.uploaded
             && object.lock_open()
@@ -2224,6 +2566,8 @@ impl Shadow {
     /// and what the title declared (diagnostics, `crate::askwhy`).
     pub(crate) fn refresh(self: &Arc<Self>, list: &HostList, address: u64, len: u64, ask: crate::askwhy::Ask) {
         let _zone = larp_tracy::zone_fine!("mirror: refresh asked");
+        // (the placement mover's mark: vodka 64253c8, 2026-12-10)
+        self.place.asked(ask.who());
         // The layer's card buffer: only held.
         if self.owned {
             self.owned_use(list, address, len, ask);
@@ -2302,6 +2646,8 @@ impl Shadow {
     /// the list is reset.
     pub(crate) fn refresh_exact(self: &Arc<Self>, list: &HostList, address: u64, len: u64, ask: crate::askwhy::Ask) {
         let _zone = larp_tracy::zone_fine!("mirror: exact refresh asked");
+        // (the placement mover's mark: vodka 64253c8, 2026-12-10)
+        self.place.asked(ask.who());
         if self.owned {
             self.owned_use(list, address, len, ask);
             return;
@@ -2333,6 +2679,9 @@ impl Shadow {
             start,
             len,
             copied: Mutex::new(vec![0; pages as usize]),
+            // (Filled by the striped write watch's refreshes alone; 2026-12-10.)
+            verified: Mutex::default(),
+            clean_spans: Mutex::default(),
             watched: AtomicU8::new(0),
             pending: Mutex::default(),
             flights: Mutex::default(),
@@ -2358,6 +2707,7 @@ impl Shadow {
             readback: None,
             held: Default::default(),
             slab: None,
+            place: crate::cardmem::placeline::Mark::new(),
         }
     }
 
@@ -2617,6 +2967,8 @@ impl Shadow {
     #[track_caller]
     pub(crate) fn gpu_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
         let _zone = larp_tracy::zone_fine!("mirror: shader writes declared");
+        // (a copy shaders write is never moved by the placement mover: vodka 64253c8, 2026-12-10)
+        self.place.wrote();
         // The fed heap: what shaders write stays in its card buffer, and
         // nothing comes back (the title's CPU reads none of it). The list
         // holds it, as any copy it uses.
@@ -3306,7 +3658,13 @@ impl Shadow {
                 let copied_opt = WATCH_SCRATCH.with(|cell| {
                     let mut written = cell.borrow_mut();
                     let now = crate::watch::writes_into(first, last, &mut written)?;
-                    self.watched.store(1, Ordering::Relaxed);
+                    // With the striped write watch a copy known as guarded view memory (3) keeps
+                    // that mark (vodka 7bb2154, 2026-12-10); as before without it.
+                    if crate::watch::striped_on() {
+                        let _ = self.watched.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed);
+                    } else {
+                        self.watched.store(1, Ordering::Relaxed);
+                    }
                     #[cfg(feature = "diagnostics")]
                     {
                         crate::watch::observe(first, last);
@@ -3314,7 +3672,14 @@ impl Shadow {
                         crate::regions::asked(first, us);
                         crate::askwhy::asked(first, last, us);
                     }
-                    let copied = self.copy_stale_pieces(&group, span, now, &written);
+                    // With the striped write watch: only the 4 KiB pages the kernel reported, where
+                    // that can be told (`LARP_DIRTY_4K`; vodka 7bb2154, 2026-12-10).
+                    let copied = if crate::watch::striped_on() {
+                        let subs = if written.is_empty() { Vec::new() } else { crate::watch::subpages(first, last) };
+                        self.copy_stale_pieces_planned(&group, span, now, &written, &subs)
+                    } else {
+                        self.copy_stale_pieces(&group, span, now, &written)
+                    };
                     Some(copied)
                 });
                 if let Some(copied) = copied_opt {
@@ -3393,6 +3758,10 @@ impl Shadow {
     /// [`Shadow::update`] of `[from, to)` (inside the buffer) where no
     /// shader writes.
     fn update_free(&self, from: usize, to: usize) -> usize {
+        // The striped write watch's refresh (`LARP_WATCH_STRIPED=1`; vodka 7bb2154, 2026-12-10).
+        if crate::watch::striped_on() {
+            return self.update_free_striped(from, to);
+        }
         if self.watched.load(Ordering::Relaxed) != NOT_WATCHED {
             #[cfg(feature = "diagnostics")]
             let asking = std::time::Instant::now();
@@ -3473,6 +3842,258 @@ impl Shadow {
         // Cut to the range: next to it shaders may be writing the copy.
         if let Some(first) = run {
             bytes += self.copy((first * PAGE).max(from), ((last + 1) * PAGE).min(to));
+        }
+        bytes
+    }
+
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154, by skuza, as MiniXS has them (Androtim/MiniXS
+    // e7a8ae4, its #482, by Androtim, from CaullenOmdahl/Boxon 19db553), ported 2026-12-10: the three functions
+    // above as the striped write watch's refresh runs them (`LARP_WATCH_STRIPED=1`). The ones above stay as they
+    // were for the watch as it was.
+
+    /// [`Shadow::update_free`] under the striped write watch. A span a refresh left clean is passed over
+    /// while nothing moved in it (`clean_spans`; no lock of the watch's taken for view memory published
+    /// clean). Guarded view memory, once known as such, goes straight to the guards; write-watched memory is
+    /// asked with its 4 KiB pages (`LARP_DIRTY_4K`) and its chunk marks (`LARP_COLD_SKIP`).
+    fn update_free_striped(&self, from: usize, to: usize) -> usize {
+        let mode = self.watched.load(Ordering::Relaxed);
+        if mode != NOT_WATCHED {
+            let cached = {
+                let spans = self.clean_spans.lock().unwrap_or_else(|e| e.into_inner());
+                spans.get(&(from, to)).copied()
+            };
+            if let Some((is_guarded, last_asked, prev_ep)) = cached {
+                let still_clean = if is_guarded && mode == WATCHED_GUARDED {
+                    crate::watch::clean_guarded_or_journal(from, to, last_asked, Some(prev_ep))
+                } else if !is_guarded && mode == 1 {
+                    crate::watch::clean_ahead_or_journal(from, to, last_asked, Some(prev_ep))
+                } else {
+                    None
+                };
+                if let Some(new_ep) = still_clean {
+                    if new_ep != prev_ep {
+                        let mut spans = self.clean_spans.lock().unwrap_or_else(|e| e.into_inner());
+                        spans.insert((from, to), (is_guarded, last_asked, new_ep));
+                    }
+                    #[cfg(feature = "diagnostics")]
+                    {
+                        use crate::copystat::{C, add};
+                        let n = (to - from) as u64;
+                        add(C::Checked, n);
+                        add(C::Unchanged, n);
+                    }
+                    return 0;
+                }
+            }
+
+            let skip = cold_skip();
+            let mut marks = Vec::new();
+            #[cfg(feature = "diagnostics")]
+            let asking = std::time::Instant::now();
+
+            // Known guarded view spans go straight to guards without touching GetWriteWatch.
+            if mode == WATCHED_GUARDED {
+                if let Some((now, written)) =
+                    crate::watch::writes_guarded_marked(from, to, skip.then_some(&mut marks))
+                {
+                    #[cfg(feature = "diagnostics")]
+                    {
+                        let us = asking.elapsed().as_micros() as u64;
+                        crate::regions::asked(from, us);
+                        crate::askwhy::asked(from, to, us);
+                    }
+                    let copied =
+                        self.copy_stale_planned(from, to, now, &written, &[], skip.then_some(marks.as_slice()));
+                    if let Some(ep) = crate::watch::clean_guarded_or_journal(from, to, now, None) {
+                        let mut spans = self.clean_spans.lock().unwrap_or_else(|e| e.into_inner());
+                        if spans.len() >= 8192 {
+                            spans.clear();
+                        }
+                        spans.insert((from, to), (true, now, ep));
+                    }
+                    #[cfg(feature = "diagnostics")]
+                    {
+                        use crate::copystat::{C, add};
+                        add(C::Checked, (to - from) as u64);
+                        add(C::Unchanged, (to - from).saturating_sub(copied) as u64);
+                    }
+                    return copied;
+                }
+                marks.clear();
+            }
+
+            if let Some((now, written)) =
+                crate::watch::writes_marked(from, to, false, skip.then_some(&mut marks))
+            {
+                self.watched.store(1, Ordering::Relaxed);
+                #[cfg(feature = "diagnostics")]
+                {
+                    crate::watch::observe(from, to);
+                    let us = asking.elapsed().as_micros() as u64;
+                    crate::regions::asked(from, us);
+                    crate::askwhy::asked(from, to, us);
+                }
+                let subs = if written.is_empty() {
+                    Vec::new()
+                } else {
+                    crate::watch::subpages(from, to)
+                };
+                let copied = self.copy_stale_planned(
+                    from,
+                    to,
+                    now,
+                    &written,
+                    &subs,
+                    skip.then_some(marks.as_slice()),
+                );
+                if let Some(ep) = crate::watch::clean_ahead_or_journal(from, to, now, None) {
+                    let mut spans = self.clean_spans.lock().unwrap_or_else(|e| e.into_inner());
+                    if spans.len() >= 8192 {
+                        spans.clear();
+                    }
+                    spans.insert((from, to), (false, now, ep));
+                }
+                #[cfg(feature = "diagnostics")]
+                {
+                    use crate::copystat::{C, add};
+                    add(C::Checked, (to - from) as u64);
+                    add(C::Unchanged, (to - from).saturating_sub(copied) as u64);
+                }
+                return copied;
+            }
+
+            marks.clear();
+            if let Some((now, written)) =
+                crate::watch::writes_guarded_marked(from, to, skip.then_some(&mut marks))
+            {
+                self.watched.store(WATCHED_GUARDED, Ordering::Relaxed);
+                #[cfg(feature = "diagnostics")]
+                {
+                    let us = asking.elapsed().as_micros() as u64;
+                    crate::regions::asked(from, us);
+                    crate::askwhy::asked(from, to, us);
+                }
+                let copied =
+                    self.copy_stale_planned(from, to, now, &written, &[], skip.then_some(marks.as_slice()));
+                if let Some(ep) = crate::watch::clean_guarded_or_journal(from, to, now, None) {
+                    let mut spans = self.clean_spans.lock().unwrap_or_else(|e| e.into_inner());
+                    if spans.len() >= 8192 {
+                        spans.clear();
+                    }
+                    spans.insert((from, to), (true, now, ep));
+                }
+                #[cfg(feature = "diagnostics")]
+                {
+                    use crate::copystat::{C, add};
+                    add(C::Checked, (to - from) as u64);
+                    add(C::Unchanged, (to - from).saturating_sub(copied) as u64);
+                }
+                return copied;
+            }
+            self.watched.store(NOT_WATCHED, Ordering::Relaxed);
+        }
+        #[cfg(feature = "diagnostics")]
+        crate::copystat::add(crate::copystat::C::WholeBytes, (to - from) as u64);
+        #[cfg(feature = "diagnostics")]
+        crate::askwhy::whole(to - from);
+        #[cfg(feature = "diagnostics")]
+        let started = std::time::Instant::now();
+        #[cfg(feature = "diagnostics")]
+        crate::regions::why(from, to, crate::regions::Why::Unwatched);
+        self.copy(from, to);
+        #[cfg(feature = "diagnostics")]
+        crate::copystat::whole(from, to - from, started.elapsed().as_micros() as u64);
+        to - from
+    }
+
+    /// [`Shadow::copy_stale`] under the striped write watch: the stale pages are planned first
+    /// ([`plan_stale_spans`]) and then copied, whole 64 KiB pages within the buffer, or only the runs of
+    /// 4 KiB pages `subs` names (`LARP_DIRTY_4K`), passing over the 2 MiB chunks `marks` show unchanged
+    /// (`LARP_COLD_SKIP`).
+    fn copy_stale_planned(
+        &self,
+        from: usize,
+        to: usize,
+        now: u64,
+        written: &[(usize, u64)],
+        subs: &[(usize, u64, u64, u16)],
+        marks: Option<&[(usize, u64)]>,
+    ) -> usize {
+        let plan = {
+            let mut copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
+            let mut verified = marks
+                .is_some()
+                .then(|| self.verified.lock().unwrap_or_else(|e| e.into_inner()));
+            plan_stale_spans(
+                self.start as usize,
+                self.len as usize,
+                &mut copied,
+                verified.as_deref_mut(),
+                from,
+                to,
+                now,
+                written,
+                subs,
+                marks,
+            )
+        };
+        #[cfg(feature = "diagnostics")]
+        for (x, y, first_copy) in plan.why {
+            crate::regions::why(
+                x,
+                y,
+                if first_copy { crate::regions::Why::First } else { crate::regions::Why::Written },
+            );
+            crate::askwhy::said(y - x);
+        }
+        let mut bytes = 0;
+        for (a, b) in plan.runs {
+            bytes += self.copy(a, b);
+        }
+        if marks.is_some() {
+            COLD_SKIP[0].fetch_add(plan.walked as u64, Ordering::Relaxed);
+            COLD_SKIP[1].fetch_add(plan.passed as u64, Ordering::Relaxed);
+        }
+        bytes
+    }
+
+    /// [`Shadow::copy_stale_pieces`] under the striped write watch ([`plan_stale_piece_spans`]): whole
+    /// pages as there, or only the runs of 4 KiB pages `subs` names, cut to the pieces.
+    fn copy_stale_pieces_planned(
+        &self,
+        pieces: &[(usize, usize)],
+        span: (usize, usize),
+        now: u64,
+        written: &[(usize, u64)],
+        subs: &[(usize, u64, u64, u16)],
+    ) -> usize {
+        let (runs, why) = {
+            let mut copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
+            plan_stale_piece_spans(
+                self.start as usize,
+                self.len as usize,
+                &mut copied,
+                pieces,
+                span,
+                now,
+                written,
+                subs,
+            )
+        };
+        #[cfg(feature = "diagnostics")]
+        for (x, y, never) in why {
+            crate::regions::why(
+                x,
+                y,
+                if never { crate::regions::Why::First } else { crate::regions::Why::Written },
+            );
+            crate::askwhy::said(y - x);
+        }
+        #[cfg(not(feature = "diagnostics"))]
+        let _ = why;
+        let mut bytes = 0;
+        for (a, b) in runs {
+            bytes += self.copy(a, b);
         }
         bytes
     }
@@ -4999,9 +5620,9 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             Plan::Owned => Arc::new(Shadow::owned_copy(key.0, bytes, false)?),
             Plan::Fed(from, to) => match fed_for(key.0, bytes, from, to) {
                 Some(fed) => fed,
-                None => Arc::new(mirrored(key.0, bytes)?),
+                None => Arc::new(mirrored(key.0, bytes, false)?),
             },
-            Plan::Mirrored => Arc::new(mirrored(key.0, bytes)?),
+            Plan::Mirrored => Arc::new(mirrored(key.0, bytes, false)?),
         };
         // Register carded copies before publishing `entry.shadow` so concurrent
         // `card_dirty` sweeps cannot miss dirty ranges written right after `drop(map)`.
@@ -5079,6 +5700,9 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             if let Some(old) = old {
                 crate::host::retire(old);
             }
+            // (one that fell back to the PC's memory for room: the placement mover's list,
+            // vodka 64253c8, 2026-12-10; the table is unlocked above)
+            crate::cardmem::placeline::note(&copy);
             note_small(&copy);
             return Some(copy);
         }
@@ -5139,11 +5763,28 @@ fn fed_for(start: u64, len: u64, from: u64, to: u64) -> Option<Arc<Shadow>> {
 /// 256 bytes fit; shaders write some buffers, so not upload memory), and,
 /// for a big one with `cards`, a buffer in the card's memory that shaders
 /// see, the one in the PC's memory then the CPU's side ([`card_for`]).
-fn mirrored(start: u64, len: u64) -> Option<Shadow> {
+///
+/// With `card_only` (the placement mover's, `crate::cardmem::placeline`,
+/// vodka 64253c8, 2026-12-10) only a copy with a side on the card is made:
+/// `None` where the card refuses it, and the caller keeps the copy it has.
+fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
     let size = len.next_multiple_of(1 << 16);
-    let (buffer, data) = host()?.shared_buffer(crate::hostmem::Pool::Copies, size)?;
+    let host = host()?;
+    let mut spilled = false;
+    let mut on_card = None;
+    if card_only {
+        // If placement fails, the caller still has a usable copy in the PC's memory.
+        on_card = Some(card_for(size, &mut spilled)?);
+    }
+    let Some((buffer, data)) = host.shared_buffer(crate::hostmem::Pool::Copies, size) else {
+        // (the card side made above is dropped: its bytes are no longer counted alive)
+        if on_card.is_some() {
+            CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
+        }
+        return None;
+    };
     crate::host::name(&buffer, || format!("title buffer {start:#x}+{len:#x}"));
-    let (buffer, card) = match card_for(size) {
+    let (buffer, card) = match on_card.or_else(|| card_for(size, &mut spilled)) {
         Some(on_card) => {
             crate::host::name(&on_card, || format!("title buffer {start:#x}+{len:#x} on the card"));
             tracing::debug!(start = format_args!("{start:#x}"), len, "host copy: a buffer's is in the card's memory");
@@ -5173,6 +5814,10 @@ fn mirrored(start: u64, len: u64) -> Option<Shadow> {
         SMALL[0].fetch_add(1, Ordering::Relaxed);
     }
     shadow.card = card;
+    // (in the PC's memory for want of room on the card: the placement mover's, 2026-12-10)
+    if spilled {
+        shadow.place.spilled();
+    }
     Some(shadow)
 }
 
@@ -5407,6 +6052,51 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     map.insert((start, len), shadow.clone());
     crate::descriptor::stage::changed(start, start + len);
     Some(shadow)
+}
+
+/// The placement mover's swap (`crate::cardmem::placeline`; from vodka, skuza-oss/vodka,
+/// GPL-3.0-or-later, 64253c8, GIMZZY's placeline; 2026-12-10): `copy`, a mirrored title buffer's
+/// copy that fell back to the PC's memory, is replaced in the table by a new copy of the same
+/// range with a side on the card (`bytes`: its size there). The replacement is made before the
+/// table is touched; new bindings find it and bring it up to date as any new copy, and lists
+/// already recorded keep the copy they bound, which stays a copy of the same memory until they
+/// let it go. False where the card refuses the new copy, or the table no longer names `copy`
+/// (or it was not bound in `frame` or the one before): nothing is changed then.
+///
+/// Windows outside buffers are not moved here (vodka moves them too): this tree's windows have
+/// a third placement (a card copy, `card_window_for`) and their own use notes, so they keep the
+/// place they were made with.
+pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
+    if copy.window || copy.owned || copy.fed || copy.uploaded.is_some() || copy.card.is_some() {
+        return false;
+    }
+    let (start, len) = copy.span();
+    if CARD_BYTES[0].load(Ordering::Relaxed) + bytes > card_limits().1 {
+        return false;
+    }
+    let Some(replacement) = mirrored(start, len, true) else { return false };
+    let replacement = Arc::new(replacement);
+    // Among the carded copies before the table names it, as a new copy is (`lookup`).
+    note_carded_in(&CARDED, &replacement);
+    let old = {
+        let mut map = buffers_mut();
+        let Some(entry) = map
+            .range_mut((start, 0)..=(start, usize::MAX))
+            .map(|(_, entry)| entry)
+            .find(|entry| entry.shadow.as_ref().is_some_and(|shadow| Arc::ptr_eq(shadow, copy)))
+        else {
+            return false;
+        };
+        if !copy.place.recent(frame) {
+            return false;
+        }
+        let old = entry.shadow.replace(replacement.clone()).expect("matched the old copy");
+        crate::descriptor::stage::changed(start, entry.end);
+        old
+    };
+    old.place.promoted();
+    crate::host::retire(old);
+    true
 }
 
 /// For device-removed reports: the copy of title memory whose host range
@@ -6240,5 +6930,257 @@ mod carded_tests {
         }
 
         writer.join().expect("writer completed");
+    }
+}
+
+// Vodka's tests (skuza-oss/vodka 7bb2154; the same as MiniXS's, Androtim/MiniXS e7a8ae4) of the stale-page plans the
+// striped write watch's refresh copies by (2026-12-10).
+#[cfg(test)]
+mod striped_plan_tests {
+    use super::cold_skip;
+    use crate::watch::PAGE;
+
+    #[test]
+    fn plan_stale_spans_copies_only_contiguous_dirty_4k_runs_and_falls_back_safely() {
+        const KERNEL_PAGE: usize = 4096;
+        let base_page = 0x10_000usize;
+        let start = base_page * PAGE;
+        let len = 2 * PAGE;
+        let mut copied = vec![0u64; 2];
+
+        // First copy (taken == 0): must copy full range even if `subs` is present.
+        let p0 = super::plan_stale_spans(
+            start,
+            len,
+            &mut copied,
+            None,
+            start,
+            start + len,
+            10,
+            &[(base_page, 10)],
+            &[(base_page, 10, 0, 0x0002)],
+            None,
+        );
+        assert_eq!(p0.runs, vec![(start, start + len)]);
+        assert_eq!(copied, vec![10, 10]);
+
+        // Sparse dirty 4 KiB bits (1, 2 coalesced -> 8 KiB; 5 -> 4 KiB) with prev_ask <= taken.
+        let mask0 = (1u16 << 1) | (1u16 << 2) | (1u16 << 5);
+        let p1 = super::plan_stale_spans(
+            start,
+            len,
+            &mut copied,
+            None,
+            start,
+            start + len,
+            20,
+            &[(base_page, 20)],
+            &[(base_page, 20, 5, mask0)],
+            None,
+        );
+        assert_eq!(
+            p1.runs,
+            vec![
+                (start + KERNEL_PAGE, start + 3 * KERNEL_PAGE),
+                (start + 5 * KERNEL_PAGE, start + 6 * KERNEL_PAGE),
+            ]
+        );
+        assert_eq!(p1.runs.iter().map(|&(a, b)| b - a).sum::<usize>(), 3 * KERNEL_PAGE);
+
+        // Trailing subpage 15 of page 0 + leading subpage 0 of page 1 merge cleanly across 64 KiB boundary.
+        let p2 = super::plan_stale_spans(
+            start,
+            len,
+            &mut copied,
+            None,
+            start,
+            start + len,
+            30,
+            &[(base_page, 30), (base_page + 1, 30)],
+            &[(base_page, 30, 15, 1u16 << 15), (base_page + 1, 30, 10, 1u16 << 0)],
+            None,
+        );
+        assert_eq!(
+            p2.runs,
+            vec![(start + 15 * KERNEL_PAGE, start + 17 * KERNEL_PAGE)]
+        );
+
+        // prev_ask > taken -> conservatively falls back to full 64 KiB page.
+        let p3 = super::plan_stale_spans(
+            start,
+            len,
+            &mut copied,
+            None,
+            start,
+            start + len,
+            40,
+            &[(base_page, 40)],
+            &[(base_page, 40, 35, 1u16 << 1)],
+            None,
+        );
+        assert_eq!(p3.runs, vec![(start, start + PAGE)]);
+
+        // Promoted u16::MAX (e.g. guard/manual write) -> conservatively copies full 64 KiB page.
+        let p4 = super::plan_stale_spans(
+            start,
+            len,
+            &mut copied,
+            None,
+            start,
+            start + len,
+            50,
+            &[(base_page, 50)],
+            &[(base_page, 50, 40, u16::MAX)],
+            None,
+        );
+        assert_eq!(p4.runs, vec![(start, start + PAGE)]);
+
+        // Empty `subs` (guarded view / disabled 4k mode) -> conservatively copies full 64 KiB page.
+        let p5 = super::plan_stale_spans(
+            start,
+            len,
+            &mut copied,
+            None,
+            start,
+            start + len,
+            60,
+            &[(base_page + 1, 60)],
+            &[],
+            None,
+        );
+        assert_eq!(p5.runs, vec![(start + PAGE, start + 2 * PAGE)]);
+    }
+
+    #[test]
+    fn plan_stale_piece_spans_copies_only_dirty_4k_runs_clipped_to_pieces() {
+        const KERNEL_PAGE: usize = 4096;
+        let base_page = 0x20_000usize;
+        let start = base_page * PAGE;
+        let len = 2 * PAGE;
+        let mut copied = vec![10u64; 2];
+        let pieces = [
+            (start + 2 * KERNEL_PAGE, start + 7 * KERNEL_PAGE),
+            (start + 12 * KERNEL_PAGE, start + 20 * KERNEL_PAGE),
+        ];
+        // Page 0 has dirty bits 0 (outside pieces), 3, 4 (inside piece 0), 12 (inside piece 1);
+        // Page 1 has bit 1 (offset 17 * 4K inside piece 1).
+        let (runs, _) = super::plan_stale_piece_spans(
+            start,
+            len,
+            &mut copied,
+            &pieces,
+            (start, start + len),
+            20,
+            &[(base_page, 20), (base_page + 1, 20)],
+            &[
+                (base_page, 20, 10, (1u16 << 0) | (1u16 << 3) | (1u16 << 4) | (1u16 << 12)),
+                (base_page + 1, 20, 10, 1u16 << 1),
+            ],
+        );
+        assert_eq!(
+            runs,
+            vec![
+                (start + 3 * KERNEL_PAGE, start + 5 * KERNEL_PAGE),
+                (start + 12 * KERNEL_PAGE, start + 13 * KERNEL_PAGE),
+                (start + 17 * KERNEL_PAGE, start + 18 * KERNEL_PAGE),
+            ]
+        );
+
+        // Conservative 0xFFFF promotion copies exact piece-clipped whole pages.
+        let (fallback, _) = super::plan_stale_piece_spans(
+            start,
+            len,
+            &mut copied,
+            &pieces,
+            (start, start + len),
+            30,
+            &[(base_page, 30)],
+            &[(base_page, 30, 20, u16::MAX)],
+        );
+        assert_eq!(
+            fallback,
+            vec![
+                (start + 2 * KERNEL_PAGE, start + 7 * KERNEL_PAGE),
+                (start + 12 * KERNEL_PAGE, start + PAGE),
+            ]
+        );
+    }
+
+    #[test]
+    fn cold_skip_skips_untouched_2mib_chunks_and_catches_new_writes() {
+        let base_page = 0x40_000usize; // chunk-aligned (divisible by 32)
+        let chunk_pages = cold_skip::CHUNK_PAGES;
+        assert_eq!(base_page % chunk_pages, 0);
+        let pages = 2 * chunk_pages; // 4 MiB = 2 chunks
+        let start = base_page * PAGE;
+        let len = pages * PAGE;
+        let mut copied = vec![0u64; pages];
+        let mut verified = vec![0u64; 2];
+
+        let mut journal = cold_skip::Written::new();
+        journal.insert(base_page + 3, 10);
+
+        let mut written = Vec::new();
+        let mut marks = Vec::new();
+        journal.extend_noted(base_page, base_page + pages, Some(&mut marks), &mut written);
+
+        // First walk: copied == 0 everywhere, so both chunks are walked (64 pages) and stamped fresh.
+        let p1 = super::plan_stale_spans(
+            start,
+            len,
+            &mut copied,
+            Some(&mut verified),
+            start,
+            start + len,
+            10,
+            &written,
+            &[],
+            Some(&marks),
+        );
+        assert_eq!(p1.runs, vec![(start, start + len)]);
+        assert_eq!(p1.walked, 64);
+        assert_eq!(p1.passed, 0);
+
+        // Second walk with unchanged journal marks: both 2 MiB chunks are skipped in O(1).
+        written.clear();
+        marks.clear();
+        journal.extend_noted(base_page, base_page + pages, Some(&mut marks), &mut written);
+        let p2 = super::plan_stale_spans(
+            start,
+            len,
+            &mut copied,
+            Some(&mut verified),
+            start,
+            start + len,
+            11,
+            &written,
+            &[],
+            Some(&marks),
+        );
+        assert!(p2.runs.is_empty());
+        assert_eq!(p2.walked, 0);
+        assert_eq!(p2.passed, 64);
+
+        // Write a page inside chunk 1: chunk 0 is skipped (32 pages passed) while chunk 1 catches the write.
+        let dirty_page = base_page + chunk_pages + 5;
+        journal.insert(dirty_page, 12);
+        written.clear();
+        marks.clear();
+        journal.extend_noted(base_page, base_page + pages, Some(&mut marks), &mut written);
+        let p3 = super::plan_stale_spans(
+            start,
+            len,
+            &mut copied,
+            Some(&mut verified),
+            start,
+            start + len,
+            12,
+            &written,
+            &[],
+            Some(&marks),
+        );
+        assert_eq!(p3.passed, 32);
+        assert_eq!(p3.walked, 32);
+        assert_eq!(p3.runs, vec![(dirty_page * PAGE, (dirty_page + 1) * PAGE)]);
     }
 }

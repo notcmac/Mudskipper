@@ -678,9 +678,104 @@ fn read_complete(input: &mut impl Read, bytes: &mut [u8]) -> io::Result<bool> {
     }
 }
 
-/// Hash the saved containers in place in the read buffer. Only complete
-/// records advance the append boundary, even when a length was torn.
+/// The most threads that hash the stored containers at once
+/// (`LARP_SHADER_INDEX_THREADS`): unset, the logical processors up to 8, as vodka; a
+/// number, that many (1 or 0: one thread, the hashing as it was before the port).
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6d08b4d, after larpcity/larp #4038: its
+/// `parse_shaders` hashed a store's containers on up to 8 threads. The switch is ours
+/// (2026-12-10).
+fn index_threads() -> usize {
+    static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        parse_index_threads(
+            std::env::var("LARP_SHADER_INDEX_THREADS").ok().as_deref(),
+            std::thread::available_parallelism().map_or(1, |n| n.get()),
+        )
+    })
+}
+
+/// `LARP_SHADER_INDEX_THREADS`'s value on a host of `logical` processors.
+fn parse_index_threads(value: Option<&str>, logical: usize) -> usize {
+    match value.map(str::trim).and_then(|v| v.parse::<usize>().ok()) {
+        Some(n) => n.clamp(1, 64),
+        None => logical.clamp(1, 8),
+    }
+}
+
+/// The hashes of `containers`, in their order, on up to `most` threads.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6d08b4d, after larpcity/larp #4038, its
+/// scheme: a thread for every 64 containers up to `most`, chunks of 16 to 256 containers
+/// taken by whichever thread is free; one thread for a small store (under 256 KiB or 128
+/// containers). Here the calling thread is one of them, and a thread that does not start
+/// only leaves its share to the others. Hashing is all a thread does: each container's hash
+/// is what one thread computes (2026-12-10).
+fn hash_containers(containers: &[&[u8]], most: usize) -> Vec<blake3::Hash> {
+    let bytes: usize = containers.iter().map(|c| c.len()).sum();
+    let threads = most.min(containers.len() / 64).max(1);
+    if threads <= 1 || bytes < 256 * 1024 {
+        return containers.iter().map(|c| blake3::hash(c)).collect();
+    }
+    let chunk = (containers.len() / (threads * 4)).clamp(16, 256);
+    let chunks: Vec<&[&[u8]]> = containers.chunks(chunk).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut mine: Vec<(usize, Vec<blake3::Hash>)> = Vec::new();
+        loop {
+            let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(chunk) = chunks.get(at) else { break };
+            mine.push((at, chunk.iter().map(|c| blake3::hash(c)).collect()));
+        }
+        mine
+    };
+    let mut hashed: Vec<Vec<blake3::Hash>> = vec![Vec::new(); chunks.len()];
+    std::thread::scope(|s| {
+        let others: Vec<_> = (1..threads)
+            .filter_map(|n| {
+                std::thread::Builder::new().name(format!("larp-shader-index-{n}")).spawn_scoped(s, work).ok()
+            })
+            .collect();
+        let mut done = work();
+        for other in others {
+            // (a hashing thread does not panic; were one to, its chunks are hashed below)
+            if let Ok(theirs) = other.join() {
+                done.extend(theirs);
+            }
+        }
+        for (at, hashes) in done {
+            hashed[at] = hashes;
+        }
+    });
+    // (a chunk no thread gave back: hashed here, so the result is whole either way)
+    for (at, hashes) in hashed.iter_mut().enumerate() {
+        if hashes.len() != chunks[at].len() {
+            *hashes = chunks[at].iter().map(|c| blake3::hash(c)).collect();
+        }
+    }
+    hashed.into_iter().flatten().collect()
+}
+
+/// The bytes of whole records [`shader_index`] holds at once before it hashes them: what
+/// bounds its memory, with a container longer than this hashed straight from the file.
+const INDEX_BATCH_BYTES: usize = 16 << 20;
+
+/// Hash the saved containers. Only complete records advance the append boundary, even
+/// when a length was torn.
 fn shader_index(path: &Path) -> io::Result<(HashSet<String>, u64)> {
+    shader_index_with(path, index_threads(), INDEX_BATCH_BYTES)
+}
+
+/// [`shader_index`] on up to `most` threads, holding at most `batch_bytes` of records.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6d08b4d, after larpcity/larp #4038: the
+/// hashing on several threads. Vodka's reads the whole store into memory first; this tree
+/// streams it (upstream's `shader_index`), so here whole records are gathered up to
+/// `batch_bytes`, hashed together ([`hash_containers`]), and the buffer is used again: the
+/// memory held is that bound however large the store. A record longer than the bound is
+/// hashed in place in the read buffer, as every record was before; so is every record with
+/// one thread. The hashes and the boundary are those of the one-thread scan (2026-12-10).
+fn shader_index_with(path: &Path, most: usize, batch_bytes: usize) -> io::Result<(HashSet<String>, u64)> {
     let mut shaders = HashSet::new();
     let file = match File::open(path) {
         Ok(file) => file,
@@ -694,38 +789,89 @@ fn shader_index(path: &Path) -> io::Result<(HashSet<String>, u64)> {
     }
     let mut whole = SHADERS_TAG.len() as u64;
     let mut length = [0; 4];
+    // The whole records waiting to be hashed, end to end, and where each ends.
+    let mut batch: Vec<u8> = Vec::new();
+    let mut ends: Vec<usize> = Vec::new();
+    let hash_batch = |batch: &mut Vec<u8>, ends: &mut Vec<usize>, shaders: &mut HashSet<String>| {
+        let mut from = 0;
+        let containers: Vec<&[u8]> = ends
+            .iter()
+            .map(|&end| {
+                let container = &batch[from..end];
+                from = end;
+                container
+            })
+            .collect();
+        for hash in hash_containers(&containers, most) {
+            shaders.insert(hash.to_hex()[..16].to_owned());
+        }
+        batch.clear();
+        ends.clear();
+    };
     while read_complete(&mut reader, &mut length)? {
         let len = u32::from_le_bytes(length);
-        let mut left = len as usize;
-        let mut hash = blake3::Hasher::new();
-        while left > 0 {
-            let bytes = reader.fill_buf()?;
-            let count = left.min(bytes.len());
-            if count == 0 {
-                return Ok((shaders, whole));
+        if most <= 1 || len as usize > batch_bytes {
+            // In place in the read buffer (the scan as it was before the port). The records
+            // gathered so far are whole whether or not this one is.
+            let mut left = len as usize;
+            let mut hash = blake3::Hasher::new();
+            while left > 0 {
+                let bytes = reader.fill_buf()?;
+                let count = left.min(bytes.len());
+                if count == 0 {
+                    hash_batch(&mut batch, &mut ends, &mut shaders);
+                    return Ok((shaders, whole));
+                }
+                hash.update(&bytes[..count]);
+                reader.consume(count);
+                left -= count;
             }
-            hash.update(&bytes[..count]);
-            reader.consume(count);
-            left -= count;
+            shaders.insert(hash.finalize().to_hex()[..16].to_owned());
+            whole += 4 + u64::from(len);
+            continue;
         }
-        shaders.insert(hash.finalize().to_hex()[..16].to_owned());
+        if batch.len() + len as usize > batch_bytes {
+            hash_batch(&mut batch, &mut ends, &mut shaders);
+        }
+        let start = batch.len();
+        // (at most `len` bytes, which fit the bound: a torn length cannot make it read more)
+        let got = reader.by_ref().take(u64::from(len)).read_to_end(&mut batch)?;
+        if got < len as usize {
+            // A record cut short: not counted, and the scan ends as it did before.
+            batch.truncate(start);
+            break;
+        }
+        ends.push(batch.len());
         whole += 4 + u64::from(len);
     }
+    hash_batch(&mut batch, &mut ends, &mut shaders);
     Ok((shaders, whole))
 }
 
-/// Visit only complete records, hashing each container once from its actual bytes.
-fn visit_shaders<'a>(bytes: &'a [u8], mut visit: impl FnMut(blake3::Hash, &'a [u8])) -> u64 {
+/// The containers of the complete records of a store's bytes, in the file's order, and the
+/// length up to the last whole one.
+fn shader_slices(bytes: &[u8]) -> (Vec<&[u8]>, u64) {
+    let mut containers = Vec::new();
     if !bytes.starts_with(SHADERS_TAG) {
-        return 0;
+        return (containers, 0);
     }
     let mut at = Reader(&bytes[SHADERS_TAG.len()..]);
     let mut whole = SHADERS_TAG.len();
     while let Some(container) = at.u32().and_then(|len| at.bytes(len as usize)) {
         whole += 4 + container.len();
+        containers.push(container);
+    }
+    (containers, whole as u64)
+}
+
+/// Visit only complete records, hashing each container once from its actual bytes.
+#[cfg(test)]
+fn visit_shaders<'a>(bytes: &'a [u8], mut visit: impl FnMut(blake3::Hash, &'a [u8])) -> u64 {
+    let (containers, whole) = shader_slices(bytes);
+    for container in containers {
         visit(blake3::hash(container), container);
     }
-    whole as u64
+    whole
 }
 
 /// The file's bytes; none for a missing file, any other error returned.
@@ -744,7 +890,130 @@ pub(super) fn load_shader_bytes(short_hex: &str) -> Option<Vec<u8>> {
     load_shader_bytes_in(dir, target)
 }
 
+// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 179d80e (its `SHADER_AT`),
+// from Praisser 03ad2d8, adapted to this file (2026-12-10):
+// where each container lies in `created-shaders.bin`. With `LARP_SHED_DXIL=1`
+// a pipeline made in play reads its stages' host code back from the shader
+// cache, which is keyed by the container, so the container is read back
+// first; the scan below reads and hashes the whole file for each one. With
+// the index it is one seek. The index is of one file (its path is kept), is
+// made once when the start's pipelines are made ([`index_shaders`]), takes
+// in what was appended since at a miss, and every answer is checked against
+// its hash: a file replaced under it is read again from its start, and what
+// the index cannot answer falls back on the scan.
+
+/// Where the containers of one `created-shaders.bin` lie.
+struct ShaderIndex {
+    path: std::path::PathBuf,
+    /// How far whole records were indexed.
+    end: u64,
+    /// First 8 bytes of a container's BLAKE3 -> (offset of its bytes, length).
+    at: HashMap<u64, (u64, u32)>,
+}
+
+static SHADER_AT: Mutex<Option<ShaderIndex>> = Mutex::new(None);
+
+/// Indexes the whole records of the containers' file from `start` (0: its
+/// beginning) into `at`; how far whole records go.
+fn index_shaders_from(path: &Path, start: u64, at: &mut HashMap<u64, (u64, u32)>) -> io::Result<u64> {
+    let mut file = File::open(path)?;
+    let mut whole = start;
+    if whole < SHADERS_TAG.len() as u64 {
+        let mut tag = [0; SHADERS_TAG.len()];
+        if !read_complete(&mut file, &mut tag)? || &tag != SHADERS_TAG {
+            return Ok(0);
+        }
+        whole = SHADERS_TAG.len() as u64;
+    } else {
+        file.seek(SeekFrom::Start(whole))?;
+    }
+    let mut reader = BufReader::with_capacity(CATALOG_BUFFER_CAPACITY, file);
+    let mut length = [0; 4];
+    let mut body = Vec::new();
+    while read_complete(&mut reader, &mut length)? {
+        let len = u32::from_le_bytes(length);
+        body.resize(len as usize, 0);
+        if !read_complete(&mut reader, &mut body)? {
+            break;
+        }
+        at.insert(short_hash(blake3::hash(&body)), (whole + 4, len));
+        whole += 4 + u64::from(len);
+    }
+    Ok(whole)
+}
+
+/// The `len` bytes at `offset` of the containers' file, if they are the
+/// container `target` names.
+fn read_container_at(path: &Path, offset: u64, len: u32, target: u64) -> Option<Vec<u8>> {
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = vec![0; len as usize];
+    file.read_exact(&mut bytes).ok()?;
+    (short_hash(blake3::hash(&bytes)) == target).then_some(bytes)
+}
+
+/// The container `target` through the index of `path`; none where the index
+/// has no answer (the caller scans).
+fn indexed_shader_bytes(path: &Path, target: u64) -> Option<Vec<u8>> {
+    let mut guard = SHADER_AT.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_some_and(|index| index.path != path) {
+        *guard = None;
+    }
+    let index = guard.get_or_insert_with(|| ShaderIndex { path: path.to_owned(), end: 0, at: HashMap::new() });
+    for _ in 0..2 {
+        if let Some(&(offset, len)) = index.at.get(&target) {
+            if let Some(bytes) = read_container_at(path, offset, len, target) {
+                return Some(bytes);
+            }
+            // Not the file that was indexed: read again from its start.
+            index.at.clear();
+            index.end = 0;
+        }
+        // What was appended since (all of it the first time).
+        index.end = index_shaders_from(path, index.end, &mut index.at).ok()?;
+    }
+    let &(offset, len) = index.at.get(&target)?;
+    read_container_at(path, offset, len, target)
+}
+
+/// Makes the index of the containers' file now, on the caller's thread
+/// (the progress thread, when the start's pipelines are made), so that the
+/// first read back in play does not read the whole file.
+pub(super) fn index_shaders() {
+    let Some(dir) = super::blobs::dir() else { return };
+    let path = dir.join(SHADERS_FILE);
+    let mut at = HashMap::new();
+    let Ok(end) = index_shaders_from(&path, 0, &mut at) else { return };
+    let containers = at.len();
+    *SHADER_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(ShaderIndex { path, end, at });
+    tracing::debug!(containers, bytes = end, "shader containers: created-shaders.bin indexed for reading back (LARP_SHED_DXIL)");
+}
+
 pub(super) fn load_shader_bytes_in(dir: &Path, target: u64) -> Option<Vec<u8>> {
+    load_shader_bytes_with(dir, target, super::shed_dxil_enabled())
+}
+
+/// [`load_shader_bytes_in`], through the index first if `indexed`.
+fn load_shader_bytes_with(dir: &Path, target: u64, indexed: bool) -> Option<Vec<u8>> {
+    // Through the index first with `LARP_SHED_DXIL=1` (MiniXS 179d80e,
+    // 2026-12-10); the scan as before where it has no answer, and alone
+    // without the switch.
+    if indexed && let Some(bytes) = indexed_shader_bytes(&dir.join(SHADERS_FILE), target) {
+        return Some(bytes);
+    }
+    let found = scan_shader_bytes_in(dir, target);
+    if indexed && found.is_some() {
+        // The file holds a container its index did not have, past nothing
+        // new: the index is of another file's records. Made again at the
+        // next asking.
+        *SHADER_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    found
+}
+
+/// The container `target` found by reading `created-shaders.bin` from its
+/// start and hashing each container (the only way before the index above).
+fn scan_shader_bytes_in(dir: &Path, target: u64) -> Option<Vec<u8>> {
     let file = File::open(dir.join(SHADERS_FILE)).ok()?;
     let mut reader = BufReader::with_capacity(CATALOG_BUFFER_CAPACITY, file);
     let mut tag = [0u8; SHADERS_TAG.len()];
@@ -812,10 +1081,17 @@ impl<'a> ListedShaders<'a> {
     /// The index, and the file's length up to its last whole record: the
     /// same keys and boundary as `shader_index` reads.
     pub(crate) fn new(bytes: &'a [u8]) -> (Self, u64) {
-        let mut entries = HashMap::new();
-        let whole = visit_shaders(bytes, |full, container| {
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6d08b4d, after larpcity/larp #4038:
+        // the containers are hashed on several threads ([`hash_containers`]) and entered in
+        // the file's order, so the index is the one a single thread made. The store's bytes
+        // are the caller's already; what is added is a slice and a hash a container
+        // (2026-12-10).
+        let (containers, whole) = shader_slices(bytes);
+        let hashes = hash_containers(&containers, index_threads());
+        let mut entries = HashMap::with_capacity(containers.len());
+        for (full, container) in hashes.into_iter().zip(containers) {
             entries.insert(short_hash(full), (full, container, None));
-        });
+        }
         (Self(entries), whole)
     }
 
@@ -1176,6 +1452,99 @@ mod retry_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A store of `count` synthetic containers of mixed lengths (some empty): the file's
+    /// bytes and the containers. For the tests of the port of vodka 6d08b4d (#4038),
+    /// 2026-12-10.
+    fn synthetic_store(count: usize) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let mut file = SHADERS_TAG.to_vec();
+        let mut bodies = Vec::new();
+        let mut x = 0x9e37_79b9u32;
+        for n in 0..count {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let len = if n % 97 == 0 { 0 } else { 200 + (x >> 20) as usize };
+            let body: Vec<u8> = (0..len).map(|i| (x as usize).wrapping_add(i * 31 + n) as u8).collect();
+            file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            file.extend_from_slice(&body);
+            bodies.push(body);
+        }
+        (file, bodies)
+    }
+
+    /// Several threads give each container the hash one thread gives it, in the same order
+    /// (the port of vodka 6d08b4d, #4038; 2026-12-10).
+    #[test]
+    fn containers_hashed_on_several_threads_match_one_thread() {
+        let (_, bodies) = synthetic_store(2000);
+        let slices: Vec<&[u8]> = bodies.iter().map(Vec::as_slice).collect();
+        let one: Vec<blake3::Hash> = slices.iter().map(|c| blake3::hash(c)).collect();
+        for most in [1, 2, 3, 8, 64] {
+            assert_eq!(hash_containers(&slices, most), one, "{most} threads");
+        }
+        // Too few for a second thread, and none at all.
+        assert_eq!(hash_containers(&slices[..100], 8), one[..100]);
+        assert!(hash_containers(&[], 8).is_empty());
+    }
+
+    /// The index read in bounded batches on several threads is the one the single-thread scan
+    /// reads, whatever the bound and however the file ends; and it is the listed thread's
+    /// index of the same bytes (the port of vodka 6d08b4d, #4038; 2026-12-10).
+    #[test]
+    fn the_batched_shader_index_is_the_streamed_one() {
+        let dir = std::env::temp_dir().join(format!(
+            "larp-shader-index-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(SHADERS_FILE);
+        assert_eq!(shader_index_with(&path, 8, INDEX_BATCH_BYTES).unwrap(), (HashSet::new(), 0));
+        let (store, bodies) = synthetic_store(2000);
+        let expected: HashSet<String> =
+            bodies.iter().map(|b| blake3::hash(b).to_hex()[..16].to_owned()).collect();
+        // The whole store, then with its end torn: half a length, a length with a few of
+        // its bytes, and a length far past the end of the file.
+        let tails: [&[u8]; 4] = [&[], &[7, 0], &[0x88, 0x13, 0, 0, 1, 2, 3], &[0xff, 0xff, 0xff, 0xff, 9, 9]];
+        for tail in tails {
+            let mut file = store.clone();
+            file.extend_from_slice(tail);
+            std::fs::write(&path, &file).unwrap();
+            let streamed = shader_index_with(&path, 1, INDEX_BATCH_BYTES).unwrap();
+            assert_eq!(streamed, (expected.clone(), store.len() as u64));
+            for batch_bytes in [0, 1000, 64 * 1024, INDEX_BATCH_BYTES] {
+                for most in [2, 8] {
+                    assert_eq!(
+                        shader_index_with(&path, most, batch_bytes).unwrap(),
+                        streamed,
+                        "{most} threads, batches of {batch_bytes}, a tail of {}",
+                        tail.len()
+                    );
+                }
+            }
+            let (listed, listed_whole) = ListedShaders::new(&file);
+            assert_eq!((listed.hashes(), listed_whole), streamed);
+        }
+        std::fs::write(&path, b"not a store").unwrap();
+        assert_eq!(shader_index_with(&path, 8, INDEX_BATCH_BYTES).unwrap(), (HashSet::new(), 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `LARP_SHADER_INDEX_THREADS`: up to 8 by default as vodka, one thread on request
+    /// (2026-12-10).
+    #[test]
+    fn the_index_thread_switch_reads_as_documented() {
+        assert_eq!(parse_index_threads(None, 32), 8);
+        assert_eq!(parse_index_threads(None, 4), 4);
+        assert_eq!(parse_index_threads(None, 0), 1);
+        assert_eq!(parse_index_threads(Some("unreadable"), 16), 8);
+        assert_eq!(parse_index_threads(Some("1"), 16), 1);
+        assert_eq!(parse_index_threads(Some("0"), 16), 1);
+        assert_eq!(parse_index_threads(Some(" 3 "), 16), 3);
+        assert_eq!(parse_index_threads(Some("999"), 16), 64);
+    }
 
     #[test]
     fn visiting_recipes_stops_at_the_start_of_a_bad_record() {
@@ -1840,6 +2209,130 @@ mod seed_tests {
         assert!(!seed_into(&empty, &dir, other()));
         drop(held);
         assert!(empty.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// The index of `created-shaders.bin` (`LARP_SHED_DXIL`; after MiniXS 179d80e,
+// 2026-12-10): ours, as the index is fitted to this file.
+#[cfg(test)]
+mod shader_index_tests {
+    use super::*;
+
+    fn file_with(containers: &[&[u8]]) -> Vec<u8> {
+        let mut bytes = SHADERS_TAG.to_vec();
+        for c in containers {
+            bytes.extend_from_slice(&(c.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(c);
+        }
+        bytes
+    }
+
+    fn short(container: &[u8]) -> u64 {
+        short_hash(blake3::hash(container))
+    }
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "larp-shader-index-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_index_gives_each_container_its_place_and_stops_at_a_torn_record() {
+        let dir = temp("places");
+        let path = dir.join(SHADERS_FILE);
+        let (a, b): (&[u8], &[u8]) = (b"container A, the first one", b"container B");
+        let mut bytes = file_with(&[a, b]);
+        let whole = bytes.len() as u64;
+        // A torn third record: a length and half its bytes.
+        bytes.extend_from_slice(&64u32.to_le_bytes());
+        bytes.extend_from_slice(&[7; 10]);
+        std::fs::write(&path, &bytes).unwrap();
+        let mut at = HashMap::new();
+        assert_eq!(index_shaders_from(&path, 0, &mut at).unwrap(), whole);
+        let tag = SHADERS_TAG.len() as u64;
+        assert_eq!(at.len(), 2);
+        assert_eq!(at[&short(a)], (tag + 4, a.len() as u32));
+        assert_eq!(at[&short(b)], (tag + 4 + a.len() as u64 + 4, b.len() as u32));
+        // From where it stopped: nothing new, and nothing lost.
+        assert_eq!(index_shaders_from(&path, whole, &mut at).unwrap(), whole);
+        assert_eq!(at.len(), 2);
+        // No file with the tag: nothing indexed.
+        std::fs::write(&path, b"not the containers' file").unwrap();
+        let mut none = HashMap::new();
+        assert_eq!(index_shaders_from(&path, 0, &mut none).unwrap(), 0);
+        assert!(none.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One index for the process (`SHADER_AT`), which each test here points
+    /// at its own file: one at a time, or one test's asking makes the index
+    /// again under the other (seen 2026-12-10: the replaced-file test then
+    /// found a container it expects the old index not to have).
+    static ONE_INDEX: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_container_is_read_back_through_the_index_as_the_scan_reads_it() {
+        let _one = ONE_INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp("read-back");
+        let path = dir.join(SHADERS_FILE);
+        let (a, b, c): (&[u8], &[u8], &[u8]) = (b"container A, the first one", b"container B", b"container C, appended");
+        std::fs::write(&path, file_with(&[a, b])).unwrap();
+        for container in [a, b] {
+            let target = short(container);
+            assert_eq!(indexed_shader_bytes(&path, target).as_deref(), Some(container));
+            assert_eq!(scan_shader_bytes_in(&dir, target).as_deref(), Some(container));
+            assert_eq!(load_shader_bytes_with(&dir, target, true).as_deref(), Some(container));
+            assert_eq!(load_shader_bytes_with(&dir, target, false).as_deref(), Some(container));
+        }
+        // One the file does not hold: no answer either way.
+        assert_eq!(indexed_shader_bytes(&path, short(c)), None);
+        assert_eq!(load_shader_bytes_with(&dir, short(c), true), None);
+        // Appended since the index was made: taken in at the miss.
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(&(c.len() as u32).to_le_bytes()).unwrap();
+        file.write_all(c).unwrap();
+        drop(file);
+        assert_eq!(indexed_shader_bytes(&path, short(c)).as_deref(), Some(c));
+        assert_eq!(indexed_shader_bytes(&path, short(a)).as_deref(), Some(a));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_replaced_under_its_index_is_never_answered_from_the_old_places() {
+        let _one = ONE_INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp("replaced");
+        let path = dir.join(SHADERS_FILE);
+        let (a, b): (&[u8], &[u8]) = (b"container A, the first one", b"container B");
+        // The same length as `a`, so `b` keeps its place.
+        let d: &[u8] = b"container D, in A's place.";
+        assert_eq!(a.len(), d.len());
+        std::fs::write(&path, file_with(&[a, b])).unwrap();
+        assert_eq!(load_shader_bytes_with(&dir, short(a), true).as_deref(), Some(a));
+        std::fs::write(&path, file_with(&[d, b])).unwrap();
+        // `d` first: the index has no place for it and nothing was appended,
+        // so the scan answers, and the index is made again after it.
+        assert_eq!(indexed_shader_bytes(&path, short(d)), None);
+        assert_eq!(load_shader_bytes_with(&dir, short(d), true).as_deref(), Some(d));
+        assert_eq!(indexed_shader_bytes(&path, short(d)).as_deref(), Some(d));
+        // `a` is gone, and `b` is where it was.
+        assert_eq!(load_shader_bytes_with(&dir, short(a), true), None);
+        assert_eq!(load_shader_bytes_with(&dir, short(b), true).as_deref(), Some(b));
+
+        // The other order: the old place of `a` is asked first, holds other
+        // bytes, which its hash tells, and the file is read again.
+        std::fs::write(&path, file_with(&[a, b])).unwrap();
+        assert_eq!(load_shader_bytes_with(&dir, short(a), true).as_deref(), Some(a));
+        // (The scan answered and the index was dropped: made again here, with `a`'s place.)
+        assert_eq!(indexed_shader_bytes(&path, short(a)).as_deref(), Some(a));
+        std::fs::write(&path, file_with(&[d, b])).unwrap();
+        assert_eq!(indexed_shader_bytes(&path, short(a)), None);
+        assert_eq!(indexed_shader_bytes(&path, short(d)).as_deref(), Some(d));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

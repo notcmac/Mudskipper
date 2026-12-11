@@ -21,7 +21,7 @@
 //! - Rules by the program's own hash ([`Rule`], [`WHOLE`], [`IDLE_LDS_READS`], and the
 //!   lowering lists [`ALIKE`], [`HALF_WAVE_LDS`], [`BATCHED_LANE_READS`], [`COUNTED_VIEWS`],
 //!   [`CHOSEN_SAMPLERS`], [`OWN_BARRIERS`], [`ORDERED_VIEWS`], [`EXCHANGED_ADDS`],
-//!   [`BOUNDED_SCALAR_READS`], [`STRIPPED_GONE`]): a
+//!   [`BOUNDED_SCALAR_READS`], [`ROUNDED_POINT_SAMPLES`], [`STRIPPED_GONE`]): a
 //!   form chosen for the program in `emit`, or a lowering detail ([`rule`], [`idle_lds_reads`],
 //!   [`lowering`], [`stripped_gone`]: the lists' analyses are general, the lists say for which
 //!   programs they are on). The key is the hash a program is known by ([`hash`]): the first 16 hex digits of the BLAKE3 of
@@ -67,7 +67,53 @@ pub(super) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     let (len, fnv) = (code.len(), code_key(code));
     CODE.iter()
         .filter(|r| r.every_host || super::host_uses_wave32())
+        // The shadow atlas' two translated writers take the layer's layout only with the
+        // replacements that read it (2026-12-10, see `shadow_atlas_packed`).
+        .filter(|r| !SHADOW_ATLAS_WRITERS.contains(&r.fnv) || shadow_atlas_packed())
         .filter(move |r| r.len == len && r.fnv == fnv)
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, its port of larpcity/larp #3096 by
+/// eipastel (issue #2806), 2026-12-10: the code keys (`Code::fnv`) of the two translated writers
+/// of the ray-traced local shadows' mask atlas, e6ac855a4cddb16d and eb9a057a81d18c42, whose
+/// rules in [`CODE`] store the layer's layout (`round(63 sqrt(v)) << 2 | class`).
+const SHADOW_ATLAS_WRITERS: [u64; 2] = [0x342a_9848_c7dc_1377, 0x40c3_10aa_bce1_82f4];
+
+/// 0: not asked yet; 1: the layer's layout; 2: the console's.
+static SHADOW_ATLAS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether the shadow-mask atlas is written and read in the layer's layout (see the rules'
+/// comment in `by_hash/code.rs`): on unless `LARP_SHADOW_ATLAS` is `0`, `off` or `console`
+/// (vodka has it always on), or the layer found no build of the seven replacement shaders for
+/// it ([`set_shadow_atlas_packed`]). The translated writers' rules and the replacements go by
+/// this one answer, so the two layouts never mix; the rules it leaves out are not in
+/// [`rules_for`]'s digest, so a kept translation is of the layout asked (2026-12-10).
+pub fn shadow_atlas_packed() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    match SHADOW_ATLAS.load(Relaxed) {
+        0 => {
+            let on = shadow_atlas_asked(std::env::var("LARP_SHADOW_ATLAS").ok().as_deref());
+            // (A layer's answer stored meanwhile stays.)
+            let _ = SHADOW_ATLAS.compare_exchange(0, if on { 1 } else { 2 }, Relaxed, Relaxed);
+            SHADOW_ATLAS.load(Relaxed) == 1
+        }
+        state => state == 1,
+    }
+}
+
+/// What a `LARP_SHADOW_ATLAS` value asks: the layer's layout unless it is an off value.
+fn shadow_atlas_asked(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        let v = v.trim();
+        ["0", "off", "console"].iter().any(|off| v.eq_ignore_ascii_case(off))
+    })
+}
+
+/// The layer's answer for [`shadow_atlas_packed`], given before any program is translated
+/// (`larp-gpu` `shader_replace::open`): off where the replacements' folder has no build of the
+/// seven shaders for the layer's layout, so the translated writers keep the console's with them.
+pub fn set_shadow_atlas_packed(on: bool) {
+    SHADOW_ATLAS.store(if on { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// `code` (a program's GFX10 code as stored) with what [`CODE`] replaces in that program on
@@ -335,6 +381,13 @@ const EXCHANGED_ADDS: &[u64] = include!("by_hash/exchanged_adds.rs");
 /// start but not its end. What the program reads past its view: with the entries.
 const BOUNDED_SCALAR_READS: &[u64] = include!("by_hash/bounded_scalar_reads.rs");
 
+/// Programs whose point samples through an immediate sampler that rounds (truncation bit clear)
+/// move their coordinates up by 1/512 of a texel, half the 1/256 grid read back on PC RDNA2 (the
+/// console's own is not measured), so the host reads the texel that grid rounds to at an edge
+/// (`lower`, `point_rounds`). Each entry's comment says which samples read at texel edges and
+/// what reading the texel before them breaks.
+const ROUNDED_POINT_SAMPLES: &[u64] = include!("by_hash/rounded_point_samples.rs");
+
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Lowering {
@@ -356,13 +409,32 @@ pub(super) struct Lowering {
     pub exchanged_adds: bool,
     /// [`BOUNDED_SCALAR_READS`].
     pub bounded_scalar_reads: bool,
+    /// [`ROUNDED_POINT_SAMPLES`].
+    pub rounded_points: bool,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
 }
 
 /// The lowering details of the program in `c`.
 pub(super) fn lowering(c: &Container) -> Lowering {
+    #[cfg(test)]
+    if let Some(l) = TEST_LOWERING.get() {
+        return l;
+    }
     lowering_of(hash(c))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What [`lowering`] gives every program on this thread instead ([`set_test_lowering`]).
+    static TEST_LOWERING: std::cell::Cell<Option<Lowering>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes [`lowering`] give `l` for every program on this thread (None: by hash again); returns
+/// what held before.
+#[cfg(test)]
+pub(super) fn set_test_lowering(l: Option<Lowering>) -> Option<Lowering> {
+    TEST_LOWERING.replace(l)
 }
 
 fn lowering_of(h: u64) -> Lowering {
@@ -376,10 +448,43 @@ fn lowering_of(h: u64) -> Lowering {
         ordered_views: ORDERED_VIEWS.contains(&h),
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
         bounded_scalar_reads: BOUNDED_SCALAR_READS.contains(&h),
+        rounded_points: ROUNDED_POINT_SAMPLES.contains(&h),
         // The shadow and raster classifiers access packed tile flags through R32_UINT.
-        uint_buffer: matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272)
+        // (`LARP_CLASSIFIER_UINT=0` or `off` leaves them untyped: vodka's switch, see
+        // [`classifier_uint`]; 2026-12-10.)
+        uint_buffer: (classifier_uint()
+            && matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272))
             .then_some((4, 480)),
     }
+}
+
+/// Whether the classifiers' packed tile flags are typed R32_UINT (`LARP_CLASSIFIER_UINT`), see
+/// [`lowering_of`]. Part of the shader cache's key ([`crate::SWITCHES`]).
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later; its `by_hash.rs` as at v0.5.2), with this
+/// tree's default rather than vodka's (2026-12-10). Vodka types them only when the switch is
+/// set, because with them typed the tiled shadows broke on an RTX 5060 (the scene lost most of
+/// its shadows). Here they are typed unless the switch is `0` or `off`: upstream larp merged the
+/// typing (its fix for the classifiers' flags), this tree has had it on since, and a default is
+/// not turned off here without the user's word. `LARP_CLASSIFIER_UINT=0` is vodka's form.
+fn classifier_uint() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_CLASSIFIER_UINT.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| classifier_uint_from(std::env::var("LARP_CLASSIFIER_UINT").ok().as_deref()))
+}
+
+/// [`classifier_uint`] for the switch's value `v` (`None`: unset): on unless `0` or `off`.
+fn classifier_uint_from(v: Option<&str>) -> bool {
+    !v.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`classifier_uint`], for its thread only (2026-12-10).
+    static TEST_CLASSIFIER_UINT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 thread_local! {
@@ -395,6 +500,7 @@ thread_local! {
             ordered_views: false,
             exchanged_adds: false,
             bounded_scalar_reads: false,
+            rounded_points: false,
             uint_buffer: None,
         }) };
 }
@@ -452,7 +558,36 @@ pub(super) fn rule(c: &Container) -> Option<Rule> {
 }
 
 fn rule_of(h: u64) -> Option<Rule> {
+    rule_with(h, ssr_pre_passes_wave_wide())
+}
+
+/// [`rule_of`] with the screen-space reflections' ray pre-passes run wave-wide
+/// (`ssr`) or left without a rule, as before the port below.
+fn rule_with(h: u64, ssr: bool) -> Option<Rule> {
+    if !ssr && SSR_PRE_PASSES.contains(&h) {
+        return None;
+    }
     WHOLE.iter().find(|e| e.0 == h).map(|e| e.1)
+}
+
+/// The screen-space reflections' two ray pre-passes (opaque and see-through),
+/// which [`WHOLE`] runs wave-wide.
+const SSR_PRE_PASSES: [u64; 2] = [0x7168_dd78_1ca7_efb9, 0xd2b1_69b8_2f67_ec5b];
+
+/// `LARP_SSR_PREPASS_WAVE_WIDE` (on; `0` or `off`: both programs keep their
+/// stripped forms, as before). From larpcity/larp's open pull request by
+/// TallTeezSteez (branch `fix/ssr-prepass-wave-wide`, 4579c98b and e9603856,
+/// for its issue #2935; GPL-3.0-or-later), ported 2026-12-10: on a host of
+/// 32-lane waves the two pre-passes' stripped forms gave masks in 4x4 steps,
+/// seen as small square blocks in the reflections on paint and glass; run
+/// wave-wide the squares were gone in its captures (an RTX 4080 on Windows).
+/// The rule is part of each program's own cache key ([`rules_for`]), so the
+/// switch changes those two translations only. Read once.
+fn ssr_pre_passes_wave_wide() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_SSR_PREPASS_WAVE_WIDE").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off"))
+    })
 }
 
 /// [`rules_for`] of a program no table names.
@@ -502,6 +637,19 @@ fn scoped_counted_digest() -> &'static [u8; 32] {
     scoped_digest(&DIGEST, crate::SCOPED_COUNTED)
 }
 
+/// Whether `emit::UNIFORM_FIRST` (vodka's "S5", skuza-oss/vodka, GPL-3.0-or-later, 15818ed) can
+/// make `program`'s translation go by `emit/alike.rs`: a compute program with a first-lane read
+/// (`features` of its code). Wider than the lowering's own test (which also asks that the console
+/// wave be one host wave and that nothing be exchanged, and that `LARP_SHADER_OPT` have the bit),
+/// so that every program it can change keys that file; without a program, as for the other
+/// code features, it holds (2026-12-11).
+pub(super) fn uniform_first_gate(
+    program: Option<&crate::native::NativeProgram>,
+    features: crate::gfx10::CodeFeatures,
+) -> bool {
+    program.is_none_or(|p| matches!(p.io, crate::native::StageIo::Cs(_))) && features.first_lane_read
+}
+
 pub(super) fn tag13_gate(program: &crate::native::NativeProgram, host_wave32: bool) -> bool {
     host_wave32
         && program.wave64
@@ -514,7 +662,8 @@ pub(super) fn tag13_gate(program: &crate::native::NativeProgram, host_wave32: bo
 /// The rules by hash and optional subsystem sources that apply to `container`,
 /// as one digest (tags 1–7 for rules/tables, and tags 11–17 for scoped
 /// subsystems: `rayquery.rs` + `sites/plan.rs` for `sites`, `alike.rs` for
-/// `ALIKE`, `own_bits.rs` for wave64 CS > 32 threads on wave32 hosts,
+/// `ALIKE` and (2026-12-11, vodka 15818ed's "S5") every compute program with a first-lane read
+/// ([`uniform_first_gate`]), `own_bits.rs` for wave64 CS > 32 threads on wave32 hosts,
 /// `bitcode/pairs.rs` for `Rule::LanePairs` on wave64 CS targeting wave32,
 /// `intersect.rs` for BVH ops, `lower/perm.rs` for `v_perm_b32`/`v_movrel*`,
 /// and `counted.rs` for backward branches); [`NO_RULES`] when none applies.
@@ -630,7 +779,7 @@ fn rules_digest_with_scoped(
     if l != Lowering::default() {
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
-            bounded_scalar_reads, uint_buffer,
+            bounded_scalar_reads, rounded_points, uint_buffer,
         } = l;
         push_tag!(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -655,6 +804,11 @@ fn rules_digest_with_scoped(
         if bounded_scalar_reads {
             f.u64(9);
         }
+        // (likewise only when on; its own marker, so a program on one list never
+        // digests as a program on the other)
+        if rounded_points {
+            f.u64(10);
+        }
         any = true;
     }
     if idle_lds_reads_of(h) {
@@ -677,7 +831,14 @@ fn rules_digest_with_scoped(
         f.bytes(scoped_sites_plan);
         any = true;
     }
-    if l.alike {
+    // (2026-12-11: the code features are found here, before tag 12, which takes them since
+    // vodka's "S5" is in; skuza-oss/vodka, GPL-3.0-or-later, 15818ed)
+    let features = program.map_or(crate::gfx10::CodeFeatures::ALL, |p| {
+        crate::gfx10::scan_features(&p.patched_code())
+    });
+    // `alike.rs` for the `ALIKE` programs, and for every program `emit::UNIFORM_FIRST` can
+    // change ([`uniform_first_gate`], 2026-12-11): once either way.
+    if l.alike || uniform_first_gate(program, features) {
         push_tag!(12);
         f.bytes(scoped_alike);
         any = true;
@@ -695,9 +856,6 @@ fn rules_digest_with_scoped(
         f.bytes(scoped_pairs);
         any = true;
     }
-    let features = program.map_or(crate::gfx10::CodeFeatures::ALL, |p| {
-        crate::gfx10::scan_features(&p.patched_code())
-    });
     if features.bvh {
         push_tag!(15);
         f.bytes(scoped_intersect);
@@ -772,6 +930,71 @@ impl Feed {
 mod tests {
     use super::*;
 
+    /// The shadow atlas' switch (2026-12-10): the layer's layout unless an off value asks for
+    /// the console's, and each translated writer it names has its rules in [`CODE`], for every
+    /// host (the layout is no card's own).
+    #[test]
+    fn the_shadow_atlas_switch_is_on_unless_told_off_and_names_rules_that_exist() {
+        for (value, on) in [
+            (None, true),
+            (Some("1"), true),
+            (Some("packed"), true),
+            (Some(""), true),
+            (Some("0"), false),
+            (Some(" off "), false),
+            (Some("Console"), false),
+        ] {
+            assert_eq!(shadow_atlas_asked(value), on, "{value:?}");
+        }
+        for fnv in SHADOW_ATLAS_WRITERS {
+            let rules: Vec<&Code> = CODE.iter().filter(|r| r.fnv == fnv).collect();
+            assert_eq!(rules.len(), 2, "{fnv:#x}");
+            assert!(rules.iter().all(|r| r.every_host), "{fnv:#x}");
+        }
+    }
+
+    /// Each program [`ROUNDED_POINT_SAMPLES`] names gets the move in its lowering details, and
+    /// a program it does not name does not.
+    #[test]
+    fn rounded_point_samples_reach_the_lowering() {
+        assert!(!ROUNDED_POINT_SAMPLES.is_empty());
+        for &h in ROUNDED_POINT_SAMPLES {
+            assert!(lowering_of(h).rounded_points, "{h:016x}");
+        }
+        assert!(!lowering_of(0).rounded_points);
+    }
+
+    /// `LARP_CLASSIFIER_UINT` (vodka's switch, this tree's default; 2026-12-10): unset or any
+    /// value but `0` or `off`, the three classifiers' tile flags are typed R32_UINT at user
+    /// data 4, dword 480; off, they are not, and their lowering details (which a program's
+    /// digest hashes) differ; no other program's change either way.
+    #[test]
+    fn the_classifier_switch_types_the_tile_flags_unless_off() {
+        for (v, on) in [
+            (None, true),
+            (Some("1"), true),
+            (Some(""), true),
+            (Some("0"), false),
+            (Some(" Off "), false),
+        ] {
+            assert_eq!(classifier_uint_from(v), on, "{v:?}");
+        }
+        let classifiers = [0x9991e29feaa26e3e_u64, 0x67353810417f6c19, 0x4e9b58cc637d9272];
+        let with = |on: bool, h: u64| {
+            let was = TEST_CLASSIFIER_UINT.replace(Some(on));
+            let l = lowering_of(h);
+            TEST_CLASSIFIER_UINT.set(was);
+            l
+        };
+        for h in classifiers {
+            assert_eq!(with(true, h).uint_buffer, Some((4, 480)), "{h:016x}");
+            assert_eq!(with(false, h).uint_buffer, None, "{h:016x}");
+            assert!(with(true, h) != with(false, h), "{h:016x}");
+        }
+        let other = 0x0123_4567_89ab_cdef_u64;
+        assert!(with(true, other) == with(false, other));
+    }
+
     /// Each program once per table: of a hash [`TABLE`], [`WHOLE`] or [`OWN_BARRIERS`] names
     /// twice only the first entry would be read, and a list that names one twice holds a copy
     /// meant for another program. ([`CODE`] may hold several stretches of one program's code.)
@@ -779,7 +1002,7 @@ mod tests {
     /// depend on the order.
     #[test]
     fn tables_name_each_program_once() {
-        let tables: [(&str, Vec<u64>); 13] = [
+        let tables: [(&str, Vec<u64>); 14] = [
             ("TABLE", TABLE.iter().map(|e| e.0).collect()),
             ("WHOLE", WHOLE.iter().map(|e| e.0).collect()),
             ("OWN_BARRIERS", OWN_BARRIERS.iter().map(|e| e.0).collect()),
@@ -792,6 +1015,7 @@ mod tests {
             ("ORDERED_VIEWS", ORDERED_VIEWS.to_vec()),
             ("EXCHANGED_ADDS", EXCHANGED_ADDS.to_vec()),
             ("BOUNDED_SCALAR_READS", BOUNDED_SCALAR_READS.to_vec()),
+            ("ROUNDED_POINT_SAMPLES", ROUNDED_POINT_SAMPLES.to_vec()),
             ("STRIPPED_GONE", STRIPPED_GONE.to_vec()),
         ];
         for (name, table) in tables {
@@ -812,7 +1036,8 @@ mod tests {
         let aux = crate::aux_sources();
         assert!(!core.is_empty());
         assert_eq!(scoped.len(), 8);
-        assert_eq!(aux.len(), 5);
+        // (6 since vodka b766927's `emit/widen_tests.rs`, 2026-12-10)
+        assert_eq!(aux.len(), 6);
         for s in scoped {
             assert!(!core.contains(s), "scoped source leaked into core sources");
             assert!(!aux.contains(s), "scoped source overlapped aux sources");
@@ -832,6 +1057,20 @@ mod tests {
             used: Vec::new(),
             io: crate::native::StageIo::Cs(crate::native::ComputeIo { rsrc2: 0, threads }),
             code: 0xBF81_0000u32.to_le_bytes().to_vec(),
+        }
+    }
+
+    /// `LARP_SSR_PREPASS_WAVE_WIDE=0` (ours, 2026-12-10): the two ray
+    /// pre-passes have no rule then, and no other program's rule changes.
+    #[test]
+    fn the_ssr_pre_passes_rule_follows_its_switch_alone() {
+        for h in SSR_PRE_PASSES {
+            assert_eq!(rule_with(h, true), Some(Rule::WaveWide));
+            assert_eq!(rule_with(h, false), None);
+        }
+        for e in WHOLE.iter().filter(|e| !SSR_PRE_PASSES.contains(&e.0)) {
+            assert_eq!(rule_with(e.0, false), Some(e.1));
+            assert_eq!(rule_with(e.0, true), Some(e.1));
         }
     }
 
@@ -896,6 +1135,53 @@ mod tests {
         tags.clear();
         let _ = rules_digest(0xDEAD_BEEF_CAFE_0002, Some(&p), Rules::default(), false, Some(&mut tags));
         assert!(!tags.contains(&12));
+    }
+
+    /// Since vodka's "S5" (skuza-oss/vodka, GPL-3.0-or-later, 15818ed) is in (`UNIFORM_FIRST`,
+    /// 2026-12-11), tag 12 also keys every compute program with a first-lane read, on either
+    /// host and whatever its wave, and only those: not one without such a read, nor another
+    /// stage's; an `ALIKE` program with one takes it once.
+    #[test]
+    fn tag12_for_compute_programs_with_a_first_lane_read() {
+        const UNLISTED: u64 = 0xDEAD_BEEF_CAFE_0005;
+        // v_readfirstlane_b32 s4, v0; s_endpgm
+        let first: Vec<u8> = [0x7E08_0500u32, 0xBF81_0000].iter().flat_map(|w| w.to_le_bytes()).collect();
+        let mut tags = Vec::new();
+        for wave64 in [false, true] {
+            for threads in [[32, 1, 1], [64, 1, 1], [128, 1, 1]] {
+                for host_wave32 in [false, true] {
+                    let mut p = cs_program(wave64, threads);
+                    p.code = first.clone();
+                    tags.clear();
+                    let d = rules_digest(UNLISTED, Some(&p), Rules::default(), host_wave32, Some(&mut tags));
+                    assert!(tags.contains(&12), "{wave64} {threads:?} {host_wave32}: {tags:?}");
+                    assert_ne!(d, NO_RULES);
+                }
+            }
+        }
+        let plain = cs_program(false, [64, 1, 1]);
+        tags.clear();
+        let d = rules_digest(UNLISTED, Some(&plain), Rules::default(), true, Some(&mut tags));
+        assert!(!tags.contains(&12), "{tags:?}");
+        assert_eq!(d, NO_RULES);
+        for stage in [crate::native::HwStage::Ps, crate::native::HwStage::Vs] {
+            let mut gfx = cs_program(false, [64, 1, 1]);
+            gfx.stage = stage;
+            gfx.io = crate::native::StageIo::None;
+            gfx.code = first.clone();
+            tags.clear();
+            let _ = rules_digest(UNLISTED, Some(&gfx), Rules::default(), true, Some(&mut tags));
+            assert!(!tags.contains(&12), "{stage:?} must not emit tag 12: {tags:?}");
+        }
+        let mut listed = cs_program(true, [32, 1, 1]);
+        listed.code = first;
+        tags.clear();
+        let _ = rules_digest(ALIKE[0], Some(&listed), Rules::default(), false, Some(&mut tags));
+        assert_eq!(tags.iter().filter(|&&t| t == 12).count(), 1, "{tags:?}");
+        // (no program: fail closed, as tags 15 to 17)
+        tags.clear();
+        let _ = rules_digest(UNLISTED, None, Rules::default(), false, Some(&mut tags));
+        assert!(tags.contains(&12), "{tags:?}");
     }
 
     #[test]
@@ -982,6 +1268,14 @@ mod tests {
         p_perm.code = to_bytes(&[0xD400_0000 | (0x344 << 16), 0x0402_0000, 0xBF81_0000]);
         let mut p_loop = cs_program(false, [64, 1, 1]);
         p_loop.code = to_bytes(&[0x0600_0200, 0xBF82_FFFE, 0xBF81_0000]);
+        // (2026-12-11, vodka 15818ed's "S5", skuza-oss/vodka, GPL-3.0-or-later: a compute
+        // program with a first-lane read, `v_readfirstlane_b32 s4, v0`, keys `alike.rs`; the same
+        // code in a pixel program does not)
+        let mut p_first = cs_program(false, [64, 1, 1]);
+        p_first.code = to_bytes(&[0x7E08_0500, 0xBF81_0000]);
+        let mut p_first_ps = p_first.clone();
+        p_first_ps.stage = crate::native::HwStage::Ps;
+        p_first_ps.io = crate::native::StageIo::None;
 
         let base: [[u8; 32]; 8] = std::array::from_fn(|i| [0x10 + i as u8; 32]);
         let eval = |d: &[[u8; 32]; 8]| -> Vec<[u8; 32]> {
@@ -994,14 +1288,17 @@ mod tests {
                 rules_digest_with_scoped(UNLISTED, Some(&p_perm), Rules::default(), true, &d[0], &d[1], &d[2], &d[3], &d[4], &d[5], &d[6], &d[7], None),
                 rules_digest_with_scoped(UNLISTED, Some(&p_loop), Rules::default(), true, &d[0], &d[1], &d[2], &d[3], &d[4], &d[5], &d[6], &d[7], None),
                 rules_digest_with_scoped(UNLISTED, Some(&p_plain), Rules::default(), true, &d[0], &d[1], &d[2], &d[3], &d[4], &d[5], &d[6], &d[7], None),
+                rules_digest_with_scoped(UNLISTED, Some(&p_first), Rules::default(), true, &d[0], &d[1], &d[2], &d[3], &d[4], &d[5], &d[6], &d[7], None),
+                rules_digest_with_scoped(UNLISTED, Some(&p_first_ps), Rules::default(), true, &d[0], &d[1], &d[2], &d[3], &d[4], &d[5], &d[6], &d[7], None),
             ]
         };
 
         let ref_out = eval(&base);
         // Expected changed indices when each scoped module digest flips:
-        // 0:rayquery -> [0], 1:sites/plan -> [0], 2:alike -> [1], 3:own_bits -> [2],
+        // 0:rayquery -> [0], 1:sites/plan -> [0], 2:alike -> [1, 8], 3:own_bits -> [2],
         // 4:pairs -> [3], 5:intersect -> [4], 6:perm -> [5], 7:counted -> [0, 6]
-        let expected: [&[usize]; 8] = [&[0], &[0], &[1], &[2], &[3], &[4], &[5], &[0, 6]];
+        // (8, the compute program with a first-lane read, since 2026-12-11)
+        let expected: [&[usize]; 8] = [&[0], &[0], &[1, 8], &[2], &[3], &[4], &[5], &[0, 6]];
         for (slot, want_changed) in expected.iter().enumerate() {
             let mut mutated = base;
             mutated[slot][0] ^= 1;
@@ -1093,6 +1390,7 @@ mod tests {
             .chain(CHOSEN_SAMPLERS.iter().copied())
             .chain(ORDERED_VIEWS.iter().copied())
             .chain(EXCHANGED_ADDS.iter().copied())
+            .chain(ROUNDED_POINT_SAMPLES.iter().copied())
             .chain(STRIPPED_GONE.iter().copied())
             .chain([0x9991e29feaa26e3e, 0x67353810417f6c19, 0x4e9b58cc637d9272])
             .chain(super::super::sites::table_hashes())

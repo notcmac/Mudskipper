@@ -22,7 +22,8 @@
 //!   130 MB of commit for each pipeline it compiles fresh until the process
 //!   ends, which the passes give back.
 //! - **Always do this**: Compile now, and every later start compiles first
-//!   without asking (`Choices::compile_first`; Game & Tools turns it off).
+//!   without asking (`Choices::compile_first`; Settings > Game & tools turns
+//!   it off, the launcher rework's place for it since 2026-12-10).
 //!
 //! While Compile now runs, the bar shows its progress, CANCEL stops it, and
 //! PLAY NOW ends the compile and starts the game (`window::play_now`).
@@ -123,20 +124,22 @@ impl Question {
 
     /// What each answer does, a line each, in the order of the buttons.
     pub(super) fn answers(&self) -> [&'static str; 3] {
+        // ("Always do this" names its switch's place as the launcher has it
+        // since 2026-12-10, the launcher rework: Settings > Game & tools.)
         match self.engine {
             Engine::Mudskipper => [
                 "Compile now: the shaders are translated and the pipelines compiled first, with a bar. CANCEL stops; \
                  PLAY NOW starts the game at any time.",
                 "Play now: the game starts at once and compiles them as it goes, so there may be hitches until it has \
                  them all.",
-                "Always do this: every start compiles first without asking (Game & Tools turns it off).",
+                "Always do this: every start compiles first without asking (Settings > Game & tools turns it off).",
             ],
             Engine::Larp => [
                 "Compile now: they are compiled in passes before the game opens, with a bar. CANCEL stops; PLAY NOW \
                  starts the game at any time.",
                 "Play now: the game opens at once and compiles them at its menu, the count at the top; the world starts \
                  when they are made.",
-                "Always do this: every start compiles first without asking (Game & Tools turns it off).",
+                "Always do this: every start compiles first without asking (Settings > Game & tools turns it off).",
             ],
         }
     }

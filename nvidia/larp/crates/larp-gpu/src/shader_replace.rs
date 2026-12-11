@@ -23,7 +23,9 @@
 //! The folder is read once per process, at [`open`]; every file is checked
 //! then and a file that is not a usable container is refused with one
 //! line. A refused file, or a replacement whose bindings the host does not
-//! declare, leaves the translation in place.
+//! declare, leaves the translation in place, as does one whose program uses
+//! native 16-bit types (`float16_t`, `SFI0`) on a host device without native
+//! 16-bit shader operations ([`device_refusal`]).
 //!
 //! Beside a container, `<hash>.<stage>.views` declares the structure views
 //! the replacement traces with ray queries ([`View`]): what the translation
@@ -156,6 +158,8 @@ struct File {
     /// validation) and was set.
     digest_set: bool,
     bindings: Vec<Binding>,
+    /// Its program uses native 16-bit types ([`uses_native_16bit`]).
+    native_16bit: bool,
     /// The structure views its `.views` file declares (none without one).
     views: Vec<View>,
     /// Its `.views` file has a `heap` line: it picks structures from the view heap.
@@ -166,6 +170,118 @@ struct File {
     wide: Option<Box<File>>,
     /// Sidecar `-Od` build for drivers whose compiler OOMs on the `-O3` binary.
     od: Option<Box<File>>,
+    /// One of the shadow atlas' seven ([`ATLAS`]): its build in the layer's layout of the atlas
+    /// byte (`shadow-atlas-packed/`), with that build's own `wide` (2026-12-10).
+    atlas: Option<Box<File>>,
+    /// The cascade shadow program's ([`TILES`]) build with its tile list as an unsigned view
+    /// (`tile-list-uint/`), with that build's own `wide` and `od` (2026-12-10).
+    tiles: Option<Box<File>>,
+    /// Same program compiled with its diagnostic counters (`LARP_RT_COUNTS`,
+    /// `rt-counts/`): read, and used in its place, by a diagnostics build only.
+    counted: Option<Box<File>>,
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, by way of larpcity/larp's "bind the
+/// cascade tile list as R32_UINT" (owsware), 2026-12-10: the cascade shadow program, whose
+/// replacement reads and marks the tile list (its table 0 +0x780). The view there is R32_UINT
+/// (packed coordinates and flags; the shadow classifiers' translations take it as unsigned,
+/// `larp-shader` `by_hash` `uint_buffer`), and the replacement's float handle on it is of another
+/// class than the view's format, which D3D12 leaves undefined. The build compiles the program a
+/// second time with `LARP_TILE_LIST_UINT` into `tile-list-uint/` (`apps/larp/build.rs`): an
+/// unsigned handle, the tile's mark as one atomic OR. The layer takes that build unless
+/// `LARP_TILE_LIST_UINT` is `0` or `off` (vodka has no other build), or the folder has none.
+const TILES: &str = "191ecaed66eea3b1";
+
+/// The folder that holds [`TILES`]' builds with the unsigned tile list.
+const TILES_DIR: &str = "tile-list-uint";
+
+/// Whether [`TILES`]' build with the unsigned tile list is taken: `LARP_TILE_LIST_UINT`, on
+/// unless `0`/`off`/`none` (read once).
+fn tiles_uint() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_TILE_LIST_UINT").is_ok_and(|v| off_value(&v));
+        tracing::info!(
+            unsigned = on,
+            "shader replacements: the cascade shadows' tile list handle (LARP_TILE_LIST_UINT=0 for the float one)"
+        );
+        on
+    })
+}
+
+/// `file`, or its build with the unsigned tile list where the run takes that and the file has
+/// one ([`TILES`], 2026-12-10).
+fn tiles_variant(file: &File) -> &File {
+    match file.tiles.as_deref() {
+        Some(tiles) if tiles_uint() => tiles,
+        _ => file,
+    }
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, its port of larpcity/larp #3096 by
+/// eipastel (issue #2806), 2026-12-10: the seven replacements that write or read the ray-traced
+/// local shadows' mask atlas (`rt_local_shadows` medium and above). The console's layout of an
+/// atlas byte, `class << 6 | round(63 sqrt(v))`, is read by the tiled lighting as a plain
+/// visibility, which lights a fully shadowed pixel at 75% and leaves the shadow in square blocks;
+/// the layer's layout, `round(63 sqrt(v)) << 2 | class`, reads right. The build compiles each of
+/// the seven for both (`apps/larp/build.rs` `SHADOW_ATLAS`): the layer's into
+/// `shadow-atlas-packed/`. The layer takes that build of all seven, with the rules of the two
+/// translated writers (`larp-shader` `by_hash/code.rs`), unless `LARP_SHADOW_ATLAS` is `0`, `off`
+/// or `console`, or the folder lacks one of them ([`settle_atlas`]): never some of each.
+const ATLAS: [&str; 7] = [
+    "002e93a6cc2aa355",
+    "07c93bfb77fecebb",
+    "0e64f14fae060d04",
+    "96ccb14ef981fd85",
+    "b1eb5db361c10621",
+    "c07823591d4c66c0",
+    "dbdbf36298727135",
+];
+
+/// The folder that holds the [`ATLAS`] shaders' builds in the layer's layout.
+const ATLAS_DIR: &str = "shadow-atlas-packed";
+
+/// Whether the folder read has the layer's-layout build of every [`ATLAS`] shader, for each heap
+/// size the shader's own build has (2026-12-10).
+fn atlas_complete(files: &HashMap<(ReplacementHash, &'static str), File>) -> bool {
+    ATLAS.iter().all(|hash| {
+        let key = (ReplacementHash::parse(hash).expect("16 hex digits"), "compute");
+        files.get(&key).is_some_and(|file| {
+            file.atlas.as_deref().is_some_and(|atlas| file.wide.is_none() || atlas.wide.is_some())
+        })
+    })
+}
+
+/// Settles the shadow atlas' layout for the run, once the folder is read and before any program
+/// is translated: the layer's (`larp_shader::emit::shadow_atlas_packed`, asked by
+/// `LARP_SHADOW_ATLAS`) only where the folder has that build of all seven [`ATLAS`] shaders; else
+/// the console's for the replacements and the translated writers alike (a set of replacements
+/// from before the change, or `LARP_SHADER_REPLACE=0`, where the seven run as their
+/// translations, which keep the console's layout) (2026-12-10).
+fn settle_atlas(files: &HashMap<(ReplacementHash, &'static str), File>) {
+    let asked = larp_shader::emit::shadow_atlas_packed();
+    let complete = atlas_complete(files);
+    if asked && !complete {
+        larp_shader::emit::set_shadow_atlas_packed(false);
+        tracing::warn!(
+            "shader replacements: no {ATLAS_DIR} build of all seven shadow-atlas shaders in the folder; the ray-traced \
+             local shadows keep the console's atlas layout (square blocks at rt_local_shadows medium and above)"
+        );
+    } else {
+        tracing::info!(
+            layout = if asked { "the layer's (LARP_SHADOW_ATLAS=console for the console's)" } else { "the console's (LARP_SHADOW_ATLAS=console)" },
+            "shader replacements: the ray-traced local shadows' atlas layout"
+        );
+    }
+}
+
+/// `file`, or its build in the layer's layout of the shadow atlas where the run uses that
+/// ([`settle_atlas`]) and the file has one (2026-12-10).
+fn atlas_variant(file: &File) -> &File {
+    match file.atlas.as_deref() {
+        Some(atlas) if larp_shader::emit::shadow_atlas_packed() => atlas,
+        _ => file,
+    }
 }
 
 /// The usable files of the folder, or why the folder was not read.
@@ -191,6 +307,13 @@ static READ_IDENTITY: OnceLock<[u8; 32]> = OnceLock::new();
 pub(crate) fn identity() -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&[u8::from(switched_off())]);
+    // The shadow atlas' layout picks other code for seven programs (2026-12-10, [`ATLAS`]): only
+    // once the folder is read, which settles it (an unread folder's answer is the same for all).
+    if FOLDER.get().is_some() {
+        hash.update(&[u8::from(larp_shader::emit::shadow_atlas_packed())]);
+    }
+    // (and the cascade shadow program's tile list handle, 2026-12-10, [`TILES`])
+    hash.update(&[u8::from(tiles_uint())]);
     match FOLDER.get() {
         None => {
             hash.update(b"unopened");
@@ -217,7 +340,22 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
         hash.update(bytes);
     };
     part(dir.as_os_str().as_encoded_bytes());
-    for sub in ["", "heap-2097152", "nvidia-od", "nvidia-od/heap-2097152"] {
+    // (the last two: the shadow atlas' builds in the layer's layout, 2026-12-10, [`ATLAS`])
+    for sub in [
+        "",
+        "heap-2097152",
+        "nvidia-od",
+        "nvidia-od/heap-2097152",
+        "shadow-atlas-packed",
+        "shadow-atlas-packed/heap-2097152",
+        // (the cascade shadow program's builds with the unsigned tile list, 2026-12-10, [`TILES`])
+        "tile-list-uint",
+        "tile-list-uint/heap-2097152",
+        "tile-list-uint/nvidia-od",
+        "tile-list-uint/nvidia-od/heap-2097152",
+        "rt-counts",
+        "rt-counts/heap-2097152",
+    ] {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
             part(format!("{sub}: none").as_bytes());
@@ -266,7 +404,9 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
         return None;
     }
     let hash = ReplacementHash::parse(hash)?;
-    files().get(&(hash, stage))
+    // (the shadow atlas' seven: the build of the layout the run uses; the cascade shadow
+    // program: its build with the unsigned tile list; 2026-12-10)
+    files().get(&(hash, stage)).map(atlas_variant).map(tiles_variant)
 }
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 491d131, ff9ebc0, 7cc0980, 5ffa8f6 and efcd2ae: the
@@ -329,13 +469,22 @@ pub fn open() -> Result<(), String> {
                 tracing::info!(
                     "shader replacements: off (LARP_SHADER_REPLACE=0), every shader is the translation's"
                 );
+                // (the seven shadow-atlas programs then run as translated, in the console's
+                // layout: the translated writers keep it too, 2026-12-10)
+                larp_shader::emit::set_shadow_atlas_packed(false);
                 return Ok(HashMap::new());
             }
-            folder().and_then(|dir| {
+            let read = folder().and_then(|dir| {
                 // Before the files load: an edit while reading changes this, so it fails closed.
                 let _ = READ_IDENTITY.set(folder_identity(&dir));
                 read(&dir).map(compact)
-            })
+            });
+            // The shadow atlas' layout, for the replacements and the translation (2026-12-10).
+            match &read {
+                Ok(files) => settle_atlas(files),
+                Err(_) => larp_shader::emit::set_shadow_atlas_packed(false),
+            }
+            read
         })
         .as_ref()
         .map(|_| ())
@@ -543,6 +692,8 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         usable = files.len(),
         with_structure_views = files.values().filter(|f| !f.views.is_empty()).count(),
         with_interface = files.values().filter(|f| f.interface.is_some()).count(),
+        // Diagnostics builds only: plain builds never read `rt-counts/`.
+        with_counters = files.values().filter(|f| f.counted.is_some()).count(),
         refused,
         "shader replacements: folder read"
     );
@@ -603,6 +754,60 @@ fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>
             )
             .map(Box::new);
             file.od = Some(Box::new(od));
+        }
+        // The shadow atlas' seven: their builds in the layer's layout (2026-12-10, [`ATLAS`]).
+        if let Some(mut atlas) = load_variant(&dir.join(ATLAS_DIR).join(&fname), file, "shadow-atlas", refused) {
+            atlas.wide = load_variant(
+                &dir.join(ATLAS_DIR).join("heap-2097152").join(&fname),
+                file,
+                "shadow-atlas wide",
+                refused,
+            )
+            .map(Box::new);
+            file.atlas = Some(Box::new(atlas));
+        }
+        // The cascade shadow program's builds with the unsigned tile list, with the same variants
+        // as its own (2026-12-10, [`TILES`]).
+        let tiles_dir = dir.join(TILES_DIR);
+        if fname.to_str().is_some_and(|name| name.starts_with(TILES))
+            && let Some(mut tiles) = load_variant(&tiles_dir.join(&fname), file, "tile-list", refused)
+        {
+            tiles.wide =
+                load_variant(&tiles_dir.join("heap-2097152").join(&fname), file, "tile-list wide", refused).map(Box::new);
+            if let Some(mut od) = load_variant(&tiles_dir.join("nvidia-od").join(&fname), file, "tile-list -Od", refused) {
+                od.wide = load_variant(
+                    &tiles_dir.join("nvidia-od").join("heap-2097152").join(&fname),
+                    file,
+                    "tile-list -Od wide",
+                    refused,
+                )
+                .map(Box::new);
+                tiles.od = Some(Box::new(od));
+            }
+            // Taken only with every variant the program's own build has (a host that needs the
+            // wide heap's or the `-Od` one would else lose the replacement).
+            let wide = |f: &File| f.wide.is_some();
+            let complete = (!wide(file) || wide(&tiles))
+                && file.od.as_deref().is_none_or(|od| tiles.od.as_deref().is_some_and(|t| !wide(od) || wide(t)));
+            if complete {
+                file.tiles = Some(Box::new(tiles));
+            } else {
+                tracing::warn!(
+                    file = %tiles.path.display(),
+                    "tile-list shader replacement left out: a variant of the program's own build is missing beside it"
+                );
+            }
+        }
+        // The counters only a diagnostics build reads (`crate::rt`, positions):
+        // a plain build leaves the folder alone.
+        if cfg!(feature = "diagnostics")
+            && let Some(mut counted) =
+                load_variant(&dir.join("rt-counts").join(&fname), file, "counters", refused)
+        {
+            counted.wide =
+                load_variant(&dir.join("rt-counts").join("heap-2097152").join(&fname), file, "counters wide", refused)
+                    .map(Box::new);
+            file.counted = Some(Box::new(counted));
         }
     }
 }
@@ -802,6 +1007,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         return Err("it has a root signature of its own (RTS0); the host's is made from the translation".to_owned());
     }
     let bindings = bindings(&c)?;
+    let native_16bit = uses_native_16bit(&c);
     let digest = larp_shader::emit::container_digest(&bytes);
     let digest_set = bytes[4..20] != digest;
     if digest_set {
@@ -812,13 +1018,42 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         bytes,
         digest_set,
         bindings,
+        native_16bit,
         views: Vec::new(),
         heap: false,
         interface: None,
         wide: None,
         od: None,
+        atlas: None,
+        tiles: None,
+        counted: None,
     };
     Ok(((hash, stage), file))
+}
+
+/// `SFI0`'s feature bit for native 16-bit (low precision) types, which dxc
+/// sets for a program compiled with `-enable-16bit-types` that uses them
+/// (`float16_t`, `uint16_t`).
+const SFI0_NATIVE_LOW_PRECISION: u64 = 1 << 18;
+
+/// Whether the container's program uses native 16-bit types (its `SFI0`
+/// feature bits), which only a device with native 16-bit shader operations
+/// runs.
+fn uses_native_16bit(c: &Container) -> bool {
+    c.part(FourCC::SFI0)
+        .and_then(|p| p.data.get(..8))
+        .is_some_and(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")) & SFI0_NATIVE_LOW_PRECISION != 0)
+}
+
+/// Why a replacement cannot run on the host device, if it cannot: its
+/// program uses native 16-bit types (`uses`) and the device reports no
+/// native 16-bit shader operations (`device`, `crate::host::native_16bit_ops`).
+/// An unknown answer (no host device yet, as offline, or a failed query)
+/// refuses nothing: the pipeline's creation is then the test.
+fn device_refusal(uses: bool, device: Option<bool>) -> Option<&'static str> {
+    (uses && device == Some(false)).then_some(
+        "it uses native 16-bit types (float16_t) and the host device has no native 16-bit shader operations",
+    )
 }
 
 /// The resources a container binds by register (`PSV0`: the runtime
@@ -1033,7 +1268,8 @@ fn initialized_nvidia_shadow_info<T>(
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
     let base = entry(hash, stage)?;
-    let o3_variant = pick_heap_variant(base);
+    // A diagnostics build's counters variant, when it has one for the heap in use.
+    let o3_variant = base.counted.as_deref().and_then(pick_heap_variant).or_else(|| pick_heap_variant(base));
     let od_variant = base.od.as_deref().and_then(pick_heap_variant);
     let env = std::env::var("LARP_NVIDIA_SHADOW_REPLACE").ok();
     let file = if stage == "compute" && hash == "191ecaed66eea3b1" {
@@ -1084,7 +1320,17 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     } else {
         o3_variant?
     };
-    let with = match with_views(host, &file.views) {
+    if let Some(why) = device_refusal(file.native_16bit, crate::host::native_16bit_ops()) {
+        REFUSED.fetch_add(1, Relaxed);
+        tracing::warn!(
+            hash,
+            stage,
+            file = %file.path.display(),
+            "shader replacement refused: {why}; the translation is used"
+        );
+        return None;
+    }
+    let mut with = match with_views(host, &file.views) {
         Ok(with) => with,
         Err(why) => {
             REFUSED.fetch_add(1, Relaxed);
@@ -1097,6 +1343,21 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
             return None;
         }
     };
+    // Translated pure-table shaders decode raw-view shifts from `t252` bits
+    // 28..29 and omit `SLOT_SHIFTS` (`t253`) from `root_srvs`. Replacement
+    // HLSL shaders receive stripped `t252` words and still read `t253`, which
+    // the host always keeps populated.
+    if !with.root_srvs.contains(&SLOT_SHIFTS)
+        && file.bindings.iter().any(|b| {
+            b.kind == 4
+                && !b.structure
+                && b.space == ROOT_CBV_SPACE
+                && b.lower <= u32::from(SLOT_SHIFTS)
+                && u32::from(SLOT_SHIFTS) <= b.upper
+        })
+    {
+        with.root_srvs.push(SLOT_SHIFTS);
+    }
     // (Tidied for the code checker, 2026-12-07: same behaviour.)
     let undeclared = file.bindings.iter().find(|&b| {
         let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;
@@ -1458,6 +1719,70 @@ mod tests {
         assert_eq!(nvidia_shadow_policy("07c93bfb77fecebb", "compute", Some("0"), Some(61664), true, true), NvidiaShadowPolicy::UseO3);
     }
 
+    /// The shadow atlas' seven (2026-12-10): the layer's layout is taken only when the folder has
+    /// that build of every one of them, with the wide build wherever the shader's own has one;
+    /// a set from before the change, or one with a build missing, keeps the console's for all.
+    #[test]
+    fn the_shadow_atlas_layout_needs_its_build_of_all_seven() {
+        use super::{ATLAS, File, ReplacementHash, atlas_complete};
+        let file = |wide: bool, atlas: Option<bool>| File {
+            path: std::path::PathBuf::new(),
+            bytes: Vec::new(),
+            digest_set: false,
+            bindings: Vec::new(),
+            native_16bit: false,
+            views: Vec::new(),
+            heap: false,
+            interface: None,
+            wide: wide.then(|| Box::new(bare())),
+            od: None,
+            atlas: atlas.map(|atlas_wide| {
+                let mut a = bare();
+                a.wide = atlas_wide.then(|| Box::new(bare()));
+                Box::new(a)
+            }),
+            tiles: None,
+            counted: None,
+        };
+        fn bare() -> File {
+            File {
+                path: std::path::PathBuf::new(),
+                bytes: Vec::new(),
+                digest_set: false,
+                bindings: Vec::new(),
+                native_16bit: false,
+                views: Vec::new(),
+                heap: false,
+                interface: None,
+                wide: None,
+                od: None,
+                atlas: None,
+                tiles: None,
+                counted: None,
+            }
+        }
+        let set = |each: &dyn Fn(usize) -> Option<File>| {
+            let mut files = std::collections::HashMap::new();
+            for (n, hash) in ATLAS.iter().enumerate() {
+                if let Some(f) = each(n) {
+                    files.insert((ReplacementHash::parse(hash).unwrap(), "compute"), f);
+                }
+            }
+            files
+        };
+        // Every one with both builds and both heap sizes: the layer's layout.
+        assert!(atlas_complete(&set(&|_| Some(file(true, Some(true))))));
+        // No wide build anywhere: the narrow ones are enough.
+        assert!(atlas_complete(&set(&|_| Some(file(false, Some(false))))));
+        // An older set (no build in the layer's layout), an empty folder, one shader missing,
+        // one without its build, one whose wide build is missing: the console's layout.
+        assert!(!atlas_complete(&set(&|_| Some(file(true, None)))));
+        assert!(!atlas_complete(&set(&|_| None)));
+        assert!(!atlas_complete(&set(&|n| (n != 3).then(|| file(true, Some(true))))));
+        assert!(!atlas_complete(&set(&|n| Some(file(true, (n != 5).then_some(true))))));
+        assert!(!atlas_complete(&set(&|n| Some(file(true, Some(n != 0))))));
+    }
+
     /// vodka's own compute replacements (2026-12-10): on an NVIDIA host unless `LARP_NATIVE_REPLACE`
     /// is off, never on another; every other replacement as before.
     #[test]
@@ -1516,6 +1841,58 @@ mod tests {
             nvidia_shadow_policy(H, "compute", None, ver, blackwell, true),
             NvidiaShadowPolicy::UseOd
         );
+    }
+}
+
+#[cfg(test)]
+mod native_16bit_tests {
+    use super::{Container, device_refusal, uses_native_16bit};
+
+    /// A container of one `SFI0` part holding `flags`.
+    fn with_features(flags: u64) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"DXBC");
+        bytes.extend_from_slice(&[0; 16]);
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&52u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&36u32.to_le_bytes());
+        bytes.extend_from_slice(b"SFI0");
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        bytes.extend_from_slice(&flags.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn the_native_low_precision_feature_bit_is_read_from_sfi0() {
+        // What dxc 1.10 writes for a cs_6_6 program using float16_t with
+        // -enable-16bit-types (0x40000), alone and with other feature bits beside it.
+        for flags in [0x4_0000, 0x4_0000 | 0x4000 | 0x2] {
+            let bytes = with_features(flags);
+            assert!(uses_native_16bit(&Container::parse(&bytes).unwrap()), "{flags:#x}");
+        }
+        for flags in [0, 0x4000 | 0x2, 0x10] {
+            let bytes = with_features(flags);
+            assert!(!uses_native_16bit(&Container::parse(&bytes).unwrap()), "{flags:#x}");
+        }
+        // No SFI0 part: nothing is required.
+        let mut none = with_features(0);
+        none.truncate(32);
+        none[24..28].copy_from_slice(&32u32.to_le_bytes());
+        none[28..32].copy_from_slice(&0u32.to_le_bytes());
+        assert!(!uses_native_16bit(&Container::parse(&none).unwrap()));
+    }
+
+    #[test]
+    fn only_a_device_known_to_lack_native_16bit_ops_refuses_a_16bit_replacement() {
+        assert!(device_refusal(true, Some(false)).is_some_and(|why| why.contains("16-bit")));
+        assert_eq!(device_refusal(true, Some(true)), None);
+        // Unknown (no host device yet, offline translate, failed query): not refused here.
+        assert_eq!(device_refusal(true, None), None);
+        for device in [Some(false), Some(true), None] {
+            assert_eq!(device_refusal(false, device), None);
+        }
     }
 }
 

@@ -81,6 +81,13 @@ pub struct SideView {
     pub heading: String,
     pub lines: Vec<SideLine>,
     pub picked: usize,
+    /// How far the list stood scrolled before, in reference pixels: the
+    /// engine keeps it per page ([`side_scroll`]) and the painter moves it only
+    /// as far as the picked line needs. 0 lays the list out anew each time, as
+    /// before. From upstream larp #4408 (5cfdc250, by Altroo): moving back up
+    /// from the bottom moves the highlight inside the list instead of dragging
+    /// the list with it (2026-12-10).
+    pub scroll: f32,
     pub help_title: String,
     pub help_text: String,
     pub options: Vec<(String, bool)>,
@@ -173,19 +180,35 @@ fn indented(lines: &[SideLine]) -> Vec<bool> {
 }
 
 /// How far the list is scrolled so the line picked (and the heading or group
-/// over it) is in sight.
-fn scroll_for(lines: &[SideLine], ys: &[(f32, f32)], end: f32, picked: usize) -> f32 {
-    let mut scroll = 0.0f32;
+/// over it) is in sight, starting from where it stood (`previous`).
+///
+/// From upstream larp #4408 (5cfdc250, by Altroo; 2026-12-10): the list stays
+/// where it was unless the picked line would leave the sight, so moving back
+/// up from the bottom moves the highlight inside the list. With `previous` 0
+/// it is the rule as it was (the picked line at the bottom edge when below it).
+fn scroll_for(lines: &[SideLine], ys: &[(f32, f32)], end: f32, picked: usize, previous: f32) -> f32 {
+    let most = (end - LIST_BOTTOM).max(0.0);
+    // (A stored offset that is no number, or past a list that got shorter.)
+    let mut scroll = if previous.is_finite() { previous.clamp(0.0, most) } else { 0.0 };
     if let Some(&(_, bottom)) = ys.get(picked) {
         let first = if picked > 0 && matches!(lines[picked - 1], SideLine::Heading(_)) { picked - 1 } else { picked };
-        if bottom > LIST_BOTTOM {
+        if bottom - scroll > LIST_BOTTOM {
             scroll = bottom - LIST_BOTTOM;
         }
         if ys[first].0 - scroll < LIST_TOP {
             scroll = ys[first].0 - LIST_TOP;
         }
     }
-    scroll.clamp(0.0, (end - LIST_BOTTOM).max(0.0))
+    scroll.clamp(0.0, most)
+}
+
+/// Where a page's list stands scrolled for `picked`, having stood at
+/// `previous`: for an engine to keep per page and hand back in
+/// [`SideView::scroll`] (upstream larp #4408, 2026-12-10). The painter applies
+/// the same rule, so a value from here is painted as it is.
+pub fn side_scroll(lines: &[SideLine], picked: usize, previous: f32) -> f32 {
+    let (ys, end) = heights(lines);
+    scroll_for(lines, &ys, end, picked, previous)
 }
 
 /// A row's control at the right of the list, its middle at `mid`: where its
@@ -309,7 +332,7 @@ pub fn paint_side(v: &SideView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]
 
     // The lines, down to the foot; the picked one kept in sight.
     let (ys, end) = heights(&v.lines);
-    let scroll = scroll_for(&v.lines, &ys, end, v.picked);
+    let scroll = scroll_for(&v.lines, &ys, end, v.picked, v.scroll);
     let set_in = indented(&v.lines);
     let label_font = (BODY_FACE, geo.px(24.0), 400);
     let group_font = (HEAD_FACE, geo.px(31.0), 400);
@@ -586,6 +609,7 @@ mod tests {
             heading: "Graphics".into(),
             picked: lines.len() - 2,
             lines,
+            scroll: 0.0,
             help_title: "Setting".into(),
             help_text: "What it does, in a few words that wrap in the card.".into(),
             options: vec![("Default · High".into(), true), ("Low".into(), false)],
@@ -645,6 +669,65 @@ mod tests {
         // No gap between a group and its first heading; rows follow at once.
         assert_eq!(ys[1].0, ys[0].1);
         assert_eq!(ys[2].0, ys[1].1);
+    }
+
+    /// Upstream larp #4408's tests (5cfdc250), for this look's list (2026-12-10).
+    #[test]
+    fn moving_up_from_the_bottom_moves_the_highlight_inside_the_list() {
+        let lines: Vec<SideLine> = (0..40).map(|i| row(&format!("Setting {i}"), false)).collect();
+        let (ys, end) = heights(&lines);
+        assert!(end > LIST_BOTTOM, "the list is longer than its sight");
+        // The last line: scrolled to, at the bottom edge.
+        let last = side_scroll(&lines, 39, 0.0);
+        assert_eq!(ys[39].1 - last, LIST_BOTTOM);
+        // One up from there: the list stays, the highlight moves up inside it.
+        let up = side_scroll(&lines, 38, last);
+        assert_eq!(up, last);
+        assert!(ys[38].1 - up < LIST_BOTTOM);
+        // Without what stood before, the picked line is at the bottom edge again.
+        assert_eq!(ys[38].1 - side_scroll(&lines, 38, 0.0), LIST_BOTTOM);
+        // Up past the top of the sight: the list follows, the line at the top edge.
+        let top = side_scroll(&lines, 2, last);
+        assert_eq!(ys[2].0 - top, LIST_TOP);
+        // The rule holds what it gave (the painter applies it again).
+        for (picked, from) in [(39, 0.0), (38, last), (2, last), (0, 5000.0), (20, f32::NAN)] {
+            let once = side_scroll(&lines, picked, from);
+            assert_eq!(side_scroll(&lines, picked, once), once);
+            assert!((0.0..=end - LIST_BOTTOM).contains(&once));
+        }
+    }
+
+    #[test]
+    fn scrolling_up_keeps_the_heading_with_its_first_row() {
+        let mut lines: Vec<SideLine> = (0..40).map(|i| row(&format!("Setting {i}"), false)).collect();
+        lines[9] = SideLine::Heading("Section".into());
+        let (ys, _) = heights(&lines);
+        let bottom = side_scroll(&lines, 39, 0.0);
+        let up = side_scroll(&lines, 10, bottom);
+        assert_eq!(ys[9].0 - up, LIST_TOP);
+        // A list that fits is not scrolled, whatever stood before.
+        assert_eq!(side_scroll(&lines[..3], 2, up), 0.0);
+    }
+
+    #[test]
+    fn the_painter_keeps_the_list_where_the_view_says_it_stood() {
+        let mut v = sample(false, 40);
+        let (ys, _) = heights(&v.lines);
+        let line_y = |hits: &Hits, line: usize| hits.rows.iter().find(|&&(_, l)| l == line).map(|(r, _)| r.y0).expect("the line is drawn");
+        // At the last row, then one row up with the list where it stood.
+        v.picked = v.lines.len() - 2;
+        v.scroll = side_scroll(&v.lines, v.picked, 0.0);
+        let (.., at_bottom) = paint_side(&v, 1920, 1080).expect("painted");
+        let was = line_y(&at_bottom, v.picked - 1);
+        v.picked -= 1;
+        v.scroll = side_scroll(&v.lines, v.picked, v.scroll);
+        let (.., one_up) = paint_side(&v, 1920, 1080).expect("painted");
+        assert_eq!(line_y(&one_up, v.picked), was, "the line stays where it was drawn");
+        // Laid out anew (no offset kept) the same line sits lower, at the bottom edge.
+        v.scroll = 0.0;
+        let (.., anew) = paint_side(&v, 1920, 1080).expect("painted");
+        assert!(line_y(&anew, v.picked) > was);
+        assert!(ys[v.picked].1 > LIST_BOTTOM);
     }
 
     /// Pictures of the look in the folder `MUD_MENU_SHOT` names (the shared

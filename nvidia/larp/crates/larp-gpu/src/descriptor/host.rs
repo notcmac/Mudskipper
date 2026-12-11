@@ -73,6 +73,15 @@ struct KeptStripe(Mutex<()>);
 struct KeptSlots<T> {
     slots: Box<[std::cell::UnsafeCell<Option<T>>]>,
     stripes: Box<[KeptStripe; KEPT_STRIPES]>,
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 468eb24, its
+    /// `kept_dynamic`: a bit a slot, set while the slot keeps something, so
+    /// a release of dynamic slots takes a slot's lock only where there is
+    /// something to take ([`KeptSlots::take`]). Ours: vodka keeps the bits
+    /// beside the heap and sets them after the slot's lock is let go; here
+    /// they are the slots' own, for every slot, and change only under the
+    /// slot's stripe lock, right after the slot ([`KeptSlots::with_slot`])
+    /// (2026-12-10).
+    occupied: Box<[std::sync::atomic::AtomicU64]>,
 }
 
 // SAFETY: Every access to `slots[index]` (outside `&mut self` in `Drop`) holds
@@ -101,7 +110,8 @@ impl<T> KeptSlots<T> {
             .into_boxed_slice()
             .try_into()
             .unwrap_or_else(|_| unreachable!());
-        Self { slots, stripes }
+        let occupied = (0..len.div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
+        Self { slots, stripes, occupied }
     }
 
     #[inline]
@@ -119,7 +129,30 @@ impl<T> KeptSlots<T> {
         let cell = self.slots.get(index)?;
         let _guard = self.stripe(index);
         // SAFETY: Holding `self.stripe(index)` grants exclusive access to `self.slots[index]`.
-        Some(f(unsafe { &mut *cell.get() }))
+        let slot = unsafe { &mut *cell.get() };
+        let was = slot.is_some();
+        let result = f(slot);
+        // The slot's bit follows it, under the same lock ([`KeptSlots::occupied`];
+        // written only when the slot went from keeping nothing to something or back).
+        let is = slot.is_some();
+        if was != is {
+            use std::sync::atomic::Ordering::Release;
+            let (word, bit) = (&self.occupied[index / 64], 1u64 << (index % 64));
+            if is {
+                word.fetch_or(bit, Release);
+            } else {
+                word.fetch_and(!bit, Release);
+            }
+        }
+        Some(result)
+    }
+
+    /// Whether slot `index` keeps something, by its bit, with no lock: as
+    /// the slot was when its lock was last let go.
+    fn keeps(&self, index: usize) -> bool {
+        self.occupied
+            .get(index / 64)
+            .is_some_and(|w| w.load(std::sync::atomic::Ordering::Acquire) & (1u64 << (index % 64)) != 0)
     }
 
     fn is_some(&self, index: usize) -> bool {
@@ -130,8 +163,22 @@ impl<T> KeptSlots<T> {
         self.with_slot(index, |slot| std::mem::replace(slot, value)).flatten()
     }
 
+    /// What slot `index` keeps, taken out of it. From vodka 468eb24: a slot
+    /// whose bit says it keeps nothing is not locked (`LARP_DYNAMIC_BITSET`,
+    /// [`dynamic_bitset`]): most dynamic slots given back are a list's, which
+    /// keep nothing. (A slot another thread is filling at this moment reads
+    /// empty here, as it would have with the lock taken a moment sooner.)
     fn take(&self, index: usize) -> Option<T> {
+        if dynamic_bitset() && !self.keeps(index) {
+            return None;
+        }
         self.with_slot(index, Option::take).flatten()
+    }
+
+    /// Whether slot `index` holds something `is` says yes to. (For
+    /// [`HostHeap::unmake_released`], larp-amd 88c323f; 2026-12-10.)
+    fn holds(&self, index: usize, is: impl FnOnce(&T) -> bool) -> bool {
+        self.with_slot(index, |slot| slot.as_ref().is_some_and(is)).unwrap_or(false)
     }
 }
 
@@ -213,8 +260,9 @@ pub(crate) struct HostHeap {
     /// read there is a GPU page fault (the console reads stale memory).
     kept: KeptSlots<ID3D12Resource>,
     /// Where the search for free dynamic slots starts, and which are taken
-    /// (by lists not yet reset).
-    next: Mutex<(u32, Vec<bool>)>,
+    /// (by lists not yet reset). (From vodka 468eb24: a bit a slot,
+    /// [`DynamicSlots`], 2026-12-10.)
+    next: Mutex<DynamicSlots>,
     /// How many dynamic slots are free (changed under `next`'s lock): with
     /// fewer than a taker needs, the search is not made.
     free: std::sync::atomic::AtomicU32,
@@ -687,7 +735,7 @@ impl HostHeap {
             // (A view heap's first dynamic slot is the heap view's for good:
             // `HostHeap::heap_view`; with the loop report its second is
             // the report's, `crate::loopreport`.)
-            next: Mutex::new((0, (0..dynamic).map(|at| at < fixed).collect())),
+            next: Mutex::new(DynamicSlots::new(dynamic, fixed)),
             free: std::sync::atomic::AtomicU32::new(dynamic.saturating_sub(fixed)),
             too_long: std::sync::atomic::AtomicU32::new(u32::MAX),
             strides_held: if strides.is_some() && crate::perf_flags::opt_view_mirror() {
@@ -1147,6 +1195,204 @@ pub(crate) mod drawstat {
     }
 }
 
+/// Bitmask with bits `[lo, hi)` set (`0 <= lo < hi <= 64`).
+#[inline]
+fn word_mask(lo: usize, hi: usize) -> u64 {
+    let width = hi - lo;
+    let bits = if width == 64 { u64::MAX } else { (1u64 << width) - 1 };
+    bits << lo
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 468eb24: `LARP_DYNAMIC_BITSET`,
+/// on unless set `0`/`off`. On, the search for free dynamic slots skips
+/// 64 taken slots a step ([`DynamicSlots::take`]) and a release asks a
+/// slot's lock only where the slot keeps something ([`KeptSlots::take`]).
+/// Off, the slots are looked at one by one and every released slot's lock
+/// is taken, as before; both ways hand out the same slots (2026-12-10).
+fn dynamic_bitset() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_DYNAMIC_BITSET", "dynamic descriptor slots: bitset search and release")
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 468eb24: which dynamic
+/// slots are taken, a bit each (1: taken), and where the search for free
+/// ones starts. 131,072 slots are 16 KiB, which stays in the first-level
+/// cache, and a search passes 64 taken slots with one compare where the
+/// list of `bool`s before it read each one (2026-12-10).
+struct DynamicSlots {
+    next: u32,
+    len: u32,
+    words: Box<[u64]>,
+}
+
+impl DynamicSlots {
+    /// `len` slots, the first `fixed` of them taken for good.
+    fn new(len: u32, fixed: u32) -> Self {
+        let mut words = vec![0u64; (len as usize).div_ceil(64)].into_boxed_slice();
+        // The bits past the last slot read taken: no search hands them out.
+        let rem = (len as usize) % 64;
+        if rem != 0
+            && let Some(last) = words.last_mut()
+        {
+            *last |= !0u64 << rem;
+        }
+        let mut slots = Self { next: 0, len, words };
+        let fixed = fixed.min(len);
+        if fixed > 0 {
+            slots.set_range(0, fixed as usize);
+        }
+        slots
+    }
+
+    /// `n` free slots in a row, taken: the first's index. Searched from
+    /// `next` to the end, then from the start up to `next`; a run does not
+    /// wrap past the end, nor lie across `next`. `fast`: by words
+    /// ([`dynamic_bitset`]); else slot by slot, as the search was before.
+    fn take(&mut self, n: usize, fast: bool) -> Option<usize> {
+        let len = self.len as usize;
+        if n == 0 || n > len {
+            return None;
+        }
+        let next = self.next as usize;
+        let first = if !fast {
+            self.find_run_slowly(next, len, n).or_else(|| self.find_run_slowly(0, next, n))?
+        } else if n == 1 {
+            self.find_one(next)?
+        } else {
+            self.find_run_in(next, len, n).or_else(|| self.find_run_in(0, next, n))?
+        };
+        self.set_range(first, n);
+        self.next = ((first + n) % len) as u32;
+        Some(first)
+    }
+
+    /// The first free slot from `start` on, then from the first slot on.
+    fn find_one(&self, start: usize) -> Option<usize> {
+        let (start_w, start_b) = (start / 64, start % 64);
+        let head = !self.words[start_w] & (!0u64 << start_b);
+        if head != 0 {
+            return Some(start_w * 64 + head.trailing_zeros() as usize);
+        }
+        if let Some((off, &w)) = self.words[start_w + 1..].iter().enumerate().find(|(_, w)| **w != u64::MAX) {
+            return Some((start_w + 1 + off) * 64 + (!w).trailing_zeros() as usize);
+        }
+        if let Some((at, &w)) = self.words[..start_w].iter().enumerate().find(|(_, w)| **w != u64::MAX) {
+            return Some(at * 64 + (!w).trailing_zeros() as usize);
+        }
+        // Last, the slots of the first word that lie before `start`.
+        if start_b > 0 {
+            let tail = !self.words[start_w] & word_mask(0, start_b);
+            if tail != 0 {
+                return Some(start_w * 64 + tail.trailing_zeros() as usize);
+            }
+        }
+        None
+    }
+
+    /// The first run of `n` free slots that lies in `start..end`, by words.
+    fn find_run_in(&self, start: usize, end: usize, n: usize) -> Option<usize> {
+        if end.saturating_sub(start) < n {
+            return None;
+        }
+        let mut run = 0usize;
+        let mut pos = start;
+        while pos < end {
+            let w = pos / 64;
+            let b = pos % 64;
+            let word = self.words[w];
+            if b == 0 && word == u64::MAX {
+                run = 0;
+                pos += 64;
+                continue;
+            }
+            if b == 0 && word == 0 {
+                let avail = (end - pos).min(64);
+                if run + avail >= n {
+                    return Some(pos - run);
+                }
+                run += avail;
+                pos += avail;
+                continue;
+            }
+            let limit = (end - w * 64).min(64);
+            let mut rem = limit - b;
+            let mut bits = word >> b;
+            while rem > 0 {
+                if bits & 1 != 0 {
+                    let taken = (bits.trailing_ones() as usize).min(rem);
+                    run = 0;
+                    pos += taken;
+                    rem -= taken;
+                    bits = if taken >= 64 { 0 } else { bits >> taken };
+                } else {
+                    let free = (bits.trailing_zeros() as usize).min(rem);
+                    if run + free >= n {
+                        return Some(pos - run);
+                    }
+                    run += free;
+                    pos += free;
+                    rem -= free;
+                    bits = if free >= 64 { 0 } else { bits >> free };
+                }
+            }
+        }
+        None
+    }
+
+    /// [`DynamicSlots::find_run_in`] slot by slot: the search as it was over
+    /// the list of `bool`s (`LARP_DYNAMIC_BITSET=0`, and what the tests hold
+    /// the search by words against).
+    fn find_run_slowly(&self, start: usize, end: usize, n: usize) -> Option<usize> {
+        let mut run = 0;
+        for at in start..end {
+            run = if self.taken(at) { 0 } else { run + 1 };
+            if run == n {
+                return Some(at + 1 - n);
+            }
+        }
+        None
+    }
+
+    /// Whether slot `at` is taken.
+    fn taken(&self, at: usize) -> bool {
+        self.words[at / 64] & (1u64 << (at % 64)) != 0
+    }
+
+    fn set_range(&mut self, start: usize, len: usize) {
+        let mut pos = start;
+        let end = start + len;
+        while pos < end {
+            let w = pos / 64;
+            let lo = pos % 64;
+            let hi = (end - w * 64).min(64);
+            self.words[w] |= word_mask(lo, hi);
+            pos = w * 64 + hi;
+        }
+    }
+
+    /// The taken slots of `start..end` (within the slots): `each` is given
+    /// every one, then all of them read free; how many they were.
+    fn give_range(&mut self, start: usize, end: usize, mut each: impl FnMut(usize)) -> u32 {
+        let mut given = 0u32;
+        let mut pos = start;
+        while pos < end {
+            let w = pos / 64;
+            let lo = pos % 64;
+            let hi = (end - w * 64).min(64);
+            let mask = word_mask(lo, hi);
+            let mut taken = self.words[w] & mask;
+            given += taken.count_ones();
+            while taken != 0 {
+                each(w * 64 + taken.trailing_zeros() as usize);
+                taken &= taken - 1;
+            }
+            self.words[w] &= !mask;
+            pos = w * 64 + hi;
+        }
+        given
+    }
+}
+
 /// Whether the `failures`-th dynamic-slot refusal is worth a warning line:
 /// the first, and every 1024th after — exhaustion that persists stays
 /// visible in the log without a line per refused take.
@@ -1167,30 +1413,16 @@ impl HostHeap {
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::DynamicAsked, 1);
         let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        let (next, taken) = &mut *guard;
         let enough = self.free.load(std::sync::atomic::Ordering::Relaxed) >= n
             && n < self.too_long.load(std::sync::atomic::Ordering::Relaxed);
-        let n = n as usize;
-        // Search from `next` on, then from the start.
-        let starts = (*next as usize..self.dynamic as usize).chain(0..*next as usize);
-        let mut run = 0;
-        let mut found = None;
-        let mut last = usize::MAX;
-        for at in starts.take(if enough { self.dynamic as usize } else { 0 }) {
-            // A run cannot wrap past the end.
-            if at != last.wrapping_add(1) {
-                run = 0;
-            }
-            last = at;
-            run = if taken[at] { 0 } else { run + 1 };
-            if run == n {
-                found = Some(at + 1 - n);
-                break;
-            }
-        }
+        // Search from `next` on, then from the start; the slots found are
+        // taken and `next` moved behind them. (From vodka 468eb24: by words
+        // of 64 slots, [`DynamicSlots::take`]; slot by slot as before with
+        // `LARP_DYNAMIC_BITSET=0`, 2026-12-10.)
+        let found = if enough { guard.take(n as usize, dynamic_bitset()) } else { None };
         let Some(first) = found else {
             if enough {
-                self.too_long.fetch_min(n as u32, std::sync::atomic::Ordering::Relaxed);
+                self.too_long.fetch_min(n, std::sync::atomic::Ordering::Relaxed);
             }
             static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let failures = REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -1207,11 +1439,9 @@ impl HostHeap {
         };
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::DynamicNs, started.elapsed().as_nanos() as u64);
-        taken[first..first + n].fill(true);
-        self.free.fetch_sub(n as u32, std::sync::atomic::Ordering::Relaxed);
+        self.free.fetch_sub(n, std::sync::atomic::Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         drawstat::free_left(self.free.load(std::sync::atomic::Ordering::Relaxed));
-        *next = ((first + n) % self.dynamic as usize) as u32;
         Some(self.dynamic_base + first as u32)
     }
 
@@ -1323,6 +1553,20 @@ impl HostHeap {
         write_shift(self.shifts.as_ref().map(|s| &*s.1), index, shift);
     }
 
+    /// The shift in bytes currently recorded for host slot `slot` in this
+    /// heap's shift table (0 for non-raw views, out-of-range slots, or heaps
+    /// without a shift table; 0, 4, 8 or 12 for raw buffer views;
+    /// `SHIFT_STRUCTURE` for acceleration-structure views).
+    #[inline]
+    pub(crate) fn shift_of(&self, slot: u32) -> u32 {
+        self.shifts
+            .as_ref()
+            // (`.1`, as upstream's own merge c9a42a01 has it: the table is the
+            // pair's second field since #5573's heaps. Taken 2026-12-10, #5460.)
+            .and_then(|s| s.1.held.get(slot as usize))
+            .map_or(0, |h| u32::from(h.load(std::sync::atomic::Ordering::Acquire)))
+    }
+
     /// The table's buffer, for a list to hold.
     pub(crate) fn strides_buffer(&self) -> Option<&ID3D12Resource> {
         self.strides.as_ref().map(|s| &s.0)
@@ -1363,6 +1607,40 @@ impl HostHeap {
         }
         self.unmake(index);
         true
+    }
+
+    /// Makes null every title slot that shows one of the resources at `gone` (host copies of
+    /// render targets the title released, `super::released`): under the lock every making
+    /// holds, as [`HostHeap::unmake_shown`] does; how many. A released target's host copy is
+    /// shown by no making again, so there is no linger to ask after here.
+    ///
+    /// From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 88c323f and 5c926aa, by
+    /// larp-amd-fix (2026-12-10), with this tree's kept slots and stripes.
+    pub(crate) fn unmake_released(&self, gone: &std::collections::HashSet<usize>) -> u32 {
+        use windows::core::Interface;
+        if self.sampler {
+            return 0;
+        }
+        let shows = |index: usize| self.kept.holds(index, |kept| gone.contains(&(kept.as_raw() as usize)));
+        let mut n = 0;
+        for index in 0..(self.count as usize).min(self.kept.len()) {
+            if !shows(index) {
+                continue;
+            }
+            let _stripe =
+                self.made_locks[self.stripes.at(index as u32)].0.lock().unwrap_or_else(|e| e.into_inner());
+            if !shows(index) {
+                continue;
+            }
+            self.unmake(index as u32);
+            // A slot not counted made keeps what it shows past `unmake` (larp-amd 5c926aa).
+            if shows(index) {
+                null_view(self.cpu(index as u32));
+                self.keep(index as u32, None);
+            }
+            n += 1;
+        }
+        n
     }
 
     /// Whether title slot `index` holds a host resource for what it shows.
@@ -2592,7 +2870,7 @@ impl<B> Shifts<B> {
 /// By the slot's one maker at a time: the thread a staging slot is with, a
 /// list's own slot, the title's writer of a slot of its heap.
 pub(super) fn write_shift<B>(shifts: Option<&Shifts<B>>, index: u32, shift: u32) {
-    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::atomic::Ordering::{Relaxed, Release};
     let Some((shifts, held)) = shifts.and_then(|s| Some((s, s.held.get(index as usize)?))) else {
         return;
     };
@@ -2603,7 +2881,7 @@ pub(super) fn write_shift<B>(shifts: Option<&Shifts<B>>, index: u32, shift: u32)
     if same {
         return;
     }
-    held.store(shift as u8, Relaxed);
+    held.store(u8::try_from(shift).unwrap_or(u8::MAX), Release);
     // SAFETY: inside the mapping; shaders read it while we write (a
     // dword, written with the slot's descriptor, which they read at the
     // same time likewise).
@@ -4514,8 +4792,11 @@ fn null_view_desc() -> D3D12_SHADER_RESOURCE_VIEW_DESC {
 /// held: once they read free, another taker may get them and keep its own
 /// resources there, which a later take here would retire from under it.
 /// Only slots that were taken are emptied.
+/// (From vodka 468eb24: the taken slots are found by words in the bitset,
+/// [`DynamicSlots::give_range`], and a slot that keeps nothing is not
+/// locked, [`KeptSlots::take`]; the order above is kept, 2026-12-10.)
 fn give_back<T>(
-    next: &Mutex<(u32, Vec<bool>)>,
+    next: &Mutex<DynamicSlots>,
     kept: &KeptSlots<T>,
     base: u32,
     dynamic: u32,
@@ -4525,20 +4806,14 @@ fn give_back<T>(
 ) -> Vec<T> {
     let mut old = Vec::new();
     let mut guard = next.lock().unwrap_or_else(|e| e.into_inner());
-    let end = at.saturating_add(n).min(dynamic) as usize;
-    if let Some(slots) = guard.1.get_mut(at as usize..end) {
-        let mut count = 0;
-        for (i, taken) in slots.iter_mut().enumerate() {
-            if !*taken {
-                continue;
-            }
-            count += 1;
-            let index = (base as usize).saturating_add(at as usize + i);
-            if let Some(resource) = kept.take(index) {
+    let start = at as usize;
+    let end = at.saturating_add(n).min(dynamic).min(guard.len) as usize;
+    if start <= end {
+        let count = guard.give_range(start, end, |i| {
+            if let Some(resource) = kept.take((base as usize).saturating_add(i)) {
                 old.push(resource);
             }
-            *taken = false;
-        }
+        });
         given(count);
     }
     drop(guard);
@@ -5461,7 +5736,7 @@ mod tests {
     fn a_released_slot_taken_again_keeps_the_new_takers_resource() {
         use std::sync::{Arc, Barrier};
         const ROUNDS: usize = 20_000;
-        let next = Arc::new(Mutex::new((0u32, vec![true])));
+        let next = Arc::new(Mutex::new(DynamicSlots::new(1, 1)));
         let kept = Arc::new(KeptSlots::<usize>::new(1));
         let barrier = Arc::new(Barrier::new(2));
         let releaser = {
@@ -5471,7 +5746,7 @@ mod tests {
                 for round in 0..ROUNDS {
                     // The slot is taken and keeps this round's old resource.
                     kept.replace(0, Some(2 * round));
-                    next.lock().unwrap().1[0] = true;
+                    next.lock().unwrap().set_range(0, 1);
                     barrier.wait();
                     let mut count = 0;
                     retired.extend(give_back(&next, &kept, 0, 1, 0, 1, |given| count = given));
@@ -5489,8 +5764,8 @@ mod tests {
             // Take the slot as soon as it reads free, and keep a new resource.
             loop {
                 let mut guard = next.lock().unwrap();
-                if !guard.1[0] {
-                    guard.1[0] = true;
+                if !guard.taken(0) {
+                    guard.set_range(0, 1);
                     break;
                 }
                 drop(guard);
@@ -5516,7 +5791,10 @@ mod tests {
     /// the dynamic slots or one that overflows is cut where they end.
     #[test]
     fn give_back_counts_and_empties_only_taken_slots() {
-        let next = Mutex::new((0u32, vec![true, false, true, true]));
+        let mut slots = DynamicSlots::new(4, 0);
+        slots.set_range(0, 1);
+        slots.set_range(2, 2);
+        let next = Mutex::new(slots);
         let kept = KeptSlots::<u32>::new(6);
         for i in 0..6u32 {
             kept.replace(i as usize, Some(i));
@@ -5525,11 +5803,140 @@ mod tests {
         let old = give_back(&next, &kept, 2, 4, 0, 3, |given| count = given);
         assert_eq!((count, old), (2, vec![2, 4]));
         assert_eq!(kept.get_cloned(3), Some(3), "a free slot keeps what it had");
-        assert_eq!(next.lock().unwrap().1, [false, false, false, true]);
+        let taken = |next: &Mutex<DynamicSlots>| (0..4).map(|i| next.lock().unwrap().taken(i)).collect::<Vec<_>>();
+        assert_eq!(taken(&next), [false, false, false, true]);
         let old = give_back(&next, &kept, 2, 4, 3, u32::MAX, |given| count = given);
         assert_eq!((count, old), (1, vec![5]));
         let old = give_back(&next, &kept, 2, 4, 9, 1, |_| panic!("nothing to give back"));
         assert!(old.is_empty());
+    }
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 468eb24, its test of
+    /// the bitset: single slots and runs across words of 64, the bits past
+    /// the last slot never handed out, and no run across the end.
+    #[test]
+    fn dynamic_slots_single_and_runs_across_words() {
+        let mut s = DynamicSlots::new(130, 2);
+        // Slots 0 and 1 are taken for good: the first one handed out is 2.
+        assert_eq!(s.take(1, true), Some(2));
+        assert_eq!(s.take(62, true), Some(3));
+        assert_eq!(s.take(65, true), Some(65));
+        assert_eq!(s.take(1, true), None);
+
+        assert_eq!(s.give_range(60, 70, |_| {}), 10);
+        assert_eq!(s.give_range(60, 70, |_| {}), 0, "given back twice counts once");
+        assert_eq!(s.take(11, true), None);
+        assert_eq!(s.take(10, true), Some(60));
+        assert_eq!(s.take(1, true), None);
+
+        // The end and the start free: a run of 5 does not wrap from 129 to 0.
+        assert_eq!(s.give_range(126, 130, |_| {}), 4);
+        assert_eq!(s.give_range(2, 6, |_| {}), 4);
+        assert_eq!(s.take(5, true), None);
+        assert_eq!(s.take(4, true), Some(126));
+        assert_eq!(s.take(4, true), Some(2));
+        assert_eq!(s.take(1, true), None);
+    }
+
+    /// From vodka 468eb24: single slots found behind, then before, where
+    /// the search starts, the word it starts in included.
+    #[test]
+    fn dynamic_slots_wrap_single() {
+        let mut s = DynamicSlots::new(70, 1);
+        for expected in 1..70 {
+            assert_eq!(s.take(1, true), Some(expected));
+        }
+        assert_eq!(s.take(1, true), None);
+        assert_eq!(s.give_range(35, 36, |_| {}), 1);
+        assert_eq!(s.take(1, true), Some(35));
+        assert_eq!(s.give_range(10, 11, |_| {}), 1);
+        assert_eq!(s.take(1, true), Some(10));
+        // Slot 3 free while the search starts at 11, in the same word.
+        assert_eq!(s.give_range(3, 4, |_| {}), 1);
+        assert_eq!(s.take(1, true), Some(3));
+        assert_eq!(s.take(1, true), None);
+    }
+
+    /// Ours (2026-12-10): the search by words hands out the very slots the
+    /// search slot by slot does (the search as it was, `LARP_DYNAMIC_BITSET=0`),
+    /// over random takes and releases, and a release tells each taken slot once.
+    #[test]
+    fn dynamic_slots_by_words_hand_out_what_the_search_slot_by_slot_does() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut random = |below: u64| {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_F491_4F6C_DD1D) % below
+        };
+        let (mut found, mut refused) = (0, 0);
+        for len in [1u32, 2, 63, 64, 65, 127, 128, 200, 1000] {
+            let fixed = random(3) as u32;
+            let (mut fast, mut slow) = (DynamicSlots::new(len, fixed), DynamicSlots::new(len, fixed));
+            for _ in 0..4000 {
+                if random(3) != 0 {
+                    let n = match random(8) {
+                        0 => 1 + random(u64::from(len)) as usize,
+                        1..=3 => 1 + random(12) as usize,
+                        _ => 1,
+                    };
+                    let got = fast.take(n, true);
+                    assert_eq!(got, slow.take(n, false), "{n} slots of {len}");
+                    found += usize::from(got.is_some());
+                    refused += usize::from(got.is_none());
+                } else {
+                    let start = random(u64::from(len)) as usize;
+                    let end = (start + 1 + random(40) as usize).min(len as usize);
+                    let was: Vec<usize> = (start..end).filter(|&i| slow.taken(i)).collect();
+                    let mut told = Vec::new();
+                    assert_eq!(fast.give_range(start, end, |i| told.push(i)) as usize, was.len());
+                    assert_eq!(told, was);
+                    assert_eq!(slow.give_range(start, end, |_| {}) as usize, was.len());
+                }
+                assert_eq!(fast.next, slow.next);
+                assert_eq!(fast.words, slow.words);
+            }
+            // The bits past the last slot stay taken.
+            assert!((len as usize..fast.words.len() * 64).all(|i| fast.taken(i)));
+        }
+        assert!(found > 5000 && refused > 1000, "{found} takes found slots, {refused} found none");
+    }
+
+    /// Ours (2026-12-10): a slot's bit follows what the slot keeps, and a
+    /// take of a slot that keeps nothing gives nothing.
+    #[test]
+    fn kept_slots_bit_follows_the_slot() {
+        let kept = KeptSlots::<u32>::new(130);
+        assert!(!kept.keeps(129) && !kept.keeps(130) && !kept.keeps(100_000));
+        assert_eq!(kept.take(129), None);
+        assert_eq!(kept.replace(129, Some(7)), None);
+        assert!(kept.keeps(129) && !kept.keeps(128) && !kept.keeps(65));
+        assert_eq!(kept.replace(129, Some(8)), Some(7));
+        assert!(kept.keeps(129));
+        assert!(kept.is_some(129) && kept.keeps(129));
+        assert_eq!(kept.take(129), Some(8));
+        assert!(!kept.keeps(129));
+        assert_eq!(kept.take(129), None);
+        assert_eq!(kept.replace(64, Some(1)), None);
+        assert_eq!(kept.replace(64, None), Some(1));
+        assert!(!kept.keeps(64));
+    }
+
+    /// What the pass over released targets asks of a slot (`HostHeap::unmake_released`): only
+    /// a slot that holds something is asked, and a slot past the end holds nothing.
+    #[test]
+    fn a_kept_slot_is_asked_what_it_holds() {
+        let kept = KeptSlots::<u32>::new(3);
+        kept.replace(1, Some(7));
+        let gone: std::collections::HashSet<u32> = [7, 9].into_iter().collect();
+        assert!(kept.holds(1, |held| gone.contains(held)));
+        assert!(!kept.holds(0, |_| panic!("an empty slot is not asked")));
+        assert!(!kept.holds(3, |_| panic!("no such slot")));
+        kept.replace(1, Some(8));
+        assert!(!kept.holds(1, |held| gone.contains(held)));
+        // Emptied, as the pass leaves it.
+        assert_eq!(kept.take(1), Some(8));
+        assert!(!kept.holds(1, |_| true));
     }
 
     /// Only a sampler's records are taken for one in a heap of views.
@@ -5547,11 +5954,38 @@ mod tests {
     /// slot mirrored, by each of its callers): no sampler is made there and
     /// the slot gets a null view, which the debug layer says nothing of.
     /// (A `CreateSampler` at a view slot ends this process on an RX 9070 XT,
-    /// debug layer on: the fault this guards against.) Run alone: the host is
-    /// made with the debug layer on.
+    /// debug layer on: the fault this guards against.) The host is made with
+    /// the debug layer on, in this test's own process.
     #[test]
-    #[ignore = "requires D3D12 with the debug layer (Graphics Tools); run alone"]
+    #[ignore = "requires D3D12 with the debug layer (Graphics Tools)"]
     fn a_sampler_record_in_a_heap_of_views_makes_no_sampler() {
+        // The last step has the layer remove this process's device on
+        // purpose, which every later hardware test of the binary then shares
+        // (0x887A0005), and turning the layer on also removes whatever device
+        // the process made first: it runs in a process of its own, as
+        // `the_host_takes_every_null_view_description` does (#3502).
+        const CHILD: &str = "LARP_TEST_SAMPLER_LAYER_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let out =
+                std::process::Command::new(std::env::current_exe().expect("this test binary"))
+                    .args([
+                        "--exact",
+                        "descriptor::host::tests::a_sampler_record_in_a_heap_of_views_makes_no_sampler",
+                        "--ignored",
+                        "--test-threads=1",
+                    ])
+                    .env(CHILD, "1")
+                    .output()
+                    .expect("the test binary started again");
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            // One test run: a name that matches none passes with 0.
+            assert!(out.status.success() && said.contains("1 passed;"), "{said}");
+            return;
+        }
         // SAFETY: set before the host is made, on the one test thread that uses it.
         unsafe { std::env::set_var("LARP_D3D12_DEBUG", "1") };
         let host = host().expect("a D3D12 host");

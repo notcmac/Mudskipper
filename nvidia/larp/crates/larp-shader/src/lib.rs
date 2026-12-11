@@ -44,6 +44,10 @@ pub enum ShaderError {
 /// hosts, `emit/bitcode/pairs.rs` for `Rule::LanePairs`, `emit/intersect.rs`
 /// for BVH ray-intersection opcodes, `emit/lower/perm.rs` for `v_perm_b32` /
 /// `v_movrel*`, and `emit/counted.rs` for shaders with backward branches).
+/// Since 2026-12-11 `emit/alike.rs` also keys every compute program with a
+/// `v_readfirstlane_b32`, which `emit::UNIFORM_FIRST` (vodka's "S5",
+/// skuza-oss/vodka, GPL-3.0-or-later, 15818ed) lowers by it
+/// (`by_hash::uniform_first_gate`).
 pub(crate) const SCOPED_ALIKE: &str = include_str!("emit/alike.rs");
 pub(crate) const SCOPED_OWN_BITS: &str = include_str!("emit/own_bits.rs");
 pub(crate) const SCOPED_RAYQUERY: &str = include_str!("emit/rayquery.rs");
@@ -78,6 +82,9 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/bitcode/opt/legacy.rs"),
         include_str!("emit/by_hash.rs"),
         include_str!("emit/container.rs"),
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927, after GIMZZY: the short
+        // 16-bit float narrowing's switch, tallies and model (2026-12-10).
+        include_str!("emit/f16native.rs"),
         include_str!("emit/halves.rs"),
         include_str!("emit/lower.rs"),
         include_str!("emit/made.rs"),
@@ -129,6 +136,9 @@ pub fn aux_sources() -> &'static [&'static str] {
         include_str!("emit/host.rs"),
         include_str!("emit/rect.rs"),
         include_str!("emit/validator.rs"),
+        // (From vodka, skuza-oss/vodka, GPL-3.0-or-later, b766927: the tests of the wave-wide
+        // retry by group size; 2026-12-10.)
+        include_str!("emit/widen_tests.rs"),
         include_str!("ir/tests.rs"),
     ]
 }
@@ -142,14 +152,30 @@ pub fn aux_sources() -> &'static [&'static str] {
 /// ([`emit::with_postfx_strips`]). (From vodka, skuza-oss/vodka, GPL-3.0-or-later, 16cf2f1;
 /// 2026-12-10.)
 pub const SWITCHES: &[&str] = &[
+    // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 9c7e942: joined descriptors left
+    // per lane on an AMD host (`emit::amd_split_joins_enabled`), 2026-12-10.
+    "LARP_AMD_SPLIT_JOINS",
     "LARP_BVH_FENCES",
+    // (From vodka, skuza-oss/vodka, GPL-3.0-or-later: the classifiers' tile flags typed R32_UINT
+    // unless `0` or `off`, this tree's default; 2026-12-10.)
+    "LARP_CLASSIFIER_UINT",
     "LARP_COHERENT_VIEWS",
+    // (From vodka b766927, after GIMZZY: the short 16-bit float narrowing; 2026-12-10.)
+    "LARP_F16_NATIVE",
     "LARP_HEAP_FIRST_LANE",
+    // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 39da78c: programs whose heap
+    // indices are marked non-uniform (`emit::heap_nonuniform_programs`), 2026-12-10.
+    "LARP_HEAP_NONUNIFORM",
     "LARP_LEGACY_MUL",
     "LARP_LOOP_REPORT",
     "LARP_MESH_EDGE_FLAGS",
+    // (2026-12-11: vodka's `LARP_MESH_EXACT` is not here; upstream larp #5460's mesh count
+    // plan does the same without a switch.)
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
+    // (Ours, for vodka b766927's wave-wide retry, which vodka runs without a switch: on unless
+    // `0` or `off`; 2026-12-10.)
+    "LARP_WIDEN_SEEDED",
 ];
 
 #[cfg(test)]

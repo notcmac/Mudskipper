@@ -32,6 +32,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 /// Where the releases are looked for, `owner/repo` on GitHub: one constant
 /// so it can be pointed elsewhere later (2026-12-10, the brief).
 pub(super) const RELEASES: &str = "notcmac/mudskipper_cmac";
+/// Whether updates are looked for at all (2026-12-10, the launcher rework,
+/// the user: "remove the check for updates - make it say coming soon as
+/// github not public yet"). Off while the repository is private: nothing is
+/// asked of GitHub, at the start or by a button, and the launcher says
+/// updates are coming soon. Set to `true` when the repository is public:
+/// everything below is kept ready for that.
+pub(super) const LIVE: bool = false;
 /// The release's executable: this name, else one named `mudskipper*.exe`
 /// (the CI's release names it by its version).
 const ASSET: &str = "mudskipper.exe";
@@ -122,7 +129,8 @@ pub(super) fn swapping() -> bool {
 /// start). At the start it waits 1.2 s first so the window is drawn, as
 /// vodka's launcher does.
 pub(super) fn check_soon(window: HWND, test_builds: bool, asked: bool) {
-    if matches!(seen(), Seen::Checking | Seen::Downloading) || installing() {
+    // (Nothing is asked of GitHub while updates are off, [`LIVE`], 2026-12-10.)
+    if !LIVE || matches!(seen(), Seen::Checking | Seen::Downloading) || installing() {
         return;
     }
     set(Seen::Checking);
@@ -649,11 +657,15 @@ mod sha {
 
 /// A small JSON reader for GitHub's list of releases (2026-12-10: no JSON
 /// crate is in the lock file): every value kept, objects in their order.
-mod json {
+// Seen by the launcher's other modules since 2026-12-11: the PC Checks
+// page's recommended settings (`super::recommend`) read larp's
+// `recommend --json` with it, so there is one JSON reader, not two.
+pub(super) mod json {
     use anyhow::{Context, Result, bail, ensure};
 
+    // (The launcher's, not only the updater's, since 2026-12-11.)
     #[derive(Clone, Debug, PartialEq)]
-    pub(super) enum Json {
+    pub(in crate::launcher) enum Json {
         Null,
         Bool(bool),
         Number(f64),
@@ -663,21 +675,21 @@ mod json {
     }
 
     impl Json {
-        pub(super) fn get(&self, key: &str) -> Option<&Json> {
+        pub(in crate::launcher) fn get(&self, key: &str) -> Option<&Json> {
             match self {
                 Json::Map(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
                 _ => None,
             }
         }
 
-        pub(super) fn items(&self) -> &[Json] {
+        pub(in crate::launcher) fn items(&self) -> &[Json] {
             match self {
                 Json::List(items) => items,
                 _ => &[],
             }
         }
 
-        pub(super) fn text(&self) -> Option<&str> {
+        pub(in crate::launcher) fn text(&self) -> Option<&str> {
             match self {
                 Json::Text(s) => Some(s),
                 _ => None,
@@ -691,7 +703,7 @@ mod json {
             }
         }
 
-        pub(super) fn number(&self) -> Option<f64> {
+        pub(in crate::launcher) fn number(&self) -> Option<f64> {
             match self {
                 Json::Number(n) => Some(*n),
                 _ => None,
@@ -702,7 +714,7 @@ mod json {
     /// The deepest nesting read (GitHub's releases are four deep).
     const DEPTH: usize = 64;
 
-    pub(super) fn parse(text: &str) -> Result<Json> {
+    pub(in crate::launcher) fn parse(text: &str) -> Result<Json> {
         let mut p = Parser { s: text.as_bytes(), at: 0 };
         let value = p.value(0)?;
         p.space();

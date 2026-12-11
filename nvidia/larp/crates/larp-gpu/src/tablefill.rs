@@ -113,6 +113,12 @@ pub(crate) fn unfilled(table: u64) -> Described {
     persistent().and_then(|p| p.at(table)).map_or(Described::None, Described::Persistent)
 }
 
+/// `LARP_TABLE_BULK` ([`entries`]): on unless set `0`/`off`.
+fn table_bulk() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_TABLE_BULK", "descriptor table layouts decoded in one pass")
+}
+
 /// The size in slots of the table `described` describes, with its entries
 /// put into `out` (each its index in the table, its class at
 /// [`CLASS_SHIFT`]), read from its layout now. None for no description or
@@ -139,8 +145,39 @@ pub(crate) fn entries(described: Described, out: &mut Vec<u32>) -> Option<u32> {
     } else {
         [(SRV, byte(11)), (UAV, byte(13)), (CBV, byte(15))]
     };
+    let len: usize = runs.iter().map(|r| r.1 as usize).sum();
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2df037d: the entries
+    // are written in one pass into room reserved for all of them, with no
+    // push and no check an entry, and published only if none names a slot
+    // past the table's size; a layout that does goes through the loop
+    // below, as before, which leaves those out. The same entries either
+    // way (`LARP_TABLE_BULK`, on unless `0`/`off`) (2026-12-10).
+    if len != 0 && table_bulk() {
+        let start = out.len();
+        out.reserve(len);
+        let mut spare = &mut out.spare_capacity_mut()[..len];
+        let mut at = layout + 24;
+        let mut highest = 0;
+        for (class, n) in runs {
+            let (run, rest) = spare.split_at_mut(n as usize);
+            spare = rest;
+            for entry in run {
+                // SAFETY: as above, the layout's words.
+                let word = unsafe { (at as *const u32).read_unaligned() };
+                at += 4;
+                let k = word >> 16 & 0x3FF;
+                highest = highest.max(k);
+                entry.write(k | class << CLASS_SHIFT);
+            }
+        }
+        if highest < count {
+            // SAFETY: the `len` entries of the reserved room were all written.
+            unsafe { out.set_len(start + len) };
+            return Some(count);
+        }
+    }
     let mut at = layout + 24;
-    out.reserve(runs.iter().map(|r| r.1 as usize).sum());
+    out.reserve(len);
     for (class, n) in runs {
         for _ in 0..n {
             // SAFETY: as above, the layout's words.
@@ -298,6 +335,33 @@ pub(crate) fn writes(i: u32) -> u64 {
     PERSISTENT.get().map_or(0, |p| p.writes(i))
 }
 
+/// The device is about to write the view descriptors `[dst, dst + len)`
+/// (bytes): in a rewrite of a global table, each persistent table they meet is
+/// kept from draws until the rewrite ends.
+///
+/// Nothing is done outside a rewrite, and there is none unless list calls are
+/// written down (`LARP_DEFER_LISTS`). From larpcity/larp #3863 (happyrain01,
+/// Jonas G. Morsch), as in vodka a6ec222 (2026-12-10).
+pub(crate) fn will_write(dst: u64, len: u64) {
+    if !crate::list::tables_rewriting() {
+        return;
+    }
+    // Read now if no draw has yet: else a run's first rewrite takes no lock.
+    let Some(p) = persistent() else {
+        return;
+    };
+    let end = dst + len;
+    if end <= p.low || dst >= p.high {
+        return;
+    }
+    let from = p.tables.partition_point(|t| t.start <= dst).saturating_sub(1);
+    for t in p.tables[from..].iter().take_while(|t| t.start < end) {
+        if t.end > dst {
+            crate::list::table_writing(t.index);
+        }
+    }
+}
+
 /// The device wrote the view descriptors `[dst, dst + len)` (bytes): each
 /// persistent table it meets has its count of writes moved.
 pub(crate) fn written(dst: u64, len: u64) {
@@ -403,6 +467,12 @@ const TOGETHER: u32 = 256;
 /// additions each); and only where a report is printed (a diagnostics
 /// build, or with the card's time). What is rare and says a premise is
 /// wrong is counted at once, always.
+/// (From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2d1dc51: the two checks
+/// are inlined where a bind counts, and the counting itself, which a
+/// release build without the card's times never reaches, is a cold call of
+/// its own, [`add_slow`]. Nothing counted differently, so no switch,
+/// 2026-12-10.)
+#[inline(always)]
 pub(crate) fn add(n: N, by: u64) {
     if matches!(n, N::Dropped | N::OddLayouts) {
         TOTAL[n as usize].fetch_add(by, Relaxed);
@@ -411,6 +481,13 @@ pub(crate) fn add(n: N, by: u64) {
     if !(cfg!(feature = "diagnostics") || crate::cardzones::times()) {
         return;
     }
+    add_slow(n, by);
+}
+
+/// [`add`]'s counting on the thread's own counts.
+#[cold]
+#[inline(never)]
+fn add_slow(n: N, by: u64) {
     LOCAL.with(|l| {
         let c = &l.counts[n as usize];
         c.set(c.get() + by);
@@ -526,6 +603,47 @@ mod tests {
             vec![Table { start: 0x2000, end: 0x2200, index: 2 }, Table { start: 0x1000, end: 0x1200, index: 0 }],
             vec![0xdead_0001, 0, 0xdead_0002, 0].into_boxed_slice(),
         )
+    }
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2df037d, with the
+    /// decode in one pass: a layout's entries are appended behind what the
+    /// list holds, and a layout that names a slot past the table's size has
+    /// that entry left out, the others kept in their order.
+    #[test]
+    fn bulk_decode_appends_entries_and_fallback_omits_invalid_slots() {
+        // A transient layout: its slot count at +8, its shader views at +11,
+        // its unordered views at +13, its words from +24 (the index at bit 16).
+        let mut layout = [0u8; 32];
+        layout[8] = 6;
+        layout[11] = 1;
+        layout[13] = 1;
+        layout[26] = 1;
+        layout[30] = 4;
+        let decode = |layout: &[u8], out: &mut Vec<u32>| entries(Described::Transient(layout.as_ptr() as u64), out);
+        let mut decoded = vec![99];
+        assert_eq!(decode(&layout, &mut decoded), Some(6));
+        assert_eq!(decode(&layout, &mut decoded), Some(6));
+        let uav = UAV << CLASS_SHIFT;
+        assert_eq!(decoded, [99, 1, uav | 4, 1, uav | 4]);
+
+        decoded.clear();
+        layout[26] = 3;
+        assert_eq!(decode(&layout, &mut decoded), Some(6));
+        assert_eq!(decoded, [3, uav | 4]);
+
+        // Slot 4 of a table of 4: left out, slot 3 kept.
+        decoded.clear();
+        layout[8] = 4;
+        layout[11] = 0;
+        layout[13] = 2;
+        assert_eq!(decode(&layout, &mut decoded), Some(4));
+        assert_eq!(decoded, [uav | 3]);
+
+        // No entries: the size alone.
+        decoded.clear();
+        layout[13] = 0;
+        assert_eq!(decode(&layout, &mut decoded), Some(4));
+        assert!(decoded.is_empty());
     }
 
     #[test]

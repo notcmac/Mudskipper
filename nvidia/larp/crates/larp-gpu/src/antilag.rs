@@ -171,6 +171,9 @@ fn wanted() -> bool {
 fn fg_enabled() -> bool {
     crate::dlssfg::generated_each() != 0
         || (crate::slfg::live() && crate::dlssfg::asked_count() != 0)
+        // Intel's XeSS frame generation swap chain presents and paces with its own latency
+        // library (`crate::xefg`; from larp-amd e1a7de8, 2026-12-10).
+        || crate::xefg::presents()
 }
 
 /// The driver's interface, or why there is none; looked for at the first

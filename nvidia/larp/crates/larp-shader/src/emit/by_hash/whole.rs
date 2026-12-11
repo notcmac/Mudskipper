@@ -63,6 +63,21 @@
     // 0x7b90).
     (0xbc76_c37f_9fa3_672b, Rule::WaveWide),
     (0x12b0_005a_30bc_18a9, Rule::WaveWide),
+    // From larpcity/larp (GPL-3.0-or-later), Pyiner's branch `fix/linear-local-shadow-visibility`,
+    // commit fa3870da, taken 2026-12-11: this row and its comment below only, not the branch's
+    // final-atlas change (#3854). The branch says it clears the 16-pixel wall grid on an RTX
+    // 4090. As for the tiled shadow rows above, lane pairs refuse a program they do not suit
+    // (`emit_forms` then goes on to the other forms); upstream does not list it in
+    // `STRIPPED_GONE`, and neither does this tree.
+    //
+    // CS_RTConstantCostShadowsTileClassificationNormalCones (15 x 9 groups over the
+    // 120 x 68 grid of 16 x 16-pixel tiles, one 64-lane console wave an 8 x 8 block of tiles,
+    // no LDS and no console barriers). After #432 landed, without a rule it falls through to
+    // approximate local waves on 32-lane hosts, leaving 16 x 16-pixel blocks in local-light
+    // shadows. Rule::WaveWide emits 115 exchange barriers (108 inside loops) which can
+    // desynchronize on NVIDIA wave32; Rule::LanePairs runs the 64-lane wave in one 32-lane
+    // host wave with 0 barriers and 0 LDS.
+    (0x2620_6188_6907_2a85, Rule::LanePairs),
     // CS_ProjDecalResolve_Vectorized (64 x 1 x 1: an 8 x 8 pixel tile). 0x398: s80 is the
     // number of lanes inside the target (`s_bcnt1_i32_b64` of EXEC after the bounds test).
     // Each round of the decal loop (0x1c30) takes the lowest decal of every lane's own mask
@@ -258,4 +273,16 @@
     // this program's group grid, one host wave's tiles of one list, differing from frame to
     // frame. Under vkd3d-proton the same form lost none.
     (0x1aa2_47ed_3653_b616, Rule::LocalWaves),
+    // CS_RayPrePass_Opaque_SSR and CS_RayPrePass_Alpha, the screen-space reflections' ray
+    // pre-passes (car paint and glass, #2935). Both run in their stripped forms on a host of
+    // 32-lane waves ([`STRIPPED_GONE`]: 54 and 20 skips left out), and their masks came out in
+    // 4x4 stair-steps that showed as small square blocks in the reflections on paint and glass,
+    // with #3251's reciprocal fix in. Run as the console runs them, every skip kept and the two
+    // host waves exchanging, the squares were gone in every capture (RTX 4080, native Windows
+    // D3D12, 1968x1104 drawn, DLSS to 2560x1440); with both passes left out the squares went
+    // too and so did nearly every reflection, and with the ray-traced reflection traces left out
+    // instead the squares stayed. The idle-LDS-read rule they also carry still holds for the
+    // forms tried after this one.
+    (0x7168_dd78_1ca7_efb9, Rule::WaveWide),
+    (0xd2b1_69b8_2f67_ec5b, Rule::WaveWide),
 ]

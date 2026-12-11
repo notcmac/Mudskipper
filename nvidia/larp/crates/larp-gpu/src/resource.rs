@@ -1413,7 +1413,17 @@ pub(crate) type Made = (std::sync::Arc<HostTexture>, Option<std::sync::Arc<Twin>
 struct Hosted {
     /// The host copy (and twin) once made. Taken out again only when the
     /// title releases the resource.
-    made: std::sync::Mutex<Option<Made>>,
+    ///
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) abd2817, whose aim it
+    /// keeps: threads that ask for a copy already made do not wait for one
+    /// another ([`hosted`]). vodka makes it a write-once cell read with no
+    /// lock; here the copy is taken out again when a placed texture is
+    /// evicted ([`sweep_placed_at`]), which a write-once cell cannot do, so
+    /// it is behind a lock many may read under at once: a look takes it
+    /// shared, the making and the eviction take it alone, and the
+    /// eviction's count of who holds the copy stays exact, since nobody can
+    /// take a reference under it (2026-12-10).
+    made: std::sync::RwLock<Option<Made>>,
     /// The layout (a `D3D12_BARRIER_LAYOUT`; for a creation with a legacy
     /// state, the layout of that state) and clear value the title created
     /// the texture with.
@@ -1766,7 +1776,14 @@ pub(crate) fn host_waits(this: This) -> bool {
     let r = resource(this);
     r.desc.dimension != BUFFER
         && !r.host.refused.load(std::sync::atomic::Ordering::Relaxed)
-        && r.host.made.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+        && r.host.made.read().unwrap_or_else(|e| e.into_inner()).is_none()
+}
+
+/// `LARP_HOSTED_SHARED` ([`hosted`]): on unless set `0`/`off`. Off, every
+/// look at a host copy takes its lock alone, as the mutex before it did.
+fn hosted_shared() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_HOSTED_SHARED", "host copies looked at under a shared lock")
 }
 
 /// The host side of title texture `this`: made now if it is not there and
@@ -1777,7 +1794,21 @@ fn hosted(this: This, make: bool) -> Option<Made> {
     if r.desc.dimension == BUFFER {
         return None;
     }
-    let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) abd2817, fitted to
+    // this tree ([`Hosted::made`]): a copy already made, which is what
+    // nearly every call finds, is taken under the shared lock, so the
+    // threads recording with the same texture do not wait for one another.
+    // The lock is let go before the one below is asked for
+    // (`LARP_HOSTED_SHARED`) (2026-12-10).
+    if hosted_shared() {
+        let made = r.host.made.read().unwrap_or_else(|e| e.into_inner());
+        // (A copy not made and not to be made: none, as under the lock below.)
+        if made.is_some() || !make {
+            return made.clone();
+        }
+    }
+    // Alone: it may have been made since the look above.
+    let mut made = r.host.made.write().unwrap_or_else(|e| e.into_inner());
     if made.is_none() {
         if !make
             || r.host.refused.load(Relaxed)
@@ -1968,7 +1999,7 @@ pub(crate) fn census() -> Census {
         let r = unsafe { &*(at as *const Resource) };
         let start = r.data() as usize;
         let place = usize::from(!(matches!(r.backing, Backing::Address(_)) && pool.iter().any(|&(s, e)| s <= start && start < e)));
-        let made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+        let made = r.host.made.read().unwrap_or_else(|e| e.into_inner());
         if place == 0 {
             let kind = match r.desc.flags {
                 f if f & 2 != 0 => 0,
@@ -2074,7 +2105,7 @@ pub(crate) fn census() -> Census {
         let twin = r
             .host
             .made
-            .lock()
+            .read()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .and_then(|(_, t)| t.as_ref().map(|t| t.colour.bytes + t.plane.as_ref().map_or(0, |p| p.bytes)));
@@ -2332,7 +2363,7 @@ pub(crate) fn host_copy_fed(this: This) -> Option<bool> {
     if this.is_null() {
         return None;
     }
-    resource(this).host.made.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(h, _)| h.fed())
+    resource(this).host.made.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(h, _)| h.fed())
 }
 
 /// A title texture's host copy if it is made, without making it.
@@ -2670,7 +2701,7 @@ fn new_resource(
         heap_flags,
         backing,
         host: Hosted {
-            made: std::sync::Mutex::new(None),
+            made: std::sync::RwLock::new(None),
             layout,
             // SAFETY: the title passes a whole clear value (the format,
             // then color or depth and stencil: 5 words) or null.
@@ -2751,6 +2782,26 @@ impl Drop for Resource {
         // A running submission may still read the host copy (and a depth
         // texture's colour twin).
         if let Some((host, twin)) = made {
+            // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 88c323f, by larp-amd-fix
+            // (2026-12-10): host slots the title never writes again keep showing a released
+            // render target, and with it a frame's targets of the old size stayed on the card
+            // after a respawn or a change of upscaler mode. Those slots are let go
+            // (`crate::descriptor::released`, `LARP_RELEASED_SLOTS`). Only a texture whose
+            // contents exist on the host alone (ours: larp-amd notes every texture), and none
+            // at a loaded handle, whose texture is the handle's.
+            if self.desc.dimension != BUFFER
+                && !fills(&self.desc)
+                && !matches!(self.backing, Backing::Handle(_))
+                && crate::descriptor::released_slots_on()
+            {
+                crate::descriptor::released(&host.texture);
+                if let Some(twin) = &twin {
+                    crate::descriptor::released(&twin.colour.texture);
+                    if let Some(plane) = &twin.plane {
+                        crate::descriptor::released(&plane.texture);
+                    }
+                }
+            }
             crate::host::retire(host);
             if let Some(twin) = twin {
                 crate::host::retire(twin);
@@ -3092,7 +3143,7 @@ pub(crate) struct AtAddress {
 pub(crate) fn textures_at(address: u64) -> Vec<AtAddress> {
     let at = |this: This, placed: bool| {
         let r = resource(this);
-        let host = r.host.made.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(h, _)| h.clone());
+        let host = r.host.made.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(h, _)| h.clone());
         AtAddress { resource: this, placed, desc: r.desc, host }
     };
     let frame = crate::frame::current();
@@ -3146,7 +3197,7 @@ pub(crate) fn describe_at(address: u64, viewed: Option<This>) -> String {
         let r = resource(this);
         let d = &r.desc;
         // (Not asked through `hosted`: looking is no use.)
-        let fed = r.host.made.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(h, _)| h.fed());
+        let fed = r.host.made.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(h, _)| h.fed());
         let host = match fed {
             None => "none",
             Some(true) => "fed",
@@ -3454,7 +3505,9 @@ fn sweep_placed_at(frame: u64, now_ms: u64, finished: u64) {
             if r.host.stage_pins.load(Ordering::Acquire) != 0 || addressed.contains_key(&address) {
                 continue;
             }
-            let Ok(mut made) = r.host.made.try_lock() else {
+            // (Alone, as the mutex before it: a look that holds the copy's
+            // lock shared makes this one wait for the next sweep.)
+            let Ok(mut made) = r.host.made.try_write() else {
                 continue;
             };
             let unreferenced = match made.as_ref() {
@@ -4214,6 +4267,11 @@ mod texture_at_cache_tests {
         let this = ptr as This;
         resource(this).host.placed.store(true, Ordering::Relaxed);
         resource(this).host.last_used_frame.store(100, Ordering::Relaxed);
+        // (2026-12-10, with the copy's lock shared: a look makes nothing and
+        // lets its lock go, so the copy still waits and the sweeps below can
+        // take the lock alone.)
+        assert!(hosted(this, false).is_none());
+        assert!(host_waits(this));
 
         {
             let mut map = PLACED_TEXTURES.lock().unwrap();
@@ -4251,6 +4309,9 @@ mod texture_at_cache_tests {
         assert!(!PLACED_TEXTURES.lock().unwrap().contains_key(&(address, key)));
         assert!(PLACED_EPOCH.load(Ordering::Acquire) > epoch_before);
         assert!(resource(this).host.evicted.load(Ordering::Acquire));
+        // An evicted texture is given no copy, asked to make one or not.
+        assert!(hosted(this, true).is_none());
+        assert!(hosted(this, false).is_none());
 
         // Reap deferred Box<Resource> once grace interval elapses.
         sweep_placed_at(520, 6000 + PLACED_RETIRE_GRACE_MS + 1, crate::host::started());

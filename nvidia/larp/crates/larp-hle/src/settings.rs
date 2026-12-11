@@ -133,7 +133,10 @@ impl Opt {
             None => {
                 let title_word = larp_core::i18n::text("menu.value.title");
                 match self.title {
-                    Some(v) => format!("{title_word} ({})", self.number(v)),
+                    Some(v) => {
+                        let shown = display_choice(self.def.target, &self.number(v));
+                        format!("{title_word} ({shown})")
+                    }
                     None => title_word.to_owned(),
                 }
             }
@@ -144,6 +147,9 @@ impl Opt {
     fn number(&self, v: f64) -> String {
         if let Some(c) = self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4) {
             return c.text.to_owned();
+        }
+        if let Some(text) = self.def.title_only_choice(v) {
+            return text.to_owned();
         }
         if let Target::OutputSize { .. } = self.def.target {
             let (w, h) = size_of(v);
@@ -557,6 +563,8 @@ fn display_choice(target: Target, text: &str) -> String {
         "high" => Some("menu.choice.high"),
         "console" => Some("menu.choice.console"),
         "ultra" => Some("menu.choice.ultra"),
+        "custom" => Some("menu.choice.custom"),
+        "special" => Some("menu.choice.special"),
         "native" => Some("menu.choice.native"),
         "ultra quality" => Some("menu.choice.ultra_quality"),
         "quality" => Some("menu.choice.quality"),
@@ -1465,6 +1473,7 @@ pub unsafe fn applying(block: *mut u8) {
     // 2026-12-10).
     let draw_scale = draw_scale_value(&s.opts);
     let mut ours = Vec::new();
+    let mut own = Vec::new();
     for o in &mut s.opts {
         // The hold follows `object_detail_distance` (upstream #4079's
         // `LOD_KEY`; taken 2026-12-10 in place of our own fix of the same
@@ -1476,6 +1485,11 @@ pub unsafe fn applying(block: *mut u8) {
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
+        // Upstream larp #4406 (f69f15d4, taken 2026-12-10): the title's own value
+        // of every option, for the first apply's log line below.
+        if first {
+            own.push((o.def.key, o.number(was)));
+        }
         // The frame clock follows a cap of ours above 60 or uncapped
         // (`larp_gpu::frame::cap`); the title's own cap, as before.
         if o.def.key == "frame_rate" {
@@ -1538,7 +1552,18 @@ pub unsafe fn applying(block: *mut u8) {
                 format!("ours put in: {}", ours.join(", "))
             }
         );
+        println!("{}", title_values_line(&own));
     }
+}
+
+/// The line of the title's own value of every option at its first apply,
+/// `key=value` in the options' order, for a launcher to show as "the
+/// game's value". The separator is `", "`; a choice word may hold spaces
+/// ("ultra performance") but none holds the separator, so a reader splits
+/// on it.
+fn title_values_line(pairs: &[(&str, String)]) -> String {
+    let list: Vec<String> = pairs.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    format!("settings       the title's own values: {}", list.join(", "))
 }
 
 /// At the entry of `frame_settings_mgr_update(manager)`, in a diagnostics
@@ -2041,6 +2066,23 @@ mod tests {
         assert_eq!(held(), 0.25);
     }
 
+    // Upstream #4406's test (f69f15d4, taken 2026-12-10).
+    /// The line of the title's own values: `key=value`, in order, split on
+    /// `", "`.
+    #[test]
+    fn title_values_line_lists_every_pair_in_order() {
+        let pairs = [
+            ("taa", "high".to_owned()),
+            ("resolution", "2560x1440".to_owned()),
+            ("upscaler", "ultra performance".to_owned()),
+        ];
+        assert_eq!(
+            super::title_values_line(&pairs),
+            "settings       the title's own values: taa=high, resolution=2560x1440, upscaler=ultra performance"
+        );
+        assert!(super::title_values_line(&[]).ends_with("values: "));
+    }
+
     /// The title's first [`applying`] of a block holding its own `taa`:
     /// with `taa` at default the block keeps the title's value (nothing of
     /// ours goes in); an explicit 0, 1 or 2 is written over it. Either way
@@ -2203,5 +2245,64 @@ mod tests {
         assert_eq!(scale_from_env("0.75"), Some(("0.75".to_owned(), 0.75)));
         assert_eq!(scale_from_env("0.2"), None);
         assert_eq!(scale_from_env("junk"), None);
+    }
+
+    // Upstream larp #5393's tests (5253e0d9, taken 2026-12-10), with this tree's words:
+    // its catalog says "Game" for the title's own value and writes choices with a capital.
+    fn opt_with_title(key: &str, title: f64) -> Opt {
+        let def = SETTINGS.iter().find(|s| s.key == key).expect("setting exists");
+        Opt { def, wanted: None, running: None, queued: None, title: Some(title), env: None }
+    }
+
+    #[test]
+    fn quality_title_values_name_custom_and_special_without_offering_them() {
+        let vol_custom = opt_with_title("volumetrics_quality", 4.0);
+        let vol_special = opt_with_title("volumetrics_quality", 5.0);
+        let ssro = opt_with_title("ssro_sample_count", 4.0);
+
+        assert_eq!(vol_custom.number(4.0), "custom");
+        assert_eq!(vol_custom.text(None), "title (custom)");
+        assert_eq!(vol_special.number(5.0), "special");
+        assert_eq!(vol_special.text(None), "title (special)");
+        assert_eq!(ssro.number(4.0), "4");
+        assert_eq!(ssro.text(None), "title (4)");
+
+        // Custom (4) and Special (5) stay title-only, never accepted as user choices.
+        assert_eq!(parse(vol_custom.def, "custom"), None);
+        assert_eq!(parse(vol_custom.def, "4"), None);
+        assert_eq!(parse(vol_custom.def, "special"), None);
+        assert_eq!(parse(vol_custom.def, "5"), None);
+    }
+
+    /// The only test of this module that switches `larp_core::i18n`.
+    #[test]
+    fn display_text_localizes_title_defaults() {
+        struct RestoreEnglish;
+        impl Drop for RestoreEnglish {
+            fn drop(&mut self) {
+                larp_core::i18n::set_language(Some("en"));
+            }
+        }
+        let _guard = RestoreEnglish;
+
+        let vol_custom = opt_with_title("volumetrics_quality", 4.0);
+        let vol_special = opt_with_title("volumetrics_quality", 5.0);
+        let shadow_med = opt_with_title("directional_shadow_quality", 1.0);
+        let blur_on = opt_with_title("motion_blur", 1.0);
+        let ssro_four = opt_with_title("ssro_sample_count", 4.0);
+
+        larp_core::i18n::set_language(Some("en"));
+        assert_eq!(vol_custom.display_text(None), "Game (Custom)");
+        assert_eq!(vol_special.display_text(None), "Game (Special)");
+        assert_eq!(shadow_med.display_text(None), "Game (Medium)");
+        assert_eq!(blur_on.display_text(None), "Game (On)");
+        assert_eq!(ssro_four.display_text(None), "Game (4)");
+
+        larp_core::i18n::set_language(Some("zh-CN"));
+        assert_eq!(vol_custom.display_text(None), "游戏原值 (自定义)");
+        assert_eq!(vol_special.display_text(None), "游戏原值 (特殊)");
+        assert_eq!(shadow_med.display_text(None), "游戏原值 (中)");
+        assert_eq!(blur_on.display_text(None), "游戏原值 (开)");
+        assert_eq!(ssro_four.display_text(None), "游戏原值 (4)");
     }
 }

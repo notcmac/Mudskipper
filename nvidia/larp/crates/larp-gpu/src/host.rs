@@ -625,6 +625,10 @@ impl Spans {
     }
 }
 
+/// Waits for the card that say when they are long and can end the run with
+/// the reason (`LARP_CARD_WAIT`, off unless set; from vodka b766927, ported
+/// 2026-12-10).
+mod cardwait;
 mod copy_stream;
 /// A large title submission sent in groups as each is prepared
 /// (`LARP_SEND_AS_PREPARED`; from vodka 64253c8 / GIMZZY, ported 2026-12-10).
@@ -2333,22 +2337,35 @@ static CARD_CLOCK_WATCHED: [std::sync::atomic::AtomicBool; 2] =
 /// frame's time. Returns the card's busy share by this count, in percent;
 /// `None`, with no line, while the clock's threads do not watch both queues
 /// ([`CARD_CLOCK_WATCHED`]).
+///
+/// The line is at debug, which a release build does not log, except with
+/// `LARP_CARD_TIMES` set ([`crate::cardzones::times`]): asked for, it is at
+/// info, so a release play.log can tell the card idle behind the submitting
+/// thread from a queue standing at a wait for the other.
 fn card_clock_line(frames: f64, ms: f64) -> Option<f64> {
-    let [idle, behind, stood, both, graphics, compute] =
-        CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
+    let figures = CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
     if !CARD_CLOCK_WATCHED.iter().all(|w| w.load(Ordering::Relaxed)) {
         return None;
     }
-    let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
-    tracing::debug!(
-        "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
+    let busy = if ms > 0.0 { (100.0 * (1.0 - figures[0] / ms)).clamp(0.0, 100.0) } else { 0.0 };
+    if crate::cardzones::times() {
+        tracing::info!("{}", card_clock_text(figures, busy));
+    } else {
+        tracing::debug!("{}", card_clock_text(figures, busy));
+    }
+    Some(busy)
+}
+
+/// [`card_clock_line`]'s words: [`CARD_CLOCK_US`]'s figures in ms per frame
+/// and the busy share they give.
+fn card_clock_text([idle, behind, stood, both, graphics, compute]: [f64; 6], busy: f64) -> String {
+    format!(
+        "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {busy:.0}% busy by this count), \
          {behind:.1} ms of that while the submitting thread was working (the card idle behind us), the rest while the title \
          had not submitted; the submitting thread stood waiting for the card {stood:.1} ms; both host queues had \
          something of ours to run, neither standing at a wait for the other, {both:.1} ms; standing at a wait for \
-         the other queue: the graphics queue {graphics:.1} ms, the compute queue {compute:.1} ms",
-        busy
-    );
-    Some(busy)
+         the other queue: the graphics queue {graphics:.1} ms, the compute queue {compute:.1} ms"
+    )
 }
 
 /// The line after the frame line, indented as its continuation: the
@@ -2569,7 +2586,10 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
             // submitting thread does. Collect DRED here too, or that first
             // failure loses the fault address and command-list breadcrumbs.
             if dred_on() && !has_dred_report(&text) {
-                text.push_str(&host.removal_data(&[]));
+                // (With the lists of the flights still in the line: from MiniXS
+                // (Androtim/MiniXS, GPL-3.0-or-later) 398c650, by Arthur, its
+                // #566; 2026-12-10. It was `removal_data(&[])`.)
+                text.push_str(&host.removal_data_in_line());
             }
             log_removal_context();
         }
@@ -2666,6 +2686,7 @@ pub(crate) fn host() -> Option<&'static Host> {
         Ok(host) => {
             require_shader_caps(&host.device);
             require_ray_queries(&host.device);
+            note_native_16bit(&host.device);
             Some(host)
         }
         Err(e) => {
@@ -2720,6 +2741,66 @@ pub(crate) fn mesh_shaders_supported(device: &ID3D12Device) -> Option<bool> {
         )
     };
     asked.is_ok().then_some(model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0)
+}
+
+/// Whether the device runs native 16-bit shader operations
+/// (`D3D12_OPTIONS4.Native16BitShaderOpsSupported`), `None` if the query
+/// fails.
+pub(crate) fn native_16bit_supported(device: &ID3D12Device) -> Option<bool> {
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
+    // SAFETY: a plain query into a struct of its size.
+    let asked = unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS4,
+            (&raw mut options).cast(),
+            size_of_val(&options) as u32,
+        )
+    };
+    asked.is_ok().then_some(options.Native16BitShaderOpsSupported.as_bool())
+}
+
+/// [`native_16bit_supported`] of the host device, read once when it is made.
+static NATIVE_16BIT: OnceLock<Option<bool>> = OnceLock::new();
+
+/// Whether the host device runs native 16-bit shader operations: `None`
+/// before the host device is made, or when the query failed.
+pub(crate) fn native_16bit_ops() -> Option<bool> {
+    NATIVE_16BIT.get().copied().flatten()
+}
+
+/// Reads the host device's native 16-bit shader operations once and says
+/// when they are missing. Only shader replacements compiled with 16-bit
+/// types need them (the translation never emits such code), so this is no
+/// startup gate: each such replacement is refused at its program's first use
+/// and the translation runs in its place (`crate::shader_replace::apply`).
+fn note_native_16bit(device: &ID3D12Device) {
+    let supported = native_16bit_supported(device);
+    let _ = NATIVE_16BIT.set(supported);
+    if supported == Some(false) {
+        tracing::warn!("{}", native_16bit_missing(on_wine()));
+    }
+}
+
+/// The warning a run on a device without native 16-bit shader operations
+/// goes on with.
+fn native_16bit_missing(wine: bool) -> String {
+    format!(
+        "host device: no native 16-bit shader operations (D3D12_OPTIONS4.Native16BitShaderOpsSupported): \
+         the shader replacements that use 16-bit floats are not used, and their programs run as translated, \
+         which can be slower.{}",
+        if wine { WINE_SHADER_CAPS } else { "" }
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn the_missing_native_16bit_warning_says_what_runs_instead() {
+    let native = native_16bit_missing(false);
+    for part in ["Native16BitShaderOpsSupported", "shader replacements", "run as translated"] {
+        assert!(native.contains(part), "{part:?} in {native}");
+    }
+    assert!(!native.contains("vkd3d"), "{native}");
+    assert!(native_16bit_missing(true).contains("vkd3d-proton"));
 }
 
 /// What a host device's non-optional D3D12 shader capabilities
@@ -3353,18 +3434,54 @@ fn create() -> windows::core::Result<Host> {
         // An AMD card (VendorId 0x1002): the translator's AMD workarounds (taken in from
         // upstream larp's AMD releases on 2026-12-10 for larp on an AMD card, the
         // Mudskipper launcher's Engine choice); nothing changes for another vendor's card.
-        let is_amd = adapter
-            .as_ref()
-            .and_then(|a| a.GetDesc1().ok())
-            .is_some_and(|d| d.VendorId == 0x1002);
+        let ids = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| (d.VendorId, d.DeviceId));
+        let is_amd = ids.is_some_and(|(vendor, _)| vendor == 0x1002);
         larp_shader::emit::set_host_amd(is_amd);
+        // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 9e3068f and 39da78c, by
+        // larp-amd-fix (2026-12-10). The RX 6000 workaround (`LARP_HEAP_NONUNIFORM`): by the
+        // card's generation, its PCI device id (`crate::amdgen`), where the table knows it; else
+        // by what the driver lacks: byte offset views
+        // (`D3D12_OPTIONS22.CreateByteOffsetViewsSupported`, see `crate::byteviews`). An
+        // RX 9000 card with an old driver lacks them too. Nothing changes for another vendor's
+        // card.
+        let generation = ids.filter(|_| is_amd).and_then(|(_, device)| crate::amdgen::generation(device));
+        let byte_offset_views = is_amd && {
+            let mut options = [0i32; 4];
+            device
+                .CheckFeatureSupport(D3D12_FEATURE(65), options.as_mut_ptr().cast(), size_of_val(&options) as u32)
+                .is_ok()
+                && options[1] != 0
+        };
+        let rdna2 = is_amd && crate::amdgen::rdna2_workarounds(generation, byte_offset_views);
+        larp_shader::emit::set_host_rdna2(rdna2);
         if is_amd {
+            let driver = adapter
+                .as_ref()
+                .and_then(|a| a.CheckInterfaceSupport(&IDXGIDevice::IID).ok())
+                .map_or_else(|| "unknown".to_owned(), crate::amdgen::driver_version);
             tracing::info!(
+                card = %ids.map(|(v, d)| format!("{v:04x}:{d:04x}")).unwrap_or_default(),
+                generation = generation.map_or("not in the table: by the driver", crate::amdgen::AmdGen::name),
+                driver = %driver,
+                byte_offset_views,
+                rdna2,
                 bvh_fences = larp_shader::emit::bvh_fences_enabled(),
                 coherent_views = larp_shader::emit::coherent_views_enabled(),
                 heap_first_lane = larp_shader::emit::heap_first_lane_enabled(),
-                "host device: AMD GPU detected (AMD workarounds active; NVIDIA unaffected)"
+                split_joins = larp_shader::emit::amd_split_joins_enabled(),
+                heap_nonuniform = ?larp_shader::emit::heap_nonuniform_programs()
+                    .iter()
+                    .map(|h| format!("{h:016x}"))
+                    .collect::<Vec<_>>(),
+                "host device: AMD GPU detected (AMD workarounds active; NVIDIA unaffected); rdna2: an RX 6000 card by its device id, or a card the table does not know with no byte offset views (LARP_HEAP_NONUNIFORM)"
             );
+            if crate::amdgen::driver_too_old(generation, byte_offset_views) {
+                tracing::warn!(
+                    driver = %driver,
+                    generation = generation.map_or("", crate::amdgen::AmdGen::name),
+                    "host device: the AMD driver is an old one (it offers no byte offset views on this card; Adrenalin 26.11 does): update it (AMD Software: Adrenalin Edition)"
+                );
+            }
         }
         if let Some(programs) = larp_shader::emit::no_live_quads_key() {
             tracing::info!(
@@ -3650,6 +3767,99 @@ fn uses_mru() -> bool {
     })
 }
 
+/// `LARP_LIST_TOUCHED` ([`Touched`]): on unless set `0`/`off`. Off, a
+/// list's reset takes and empties every lock of the list, as before.
+fn list_touched() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_LIST_TOUCHED", "a list's reset passes over what its recording never locked")
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf, its `HostList`
+/// dirty mask, by another means: a lock of a list's that notes it was
+/// taken, so that [`HostList::clear`] passes over what a recording never
+/// locked (a list is reset for every recording and most recordings touch
+/// few of these). vodka sets a bit at every writer of a field; this tree's
+/// list has other writers, and one missed would leave a reset list with
+/// what its last recording put there. Here the note is made by the lock
+/// itself, while it is held, so no writer can be missed; a reader notes it
+/// too, which costs one emptying more (`LARP_LIST_TOUCHED`) (2026-12-10).
+pub(crate) struct Touched<T> {
+    inner: Mutex<T>,
+    /// Locked since [`Touched::if_touched`] last gave the lock out: changed
+    /// only with the lock held.
+    touched: std::sync::atomic::AtomicBool,
+}
+
+impl<T: Default> Default for Touched<T> {
+    fn default() -> Self {
+        Touched { inner: Mutex::default(), touched: std::sync::atomic::AtomicBool::new(false) }
+    }
+}
+
+impl<T> Touched<T> {
+    /// As `Mutex::lock`, and the lock is noted taken.
+    #[inline]
+    pub(crate) fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, T>> {
+        let guard = self.inner.lock();
+        if !self.touched.load(Ordering::Relaxed) {
+            self.touched.store(true, Ordering::Relaxed);
+        }
+        guard
+    }
+
+    /// For [`HostList::clear`]: the lock, if it was taken since this last
+    /// gave it out, its note taken back with it held; none if it was not,
+    /// since what is behind it is then as the last reset left it. (A lock
+    /// taken while this looks is seen by the next reset: its note stays.)
+    fn if_touched(&self) -> Option<std::sync::MutexGuard<'_, T>> {
+        if list_touched() && !self.touched.load(Ordering::Relaxed) {
+            return None;
+        }
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.touched.store(false, Ordering::Relaxed);
+        Some(guard)
+    }
+}
+
+#[cfg(test)]
+mod touched_tests {
+    use super::Touched;
+
+    /// A lock never taken is passed over; one taken is given out once, by a
+    /// writer or a reader, and passed over again after.
+    #[test]
+    fn a_reset_passes_over_a_lock_nothing_took() {
+        let kept: Touched<Vec<u32>> = Touched::default();
+        assert!(kept.if_touched().is_none());
+        kept.lock().unwrap().push(7);
+        {
+            let mut guard = kept.if_touched().expect("taken since the last reset");
+            assert_eq!(*guard, [7]);
+            guard.clear();
+        }
+        assert!(kept.if_touched().is_none());
+        assert!(kept.lock().unwrap().is_empty());
+        assert!(kept.if_touched().is_some(), "a reader's lock is noted too");
+        assert!(kept.if_touched().is_none());
+    }
+
+    /// A lock taken while a reset holds it is noted for the next reset.
+    #[test]
+    fn a_lock_taken_during_a_reset_is_seen_by_the_next() {
+        let kept: Touched<Vec<u32>> = Touched::default();
+        kept.lock().unwrap().push(1);
+        std::thread::scope(|s| {
+            let mut guard = kept.if_touched().expect("taken");
+            let writer = s.spawn(|| kept.lock().unwrap().push(2));
+            guard.clear();
+            drop(guard);
+            writer.join().unwrap();
+        });
+        let guard = kept.if_touched().expect("the writer's lock is noted");
+        assert_eq!(*guard, [2]);
+    }
+}
+
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
 pub(crate) struct HostList {
@@ -3675,7 +3885,7 @@ pub(crate) struct HostList {
     used_lately_wanted: [std::sync::atomic::AtomicU32; USED_LATELY],
     /// Upload memory for data the list's draws make (expanded vertices),
     /// reused after a reset.
-    scratch: Mutex<Scratch>,
+    scratch: Touched<Scratch>,
     /// The title textures the list names, by host copy: by a use of a
     /// command of the title's ([`HostList::uses`]) or by a barrier of the
     /// title's ([`HostList::stated`]). The list moves none of them itself
@@ -3683,16 +3893,16 @@ pub(crate) struct HostList {
     /// between the host queues ([`Touch`]). Holding the copies keeps every
     /// texture the list names alive until it is reset, even if the title
     /// releases the resource first.
-    named: Mutex<FastMap<usize, Named>>,
+    named: Touched<FastMap<usize, Named>>,
     /// The layouts the list's title barriers leave their textures in, in
     /// recorded order: host copy, subresource range, host layout. Applied
     /// to the textures when the list is submitted
     /// ([`HostList::layouts_submitted`]).
-    entries: Mutex<Vec<(std::sync::Arc<crate::resource::HostTexture>, [u32; 6], u32)>>,
+    entries: Touched<Vec<(std::sync::Arc<crate::resource::HostTexture>, [u32; 6], u32)>>,
     /// The textures of the layer's own that the list has out of their
     /// resting state now, each with the state it is in
     /// ([`HostList::own_use`]): back there before the list closes.
-    away: Mutex<Vec<(std::sync::Arc<crate::resource::HostTexture>, u32)>>,
+    away: Touched<Vec<(std::sync::Arc<crate::resource::HostTexture>, u32)>>,
     /// True when `away` may be non-empty, so `own_back` skips locking `away`
     /// on lists that never moved an owned texture.
     has_away: std::sync::atomic::AtomicBool,
@@ -3710,7 +3920,7 @@ pub(crate) struct HostList {
     dirty: std::sync::atomic::AtomicBool,
     /// The twins of depth textures the list's commands name
     /// ([`HostList::holds_twin`]), by twin.
-    twins: Mutex<FastMap<usize, std::sync::Arc<crate::resource::Twin>>>,
+    twins: Touched<FastMap<usize, std::sync::Arc<crate::resource::Twin>>>,
     /// The pass that draws a depth plane's twin into the plane was
     /// recorded and left the list with its own heap, graphics root
     /// signature, pipeline, target, viewport, scissor and topology
@@ -3736,7 +3946,7 @@ pub(crate) struct HostList {
     /// list's is `None` once given back: it holds nothing to run then.
     leases: Mutex<[Option<crate::allocators::Lease>; 3]>,
     /// The pipelines the list binds, for reports of slow submissions.
-    pipelines: Mutex<std::collections::BTreeSet<String>>,
+    pipelines: Touched<std::collections::BTreeSet<String>>,
     /// The work its indirect executions may still do (`indirect`): a
     /// shader-writable word, zeroed when the list is submitted, and after
     /// it what the clamp notes about mesh records. In memory the CPU maps.
@@ -3751,11 +3961,11 @@ pub(crate) struct HostList {
     /// A device-local buffer constant buffer views of the list read, filled by copies on the card ([`HostList::card_constants`]):
     /// the buffer, the bytes used, and whether it is in the constant buffer
     /// state (it decays to the common state when a submission has run).
-    card_constants: Mutex<Option<(ID3D12Resource, u64, bool)>>,
+    card_constants: Touched<Option<(ID3D12Resource, u64, bool)>>,
     /// What those copies read: the host copy (its pointer) and the title
     /// addresses (from, to), for the order between the host queues
     /// ([`Touch`]).
-    card_reads: Mutex<Vec<(usize, usize, usize)>>,
+    card_reads: Touched<Vec<(usize, usize, usize)>>,
     /// Whether this list recorded ray-tracing traversal reads (`rt::structure`
     /// or `rt::heap_structures`) or acceleration-structure/positions writes
     /// (`rt::record_jobs` or `rt::copied`), for cross-queue ordering in [`Touch`].
@@ -3796,7 +4006,7 @@ pub(crate) struct HostList {
     /// The texts of the markers `note_op` and `note_program` set, in order
     /// (for device-removed data without marker texts), with the host GPU
     /// range a copy reads.
-    notes: Mutex<Vec<Note>>,
+    notes: Touched<Vec<Note>>,
     /// Open PIX `BeginEvent` depth currently recorded into `list` (for balanced `close`).
     pix_depth: std::sync::atomic::AtomicU32,
     /// With `LARP_GPU_TIMING`: a GPU timestamp before each noted command
@@ -8436,27 +8646,27 @@ impl Host {
                 // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959 (2026-12-10).
                 used_lately_copy: Default::default(),
                 used_lately_wanted: Default::default(),
-                scratch: Mutex::default(),
-                named: Mutex::default(),
-                entries: Mutex::default(),
-                away: Mutex::default(),
+                scratch: Touched::default(),
+                named: Touched::default(),
+                entries: Touched::default(),
+                away: Touched::default(),
                 has_away: std::sync::atomic::AtomicBool::new(false),
                 has_barrier: std::sync::atomic::AtomicBool::new(false),
                 title: false,
                 dirty: std::sync::atomic::AtomicBool::new(lease.is_some()),
-                twins: Mutex::default(),
+                twins: Touched::default(),
                 pass_state: std::sync::atomic::AtomicBool::new(false),
                 uses_changed: std::sync::atomic::AtomicU64::new(0),
                 texture_writes: std::sync::atomic::AtomicU64::new(0),
                 prelude,
                 behind: OnceLock::new(),
                 leases: Mutex::new([lease, None, None]),
-                pipelines: Mutex::default(),
+                pipelines: Touched::default(),
                 budget: OnceLock::new(),
                 card_budget: OnceLock::new(),
                 indirect_args: Mutex::default(),
-                card_constants: Mutex::default(),
-                card_reads: Mutex::default(),
+                card_constants: Touched::default(),
+                card_reads: Touched::default(),
                 rt_read: std::sync::atomic::AtomicBool::new(false),
                 rt_write: std::sync::atomic::AtomicBool::new(false),
                 repeat: std::sync::atomic::AtomicU8::new(0),
@@ -8469,7 +8679,7 @@ impl Host {
                 _alive: Counted::new(),
                 queries: crate::query::OnList::default(),
                 zones: crate::cardzones::OnList::default(),
-                notes: Mutex::default(),
+                notes: Touched::default(),
                 pix_depth: std::sync::atomic::AtomicU32::new(0),
                 #[cfg(feature = "diagnostics")]
                 stamps: OnceLock::new(),
@@ -11116,6 +11326,40 @@ impl Host {
     ) -> windows::core::Result<(Vec<u64>, u64)> {
         let mut marks = Vec::with_capacity(ends.len());
         let mut start = 0;
+        // A group no list is left in (its lists were left out of the
+        // submission: a title list of state and a value write alone) is not
+        // sent as a call of no lists, and it takes the signal behind the
+        // group before it, which is reached at the same moment: nothing ran
+        // in between (`LARP_REUSE_MARKS`, on unless `0`). From vodka
+        // (skuza-oss/vodka, GPL-3.0-or-later) 7a943dd, `plan_group_actions`;
+        // ported 2026-12-10. Under the graphics queue's lock as before.
+        if crate::perf_flags::reuse_marks() {
+            for action in plan_group_actions(ends) {
+                match action {
+                    GroupAction::ExecuteAndSignal(a, b) => {
+                        crate::cardzones::sending(self, queue);
+                        // SAFETY: closed lists and our queue.
+                        self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(&lists[a..b]) });
+                        marks.push(self.signal(submitted, queue)?);
+                        crate::queues::marked(queue);
+                        start = b;
+                    }
+                    GroupAction::ReusePreviousMark => {
+                        // (Planned only behind a mark: `plan_group_actions`.)
+                        let Some(&previous) = marks.last() else {
+                            fail(format_args!("a submission's group took the mark of a group before it, and there was none"));
+                        };
+                        marks.push(previous);
+                    }
+                    GroupAction::SignalEmpty => {
+                        marks.push(self.signal(submitted, queue)?);
+                        crate::queues::marked(queue);
+                    }
+                }
+            }
+            let last = self.send_lists(submitted, queue, &lists[start..])?;
+            return Ok((marks, last));
+        }
         for &end in ends {
             crate::cardzones::sending(self, queue);
             // SAFETY: closed lists and our queue.
@@ -11126,6 +11370,28 @@ impl Host {
         }
         let last = self.send_lists(submitted, queue, &lists[start..])?;
         Ok((marks, last))
+    }
+
+    /// Whether the compare of card copies that follows a submission's lists
+    /// (`Host::card_before`) goes to the queue in an `ExecuteCommandLists`
+    /// call of its own: on an AMD card, or with `LARP_COMPARE_OWN_CALL=1` on
+    /// any card; `0` keeps it in the lists' call. Read once.
+    ///
+    /// From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 2d92bfd, by
+    /// larp-amd-fix, there from MrEikka/jaxe v2026.12.06.14 (GPL-3.0), where
+    /// it is on every card with no switch; the switch and the AMD-only default
+    /// are ours, so another card sends as before (2026-12-10).
+    fn compare_own_call(&self) -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = compare_own_call_for(std::env::var("LARP_COMPARE_OWN_CALL").ok().as_deref(), self.is_amd());
+            if on {
+                tracing::info!(
+                    "host submissions: the compare of card copies goes in a call of its own (LARP_COMPARE_OWN_CALL; on an AMD card unless 0)"
+                );
+            }
+            on
+        })
     }
 
     /// Whether host queue `of` still has work signalled above `floor` that
@@ -11253,6 +11519,15 @@ impl Host {
             mark_graphics_send();
         }
         send();
+    }
+
+    /// The graphics queue goes behind every copy sent to the copy queue so
+    /// far, before tile mappings of the pieces' buffers, which the copy queue
+    /// writes (`crate::sparse::send`, under the submission lock). From
+    /// larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) be97eb5, by
+    /// larp-amd-fix (2026-12-10; `LARP_TILES_AFTER_COPIES`).
+    pub(crate) fn tiles_behind_copies(&self) {
+        self.behind_copies(crate::queues::GRAPHICS);
     }
 
     /// A send mapped chunks of the pieces' buffers on the graphics queue
@@ -11552,9 +11827,12 @@ impl Host {
     /// frame-generation pacer thread cannot race `IDXGISwapChain::Present`
     /// against concurrent `ExecuteCommandLists`/`Signal` on `queues[GRAPHICS]`.
     pub(crate) fn present_swap_chain(&self, swap_chain: &IDXGISwapChain3) -> windows::core::HRESULT {
+        // Interval 0 with the tearing flag, or `LARP_VSYNC`'s interval 1
+        // ([`present_params`]; from vodka 9ce1d88, ported 2026-12-10).
+        let (sync_interval, flags) = present_params();
         with_graphics_lock_for(&self.graphics_queue_lock, crate::queues::GRAPHICS, || {
             // SAFETY: valid swap chain created on `self.queues[GRAPHICS]`.
-            unsafe { swap_chain.Present(0, present_flags()) }
+            unsafe { swap_chain.Present(sync_interval, flags) }
         })
     }
 
@@ -11723,6 +12001,10 @@ impl Host {
         let mut submitted = submitted.unwrap_or_else(|| self.submitted.lock().unwrap_or_else(|e| e.into_inner()));
         #[cfg(feature = "diagnostics")]
         let locked = std::time::Instant::now();
+        // Under the submission lock, before this flight is planned: copies that fell back to
+        // the PC's memory move to the card where it has room again (`LARP_PLACE_MOVE`, off by
+        // default; vodka 64253c8, GIMZZY's placeline, 2026-12-10).
+        crate::cardmem::placeline::mover();
         crate::submitzones::to(crate::submitzones::Place::Plan);
         let was_working = working(true);
         submitting(1, runs.len());
@@ -12103,7 +12385,25 @@ impl Host {
         crate::submitzones::to(crate::submitzones::Place::CardBefore);
         let back = declared_writes(runs);
         let card = self.card_before(runs, &back, flown);
+        // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 2d92bfd, by larp-amd-fix, there
+        // from MrEikka/jaxe v2026.12.06.14 (GPL-3.0); 2026-12-10. On an AMD card the compare
+        // list goes in an ExecuteCommandLists call of its own (`Host::compare_own_call`,
+        // `LARP_COMPARE_OWN_CALL`): it reads a card copy's buffer as a root SRV with no barrier,
+        // and a buffer that an earlier list of the same call wrote (promoted to a write state,
+        // which lasts to the end of the call) is then in a state that read cannot take (debug
+        // layer id 538). RDNA 2 lost the device at it right after entering the world (an
+        // RX 6750 XT in jaxe). In a call of its own the buffer starts in the common state again.
+        let mut check_at = None;
         if let Some(check) = card.as_ref().and_then(|c| c.check.clone()) {
+            if self.compare_own_call() && !lists.is_empty() {
+                check_at = Some(lists.len());
+                // Sent ahead: a group ends before it (`Host::send_groups`), the fence signalled
+                // there. A title write at the end of the lists before it counts from that
+                // signal, which is behind those lists as the submission's last one was.
+                if late {
+                    end_group_before(&mut ends, lists.len());
+                }
+            }
             lists.push(Some(check));
         }
         self.sends_signal(&mut submitted, late);
@@ -12259,10 +12559,12 @@ impl Host {
                 .map(|(&a, &b)| &lists[a..b])
                 .collect()
         } else {
-            vec![&lists[..]]
+            // The compare list in a call of its own (`check_at` above; larp-amd 2d92bfd,
+            // 2026-12-10).
+            call_groups(&lists, check_at)
         };
         #[cfg(not(feature = "diagnostics"))]
-        let groups = [&lists[..]];
+        let groups = call_groups(&lists, check_at);
         crate::submitzones::to(crate::submitzones::Place::Sync);
         submitting(2, runs.len());
         crate::vmcalls::set(crate::vmcalls::Phase::Card);
@@ -12280,6 +12582,26 @@ impl Host {
                 match waited {
                     Ok(()) => {
                         working(false);
+                        // `LARP_CARD_WAIT=report` or `watchdog` (off unless
+                        // set): this wait too is said when long, and under
+                        // the watchdog a removed device or a card that does
+                        // not answer ends the run with the reason; after 5 s
+                        // a diagnostics build lists what the submission
+                        // holds, as below. From vodka (skuza-oss/vodka,
+                        // GPL-3.0-or-later) b766927, ported 2026-12-10. With
+                        // the switch off the wait below is as it was.
+                        let watched = cardwait::mode() != cardwait::Mode::Off;
+                        if watched {
+                            let _waiting = crate::submitzones::within(crate::submitzones::Kind::Landings);
+                            let _noted = crate::stall::doing(crate::stall::Doing::CardWait, this_submission);
+                            cardwait::wait(self.event, "a synchronous submission", || {
+                                #[cfg(feature = "diagnostics")]
+                                {
+                                    let held = if timing_on() { &runs[i..=i] } else { runs };
+                                    say_unfinished(held, this_submission);
+                                }
+                            });
+                        }
                         #[cfg(feature = "diagnostics")]
                         let _waiting = crate::submitzones::within(crate::submitzones::Kind::Landings);
                         // A submission the card has not finished in 5 s is
@@ -12288,25 +12610,18 @@ impl Host {
                         // (the title's watchdog after about 30 s)
                         // and nothing said which lists were on the card.
                         #[cfg(feature = "diagnostics")]
-                        if WaitForSingleObject(self.event, 5000) == windows::Win32::Foundation::WAIT_TIMEOUT {
+                        if !watched && WaitForSingleObject(self.event, 5000) == windows::Win32::Foundation::WAIT_TIMEOUT {
                             // (Tidied for the code checker, 2026-12-07: same behaviour.)
                             let held = if timing_on() { &runs[i..=i] } else { runs };
-                            tracing::warn!(lists = held.len(), submission = this_submission, "host submission: not finished after 5 s; its lists follow");
-                            for (n, run) in held.iter().enumerate() {
-                                let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                                let notes = run.notes.lock().unwrap_or_else(|e| e.into_inner());
-                                tracing::warn!("  unfinished list {n}: {} commands, pipelines {pipelines:?}", notes.len());
-                                // (all of them: the one the card stopped in may be the
-                                // list's first, as vkd3d-proton's breadcrumbs showed)
-                                for note in notes.iter().take(400) {
-                                    tracing::warn!("  unfinished list {n} command: {}", note.0.chars().take(6000).collect::<String>());
-                                }
-                            }
+                            // (The listing moved into `say_unfinished`, which
+                            // the card wait above shares: 2026-12-10, the
+                            // same lines as before.)
+                            say_unfinished(held, this_submission);
                             wait_long(self.event, "a host submission");
                             tracing::warn!(ms = started.elapsed().as_millis(), submission = this_submission, "host submission: finished after all");
                         }
                         #[cfg(not(feature = "diagnostics"))]
-                        {
+                        if !watched {
                             let _waiting = crate::submitzones::within(crate::submitzones::Kind::Landings);
                             WaitForSingleObject(self.event, INFINITE);
                         }
@@ -12450,6 +12765,27 @@ impl Host {
         None
     }
 
+    /// [`Host::removal_data`] for a thread that finds the removal outside a
+    /// submission ([`fail`]): the lists are those of the flights still in
+    /// the line, so a list that stopped is matched to its markers. Without
+    /// them every list read `None` and every command `no marker`. Not
+    /// waited for if another thread holds the line: no list is named then.
+    /// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 398c650, by Arthur
+    /// (its #566), 2026-12-10. A report only: no switch.
+    fn removal_data_in_line(&self) -> String {
+        let line = match LINE.try_lock() {
+            Ok(line) => Some(line),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        let flights = line.as_deref().map(flights_of).unwrap_or_default();
+        let runs: Vec<&HostList> = flights
+            .iter()
+            .flat_map(|f| f.order.iter().filter_map(|&i| f.lists.get(i).map(crate::list::Detached::host)))
+            .collect();
+        self.removal_data(&runs)
+    }
+
     /// With `LARP_D3D12_DRED`: the faulting address and the allocations
     /// it lies in (by the names we give them) or the title memory copy just
     /// below it; for each list that did not finish, the command it stopped
@@ -12532,17 +12868,7 @@ impl Host {
                 progress.push(format!("{done}/{} {index:?}", p.BreadcrumbCount));
                 node = p.pNext;
             }
-            text.push_str(&format!("; breadcrumbs (done/count, list) {progress:?}"));
-            // No list in flight and no faulting address: the GPU was not
-            // stopped in a command of ours. The removal came from outside the
-            // lists (the driver itself, e.g. NVIDIA's shader heap filled, or
-            // a reset), which a switch on what the lists do will not change.
-            if progress.is_empty() && fault_va.is_none() {
-                text.push_str(
-                    "; no list was in flight and no page fault: the device was removed outside our command \
-                     lists (on NVIDIA check the shader heap: larp.exe nv-profile)",
-                );
-            }
+            text.push_str(&breadcrumb_progress(&progress, fault_va));
             let mut plain = crumbs.pHeadAutoBreadcrumbNode;
             while let Some(p) = plain.as_ref() {
                 let done = p.pLastBreadcrumbValue.as_ref().copied().unwrap_or(0);
@@ -12906,37 +13232,53 @@ impl HostList {
         crate::texlevels::reset(std::ptr::from_ref(self) as usize);
         crate::query::reset(self);
         self.zones.reset();
-        {
-            let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 45c0aaf: each of
+        // the list's locks below is taken and emptied only if the last
+        // recording took it ([`Touched`]) (2026-12-10).
+        if let Some(mut named) = self.named.if_touched() {
             named.clear();
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959: the
-            // last uses go with the copies `named` held (2026-12-10).
+            // last uses go with the copies `named` held (2026-12-10). (They
+            // are noted under `named`'s lock: none where it was not taken.)
             for u in &self.used_lately_copy {
                 u.store(0, Ordering::Relaxed);
             }
         }
-        self.entries.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.away.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if let Some(mut entries) = self.entries.if_touched() {
+            entries.clear();
+        }
+        if let Some(mut away) = self.away.if_touched() {
+            away.clear();
+        }
         self.has_away.store(false, Ordering::Relaxed);
         self.has_barrier.store(false, Ordering::Relaxed);
         self.dirty.store(false, Ordering::Relaxed);
-        self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if let Some(mut twins) = self.twins.if_touched() {
+            twins.clear();
+        }
         self.pass_state.store(false, Ordering::Relaxed);
-        self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if let Some(mut pipelines) = self.pipelines.if_touched() {
+            pipelines.clear();
+        }
+        if let Some(mut card_reads) = self.card_reads.if_touched() {
+            card_reads.clear();
+        }
         self.rt_read.store(false, Ordering::Relaxed);
         self.rt_write.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
         self.hudless.store(0, Ordering::Relaxed);
-        if let Some(c) = self.card_constants.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if let Some(mut constants) = self.card_constants.if_touched()
+            && let Some(c) = constants.as_mut()
+        {
             // Every submission of the list has run: the buffer is free, and
             // in the common state again.
             (c.1, c.2) = (0, false);
         }
-        self.notes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if let Some(mut notes) = self.notes.if_touched() {
+            notes.clear();
+        }
         self.pix_depth.store(0, Ordering::Relaxed);
-        {
-            let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut scratch) = self.scratch.if_touched() {
             (scratch.current, scratch.used) = (0, 0);
             // Every submission of the list has run: nothing reads its
             // scratch memory any more, and the next list to ask takes it.
@@ -14993,13 +15335,43 @@ fn say_flights(flights: &[&Flight], what: &str, noted: usize, error: bool) {
 /// when a wait for the card does not end ([`wait_card`]).
 #[cfg(feature = "diagnostics")]
 fn unfinished_flights() {
-    let line = line();
+    // Not waited for: the thread that holds the line may be the one whose
+    // wait for the card does not end (from vodka b766927, 2026-12-10; a
+    // poisoned lock is read as before).
+    let line = match LINE.try_lock() {
+        Ok(line) => line,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            tracing::warn!("unfinished: the line of flights is locked");
+            return;
+        }
+    };
     let flights = flights_of(&line);
     if flights.is_empty() {
         tracing::warn!("unfinished: no flight in the line");
         return;
     }
     say_flights(&flights, "unfinished", 1, false);
+}
+
+/// Diagnostics: the lists of submission `submission` the card has not
+/// finished after 5 s, each with its pipelines and noted commands. (The
+/// lines the synchronous submission's wait said in place; a function since
+/// 2026-12-10 so that the card wait of `LARP_CARD_WAIT` says them too, as in
+/// vodka b766927.)
+#[cfg(feature = "diagnostics")]
+fn say_unfinished(held: &[&HostList], submission: u64) {
+    tracing::warn!(lists = held.len(), submission, "host submission: not finished after 5 s; its lists follow");
+    for (n, run) in held.iter().enumerate() {
+        let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let notes = run.notes.lock().unwrap_or_else(|e| e.into_inner());
+        tracing::warn!("  unfinished list {n}: {} commands, pipelines {pipelines:?}", notes.len());
+        // (all of them: the one the card stopped in may be the
+        // list's first, as vkd3d-proton's breadcrumbs showed)
+        for note in notes.iter().take(400) {
+            tracing::warn!("  unfinished list {n} command: {}", note.0.chars().take(6000).collect::<String>());
+        }
+    }
 }
 
 /// Diagnostics: the rest of a wait for the card that already took long, in
@@ -15031,6 +15403,17 @@ fn wait_long(event: HANDLE, what: &str) {
 /// after that ends the run ([`wait_long`]).
 fn wait_card(event: HANDLE, what: &'static str) {
     let _noted = crate::stall::doing(crate::stall::Doing::CardWait, 0);
+    // `LARP_CARD_WAIT=report` or `watchdog` (off unless set): the wait is
+    // said when long, and under the watchdog a removed device or a card that
+    // does not answer ends the run with the reason (`cardwait`). From vodka
+    // (skuza-oss/vodka, GPL-3.0-or-later) b766927, ported 2026-12-10.
+    if cardwait::mode() != cardwait::Mode::Off {
+        cardwait::wait(event, what, || {
+            #[cfg(feature = "diagnostics")]
+            unfinished_flights();
+        });
+        return;
+    }
     #[cfg(feature = "diagnostics")]
     {
         let started = std::time::Instant::now();
@@ -15051,6 +15434,94 @@ fn wait_card(event: HANDLE, what: &'static str) {
     }
 }
 
+/// What [`Host::send_groups`] does at one group boundary
+/// (`LARP_REUSE_MARKS`). From vodka (skuza-oss/vodka, GPL-3.0-or-later)
+/// 7a943dd; ported 2026-12-10.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum GroupAction {
+    /// Send `lists[start..end]` and signal a new fence value behind them.
+    ExecuteAndSignal(usize, usize),
+    /// No list ran since the boundary before: its fence mark is this one's.
+    ReusePreviousMark,
+    /// A boundary before any list ran: the queue is signalled as it is.
+    SignalEmpty,
+}
+
+/// The calls and signals for the group boundaries `ends` (places in the
+/// submission's lists, rising): a boundary no list was sent since the last
+/// (the lists between were left out of the submission) is not a call of no
+/// lists and a signal of its own. From vodka 7a943dd; ported 2026-12-10.
+fn plan_group_actions(ends: &[usize]) -> Vec<GroupAction> {
+    let mut actions = Vec::with_capacity(ends.len());
+    let mut start = 0;
+    for &end in ends {
+        if start != end {
+            actions.push(GroupAction::ExecuteAndSignal(start, end));
+            start = end;
+        } else if !actions.is_empty() {
+            actions.push(GroupAction::ReusePreviousMark);
+        } else {
+            actions.push(GroupAction::SignalEmpty);
+        }
+    }
+    actions
+}
+
+#[cfg(test)]
+mod group_plan_tests {
+    use super::*;
+
+    /// vodka's test (7a943dd).
+    #[test]
+    fn skipped_noop_lists_collapse_duplicate_write_marks_and_preserve_leading_signal() {
+        // Two write-ending lists separated by skipped no-op lists collapse to one signal.
+        assert_eq!(
+            plan_group_actions(&[2, 2, 5, 5]),
+            vec![
+                GroupAction::ExecuteAndSignal(0, 2),
+                GroupAction::ReusePreviousMark,
+                GroupAction::ExecuteAndSignal(2, 5),
+                GroupAction::ReusePreviousMark,
+            ]
+        );
+        // Leading write on an empty list still signals once; a second empty one reuses it.
+        assert_eq!(
+            plan_group_actions(&[0, 0, 3]),
+            vec![
+                GroupAction::SignalEmpty,
+                GroupAction::ReusePreviousMark,
+                GroupAction::ExecuteAndSignal(0, 3),
+            ]
+        );
+        assert!(plan_group_actions(&[]).is_empty());
+    }
+
+    /// Ours (2026-12-10): one action a boundary, so each boundary has its
+    /// mark; every list is sent once, in order, in a group that is not empty;
+    /// and a mark is only taken over from a group before it.
+    #[test]
+    fn every_boundary_gets_a_mark_and_every_list_is_sent_once() {
+        for ends in [vec![], vec![0], vec![3], vec![0, 3], vec![1, 1, 1, 4, 4, 7], vec![2, 5, 9]] {
+            let actions = plan_group_actions(&ends);
+            assert_eq!(actions.len(), ends.len(), "{ends:?}");
+            let mut sent = 0;
+            for (k, action) in actions.iter().enumerate() {
+                match *action {
+                    GroupAction::ExecuteAndSignal(a, b) => {
+                        assert_eq!(a, sent, "{ends:?}");
+                        assert!(b > a, "{ends:?}");
+                        assert_eq!(b, ends[k], "{ends:?}");
+                        sent = b;
+                    }
+                    GroupAction::ReusePreviousMark => assert!(k > 0 && ends[k] == ends[k - 1], "{ends:?}"),
+                    GroupAction::SignalEmpty => assert!(k == 0 && ends[k] == 0, "{ends:?}"),
+                }
+            }
+            assert_eq!(sent, ends.last().copied().unwrap_or(0), "{ends:?}");
+        }
+    }
+}
+
 /// Reads title memory at `src` into `dst`; false if a page of it is not
 /// readable.
 #[track_caller]
@@ -15060,6 +15531,21 @@ pub(crate) fn read_into(src: *const u8, dst: &mut [u8]) -> bool {
         crate::regions::stale_read(src as usize, dst.len(), std::panic::Location::caller());
     }
     read_title(src, dst)
+}
+
+/// The first four floats for a command note, only while their CPU bytes are current.
+#[cfg(any(feature = "diagnostics", test))]
+pub(crate) fn constant_preview(at: usize) -> Option<[f32; 4]> {
+    let mut words = [[0u8; 4]; 4];
+    let bytes = words.as_flattened_mut();
+    let ownership = crate::regions::guard_cpu_read(at, bytes.len())?;
+    if !read_through_kernel(at as *const u8, bytes.as_mut_ptr(), bytes.len()) {
+        return None;
+    }
+    drop(ownership);
+    #[cfg(feature = "diagnostics")]
+    crate::regions::read_any(at, bytes.len());
+    Some(words.map(f32::from_le_bytes))
 }
 
 /// [`read_into`] with no count of reads inside buffers the GPU owns: for
@@ -15080,8 +15566,6 @@ fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
 /// [`read`]; in place ([`crate::safecopy`]) only with `in_place` (the
 /// destination is memory of ours) and where the source is known readable.
 fn read_to(src: *const u8, dst: *mut u8, len: usize, in_place: bool) -> bool {
-    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // In place, with no call into the system (`crate::safecopy`), where
     // the source is known readable; else the kernel, as before.
     if in_place && crate::safecopy::read(src, dst, len) {
@@ -15091,6 +15575,12 @@ fn read_to(src: *const u8, dst: *mut u8, len: usize, in_place: bool) -> bool {
         crate::safecopy::not_in_place(0, len);
         crate::safecopy::step_read(crate::safecopy::how::TITLE_DST);
     }
+    read_through_kernel(src, dst, len)
+}
+
+fn read_through_kernel(src: *const u8, dst: *mut u8, len: usize) -> bool {
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut done = 0;
     // SAFETY: the destination is mapped writable memory of `len` bytes; the
     // kernel checks the source.
@@ -15345,10 +15835,75 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 
 const BUFFERS: u32 = 2;
 
+/// The swap chain's buffers while frame generation of the layer's presents
+/// (`crate::dlssfg`, `crate::xefg`): one more than [`BUFFERS`].
+const BUFFERS_GENERATING: u32 = 3;
+
 /// The swap chain's back buffers: [`BUFFERS`], or more where Streamline's
 /// frame generation owns it (`crate::slfg::buffers`).
+///
+/// From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) b4cab91, by
+/// missionaryj (its pull request 384), 2026-12-10: `LARP_SWAP_BUFFERS` (2 to
+/// 4) names the count. With frame generation two pictures or more are
+/// presented to each of the title's, and with two buffers a present waited
+/// for a buffer to come free, under the presenting side's lock, which the
+/// title's present waits for (here also under the graphics queue's lock,
+/// which every submission takes). larp-amd makes three for every run; here
+/// unset is three only while the layer's own frame generation or XeSS's is
+/// asked for when the swap chain is made or resized, and two as before
+/// without. (Its other half, only the pacer presenting, is not ported: this
+/// tree's pacer is a later one.)
 fn buffers() -> u32 {
-    if crate::slfg::ready() { crate::slfg::buffers() } else { BUFFERS }
+    if crate::slfg::ready() {
+        return crate::slfg::buffers();
+    }
+    static ASKED: OnceLock<Option<u32>> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        let value = std::env::var("LARP_SWAP_BUFFERS").ok();
+        let asked = swap_buffers_asked(value.as_deref());
+        if value.is_some() && asked.is_none() {
+            tracing::warn!(?value, "swap chain: LARP_SWAP_BUFFERS is not 2 to 4; the count is left to the layer");
+        }
+        asked
+    });
+    swap_buffers_for(asked, crate::dlssfg::asked_count() != 0 || crate::xefg::on())
+}
+
+/// What `LARP_SWAP_BUFFERS` asks for: 2 to 4, else nothing.
+fn swap_buffers_asked(value: Option<&str>) -> Option<u32> {
+    value.and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| (2..=4).contains(n))
+}
+
+/// [`buffers`] of what was asked for, with the layer's frame generation
+/// asked for (`generating`) or not.
+fn swap_buffers_for(asked: Option<u32>, generating: bool) -> u32 {
+    asked.unwrap_or(if generating { BUFFERS_GENERATING } else { BUFFERS })
+}
+
+#[cfg(test)]
+mod swap_buffers_tests {
+    use super::{swap_buffers_asked, swap_buffers_for};
+
+    #[test]
+    fn two_buffers_as_before_and_three_with_frame_generation() {
+        assert_eq!(swap_buffers_for(None, false), 2);
+        assert_eq!(swap_buffers_for(None, true), 3);
+        // A count asked for stands either way.
+        for n in 2..=4 {
+            assert_eq!(swap_buffers_for(Some(n), false), n);
+            assert_eq!(swap_buffers_for(Some(n), true), n);
+        }
+    }
+
+    #[test]
+    fn the_switch_takes_two_to_four() {
+        assert_eq!(swap_buffers_asked(Some(" 3 ")), Some(3));
+        assert_eq!(swap_buffers_asked(Some("2")), Some(2));
+        assert_eq!(swap_buffers_asked(Some("4")), Some(4));
+        for other in [None, Some(""), Some("1"), Some("5"), Some("three")] {
+            assert_eq!(swap_buffers_asked(other), None, "{other:?}");
+        }
+    }
 }
 
 /// Whether the swap chain was made to present without waiting for the
@@ -15469,6 +16024,103 @@ fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {
 /// The flags of a present at interval 0 ([`TEARING`]).
 pub(crate) fn present_flags() -> DXGI_PRESENT {
     if TEARING.load(Ordering::Relaxed) { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }
+}
+
+/// Whether a `LARP_VSYNC` value asks for VSync: `1`, `on` or `true`, as
+/// vodka reads it (9ce1d88; 2026-12-10).
+fn vsync_switch(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+}
+
+/// Whether explicit VSync was asked for (`LARP_VSYNC=1`, off by default):
+/// every present then waits for the screen's refresh and never tears, in a
+/// window and borderless alike, whatever the tearing choice
+/// (`LARP_NO_TEARING`). From vodka (skuza-oss/vodka, GPL-3.0-or-later)
+/// 9ce1d88, its issue #145 (thanks there to thesedperson), ported 2026-12-10.
+pub(crate) fn vsync_requested() -> bool {
+    match VSYNC.load(Ordering::Relaxed) {
+        VSYNC_OFF => false,
+        VSYNC_ON => true,
+        // Not read yet: `LARP_VSYNC` as the run started with it.
+        _ => {
+            let on = vsync_switch(std::env::var("LARP_VSYNC").ok().as_deref());
+            if on {
+                tracing::info!("present: VSync on (LARP_VSYNC=1): every present waits for the screen's refresh");
+            }
+            // (A choice of the menu made meanwhile stays: only an unread one is set.)
+            let _ = VSYNC.compare_exchange(VSYNC_UNREAD, if on { VSYNC_ON } else { VSYNC_OFF }, Ordering::Relaxed, Ordering::Relaxed);
+            VSYNC.load(Ordering::Relaxed) == VSYNC_ON
+        }
+    }
+}
+
+/// VSync as it stands: not read yet (`LARP_VSYNC` decides at the first
+/// present), off or on. Changed while the title runs by the F1 menu's row
+/// ([`set_vsync`]); every present reads it (2026-12-10).
+static VSYNC: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(VSYNC_UNREAD);
+const VSYNC_UNREAD: u8 = 0;
+const VSYNC_OFF: u8 = 1;
+const VSYNC_ON: u8 = 2;
+
+/// VSync on or off from the next present on (the F1 menu's VSync row,
+/// `larp_hle::settings`): the swap chain stays as it is, only the presents'
+/// interval and flags change ([`present_params`]). Vodka reads `LARP_VSYNC`
+/// once; the row here applies at once (2026-12-10).
+pub fn set_vsync(on: bool) {
+    let to = if on { VSYNC_ON } else { VSYNC_OFF };
+    if VSYNC.swap(to, Ordering::Relaxed) != to {
+        tracing::info!(on, "present: VSync changed from the menu");
+    }
+}
+
+/// The sync interval and flags of a present: `(0, [`present_flags`])` as
+/// before, or with VSync asked for and `refused` not true `(1, none)` (the
+/// tearing flag is only allowed at interval 0). `refused`: Streamline's
+/// DLSS-G presents and says it cannot hold to the refresh on this driver or
+/// display; the present then stays at interval 0 without tearing, as vodka
+/// does. From vodka 9ce1d88, ported 2026-12-10.
+fn present_params_for(vsync: bool, refused: bool, tearing: DXGI_PRESENT) -> (u32, DXGI_PRESENT) {
+    match (vsync, refused) {
+        (false, _) => (0, tearing),
+        (true, false) => (1, DXGI_PRESENT(0)),
+        (true, true) => (0, DXGI_PRESENT(0)),
+    }
+}
+
+/// [`present_params_for`] as the run stands (vodka 9ce1d88, 2026-12-10).
+pub(crate) fn present_params() -> (u32, DXGI_PRESENT) {
+    if !vsync_requested() {
+        return (0, present_flags());
+    }
+    let refused = crate::slfg::generated_each() != 0 && crate::slfg::dlssg_vsync_supported() == Some(false);
+    if refused {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                "present: VSync asked for (LARP_VSYNC=1), but Streamline says DLSS frame generation cannot hold \
+                 to the refresh on this driver or display; presents stay at interval 0 without tearing"
+            );
+        }
+    }
+    present_params_for(true, refused, present_flags())
+}
+
+#[cfg(test)]
+#[test]
+fn vsync_presents_at_interval_one_without_the_tearing_flag() {
+    // From vodka 9ce1d88 (2026-12-10).
+    let tearing = DXGI_PRESENT_ALLOW_TEARING;
+    assert_eq!(present_params_for(false, false, tearing), (0, tearing), "off: as before");
+    assert_eq!(present_params_for(false, true, tearing), (0, tearing));
+    assert_eq!(present_params_for(true, false, tearing), (1, DXGI_PRESENT(0)), "tearing only goes with interval 0");
+    assert_eq!(present_params_for(true, true, tearing), (0, DXGI_PRESENT(0)), "DLSS-G cannot: no wait, no tearing");
+    for on in ["1", "on", "TRUE", " 1 "] {
+        assert!(vsync_switch(Some(on)), "{on:?}");
+    }
+    for off in ["", "0", "off", "2", "yes"] {
+        assert!(!vsync_switch(Some(off)), "{off:?}");
+    }
+    assert!(!vsync_switch(None), "off by default");
 }
 
 struct Presenter {
@@ -15715,6 +16367,9 @@ impl Meter {
         crate::copystat::presented();
         self.frames += 1;
         self.line_frames += 1;
+        // (`LARP_DEFER_LISTS=auto` counts its frames here; nothing otherwise.
+        // larpcity/larp #3863, as in vodka a6ec222; 2026-12-10.)
+        crate::list::thin_frame(now);
         self.plots.frame();
         crate::overlay::perf::frame();
         crate::overlay::record::frame();
@@ -16039,6 +16694,9 @@ impl Meter {
             // (`LARP_FOLD_SENDS`'s counts; from wizardslop ca05808, ported
             // 2026-12-10.)
             crate::foldsends::report();
+            // (`LARP_ASYNC_COMPUTE=report`'s counts, `crate::computecheck`;
+            // 2026-12-10.)
+            crate::computecheck::report();
             crate::shadow::memory_line();
             crate::descriptor::fill_line();
             if let Some(report) = ON_EVERY_REPORT.get() {
@@ -16682,6 +17340,20 @@ mod meter_tests {
         assert!(private_bytes() > 0);
         let (used, limit) = system_commit().expect("the system's commit");
         assert!(used > 0 && used <= limit, "{used} of {limit}");
+    }
+
+    // Upstream larp #3130's test (03ef5596, taken 2026-12-10), beside this tree's two above.
+    #[test]
+    fn the_card_clock_line_says_each_figure_in_its_place() {
+        let text = card_clock_text([2.5, 1.3, 30.0, 4.0, 0.5, 0.0], 95.4);
+        assert_eq!(
+            text,
+            "the card's clock per frame: nothing of ours queued 2.5 ms (the card about 95% busy by this count), \
+             1.3 ms of that while the submitting thread was working (the card idle behind us), the rest while the \
+             title had not submitted; the submitting thread stood waiting for the card 30.0 ms; both host queues had \
+             something of ours to run, neither standing at a wait for the other, 4.0 ms; standing at a wait for the \
+             other queue: the graphics queue 0.5 ms, the compute queue 0.0 ms"
+        );
     }
 
     #[test]
@@ -18243,6 +18915,48 @@ impl Host {
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
+            // Intel's XeSS frame generation (`crate::xefg`, where its swap
+            // chain presents; from larp-amd, iceboerg00/larp-amd,
+            // GPL-3.0-or-later, e1a7de8, 53134c9 by Not4Eric and 4dad2cf by
+            // nomfpv, 2026-12-10). Intel's swap chain is told the HUD-less
+            // picture's state as a legacy one (COPY_SOURCE) and moves it with
+            // legacy barriers from that state and back, so the picture must
+            // be in exactly the COPY_SOURCE layout: `read` leaves subresources
+            // whose layout merely allows a copy (COMMON, GENERIC_READ, the
+            // direct queue's) where they are, and a legacy barrier from a
+            // state the texture is not in is undefined (on AMD it can leave
+            // compression metadata wrong). Taken there for the tag and back
+            // with `unread`.
+            let xess = crate::xefg::presents();
+            let exact: Vec<[crate::barriers::Texture; 2]> = if whole && xess {
+                shown
+                    .layouts()
+                    .into_iter()
+                    .filter(|&(_, layout)| {
+                        layout != crate::barriers::LAYOUT_COPY_SOURCE
+                            && crate::barriers::holds(layout, crate::barriers::ACCESS_COPY_SOURCE)
+                    })
+                    .map(|(sub, layout)| crate::barriers::around(texture, sub, layout, crate::barriers::ACCESS_COPY_SOURCE))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !exact.is_empty() {
+                crate::barriers::record_textures(list, &exact.iter().map(|b| b[0]).collect::<Vec<_>>());
+            }
+            // The frame's inputs, with the picture before the interface
+            // planes as the HUD-less one. Copied whole, that is the title's
+            // picture; else it is the back buffer once the first plane is
+            // drawn on it scaled, below, as Intel's swap chain takes no
+            // HUD-less picture of another size than its back buffer. The
+            // tagged depth and motion vectors are held on the list until it
+            // has run.
+            if whole
+                && xess
+                && let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height])
+            {
+                copy.hold(Box::new(inputs));
+            }
             // The picture: the first plane, then the others over it. With
             // planes drawn, a saved frame is read from the picture.
             let drawn = !whole || !over.is_empty();
@@ -18259,6 +18973,13 @@ impl Host {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 if !whole {
                     crate::planes::record(self, list, &back, [width, height], format, texture, format, false);
+                    // (XeSS frame generation: taken now, valid only now, before the
+                    // interface planes go over it; left as a render target.)
+                    if xess
+                        && let Some(inputs) = crate::xefg::tag(list, &back, D3D12_RESOURCE_STATE_RENDER_TARGET, [width, height])
+                    {
+                        copy.hold(Box::new(inputs));
+                    }
                 }
                 for plane in &over {
                     crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
@@ -18293,6 +19014,11 @@ impl Host {
             // Diagnostics: rows for the pass recorder's flash detector.
             #[cfg(feature = "diagnostics")]
             let rows = crate::passrec::rows(list, texture, frame);
+            // (XeSS frame generation: the picture back from the exact
+            // COPY_SOURCE layout it was taken to for the tag, above.)
+            if !exact.is_empty() {
+                crate::barriers::record_textures(list, &exact.iter().map(|b| b[1]).collect::<Vec<_>>());
+            }
             crate::barriers::record_textures(list, &unread);
             if let Some((before, after)) = to_present {
                 list.ResourceBarrier(&[transition(&back, before, after)]);
@@ -18331,7 +19057,13 @@ impl Host {
                 if streamline {
                     crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
                 }
+                // (XeSS frame generation: the frame's id handed to Intel's
+                // swap chain before the call, and what it showed read after
+                // it; nothing where it does not present. larp-amd e1a7de8,
+                // 2026-12-10.)
+                crate::xefg::before_present();
                 presented(self.present_swap_chain(&p.swap_chain));
+                crate::xefg::after_present();
                 if streamline {
                     crate::slfg::after_present();
                 }
@@ -18433,23 +19165,38 @@ impl Host {
                 Flags: swap_chain_flags().0 as u32,
                 ..Default::default()
             };
+            // Intel's XeSS frame generation swap chain where it is asked for
+            // and can be made (`crate::xefg`, `LARP_XESS_FG`), in place of a
+            // plain one; not where Streamline's frame generation owns the
+            // swap chain. From larp-amd (iceboerg00/larp-amd,
+            // GPL-3.0-or-later) e1a7de8, 2026-12-10.
+            let xess = if crate::slfg::ready() {
+                None
+            } else {
+                crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc)
+            };
             // With Streamline's frame generation: through its factory proxy
             // and on its queue proxy, so the swap chain is its proxy.
-            let proxied = crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
-                proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
-            });
-            let swap_chain = match proxied {
-                Some(Ok(swap_chain)) => {
+            let proxied = if xess.is_some() {
+                None
+            } else {
+                crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
+                    proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
+                })
+            };
+            let swap_chain = match (xess, proxied) {
+                (Some(swap_chain), _) => swap_chain,
+                (None, Some(Ok(swap_chain))) => {
                     crate::slfg::swap_chain_made(true, None);
                     swap_chain
                 }
-                Some(Err(e)) => {
+                (None, Some(Err(e))) => {
                     crate::slfg::swap_chain_made(false, Some(&e));
                     factory
                         .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
                         .cast::<IDXGISwapChain3>()?
                 }
-                None => factory
+                (None, None) => factory
                     .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
                     .cast::<IDXGISwapChain3>()?,
             };
@@ -18497,6 +19244,8 @@ impl Host {
                 height,
                 format = format.0,
                 tearing = TEARING.load(Ordering::Relaxed),
+                // (`LARP_VSYNC`: vodka 9ce1d88, 2026-12-10.)
+                vsync = vsync_requested(),
                 "swap chain: presenting to a window"
             );
             self.log_video_memory("right after the swap chain is made");
@@ -18765,6 +19514,20 @@ impl Host {
                 let end = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
                 amd_adapter(d.VendorId, &String::from_utf16_lossy(&d.Description[..end]))
             })
+    }
+
+    /// The generation of the host's AMD card by its PCI device id (`crate::amdgen`): `None`
+    /// on another vendor's card and for an id the table does not know. (For
+    /// `LARP_AMD_LEAVE_OUT`, larp-amd a8ec6b5 and 9e3068f; 2026-12-10.)
+    pub(crate) fn amd_generation(&self) -> Option<crate::amdgen::AmdGen> {
+        if !self.is_amd() {
+            return None;
+        }
+        self.adapter
+            .as_ref()
+            // SAFETY: a plain query of a live adapter.
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .and_then(|d| crate::amdgen::generation(d.DeviceId))
     }
 
     /// Whether the host GPU adapter is a discrete NVIDIA GPU (`VendorId == 0x10de`).
@@ -19351,6 +20114,15 @@ fn sign_extended_fault(va: u64) -> Option<u64> {
     (va >> 47 == 1).then_some(va | 0xffff_0000_0000_0000)
 }
 
+fn breadcrumb_progress(progress: &[String], fault_va: Option<u64>) -> String {
+    let note = if progress.is_empty() && fault_va.is_none() {
+        "; DRED reported no breadcrumb nodes or fault address"
+    } else {
+        ""
+    };
+    format!("; breadcrumbs (done/count, list) {progress:?}{note}")
+}
+
 /// Where the faulting address `va` lies against a range `(start, bytes)` a
 /// command reads.
 fn fault_in(va: u64, (start, bytes): (u64, u64)) -> String {
@@ -19366,11 +20138,16 @@ fn fault_in(va: u64, (start, bytes): (u64, u64)) -> String {
 
 /// The commands that may have been running where a list stopped at
 /// command `done`: those between the barriers around it (work between
-/// barriers overlaps on the GPU), by kind, and what the markers just
+/// barriers overlaps on the GPU; a barrier of either kind, as the host
+/// lists record the newer one: MiniXS 398c650, 2026-12-10, before which
+/// the older kind alone bounded them and the range ran far past the
+/// barriers around the stop), by kind, and what the markers just
 /// before them say (`HostList::note_op`, `HostList::note_program`: with
 /// device-removed data on).
 fn in_flight(history: &[D3D12_AUTO_BREADCRUMB_OP], markers: &[(u32, String)], done: usize) -> String {
-    let barrier = |op: &D3D12_AUTO_BREADCRUMB_OP| *op == D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER;
+    let barrier = |op: &D3D12_AUTO_BREADCRUMB_OP| {
+        *op == D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER || *op == D3D12_AUTO_BREADCRUMB_OP_BARRIER
+    };
     let from = history[..done].iter().rposition(barrier).map_or(0, |b| b + 1);
     let to = history[done..]
         .iter()
@@ -20554,27 +21331,27 @@ pub(crate) mod pix_test_support {
             // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 6ccc959 (2026-12-10).
             used_lately_copy: Default::default(),
             used_lately_wanted: Default::default(),
-            scratch: Mutex::default(),
-            named: Mutex::default(),
-            entries: Mutex::default(),
-            away: Mutex::default(),
+            scratch: Touched::default(),
+            named: Touched::default(),
+            entries: Touched::default(),
+            away: Touched::default(),
             has_away: std::sync::atomic::AtomicBool::new(false),
             has_barrier: std::sync::atomic::AtomicBool::new(false),
             title: false,
             dirty: std::sync::atomic::AtomicBool::new(false),
-            twins: Mutex::default(),
+            twins: Touched::default(),
             pass_state: std::sync::atomic::AtomicBool::new(false),
             uses_changed: std::sync::atomic::AtomicU64::new(0),
             texture_writes: std::sync::atomic::AtomicU64::new(0),
             prelude: OnceLock::new(),
             behind: OnceLock::new(),
             leases: Mutex::new([None, None, None]),
-            pipelines: Mutex::default(),
+            pipelines: Touched::default(),
             budget: OnceLock::new(),
             card_budget: OnceLock::new(),
             indirect_args: Mutex::default(),
-            card_constants: Mutex::default(),
-            card_reads: Mutex::default(),
+            card_constants: Touched::default(),
+            card_reads: Touched::default(),
             rt_read: std::sync::atomic::AtomicBool::new(false),
             rt_write: std::sync::atomic::AtomicBool::new(false),
             repeat: std::sync::atomic::AtomicU8::new(0),
@@ -20587,7 +21364,7 @@ pub(crate) mod pix_test_support {
             _alive: Counted::new(),
             queries: crate::query::OnList::default(),
             zones: crate::cardzones::OnList::default(),
-            notes: Mutex::default(),
+            notes: Touched::default(),
             pix_depth: AtomicU32::new(0),
             #[cfg(feature = "diagnostics")]
             stamps: OnceLock::new(),
@@ -20667,6 +21444,83 @@ pub(crate) mod pix_test_support {
     }
 }
 
+/// [`Host::compare_own_call`] of the switch's value on a card that is AMD's
+/// (`amd`) or not: `1` on, `0` off, anything else the card's default.
+/// (larp-amd 2d92bfd; the switch is ours, 2026-12-10.)
+fn compare_own_call_for(value: Option<&str>, amd: bool) -> bool {
+    match value.map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => amd,
+    }
+}
+
+/// Makes the list at `at` of a submission's lists begin a group
+/// ([`Host::send_groups`]): an end at `at`, unless it is the first list or
+/// a group ends there already. `ends` rises and holds nothing past `at`.
+/// (For the compare list's own call, larp-amd 2d92bfd, 2026-12-10.)
+fn end_group_before(ends: &mut Vec<usize>, at: usize) {
+    debug_assert!(ends.last().is_none_or(|&end| end <= at));
+    if at > 0 && ends.last() != Some(&at) {
+        ends.push(at);
+    }
+}
+
+/// A synchronous submission's lists as the calls they go to the queue in:
+/// one, or two where the list at `own_at` is to begin a call of its own.
+/// (For the compare list's own call, larp-amd 2d92bfd, 2026-12-10.)
+fn call_groups<T>(lists: &[T], own_at: Option<usize>) -> Vec<&[T]> {
+    match own_at {
+        Some(at) if at > 0 && at < lists.len() => vec![&lists[..at], &lists[at..]],
+        _ => vec![lists],
+    }
+}
+
+#[cfg(test)]
+mod compare_own_call_tests {
+    use super::{call_groups, compare_own_call_for, end_group_before};
+
+    #[test]
+    fn the_switch_decides_and_the_card_is_the_default() {
+        for amd in [false, true] {
+            assert!(compare_own_call_for(Some(" 1 "), amd));
+            assert!(!compare_own_call_for(Some("0"), amd));
+            for unset in [None, Some(""), Some("on"), Some("amd")] {
+                assert_eq!(compare_own_call_for(unset, amd), amd, "{unset:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_group_ends_before_the_compare_list_once() {
+        // No group yet: the lists before it become one.
+        let mut ends = vec![];
+        end_group_before(&mut ends, 3);
+        assert_eq!(ends, [3]);
+        // A group already ends there (the last title list ends at a write): nothing added.
+        end_group_before(&mut ends, 3);
+        assert_eq!(ends, [3]);
+        // Behind earlier groups.
+        let mut ends = vec![1, 2];
+        end_group_before(&mut ends, 4);
+        assert_eq!(ends, [1, 2, 4]);
+        // The submission's first list needs no group before it.
+        let mut ends = vec![];
+        end_group_before(&mut ends, 0);
+        assert!(ends.is_empty());
+    }
+
+    #[test]
+    fn a_synchronous_submission_splits_at_the_compare_list() {
+        let lists = [10, 11, 12];
+        assert_eq!(call_groups(&lists, None), vec![&lists[..]]);
+        assert_eq!(call_groups(&lists, Some(2)), vec![&lists[..2], &lists[2..]]);
+        // Nothing before it, or no such list: one call.
+        assert_eq!(call_groups(&lists, Some(0)), vec![&lists[..]]);
+        assert_eq!(call_groups(&lists, Some(3)), vec![&lists[..]]);
+    }
+}
+
 /// Whether an adapter with this vendor id and description is AMD's
 /// (`VendorId == 0x1002`). Under Wine, DXVK's DXGI reports an NVIDIA card with
 /// AMD's vendor id unless NVAPI is enabled (`dxgi.hideNvidiaGpu`); the
@@ -20724,6 +21578,20 @@ mod nvidia_driver_version_tests {
 #[cfg(test)]
 mod fault_address_tests {
     use super::*;
+
+    #[test]
+    fn empty_dred_output_reports_only_the_available_evidence() {
+        let empty = "; breadcrumbs (done/count, list) []";
+        assert_eq!(
+            breadcrumb_progress(&[], None),
+            format!("{empty}; DRED reported no breadcrumb nodes or fault address")
+        );
+        assert_eq!(breadcrumb_progress(&[], Some(0x1000)), empty);
+        assert_eq!(
+            breadcrumb_progress(&["1/2 Some(0)".into()], None),
+            "; breadcrumbs (done/count, list) [\"1/2 Some(0)\"]"
+        );
+    }
 
     #[test]
     fn a_fault_cut_to_48_bits_reads_as_the_sign_extended_address() {
@@ -20893,5 +21761,37 @@ mod graphics_queue_lock_tests {
         }
         assert_eq!(overlap.load(Ordering::Relaxed), 0);
         assert_eq!(compute_done.load(Ordering::Relaxed), 2000);
+    }
+}
+
+// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 398c650, by Arthur (its
+// #566), 2026-12-10.
+#[cfg(test)]
+mod in_flight_tests {
+    use super::*;
+
+    /// A compute list as the host records one: a marker, the command, a
+    /// barrier of the newer kind.
+    #[test]
+    fn the_newer_barrier_bounds_the_commands_in_flight() {
+        const MARKER: D3D12_AUTO_BREADCRUMB_OP = D3D12_AUTO_BREADCRUMB_OP_SETMARKER;
+        const BARRIER: D3D12_AUTO_BREADCRUMB_OP = D3D12_AUTO_BREADCRUMB_OP_BARRIER;
+        let history = [
+            MARKER,
+            D3D12_AUTO_BREADCRUMB_OP_DISPATCH,
+            BARRIER,
+            MARKER,
+            D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT,
+            BARRIER,
+            MARKER,
+            D3D12_AUTO_BREADCRUMB_OP_DISPATCH,
+            BARRIER,
+        ];
+        let markers = [(0, "first".to_owned()), (3, "second".to_owned()), (6, "third".to_owned())];
+        // Stopped at the barrier behind the indirect execution.
+        let text = in_flight(&history, &markers, 5);
+        assert!(text.starts_with(", commands 3..6 between its barriers:"), "{text}");
+        assert!(text.contains("command 4 (op 5): second"), "{text}");
+        assert!(!text.contains("first") && !text.contains("third"), "{text}");
     }
 }

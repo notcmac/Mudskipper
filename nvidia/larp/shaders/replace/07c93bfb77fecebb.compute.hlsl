@@ -20,6 +20,15 @@
 // Departures from the console code: the include's (the t range, the stop counting candidates where the
 // walk counts the wave's passes) and a heap slot past
 // the title's area, which is not traced.
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, its port of larpcity/larp #3096 by eipastel
+// (issue #2806), 2026-12-10. With LARP_SHADOW_ATLAS_PACKED defined (the build's shadow-atlas-packed
+// variant, which the layer takes unless LARP_SHADOW_ATLAS=console) the shadow-mask atlas byte is the
+// layer's layout, round(63 sqrt(v)) << 2 | min(class, 3), where the console's is
+// min(class, 3) << 6 | round(63 sqrt(v)), in every store and read of it here: the tiled lighting reads the
+// byte as a plain visibility (byte / 255), which the console's layout breaks into square blocks (a fully
+// shadowed pixel, 0xC0, is lit at 75%). The other replacements of the same atlas and its two translated
+// writers (e6ac855a4cddb16d and eb9a057a81d18c42, crates/larp-shader/src/emit/by_hash/code.rs) take the
+// same layout: all of them together or none (crates/larp-gpu/src/shader_replace.rs, `atlas`).
 #include "view_heap_layout.hlsli"
 
 static uint _15973;
@@ -3729,11 +3738,19 @@ void comp_main()
                         uint _14192 = _14191 ? (1u + _14187) : _14187;
                         uint _14197 = (_14167 <= (_14191 ? (_14190 - _14167) : _14190)) ? (1u + _14192) : _14192;
                         uint _14207 = asuint(heap_tex2d(min(asuint(asfloat(_54.Load<uint>((min((((_116 + 224u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT)).Load(int3(uint2((((_14012 ^ 4u) + 4u) * (_14142 - (_14197 * _14167))) + (7u & _14054), (_14197 << 3u) + _14094), 0u)).x);
+#ifdef LARP_SHADOW_ATLAS_PACKED // the layer's layout (#2806): see the head of the file
+                        float _14212 = float((_14207 >> 2u) & 255u);
+#else // the console's layout
                         float _14212 = float((63u & _14207) & 255u);
+#endif
                         precise float _14213 = 0.01587301678955554962158203125f * _14212;
                         float _14216 = (_14212 == 0.0f) ? 0.0f : _14213;
                         precise float _14220 = _14216 * _14216;
+#ifdef LARP_SHADOW_ATLAS_PACKED // the layer's layout (#2806): see the head of the file
+                        _15970 = asuint(float((_14207 & 3u) & 255u));
+#else // the console's layout
                         _15970 = asuint(float(((_14207 >> 6u) & 3u) & 255u));
+#endif
                         _15971 = asuint((_14216 == 0.0f) ? 0.0f : _14220);
                     }
                     else
@@ -4091,7 +4108,11 @@ void comp_main()
             uint _15235 = (_15199 <= WaveReadLaneFirst(_15227 ? (_15226 - _15199) : _15226)) ? (_15231 + 1u) : _15231;
             uint _15252 = (_15235 << 3u) + _200;
             uint _15254 = (((4u & (~(_141 << 2u))) + 4u) * (_15168 - (_15235 * _15199))) + _197;
+#ifdef LARP_SHADOW_ATLAS_PACKED // the layer's layout (#2806): see the head of the file
+            float _15255 = asfloat((uint(mad(63.0f, sqrt((_15157 == 0.0f) ? 0.0f : _15161), 0.5f)) << 2u) | ((3u < _15166) ? 3u : _15166));
+#else // the console's layout
             float _15255 = asfloat((((3u < _15166) ? 3u : _15166) << 6u) | uint(mad(63.0f, sqrt((_15157 == 0.0f) ? 0.0f : _15161), 0.5f)));
+#endif
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_116 + 576u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_15254, _15252)] = _15255.xxxx;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_116 + 608u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_15254, _15252)] = _15255.xxxx;
         }

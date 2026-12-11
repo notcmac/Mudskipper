@@ -327,6 +327,104 @@ pub(crate) fn unmake_shown(handle: u64, texture: &windows::Win32::Graphics::Dire
     }
 }
 
+/// The host textures of render targets the title released, until the host slots that still show
+/// them are made null ([`released`]). Held here so no new resource takes their address before
+/// that.
+static RELEASED: std::sync::Mutex<Vec<windows::Win32::Graphics::Direct3D12::ID3D12Resource>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Whether the slots that show a released render target are made null ([`released`]): on unless
+/// `LARP_RELEASED_SLOTS=0`, read once. (larp-amd has no switch; the switch is ours, 2026-12-10.)
+pub(crate) fn released_slots_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| released_slots_for(std::env::var("LARP_RELEASED_SLOTS").ok().as_deref()))
+}
+
+/// [`released_slots_on`] of the switch's value.
+fn released_slots_for(value: Option<&str>) -> bool {
+    value.is_none_or(|v| v.trim() != "0")
+}
+
+#[cfg(test)]
+mod released_slots_tests {
+    /// `LARP_RELEASED_SLOTS`: on unless it is `0`.
+    #[test]
+    fn released_slots_are_let_go_unless_told_not_to() {
+        for on in [None, Some(""), Some("1"), Some("on")] {
+            assert!(super::released_slots_for(on), "{on:?}");
+        }
+        for off in [Some("0"), Some(" 0 ")] {
+            assert!(!super::released_slots_for(off), "{off:?}");
+        }
+    }
+}
+
+/// The title released a texture the host renders to or writes (a target, a depth texture, one
+/// of unordered access, or the twin of one), whose host copy is `texture`.
+///
+/// From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 88c323f and 5c926aa, by larp-amd-fix
+/// (2026-12-10). A host slot holds the resource it shows until the title writes the slot again
+/// (`host::HostHeap::keep`), but at a frame reset (a respawn, an upscaler change in the menu)
+/// the title makes its render targets anew in other slots and never writes the old ones again:
+/// they held a whole frame's targets of the old size (some 100, 0.4 to 0.9 GB on the card) for
+/// the rest of the run, and near the card's budget the driver moved hot resources to the PC's
+/// memory (2 to 8 fps until a restart; larp-amd issues 369, 389, 351 and 341; measured there on
+/// an RX 7800 XT at 4K: 12.1 fps instead of 2.5 after a change of upscaler mode). Such slots are
+/// made null, as they were before their view was made, a few seconds later on a thread of their
+/// own (`host::HostHeap::unmake_released`): a slot the title uses again is made again.
+///
+/// Ours: larp-amd notes every texture the title releases. Here only those whose contents exist
+/// on the host alone are noted (the caller's test): a texture filled from title memory is the
+/// registry's (`crate::texevents`), whose slots have their own linger and may be shown again,
+/// and an object at a loaded handle shows the handle's texture, which outlives it.
+pub(crate) fn released(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) {
+    static THREAD: std::sync::Once = std::sync::Once::new();
+    RELEASED.lock().unwrap_or_else(|e| e.into_inner()).push(texture.clone());
+    THREAD.call_once(|| {
+        let spawned = std::thread::Builder::new().name("larp-released-slots".into()).spawn(|| {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let gone = std::mem::take(&mut *RELEASED.lock().unwrap_or_else(|e| e.into_inner()));
+                if gone.is_empty() {
+                    continue;
+                }
+                let _ = let_go_released(&gone);
+                // (The slots' references were retired by the unmaking; these go now.)
+                drop(gone);
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "descriptors: no thread for the slots of released targets; they stay as before");
+        }
+    });
+}
+
+/// Makes null the host slots of every shader heap that show one of `gone`; how many.
+fn let_go_released(gone: &[windows::Win32::Graphics::Direct3D12::ID3D12Resource]) -> u32 {
+    use windows::core::Interface;
+    static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let ptrs: std::collections::HashSet<usize> = gone.iter().map(|t| t.as_raw() as usize).collect();
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut n = 0;
+    for &(_, _, heap) in heaps.iter() {
+        // SAFETY: registered heaps are live (removed when dropped, under the write lock this
+        // read holds off).
+        if let Some(Some(host)) = unsafe { &*(heap as *const Heap) }.host.get() {
+            n += host.unmake_released(&ptrs);
+        }
+    }
+    drop(heaps);
+    // (A frame reset lets go of a hundred or so: said for the first few such.)
+    if n >= 16 && SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8 {
+        tracing::info!(
+            slots = n,
+            textures = gone.len(),
+            "descriptors: host slots that showed render targets the title released made null (LARP_RELEASED_SLOTS)"
+        );
+    }
+    n
+}
+
 /// Gives back dynamic slots of the host heap behind the title heap at
 /// `heap`, if that heap still exists.
 pub(crate) fn release_dynamic(heap: usize, first: u32, n: u32) {
@@ -611,22 +709,63 @@ fn shape_hash(shape: &Shape) -> u64 {
     h
 }
 
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 8d16ed3: the bits of a
+/// [`SHAPE_INDEX`] entry that hold the shape's number and one (as many as
+/// [`SHAPES`], so 23 bits); the 9 bits above hold a tag from the shape's
+/// hash ([`shape_tag`]), so a search passes a place another hash took
+/// without a look at that place's shape (its page, then a compare of 116
+/// bytes) (2026-12-10).
+const SHAPE_INDEX_MASK: u32 = (1 << 23) - 1;
+const SHAPE_TAG_SHIFT: u32 = 23;
+const SHAPE_TAG_MASK: u32 = !SHAPE_INDEX_MASK;
+
+/// `LARP_SHAPE_TAGS`: on unless set `0`/`off`. Off, no entry of
+/// [`SHAPE_INDEX`] carries a tag and a thread's own list keeps one shape a
+/// place ([`shape_number`]), as before.
+fn shape_tags() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_SHAPE_TAGS", "placed views' shapes found by tag and a two-way list")
+}
+
+/// The tag of a shape whose hash is `h`, where [`SHAPE_INDEX`] keeps it (0
+/// with the switch off: every place then reads as a match and its shape is
+/// looked at, as before).
+#[inline]
+fn shape_tag(h: u64) -> u32 {
+    if shape_tags() { ((h as u32) << SHAPE_TAG_SHIFT) & SHAPE_TAG_MASK } else { 0 }
+}
+
 /// The number of `shape`, whose hash is `h`, from [`SHAPE_INDEX`]; the
 /// place for its number if it has none.
 fn shape_indexed(shape: &Shape, h: u64) -> Result<u32, usize> {
     const _: () = assert!((SHAPES * 2).is_power_of_two());
+    const _: () = assert!(SHAPES <= SHAPE_INDEX_MASK as usize);
     let mut at = (h >> (64 - (SHAPES * 2).trailing_zeros())) as usize;
+    let tag = shape_tag(h);
     loop {
-        match SHAPE_INDEX[at].load(std::sync::atomic::Ordering::Acquire) {
-            0 => return Err(at),
-            n if shape_at(n as usize - 1) == Some(shape) => return Ok(n - 1),
-            _ => at = (at + 1) % (SHAPES * 2),
+        let entry = SHAPE_INDEX[at].load(std::sync::atomic::Ordering::Acquire);
+        if entry == 0 {
+            return Err(at);
         }
+        if entry & SHAPE_TAG_MASK == tag {
+            let n = (entry & SHAPE_INDEX_MASK) - 1;
+            if shape_at(n as usize) == Some(shape) {
+                return Ok(n);
+            }
+        }
+        at = (at + 1) % (SHAPES * 2);
     }
 }
 
-/// Places of a thread's [`SHAPE_NUMBERS`].
+/// Places of a thread's [`SHAPE_NUMBERS`], each of two shapes.
 const SHAPE_NUMBERS_KEPT: usize = 1 << 9;
+
+/// A shape in a thread's [`SHAPE_NUMBERS`], with its hash and its number.
+struct CachedShape {
+    hash: u64,
+    number: u32,
+    shape: Shape,
+}
 
 /// Shapes numbered, by where the number was had: the thread's own list,
 /// [`SHAPE_INDEX`], under [`VIEWS`]' lock (diagnostics builds).
@@ -648,7 +787,13 @@ thread_local! {
     /// The numbers of the shapes the thread named last, each at the place
     /// its words hash to: a shape's number never changes, so the title's
     /// creates of placed views mostly find it here, with no lock.
-    static SHAPE_NUMBERS: std::cell::RefCell<Vec<Option<(Shape, u32)>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// (From vodka (skuza-oss/vodka, GPL-3.0-or-later) 8d16ed3 and 43d60e8:
+    /// two shapes a place, the one found last first, and the hash held
+    /// against a shape's before its 116 bytes are: two shapes that share a
+    /// place no longer put each other out, and a shape that is not the one
+    /// asked for costs one compare. As many places as before, where vodka
+    /// keeps 4,096: a megabyte a thread. `LARP_SHAPE_TAGS`, 2026-12-10.)
+    static SHAPE_NUMBERS: std::cell::RefCell<Vec<[Option<CachedShape>; 2]>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The number of `shape` ([`Views::shape`]): from the thread's own list
@@ -659,9 +804,23 @@ fn shape_number(shape: Shape) -> Option<u32> {
     let had = |by: usize| SHAPES_NUMBERED[by].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let h = shape_hash(&shape);
     let at = h as usize % SHAPE_NUMBERS_KEPT;
-    let known = SHAPE_NUMBERS.with_borrow(|kept| match kept.get(at) {
-        Some(Some((s, n))) if *s == shape => Some(*n),
-        _ => None,
+    let known = SHAPE_NUMBERS.with_borrow_mut(|kept| {
+        let ways = kept.get_mut(at)?;
+        if let Some(c) = &ways[0]
+            && c.hash == h
+            && c.shape == shape
+        {
+            return Some(c.number);
+        }
+        if let Some(c) = &ways[1]
+            && c.hash == h
+            && c.shape == shape
+        {
+            let number = c.number;
+            ways.swap(0, 1);
+            return Some(number);
+        }
+        None
     });
     if known.is_some() {
         #[cfg(feature = "diagnostics")]
@@ -682,11 +841,58 @@ fn shape_number(shape: Shape) -> Option<u32> {
     };
     SHAPE_NUMBERS.with_borrow_mut(|kept| {
         if kept.is_empty() {
-            kept.resize(SHAPE_NUMBERS_KEPT, None);
+            kept.resize_with(SHAPE_NUMBERS_KEPT, || [None, None]);
         }
-        kept[at] = Some((shape, n));
+        let ways = &mut kept[at];
+        // The shape found last is the first of its place; the one before
+        // it stays as the second (not with the switch off: one a place).
+        if shape_tags() {
+            ways[1] = ways[0].take();
+        }
+        ways[0] = Some(CachedShape { hash: h, number: n, shape });
     });
     Some(n)
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+
+    /// Ours (2026-12-10): a shape's number is the same from the thread's own
+    /// list, from the index and at its first naming, for shapes that share a
+    /// place of the list (three of them, so one is put out and found again
+    /// through the index); and an entry of the index holds the number in its
+    /// low bits whatever its tag.
+    #[test]
+    fn a_shapes_number_is_the_same_wherever_it_is_found() {
+        // Shapes no other test names: a word no title view holds.
+        let shape = |k: u32| -> Shape { (true, [0x5AFE_0000 | k; 14], [0xC0DE_0000 | k; 14]) };
+        // Three shapes whose hashes share a place of the thread's list.
+        let mut same: Vec<u32> = Vec::new();
+        let place = shape_hash(&shape(0)) as usize % SHAPE_NUMBERS_KEPT;
+        let mut k = 0;
+        while same.len() < 3 {
+            if shape_hash(&shape(k)) as usize % SHAPE_NUMBERS_KEPT == place {
+                same.push(k);
+            }
+            k += 1;
+        }
+        let first: Vec<u32> = same.iter().map(|&k| shape_number(shape(k)).expect("room for a shape")).collect();
+        assert!(first[0] != first[1] && first[1] != first[2] && first[0] != first[2]);
+        for _ in 0..3 {
+            for (i, &k) in same.iter().enumerate() {
+                assert_eq!(shape_number(shape(k)), Some(first[i]));
+                assert_eq!(shape_indexed(&shape(k), shape_hash(&shape(k))), Ok(first[i]));
+                assert_eq!(shape_at(first[i] as usize), Some(&shape(k)));
+            }
+        }
+        // A shape never named has a place and no number.
+        let unknown = shape(0xFFFF);
+        assert!(shape_indexed(&unknown, shape_hash(&unknown)).is_err());
+        // The tag lies above the number.
+        assert_eq!(shape_tag(u64::MAX) & SHAPE_INDEX_MASK, 0);
+        assert!(SHAPES <= SHAPE_INDEX_MASK as usize);
+    }
 }
 
 /// Views named whole in their records since the start: constant buffer
@@ -927,7 +1133,8 @@ impl Views {
         // (The plan's C6 check, 2026-12-07: [`shapes_said`].)
         shapes_said(self.shapes);
         FILL[0].store(self.shapes as u64, std::sync::atomic::Ordering::Relaxed);
-        SHAPE_INDEX[place].store(at as u32 + 1, std::sync::atomic::Ordering::Release);
+        // (With its hash's tag above the number, vodka 8d16ed3: [`shape_tag`].)
+        SHAPE_INDEX[place].store(shape_tag(h) | (at as u32 + 1), std::sync::atomic::Ordering::Release);
         Some(at as u32)
     }
 
@@ -1261,6 +1468,10 @@ fn write_record(handle: u64, view: View) -> bool {
 /// (not 0); in a view's slot (32 bytes) with the five words `carried`
 /// after them ([`Record::carried`]).
 fn write_words(handle: u64, i: u32, generation: u32, carried: Option<[u32; 5]>) {
+    // A view made straight into a persistent table in a rewrite
+    // (`LARP_DEFER_LISTS`; larpcity/larp #3863 by happyrain01 and Jonas G.
+    // Morsch, as in vodka a6ec222; 2026-12-10).
+    crate::tablefill::will_write(handle, 1);
     let _writing = writing(handle);
     match carried {
         Some([a, b, c, d, e]) => {
@@ -1450,8 +1661,18 @@ static ENDED: std::sync::Mutex<std::collections::VecDeque<(u64, u32)>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 static ENDED_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Entries [`ENDED`] keeps: after more releases than this between two asks,
-/// the asker is told that it does not have them all.
-const ENDED_LOG: usize = 1 << 14;
+/// the asker is told that it does not have them all, and the pass looks at
+/// every buffer slot of the heap. A streaming burst (aiming, #3919:
+/// 14,000-16,000 streamed buffers made a frame, 34,000-42,000 views) can
+/// end more than the 16,384 the log kept when the title lets the buffers
+/// it streamed before go. 262,144, the size the reporter's own build ran
+/// with, holds such a frame several times over; at 16 bytes an entry the
+/// log holds 4 MiB once full.
+const ENDED_LOG: usize = 1 << 18;
+/// What the log kept before the port (s3lverd's open pull request for #3919,
+/// 5086b3d0; ported 2026-12-10 behind `LARP_CHANGE_LOG_LONG`,
+/// [`stage::long_logs`]).
+const ENDED_LOG_BEFORE: usize = 1 << 14;
 
 /// How many table entries releases have ended so far. A record read after
 /// this count names a view a later release ends only with a later count.
@@ -1465,11 +1686,30 @@ pub(crate) fn ended_in(after: u64, upto: u64) -> Option<Vec<u32>> {
     if upto <= after {
         return Some(Vec::new());
     }
-    let log = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+    ended_from(&ENDED.lock().unwrap_or_else(|e| e.into_inner()), after, upto)
+}
+
+/// [`ended_in`] of `log`.
+fn ended_from(log: &std::collections::VecDeque<(u64, u32)>, after: u64, upto: u64) -> Option<Vec<u32>> {
     if log.front().is_none_or(|e| e.0 > after + 1) {
         return None;
     }
     Some(log.iter().rev().skip_while(|e| e.0 > upto).take_while(|e| e.0 > after).map(|e| e.1).collect())
+}
+
+/// Adds `ended` (count after it, entry) to `log`, which keeps the last
+/// [`ENDED_LOG`].
+fn log_ended(log: &mut std::collections::VecDeque<(u64, u32)>, ended: (u64, u32)) {
+    log_ended_to(log, ended, if stage::long_logs() { ENDED_LOG } else { ENDED_LOG_BEFORE });
+}
+
+/// [`log_ended`] for a log that keeps `most` (ours, 2026-12-10: so the
+/// switch's two sizes are tested without the environment).
+fn log_ended_to(log: &mut std::collections::VecDeque<(u64, u32)>, ended: (u64, u32), most: usize) {
+    while log.len() >= most {
+        log.pop_front();
+    }
+    log.push_back(ended);
 }
 
 /// The table entry the record at `handle` names, if it names one: a view of
@@ -1509,11 +1749,8 @@ pub(crate) fn forget(resource: usize) {
         // The view's other resource (a counter) keeps a stale entry, which
         // `forget` of that resource skips.
         views.free.push(i);
-        if ended.len() == ENDED_LOG {
-            ended.pop_front();
-        }
         // (The count is given under the log's lock: the log's are in order.)
-        ended.push_back((ENDED_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, i));
+        log_ended(&mut ended, (ENDED_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, i));
         // Under the lock: a staged view made of the entry after this asks
         // for its generation and finds the new one.
         stage::forgot(i, generation);
@@ -1715,6 +1952,10 @@ fn event_record(handle: u64, view: View) {
     let carried = stage::carry(&host, i, generation);
     #[cfg(feature = "diagnostics")]
     RECORDS[EVENT_WRITES].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // A persistent table's lock, if this is one's slot in a rewrite, before
+    // the host heap's lock below, not under it (`LARP_DEFER_LISTS`;
+    // larpcity/larp #3863, as in vodka a6ec222; 2026-12-10).
+    crate::tablefill::will_write(handle, 1);
     apart_from_makings(handle, || {
         crate::texevents::slot_writing(handle, u64::from(generation) << 32 | u64::from(i));
         write_words(handle, i, generation, Some(carried));
@@ -1814,6 +2055,12 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
         // the last slot back where the destination overlaps the source past
         // its start, as a copy of the whole range would.
         let back = dst > src && dst < src + len;
+        // Before the first slot changes (`crate::list::thin`,
+        // `LARP_DEFER_LISTS`; larpcity/larp #3863, as in vodka a6ec222;
+        // 2026-12-10).
+        if kind == VIEWS_KIND {
+            crate::tablefill::will_write(dst, len);
+        }
         for k in 0..u64::from(count) {
             let at = (if back { u64::from(count) - 1 - k } else { k }) * step;
             let _writing = writing(dst + at);
@@ -1981,7 +2228,47 @@ static FUNCTIONS: Table<24> = {
 
 #[cfg(test)]
 mod tests {
-    use super::{SHAPES, due, fill_text, normalize_placed_desc, shape_of};
+    use super::{
+        ENDED_LOG, ENDED_LOG_BEFORE, SHAPES, due, ended_from, fill_text, log_ended, log_ended_to, normalize_placed_desc, shape_of,
+    };
+
+    /// A frame of a streaming burst ends more entries than the old log's
+    /// 16,384: the next pass still hears of every one, and the oldest go
+    /// once the log is full (#3919).
+    #[test]
+    fn ended_log_keeps_a_burst_and_says_when_it_lost_some() {
+        let mut log = std::collections::VecDeque::new();
+        let burst = 3 * (1u64 << 14);
+        for count in 1..=burst {
+            log_ended(&mut log, (count, count as u32));
+        }
+        let all = ended_from(&log, 0, burst).expect("the whole burst is kept");
+        assert_eq!(all.len() as u64, burst);
+        assert_eq!((all[0], all[all.len() - 1]), (burst as u32, 1));
+        assert_eq!(ended_from(&log, burst - 2, burst - 1), Some(vec![(burst - 1) as u32]));
+        let full = ENDED_LOG as u64 + 10;
+        for count in burst + 1..=full {
+            log_ended(&mut log, (count, count as u32));
+        }
+        assert_eq!(log.len(), ENDED_LOG);
+        assert_eq!(ended_from(&log, 9, full), None);
+        assert_eq!(ended_from(&log, 10, full).map(|v| v.len()), Some(ENDED_LOG));
+    }
+
+    /// `LARP_CHANGE_LOG_LONG=0` (ours, 2026-12-10): the log keeps the 16,384
+    /// it kept before the port, and a longer burst is lost as it was then.
+    #[test]
+    fn ended_log_of_the_size_before_loses_a_burst_as_before() {
+        let mut log = std::collections::VecDeque::new();
+        let burst = 3 * (1u64 << 14);
+        for count in 1..=burst {
+            log_ended_to(&mut log, (count, count as u32), ENDED_LOG_BEFORE);
+        }
+        assert_eq!(log.len(), ENDED_LOG_BEFORE);
+        assert_eq!(ended_from(&log, 0, burst), None);
+        let kept_from = burst - ENDED_LOG_BEFORE as u64;
+        assert_eq!(ended_from(&log, kept_from, burst).map(|v| v.len()), Some(ENDED_LOG_BEFORE));
+    }
 
     #[test]
     fn fill_line_is_due_once_per_interval() {

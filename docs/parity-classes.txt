@@ -10,9 +10,7 @@ MUD_AMBIENT_FLASH_GUARD hardware-only: the lighting stand-in's fix for the AMD e
 MUD_AMBIENT_STEADY hardware-only: the lighting stand-in's fix for the AMD engine only (the user's word, 2026-12-07); larp, NVIDIA's engine, has no such stand-in: lights pulsing with movement
 MUD_AMD_LARP_LIGHT counterpart: LARP_LIGHT_AMBIENT (larp's light estimate for ray tracing off, larp-gpu light.rs, run on an AMD card in the AMD engine through nv/darner_light, which it was taken from; the lighting stand-in's change for the AMD engine only, on by default there, the user's word, 2026-12-07)
 MUD_AMD_GEN_BY_ID hardware-only: an AMD card's generation by its PCI device id for Mudskipper's RX 6000 workarounds (larp-amd 9e3068f, #80); larp, NVIDIA's engine, runs on NVIDIA cards only (2026-12-07)
-MUD_AMD_LEAVE_OUT hardware-only: the RX 9000 mesh program left out on the AMD engine (larp-amd a8ec6b5, LARP_AMD_LEAVE_OUT); larp here runs on NVIDIA cards only (2026-12-07)
 MUD_HEAP_FIRST_LANE_PIXEL hardware-only: MUD_HEAP_FIRST_LANE kept to pixel programs on RX 6000 (larp-amd 5d7f95f); larp's twin LARP_HEAP_FIRST_LANE (from upstream larp's AMD releases, 2026-12-10) only ever takes pixel programs, so larp needs no such switch
-MUD_HEAP_NONUNIFORM hardware-only: RX 6000 compute programs whose heap indices are marked non-uniform (larp-amd 39da78c, LARP_HEAP_NONUNIFORM); larp here runs on NVIDIA cards only (2026-12-07)
 MUD_LOW4G_CUSHION engine-specific: address space below 4 GiB kept for the title's 32-bit reservations in Mudskipper's xmem before the host device is made, AMD cards by default (larp-amd 29f5236); larp's own xmem has its own handling (2026-12-07)
 MUD_MENU counterpart: larp's F1 menu has been the shared menu since UI-1 (its painter and rows are mudskipper-menu's); Mudskipper's is on it by default since 2026-12-07 (one menu for both engines, the user's word), MUD_MENU=old brings back the egui menu (plan UI-5)
 MUD_MENU_SHOT diagnostic: a test writes the shared menu's picture, as larp's LARP_MENU_SHOT (2026-12-07)
@@ -1111,3 +1109,69 @@ LARP_TEST_VODKA_EDGES diagnostic: a made-up variable of a larp-hle settings test
 LARP_TEST_VODKA_HAZE diagnostic: a made-up variable of a larp-hle settings test of the vodka rows (settings.rs, 2026-12-10)
 LARP_TEST_VODKA_RATE diagnostic: a made-up variable of a larp-hle settings test of the vodka rows (settings.rs, 2026-12-10)
 LARP_TEST_VODKA_TRAFFIC diagnostic: a made-up variable of a larp-hle settings test of the vodka rows (settings.rs, 2026-12-10)
+
+# Round 2 of the ports (2026-12-10): vodka, larp-amd, the larpcity forge and MiniXS. Larp+ is larp; Mudskipper's own engine is its developer's.
+LARP_DEFER_LISTS engine-specific: title list calls are written down and translated on larp's own threads, off by default (larp-gpu list/thin.rs, larpcity #3863 by way of vodka); larp only
+LARP_THIN_THREADS engine-specific: the number of LARP_DEFER_LISTS' translating threads (larp-gpu list/thin.rs, vodka); larp only
+LARP_CARD_WAIT diagnostic: reports, or as a watchdog bounds, a long wait for the card, off by default (larp-gpu host/cardwait.rs, vodka b766927)
+LARP_CARD_WAIT_BOUND_S diagnostic: the seconds after which LARP_CARD_WAIT's watchdog ends the run, 30 by default (larp-gpu host/cardwait.rs, vodka b766927)
+LARP_REUSE_MARKS engine-specific: a submission group with no list left takes the fence mark before it, on unless 0 (larp-gpu host.rs, vodka 7a943dd); larp only
+LARP_ASYNC_COMPUTE diagnostic: only `report` acts: counts what the title's compute lists hold that a true compute queue could not run (larp-gpu computecheck.rs); vodka's async compute queue itself is not ported
+LARP_SHADOW_ATLAS engine-specific: the layout of larp's ray-traced local shadow atlas, packed by default, console for the old one (larp-gpu shader_replace.rs and seven replacement shaders, larpcity #2806 by way of vodka 6640001, efcd2ae); larp only
+LARP_SHADOW_ATLAS_PACKED diagnostic: a build define of larp's replacement shaders for LARP_SHADOW_ATLAS, not an environment switch (apps/larp build.rs)
+LARP_RT_FAST_TRACE engine-specific: larp builds top-level ray-tracing structures for fast tracing, top levels only by default (larp-gpu rt.rs, vodka with its fix 66, f12cd37); larp only
+LARP_RT_LIVE_SLAB engine-specific: larp keeps the live bottom-level table in a slab the card reads, on unless 0 (larp-gpu rt.rs, larpcity #1444 by way of vodka c446437); larp only
+LARP_TILE_LIST_UINT engine-specific: the cascade shadows' tile list read as an unsigned view, on unless 0 (larp-gpu shader_replace.rs, vodka efcd2ae); larp only
+LARP_PLACE_MOVE engine-specific: moves mirrored title buffers that fell back to system memory into card memory when there is room, off by default (larp-gpu cardmem/placeline.rs, GIMZZY by way of vodka 64253c8); larp only
+LARP_REPLACE_FALLBACK engine-specific: a pipeline refused with a replacement shader in it is made once more from the translation, on unless 0 (larp-gpu pipeline/host.rs, vodka 490597c); larp only
+LARP_VSYNC engine-specific: larp presents at interval 1 with no tearing flag, off by default (larp-gpu host.rs, vodka 9ce1d88); Mudskipper's present path has its own
+LARP_PIPELINE_BLOB_QUEUE_MB engine-specific: the bound on pipeline blobs waiting for larp's writer thread, 256 by default (larp-gpu pipeline/blobs.rs, vodka PR 153); larp only
+LARP_TRANSLATE_ONE_HOST diagnostic: larp's offline translate --pipelines shares one device across its workers (apps/larp translate.rs, vodka PR 153)
+LARP_SL_STEP_DOWN hardware-only: larp's opt-in Streamline backend keeps a DLSS frame generation count it stepped down to (larp-gpu slfg.rs, vodka 9ce1d88); NVIDIA only
+LARP_UPSCALER_ROOM engine-specific: with frame generation on, fewer title-memory copies placed on a card under 10 GiB, off by default (larp-gpu cardmem.rs, vodka PR 150; off here by the user's rule that nothing is budgeted by card size)
+LARP_ULTRAWIDE engine-specific: writes VI-Ultrawide's edits before the title starts, off by default (crates/larp-ultrawide and apps/larp ultrawide.rs, VI-Ultrawide by outcome by way of vodka); larp only
+LARP_ULTRAWIDE_HUD engine-specific: the HUD and menu size with LARP_ULTRAWIDE, 0.8 to 2 (apps/larp ultrawide.rs); larp only
+LARP_ULTRAWIDE_LOADING engine-specific: fill zooms loading art with LARP_ULTRAWIDE as the title does, fit by default (apps/larp ultrawide.rs); larp only
+LARP_OPT_FEED_UNLOCKED engine-specific: title threads announce fed-heap writes through 8 shards, on unless 0 (larp-gpu heapfeed.rs, larpcity #3859 with its review fixes, vodka 45c0aaf, 82fd387); Mudskipper's fed heap is its own
+LARP_HEAP_SHARD_COALESCE engine-specific: a submission coalesces the shards' small fed-heap writes into few copies, on unless 0 (larp-gpu heapfeed.rs, vodka 45c0aaf); larp only
+LARP_DYNAMIC_BITSET engine-specific: larp's dynamic descriptor slots searched 64 at a step, on unless 0 (larp-gpu descriptor/host.rs, vodka 468eb24); larp only
+LARP_TABLE_BULK engine-specific: a table layout's entries decoded in one pass, on unless 0 (larp-gpu tablefill.rs, vodka 2df037d, 2d1dc51); larp only
+LARP_HOSTED_SHARED engine-specific: a texture's host copy is looked at under a shared lock, on unless 0 (larp-gpu resource.rs, after vodka abd2817); larp only
+LARP_SHAPE_TAGS engine-specific: placed views' shapes found by a hash tag, on unless 0 (larp-gpu descriptor.rs, vodka 8d16ed3, 43d60e8); larp only
+LARP_LIST_TOUCHED engine-specific: a list's reset empties only the locks its recording took, on unless 0 (larp-gpu host.rs, after vodka 45c0aaf); larp only
+LARP_FRAME_FILTER engine-specific: a change passes over frame sets its range cannot meet, on unless 0 (larp-gpu descriptor/stage.rs, vodka c446437); larp only
+LARP_AMD_SPLIT_JOINS hardware-only: a descriptor joined after a per-lane skip stays per lane, on with an AMD card (larp-shader emit/lower.rs, larp-amd 4.6; the RX 9000 crash while shaders are built); AMD cards only
+LARP_COMPARE_OWN_CALL hardware-only: the compare of card copies goes in its own ExecuteCommandLists call, on with an AMD card (larp-gpu host.rs, larp-amd; RX 6000 device loss after loading); AMD cards only
+LARP_COMPILER_SEH hardware-only: a fault of the driver's shader compiler in a pipeline creation is caught and that pipeline left out, on with an AMD card (larp-gpu pipeline/seh.rs, larp-amd); AMD cards only
+LARP_TILES_AFTER_COPIES engine-specific: streamed-geometry tile mappings wait for the copy queue's writes, on unless 0 (larp-gpu sparse.rs, larp-amd 4.6.1's tile-mapping race); larp only
+LARP_PLACE_RESERVE engine-specific: the small placed copies' budget is reserved in one atomic step, on unless 0 (larp-gpu cardmem.rs, larp-amd pull request 727); larp only
+LARP_RELEASED_SLOTS engine-specific: descriptor slots that still show a released render target are made null after 2 s, on unless 0 (larp-gpu descriptor.rs, larp-amd pull request 726); larp only
+LARP_STREAM_SMALL_KEEP engine-specific: streaming categories of 32 MiB or less keep their budget where a stream budget is lowered, on unless 0 (larp-gpu pager.rs, larp-amd; the blue map on 8 GB cards); larp only
+LARP_SWAP_BUFFERS engine-specific: larp's swap-chain buffer count, 3 while frame generation is asked for, else 2 (larp-gpu host.rs, larp-amd pull request 384); larp only
+LARP_XESS_FG engine-specific: Intel XeSS frame generation from files the player supplies, off by default (larp-gpu xefg.rs, larp-amd 4.6.1); larp only
+LARP_XESS_PATH engine-specific: the folder with Intel's XeSS files for LARP_XESS_FG; nothing is downloaded (larp-gpu xefg.rs, larp-amd); larp only
+LARP_DSTORAGE_FILE_READS engine-specific: a limit for archive reads at once, off by default (larp-hle dstorage.rs, larp-amd; slow disks); larp only
+LARP_BINK_SKIP_PACED engine-specific: with LARP_SKIP_BINK=all, a skipped looping movie's waits are answered at its own frame rate, on unless 0 (larp-hle, larpcity forge BeegSchmooze 6668ffde, issue #3322); larp only
+LARP_DLSSG_JITTER_PIXELS hardware-only: DLSS frame generation through larp's own backend is given the upscaler's jitter in render pixels, off by default (larp-gpu slfg.rs, larpcity forge moistman7 f7829817); NVIDIA only
+LARP_LATE_READ_UNDO engine-specific: a late texture read's upload bytes are uncounted when its memory is released meanwhile, on unless 0 (larp-gpu, larpcity #3732 by ZerefDragnee1l); larp only
+LARP_SSR_PREPASS_WAVE_WIDE engine-specific: the screen-space reflections' two ray pre-passes run wave-wide on 32-lane cards, on unless 0 (larp-shader by_hash/whole.rs, larpcity forge TallTeezSteez 4579c98b, issue #2935); larp only
+LARP_STATIC_SAMPLERS_ALL hardware-only: the title's two static samplers upstream's fixed order lacked are appended, so their pipelines keep one name between runs (larp-gpu pipeline/samplers.rs, larpcity #3431 by Pavan Rikhi); NVIDIA's pipeline names
+LARP_TEST_DS_TRIGGERS_CHILD diagnostic: a name only larp's tests read (a child process of the PlayStation trigger test)
+LARP_TEST_SAMPLER_LAYER_CHILD diagnostic: a name only larp's tests read (a child process of the sampler layer test)
+LARP_ALIAS_PACK engine-specific: larp's alias pool tries 7 placement orders and keeps the one that takes least heap, on unless 0 (larp-gpu poolheap.rs, MiniXS 429399a); larp only
+LARP_COLD_SKIP engine-specific: with LARP_WATCH_STRIPED, refreshes pass over 2 MiB chunks with no write, on unless 0, alt alternates (larp-gpu shadow/cold_skip.rs, MiniXS 179d80e); larp only
+LARP_DIRTY_4K engine-specific: with LARP_WATCH_STRIPED, writes are noted by 4 KiB page, on unless 0 (larp-gpu watch/striped.rs, MiniXS 179d80e); larp only
+LARP_EPOCH_SHIFT engine-specific: with LARP_WATCH_STRIPED, the striped journals' epoch size, 16 by default (larp-gpu watch/striped.rs, MiniXS 179d80e); larp only
+LARP_IMPULSE_TRIGGERS engine-specific: an Xbox pad's trigger motors are driven through SDL, on unless 0 (larp-hle gameinput/sdl.rs, MiniXS c3edca5 after Boxon #222); larp's SDL input only
+LARP_MIMALLOC_TUNE engine-specific: larp's mimalloc gives freed pages back sooner and commits on demand, on unless 0 (apps/larp main.rs, MiniXS 179d80e); larp's allocator only
+LARP_SAVE_RETRY engine-specific: a save's folder steps are retried on a sharing or lock error, on unless 0 (larp-hle xgamesave.rs, MiniXS b33d725); larp's save code only
+LARP_SCOPE_WHEEL_ZOOM engine-specific: the mouse wheel zooms a scoped rifle on foot, on unless 0 (also scroll_scope_zoom in controls.ini; larp-hle gameinput/scopezoom.rs, MiniXS c3edca5 from larpcity #3931); larp's input only
+LARP_SHED_DXIL engine-specific: translations' host code is let go after the start and read back from the shader cache, off by default (larp-gpu pipeline.rs, MiniXS 179d80e); larp only
+LARP_TIGHT_ALIGNMENT engine-specific: placed textures that are not targets use D3D12 tight alignment where the runtime has it, off by default (larp-gpu texheap.rs, MiniXS f3e870a); larp only
+LARP_WATCH_STRIPED engine-specific: the 64-way striped write watch, off by default (larp-gpu watch/striped.rs, MiniXS 179d80e); larp only
+LARP_XMEM_FREE_GUARD engine-specific: a free of an address that cannot be one of larp's blocks is left alone, on unless 0 (larp-hle xmem.rs, MiniXS 60a9e38); larp's xmem only
+LARP_CLASSIFIER_UINT engine-specific: the shadow classifiers' tile flags are typed as unsigned, on unless 0 or off (0 gives vodka's form; larp-shader, vodka round 2, 2026-12-10); larp's translator only
+LARP_F16_NATIVE engine-specific: the short 16-bit float narrowing, live by default (larp-shader emit/f16native.rs, vodka b766927 after GIMZZY, 2026-12-10); larp's translator only
+LARP_RECT_STRIP engine-specific: rectangle lists drawn as a geometry shader strip, on unless 0 (larp-shader emit/rect.rs, vodka 513dffb, 2026-12-10); larp's translator only
+LARP_SHADER_INDEX_THREADS engine-specific: threads that hash the shader containers at the start, by default the logical processors up to 8 (larp-gpu pipeline/created.rs, vodka 6d08b4d after larpcity #4038, 2026-12-10); larp only
+LARP_WIDEN_SEEDED engine-specific: vodka's seeded wave-wide retry with the barrier refusal, on unless 0 or off (larp-shader, vodka b766927, 2026-12-10); larp's translator only

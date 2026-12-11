@@ -422,6 +422,11 @@ pub(crate) struct Stage {
     pub(crate) heap_structures: bool,
     /// The stage runs its program's quad mask variant (`Shader::quad_translated`).
     pub(crate) quad: bool,
+    /// The stage runs its program's translation without its replacement
+    /// (`Shader::unreplaced_translated`): the host refused the pipeline with
+    /// the replacement ([`replace_fallback`]). From vodka (skuza-oss/vodka,
+    /// GPL-3.0-or-later) 490597c, ported 2026-12-10.
+    pub(crate) fallback: bool,
     /// What a bind reads of the stage's program ([`Plan`]).
     pub(crate) plan: Plan,
 }
@@ -574,9 +579,72 @@ impl Plan {
 
 impl Stage {
     pub(crate) fn translated(&self) -> &Translated {
-        if self.quad { self.shader.quad_translated() } else { self.shader.translated() }
-            .expect("host pipelines are made from translated shaders")
+        // (The translation without its replacement where the pipeline was
+        // made from it: vodka 490597c, 2026-12-10.)
+        if self.quad {
+            self.shader.quad_translated()
+        } else if self.fallback {
+            self.shader.unreplaced_translated()
+        } else {
+            self.shader.translated()
+        }
+        .expect("host pipelines are made from translated shaders")
     }
+}
+
+/// `LARP_REPLACE_FALLBACK` (on unless `0` or `off`): a pipeline the host
+/// refuses with a shader replacement in it (its root signature or its
+/// pipeline state) is made once more from the programs' own translations
+/// ([`HostPipeline::new`]). Off: it stays refused and its draws are dropped,
+/// as before. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 490597c, which
+/// has no switch for it; ported 2026-12-10.
+fn replace_fallback() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(
+        &ON,
+        "LARP_REPLACE_FALLBACK",
+        "a pipeline refused with a shader replacement is made again from the translation",
+    )
+}
+
+/// The translation a stage of a pipeline is made from: its quad mask
+/// variant (`quad`), else, with `fallback`, the translation without its
+/// replacement where the program has one, else the program's translation
+/// (the replacement's code where it has one). `fallback`: vodka 490597c,
+/// ported 2026-12-10.
+fn stage_translation(s: &Shader, quad: bool, fallback: bool) -> Option<&Translated> {
+    if quad {
+        s.quad_translated()
+    } else if fallback && s.translated().is_some_and(|t| t.replaced) {
+        s.unreplaced_translated()
+    } else {
+        s.translated()
+    }
+}
+
+/// [`stage_translation`] for one making of a pipeline (vodka 490597c, 2026-12-10).
+fn translation_with(fallback: bool) -> impl for<'a> Fn(&'a Shader, bool) -> Option<&'a Translated> {
+    move |s, quad| stage_translation(s, quad, fallback)
+}
+
+#[cfg(test)]
+#[test]
+fn a_refused_pipeline_falls_back_once_and_only_from_a_replacement() {
+    // (quad variant, code is a replacement's) per stage.
+    assert!(can_fall_back(false, true, [(false, false), (false, true)]), "a replaced stage, the switch on");
+    assert!(!can_fall_back(true, true, [(false, true)]), "never a second time");
+    assert!(!can_fall_back(false, false, [(false, true)]), "LARP_REPLACE_FALLBACK=0");
+    assert!(!can_fall_back(false, true, [(false, false), (false, false)]), "nothing replaced");
+    assert!(!can_fall_back(false, true, [(true, true)]), "a quad mask variant is no replacement");
+    assert!(!can_fall_back(false, true, []));
+}
+
+/// Whether a refused pipeline of `stages` (each with whether it runs its
+/// quad mask variant) is worth making again without replacements: not
+/// already a fallback, the switch on, and a stage whose code is a
+/// replacement's (vodka 490597c, ported 2026-12-10).
+fn can_fall_back(fallback: bool, on: bool, replaced: impl IntoIterator<Item = (bool, bool)>) -> bool {
+    !fallback && on && replaced.into_iter().any(|(quad, replaced)| !quad && replaced)
 }
 
 pub(crate) struct HostPipeline {
@@ -677,6 +745,14 @@ impl HostPipeline {
     /// state `g`, or for one compute shader. With `quad`, the quad mask
     /// variant of the graphics one (`super::quad_pipeline`).
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool) -> Option<HostPipeline> {
+        Self::build(shaders, g, quad, false)
+    }
+
+    /// [`HostPipeline::new`]; with `fallback`, from the programs'
+    /// translations without their replacements: the host refused the
+    /// pipeline with a replacement in it ([`replace_fallback`]; from vodka
+    /// (skuza-oss/vodka, GPL-3.0-or-later) 490597c, ported 2026-12-10).
+    fn build(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool, fallback: bool) -> Option<HostPipeline> {
         let _zone = larp_tracy::zone!("host pipeline", "{shaders:?}");
         // For the report when the host device is removed: what this thread
         // has on disk from here on.
@@ -722,9 +798,15 @@ impl HostPipeline {
         if mesh.is_some() && !host()?.mesh_shaders() {
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
-        fn translation(s: &Shader, quad: bool) -> Option<&Translated> {
-            if quad { s.quad_translated() } else { s.translated() }
-        }
+        // (With `fallback`, a replaced program's own translation: vodka
+        // 490597c, 2026-12-10.)
+        let translation = translation_with(fallback);
+        // Whether a refusal below is tried once more without replacements.
+        let can_fallback = can_fall_back(
+            fallback,
+            replace_fallback(),
+            stages.iter().map(|&(s, _, q)| (q, s.translated().is_some_and(|t| t.replaced))),
+        );
         for &(s, _, quad) in &stages {
             translation(s, quad)?;
         }
@@ -758,6 +840,9 @@ impl HostPipeline {
         for (k, &(shader, visibility, quad)) in stages.iter().enumerate() {
             let translated = translation(shader, quad)?;
             let t = &translated.host;
+            // This stage runs the translation in place of its replacement
+            // (vodka 490597c, 2026-12-10).
+            let stage_fallback = fallback && !quad && shader.translated().is_some_and(|t| t.replaced);
             let mut stage = Stage {
                 shader: shader.clone(),
                 user_data: user_data[k],
@@ -766,8 +851,11 @@ impl HostPipeline {
                 root_uavs: Vec::new(),
                 walks_listed: !t.root_srvs.iter().any(|&s| larp_shader::emit::sites::is_rtas_slot(s))
                     && u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::listed),
-                heap_structures: crate::shader_replace::heap_structures(&shader.hash),
+                // (The replacement's way of picking structures is not the
+                // translation's: vodka 490597c, 2026-12-10.)
+                heap_structures: !stage_fallback && crate::shader_replace::heap_structures(&shader.hash),
                 quad,
+                fallback: stage_fallback,
                 plan: Plan::of(translated),
             };
             let dwords = t.user_data_dwords();
@@ -891,6 +979,16 @@ impl HostPipeline {
         };
         let (root, mut root_blob) = match root_signature(&host.device, &params, &samplers, compute.is_some(), deny) {
             Ok(root) => root,
+            // With a replacement in it: once more from the translations
+            // (vodka 490597c, 2026-12-10).
+            Err(e) if can_fallback => {
+                tracing::warn!(
+                    error = %e,
+                    ?shaders,
+                    "host root signature: refused with a shader replacement, made again from the translation"
+                );
+                return Self::build(shaders, g, quad, true);
+            }
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, "host root signature: refused");
                 return None;
@@ -898,18 +996,43 @@ impl HostPipeline {
         };
         // Only names the cached blobs from here on.
         root_blob.extend(places);
+        // From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 179d80e, from
+        // Praisser 03ad2d8 (2026-12-10): each stage's host code
+        // through its slot (`Shader::dxil_bytes`), held for this creation:
+        // the bytes kept, or read back from the shader cache once they were
+        // let go after the start (`LARP_SHED_DXIL`). A stage whose code
+        // cannot be had makes no pipeline, as one that does not translate.
+        // (With `fallback`, a replaced program's own translation, as `translation`: the merge with
+        // vodka 490597c, 2026-12-10.)
+        let dxils: Vec<Option<Arc<[u8]>>> =
+            stages.iter().map(|&(s, _, quad)| s.dxil_bytes_for(quad, fallback)).collect();
+        if dxils.iter().any(Option::is_none) {
+            tracing::warn!(?shaders, "host pipeline: a stage's host code is not to be had");
+            return None;
+        }
+        // Read back for this creation alone: let go again when it ends,
+        // whichever way (the stages a pipeline made in play reads would
+        // otherwise stay held from then on).
+        struct ShedAfter<'a>(&'a [(&'a Arc<Shader>, D3D12_SHADER_VISIBILITY, bool)]);
+        impl Drop for ShedAfter<'_> {
+            fn drop(&mut self) {
+                if super::warmup_shed_active() {
+                    for &(s, _, quad) in self.0 {
+                        let _ = s.shed_dxil_if_safe(quad);
+                    }
+                }
+            }
+        }
+        let _shed_after = ShedAfter(&stages);
         let code = |i: usize| {
-            stages.get(i).and_then(|&(s, _, quad)| translation(s, quad)).map_or(
-                D3D12_SHADER_BYTECODE::default(),
-                |t| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                    BytecodeLength: t.host.dxil.len(),
-                },
-            )
+            dxils.get(i).and_then(|o| o.as_deref()).map_or(D3D12_SHADER_BYTECODE::default(), |bytes| D3D12_SHADER_BYTECODE {
+                pShaderBytecode: bytes.as_ptr().cast(),
+                BytecodeLength: bytes.len(),
+            })
         };
         // The same code as bytes for the pipeline's name on disk, borrowed
         // (a stage's DXIL runs to hundreds of kilobytes).
-        let dxil = |i: usize| code_slice(stages.get(i).and_then(|&(s, _, quad)| translation(s, quad)));
+        let dxil = |i: usize| code_slice(dxils.get(i).and_then(|o| o.as_deref()));
         if compute.is_some() {
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 // SAFETY: a borrowed pointer the description never releases.
@@ -932,6 +1055,16 @@ impl HostPipeline {
             );
             let pso = match made {
                 Ok(pso) => pso,
+                // (vodka 490597c, 2026-12-10: once more from the translation.)
+                Err(e) if can_fallback => {
+                    tracing::warn!(
+                        error = %e,
+                        ?shaders,
+                        "host pipeline: refused with a shader replacement, made again from the translation"
+                    );
+                    host.log_messages();
+                    return Self::build(shaders, g, quad, true);
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
                     host.log_messages();
@@ -992,6 +1125,16 @@ impl HostPipeline {
                 Ok(pso) => pso,
                 // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
                 Err(_) if super::blobs::passed_over() => return None,
+                // (vodka 490597c, 2026-12-10: once more from the translation.)
+                Err(e) if can_fallback => {
+                    tracing::warn!(
+                        error = %e,
+                        ?shaders,
+                        "host mesh pipeline: refused with a shader replacement, made again from the translation"
+                    );
+                    host.log_messages();
+                    return Self::build(shaders, Some(g), quad, true);
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host mesh pipeline: refused");
                     host.log_messages();
@@ -1027,9 +1170,11 @@ impl HostPipeline {
         // fall back on what `draw` does for rectangles.
         let mut rect_gs = None;
         if g.topology.0 == RECTANGLES {
-            let ps = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad));
-            let vs = &stages[0].0.translated()?.host.dxil;
-            match larp_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
+            // (The stages' code as held above: `LARP_SHED_DXIL`, MiniXS 179d80e, with the fallback's
+            // own translation, vodka 490597c; 2026-12-10.)
+            let ps = dxils.get(1).and_then(|o| o.as_deref());
+            let vs = dxils.first().and_then(|o| o.as_deref())?;
+            match larp_shader::emit::rect_list_gs(vs, ps) {
                 Ok(gs) => rect_gs = Some(gs),
                 Err(e) => tracing::warn!(error = %e, ?shaders, "rectangle geometry stage: not made, the draws fall back"),
             }
@@ -1112,6 +1257,16 @@ impl HostPipeline {
             }
             // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
             Fallback::PassedOver => return None,
+            // (vodka 490597c, 2026-12-10: once more from the translation.)
+            Fallback::Refused(e) if can_fallback => {
+                tracing::warn!(
+                    error = %e,
+                    ?shaders,
+                    "host pipeline: refused with a shader replacement, made again from the translation"
+                );
+                host.log_messages();
+                return Self::build(shaders, Some(g), quad, true);
+            }
             Fallback::Refused(e) => {
                 tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
                 host.log_messages();
@@ -1414,11 +1569,13 @@ fn mesh_pipeline(
     }
 }
 
-/// The bytes of a stage's shader code, borrowed from its translation (none
-/// for an absent stage): what [`HostPipeline::new`]'s `code` points the
-/// description at.
-fn code_slice(t: Option<&Translated>) -> &[u8] {
-    t.map_or(&[], |t| &t.host.dxil[..])
+/// The bytes of a stage's shader code, borrowed from what the creation
+/// holds of it (none for an absent stage): what [`HostPipeline::new`]'s
+/// `code` points the description at. (From the held bytes, not from the
+/// translation's `host.dxil`, since `LARP_SHED_DXIL`: MiniXS 179d80e,
+/// 2026-12-10.)
+fn code_slice(dxil: Option<&[u8]>) -> &[u8] {
+    dxil.unwrap_or(&[])
 }
 
 /// Root-descriptor flags for a non-tabled root parameter:

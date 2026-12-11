@@ -447,6 +447,7 @@ fn drain_held_with(all: bool, mut on_pix: impl FnMut(&Queue, PixOp)) {
                                 tracing::warn!(
                                     queue = format_args!("{q:#x}"),
                                     ?wait,
+                                    memory = ?wait.now(),
                                     "queues: a wait for a memory value was not met at a present; the queue runs on"
                                 );
                             }
@@ -780,6 +781,19 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
+        // Lists whose calls are written down: the lists of ours made from
+        // them, each translated to its end before anything below looks at it
+        // (`LARP_DEFER_LISTS`; larpcity/larp #3863, vodka a6ec222 and, for the
+        // whole batch taken at once, 9ac7af7; 2026-12-10). What follows
+        // (the cut at waits, send-as-prepared, the fold of sends, frame
+        // generation's and the F2 pictures' notes) sees only lists of ours.
+        let made;
+        let lists = if crate::list::thin_on() {
+            made = crate::list::thin_submitted(lists);
+            &made[..]
+        } else {
+            lists
+        };
         larp_tracy::title_thread_name("title: submits");
         let _zones = crate::submitzones::enter(crate::submitzones::Place::Queue);
         #[cfg(feature = "diagnostics")]

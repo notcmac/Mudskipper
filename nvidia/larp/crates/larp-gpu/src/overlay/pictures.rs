@@ -470,7 +470,13 @@ pub(crate) fn take(title_list: This, colour: This, state: u32, render: [u32; 2])
         let sent = Arc::new(Sent::default());
         list.hold(Box::new(OnList { taken: Some(taken), sent: sent.clone() }));
         let mut on_list = lock(&ON_LIST);
-        let put_out = put(&mut on_list, title_list as usize, sent, ON_LISTS_AT_MOST);
+        // The list the submission will name ([`submitted`] looks the copy up
+        // by it): with list calls written down (`LARP_DEFER_LISTS`), the list
+        // of ours the title's calls are translated into, not the title's;
+        // the title's own otherwise. As frame generation's inputs are keyed
+        // in larpcity/larp #3863 and vodka a6ec222 (`crate::dlssfg`); ours
+        // for the F2 pictures (2026-12-10).
+        let put_out = put(&mut on_list, crate::list::submitted_as(title_list) as usize, sent, ON_LISTS_AT_MOST);
         PENDING.store(true, Release);
         drop(on_list);
         if put_out {

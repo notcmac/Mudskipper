@@ -1118,7 +1118,8 @@ fn put(m: &mut BTreeMap<u64, Structure>, at: u64, s: Structure) {
     with(&ENDED, |e| e.remove(&at));
     let old = m.insert(at, s);
     if new != old.as_ref().and_then(bottom) {
-        BOTTOMS.fetch_add(1, Ordering::Relaxed);
+        // (Release, for [`live`]'s look without the map's lock: vodka c446437, 2026-12-10.)
+        BOTTOMS.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -1126,7 +1127,8 @@ fn put(m: &mut BTreeMap<u64, Structure>, at: u64, s: Structure) {
 fn gone(m: &mut BTreeMap<u64, Structure>, at: u64) -> Option<Structure> {
     let old = m.remove(&at);
     if old.as_ref().is_some_and(|s| !s.top) {
-        BOTTOMS.fetch_add(1, Ordering::Relaxed);
+        // (Release: as in [`put`], 2026-12-10.)
+        BOTTOMS.fetch_add(1, Ordering::Release);
     }
     old
 }
@@ -1187,10 +1189,227 @@ where
 /// beside each entry the pool offset of its copy, what a top level built from the table holds
 /// ([`Holds`]), and the copies' ranges.
 struct Live {
+    /// (Empty, outside diagnostics builds, where the card's copy below was made: 2026-12-10.)
     table: Vec<u64>,
     offsets: Vec<u32>,
+    /// The table's entries (bottom levels), whether the vectors were kept or not.
+    entries: u32,
+    /// The two arrays in a slab the card reads ([`LiveSlab`]), made once for this snapshot; `None`
+    /// with `LARP_RT_LIVE_SLAB=0`, or where no slab could be had: the instance pass then gets them
+    /// copied into its list's scratch, as before.
+    gpu: Option<LiveGpu>,
     holds: Arc<Holds>,
     ranges: Arc<Vec<Arc<Range>>>,
+}
+
+// ---- the live table's slab ----
+//
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) c446437, its port of larpcity/larp PR #1444 by
+// eyyun (48743bf4, and af7b7b75 for the cap), 2026-12-10. The table of the bottom levels alive and
+// their copies' offsets was copied into every list's upload scratch for every top level built, each
+// frame, though it changes only when a bottom level does ([`BOTTOMS`]). It is now written once per
+// snapshot into a slab in the card's memory that the CPU maps (a GPU upload heap, where the host
+// has such heaps: the instance pass searches it on the card, not across the bus; else an upload
+// buffer) and every top-level build until the next change binds that slice.
+// `LARP_RT_LIVE_SLAB=0` (or `off`): no slab, the copies as before. On by default, as vodka.
+
+/// Whether the live table goes to a slab (`LARP_RT_LIVE_SLAB`, on unless `0` or `off`; read once).
+fn live_slab_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("LARP_RT_LIVE_SLAB").is_ok_and(|v| matches!(v.trim(), "0" | "off")))
+}
+
+/// Where a snapshot's two arrays lie in its slice of a slab: the byte offset of the offsets
+/// behind the table, and the slice's bytes. Each array has at least 16 bytes (an empty snapshot's
+/// root views) and starts on 256 bytes.
+fn live_table_layout(table_words: usize, offset_words: usize) -> (u64, u64) {
+    let table_bytes = (table_words as u64 * 8).max(16);
+    let offsets_at = table_bytes.next_multiple_of(256);
+    let offsets_bytes = (offset_words as u64 * 4).max(16);
+    let total = (offsets_at + offsets_bytes).next_multiple_of(256);
+    (offsets_at, total)
+}
+
+/// The least size of a slab: 2 MiB, dozens of snapshots of a few thousand bottom levels.
+const LIVE_SLAB_MIN: u64 = 2 << 20;
+
+/// The most bytes of slabs alive at once (the one being filled, those of snapshots lists still
+/// hold, and those retired but not yet released): four slabs. Past it a snapshot gets no slab and
+/// its lists copy the arrays into their scratch, as without the switch.
+const LIVE_SLAB_MAX_BYTES: u64 = 4 * LIVE_SLAB_MIN;
+
+/// The bytes of slabs alive, against their bound.
+struct SlabBudget {
+    max_bytes: u64,
+    outstanding: AtomicU64,
+}
+
+impl SlabBudget {
+    fn new(max_bytes: u64) -> Self {
+        Self { max_bytes, outstanding: AtomicU64::new(0) }
+    }
+
+    /// Takes `bytes` of the budget, if it has them.
+    fn try_reserve(self: &Arc<Self>, bytes: u64) -> Option<SlabReserve> {
+        let mut cur = self.outstanding.load(Ordering::Acquire);
+        loop {
+            let next = cur.checked_add(bytes)?;
+            if next > self.max_bytes {
+                return None;
+            }
+            match self.outstanding.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(SlabReserve { bytes, budget: Arc::clone(self) }),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn outstanding(&self) -> u64 {
+        self.outstanding.load(Ordering::Acquire)
+    }
+}
+
+/// A slab's bytes of the budget, given back when it is dropped: held by the slab, and with its
+/// buffer by the host's retirement (`crate::host::retire`), so the budget has them back only when
+/// the buffer is released, after the submissions that read it.
+struct SlabReserve {
+    bytes: u64,
+    budget: Arc<SlabBudget>,
+}
+
+impl Drop for SlabReserve {
+    fn drop(&mut self) {
+        self.budget.outstanding.fetch_sub(self.bytes, Ordering::Release);
+    }
+}
+
+/// A buffer the card reads and the CPU maps, filled from its start and never written twice at a
+/// byte: a list that reads an older snapshot's slice is never overtaken by a newer one.
+struct LiveSlab {
+    resource: Option<ID3D12Resource>,
+    reserve: Option<SlabReserve>,
+    data: *mut u8,
+    gpu: u64,
+}
+// SAFETY: D3D12 resources are free-threaded; each snapshot writes only its own slice.
+unsafe impl Send for LiveSlab {}
+// SAFETY: as above.
+unsafe impl Sync for LiveSlab {}
+
+impl Drop for LiveSlab {
+    fn drop(&mut self) {
+        let reserve = self.reserve.take();
+        if let Some(resource) = self.resource.take() {
+            // (the reserve with it: the budget gets the bytes back when the buffer is released)
+            crate::host::retire((resource, reserve));
+        }
+    }
+}
+
+/// The slab being filled: how much of it is taken.
+struct LiveSlabCursor<S> {
+    slab: Arc<S>,
+    used: u64,
+    cap: u64,
+}
+
+/// The slabs' allocator: slices of the slab being filled, a new slab under the budget when it is
+/// full (generic over the slab for the tests).
+struct LiveSlabPool<S> {
+    cursor: Mutex<Option<LiveSlabCursor<S>>>,
+    budget: Arc<SlabBudget>,
+}
+
+impl<S> LiveSlabPool<S> {
+    fn new(max_bytes: u64) -> Self {
+        Self { cursor: Mutex::new(None), budget: Arc::new(SlabBudget::new(max_bytes)) }
+    }
+
+    /// `total` bytes of the slab being filled and their offset in it, or of a new slab of
+    /// `total.max(min_cap)` bytes that `make_slab` makes under the budget. `None` when the budget
+    /// has no room for a new slab, or it cannot be made.
+    fn carve_or_alloc<F>(&self, total: u64, min_cap: u64, make_slab: F) -> Option<(Arc<S>, u64)>
+    where
+        F: FnOnce(u64, SlabReserve) -> Option<S>,
+    {
+        let existing = {
+            let mut cur = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
+            cur.as_mut().and_then(|c| {
+                let end = c.used.checked_add(total)?;
+                if end <= c.cap {
+                    let at = c.used;
+                    c.used = end;
+                    Some((c.slab.clone(), at))
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(pair) = existing {
+            return Some(pair);
+        }
+        let cap = total.max(min_cap);
+        let reserve = self.budget.try_reserve(cap)?;
+        let slab = Arc::new(make_slab(cap, reserve)?);
+        let old = {
+            let mut cur = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
+            cur.replace(LiveSlabCursor { slab: slab.clone(), used: total, cap })
+        };
+        // (the slab before: dropped outside the lock, retired when no snapshot holds it)
+        drop(old);
+        Some((slab, 0))
+    }
+}
+
+fn live_slab_pool() -> &'static LiveSlabPool<LiveSlab> {
+    static POOL: OnceLock<LiveSlabPool<LiveSlab>> = OnceLock::new();
+    POOL.get_or_init(|| LiveSlabPool::new(LIVE_SLAB_MAX_BYTES))
+}
+
+/// A snapshot's slice of a slab: the card addresses of its table and of its offsets.
+struct LiveGpu {
+    slab: Arc<LiveSlab>,
+    table_gpu: u64,
+    offsets_gpu: u64,
+}
+
+/// `table` and `offsets` written into a slice of the slab being filled ([`live_slab_pool`]);
+/// `None` with the switch off, without room under the budget, or where no buffer can be made.
+fn upload_live_tables(table: &[u64], offsets: &[u32]) -> Option<LiveGpu> {
+    if !live_slab_on() {
+        return None;
+    }
+    let (offsets_at, total) = live_table_layout(table.len(), offsets.len());
+    let (slab, slice_at) = live_slab_pool().carve_or_alloc(total, LIVE_SLAB_MIN, |cap, reserve| {
+        let host = host()?;
+        let (resource, data) = host
+            .card_mapped_buffer(crate::hostmem::Pool::RayTracing, cap)
+            .or_else(|| host.upload_buffer(crate::hostmem::Pool::RayTracing, cap))?;
+        crate::host::name(&resource, || "host ray tracing: live bottom-level table slab".into());
+        // SAFETY: a live buffer.
+        let gpu = unsafe { resource.GetGPUVirtualAddress() };
+        Some(LiveSlab { resource: Some(resource), reserve: Some(reserve), data, gpu })
+    })?;
+    // SAFETY: `[slice_at, slice_at + total)` of the slab's mapping is this snapshot's alone, and
+    // both arrays fit their parts of it ([`live_table_layout`]); an empty array's 16 bytes are
+    // zeroed (the pass binds them and reads none).
+    unsafe {
+        let base = slab.data.add(slice_at as usize);
+        if table.is_empty() {
+            std::ptr::write_bytes(base, 0, 16);
+        } else {
+            std::ptr::copy_nonoverlapping(table.as_ptr().cast::<u8>(), base, table.len() * 8);
+        }
+        let offsets_ptr = base.add(offsets_at as usize);
+        if offsets.is_empty() {
+            std::ptr::write_bytes(offsets_ptr, 0, 16);
+        } else {
+            std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), offsets_ptr, offsets.len() * 4);
+        }
+    }
+    let base_gpu = slab.gpu + slice_at;
+    Some(LiveGpu { slab, table_gpu: base_gpu, offsets_gpu: base_gpu + offsets_at })
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Live {}
@@ -1201,15 +1420,24 @@ unsafe impl Sync for Live {}
 static TABLES: AtomicU64 = AtomicU64::new(0);
 
 /// The last [`Live`] made and the count of [`BOTTOMS`] it was made at.
-static LIVE: Mutex<Option<(u64, Arc<Live>)>> = Mutex::new(None);
+// (An RwLock since 2026-12-10, vodka c446437: the builds' looks at an unchanged snapshot share it.)
+static LIVE: std::sync::RwLock<Option<(u64, Arc<Live>)>> = std::sync::RwLock::new(None);
 
 /// The bottom levels alive now ([`Live`]): the one made last while no bottom level changed
 /// since, else made here (the map is locked for the reading of its entries only).
 fn live() -> Arc<Live> {
-    let mut kept = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    // No bottom level changed since the snapshot kept: taken under the shared lock, with neither
+    // the map's lock nor an exclusive one (vodka c446437, 2026-12-10).
+    let current = BOTTOMS.load(Ordering::Acquire);
+    if let Some((made_at, live)) = LIVE.read().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && *made_at == current
+    {
+        return live.clone();
+    }
+    let mut kept = LIVE.write().unwrap_or_else(|e| e.into_inner());
     let (at, table, offsets, mut buffers, leases, spans, ranges) = {
         let m = map_read();
-        let at = BOTTOMS.load(Ordering::Relaxed);
+        let at = BOTTOMS.load(Ordering::Acquire);
         if let Some((made_at, live)) = kept.as_ref()
             && *made_at == at
         {
@@ -1241,14 +1469,25 @@ fn live() -> Arc<Live> {
     // (in the order of the title addresses: the map's)
     buffers.sort_unstable_by_key(|r| r.as_raw() as usize);
     buffers.dedup_by_key(|r| r.as_raw() as usize);
+    // The two arrays in a slab the card reads, once for this snapshot ([`upload_live_tables`],
+    // vodka c446437, 2026-12-10); with them there the vectors are needed by diagnostics only.
+    let entries = (table.len() / 2) as u32;
+    let gpu = upload_live_tables(&table, &offsets);
+    #[cfg(not(feature = "diagnostics"))]
+    let (table, offsets) = if gpu.is_some() { (Vec::new(), Vec::new()) } else { (table, offsets) };
     let live = Arc::new(Live {
         table,
         offsets,
+        entries,
+        gpu,
         ranges: Arc::new(ranges),
         holds: Arc::new(Holds { buffers, leases, spans }),
     });
     TABLES.fetch_add(1, Ordering::Relaxed);
-    *kept = Some((at, live.clone()));
+    let old = kept.replace((at, live.clone()));
+    // (the snapshot before, and its slab's hold, dropped outside the lock)
+    drop(kept);
+    drop(old);
     live
 }
 
@@ -2811,6 +3050,97 @@ fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
     Ok(Described { desc, index_format, vertex_format, transform, indices, vertices, ib, vb, stride, swap })
 }
 
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) b766927 (`LARP_RT_FAST_TRACE`) with f12cd37, its
+/// fix #66 (2026-12-10): which host structures are built for fast tracing (`PREFER_FAST_TRACE` in
+/// place of `PREFER_FAST_BUILD`) whatever the title asked ([`fast_trace_flags`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FastTrace {
+    /// The title's own flags.
+    Off,
+    /// Top levels only: every ray starts in one, and its size is asked with the same flags.
+    /// vodka's default since #66.
+    TopOnly,
+    /// Top levels, and bottom levels that take no update (vodka's first form). On NVIDIA such a
+    /// bottom level is about 1.47 times the size, so its copy into the range the title sized for
+    /// it is refused and its shadows are missing (sunlight indoors): by `all` only.
+    All,
+}
+
+/// What a `LARP_RT_FAST_TRACE` value asks: `0` or `off` nothing, `all` or `blas` the bottom
+/// levels too, anything else (and unset) top levels only.
+fn fast_trace_asked(value: Option<&str>) -> FastTrace {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "off") => FastTrace::Off,
+        Some("all" | "blas") => FastTrace::All,
+        _ => FastTrace::TopOnly,
+    }
+}
+
+/// The build flags the host is given for the title's `flags` under `mode`: the same for a
+/// structure's size, its build and its updates, since all three go through [`host_inputs`] (an
+/// update's flags must be its build's).
+fn fast_trace_mapped(mode: FastTrace, top: bool, flags: u32) -> u32 {
+    let allow_update = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0 as u32;
+    let promote = match mode {
+        FastTrace::Off => false,
+        FastTrace::TopOnly => top,
+        FastTrace::All => top || flags & allow_update == 0,
+    };
+    if promote {
+        let fast_build = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD.0 as u32;
+        let fast_trace = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE.0 as u32;
+        (flags & !fast_build) | fast_trace
+    } else {
+        flags
+    }
+}
+
+/// [`fast_trace_mapped`] under `LARP_RT_FAST_TRACE` (read once): the host's flags for the title's.
+/// What the layer keeps of a structure (`Structure::build_flags`, whether it takes updates or
+/// compaction) stays the title's own flags.
+fn fast_trace_flags(top: bool, flags: u32) -> u32 {
+    static MODE: OnceLock<FastTrace> = OnceLock::new();
+    let mode = *MODE.get_or_init(|| {
+        let mode = fast_trace_asked(std::env::var("LARP_RT_FAST_TRACE").ok().as_deref());
+        tracing::info!(?mode, "host ray tracing: structures built for fast tracing (LARP_RT_FAST_TRACE)");
+        mode
+    });
+    fast_trace_mapped(mode, top, flags)
+}
+
+#[cfg(test)]
+mod fast_trace_tests {
+    use super::{FastTrace, fast_trace_asked, fast_trace_mapped};
+
+    /// D3D12's build flags: ALLOW_UPDATE 1, ALLOW_COMPACTION 2, PREFER_FAST_TRACE 4,
+    /// PREFER_FAST_BUILD 8, PERFORM_UPDATE 0x20.
+    #[test]
+    fn top_levels_trace_fast_by_default_and_bottom_levels_only_by_all() {
+        assert_eq!(fast_trace_asked(None), FastTrace::TopOnly);
+        assert_eq!(fast_trace_asked(Some("1")), FastTrace::TopOnly);
+        assert_eq!(fast_trace_asked(Some(" OFF ")), FastTrace::Off);
+        assert_eq!(fast_trace_asked(Some("0")), FastTrace::Off);
+        assert_eq!(fast_trace_asked(Some("all")), FastTrace::All);
+        assert_eq!(fast_trace_asked(Some("blas")), FastTrace::All);
+        // A top level asked for a fast build is built for fast tracing, an update of it too
+        // (the same flags but PERFORM_UPDATE), and its other flags stay.
+        assert_eq!(fast_trace_mapped(FastTrace::TopOnly, true, 0x8), 0x4);
+        assert_eq!(fast_trace_mapped(FastTrace::TopOnly, true, 0x8 | 0x1), 0x4 | 0x1);
+        assert_eq!(fast_trace_mapped(FastTrace::TopOnly, true, 0x8 | 0x1 | 0x20), 0x4 | 0x1 | 0x20);
+        assert_eq!(fast_trace_mapped(FastTrace::TopOnly, true, 0x4 | 0x2), 0x4 | 0x2);
+        // The fix #66: no bottom level is touched by default, static or not.
+        for flags in [0x8, 0x8 | 0x2, 0x8 | 0x1, 0x2, 0] {
+            assert_eq!(fast_trace_mapped(FastTrace::TopOnly, false, flags), flags, "{flags:#x}");
+            assert_eq!(fast_trace_mapped(FastTrace::Off, false, flags), flags, "{flags:#x}");
+            assert_eq!(fast_trace_mapped(FastTrace::Off, true, flags), flags, "{flags:#x}");
+        }
+        // `all`: bottom levels that take no update as well; one that does keeps its flags.
+        assert_eq!(fast_trace_mapped(FastTrace::All, false, 0x8 | 0x2), 0x4 | 0x2);
+        assert_eq!(fast_trace_mapped(FastTrace::All, false, 0x8 | 0x1), 0x8 | 0x1);
+        assert_eq!(fast_trace_mapped(FastTrace::All, true, 0x8 | 0x1), 0x4 | 0x1);
+    }
+}
+
 /// D3D12 inputs of a structure: `count` instances at `instances` for a top level, `geometries`
 /// for a bottom level. The prebuild and the build make theirs here.
 fn host_inputs(
@@ -2826,7 +3156,9 @@ fn host_inputs(
         } else {
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL
         },
-        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(flags as i32),
+        // (the host's flags for the title's: `LARP_RT_FAST_TRACE`, vodka b766927 and f12cd37,
+        // 2026-12-10)
+        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(fast_trace_flags(top, flags) as i32),
         NumDescs: if top { count } else { geometries.len() as u32 },
         DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
         Anonymous: if top {
@@ -3291,14 +3623,26 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         let live = live();
         let (table, offsets, holds) = (&live.table, &live.offsets, live.holds.clone());
         let ranges = live.ranges.clone();
-        let bytes = (table.len() as u64 * 8).max(16);
-        let Some((table_gpu, data)) = l.scratch(bytes) else { continue };
-        // SAFETY: `bytes` of upload memory the list holds; the table fits.
-        unsafe { std::ptr::copy_nonoverlapping(table.as_ptr().cast::<u8>(), data, table.len() * 8) };
-        let bytes = (offsets.len() as u64 * 4).max(16);
-        let Some((offsets_gpu, data)) = l.scratch(bytes) else { continue };
-        // SAFETY: `bytes` of upload memory the list holds; the offsets fit.
-        unsafe { std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), data, offsets.len() * 4) };
+        // The table and the offsets: the snapshot's slice of the slab where it has one (the list
+        // holds the slab, and with it its bytes of the slabs' budget, until it has run), else
+        // copied into the list's scratch as before (vodka c446437, 2026-12-10; `LiveSlab`).
+        let (table_gpu, offsets_gpu) = if let Some(gpu) = &live.gpu
+            && let Some(slab) = &gpu.slab.resource
+        {
+            l.keep(slab);
+            l.hold(Box::new(gpu.slab.clone()));
+            (gpu.table_gpu, gpu.offsets_gpu)
+        } else {
+            let bytes = (table.len() as u64 * 8).max(16);
+            let Some((table_gpu, data)) = l.scratch(bytes) else { continue };
+            // SAFETY: `bytes` of upload memory the list holds; the table fits.
+            unsafe { std::ptr::copy_nonoverlapping(table.as_ptr().cast::<u8>(), data, table.len() * 8) };
+            let bytes = (offsets.len() as u64 * 4).max(16);
+            let Some((offsets_gpu, data)) = l.scratch(bytes) else { continue };
+            // SAFETY: `bytes` of upload memory the list holds; the offsets fit.
+            unsafe { std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), data, offsets.len() * 4) };
+            (table_gpu, offsets_gpu)
+        };
         ready.copies.instances.bind(l);
         l.hold(Box::new(array.clone()));
         #[cfg(feature = "diagnostics")]
@@ -3306,7 +3650,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         let array_gpu = ready.copies.gpu + array.at;
         // SAFETY: an open list, live buffers.
         unsafe {
-            let constants = [job.count, (table.len() / 2) as u32, bias, 0];
+            // (the entries by their count: the vector is empty where the slab holds them, 2026-12-10)
+            let constants = [job.count, live.entries, bias, 0];
             l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
             l.list.SetComputeRootShaderResourceView(1, source - u64::from(bias));
             l.list.SetComputeRootShaderResourceView(2, table_gpu);
@@ -4269,12 +4614,15 @@ void main(uint3 id : SV_DispatchThreadID) {
             if (before(table.Load2(16u * mid), blas)) lo = mid + 1u; else hi = mid;
         }
         bool found = false;
+        uint2 found_gpu = uint2(0u, 0u);
         if (lo < entries) {
-            uint2 k = table.Load2(16u * lo);
-            found = k.x == blas.x && k.y == blas.y;
+            // (the entry's name and card address in one load: vodka c446437, 2026-12-10)
+            uint4 entry = table.Load4(16u * lo);
+            found = entry.x == blas.x && entry.y == blas.y;
+            found_gpu = entry.zw;
         }
         if (found) {
-            d3.zw = table.Load2(16u * lo + 8u);
+            d3.zw = found_gpu;
             copy = copies.Load(4u * lo);
         } else {
             d3.x &= 0x00FFFFFFu;
@@ -5440,6 +5788,120 @@ mod pool_tests {
 #[cfg(test)]
 mod live_parts_tests {
     use super::live_parts;
+    use super::{LIVE_SLAB_MAX_BYTES, LIVE_SLAB_MIN, LiveSlabPool, SlabReserve, live_table_layout};
+
+    /// The live table's slab (vodka c446437, larpcity PR #1444 by eyyun; 2026-12-10): the pass
+    /// reads an entry's name and card address in one load, and still compiles.
+    #[test]
+    fn instances_shader_uses_load4_and_compiles() {
+        use super::{D3DCompile, ID3DBlob, INSTANCES, PCSTR, s};
+
+        assert!(INSTANCES.contains("table.Load4(16u * lo)"));
+        assert!(!INSTANCES.contains("table.Load2(16u * lo + 8u)"));
+
+        let mut code: Option<ID3DBlob> = None;
+        let mut errors: Option<ID3DBlob> = None;
+        // SAFETY: static source string and entry/target literals live for the call.
+        let res = unsafe {
+            D3DCompile(
+                INSTANCES.as_ptr().cast(),
+                INSTANCES.len(),
+                PCSTR::null(),
+                None,
+                None,
+                s!("main"),
+                s!("cs_5_1"),
+                0,
+                0,
+                &mut code,
+                Some(&mut errors),
+            )
+        };
+        assert!(res.is_ok(), "INSTANCES shader failed to compile: {res:?}");
+        let blob = code.expect("compiled DXBC blob");
+        // SAFETY: valid COM blob returned by D3DCompile.
+        assert!(unsafe { blob.GetBufferSize() } > 0);
+    }
+
+    /// (PR #1444's test.) Both arrays start on 256 bytes, and an empty snapshot has room for
+    /// its two root views.
+    #[test]
+    fn live_table_layout_aligns_both_regions_and_handles_empty() {
+        let (off0, tot0) = live_table_layout(0, 0);
+        assert_eq!(off0, 256);
+        assert_eq!(tot0, 512);
+
+        // 16 bottom levels -> 32 u64 words (256 bytes exact) + 16 u32 words (64 bytes).
+        let (off16, tot16) = live_table_layout(32, 16);
+        assert_eq!(off16, 256);
+        assert_eq!(tot16, 512);
+
+        // 17 bottom levels -> 34 u64 words (272 bytes -> aligned 512) + 17 u32 words (68 bytes).
+        let (off17, tot17) = live_table_layout(34, 17);
+        assert_eq!(off17, 512);
+        assert_eq!(tot17, 768);
+        assert_eq!(off17 % 256, 0);
+        assert_eq!(tot17 % 256, 0);
+        assert!(off17 >= 34 * 8);
+        assert!(tot17 >= off17 + 17 * 4);
+    }
+
+    /// (PR #1444's test, af7b7b75.) The slabs alive never pass their bound, however many
+    /// snapshots lists still hold; a snapshot past it gets none, and room comes back as slabs go.
+    #[test]
+    fn live_slab_pool_enforces_hard_byte_cap_under_held_generations() {
+        struct FakeSlab {
+            _reserve: SlabReserve,
+        }
+
+        let pool = LiveSlabPool::<FakeSlab>::new(LIVE_SLAB_MAX_BYTES);
+        let mut held_in_flight = Vec::new();
+        let mut allocs = 0usize;
+        let mut fallbacks = 0usize;
+
+        // 64 snapshots of 512 KiB each (4 slices a 2 MiB slab), every one held as if the card's
+        // completions were backed up.
+        let slice_bytes = 512u64 << 10;
+        for _ in 0..64 {
+            match pool.carve_or_alloc(slice_bytes, LIVE_SLAB_MIN, |_cap, reserve| {
+                allocs += 1;
+                Some(FakeSlab { _reserve: reserve })
+            }) {
+                Some((slab, _off)) => held_in_flight.push(slab),
+                None => fallbacks += 1,
+            }
+            assert!(
+                pool.budget.outstanding() <= LIVE_SLAB_MAX_BYTES,
+                "outstanding {} exceeded cap {}",
+                pool.budget.outstanding(),
+                LIVE_SLAB_MAX_BYTES
+            );
+        }
+
+        // Exactly 4 slabs (8 MiB, 16 slices) fit under the cap; the other 48 snapshots get none.
+        assert_eq!(allocs, 4);
+        assert_eq!(held_in_flight.len(), 16);
+        assert_eq!(fallbacks, 48);
+        assert_eq!(pool.budget.outstanding(), LIVE_SLAB_MAX_BYTES);
+
+        // The oldest 2 slabs (first 8 slices) go as submissions complete: 4 MiB come back and a
+        // new snapshot gets a slab again, under the cap.
+        held_in_flight.drain(..8);
+        assert_eq!(pool.budget.outstanding(), LIVE_SLAB_MAX_BYTES - 2 * LIVE_SLAB_MIN);
+        let resumed = pool.carve_or_alloc(slice_bytes, LIVE_SLAB_MIN, |_cap, reserve| {
+            allocs += 1;
+            Some(FakeSlab { _reserve: reserve })
+        });
+        assert!(resumed.is_some());
+        assert_eq!(allocs, 5);
+        assert!(pool.budget.outstanding() <= LIVE_SLAB_MAX_BYTES);
+
+        // With every snapshot and the slab being filled gone, nothing is outstanding.
+        drop(resumed);
+        held_in_flight.clear();
+        *pool.cursor.lock().unwrap() = None;
+        assert_eq!(pool.budget.outstanding(), 0);
+    }
 
     #[test]
     fn live_parts_keeps_entry_arrays_aligned_and_filters_optional_holds() {

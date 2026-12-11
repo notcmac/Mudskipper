@@ -7,7 +7,10 @@
 //! sources: each `<16 hex>.<stage>.hlsl` into `<16 hex>.<stage>.dxil` when
 //! that is missing or older than the source, any include (`*.hlsli`, `*.h`
 //! under `shaders/`), or the compiler; and a `.views` or `.interface` file
-//! beside a source of the same name is copied beside the output. A file that fails,
+//! beside a source of the same name is copied beside the output. A source
+//! that uses `LARP_RT_COUNTS` (itself or through an include) is compiled
+//! once more with it defined, into `rt-counts/`: the diagnostic counters,
+//! which only a diagnostics build of the layer loads. A file that fails,
 //! is misnamed, or names no source, and a subdirectory under
 //! `shaders/replace`, fails the build.
 //!
@@ -255,8 +258,23 @@ fn compile(
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let mut command = Command::new(dxc);
-    command.args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", opt_flag, "-Qstrip_reflect", "-Qstrip_debug"]);
-    // The build's own defines (`build_defines`), 2026-12-10.
+    command.args([
+        "-nologo",
+        "-T",
+        profile,
+        "-E",
+        "main",
+        "-HV",
+        "2021",
+        "-enable-16bit-types",
+        opt_flag,
+        "-Qstrip_reflect",
+        "-Qstrip_debug",
+    ]);
+    // A variant's own define (2026-12-10, the merge of upstream #5457 with the vodka ports): the
+    // shadow atlas' layer layout (`SHADOW_ATLAS`), the cascade program's unsigned tile list, or the
+    // diagnostic counters (`LARP_RT_COUNTS=1`, into `rt-counts/`). Upstream's `rt_counts: bool` and
+    // our list of defines are one parameter now, so every variant is built the same way.
     for define in defines {
         command.arg(format!("-D{define}"));
     }
@@ -290,16 +308,28 @@ fn parallel_jobs() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get().min(4))
 }
 
-/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) d582f18, c446437: the defines every replacement is
-/// compiled with. `LARP_RT_COUNTS=1` at build time defines `LARP_RT_COUNTS`, which keeps the
-/// RaytraceVBuffer replacements' lane counters (the u252 atomics the diagnostics report's
-/// "read by replacements" reads); without it they compile out, as vodka ships them, since they cost
-/// the heaviest of those shaders most of its time (2026-12-10).
-fn build_defines() -> Vec<&'static str> {
-    println!("cargo:rerun-if-env-changed=LARP_RT_COUNTS");
-    let counts = std::env::var("LARP_RT_COUNTS").is_ok_and(|v| v.trim() == "1");
-    if counts { vec!["LARP_RT_COUNTS"] } else { Vec::new() }
-}
+// Upstream larp #5457 (5ea84561, taken 2026-12-10) replaces the build-time `LARP_RT_COUNTS=1`
+// define this tree had from vodka (d582f18, c446437): a source that uses the RaytraceVBuffer lane
+// counters is compiled both ways on every build, without them into `target/shader-replace` and
+// with them into `rt-counts/`, which only a diagnostics build of the layer loads. So a plain build
+// still ships them compiled out, as vodka does, and no stamp in `target/` decides the flavour.
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, its port of larpcity/larp #3096 by
+/// eipastel (issue #2806), 2026-12-10: the seven replacements that write or read the ray-traced
+/// local shadows' mask atlas. Each is also compiled with `LARP_SHADOW_ATLAS_PACKED` into
+/// `shadow-atlas-packed/` (and its `heap-2097152/`): the layer's layout of the atlas byte, which
+/// the layer takes for all seven together with the translated writers' rules unless
+/// `LARP_SHADOW_ATLAS=console` (`larp-gpu` `shader_replace`, `larp-shader` `shadow_atlas_packed`).
+/// The outputs beside the others keep the console's layout, as every older set has it.
+const SHADOW_ATLAS: [&str; 7] = [
+    "002e93a6cc2aa355.compute",
+    "07c93bfb77fecebb.compute",
+    "0e64f14fae060d04.compute",
+    "96ccb14ef981fd85.compute",
+    "b1eb5db361c10621.compute",
+    "c07823591d4c66c0.compute",
+    "dbdbf36298727135.compute",
+];
 
 fn replacements() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
@@ -310,7 +340,6 @@ fn replacements() {
     println!("cargo:rerun-if-changed={}", out.display());
     println!("cargo:rerun-if-env-changed=DXC");
     println!("cargo:rerun-if-env-changed=LARP_DXC_JOBS");
-    let defines = build_defines();
     // The compiler is an input too: a newer dxc can emit different DXIL, and
     // an output kept from the old one would never be rebuilt. The compiler's
     // file is watched (`dxc` finds the one a bare name has on the path, and
@@ -346,21 +375,16 @@ fn replacements() {
     std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
     let mut include = None;
     shader_inputs(&shaders, &mut include);
-    // The compiler is an input like an include: an output older than the
-    // compiler is rebuilt, so a dxc update does not keep stale DXIL.
+    // The compiler and build script are inputs like an include: an output older
+    // than either is rebuilt, so a dxc or compile-flag update does not keep stale DXIL.
     if compiler.is_file() {
         include = include.max(modified(&compiler));
     }
-    // The defines are an input too (2026-12-10): the outputs record the set they were compiled with,
-    // and another set rebuilds them all. No record is the empty set, which every output before it had
-    // in effect for every file but the counters' (and those files changed with the record).
-    let stamp = out.join("defines.txt");
-    let defines_text = defines.join("\n");
-    if std::fs::read_to_string(&stamp).unwrap_or_default() != defines_text {
-        include = Some(SystemTime::now());
-    }
+    include = include.max(modified(&Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs")));
     let mut failed: Vec<String> = Vec::new();
-    let mut jobs: Vec<(&Path, PathBuf, &'static str, Option<u32>, &'static str)> = Vec::new();
+    // (the last: a variant's own define, `SHADOW_ATLAS`, the tile list or `LARP_RT_COUNTS=1`, 2026-12-10)
+    #[allow(clippy::type_complexity)]
+    let mut jobs: Vec<(&Path, PathBuf, &'static str, Option<u32>, &'static str, Option<&'static str>)> = Vec::new();
     for path in &files {
         let (Some(name), Some(kind)) =
             (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
@@ -399,24 +423,70 @@ fn replacements() {
         let uses_layout = source.lines().any(|line| {
             line.trim_start().starts_with("#include") && line.contains("view_heap_layout.hlsli")
         });
+        // The diagnostic RT position counters (u252 atomics) are compiled only
+        // with `-DLARP_RT_COUNTS=1`. Every build compiles a source that uses
+        // the define (itself or through an include) both ways: without it into
+        // the folder, and with it into `rt-counts/`, which only a diagnostics
+        // build of the layer reads (`shader_replace`). So neither flavour of
+        // the program reads the other's, whichever was built last; the
+        // counters are added in diagnostics runs only.
+        let uses_rt_counts = shader_sources::mentions(&source, &sources, "LARP_RT_COUNTS", &mut |include| {
+            std::fs::read_to_string(include).ok()
+        });
         let needs_nvidia_od = name == "191ecaed66eea3b1.compute";
-        let variants: Vec<(PathBuf, Option<u32>, &str)> = [
-            (out.clone(), uses_layout.then_some(1_000_000), "-O3"),
+        // The shadow atlas' seven: a second build in the layer's layout (2026-12-10, `SHADOW_ATLAS`).
+        let atlas = SHADOW_ATLAS.contains(&name).then_some("LARP_SHADOW_ATLAS_PACKED");
+        let atlas_dir = out.join("shadow-atlas-packed");
+        let counted = out.join("rt-counts");
+        let variants: Vec<(PathBuf, Option<u32>, &str, Option<&'static str>)> = [
+            (out.clone(), uses_layout.then_some(1_000_000), "-O3", None),
         ]
         .into_iter()
-        .chain(uses_layout.then(|| (out.join("heap-2097152"), Some(2_097_152), "-O3")))
-        .chain(needs_nvidia_od.then(|| (out.join("nvidia-od"), uses_layout.then_some(1_000_000), "-Od")))
+        .chain(uses_layout.then(|| (out.join("heap-2097152"), Some(2_097_152), "-O3", None)))
+        .chain(needs_nvidia_od.then(|| (out.join("nvidia-od"), uses_layout.then_some(1_000_000), "-Od", None)))
         .chain((needs_nvidia_od && uses_layout).then(|| {
-            (out.join("nvidia-od").join("heap-2097152"), Some(2_097_152), "-Od")
+            (out.join("nvidia-od").join("heap-2097152"), Some(2_097_152), "-Od", None)
+        }))
+        .chain(atlas.map(|define| (atlas_dir.clone(), uses_layout.then_some(1_000_000), "-O3", Some(define))))
+        .chain(atlas.filter(|_| uses_layout).map(|define| {
+            (atlas_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some(define))
+        }))
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, 2026-12-10: the cascade shadow
+        // program's builds with its tile list as an unsigned view (`LARP_TILE_LIST_UINT`), in
+        // `tile-list-uint/` with the same four variants as its own (both heap sizes, `-O3` and the
+        // `-Od` sidecar). The layer takes them unless `LARP_TILE_LIST_UINT=0` (`larp-gpu`
+        // `shader_replace`); the outputs beside the others keep the float handle, as older sets.
+        .chain(
+            needs_nvidia_od
+                .then(|| {
+                    let dir = out.join("tile-list-uint");
+                    let define = Some("LARP_TILE_LIST_UINT");
+                    let wide = uses_layout.then_some(Some(2_097_152));
+                    [
+                        Some((dir.clone(), uses_layout.then_some(1_000_000), "-O3", define)),
+                        wide.map(|size| (dir.join("heap-2097152"), size, "-O3", define)),
+                        Some((dir.join("nvidia-od"), uses_layout.then_some(1_000_000), "-Od", define)),
+                        wide.map(|size| (dir.join("nvidia-od").join("heap-2097152"), size, "-Od", define)),
+                    ]
+                })
+                .into_iter()
+                .flatten()
+                .flatten(),
+        )
+        // Upstream #5457 (with the merge, 2026-12-10): a source that uses the counters is built
+        // once more with them, into `rt-counts/`, which only a diagnostics build reads.
+        .chain(uses_rt_counts.then(|| (counted.clone(), uses_layout.then_some(1_000_000), "-O3", Some("LARP_RT_COUNTS=1"))))
+        .chain((uses_rt_counts && uses_layout).then(|| {
+            (counted.join("heap-2097152"), Some(2_097_152), "-O3", Some("LARP_RT_COUNTS=1"))
         }))
         .collect();
-        for (dir, heap_size, opt_flag) in variants {
+        for (dir, heap_size, opt_flag, variant_define) in variants {
             std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
             let to = dir.join(format!("{name}.dxil"));
             if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
                 continue;
             }
-            jobs.push((path.as_path(), to, profile, heap_size, opt_flag));
+            jobs.push((path.as_path(), to, profile, heap_size, opt_flag, variant_define));
         }
     }
     if !jobs.is_empty() {
@@ -431,10 +501,11 @@ fn replacements() {
                 scope.spawn(|| {
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(from, ref to, profile, heap_size, opt_flag)) = jobs.get(index) else {
+                        let Some(&(from, ref to, profile, heap_size, opt_flag, variant_define)) = jobs.get(index) else {
                             break;
                         };
-                        if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag, &defines) {
+                        // (the variant's own define, if any, 2026-12-10)
+                        if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag, variant_define.as_slice()) {
                             compile_failed.lock().unwrap().push((index, e));
                         }
                     }
@@ -446,8 +517,4 @@ fn replacements() {
         failed.extend(compile_failed.into_iter().map(|(_, e)| e));
     }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
-    // Every output is now of this define set (2026-12-10, see `build_defines`).
-    if std::fs::read_to_string(&stamp).unwrap_or_default() != defines_text {
-        std::fs::write(&stamp, &defines_text).unwrap_or_else(|e| panic!("{}: {e}", stamp.display()));
-    }
 }

@@ -48,6 +48,10 @@ use std::time::{Duration, Instant};
 
 use crate::hostmem::Pool;
 
+// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 64253c8, GIMZZY's placeline: copies that fell
+// back to the PC's memory move to the card once it has room (`LARP_PLACE_MOVE`, 2026-12-10).
+pub(crate) mod placeline;
+
 /// What may be done with a pool's memory when the use nears the target
 /// (module comment), in the order it is done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -474,11 +478,134 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
-    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= f.budget / 10 * 8;
+    // (Less frame generation's room with `LARP_UPSCALER_ROOM=1`: vodka 9ce1d88, PR #150; 2026-12-10.)
+    let cap = placement_cap(f.budget, upscaler_room());
+    // From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) b53f699, by TibixDev (its pull
+    // request 727), 2026-12-10: the check and the count are one step, so two threads that
+    // place at once cannot both take the last bytes under the limit (a load makes many copies
+    // on several threads between two looks). `LARP_PLACE_RESERVE=0`: the two steps as before.
+    // (The limit is vodka's cap above since the merge of the two ports, the same day.)
+    if place_reserve() {
+        return reserve_placement(&PLACED_SINCE, f.used, cap, bytes);
+    }
+    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= cap;
     if may {
         PLACED_SINCE.fetch_add(bytes, Relaxed);
     }
     may
+}
+
+/// Whether [`may_place`] reserves its bytes in one atomic step: on unless
+/// `LARP_PLACE_RESERVE=0`, read once. (larp-amd b53f699 has no switch; the switch is ours,
+/// 2026-12-10.)
+fn place_reserve() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_PLACE_RESERVE").map_or(true, |v| v.trim() != "0"))
+}
+
+/// Adds `bytes` to `placed` if the card's `used` and what was placed stay at or under `limit`
+/// with them: whether it did. No sum wraps. From larp-amd b53f699, by TibixDev (2026-12-10).
+fn reserve_placement(placed: &AtomicU64, used: u64, limit: u64, bytes: u64) -> bool {
+    placed
+        .fetch_update(Relaxed, Relaxed, |current| {
+            let next = current.checked_add(bytes)?;
+            (next <= limit.checked_sub(used)?).then_some(next)
+        })
+        .is_ok()
+}
+
+/// The bytes [`may_place`] would still allow now: what is left under its cap ([`placement_cap`]:
+/// four fifths of the budget, less the opt-in room for frame generation) after the use and what
+/// was placed since the frame's look; 0 with no figures (the mover then moves nothing). From
+/// vodka 64253c8 (`placeline`), 2026-12-10; the cap shared with `may_place` in the merge of the
+/// same day, so the mover never places past what a new copy may.
+fn placement_room() -> u64 {
+    figures().map_or(0, |f| placement_cap(f.budget, upscaler_room()).saturating_sub(f.used.saturating_add(PLACED_SINCE.load(Relaxed))))
+}
+
+/// What the copies leave on a card under [`SHARE_UNDER`] for frame
+/// generation, past the fifth, with `LARP_UPSCALER_ROOM=1`: its own targets
+/// and input copies, and what NGX and Streamline make for themselves, which
+/// no pool names. Vodka's estimate, not a measurement: at a 1440p render
+/// frame generation's input copies are 30 to 45 MB a frame held, and the
+/// runtimes' own share is not reported.
+const UPSCALER_ROOM: u64 = 512 << 20;
+
+/// The use the copies placed on the card may bring the card's to: four
+/// fifths of the budget, as before; less [`UPSCALER_ROOM`] on a card under
+/// [`SHARE_UNDER`] where `room` is asked for. A copy past it is placed in
+/// the PC's memory, which costs reads over the bus; past the budget the
+/// system pages and the device can be removed. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) 9ce1d88, its PR #150 by NAJEMWEHBE (issues #114, #99),
+/// ported 2026-12-10 as an opt-in.
+fn placement_cap(budget: u64, room: bool) -> u64 {
+    let cap = budget / 10 * 8;
+    if room && budget < SHARE_UNDER { cap.saturating_sub(UPSCALER_ROOM) } else { cap }
+}
+
+/// Whether a `LARP_UPSCALER_ROOM` value asks for the room: `1` or `on`.
+fn upscaler_room_switch(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("on"))
+}
+
+/// Whether [`placement_cap`] leaves frame generation its room now:
+/// `LARP_UPSCALER_ROOM=1` and frames are being generated (the layer's own
+/// or Streamline's). Off by default, against vodka's always on: it is a
+/// budget that follows the card's size, which this project's rule leaves to
+/// the user (nothing is lowered by card size unless asked). Vodka also
+/// counts Ray Reconstruction, which this tree does not have.
+fn upscaler_room() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = upscaler_room_switch(std::env::var("LARP_UPSCALER_ROOM").ok().as_deref());
+        if on {
+            tracing::info!(
+                "card memory: with frame generation on, {} MB fewer copies are placed on a card under 10 GB \
+                 (LARP_UPSCALER_ROOM=1)",
+                UPSCALER_ROOM >> 20
+            );
+        }
+        on
+    });
+    on && (crate::dlssfg::generated_each() > 0 || crate::slfg::generated_each() > 0)
+}
+
+#[cfg(test)]
+mod placement_tests {
+    //! From vodka (skuza-oss/vodka, GPL-3.0-or-later) 9ce1d88, PR #150; 2026-12-10.
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+    /// What the system gives a card of 8 GB, about.
+    const EIGHT_GB_BUDGET: u64 = 71 * GIB / 10;
+
+    #[test]
+    fn a_small_card_keeps_room_for_frame_generation_only_when_asked() {
+        let plain = placement_cap(EIGHT_GB_BUDGET, false);
+        assert_eq!(plain, EIGHT_GB_BUDGET / 10 * 8, "not asked: as before");
+        assert_eq!(plain - placement_cap(EIGHT_GB_BUDGET, true), UPSCALER_ROOM);
+    }
+
+    #[test]
+    fn cards_with_room_place_as_before() {
+        for budget in [SHARE_UNDER, 15 * GIB, 16 * GIB, 22 * GIB, 24 * GIB] {
+            assert_eq!(placement_cap(budget, true), budget / 10 * 8, "budget {} MB", budget >> 20);
+            assert_eq!(placement_cap(budget, false), budget / 10 * 8);
+        }
+        // A budget under the room itself never underflows.
+        assert_eq!(placement_cap(UPSCALER_ROOM / 2, true), 0);
+    }
+
+    #[test]
+    fn the_room_is_off_unless_asked_for() {
+        assert!(!upscaler_room_switch(None));
+        for off in ["", "0", "off", "2"] {
+            assert!(!upscaler_room_switch(Some(off)), "{off:?}");
+        }
+        for on in ["1", " 1 ", "on", "ON"] {
+            assert!(upscaler_room_switch(Some(on)), "{on:?}");
+        }
+    }
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
@@ -670,6 +797,40 @@ mod tests {
         }
         for auto in [None, Some(""), Some("   "), Some("auto"), Some("maybe"), Some("10"), Some(" 10 ")] {
             assert_eq!(parse_alias_share_override(auto.map(OsStr::new)), None, "{auto:?}");
+        }
+    }
+
+    // larp-amd b53f699's test (TibixDev, its pull request 727), 2026-12-10.
+    #[test]
+    fn only_one_racing_request_can_take_the_last_bytes() {
+        let placed = AtomicU64::new(0);
+        let barrier = std::sync::Barrier::new(8);
+        let winners = std::thread::scope(|s| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        barrier.wait();
+                        reserve_placement(&placed, 16, 24, 8)
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| usize::from(w.join().unwrap())).sum::<usize>()
+        });
+        assert_eq!(winners, 1);
+        assert_eq!(placed.load(Relaxed), 8);
+        assert!(!reserve_placement(&placed, 25, 24, 0));
+        assert!(!reserve_placement(&placed, 0, u64::MAX, u64::MAX));
+        assert_eq!(placed.load(Relaxed), 8);
+    }
+
+    // The one step allows what the two steps allowed, a thread at a time (ours, 2026-12-10).
+    #[test]
+    fn a_reservation_allows_what_the_sum_allowed() {
+        for (used, since, limit, bytes) in [(10u64, 0u64, 80u64, 70u64), (10, 0, 80, 71), (10, 60, 80, 10), (10, 60, 80, 11), (0, 0, 0, 0)] {
+            let placed = AtomicU64::new(since);
+            let before = used + since + bytes <= limit;
+            assert_eq!(reserve_placement(&placed, used, limit, bytes), before, "{used} {since} {limit} {bytes}");
+            assert_eq!(placed.load(Relaxed), if before { since + bytes } else { since });
         }
     }
 

@@ -28,6 +28,9 @@ mod shader;
 mod startup_report;
 mod subrender;
 mod translate;
+// VI-Ultrawide's edits, asked for and written (LARP_ULTRAWIDE; from vodka
+// 0e0b3ca and e414efc, 2026-12-10).
+mod ultrawide;
 mod ziplogs;
 
 use std::path::{Path, PathBuf};
@@ -182,6 +185,19 @@ enum Command {
         /// Write the recommended lines to `settings.ini` and the menu's file.
         #[arg(long)]
         apply: bool,
+        /// Print the proposal as one line of JSON and nothing else, for a
+        /// launcher to show (2026-12-11: Mudskipper's launcher offers the
+        /// recommendation on its PC Checks page and reads it from here, so
+        /// it is exactly this table and its guards).
+        #[arg(long)]
+        json: bool,
+        /// What is set now for a key, in place of what the files say
+        /// (repeatable, `KEY=VALUE`; 2026-12-11: a launcher that writes some
+        /// keys itself at every start, the upscaler's mode, the output size,
+        /// frame generation, the console, knows their value better than the
+        /// files do).
+        #[arg(long = "now", value_name = "KEY=VALUE")]
+        now: Vec<String>,
     },
     /// Bundle the latest logs and settings into a ZIP. Review it for personal information before sharing.
     ZipLogs,
@@ -234,7 +250,39 @@ fn parse_budget_mb(value: &str) -> Result<u64, String> {
     }
 }
 
+// From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 179d80e (its #553), which
+// ported it from Praisser 03ad2d8: two of mimalloc's defaults
+// changed before anything else allocates, so the process commits less
+// memory. Freed pages are given back after 200 ms (1000 by default), and a
+// page's memory is committed as it is first used (`page_commit_on_demand`,
+// off by default). MiniXS measured 635 to 950 MB less private commit in
+// play on an 8 GB card. The numbers are the options' places in mimalloc
+// v3's `mi_option_e` (libmimalloc-sys 0.1.49, the version locked here;
+// checked against its `mimalloc.h`). A `MIMALLOC_*` variable still wins:
+// only the defaults are set. `LARP_MIMALLOC_TUNE=0` (or `off`) leaves
+// mimalloc's own defaults (2026-12-10).
+#[cfg(windows)]
+fn tune_allocator() {
+    const MI_OPTION_PURGE_DELAY: i32 = 15;
+    const MI_OPTION_PAGE_COMMIT_ON_DEMAND: i32 = 40;
+    unsafe extern "C" {
+        fn mi_option_set_default(option: i32, value: std::ffi::c_long);
+    }
+    if matches!(std::env::var("LARP_MIMALLOC_TUNE").as_deref().map(str::trim), Ok("0" | "off")) {
+        return;
+    }
+    // SAFETY: mimalloc's own call for setting an option's default, made
+    // from the main thread before any other thread exists.
+    unsafe {
+        mi_option_set_default(MI_OPTION_PURGE_DELAY, 200);
+        mi_option_set_default(MI_OPTION_PAGE_COMMIT_ON_DEMAND, 1);
+    }
+}
+
 fn main() -> Result<()> {
+    // MiniXS 179d80e (2026-12-10): before the first allocation that matters.
+    #[cfg(windows)]
+    tune_allocator();
     agility::choose();
     larp_core::logging::init();
     larp_tracy::thread_name("larp-main");
@@ -324,13 +372,15 @@ fn main() -> Result<()> {
                 &title_args,
             )
         }
-        Command::Recommend { exe, apply } => {
+        Command::Recommend { exe, apply, json, now } => {
             #[cfg(windows)]
             // The effective profile of this larp.exe by its full path, as at start (#4313).
             let heap = nvprofile::startup_heap(nvprofile::own_path()).map(|(mb, _)| mb);
             #[cfg(not(windows))]
             let heap = None;
-            recommend::run(exe.as_deref(), apply, heap)
+            // `--json` and `--now` (2026-12-11, for Mudskipper's launcher).
+            let now = recommend::parse_now(&now)?;
+            recommend::run(exe.as_deref(), apply, heap, json, &now)
         }
         Command::Config => show_config(),
         Command::ZipLogs => ziplogs::run(),

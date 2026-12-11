@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
 use larp_formats::bcpack::{self, Tables};
@@ -456,6 +456,9 @@ struct Scheduler {
     work: Condvar,
     /// A request finished (for full queues and `close`).
     finished: Condvar,
+    /// Workers that started; zero when every spawn failed, so
+    /// [`scheduler`] reports none instead of queueing work no worker runs.
+    workers_started: AtomicUsize,
 }
 
 /// Priority weights per class (low, normal, high and real-time), as the
@@ -603,7 +606,7 @@ fn available_memory_cap(available_gib: Option<u64>) -> usize {
 /// A second cap uses currently available physical RAM at first scheduler use:
 /// 1 worker below 2 GiB, 2 below 4 GiB, and 4 below 8 GiB. If that query fails,
 /// the installed-memory cap remains in effect. Workers run at
-/// `THREAD_PRIORITY_BELOW_NORMAL`. Explicit `LARP_DSTORAGE_WORKERS` /
+/// `THREAD_PRIORITY_BELOW_NORMAL` (`LARP_DSTORAGE_PRIORITY=normal`: at normal). Explicit `LARP_DSTORAGE_WORKERS` /
 /// `DARNER_DSTORAGE_WORKERS` overrides stay uncapped by RAM (`clamp(1, 64)`).
 fn dstorage_workers_for(
     ram_gib: Option<u64>,
@@ -640,6 +643,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                 }),
                 work: Condvar::new(),
                 finished: Condvar::new(),
+                workers_started: AtomicUsize::new(0),
             })
         })
         .as_ref()?;
@@ -662,6 +666,9 @@ fn scheduler() -> Option<&'static Scheduler> {
                     .is_ok()
             })
             .count();
+        // Upstream larp #4373 (f13fbbd0, taken 2026-12-10): the count of workers
+        // that started, so `scheduler()` gives none when no worker runs.
+        scheduler.workers_started.store(started, Ordering::Release);
         tracing::debug!(
             workers = started,
             default_workers,
@@ -672,7 +679,13 @@ fn scheduler() -> Option<&'static Scheduler> {
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(stats::report);
     });
-    Some(scheduler)
+    available(scheduler)
+}
+
+/// The scheduler itself once a worker runs; none when none started, so
+/// requests fail instead of waiting on `finished` for a worker that never ran.
+fn available(scheduler: &'static Scheduler) -> Option<&'static Scheduler> {
+    (scheduler.workers_started.load(Ordering::Acquire) > 0).then_some(scheduler)
 }
 
 impl Scheduler {
@@ -700,15 +713,38 @@ fn depth_now() -> (usize, usize) {
         .fold((0, 0), |(w, r), l| (w + l.reads.len(), r + l.running.len()))
 }
 
+/// `LARP_DSTORAGE_PRIORITY`: the workers' thread priority. `below` (the
+/// default, as before) keeps decompression below the title's threads;
+/// `normal` is MiniXS's value (Androtim/MiniXS, GPL-3.0-or-later, b33d725,
+/// its #501, "DirectStorage priority fixes"), which says below-normal
+/// workers are starved behind normal-priority threads on a 6-core
+/// processor, so the world and its animations stream in late there. The
+/// default stays, since vodka took MiniXS's value and went back to
+/// below-normal in its 0.5.1 (f57e5a4) with its pacing fixes; the switch is
+/// for trying it where loading is slow on six cores (2026-12-10).
+#[cfg(windows)]
+fn worker_priority(value: Option<&str>) -> i32 {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("normal") => THREAD_PRIORITY_NORMAL,
+        _ => THREAD_PRIORITY_BELOW_NORMAL,
+    }
+}
+
 /// A worker: runs the next read of the most deserving queue.
 fn work(scheduler: &'static Scheduler) {
     #[cfg(windows)]
-    // SAFETY: pseudo-handle is valid for the current thread; keep decompression below title threads.
-    unsafe {
-        windows_sys::Win32::System::Threading::SetThreadPriority(
-            windows_sys::Win32::System::Threading::GetCurrentThread(),
-            windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
-        );
+    {
+        // (Below normal unless `LARP_DSTORAGE_PRIORITY=normal`: MiniXS b33d725, 2026-12-10.)
+        static PRIORITY: OnceLock<i32> = OnceLock::new();
+        let priority = *PRIORITY.get_or_init(|| worker_priority(std::env::var("LARP_DSTORAGE_PRIORITY").ok().as_deref()));
+        // SAFETY: pseudo-handle is valid for the current thread; keep decompression below title threads.
+        unsafe {
+            windows_sys::Win32::System::Threading::SetThreadPriority(
+                windows_sys::Win32::System::Threading::GetCurrentThread(),
+                priority,
+            );
+        }
     }
     let mut lanes = scheduler.lock();
     loop {
@@ -1655,12 +1691,76 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     stats::timed(Phase::Read, || read_from(request, out))
 }
 
+/// Limits the archive reads in flight at once, apart from the workers that decode them
+/// (`LARP_DSTORAGE_FILE_READS`). From larp-amd (iceboerg00/larp-amd, GPL-3.0-or-later) 40a2ad9,
+/// by PotatoOfDoom (its pull request 323), 2026-12-10: for a game on a slow SSD or a hard
+/// disk, where many reads at once make each one slower (try `2`). Off unless set, as there.
+struct FileReadLimit {
+    available: Mutex<usize>,
+    ready: Condvar,
+}
+
+impl FileReadLimit {
+    fn new(reads: usize) -> Self {
+        FileReadLimit { available: Mutex::new(reads), ready: Condvar::new() }
+    }
+
+    /// Waits for a free read and takes it until the permit is dropped.
+    fn acquire(&self) -> FileReadPermit<'_> {
+        let available = self.available.lock().unwrap_or_else(|e| e.into_inner());
+        let mut available = self.ready.wait_while(available, |n| *n == 0).unwrap_or_else(|e| e.into_inner());
+        *available -= 1;
+        FileReadPermit(self)
+    }
+}
+
+struct FileReadPermit<'a>(&'a FileReadLimit);
+
+impl Drop for FileReadPermit<'_> {
+    fn drop(&mut self) {
+        *self.0.available.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.0.ready.notify_one();
+    }
+}
+
+/// The reads `LARP_DSTORAGE_FILE_READS` allows at once: 1 to 64; unset, `None` (no limit).
+/// A value outside that is told in `Err`, and leaves no limit.
+fn file_reads_asked(value: Option<&str>) -> Result<Option<usize>, ()> {
+    let Some(value) = value else { return Ok(None) };
+    match value.trim().parse::<usize>() {
+        Ok(reads @ 1..=64) => Ok(Some(reads)),
+        _ => Err(()),
+    }
+}
+
+fn file_read_limit() -> Option<&'static FileReadLimit> {
+    static LIMIT: OnceLock<Option<FileReadLimit>> = OnceLock::new();
+    LIMIT
+        .get_or_init(|| {
+            let value = std::env::var("LARP_DSTORAGE_FILE_READS").ok();
+            match file_reads_asked(value.as_deref()) {
+                Ok(Some(reads)) => {
+                    tracing::info!(reads, "dstorage: concurrent archive reads limited (LARP_DSTORAGE_FILE_READS)");
+                    Some(FileReadLimit::new(reads))
+                }
+                Ok(None) => None,
+                Err(()) => {
+                    tracing::warn!(?value, "dstorage: LARP_DSTORAGE_FILE_READS must be between 1 and 64; no limit");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
 fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `out.len()` bytes until completion.
         out.copy_from_slice(unsafe { std::slice::from_raw_parts(request.source.cast(), out.len()) });
         return Ok(());
     }
+    // (`LARP_DSTORAGE_FILE_READS`, larp-amd 40a2ad9, 2026-12-10: held for the read only.)
+    let _permit = file_read_limit().map(FileReadLimit::acquire);
     // SAFETY: a file object we created; `QueuedRequest` holds a reference on
     // it until the request finishes.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
@@ -1760,6 +1860,40 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    /// `LARP_DSTORAGE_FILE_READS` (larp-amd 40a2ad9, 2026-12-10): 1 to 64, else no limit.
+    #[test]
+    fn file_reads_limit_takes_one_to_sixty_four() {
+        assert_eq!(file_reads_asked(None), Ok(None));
+        assert_eq!(file_reads_asked(Some(" 2 ")), Ok(Some(2)));
+        assert_eq!(file_reads_asked(Some("1")), Ok(Some(1)));
+        assert_eq!(file_reads_asked(Some("64")), Ok(Some(64)));
+        for bad in ["0", "65", "", "two", "-1"] {
+            assert_eq!(file_reads_asked(Some(bad)), Err(()), "{bad:?}");
+        }
+    }
+
+    /// No more reads hold a permit at once than the limit, and every waiter gets one.
+    #[test]
+    fn file_reads_limit_holds_at_most_its_count() {
+        let limit = FileReadLimit::new(2);
+        let (inside, most) = (AtomicU32::new(0), AtomicU32::new(0));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..50 {
+                        let _permit = limit.acquire();
+                        let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
+                        most.fetch_max(now, Ordering::SeqCst);
+                        std::thread::yield_now();
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        assert!(most.load(Ordering::SeqCst) <= 2);
+        assert_eq!(*limit.available.lock().unwrap(), 2);
+    }
 
     /// Oldest submitted first unless `fair` or `0` (ours, 2026-12-10).
     #[test]
@@ -2081,6 +2215,27 @@ mod queue_tests {
         assert_eq!(installed_only, 12);
         assert_eq!(pressure_aware, 2);
         assert_eq!(pressure_aware * 100 / installed_only, 16);
+    }
+
+    #[test]
+    fn scheduler_is_none_when_no_worker_started() {
+        // Pure construction: the started count is a field, so no spawn
+        // failure needs staging; `available` is the decision `scheduler` makes.
+        let with_workers = |started| {
+            Box::leak(Box::new(Scheduler {
+                lanes: Mutex::new(test_lanes(32 << 20)),
+                work: Condvar::new(),
+                finished: Condvar::new(),
+                workers_started: AtomicUsize::new(started),
+            }))
+        };
+        let none: &'static Scheduler = with_workers(0);
+        assert!(available(none).is_none());
+        let some: &'static Scheduler = with_workers(1);
+        assert!(std::ptr::eq(
+            available(some).expect("a worker started"),
+            some
+        ));
     }
 
     fn test_lanes(staging: u64) -> Lanes {
@@ -2694,5 +2849,23 @@ mod queue_tests {
 
         assert_eq!(release::<File>(file), 0);
         std::fs::remove_file(&path).unwrap();
+    }
+}
+
+// `LARP_DSTORAGE_PRIORITY` (MiniXS b33d725's value as a choice, 2026-12-10).
+#[cfg(all(test, windows))]
+mod worker_priority_tests {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
+
+    use super::worker_priority;
+
+    #[test]
+    fn workers_stay_below_normal_unless_normal_is_asked_for() {
+        assert_eq!(worker_priority(None), THREAD_PRIORITY_BELOW_NORMAL);
+        assert_eq!(worker_priority(Some("")), THREAD_PRIORITY_BELOW_NORMAL);
+        assert_eq!(worker_priority(Some("below")), THREAD_PRIORITY_BELOW_NORMAL);
+        assert_eq!(worker_priority(Some("high")), THREAD_PRIORITY_BELOW_NORMAL);
+        assert_eq!(worker_priority(Some("normal")), THREAD_PRIORITY_NORMAL);
+        assert_eq!(worker_priority(Some(" Normal ")), THREAD_PRIORITY_NORMAL);
     }
 }

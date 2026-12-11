@@ -188,7 +188,9 @@ impl Pending {
         // (the make would have), and only with the switch on.
         if rt_left_out()
             && self.asked.load(Ordering::Relaxed) == u64::MAX
-            && self.shaders.iter().any(|s| s.translated().is_some_and(|t| traces_rays(&t.host.dxil)))
+            // (The host code through its slot, read back if it was let go:
+            // `LARP_SHED_DXIL`, MiniXS 179d80e, 2026-12-10.)
+            && self.shaders.iter().any(|s| s.dxil_bytes(false).is_some_and(|dxil| traces_rays(&dxil)))
         {
             let left = {
                 let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1003,6 +1005,44 @@ const BULK_COMMIT_LOW: u64 = 4 << 30;
 const BULK_COMMIT_RESUME: u64 = 6 << 30;
 /// One look at the headroom in this many worker turns while it is not low.
 const BULK_COMMIT_STRIDE: u64 = 16;
+
+/// How many of `max_threads` offline compile threads (`larp translate
+/// --pipelines`) may compile at once with `commit_headroom` bytes left: all
+/// of them when it is not known or at [`BULK_COMMIT_LOW`] and over, two
+/// under it, as the workers of a run that go on ([`waits_for_commit`]).
+/// Never none. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 9ce1d88, its
+/// PR #153; ported 2026-12-10.
+pub(super) fn effective_compile_slots(max_threads: usize, commit_headroom: Option<u64>) -> usize {
+    let max = max_threads.max(1);
+    match commit_headroom {
+        Some(headroom) if headroom < BULK_COMMIT_LOW => max.min(2),
+        _ => max,
+    }
+}
+
+/// Windows' commit headroom now, as the workers' wait reads it
+/// (`SystemCommit::sample`); none where it cannot be read (2026-12-10).
+pub(super) fn commit_headroom_now() -> Option<u64> {
+    SystemCommit::sample().map(|commit| commit.headroom())
+}
+
+#[cfg(test)]
+#[test]
+fn offline_compile_slots_follow_the_bulk_throttle() {
+    // From vodka 9ce1d88 (PR #153), 2026-12-10.
+    const GIB: u64 = 1 << 30;
+    // Not known, or at the throttle's line and over: every thread.
+    assert_eq!(effective_compile_slots(24, None), 24);
+    assert_eq!(effective_compile_slots(24, Some(64 * GIB)), 24);
+    assert_eq!(effective_compile_slots(24, Some(BULK_COMMIT_LOW)), 24);
+    // Under it: as many as a throttled run keeps compiling.
+    assert_eq!(effective_compile_slots(24, Some(BULK_COMMIT_LOW - 1)), 2);
+    assert_eq!(effective_compile_slots(24, Some(0)), 2);
+    // Never more than asked, never none.
+    assert_eq!(effective_compile_slots(1, Some(0)), 1);
+    assert_eq!(effective_compile_slots(0, None), 1);
+    assert_eq!(effective_compile_slots(0, Some(0)), 1);
+}
 
 /// Whether `worker` waits for the headroom ([`wait_for_commit_headroom`]):
 /// not the first two, and only once it has fallen under [`BULK_COMMIT_LOW`]
@@ -2610,6 +2650,13 @@ fn progress() {
                     if preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref()) {
                         preload_done(made);
                     }
+                    // From MiniXS (Androtim/MiniXS, GPL-3.0-or-later) 179d80e,
+                    // from Praisser 03ad2d8 (2026-12-10): the
+                    // start's pipelines are made, so the translations' host
+                    // code is let go; a pipeline made later reads its stages'
+                    // back from the shader cache (`LARP_SHED_DXIL=1`; off unless
+                    // set, see `super::shed_dxil`).
+                    super::shed_dxil();
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);
@@ -2705,6 +2752,10 @@ fn play_panel(line: &str, made: u64, of: u64) -> crate::overlay::Panel {
 /// Title pipelines created (with shaders): graphics and mesh, compute.
 static CREATED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
+/// The frame a wait budget belongs to (none before the first wait) and what
+/// was waited of it, or is taken by a thread waiting now.
+type FrameSpent = (Option<u64>, Duration);
+
 /// Waits for `p` while frame `frame` has budget left ([`WAIT_BUDGET`]).
 ///
 /// The frame's budget is one for all threads together: a thread that
@@ -2714,20 +2765,32 @@ static CREATED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// with nothing counted yet and waited the whole half second, 2.5 s of
 /// waiting in every frame in which pipelines were being made (several runs:
 /// "2504 ms waiting for pipelines" in each such frame).
+///
+/// The budget is the newest frame's: a thread still recording an older
+/// frame when a newer one has begun gets nothing. Reset for it, the count
+/// went back to that older frame, the next thread on the newer frame reset
+/// it again, and each of them waited a whole budget (#4270).
 fn run_with_frame_budget(
-    spent_lock: &Mutex<(u64, Duration)>,
+    spent_lock: &Mutex<FrameSpent>,
     budget: Duration,
     frame: u64,
     f: impl FnOnce(Duration),
 ) {
     let left = {
         let mut spent = spent_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if spent.0 != frame {
-            *spent = (frame, Duration::ZERO);
+        match spent.0 {
+            Some(newest) if frame < newest => Duration::ZERO,
+            Some(newest) if frame == newest => {
+                let left = budget.saturating_sub(spent.1);
+                spent.1 += left;
+                left
+            }
+            // No frame yet, or a newer one: its budget begins, taken whole.
+            _ => {
+                *spent = (Some(frame), budget);
+                budget
+            }
         }
-        let left = budget.saturating_sub(spent.1);
-        spent.1 += left;
-        left
     };
     if left.is_zero() {
         return;
@@ -2740,7 +2803,7 @@ fn run_with_frame_budget(
     {
         let mut spent = spent_lock.lock().unwrap_or_else(|e| e.into_inner());
         // A frame that began meanwhile has its own budget.
-        if spent.0 == frame {
+        if spent.0 == Some(frame) {
             spent.1 = spent.1.saturating_sub(left - waited);
         }
     }
@@ -2752,7 +2815,7 @@ fn wait(p: &Pending, frame: u64) {
     let _zone = larp_tracy::zone!("pipeline: wait in the frame's budget");
     // The frame the budget belongs to, and what was waited of it (or is
     // taken by a thread waiting now).
-    static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
+    static SPENT: Mutex<FrameSpent> = Mutex::new((None, Duration::ZERO));
     run_with_frame_budget(&SPENT, WAIT_BUDGET, frame, |left| {
         // (A graphics pipeline takes a driver well under the budget mostly;
         // one made here can take longer, and the frame's budget is spent then.)
@@ -2768,7 +2831,7 @@ fn wait(p: &Pending, frame: u64) {
 /// worker to finish `p`, never calling `make_here()` on the title thread.
 fn wait_budgeted(p: &Pending, frame: u64, budget: Duration) {
     let _zone = larp_tracy::zone!("pipeline: budgeted worker wait");
-    static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
+    static SPENT: Mutex<FrameSpent> = Mutex::new((None, Duration::ZERO));
     run_with_frame_budget(&SPENT, budget, frame, |left| {
         until_made(p, left);
     });
@@ -3410,6 +3473,10 @@ fn spawn_worker(i: usize, steady: usize) -> std::io::Result<()> {
         .spawn(move || {
             register_worker(i);
             super::guard::worker(i);
+            // Its blobs wait for room in the writer's queue; a title
+            // thread's do not (`super::blobs::keep`; from vodka 9ce1d88,
+            // PR #153, 2026-12-10).
+            super::blobs::waits_for_room();
             // Its lock and mark ([`PRIORITY_LOCKS`], [`BOOSTED`]); a
             // worker past them has its own, which no waiter raises by.
             let spare = (Mutex::new(()), AtomicU8::new(BOOST_NONE));
@@ -3957,9 +4024,88 @@ fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
     is_amd && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
 }
 
+/// Mesh program at whose `DispatchMesh` AMD's RX 9000 driver lost the device (a page fault,
+/// 0x887A0006): every GPU crash record with breadcrumbs from an RX 9000 card that stopped at
+/// one of two programs stopped at this one or at [`AMD_MESH_ASKED`] (larp-amd issue 65 on an
+/// RX 9060 XT, at the gun shop; also the boat mission and mission cutscenes). From larp-amd
+/// (iceboerg00/larp-amd, GPL-3.0-or-later) a8ec6b5, by larp-amd-fix (2026-12-10); see
+/// [`amd_leave_out`] for when it is left out here.
+const AMD_MESH_RX9000: &str = "06a8af4c912176a2";
+
+/// The other mesh program such records stopped at (larp-amd issue 68 on an RX 9070 XT). Fewer
+/// reports: left out only when `LARP_AMD_LEAVE_OUT` names it.
+const AMD_MESH_ASKED: &str = "4cc64e0e379e2541";
+
+/// The programs `LARP_AMD_LEAVE_OUT` leaves out on an AMD card: unset or `default`,
+/// [`AMD_MESH_RX9000`] on an RX 9000 card and none on others; `off` (or `0`, `none`), none; else
+/// a list of `default`, `on` (or `1`: that program on any AMD card, an RX 7000 too) and
+/// 16-digit hashes, as `default,4cc64e0e379e2541`. A list without `default` replaces it.
+///
+/// From larp-amd a8ec6b5, with its default (2026-12-10), which Mudskipper's AMD engine has
+/// too (`MUD_AMD_LEAVE_OUT`), so the two engines treat an RX 9000 card alike. What it costs is
+/// what that mesh program draws; `off` draws it. The same program's device loss on RX 7000
+/// went away with the first-lane heap index read (larp-amd b5dd532, its issue 247), which is
+/// on for every AMD card here (`LARP_HEAP_FIRST_LANE`), so `off` is worth a try on an RX 9000.
+fn amd_leave_out_list(value: Option<&str>, rx9000: bool) -> Vec<String> {
+    let value = value.map(str::trim).filter(|v| !v.is_empty()).unwrap_or("default");
+    if matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "none") {
+        return Vec::new();
+    }
+    let mut list = Vec::new();
+    for token in value.split(',').map(|t| t.trim().to_ascii_lowercase()) {
+        let add = match token.as_str() {
+            "default" if rx9000 => AMD_MESH_RX9000.to_owned(),
+            "default" => continue,
+            "on" | "1" => AMD_MESH_RX9000.to_owned(),
+            h if h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()) => token,
+            _ => continue,
+        };
+        if !list.contains(&add) {
+            list.push(add);
+        }
+    }
+    list
+}
+
+/// [`amd_leave_out_list`] for this host: none on a card that is not AMD's. Said once in the
+/// log where it leaves anything out.
+fn amd_leave_out() -> &'static [String] {
+    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
+    HASHES.get_or_init(|| {
+        let Some(host) = crate::host::host().filter(|h| h.is_amd()) else {
+            return Vec::new();
+        };
+        let rx9000 = host.amd_generation() == Some(crate::amdgen::AmdGen::Rdna4);
+        let list = amd_leave_out_list(std::env::var("LARP_AMD_LEAVE_OUT").ok().as_deref(), rx9000);
+        if !list.is_empty() {
+            tracing::info!(
+                rx9000,
+                "pipelines left out on this AMD card (their draws and dispatches are skipped; LARP_AMD_LEAVE_OUT): {}",
+                list.iter().map(|h| format!("{h} ({})", amd_leave_out_why(h))).collect::<Vec<_>>().join("; ")
+            );
+        }
+        list
+    })
+}
+
+/// Why [`amd_leave_out`] leaves `hash` out, for the log.
+fn amd_leave_out_why(hash: &str) -> &'static str {
+    match hash {
+        AMD_MESH_RX9000 => {
+            "AMD: the RX 9000 driver lost the device at this mesh program's dispatch (LARP_AMD_LEAVE_OUT=off draws it)"
+        }
+        AMD_MESH_ASKED => "AMD: named in LARP_AMD_LEAVE_OUT (mesh program of a second crash record)",
+        _ => "AMD: named in LARP_AMD_LEAVE_OUT",
+    }
+}
+
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in LARP_LEAVE_OUT");
+    }
+    // (`LARP_AMD_LEAVE_OUT`, larp-amd a8ec6b5, 2026-12-10: nothing unless asked.)
+    if let Some(s) = shaders.iter().find(|s| amd_leave_out().iter().any(|h| s.hash.eq_ignore_ascii_case(h))) {
+        return Some(amd_leave_out_why(&s.hash.to_ascii_lowercase()));
     }
     if amd_glass_left_out(shaders) {
         return Some("AMD amdxc64 breakable-glass prepass crash workaround (LARP_AMD_GLASS_PREPASS=1 keeps it)");
@@ -4656,7 +4802,7 @@ mod tests {
         // A title thread making a pipeline itself does not stop at `left`:
         // the counter keeps the compile past the budget, which the clamped
         // value used for the give-back would drop.
-        static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
+        static SPENT: Mutex<FrameSpent> = Mutex::new((None, Duration::ZERO));
         let before = BLOCKED_US.load(Ordering::Relaxed);
         run_with_frame_budget(&SPENT, Duration::from_millis(2), 42, |left| {
             assert!(left <= Duration::from_millis(2));
@@ -4664,6 +4810,51 @@ mod tests {
         });
         let added = BLOCKED_US.load(Ordering::Relaxed).saturating_sub(before);
         assert!(added >= 10_000, "only {added} us of a >=20 ms wait counted");
+    }
+
+    #[test]
+    fn a_thread_still_on_an_older_frame_takes_none_of_a_newer_frames_budget() {
+        let budget = Duration::from_millis(500);
+        let spent: Mutex<FrameSpent> = Mutex::new((None, Duration::ZERO));
+        // Frame 11 waits and uses nearly nothing: all but that is given back.
+        let mut ran = 0;
+        run_with_frame_budget(&spent, budget, 11, |left| {
+            assert_eq!(left, budget);
+            ran += 1;
+        });
+        let after_11 = *spent.lock().unwrap();
+        assert_eq!(after_11.0, Some(11));
+        assert!(after_11.1 < budget);
+        // A late thread of frame 10 gets no wait and leaves frame 11's
+        // count as it is (it used to reset it and wait a whole budget).
+        run_with_frame_budget(&spent, budget, 10, |_| ran += 1);
+        assert_eq!(ran, 1, "the older frame waited");
+        assert_eq!(*spent.lock().unwrap(), after_11);
+        // Frame 11 goes on with what it has left, not a fresh budget.
+        run_with_frame_budget(&spent, budget, 11, |left| {
+            assert_eq!(left, budget - after_11.1);
+            ran += 1;
+        });
+        assert_eq!(ran, 2);
+        // A newer frame begins with a whole budget.
+        run_with_frame_budget(&spent, budget, 12, |left| {
+            assert_eq!(left, budget);
+            ran += 1;
+        });
+        assert_eq!(ran, 3);
+        assert_eq!(spent.lock().unwrap().0, Some(12));
+    }
+
+    #[test]
+    fn a_frame_whose_budget_is_taken_gives_a_second_thread_nothing() {
+        let budget = Duration::from_millis(500);
+        let spent: Mutex<FrameSpent> = Mutex::new((None, Duration::ZERO));
+        // While one thread waits with the whole budget, another of the same
+        // frame finds none left and does not wait.
+        run_with_frame_budget(&spent, budget, 7, |left| {
+            assert_eq!(left, budget);
+            run_with_frame_budget(&spent, budget, 7, |_| panic!("a second budget in one frame"));
+        });
     }
 
     #[test]
@@ -5198,5 +5389,38 @@ mod leave_out_tests {
         assert_eq!(invalid, ["all", "not-a-hash", "0x", "1234"]);
         assert_eq!(parse_leave_out(None), (Vec::new(), Vec::new()));
         assert_eq!(parse_leave_out(Some(" , ")), (Vec::new(), Vec::new()));
+    }
+
+    // `LARP_AMD_LEAVE_OUT` (larp-amd a8ec6b5's test; 2026-12-10).
+    #[test]
+    fn amd_leave_out_defaults_and_switch() {
+        use super::{AMD_MESH_ASKED, AMD_MESH_RX9000, amd_leave_out_list, amd_leave_out_why};
+        let rx9000 = |v: Option<&str>| amd_leave_out_list(v, true);
+        let other = |v: Option<&str>| amd_leave_out_list(v, false);
+        // Unset or default: the RX 9000 program on an RX 9000 card, none elsewhere.
+        assert_eq!(rx9000(None), vec![AMD_MESH_RX9000]);
+        assert_eq!(rx9000(Some("")), vec![AMD_MESH_RX9000]);
+        assert_eq!(rx9000(Some("default")), vec![AMD_MESH_RX9000]);
+        assert!(other(None).is_empty());
+        assert!(other(Some("default")).is_empty());
+        // off draws it.
+        for off in ["off", " 0 ", "None"] {
+            assert!(rx9000(Some(off)).is_empty(), "{off:?}");
+            assert!(other(Some(off)).is_empty(), "{off:?}");
+        }
+        // on: the program on any AMD card (an RX 7000 tester).
+        assert_eq!(other(Some("on")), vec![AMD_MESH_RX9000]);
+        assert_eq!(other(Some("1")), vec![AMD_MESH_RX9000]);
+        // The second program only when named, added to the default or alone.
+        assert_eq!(rx9000(Some("default,4cc64e0e379e2541")), vec![AMD_MESH_RX9000, AMD_MESH_ASKED]);
+        assert_eq!(other(Some("default,4CC64E0E379E2541")), vec![AMD_MESH_ASKED]);
+        assert_eq!(rx9000(Some("4cc64e0e379e2541")), vec![AMD_MESH_ASKED]);
+        assert_eq!(other(Some("on,4cc64e0e379e2541")), vec![AMD_MESH_RX9000, AMD_MESH_ASKED]);
+        // Duplicates once; words and short hashes not understood are passed over.
+        assert_eq!(rx9000(Some("default,on,06a8af4c912176a2,xyz,1234")), vec![AMD_MESH_RX9000]);
+        // Each says why in the log.
+        assert!(amd_leave_out_why(AMD_MESH_RX9000).contains("RX 9000"));
+        assert!(amd_leave_out_why(AMD_MESH_ASKED).contains("second crash record"));
+        assert!(amd_leave_out_why("0123456789abcdef").contains("LARP_AMD_LEAVE_OUT"));
     }
 }

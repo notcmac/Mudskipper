@@ -16,6 +16,9 @@ larp-shader = { workspace = true, features = ["host"] }
 larp-game.workspace = true
 # Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
 larp-gpu.workspace = true
+# VI-Ultrawide's edits of the title's code (`ultrawide.rs`, LARP_ULTRAWIDE=1;
+# from vodka 0e0b3ca and e414efc, 2026-12-10).
+larp-ultrawide.workspace = true
 mimalloc.workspace = true
 anyhow.workspace = true
 blake3.workspace = true

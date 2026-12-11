@@ -270,7 +270,7 @@ fn lower_budget() {
     }
     // SAFETY: the title's init thread is in the pager's init, before any
     // hand-out; the resolved counters and ten categories are live title memory.
-    let Some(categories) = (unsafe { scale_categories(t, asked) }) else { return };
+    let Some(categories) = (unsafe { scale_categories(t, asked, small_keep()) }) else { return };
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 7bb2154, the phone/map/shirt
     // streaming fix (#2411): keep the title's native total pool and lower only the
@@ -321,10 +321,14 @@ fn native_pool() -> bool {
 /// GPL-3.0-or-later) 7bb2154 (#2411): split out of [`lower_budget`] so the
 /// categories can be lowered alone, and tested (2026-12-10).
 ///
+///
+/// With `keep_small` ([`small_keep`]) a category of [`SMALL_CATEGORY`] or less
+/// keeps the title's budget.
+///
 /// # Safety
 /// The title's counters and category array are live, and its init is in the
 /// pager's init, before any streaming worker can use them.
-unsafe fn scale_categories(t: &Title, asked: u64) -> Option<[[u64; 2]; CATEGORIES]> {
+unsafe fn scale_categories(t: &Title, asked: u64, keep_small: bool) -> Option<[[u64; 2]; CATEGORIES]> {
     // SAFETY: the caller's live total pool counter.
     let own = unsafe { (t.budget as *const u64).read_volatile() };
     if asked == 0 || own == 0 || asked >= own {
@@ -338,11 +342,32 @@ unsafe fn scale_categories(t: &Title, asked: u64) -> Option<[[u64; 2]; CATEGORIE
         // them before a hand-out.
         unsafe {
             c[0] = at.read_volatile();
-            c[1] = ((u128::from(c[0]) * u128::from(asked) / u128::from(own)) as u64) & !0xFFFF;
+            c[1] = if keep_small && c[0] <= SMALL_CATEGORY {
+                c[0]
+            } else {
+                ((u128::from(c[0]) * u128::from(asked) / u128::from(own)) as u64) & !0xFFFF
+            };
             at.write_volatile(c[1]);
         }
     }
     Some(categories)
+}
+
+/// A category budget of this much or less is not lowered ([`scale_categories`]). From larp-amd
+/// (iceboerg00/larp-amd, GPL-3.0-or-later) 730235c, by larp-amd-fix after oloStar1337's analysis
+/// (2026-12-10): lowering the title's four small categories (16, 8, 16 and 1 MB) in the pool's
+/// ratio gained some 20 MB and starved what the map and the interface stream; with a lowered
+/// stream budget the map and the pause menu stayed on a blue screen that never finished loading
+/// on cards of 8 GB (larp-amd issue 376, an RX 7600 and an RX 6600 XT).
+const SMALL_CATEGORY: u64 = 32 << 20;
+
+/// Whether the small categories keep their budget where the others are lowered: on unless
+/// `LARP_STREAM_SMALL_KEEP=0`. (larp-amd 730235c has no switch; the switch is ours. Its other
+/// half, a loan past a lowered pool while the title is paused, is not taken: the pool is not
+/// lowered here, `LARP_STREAM_NATIVE_POOL`.)
+fn small_keep() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_STREAM_SMALL_KEEP", "streamed memory: categories of 32 MiB or less keep the title's budget")
 }
 
 /// The arena `[base, base + len)` was reserved (in place of
@@ -1930,13 +1955,38 @@ mod tests {
             let mut categories = [1029, 96, 100, 80, 100, 16, 8, 16, 1, 0].map(|mb| mb * MIB);
             let title = Title { categories: (&raw mut categories) as usize, ..*t.0 };
             // SAFETY: isolated live counters and category array, no workers.
-            let changed = unsafe { scale_categories(&title, 2500 * MIB) }.unwrap();
+            // (Every category lowered, as vodka captured it: `LARP_STREAM_SMALL_KEEP=0`.)
+            let changed = unsafe { scale_categories(&title, 2500 * MIB, false) }.unwrap();
             assert_eq!(categories, [678232064, 63242240, 65863680, 52690944, 65863680, 10485760, 5242880, 10485760, 655360, 0]);
             assert_eq!(changed[0], [1029 * MIB, categories[0]]);
             assert_eq!(t.budget(), 3977 * MIB);
             // The recovered session needed about 3799 MiB despite those lowered
             // category targets: its required loads must still fit.
             assert!(t.allows(3799 * MIB, 3799 * MIB));
+        });
+    }
+
+    /// `LARP_STREAM_SMALL_KEEP` (larp-amd 730235c, 2026-12-10): the four categories of 32 MiB
+    /// or less keep the title's budget, the larger ones are lowered as before, and the pool
+    /// stays the title's.
+    #[test]
+    fn category_scaling_keeps_the_small_categories() {
+        const MIB: u64 = 1 << 20;
+        with_map_pool(3977 * MIB, 2, |t, _| {
+            let mut categories = [1029, 96, 100, 80, 100, 16, 8, 16, 1, 0].map(|mb| mb * MIB);
+            let title = Title { categories: (&raw mut categories) as usize, ..*t.0 };
+            // SAFETY: isolated live counters and category array, no workers.
+            let changed = unsafe { scale_categories(&title, 2500 * MIB, true) }.unwrap();
+            assert_eq!(
+                categories,
+                [678232064, 63242240, 65863680, 52690944, 65863680, 16 * MIB, 8 * MIB, 16 * MIB, MIB, 0]
+            );
+            assert_eq!(changed[5], [16 * MIB, 16 * MIB]);
+            assert_eq!(changed[0], [1029 * MIB, 678232064]);
+            // What it keeps is small: about 15 MiB of the title's 3977.
+            let kept: u64 = [16 * MIB - 10485760, 8 * MIB - 5242880, 16 * MIB - 10485760, MIB - 655360].iter().sum();
+            assert!(kept < 16 * MIB, "{kept}");
+            assert_eq!(t.budget(), 3977 * MIB);
         });
     }
 
@@ -1949,7 +1999,9 @@ mod tests {
                 let mut categories = original;
                 let title = Title { categories: (&raw mut categories) as usize, ..*t.0 };
                 // SAFETY: isolated live counters and category array.
-                assert_eq!(unsafe { scale_categories(&title, target) }, None);
+                for keep_small in [false, true] {
+                    assert_eq!(unsafe { scale_categories(&title, target, keep_small) }, None);
+                }
                 assert_eq!(categories, original);
                 assert_eq!(t.budget(), native);
             });

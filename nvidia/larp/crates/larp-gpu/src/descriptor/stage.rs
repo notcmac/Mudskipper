@@ -145,7 +145,45 @@ const SWEEP_FRAMES: u64 = 4;
 const FRAMED_MOST: usize = 1 << 15;
 /// Changes of host copies kept for those that ask what was told since a
 /// count ([`met_since`], [`changes_in`]).
-const LOG: usize = 4096;
+///
+/// The pass over the buffer views shaders pick by index (`crate::draw`'s
+/// `heap_buffers`) asks once a frame for the changes since its last pass,
+/// and looks at every buffer slot of the heap when the log no longer has
+/// them all: 83,000-95,000 slots, about 0.1 s. A streaming burst (aiming,
+/// #3919: about 2,700 placed textures a frame, each told here, beside the
+/// resources made and let go and the buffers registered) can tell more
+/// than the 4,096 the log kept: each placed texture, each buffer registered
+/// and let go (14,000-16,000 made a frame) is one change. 262,144 holds such
+/// a frame four times over, even counting all its 34,000-42,000 views
+/// besides, and is the size the reporter's own build ran with. At 24 bytes
+/// an entry the log holds 6 MiB once full.
+const LOG: usize = 1 << 18;
+/// What the log kept before the port below.
+const LOG_BEFORE: usize = 4096;
+
+/// `LARP_CHANGE_LOG_LONG` (on; `0` or `off`: the logs keep 4,096 changes and
+/// 16,384 ended views, as before). From larpcity/larp's open pull request by
+/// s3lverd (branch `perf/heap-pass-burst`, 5086b3d0, for its issue #3919;
+/// GPL-3.0-or-later), ported 2026-12-10: the two logs the heap pass reads
+/// ([`LOG`] here and `ENDED_LOG` in `crate::descriptor`) are long enough for
+/// a streaming burst, so the pass does not fall back to looking at every
+/// buffer slot of the heap (about 0.1 s, and 1.3 s in the report) in a frame
+/// that streams a lot (loading, aiming). Up to 10 MiB of memory when both
+/// are full. Not tied to a card maker.
+pub(crate) fn long_logs() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_CHANGE_LOG_LONG", "the heap pass's change logs hold a streaming burst")
+}
+
+/// The changes the log keeps this run ([`long_logs`]).
+fn log_most() -> usize {
+    if long_logs() { LOG } else { LOG_BEFORE }
+}
+/// The changes [`met_since`] reads at most: past them it answers true, as
+/// it did when the log kept no more. It is asked under the log's lock at
+/// every staged view a recording thread checks, so a stale stamp must not
+/// read the whole log.
+const MET_LOOK: u64 = 4096;
 const BUFFER: u32 = 1;
 
 /// On lines of memory of its own (64 bytes each): what recording threads
@@ -277,6 +315,107 @@ impl Drop for Staged {
     }
 }
 
+/// `LARP_FRAME_FILTER` ([`RangeFilter`]): on unless set `0`/`off`. Off, a
+/// change looks through every open set's views, as before.
+fn frame_filter() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_FRAME_FILTER", "a change passes over frame sets its range cannot meet")
+}
+
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) c446437: what memory a
+/// [`FrameSet`]'s views lie in, kept beside the set and read with no lock,
+/// so that a change ([`changed`]) passes over a set none of whose views it
+/// can meet without taking the set's lock and walking its views (it runs
+/// with the copies' table locked, and walked every view of every open set).
+/// A set's lowest start and highest end, and a bloom filter of 256 bits
+/// over the 64 KiB blocks its views lie in; a view of more than
+/// [`RangeFilter::BLOOM_MAX_BLOCKS`] blocks makes the set answer by its
+/// bounds alone. It only ever grows, and is written, sequentially
+/// consistent, before the view is among the set's: where [`FRAMED_FROM`]
+/// and [`FRAMED_TO`] are, and for the same reason. It may say a change
+/// meets a set that it does not, never the other way (2026-12-10).
+struct RangeFilter {
+    min: AtomicU64,
+    max: AtomicU64,
+    /// A bit per 64 KiB block (`address >> 16`), by the block's hash.
+    bloom: [AtomicU64; 4],
+    /// A view spanned more blocks than the bloom takes: the bounds answer.
+    wide: AtomicBool,
+}
+
+impl RangeFilter {
+    const BLOCK_SHIFT: u32 = 16;
+    const BLOOM_MAX_BLOCKS: u64 = 8;
+    const QUERY_MAX_BLOCKS: u64 = 64;
+
+    const fn new() -> Self {
+        Self {
+            min: AtomicU64::new(u64::MAX),
+            max: AtomicU64::new(0),
+            bloom: [const { AtomicU64::new(0) }; 4],
+            wide: AtomicBool::new(false),
+        }
+    }
+
+    #[inline]
+    fn block_bit(block: u64) -> (usize, u64) {
+        let h = block.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56;
+        ((h >> 6) as usize, 1u64 << (h & 63))
+    }
+
+    /// A view of `[start, end)` is about to be among the set's.
+    fn record(&self, start: u64, end: u64) {
+        if end <= start {
+            return;
+        }
+        if start < self.min.load(SeqCst) {
+            self.min.fetch_min(start, SeqCst);
+        }
+        if end > self.max.load(SeqCst) {
+            self.max.fetch_max(end, SeqCst);
+        }
+        let first = start >> Self::BLOCK_SHIFT;
+        let last = (end - 1) >> Self::BLOCK_SHIFT;
+        if last - first >= Self::BLOOM_MAX_BLOCKS {
+            if !self.wide.load(SeqCst) {
+                self.wide.store(true, SeqCst);
+            }
+            return;
+        }
+        if self.wide.load(Relaxed) {
+            return;
+        }
+        for b in first..=last {
+            let (word, bit) = Self::block_bit(b);
+            if self.bloom[word].load(SeqCst) & bit == 0 {
+                self.bloom[word].fetch_or(bit, SeqCst);
+            }
+        }
+    }
+
+    /// Whether a view of the set may meet `[start, end)`.
+    fn may_meet(&self, start: u64, end: u64) -> bool {
+        if self.min.load(SeqCst) >= end || self.max.load(SeqCst) <= start {
+            return false;
+        }
+        if self.wide.load(SeqCst) {
+            return true;
+        }
+        let first = start >> Self::BLOCK_SHIFT;
+        let last = (end - 1) >> Self::BLOCK_SHIFT;
+        if last - first >= Self::QUERY_MAX_BLOCKS {
+            return true;
+        }
+        for b in first..=last {
+            let (word, bit) = Self::block_bit(b);
+            if self.bloom[word].load(SeqCst) & bit != 0 {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// The staging slots of the views one thread made of per-frame memory
 /// while it had this set (one frame of its views, or [`FRAMED_MOST`]),
 /// the views, and the host resources they show, each once. The thread
@@ -288,6 +427,8 @@ pub(crate) struct FrameSet {
     /// Its number, never 0 and never another set's: what a record that
     /// carries one of its slots names it by.
     serial: u64,
+    /// Where its views lie, for a change to pass over it ([`RangeFilter`]).
+    filter: RangeFilter,
     inner: Mutex<SetInner>,
 }
 // SAFETY: D3D12 resources are free-threaded.
@@ -299,6 +440,10 @@ unsafe impl Sync for FrameSet {}
 struct SetInner {
     slots: Vec<u32>,
     resources: Vec<ID3D12Resource>,
+    /// From vodka c446437: its views' ranges and slots (start, end, slot),
+    /// side by side, for a change to walk without following every view's
+    /// pointer ([`changed`]). As many as `framed`, in the same order.
+    ranges: Vec<(u64, u64, u32)>,
     /// Its views, by their place in the set (what a record carries).
     framed: Vec<Arc<Framed>>,
 }
@@ -319,7 +464,11 @@ static FRAMED_TO: AtomicU64 = AtomicU64::new(0);
 impl FrameSet {
     fn new() -> Arc<Self> {
         SETS[0].fetch_add(1, Relaxed);
-        let set = Arc::new(FrameSet { serial: SERIALS.fetch_add(1, Relaxed), inner: Mutex::default() });
+        let set = Arc::new(FrameSet {
+            serial: SERIALS.fetch_add(1, Relaxed),
+            filter: RangeFilter::new(),
+            inner: Mutex::default(),
+        });
         let mut open = OPEN_SETS.lock().unwrap_or_else(|e| e.into_inner());
         open.retain(|s| s.strong_count() > 0);
         open.push(Arc::downgrade(&set));
@@ -344,6 +493,10 @@ impl FrameSet {
         if framed.range.1 > FRAMED_TO.load(SeqCst) {
             FRAMED_TO.fetch_max(framed.range.1, SeqCst);
         }
+        // The set's own filter, at the same point and for the same reason
+        // (vodka c446437).
+        let range = framed.range;
+        self.filter.record(range.0, range.1);
         let framed = Arc::new(framed);
         heap.framed[slot as usize].store(Arc::as_ptr(&framed).cast_mut(), Release);
         heap.owner[slot as usize].store(self.serial, Release);
@@ -354,6 +507,7 @@ impl FrameSet {
         {
             inner.resources.push(resource);
         }
+        inner.ranges.push((range.0, range.1, slot));
         inner.framed.push(framed.clone());
         (framed, inner.framed.len() as u32 - 1)
     }
@@ -460,7 +614,7 @@ unsafe impl Send for Ended {}
 impl Drop for Ended {
     fn drop(&mut self) {
         let Ended::Set(inner) = self else { return };
-        let SetInner { slots, resources, framed } = std::mem::take(inner);
+        let SetInner { slots, resources, framed, ranges: _ } = std::mem::take(inner);
         SETS[2].fetch_add(1, Relaxed);
         SETS[3].fetch_add(slots.len() as u64, Relaxed);
         if let Some(heap) = heap()
@@ -603,10 +757,7 @@ pub(crate) fn changed(start: u64, end: u64) {
         // Under the lock: the log's counts are in order. (After the change
         // itself: a making that began after this count saw the change.)
         let seq = SEQ.fetch_add(1, SeqCst) + 1;
-        if log.len() == LOG {
-            log.pop_front();
-        }
-        log.push_back((seq, start, end));
+        log_change(&mut log, (seq, start, end));
     }
     // The kept views whose range it meets: their entries answer no more.
     // (After the count: a making that does not find this here sees it in
@@ -664,13 +815,37 @@ pub(crate) fn changed(start: u64, end: u64) {
         return;
     }
     let Some(heap) = heap() else { return };
-    let sets: Vec<Arc<FrameSet>> =
-        OPEN_SETS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade).collect();
-    for set in sets {
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) c446437: the open sets
+    // are held in room on the stack (a list on the heap only past 16), a
+    // set whose filter says the change cannot meet it is passed over with
+    // no lock taken ([`RangeFilter`], `LARP_FRAME_FILTER`), and the others'
+    // views are walked as ranges side by side (2026-12-10).
+    let mut stack_sets: [Option<Arc<FrameSet>>; 16] = [const { None }; 16];
+    let mut stack_len = 0usize;
+    let mut spill: Vec<Arc<FrameSet>> = Vec::new();
+    {
+        let open = OPEN_SETS.lock().unwrap_or_else(|e| e.into_inner());
+        for set in open.iter().filter_map(Weak::upgrade) {
+            if stack_len < stack_sets.len() {
+                stack_sets[stack_len] = Some(set);
+                stack_len += 1;
+            } else {
+                spill.push(set);
+            }
+        }
+    }
+    let filter = frame_filter();
+    for set in stack_sets[..stack_len].iter().flatten().chain(&spill) {
+        if filter && !set.filter.may_meet(start, end) {
+            continue;
+        }
         let inner = set.inner.lock().unwrap_or_else(|e| e.into_inner());
-        count_n(N::LookedFramed, inner.framed.len() as u64);
-        for f in inner.framed.iter().filter(|f| f.range.0 < end && start < f.range.1) {
-            if heap.owner[f.slot as usize].compare_exchange(set.serial, 0, AcqRel, Relaxed).is_ok() {
+        count_n(N::LookedFramed, inner.ranges.len() as u64);
+        for &(from, to, slot) in &inner.ranges {
+            if from < end
+                && start < to
+                && heap.owner[slot as usize].compare_exchange(set.serial, 0, AcqRel, Relaxed).is_ok()
+            {
                 moved_now();
                 count(N::Cleared);
             }
@@ -716,7 +891,26 @@ pub(crate) fn changes_in(after: u64, upto: u64) -> Option<Vec<(u64, u64)>> {
     if upto <= after {
         return Some(Vec::new());
     }
-    let log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+    changes_from(&CHANGES.lock().unwrap_or_else(|e| e.into_inner()), after, upto)
+}
+
+/// Adds `change` (count, start, end) to `log`, which keeps the last [`LOG`]
+/// (or as many as before the port, [`log_most`]).
+fn log_change(log: &mut VecDeque<(u64, u64, u64)>, change: (u64, u64, u64)) {
+    log_change_to(log, change, log_most());
+}
+
+/// [`log_change`] for a log that keeps `most` (ours, 2026-12-10: so the
+/// switch's two sizes are tested without the environment).
+fn log_change_to(log: &mut VecDeque<(u64, u64, u64)>, change: (u64, u64, u64), most: usize) {
+    while log.len() >= most {
+        log.pop_front();
+    }
+    log.push_back(change);
+}
+
+/// [`changes_in`] of `log`.
+fn changes_from(log: &VecDeque<(u64, u64, u64)>, after: u64, upto: u64) -> Option<Vec<(u64, u64)>> {
     if log.front().is_none_or(|c| c.0 > after + 1) {
         return None;
     }
@@ -734,10 +928,16 @@ pub(crate) type Resolved = (Arc<crate::shadow::Shadow>, u64, u64);
 pub(crate) type Answer<'a> = ((&'a Arc<crate::shadow::Shadow>, u64, u64), u64, (u64, u64));
 
 /// Whether a change told after `stamp` met `[start, end)`; true too if the
-/// log no longer has them all.
-pub(crate) fn met_since(stamp: u64, (start, end): (u64, u64)) -> bool {
-    let log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
-    log.front().is_some_and(|c| c.0 > stamp + 1) || log.iter().rev().take_while(|c| c.0 > stamp).any(|c| c.1 < end && start < c.2)
+/// log no longer has them all, or if more than [`MET_LOOK`] were told.
+pub(crate) fn met_since(stamp: u64, range: (u64, u64)) -> bool {
+    met_in(&CHANGES.lock().unwrap_or_else(|e| e.into_inner()), stamp, range)
+}
+
+/// [`met_since`] of `log`.
+fn met_in(log: &VecDeque<(u64, u64, u64)>, stamp: u64, (start, end): (u64, u64)) -> bool {
+    log.back().is_some_and(|c| c.0.saturating_sub(stamp) > MET_LOOK)
+        || log.front().is_some_and(|c| c.0 > stamp + 1)
+        || log.iter().rev().take_while(|c| c.0 > stamp).any(|c| c.1 < end && start < c.2)
 }
 
 /// Hashes a record's two words; and the keys of the per-list maps
@@ -2627,6 +2827,193 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) c446437, its three
+    /// tests of the filter: it never says a change misses a view it meets
+    /// (at the views' edges, for wide views, against a plain search over
+    /// random views, and with a view added while a change looks).
+    #[test]
+    fn range_filter_never_has_false_negatives_across_edges_and_wide_ranges() {
+        let filter = RangeFilter::new();
+        assert!(!filter.may_meet(0, u64::MAX));
+
+        // Views of one block and of several (up to the bloom's 8).
+        let recorded = [(0x10_0000u64, 0x10_0400u64), (0x20_F000, 0x22_1000), (0x50_0000, 0x57_FFFF)];
+        for &(a, b) in &recorded {
+            filter.record(a, b);
+        }
+        assert!(!filter.wide.load(Relaxed));
+
+        // Just below the lowest start and just above the highest end: missed.
+        assert!(!filter.may_meet(0x0F_0000, 0x10_0000));
+        assert!(!filter.may_meet(0x57_FFFF, 0x60_0000));
+        // Every view, its edges and its middle: met.
+        for &(a, b) in &recorded {
+            assert!(filter.may_meet(a, b));
+            assert!(filter.may_meet(a.saturating_sub(16), a + 1));
+            assert!(filter.may_meet(b - 1, b + 16));
+            assert!(filter.may_meet((a + b) / 2, (a + b) / 2 + 1));
+        }
+        // A change wider than the filter looks through, inside the bounds: met.
+        assert!(filter.may_meet(0x10_0000, 0x58_0000));
+
+        // Blocks between the views are mostly passed over.
+        let rejected = (0x30u64..0x4Fu64).filter(|&blk| !filter.may_meet(blk << 16, (blk + 1) << 16)).count();
+        assert!(rejected > 20, "only {rejected} of the blocks between the views were passed over");
+
+        // A view of more than 8 blocks: the bounds answer from then on.
+        filter.record(0x80_0000, 0x90_0000);
+        assert!(filter.wide.load(Relaxed));
+        assert!(filter.may_meet(0x85_0000, 0x85_0100));
+        assert!(!filter.may_meet(0x90_0000, 0xA0_0000));
+    }
+
+    #[test]
+    fn range_filter_matches_linear_oracle_under_random_queries() {
+        let mut seed = 0x1234_5678_9ABC_DEF0u64;
+        let mut next = || {
+            seed ^= seed >> 12;
+            seed ^= seed << 25;
+            seed ^= seed >> 27;
+            seed.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        };
+        for _ in 0..16 {
+            let filter = RangeFilter::new();
+            let mut ranges = Vec::new();
+            for _ in 0..64 {
+                let start = (next() & 0x0FFF_FFF0) + 0x1_0000_0000;
+                let len = (next() % (256 * 1024)) + 1;
+                let end = start + len;
+                filter.record(start, end);
+                ranges.push((start, end));
+            }
+            for _ in 0..500 {
+                let q0 = (next() & 0x0FFF_FFF0) + 0x1_0000_0000;
+                let q1 = q0 + (next() % (128 * 1024)) + 1;
+                let overlaps = ranges.iter().any(|&(a, b)| a < q1 && q0 < b);
+                if overlaps {
+                    assert!(filter.may_meet(q0, q1), "a view met by {q0:#x}..{q1:#x} was passed over");
+                }
+            }
+        }
+    }
+
+    /// A view is added (its range recorded, then the view pushed, then the
+    /// count of changes read again) while a change counts itself and then
+    /// asks the filter: one of the two always sees the other, so no view a
+    /// change met keeps its slot.
+    #[test]
+    fn range_filter_seqcst_protocol_never_misses_concurrent_change() {
+        use std::sync::Barrier;
+
+        let n = 4_000usize;
+        let filter = Arc::new(RangeFilter::new());
+        let ranges = Arc::new(Mutex::new(Vec::<(u64, u64, usize)>::with_capacity(n)));
+        let seq = Arc::new(AtomicU64::new(0));
+        let owners: Arc<Vec<AtomicU64>> = Arc::new((0..n).map(|_| AtomicU64::new(0)).collect());
+        let started = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(2));
+        let mut must_invalidate = vec![false; n];
+
+        let (f2, r2, s2, o2, st2, b2) =
+            (filter.clone(), ranges.clone(), seq.clone(), owners.clone(), started.clone(), barrier.clone());
+        let changer = std::thread::spawn(move || {
+            b2.wait();
+            for i in 0..n {
+                // In step with the maker: both are at view `i` together.
+                while st2.load(Acquire) <= i {
+                    std::hint::spin_loop();
+                }
+                let start = 0x1000_0000 + (i as u64) * 0x2_0000;
+                let end = start + 0x1000;
+                s2.fetch_add(1, SeqCst);
+                if f2.may_meet(start, end) {
+                    let g = r2.lock().unwrap();
+                    for &(a, b, slot) in g.iter() {
+                        if a < end && start < b {
+                            let _ = o2[slot].compare_exchange(1, 0, AcqRel, Relaxed);
+                        }
+                    }
+                }
+            }
+        });
+
+        barrier.wait();
+        for (i, must) in must_invalidate.iter_mut().enumerate() {
+            let start = 0x1000_0000 + (i as u64) * 0x2_0000;
+            let end = start + 0x1000;
+            let stamp = seq.load(SeqCst);
+            // The change of view `i` is let go right after the count is read,
+            // so it runs against the record and the push below.
+            started.store(i + 1, Release);
+            *must = stamp <= i as u64;
+            filter.record(start, end);
+            owners[i].store(1, Release);
+            ranges.lock().unwrap().push((start, end, i));
+            let now = seq.load(SeqCst);
+            if now != stamp && stamp <= i as u64 && now > i as u64 {
+                let _ = owners[i].compare_exchange(1, 0, AcqRel, Relaxed);
+            }
+        }
+        changer.join().unwrap();
+
+        let checked = must_invalidate.iter().filter(|&&m| m).count();
+        let leaked = owners.iter().enumerate().filter(|&(i, o)| must_invalidate[i] && o.load(Acquire) != 0).count();
+        assert_eq!(checked, n, "every view must be made with its change still to come");
+        assert_eq!(leaked, 0, "{leaked} of {checked} views kept their slot past a change that met them");
+    }
+
+    /// A frame of a streaming burst tells more changes than the old log's
+    /// 4,096: the heap pass still hears of every one (`changes_in`), where
+    /// it looked at every slot of the heap before (#3919). `met_since`
+    /// reads no more of the log than it could then.
+    #[test]
+    fn change_log_keeps_a_burst_and_met_since_reads_as_before() {
+        let mut log = VecDeque::new();
+        let burst = 4 * 4096u64;
+        for seq in 1..=burst {
+            log_change(&mut log, (seq, seq << 8, (seq << 8) + 16));
+        }
+        let all = changes_from(&log, 0, burst).expect("the whole burst is kept");
+        assert_eq!(all.len() as u64, burst);
+        assert_eq!(all[0], (burst << 8, (burst << 8) + 16));
+        assert_eq!(changes_from(&log, 7, 8), Some(vec![(8 << 8, (8 << 8) + 16)]));
+        // Within the last `MET_LOOK` changes: what met the range alone.
+        let recent = burst - 100;
+        assert!(met_in(&log, recent, ((burst - 50) << 8, ((burst - 50) << 8) + 1)));
+        assert!(!met_in(&log, recent, (recent << 8, (recent << 8) + 16)));
+        // Further back: true, as the 4,096 the log kept said, whatever met.
+        let stale = burst - MET_LOOK - 1;
+        assert!(met_in(&log, stale, (1, 2)));
+        assert!(!met_in(&log, burst - MET_LOOK, (1, 2)));
+        // Once full, the oldest go and an ask from before them is told so.
+        let full = LOG as u64 + 10;
+        for seq in burst + 1..=full {
+            log_change(&mut log, (seq, seq << 8, (seq << 8) + 16));
+        }
+        assert_eq!(log.len(), LOG);
+        assert_eq!(changes_from(&log, 9, full), None);
+        assert_eq!(changes_from(&log, 10, full).map(|v| v.len()), Some(LOG));
+    }
+
+    /// `LARP_CHANGE_LOG_LONG=0` (ours, 2026-12-10): the log keeps the 4,096
+    /// it kept before the port, so a burst is lost as it was then and the
+    /// pass is told so (it looks at every slot).
+    #[test]
+    fn change_log_of_the_size_before_loses_a_burst_as_before() {
+        let mut log = VecDeque::new();
+        let burst = 4 * 4096u64;
+        for seq in 1..=burst {
+            log_change_to(&mut log, (seq, seq << 8, (seq << 8) + 16), LOG_BEFORE);
+        }
+        assert_eq!(log.len(), LOG_BEFORE);
+        assert_eq!(changes_from(&log, 0, burst), None, "the pass falls back, as before");
+        let kept_from = burst - LOG_BEFORE as u64;
+        assert_eq!(changes_from(&log, kept_from, burst).map(|v| v.len()), Some(LOG_BEFORE));
+        // `met_since` answers as it did: true past the changes kept.
+        assert!(met_in(&log, kept_from - 1, (1, 2)));
+        assert!(!met_in(&log, kept_from, (1, 2)));
+    }
 
     fn fake_kept(key: u64, range: Option<(u64, u64)>) -> Arc<Kept> {
         Arc::new(Kept {

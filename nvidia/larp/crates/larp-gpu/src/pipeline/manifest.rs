@@ -51,7 +51,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging, stall and crash diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 25] = [
+const RUNTIME_ONLY: [&str; 38] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -85,6 +85,34 @@ const RUNTIME_ONLY: [&str; 25] = [
     "LARP_PLAY_COMPILE",
     "LARP_PIPELINE_WAIT_MOST_S",
     "LARP_DSTORAGE_ORDER",
+    // The run-time switches of the larp-amd ports (2026-12-10): queue order, a budget's
+    // reservation, how lists are grouped into calls, the compiler fault guard, read limits,
+    // XeSS frame generation and the swap chain's buffers. None reaches a pipeline's
+    // description, so setting one for play and not for a preload pass keeps the manifest.
+    // (`LARP_AMD_SPLIT_JOINS`, `LARP_HEAP_NONUNIFORM` and `LARP_AMD_LEAVE_OUT` do change what
+    // is made, and stay in the identity.)
+    "LARP_TILES_AFTER_COPIES",
+    "LARP_PLACE_RESERVE",
+    "LARP_COMPARE_OWN_CALL",
+    "LARP_COMPILER_SEH",
+    "LARP_DSTORAGE_FILE_READS",
+    "LARP_XESS_FG",
+    "LARP_SWAP_BUFFERS",
+    // (The slots of released render targets made null, `crate::descriptor::released`.)
+    "LARP_RELEASED_SLOTS",
+    // (The small streamed categories keep their budget, `crate::pager`.)
+    "LARP_STREAM_SMALL_KEEP",
+    // Ours, 2026-12-10 (with the port of upstream's open #3732): how a late
+    // texture read's upload bytes are counted, nothing a pipeline's name
+    // follows from.
+    "LARP_LATE_READ_UNDO",
+    // Ours, 2026-12-10 (with two more ports of open upstream work): the heap
+    // pass's log sizes, and the units of the jitter DLSS frame generation is
+    // given. Neither reaches a pipeline's description.
+    "LARP_CHANGE_LOG_LONG",
+    "LARP_DLSSG_JITTER_PIXELS",
+    // (And how a skipped looping movie's waits are answered.)
+    "LARP_BINK_SKIP_PACED",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
@@ -97,7 +125,9 @@ const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
 /// with its own rules). Not
 /// `LARP_SHADER_REPLACE`, whose replacements a description is made from, nor
 /// `LARP_GAME_DIR`, the title itself.
-const PLACES: [&str; 11] = [
+const PLACES: [&str; 12] = [
+    // (Intel's XeSS frame generation DLLs' folder, `crate::xefg`; larp-amd port, 2026-12-10.)
+    "LARP_XESS_PATH",
     "LARP_DATA_DIR",
     "LARP_CACHE_DIR",
     "LARP_CAPTURE",
@@ -433,8 +463,9 @@ struct Parts {
     driver: Option<u32>,
     blackwell: bool,
     /// What the static samplers' places in a name are this run
-    /// (`super::samplers::identity`): the list's, none, or this run's own.
-    samplers: &'static [u8],
+    /// (`super::samplers::identity`): the list's, as many of them as were
+    /// placed, or unordered.
+    samplers: Vec<u8>,
     /// The loaded D3D12 runtime's modules: path, size and time.
     modules: [Vec<u8>; 2],
     /// The `LARP_` and `VKD3D_` variables that may change a description.
@@ -458,7 +489,7 @@ impl Parts {
         driver.extend_from_slice(&self.driver.unwrap_or(0).to_le_bytes());
         driver.push(u8::from(self.blackwell));
         part(&driver);
-        part(self.samplers);
+        part(&self.samplers);
         for module in &self.modules {
             part(module);
         }
@@ -637,7 +668,7 @@ mod tests {
             replacements: [3; 32],
             driver: Some(61664),
             blackwell: false,
-            samplers: b"title places",
+            samplers: b"title places".to_vec(),
             modules: [b"d3d12.dll: C:/w/d3d12.dll".to_vec(), b"D3D12Core.dll: not loaded".to_vec()],
             env: vec![(b"LARP_X".to_vec(), b"1".to_vec())],
         }
@@ -692,9 +723,11 @@ mod tests {
             ("driver version", |p| p.driver = Some(61665)),
             ("driver unknown", |p| p.driver = None),
             ("blackwell", |p| p.blackwell = true),
-            // The static samplers' places: a refused list, or no order kept.
-            ("samplers refused", |p| p.samplers = b"this run's places"),
-            ("samplers unordered", |p| p.samplers = b"unordered"),
+            // The static samplers' places: part of the list, or no order kept.
+            ("samplers in part", |p| {
+                p.samplers.extend(25u32.to_le_bytes())
+            }),
+            ("samplers unordered", |p| p.samplers = b"unordered".to_vec()),
             ("d3d12", |p| p.modules[0].push(b'!')),
             ("d3d12core", |p| p.modules[1] = b"D3D12Core.dll: C:/w/D3D12Core.dll".to_vec()),
             ("env value", |p| p.env[0].1 = b"2".to_vec()),

@@ -62,6 +62,20 @@ pub(in crate::launcher) fn fsr_unpacked(home: &Path) -> Result<Option<PathBuf>> 
     unpack(FSR_PACK, name_of(FSR_PACK, &NAME), &home.join("fidelityfx-files"))
 }
 
+/// For larp's files, NVIDIA's DLSS files and AMD's FidelityFX files in turn:
+/// whether this program carries them, and the folder under `home` they were
+/// unpacked into, once they have been. Read only: nothing is unpacked here,
+/// so it can be asked beside a run that is unpacking (2026-12-10, the
+/// launcher rework: the Runtimes page says "Built in" for what rides in the
+/// exe, `launcher::runtimes`).
+pub(in crate::launcher) fn carried(home: &Path) -> [(bool, Option<PathBuf>); 3] {
+    [(PACK, "larp-engine"), (DLSS_PACK, "dlss-files"), (FSR_PACK, "fidelityfx-files")].map(|(pack, root)| {
+        let has = pack.starts_with(PACKED) || entries(pack).is_ok_and(|files| !files.is_empty());
+        let unpacked = || std::fs::read_dir(home.join(root)).ok()?.flatten().map(|e| e.path()).find(|dir| dir.join(DONE).is_file());
+        (has, if has { unpacked() } else { None })
+    })
+}
+
 /// The plain pack of `pack`: itself, or unpacked where it is compressed
 /// (2026-12-08).
 fn plain(pack: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
