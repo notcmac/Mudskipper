@@ -5,6 +5,10 @@
 //! the kit since the launcher rework (2026-12-10): its buttons are regions
 //! like any other, and nothing under it answers the mouse while it is
 //! asked. Its text is English until the locales have it.
+//!
+//! Since 2026-12-12 the same panel also makes the NVIDIA engine's offer: Play
+//! with "Always compile pipelines before playing" off and pipelines left asks
+//! whether to turn it on (Turn it on, Not now; `Asking::offer`).
 
 use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_RIGHT, DT_WORDBREAK};
 
@@ -30,7 +34,10 @@ pub(super) fn draw(ui: &mut Ui, asked: &CompileUi) {
     ui.c.stroke_round_argb(panel, 14, 1.0, 0x3cffffff);
     let [left, top, width, height] = panel;
     let (x, w) = (left + 32, width - 64);
-    ui.c.text(&q.heading(), [x, top + 24, w, 30], 20, 600, INK, LINE);
+    // (The NVIDIA engine's offer to turn on "Always compile pipelines" has its
+    // own heading, text and two answers, in the same panel: 2026-12-12.)
+    let heading = if a.offer { q.offer_heading().to_owned() } else { q.heading() };
+    ui.c.text(&heading, [x, top + 24, w, 30], 20, 600, INK, LINE);
     ui.c.gradient_h_argb([x, top + 60, 64, 3], 1, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
     let mut y = top + 78;
     if asked.explain {
@@ -44,6 +51,23 @@ pub(super) fn draw(ui: &mut Ui, asked: &CompileUi) {
         }
         let h = ui.c.text_height(compile::FOUR_STEPS_END, w, 13, 600);
         ui.c.text(compile::FOUR_STEPS_END, [x, y + 2, w, h], 13, 600, INK, DT_WORDBREAK);
+    } else if a.offer {
+        // The offer (2026-12-12): what is left and what each answer does.
+        let body = q.offer_text();
+        let h = ui.c.text_height(&body, w, 14, 400);
+        ui.c.text(&body, [x, y, w, h], 14, 400, SUBTEXT, DT_WORDBREAK);
+        y += h + 14;
+        let tip = "You can change it any time under Settings > Game & tools.";
+        ui.c.text(tip, [x, y, w, 20], 13, 400, DIM, LINE);
+        y += 26;
+        // Where what is left would not fit in memory, the passes run this
+        // time whichever is chosen (`cmac::preload`): said, so Not now is no
+        // surprise.
+        if let Some(why) = &q.no_play_now {
+            let note = format!("This time the game opens after the pipelines either way: {why}");
+            let h = ui.c.text_height(&note, w, 13, 600);
+            ui.c.text(&note, [x, y, w, h], 13, 600, AMBER, DT_WORDBREAK);
+        }
     } else {
         let body = q.text();
         let h = ui.c.text_height(&body, w, 14, 400);
@@ -62,13 +86,17 @@ pub(super) fn draw(ui: &mut Ui, asked: &CompileUi) {
     }
 
     // The three answers: Compile now first, in PLAY's colours (the plan's
-    // first and the safe one); Play now greyed where it is not offered.
-    let notes = q.button_notes();
-    let button_w = (w - 2 * 12) / 3;
+    // first and the safe one); Play now greyed where it is not offered. The
+    // offer's two (2026-12-12): Turn it on first, in PLAY's colours; Not now
+    // is always there to click.
+    let answers: Vec<(&str, String)> =
+        if a.offer { q.offer_answers().into() } else { ANSWERS.into_iter().zip(q.button_notes()).collect() };
+    let count = answers.len() as i32;
+    let button_w = (w - (count - 1) * 12) / count;
     let by = top + height - 110;
-    for (n, label) in ANSWERS.into_iter().enumerate() {
+    for (n, (label, note)) in answers.iter().enumerate() {
         let at = [x + n as i32 * (button_w + 12), by, button_w, 56];
-        let off = n == 1 && q.no_play_now.is_some();
+        let off = !a.offer && n == 1 && q.no_play_now.is_some();
         let hover = if off { 0.0 } else { ui.hit(at, Own::Ask(n as u8)) };
         let (ink, sub) = if off {
             ui.c.round_argb(at, 10, 0x0cffffff);
@@ -84,12 +112,13 @@ pub(super) fn draw(ui: &mut Ui, asked: &CompileUi) {
             (INK, DIM)
         };
         ui.c.text(label, [at[0], at[1] + 8, at[2], 22], 15, 600, ink, LINE | DT_CENTER);
-        ui.c.text(&notes[n], [at[0] + 8, at[1] + 30, at[2] - 16, 18], 12, 400, sub, LINE | DT_CENTER);
+        ui.c.text(note, [at[0] + 8, at[1] + 30, at[2] - 16, 18], 12, 400, sub, LINE | DT_CENTER);
     }
 
     // "What are pipelines? (H)", or the way back (S2.1, 2026-12-06); and the keys.
     let link = Button::link(if asked.explain { "Back to the question (H)" } else { "What are pipelines? (H)" });
     let link_w = ui.button_w(&link);
     ui.button([x, top + height - 42, link_w, 24], &link, Own::Ask(ASK_EXPLAIN as u8));
-    ui.c.text("Enter: compile now  \u{00b7}  Esc: back", [x + w - 300, top + height - 42, 300, 24], 12, 400, DIM, LINE | DT_RIGHT);
+    let keys = if a.offer { "Enter: turn it on  \u{00b7}  Esc: back" } else { "Enter: compile now  \u{00b7}  Esc: back" };
+    ui.c.text(keys, [x + w - 300, top + height - 42, 300, 24], 12, 400, DIM, LINE | DT_RIGHT);
 }

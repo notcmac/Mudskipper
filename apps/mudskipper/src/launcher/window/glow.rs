@@ -4,9 +4,12 @@
 //!
 //! A halo in the fish's own shape: the logo's outline blurred and tinted dusk
 //! rose above to orange below, made once at the size it is drawn at (and again
-//! when that changes), drawn behind the logo through GDI's `AlphaBlend` with
-//! one alpha for the whole picture, so a frame costs no work per pixel of
-//! ours. How bright it is ([`brightness`]): a slow breath while the launcher
+//! when that changes), drawn behind the logo through GDI's `AlphaBlend`. (Each
+//! frame's halo is made from it at the size, place and brightness it is
+//! drawn, smoothly, since 2026-12-12 afternoon, the user: "the glow around the
+//! logo is blocky fix": [`resample`], about a millisecond a frame. It was
+//! stretched by `AlphaBlend` before, which smooths nothing.) How bright it is
+//! ([`brightness`]): a slow breath while the launcher
 //! is in front ([`breath`]), still at [`STILL`] otherwise; after PLAY, the
 //! game's music on either engine (`super::super::music`), then the breath
 //! again. Windows' "show animations" off keeps it still.
@@ -15,7 +18,7 @@ use std::cell::RefCell;
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, AlphaBlend, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC, HGDIOBJ, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, AlphaBlend, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, HBITMAP, HDC, HGDIOBJ, SelectObject,
 };
 use windows_sys::Win32::Graphics::GdiPlus::{
     GdipCreateBitmapFromScan0, GdipDeleteGraphics, GdipDisposeImage, GdipDrawImageRectI, GdipGetDC, GdipGetImageGraphicsContext, GdipReleaseDC, GdipSetInterpolationMode, GdipSetPixelOffsetMode, GpImage,
@@ -29,19 +32,51 @@ use super::px;
 /// How far the halo reaches past the logo on each side, as a share of the
 /// logo's side.
 pub(super) const SPREAD: f32 = 0.22;
-/// A breath's length, there and back, ms.
-const BREATH_MS: u64 = 4_600;
+/// A breath's length, there and back, ms. (4.2 s since 2026-12-12 midday, a
+/// calm breath's pace; was 4.6 s.)
+const BREATH_MS: u64 = 4_200;
 /// The breath's dimmest and brightest, and the glow when it stands still.
-const REST_LOW: f32 = 0.50;
-const REST_HIGH: f32 = 0.85;
-pub(super) const STILL: f32 = 0.70;
-/// The glow with the music silent and at its loudest.
-const MUSIC_LOW: f32 = 0.30;
+/// (Brighter since 2026-12-12, the to-do list: "more glow and audio
+/// responsive logo too and glow"; were 0.50, 0.85 and 0.70. Deeper at midday,
+/// the user: "make the fish glow way more like breathe way more with the music
+/// and breathe in general too like so its noticeable": from nearly dark to
+/// full, so the breath is seen at a glance; the dimmest was 0.60.)
+const REST_LOW: f32 = 0.15;
+const REST_HIGH: f32 = 1.0;
+pub(super) const STILL: f32 = 0.80;
+/// The glow with the music silent and at its loudest. (The silent glow
+/// lower, the loud one as before, so the music moves it more: 2026-12-12,
+/// "audio responsive"; was 0.30, then 0.25 until midday.)
+const MUSIC_LOW: f32 = 0.08;
 const MUSIC_HIGH: f32 = 1.0;
+/// The music's level is raised to this power before it lights the glow
+/// (2026-12-12 midday, "breathe way more with the music"): the steady middle
+/// of a song sits lower and a beat stands out above it.
+const MUSIC_CURVE: f32 = 1.6;
+/// How much the halo and the fish grow from the glow's darkest to its
+/// brightest (2026-12-12 midday, the to-do list's "audio responsive logo too
+/// and glow"): the halo by a fifth, the fish by 4% (enough to be seen to
+/// breathe, not enough to wobble).
+const HALO_GROWS: f32 = 0.20;
+const LOGO_GROWS: f32 = 0.04;
+
+/// The halo's size for a glow `brightness`, as a share of its own: 0.90 to
+/// 1.10 (2026-12-12 midday).
+pub(super) fn halo_scale(brightness: f32) -> f32 {
+    1.0 + HALO_GROWS * (brightness.clamp(0.0, 1.0) - 0.5)
+}
+
+/// The fish's size for a glow `brightness`, as a share of its own: 0.98 to
+/// 1.02 (2026-12-12 midday).
+pub(super) fn logo_scale(brightness: f32) -> f32 {
+    1.0 + LOGO_GROWS * (brightness.clamp(0.0, 1.0) - 0.5)
+}
 /// The blur's reach as a share of the halo's side, and how much the blurred
 /// edge is strengthened (so the light hugs the fish before it fades).
+/// (Stronger since 2026-12-12, "more glow"; was 230. The reach, `SPREAD`, is
+/// unchanged, so nothing around the fish moves.)
 const BLUR_SHARE: f32 = 0.045;
-const GAIN: u32 = 230;
+const GAIN: u32 = 300;
 
 /// The breath at `now` (ms): from [`REST_LOW`] to [`REST_HIGH`] and back.
 pub(super) fn breath(now: u64) -> f32 {
@@ -55,7 +90,8 @@ pub(super) fn brightness(rest: f32, music: Option<(f32, f32)>) -> f32 {
     match music {
         None => rest,
         Some((level, weight)) => {
-            let to = MUSIC_LOW + (MUSIC_HIGH - MUSIC_LOW) * level.clamp(0.0, 1.0);
+            // (Through [`MUSIC_CURVE`] since 2026-12-12 midday.)
+            let to = MUSIC_LOW + (MUSIC_HIGH - MUSIC_LOW) * level.clamp(0.0, 1.0).powf(MUSIC_CURVE);
             rest + (to - rest) * weight.clamp(0.0, 1.0)
         }
     }
@@ -111,23 +147,105 @@ fn tint(alpha: &[u8], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
-/// The halo made at one size: a 32-bit picture of ours with a device context
-/// over it, for `AlphaBlend`.
+/// The halo made at one size (2026-12-12 afternoon, the user: "the glow
+/// around the logo is blocky fix"): its pixels at its own size, and a
+/// picture of ours as large as it grows, which each frame's halo is made in
+/// at the size and place it is drawn ([`resample`]) and drawn from as it is,
+/// pixel for pixel. (Until then the halo was one picture stretched by
+/// `AlphaBlend` as it grew, and `AlphaBlend` stretches without smoothing,
+/// whatever the stretch mode: each of its pixels came out as a block.)
 struct Halo {
     /// The logo, the halo's size in pixels and the logo's inset in it.
     key: (usize, i32, i32, i32),
+    /// The halo at its own size: premultiplied blue, green, red and alpha.
+    pixels: Vec<u8>,
+    frame: Frame,
+}
+
+/// A 32-bit picture of ours with a device context over it, for
+/// `AlphaBlend`, and where its pixels are (2026-12-12 afternoon).
+struct Frame {
     dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
+    bits: *mut u8,
+    w: i32,
+    h: i32,
 }
 
-impl Drop for Halo {
+impl Drop for Frame {
     fn drop(&mut self) {
         // SAFETY: our own objects, the bitmap selected out before it goes.
         unsafe {
             SelectObject(self.dc, self.old);
             DeleteObject(self.bitmap);
             DeleteDC(self.dc);
+        }
+    }
+}
+
+/// A frame `w` x `h` pixels, clear; `None` where Windows cannot make it.
+fn frame(w: i32, h: i32) -> Option<Frame> {
+    let header = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..Default::default() };
+    let info = BITMAPINFO { bmiHeader: header, ..Default::default() };
+    let mut bits: *mut std::ffi::c_void = null_mut();
+    // SAFETY: a memory DC and a DIB section of ours (let go in `Drop`, or
+    // here where one could not be made).
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if bitmap.is_null() || bits.is_null() {
+            DeleteDC(dc);
+            return None;
+        }
+        let old = SelectObject(dc, bitmap);
+        Some(Frame { dc, bitmap, old, bits: bits.cast(), w, h })
+    }
+}
+
+/// A 4 x 4 ordered dither, in sixteenths: the halo's faint outer light comes
+/// out as a smooth fade instead of rings of one shade each (2026-12-12
+/// afternoon, "blocky").
+const DITHER: [[u64; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+
+/// The halo `src` (`sw` x `sh` pixels, premultiplied) made `scale` times its
+/// size with its top-left `ox`, `oy` pixels into `out` (`stride` pixels a
+/// row), into `out`'s first `bw` x `bh` pixels, smoothly (each pixel from
+/// the four it falls between) and at `alpha` (in 256ths), so the halo grows
+/// and moves by fractions of a pixel (2026-12-12 afternoon, the user: "the
+/// glow around the logo is blocky fix").
+#[allow(clippy::too_many_arguments)]
+fn resample(src: &[u8], sw: usize, sh: usize, out: &mut [u8], stride: usize, bw: usize, bh: usize, ox: f32, oy: f32, scale: f32, alpha: u32) {
+    // Where each column and row of `out` falls in `src`: the pixel before it
+    // and how far past it, in 256ths.
+    let along = |i: usize, o: f32| {
+        let at = (i as f32 + 0.5 - o) / scale - 0.5;
+        let from = at.floor();
+        let part = ((at - from) * 256.0).round() as u64;
+        if part >= 256 { (from as isize + 1, 0) } else { (from as isize, part) }
+    };
+    let columns: Vec<(isize, u64)> = (0..bw).map(|i| along(i, ox)).collect();
+    let alpha = u64::from(alpha.min(256));
+    let get = |x: isize, y: isize, ch: usize| -> u64 {
+        if x < 0 || y < 0 || x as usize >= sw || y as usize >= sh {
+            return 0;
+        }
+        u64::from(src[(y as usize * sw + x as usize) * 4 + ch])
+    };
+    for j in 0..bh {
+        let (y0, fy) = along(j, oy);
+        let row = &mut out[j * stride * 4..][..bw * 4];
+        for (i, &(x0, fx)) in columns.iter().enumerate() {
+            let dither = ((DITHER[j % 4][i % 4] * 2 + 1) << 24) / 32;
+            for ch in 0..4 {
+                let top = get(x0, y0, ch) * (256 - fx) + get(x0 + 1, y0, ch) * fx;
+                let bottom = get(x0, y0 + 1, ch) * (256 - fx) + get(x0 + 1, y0 + 1, ch) * fx;
+                let sum = top * (256 - fy) + bottom * fy;
+                row[i * 4 + ch] = ((sum * alpha + dither) >> 24).min(255) as u8;
+            }
         }
     }
 }
@@ -162,32 +280,22 @@ fn make(logo: usize, w: i32, h: i32, inset: i32) -> Option<Halo> {
     let alpha: Vec<u8> = pixels.chunks_exact(4).map(|p| p[3]).collect();
     let radius = ((w.min(h) as f32 * BLUR_SHARE).round() as usize).max(1);
     let halo = tint(&halo_alpha(&alpha, wu, hu, radius), wu, hu);
-    let header = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..Default::default() };
-    let info = BITMAPINFO { bmiHeader: header, ..Default::default() };
-    let mut bits: *mut std::ffi::c_void = null_mut();
-    // SAFETY: a memory DC and a DIB section of ours (let go in `Drop`, or
-    // here where one could not be made), filled with `halo`'s bytes, which
-    // are exactly its size.
-    unsafe {
-        let dc = CreateCompatibleDC(null_mut());
-        if dc.is_null() {
-            return None;
-        }
-        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        if bitmap.is_null() || bits.is_null() {
-            DeleteDC(dc);
-            return None;
-        }
-        std::ptr::copy_nonoverlapping(halo.as_ptr(), bits.cast::<u8>(), halo.len());
-        let old = SelectObject(dc, bitmap);
-        Some(Halo { key: (logo, w, h, inset), dc, bitmap, old })
-    }
+    // (The frame as large as the halo grows, with a pixel to spare each side
+    // for a place between pixels, 2026-12-12 afternoon.)
+    let most = halo_scale(1.0);
+    let frame = frame((w as f32 * most).ceil() as i32 + 2, (h as f32 * most).ceil() as i32 + 2)?;
+    Some(Halo { key: (logo, w, h, inset), pixels: halo, frame })
 }
 
 /// The halo of `logo` around its place `at` (layout units: the logo's own
-/// square), at `brightness` (0 to 1).
+/// square, at its own size), at `brightness` (0 to 1), and grown about its
+/// middle by [`halo_scale`] (2026-12-12 midday). The halo is made once at
+/// its own size; each frame it is made again from those pixels at the size
+/// and place it is drawn, smoothly and at fractions of a pixel, and drawn
+/// pixel for pixel (2026-12-12 afternoon, the user: "the glow around the
+/// logo is blocky fix"; it was stretched by `AlphaBlend`, without smoothing).
 pub(super) fn draw(c: &Canvas, logo: usize, at: [i32; 4], brightness: f32) {
-    let alpha = (brightness.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let alpha = (brightness.clamp(0.0, 1.0) * 256.0).round() as u32;
     if logo == 0 || alpha == 0 {
         return;
     }
@@ -197,21 +305,43 @@ pub(super) fn draw(c: &Canvas, logo: usize, at: [i32; 4], brightness: f32) {
     if w <= 2 * inset || h <= 2 * inset {
         return;
     }
+    // Where it is drawn, grown about its middle, at fractions of a pixel,
+    // and the whole pixels that hold it.
+    let scale = halo_scale(brightness);
+    let (dw, dh) = (w as f32 * scale, h as f32 * scale);
+    let (left, top) = (x as f32 + (w as f32 - dw) / 2.0, y as f32 + (h as f32 - dh) / 2.0);
+    let (bx, by) = (left.floor() as i32, top.floor() as i32);
+    let (bw, bh) = ((left + dw).ceil() as i32 - bx, (top + dh).ceil() as i32 - by);
     HALO.with_borrow_mut(|halo| {
         if halo.as_ref().is_none_or(|made| made.key != (logo, w, h, inset)) {
             *halo = None;
             *halo = make(logo, w, h, inset);
         }
-        let Some(made) = halo.as_ref() else { return };
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
+        let Some(made) = halo.as_mut() else { return };
+        let (bw, bh) = (bw.min(made.frame.w), bh.min(made.frame.h));
+        if bw <= 0 || bh <= 0 {
+            return;
+        }
+        // SAFETY: GDI is done with the frame (the last frame's `AlphaBlend`)
+        // before its pixels are written: `GdiFlush`, as Windows asks of a
+        // DIB section's memory; the pixels are the frame's own, `w * h * 4`
+        // bytes, written by this thread alone.
+        let out = unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts_mut(made.frame.bits, (made.frame.w * made.frame.h * 4) as usize)
+        };
+        resample(&made.pixels, w as usize, h as usize, out, made.frame.w as usize, bw as usize, bh as usize, left - bx as f32, top - by as f32, scale, alpha);
+        // (Its brightness is in its pixels: drawn as it is.)
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
         // SAFETY: the canvas's own DC, taken from GDI+ (which flushes what it
-        // drew first) and given back; our halo's DC.
+        // drew first) and given back; our frame's DC, drawn from pixel for
+        // pixel.
         unsafe {
             let mut dc = null_mut();
             if GdipGetDC(c.graphics, &mut dc) != GP_OK || dc.is_null() {
                 return;
             }
-            AlphaBlend(dc, x, y, w, h, made.dc, 0, 0, w, h, blend);
+            AlphaBlend(dc, bx, by, bw, bh, made.frame.dc, 0, 0, bw, bh, blend);
             GdipReleaseDC(c.graphics, dc);
         }
     });
@@ -242,10 +372,27 @@ mod tests {
     }
 
     #[test]
-    fn the_glow_breathes_in_front_and_follows_music_wherever_seen() {
+    fn the_glow_breathes_and_follows_music_wherever_seen() {
         use super::super::{FRONT, HIDDEN, SEEN, glow_may_move};
-        assert!(glow_may_move(FRONT, false) && !glow_may_move(SEEN, false) && !glow_may_move(HIDDEN, false));
-        assert!(glow_may_move(FRONT, true) && glow_may_move(SEEN, true) && !glow_may_move(HIDDEN, true));
+        // (Breathing wherever seen since 2026-12-12; in front only while a game runs.)
+        assert!(glow_may_move(FRONT, false, false) && glow_may_move(SEEN, false, false) && !glow_may_move(HIDDEN, false, false));
+        assert!(glow_may_move(FRONT, false, true) && !glow_may_move(SEEN, false, true) && !glow_may_move(HIDDEN, false, true));
+        assert!(glow_may_move(FRONT, true, true) && glow_may_move(SEEN, true, true) && !glow_may_move(HIDDEN, true, true));
+    }
+
+    #[test]
+    fn the_breath_is_deep_and_the_beat_shows() {
+        // (2026-12-12, the user: "make the fish glow way more like breathe way
+        // more with the music": at least half the light comes and goes.)
+        let (low, high) = (breath(0), breath(BREATH_MS / 2));
+        assert!(high - low >= 0.75, "{low} {high}");
+        // A beat at three quarters is far brighter than the music at a quarter.
+        let (soft, loud) = (brightness(0.6, Some((0.25, 1.0))), brightness(0.6, Some((0.75, 1.0))));
+        assert!(loud - soft > 0.4, "{soft} {loud}");
+        // The fish and its halo swell with the glow, the halo more.
+        assert!(halo_scale(1.0) > halo_scale(REST_LOW) && logo_scale(1.0) > logo_scale(REST_LOW));
+        assert!(halo_scale(1.0) - halo_scale(REST_LOW) > logo_scale(1.0) - logo_scale(REST_LOW));
+        assert!((logo_scale(1.0) - 1.0).abs() < 0.05, "the fish only a little");
     }
 
     #[test]
@@ -265,6 +412,45 @@ mod tests {
         assert!(at(27, 20) < at(25, 20), "fading out");
         assert_eq!(at(0, 0), 0, "nothing far away");
         assert_eq!(halo_alpha(&vec![0; w * h], w, h, 3), vec![0; w * h], "no shape, no halo");
+    }
+
+    /// The halo is made again at each size smoothly, not in blocks
+    /// (2026-12-12 afternoon, the user: "the glow around the logo is blocky
+    /// fix"): at its own size and place it comes out as it is; grown by a
+    /// fraction of a pixel, a hard edge comes out with shades between, where
+    /// a stretch without smoothing gives only the two; its brightness is in
+    /// its pixels, and it stays premultiplied.
+    #[test]
+    fn the_halo_is_made_again_smoothly_at_each_size() {
+        let (w, h) = (24usize, 24usize);
+        let mut alpha = vec![0u8; w * h];
+        for y in 6..18 {
+            for x in 6..18 {
+                alpha[y * w + x] = 255;
+            }
+        }
+        let src = tint(&alpha, w, h);
+        let (fw, fh) = (w + 4, h + 4);
+        let mut out = vec![0u8; fw * fh * 4];
+        resample(&src, w, h, &mut out, fw, w, h, 0.0, 0.0, 1.0, 256);
+        for y in 0..h {
+            assert_eq!(&out[y * fw * 4..][..w * 4], &src[y * w * 4..][..w * 4], "row {y}: as it is");
+        }
+        // Grown a little and moved a fraction of a pixel.
+        let mut out = vec![0u8; fw * fh * 4];
+        resample(&src, w, h, &mut out, fw, fw, fh, 0.6, 0.6, 1.07, 256);
+        let alphas: Vec<u8> = out.chunks_exact(4).map(|p| p[3]).collect();
+        assert!(alphas.iter().any(|&a| a > 20 && a < 235), "shades between at the edge");
+        assert!(out.chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]), "premultiplied");
+        // Half bright: about half of each pixel.
+        let mut half = vec![0u8; fw * fh * 4];
+        resample(&src, w, h, &mut half, fw, w, h, 0.0, 0.0, 1.0, 128);
+        let middle = (12 * fw + 12) * 4 + 3;
+        assert!((127..=128).contains(&half[middle]), "{}", half[middle]);
+        // Nothing at no brightness.
+        let mut none = vec![7u8; fw * fh * 4];
+        resample(&src, w, h, &mut none, fw, w, h, 0.0, 0.0, 1.0, 0);
+        assert!(none[..w * 4].iter().all(|&v| v == 0));
     }
 
     #[test]

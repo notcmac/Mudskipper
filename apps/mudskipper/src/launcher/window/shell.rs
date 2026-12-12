@@ -337,7 +337,7 @@ pub(super) struct Seen {
     /// The game's executable is chosen and there.
     pub(super) game: bool,
     /// The colour of the Components page's row of the engine the next run
-    /// plays (larp's, or Mudskipper's own); `None` until its look has it.
+    /// plays (cmac's, or Mudskipper's own); `None` until its look has it.
     pub(super) engine: Option<Level>,
     /// The upscaler's chip is DLSS's: NVIDIA DLSS is chosen on an RTX card.
     /// Else it is FSR's (AMD FidelityFX does the work).
@@ -398,7 +398,7 @@ fn worse(a: Tone, b: Tone) -> Tone {
 /// The readiness checks along the bottom, the same five on every card: the
 /// game, the engine, the upscaler's files (DLSS's where it is chosen on an
 /// NVIDIA RTX card, else AMD FidelityFX's), the PC checks and the shaders
-/// (the shader cache, or larp's pipelines). The engine's and the upscaler's
+/// (the shader cache, or cmac's pipelines). The engine's and the upscaler's
 /// say what their rows on the Components page say, and open it (2026-12-10,
 /// the shell's joins). The Components chip went on 2026-12-11 (the user:
 /// "remove componets options"): what it said, the rest of what the engine
@@ -463,7 +463,7 @@ fn rows(s: &State, dlss: bool) -> [Option<Level>; 2] {
     if let Some(sample) = s.sample {
         return sample.rows;
     }
-    let engine = if super::super::larp::chosen(&s.choices) { Id::Larp } else { Id::Mudskipper };
+    let engine = if super::super::cmac::chosen(&s.choices) { Id::Cmac } else { Id::Mudskipper };
     let upscaler = if dlss { Id::Dlss } else { Id::FidelityFx };
     [runtimes::level_of(engine), runtimes::level_of(upscaler)]
 }
@@ -647,7 +647,7 @@ mod tests {
         let checks = readiness(&looking);
         assert_eq!([checks[1].tone, checks[2].tone, checks[3].tone, checks[4].tone], [Tone::Busy; 4]);
         assert_eq!(headline(&checks), ("Checking your PC...".to_owned(), Tone::Busy));
-        // Larp's files not found: red, as the engine's row on the Components
+        // Cmac's files not found: red, as the engine's row on the Components
         // page (amber until 2026-12-10, the shell's joins).
         assert_eq!(readiness(&Seen { engine: Some(Level::Problem), ..all_green(true) })[1].tone, Tone::Bad);
         // Shaders out of date or pipelines to warm: amber, never red.

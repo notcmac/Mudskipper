@@ -1,0 +1,54 @@
+[package]
+name = "cmac"
+description = "Command-line front end: inspect, census, convert, run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cmac-core.workspace = true
+cmac-pe.workspace = true
+cmac-loader.workspace = true
+cmac-hle.workspace = true
+cmac-shader = { workspace = true, features = ["host"] }
+cmac-game.workspace = true
+# Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
+cmac-gpu.workspace = true
+# VI-Ultrawide's edits of the title's code (`ultrawide.rs`, CMAC_ULTRAWIDE=1;
+# from vodka 0e0b3ca and e414efc, 2026-12-10).
+cmac-ultrawide.workspace = true
+mimalloc.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+iced-x86.workspace = true
+memchr.workspace = true
+clap.workspace = true
+walkdir.workspace = true
+cmac-tracy.workspace = true
+tracing.workspace = true
+# Win32_System_Threading: the named mutexes of the run guard (`run_guard.rs`,
+# the master plan's S1.3c, 2026-12-06).
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+
+[features]
+# Debug-level logs and the debugging switches (frame capture, stack dumps,
+# the host debug layer, scripted keys). Off in a plain release build.
+diagnostics = [
+    "cmac-core/diagnostics",
+    "cmac-gpu/diagnostics",
+    "cmac-hle/diagnostics",
+    "cmac-loader/diagnostics",
+    "cmac-shader/diagnostics",
+]
+# A Tracy profiler client (`cmac-tracy`): zones, frame marks, plots and
+# thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
+# release and diag builds.
+tracy = ["cmac-tracy/tracy"]
+# NVIDIA's Aftermath on Windows (`cmac-gpu` `aftermath.rs`, `CMAC_AFTERMATH`): built only
+# when asked for (`--features aftermath`).
+aftermath = ["cmac-hle/aftermath"]
+
+[lints]
+workspace = true

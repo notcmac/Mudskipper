@@ -1,9 +1,9 @@
 //! The menu's painter: the plum gradient, the tabs, the rows and their
 //! controls, the help and the foot buttons, into a picture of any size.
 //!
-//! Moved here from larp's `larp-hle` `settings\look.rs` on 2026-12-07 (plan
-//! UI-1), unchanged but for the `pub` marks; larp's menu shot
-//! (`LARP_MENU_SHOT`) is the same, byte for byte, before and after.
+//! Moved here from cmac's `cmac-hle` `settings\look.rs` on 2026-12-07 (plan
+//! UI-1), unchanged but for the `pub` marks; cmac's menu shot
+//! (`CMAC_MENU_SHOT`) is the same, byte for byte, before and after.
 
 use crate::input::{Hits, Rect};
 use crate::raster::*;
@@ -252,7 +252,7 @@ fn scroll_from(lines: &[Line], ys: &[(f32, f32)], end: f32, picked: usize, previ
 /// `previous` (reference pixels): for an engine to keep per tab and hand to
 /// [`paint_hits_from`].
 ///
-/// From upstream larp #4408 (5cfdc250, by Altroo; 2026-12-10): the list stays
+/// From upstream LarpCity #4408 (5cfdc250, by Altroo; 2026-12-10): the list stays
 /// where it was unless the picked line would leave the sight, so moving back
 /// up from the bottom moves the highlight inside the list instead of dragging
 /// the list with it. With `previous` 0 it is the rule as it was.
@@ -269,7 +269,7 @@ pub fn paint_hits(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>, H
 }
 
 /// [`paint_hits`] with the list standing where the engine kept it
-/// (`previous`, from [`list_scroll`]; upstream larp #4408, 2026-12-10). The
+/// (`previous`, from [`list_scroll`]; upstream LarpCity #4408, 2026-12-10). The
 /// view itself is unchanged, so an engine that keeps no offset goes on
 /// calling [`paint_hits`] and gets the picture it got before.
 pub fn paint_hits_from(v: &View, w: u32, h: u32, previous: f32) -> Option<(u32, u32, Vec<[u8; 4]>, Hits)> {
@@ -350,7 +350,7 @@ pub fn paint_hits_from(v: &View, w: u32, h: u32, previous: f32) -> Option<(u32, 
         let active = i == v.tab;
         let (hh, s) = (ty1 - ty0, slant);
         // Both sides lean as "/": the bottom further left than the top.
-        // From upstream larp #3574 (7c9ff1ee, by Magn-coder; 2026-12-10): the tab shown is solid
+        // From upstream LarpCity #3574 (7c9ff1ee, by Magn-coder; 2026-12-10): the tab shown is solid
         // too. It was drawn without raising the picture's alpha, so on a see-through menu the
         // white tab let the game show through under its dark letters.
         c.shape((x0 - s, ty0, x1 + s, ty1), WHITE, if active { 1.0 } else { 0.16 }, true, |px, py| {
@@ -400,14 +400,14 @@ pub fn paint_hits_from(v: &View, w: u32, h: u32, previous: f32) -> Option<(u32, 
 
     // The list: rows always 68 high (the list scrolls), a heading 68 high with 30 before it
     // (`list_bounds`), standing where it stood unless the picked line needs it moved
-    // (`scroll_from`; upstream larp #4408, 2026-12-10).
+    // (`scroll_from`; upstream LarpCity #4408, 2026-12-10).
     let (top, bottom): (f32, f32) = (LIST_TOP, LIST_BOTTOM);
     let (ys, content_end) = list_bounds(&v.lines);
     let scroll = scroll_from(&v.lines, &ys, content_end, v.picked, previous);
     let (lx0, lx1): (f32, f32) = (33.0, 970.0);
     let arrow_right = 925.0;
     // The on/off words come in the view (2026-12-07, UI-1: this painter no
-    // longer reads larp's catalog, so both engines can use it).
+    // longer reads cmac's catalog, so both engines can use it).
     let yes_no = (v.words.on.as_str(), v.words.off.as_str());
     let mut counter = (0, 0);
     for (i, (l, &(y0, y1))) in v.lines.iter().zip(&ys).enumerate() {
@@ -614,7 +614,7 @@ mod tests {
         }
     }
 
-    /// Upstream larp #3574's test (7c9ff1ee; 2026-12-10), with this menu's white.
+    /// Upstream LarpCity #3574's test (7c9ff1ee; 2026-12-10), with this menu's white.
     #[test]
     fn the_tab_shown_is_solid_on_a_see_through_background() {
         let mut v = sample(2);
@@ -628,7 +628,7 @@ mod tests {
         assert!(px[(80 * w + 84) as usize][3] < 255);
     }
 
-    /// Upstream larp #4408's tests (5cfdc250; 2026-12-10), on the list's rule.
+    /// Upstream LarpCity #4408's tests (5cfdc250; 2026-12-10), on the list's rule.
     #[test]
     fn moving_up_from_the_bottom_moves_the_highlight_inside_the_list() {
         let lines: Vec<Line> = (0..24).map(|i| row(&format!("Setting {i}"))).collect();

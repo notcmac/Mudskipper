@@ -4,28 +4,28 @@
 //! for lower end PC's, make the recommendation button do the same as
 //! larpcity does so they can turn it on via the launcher").
 //!
-//! The proposal is larp's own: its "Recommended settings for your PC"
-//! (`nvidia/larp/docs/recommended-settings.md`, `larp-hle`
-//! `settings/recommend.rs`), a table by the card's kind and memory that larp
+//! The proposal is cmac's own: its "Recommended settings for your PC"
+//! (`nvidia/cmac/docs/recommended-settings.md`, `cmac-hle`
+//! `settings/recommend.rs`), a table by the card's kind and memory that cmac
 //! built from the LarpCity community's settings-by-spec forum, where players
-//! post the settings and frame rates their hardware gets, and from larp's
-//! own measurements. Credit for the table goes to larp (CNF-Larp,
+//! post the settings and frame rates their hardware gets, and from cmac's
+//! own measurements. Credit for the table goes to cmac (CNF-Larp,
 //! GPL-3.0-or-later) and to the players who wrote those reports. The
-//! launcher asks the larp program it carries (`larp.exe recommend --json`,
+//! launcher asks the cmac program it carries (`cmac.exe recommend --json`,
 //! [`look`]) rather than copying the table, so the lines, their guards and
-//! their reasons are exactly larp's; what the launcher writes itself at
+//! their reasons are exactly cmac's; what the launcher writes itself at
 //! every start is given to it as `--now`.
 //!
 //! Never automatic (the project's rule: nothing lowers settings by the
 //! card's size by itself): the page shows every line, what is set now, what
 //! is proposed and why, and only the player's Apply changes anything
-//! ([`apply_to_choices`], [`apply_to_larp`]). Applied, a setting the
+//! ([`apply_to_choices`], [`apply_to_cmac`]). Applied, a setting the
 //! launcher owns (the upscaler's mode, the output size, frame generation,
 //! the console) goes into the launcher's own choices, so the Settings page
-//! shows it and the next Play writes it; any other goes into larp's own
-//! files, as larp's own apply does. On Mudskipper's own engine (an AMD card
-//! that did not choose Larp+) only what the launcher's settings can say is
-//! applied; the rest is shown as Larp+'s alone.
+//! shows it and the next Play writes it; any other goes into cmac's own
+//! files, as cmac's own apply does. On Mudskipper's own engine (an AMD card
+//! that did not choose CMAC) only what the launcher's settings can say is
+//! applied; the rest is shown as CMAC's alone.
 
 use std::io::Read as _;
 use std::path::Path;
@@ -37,12 +37,12 @@ use windows_sys::Win32::Foundation::HWND;
 
 use super::choices::{Choices, OUTPUTS, PROFILES, profiles_for};
 
-/// How long larp may take to answer before it is stopped (2026-12-11): it
+/// How long cmac may take to answer before it is stopped (2026-12-11): it
 /// reads the card, the memory and the display and prints a line, about a
 /// second; a first start of the program may take longer.
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Where larp keeps a line's key: its `settings.ini` or its menu's own file.
+/// Where cmac keeps a line's key: its `settings.ini` or its menu's own file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Place {
     Settings,
@@ -50,8 +50,8 @@ pub(super) enum Place {
 }
 
 /// One line that would change something: the key, what is set now and what
-/// is proposed (larp's words), the reason's message key (larp's,
-/// `recommend.why.*`) and larp's own text for it.
+/// is proposed (cmac's words), the reason's message key (cmac's,
+/// `recommend.why.*`) and cmac's own text for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Line {
     pub(super) place: Place,
@@ -62,7 +62,7 @@ pub(super) struct Line {
     pub(super) reason: String,
 }
 
-/// What larp proposed for this PC: its card and memory, and the lines that
+/// What cmac proposed for this PC: its card and memory, and the lines that
 /// differ from what is set now (none: nothing to change).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Proposal {
@@ -76,36 +76,36 @@ pub(super) struct Proposal {
 pub(super) enum Goes {
     /// The launcher's own choices (the Settings page), written at every Play.
     Launcher,
-    /// Larp's own files (its in-game menu's settings).
-    Larp,
-    /// Nowhere: Larp+'s alone, and Mudskipper's own engine plays.
-    LarpOnly,
+    /// Cmac's own files (its in-game menu's settings).
+    Cmac,
+    /// Nowhere: CMAC's alone, and Mudskipper's own engine plays.
+    CmacOnly,
 }
 
-/// The review on the page: the proposal, and whether larp played with the
+/// The review on the page: the proposal, and whether cmac played with the
 /// choices it was asked for (which decides where each line goes).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Review {
     pub(super) proposal: Proposal,
-    pub(super) larp: bool,
+    pub(super) cmac: bool,
 }
 
 impl Review {
     /// Where `line` goes.
     pub(super) fn goes(&self, line: &Line) -> Goes {
-        goes(self.larp, &line.key)
+        goes(self.cmac, &line.key)
     }
 
-    /// The lines Apply changes (not Larp+'s alone on Mudskipper's engine).
+    /// The lines Apply changes (not CMAC's alone on Mudskipper's engine).
     pub(super) fn applicable(&self) -> usize {
-        self.proposal.lines.iter().filter(|l| self.goes(l) != Goes::LarpOnly).count()
+        self.proposal.lines.iter().filter(|l| self.goes(l) != Goes::CmacOnly).count()
     }
 }
 
 /// Why no proposal could be read: said plainly on the page's card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Failure {
-    /// Larp's program is not there or could not be unpacked.
+    /// Cmac's program is not there or could not be unpacked.
     Missing,
     /// It did not answer within [`TIMEOUT`].
     Timeout,
@@ -140,24 +140,24 @@ pub(super) fn close() {
     cache().review = None;
 }
 
-/// Where a line for `key` goes when larp plays (`larp`) or Mudskipper's own
+/// Where a line for `key` goes when cmac plays (`cmac`) or Mudskipper's own
 /// engine does: the console, the output size, the upscaler's mode and frame
-/// generation are the launcher's own choices ([`super::larp::RECOMMEND_OWN`]);
-/// on Mudskipper's engine the console stays Larp+'s (its Series S turns the
+/// generation are the launcher's own choices ([`super::cmac::RECOMMEND_OWN`]);
+/// on Mudskipper's engine the console stays CMAC's (its Series S turns the
 /// upscaler off there, which the table's lines do not mean), and any other
-/// line is larp's own file's.
-fn goes(larp: bool, key: &str) -> Goes {
+/// line is cmac's own file's.
+fn goes(cmac: bool, key: &str) -> Goes {
     match key {
-        "console" if larp => Goes::Launcher,
-        k if super::larp::RECOMMEND_OWN.contains(&k) => Goes::Launcher,
-        _ if larp => Goes::Larp,
-        _ => Goes::LarpOnly,
+        "console" if cmac => Goes::Launcher,
+        k if super::cmac::RECOMMEND_OWN.contains(&k) => Goes::Launcher,
+        _ if cmac => Goes::Cmac,
+        _ => Goes::CmacOnly,
     }
 }
 
 /// The `--now` pairs where Mudskipper's own engine plays with `c`: the
 /// output size, the upscaler's mode and frame generation as its next run
-/// has them, in larp's words, and the console.
+/// has them, in cmac's words, and the console.
 fn mudskipper_now(c: &Choices) -> Vec<(String, String)> {
     let upscales = c.fsr != 0 && !c.series_s;
     let mode = if upscales { PROFILES[c.fsr.min(PROFILES.len() - 1)].0.replace('_', " ") } else { "off".to_owned() };
@@ -178,7 +178,7 @@ fn refresh(window: usize) {
     }
 }
 
-/// Asks larp for its proposal for this PC and the choices `c` on a worker
+/// Asks cmac for its proposal for this PC and the choices `c` on a worker
 /// thread, and opens the review with it (or says why not) when it answers;
 /// posts `window::REFRESH` then. Nothing is changed. Ignored while a look
 /// is already running.
@@ -192,13 +192,13 @@ pub(super) fn look(window: HWND, c: &Choices) {
     }
     let (target, c) = (window as usize, c.clone());
     let started = std::thread::Builder::new().name("recommend".to_owned()).spawn(move || {
-        let larp = super::larp::chosen(&c);
-        let found = ask(&c, larp);
+        let cmac = super::cmac::chosen(&c);
+        let found = ask(&c, cmac);
         {
             let mut r = cache();
             r.looking = false;
             match found {
-                Ok(proposal) => r.review = Some(Review { proposal, larp }),
+                Ok(proposal) => r.review = Some(Review { proposal, cmac }),
                 Err(why) => r.failed = Some(why),
             }
         }
@@ -209,19 +209,19 @@ pub(super) fn look(window: HWND, c: &Choices) {
     }
 }
 
-/// Larp's answer for `c`, larp playing (`larp`) or not: its program run with
+/// Cmac's answer for `c`, cmac playing (`cmac`) or not: its program run with
 /// [`TIMEOUT`], its one line of JSON read ([`parse`]).
-fn ask(c: &Choices, larp: bool) -> Result<Proposal, Failure> {
+fn ask(c: &Choices, cmac: bool) -> Result<Proposal, Failure> {
     let home = super::home().map_err(|_| Failure::Failed)?;
-    let engine = super::larp::find(&super::here()).map_err(|why| {
-        tracing::warn!("recommended settings: larp not found: {why}");
+    let engine = super::cmac::find(&super::here()).map_err(|why| {
+        tracing::warn!("recommended settings: the CMAC engine not found: {why}");
         Failure::Missing
     })?;
-    let now = if larp { super::larp::recommend_now(c, &home) } else { mudskipper_now(c) };
-    let mut cmd = super::larp::recommend_command(&engine, c, &home, &now);
+    let now = if cmac { super::cmac::recommend_now(c, &home) } else { mudskipper_now(c) };
+    let mut cmd = super::cmac::recommend_command(&engine, c, &home, &now);
     cmd.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| {
-        tracing::warn!("recommended settings: larp could not be started: {e}");
+        tracing::warn!("recommended settings: CMAC could not be started: {e}");
         Failure::Failed
     })?;
     // Its output is read beside the wait, so a full pipe never holds it.
@@ -247,21 +247,21 @@ fn ask(c: &Choices, larp: bool) -> Result<Proposal, Failure> {
     };
     let text = reader.join().unwrap_or_default();
     let Some(status) = status else {
-        tracing::warn!("recommended settings: larp did not answer in {} s", TIMEOUT.as_secs());
+        tracing::warn!("recommended settings: CMAC did not answer in {} s", TIMEOUT.as_secs());
         return Err(Failure::Timeout);
     };
     if !status.success() {
-        tracing::warn!("recommended settings: larp ended with {status}");
+        tracing::warn!("recommended settings: CMAC ended with {status}");
         return Err(Failure::Failed);
     }
     parse(&text).map_err(|e| {
-        tracing::warn!("recommended settings: larp's answer not read: {e:#}");
+        tracing::warn!("recommended settings: CMAC's answer not read: {e:#}");
         Failure::Failed
     })
 }
 
-/// Larp's `recommend --json` output: its last line that is a JSON object
-/// (2026-12-11; larp's log goes to its error output, but a stray line before
+/// Cmac's `recommend --json` output: its last line that is a JSON object
+/// (2026-12-11; cmac's log goes to its error output, but a stray line before
 /// it is passed over).
 pub(super) fn parse(text: &str) -> anyhow::Result<Proposal> {
     use super::update::json;
@@ -289,7 +289,7 @@ pub(super) fn parse(text: &str) -> anyhow::Result<Proposal> {
     })
 }
 
-/// Puts `value` (larp's word) for `key` into the launcher's choices `c`:
+/// Puts `value` (cmac's word) for `key` into the launcher's choices `c`:
 /// the console, the output size, the upscaler's mode (one the engine
 /// offers) or frame generation. Whether it could.
 fn set_choice(c: &mut Choices, key: &str, value: &str) -> bool {
@@ -323,8 +323,8 @@ fn set_choice(c: &mut Choices, key: &str, value: &str) -> bool {
             v => match v.strip_suffix('x').and_then(|n| n.parse::<u8>().ok()).filter(|n| (2..=4).contains(n)) {
                 Some(times) => {
                     c.framegen = true;
-                    // (2x to 4x, as its row has it: larp on an AMD card's 2x
-                    // cap went with Larp+ for AMD, 2026-12-11.)
+                    // (2x to 4x, as its row has it: cmac on an AMD card's 2x
+                    // cap went with CMAC for AMD, 2026-12-11.)
                     c.framegen_times = times;
                     true
                 }
@@ -348,19 +348,19 @@ pub(super) fn apply_to_choices(c: &mut Choices, review: &Review) -> Vec<String> 
         .collect()
 }
 
-/// Writes the review's lines for larp's own files (where larp plays), and
-/// has the next Play write the launcher's own `applied` keys into larp's
+/// Writes the review's lines for cmac's own files (where cmac plays), and
+/// has the next Play write the launcher's own `applied` keys into cmac's
 /// files even where the F1 menu had changed them: the number of lines
 /// written there, or why not.
-pub(super) fn apply_to_larp(c: &Choices, home: &Path, review: &Review, applied: &[String]) -> Result<usize, String> {
-    if !review.larp {
+pub(super) fn apply_to_cmac(c: &Choices, home: &Path, review: &Review, applied: &[String]) -> Result<usize, String> {
+    if !review.cmac {
         return Ok(0);
     }
-    let own: Vec<&str> = applied.iter().map(String::as_str).filter(|k| super::larp::RECOMMEND_OWN.contains(k)).collect();
-    super::larp::forget_written(home, &own).map_err(|e| e.to_string())?;
+    let own: Vec<&str> = applied.iter().map(String::as_str).filter(|k| super::cmac::RECOMMEND_OWN.contains(k)).collect();
+    super::cmac::forget_written(home, &own).map_err(|e| e.to_string())?;
     let lines: Vec<(bool, String, String)> =
-        review.proposal.lines.iter().filter(|l| review.goes(l) == Goes::Larp).map(|l| (l.place == Place::Menu, l.key.clone(), l.to.clone())).collect();
-    super::larp::write_recommended(c, home, &lines)
+        review.proposal.lines.iter().filter(|l| review.goes(l) == Goes::Cmac).map(|l| (l.place == Place::Menu, l.key.clone(), l.to.clone())).collect();
+    super::cmac::write_recommended(c, home, &lines)
 }
 
 /// The review is over: it closes, and the card says what Apply came to.
@@ -374,12 +374,12 @@ pub(super) fn applied(ok: bool, text: String) {
 /// sample `n` for the choices `c`: 0 to 4, the card as it first stands;
 /// 5, the review with lines (an 8 GB card's: the console, the output, the
 /// upscaler's mode and the streaming budget); 6, the review with nothing to
-/// change; 7, the card when larp could not be read; 8, after Apply.
+/// change; 7, the card when cmac could not be read; 8, after Apply.
 #[cfg(test)]
 pub(super) fn sample(c: &Choices, n: u32) -> Rec {
     let line = |place, key: &str, from: &str, to: &str, why: &str| Line { place, key: key.to_owned(), from: from.to_owned(), to: to.to_owned(), why: format!("recommend.why.{why}"), reason: String::new() };
-    let larp = super::larp::chosen(c);
-    let review = |lines| Some(Review { proposal: Proposal { gpu: "NVIDIA GeForce RTX 4060".to_owned(), vram_mb: 8188, lines }, larp });
+    let cmac = super::cmac::chosen(c);
+    let review = |lines| Some(Review { proposal: Proposal { gpu: "NVIDIA GeForce RTX 4060".to_owned(), vram_mb: 8188, lines }, cmac });
     match n {
         5 => Rec {
             review: review(vec![
@@ -402,7 +402,7 @@ mod tests {
     use super::*;
     use crate::launcher::choices::Maker;
 
-    /// Larp's line, as `larp recommend --json` prints it (2026-12-11).
+    /// Cmac's line, as `cmac recommend --json` prints it (2026-12-11).
     const ANSWER: &str = concat!(
         "{\"version\":1,\"hardware\":{\"line\":\"NVIDIA GeForce RTX 4060, 8 GB \u{b7} 32 GB RAM\",\"gpu\":\"NVIDIA GeForce RTX 4060\",\"vram_mb\":8188,",
         "\"ram_gb\":32,\"threads\":16,\"os\":\"Windows 11\",\"display\":\"2560x1440\"},\"family\":\"Rtx40\",\"tier\":\"Gb8\",\"settings\":null,",
@@ -413,7 +413,7 @@ mod tests {
     );
 
     #[test]
-    fn larps_answer_is_read() {
+    fn cmacs_answer_is_read() {
         // (A stray line before it is passed over.)
         let p = parse(&format!("settings       loaded\n{ANSWER}\n")).expect("read");
         assert_eq!((p.gpu.as_str(), p.vram_mb), ("NVIDIA GeForce RTX 4060", 8188));
@@ -430,9 +430,9 @@ mod tests {
         assert!(none.lines.is_empty());
     }
 
-    /// Where larp plays, the console, the output, the mode and frame
+    /// Where cmac plays, the console, the output, the mode and frame
     /// generation go into the launcher's own choices and the rest into
-    /// larp's files; on Mudskipper's own engine the launcher's own three
+    /// cmac's files; on Mudskipper's own engine the launcher's own three
     /// (not the console) and nothing else.
     #[test]
     fn each_line_goes_where_the_engine_reads_it() {
@@ -440,16 +440,16 @@ mod tests {
             assert_eq!(goes(true, key), Goes::Launcher, "{key}");
         }
         for key in ["stream_budget", "card_budget", "global_illumination_quality"] {
-            assert_eq!(goes(true, key), Goes::Larp, "{key}");
-            assert_eq!(goes(false, key), Goes::LarpOnly, "{key}");
+            assert_eq!(goes(true, key), Goes::Cmac, "{key}");
+            assert_eq!(goes(false, key), Goes::CmacOnly, "{key}");
         }
-        assert_eq!(goes(false, "console"), Goes::LarpOnly);
+        assert_eq!(goes(false, "console"), Goes::CmacOnly);
         for key in ["resolution", "upscaler_mode", "frame_generation"] {
             assert_eq!(goes(false, key), Goes::Launcher, "{key}");
         }
     }
 
-    /// Applied, the launcher's choices take larp's words: Series S, 1080p,
+    /// Applied, the launcher's choices take cmac's words: Series S, 1080p,
     /// balanced, 2x; a mode the engine does not offer is left alone.
     #[test]
     fn applying_sets_the_launchers_own_choices() {
@@ -458,16 +458,16 @@ mod tests {
         let mut lines = p.lines.clone();
         lines.push(Line { place: Place::Settings, key: "resolution".into(), from: "3840x2160".into(), to: "1920x1080".into(), why: String::new(), reason: String::new() });
         lines.push(Line { place: Place::Settings, key: "frame_generation".into(), from: "off".into(), to: "2x".into(), why: String::new(), reason: String::new() });
-        let review = Review { proposal: Proposal { lines, ..p }, larp: true };
+        let review = Review { proposal: Proposal { lines, ..p }, cmac: true };
         let applied = apply_to_choices(&mut nv, &review);
         assert_eq!(applied, ["console", "upscaler_mode", "resolution", "frame_generation"]);
         assert!(nv.series_s && nv.framegen && nv.framegen_times == 2);
         assert_eq!((PROFILES[nv.fsr].0, OUTPUTS[nv.output].0), ("balanced", "1920x1080"));
         assert_eq!(review.applicable(), 5);
         // Mudskipper's own engine: the console and the streaming budget are
-        // Larp+'s alone; its upscaler list has no Native AA.
+        // CMAC's alone; its upscaler list has no Native AA.
         let mut amd = Choices { maker: Maker::Amd, fsr: 3, ..Choices::default() };
-        let mudskipper = Review { larp: false, ..review.clone() };
+        let mudskipper = Review { cmac: false, ..review.clone() };
         let applied = apply_to_choices(&mut amd, &mudskipper);
         assert_eq!(applied, ["upscaler_mode", "resolution", "frame_generation"]);
         assert!(!amd.series_s);
@@ -477,10 +477,10 @@ mod tests {
         assert!(!set_choice(&mut amd, "texture_detail", "1 level down"));
     }
 
-    /// Mudskipper's own engine gives larp what its next run has, in larp's
+    /// Mudskipper's own engine gives cmac what its next run has, in cmac's
     /// words.
     #[test]
-    fn mudskipper_tells_larp_its_own_values() {
+    fn mudskipper_tells_cmac_its_own_values() {
         let c = Choices { maker: Maker::Amd, fsr: 2, output: 3, framegen: true, framegen_times: 2, ..Choices::default() };
         let now = mudskipper_now(&c);
         let value = |key: &str| now.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
@@ -492,23 +492,23 @@ mod tests {
         assert_eq!(off.iter().find(|(k, _)| k == "upscaler_mode").map(|(_, v)| v.as_str()), Some("off"));
     }
 
-    /// Larp's lines for its own files are written into the title's files as
+    /// Cmac's lines for its own files are written into the title's files as
     /// its own apply writes them, the other lines kept; no title folder is
     /// made where there is none.
     #[test]
-    fn larps_own_lines_reach_its_files() {
+    fn cmacs_own_lines_reach_its_files() {
         let home = tempfile::tempdir().expect("a scratch folder");
         // (The one settings store off whatever this PC's switches say, so
         // the test never writes the real one.)
-        let c = Choices { maker: Maker::NvidiaRtx, extra: "LARP_SETTINGS_STORE=0".to_owned(), ..Choices::default() };
+        let c = Choices { maker: Maker::NvidiaRtx, extra: "CMAC_SETTINGS_STORE=0".to_owned(), ..Choices::default() };
         let lines = vec![(true, "stream_budget".to_owned(), "default".to_owned()), (false, "global_illumination_quality".to_owned(), "high".to_owned())];
-        assert_eq!(super::super::larp::write_recommended(&c, home.path(), &lines), Ok(0));
-        assert!(!home.path().join("larp").join("data").exists());
-        let title = home.path().join("larp").join("data").join("0000ABCD");
+        assert_eq!(super::super::cmac::write_recommended(&c, home.path(), &lines), Ok(0));
+        assert!(!home.path().join("cmac").join("data").exists());
+        let title = home.path().join("cmac").join("data").join("0000ABCD");
         std::fs::create_dir_all(&title).expect("a title folder");
         std::fs::write(title.join("settings.ini"), "[picture]\r\nreflex = on\r\nglobal_illumination_quality = ultra\r\n").expect("written");
         std::fs::write(title.join("menu_style.ini"), "stream_budget = 4000\nstyle = new\n").expect("written");
-        assert_eq!(super::super::larp::write_recommended(&c, home.path(), &lines), Ok(2));
+        assert_eq!(super::super::cmac::write_recommended(&c, home.path(), &lines), Ok(2));
         let settings = std::fs::read_to_string(title.join("settings.ini")).unwrap_or_default();
         let menu = std::fs::read_to_string(title.join("menu_style.ini")).unwrap_or_default();
         assert!(settings.contains("global_illumination_quality = high") && settings.contains("reflex = on"), "{settings}");

@@ -262,7 +262,7 @@ The outline as first written:
 **B3. Overlapping the title's compute with its drawing on the card.** Studied 2026-12-10; no code yet. Test 25 showed that driving is card-set (card 92-100% busy), so this moved up.
 
 *Why the title's async compute is off today.*
-- `MUD_RECORD_THREADS=auto` (Fast set) patches the title from five to eight recording threads (`apps/mudskipper/src/subrender.rs`, ported from larp). The same patch sets the title's `g_rdev_async_compute_enabled` to 0.
+- `MUD_RECORD_THREADS=auto` (Fast set) patches the title from five to eight recording threads (`apps/mudskipper/src/subrender.rs`, ported from cmac). The same patch sets the title's `g_rdev_async_compute_enabled` to 0.
 - The reason, from its own notes: each recording thread would get a second context for async compute, and the title has twelve "track slots" for its contexts. That is the queue-slot pointers in every texture's state record, plus a byte-wide slot mask. Five threads plus the render thread, two contexts each, are eleven; eight threads would need eighteen.
 - So async compute on means five recording threads, unless the title's slot mask and state records are patched further. That is deep reverse engineering: 1-3 days, high risk, and only worth it if B3 pays.
 
@@ -348,7 +348,7 @@ The outline as first written:
 
 **B3b. Async compute with eight recording threads** (planning only, 2026-12-10).
 
-*How the limit works today.* `apps/mudskipper/src/subrender.rs` (from larp) and `mudskipper_game::subrender` hold these facts:
+*How the limit works today.* `apps/mudskipper/src/subrender.rs` (from cmac) and `mudskipper_game::subrender` hold these facts:
 - **The context slot mask.** Each recording thread's drawing context takes a "queue slot" (stored at `ctx+0x12300`) from a byte mask. The title sets the mask with `mov byte [mask], 0x1F` at rva 0x247_0CE4; by the instruction's displacement, the mask itself lies near rva 0x75D_DB7C. A context without a slot indexes with −1.
   - The patch sets the mask to `(1 << threads) − 1`: 0xFF for eight threads, every bit of the byte.
 - **Texture state records.** Every texture's record has two pointers per queue slot for five slots: `first_use_rec` at +0 and `worker_xrec` at +0x28. The title's six instructions that index them are replaced. Slots 5 and up go to a side table keyed by the record's address (`track_cell`), which today holds slots 5-7 only (`((slot − 5) × 2 + kind).min(5)`).

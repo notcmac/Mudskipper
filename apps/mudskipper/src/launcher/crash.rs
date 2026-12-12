@@ -38,8 +38,8 @@ const OUT_OF_MEMORY: Cause = cause("launcher.crash.out_of_memory.cause", "launch
 const PANIC: Cause = cause("launcher.crash.panic.cause", "launcher.crash.panic.fix");
 const STOPPED: Cause = cause("launcher.crash.stopped.cause", "launcher.crash.stopped.fix");
 
-/// Larp's exit code where the card has no hardware ray tracing
-/// (`EXIT_UNSUPPORTED_GPU`, larp-gpu's host; vodka's table has it too).
+/// Cmac's exit code where the card has no hardware ray tracing
+/// (`EXIT_UNSUPPORTED_GPU`, cmac-gpu's host; vodka's table has it too).
 const UNSUPPORTED_CARD_EXIT: u32 = 78;
 
 /// How recent the engine's crash log must be to be this run's (vodka's 120 s).
@@ -85,12 +85,12 @@ pub(super) fn cause_of(code: u32, text: &str, maker: Maker) -> Option<Cause> {
 }
 
 /// The last lines of the newest `crashes.log` in the engines' data folders
-/// under `home` (larp's `larp\data\<title>`, Mudskipper's `data\<title>`:
+/// under `home` (cmac's `cmac\data\<title>`, Mudskipper's `data\<title>`:
 /// every title's folder is looked in, none is named) written within
 /// [`RECENT`] of `now`; `None` where there is none.
 pub(super) fn recent_crash_tail(home: &Path, now: SystemTime) -> Option<String> {
     let mut newest: Option<(SystemTime, PathBuf)> = None;
-    for data in [home.join("larp").join("data"), home.join("data")] {
+    for data in [home.join("cmac").join("data"), home.join("data")] {
         let Ok(titles) = std::fs::read_dir(&data) else { continue };
         for title in titles.flatten() {
             let log = title.path().join("crashes.log");
@@ -141,21 +141,21 @@ mod tests {
     #[test]
     fn the_recent_crash_log_is_read() {
         let home = tempfile::tempdir().unwrap();
-        let larp = home.path().join("larp").join("data").join("0000ABCD");
+        let cmac = home.path().join("cmac").join("data").join("0000ABCD");
         let own = home.path().join("data").join("0000ABCD");
-        std::fs::create_dir_all(&larp).unwrap();
+        std::fs::create_dir_all(&cmac).unwrap();
         std::fs::create_dir_all(&own).unwrap();
         let now = SystemTime::now();
         assert_eq!(recent_crash_tail(home.path(), now), None);
         let lines: Vec<String> = (0..40).map(|n| format!("line {n}")).collect();
-        std::fs::write(larp.join("crashes.log"), lines.join("\n")).unwrap();
+        std::fs::write(cmac.join("crashes.log"), lines.join("\n")).unwrap();
         let tail = recent_crash_tail(home.path(), now).unwrap();
         assert_eq!(tail.lines().count(), TAIL_LINES);
         assert!(tail.starts_with("line 16") && tail.ends_with("line 39"));
         // Three minutes on, it is no longer this run's.
         assert_eq!(recent_crash_tail(home.path(), now + Duration::from_secs(180)), None);
         // Mudskipper's own engine's, written later, is the newer.
-        let old = std::fs::File::options().write(true).open(larp.join("crashes.log")).unwrap();
+        let old = std::fs::File::options().write(true).open(cmac.join("crashes.log")).unwrap();
         old.set_modified(now - Duration::from_secs(30)).unwrap();
         std::fs::write(own.join("crashes.log"), "own engine").unwrap();
         assert_eq!(recent_crash_tail(home.path(), now).as_deref(), Some("own engine"));

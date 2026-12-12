@@ -6,7 +6,7 @@
 //! skuza: its launcher's PC Setup page (`launcher/src-tauri/src/pcsetup.rs`).
 //! Compared first with what this launcher had: `doctor`'s page file and disk
 //! (64 GB of memory and page file together, 20 GB free), its rule for a card
-//! the game cannot run on, and larp's NVIDIA shader heap (asked once at
+//! the game cannot run on, and cmac's NVIDIA shader heap (asked once at
 //! Play). Each check here is read as Windows itself has it, not from a
 //! program's printed text:
 //! - the graphics chips present, their drivers' versions and whether
@@ -14,7 +14,7 @@
 //!   (`D3DKMT`), so a setting Windows has on by itself reads as on (the
 //!   registry value vodka read is absent on such a PC);
 //! - NVIDIA's shader cache size is read from the driver's own settings
-//!   (NvAPI, as larp's `nvprofile.rs` reads the heap, ported there from
+//!   (NvAPI, as cmac's `nvprofile.rs` reads the heap, ported there from
 //!   Darner, GPL-3.0-or-later);
 //! - an AMD card gets its own driver check (AMD Software's version, with what
 //!   FSR 4 and Anti-Lag 2 need) and its own shader cache check.
@@ -326,7 +326,7 @@ fn refresh(window: usize) {
     }
 }
 
-/// The card's maker and the engine (larp's or not) the last look was made
+/// The card's maker and the engine (cmac's or not) the last look was made
 /// for: some checks are the engine's own (which program Windows gives the
 /// fast chip, the shader heap), so another engine asks for another look.
 static LOOKED_FOR: Mutex<Option<(Maker, bool)>> = Mutex::new(None);
@@ -336,7 +336,7 @@ static LOOKED_FOR: Mutex<Option<(Maker, bool)>> = Mutex::new(None);
 /// `super::window::REFRESH` to `window` when the look is done. Cheap to
 /// call again with `again` false: nothing is done where nothing changed.
 pub(super) fn look(window: HWND, c: &Choices, again: bool) {
-    let engine = (c.maker, super::larp::chosen(c));
+    let engine = (c.maker, super::cmac::chosen(c));
     let first = {
         let mut r = cache();
         r.off = !on(c);
@@ -471,9 +471,9 @@ enum NvCache {
 #[derive(Debug)]
 struct Facts {
     maker: Maker,
-    /// Whether larp's engine plays (every card but an AMD one; Larp+ for AMD
+    /// Whether cmac's engine plays (every card but an AMD one; CMAC for AMD
     /// went on 2026-12-11).
-    larp: bool,
+    cmac: bool,
     /// The card the game runs on: vendor, name, its own memory. (Kept for
     /// the driver checks; whether it can run the game at all went with the
     /// card's own check, 2026-12-11.)
@@ -493,7 +493,7 @@ struct Facts {
     running: Vec<String>,
     /// `HwSchMode` in the registry (2: asked for).
     hags_setting: Option<u32>,
-    /// Larp's `nv-profile`: `Some(Some(mb))` set, `Some(None)` the driver's
+    /// Cmac's `nv-profile`: `Some(Some(mb))` set, `Some(None)` the driver's
     /// 512 MB, `None` not read.
     heap: Option<Option<u32>>,
     nv_cache: Option<NvCache>,
@@ -555,7 +555,7 @@ fn all(f: &Facts) -> Vec<Check> {
         });
     }
     out.extend(page_file(f.paging.as_deref(), f.ram.unwrap_or(0), f.system_drive, &f.free));
-    if nvidia && f.larp {
+    if nvidia && f.cmac {
         out.extend(shader_heap(f.heap));
     }
     out.extend(match f.maker {
@@ -564,7 +564,7 @@ fn all(f: &Facts) -> Vec<Check> {
         Maker::Other => None,
     });
     out.extend(gpu_choice(f.adapters.len(), &f.gpu_choice));
-    let dlss_g = nvidia && f.card.as_ref().is_none_or(|(_, name, _)| super::larp::runs_dlss_g(name));
+    let dlss_g = nvidia && f.card.as_ref().is_none_or(|(_, name, _)| super::cmac::runs_dlss_g(name));
     out.extend(scheduling(adapter.and_then(|a| a.hags), f.hags_setting, nvidia, dlss_g));
     out.push(game_mode(f.game_mode_off));
     out.extend(f.power.as_ref().map(power));
@@ -764,13 +764,13 @@ fn page_file(setting: Option<&str>, ram: u64, system: char, free: &[(char, u64)]
     })
 }
 
-/// The shader heap to ask for: larp's rule (1024 MB under 10 GB of card
+/// The shader heap to ask for: cmac's rule (1024 MB under 10 GB of card
 /// memory, else 2048).
 fn heap_wanted() -> u32 {
-    super::larp::heap_for(mudskipper_hle::maker::pc().card.as_ref().map_or(0, |&(_, _, bytes)| bytes >> 20))
+    super::cmac::heap_for(mudskipper_hle::maker::pc().card.as_ref().map_or(0, |&(_, _, bytes)| bytes >> 20))
 }
 
-/// NVIDIA's shader heap for larp's program (vodka's "shader cache
+/// NVIDIA's shader heap for cmac's program (vodka's "shader cache
 /// profile"): at the driver's 512 MB the card can be lost in play.
 fn shader_heap(heap: Option<Option<u32>>) -> Option<Check> {
     const NAME: &str = "launcher.checks.name.heap";
@@ -938,35 +938,35 @@ const DISPLAY_CLASS: &str = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e96
 /// Game Mode's switch, this user's (Settings > Gaming > Game Mode).
 const GAME_BAR: &str = "Software\\Microsoft\\GameBar";
 
-/// Larp's program where it is already there, found without unpacking it (a
+/// Cmac's program where it is already there, found without unpacking it (a
 /// look must not unpack beside the launcher's own start, which does):
-/// `MUD_LARP_EXE`, the newest unpacked one, or the one beside this program.
-fn larp_program() -> Option<PathBuf> {
-    if let Some(named) = std::env::var_os("MUD_LARP_EXE").map(PathBuf::from).filter(|p| p.is_file()) {
+/// `MUD_CMAC_EXE`, the newest unpacked one, or the one beside this program.
+fn cmac_program() -> Option<PathBuf> {
+    if let Some(named) = std::env::var_os("MUD_CMAC_EXE").map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(named);
     }
     let unpacked = super::home().ok().and_then(|home| {
-        std::fs::read_dir(home.join("larp-engine"))
+        std::fs::read_dir(home.join("cmac-engine"))
             .ok()?
             .filter_map(Result::ok)
-            .filter(|e| e.path().join("unpacked.txt").is_file() && e.path().join("larp.exe").is_file())
+            .filter(|e| e.path().join("unpacked.txt").is_file() && e.path().join("cmac.exe").is_file())
             .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
-            .map(|e| e.path().join("larp.exe"))
+            .map(|e| e.path().join("cmac.exe"))
     });
-    unpacked.or_else(|| Some(super::here().join("larp").join("larp.exe")).filter(|p| p.is_file()))
+    unpacked.or_else(|| Some(super::here().join("cmac").join("cmac.exe")).filter(|p| p.is_file()))
 }
 
-/// The programs the engine runs in: larp's where it plays, else this one
+/// The programs the engine runs in: cmac's where it plays, else this one
 /// (Mudskipper's engine plays in it).
-fn engine_programs(larp: bool) -> Vec<PathBuf> {
-    if larp { larp_program().into_iter().collect() } else { std::env::current_exe().ok().into_iter().collect() }
+fn engine_programs(cmac: bool) -> Vec<PathBuf> {
+    if cmac { cmac_program().into_iter().collect() } else { std::env::current_exe().ok().into_iter().collect() }
 }
 
 /// What the checks look at, on this PC now. The first look (`wait`) gives
-/// the launcher's start up to 15 seconds to unpack larp where it plays.
+/// the launcher's start up to 15 seconds to unpack cmac where it plays.
 fn facts(c: &Choices, wait: bool) -> Facts {
     let pc = mudskipper_hle::maker::pc();
-    let larp = super::larp::chosen(c);
+    let cmac = super::cmac::chosen(c);
     let nvidia = c.maker == Maker::NvidiaRtx;
     let adapters = adapters();
     let card = pc.card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
@@ -974,7 +974,7 @@ fn facts(c: &Choices, wait: bool) -> Facts {
     // the card check's alone, taken out 2026-12-11; Play still asks it.)
     let system_drive = std::env::var("SystemDrive").ok().and_then(|d| d.chars().next()).unwrap_or('C').to_ascii_uppercase();
     let cache_drive = super::home().ok().and_then(|h| h.to_string_lossy().chars().next()).map(|d| d.to_ascii_uppercase());
-    let paging_setting = super::larp::paging_files();
+    let paging_setting = super::cmac::paging_files();
     let mut drives = vec![system_drive];
     drives.extend(cache_drive);
     if let Some(Paging::Managed(on)) = paging_setting.as_deref().map(paging) {
@@ -996,17 +996,17 @@ fn facts(c: &Choices, wait: bool) -> Facts {
             named.or_else(|| chips().next()).and_then(|a| amd_software(a.driver))
         })
         .flatten();
-    let mut programs = engine_programs(larp);
+    let mut programs = engine_programs(cmac);
     for _ in 0..50 {
-        if !(wait && larp && programs.is_empty()) {
+        if !(wait && cmac && programs.is_empty()) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
-        programs = engine_programs(larp);
+        programs = engine_programs(cmac);
     }
     Facts {
         maker: c.maker,
-        larp,
+        cmac,
         card: pc.card.clone(),
         amd_software: amd.as_ref().map(|(version, _)| version.clone()),
         ram: pc.ram,
@@ -1016,7 +1016,7 @@ fn facts(c: &Choices, wait: bool) -> Facts {
         cache_drive,
         running: running(),
         hags_setting: reg_dword(HKEY_LOCAL_MACHINE, GRAPHICS_DRIVERS, "HwSchMode"),
-        heap: (nvidia && larp).then(|| programs.first().and_then(|exe| super::larp::heap_now(exe))).flatten(),
+        heap: (nvidia && cmac).then(|| programs.first().and_then(|exe| super::cmac::heap_now(exe))).flatten(),
         nv_cache: nvidia.then(nvidia_cache_setting).flatten(),
         amd_cache_off: amd.is_some_and(|(_, off)| off),
         cache_bytes: match c.maker {
@@ -1314,7 +1314,7 @@ fn adapters() -> Vec<Adapter> {
 }
 
 /// NVIDIA's shader cache size setting, from the driver's settings (NvAPI's
-/// DRS, read only; the calls and the setting's layout as larp's
+/// DRS, read only; the calls and the setting's layout as cmac's
 /// `nvprofile.rs`, from Darner, GPL-3.0-or-later). `None` without an NVIDIA
 /// driver or where it does not answer.
 fn nvidia_cache_setting() -> Option<NvCache> {
@@ -1444,11 +1444,11 @@ fn reg_adds(fixes: &[Fix]) -> Vec<String> {
 /// were tried; the look afterwards says what holds).
 fn make(fixes: &[Fix], c: &Choices, window: HWND) -> Option<String> {
     let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from).join("System32");
-    // (`larp::elevated`'s words for Windows' prompt answered No.)
+    // (`cmac::elevated`'s words for Windows' prompt answered No.)
     let declined = |why: String| if why.contains("No was said") { t("launcher.checks.why.declined").to_owned() } else { why };
     let mut why = None;
     if fixes.contains(&Fix::GpuChoice) {
-        for exe in engine_programs(super::larp::chosen(c)) {
+        for exe in engine_programs(super::cmac::chosen(c)) {
             let name = exe.to_string_lossy();
             let value = with_high_performance(&reg_text(HKEY_CURRENT_USER, GPU_PREFERENCES, &name).unwrap_or_default());
             if let Err(e) = set_text(HKEY_CURRENT_USER, GPU_PREFERENCES, &name, &value) {
@@ -1476,10 +1476,10 @@ fn make(fixes: &[Fix], c: &Choices, window: HWND) -> Option<String> {
     let reg = system.join("reg.exe");
     let ran = match adds.as_slice() {
         [] => Ok(0),
-        [one] => super::larp::elevated(&reg, one, window),
+        [one] => super::cmac::elevated(&reg, one, window),
         many => {
             let chain: Vec<String> = many.iter().map(|add| format!("\"{}\" {add}", reg.display())).collect();
-            super::larp::elevated(&system.join("cmd.exe"), &format!("/d /s /c \"{}\"", chain.join(" && ")), window)
+            super::cmac::elevated(&system.join("cmd.exe"), &format!("/d /s /c \"{}\"", chain.join(" && ")), window)
         }
     };
     match ran {
@@ -1488,7 +1488,7 @@ fn make(fixes: &[Fix], c: &Choices, window: HWND) -> Option<String> {
         Err(e) => why = Some(declined(e)),
     }
     if fixes.contains(&Fix::ShaderHeap) {
-        match larp_program().map(|exe| super::larp::elevated(&exe, &format!("nv-profile --mb {}", heap_wanted()), window)) {
+        match cmac_program().map(|exe| super::cmac::elevated(&exe, &format!("nv-profile --mb {}", heap_wanted()), window)) {
             Some(Ok(0)) | None => {}
             Some(Ok(code)) => why = Some(format!("nv-profile: {code}")),
             Some(Err(e)) => why = Some(declined(e)),
@@ -1512,11 +1512,11 @@ mod samples {
     }
 
     /// An NVIDIA RTX PC with all in order: an RTX 4070 beside a processor's
-    /// own chip, larp playing.
+    /// own chip, cmac playing.
     pub(super) fn nvidia_pc() -> Facts {
         Facts {
             maker: Maker::NvidiaRtx,
-            larp: true,
+            cmac: true,
             card: Some((NVIDIA, "NVIDIA GeForce RTX 4070".into(), 12 * GB)),
             adapters: vec![
                 Adapter { vendor: 0x8086, name: "Intel(R) UHD Graphics 770".into(), driver: 0, hags: Some((false, false)) },
@@ -1546,7 +1546,7 @@ mod samples {
     pub(super) fn amd_pc() -> Facts {
         Facts {
             maker: Maker::Amd,
-            larp: false,
+            cmac: false,
             card: Some((AMD, "AMD Radeon RX 9070 XT".into(), 16 * GB)),
             adapters: vec![Adapter { vendor: AMD, name: "AMD Radeon RX 9070 XT".into(), driver: version(32, 0, 23033, 1002), hags: Some((true, false)) }],
             amd_software: Some("26.3.1".into()),

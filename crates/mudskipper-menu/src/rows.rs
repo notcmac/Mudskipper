@@ -2,10 +2,10 @@
 //! tabs in their order, where each row goes (tab and section), what a row
 //! is, and what each engine's backend answers about its rows.
 //!
-//! The placement was larp's `LAYOUT` and `untested_tab` (`larp-hle`
+//! The placement was cmac's `LAYOUT` and `untested_tab` (`cmac-hle`
 //! `settings\look.rs`), moved here unchanged but for the tab names, which
 //! are now [`Tab`]s, so that Mudskipper's menu (UI-5) places its rows by
-//! the same table. Larp's backend is in `look.rs` (`LarpRows`).
+//! the same table. Cmac's backend is in `look.rs` (`CmacRows`).
 
 /// The menu's tabs, in the order they are shown (the plan's 15-tab
 /// structure). A tab without rows is not shown.
@@ -78,7 +78,7 @@ impl Tab {
 /// The places of the rows: tab, then its sections (a message key) and their
 /// keys. A key that is not a row of the engine is passed over. `*name` is
 /// one of the menu's own rows (its style, text size, ...), `+name` a choice
-/// taken at the start (larp's `extra::STARTS`).
+/// taken at the start (cmac's `extra::STARTS`).
 pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
     (
         Tab::Display,
@@ -97,12 +97,12 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                     "+display_mode",
                     "resolution",
                     "frame_rate",
-                    // larp's VSync row, after the frame-rate cap (vodka 9ce1d88's
+                    // cmac's VSync row, after the frame-rate cap (vodka 9ce1d88's
                     // explicit VSync, skuza-oss/vodka, GPL-3.0-or-later; added
                     // 2026-12-10). A row the engine does not have is passed over.
                     "+vsync",
                     "+stretch",
-                    // larp's Ultrawide rows (VI-Ultrawide by outcome, by way of vodka
+                    // cmac's Ultrawide rows (VI-Ultrawide by outcome, by way of vodka
                     // 0e0b3ca, skuza-oss/vodka, GPL-3.0-or-later; added 2026-12-10).
                     "+ultrawide",
                     "+ultrawide_hud",
@@ -115,14 +115,14 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                     "*restart",
                 ],
             ),
-            // larp v1.3.1's screen effects, field of view and weather fix
+            // LarpCity v1.3.1's screen effects, field of view and weather fix
             // (merged 2026-12-09; its HDR rows are not, HDR stays removed).
             // vodka's screen effects after them (skuza-oss/vodka, GPL-3.0-or-later, 16cf2f1
             // and c8f4ca2, after Darner, VIda and ZiZc3's VI-Patch; added 2026-12-10).
             ("look.section.effects", &["vignette", "film_grain", "lens_flares", "depth_of_field", "aim_vignette", "dark_edges", "heat_haze"]),
             ("look.section.fov", &["fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle"]),
             ("look.section.weather", &["weather_fix"]),
-            // larp's variable-name row (2026-12-07, plan UI-7); larp v1.3.1's
+            // cmac's variable-name row (2026-12-07, plan UI-7); LarpCity v1.3.1's
             // recommended settings review (`*recommend`, 2026-12-09). (The
             // Cheats tab's row, `+cheats`, is gone with the tab: 2026-12-11,
             // the user: "also remvoe cheat section on f1".)
@@ -137,11 +137,11 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // Keyboard"; it was a "Vehicle" section of its own).
             ("look.section.mouse_keyboard", &["+sensitivity", "+invert_y", "+wheel_invert", "*keyboard_driving"]),
             ("look.section.camera", &["first_person", "+vehicle_auto_center"]),
-            // Upstream larp's controls choice and DualSense rows (trigger
+            // Upstream LarpCity's controls choice and DualSense rows (trigger
             // strength, light bar, haptics; the R5-3 merge, 2026-12-07). A row
             // the engine does not have is passed over.
             ("look.section.pad", &["+controls", "+prompts", "+ds_triggers", "+ds_trigger_strength", "+ds_lightbar", "+ds_haptics", "+haptics_gain"]),
-            // The key and the pad chord that open larp's mod menu (2026-12-09).
+            // The key and the pad chord that open cmac's mod menu (2026-12-09).
             ("look.section.mod_menu", &["*mod_key", "*mod_pad"]),
         ],
     ),
@@ -149,13 +149,13 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
         Tab::Hud,
         &[
             ("look.section.indicators", &["+perf_overlay", "+fps_counter", "+advisor"]),
-            // Upstream larp's panel rows (the R5-3 merge, 2026-12-07).
+            // Upstream LarpCity's panel rows (the R5-3 merge, 2026-12-07).
             ("look.section.panels", &["+panel_shown", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"]),
             ("look.section.panel_small", &["+panel_small_detail"]),
         ],
     ),
-    // Mudskipper's rows on larp as start rows (2026-12-07, plan UI-7): the
-    // pipeline wait and F2's pictures. On larp's "Memory & Tools" page with
+    // Mudskipper's rows on cmac as start rows (2026-12-07, plan UI-7): the
+    // pipeline wait and F2's pictures. On cmac's "Memory & Tools" page with
     // the memory rows since 2026-12-09.
     (Tab::Engine, &[("look.section.perf_pipelines", &["+pipeline_wait"])]),
     (Tab::Tools, &[("look.section.indicators", &["+rec_pictures"])]),
@@ -163,8 +163,8 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
     (
         Tab::Upscaling,
         &[
-            // larp's FSR version row (2026-12-07, plan UI-7; not shown on an
-            // NVIDIA card since 2026-12-09, larp's menu decides).
+            // cmac's FSR version row (2026-12-07, plan UI-7; not shown on an
+            // NVIDIA card since 2026-12-09, cmac's menu decides).
             ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening", "+fsr_version"]),
             // The frames rows on the Upscaling page (2026-12-09, the user: "put
             // all of the frames section in upscaling"), multi-frame generation
@@ -172,9 +172,9 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // ("doesnt need its own heading"), the pacing row not shown
             // ("remove frame gen pacing").
             ("look.section.generation", &["frame_generation", "frame_generator", "+mfg_unlocker"]),
-            // AMD Anti-Lag 2 beside Reflex (2026-12-10, larp on an AMD card; as
-            // upstream larp's AMD releases place it). Not shown on an NVIDIA
-            // card: larp's menu decides, as for the FSR version.
+            // AMD Anti-Lag 2 beside Reflex (2026-12-10, cmac on an AMD card; as
+            // upstream LarpCity's AMD releases place it). Not shown on an NVIDIA
+            // card: cmac's menu decides, as for the FSR version.
             ("look.section.latency", &["reflex", "antilag2"]),
         ],
     ),
@@ -185,7 +185,7 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // of the detail tab in the quality section", "put entire motion blur
             // section in quality", "rename the tab from experimental to
             // Quality"): the detail rows, then the rows whose effect is not
-            // known yet (larp's menu adds them to this section, titled as the
+            // known yet (cmac's menu adds them to this section, titled as the
             // group), then motion blur.
             ("look.tab.quality", &["graphics_preset", "taa", "texture_detail", "+ray_tracing"]),
             ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
@@ -231,7 +231,7 @@ pub fn untested_tab(key: &str) -> Tab {
         || key.contains("mip")
         || key.contains("cull")
         || key.contains("decoration")
-        // (Upstream larp's object detail row, the R5-3 merge, 2026-12-07.)
+        // (Upstream LarpCity's object detail row, the R5-3 merge, 2026-12-07.)
         || key == "object_detail_distance"
     {
         Tab::Textures
@@ -287,7 +287,7 @@ pub struct Row {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Availability {
     Shown,
-    /// Shown dimmed, with why ("Fixed by LARP_...", "Only with an upscaler").
+    /// Shown dimmed, with why ("Fixed by CMAC_...", "Only with an upscaler").
     Dimmed(String),
     Hidden,
 }
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn untested_rows_go_to_their_tabs() {
-        // As larp's `untested_tab` placed them before the move.
+        // As cmac's `untested_tab` placed them before the move.
         assert_eq!(untested_tab("shadow_soft_shadows"), Tab::Shadows);
         assert_eq!(untested_tab("rt_local_shadows"), Tab::Shadows);
         assert_eq!(untested_tab("water_quality"), Tab::Water);

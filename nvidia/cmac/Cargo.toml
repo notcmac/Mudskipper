@@ -1,0 +1,106 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+cmac-core = { path = "crates/cmac-core" }
+cmac-pe = { path = "crates/cmac-pe" }
+cmac-loader = { path = "crates/cmac-loader" }
+cmac-hle = { path = "crates/cmac-hle" }
+cmac-gpu = { path = "crates/cmac-gpu" }
+cmac-shader = { path = "crates/cmac-shader" }
+cmac-formats = { path = "crates/cmac-formats" }
+cmac-pipeline = { path = "crates/cmac-pipeline" }
+cmac-game = { path = "crates/cmac-game" }
+cmac-tracy = { path = "crates/cmac-tracy" }
+# From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, from the Bandaid cmac
+# fork's Tier 1 CPU pack: libdeflate 1.27 and libopus 1.5.2, built from the
+# sources in `third-party/` (2026-12-10).
+cmac-deflate = { path = "crates/cmac-deflate" }
+cmac-opus = { path = "crates/cmac-opus" }
+# From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0e0b3ca and e414efc: VI-Ultrawide
+# v0.1.9 by outcome, its edits of the title's code as a list the runner writes
+# (CMAC_ULTRAWIDE=1; 2026-12-10).
+cmac-ultrawide = { path = "crates/cmac-ultrawide" }
+# The menu shared with Mudskipper (2026-12-07, plan UI-1).
+mudskipper-menu = { path = "../../crates/mudskipper-menu" }
+
+# External crates
+anyhow = "1.0.104"
+thiserror = "2.0.21"
+clap = { version = "4.6.9", features = ["derive"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+object = { version = "0.41.0", default-features = false, features = ["read_core", "pe", "coff", "archive", "std"] }
+windows-sys = "0.61.2"
+windows = "0.62.2"
+windows-core = "0.62.2"
+blake3 = "1.8.7"
+memchr = "2.8.3"
+# x86-64 instruction decoding, for the loader's search of title code (MIT).
+iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
+# SIMD-accelerated pure-Rust zlib/deflate (Zlib license, runtime AVX2/SSE4.2 dispatch).
+zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
+walkdir = "2.5.1"
+# Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
+opus-pure = "0.2.4"
+# The `cmac` binary's global allocator (MIT; Microsoft's mimalloc, built
+# from C++ source with the host compiler, no malloc override).
+mimalloc = { version = "0.1.52", default-features = false }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+type_complexity = "allow"
+needless_range_loop = "allow"
+chunks_exact_to_as_chunks = "allow"
+sliced_string_as_bytes = "allow"
+collapsible_match = "allow"
+manual_clamp = "allow"
+implicit_saturating_sub = "allow"
+min_max = "allow"
+undocumented_unsafe_blocks = "allow"
+
+[profile.dev.package."*"]
+# Dependencies (hashing, parsing) are hot paths when chewing through
+# gigabytes of game data; keep them fast even in debug builds.
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"
+# Across crates: every title call enters `cmac-hle` and crosses into
+# `cmac-gpu`, and without this nothing is inlined over that line.
+# Whole-program (fat) since 2026-12-11, from vodka (skuza-oss/vodka,
+# GPL-3.0-or-later) f66e98a, v0.6.0 wave 7, for the `cmac-hle` to `cmac-gpu`
+# hot path; it was `thin`. A profile setting only: `Cargo.lock` is unchanged,
+# and release builds take longer to link.
+lto = "fat"
+# One code generation unit a crate (CMAC Engine, 2026-12-12, the user: "im
+# expecting performance to be better"): the optimiser sees each crate whole,
+# so more is inlined and laid out together on the hot path; it was the
+# default 16. A profile setting only: release builds take longer, nothing
+# else changes. Not measured in game here (the game is never run by us).
+codegen-units = 1
+
+# The development build: release code generation plus the `diagnostics`
+# feature (`cargo build --profile diag -p cmac --features diagnostics`),
+# kept in its own folder so it does not evict the plain release build.
+[profile.diag]
+inherits = "release"
+
+# The profiling build: release code generation plus the `tracy` feature
+# (`cargo build --profile tracy -p cmac --features tracy`), in its own
+# folder beside release and diag.
+[profile.tracy]
+inherits = "release"

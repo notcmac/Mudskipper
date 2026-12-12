@@ -1,7 +1,7 @@
 //! `cargo xtask switches --parity`: the master plan's S0.3 parity matrix
 //! (added 2026-12-06 evening). From source, every `MUD_*` switch of
-//! Mudskipper's tree is paired with the `LARP_*` switch of larp's tree
-//! (`nvidia/larp`) by the name after the prefix, and each row is classified:
+//! Mudskipper's tree is paired with the `CMAC_*` switch of cmac's tree
+//! (`nvidia/cmac`) by the name after the prefix, and each row is classified:
 //!
 //! - `twin`: both engines read it under the same name;
 //! - `counterpart: <what>`: the other engine has it by another name or
@@ -28,9 +28,9 @@ use anyhow::{Context, Result};
 pub const CLASSES: &str = "docs/parity-classes.txt";
 /// The matrix written from source.
 pub const MATRIX: &str = "docs/parity-matrix.md";
-/// Where Mudskipper's switches are read, and larp's.
+/// Where Mudskipper's switches are read, and cmac's.
 const MUD_DIRS: [&str; 2] = ["apps", "crates"];
-const LARP_DIRS: [&str; 2] = ["nvidia/larp/apps", "nvidia/larp/crates"];
+const CMAC_DIRS: [&str; 2] = ["nvidia/cmac/apps", "nvidia/cmac/crates"];
 /// The launcher, shared by both engines.
 const LAUNCHER: &str = "apps/mudskipper/src/launcher";
 /// Words of a switch's name that make it a debugging one.
@@ -92,24 +92,24 @@ fn diagnostic(name: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 struct Row {
     mud: Option<String>,
-    larp: Option<String>,
+    cmac: Option<String>,
     /// `None`: unpaired and unclassified.
     class: Option<String>,
 }
 
-/// The rows for `mud` and `larp` (each name with its files) and the hand
+/// The rows for `mud` and `cmac` (each name with its files) and the hand
 /// classes, by the name after the prefix.
 fn rows(
     mud: &BTreeMap<String, BTreeSet<String>>,
-    larp: &BTreeMap<String, BTreeSet<String>>,
+    cmac: &BTreeMap<String, BTreeSet<String>>,
     classes: &BTreeMap<String, String>,
 ) -> Vec<Row> {
     let mut by_rest: BTreeMap<&str, (Option<&String>, Option<&String>)> = BTreeMap::new();
     for name in mud.keys() {
         by_rest.entry(&name["MUD_".len()..]).or_default().0 = Some(name);
     }
-    for name in larp.keys() {
-        by_rest.entry(&name["LARP_".len()..]).or_default().1 = Some(name);
+    for name in cmac.keys() {
+        by_rest.entry(&name["CMAC_".len()..]).or_default().1 = Some(name);
     }
     by_rest
         .into_values()
@@ -126,7 +126,7 @@ fn rows(
                 }
                 (None, None) => None,
             };
-            Row { mud: m.cloned(), larp: l.cloned(), class }
+            Row { mud: m.cloned(), cmac: l.cloned(), class }
         })
         .collect()
 }
@@ -134,9 +134,9 @@ fn rows(
 /// The rows of this tree.
 fn rows_here(root: &Path) -> Vec<Row> {
     let mud = scan(root, &MUD_DIRS, "MUD_");
-    let larp = scan(root, &LARP_DIRS, "LARP_");
+    let cmac = scan(root, &CMAC_DIRS, "CMAC_");
     let classes = parse_classes(&std::fs::read_to_string(root.join(CLASSES)).unwrap_or_default());
-    rows(&mud, &larp, &classes)
+    rows(&mud, &cmac, &classes)
 }
 
 /// The matrix in Markdown.
@@ -158,13 +158,13 @@ fn matrix(rows: &[Row]) -> String {
         count("diagnostic"),
         count("unclassified") + rows.iter().filter(|r| r.class.is_none()).count()
     ));
-    out.push_str("| Mudskipper | Larp | Class |\n|---|---|---|\n");
+    out.push_str("| Mudskipper | Cmac | Class |\n|---|---|---|\n");
     for r in rows {
         let name = |n: &Option<String>| n.as_ref().map_or_else(|| "-".to_owned(), |n| format!("`{n}`"));
         out.push_str(&format!(
             "| {} | {} | {} |\n",
             name(&r.mud),
-            name(&r.larp),
+            name(&r.cmac),
             r.class.as_deref().unwrap_or("**unclassified (new)**")
         ));
     }
@@ -179,7 +179,7 @@ pub fn run(root: &Path) -> Result<()> {
     let new: Vec<&Row> = rows.iter().filter(|r| r.class.is_none()).collect();
     println!("{MATRIX}: {} rows", rows.len());
     for r in &new {
-        println!("unpaired, unclassified: {}", r.mud.as_ref().or(r.larp.as_ref()).map_or("", String::as_str));
+        println!("unpaired, unclassified: {}", r.mud.as_ref().or(r.cmac.as_ref()).map_or("", String::as_str));
     }
     anyhow::ensure!(
         new.is_empty(),
@@ -195,9 +195,9 @@ mod tests {
 
     #[test]
     fn whole_quoted_names_only() {
-        let text = r#"var("MUD_LATE_WAIT") "MUD_" "MUD_X_" MUD_BARE "MUD_A1" format!("MUD_{x}") "LARP_KEEP""#;
+        let text = r#"var("MUD_LATE_WAIT") "MUD_" "MUD_X_" MUD_BARE "MUD_A1" format!("MUD_{x}") "CMAC_KEEP""#;
         assert_eq!(quoted(text, "MUD_").into_iter().collect::<Vec<_>>(), ["MUD_A1", "MUD_LATE_WAIT"]);
-        assert_eq!(quoted(text, "LARP_").into_iter().collect::<Vec<_>>(), ["LARP_KEEP"]);
+        assert_eq!(quoted(text, "CMAC_").into_iter().collect::<Vec<_>>(), ["CMAC_KEEP"]);
     }
 
     #[test]
@@ -210,9 +210,9 @@ mod tests {
             ("MUD_NEW".to_owned(), files("crates/c.rs")),
             ("MUD_OLD".to_owned(), files("crates/d.rs")),
         ]);
-        let larp = BTreeMap::from([("LARP_KEEP".to_owned(), files("nvidia/larp/crates/a.rs"))]);
+        let cmac = BTreeMap::from([("CMAC_KEEP".to_owned(), files("nvidia/cmac/crates/a.rs"))]);
         let classes = parse_classes("# comment\nMUD_OLD unclassified (2026-12-06 baseline)\n");
-        let rows = rows(&mud, &larp, &classes);
+        let rows = rows(&mud, &cmac, &classes);
         let class = |n: &str| {
             rows.iter().find(|r| r.mud.as_deref() == Some(n)).and_then(|r| r.class.clone()).unwrap_or_default()
         };
@@ -228,13 +228,13 @@ mod tests {
     #[test]
     fn every_unpaired_switch_has_a_class() {
         let root = crate::workspace_root();
-        if !root.join("nvidia/larp/crates").is_dir() {
+        if !root.join("nvidia/cmac/crates").is_dir() {
             return;
         }
         let new: Vec<String> = rows_here(&root)
             .into_iter()
             .filter(|r| r.class.is_none())
-            .filter_map(|r| r.mud.or(r.larp))
+            .filter_map(|r| r.mud.or(r.cmac))
             .collect();
         assert!(
             new.is_empty(),

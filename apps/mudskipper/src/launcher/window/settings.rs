@@ -46,7 +46,10 @@ pub(super) fn kind_of(what: What) -> Kind {
         | What::SlowCores
         | What::Prepare
         | What::CompileFirst
-        | What::ThemeTune => Kind::Switch,
+        | What::ThemeTune
+        // (The saves choice, 2026-12-12.)
+        | What::FreshGame
+        | What::ImportSave => Kind::Switch,
         What::FramegenTarget => Kind::Field,
         What::Browse => Kind::Path,
         What::Overrides => Kind::Overrides,
@@ -63,23 +66,23 @@ pub(super) enum Item {
 }
 
 /// What a sub-tab shows for the choices `c` with the engine the next run
-/// plays (`larp`: larp's), from the top down. Each card and engine has its
+/// plays (`cmac`: cmac's), from the top down. Each card and engine has its
 /// own (2026-12-08, the user: "any setting that is not used by the nvidia
 /// engine ... remove whats not used"; the brief of 2026-12-10: "never a row
 /// that means nothing on that card"):
 ///
 /// - Mudskipper's own renderer, shader translation and warming, its frame
 ///   generation's switch, count and target: where Mudskipper's engine plays.
-/// - Frame generation as one row and the performance overlay: where larp plays.
+/// - Frame generation as one row and the performance overlay: where cmac plays.
 /// - NVIDIA Reflex and the DLSS files: on an NVIDIA RTX card. AMD Anti-Lag 2:
 ///   on an AMD card, either engine (it reaches both).
 /// - The game's threads on E-cores: on a processor that has them.
-/// - "Write a log": Mudskipper's engine (larp always writes its own).
-pub(super) fn items(tab: Tab, c: &Choices, larp: bool) -> Vec<Item> {
+/// - "Write a log": Mudskipper's engine (cmac always writes its own).
+pub(super) fn items(tab: Tab, c: &Choices, cmac: bool) -> Vec<Item> {
     use Item::{Heading, Row};
     let (amd, rtx) = (c.maker == Maker::Amd, c.maker == Maker::NvidiaRtx);
     let mut all = Vec::new();
-    match (tab, larp) {
+    match (tab, cmac) {
         (Tab::Graphics, false) => {
             all.push(Heading("launcher.heading.upscaling"));
             all.extend([What::Fsr, What::FsrVersion, What::Framegen, What::FramegenTimes, What::FramegenTarget, What::Sharpen].map(Row));
@@ -113,7 +116,7 @@ pub(super) fn items(tab: Tab, c: &Choices, larp: bool) -> Vec<Item> {
             all.push(Row(What::Overrides));
         }
         (Tab::Performance, true) => {
-            // (Larp on an AMD card's own name, 2026-12-10, went with Larp+
+            // (Cmac on an AMD card's own name, 2026-12-10, went with CMAC
             // for AMD on 2026-12-11.)
             all.push(Heading("launcher.heading.nvidia_engine"));
             all.push(Row(What::PerfOverlay));
@@ -126,13 +129,18 @@ pub(super) fn items(tab: Tab, c: &Choices, larp: bool) -> Vec<Item> {
             all.push(Heading("launcher.heading.executable"));
             all.push(Row(What::Browse));
             all.push(Heading("launcher.heading.before"));
-            if !larp {
+            if !cmac {
                 all.push(Row(What::Prepare));
             }
             all.push(Row(What::CompileFirst));
-            // (The shader cache is Mudskipper's engine's: larp translates
+            // The saves the next Play starts with, on both engines (2026-12-12,
+            // the to-do list: "have an option to pick your save in settings
+            // before you play ... one for fresh game or one for import game").
+            all.push(Heading("launcher.heading.saves"));
+            all.extend([What::FreshGame, What::ImportSave].map(Row));
+            // (The shader cache is Mudskipper's engine's: cmac translates
             // as the game asks, and makes its pipelines at the start.)
-            if !larp {
+            if !cmac {
                 all.push(Heading("launcher.heading.cache"));
                 all.extend([What::Shaders, What::Warm, What::WarmAll].map(Row));
             }
@@ -196,7 +204,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let uw = ui.anim(kit::key("settings.under", 1), open_at.1 as f32, PAGE_MS);
     ui.c.gradient_h_argb([ux.round() as i32, y + 35, uw.round() as i32, 3], 1, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
 
-    let larp = super::super::larp::chosen(&s.choices);
+    let cmac = super::super::cmac::chosen(&s.choices);
     let view = [x - 12, y + 42, w + 28, h - 42];
     // A sub-tab's rows slide up a little and fade in as it opens.
     let came = ui.anim(tab_key(), 1.0, PAGE_MS);
@@ -210,7 +218,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     }
     let top = ui.scroll_begin(scroll_key(s.tab), view);
     let mut at = top + ((1.0 - came) * 10.0).round() as i32;
-    for (n, item) in items(s.tab, &s.choices, larp).into_iter().enumerate() {
+    for (n, item) in items(s.tab, &s.choices, cmac).into_iter().enumerate() {
         match item {
             Item::Heading(key) => {
                 at += if n == 0 { 4 } else { 14 };
@@ -221,7 +229,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
                 }
                 at += ui.section(x, at, w, t(key));
             }
-            Item::Row(what) => at += row(ui, s, what, larp, [x, at, w], view),
+            Item::Row(what) => at += row(ui, s, what, cmac, [x, at, w], view),
         }
     }
     ui.scroll_end(at - top + 24);
@@ -248,7 +256,7 @@ fn target_note(c: &Choices, on: bool) -> String {
 /// One row at `[x, y, w]`: its ground under the mouse, its name and text
 /// (a click opens its full help), its control, the text box under it where
 /// it has one, and its full help while that is open. Returns its height.
-fn row(ui: &mut Ui, s: &State, what: What, larp: bool, [x, y, w]: [i32; 3], view: Rect) -> i32 {
+fn row(ui: &mut Ui, s: &State, what: What, cmac: bool, [x, y, w]: [i32; 3], view: Rect) -> i32 {
     let c = &s.choices;
     let on = usable(what, c, s.progress.is_some());
     let kind = kind_of(what);
@@ -281,7 +289,7 @@ fn row(ui: &mut Ui, s: &State, what: What, larp: bool, [x, y, w]: [i32; 3], view
     let row_h = ui.row_h(w, &look);
     let below = if matches!(kind, Kind::Path | Kind::Overrides) { 38 + 10 } else { 0 };
     let opening = ui.anim(kit::key("settings.open", what as u64), if open { 1.0 } else { 0.0 }, 160);
-    let detail = (opening > 0.0).then(|| Detail::of(ui, s, what, larp, w));
+    let detail = (opening > 0.0).then(|| Detail::of(ui, s, what, cmac, w));
     let detail_h = detail.as_ref().map_or(0, |d| (d.h as f32 * opening).round() as i32);
     let total = row_h + below + detail_h;
 
@@ -397,8 +405,8 @@ struct Detail {
 }
 
 impl Detail {
-    fn of(ui: &Ui, s: &State, what: What, larp: bool, w: i32) -> Detail {
-        let mut help = help_text(what, larp);
+    fn of(ui: &Ui, s: &State, what: What, cmac: bool, w: i32) -> Detail {
+        let mut help = help_text(what, cmac);
         // What the next start passes, with the launch overrides
         // (2026-12-07, plan UI-11: it stood under Play's help).
         if what == What::Overrides {
@@ -408,7 +416,7 @@ impl Detail {
             }
         }
         let help_h = ui.c.text_height(&help, w - 40, 13, 400);
-        let more = more(s, what, larp);
+        let more = more(s, what, cmac);
         let h = 2 + help_h + if more.is_empty() { 0 } else { 10 + 22 * more.len() as i32 } + 16;
         Detail { help, help_h, more, h }
     }
@@ -426,13 +434,13 @@ impl Detail {
 
 /// What else there is to know of a row, under its full help (the
 /// inspector's lines beside the rows until 2026-12-10).
-fn more(s: &State, what: What, larp: bool) -> Vec<(&'static str, String, u32)> {
+fn more(s: &State, what: What, cmac: bool) -> Vec<(&'static str, String, u32)> {
     let c = &s.choices;
     let mut more: Vec<(&'static str, String, u32)> = Vec::new();
     let shared = (t("launcher.meta.in_game_sync"), t("launcher.meta.shared_f1").to_owned(), ROSE);
     let series_x = (t("launcher.meta.requires"), t("launcher.meta.series_x").to_owned(), AMBER);
     match what {
-        // (Larp's frame generation row too, 2026-12-08.)
+        // (Cmac's frame generation row too, 2026-12-08.)
         What::Fsr | What::FsrVersion | What::Framegen | What::FramegenLevel => {
             more.push(if c.series_s { series_x } else { shared });
             if what == What::FsrVersion && c.maker == Maker::NvidiaRtx {
@@ -446,14 +454,16 @@ fn more(s: &State, what: What, larp: bool) -> Vec<(&'static str, String, u32)> {
         What::FramegenTimes | What::FramegenTarget => {
             more.push(if c.series_s { series_x } else { (t("launcher.meta.requires"), t("launcher.meta.needs_fg").to_owned(), SUBTEXT) });
         }
+        // The folder Import a save copies from, while it is on (2026-12-12).
+        What::ImportSave if c.import_save => more.push((t("launcher.meta.folder"), c.import_from.clone(), TEAL)),
         What::DlssFiles => {
             let (_, dir, _) = dlss_files();
             let folder = dir.file_name().map_or_else(|| "dlss".to_owned(), |n| n.to_string_lossy().into_owned());
             more.push((t("launcher.meta.folder"), tf("launcher.dlss.beside", &[&folder]), SUBTEXT));
         }
-        // (Restore defaults where larp plays: no renderer mode, which is
+        // (Restore defaults where cmac plays: no renderer mode, which is
         // Mudskipper's engine's, 2026-12-08.)
-        What::Defaults if larp => {}
+        What::Defaults if cmac => {}
         What::Fast | What::Stream | What::Soft | What::GpuOpt | What::Safe | What::Defaults => {
             let mode = if c.safe() { (t("launcher.value.safe"), AMBER) } else { (t("launcher.value.fast"), TEAL) };
             more.push((t("launcher.meta.renderer_mode"), mode.0.to_owned(), mode.1));
@@ -474,10 +484,10 @@ fn more(s: &State, what: What, larp: bool) -> Vec<(&'static str, String, u32)> {
                 t(if found { "launcher.meta.located" } else { "launcher.meta.not_selected" }).to_owned(),
                 if found { TEAL } else { AMBER },
             ));
-            // (The shader cache's lines are Mudskipper's engine's: where larp
+            // (The shader cache's lines are Mudskipper's engine's: where cmac
             // plays its pipelines are its own, 2026-12-08.)
             match s.cache {
-                _ if larp => {}
+                _ if cmac => {}
                 CacheHealth::Checking => more.push((t("launcher.meta.shaders"), t("launcher.meta.checking").to_owned(), SUBTEXT)),
                 CacheHealth::Cold => {
                     more.push((t("launcher.meta.shaders"), t("launcher.meta.not_translated").to_owned(), AMBER));
@@ -506,7 +516,7 @@ fn more(s: &State, what: What, larp: bool) -> Vec<(&'static str, String, u32)> {
         _ => {}
     }
     // The setting's own name, for who writes launch overrides.
-    if let Some(name) = advanced(what, larp) {
+    if let Some(name) = advanced(what, cmac) {
         more.push((t("launcher.meta.advanced"), name.to_owned(), SUBTEXT));
     }
     more
@@ -517,14 +527,14 @@ mod tests {
     use super::*;
 
     fn rows(tab: Tab, c: &Choices) -> Vec<What> {
-        let larp = super::super::super::larp::chosen(c);
-        items(tab, c, larp).into_iter().filter_map(|item| if let Item::Row(what) = item { Some(what) } else { None }).collect()
+        let cmac = super::super::super::cmac::chosen(c);
+        items(tab, c, cmac).into_iter().filter_map(|item| if let Item::Row(what) = item { Some(what) } else { None }).collect()
     }
 
     /// Each card and engine has its own rows, and none that means nothing
     /// there: Reflex and the DLSS files on an NVIDIA RTX card alone, Anti-Lag
     /// 2 on an AMD card, Mudskipper's renderer and shader cache only where
-    /// its engine plays. (An AMD card with Larp+ went with Larp+ for AMD,
+    /// its engine plays. (An AMD card with CMAC went with CMAC for AMD,
     /// 2026-12-11.)
     #[test]
     fn each_card_and_engine_has_its_own_rows() {
@@ -578,7 +588,7 @@ mod tests {
     #[test]
     fn every_row_stands_once_and_has_a_kind() {
         for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
-            // (One pass per card since Larp+ for AMD went, 2026-12-11.)
+            // (One pass per card since CMAC for AMD went, 2026-12-11.)
             {
                 let c = Choices { maker, ..Choices::default() };
                 let mut seen = Vec::new();

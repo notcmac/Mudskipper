@@ -56,8 +56,8 @@ start does not make them again. (`crates/mudskipper-hle/src/modules/d3d12x.rs`,
 - If it keeps happening at the same moment, try `-Safe` (the launcher's
   safest settings). If `-Safe` runs, switch settings back on one at a time;
   the log names the setting behind most lines.
-- NVIDIA RTX cards run larp's engine, which writes its own logs and has its own
-  shader-heap tool (`larp.exe nv-profile`); see `nvidia/larp/docs`.
+- NVIDIA RTX cards run CMAC's engine, which writes its own logs and has its own
+  shader-heap tool (`cmac.exe nv-profile`); see `nvidia/cmac/docs`.
 
 ## 3. Unhandled exceptions: `0xC0000005`, `0x80000003` and others
 

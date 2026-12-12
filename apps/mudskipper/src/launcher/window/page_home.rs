@@ -5,8 +5,8 @@
 //! - **the hero**, in the middle where the logo always stood: the logo over
 //!   a soft glow, the name, and the engine the next run plays with the
 //!   version;
-//! - (the engine choice an AMD card had under the hero, Mudskipper or Larp+,
-//!   went with Larp+ for AMD on 2026-12-11, the user: "for amd, remove larp+,
+//! - (the engine choice an AMD card had under the hero, Mudskipper or CMAC,
+//!   went with CMAC for AMD on 2026-12-11, the user: "for amd, remove cmac+,
 //!   all engine details everything, keep mudskipper and all engine details";
 //!   the hero still names the engine the next run plays);
 //! - (**"Next run"**, what the next run gets with a quiet "Change" that
@@ -46,7 +46,7 @@ const BROWSE: u32 = 1;
 // (2, "Change" on the "Next run" card, went with the card to the left panel
 // on 2026-12-11 (the shell's `Own::NextRun`); 3, the link to PC Checks under
 // the line of state, went with that line, 2026-12-11; 10 and 11, the engine
-// choice's halves, with Larp+ for AMD the same day.)
+// choice's halves, with CMAC for AMD the same day.)
 
 // (`NEXT_W`, `GAP`, `NEXT_HEAD` and `ROW_STEP`, the "Next run" card's
 // sizes, went with it to the left panel, 2026-12-11.)
@@ -118,7 +118,7 @@ struct Stack {
 /// as large as the rest allows (between [`LOGO_LEAST`] and [`LOGO_MOST`]),
 /// and the whole column in the middle, up and down. (The line of state and
 /// the game's row no longer stand in the column, 2026-12-11; nor the engine
-/// choice, with Larp+ for AMD, the same day.)
+/// choice, with CMAC for AMD, the same day.)
 fn stack(top: i32, room: i32) -> Stack {
     let words = NAME_ABOVE + NAME_H + TAG_H;
     let band = LOGO_TO - LOGO_FROM;
@@ -209,8 +209,10 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
     let glow = fish_glow(ui);
     // The glow: dusk rose behind the mudskipper, a warmer light where it
     // stands, and a thin horizon under it that fades out to both sides.
-    // (Both lights rise and fall a little with the fish's glow, 2026-12-12.)
-    let swell = 0.75 + 0.5 * glow;
+    // (Both lights rise and fall a little with the fish's glow, 2026-12-12;
+    // much more since midday, the user: "breathe way more": from about half
+    // to a third more than they were. Was 0.75 + 0.5 * glow.)
+    let swell = 0.35 + 1.0 * glow;
     c.radial_glow(cx, s.top + s.seen / 2, s.side * 3 / 4, s.seen, with_alpha(ROSE_BRIGHT, 0x30 as f32 / 255.0 * swell));
     c.radial_glow(cx, s.top + s.seen, s.side / 2, s.seen / 2, with_alpha(ORANGE, 0x26 as f32 / 255.0 * swell));
     let (ground, half) = (s.top + s.seen + 1, s.side * 11 / 20);
@@ -220,7 +222,15 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
     // "can we make the fish glow?"; `super::glow`).
     let fish = [cx - s.side / 2, s.top - (s.side as f32 * LOGO_FROM).round() as i32, s.side, s.side];
     super::glow::draw(c, super::logo(), fish, glow);
-    c.image(super::logo(), fish);
+    // The fish itself breathes with its glow (2026-12-12 midday, the to-do
+    // list: "audio responsive logo too"): a little larger at the glow's
+    // brightest, about its middle (`glow::logo_scale`). (Since 2026-12-12
+    // afternoon, the user: "the logo is breathing in like 5 fps make it
+    // smoother": drawn at fractions of a pixel from one copy made at its
+    // largest, `Canvas::image_breathing`. It grew in whole layout units
+    // before, about ten steps a breath, and each new size had the 1024-pixel
+    // logo scaled again with GDI+'s best filter, about 11 ms, in a paint.)
+    c.image_breathing(super::logo(), fish, super::glow::logo_scale(glow), super::glow::logo_scale(1.0));
 
     // The name (the launcher's own, in its heading face), then the engine
     // and the version on one line, as a group in the middle.
@@ -243,17 +253,20 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
 fn fish_glow(ui: &mut Ui) -> f32 {
     use super::glow::{STILL, breath, brightness};
     let heard = super::super::music::heard().map(|h| (h.level, h.weight));
-    if !super::glow_may_move(super::sight(), heard.is_some()) {
+    // (Breathing wherever it can be seen unless a game runs, 2026-12-12.)
+    let playing = super::PLAYING.load(std::sync::atomic::Ordering::Relaxed);
+    if !super::glow_may_move(super::sight(), heard.is_some(), playing) {
         // (Looked at again twice a second: Windows does not always paint a
         // window brought back to the front. In the tests nothing is seen, so
         // the pictures stay still.)
         super::glow_held();
         return STILL;
     }
-    // (Every frame for the opening tune with the launcher in front and no
-    // game running, 2026-12-12; else the slow tick.)
-    let fast = heard.is_some() && super::sight() == super::FRONT && !super::PLAYING.load(std::sync::atomic::Ordering::Relaxed);
-    match ui.glow_clock(fast) {
+    // (About 60 frames a second whenever the launcher is in front since
+    // 2026-12-12 afternoon, the user: "the logo is breathing in like 5 fps
+    // make it smoother"; until then only for the opening tune with no game
+    // running, else the slow tick, `Ui::glow_clock`.)
+    match ui.glow_clock() {
         Some(now) => brightness(breath(now), heard),
         // (Not the music either: a level caught by one paint would stay.)
         None => STILL,
@@ -318,7 +331,7 @@ fn step(ui: &mut Ui, at: Rect, v: &View) {
 }
 
 // (The engine choice, `engine`, `engine_height` and `engine_sizes`, went with
-// Larp+ for AMD on 2026-12-11.)
+// CMAC for AMD on 2026-12-11.)
 
 // (`next_run`, the "Next run" card, went to the left panel on 2026-12-11:
 // `shell::next_run`.)
@@ -344,8 +357,8 @@ pub(super) fn wheel(by: i32) -> bool {
 /// For the pictures (tests only): puts the page in its sample state `n`
 /// before it is drawn, on this thread.
 ///
-/// - 0, 1 and 2: as it is. (1 was Larp+ chosen on an AMD card, 2 the engine
-///   choice greyed: both went with Larp+ for AMD on 2026-12-11; the window's
+/// - 0, 1 and 2: as it is. (1 was CMAC chosen on an AMD card, 2 the engine
+///   choice greyed: both went with CMAC for AMD on 2026-12-11; the window's
 ///   own pictures still ask for 1.)
 /// - 3: the game not chosen yet.
 ///
@@ -508,7 +521,7 @@ mod tests {
     /// there (the way to Settings went with "Next run" to the left panel,
     /// 2026-12-11), Browse below everything else (the game's row is the
     /// page's bottom, 2026-12-11), and no single line of text is cut. (The
-    /// engine choice's halves went with Larp+ for AMD, 2026-12-11: no region
+    /// engine choice's halves went with CMAC for AMD, 2026-12-11: no region
     /// of theirs is left, `the_samples_show_what_they_say`.)
     fn check(name: &str, area: Rect, v: &View, tables: &Tables, cut: &[String]) {
         let _ = v;
@@ -529,8 +542,8 @@ mod tests {
 
     /// Every state the page has, on every kind of card: named, and as a
     /// view. (Since 2026-12-11 the line of state is not the page's: the
-    /// states are the game chosen or not. An AMD card's Larp+ and its greyed
-    /// engine choice went with Larp+ for AMD the same day.)
+    /// states are the game chosen or not. An AMD card's CMAC and its greyed
+    /// engine choice went with CMAC for AMD the same day.)
     fn states() -> Vec<(String, View)> {
         let mut all = Vec::new();
         for (card, maker) in [("nv", Maker::NvidiaRtx), ("amd", Maker::Amd), ("other", Maker::Other)] {
@@ -611,7 +624,7 @@ mod tests {
     #[test]
     fn the_samples_show_what_they_say() {
         let amd = choices(Maker::Amd);
-        // No card has an engine to choose since 2026-12-11 (Larp+ for AMD
+        // No card has an engine to choose since 2026-12-11 (CMAC for AMD
         // removed), and "Next run" with its way to Settings is the left
         // panel's since the same day: Home's only place is Browse.
         let only_ours = |tables: &Tables| tables.regions().iter().all(|r| matches!(r.hit, Hit::Page(BROWSE)));

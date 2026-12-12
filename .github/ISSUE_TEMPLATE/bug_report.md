@@ -23,7 +23,7 @@ labels: bug
 - Memory (RAM):
 - Windows version:
 - Mudskipper version (shown in the launcher):
-- Engine (shown in the launcher): Larp+ / Mudskipper
+- Engine (shown in the launcher): CMAC / Mudskipper
 
 ## The launcher's bug report
 

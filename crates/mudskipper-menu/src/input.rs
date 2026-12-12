@@ -6,7 +6,7 @@
 //!
 //! Each engine maps a click on what [`Hits::at`] answers to the action its
 //! keys already do (a tab turns the tab, an arrow steps the value, a button
-//! presses its key), so a mouse needs no actions of its own. Larp's menu and
+//! presses its key), so a mouse needs no actions of its own. Cmac's menu and
 //! Mudskipper's (UI-5) take these in with their input code.
 
 use crate::view::Line;

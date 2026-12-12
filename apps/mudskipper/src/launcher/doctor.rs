@@ -44,7 +44,7 @@ pub(super) type Card<'a> = Option<(u32, &'a str, u64)>;
 
 /// Whether a card can run the game at all: DirectX 12 Ultimate (ray tracing
 /// hardware, mesh shaders, shader model 6.6). NVIDIA's GTX cards and Intel's
-/// own processor graphics cannot (larp's guide: "not supported"); an AMD
+/// own processor graphics cannot (cmac's guide: "not supported"); an AMD
 /// card is Mudskipper's to judge, which says so in its run.
 fn able(vendor: u32, name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
@@ -108,7 +108,7 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
         // With the card memory plan's words since 2026-12-06 (an RTX 4060
         // with ray tracing on held 107% of what Windows gave it): what the
         // card gives a game, the 85% aim and what fits (`memory::advice`).
-        // Larp's levels are checked against the plan; an AMD card is told
+        // Cmac's levels are checked against the plan; an AMD card is told
         // as before, ray tracing being on or off there.
         let plan = super::memory::plan(c, memory >> 20, 0);
         if c.ray_tracing && (c.plays_mudskipper() || plan.rt_fits == 0) {
@@ -128,14 +128,15 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
     let mut kept = Vec::new();
     for part in c.extra.split([';', '\n']).map(str::trim).filter(|p| !p.is_empty()) {
         let named = part.split_once('=').map(|(k, _)| k.trim()).filter(|k| {
-            mudskipper_core::names::setting(k).is_some() || k.to_ascii_uppercase().starts_with("LARP_")
+            // (`CMAC_`, the CMAC Engine's switch names, and since 2026-12-12 its old prefix, `super::legacy`.)
+            mudskipper_core::names::setting(k).is_some() || k.to_ascii_uppercase().starts_with("CMAC_") || super::legacy::switch(&k.to_ascii_uppercase()).is_some()
         });
         if named.is_some() {
             kept.push(part);
         } else {
             found.push(Finding {
                 key: "extra",
-                issue: format!("\"{part}\" in Extra settings does nothing: settings there are NAME=value, with a MUD_ or LARP_ name."),
+                issue: format!("\"{part}\" in Extra settings does nothing: settings there are NAME=value, with a MUD_ or CMAC_ name."),
                 fix: format!("\"{part}\" taken out of Extra settings"),
             });
         }
@@ -255,8 +256,8 @@ pub(super) fn system_now() -> Vec<Finding> {
     if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
         return Vec::new();
     }
-    // (The same reading as larp's commit ceiling: one entry a line here.)
-    let paging = super::larp::paging_files().map(|s| s.replace('\0', "\n"));
+    // (The same reading as cmac's commit ceiling: one entry a line here.)
+    let paging = super::cmac::paging_files().map(|s| s.replace('\0', "\n"));
     let drive = super::home().ok().and_then(|h| h.to_string_lossy().chars().next()).map(|d| d.to_ascii_uppercase());
     let free: Vec<(char, u64)> = drive
         .and_then(|d| {
@@ -298,8 +299,8 @@ pub(super) fn system_checks(c: &Choices) -> bool {
 }
 
 /// About what the game needs of the card's own memory at an output of
-/// `lines`, on Mudskipper's engine (an AMD card) or larp's: from play logs
-/// (an RX 9070 XT at 4K, FSR Performance: 11-12 GB in use; larp keeps less
+/// `lines`, on Mudskipper's engine (an AMD card) or cmac's: from play logs
+/// (an RX 9070 XT at 4K, FSR Performance: 11-12 GB in use; cmac keeps less
 /// with its streaming budget). Rough, for [`sharing`] only.
 fn needs_mb(lines: u32, mudskipper: bool) -> u64 {
     match (lines, mudskipper) {
@@ -328,7 +329,7 @@ pub(super) fn sharing(c: &Choices, card: Card, users: &[(String, u64)]) -> Optio
     // Left out: programs Windows will not name (its own protected ones, as
     // the desktop's compositor: about 1 GB on both PCs looked at, nothing a
     // player can close) and the game's own engines (a run still open).
-    let ours = |who: &str| ["larp.exe", "mudskipper.exe"].iter().any(|o| who.eq_ignore_ascii_case(o));
+    let ours = |who: &str| ["cmac.exe", "mudskipper.exe"].iter().any(|o| who.eq_ignore_ascii_case(o));
     let named: Vec<&(String, u64)> =
         users.iter().filter(|(who, b)| *b >= 256 * MB && !who.starts_with("pid ") && !ours(who)).collect();
     let total: u64 = named.iter().map(|(_, b)| b).sum();
@@ -399,8 +400,8 @@ pub(super) fn keys(found: &[Finding]) -> String {
 }
 
 /// The game's own stops (`int3`, exception `0x80000003`) by their place in
-/// its executable, what each means and its fix: larp's troubleshooting guide
-/// (`nvidia/larp/docs/troubleshooting-and-crashes.md`, section 3), the same
+/// its executable, what each means and its fix: cmac's troubleshooting guide
+/// (`nvidia/cmac/docs/troubleshooting-and-crashes.md`, section 3), the same
 /// executable under either engine. Added 2026-12-06 so that a failed run
 /// says why; told without naming any of the game's files (the repo names
 /// none).
@@ -496,7 +497,7 @@ pub(super) fn explain(text: &str, code: Option<u32>) -> Option<Finding> {
     {
         return Some(Finding { key, issue: (*issue).to_owned(), fix: (*fix).to_owned() });
     }
-    // larp's own stop when a texture of the water has no copy on the card:
+    // cmac's own stop when a texture of the water has no copy on the card:
     // the game ran on a processor's own graphics, or an 8 GB card was full.
     if has("WaterTarget") || code == Some(0xC000_0409) {
         return Some(Finding {
@@ -525,7 +526,7 @@ pub(super) fn explain(text: &str, code: Option<u32>) -> Option<Finding> {
     // The game stops itself when its own fixed memory pool is full: the
     // graphics levels above the console's on an RX 7900 XTX and an RTX 5070
     // Ti alike (2026-12-06); on a Series S also at its native size without
-    // an upscaler (larp's guide).
+    // an upscaler (cmac's guide).
     if stopped && has("+0x2219650") {
         return Some(Finding {
             key: "game_memory",
@@ -567,7 +568,8 @@ pub(super) fn explain(text: &str, code: Option<u32>) -> Option<Finding> {
                 .to_owned(),
         });
     }
-    if lower.contains("larp's files built into this program could not be unpacked") {
+    // (The CMAC Engine's words for it since 2026-12-12, as `cmac::find` writes them.)
+    if lower.contains("cmac's files built into this program could not be unpacked") {
         return Some(Finding {
             key: "unpack",
             issue: "The NVIDIA engine could not be unpacked into %LOCALAPPDATA%\\mudskipper.".to_owned(),
@@ -633,10 +635,10 @@ mod tests {
         assert!(f.issue.contains("Discord.exe 5.0 GB") && f.issue.contains("discord_clips.exe 0.9 GB"), "{}", f.issue);
         assert!(f.issue.contains("holding 5.9 GB"), "unnamed programs are not counted: {}", f.issue);
         assert!(!f.issue.contains("steam") && !f.issue.contains("pid"), "{}", f.issue);
-        // This PC's of 2026-12-06: larp still open, an unnamed 1 GB, Discord
+        // This PC's of 2026-12-06: cmac still open, an unnamed 1 GB, Discord
         // 0.7 GB and a wallpaper 0.4 GB: nothing to tell.
         let here = vec![
-            ("larp.exe".to_owned(), 1163 * MB),
+            ("cmac.exe".to_owned(), 1163 * MB),
             ("pid 1460".to_owned(), 1041 * MB),
             ("Discord.exe".to_owned(), 683 * MB),
             ("wallpaper64.exe".to_owned(), 419 * MB),
@@ -651,7 +653,7 @@ mod tests {
         assert!(sharing(&c, amd, &big).is_some_and(|f| f.fix.contains("recording")));
         let two = [("obs64.exe".to_owned(), 2200 * MB)];
         assert_eq!(sharing(&c, amd, &two), None);
-        // On an 8 GB card 2.2 GB leaves larp too little at 1080p.
+        // On an 8 GB card 2.2 GB leaves cmac too little at 1080p.
         let rtx = Choices { output: 1, maker: crate::launcher::choices::Maker::NvidiaRtx, ..Choices::default() };
         assert!(sharing(&rtx, RTX_4060, &two).is_some());
         assert_eq!(sharing(&c, None, &users), None);
@@ -762,10 +764,10 @@ mod tests {
 
     #[test]
     fn extra_settings_that_do_nothing_are_told_and_taken_out() {
-        let c = Choices { extra: "MUD_DLSS=1; nonsense; LARP_RESOLUTION=1920x1080; FOO=1".into(), ..Choices::default() };
+        let c = Choices { extra: "MUD_DLSS=1; nonsense; CMAC_RESOLUTION=1920x1080; FOO=1".into(), ..Choices::default() };
         let (found, fixed) = before_play(&c, RTX_5070_TI);
         assert_eq!(keys(&found), "extra,extra");
-        assert_eq!(fixed.extra, "MUD_DLSS=1; LARP_RESOLUTION=1920x1080");
+        assert_eq!(fixed.extra, "MUD_DLSS=1; CMAC_RESOLUTION=1920x1080");
     }
 
     #[test]
@@ -788,8 +790,8 @@ mod tests {
     }
 
     #[test]
-    fn larps_known_stops_are_explained() {
-        let stop = |at: &str| format!("larp: unhandled exception 0x80000003 at larp-image-0123456789abcdef.dll{at}");
+    fn cmacs_known_stops_are_explained() {
+        let stop = |at: &str| format!("cmac: unhandled exception 0x80000003 at cmac-image-0123456789abcdef.dll{at}");
         for (at, key) in [
             ("+0x3e42541", "files"),
             ("+0x247af2d", "output"),

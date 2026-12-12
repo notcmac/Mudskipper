@@ -18,12 +18,14 @@ mod doctor;
 /// What a page tells the side bar and the bottom bar (2026-12-10, the
 /// launcher rework).
 mod health;
-mod larp;
+mod cmac;
+// What this PC kept under the NVIDIA engine's old name, moved to the CMAC Engine's once (2026-12-12).
+mod legacy;
 /// The card memory plan: what the game should take on this PC (2026-12-06).
 mod memory;
 /// The PC Checks page's checks of this PC (2026-12-10, the launcher rework).
 mod pcchecks;
-/// The PC Checks page's recommended settings for lower-end PCs, larp's own
+/// The PC Checks page's recommended settings for lower-end PCs, cmac's own
 /// proposal, applied only on the player's word (2026-12-11).
 mod recommend;
 /// The Runtimes page's list of what each engine and card needs (2026-12-10,
@@ -32,6 +34,9 @@ mod runtimes;
 /// The game's music for the fish's glow, from Windows' per-app meters
 /// (2026-12-12).
 mod music;
+/// The saves the next Play starts with: a fresh game or an imported save
+/// (2026-12-12, the to-do list).
+mod saves;
 /// The launcher's own updates from GitHub Releases, asked first (2026-12-10,
 /// from vodka's launcher).
 mod update;
@@ -74,13 +79,13 @@ static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_JOB: Mutex<Option<usize>> = Mutex::new(None);
 /// Play now (the compile-before-play question, `compile`; 2026-12-06): the
 /// pipelines are not compiled before this start. Set by the question's Play
-/// now (larp: its preload passes are left out) and by PLAY NOW while they
+/// now (cmac: its preload passes are left out) and by PLAY NOW while they
 /// are compiled (the compile is ended and the game starts); cleared when the
 /// jobs are over.
 static PLAY_NOW: AtomicBool = AtomicBool::new(false);
 /// Whether PLAY NOW may end the compile now: always for Mudskipper's; for
-/// larp's passes only while the pipelines left fit in this PC's memory in
-/// the game's own process (`larp::fits_in_play`).
+/// cmac's passes only while the pipelines left fit in this PC's memory in
+/// the game's own process (`cmac::fits_in_play`).
 static PLAY_NOW_FITS: AtomicBool = AtomicBool::new(true);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -250,7 +255,7 @@ fn cancel() {
 /// PLAY NOW while the pipelines are compiled before play (2026-12-06, the
 /// plan's S2.2): the translation or warm under way is ended (its process
 /// tree, as [`cancel`] ends it) and the jobs go on to the game
-/// ([`PLAY_NOW`]); larp's preload passes see the flag themselves. False,
+/// ([`PLAY_NOW`]); cmac's preload passes see the flag themselves. False,
 /// nothing done, where the pipelines left would not fit in memory.
 fn play_now() -> bool {
     if !PLAY_NOW_FITS.load(Ordering::Acquire) {
@@ -267,19 +272,19 @@ fn play_now() -> bool {
 }
 
 /// The compile-before-play question for a start with `c` (`compile`), or
-/// `None` where there are too few pipelines to ask about. Larp's count is
-/// its list against its blobs on disk (`larp::to_compile`); Mudskipper's the
+/// `None` where there are too few pipelines to ask about. Cmac's count is
+/// its list against its blobs on disk (`cmac::to_compile`); Mudskipper's the
 /// known pipelines no warm has made (`cache`, checked now if it is still
 /// being checked; none known on a first start).
 fn compile_question(c: &Choices, cache: CacheHealth) -> Option<compile::Question> {
     let home = home().ok()?;
-    // (`larp::find` since 2026-12-11: Larp+ for AMD's `find_for` went with it.)
-    if larp::chosen(c)
-        && let Ok(engine) = larp::find(&here())
+    // (`cmac::find` since 2026-12-11: CMAC for AMD's `find_for` went with it.)
+    if cmac::chosen(c)
+        && let Ok(engine) = cmac::find(&here())
     {
-        let missing = larp::to_compile(&engine, c, &home);
-        let no_play_now = larp::no_play_now(&engine, missing);
-        return compile::Question::new(compile::Engine::Larp, missing, &home, no_play_now);
+        let missing = cmac::to_compile(&engine, c, &home);
+        let no_play_now = cmac::no_play_now(&engine, missing);
+        return compile::Question::new(compile::Engine::Cmac, missing, &home, no_play_now);
     }
     let cache = if cache == CacheHealth::Checking { probe_cache_sync(c).unwrap_or(CacheHealth::Cold) } else { cache };
     let missing = match cache {
@@ -311,13 +316,13 @@ fn probe_cache(window: HWND, c: Choices) {
 
 fn probe_cache_sync(c: &Choices) -> Result<CacheHealth> {
     let here = here();
-    // NVIDIA's engine (larp): its own cache, not Mudskipper's, which it never
-    // reads (2026-12-08, the user's "cache is cold" with larp's full;
-    // `larp::cache_health`).
-    if larp::chosen(c)
-        && let Ok(engine) = larp::find(&here)
+    // NVIDIA's engine (cmac): its own cache, not Mudskipper's, which it never
+    // reads (2026-12-08, the user's "cache is cold" with cmac's full;
+    // `cmac::cache_health`).
+    if cmac::chosen(c)
+        && let Ok(engine) = cmac::find(&here)
     {
-        return Ok(larp::cache_health(&engine, c, &home()?));
+        return Ok(cmac::cache_health(&engine, c, &home()?));
     }
     let dir = Path::new(&c.exe).parent().filter(|p| p.is_dir()).unwrap_or(&here);
     let home = home()?;
@@ -438,7 +443,7 @@ fn write_kept(home: &Path, name: &str, text: &str) -> Result<()> {
 ///
 /// Our copies ride in a compressed pack since 2026-12-08 (`build.rs`'s
 /// `fsr_pack`; the user asked for a much smaller exe), unpacked once into
-/// `home\fidelityfx-files\<hash>` like larp's and DLSS's. They were four
+/// `home\fidelityfx-files\<hash>` like cmac's and DLSS's. They were four
 /// uncompressed `include_bytes!` (83 MB) written to `home\fidelityfx-2.4.0`
 /// and compared byte by byte on every start; that old folder is cleared.
 fn fidelityfx(home: &Path) -> Result<PathBuf> {
@@ -450,7 +455,7 @@ fn fidelityfx(home: &Path) -> Result<PathBuf> {
     if beside.join(UPSCALER).is_file() {
         return Ok(beside);
     }
-    let own = larp::pack::fsr_unpacked(home)?.context("this launcher was built without AMD's FidelityFX files")?;
+    let own = cmac::pack::fsr_unpacked(home)?.context("this launcher was built without AMD's FidelityFX files")?;
     // An older launcher's copies; left where a running game still holds them.
     let _ = std::fs::remove_dir_all(home.join("fidelityfx-2.4.0"));
     Ok(own)
@@ -538,8 +543,8 @@ fn job_env(job: Job, c: &Choices, dir: &Path, home: &Path, here: &Path, stamp: u
         put("MUD_LOG_FILE", home.join("logs").join(format!("play-{stamp}.log")).to_string_lossy().into_owned());
     }
     // "Always compile pipelines before playing" off: the pipelines left are
-    // made beside the game (`MUD_PLAY_COMPILE`, S2.3), as larp's are
-    // (`launcher::larp::play`), the controls answering from the start
+    // made beside the game (`MUD_PLAY_COMPILE`, S2.3), as cmac's are
+    // (`launcher::cmac::play`), the controls answering from the start
     // (2026-12-07, the user's word: Play plays, and AMD and NVIDIA the same).
     // One in Extra still wins.
     if job == Job::Play && !c.compile_first && !env.contains_key("MUD_PLAY_COMPILE") {
@@ -664,7 +669,7 @@ fn play_command(c: &Choices, game: &Path, env: &BTreeMap<String, (String, String
     }
     // Straight to loading by default since 2026-12-10 (the user: "make this
     // default MUD_SKIP_INTRO=1"); `MUD_SKIP_INTRO=0` keeps the start screen
-    // and intro video (`choices::skip_intro_mudskipper`). larp unchanged.
+    // and intro video (`choices::skip_intro_mudskipper`). cmac unchanged.
     if choices::skip_intro_mudskipper(c) {
         cmd.args(["--", "-skipToIIS"]);
     }
@@ -829,6 +834,11 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
     if BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
+    // The saves choice is this Play's alone (2026-12-12, `saves`): turned off
+    // for the next as this one starts; this one keeps it in `c`.
+    if jobs.contains(&Job::Play) && (c.fresh_game || c.import_save) {
+        window::saves_used(window);
+    }
     // The window the Console page's lines are shown in: it is told when new
     // ones come in (2026-12-10, the launcher rework).
     console::attach(window);
@@ -845,7 +855,7 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
                 break;
             }
             // Play now (2026-12-06, `compile`): what was still to come
-            // before the game is left out. (Larp's passes are in its Play
+            // before the game is left out. (Cmac's passes are in its Play
             // job; they read the flag there.)
             if job != Job::Play && PLAY_NOW.load(Ordering::Acquire) {
                 continue;
@@ -861,8 +871,8 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
             // longer skipped, `choices::skip_intro`); said, so that it is not
             // taken for a hang as on a friend's PC on 6 Dec.
             // Mudskipper's engine skips it by default since 2026-12-10
-            // (`choices::skip_intro_mudskipper`); larp as before.
-            let skips = if larp::chosen(&c) { choices::skip_intro(&c) } else { choices::skip_intro_mudskipper(&c) };
+            // (`choices::skip_intro_mudskipper`); cmac as before.
+            let skips = if cmac::chosen(&c) { choices::skip_intro(&c) } else { choices::skip_intro_mudskipper(&c) };
             if job == Job::Play && !skips {
                 said = format!("{said} {}", mudskipper_core::i18n::format("launcher.status.press_start", &[]));
             }
@@ -938,28 +948,32 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
     let env = job_env(job, c, dir, &home, &here, stamp)?;
     let log_path = home.join("logs").join("launcher-output.txt");
     keep_earlier_output(&log_path);
-    // Every card but an AMD one (or any card with MUD_ENGINE=larp, from
-    // Mudskipper(1), merged 2026-12-06): larp's engine plays (`larp`), and
-    // Mudskipper's shader and pipeline jobs, which larp does not read, are
-    // passed over. Mudskipper where larp's files are not found.
-    if larp::chosen(c) {
-        match larp::find(&here) {
+    // Every card but an AMD one (or any card with MUD_ENGINE=cmac, from
+    // Mudskipper(1), merged 2026-12-06): cmac's engine plays (`cmac`), and
+    // Mudskipper's shader and pipeline jobs, which cmac does not read, are
+    // passed over. Mudskipper where cmac's files are not found.
+    if cmac::chosen(c) {
+        match cmac::find(&here) {
             Ok(engine) if job == Job::Play => {
                 back_up_saves(c, &home, true);
-                return larp::play(&engine, c, game, &home, &log_path, window);
+                // The saves choice after the backup (2026-12-12, `saves`).
+                choose_saves(c, &home, true)?;
+                return cmac::play(&engine, c, game, &home, &log_path, window);
             }
-            // Warm Used and Warm All make larp's own pipelines ahead (its
+            // Warm Used and Warm All make cmac's own pipelines ahead (its
             // preload passes, without the game) since 2026-12-08: they were
             // passed over, and the user's buttons "did nothing". Translate
-            // stays passed over: larp translates as the game asks (the
-            // window says so, `window::larp_translates`).
-            Ok(engine) if matches!(job, Job::Warm | Job::WarmAll) => return larp::warm(&engine, c, game, &home, &log_path, window),
+            // stays passed over: cmac translates as the game asks (the
+            // window says so, `window::cmac_translates`).
+            Ok(engine) if matches!(job, Job::Warm | Job::WarmAll) => return cmac::warm(&engine, c, game, &home, &log_path, window),
             Ok(_) => return Ok(0),
-            Err(why) => larp::not_found(&why),
+            Err(why) => cmac::not_found(&why),
         }
     }
     if job == Job::Play {
         let backed_up = back_up_saves(c, &home, false);
+        // The saves choice after the backup (2026-12-12, `saves`).
+        let chosen_saves = choose_saves(c, &home, false)?;
         let mut cmd = play_command(c, game, &env, &here)?;
         let mut out = std::fs::File::create(&log_path)?;
         // The game writes straight into this file, through no pipe: the
@@ -971,6 +985,9 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
         writeln!(out, "{}", window::found().line)?;
         if let Some(line) = backed_up {
             writeln!(out, "saves backup   {line}")?;
+        }
+        if let Some(line) = chosen_saves {
+            writeln!(out, "saves          {line}")?;
         }
         cmd.stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out).creation_flags(CREATE_NO_WINDOW);
         let mut child = cmd.spawn().with_context(|| format!("{} could not be started", job.name()))?;
@@ -987,25 +1004,60 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
     }
 }
 
-/// Backs up the saves of the engine about to play ([`backup`]; `larp_plays`:
-/// larp's own, else Mudskipper's, where `MUD_DATA_DIR` puts them). What was
+/// Backs up the saves of the engine about to play ([`backup`]; `cmac_plays`:
+/// cmac's own, else Mudskipper's, where `MUD_DATA_DIR` puts them). What was
 /// done, for the run's output; `None` when switched off or there were none.
-fn back_up_saves(c: &Choices, home: &Path, larp_plays: bool) -> Option<String> {
+fn back_up_saves(c: &Choices, home: &Path, cmac_plays: bool) -> Option<String> {
     let settings = c.settings(false);
     if !backup::enabled(&settings) {
         return None;
     }
-    let (engine, data) = if larp_plays {
-        ("larp", home.join("larp").join("data"))
-    } else {
-        let named = settings.get("MUD_DATA_DIR").cloned().or_else(|| std::env::var("MUD_DATA_DIR").ok());
-        ("mudskipper", named.filter(|v| !v.trim().is_empty()).map_or_else(|| home.join("data"), PathBuf::from))
-    };
+    let (engine, data) = saves_place(c, home, cmac_plays);
     let done = backup::before_play(engine, &data, home, &local_stamp(std::time::SystemTime::now()));
     if let Some(line) = &done {
         tracing::info!("saves backup: {line}");
     }
     done
+}
+
+/// The engine about to play's name for its saves and its data folder, where
+/// its titles' `saves` are (`cmac_plays`: the NVIDIA engine's own, else
+/// Mudskipper's, where `MUD_DATA_DIR` puts them). (Out of `back_up_saves` on
+/// 2026-12-12, for the saves choice too.)
+fn saves_place(c: &Choices, home: &Path, cmac_plays: bool) -> (&'static str, PathBuf) {
+    if cmac_plays {
+        ("cmac", home.join("cmac").join("data"))
+    } else {
+        let named = c.settings(false).get("MUD_DATA_DIR").cloned().or_else(|| std::env::var("MUD_DATA_DIR").ok());
+        ("mudskipper", named.filter(|v| !v.trim().is_empty()).map_or_else(|| home.join("data"), PathBuf::from))
+    }
+}
+
+/// The saves choice for this Play (2026-12-12, the to-do list: "have an
+/// option to pick your save in settings before you play"; `saves`): a fresh
+/// game or an imported save, after the backup. What was done, for the run's
+/// output and the Console page; `None` with neither chosen. Where the saves
+/// could not be changed the game is not started: a fresh game asked for and
+/// played over the old saves could write over them.
+fn choose_saves(c: &Choices, home: &Path, cmac_plays: bool) -> Result<Option<String>> {
+    if !c.fresh_game && !c.import_save {
+        return Ok(None);
+    }
+    let (engine, data) = saves_place(c, home, cmac_plays);
+    let stamp = local_stamp(std::time::SystemTime::now());
+    let done = if c.fresh_game {
+        saves::set_aside(engine, &data, home, &stamp)
+    } else {
+        saves::import(engine, Path::new(c.import_from.trim()), &data, home, &stamp)
+    };
+    match done {
+        Ok(line) => {
+            tracing::info!("saves: {line}");
+            console::note(console::Level::Plain, &format!("saves: {line}"));
+            Ok(Some(line))
+        }
+        Err(why) => anyhow::bail!("The saves were left as they were, so the game was not started: {why}"),
+    }
 }
 
 /// How many earlier runs' outputs the logs folder keeps (`run-*.txt`).
@@ -1017,7 +1069,7 @@ const KEPT_OUTPUTS: usize = 20;
 ///
 /// Added 2026-12-06: the user asked whether the logs folder holds the latest
 /// logs ("i havent seen any of my ones in their"). On the NVIDIA engine a
-/// run's whole log is its output (larp writes no `play-*.log`), and every
+/// run's whole log is its output (cmac writes no `play-*.log`), and every
 /// start replaced the one before, so only the last run was ever there.
 fn keep_earlier_output(log_path: &Path) {
     let Ok(meta) = std::fs::metadata(log_path) else { return };
@@ -1127,13 +1179,13 @@ fn keep(c: &Choices) -> Result<()> {
 fn kept() -> Choices {
     let mut c = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
     c.exe = game_to_play(&c.exe, &here()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    // The choices the game's F1 menu changed where larp plays (the frame cap,
+    // The choices the game's F1 menu changed where cmac plays (the frame cap,
     // frame generation, the upscaler and the rest it shares), as the
     // launcher's own, and kept (2026-12-11, the user: "needs to be on same
     // switch", then "the fps cap in the f1 menu doesnt work needs to be same
-    // switch as launcher"; [`larp::follow_menu`]).
+    // switch as launcher"; [`cmac::follow_menu`]).
     if let Ok(home) = home()
-        && larp::follow_menu(&mut c, &home)
+        && cmac::follow_menu(&mut c, &home)
         && let Err(e) = keep(&c)
     {
         tracing::warn!("the choices from the game's menu not kept: {e:#}");
@@ -1362,20 +1414,20 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     let saved = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
     let c = Choices { maker: choices::Maker::of_this_pc(), ..saved.clone() };
     let card = pc.card.as_ref().map_or_else(|| "none found".to_owned(), |(_, name, _)| name.clone());
-    // (An AMD card's Engine choice, 2026-12-10, went with Larp+ for AMD on
+    // (An AMD card's Engine choice, 2026-12-10, went with CMAC for AMD on
     // 2026-12-11: an AMD card plays Mudskipper's engine alone.)
-    let engine = if larp::chosen(&c) {
-        "larp (every card but AMD's)"
+    let engine = if cmac::chosen(&c) {
+        "cmac (every card but AMD's)"
     } else if c.plays_mudskipper() {
         "Mudskipper (an AMD card)"
     } else {
         "Mudskipper (MUD_NV_ENGINE=mudskipper)"
     };
     println!("graphics card  {card}: {engine}");
-    if larp::chosen(&c) {
-        match larp::find(&here) {
-            Ok(engine) => println!("larp           {}", engine.describe()),
-            Err(why) => println!("larp           NOT FOUND, Mudskipper plays instead: {why}"),
+    if cmac::chosen(&c) {
+        match cmac::find(&here) {
+            Ok(engine) => println!("cmac           {}", engine.describe()),
+            Err(why) => println!("cmac           NOT FOUND, Mudskipper plays instead: {why}"),
         }
     }
     // Where DLSS's files come from (2026-12-06: carried in this program).
@@ -1452,6 +1504,11 @@ fn choose_language() {
 
 /// Shows the launcher until it is closed.
 pub(crate) fn run() -> Result<()> {
+    // The CMAC Engine's files and saved names under its own name, once, before anything reads them
+    // (2026-12-12: the user asked for the engine's old name gone everywhere, its local data too).
+    if let Ok(home) = home() {
+        legacy::migrate(&home);
+    }
     choose_language();
     tracing::info!(found = %window::found().line, "the launcher's PC");
     provide_dlss();
@@ -1461,7 +1518,7 @@ pub(crate) fn run() -> Result<()> {
 /// NVIDIA's DLSS files where an NVIDIA RTX PC has none: the ones carried in
 /// this program, unpacked under `%LOCALAPPDATA%\mudskipper\dlss-files` the
 /// first time, and `MUD_DLSS_DIR` pointed at them for this program and every
-/// run it starts (larp's DLSS models, the AMD engine's Streamline files, the
+/// run it starts (cmac's DLSS models, the AMD engine's Streamline files, the
 /// window's DLSS label all read it). Added 2026-12-06: a launcher sent on
 /// its own had no `dlss` folder beside it, so the friends' NVIDIA cards got
 /// FSR in DLSS's place. A complete `dlss` folder beside the program (or one
@@ -1475,7 +1532,7 @@ fn provide_dlss() -> Option<PathBuf> {
     if dlss::folder().is_some_and(|d| dlss::missing(&d).is_empty() && d.join("nvngx_dlss.dll").is_file()) {
         return None;
     }
-    match home().and_then(|h| larp::packed_dlss(&h)) {
+    match home().and_then(|h| cmac::packed_dlss(&h)) {
         Ok(Some(dir)) => {
             tracing::info!(dir = %dir.display(), "DLSS: the files carried in mudskipper.exe (none beside it)");
             // SAFETY: at the launcher's start, before any thread of ours reads
@@ -1688,7 +1745,7 @@ mod tests {
         assert_eq!(ended(Job::Warm, &Ok(CANCELLED_CODE), true), (Plain, "=== Warming the pipelines you have used: ended by PLAY NOW ===".to_owned()));
         assert_eq!(ended(Job::Shaders, &Ok(CANCELLED_CODE), false), (Plain, "=== Translating shaders: stopped ===".to_owned()));
         assert_eq!(ended(Job::Play, &Ok(0xC000_0005), false), (Error, "=== The game: ended with exit code 0xC0000005 ===".to_owned()));
-        let (level, said) = ended(Job::Play, &Err(anyhow::anyhow!("no such file").context("larp could not be started")), false);
-        assert_eq!((level, said.as_str()), (Error, "=== The game: not started: larp could not be started: no such file ==="));
+        let (level, said) = ended(Job::Play, &Err(anyhow::anyhow!("no such file").context("CMAC could not be started")), false);
+        assert_eq!((level, said.as_str()), (Error, "=== The game: not started: CMAC could not be started: no such file ==="));
     }
 }

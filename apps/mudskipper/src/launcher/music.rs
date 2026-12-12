@@ -7,7 +7,7 @@
 //! the per-app meters Windows keeps for its volume mixer: each sound session's
 //! `IAudioMeterInformation`, a peak level and nothing else (no sound is
 //! recorded or kept). It reads the sessions of the game's process and of the
-//! processes it starts (`larp.exe` on Larp+, `mudskipper.exe play` on
+//! processes it starts (`cmac.exe` on CMAC, `mudskipper.exe play` on
 //! Mudskipper's engine: the same on both engines), on every active output
 //! device, about 60 times a second, for the first [`LISTEN_MS`] of the run or
 //! until the game ends. The level is shaped to jump up with a beat and fall

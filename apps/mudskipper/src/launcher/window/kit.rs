@@ -286,6 +286,10 @@ pub(super) fn meet(a: Rect, b: Rect) -> Option<Rect> {
     (r > x && btm > y).then_some([x, y, r - x, btm - y])
 }
 
+/// How wide a progress bar's sheen is (layout units): its light rises over
+/// the first half and falls over the second ([`Ui::progress`]).
+const SHEEN_BAND: i32 = 56;
+
 /// A box `w` by `h` in the middle of `of` up and down, at its right edge.
 pub(super) fn centred(of: Rect, w: i32, h: i32) -> Rect {
     [of[0] + of[2] - w, of[1] + (of[3] - h) / 2, w, h]
@@ -429,6 +433,12 @@ pub(super) enum Motion {
     Still,
     /// A pulse or a sheen alone: a slow tick does.
     Slow,
+    /// Something that moves all the time is seen in front (the fish's
+    /// breath, a job's sheen): about 60 frames a second, in step with the
+    /// screen, and no faster (2026-12-12 afternoon, the user: "the logo is
+    /// breathing in like 5 fps make it smoother" and "the white dash ... is
+    /// laggy"; both had the slow tick, about 16 frames a second).
+    Steady,
     /// Something eases to its place: every frame.
     Fast,
 }
@@ -769,6 +779,31 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// About 60 frames a second unless something eases ([`Motion::Steady`],
+    /// 2026-12-12 afternoon).
+    fn steady(&mut self) {
+        if matches!(self.motion, Motion::Still | Motion::Slow) {
+            self.motion = Motion::Steady;
+        }
+    }
+
+    /// Something that moves all the time (the fish's glow, a job's sheen):
+    /// smoothly, about 60 frames a second, while the launcher is in front and
+    /// can be watched; the slow tick otherwise, which leaves the processor to
+    /// whatever is in front instead (a game). Nothing where Windows' "show
+    /// animations" is off. (2026-12-12 afternoon, the user: "make it
+    /// smoother"; both had the slow tick everywhere.)
+    pub(super) fn ambient(&mut self) {
+        if self.t.instant {
+            return;
+        }
+        if super::sight() == super::FRONT {
+            self.steady();
+        } else {
+            self.slow();
+        }
+    }
+
     // ---- hit regions --------------------------------------------------
 
     /// Everything registered from now on is cut to `at` (the page's own
@@ -874,21 +909,19 @@ impl<'a> Ui<'a> {
     }
 
     /// The time for a glow that breathes or follows the music (2026-12-12,
-    /// the fish's glow, `glow.rs`), and the window's slow tick kept going
-    /// (20 frames a second: enough for a breath and a beat, and light on a
-    /// processor the game may be using), or the frame clock where `fast`
-    /// (the opening tune with the launcher in front and no game running:
-    /// every beat in time); `None` where Windows' "show animations" is off:
-    /// the glow stands still then.
-    pub(super) fn glow_clock(&mut self, fast: bool) -> Option<u64> {
+    /// the fish's glow, `glow.rs`), and the window's clock kept going: about
+    /// 60 frames a second while the launcher is in front ([`Ui::ambient`]),
+    /// else the slow tick (light on a processor the game may be using);
+    /// `None` where Windows' "show animations" is off: the glow stands still
+    /// then. (Until 2026-12-12 afternoon the slow tick, about 16 frames a
+    /// second, unless the opening tune played with the launcher in front and
+    /// no game running; the user: "the logo is breathing in like 5 fps make
+    /// it smoother".)
+    pub(super) fn glow_clock(&mut self) -> Option<u64> {
         if self.t.instant {
             return None;
         }
-        if fast {
-            self.fast();
-        } else {
-            self.slow();
-        }
+        self.ambient();
         Some(self.now)
     }
 
@@ -1340,14 +1373,18 @@ impl<'a> Ui<'a> {
         self.c.gradient_h_argb(fill, r, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
         if ratio.is_some() && fill[2] > 48 {
             // The sheen: a soft light band that crosses the filled part.
-            let band = 56;
-            let x = fill[0] - band + ((fill[2] + band) as f32 * phase).round() as i32;
-            if let Some(lit) = meet([x, fill[1], band, fill[3]], [fill[0] + r, fill[1], fill[2] - 2 * r, fill[3]]) {
-                self.c.gradient_h_argb([x, lit[1], band / 2, lit[3]], 0, 0x00ffffff, 0x50ffffff);
-                self.c.gradient_h_argb([x + band / 2, lit[1], band / 2, lit[3]], 0, 0x50ffffff, 0x00ffffff);
-            }
+            // (Since 2026-12-12 afternoon, the user: "the white dash it has on
+            // the loading bar for pipelines is laggy and out of the bar length,
+            // make it smoother and in the bar length": drawn inside the filled
+            // part's own rounded shape, where it was only cut top and bottom
+            // and showed past both ends, and placed at fractions of a pixel
+            // at about 60 frames a second, `Ui::ambient`, where it stepped
+            // at the slow tick.)
+            let band = SHEEN_BAND as f32;
+            let middle = fill[0] as f32 - band / 2.0 + (fill[2] as f32 + band) * phase;
+            self.c.sheen(fill, r, middle, band, 0x50ffffff);
         }
-        self.keep_moving();
+        self.ambient();
     }
 
     /// The width a row's text has in a row `w` wide, its text's height, its

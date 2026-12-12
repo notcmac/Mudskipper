@@ -1,18 +1,18 @@
 //! The title's settings fields both engines offer, in one table (plan UI-6,
 //! made 2026-12-07): where each lies, its type, the values offered and what
 //! it is. Offsets are Mudskipper's, of the settings object its patch and its
-//! menu write (`mudskipper-loader` `title_quality`); larp's block holds the
-//! same object [`LARP_BLOCK`] further on (`larp-game` `settings`, whose test
+//! menu write (`mudskipper-loader` `title_quality`); cmac's block holds the
+//! same object [`CMAC_BLOCK`] further on (`cmac-game` `settings`, whose test
 //! checks its rows against this table). Values travel as the 32 bits the
 //! title stores ([`Field::bits`]): a float's bits, a level's number, an
 //! on/off byte's 0 or 1.
 //!
-//! The rows: larp's 81 fields (63 new to Mudskipper) and Mudskipper's 8
-//! levels larp lacked (ambient lighting, hair, particle lighting, scattering
+//! The rows: cmac's 81 fields (63 new to Mudskipper) and Mudskipper's 8
+//! levels cmac lacked (ambient lighting, hair, particle lighting, scattering
 //! volumes, terrain, terrain shadows, water reflection and refraction).
 
-/// Where Mudskipper's settings object starts in larp's settings block.
-pub const LARP_BLOCK: usize = 0x450;
+/// Where Mudskipper's settings object starts in cmac's settings block.
+pub const CMAC_BLOCK: usize = 0x450;
 
 /// How a field is stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,11 +27,11 @@ pub enum Kind {
 /// One field of the title's settings object.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Field {
-    /// The settings file's key (larp's `settings.ini`, the catalog's `setting.<key>`).
+    /// The settings file's key (cmac's `settings.ini`, the catalog's `setting.<key>`).
     pub key: &'static str,
     /// Its name in the title's settings (Mudskipper's `MUD_TITLE_QUALITY`).
     pub name: &'static str,
-    /// Its offset in the settings object (Mudskipper's; larp's plus [`LARP_BLOCK`]).
+    /// Its offset in the settings object (Mudskipper's; cmac's plus [`CMAC_BLOCK`]).
     pub offset: usize,
     pub kind: Kind,
     /// The highest number a whole-number field takes (Mudskipper's check;
@@ -41,7 +41,7 @@ pub struct Field {
     pub choices: &'static [(&'static str, f64)],
     pub label: &'static str,
     pub about: &'static str,
-    /// The title keeps a change of it for its frame reset (larp's `When::Reset`).
+    /// The title keeps a change of it for its frame reset (cmac's `When::Reset`).
     pub reset: bool,
 }
 

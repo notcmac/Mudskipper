@@ -53,7 +53,7 @@ game files, proprietary assets, build output, or generated executables to Git.
 - Workspace tests: `cargo test --workspace --locked`
 - Asset policy: `cargo xtask policy` (or `cargo xtask policy --staged` for staged files)
 - Switch parity matrix: `cargo xtask switches --parity` rewrites `docs/parity-matrix.md`; a new
-  unpaired `MUD_*`/`LARP_*` switch needs its twin or a line in `docs/parity-classes.txt`, or the
+  unpaired `MUD_*`/`CMAC_*` switch needs its twin or a line in `docs/parity-classes.txt`, or the
   xtask test fails
 
 This is a Windows Rust workspace. CI does not run by itself: since 2026-12-07 it

@@ -1,13 +1,13 @@
 //! One hotkey table for both engines (plan UI-9, made 2026-12-07): which
 //! key with which modifiers does what, so that the same key does the same
-//! thing in Mudskipper and in larp. Each engine's input code asks
+//! thing in Mudskipper and in cmac. Each engine's input code asks
 //! [`pressed`] with the keys held, and keeps its own action for each entry.
 //!
 //! The plan's table: F1 and F10 the menu; F2 recording only; F3 and F9 the
 //! performance panel (Shift+F9 resets the lighting on Mudskipper); F4 a mark
 //! (not Alt+F4, the window's); F5 the specs; F6 / Shift+F6 the indirect light
 //! (Mudskipper); F7 first person; F8 the crease shading (Mudskipper); the
-//! diagnostics' frame capture on Ctrl+F7 and pass recording on Ctrl+F8 (larp
+//! diagnostics' frame capture on Ctrl+F7 and pass recording on Ctrl+F8 (cmac
 //! had them on F7 and F8, which first person and the crease shading take);
 //! `[` and `]` the timed test, behind its switch.
 

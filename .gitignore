@@ -75,17 +75,17 @@
 *.7z
 *.rar
 
-# larp, the NVIDIA engine (nvidia/larp-port-notes.md), built from its GPL source
+# cmac, the NVIDIA engine (nvidia/cmac-port-notes.md), built from its GPL source
 # in this repository. Only its build output and its one binary table stay out
 # (the asset policy keeps the repository text-only).
 #
-# Changed 2026-12-07: the whole folder was ignored here, so the larp sources
+# Changed 2026-12-07: the whole folder was ignored here, so the cmac sources
 # added after the first integration commit (play while compiling, the commit
 # guard, the overlays' pages and 20 more) never reached GitHub, and its tests
-# failed there on switches whose larp twins it could not see. Its sources are
+# failed there on switches whose cmac twins it could not see. Its sources are
 # tracked now, new ones included.
-/nvidia/larp/target/
-/nvidia/larp/crates/larp-formats/src/bcpack-tables.bin
+/nvidia/cmac/target/
+/nvidia/cmac/crates/cmac-formats/src/bcpack-tables.bin
 
 # Editor / OS noise
 .vs/
@@ -99,5 +99,5 @@ Thumbs.db
 # (2026-12-06): NVIDIA's binaries and licences, kept beside the repo, never in it.
 /dlss/
 
-# (/amd/larp-amd/, larp's official Windows AMD package for Larp+ for AMD, went with Larp+ for AMD on 2026-12-11:
+# (/amd/larp-amd/, cmac's official Windows AMD package for CMAC for AMD, went with CMAC for AMD on 2026-12-11:
 # AMD cards play Mudskipper's own engine alone, and nothing is unpacked there any more.)

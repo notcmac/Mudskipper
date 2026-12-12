@@ -1,7 +1,7 @@
 //! One look for both engines' overlays (plan UI-8b, made 2026-12-07): the
 //! panels' colours and where each panel goes, so that Mudskipper's panels
-//! (egui, `mudskipper-gpu` `overlay/ui.rs`) and larp's (drawn into pixels,
-//! `larp-gpu` `overlay.rs`) look and sit the same.
+//! (egui, `mudskipper-gpu` `overlay/ui.rs`) and cmac's (drawn into pixels,
+//! `cmac-gpu` `overlay.rs`) look and sit the same.
 //!
 //! The places, the same on both engines:
 //! - top left: the performance panel (F3);
@@ -13,7 +13,7 @@
 //!   before"; bottom right is kept for a later panel, no engine uses it).
 
 /// A panel's background (Mudskipper's HUD glass), and how solid it is
-/// where the engine can blend (Mudskipper; larp's panels are solid).
+/// where the engine can blend (Mudskipper; cmac's panels are solid).
 pub const PANEL: [u8; 3] = [22, 13, 36];
 pub const PANEL_ALPHA: u8 = 224;
 /// The panels' hairline edge: white at 44 / 255 over [`PANEL`].

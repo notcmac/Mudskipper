@@ -3,6 +3,18 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
+// A Windows program, not a console one, since 2026-12-12 (the user: "make it so
+// when you click the launcher that stupid cmd prompt isnt visable even for a
+// split second ... needs to be background task possibly"). A console program
+// gets its console window from Windows before any of our code runs, so the
+// launcher's `FreeConsole` could only close it after it had flashed up. As a
+// Windows program nothing is opened. The commands (`play`, `warm`, `translate`
+// ...) still print where they did: the launcher hands its children a file or a
+// pipe for their output as before, and one started by hand in a terminal
+// attaches to that terminal (`attach_terminal`). The tests' own builds stay
+// console programs.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 #[cfg(windows)]
 mod agility;
 mod census;
@@ -18,11 +30,11 @@ mod launcher;
 // The PC FSR profile changed while the title runs (MUD_LIVE_UPSCALER).
 #[cfg(windows)]
 mod live_upscaler;
-// NVIDIA Reflex's places in the title (MUD_REFLEX; U8, ported from larp
+// NVIDIA Reflex's places in the title (MUD_REFLEX; U8, ported from cmac
 // 2026-12-07).
 #[cfg(windows)]
 mod reflex_hooks;
-// PlayStation button pictures and adaptive triggers (ported from larp).
+// PlayStation button pictures and adaptive triggers (ported from cmac).
 #[cfg(windows)]
 mod pager;
 #[cfg(windows)]
@@ -45,7 +57,7 @@ mod shader;
 /// S3.7, 2026-12-06; `zip-logs` puts the report in its zip).
 mod support;
 /// The start-up advisor: memory below its rated speed (the master plan's G3,
-/// larp's advisor's twin, 2026-12-06; `MUD_NO_ADVISOR=1` silences it).
+/// cmac's advisor's twin, 2026-12-06; `MUD_NO_ADVISOR=1` silences it).
 mod advisor;
 #[cfg(windows)]
 mod subrender;
@@ -269,7 +281,7 @@ enum Command {
     /// here, with its fix. For a friend's PC: `mudskipper.exe doctor`.
     #[cfg(windows)]
     Doctor {
-        /// Look for the game and larp's files as if this program were in
+        /// Look for the game and cmac's files as if this program were in
         /// this folder (default: its own).
         #[arg(long)]
         from: Option<PathBuf>,
@@ -321,7 +333,50 @@ fn parse_jobs(value: &str) -> Result<usize, &'static str> {
         .map_err(|_| "expected a worker count of 1 or more")
 }
 
+/// A command started by hand from a terminal prints to that terminal
+/// (2026-12-12, with the Windows program above): where neither our output
+/// nor our errors were given a place (a terminal starts a Windows program
+/// with none; the launcher and a redirect give one), the terminal's console is
+/// attached and its screen made our output and errors. (The terminal does not
+/// wait for a Windows program: its prompt comes back as the command starts.)
+/// Then Windows' busy cursor for a starting program is ended at once
+/// ([`PeekMessageW`] on an empty queue counts as the program being ready): a
+/// command has no window to show, so the launcher's children (the game run,
+/// the shader jobs) would otherwise keep the busy cursor up for five seconds.
+#[cfg(windows)]
+fn attach_terminal() {
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, PM_NOREMOVE, PeekMessageW};
+    let unset = |h: HANDLE| h.is_null() || h == INVALID_HANDLE_VALUE;
+    // SAFETY: plain calls on this process's own standard handles and message
+    // queue; the screen's name is a terminated wide string; `msg` is ours.
+    unsafe {
+        if unset(GetStdHandle(STD_OUTPUT_HANDLE)) && unset(GetStdHandle(STD_ERROR_HANDLE)) && AttachConsole(ATTACH_PARENT_PROCESS) != 0 {
+            let name: Vec<u16> = "CONOUT$".encode_utf16().chain(Some(0)).collect();
+            for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                if unset(GetStdHandle(which)) {
+                    let screen = CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
+                    if !unset(screen) {
+                        SetStdHandle(which, screen);
+                    }
+                }
+            }
+        }
+        let mut msg: MSG = std::mem::zeroed();
+        PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+    }
+}
+
 fn main() -> Result<()> {
+    // A command started by hand prints to its terminal, before anything
+    // (the log included) looks for where to write (2026-12-12; the launcher,
+    // started with no arguments, needs no console).
+    #[cfg(windows)]
+    if std::env::args_os().len() > 1 {
+        attach_terminal();
+    }
     // Settings under their names until 2026-12-03 (`VICTORY_*`, now `MUD_*`)
     // and the user folder under its old name (`%LOCALAPPDATA%\revictory`).
     mudskipper_core::names::adopt_old_settings();

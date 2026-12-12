@@ -286,8 +286,8 @@ pub(super) fn wheel(by: i32) -> bool {
 /// before it is drawn, for the card of the choices it is then drawn with
 /// (`runtimes::samples::show`): 0 nothing known yet; 1 something missing;
 /// 2 all ready; 3 files beside the program and what "Add files..." said
-/// (NVIDIA), the Agility SDK's runtime beside it (AMD; Larp+ there went with
-/// Larp+ for AMD, 2026-12-11).
+/// (NVIDIA), the Agility SDK's runtime beside it (AMD; CMAC there went with
+/// CMAC for AMD, 2026-12-11).
 #[cfg(test)]
 pub(super) fn sample(n: u32) {
     SAMPLE.store(n, std::sync::atomic::Ordering::Relaxed);
@@ -320,7 +320,7 @@ mod tests {
         let said = |list: &List, id: Id| place_of(list.items.iter().find(|i| i.id == id).expect("the row"));
         // Files beside the program: the folder; built in: nothing; the driver's and Windows': beside the chip.
         let list = runtimes::samples::show(&nv, 3);
-        assert_eq!((said(&list, Id::Larp), said(&list, Id::Dlss)), (Where::Unsaid, Where::Under));
+        assert_eq!((said(&list, Id::Cmac), said(&list, Id::Dlss)), (Where::Unsaid, Where::Under));
         assert_eq!((said(&list, Id::Reflex), said(&list, Id::VcRuntime)), (Where::Beside, Where::Beside));
         // Not ready: where the files go; a driver's row leaves it to its sentence.
         let list = runtimes::samples::show(&amd, 1);

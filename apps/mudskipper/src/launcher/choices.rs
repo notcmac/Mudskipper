@@ -192,7 +192,7 @@ pub(super) const CONSOLE_GRAPHICS: usize = 2;
 const DEFAULTS_OF: &str = "2026-12-10";
 
 /// Whether a saved file's graphics move to the game's own levels on reading
-/// (2026-12-10): where larp plays, saved before then (no `defaults`), and
+/// (2026-12-10): where cmac plays, saved before then (no `defaults`), and
 /// at the old default, medium.
 fn graphics_moved_once(c: &Choices, saved: Option<&str>, defaults: Option<&str>) -> bool {
     !c.plays_mudskipper() && defaults.is_none() && saved == Some(GRAPHICS[1].0)
@@ -238,8 +238,8 @@ pub(super) struct Choices {
     /// The maker of the PC's card ([`Maker::of_this_pc`]; not saved): which
     /// upscalers are offered.
     pub maker: Maker,
-    // (No Engine choice on an AMD card since 2026-12-11: Larp+ for AMD is
-    // removed, the user: "for amd, remove larp+, all engine details
+    // (No Engine choice on an AMD card since 2026-12-11: CMAC for AMD is
+    // removed, the user: "for amd, remove cmac+, all engine details
     // everything, keep mudskipper and all engine details". An AMD card plays
     // Mudskipper's engine alone; an `amd_engine` saved before is ignored.)
     /// The maker of the PC's processor (`mudskipper_gpu::maker::this_cpu`;
@@ -271,7 +271,7 @@ pub(super) struct Choices {
     // (HDR is no choice since 2026-12-07, Round 5 R5-5: both engines show
     // SDR; the menu file's `MUD_HDR` lines are dropped, [`Choices::menu`].)
     pub ray_tracing: bool,
-    /// An index of [`RT_LEVELS`]; on larp's cards the launcher's ray
+    /// An index of [`RT_LEVELS`]; on cmac's cards the launcher's ray
     /// tracing choice ([`Choices::ray_tracing`] is whether it is above Off).
     /// 2026-12-06.
     pub rt_level: usize,
@@ -301,17 +301,27 @@ pub(super) struct Choices {
     /// plays along side it"; `super::music::theme`). On by default at the
     /// user's word; Settings > Game & tools > Sound turns it off.
     pub theme_tune: bool,
-    /// NVIDIA Reflex where larp plays: an index of [`REFLEX`] (Off, On, On +
+    /// The saves the next Play starts with (2026-12-12, the to-do list: "have
+    /// an option to pick your save in settings before you play - make it a
+    /// check that you click (one for fresh game) or one for (import game)";
+    /// `super::saves`): a fresh game (the saves moved out first), or the saves
+    /// in `import_from` copied in. One at a time, each for the next Play only:
+    /// the launcher turns them off as that Play starts. Off by default.
+    pub fresh_game: bool,
+    pub import_save: bool,
+    /// The folder "Import a save" copies from (picked as it is turned on).
+    pub import_from: String,
+    /// NVIDIA Reflex where cmac plays: an index of [`REFLEX`] (Off, On, On +
     /// Boost). On by default, as the launcher always set it on an RTX card;
     /// a row of its own since 2026-12-08 (the user: "anything else we can
     /// put in performace from the nvidia side").
     pub reflex: usize,
-    /// AMD Anti-Lag 2 on an AMD card (2026-12-10), in Reflex's place: larp's
-    /// `LARP_ANTILAG2` where larp plays, Mudskipper's `MUD_ANTILAG` where it
-    /// does. On by default, as Mudskipper's engine has had it (larp's AMD
-    /// releases start it off); larp's stands aside while frame generation runs.
+    /// AMD Anti-Lag 2 on an AMD card (2026-12-10), in Reflex's place: cmac's
+    /// `CMAC_ANTILAG2` where cmac plays, Mudskipper's `MUD_ANTILAG` where it
+    /// does. On by default, as Mudskipper's engine has had it (cmac's AMD
+    /// releases start it off); cmac's stands aside while frame generation runs.
     pub antilag: bool,
-    /// Larp's performance panel shown from the start: an index of
+    /// Cmac's performance panel shown from the start: an index of
     /// [`PERF_OVERLAY`] (Off, Small, Full). Off by default (a new choice
     /// starts off); F3 or F9 still shows it in the game. 2026-12-08, as
     /// `reflex`.
@@ -321,14 +331,14 @@ pub(super) struct Choices {
 }
 
 
-/// NVIDIA Reflex's levels where larp plays: larp's own word (saved as it
+/// NVIDIA Reflex's levels where cmac plays: cmac's own word (saved as it
 /// is) and the shown name. 2026-12-08.
 pub(super) const REFLEX: [(&str, &str); 3] = [("off", "Off"), ("on", "On"), ("boost", "On + Boost")];
 
-/// Larp's performance panel at the start: the saved word, larp's own word
+/// Cmac's performance panel at the start: the saved word, cmac's own word
 /// (`perf_overlay` in its menu file) and the shown name. 2026-12-08.
-/// AMD Anti-Lag 2's levels where larp plays on an AMD card: larp's own
-/// word for `antilag2` in its settings file (as upstream larp's AMD releases
+/// AMD Anti-Lag 2's levels where cmac plays on an AMD card: cmac's own
+/// word for `antilag2` in its settings file (as upstream LarpCity's AMD releases
 /// write it) and the shown name. 2026-12-10.
 pub(super) const ANTILAG: [(&str, &str); 2] = [("off", "Off"), ("on", "On")];
 
@@ -371,7 +381,7 @@ impl Maker {
 
     /// Whether a card of this maker plays Mudskipper's own engine: an AMD
     /// card's alone. Every other card, NVIDIA's (RTX or not), Intel's, one
-    /// not known or none found, plays larp's (the user, 2026-12-06: "the
+    /// not known or none found, plays cmac's (the user, 2026-12-06: "the
     /// only reason we put people on AMD is an AMD GPU").
     pub(super) fn plays_mudskipper(self) -> bool {
         self == Maker::Amd
@@ -382,10 +392,10 @@ impl Maker {
 /// chosen output: [`fsr_label`]). (Saved by name; the last added last.)
 /// (FSR Ultra Quality, 3/4 a side, 1620p at 4K, crashed the game on the
 /// AMD engine: taken out on 2026-12-07, the user's word. Back the same
-/// evening where larp plays, the last of the list ([`profiles_for`]), at the
+/// evening where cmac plays, the last of the list ([`profiles_for`]), at the
 /// user's word: "it doesnt crash nvidia, keep it there". On an AMD card a
 /// saved one reads as the game's own.)
-/// (Native AA and Ultra Performance since 2026-12-08, where larp plays
+/// (Native AA and Ultra Performance since 2026-12-08, where cmac plays
 /// alone: its own `upscaler_mode` has them, and the user asked for the
 /// upscaler's list to read from native down, "1 is naitive, 2 is
 /// performace 3 is balanced etc etc"; [`NV_LADDER`].)
@@ -400,21 +410,21 @@ pub(super) const PROFILES: [(&str, &str); 7] = [
 ];
 
 /// Each profile's share of the output a side (FSR's render size), in
-/// [`PROFILES`] order (0: the game's own; Ultra Quality larp's 0.77;
-/// Native AA the whole output, Ultra Performance a third, as larp's).
+/// [`PROFILES`] order (0: the game's own; Ultra Quality cmac's 0.77;
+/// Native AA the whole output, Ultra Performance a third, as cmac's).
 pub(super) const PROFILE_SCALES: [f64; 7] = [0.0, 2.0 / 3.0, 1.0 / 1.7, 0.5, 0.77, 1.0, 1.0 / 3.0];
 
-/// The profiles where larp plays, in the order its row goes through them:
+/// The profiles where cmac plays, in the order its row goes through them:
 /// from native down to the most performance, then the game's own
 /// (2026-12-08, the user's "1 is naitive, 2 is performace 3 is balanced etc
 /// etc"). Indexes of [`PROFILES`]; an AMD card keeps their saved order.
 pub(super) const NV_LADDER: [usize; 7] = [5, 4, 1, 2, 3, 6, 0];
 
-/// How many of [`PROFILES`] the choices `c` are offered: all where larp
-/// plays (an AMD card that chose larp too, 2026-12-10); where Mudskipper's
+/// How many of [`PROFILES`] the choices `c` are offered: all where cmac
+/// plays (an AMD card that chose cmac too, 2026-12-10); where Mudskipper's
 /// engine plays on an AMD card the first four, the game's own to
 /// Performance: not Ultra Quality, which crashed the game there (2026-12-07,
-/// the user's word), nor larp's Native AA and Ultra Performance
+/// the user's word), nor cmac's Native AA and Ultra Performance
 /// (2026-12-08).
 pub(super) fn profiles_for(c: &Choices) -> usize {
     if c.plays_mudskipper() { 4 } else { PROFILES.len() }
@@ -456,7 +466,7 @@ pub(super) fn shown(name: &'static str) -> &'static str {
         "FSR Balanced" => t("launcher.profile.balanced"),
         "FSR Performance" => t("launcher.profile.performance"),
         "FSR Ultra Quality" => t("launcher.profile.ultra_quality"),
-        // Larp's two more profiles, Reflex's and the performance panel's
+        // Cmac's two more profiles, Reflex's and the performance panel's
         // levels, and "On" (shown in English before), 2026-12-08.
         "FSR Native AA" => t("launcher.profile.native"),
         "FSR Ultra Performance" => t("launcher.profile.ultra_performance"),
@@ -485,8 +495,8 @@ pub(super) fn shown(name: &'static str) -> &'static str {
 /// (Saved by size; a saved size not listed here is the game default. Only
 /// the game's own modes: 3200x1800 left its picture black.)
 /// Ray tracing levels (saved name, shown name), 2026-12-06 (the user: "rt
-/// profiles so like low medium high"). Larp sets the game's own ray tracing
-/// settings by them (`larp::rt_settings`); Mudskipper (an AMD card) has
+/// profiles so like low medium high"). Cmac sets the game's own ray tracing
+/// settings by them (`cmac::rt_settings`); Mudskipper (an AMD card) has
 /// ray tracing on or off, any level above Off being on, as before.
 pub(super) const RT_LEVELS: [(&str, &str); 4] = [("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
 
@@ -504,10 +514,10 @@ pub(super) fn share_rate_ms(target: &str, times: u32) -> Option<String> {
     (fps.is_finite() && (10.0..=480.0).contains(&fps)).then(|| format!("{:.3}", 1000.0 * f64::from(times) / fps))
 }
 
-/// The frame caps offered. 90, 120 and 144 since 2026-12-08: larp's own
+/// The frame caps offered. 90, 120 and 144 since 2026-12-08: cmac's own
 /// menu had them, and with frame generation the cap counts the frames shown
 /// (60 with 2x renders 30), so a higher cap is what keeps the game's own
-/// rate up then. Uncapped stays last (the default where larp plays).
+/// rate up then. Uncapped stays last (the default where cmac plays).
 pub(super) const CAPS: [(&str, &str); 7] = [
     ("33.333", "30 fps"),
     ("25.000", "40 fps"),
@@ -517,7 +527,7 @@ pub(super) const CAPS: [(&str, &str); 7] = [
     ("6.944", "144 fps"),
     (UNCAPPED, "Uncapped"),
 ];
-/// No frame cap: larp's default (every card but AMD's), 2026-12-06.
+/// No frame cap: cmac's default (every card but AMD's), 2026-12-06.
 pub(super) const UNCAPPED: &str = "0.000";
 
 impl Default for Choices {
@@ -550,7 +560,7 @@ impl Default for Choices {
             // performance panel off at the start (2026-12-08).
             reflex: 1,
             // AMD Anti-Lag 2 on, as Mudskipper's engine has had it since
-            // 2026-12-06 (larp's AMD releases start it off; the row drives
+            // 2026-12-06 (LarpCity's AMD releases start it off; the row drives
             // both engines, 2026-12-10).
             antilag: true,
             perf_overlay: 0,
@@ -568,6 +578,10 @@ impl Default for Choices {
             prepare: false,
             compile_first: false,
             theme_tune: true,
+            // The saves choice, off (2026-12-12).
+            fresh_game: false,
+            import_save: false,
+            import_from: String::new(),
             extra: String::new(),
         }
     }
@@ -608,14 +622,14 @@ impl Choices {
 
     /// These choices on a card of `maker`: DLSS on an NVIDIA RTX card, FSR
     /// 3.1 on any but AMD's (FSR 4 runs on AMD's alone); no frame cap where
-    /// larp plays (2026-12-06: the user's "no frame cap on NVIDIA").
+    /// cmac plays (2026-12-06: the user's "no frame cap on NVIDIA").
     pub(super) fn for_maker(self, maker: Maker) -> Choices {
         let c = Choices { maker, dlss: maker == Maker::NvidiaRtx, fsr4: self.fsr4 && maker == Maker::Amd, ..self };
         let cap = if c.plays_mudskipper() { c.cap.clone() } else { UNCAPPED.into() };
-        // Ultra Quality only where larp plays ([`profiles_for`], 2026-12-07).
+        // Ultra Quality only where cmac plays ([`profiles_for`], 2026-12-07).
         let fsr = if c.fsr >= profiles_for(&c) { 0 } else { c.fsr };
-        // The game's own graphics levels where larp plays (2026-12-10, the
-        // user: "keep that game default like series x or s"; stock larp sets
+        // The game's own graphics levels where cmac plays (2026-12-10, the
+        // user: "keep that game default like series x or s"; LarpCity sets
         // no preset, and the day's audit found Medium's smaller sun shadows
         // among what made ours look worse). Mudskipper keeps its medium.
         let graphics = if c.plays_mudskipper() { c.graphics } else { CONSOLE_GRAPHICS };
@@ -623,10 +637,10 @@ impl Choices {
     }
 
     /// Whether a run with these choices plays Mudskipper's own engine as
-    /// the launcher's rows go: on an AMD card, always since 2026-12-11 (Larp+
+    /// the launcher's rows go: on an AMD card, always since 2026-12-11 (CMAC
     /// for AMD removed with Home's Engine choice, the user: "for amd, remove
-    /// larp+ ... keep mudskipper"). Every other card plays larp's
-    /// (`larp::chosen` also reads `MUD_ENGINE` and `MUD_NV_ENGINE`).
+    /// cmac+ ... keep mudskipper"). Every other card plays cmac's
+    /// (`cmac::chosen` also reads `MUD_ENGINE` and `MUD_NV_ENGINE`).
     pub(super) fn plays_mudskipper(&self) -> bool {
         self.maker.plays_mudskipper()
     }
@@ -678,7 +692,7 @@ pub(super) fn skip_intro(c: &Choices) -> bool {
 /// The same for Mudskipper's own engine, where skipping is the default since
 /// 2026-12-10 (the user's word: "make this default MUD_SKIP_INTRO=1"):
 /// straight to loading unless `MUD_SKIP_INTRO=0` (or `off`) is in Extra
-/// settings or the environment. larp keeps [`skip_intro`] as it was.
+/// settings or the environment. cmac keeps [`skip_intro`] as it was.
 pub(super) fn skip_intro_mudskipper(c: &Choices) -> bool {
     extra(&c.extra)
         .get("MUD_SKIP_INTRO")
@@ -763,7 +777,7 @@ impl Choices {
         c.exe = own.get("exe").cloned().unwrap_or_default();
         c.extra = own.get("extra").cloned().unwrap_or_default();
         // (`amd_engine`, Home's Engine choice on an AMD card, is no longer
-        // read: Larp+ for AMD removed 2026-12-11.)
+        // read: CMAC for AMD removed 2026-12-11.)
         c.framegen_times = match own.get("framegen_times").map(String::as_str) {
             Some("3") => 3,
             Some("4") => 4,
@@ -786,7 +800,7 @@ impl Choices {
             None if own.get("medium_graphics").is_some_and(|v| v == "1") => 1,
             None => c.graphics,
         };
-        // A file saved before 2026-12-10 holds medium where larp plays because
+        // A file saved before 2026-12-10 holds medium where cmac plays because
         // it was the default then: moved once to the game's own levels, the
         // new default there ([`Choices::for_maker`]). A file saved since says
         // so ([`DEFAULTS_OF`]), and what it holds stands.
@@ -799,8 +813,13 @@ impl Choices {
         c.compile_first = on("compile_first", c.compile_first);
         // The opening tune (2026-12-12).
         c.theme_tune = on("theme_tune", c.theme_tune);
+        // The saves choice for the next Play (2026-12-12): import only with
+        // its folder.
+        c.fresh_game = on("fresh_game", c.fresh_game);
+        c.import_from = own.get("import_from").cloned().unwrap_or_default();
+        c.import_save = on("import_save", c.import_save) && !c.import_from.trim().is_empty() && !c.fresh_game;
         c.dlss = on("dlss", c.dlss);
-        // Reflex and the performance panel at the start where larp plays
+        // Reflex and the performance panel at the start where cmac plays
         // (2026-12-08); unsaved, their defaults.
         c.reflex = own.get("nv_reflex").and_then(|v| REFLEX.iter().position(|(k, _)| k == v)).unwrap_or(c.reflex);
         c.antilag = own.get("amd_antilag").map_or(c.antilag, |v| v.trim() == ANTILAG[1].0);
@@ -808,8 +827,8 @@ impl Choices {
         if let Some(profile) = menu.get("fsr_profile") {
             c.fsr = PROFILES.iter().position(|(k, _)| k == profile).unwrap_or(0);
             // (Ultra Quality is not one of an AMD card's: the game's own
-            // there, [`profiles_for`], 2026-12-07. Larp's are, where an
-            // AMD card chose larp, 2026-12-10.)
+            // there, [`profiles_for`], 2026-12-07. Cmac's are, where an
+            // AMD card chose cmac, 2026-12-10.)
             if c.fsr >= profiles_for(&c) {
                 c.fsr = 0;
             }
@@ -825,7 +844,7 @@ impl Choices {
             c.cap = cap.clone();
         }
         // The in-game F1 menu's next-start rows where Mudskipper plays
-        // (2026-12-11, the user's request to bring larp's F1 menu to the
+        // (2026-12-11, the user's request to bring cmac's F1 menu to the
         // AMD build): the output, the graphics preset, ray tracing, Anti-Lag
         // 2 and the frames per game frame it keeps under these names go
         // before this file's own. [`Choices::menu`] writes them back on every
@@ -847,25 +866,25 @@ impl Choices {
                 c.framegen_times = n;
             }
         }
-        // Every card but AMD's (larp plays): its own frame cap, saved by the
+        // Every card but AMD's (cmac plays): its own frame cap, saved by the
         // launcher; none (Uncapped) until one is picked. The AMD engine's
-        // menu file keeps 30 fps from its runs, which larp never read: the
+        // menu file keeps 30 fps from its runs, which cmac never read: the
         // user asked for no frame cap on NVIDIA and then for it to be an
-        // option (2026-12-06). An AMD card that chose larp: the same
+        // option (2026-12-06). An AMD card that chose cmac: the same
         // (2026-12-10).
         // (Any cap of 1 ms to 1 s is kept too since 2026-12-11: the launcher
-        // follows larp's F1 frame cap, `larp::follow_menu`, and its 20 fps
+        // follows cmac's F1 frame cap, `cmac::follow_menu`, and its 20 fps
         // is not one of [`CAPS`]; the cap row shows such a one by its rate.)
         if !c.plays_mudskipper() {
             let any = |v: &String| v.parse::<f64>().is_ok_and(|ms| ms.is_finite() && (1.0..=1000.0).contains(&ms));
             c.cap = own.get("nv_cap").filter(|v| CAPS.iter().any(|(k, _)| k == *v) || any(v)).cloned().unwrap_or_else(|| UNCAPPED.into());
         }
-        // Ray tracing's level (2026-12-06). Larp's cards: saved as `nv_rt`;
-        // unsaved, High on a card of 10.5 GB or more (larp traced rays there
+        // Ray tracing's level (2026-12-06). Cmac's cards: saved as `nv_rt`;
+        // unsaved, High on a card of 10.5 GB or more (cmac traced rays there
         // whatever the old switch showed, so nothing is lost) and Off on a
         // smaller one (as the launcher has set it there since the RTX 4060's
         // case). An AMD card keeps its on/off switch: High stands for on;
-        // one that chose larp has larp's levels (2026-12-10).
+        // one that chose cmac has cmac's levels (2026-12-10).
         if c.plays_mudskipper() {
             c.rt_level = if c.ray_tracing { RT_LEVELS.len() - 1 } else { 0 };
         } else {
@@ -904,16 +923,20 @@ impl Choices {
             ("compile_first", bit(self.compile_first)),
             // The opening tune (2026-12-12).
             ("theme_tune", bit(self.theme_tune)),
+            // The saves choice for the next Play (2026-12-12).
+            ("fresh_game", bit(self.fresh_game)),
+            ("import_save", bit(self.import_save)),
+            ("import_from", self.import_from.as_str()),
             ("dlss", bit(self.dlss)),
-            // The frame cap larp plays with (every card but AMD's), its own:
+            // The frame cap cmac plays with (every card but AMD's), its own:
             // read back in place of the AMD engine's menu file (2026-12-06).
             ("nv_cap", self.cap.as_str()),
-            // Ray tracing's level where larp plays (2026-12-06).
+            // Ray tracing's level where cmac plays (2026-12-06).
             ("nv_rt", RT_LEVELS[self.rt_level.min(RT_LEVELS.len() - 1)].0),
-            // Reflex and the performance panel at the start where larp
+            // Reflex and the performance panel at the start where cmac
             // plays (2026-12-08).
             ("nv_reflex", REFLEX[self.reflex.min(REFLEX.len() - 1)].0),
-            // AMD Anti-Lag 2 where larp plays on an AMD card (2026-12-10).
+            // AMD Anti-Lag 2 where cmac plays on an AMD card (2026-12-10).
             ("amd_antilag", ANTILAG[usize::from(self.antilag)].0),
             ("nv_perf_overlay", PERF_OVERLAY[self.perf_overlay.min(PERF_OVERLAY.len() - 1)].0),
             ("extra", self.extra.as_str()),
@@ -935,13 +958,13 @@ impl Choices {
             text = without_line(&text, gone);
         }
         // The F1 menu's next-start rows, as this launcher has them (2026-12-11,
-        // the user's request to bring larp's F1 menu to the AMD build): F1
+        // the user's request to bring cmac's F1 menu to the AMD build): F1
         // shows and changes these, [`Choices::read`] takes them back where
         // Mudskipper plays. Written on every save, so none is left stale.
-        // Only where Mudskipper plays (2026-12-11, at the merge): larp's own F1
+        // Only where Mudskipper plays (2026-12-11, at the merge): cmac's own F1
         // keeps its next-start ray tracing under the same `ray_tracing` name in
-        // this file, and the user keeps both larp builds as they are for v1.4
-        // ("do not touch nvidia or larp amd"), so the launcher leaves it alone.
+        // this file, and the user keeps both cmac builds as they are for v1.4
+        // ("do not touch nvidia or cmac amd"), so the launcher leaves it alone.
         if self.plays_mudskipper() {
             let bit = |b: bool| if b { "1" } else { "0" };
             text = with_line(&text, "output", OUTPUTS[self.output.min(OUTPUTS.len() - 1)].0);
@@ -1017,7 +1040,7 @@ impl Choices {
         let dlss = self.uses_dlss() && fsr_on;
         set("MUD_DLSS", if dlss { "1" } else { "0" });
         // AMD Anti-Lag 2 as the launcher's row says, where Mudskipper plays on
-        // an AMD card (2026-12-10: the row reached larp alone, and Mudskipper
+        // an AMD card (2026-12-10: the row reached cmac alone, and Mudskipper
         // kept its own default whatever it showed).
         if self.plays_mudskipper() {
             set("MUD_ANTILAG", if self.antilag { "1" } else { "0" });
@@ -1034,7 +1057,7 @@ impl Choices {
         }
         // With frame generation, a target frame rate holds the game at a
         // half, a third or a quarter of it; otherwise the frame cap, which
-        // counts the frames shown since 2026-12-08, as larp's does (the
+        // counts the frames shown since 2026-12-08, as cmac's does (the
         // user: "if the cap is 60 and frame gen is on 2x then we can only
         // get 30 real and rest fake, same for 3x and 4x"): 60 with 2x holds
         // the game at 30. Uncapped stays uncapped.
@@ -1100,7 +1123,7 @@ impl Choices {
     /// other.
     pub(super) fn output_in_effect(&self) -> usize {
         // The game's own output is 4K: on a card of 10 GB or less, 1080p, as
-        // Mudskipper's runs already have it (`settings`), for larp's too. An
+        // Mudskipper's runs already have it (`settings`), for cmac's too. An
         // RTX 4060 at 4K used 6.3 GB against a budget of 5.1 GB and ran at
         // 3 frames a second (2026-12-06).
         if self.output == 0 && small_card() {
@@ -1128,7 +1151,7 @@ fn nvidia_card() -> Set {
 /// chosen in the launcher stands, and an AMD card's output is as chosen, as
 /// before.
 pub(super) fn output_on(mudskipper: bool, chosen: usize, screen: Option<u32>) -> usize {
-    // Larp's side (every card but AMD's, and an AMD card that chose larp,
+    // Cmac's side (every card but AMD's, and an AMD card that chose cmac,
     // 2026-12-10) plays at the screen's size.
     match (mudskipper, chosen, screen) {
         (false, 0, Some(1440..=2159)) => 2,
@@ -1243,7 +1266,7 @@ mod tests {
         // Kept between runs.
         let back = Choices::read(&c.own(), &c.menu(""));
         assert_eq!((back.target_fps.as_str(), back.output), ("60", 2));
-        // No target: the cap counts the frames shown (2026-12-08, as larp's
+        // No target: the cap counts the frames shown (2026-12-08, as cmac's
         // `frame::cap`): 60 with 2x holds the game at 30, with 4x at 15;
         // uncapped stays uncapped; without frame generation, the cap as is.
         let capped = Choices { target_fps: String::new(), cap: "16.667".into(), ..c.clone() };
@@ -1256,7 +1279,7 @@ mod tests {
     }
 
     /// The Anti-Lag 2 row reaches Mudskipper's engine on an AMD card (on by
-    /// default, as the engine had it), larp's through its menu file, and
+    /// default, as the engine had it), cmac's through its menu file, and
     /// nothing on any other card (2026-12-10).
     #[test]
     fn anti_lag_reaches_mudskipper_on_an_amd_card() {
@@ -1269,11 +1292,11 @@ mod tests {
         assert!(!nvidia.settings(false).contains_key("MUD_ANTILAG"));
     }
 
-    /// Where larp plays, the game's own graphics levels by default, and a
+    /// Where cmac plays, the game's own graphics levels by default, and a
     /// file saved before 2026-12-10 at the old default, medium, moved to
     /// them once; Mudskipper keeps medium (2026-12-10).
     #[test]
-    fn larp_plays_the_games_own_graphics_levels() {
+    fn cmac_plays_the_games_own_graphics_levels() {
         assert_eq!(Choices::default().for_maker(Maker::NvidiaRtx).graphics, CONSOLE_GRAPHICS);
         assert_eq!(Choices::default().for_maker(Maker::Other).graphics, CONSOLE_GRAPHICS);
         assert_eq!(Choices::default().for_maker(Maker::Amd).graphics, 1);
@@ -1333,12 +1356,12 @@ mod tests {
         let c = Choices { fsr: 3, ..Choices::default() };
         assert_eq!(c.settings(false)["MUD_FSR_4K"], "performance");
         // Ultra Quality (1620p at 4K crashed the game on the AMD engine) is
-        // offered where larp plays alone; an AMD card's saved one is the
+        // offered where cmac plays alone; an AMD card's saved one is the
         // game's own (the user, 2026-12-07: "it doesnt crash nvidia").
         assert_eq!(PROFILES[4].0, "ultra_quality");
         let on = |maker| Choices { maker, ..Choices::default() };
         assert_eq!(profiles_for(&on(Maker::Amd)), 4);
-        // Larp's Native AA and Ultra Performance too (2026-12-08), in the
+        // Cmac's Native AA and Ultra Performance too (2026-12-08), in the
         // order of its row, native first and the game's own last.
         assert_eq!(profiles_for(&on(Maker::NvidiaRtx)), 7);
         assert_eq!(profiles_for(&on(Maker::Other)), 7);
@@ -1392,8 +1415,8 @@ mod tests {
         }
         // Nothing else differs between the two but the upscaler, the Fast
         // choice's settings, which an NVIDIA card leaves out, the frame
-        // cap (none by default where larp plays, 2026-12-06), the game's
-        // graphics levels (its own where larp plays, 2026-12-10) and AMD
+        // cap (none by default where cmac plays, 2026-12-06), the game's
+        // graphics levels (its own where cmac plays, 2026-12-10) and AMD
         // Anti-Lag 2, sent where Mudskipper plays (2026-12-10).
         assert_eq!(amd["MUD_ANTILAG"], "1");
         assert!(!rtx.contains_key("MUD_ANTILAG"));
@@ -1513,8 +1536,8 @@ mod tests {
 
     #[test]
     fn an_nvidia_cards_own_output_is_the_screens() {
-        // Where larp plays: the choices of a card of `maker` (an AMD card's
-        // Larp+ choice removed 2026-12-11).
+        // Where cmac plays: the choices of a card of `maker` (an AMD card's
+        // CMAC choice removed 2026-12-11).
         let on = |maker: Maker, chosen: usize, screen: Option<u32>| output_on(Choices { maker, ..Choices::default() }.plays_mudskipper(), chosen, screen);
         let nv = |chosen, screen| on(Maker::NvidiaRtx, chosen, screen);
         // The game's own output on a smaller screen: the mode at or under it.
@@ -1533,7 +1556,7 @@ mod tests {
                 assert_eq!(on(Maker::Amd, chosen, screen), chosen);
             }
         }
-        // Any other card plays larp since 2026-12-06: fitted to the screen as
+        // Any other card plays cmac since 2026-12-06: fitted to the screen as
         // NVIDIA RTX's is.
         for screen in [None, Some(768), Some(1080), Some(1440), Some(2160)] {
             assert_eq!(on(Maker::Other, 0, screen), nv(0, screen));
@@ -1598,7 +1621,11 @@ mod tests {
             compile_first: true,
             // The opening tune turned off, kept (2026-12-12).
             theme_tune: false,
-            // Larp's Reflex and performance panel at the start, kept (2026-12-08).
+            // An import chosen for the next Play, kept with its folder (2026-12-12).
+            fresh_game: false,
+            import_save: true,
+            import_from: r"D:\Saves\7952987A".into(),
+            // Cmac's Reflex and performance panel at the start, kept (2026-12-08).
             reflex: 2,
             // AMD Anti-Lag 2, kept (2026-12-10).
             antilag: true,
@@ -1609,12 +1636,12 @@ mod tests {
         assert!(menu.contains("cheats=1\n"), "the menu's other settings stay: {menu}");
         assert_eq!(Choices::read(&c.own(), &menu), c);
         assert_eq!(Choices::read("", ""), Choices::default());
-        // No engine choice is saved any more (Larp+ for AMD removed, 2026-12-11).
+        // No engine choice is saved any more (CMAC for AMD removed, 2026-12-11).
         assert!(!c.own().contains("amd_engine="));
     }
 
     /// The in-game F1 menu's next-start rows (2026-12-11, the user's request
-    /// to bring larp's F1 menu to the AMD build): written into the menu's
+    /// to bring cmac's F1 menu to the AMD build): written into the menu's
     /// file under the launcher's names, and what F1 changed there since goes
     /// before the launcher's own file where Mudskipper plays.
     #[test]
@@ -1644,16 +1671,16 @@ mod tests {
         assert_eq!(read.rt_level, 0);
     }
 
-    /// An AMD card plays Mudskipper's engine alone since 2026-12-11 (Larp+ for
+    /// An AMD card plays Mudskipper's engine alone since 2026-12-11 (CMAC for
     /// AMD removed with Home's Engine choice, the user: "for amd, remove
-    /// larp+ ... keep mudskipper"): a file saved with the old choice at Larp+
+    /// cmac+ ... keep mudskipper"): a file saved with the old choice at CMAC
     /// reads back as Mudskipper's, with Mudskipper's frame cap from its menu.
     #[test]
     fn an_amd_card_plays_mudskipper_alone() {
         let amd = Choices { maker: Maker::Amd, ..Choices::default() };
         assert!(amd.plays_mudskipper());
         assert!(!amd.own().contains("amd_engine="));
-        let read = Choices::read("amd_engine=larp\n", "frame_interval_ms=33.333\n");
+        let read = Choices::read("amd_engine=cmac\n", "frame_interval_ms=33.333\n");
         assert!(read.plays_mudskipper());
         assert_eq!(read.cap, "33.333");
         for maker in [Maker::NvidiaRtx, Maker::Other] {

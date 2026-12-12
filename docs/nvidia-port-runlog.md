@@ -482,31 +482,31 @@ frames shown, frame generation's included. Every target is on rendered frames.
 | r2b-a7-play-dlss-rton (18:52) | 16:05 release · RT on (`-RayTracing`), against r2b-a7-play-dlss-rtoff | S0 · 1920×1080 → 2560×1440 · DLSS SR Quality · FG on (Mudskipper's) · RT on | **10.8** (log lines; p10 10.2, min 9.6, max 12.2) · not recorded | log line median 92.9 ms | – · log: GPU 34.0 ms, preparing 48.7 ms, copying back 23.9 ms | – | 12.5 / 12.5 / 14.7 GB · – · 4.1 GB | – | – · 0 | 0 draws dropped a frame (RT's builder runs), so the 314-394 dropped in the RT-off runs are the builder's own. 2 budget changes (against 931 at 3840×2160 output). Same 3 refused water programs. By the same log measure the AMD-like RT-on run (r2b-a7-lfl-rton) is 8.8 (p10 7.9, min 2.6). |
 | r2b-a7-play-dlss-rtoff/-rton, first launch (18:37-18:41, folders `*-badargs`) | – | – | not run | – | – | – | – | – | – | `play.ps1 -Fsr4K ultra_quality` fails its parameter check (`quality`, `balanced`, `performance` only), so no game started. Two queued shells from before a session restart also ran the same step at the same time. Re-run with `-Fsr4K quality` and `MUD_FSR_4K=ultra_quality` in `-More` (applied after the presets), as the launcher sets it. |
 
-CNF/Larp on this PC (A6), first attempt, `r2-a6-larp` (18:25-18:30): the release package
+CNF/Cmac on this PC (A6), first attempt, `r2-a6-cmac` (18:25-18:30): the release package
 as its own `bin\launch.ps1` starts it (60 fps cap from `options.ini`, its own `cache\` and
-`data\`), with `LARP_PERF_OVERLAY=1` and a pad script (`LARP_INPUT_SCRIPT`, A every 10 s from
+`data\`), with `CMAC_PERF_OVERLAY=1` and a pad script (`CMAC_INPUT_SCRIPT`, A every 10 s from
 20 s). Its log: "Build unknown (b99f876b…)", every import bound ("0 missing"), "DLSS: NGX core
 … preset M", "frame generation by DLSS available: at most 3 generated to each frame of the
 title (4x)", "frame generation off at the start". First run, so it compiled its pipelines:
 51,239 of 60,623 in the first 90 s, then about 1.5 a second (about 100 minutes left). The
 title stayed on its "ACCOUNT PICKER (Y) / PLAYER (A)" screen through 13 scripted A presses:
-larp holds the title at its menu until the compile queue is empty (`pipeline/make.rs`,
+cmac holds the title at its menu until the compile queue is empty (`pipeline/make.rs`,
 `holding_input`). **It ended itself at 18:29:39, out of memory**:
 `ptxas fatal : Memory allocation failure` (twice), `host pipeline: refused error=Not enough
 memory resources are available to complete this operation. (0x8007000E) shaders=[compute
 a41f0b553a07e79d]` (and 693d1d787d4a22eb), `memory allocation of 1572864 bytes failed`.
-Windows (System log, event 2004, 18:29:24): "a low virtual memory condition … larp.exe
+Windows (System log, event 2004, 18:29:24): "a low virtual memory condition … cmac.exe
 consumed 97501249536 bytes". The PC's commit limit is 111 GB (31 GB RAM + the 80 GB page
-file); larp holds about 62 GB from its start, and its 12 pipeline workers (three quarters
+file); cmac holds about 62 GB from its start, and its 12 pipeline workers (three quarters
 of the 16 logical cores, `worker_count()`; no switch) compiling the largest compute programs
 at once took it the rest of the way. This session's own process went down with it.
 
-Second attempt, `r2-a6-larp-2` (18:41-18:44): real Enter presses instead of the pad
+Second attempt, `r2-a6-cmac-2` (18:41-18:44): real Enter presses instead of the pad
 script, from the first attempt's cache (53,375 files). Same end after 3.5 minutes: `memory
-allocation of 4456464 bytes failed`; Windows, 18:44:31: "larp.exe (1824) consumed
-100590157824 bytes". The session went down again. **No further larp runs**: each takes the
-PC to its commit limit, and RustRover is open on it. larp's first compile on this PC needs a
-larger page file (yours to set), or larp built with fewer workers. Its cache now holds
+allocation of 4456464 bytes failed`; Windows, 18:44:31: "cmac.exe (1824) consumed
+100590157824 bytes". The session went down again. **No further cmac runs**: each takes the
+PC to its commit limit, and RustRover is open on it. cmac's first compile on this PC needs a
+larger page file (yours to set), or cmac built with fewer workers. Its cache now holds
 52,117 of the 60,623 pipelines.
 
 The same measure for every run (the game log's 5-second lines in the world, the first minute
@@ -551,11 +551,11 @@ thread), not by the card.
 
 | Run | Build · switch changed | Scene · render → output · upscaler/mode · FG · RT | Rendered fps median / 1% / 0.1% · presented fps | Frame time p50 / p95 / p99 / max (ms) · frames over 33 / 50 / 66 ms | CPU-bound % · GPU busy % | Submit thread (median ms a frame) | VRAM use / target / budget · windows refused · non-local | Commit · hard faults/s · PCIe MB/frame | Pipelines made in play · device removed | Checklist · notes |
 |---|---|---|---|---|---|---|---|---|---|---|
-| r2-f0-base (20:18) | same exe · none (the base) | S0, into the world, driving · 1920×1080 → 2560×1440 · DLSS SR Quality · FG on (Mudskipper's) · RT off | **24.8** (p10 18.5, min 14.5, max 38.1) | 40.3 ms | – · GPU 0.1, preparing 30.3, copying back 7.4 ms | – | 12.3 / 12.4 / 14.6 GB · – · 4.4 GB | – | – · 0 | Base for the chain. 262 draws dropped a frame "without a host pipeline (0 being made)": never-made pipelines, not compile waits (see larp-friend-log-learnings.md). Up to 477 texture slots at once showing the grey stand-in, the longest 35 s. |
+| r2-f0-base (20:18) | same exe · none (the base) | S0, into the world, driving · 1920×1080 → 2560×1440 · DLSS SR Quality · FG on (Mudskipper's) · RT off | **24.8** (p10 18.5, min 14.5, max 38.1) | 40.3 ms | – · GPU 0.1, preparing 30.3, copying back 7.4 ms | – | 12.3 / 12.4 / 14.6 GB · – · 4.4 GB | – | – · 0 | Base for the chain. 262 draws dropped a frame "without a host pipeline (0 being made)": never-made pipelines, not compile waits (see cmac-friend-log-learnings.md). Up to 477 texture slots at once showing the grey stand-in, the longest 35 s. |
 | r2-f3-noncoherent (20:25) | same exe · + MUD_NV_NONCOHERENT_NO_BACK=1 | – | **not run**: "no game window within 120 s", no game output at all | – | – | – | – | – | – | Started 10 s after f0's game was force-closed; a start-up collision, not a result. To be run again. |
 | r2-f7-lazy64 (20:27) | same exe · + MUD_NV_LAZY_COMPARE_MB=64 | S0, same route · same | **22.9** (p10 18.9, min 12.4, max 33.9) | 43.7 ms | – · GPU 0.1, preparing 32.0, copying back 7.5 ms | – | 13.6 / 12.7 / 14.9 GB · – · 4.9 GB | – | – · 0 | No gain against f0 (within one run's spread, slightly lower); 15 budget changes against f0's 1. Not taken. |
 | r2-f1-darnerlight (20:34) | same exe · + `MUD_NV_LIGHTING=darner` (Darner's lighting, port defaults: ambient 0.8, air 1) | S0, a different route (on foot, then driving a side street at night) · same | 26.8 (p10 17.9, min 13.5, max 40.7): **not comparable**: frame generation went off at 51 s (`menu: MUD_FSR_FRAMEGEN = 0`, the overlay menu opened during the scripted keys) | 37.9 ms | – · GPU 0.0, preparing 27.8, copying back 6.2 ms | – | 12.1 / 12.2 / 14.4 GB · – · 4.4 GB | – | – · 0 | Picture: night scenes lifted with a teal cast and flat, posterised patches on the road and the leaves (shot-120). The Darner engine's own run at this save (r2-darner-ref-s0) is dark and natural with warm lamps, so the port alone does not give Darner's look. Darner ran with its whole set (lighting plus both shaders left out, NaN scrub, lift 0.03, `NO_NEUTRAL=2`); chain 6 runs that set together (r2-g4) and the lighting alone again with frame generation kept on (r2-g5). The menu's saved switches are now reset before each run.
-| r2-f2-defrag-out (20:41) | same exe · + `MUD_NV_LEAVE_OUT=02384a60fda6f2d0` (the compute shader running in larp's card removal) | S0; the route went another way (indoors, then a daytime street) · same | 24.5 (p10 19.8, min 17.0, max 36.9) | 41.0 ms | – · GPU 0.0, preparing 29.1, copying back 7.4 ms | 315 a frame (ray-tracing builder) | 12.6 / 12.3 / 14.4 GB · – · 4.1 GB | 39 | – · 0 | No gain over f0 (24.8). No removal, but f0 had none either. **Picture (daytime, shot-210)**: posterised colour in steps all over: the sky's clouds in hard bands ("blocky clouds"), a white shirt in stepped shades. It shows without Darner's lighting, so it is not the lighting. Cause found in Darner's notes: pipelines with static samplers loaded from the library can read through another run's samplers on NVIDIA, so the final composite reads its colour-grading tables unfiltered. Ported as `MUD_NV_SAMPLER_ORDER` (`nv/static_samplers.rs`); measured in chain 6. |
+| r2-f2-defrag-out (20:41) | same exe · + `MUD_NV_LEAVE_OUT=02384a60fda6f2d0` (the compute shader running in cmac's card removal) | S0; the route went another way (indoors, then a daytime street) · same | 24.5 (p10 19.8, min 17.0, max 36.9) | 41.0 ms | – · GPU 0.0, preparing 29.1, copying back 7.4 ms | 315 a frame (ray-tracing builder) | 12.6 / 12.3 / 14.4 GB · – · 4.1 GB | 39 | – · 0 | No gain over f0 (24.8). No removal, but f0 had none either. **Picture (daytime, shot-210)**: posterised colour in steps all over: the sky's clouds in hard bands ("blocky clouds"), a white shirt in stepped shades. It shows without Darner's lighting, so it is not the lighting. Cause found in Darner's notes: pipelines with static samplers loaded from the library can read through another run's samplers on NVIDIA, so the final composite reads its colour-grading tables unfiltered. Ported as `MUD_NV_SAMPLER_ORDER` (`nv/static_samplers.rs`); measured in chain 6. |
 | r2-f4-lift003 (20:48) | same exe · + `MUD_NV_SHADOW_LIFT=0.03` | S0, another route · same | 27.5 (p10 22.6, min 18.4, max 34.4) | 36.5 ms | – · GPU 0.0, preparing 27.1, copying back 6.8 ms | 195 | 12.4 / 12.3 / 14.4 GB · – · 4.2 GB | 8 | – · 0 | **The lift never acted**: it lives in the two-plane composer (as in Darner), and no run here presents two planes (no "Darner's shadow lift" line in the log). The higher rate is the route's (scenes differ from run to run at this save: single runs vary by about ±10%). |
 
 ### Chain 6 (21:15-22:24): base = e2's pair; DLSS frame generation through NGX, the sampler order, lighting
@@ -577,5 +577,5 @@ Steady rate is the window title's fps from 120 s to the end (one sample each 30 
 
 Taken as NVIDIA defaults (`crates/mudskipper-gpu/src/maker.rs`): `MUD_NV_WC_NO_BACK=1`,
 `MUD_CARD_BUFFERS_MIN_KB=64` and `MUD_NV_LIGHTING=darner`. NGX DLSS-G stays the default (the user's rule),
-though Mudskipper's own frame generation rendered 4 fps more. Since 21:10 larp is the NVIDIA engine; these are
-Mudskipper's defaults where it plays on NVIDIA (`MUD_NV_ENGINE=mudskipper`, or no larp found).
+though Mudskipper's own frame generation rendered 4 fps more. Since 21:10 cmac is the NVIDIA engine; these are
+Mudskipper's defaults where it plays on NVIDIA (`MUD_NV_ENGINE=mudskipper`, or no cmac found).

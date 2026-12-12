@@ -15,8 +15,8 @@
 //! window's own functions (`super::status`, `super::say`); `click` may.
 //!
 //! Under the header card since 2026-12-11, a card of its own: "Recommended
-//! settings for lower-end PCs" (`launcher\recommend.rs`), larp's proposal
-//! for this PC's kind of hardware, from the table larp built out of the
+//! settings for lower-end PCs" (`launcher\recommend.rs`), cmac's proposal
+//! for this PC's kind of hardware, from the table cmac built out of the
 //! LarpCity community's settings-by-spec reports. It is not a check: no dot,
 //! no level, and it is in none of the counts, tags, badges or chips. Its
 //! button opens a review over the page (each change: the setting, what is
@@ -244,7 +244,7 @@ fn header(ui: &mut Ui, at: Rect, r: &Report) {
 /// it is (or why it could not be read, or what Apply came to), and its
 /// button on the right. Not a check: no dot or level, in no count. The
 /// button is greyed while `busy` (a look or a fix of the checks), while the
-/// game or a job runs, and while larp is being asked. Returns its height.
+/// game or a job runs, and while cmac is being asked. Returns its height.
 fn recommend_card(ui: &mut Ui, x: i32, y: i32, w: i32, rec: &Rec, busy: bool) -> i32 {
     let (label, icon) = if rec.looking {
         (t("launcher.recommend.looking"), Icon::Clock)
@@ -304,9 +304,9 @@ fn setting_name(key: &str) -> String {
     .to_owned()
 }
 
-/// A value of larp's (`value`, for `key`) as the launcher shows it: the
+/// A value of cmac's (`value`, for `key`) as the launcher shows it: the
 /// Settings page's names for the console, the output, the upscaler and
-/// frame generation, MB for a budget, "Default" for larp's own default
+/// frame generation, MB for a budget, "Default" for cmac's own default
 /// (2026-12-11).
 fn value_name(c: &Choices, key: &str, value: &str) -> String {
     match (key, value) {
@@ -332,8 +332,8 @@ fn value_name(c: &Choices, key: &str, value: &str) -> String {
     }
 }
 
-/// Why a line is proposed: the launcher's own words for larp's reason
-/// (`launcher.recommend.why.*`, in every display language), else larp's own
+/// Why a line is proposed: the launcher's own words for cmac's reason
+/// (`launcher.recommend.why.*`, in every display language), else cmac's own
 /// text (2026-12-11).
 fn reason_of(line: &Line) -> String {
     lookup(&format!("launcher.{}", line.why)).map_or_else(|| line.reason.clone(), str::to_owned)
@@ -343,7 +343,7 @@ fn reason_of(line: &Line) -> String {
 const CHANGE_W: i32 = 260;
 
 /// A review row's words (2026-12-11): the setting's name, why, where it
-/// goes as a tag, and whether Apply changes it (Larp+'s alone are greyed).
+/// goes as a tag, and whether Apply changes it (CMAC's alone are greyed).
 struct Part {
     name: String,
     reason: String,
@@ -356,10 +356,10 @@ impl Part {
     fn of(line: &Line, goes: Goes) -> Part {
         let (tag, tone) = match goes {
             Goes::Launcher => (t("launcher.recommend.goes.launcher"), Tone::Accent),
-            Goes::Larp => (t("launcher.recommend.goes.game"), Tone::Accent),
-            Goes::LarpOnly => (t("launcher.recommend.goes.larp_only"), Tone::Idle),
+            Goes::Cmac => (t("launcher.recommend.goes.game"), Tone::Accent),
+            Goes::CmacOnly => (t("launcher.recommend.goes.cmac_only"), Tone::Idle),
         };
-        Part { name: setting_name(&line.key), reason: reason_of(line), tag, tone, applied: goes != Goes::LarpOnly }
+        Part { name: setting_name(&line.key), reason: reason_of(line), tag, tone, applied: goes != Goes::CmacOnly }
     }
 
     /// The kit's row for it, with room on the right for "now → proposed".
@@ -379,18 +379,18 @@ fn review_panel(ui: &mut Ui, area: Rect, c: &Choices, review: &Review) {
     ui.c.fill_rect_argb(area, 0xcc0c0714);
     let lines = &review.proposal.lines;
     let applicable = review.applicable();
-    let only_larp = lines.iter().any(|l| review.goes(l) == Goes::LarpOnly);
+    let only_cmac = lines.iter().any(|l| review.goes(l) == Goes::CmacOnly);
     let panel_w = (area[2] - 96).min(840);
     let inner_w = panel_w - 64;
     let gb = (review.proposal.vram_mb + 512) >> 10;
     let gpu = if review.proposal.gpu.is_empty() { t("launcher.found.none").to_owned() } else { review.proposal.gpu.clone() };
     let intro = tf("launcher.recommend.review.for", &[&gpu, &gb]);
     let intro_h = ui.c.text_height(&intro, inner_w, 14, 400);
-    let note = match (lines.is_empty(), review.larp, applicable, only_larp) {
+    let note = match (lines.is_empty(), review.cmac, applicable, only_cmac) {
         (true, ..) => None,
-        (false, false, 0, _) => Some(t("launcher.recommend.note.only_larp")),
+        (false, false, 0, _) => Some(t("launcher.recommend.note.only_cmac")),
         (false, false, _, true) => Some(t("launcher.recommend.note.mudskipper")),
-        (false, true, _, _) if lines.iter().any(|l| review.goes(l) == Goes::Larp) => Some(t("launcher.recommend.note.larp")),
+        (false, true, _, _) if lines.iter().any(|l| review.goes(l) == Goes::Cmac) => Some(t("launcher.recommend.note.cmac")),
         _ => Some(t("launcher.recommend.note.next_play")),
     };
     let note_h = note.map_or(0, |n| ui.c.text_height(n, inner_w, 12, 400) + 12);
@@ -521,7 +521,7 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
     match id {
         AGAIN => pcchecks::look(window, c, true),
         FIX_ALL => make(window, c, &pcchecks::fixable(&pcchecks::report().checks)),
-        // The recommended settings (2026-12-11): larp is asked with what
+        // The recommended settings (2026-12-11): cmac is asked with what
         // the window shows (the game's place as typed too); its review opens
         // when it answers. Not while the game or a job runs.
         REC_SHOW if running() => super::status(window, t("launcher.recommend.busy")),
@@ -555,7 +555,7 @@ fn make(window: HWND, c: &Choices, fixes: &[Fix]) {
 /// Apply in the recommended settings' review, the player's own word
 /// (2026-12-11): the lines the launcher owns go into its choices, kept at
 /// once as any choice changed on a page (so the Settings page shows them and
-/// the next Play writes them); larp's own lines go into its files. The card
+/// the next Play writes them); cmac's own lines go into its files. The card
 /// then says how many were applied. Not while the game or a job runs.
 fn apply_review(window: HWND) {
     let Some(review) = recommend::state().review else { return };
@@ -566,7 +566,7 @@ fn apply_review(window: HWND) {
     let applied = super::with(|s| recommend::apply_to_choices(&mut s.choices, &review)).unwrap_or_default();
     super::saved(window);
     let c = super::chosen(window);
-    let written = super::super::home().map_err(|e| format!("{e:#}")).and_then(|home| recommend::apply_to_larp(&c, &home, &review, &applied));
+    let written = super::super::home().map_err(|e| format!("{e:#}")).and_then(|home| recommend::apply_to_cmac(&c, &home, &review, &applied));
     let (ok, text) = match written {
         Ok(n) => match applied.len() + n {
             1 => (true, t("launcher.recommend.applied_one").to_owned()),
@@ -589,7 +589,7 @@ pub(super) fn wheel(by: i32) -> bool {
 /// look at; 2: the first look running; 3: after "Fix all"; 4: while a fix
 /// is made), and since 2026-12-11 the recommended settings'
 /// (`recommend::sample`: 5, the review with lines; 6, the review with
-/// nothing to change; 7, the card when larp could not be read; 8, the card
+/// nothing to change; 7, the card when cmac could not be read; 8, the card
 /// after Apply).
 #[cfg(test)]
 pub(super) fn sample(n: u32) {

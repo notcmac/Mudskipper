@@ -1,5 +1,7 @@
 //! Repository maintenance. Run with `cargo xtask <command>`.
 
+/// The NVIDIA engine's own name in files and their names (2026-12-12).
+mod engine_names;
 /// The switch parity matrix (the master plan's S0.3, 2026-12-06).
 mod parity;
 mod policy;
@@ -31,11 +33,22 @@ enum Cmd {
     /// Point git at .githooks/ so every commit runs the policy check.
     InstallHooks,
     /// The switches of both engines (2026-12-06): with `--parity`, pair
-    /// every `MUD_*` with its `LARP_*` twin, write docs/parity-matrix.md and
+    /// every `MUD_*` with its `CMAC_*` twin, write docs/parity-matrix.md and
     /// fail on an unpaired switch without a class (docs/parity-classes.txt).
     Switches {
         #[arg(long)]
         parity: bool,
+    },
+    /// The CMAC Engine's name in place of its source project's, in the text
+    /// and the file and folder names under each path, credits kept
+    /// (2026-12-12; run on an upstream checkout before each sync).
+    EngineNames {
+        /// Only count what would change.
+        #[arg(long)]
+        dry_run: bool,
+        /// Files or folders, relative to the workspace or absolute.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
     },
 }
 
@@ -59,6 +72,10 @@ fn main() -> Result<()> {
         Cmd::Switches { parity } => {
             anyhow::ensure!(parity, "only `cargo xtask switches --parity` is there yet (the S0.3 matrix)");
             parity::run(&root)
+        }
+        Cmd::EngineNames { dry_run, paths } => {
+            let paths: Vec<PathBuf> = paths.into_iter().map(|p| if p.is_absolute() { p } else { root.join(p) }).collect();
+            engine_names::run(&paths, dry_run)
         }
     }
 }

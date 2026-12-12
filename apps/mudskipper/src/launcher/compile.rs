@@ -7,21 +7,21 @@
 //! > the number of pipelines (about M on this PC).
 //!
 //! with **Compile now** | **Play now** | **Always do this**. Added 2026-12-06
-//! evening: the user chose the plan's dialog over larp's old always-compile
+//! evening: the user chose the plan's dialog over cmac's old always-compile
 //! ("choice of course?? follow the plan"). What each answer does:
 //!
 //! - **Mudskipper**: Compile now translates the shaders and compiles every
 //!   known pipeline (`warm`) before the run. Play now is the run as before:
 //!   its workers make the pipelines as the title creates them, those of
 //!   earlier runs first, so there may be hitches until it has them.
-//! - **Larp**: Compile now is the launcher's preload passes, which every
-//!   start had until now (`larp::preload`). Play now leaves them out: larp
+//! - **Cmac**: Compile now is the launcher's preload passes, which every
+//!   start had until now (`cmac::preload`). Play now leaves them out: cmac
 //!   makes the rest itself at the game's menu, the count at the top, and the
 //!   world starts when they are made. It is offered only where they fit in
-//!   this PC's memory (`larp::fits_in_play`): NVIDIA's compiler keeps 70 to
+//!   this PC's memory (`cmac::fits_in_play`): NVIDIA's compiler keeps 70 to
 //!   130 MB of commit for each pipeline it compiles fresh until the process
-//!   ends, which the passes give back. (Larp+ for AMD's own passes, added
-//!   earlier on 2026-12-11, went with Larp+ for AMD the same day.)
+//!   ends, which the passes give back. (CMAC for AMD's own passes, added
+//!   earlier on 2026-12-11, went with CMAC for AMD the same day.)
 //! - **Always do this**: Compile now, and every later start compiles first
 //!   without asking (`Choices::compile_first`; Settings > Game & tools turns
 //!   it off, the launcher rework's place for it since 2026-12-10).
@@ -38,13 +38,14 @@
 use std::path::Path;
 
 /// Fewer than this still to make: no question, Play goes on as before.
-/// About larp's own threshold for new preload passes (`PRELOAD_GROWN`: 64 KiB
+/// About cmac's own threshold for new preload passes (`PRELOAD_GROWN`: 64 KiB
 /// of its list, ~100 pipelines).
 pub(super) const ASK_FROM: u64 = 100;
 
 /// The file this PC's compile rates are kept in, in the launcher's folder:
 /// a line `<engine> <pipelines made> <seconds>` for each engine.
-const RATE_FILE: &str = "pipeline-rate.txt";
+// (Read by `super::legacy` since 2026-12-12, which moves the engine's old line.)
+pub(super) const RATE_FILE: &str = "pipeline-rate.txt";
 
 /// A compile shorter than this does not set the rate (its start-up time
 /// would weigh too much), and a rate kept from one is not read. 200 until
@@ -60,14 +61,14 @@ const MEASURE_SECS: f64 = 20.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Engine {
     Mudskipper,
-    Larp,
+    Cmac,
 }
 
 impl Engine {
     fn key(self) -> &'static str {
         match self {
             Engine::Mudskipper => "mudskipper",
-            Engine::Larp => "larp",
+            Engine::Cmac => "cmac",
         }
     }
 
@@ -79,9 +80,9 @@ impl Engine {
             // made 1,000 pipelines about every 8.5 s.
             Engine::Mudskipper => 1000.0 / 8.5,
             // An RTX 5070 Ti with a 9800X3D (16 threads), 2026-12-06: a
-            // launcher preload pass made 458 pipelines in 43 s, larp's start
+            // launcher preload pass made 458 pipelines in 43 s, cmac's start
             // included. NVIDIA's compiler is far slower than AMD's.
-            Engine::Larp => 458.0 / 43.0,
+            Engine::Cmac => 458.0 / 43.0,
         }
     }
 }
@@ -96,7 +97,7 @@ pub(super) struct Question {
     pub minutes: f64,
     /// Whether the time is from this PC's own rate (else an estimate).
     pub measured: bool,
-    /// Why Play now is not offered (larp, where the rest would not fit in
+    /// Why Play now is not offered (cmac, where the rest would not fit in
     /// memory), else `None`.
     pub no_play_now: Option<String>,
 }
@@ -140,7 +141,7 @@ impl Question {
                  them all.",
                 "Always do this: every start compiles first without asking (Settings > Game & tools turns it off).",
             ],
-            Engine::Larp => [
+            Engine::Cmac => [
                 "Compile now: they are compiled in passes before the game opens, with a bar. CANCEL stops; PLAY NOW \
                  starts the game at any time.",
                 "Play now: the game opens at once and compiles them at its menu, the count at the top; the world starts \
@@ -150,13 +151,41 @@ impl Question {
         }
     }
 
+    /// The offer Play makes on the NVIDIA engine where "Always compile
+    /// pipelines before playing" is off and pipelines are left to make
+    /// (2026-12-12, the user: "when using nvidia engine change it so when you
+    /// click play if always compile pipelines is off that it prompts you if
+    /// you want it on or not, nice simple prompt in same style and format as
+    /// launcher itself"): its heading.
+    pub(super) fn offer_heading(&self) -> &'static str {
+        "Turn on Always compile pipelines?"
+    }
+
+    /// The offer's text under its heading (2026-12-12).
+    pub(super) fn offer_text(&self) -> String {
+        format!(
+            "{} of the game's pipelines are still to be made (about {} on this PC{}). With Always compile pipelines \
+             on, Play makes them all before the game opens, so it plays without stutters. Off, the game opens now \
+             and makes them as it goes.",
+            super::fmt_num(self.missing as usize),
+            duration(self.minutes),
+            if self.measured { "" } else { ", an estimate until it has compiled once" }
+        )
+    }
+
+    /// The offer's two answers with the small line under each, in the order
+    /// of the buttons (2026-12-12).
+    pub(super) fn offer_answers(&self) -> [(&'static str, String); 2] {
+        [("Turn it on", format!("compile first, about {}", duration(self.minutes))), ("Not now", "play and compile as it goes".to_owned())]
+    }
+
     /// The small line under each button.
     pub(super) fn button_notes(&self) -> [String; 3] {
         [
             format!("about {}", duration(self.minutes)),
             match self.engine {
                 Engine::Mudskipper => "compile in the background".to_owned(),
-                Engine::Larp => "compile at the game's menu".to_owned(),
+                Engine::Cmac => "compile at the game's menu".to_owned(),
             },
             "compile first every time".to_owned(),
         ]
@@ -170,7 +199,7 @@ impl Question {
 pub(super) const FOUR_STEPS_HEADING: &str = "What compiling pipelines means";
 pub(super) const FOUR_STEPS: [&str; 4] = [
     "1. Translating: the console's shaders become DXIL, the shader language Direct3D 12 on Windows understands. \
-     Mudskipper does it once for each new build of its translator and keeps the results; larp brings its own \
+     Mudskipper does it once for each new build of its translator and keeps the results; cmac brings its own \
      shaders and skips this step.",
     "2. Compiling a pipeline: the graphics driver turns a shader and the way it draws into code for your card. It \
      takes processor time and memory, hardly the card. The driver keeps what it made on disk; a driver update \
@@ -331,13 +360,78 @@ pub(super) struct Eta {
     /// past it is behind ([`eta_head`]; 2026-12-12).
     began: Option<u64>,
     head_done: bool,
+    /// `(seconds, made, translated)` of the counts with the programs'
+    /// ([`Eta::update_programs`], 2026-12-12), oldest first.
+    work: std::collections::VecDeque<(f64, u64, u64)>,
+}
+
+// The time left from the programs' counts too (2026-12-12, the user again:
+// "the eta needs to be fixed like i said"; "it goes slow at first the
+// pipelines then really fast ... like 0-3k is slow and then it shoots to like
+// 50 odd k"). The CMAC engine says, beside the pipelines made of those listed,
+// how many programs it has translated of those the list needs (`PROGRESS
+// preload <made> <of> <translated> <programs>`). After a new translator the
+// first pipelines bring most of the programs to translate (slow), the rest
+// reuse them (fast): no rate of pipelines alone can tell how long is left. So
+// each 10-second slice's time is split between the programs translated in it
+// and the pipelines made in it (a weighted least-squares fit, recent slices
+// weighing most), and the time left is the programs still to come at the one
+// cost plus the pipelines still to make at the other:
+//
+// - the programs still to come are those the list needs and are not
+//   translated yet, but no more than the recent share of new programs a
+//   pipeline brings, times the pipelines left (a pass whose pipelines are on
+//   disk translates few of them);
+// - while every slice brings programs and pipelines in the same proportion
+//   the two costs cannot be told apart: then a pipeline is taken to cost what
+//   one made from its blob on disk does ([`PIPELINE_PRIOR`]), and the programs
+//   the rest; slices without new programs measure it, and the fit follows.
+
+/// What a pipeline is taken to cost, seconds, until the counts tell: one made
+/// from its blob on disk (the user's preload.log of 2026-12-12: 89,760 in 20 s,
+/// 4,488 a second; a little slower here so the time errs long).
+const PIPELINE_PRIOR: f64 = 1.0 / 3_000.0;
+/// How much that is held to against the counts, as a share of the pipelines'
+/// own weight in the fit: enough to decide only where the counts cannot.
+const PRIOR_HOLD: f64 = 0.01;
+/// How fast older slices weigh less, seconds (to about a third).
+const WORK_MEMORY: f64 = 120.0;
+/// The counts kept for the fit, seconds.
+const WORK_WINDOW: f64 = 600.0;
+/// Seconds of counts before a time is shown.
+const WORK_FIRST: f64 = 20.0;
+
+/// The seconds a program and a pipeline cost, from `slices` of `(seconds,
+/// programs, pipelines, weight)` ([`Eta::update_programs`]): the weighted
+/// least-squares fit of each slice's time, held to [`PIPELINE_PRIOR`] where the
+/// counts cannot tell, neither below 0.
+fn work_costs(slices: &[(f64, f64, f64, f64)]) -> (f64, f64) {
+    let (mut ss, mut sp, mut pp, mut st, mut pt) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for &(t, s, p, w) in slices {
+        ss += w * s * s;
+        sp += w * s * p;
+        pp += w * p * p;
+        st += w * s * t;
+        pt += w * p * t;
+    }
+    let hold = PRIOR_HOLD * pp.max(1.0);
+    let (pp_held, pt_held) = (pp + hold, pt + hold * PIPELINE_PRIOR);
+    let det = ss * pp_held - sp * sp;
+    let both = (det > 0.0).then(|| ((st * pp_held - sp * pt_held) / det, (ss * pt_held - sp * st) / det));
+    match both {
+        Some((a, b)) if a >= 0.0 && b >= 0.0 => (a, b),
+        // One of them below 0: the other alone.
+        Some((a, _)) if a < 0.0 => (0.0, pt_held / pp_held),
+        _ if ss > 0.0 => (((st - sp * PIPELINE_PRIOR) / ss).max(0.0), PIPELINE_PRIOR),
+        _ => (0.0, pt_held / pp_held),
+    }
 }
 
 impl Eta {
     /// The count `made` of `of` at `secs` (seconds on any clock that only goes
     /// forward, read about once a second): about how many seconds are left,
     /// `None` while there is no honest time ("estimating"). A count that goes
-    /// down (larp's next pass counts from 0 again) starts the estimate over.
+    /// down (cmac's next pass counts from 0 again) starts the estimate over.
     pub(super) fn update(&mut self, secs: f64, made: u64, of: u64) -> Option<u64> {
         if self.counts.back().is_some_and(|&(t, m)| made < m || secs < t) {
             *self = Eta::default();
@@ -428,6 +522,68 @@ impl Eta {
         sorted.sort_by(f64::total_cmp);
         Some(slices[0].min(sorted[ETA_SLICES / 2]))
     }
+
+    /// As [`Eta::update`], with the programs translated of those the list
+    /// needs (`translated` of `programs`; the notes above [`work_costs`],
+    /// 2026-12-12). With no programs counted (an engine that does not say
+    /// them, or its list not read yet) it is [`Eta::update`].
+    pub(super) fn update_programs(&mut self, secs: f64, made: u64, of: u64, translated: u64, programs: u64) -> Option<u64> {
+        if programs == 0 {
+            return self.update(secs, made, of);
+        }
+        if self.work.back().is_some_and(|&(t, m, s)| made < m || translated < s || secs < t) {
+            *self = Eta::default();
+        }
+        if of > 0 && made >= of {
+            self.shown = Some((secs, 0.0));
+            return Some(0);
+        }
+        if self.work.back().is_none_or(|&(_, m, s)| made > m || translated > s) {
+            self.moved = secs;
+        }
+        self.work.push_back((secs, made, translated));
+        while self.work.len() > 2 && self.work[1].0 <= secs - WORK_WINDOW {
+            self.work.pop_front();
+        }
+        // A stall: no time, and the counts before it let go.
+        if secs - self.moved >= ETA_STALL {
+            self.work.clear();
+            self.work.push_back((secs, made, translated));
+            self.shown = None;
+            return None;
+        }
+        let &(first, ..) = self.work.front()?;
+        if secs - first < WORK_FIRST {
+            return None;
+        }
+        // The counts at `t`: the last read at or before it.
+        let at = |t: f64| {
+            self.work.iter().take_while(|&&(when, ..)| when <= t).last().map_or((0, 0), |&(_, m, s)| (m, s))
+        };
+        let mut slices = Vec::new();
+        let mut end = secs;
+        while end - ETA_SLICE >= first {
+            let ((m1, s1), (m0, s0)) = (at(end), at(end - ETA_SLICE));
+            let weight = (-(secs - end) / WORK_MEMORY).exp();
+            slices.push((ETA_SLICE, s1.saturating_sub(s0) as f64, m1.saturating_sub(m0) as f64, weight));
+            end -= ETA_SLICE;
+        }
+        let (program, pipeline) = work_costs(&slices);
+        // The programs still to come: those not translated yet, but no more
+        // than the recent share of new programs a pipeline brings.
+        let (new, piped) = slices.iter().fold((0.0, 0.0), |(s, p), &(_, ds, dp, w)| (s + w * ds, p + w * dp));
+        let pipelines_left = of.saturating_sub(made) as f64;
+        let share = if piped > 0.0 { new / piped } else { 0.0 };
+        let programs_left = (programs.saturating_sub(translated) as f64).min(share * pipelines_left);
+        let target = program * programs_left + pipeline * pipelines_left;
+        // Shown as [`Eta::update`] shows it: down at once, up by a step at most.
+        let left = match self.shown.map(|(at, was)| (at, was, (was - (secs - at).max(0.0)).max(0.0))) {
+            Some((at, was, counted)) => target.min(counted + (was * ETA_STEP).max(2.0) * (secs - at).max(1.0)),
+            None => target,
+        };
+        self.shown = Some((secs, left));
+        Some(left.round() as u64)
+    }
 }
 
 /// About `secs` left, in words for the bar (2026-12-11, with [`Eta`]): seconds
@@ -452,18 +608,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_offer_says_how_many_and_how_long() {
+        // (The NVIDIA engine's Play offer, 2026-12-12.)
+        let q = Question { engine: Engine::Cmac, missing: 60_619, minutes: 21.4, measured: true, no_play_now: None };
+        assert_eq!(q.offer_heading(), "Turn on Always compile pipelines?");
+        let text = q.offer_text();
+        assert!(text.contains("60,619") && text.contains("about 21 minutes on this PC)"), "{text}");
+        let [(on, on_note), (off, _)] = q.offer_answers();
+        assert_eq!((on, off), ("Turn it on", "Not now"));
+        assert_eq!(on_note, "compile first, about 21 minutes");
+    }
+
+    #[test]
     fn rates_are_kept_a_line_for_each_engine() {
-        let text = with_rate("", Engine::Larp, 458, 43.0);
+        let text = with_rate("", Engine::Cmac, 458, 43.0);
         let text = with_rate(&text, Engine::Mudskipper, 88_479, 780.0);
-        let text = with_rate(&text, Engine::Larp, 24_000, 3000.0);
-        assert_eq!(text, "mudskipper 88479 780.0\nlarp 24000 3000.0\n");
-        assert_eq!(parse_rate(&text, Engine::Larp), Some(8.0));
+        let text = with_rate(&text, Engine::Cmac, 24_000, 3000.0);
+        assert_eq!(text, "mudskipper 88479 780.0\ncmac 24000 3000.0\n");
+        assert_eq!(parse_rate(&text, Engine::Cmac), Some(8.0));
         assert!((parse_rate(&text, Engine::Mudskipper).unwrap() - 113.4).abs() < 0.1);
-        assert_eq!(parse_rate("larp 0 10\n", Engine::Larp), None);
+        assert_eq!(parse_rate("cmac 0 10\n", Engine::Cmac), None);
         // (2026-12-12: one from a compile stopped in its slow start, as the
         // user's PC kept, is not read.)
-        assert_eq!(parse_rate("larp 6322 670.8\n", Engine::Larp), None);
-        assert_eq!(parse_rate("larp x 10\n", Engine::Larp), None);
+        assert_eq!(parse_rate("cmac 6322 670.8\n", Engine::Cmac), None);
+        assert_eq!(parse_rate("cmac x 10\n", Engine::Cmac), None);
         assert_eq!(parse_rate("", Engine::Mudskipper), None);
     }
 
@@ -486,7 +654,7 @@ mod tests {
     fn few_pipelines_ask_nothing_and_the_text_says_n_and_m() {
         let home = std::env::temp_dir().join(format!("mudskipper-compile-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        assert_eq!(Question::new(Engine::Larp, ASK_FROM - 1, &home, None), None);
+        assert_eq!(Question::new(Engine::Cmac, ASK_FROM - 1, &home, None), None);
         let q = Question::new(Engine::Mudskipper, 12_345, &home, None).unwrap();
         assert!(!q.measured);
         assert_eq!(q.heading(), "Compile all 12,345 pipelines before playing?");
@@ -657,6 +825,110 @@ mod tests {
         let truth = (of as f64 - made) / 400.0;
         let last = said[160].unwrap() as f64;
         assert!((last - truth).abs() < truth * 0.15 + 5.0, "{last} against {truth}");
+    }
+
+    /// Runs a pass a second at a time: `step(translated, programs)` gives the
+    /// pipelines and programs made in the next second. What was shown each
+    /// second, and the second the pass ended (2026-12-12).
+    fn run_programs(of: u64, made: u64, programs: u64, step: impl Fn(u64, u64, u64) -> (u64, u64)) -> (Vec<Option<u64>>, u64) {
+        let mut eta = Eta::default();
+        let (mut made, mut translated, mut said) = (made, 0u64, Vec::new());
+        for s in 0..100_000u64 {
+            said.push(eta.update_programs(s as f64, made, of, translated, programs));
+            if made >= of {
+                return (said, s);
+            }
+            let (dp, ds) = step(s, made, translated);
+            made = (made + dp).min(of);
+            translated = (translated + ds).min(programs);
+        }
+        unreachable!("the pass ends")
+    }
+
+    /// The user's case (2026-12-12: "it goes slow at first the pipelines then
+    /// really fast ... like 0-3k is slow and then it shoots to like 50 odd k"),
+    /// as a new translator gives it: the first pipelines bring the list's 20,000
+    /// programs to translate, 230 a second, 20 pipelines a second; the rest
+    /// come from their blobs on disk, 4,000 a second (the user's log: 4,488).
+    /// The time is near the truth from its first showing, never an hour.
+    #[test]
+    fn a_slow_start_of_new_programs_is_timed_by_the_programs_left() {
+        let of = 89_746;
+        let step = |_: u64, _: u64, translated: u64| if translated < 20_000 { (20, 230) } else { (4_000, 0) };
+        let (said, end) = run_programs(of, 1_289, 20_000, step);
+        assert!(said[..20].iter().all(Option::is_none), "estimating for 20 s");
+        for (s, shown) in said.iter().enumerate().skip(20) {
+            let shown = shown.expect("a time once there are 20 s of counts") as f64;
+            let truth = (end - s as u64) as f64;
+            assert!(shown < 3_600.0, "never an hour: {shown} at {s} s");
+            assert!((shown - truth).abs() <= truth * 0.3 + 10.0, "at {s} s: {shown} against {truth}");
+        }
+        // The old estimate (pipelines alone), once its slow-start skip is over
+        // (260 s here): 20 a second for the 84,000 left, over an hour.
+        let mut old = Eta::default();
+        let (shown_old, _) = feed(&mut old, 0, 260, 1_289.0, of, |_| 20.0);
+        assert!(shown_old[260].unwrap() > 3_600, "{:?}", shown_old[260]);
+    }
+
+    /// A pass whose time goes into the driver's compiles, not the programs:
+    /// 50 pipelines a second throughout, while new programs come ever more
+    /// rarely. Once the counts tell the two costs apart, the time is near the
+    /// truth.
+    #[test]
+    fn a_pass_of_slow_pipelines_is_timed_by_the_pipelines_left() {
+        let of = 100_000;
+        let total = 20_000.0f64;
+        let step = |s: u64, _: u64, _: u64| {
+            let have = |t: u64| (total * (1.0 - (-(t as f64) / 300.0).exp())) as u64;
+            (50, have(s + 1) - have(s))
+        };
+        let (said, end) = run_programs(of, 0, 20_000, step);
+        for (s, shown) in said.iter().enumerate().skip(300).step_by(50) {
+            let shown = shown.expect("a time") as f64;
+            let truth = (end - s as u64) as f64;
+            assert!((shown - truth).abs() <= truth * 0.35 + 10.0, "at {s} s: {shown} against {truth}");
+        }
+    }
+
+    /// Every pipeline from its blob on disk, nothing translated: the programs
+    /// the list names count for nothing, the pipelines' pace is the time.
+    #[test]
+    fn a_pass_from_the_disk_alone_is_timed_by_its_pace() {
+        let (said, end) = run_programs(89_760, 0, 20_000, |_, _, _| (2_000, 0));
+        let s = 30;
+        let truth = (end - s) as f64;
+        let shown = said[s as usize].unwrap() as f64;
+        assert!((shown - truth).abs() <= truth * 0.15 + 5.0, "{shown} against {truth}");
+    }
+
+    /// No programs counted (an engine that does not say them): as before.
+    #[test]
+    fn without_programs_the_time_is_the_pipelines_pace() {
+        let (mut a, mut b) = (Eta::default(), Eta::default());
+        let mut made = 0u64;
+        for s in 0..200u64 {
+            assert_eq!(a.update_programs(s as f64, made, 30_000, 0, 0), b.update(s as f64, made, 30_000), "{s}");
+            made += 40;
+        }
+    }
+
+    /// The fit itself: two costs told apart, and the prior where the counts
+    /// cannot tell them apart.
+    #[test]
+    fn the_fit_splits_a_slice_between_programs_and_pipelines() {
+        // 0.01 s a program, 0.001 s a pipeline, in slices of varied shares.
+        let slices: Vec<_> = [(100.0, 2_000.0), (500.0, 1_000.0), (0.0, 8_000.0)]
+            .iter()
+            .map(|&(s, p)| (0.01 * s + 0.001 * p, s, p, 1.0))
+            .collect();
+        let (a, b) = work_costs(&slices);
+        assert!((a - 0.01).abs() < 0.001 && (b - 0.001).abs() < 0.0002, "{a} {b}");
+        // Every slice the same share: the pipelines at the prior, the rest the programs'.
+        let same = vec![(10.0, 2_300.0, 200.0, 1.0); 3];
+        let (a, b) = work_costs(&same);
+        assert!((b - PIPELINE_PRIOR).abs() < PIPELINE_PRIOR * 0.05, "{b}");
+        assert!((a * 2_300.0 + b * 200.0 - 10.0).abs() < 0.1, "{a}");
+        assert_eq!(work_costs(&[]), (0.0, PIPELINE_PRIOR));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! One settings file for the launcher and both engines (plan UI-2, made
-//! 2026-12-07): `%LOCALAPPDATA%\mudskipper\settings.ini`, in larp's INI form
+//! 2026-12-07): `%LOCALAPPDATA%\mudskipper\settings.ini`, in cmac's INI form
 //! (`key = value` lines under `[section]` headers, `;` or `#` comments), kept
 //! line by line, so a change replaces its own lines and every comment stays.
 //!
@@ -11,8 +11,8 @@
 //! |---|---|---|
 //! | `[shared]` | `launcher.txt` | the launcher's choices, which both engines run with |
 //! | `[mudskipper]` | `overlay.txt` | Mudskipper's F1 menu |
-//! | `[larp]`, `[larp.picture]`, `[larp.untested]` | `settings.ini` | larp's settings, its own sections under `larp.` |
-//! | `[larp-menu]` | `menu_style.ini` | larp's menu choices |
+//! | `[cmac]`, `[cmac.picture]`, `[cmac.untested]` | `settings.ini` | cmac's settings, its own sections under `cmac.` |
+//! | `[cmac-menu]` | `menu_style.ini` | cmac's menu choices |
 //!
 //! An old file is taken in once, the newest where there are several, and
 //! then renamed `<name>.old`. Key bindings stay in `controls.ini`. The rows
@@ -20,7 +20,7 @@
 //! table, and the vehicle camera's key is then kept the positive way.
 //!
 //! Used only with `MUD_SETTINGS_STORE=1` (the launcher and Mudskipper) or
-//! `LARP_SETTINGS_STORE=1` (larp, which the launcher passes on): off by
+//! `CMAC_SETTINGS_STORE=1` (cmac, which the launcher passes on): off by
 //! default until both engines have run with it (the plan's rule 1).
 
 use std::path::{Path, PathBuf};
@@ -32,19 +32,19 @@ pub const FILE: &str = "settings.ini";
 pub const SHARED: &str = "shared";
 /// Mudskipper's menu (`overlay.txt`).
 pub const MUDSKIPPER: &str = "mudskipper";
-/// Larp's settings (`settings.ini`).
-pub const LARP: &str = "larp";
-/// Larp's menu choices (`menu_style.ini`).
-pub const LARP_MENU: &str = "larp-menu";
+/// Cmac's settings (`settings.ini`).
+pub const CMAC: &str = "cmac";
+/// Cmac's menu choices (`menu_style.ini`).
+pub const CMAC_MENU: &str = "cmac-menu";
 
 /// Whether the switch `name` is `1` (`MUD_SETTINGS_STORE`,
-/// `LARP_SETTINGS_STORE`).
+/// `CMAC_SETTINGS_STORE`).
 pub fn asked(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| v.trim() == "1")
 }
 
 /// `%LOCALAPPDATA%\mudskipper`, the store's folder for a program that has no
-/// other way to find it (larp; Mudskipper uses its own `user_dir`).
+/// other way to find it (cmac; Mudskipper uses its own `user_dir`).
 pub fn user_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("mudskipper"))
 }
@@ -179,7 +179,7 @@ impl Store {
     }
 
     /// Keeps `file`, an old file's text, as `ns`: through a new file put in
-    /// the old one's place, as larp writes its settings.
+    /// the old one's place, as cmac writes its settings.
     pub fn write(&self, ns: &str, file: &str) -> std::io::Result<()> {
         let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let old = self.text();
@@ -284,31 +284,31 @@ pub fn resolve(
 mod tests {
     use super::*;
 
-    const LARP_FILE: &str = "; larp's own comment\n\n[picture]\n; a row\nupscaler_mode = quality\n\n[untested]\nwater_quality = default\n";
+    const CMAC_FILE: &str = "; cmac's own comment\n\n[picture]\n; a row\nupscaler_mode = quality\n\n[untested]\nwater_quality = default\n";
 
     #[test]
     fn an_old_file_comes_back_as_it_went_in() {
-        let store = with_ns_text("", LARP, LARP_FILE);
-        assert!(store.contains("[larp.picture]\n; a row\nupscaler_mode = quality"));
-        assert_eq!(ns_text(&store, LARP).as_deref(), Some(LARP_FILE));
+        let store = with_ns_text("", CMAC, CMAC_FILE);
+        assert!(store.contains("[cmac.picture]\n; a row\nupscaler_mode = quality"));
+        assert_eq!(ns_text(&store, CMAC).as_deref(), Some(CMAC_FILE));
         assert_eq!(ns_text(&store, MUDSKIPPER), None);
     }
 
     #[test]
     fn a_write_keeps_the_other_namespaces_and_their_comments() {
         let mut store = String::from("; the store's own comment\n\n[shared]\nengine = auto\n\n[mudskipper]\nlanguage=de\n");
-        store = with_ns_text(&store, LARP, LARP_FILE);
-        store = with_ns_text(&store, LARP_MENU, "console = series-s\n");
-        let changed = LARP_FILE.replace("quality", "balanced");
-        let after = with_ns_text(&store, LARP, &changed);
+        store = with_ns_text(&store, CMAC, CMAC_FILE);
+        store = with_ns_text(&store, CMAC_MENU, "console = series-s\n");
+        let changed = CMAC_FILE.replace("quality", "balanced");
+        let after = with_ns_text(&store, CMAC, &changed);
         assert!(after.starts_with("; the store's own comment\n\n[shared]\nengine = auto\n\n[mudskipper]\nlanguage=de\n"));
-        assert_eq!(ns_text(&after, LARP).as_deref(), Some(changed.as_str()));
-        assert_eq!(ns_text(&after, LARP_MENU).as_deref(), Some("console = series-s\n"));
+        assert_eq!(ns_text(&after, CMAC).as_deref(), Some(changed.as_str()));
+        assert_eq!(ns_text(&after, CMAC_MENU).as_deref(), Some("console = series-s\n"));
         assert_eq!(ns_text(&after, MUDSKIPPER).as_deref(), Some("language=de\n"));
-        // In place: larp's namespace stays before larp's menu.
-        assert!(after.find("[larp]").unwrap() < after.find("[larp-menu]").unwrap());
+        // In place: cmac's namespace stays before cmac's menu.
+        assert!(after.find("[cmac]").unwrap() < after.find("[cmac-menu]").unwrap());
         // The same text again changes nothing.
-        assert_eq!(with_ns_text(&after, LARP, &changed), after);
+        assert_eq!(with_ns_text(&after, CMAC, &changed), after);
     }
 
     #[test]
@@ -327,13 +327,13 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(&newer, "x = new\n").unwrap();
         let store = Store::at(&dir);
-        assert_eq!(store.read_or_take(LARP, &[older.clone(), newer.clone()]), "x = new\n");
+        assert_eq!(store.read_or_take(CMAC, &[older.clone(), newer.clone()]), "x = new\n");
         assert!(!older.exists() && !newer.exists());
         assert!(old_name(&older).is_file() && old_name(&newer).is_file());
         // Taken in once: the store answers from now on.
-        assert_eq!(store.read_or_take(LARP, std::slice::from_ref(&older)), "x = new\n");
-        store.write(LARP, "x = changed\n").unwrap();
-        assert_eq!(store.read(LARP).as_deref(), Some("x = changed\n"));
+        assert_eq!(store.read_or_take(CMAC, std::slice::from_ref(&older)), "x = new\n");
+        store.write(CMAC, "x = changed\n").unwrap();
+        assert_eq!(store.read(CMAC).as_deref(), Some("x = changed\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -3,7 +3,7 @@
 //!
 //! The case: an RTX 4060 of 8 GB (i7-13700KF, 32 GB). Windows gave the game
 //! 7.2 GB at the start and 6.3 GB once the run was going (what the desktop
-//! and other programs hold is taken off); with ray tracing on, larp held
+//! and other programs hold is taken off); with ray tracing on, cmac held
 //! 6.4 to 6.8 GB (107%), Windows moved the excess to the PC's memory, the
 //! game ran at 16 to 20 fps for six minutes with textures loading late,
 //! and then stopped. The user asked that 8 GB cards keep to 80 to 85% of
@@ -15,13 +15,13 @@
 //! that, what the game needs at the chosen output, ray tracing and frame
 //! generation, and from those the texture budget and the highest ray
 //! tracing level that fit. Advice on both engines since 2026-12-08: until
-//! then on NVIDIA (larp) the launcher set the texture budget itself on cards
-//! under 10.5 GB (`larp::stream_budget`) and larp's guard held the use under
-//! 85% while playing (`larp_gpu::cardmem::guard`); both were taken out at
+//! then on NVIDIA (cmac) the launcher set the texture budget itself on cards
+//! under 10.5 GB (`cmac::stream_budget`) and cmac's guard held the use under
+//! 85% while playing (`cmac_gpu::cardmem::guard`); both were taken out at
 //! the user's word ("remove the card safety feature and the tier system,
 //! looks like it might starve game and ruin textures").
 //!
-//! The figures are from play logs, rounded up: larp at 1080p with DLSS
+//! The figures are from play logs, rounded up: cmac at 1080p with DLSS
 //! Quality and ray tracing held 6.4 to 6.8 GB with a texture budget of
 //! 2.5 GB, so about 3.6 GB besides the textures and 0.8 GB of it ray
 //! tracing's; an RX 9070 XT at 4K on Mudskipper held 11 to 12 GB.
@@ -40,7 +40,7 @@ const DESKTOP_MB: u64 = 400;
 /// The least texture budget worth playing with (MB): below it the game's
 /// textures are too coarse, and ray tracing is the one to give up.
 pub(super) const LEAST_TEXTURES_MB: u64 = 1_500;
-/// The game's own texture budget (MB, larp's log: "lowered from 6236 MB").
+/// The game's own texture budget (MB, cmac's log: "lowered from 6236 MB").
 pub(super) const GAME_TEXTURES_MB: u64 = 6_236;
 
 /// What was worked out for the choices on this PC (MB throughout).
@@ -53,10 +53,10 @@ pub(super) struct Plan {
     pub usable_mb: u64,
     /// [`AIM_PERCENT`] of [`Plan::usable_mb`].
     pub aim_mb: u64,
-    /// What the game needs besides its textures at the choices (larp), or
+    /// What the game needs besides its textures at the choices (cmac), or
     /// all it needs (Mudskipper).
     pub need_mb: u64,
-    /// Larp: the texture budget that keeps it at the aim (at least
+    /// Cmac: the texture budget that keeps it at the aim (at least
     /// [`LEAST_TEXTURES_MB`], at most the game's own). Mudskipper: `None`.
     pub textures_mb: Option<u64>,
     /// The highest of [`RT_LEVELS`] that fits at the chosen output (0: Off).
@@ -70,9 +70,9 @@ fn lines(output: usize) -> u32 {
     OUTPUTS.get(output).and_then(|(size, _)| size.split_once('x')).and_then(|(_, h)| h.parse().ok()).unwrap_or(2160)
 }
 
-/// Larp's need besides the streamed textures at `lines` of output, with
+/// Cmac's need besides the streamed textures at `lines` of output, with
 /// ray tracing at `rt` (an index of [`RT_LEVELS`]) and frame generation.
-fn larp_need(lines: u32, rt: usize, framegen: bool) -> u64 {
+fn cmac_need(lines: u32, rt: usize, framegen: bool) -> u64 {
     let base = match lines {
         2160.. => 5_000,
         1440.. => 4_100,
@@ -114,10 +114,10 @@ pub(super) fn plan(c: &Choices, card_mb: u64, others_mb: u64) -> Plan {
         return Plan { card_mb, others_mb, usable_mb, aim_mb, need_mb, textures_mb: None, rt_fits, fits: need_mb <= aim_mb };
     }
     let rt = if c.ray_tracing { c.rt_level.max(1) } else { 0 };
-    let need_mb = larp_need(lines, rt, framegen);
+    let need_mb = cmac_need(lines, rt, framegen);
     let room = aim_mb.saturating_sub(need_mb);
     let textures_mb = Some((room / 100 * 100).clamp(LEAST_TEXTURES_MB, GAME_TEXTURES_MB));
-    let rays_fit = aim_mb.saturating_sub(larp_need(lines, 1, framegen)) >= LEAST_TEXTURES_MB;
+    let rays_fit = aim_mb.saturating_sub(cmac_need(lines, 1, framegen)) >= LEAST_TEXTURES_MB;
     let rt_fits = if rays_fit { RT_LEVELS.len() - 1 } else { 0 };
     Plan { card_mb, others_mb, usable_mb, aim_mb, need_mb, textures_mb, rt_fits, fits: room >= LEAST_TEXTURES_MB }
 }
@@ -151,7 +151,7 @@ fn believable(users: Vec<(String, u64)>, card: Option<u64>) -> Vec<(String, u64)
 /// What other programs hold of the card (MB): named ones of 256 MB or more,
 /// not the game's own engines (as `doctor::sharing` counts them).
 pub(super) fn others(users: &[(String, u64)]) -> u64 {
-    let ours = |who: &str| ["larp.exe", "mudskipper.exe"].iter().any(|o| who.eq_ignore_ascii_case(o));
+    let ours = |who: &str| ["cmac.exe", "mudskipper.exe"].iter().any(|o| who.eq_ignore_ascii_case(o));
     users
         .iter()
         .filter(|(who, bytes)| *bytes >= 256 << 20 && !who.starts_with("pid ") && !ours(who))
@@ -178,7 +178,7 @@ pub(super) fn advice(c: &Choices, p: &Plan) -> String {
     let rt = RT_LEVELS[p.rt_fits.min(RT_LEVELS.len() - 1)].1;
     match p.textures_mb {
         // Advice only since 2026-12-08: the launcher no longer sets the
-        // texture budget and larp no longer steps textures down by itself
+        // texture budget and cmac no longer steps textures down by itself
         // (the card safety feature, taken out at the user's word: it starved
         // an 8 GB card's textures). The game streams by its own budget.
         Some(textures) => s.push_str(&format!(
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn other_programs_come_off_what_the_game_is_given() {
-        let users = [("Discord.exe".to_owned(), 5u64 << 30), ("pid 1460".to_owned(), 1 << 30), ("larp.exe".to_owned(), 6 << 30)];
+        let users = [("Discord.exe".to_owned(), 5u64 << 30), ("pid 1460".to_owned(), 1 << 30), ("cmac.exe".to_owned(), 6 << 30)];
         assert_eq!(others(&users), 5_120);
         // A reading past the card is dropped (2026-12-08, "NVIDIA Overlay.exe 129373 MB" on 16 GB).
         let odd = vec![("NVIDIA Overlay.exe".to_owned(), 129_373u64 << 20), ("Discord.exe".to_owned(), 850u64 << 20)];

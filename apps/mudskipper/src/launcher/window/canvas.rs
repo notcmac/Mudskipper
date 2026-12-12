@@ -163,6 +163,31 @@ fn dispose(copy: usize) {
     unsafe { GdipDisposeImage(copy as *mut GpImage) };
 }
 
+/// The blend of a sheen's brush ([`Canvas::sheen`], 2026-12-12 afternoon):
+/// the places along it (0 to 1, from the further left of the fill's and the
+/// band's left edges to the further right of their right edges) where the
+/// light is clear or at its peak (`true`), in order; none where the band,
+/// `half` either side of `mid`, misses the fill `left..right` (pixels).
+fn sheen_stops(left: f32, right: f32, mid: f32, half: f32) -> Vec<(f32, bool)> {
+    if half <= 0.0 || mid + half <= left || mid - half >= right {
+        return Vec::new();
+    }
+    let (from, to) = ((mid - half).min(left), (mid + half).max(right));
+    let along = |v: f32| ((v - from) / (to - from)).clamp(0.0, 1.0);
+    let mut stops = vec![(0.0, false)];
+    let rise = along(mid - half);
+    if rise > 0.0 {
+        stops.push((rise, false));
+    }
+    stops.push((along(mid), true));
+    let fall = along(mid + half);
+    if fall < 1.0 {
+        stops.push((fall, false));
+    }
+    stops.push((1.0, false));
+    stops
+}
+
 /// One line, centred up and down, cut with "..." where it does not fit.
 pub(super) const LINE: DRAW_TEXT_FORMAT = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
 
@@ -417,6 +442,81 @@ impl Canvas {
         }
     }
 
+    /// The picture `bitmap` `scale` times the size of `at`, about `at`'s
+    /// middle, placed and sized at fractions of a pixel, from one copy made
+    /// at the most it grows to (`most`, at least `scale`) and drawn smaller
+    /// with a smooth filter (2026-12-12 afternoon, the user: "the logo is
+    /// breathing in like 5 fps make it smoother": the fish's breath, which
+    /// went in whole layout units through [`Canvas::image`], about ten steps
+    /// a breath, each new size a new copy).
+    pub(super) fn image_breathing(&self, bitmap: usize, at: [i32; 4], scale: f32, most: f32) {
+        if bitmap == 0 {
+            return;
+        }
+        let [x, y, w, h] = at.map(px);
+        let most = most.max(scale).max(1e-3);
+        let (copy_w, copy_h) = ((w as f32 * most).ceil() as i32, (h as f32 * most).ceil() as i32);
+        if w <= 0 || h <= 0 || copy_w <= 0 || copy_h <= 0 {
+            return;
+        }
+        let (dw, dh) = (w as f32 * scale, h as f32 * scale);
+        let (dx, dy) = (x as f32 + (w as f32 - dw) / 2.0, y as f32 + (h as f32 - dh) / 2.0);
+        // (Held while drawing, as in `image`.)
+        let mut made = SCALED.lock().unwrap_or_else(|e| e.into_inner());
+        let copy = made.of(bitmap, copy_w, copy_h);
+        // SAFETY: as in `image`; the graphics' filter and pixel offset are
+        // read and given back around the one picture.
+        unsafe {
+            let (mut filter, mut offset) = (InterpolationModeHighQualityBicubic, PixelOffsetModeDefault);
+            GdipGetInterpolationMode(self.graphics, &mut filter);
+            GdipGetPixelOffsetMode(self.graphics, &mut offset);
+            // A smooth filter that is cheap at every frame (the copy is at
+            // most a few percent larger than drawn), and pixels' middles where
+            // GDI+'s best quality has them, so a fraction of a pixel shows.
+            GdipSetInterpolationMode(self.graphics, InterpolationModeHighQualityBilinear);
+            GdipSetPixelOffsetMode(self.graphics, PixelOffsetModeHighQuality);
+            GdipDrawImageRect(self.graphics, (if copy == 0 { bitmap } else { copy }) as *mut GpImage, dx, dy, dw, dh);
+            GdipSetInterpolationMode(self.graphics, filter);
+            GdipSetPixelOffsetMode(self.graphics, offset);
+        }
+    }
+
+    /// A progress bar's sheen (2026-12-12 afternoon, the user: "the white
+    /// dash ... is laggy and out of the bar length, make it smoother and in
+    /// the bar length"): a band of light `band` wide (layout units) with its
+    /// middle at `middle` (layout units, fractions allowed), `peak` at its
+    /// middle and clear at both its edges, painted only inside `fill`'s
+    /// rounded shape (`radius`), with its edges smoothed as every shape's
+    /// are; nothing of it shows past the bar's filled part.
+    pub(super) fn sheen(&self, fill: [i32; 4], radius: i32, middle: f32, band: f32, peak: u32) {
+        let scale = DPI.load(Ordering::Relaxed) as f32 / 96.0;
+        let [x, y, w, _] = fill.map(|v| px(v) as f32);
+        let (mid, half) = (middle * scale, (band * scale / 2.0).max(0.5));
+        let stops = sheen_stops(x, x + w, mid, half);
+        if stops.is_empty() {
+            return;
+        }
+        // The brush runs across the band and the fill both, clear wherever
+        // the band is not.
+        let (from, to) = ((mid - half).min(x), (mid + half).max(x + w));
+        let clear = peak & 0x00ff_ffff;
+        let colours: Vec<u32> = stops.iter().map(|&(_, lit)| if lit { peak } else { clear }).collect();
+        let places: Vec<f32> = stops.iter().map(|&(at, _)| at).collect();
+        self.path(fill, radius, |path| {
+            let (a, b) = (PointF { X: from, Y: y }, PointF { X: to, Y: y });
+            let mut brush = null_mut();
+            // SAFETY: a brush of ours on a live canvas, its blend from
+            // arrays as long as the count given.
+            unsafe {
+                if GdipCreateLineBrush(&a, &b, clear, clear, WrapModeTile, &mut brush) == Ok && !brush.is_null() {
+                    GdipSetLinePresetBlend(brush, colours.as_ptr(), places.as_ptr(), colours.len() as i32);
+                    GdipFillPath(self.graphics, brush.cast(), path);
+                    GdipDeleteBrush(brush.cast());
+                }
+            }
+        });
+    }
+
     /// Body text, in Segoe UI.
     pub(super) fn text(&self, text: &str, at: [i32; 4], size: i32, weight: i32, rgb: u32, format: DRAW_TEXT_FORMAT) {
         self.text_in(Face::Body, text, at, size, weight, rgb, format);
@@ -524,5 +624,34 @@ impl Canvas {
             GdipResetClip(self.graphics);
             RestoreDC(self.dc, -1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sheen's light stays inside the bar (2026-12-12 afternoon, the user:
+    /// "out of the bar length"): its blend runs from 0 to 1 in order, clear
+    /// at both ends, lit once, and there is none where the band is off the
+    /// filled part.
+    #[test]
+    fn a_sheen_is_lit_once_inside_the_bar_and_clear_at_its_ends() {
+        let (left, right) = (100.0, 500.0);
+        for mid in [80.0, 100.0, 130.0, 300.0, 480.0, 500.0, 520.0] {
+            let stops = sheen_stops(left, right, mid, 28.0);
+            assert!(!stops.is_empty(), "{mid}");
+            assert_eq!(stops.first(), Some(&(0.0, false)), "{mid}");
+            assert_eq!(stops.last(), Some(&(1.0, false)), "{mid}");
+            assert!(stops.windows(2).all(|p| p[0].0 < p[1].0), "{mid}: {stops:?}");
+            assert_eq!(stops.iter().filter(|s| s.1).count(), 1, "{mid}");
+        }
+        // The band wholly before or after the filled part: nothing.
+        assert!(sheen_stops(left, right, 60.0, 28.0).is_empty());
+        assert!(sheen_stops(left, right, 540.0, 28.0).is_empty());
+        // In the middle, the peak sits where the band's middle is.
+        let stops = sheen_stops(left, right, 300.0, 28.0);
+        let peak = stops.iter().find(|s| s.1).unwrap().0;
+        assert!((peak - 0.5).abs() < 1e-6, "{peak}");
     }
 }

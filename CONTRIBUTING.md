@@ -12,7 +12,7 @@ Thanks for wanting to help. This page says how to build, what to check before yo
 |---|---|
 | `apps/mudskipper` | The launcher, and the program that runs the game |
 | `crates/` | Mudskipper's own engine (AMD cards): graphics, shader translation, loader, runtime services, the shared menu |
-| `nvidia/larp` | Larp+, our build of larp: the engine NVIDIA cards (and every card but AMD's) play. It is a Cargo workspace of its own. |
+| `nvidia/cmac` | CMAC, our build of CMAC: the engine NVIDIA cards (and every card but AMD's) play. It is a Cargo workspace of its own. |
 | `docs/` | The documentation; [docs/README.md](docs/README.md) is its index |
 | `xtask/` | The repository's own checks |
 
@@ -21,9 +21,9 @@ Thanks for wanting to help. This page says how to build, what to check before yo
 You need [Rust](https://rustup.rs/) (the version is pinned in `rust-toolchain.toml`) and Visual Studio Build Tools with "Desktop development with C++". This is a Windows project.
 
 ```powershell
-# 1. Larp+ first: mudskipper.exe packs it inside.
-cd nvidia\larp
-cargo build --locked --release -p larp
+# 1. CMAC first: mudskipper.exe packs it inside.
+cd nvidia\cmac
+cargo build --locked --release -p cmac
 cd ..\..
 
 # 2. Mudskipper and the launcher.
@@ -42,13 +42,13 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo xtask policy
 
-# Larp+ (only if you changed nvidia\larp)
-cd nvidia\larp
+# CMAC (only if you changed nvidia\cmac)
+cd nvidia\cmac
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-- A new `MUD_*` or `LARP_*` switch needs its twin in the other engine, or a line in `docs/parity-classes.txt` saying why it has none. Then run `cargo xtask switches --parity` to rewrite `docs/parity-matrix.md`.
+- A new `MUD_*` or `CMAC_*` switch needs its twin in the other engine, or a line in `docs/parity-classes.txt` saying why it has none. Then run `cargo xtask switches --parity` to rewrite `docs/parity-matrix.md`.
 - New text that players see goes in all nine files in `locales/`.
 - Do not claim a check passed unless you ran it and it passed.
 

@@ -52,7 +52,9 @@ const CAP_GAP: i32 = 6;
 const KEY_COLS: usize = 3;
 
 /// The engine's name on its tag: a name, the same in every language.
-const LARP_PLUS: &str = "Larp+";
+/// ("CMAC" since 2026-12-12: the user asked for CMAC wherever the launcher
+/// named the engine by its old name, and the name before it.)
+const CMAC_PLUS: &str = "CMAC";
 
 /// Credits (2026-12-10): the projects whose work Mudskipper carries, and
 /// the people the Info tab has thanked by name since its first day. Names,
@@ -86,17 +88,17 @@ const LABEL: Style = style(12, 600, DIM);
 /// Called at every paint.
 pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     let [x, y, w, h] = ui.page_header(area, t("launcher.nav.info"), t("launcher.info.sub"));
-    // Whether larp's engine (Larp+) plays the next run: the keys and the
+    // Whether cmac's engine (CMAC) plays the next run: the keys and the
     // mod menu only it has are lit then, and each card says its own.
-    let larp = super::super::larp::chosen(c);
+    let cmac = super::super::cmac::chosen(c);
     let amd = c.maker == Maker::Amd;
     let half = (w - GAP) / 2;
     let right = x + w - half;
 
     // Measured first, then drawn: a card's ground is drawn before what
     // stands on it, and two cards side by side are as high as the higher.
-    let keys_h = keys(ui, false, [x, 0, w], larp);
-    let second = mod_menu(ui, false, [x, 0, half], larp).max(about(ui, false, [right, 0, half]));
+    let keys_h = keys(ui, false, [x, 0, w], cmac);
+    let second = mod_menu(ui, false, [x, 0, half], cmac).max(about(ui, false, [right, 0, half]));
     let third = plus(ui, false, [x, 0, half], amd).max(credits(ui, false, [right, 0, half]));
     let community_h = community(ui, false, [x, 0, w]);
     let licence_h = licence(ui, false, [x, 0, w]);
@@ -111,12 +113,12 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     let mut at = top;
     if ui.visible(at, keys_h) {
         ui.card([x, at, w, keys_h]);
-        keys(ui, true, [x, at, w], larp);
+        keys(ui, true, [x, at, w], cmac);
     }
     at += keys_h + GAP;
     if ui.visible(at, second) {
         ui.card([x, at, half, second]);
-        mod_menu(ui, true, [x, at, half], larp);
+        mod_menu(ui, true, [x, at, half], cmac);
         ui.card([right, at, half, second]);
         about(ui, true, [right, at, half]);
     }
@@ -229,10 +231,10 @@ fn caps(ui: &Ui, names: &str, x: i32, y: i32, lit: bool) {
 }
 
 /// Keys in the game: a grid of key caps, each with what it does in a word
-/// or two, and "Larp+ only" under the ones larp's engine alone has
+/// or two, and "CMAC only" under the ones the CMAC engine alone has
 /// (`super::INFO_KEYS`). Under the grid, what that means for the engine the
 /// next run plays. Returns the card's height.
-fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], larp: bool) -> i32 {
+fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], cmac: bool) -> i32 {
     let mut at = title(ui, paint, [x, y, w], Icon::Keyboard, t("launcher.info.heading.keys"), None);
     let inner = w - 2 * PAD;
     let col_w = (inner - (KEY_COLS as i32 - 1) * GAP) / KEY_COLS as i32;
@@ -254,7 +256,7 @@ fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], larp: bool) -> i32 {
         if paint && ui.visible(at, row_h) {
             for (col, ((names, what, plus), (label_h, block_h))) in keys.iter().zip(heights).enumerate() {
                 let cx = x + PAD + col as i32 * (col_w + GAP);
-                let lit = larp || !*plus;
+                let lit = cmac || !*plus;
                 caps(ui, names, cx, at + (row_h - CAP_H) / 2, lit);
                 let ty = at + (row_h - block_h) / 2;
                 ui.c.text(t(what), [cx + label_x, ty, label_w, *label_h], 14, 600, if lit { INK } else { DIM }, DT_WORDBREAK);
@@ -270,7 +272,7 @@ fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], larp: bool) -> i32 {
         ui.hairline(x + PAD, at, inner);
     }
     at += 13;
-    let note = t(if larp { "launcher.info.keys.note_on" } else { "launcher.info.keys.note_off" });
+    let note = t(if cmac { "launcher.info.keys.note_on" } else { "launcher.info.keys.note_off" });
     at += para(ui, paint, note, [x + PAD, at, inner], NOTE);
     at + 16 - y
 }
@@ -288,9 +290,9 @@ fn step(ui: &mut Ui, paint: bool, icon: Icon, tint: u32, text: &str, [x, y, w]: 
 
 /// Mod menu: how to open it on a keyboard and on a controller, and where
 /// to change that; with Mudskipper's own engine chosen, that it needs
-/// Larp+. Returns the card's height.
-fn mod_menu(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], larp: bool) -> i32 {
-    let mut at = title(ui, paint, [x, y, w], Icon::Repair, t("launcher.info.heading.mod_menu"), Some(LARP_PLUS));
+/// CMAC. Returns the card's height.
+fn mod_menu(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], cmac: bool) -> i32 {
+    let mut at = title(ui, paint, [x, y, w], Icon::Repair, t("launcher.info.heading.mod_menu"), Some(CMAC_PLUS));
     let place = |at: i32| [x + PAD, at, w - 2 * PAD];
     for (icon, key) in [
         (Icon::Keyboard, "launcher.info.mod_menu.keyboard"),
@@ -299,7 +301,7 @@ fn mod_menu(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], larp: bool) -> i32 {
     ] {
         at += step(ui, paint, icon, ROSE, t(key), place(at), MAIN) + 12;
     }
-    if !larp {
+    if !cmac {
         if paint {
             ui.hairline(x + PAD, at, w - 2 * PAD);
         }
@@ -319,7 +321,7 @@ fn about(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
     at - 10 + 18 - y
 }
 
-/// Larp+ and standard larp: a line on what Larp+ is, then what it adds, one
+/// CMAC and standard cmac: a line on what CMAC is, then what it adds, one
 /// short line each. The line on AMD's upscaler and the one on AMD's default
 /// engine show on an AMD card alone (`amd`). Returns the card's height.
 fn plus(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], amd: bool) -> i32 {
@@ -595,9 +597,9 @@ mod tests {
         (tables, TIGHT.take())
     }
 
-    /// The cards the page is drawn for: an NVIDIA RTX card (larp plays), an
+    /// The cards the page is drawn for: an NVIDIA RTX card (cmac plays), an
     /// AMD card (Mudskipper's own engine), and any other. (An AMD card with
-    /// Larp+ went with Larp+ for AMD, 2026-12-11.)
+    /// CMAC went with CMAC for AMD, 2026-12-11.)
     fn cards() -> [(&'static str, Choices); 3] {
         let of = |maker| Choices { maker, ..Choices::default() };
         [("nv", of(Maker::NvidiaRtx)), ("amd", of(Maker::Amd)), ("other", of(Maker::Other))]
@@ -670,8 +672,8 @@ mod tests {
     #[test]
     fn keys_split_into_caps_and_the_thanks_are_kept() {
         assert_eq!("F1 / F10".split(" / ").collect::<Vec<_>>(), ["F1", "F10"]);
-        // F11's mod menu is on both engines since 2026-12-11 (larp's mod
-        // menu ported to Mudskipper's): listed, and not as Larp+ only.
+        // F11's mod menu is on both engines since 2026-12-11 (cmac's mod
+        // menu ported to Mudskipper's): listed, and not as CMAC only.
         assert!(super::super::INFO_KEYS.iter().any(|(names, _, plus)| *names == "F11" && !*plus));
         for name in ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"] {
             assert!(THANKS.contains(&name), "{name}");

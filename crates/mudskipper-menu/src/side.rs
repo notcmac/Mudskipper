@@ -1,8 +1,8 @@
-//! The F1 menu's sidebar look (made 2026-12-09 for larp's menu, the NVIDIA
+//! The F1 menu's sidebar look (made 2026-12-09 for cmac's menu, the NVIDIA
 //! engine's; the user: "i want the list of pages to stretch the screen so i
 //! dont have to scroll and see what we have and make each pages settings go
 //! to bottom so i dont have to scroll down so much - also update visuals,
-//! looks too similar to larp", and the look chosen: "Sidebar, Mudskipper
+//! looks too similar to cmac", and the look chosen: "Sidebar, Mudskipper
 //! style").
 //!
 //! Every page in one full-height list at the left, the page's rows from its
@@ -84,7 +84,7 @@ pub struct SideView {
     /// How far the list stood scrolled before, in reference pixels: the
     /// engine keeps it per page ([`side_scroll`]) and the painter moves it only
     /// as far as the picked line needs. 0 lays the list out anew each time, as
-    /// before. From upstream larp #4408 (5cfdc250, by Altroo): moving back up
+    /// before. From upstream LarpCity #4408 (5cfdc250, by Altroo): moving back up
     /// from the bottom moves the highlight inside the list instead of dragging
     /// the list with it (2026-12-10).
     pub scroll: f32,
@@ -182,7 +182,7 @@ fn indented(lines: &[SideLine]) -> Vec<bool> {
 /// How far the list is scrolled so the line picked (and the heading or group
 /// over it) is in sight, starting from where it stood (`previous`).
 ///
-/// From upstream larp #4408 (5cfdc250, by Altroo; 2026-12-10): the list stays
+/// From upstream LarpCity #4408 (5cfdc250, by Altroo; 2026-12-10): the list stays
 /// where it was unless the picked line would leave the sight, so moving back
 /// up from the bottom moves the highlight inside the list. With `previous` 0
 /// it is the rule as it was (the picked line at the bottom edge when below it).
@@ -204,7 +204,7 @@ fn scroll_for(lines: &[SideLine], ys: &[(f32, f32)], end: f32, picked: usize, pr
 
 /// Where a page's list stands scrolled for `picked`, having stood at
 /// `previous`: for an engine to keep per page and hand back in
-/// [`SideView::scroll`] (upstream larp #4408, 2026-12-10). The painter applies
+/// [`SideView::scroll`] (upstream LarpCity #4408, 2026-12-10). The painter applies
 /// the same rule, so a value from here is painted as it is.
 pub fn side_scroll(lines: &[SideLine], picked: usize, previous: f32) -> f32 {
     let (ys, end) = heights(lines);
@@ -681,7 +681,7 @@ mod tests {
         assert_eq!(ys[2].0, ys[1].1);
     }
 
-    /// Upstream larp #4408's tests (5cfdc250), for this look's list (2026-12-10).
+    /// Upstream LarpCity #4408's tests (5cfdc250), for this look's list (2026-12-10).
     #[test]
     fn moving_up_from_the_bottom_moves_the_highlight_inside_the_list() {
         let lines: Vec<SideLine> = (0..40).map(|i| row(&format!("Setting {i}"), false)).collect();

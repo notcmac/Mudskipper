@@ -10,14 +10,14 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/mudskipper.ico");
-    // Kept in the Mudskipper(1) merge (2026-12-06), which had taken larp's
-    // pack out: friends get only `mudskipper.exe`, so larp and DLSS ride in it.
+    // Kept in the Mudskipper(1) merge (2026-12-06), which had taken cmac's
+    // pack out: friends get only `mudskipper.exe`, so cmac and DLSS ride in it.
     // AMD's FidelityFX files join them as a pack (2026-12-08), and the three
     // are compressed side by side (`write_pack`): the exe went from 214 MB to
     // about a third of that.
     std::thread::scope(|s| {
-        s.spawn(larp_pack);
-        // (larp_amd_pack went with Larp+ for AMD, 2026-12-11.)
+        s.spawn(cmac_pack);
+        // (cmac_amd_pack went with CMAC for AMD, 2026-12-11.)
         s.spawn(dlss_pack);
         s.spawn(fsr_pack);
     });
@@ -55,25 +55,25 @@ fn main() {
     }
 }
 
-/// Larp's files packed into `OUT_DIR/larp-pack.bin` for the launcher to carry
-/// (`src/launcher/larp/pack.rs`), so that `mudskipper.exe` alone plays larp on
-/// an NVIDIA card: `larp.exe`, `SDL3.dll` and `D3D12\D3D12Core.dll` from larp's
-/// release build (`nvidia/larp/target/release`) and its replacement shaders
-/// (`nvidia/larp/target/shader-replace`). Build larp first. Where they are not
-/// there, or `MUD_LARP_PACK=0`, the pack is empty and the launcher looks for
-/// larp's folder beside it only.
+/// Cmac's files packed into `OUT_DIR/cmac-pack.bin` for the launcher to carry
+/// (`src/launcher/cmac/pack.rs`), so that `mudskipper.exe` alone plays cmac on
+/// an NVIDIA card: `cmac.exe`, `SDL3.dll` and `D3D12\D3D12Core.dll` from cmac's
+/// release build (`nvidia/cmac/target/release`) and its replacement shaders
+/// (`nvidia/cmac/target/shader-replace`). Build cmac first. Where they are not
+/// there, or `MUD_CMAC_PACK=0`, the pack is empty and the launcher looks for
+/// cmac's folder beside it only.
 ///
-/// The format: `LARPPACK`, the number of files (u32), then for each its path
+/// The format: `CMACPACK`, the number of files (u32), then for each its path
 /// with `/` (u16 length, UTF-8) and its bytes (u64 length); little-endian.
-fn larp_pack() {
-    println!("cargo:rerun-if-env-changed=MUD_LARP_PACK");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("larp-pack.bin");
+fn cmac_pack() {
+    println!("cargo:rerun-if-env-changed=MUD_CMAC_PACK");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("cmac-pack.bin");
     let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let target = here.join("..").join("..").join("nvidia").join("larp").join("target");
+    let target = here.join("..").join("..").join("nvidia").join("cmac").join("target");
     let release = target.join("release");
     let shaders = target.join("shader-replace");
     let mut files: Vec<(String, PathBuf)> = vec![
-        ("larp.exe".into(), release.join("larp.exe")),
+        ("cmac.exe".into(), release.join("cmac.exe")),
         ("SDL3.dll".into(), release.join("SDL3.dll")),
         ("D3D12/D3D12Core.dll".into(), release.join("D3D12").join("D3D12Core.dll")),
     ];
@@ -81,11 +81,11 @@ fn larp_pack() {
         println!("cargo:rerun-if-changed={}", path.display());
     }
     println!("cargo:rerun-if-changed={}", shaders.display());
-    let off = std::env::var("MUD_LARP_PACK").is_ok_and(|v| v.trim() == "0");
-    // Every file under the folder, its subfolders' too (2026-12-07): larp's
+    let off = std::env::var("MUD_CMAC_PACK").is_ok_and(|v| v.trim() == "0");
+    // Every file under the folder, its subfolders' too (2026-12-07): cmac's
     // build puts variants in `heap-2097152`, `nvidia-od` and
     // `nvidia-od/heap-2097152`. Only the top level was packed, so on an
-    // NVIDIA card of driver 616-620 larp skipped its shadow-cascade fix
+    // NVIDIA card of driver 616-620 cmac skipped its shadow-cascade fix
     // ("nvidia-od sidecar missing": the blocky shadows the user saw), and its
     // view heap stayed at 1,000,000 views ("missing_wide_variants=86").
     let mut listed: Vec<PathBuf> = Vec::new();
@@ -105,7 +105,7 @@ fn larp_pack() {
     if off || !complete {
         if !off {
             println!(
-                "cargo:warning=larp's release build or its shader-replace folder is not under {}: mudskipper.exe is built without larp's files (NVIDIA cards then need the larp folder beside it)",
+                "cargo:warning=cmac's release build or its shader-replace folder is not under {}: mudskipper.exe is built without cmac's files (NVIDIA cards then need the cmac folder beside it)",
                 target.display()
             );
         }
@@ -127,9 +127,9 @@ fn larp_pack() {
     write_pack(&out, &files);
 }
 
-// (Larp's official AMD release's pack, `larp_amd_pack`, with Larp+ for AMD's
-// `larp.exe` from `amd/larp`, went with Larp+ for AMD on 2026-12-11, the user:
-// "for amd, remove larp+, all engine details everything, keep mudskipper and
+// (LarpCity's official AMD release's pack, `cmac_amd_pack`, with CMAC for AMD's
+// `cmac.exe` from `amd/cmac`, went with CMAC for AMD on 2026-12-11, the user:
+// "for amd, remove cmac+, all engine details everything, keep mudskipper and
 // all engine details". An AMD card plays Mudskipper's engine alone.)
 /// NVIDIA's DLSS files packed into `OUT_DIR/dlss-pack.bin` (added
 /// 2026-12-06): a launcher sent on its own had no `dlss` folder beside it,
@@ -140,7 +140,7 @@ fn larp_pack() {
 /// licence texts, which NVIDIA's licence has shipped with them. Without
 /// `nvngx_dlss.dll` there, or with `MUD_DLSS_PACK=0`, the pack is empty and
 /// the launcher uses a `dlss` folder beside it only. The launcher unpacks it
-/// where a PC needs it (`src/launcher/larp/pack.rs`, `launcher::provide_dlss`).
+/// where a PC needs it (`src/launcher/cmac/pack.rs`, `launcher::provide_dlss`).
 fn dlss_pack() {
     println!("cargo:rerun-if-env-changed=MUD_DLSS_PACK");
     println!("cargo:rerun-if-env-changed=MUD_DLSS_PACK_DIR");
@@ -202,24 +202,24 @@ fn fsr_pack() {
 }
 
 /// A compressed pack begins with this (2026-12-11; `MUDPACKZ` from
-/// 2026-12-08 was LZMA2 alone, which the launcher still reads); `LARPPACK`
+/// 2026-12-08 was LZMA2 alone, which the launcher still reads); `CMACPACK`
 /// is a plain one.
 const PACKED: &[u8; 8] = b"MUDPACKX";
 
 /// Writes a pack of `files` (their names in the pack, their paths here) to
-/// `out`. The format: `LARPPACK`, the number of files (u32), then for each
+/// `out`. The format: `CMACPACK`, the number of files (u32), then for each
 /// its path with `/` (u16 length, UTF-8) and its bytes (u64 length);
-/// little-endian. Shared by larp's pack and the DLSS pack (2026-12-06).
+/// little-endian. Shared by cmac's pack and the DLSS pack (2026-12-06).
 ///
 /// A pack with files is written compressed (2026-12-08, the user: "can we
 /// dramatically lower" the 219 MB exe, keeping the DLSS and AMD files):
 /// `MUDPACKX`, the plain pack's length (u64), the LZMA2 dictionary size
 /// (u32), then the plain pack through the x86 branch filter in LZMA2 (preset 9). The launcher unpacks it
-/// the first time it needs it, as before (`src/launcher/larp/pack.rs`). An
+/// the first time it needs it, as before (`src/launcher/cmac/pack.rs`). An
 /// empty pack stays plain.
 fn write_pack(out: &std::path::Path, files: &[(String, PathBuf)]) {
     let mut pack = Vec::new();
-    pack.extend_from_slice(b"LARPPACK");
+    pack.extend_from_slice(b"CMACPACK");
     pack.extend_from_slice(&(files.len() as u32).to_le_bytes());
     for (name, path) in files {
         let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
@@ -261,7 +261,7 @@ fn compressed(plain: &[u8]) -> Vec<u8> {
     head.extend_from_slice(&dict.to_le_bytes());
     // The x86 branch filter first (2026-12-11, the user: "try keep exe as
     // small as possible"): calls and jumps in the packed programs and DLLs
-    // (larp, DLSS, FSR, Direct3D's) are made position-free, so LZMA2 finds
+    // (cmac, DLSS, FSR, Direct3D's) are made position-free, so LZMA2 finds
     // more repeats in them; `MUDPACKX`. The launcher undoes it as it unpacks.
     let lzma = lzma_rust2::Lzma2Writer::new(head, options);
     let mut writer = lzma_rust2::filter::bcj::BcjWriter::new_x86(lzma, 0);
@@ -287,7 +287,7 @@ fn cache_dir() -> Option<PathBuf> {
 }
 
 /// Keeps the eight newest packs in the cache (each pack's latest version,
-/// with room for an older larp build); the rest are only build output.
+/// with room for an older cmac build); the rest are only build output.
 fn trim_cache(dir: &std::path::Path) {
     let mut kept: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
         .into_iter()

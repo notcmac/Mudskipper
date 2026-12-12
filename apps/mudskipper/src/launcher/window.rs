@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use mudskipper_core::i18n::{format as tf, text as t};
 
-// (`AMD_ENGINES` went with Larp+ for AMD, 2026-12-11.)
+// (`AMD_ENGINES` went with CMAC for AMD, 2026-12-11.)
 use super::choices::{
     ANTILAG, CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, NV_LADDER, OUTPUTS, PERF_OVERLAY, PROFILES, REFLEX, RT_LEVELS,
     SHARPEN, fsr_label, profiles_for, screen, shown,
@@ -117,13 +117,13 @@ const BOTTOM_Y: i32 = HEIGHT - BOTTOM_H;
 #[cfg(test)]
 const PAGE: Rect = [SIDE_W, TOP_H, WIDTH - SIDE_W, BOTTOM_Y - TOP_H];
 
-// Where larp plays (an NVIDIA card's, or any but AMD's), 2026-12-08, the
+// Where cmac plays (an NVIDIA card's, or any but AMD's), 2026-12-08, the
 // user: "for the launcher on the nvidia side any setting that is not used
 // by the nvidia engine ... remove whats not used by nvidia", "lets tailor
 // it to nvidia". Each engine and card has its own rows on the Settings page
 // since the launcher rework (2026-12-10, `settings::items`): the fixed
 // table of widgets at fixed places, with its second set of places for
-// larp, is gone.
+// cmac, is gone.
 
 /// Where the Discord button leads (2026-12-10: the server's invite link,
 /// live since the launcher rework), and GitHub's once the repository is
@@ -132,7 +132,7 @@ const DISCORD_URL: &str = "https://discord.gg/UjhwgXUuue";
 const GITHUB_URL: &str = "";
 
 /// The keys in the game on the Info page: the keys, what they do (a catalog
-/// key), and whether larp's engine (Larp+) alone has them. From larp's
+/// key), and whether cmac's engine (CMAC) alone has them. From cmac's
 /// `gameinput` (F1, F10, F3, F9, F2, F4, F5), `gameinput/mouse.rs` (F6, F8)
 /// and `settings/modmenu.rs` (F11), Mudskipper's own hotkeys, and the
 /// README's "Keys in the game" (2026-12-10).
@@ -145,12 +145,12 @@ const INFO_KEYS: [(&str, &str, bool); 9] = [
     ("F4", "launcher.info.key.mark", false),
     ("F5", "launcher.info.key.specs", false),
     // F6 and F8 on Mudskipper's AMD engine too since 2026-12-11 (the user's
-    // request to bring larp's keys to the Mudskipper AMD build): no longer
-    // Larp+ alone.
+    // request to bring cmac's keys to the Mudskipper AMD build): no longer
+    // CMAC alone.
     ("F6", "launcher.info.key.mouse", false),
     ("F7", "launcher.info.key.first_person", false),
     ("F8", "launcher.info.key.car_camera", false),
-    ("F11", "launcher.info.key.mod_menu", false), // on Mudskipper's engine too since 2026-12-11 (larp's mod menu ported)
+    ("F11", "launcher.info.key.mod_menu", false), // on Mudskipper's engine too since 2026-12-11 (cmac's mod menu ported)
 ];
 
 /// The link behind a button, once there is one.
@@ -314,8 +314,8 @@ impl Tab {
 /// What a row sets or a button does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum What {
-    // (`Engine`, the engine an AMD card played, Mudskipper or Larp+, went
-    // with Larp+ for AMD on 2026-12-11, the user: "for amd, remove larp+,
+    // (`Engine`, the engine an AMD card played, Mudskipper or CMAC, went
+    // with CMAC for AMD on 2026-12-11, the user: "for amd, remove cmac+,
     // all engine details everything, keep mudskipper and all engine
     // details": an AMD card plays Mudskipper's engine alone.)
     // Settings: Graphics
@@ -324,10 +324,10 @@ enum What {
     Framegen,
     FramegenTimes,
     FramegenTarget,
-    /// Frame generation as one row, Off, 2x, 3x or 4x, where larp plays
+    /// Frame generation as one row, Off, 2x, 3x or 4x, where cmac plays
     /// (2026-12-08): in place of the switch and the count.
     FramegenLevel,
-    /// NVIDIA Reflex, Off, On or On + Boost, where larp plays (2026-12-08).
+    /// NVIDIA Reflex, Off, On or On + Boost, where cmac plays (2026-12-08).
     Reflex,
     /// AMD Anti-Lag 2, Off or On, on an AMD card (2026-12-10).
     AntiLag,
@@ -346,7 +346,7 @@ enum What {
     Log,
     GpuOpt,
     SlowCores,
-    /// Larp's performance panel at the start, where larp plays (2026-12-08).
+    /// Cmac's performance panel at the start, where cmac plays (2026-12-08).
     PerfOverlay,
     Safe,
     Defaults,
@@ -363,6 +363,10 @@ enum What {
     /// The opening tune when the launcher opens (2026-12-12, Game & tools,
     /// Sound; `super::music::theme`).
     ThemeTune,
+    /// The saves the next Play starts with (2026-12-12, Game & tools, Saves;
+    /// `super::saves`): a fresh game, or a save imported from a folder.
+    FreshGame,
+    ImportSave,
     Shaders,
     Warm,
     WarmAll,
@@ -492,6 +496,12 @@ struct Asking {
     question: compile::Question,
     choices: Choices,
     jobs: Vec<Job>,
+    /// The NVIDIA engine's offer to turn on "Always compile pipelines before
+    /// playing" (Turn it on: 0, Not now: 1) in place of the three-answer
+    /// question (2026-12-12, the user: "when using nvidia engine ... when you
+    /// click play if always compile pipelines is off ... prompts you if you
+    /// want it on or not").
+    offer: bool,
 }
 
 /// The number of "What are pipelines? (H)" among the question's regions
@@ -529,6 +539,80 @@ fn page_key() -> u64 {
 /// the other.
 fn intro_key() -> u64 {
     kit::key("intro", 0)
+}
+
+// The launcher's opening (2026-12-12, the user: "the first 2 seconds fully
+// black then sounds starts playing then menu fades in"; shortened the same
+// afternoon, the user: "the black is like half a second maybe and then the
+// launcher fades in, dont wait for black to go to play music"): the opening
+// tune begins as the window shows (where Sound has it on), the window stands
+// black for [`OPEN_DARK_MS`], and then the whole launcher fades in from black
+// over [`OPEN_FADE_MS`], the side bar's items and the page easing in as
+// before. Where Visual effects is off it comes in at once after the black, as
+// every other movement does. (Until then: two seconds of silent black, the
+// tune, and the fade a quarter of a second into it.)
+
+/// How long the window stands black at the opening (half a second since
+/// 2026-12-12 afternoon; was 2 s).
+const OPEN_DARK_MS: u32 = 500;
+/// How long the launcher takes to come in from black.
+const OPEN_FADE_MS: u32 = 900;
+/// The opening's timer.
+const OPEN_TICK: usize = 3;
+/// The opening's stages ([`OPENING`]): black (the tune already begun), and
+/// the launcher in (or coming in). (The stage of black with the tune begun,
+/// between the two, went on 2026-12-12 afternoon: the tune begins with the
+/// black now.)
+const OPEN_DARK: u8 = 0;
+const OPEN_IN: u8 = 2;
+/// Where the opening is. The launcher is in unless `run` begins an opening,
+/// so the tests' pictures and every paint after the opening draw it.
+static OPENING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(OPEN_IN);
+// (`OPEN_TUNE`, whether the opening's timer began the tune, went on 2026-12-12
+// afternoon: `run` begins it as the window shows.)
+/// The window's dusk-plum border, black while the opening is.
+const FRAME_BORDER: u32 = 0x4a2968;
+
+/// The opening's next stage after `stage`, and how long until the one after
+/// it (none once the launcher is in). (Since 2026-12-12 afternoon the black
+/// leads straight to the launcher: the tune no longer waits for the black.)
+fn opening_step(stage: u8) -> (u8, Option<u32>) {
+    let _ = stage;
+    (OPEN_IN, None)
+}
+
+/// The black sheet's key over the whole launcher as it comes in: 0.0 as the
+/// fade begins, 1.0 once it is in.
+fn open_key() -> u64 {
+    kit::key("opening", 0)
+}
+
+/// The opening's timer fired: the launcher comes in. (The tune began here
+/// until 2026-12-12 afternoon; it begins as the window shows now, `run`.)
+fn open_step(window: HWND) {
+    let (next, after) = opening_step(OPENING.load(Ordering::Relaxed));
+    OPENING.store(next, Ordering::Relaxed);
+    // SAFETY: our window's own timer and attributes.
+    unsafe {
+        match after {
+            Some(ms) => {
+                // (The same timer again, for a next stage; none now.)
+                SetTimer(window, OPEN_TICK, ms, None);
+            }
+            None => {
+                KillTimer(window, OPEN_TICK);
+                let border = colour(FRAME_BORDER);
+                DwmSetWindowAttribute(window, 34, (&raw const border).cast(), 4);
+                {
+                    let (mut tables, now) = (kit_tables(), now_ms());
+                    tables.restart(page_key(), 0.0, now);
+                    tables.restart(intro_key(), 0.0, now);
+                    tables.restart(open_key(), 0.0, now);
+                }
+                again(window);
+            }
+        }
+    }
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -779,7 +863,7 @@ fn colour(rgb: u32) -> COLORREF {
 fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
     let fixed = |names: &[&'static str], at: usize| (names.iter().map(|n| shown(n).to_owned()).collect(), at);
     match what {
-        // Where larp plays, from native down ([`NV_LADDER`], 2026-12-08, the
+        // Where cmac plays, from native down ([`NV_LADDER`], 2026-12-08, the
         // user: "make the upscaler say this, 1 is naitive, 2 is performace 3
         // is balanced etc etc").
         What::Fsr if !c.plays_mudskipper() => (
@@ -787,9 +871,9 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
             NV_LADDER.iter().position(|&p| p == c.fsr).unwrap_or(NV_LADDER.len() - 1),
         ),
         // Frame generation in one row, the frames shown to each of the
-        // game's; Reflex; the performance panel (2026-12-08, larp's).
-        // (Larp on an AMD card's Off or 2x went with Larp+ for AMD,
-        // 2026-12-11: larp plays on every card but AMD's.)
+        // game's; Reflex; the performance panel (2026-12-08, cmac's).
+        // (Cmac on an AMD card's Off or 2x went with CMAC for AMD,
+        // 2026-12-11: cmac plays on every card but AMD's.)
         What::FramegenLevel => {
             let levels: &[&'static str] = &["Off", "2x", "3x", "4x"];
             let at = if c.framegen && c.fsr != 0 { usize::from(c.framegen_times.clamp(2, 4) - 1) } else { 0 };
@@ -797,10 +881,10 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         }
         What::Reflex => fixed(&REFLEX.map(|(_, name)| name), c.reflex.min(REFLEX.len() - 1)),
         // AMD Anti-Lag 2 (2026-12-10). (The engine an AMD card played went
-        // with Larp+ for AMD, 2026-12-11.)
+        // with CMAC for AMD, 2026-12-11.)
         What::AntiLag => fixed(&ANTILAG.map(|(_, name)| name), usize::from(c.antilag)),
         What::PerfOverlay => fixed(&PERF_OVERLAY.map(|(.., name)| name), c.perf_overlay.min(PERF_OVERLAY.len() - 1)),
-        // Ultra Quality where larp plays; DLSS's names where it upscales (2026-12-07, the user's word).
+        // Ultra Quality where cmac plays; DLSS's names where it upscales (2026-12-07, the user's word).
         What::Fsr => {
             let n = profiles_for(c);
             ((0..n).map(|at| fsr_label(at, c.output_in_effect(), c.uses_dlss())).collect(), c.fsr.min(n - 1))
@@ -827,7 +911,7 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
             (names, c.output.min(OUTPUTS.len() - 1))
         }
         What::MediumGraphics => fixed(&GRAPHICS.map(|(_, name, _)| name), c.graphics.min(GRAPHICS.len() - 1)),
-        // Levels where larp plays, Off / On on an AMD card (2026-12-06).
+        // Levels where cmac plays, Off / On on an AMD card (2026-12-06).
         What::RayTracing if c.plays_mudskipper() => fixed(&["Off", "On"], usize::from(c.ray_tracing)),
         What::RayTracing => fixed(&RT_LEVELS.map(|(_, name)| name), c.rt_level.min(RT_LEVELS.len() - 1)),
         What::Sharpen => fixed(&SHARPEN.map(|(_, name)| name), c.sharpen.min(SHARPEN.len() - 1)),
@@ -852,15 +936,15 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
 
 fn choose(what: What, at: usize, c: &mut Choices) {
     match what {
-        // (Larp's order, [`NV_LADDER`], 2026-12-08.)
+        // (Cmac's order, [`NV_LADDER`], 2026-12-08.)
         What::Fsr if !c.plays_mudskipper() => c.fsr = NV_LADDER[at.min(NV_LADDER.len() - 1)],
         What::Fsr => c.fsr = at.min(profiles_for(c) - 1),
         // Off, or the frames shown to each of the game's (2026-12-08).
         What::FramegenLevel => {
             c.framegen = at > 0;
             if at > 0 {
-                // (Up to 4x: the 2x cap of larp on an AMD card went with
-                // Larp+ for AMD, 2026-12-11.)
+                // (Up to 4x: the 2x cap of cmac on an AMD card went with
+                // CMAC for AMD, 2026-12-11.)
                 c.framegen_times = (at.min(3) + 1) as u8;
             }
         }
@@ -910,22 +994,115 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
         What::CompileFirst => &mut c.compile_first,
         // The opening tune (2026-12-12).
         What::ThemeTune => &mut c.theme_tune,
+        // The saves choice for the next Play (2026-12-12; Import a save is
+        // turned on through its folder, `toggle_saves`).
+        What::FreshGame => &mut c.fresh_game,
+        What::ImportSave => &mut c.import_save,
         _ => return None,
     })
+}
+
+/// A click on the saves choice's switches (2026-12-12, `super::saves`): one
+/// at a time; Import a save asks for its folder as it is turned on, and stays
+/// off where none is picked. The rest of the switches just flip.
+fn toggle_saves(window: HWND, what: What) {
+    let import_on = with(|s| s.choices.import_save).unwrap_or(false);
+    let folder = if what == What::ImportSave && !import_on {
+        match pick_folder(window, t("launcher.pick.save_title")) {
+            Some(folder) => Some(folder),
+            None => return,
+        }
+    } else {
+        None
+    };
+    with(|s| {
+        let c = &mut s.choices;
+        match what {
+            What::FreshGame => {
+                c.fresh_game = !c.fresh_game;
+                if c.fresh_game {
+                    c.import_save = false;
+                }
+            }
+            _ => match folder {
+                Some(folder) => {
+                    c.import_from = folder;
+                    c.import_save = true;
+                    c.fresh_game = false;
+                }
+                None => c.import_save = false,
+            },
+        }
+    });
+}
+
+/// The saves choice was taken by the Play now starting (`super::start`,
+/// 2026-12-12): turned off and kept so, so the next Play starts with the
+/// saves as this one leaves them.
+pub(super) fn saves_used(window: HWND) {
+    let Some(c) = with(|s| {
+        s.choices.fresh_game = false;
+        s.choices.import_save = false;
+        s.choices.clone()
+    }) else {
+        return;
+    };
+    if let Err(e) = keep(&c) {
+        say(window, &tf("launcher.say.not_saved", &[&format!("{e:#}")]));
+    }
+    again(window);
+}
+
+/// A folder picked in the system's folder dialog (`title`: the line over its
+/// tree), or `None` (2026-12-12, for Import a save).
+fn pick_folder(window: HWND, title: &str) -> Option<String> {
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+    use windows_sys::Win32::UI::Shell::{BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW, SHGetPathFromIDListW};
+    let title = wide(title);
+    let mut path = vec![0u16; 1024];
+    let info = BROWSEINFOW { hwndOwner: window, lpszTitle: title.as_ptr(), ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE, ..Default::default() };
+    // SAFETY: COM for this thread around the dialog (its new style needs
+    // it), balanced; a filled description whose buffers outlive the call; the
+    // item list the dialog gives is ours to free.
+    unsafe {
+        let com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        let list = SHBrowseForFolderW(&info);
+        let got = !list.is_null() && SHGetPathFromIDListW(list, path.as_mut_ptr()) != 0;
+        if !list.is_null() {
+            CoTaskMemFree(list as *const _);
+        }
+        if com >= 0 {
+            CoUninitialize();
+        }
+        if !got {
+            return None;
+        }
+    }
+    let n = path.iter().position(|&c| c == 0).unwrap_or(0);
+    (n > 0).then(|| String::from_utf16_lossy(&path[..n]))
 }
 
 /// Whether it can be used: some need the upscaler, some nothing running
 /// (except `Play`, which acts as `CANCEL` while a build/warm progress job runs).
 fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
+    // The upscaler and frame generation stay usable as a Series S where the
+    // CMAC engine plays (2026-12-12, the to-do list: "fg in launcher is locked
+    // and unable to use when on series s ... make sure you can change and not
+    // greyed out"): it runs DLSS and its frame generation with the Series S
+    // console (`cmac::cmac_env`, since 2026-12-06), so only the rows were
+    // locked. Mudskipper's engine (AMD cards) keeps them off as a Series S,
+    // as before. (`chosen` is asked only on the Series S.)
+    let console_allows = || !c.series_s || super::cmac::chosen(c);
     match what {
-        What::Fsr => !c.series_s,
-        What::FsrVersion | What::Framegen | What::FramegenLevel | What::Sharpen => !c.series_s && c.fsr != 0,
+        What::Fsr => console_allows(),
+        What::FsrVersion | What::Framegen | What::FramegenLevel | What::Sharpen => c.fsr != 0 && console_allows(),
         // (Reflex is NVIDIA's: an RTX card's alone, 2026-12-08.)
         What::Reflex => c.maker == Maker::NvidiaRtx,
         // (AMD Anti-Lag 2: an AMD card's, 2026-12-10.)
         What::AntiLag => c.maker == Maker::Amd,
-        // (The engine row, 2026-12-10, went with Larp+ for AMD, 2026-12-11.)
-        What::FramegenTimes | What::FramegenTarget => !c.series_s && c.fsr != 0 && c.framegen,
+        // (The engine row, 2026-12-10, went with CMAC for AMD, 2026-12-11.)
+        // (As a Series S too where the CMAC engine plays, 2026-12-12, above.)
+        What::FramegenTimes | What::FramegenTarget => c.fsr != 0 && c.framegen && console_allows(),
         // (Not while an update is put in place, 2026-12-10.)
         What::Play => (!BUSY.load(Ordering::Acquire) || has_progress) && !super::update::installing(),
         // (Never while updates are off, `update::LIVE`, 2026-12-10.)
@@ -963,7 +1140,7 @@ pub(super) fn found() -> &'static Found {
 /// The Home screen's "Detected hardware" rows: name, value, colour (in the
 /// display language, made when drawn).
 ///
-/// Where larp plays (2026-12-08, the user: "the home tab looks very
+/// Where cmac plays (2026-12-08, the user: "the home tab looks very
 /// cluttered ... make it cleaner and nicer"): the card, its memory, the
 /// processor, its cores, the memory, the screen and the DLSS files (an RTX
 /// card's) or the upscaler; not the makers (the names say them) nor the
@@ -1037,13 +1214,15 @@ fn dlss_files() -> (bool, std::path::PathBuf, Vec<&'static str>) {
 }
 
 /// The Home screen's "Current settings" rows for `c`: what the next run gets
-/// (2026-12-08 where larp plays, the user: "the home tab looks very cluttered
+/// (2026-12-08 where cmac plays, the user: "the home tab looks very cluttered
 /// ... make it cleaner"; on every engine since 2026-12-10, "same for current
 /// settings"): the upscaler with what upscales in one, frame generation, the
 /// cap, Reflex on an RTX card or Anti-Lag 2 on an AMD one, the output, ray
 /// tracing and the graphics; the console only when it is the Series S.
 fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
-    let fsr_on = c.fsr != 0 && !c.series_s;
+    // (The upscaler as a Series S too where the CMAC engine plays, which runs
+    // it there; 2026-12-12, as in `usable`.)
+    let fsr_on = c.fsr != 0 && (!c.series_s || super::cmac::chosen(c));
     let mut rows: Vec<(String, String, u32)> = Vec::new();
     // What upscales with the profile in one ("DLSS Balanced", "FSR 4
     // Balanced"), teal where it is the card's own (DLSS, FSR 4 on AMD).
@@ -1058,7 +1237,7 @@ fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
     };
     rows.push((t("launcher.row.upscaler").into(), upscaler, if fsr_on && (c.uses_dlss() || fsr4) { TEAL } else { INK }));
     let framegen = c.framegen && fsr_on;
-    // (2x, 3x or 4x: larp on an AMD card's 2x cap went with Larp+ for AMD,
+    // (2x, 3x or 4x: cmac on an AMD card's 2x cap went with CMAC for AMD,
     // 2026-12-11.)
     let times = c.framegen_times.clamp(2, 4);
     rows.push((t("launcher.row.frame_generation").into(), if framegen { tf("launcher.value.framegen_on", &[&times]) } else { t("launcher.value.off").into() }, if framegen { ROSE } else { DIM }));
@@ -1127,11 +1306,11 @@ fn cache_summary(health: CacheHealth) -> (String, u32) {
 }
 
 
-/// The engine the next run plays, as Home says it under the name. (Larp on
-/// an AMD card's own words, 2026-12-10, went with Larp+ for AMD on
+/// The engine the next run plays, as Home says it under the name. (Cmac on
+/// an AMD card's own words, 2026-12-10, went with CMAC for AMD on
 /// 2026-12-11.)
 fn engine_tag(c: &Choices) -> &'static str {
-    if super::larp::chosen(c) {
+    if super::cmac::chosen(c) {
         t("launcher.engine.nvidia")
     } else {
         t("launcher.engine.amd")
@@ -1160,8 +1339,8 @@ fn version() -> &'static str {
 /// plan UI-11: it stood under Play's help; the Settings page shows it with the
 /// launch overrides).
 fn passes(c: &Choices) -> String {
-    let passed: Vec<String> = if super::larp::chosen(c) {
-        super::larp::passed(c)
+    let passed: Vec<String> = if super::cmac::chosen(c) {
+        super::cmac::passed(c)
     } else {
         c.settings(cfg!(feature = "diagnostics")).into_iter().map(|(k, v)| format!("{k}={v}")).collect()
     };
@@ -1206,7 +1385,7 @@ fn game_chosen(c: &Choices) -> bool {
 }
 
 // (`EngineChoice`, `engine_choice` and `choose_engine`, the engine choice an
-// AMD card had on Home, went with Larp+ for AMD on 2026-12-11.)
+// AMD card had on Home, went with CMAC for AMD on 2026-12-11.)
 
 // (`headline_now`, the bottom bar's line for Home's line of state, went
 // with that line, 2026-12-11.)
@@ -1255,7 +1434,7 @@ fn check_for_updates(window: HWND) {
     }
 }
 
-/// Rows that set Mudskipper's own renderer, which the NVIDIA engine (larp,
+/// Rows that set Mudskipper's own renderer, which the NVIDIA engine (cmac,
 /// its own renderer) does not take.
 fn mudskipper_only(what: What) -> bool {
     matches!(
@@ -1263,28 +1442,28 @@ fn mudskipper_only(what: What) -> bool {
         What::Fast | What::Stream | What::Soft | What::GpuOpt | What::SlowCores | What::Safe | What::FramegenTarget
     )
 }
-// (Restore defaults left the list 2026-12-08: it sets larp's choices too.)
+// (Restore defaults left the list 2026-12-08: it sets cmac's choices too.)
 
 /// The variable a row sets, for the inspector's Advanced line: Mudskipper's
-/// (`choices.rs`), or the NVIDIA engine's (`larp.rs`).
-fn advanced(what: What, larp: bool) -> Option<&'static str> {
-    if larp {
+/// (`choices.rs`), or the NVIDIA engine's (`cmac.rs`).
+fn advanced(what: What, cmac: bool) -> Option<&'static str> {
+    if cmac {
         return match what {
-            What::Fsr => Some("LARP_UPSCALER_SCALE"),
-            What::FsrVersion => Some("LARP_UPSCALER, LARP_FSR_VERSION"),
-            What::Framegen | What::FramegenTimes | What::FramegenLevel => Some("LARP_FRAME_GENERATION"),
-            // (Larp's own rows, 2026-12-08.)
-            What::Reflex => Some("LARP_REFLEX"),
-            // (`LARP_ANTILAG2`, larp on an AMD card's, went with Larp+ for
+            What::Fsr => Some("CMAC_UPSCALER_SCALE"),
+            What::FsrVersion => Some("CMAC_UPSCALER, CMAC_FSR_VERSION"),
+            What::Framegen | What::FramegenTimes | What::FramegenLevel => Some("CMAC_FRAME_GENERATION"),
+            // (Cmac's own rows, 2026-12-08.)
+            What::Reflex => Some("CMAC_REFLEX"),
+            // (`CMAC_ANTILAG2`, cmac on an AMD card's, went with CMAC for
             // AMD, 2026-12-11.)
-            What::PerfOverlay => Some("LARP_PERF_OVERLAY"),
-            What::Output => Some("LARP_RESOLUTION"),
-            What::Cap => Some("LARP_FRAME_RATE"),
+            What::PerfOverlay => Some("CMAC_PERF_OVERLAY"),
+            What::Output => Some("CMAC_RESOLUTION"),
+            What::Cap => Some("CMAC_FRAME_RATE"),
             What::Console => Some("--console series-s"),
-            What::Borderless => Some("LARP_DISPLAY_MODE"),
-            What::RayTracing => Some("LARP_RT"),
-            What::MediumGraphics => Some("LARP_GRAPHICS_PRESET"),
-            What::Sharpen => Some("LARP_SHARPENING"),
+            What::Borderless => Some("CMAC_DISPLAY_MODE"),
+            What::RayTracing => Some("CMAC_RT"),
+            What::MediumGraphics => Some("CMAC_GRAPHICS_PRESET"),
+            What::Sharpen => Some("CMAC_SHARPENING"),
             _ => None,
         };
     }
@@ -1309,27 +1488,27 @@ fn advanced(what: What, larp: bool) -> Option<&'static str> {
 }
 
 /// A row's help for the engine the next run plays: where the NVIDIA engine
-/// (larp) does a thing otherwise, or its F1 menu has it otherwise, it says so.
-/// (Larp on an AMD card's own help, 2026-12-10, went with Larp+ for AMD on
+/// (cmac) does a thing otherwise, or its F1 menu has it otherwise, it says so.
+/// (Cmac on an AMD card's own help, 2026-12-10, went with CMAC for AMD on
 /// 2026-12-11.)
-fn help_text(what: What, larp: bool) -> String {
-    if !larp {
+fn help_text(what: What, cmac: bool) -> String {
+    if !cmac {
         return lang::help(what).to_owned();
     }
     let own = match what {
-        What::FsrVersion => Some("launcher.larp.fsr_version"),
-        What::Framegen => Some("launcher.larp.framegen"),
-        What::FramegenTimes => Some("launcher.larp.framegen_times"),
-        What::FramegenTarget => Some("launcher.larp.framegen_target"),
-        What::Sharpen => Some("launcher.larp.sharpen"),
-        What::Cap => Some("launcher.larp.cap"),
-        What::MediumGraphics => Some("launcher.larp.graphics"),
-        What::Log => Some("launcher.larp.log"),
+        What::FsrVersion => Some("launcher.cmac.fsr_version"),
+        What::Framegen => Some("launcher.cmac.framegen"),
+        What::FramegenTimes => Some("launcher.cmac.framegen_times"),
+        What::FramegenTarget => Some("launcher.cmac.framegen_target"),
+        What::Sharpen => Some("launcher.cmac.sharpen"),
+        What::Cap => Some("launcher.cmac.cap"),
+        What::MediumGraphics => Some("launcher.cmac.graphics"),
+        What::Log => Some("launcher.cmac.log"),
         _ => None,
     };
     match own {
         Some(key) => t(key).to_owned(),
-        None if mudskipper_only(what) => tf("launcher.larp.only", &[&lang::help(what)]),
+        None if mudskipper_only(what) => tf("launcher.cmac.only", &[&lang::help(what)]),
         None => lang::help(what).to_owned(),
     }
 }
@@ -1402,6 +1581,13 @@ fn draw_over(ui: &mut Ui, s: &State) {
     }
     // A thin edge around the frameless window.
     ui.c.stroke_round_argb([0, 0, lw() - 1, lh() - 1], 0, 1.0, 0x26ffffff);
+    // The opening's fade from black over it all (2026-12-12, [`OPENING`]);
+    // the text boxes, real controls that cannot fade, come once it is done.
+    let dark = 1.0 - ui.anim(open_key(), 1.0, OPEN_FADE_MS);
+    ui.sheet([0, 0, lw(), lh()], 0x000000, dark);
+    if dark > 0.004 {
+        s.edits.set([None; 3]);
+    }
 }
 
 /// The window's timer, which runs only while something moves slowly (a
@@ -1461,9 +1647,13 @@ fn glow_held() {
 }
 
 /// Whether the glow may move with the window at `sight`: with the game's
-/// `music`, wherever it can be seen; its breath only in front.
-fn glow_may_move(sight: u8, music: bool) -> bool {
-    if music { sight >= SEEN } else { sight == FRONT }
+/// `music`, wherever it can be seen; its breath wherever it can be seen too,
+/// but only in front while a game is `playing` (its processor is the game's).
+/// (The breath was in front only until 2026-12-12, the user: "breathe in
+/// general too like so its noticeable": a launcher beside another window
+/// stood still.)
+fn glow_may_move(sight: u8, music: bool, playing: bool) -> bool {
+    if music || !playing { sight >= SEEN } else { sight == FRONT }
 }
 
 // The frame clock (2026-12-11, the user: "make the scroll and movement of
@@ -1518,12 +1708,28 @@ fn frame_period(hz: u32, paint_us: u32) -> std::time::Duration {
     std::time::Duration::from_micros(refresh * refreshes)
 }
 
-/// Calls `each` once every `period` while `on` holds, on time: each tick is
-/// due a period after the last was due, so a late one does not move the
+/// The time between two frames for something that moves all the time
+/// (`kit::Motion::Steady`: the fish's breath, a job's sheen; 2026-12-12
+/// afternoon, the user: "make it smoother"): the most whole refreshes of the
+/// screen that still make 60 frames a second or more (one on a 60 Hz screen,
+/// two on 120 and 144 Hz, four on 240 Hz), or longer where a paint needs it
+/// ([`frame_period`]), so an idle launcher in front paints 60 to 120 times
+/// a second, in step with the screen, not at every refresh of a fast one.
+fn steady_period(hz: u32, paint_us: u32) -> std::time::Duration {
+    let hz = if hz <= 1 { 60 } else { hz.clamp(60, 240) };
+    let refresh = 1_000_000 / u64::from(hz);
+    let refreshes = (u64::from(hz) / 60).max(1);
+    frame_period(hz, paint_us).max(std::time::Duration::from_micros(refresh * refreshes))
+}
+
+/// Calls `each` once every `period()` while `on` holds, on time: each tick
+/// is due a period after the last was due, so a late one does not move the
 /// rest; one that falls a whole period behind starts the count again
-/// rather than catching up in a burst.
-fn tick(period: std::time::Duration, on: &AtomicBool, mut each: impl FnMut()) {
-    let mut due = std::time::Instant::now() + period;
+/// rather than catching up in a burst. (The period is asked again at every
+/// tick since 2026-12-12 afternoon: the clock goes between every refresh
+/// and about 60 a second, [`steady_period`], without stopping.)
+fn tick(period: impl Fn() -> std::time::Duration, on: &AtomicBool, mut each: impl FnMut()) {
+    let mut due = std::time::Instant::now() + period();
     while on.load(Ordering::Acquire) {
         let now = std::time::Instant::now();
         if due > now {
@@ -1533,6 +1739,7 @@ fn tick(period: std::time::Duration, on: &AtomicBool, mut each: impl FnMut()) {
             break;
         }
         each();
+        let period = period();
         due += period;
         let now = std::time::Instant::now();
         if due <= now {
@@ -1541,17 +1748,30 @@ fn tick(period: std::time::Duration, on: &AtomicBool, mut each: impl FnMut()) {
     }
 }
 
-/// Starts the frame clock for `window`, at its screen's refresh, where it
-/// is not running. False where its thread cannot run (the window's own
-/// 15 ms timer stands in then).
-fn start_ticking(window: HWND) -> bool {
+/// The refresh rate the frame clock was started for (Hz, as [`refresh_hz`]
+/// gave it), so going between its two paces asks Windows nothing
+/// (2026-12-12 afternoon).
+static TICK_HZ: AtomicU32 = AtomicU32::new(0);
+/// Whether the frame clock runs at the steady pace ([`steady_period`]) or
+/// at every refresh a paint fits in ([`frame_period`]) (2026-12-12
+/// afternoon).
+static TICK_STEADY: AtomicBool = AtomicBool::new(false);
+
+/// Starts the frame clock for `window`, at its screen's refresh (or about
+/// 60 a second where `steady`, [`steady_period`]: something that moves all
+/// the time, 2026-12-12 afternoon), where it is not running at that pace.
+/// False where its thread cannot run (the window's own 15 ms timer stands
+/// in then).
+fn start_ticking(window: HWND, steady: bool) -> bool {
     let ticker = TICKER.get_or_init(|| {
         let clock = || {
             loop {
                 while !TICKING.load(Ordering::Acquire) {
                     std::thread::park();
                 }
-                let period = std::time::Duration::from_micros(u64::from(PERIOD_US.load(Ordering::Relaxed)));
+                // (The pace read at every tick since 2026-12-12 afternoon:
+                // it changes as things start and stop easing.)
+                let period = || std::time::Duration::from_micros(u64::from(PERIOD_US.load(Ordering::Relaxed)));
                 // SAFETY: a window handle may be asked to paint from any
                 // thread; one closed by now is refused, harmlessly.
                 tick(period, &TICKING, || unsafe {
@@ -1562,8 +1782,17 @@ fn start_ticking(window: HWND) -> bool {
         std::thread::Builder::new().name("launcher frames".into()).spawn(clock).ok().map(|h| h.thread().clone())
     });
     let Some(ticker) = ticker else { return false };
-    if !TICKING.load(Ordering::Acquire) || TICKS_FOR.load(Ordering::Acquire) != window as usize {
-        PERIOD_US.store(frame_period(refresh_hz(window), PAINT_US.load(Ordering::Relaxed)).as_micros() as u32, Ordering::Relaxed);
+    let starting = !TICKING.load(Ordering::Acquire) || TICKS_FOR.load(Ordering::Acquire) != window as usize;
+    if starting || TICK_STEADY.load(Ordering::Relaxed) != steady {
+        if starting {
+            TICK_HZ.store(refresh_hz(window), Ordering::Relaxed);
+        }
+        let (hz, paint_us) = (TICK_HZ.load(Ordering::Relaxed), PAINT_US.load(Ordering::Relaxed));
+        let period = if steady { steady_period(hz, paint_us) } else { frame_period(hz, paint_us) };
+        PERIOD_US.store(period.as_micros() as u32, Ordering::Relaxed);
+        TICK_STEADY.store(steady, Ordering::Relaxed);
+    }
+    if starting {
         TICKS_FOR.store(window as usize, Ordering::Release);
         TICKING.store(true, Ordering::Release);
         ticker.unpark();
@@ -1707,6 +1936,17 @@ fn paint(window: HWND) {
     // SAFETY: one off-screen painting of our window, blitted once to prevent flicker.
     unsafe {
         let dc = BeginPaint(window, &mut p);
+        // Fully black while the opening is (2026-12-12, [`OPENING`]): no
+        // launcher, no text boxes, nothing to click.
+        if OPENING.load(Ordering::Relaxed) != OPEN_IN {
+            let mut client = RECT::default();
+            GetClientRect(window, &mut client);
+            let brush = CreateSolidBrush(0);
+            FillRect(dc, &client, brush);
+            DeleteObject(brush);
+            EndPaint(window, &p);
+            return;
+        }
         // (The layout's size now: the screen's where the window fills it,
         // 2026-12-11.)
         let (w, h) = (px(lw()), px(lh()));
@@ -1754,9 +1994,11 @@ fn paint(window: HWND) {
         // the frame clock's since 2026-12-11 ([`start_ticking`]: the
         // screen's refresh, 60 a second at least); the 15 ms window timer
         // it replaces ticked at 64 a second at best and often at 32.
+        // (About 60 a second for what moves all the time, seen in front,
+        // since 2026-12-12 afternoon: `kit::Motion::Steady`.)
         match kit_tables().motion() {
-            kit::Motion::Fast => {
-                if start_ticking(window) {
+            motion @ (kit::Motion::Fast | kit::Motion::Steady) => {
+                if start_ticking(window, motion == kit::Motion::Steady) {
                     KillTimer(window, TICK);
                 } else {
                     SetTimer(window, TICK, 15, None);
@@ -1897,11 +2139,17 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         }
         Own::Toggle(what) => {
             if with(|s| usable(what, &s.choices, s.progress.is_some())).unwrap_or(false) {
-                with(|s| {
-                    if let Some(b) = switch_of(what, &mut s.choices) {
-                        *b = !*b;
-                    }
-                });
+                // (The saves choice: one at a time, the import with its
+                // folder, 2026-12-12.)
+                if matches!(what, What::FreshGame | What::ImportSave) {
+                    toggle_saves(window, what);
+                } else {
+                    with(|s| {
+                        if let Some(b) = switch_of(what, &mut s.choices) {
+                            *b = !*b;
+                        }
+                    });
+                }
                 if matches!(what, What::Fast | What::GpuOpt) {
                     refresh_cache(window);
                 }
@@ -2057,21 +2305,21 @@ pub(super) fn cache_updated(window: HWND, health: CacheHealth) {
     again(window);
 }
 
-/// Whether the game plays on larp's engine with the choices shown (every
-/// card but an AMD one, `larp::chosen`; 2026-12-08).
-fn larp_plays(window: HWND) -> bool {
-    super::larp::chosen(&chosen(window))
+/// Whether the game plays on cmac's engine with the choices shown (every
+/// card but an AMD one, `cmac::chosen`; 2026-12-08).
+fn cmac_plays(window: HWND) -> bool {
+    super::cmac::chosen(&chosen(window))
 }
 
-/// What Translate says on larp's engine (2026-12-08): it has nothing to do.
-fn larp_translates() -> &'static str {
+/// What Translate says on cmac's engine (2026-12-08): it has nothing to do.
+fn cmac_translates() -> &'static str {
     "Nothing to translate on the NVIDIA engine: it translates the game's shaders itself as the game asks for them, \
      and keeps them. Warm Used makes its pipelines ahead."
 }
 
-/// Larp's listed pipelines when the cache line has them all made (the
-/// probe's `larp::cache_health`), else `None` (2026-12-08).
-fn larp_all_made() -> Option<String> {
+/// Cmac's listed pipelines when the cache line has them all made (the
+/// probe's `cmac::cache_health`), else `None` (2026-12-08).
+fn cmac_all_made() -> Option<String> {
     match with(|s| s.cache)? {
         CacheHealth::Warm(c) if c.used_total > 0 => Some(fmt_num(c.used_total)),
         _ => None,
@@ -2536,14 +2784,14 @@ fn act(window: HWND, what: What) {
             }
             return;
         }
-        // NVIDIA's engine (larp), 2026-12-08, the user: "when i click
+        // NVIDIA's engine (cmac), 2026-12-08, the user: "when i click
         // translate or any of those buttons it just does nothing". Translate
-        // has nothing to do there (larp translates as the game asks), which
-        // is now said; Warm makes larp's pipelines ahead (`larp::warm`), or
+        // has nothing to do there (cmac translates as the game asks), which
+        // is now said; Warm makes cmac's pipelines ahead (`cmac::warm`), or
         // says they are all made.
-        What::Shaders if larp_plays(window) => return status(window, larp_translates()),
-        What::Warm | What::WarmAll if larp_plays(window) && larp_all_made().is_some() => {
-            let all = larp_all_made().unwrap_or_default();
+        What::Shaders if cmac_plays(window) => return status(window, cmac_translates()),
+        What::Warm | What::WarmAll if cmac_plays(window) && cmac_all_made().is_some() => {
+            let all = cmac_all_made().unwrap_or_default();
             return status(window, &format!("All {all} of the game's pipelines are made on this PC: nothing to warm."));
         }
         What::Shaders => vec![Job::Shaders],
@@ -2554,10 +2802,10 @@ fn act(window: HWND, what: What) {
             status(window, t("launcher.status.cancelling"));
             return;
         }
-        // (On larp, Play alone: its start makes the pipelines first, and the
+        // (On cmac, Play alone: its start makes the pipelines first, and the
         // translate and warm steps before it were passed over anyway,
         // 2026-12-08.)
-        What::Play if with(|s| s.choices.prepare).unwrap_or(false) && !larp_plays(window) => vec![Job::Shaders, Job::Warm, Job::Play],
+        What::Play if with(|s| s.choices.prepare).unwrap_or(false) && !cmac_plays(window) => vec![Job::Shaders, Job::Warm, Job::Play],
         What::Play => vec![Job::Play],
         _ => return,
     };
@@ -2604,8 +2852,8 @@ fn act(window: HWND, what: What) {
     // compiled first with "Always compile pipelines before playing" on.
     // Off, Play plays: no question since 2026-12-07 (the user's word: with
     // the switch off the question stopped Play, its Play now held back by the
-    // memory check). Larp's preload passes are left out where what is left
-    // fits in this PC's memory; where it does not (larp failed at the
+    // memory check). Cmac's preload passes are left out where what is left
+    // fits in this PC's memory; where it does not (cmac failed at the
     // commit limit compiling ~9,000 in the game, 2026-12-05) they still run,
     // and PLAY NOW starts the game as soon as the rest fits.
     if jobs.contains(&Job::Play)
@@ -2614,7 +2862,23 @@ fn act(window: HWND, what: What) {
         if c.compile_first {
             return compile_first(window, question.engine, jobs, c);
         }
-        if question.engine == compile::Engine::Larp && question.no_play_now.is_none() && !BUSY.load(Ordering::Acquire) {
+        // The NVIDIA engine with the switch off asks whether to turn it on
+        // (2026-12-12, the user: "when using nvidia engine change it so when
+        // you click play if always complie pipelines is off that it prompts
+        // you if you want it on or not, nice simply promt in same style and
+        // format as launcher itself"): Turn it on keeps the switch on and
+        // compiles first; Not now plays as the switch off always did (below,
+        // in `answer`). Mudskipper's engine (AMD) plays without asking, as
+        // before. Not while a job runs (Play is CANCEL then).
+        if question.engine == compile::Engine::Cmac && !BUSY.load(Ordering::Acquire) {
+            with(|s| {
+                s.compile.explain = false;
+                s.compile.asking = Some(Asking { question, choices: c, jobs, offer: true });
+            });
+            again(window);
+            return;
+        }
+        if question.engine == compile::Engine::Cmac && question.no_play_now.is_none() && !BUSY.load(Ordering::Acquire) {
             PLAY_NOW.store(true, Ordering::Release);
         }
     }
@@ -2623,12 +2887,12 @@ fn act(window: HWND, what: What) {
 
 /// The start with the pipelines compiled first (Compile now, Always do
 /// this; 2026-12-06): Mudskipper's shaders translated and every known
-/// pipeline warmed before the run; larp's start as it is (its preload
+/// pipeline warmed before the run; cmac's start as it is (its preload
 /// passes are part of it). PLAY NOW is shown beside CANCEL meanwhile.
 fn compile_first(window: HWND, engine: compile::Engine, jobs: Vec<Job>, c: Choices) {
     let jobs = match engine {
         compile::Engine::Mudskipper => vec![Job::Shaders, Job::WarmAll, Job::Play],
-        compile::Engine::Larp => jobs,
+        compile::Engine::Cmac => jobs,
     };
     with(|s| s.compile.first = true);
     start(window, jobs, c);
@@ -2638,18 +2902,40 @@ fn compile_first(window: HWND, engine: compile::Engine, jobs: Vec<Job>, c: Choic
 /// ([`ASK_BUTTONS`]). Play now is not taken where it is not offered.
 fn answer(window: HWND, n: usize) {
     let taken = with(|s| {
-        let allowed = s.compile.asking.as_ref().is_some_and(|a| n != 1 || a.question.no_play_now.is_none());
+        // (The offer's two answers are always there, 2026-12-12.)
+        let allowed = s.compile.asking.as_ref().is_some_and(|a| if a.offer { n < 2 } else { n != 1 || a.question.no_play_now.is_none() });
         // (The next question opens on its answers, 2026-12-06.)
         s.compile.explain = false;
         if allowed { s.compile.asking.take() } else { None }
     })
     .flatten();
-    let Some(Asking { question, choices, jobs }) = taken else { return };
+    let Some(Asking { question, choices, jobs, offer }) = taken else { return };
+    // The NVIDIA engine's offer (2026-12-12): Turn it on is "Always do this";
+    // Not now plays as Play did with the switch off: the passes are left out
+    // where what is left fits in memory, else they run (`cmac::preload`).
+    if offer {
+        if n == 0 {
+            let mut c = choices;
+            c.compile_first = true;
+            if let Err(e) = keep(&c) {
+                say(window, &tf("launcher.say.not_saved", &[&format!("{e:#}")]));
+            }
+            show(window, c.clone());
+            compile_first(window, question.engine, jobs, c);
+        } else {
+            if question.no_play_now.is_none() && !BUSY.load(Ordering::Acquire) {
+                PLAY_NOW.store(true, Ordering::Release);
+            }
+            start(window, jobs, choices);
+        }
+        again(window);
+        return;
+    }
     match n {
         1 => {
-            // Larp's passes are left out for this start (`larp::preload`);
+            // Cmac's passes are left out for this start (`cmac::preload`);
             // Mudskipper's run starts as it always did.
-            if question.engine == compile::Engine::Larp && !BUSY.load(Ordering::Acquire) {
+            if question.engine == compile::Engine::Cmac && !BUSY.load(Ordering::Acquire) {
                 PLAY_NOW.store(true, Ordering::Release);
             }
             start(window, jobs, choices);
@@ -2720,8 +3006,18 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         // The fish's glow held still: paint again once it may move, as more
         // of the window can be seen or the game's music has begun
         // (2026-12-12).
+        // The opening's stages (2026-12-12, [`OPENING`]).
+        WM_TIMER if w == OPEN_TICK => {
+            open_step(window);
+            0
+        }
+        // No key does anything while the opening is black (2026-12-12): there
+        // is nothing to see it act on yet.
+        WM_KEYDOWN | WM_CHAR if OPENING.load(Ordering::Relaxed) != OPEN_IN => 0,
         WM_TIMER if w == SIGHT_TICK => {
-            if glow_may_move(sight_of(window), super::music::heard().is_some()) {
+            // (With whether a game runs, 2026-12-12 midday: the breath goes on
+            // wherever it is seen until a game starts.)
+            if glow_may_move(sight_of(window), super::music::heard().is_some(), PLAYING.load(Ordering::Relaxed)) {
                 again(window);
             }
             0
@@ -3057,7 +3353,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         WM_CLOSE => {
             // Closing the launcher while something runs stops it and then
             // closes (2026-12-06). It used to refuse ("wait until what is
-            // running has ended") while larp's pipeline passes went on,
+            // running has ended") while cmac's pipeline passes went on,
             // the game's window opening again with each: "when you close
             // the launcher it will reopen it, dont do this". A game being
             // played is not ended: the launcher is hidden now and closes
@@ -3196,6 +3492,8 @@ pub(super) fn run() -> Result<()> {
     let startup = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
     // SAFETY: a buffer of that length. Started from Explorer the console is
     // ours alone, and not needed. GDI+ for the life of the process.
+    // (Since 2026-12-12 mudskipper.exe is a Windows program with no console,
+    // `main.rs`, so this finds none; kept for a console build.)
     unsafe {
         if GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) == 1 {
             FreeConsole();
@@ -3273,7 +3571,8 @@ pub(super) fn run() -> Result<()> {
         // Windows 11: rounded corners, a dark dusk-plum border, and a dark
         // frame for whatever the system still draws of it.
         let corner_round = 2i32; // DWMWCP_ROUND
-        let border = colour(0x4a2968);
+        // (Black while the opening is, then the plum, 2026-12-12: [`OPENING`].)
+        let border = colour(0);
         let dark = 1i32;
         DwmSetWindowAttribute(window, 20, (&raw const dark).cast(), 4);
         DwmSetWindowAttribute(window, 33, (&raw const corner_round).cast(), 4);
@@ -3294,21 +3593,25 @@ pub(super) fn run() -> Result<()> {
         super::runtimes::look(window, &first, false);
         // (The game's place they looked at, 2026-12-10, the shell's joins.)
         *GAME_LOOKED.lock().unwrap_or_else(|e| e.into_inner()) = first.exe.clone();
-        // On first show the content eases in: the side bar's items one
-        // after the other, the page sliding up a little and fading in.
-        {
-            let (mut tables, now) = (kit_tables(), now_ms());
-            tables.restart(page_key(), 0.0, now);
-            tables.restart(intro_key(), 0.0, now);
-        }
-        ShowWindow(window, SW_SHOW);
-        // The opening tune as the window shows, the fish's glow following it
-        // (2026-12-12, the user: "when you open it it opens and the tune plays
-        // along side it, not too loud just okay"; Settings > Game & tools >
-        // Sound turns it off).
+        // The opening (2026-12-12, the user: "the first 2 seconds fully black
+        // then sounds starts playing then menu fades in"; that afternoon:
+        // "the black is like half a second maybe and then the launcher fades
+        // in, dont wait for black to go to play music"; [`OPENING`]): the
+        // tune (the fish's glow following it; the user: "not too loud just
+        // okay"; Settings > Game & tools > Sound turns it off) begins now,
+        // as the window shows black (asked before the window shows: it is
+        // decoded on its own thread first), and after [`OPEN_DARK_MS`] the
+        // content eases in from black: the side bar's items one after the
+        // other, the page sliding up a little ([`open_step`]).
+        OPENING.store(OPEN_DARK, Ordering::Relaxed);
         if first.theme_tune {
             super::music::theme();
         }
+        ShowWindow(window, SW_SHOW);
+        // The black at once: a WM_PAINT waits until no other message is
+        // queued, so UpdateWindow paints it now, before the checks begin.
+        UpdateWindow(window);
+        SetTimer(window, OPEN_TICK, OPEN_DARK_MS, None);
         super::update::check_soon(window, test_builds, false);
         let mut message = MSG::default();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
@@ -3337,6 +3640,24 @@ mod tests {
     /// The shown version is the package's with a trailing ".0" left off:
     /// "v1.1.1" for 1.1.1, "v1.1" for 1.1.0 (2026-12-08 evening, the user:
     /// "change launcher to v1.1.1").
+    /// The opening (2026-12-12, the user: "the first 2 seconds fully black
+    /// then sounds starts playing then menu fades in"; that afternoon: "the
+    /// black is like half a second maybe and then the launcher fades in,
+    /// dont wait for black to go to play music"): half a second of black
+    /// with the tune already begun, then the launcher fades in; a paint
+    /// without an opening (the tests', every one after it) is the launcher
+    /// itself, not black.
+    #[test]
+    fn the_opening_is_half_a_second_of_black_then_the_launcher() {
+        assert_eq!(OPEN_DARK_MS, 500);
+        assert_eq!(opening_step(OPEN_DARK), (OPEN_IN, None), "the launcher comes in after the black");
+        assert_eq!(opening_step(OPEN_IN), (OPEN_IN, None), "and stays in");
+        // (The fade's length, checked as the program is built: one that can
+        // be seen.)
+        const { assert!(OPEN_FADE_MS >= 500) };
+        assert_eq!(OPENING.load(Ordering::Relaxed), OPEN_IN, "no opening unless the window's run begins one");
+    }
+
     #[test]
     fn the_version_shows_the_third_number_unless_it_is_zero() {
         let full = format!("v{}", env!("CARGO_PKG_VERSION"));
@@ -3367,6 +3688,26 @@ mod tests {
         assert_eq!(us(30, 0), 16_666);
     }
 
+    /// What moves all the time (the fish's breath, a job's sheen) paints
+    /// 60 to 120 times a second in step with the screen, never every
+    /// refresh of a fast one, and less often only where a paint needs
+    /// longer (2026-12-12 afternoon, the user: "make it smoother").
+    #[test]
+    fn a_steady_motion_paints_about_60_a_second_in_step_with_the_screen() {
+        let us = |hz, paint| steady_period(hz, paint).as_micros();
+        assert_eq!(us(60, 5_000), 16_666);
+        assert_eq!(us(120, 5_000), 16_666);
+        assert_eq!(us(144, 5_000), 13_888);
+        assert_eq!(us(240, 5_000), 16_664);
+        assert_eq!(us(0, 0), 16_666);
+        // A slow paint: as the frame clock's own pace.
+        assert_eq!(us(144, 12_000), frame_period(144, 12_000).as_micros());
+        for hz in [60, 75, 90, 100, 120, 144, 165, 240, 360] {
+            let fps = 1_000_000 / us(hz, 4_000);
+            assert!((60..=120).contains(&fps), "{hz} Hz: {fps} a second");
+        }
+    }
+
     /// The frame clock keeps time: ticks a period apart on average, and it
     /// stops when told to (2026-12-11).
     #[test]
@@ -3375,7 +3716,7 @@ mod tests {
         let period = std::time::Duration::from_millis(4);
         let mut ticks = Vec::new();
         let began = std::time::Instant::now();
-        tick(period, &on, || {
+        tick(|| period, &on, || {
             ticks.push(std::time::Instant::now());
             if ticks.len() == 50 {
                 on.store(false, Ordering::Release);
@@ -3451,7 +3792,7 @@ mod tests {
 
     #[test]
     fn values_are_gone_through() {
-        // (Larp's own rows and its upscaler ladder too, 2026-12-08.)
+        // (Cmac's own rows and its upscaler ladder too, 2026-12-08.)
         for maker in [Maker::Amd, Maker::NvidiaRtx] {
             let mut c = Choices { maker, ..Choices::default() };
             // (The upscaler last: its last is the game's own, which frame generation needs not to be.)
@@ -3463,7 +3804,7 @@ mod tests {
                 }
             }
         }
-        // Where larp plays the upscaler reads from native down, the game's own last.
+        // Where cmac plays the upscaler reads from native down, the game's own last.
         let nv = Choices { maker: Maker::NvidiaRtx, fsr: 5, ..Choices::default() };
         assert_eq!(values(What::Fsr, &nv).1, 0);
         assert!(values(What::Fsr, &nv).0[0].contains("Native AA"), "{:?}", values(What::Fsr, &nv).0);
@@ -3488,7 +3829,7 @@ mod tests {
         // An AMD card's (the same rows as NVIDIA's since 2026-12-10): the
         // FSR version with the profile, Anti-Lag 2 in Reflex's place, no
         // renderer, threads or Series X console. (Mudskipper's engine alone
-        // since 2026-12-11: Larp+ for AMD removed.)
+        // since 2026-12-11: CMAC for AMD removed.)
         {
             let c = Choices { maker: Maker::Amd, fsr: 2, fsr4: true, framegen: true, antilag: true, ..Choices::default() };
             let rows = settings_rows(&c);
@@ -3508,7 +3849,7 @@ mod tests {
         // This PC's rows: a card or none, a processor, and nothing empty.
         let rows = found_rows(&Choices::default());
         assert!(rows.iter().any(|r| r.0 == "Processor") && rows.iter().all(|r| !r.1.is_empty()));
-        // Where larp plays (2026-12-08): DLSS's name with the profile, Reflex,
+        // Where cmac plays (2026-12-08): DLSS's name with the profile, Reflex,
         // no renderer or threads, the console only on the Series S; eight
         // rows at most, as its panels hold.
         let nv = Choices { maker: Maker::NvidiaRtx, fsr: 2, framegen: true, dlss: true, ..Choices::default() };
@@ -3518,6 +3859,21 @@ mod tests {
         assert!(rows.iter().all(|r| r.0 != "Renderer" && r.0 != "Game threads" && r.0 != "Console"));
         assert!(settings_rows(&Choices { series_s: true, ..nv.clone() }).len() <= 8);
         assert!(found_rows(&nv).len() <= 8);
+    }
+
+    /// The upscaler and frame generation as a Series S (2026-12-12, the to-do
+    /// list: "fg in launcher is locked ... when on series s"): usable where
+    /// the CMAC engine plays, still locked where Mudskipper's (AMD) does.
+    #[test]
+    fn a_series_s_keeps_frame_generation_where_the_cmac_engine_plays() {
+        let nv = Choices { maker: Maker::NvidiaRtx, series_s: true, fsr: 2, framegen: true, dlss: true, ..Choices::default() };
+        let amd = Choices { maker: Maker::Amd, ..nv.clone() };
+        for what in [What::Fsr, What::Framegen, What::FramegenTarget, What::Sharpen] {
+            assert!(usable(what, &nv, false), "usable on the CMAC engine as a Series S");
+            assert!(!usable(what, &amd, false), "locked on Mudskipper's engine as a Series S, as before");
+        }
+        let rows = settings_rows(&nv);
+        assert!(rows.iter().any(|r| r.0 == "Upscaler" && r.1.contains("DLSS")), "{rows:?}");
     }
 
     /// A picture of the window, drawn off screen exactly as `paint` draws
@@ -3792,7 +4148,7 @@ mod tests {
                         EndPaint(window, &p);
                         match (more, clock) {
                             (true, true) => {
-                                start_ticking(window);
+                                start_ticking(window, false);
                             }
                             (true, false) => {
                                 SetTimer(window, TICK, 15, None);
@@ -3905,7 +4261,7 @@ mod tests {
             None => std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         };
         let sample = Choices { exe: here, fsr: 1, fsr4: true, framegen: true, cap: "16.667".into(), ..Choices::default() };
-        // An NVIDIA RTX card's too, where larp plays (2026-12-08), its
+        // An NVIDIA RTX card's too, where cmac plays (2026-12-08), its
         // pictures named "nv-..."; the AMD sample's "amd-...".
         let nv_sample = Choices { maker: Maker::NvidiaRtx, fsr: 2, dlss: true, cap: "8.333".into(), ..sample.clone() };
         let good = Summary { known: true, problems: 0, recommended: 0 };
@@ -4014,7 +4370,7 @@ mod tests {
             shot(&format!("{prefix}-console-2"), &console);
             // The Components page's other states (2026-12-10: all ready;
             // files beside the program; on the AMD card the Agility SDK's
-            // runtime beside it since Larp+ for AMD went, 2026-12-11).
+            // runtime beside it since CMAC for AMD went, 2026-12-11).
             for n in 2..=3 {
                 page_runtimes::sample(n);
                 shot(&format!("{prefix}-runtimes-{n}"), &state_of(c, Page::Runtimes));
@@ -4028,7 +4384,7 @@ mod tests {
             // look at, the first look running, after "Fix all", while a fix
             // is made), each with what it offers to click; since 2026-12-11
             // also its recommended settings' (5 to 8: the review with lines,
-            // with nothing to change, larp not read, after Apply).
+            // with nothing to change, cmac not read, after Apply).
             for n in 1..=8 {
                 page_checks::sample(n);
                 let tables = shot(&format!("{prefix}-checks-{n}"), &state_of(c, Page::Checks));
@@ -4090,18 +4446,33 @@ mod tests {
         let tables = shot("state-play-now", &first);
         assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::PlayNow)));
 
-        // The compile-before-play question, larp's with Play now not
+        // The compile-before-play question, cmac's with Play now not
         // offered and Mudskipper's (2026-12-06), and the four steps in its
         // place (S2.1). Only its own buttons answer the mouse: Play now not
         // where it is not offered.
         let ask = |engine, missing, minutes, measured, no_play_now, explain| State {
             status: "Compile the pipelines first, or play now?".into(),
             compile: CompileUi {
-                asking: Some(Asking { question: compile::Question { engine, missing, minutes, measured, no_play_now }, choices: sample.clone(), jobs: vec![Job::Play] }),
+                asking: Some(Asking { question: compile::Question { engine, missing, minutes, measured, no_play_now }, choices: sample.clone(), jobs: vec![Job::Play], offer: false }),
                 explain,
                 ..CompileUi::default()
             },
             ..state_of(&sample, Page::Home)
+        };
+        // The NVIDIA engine's offer to turn the switch on (2026-12-12): its two
+        // answers and the link, all clickable, also where what is left would
+        // not fit in memory.
+        let offer = |no_play_now: Option<String>| State {
+            compile: CompileUi {
+                asking: Some(Asking {
+                    question: compile::Question { engine: compile::Engine::Cmac, missing: 60_619, minutes: 21.4, measured: true, no_play_now },
+                    choices: nv_sample.clone(),
+                    jobs: vec![Job::Play],
+                    offer: true,
+                }),
+                ..CompileUi::default()
+            },
+            ..state_of(&nv_sample, Page::Home)
         };
         let asks = |tables: &Tables| -> Vec<u8> {
             tables
@@ -4113,21 +4484,25 @@ mod tests {
                 })
                 .collect()
         };
-        let no_room = crate::launcher::larp::fits_in_play(60_619).err().or(Some("no room".into()));
-        let tables = shot("state-ask-larp", &ask(compile::Engine::Larp, 60_619, 94.9, false, no_room, false));
+        let no_room = crate::launcher::cmac::fits_in_play(60_619).err().or(Some("no room".into()));
+        let tables = shot("state-ask-cmac", &ask(compile::Engine::Cmac, 60_619, 94.9, false, no_room, false));
         assert_eq!(asks(&tables), [0, 2, ASK_EXPLAIN as u8], "Play now is not offered: not there to click");
         let mut tables = Tables::with_hot(Hit::Own(Own::Ask(1)));
         picture("state-ask-mudskipper", &mut tables, |ui| draw(ui, &ask(compile::Engine::Mudskipper, 81_900, 11.6, true, None, false)));
         assert_eq!(asks(&tables), [0, 1, 2, ASK_EXPLAIN as u8]);
         let tables = shot("state-ask-steps", &ask(compile::Engine::Mudskipper, 81_900, 11.6, true, None, true));
         assert_eq!(asks(&tables), [0, 1, 2, ASK_EXPLAIN as u8]);
+        let tables = shot("state-offer", &offer(None));
+        assert_eq!(asks(&tables), [0, 1, ASK_EXPLAIN as u8], "Turn it on, Not now and the link");
+        let tables = shot("state-offer-no-room", &offer(Some("no room".into())));
+        assert_eq!(asks(&tables), [0, 1, ASK_EXPLAIN as u8], "Not now stays clickable");
 
-        // The Settings page: each sub-tab for an NVIDIA RTX card (larp) and
-        // an AMD card (Mudskipper's engine; the one with Larp+ went with
-        // Larp+ for AMD, 2026-12-11); from the top and scrolled to the end; a
+        // The Settings page: each sub-tab for an NVIDIA RTX card (cmac) and
+        // an AMD card (Mudskipper's engine; the one with CMAC went with
+        // CMAC for AMD, 2026-12-11); from the top and scrolled to the end; a
         // row's full help open.
         for (prefix, c) in [("nv", &nv_sample), ("amd", &sample)] {
-            let larp = super::super::larp::chosen(c);
+            let cmac = super::super::cmac::chosen(c);
             for tab in Tab::ALL {
                 let state = State { tab, ..state_of(c, Page::Settings) };
                 let name = format!("{prefix}-settings-{tab:?}").to_ascii_lowercase();
@@ -4143,7 +4518,7 @@ mod tests {
                 for other in Tab::ALL {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: {other:?}");
                 }
-                let first = settings::items(tab, c, larp).into_iter().find_map(|item| if let settings::Item::Row(what) = item { Some(what) } else { None });
+                let first = settings::items(tab, c, cmac).into_iter().find_map(|item| if let settings::Item::Row(what) = item { Some(what) } else { None });
                 // (The Console tab has no rows: its toolbar, 2026-12-11.)
                 assert!(
                     tab == Tab::Console || tables.regions().iter().any(|r| Some(r.hit) == first.map(|what| Hit::Own(Own::Expand(what)))),

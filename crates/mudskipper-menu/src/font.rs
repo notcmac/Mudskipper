@@ -1,4 +1,4 @@
-// Moved here from larp's `larp-gpu` `overlay\font.rs` on 2026-12-07 (plan
+// Moved here from cmac's `cmac-gpu` `overlay\font.rs` on 2026-12-07 (plan
 // UI-1), unchanged but for the `pub` marks, so both engines' overlays can use
 // the same letters.
 //! The overlay's font: our own glyphs for the printable ASCII characters,
@@ -8,13 +8,13 @@
 //! rounds the diagonals.
 //!
 //! 2026-12-11, the user's note "f1 menu": "Change font", with "make it look
-//! 1 to 1 same for all menus": the grid's text (larp's classic panels on both
-//! of larp's builds: the classic F1 menu, its controls and review pages, and
+//! 1 to 1 same for all menus": the grid's text (cmac's classic panels on both
+//! of cmac's builds: the classic F1 menu, its controls and review pages, and
 //! the panels drawn where the painted look cannot start) no longer uses these
 //! pixel letters. [`cell_mask`] draws every character in a system face
 //! through GDI, smoothed at the output's own size. The grid lays its text out
 //! in cells of one width (a character's advance is the cell's, `CELL_W` in
-//! `larp-gpu` `overlay.rs`), so the face is a monospace one made for screens:
+//! `cmac-gpu` `overlay.rs`), so the face is a monospace one made for screens:
 //! Cascadia Mono, or Consolas where it is missing ([`MONO_FACES`]); a
 //! proportional face would leave gaps in narrow letters and crowd wide ones.
 //! The menus that measure each word (the painter's `paint`, `side`, `panel`)

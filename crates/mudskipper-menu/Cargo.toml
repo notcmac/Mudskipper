@@ -1,16 +1,16 @@
 [package]
 name = "mudskipper-menu"
 description = "One menu for both engines: the view, the painter, the GDI canvas, the overlay letters and text widths."
-# Kept at 1.3.1 from 1.4.0 on (2026-12-11): both larp builds lock this crate by version, and the
-# user keeps those builds as they are for v1.4 ("do not touch nvidia or larp amd").
+# Kept at 1.3.1 from 1.4.0 on (2026-12-11): both cmac builds lock this crate by version, and the
+# user keeps those builds as they are for v1.4 ("do not touch nvidia or cmac amd").
 version = "1.3.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Made 2026-12-07 (plan UI-1) from larp's menu code; larp depends on it by
-# path (`nvidia\larp` -> `../../crates/mudskipper-menu`). No dependencies, so
+# Made 2026-12-07 (plan UI-1) from cmac's menu code; cmac depends on it by
+# path (`nvidia\cmac` -> `../../crates/mudskipper-menu`). No dependencies, so
 # both workspaces build it from what they already have.
 
 [lints]

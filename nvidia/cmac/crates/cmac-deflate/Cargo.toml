@@ -1,0 +1,17 @@
+# From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, from the Bandaid LarpCity fork's Tier 1 CPU pack: libdeflate 1.27 built from third-party/libdeflate-1.27 for the storage emulation's zlib streams, about 3x faster than zlib-rs (CMAC_INFLATE) (2026-12-10).
+[package]
+name = "cmac-deflate"
+description = "libdeflate (MIT), its whole-buffer zlib decompression, built from its source folder, for the storage emulation (CMAC_INFLATE=libdeflate)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+links = "deflate"
+
+[build-dependencies]
+cc = "1"
+
+[lints]
+workspace = true

@@ -6,7 +6,7 @@
 //! GDI like the settings menu (`crate::side`); the rest of the picture is
 //! left all but clear, so the game shows beside it.
 //!
-//! Only larp (the NVIDIA engine) shows it; Mudskipper's menu is untouched.
+//! Only cmac (the NVIDIA engine) shows it; Mudskipper's menu is untouched.
 
 use crate::paint::{BODY_FACE, DIM, Geo, HEAD_FACE, INK, IVORY, PINK, Rgb, TITLE_FACE, WHITE, mix_rgb};
 use crate::raster::Canvas;
