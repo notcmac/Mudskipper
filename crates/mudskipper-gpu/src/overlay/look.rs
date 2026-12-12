@@ -840,6 +840,11 @@ fn card_under(px: &mut [u8], w: u32, h: u32, k: f32) {
 
 // ---------------------------------------------------------------------------
 // The small panel (Larp+'s `painted/small.rs` and `painted/paint.rs`).
+// Mudskipper's own since 2026-12-12 on both engines (the user: "can we quickly
+// revise the small f3 menu so it doesnt look like a rip off of larp"): the
+// frame rate large, then each figure in a segment of its own between fine
+// dividers, "60 fps | 120 shown | 16.7 ms | low 56", where it was LarpCity's
+// one line, "60 FPS FG 120 16.7 ms 1% 56".
 // ---------------------------------------------------------------------------
 
 /// The figures the small panel is painted from (larp's `Snapshot`).
@@ -874,50 +879,76 @@ fn snapshot(f: &Frames, s: &Stats) -> Snapshot {
     }
 }
 
+/// The small panel's sizes: the frame rate, the other figures and the words
+/// (reference units), as Larp+'s (`painted/small.rs`).
+const SMALL_BIG: f32 = 21.0;
+const SMALL_FIGURE: f32 = 14.0;
+const SMALL_WORD: f32 = 12.0;
+/// The card's height, the line the texts stand on (from its top, under its
+/// stripe), the room at its ends, between a figure and its word, and each
+/// side of a divider.
+const SMALL_HIGH: f32 = 36.0;
+const SMALL_BASE: f32 = 26.0;
+const SMALL_PAD: f32 = 14.0;
+const SMALL_GAP: f32 = 4.0;
+const SMALL_SPLIT: f32 = 11.0;
+
+/// One text of a segment: what it says, its size, its weight and its colour.
+type Piece = (String, f32, i32, [u8; 3]);
+
+/// The small panel's segments for `s`, each its texts in order: the frame
+/// rate, the rate shown with frame generation, the frame time and the 1 % low
+/// ("--" until frames count). (Larp's `panel_small_detail`, shown unless its
+/// menu hides it: always here.)
+fn small_segments(s: &Snapshot) -> Vec<Vec<Piece>> {
+    let word = |w: &str| (w.to_owned(), SMALL_WORD, 400, O_LABEL);
+    let mut all = vec![vec![(format!("{:.0}", s.fps), SMALL_BIG, 600, O_WHITE), word("fps")]];
+    if s.generation > 1 {
+        all.push(vec![(format!("{:.0}", s.screen_fps), SMALL_FIGURE, 600, O_CYAN), word("shown")]);
+    }
+    all.push(vec![(format!("{:.1}", s.frame_ms), SMALL_FIGURE, 600, O_WHITE), word("ms")]);
+    let low = if s.counted { format!("{:.0}", s.low1_fps) } else { "--".into() };
+    all.push(vec![word("low"), (low, SMALL_FIGURE, 600, O_WHITE)]);
+    all
+}
+
+/// Where a text's cell starts so that it stands on [`SMALL_BASE`]: figures of
+/// 18 units or less are drawn larger ([`FIGURES`]).
+fn small_top(size: f32, weight: i32) -> f32 {
+    let drawn = if weight >= 600 && size <= 18.0 { size * FIGURES } else { size };
+    SMALL_BASE - drawn * 0.98
+}
+
 /// Larp+'s `painted::small::paint`, on its card (`painted::paint_loop`).
 fn paint_small(s: &Snapshot, height: u32) -> Option<(u32, u32, Vec<u8>)> {
     if !gdi_works() {
         return None;
     }
     let k = (height as f32 / 941.0).max(0.5) * PANEL_SCALE;
-    let mut parts: Vec<(String, i32, [u8; 3])> = vec![(format!("{:.0}", s.fps), 600, O_WHITE), ("FPS".into(), 400, O_LABEL)];
-    if s.generation > 1 {
-        parts.push(("FG".into(), 400, O_LABEL));
-        parts.push((format!("{:.0}", s.screen_fps), 600, O_CYAN));
-    }
-    // (Larp's `panel_small_detail`, shown unless its menu hides it.)
-    parts.push((format!("{:.1}", s.frame_ms), 600, O_WHITE));
-    parts.push(("ms".into(), 400, O_LABEL));
-    if s.counted {
-        parts.push(("1%".into(), 400, O_LABEL));
-        parts.push((format!("{:.0}", s.low1_fps), 600, O_WHITE));
-    }
-    let size = 18.0;
-    let pad = 14.0;
-    let gaps: Vec<f32> = parts
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            if i == 0 {
-                0.0
-            } else if p.1 == 600 && parts[i - 1].1 == 400 && parts[i - 1].0 != "FG" && parts[i - 1].0 != "1%" {
-                14.0
-            } else {
-                6.0
-            }
-        })
-        .collect();
-    let h = ((16.0 + 18.0) * k).ceil() as u32;
+    let h = (SMALL_HIGH * k).ceil() as u32;
     let mut c = Canvas::new((1400.0 * k).ceil() as u32, h);
     c.k = k;
-    let mut x = pad;
-    for (i, (text, weight, colour)) in parts.iter().enumerate() {
-        x += gaps[i];
-        let (drawn, lift) = if *weight >= 600 { (size * FIGURES, 1.5) } else { (size, 0.0) };
-        let mid = (8.0 + 9.0) - lift;
-        x += c.text(x * k, (mid - drawn * 0.62) * k, size * k, *weight, *colour, 1.0, text) / k;
+    let mut x = SMALL_PAD;
+    for (n, segment) in small_segments(s).iter().enumerate() {
+        if n > 0 {
+            // A fine divider down the card's middle.
+            x += SMALL_SPLIT;
+            let (x0, wide) = ((x * k).round() as i32, k.round().max(1.0) as i32);
+            for y in (SMALL_HIGH * 0.34 * k).round() as i32..(SMALL_HIGH * 0.80 * k).round() as i32 {
+                for dx in 0..wide {
+                    c.put(x0 + dx, y, [255, 255, 255], 0.22);
+                }
+            }
+            x += SMALL_SPLIT + 1.0;
+        }
+        for (i, (text, size, weight, colour)) in segment.iter().enumerate() {
+            if i > 0 {
+                x += SMALL_GAP;
+            }
+            x += c.text(x * k, small_top(*size, *weight) * k, size * k, *weight, *colour, 1.0, text) / k;
+        }
     }
-    let w = (((x + pad) * k).ceil() as u32).min(c.w);
+    let w = (((x + SMALL_PAD) * k).ceil() as u32).min(c.w);
     let mut out = vec![0u8; (w * h * 4) as usize];
     for row in 0..h {
         let from = (row * c.w * 4) as usize;
@@ -1542,6 +1573,18 @@ mod tests {
         assert!(s.counted && s.fps > 0.0);
         let (w, h, px) = paint_small(&s, 1080).expect("painted");
         assert!(w > 0 && h > 0 && px.len() == (w * h * 4) as usize);
+    }
+
+    /// Mudskipper's words on the small panel, as Larp+'s (2026-12-12: no
+    /// "FPS", "FG" or "1%", LarpCity's).
+    #[test]
+    fn the_small_panel_speaks_mudskippers_words_not_larps() {
+        let s = Snapshot { fps: 60.0, frame_ms: 16.7, low1_fps: 56.0, generation: 2, screen_fps: 120.0, counted: true };
+        let words = |s: &Snapshot| small_segments(s).iter().map(|g| g.iter().map(|p| p.0.clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(words(&s), [vec!["60", "fps"], vec!["120", "shown"], vec!["16.7", "ms"], vec!["low", "56"]]);
+        assert_eq!(words(&Snapshot { generation: 0, counted: false, ..s.clone() }), [vec!["60", "fps"], vec!["16.7", "ms"], vec!["low", "--"]]);
+        assert!(small_segments(&s).iter().flatten().filter(|p| p.1 == SMALL_BIG).count() == 1);
+        assert!(small_top(SMALL_BIG, 600) >= 0.0);
     }
 
     #[test]

@@ -64,6 +64,9 @@
 *.ogg
 *.opus
 *.mp3
+# The launcher's opening tune, an exception like the logo (docs/asset-policy.md,
+# 2026-12-12): made for Mudskipper, not from the game.
+!/apps/mudskipper/assets/launcher-theme.mp3
 *.mp4
 *.bik
 *.bk2

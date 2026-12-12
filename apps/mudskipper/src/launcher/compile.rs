@@ -47,8 +47,13 @@ pub(super) const ASK_FROM: u64 = 100;
 const RATE_FILE: &str = "pipeline-rate.txt";
 
 /// A compile shorter than this does not set the rate (its start-up time
-/// would weigh too much).
-const MEASURE_MADE: u64 = 200;
+/// would weigh too much), and a rate kept from one is not read. 200 until
+/// 2026-12-12; then 20,000, well past a compile's slow start (the first
+/// thousands come at a fraction of the later pace, [`Eta`]'s notes): a compile
+/// stopped in it kept a rate far too slow, and the question offered hours (the
+/// user's PC had 6,322 in 671 s kept, about 2 hours 40 minutes for 89,746).
+/// Below it the reference rate for the processor stands.
+const MEASURE_MADE: u64 = 20_000;
 const MEASURE_SECS: f64 = 20.0;
 
 /// Which engine's pipelines the question is about.
@@ -243,7 +248,9 @@ fn parse_rate(text: &str, engine: Engine) -> Option<f64> {
         }
         let made: f64 = words.next()?.parse().ok()?;
         let secs: f64 = words.next()?.parse().ok()?;
-        (made > 0.0 && secs > 0.0).then(|| made / secs)
+        // (One kept from a compile stopped in its slow start is not read,
+        // 2026-12-12: [`MEASURE_MADE`].)
+        (made >= MEASURE_MADE as f64 && secs > 0.0).then(|| made / secs)
     })
 }
 
@@ -268,6 +275,20 @@ fn read(home: &Path) -> String {
 //   jumps between refreshes; a quiet moment only counts it down;
 // - until there are 30 seconds of counts, and while nothing has been made for
 //   20 seconds ([`ETA_STALL`]), there is no time: "estimating" is shown.
+//
+// 2026-12-12, the user: "pipelines still give a wrong estimate, it goes slow
+// at first the pipelines then really fast so its not accurate ... like 0-3k is
+// slow and then it shoots to like 50 odd k". The note above read "it will
+// shoot up" as the time; it is the count. A compile starts slow (the first
+// pipelines bring new shaders to translate and the driver to compile; later
+// ones reuse them, his preload.log of 00:16: about 20 a second for the first
+// 3,000 of 89,746) and then runs many times faster. So now:
+//
+// - no time is shown over the slow start, the first 4% of the list made in
+//   the pass (at most 4,000, [`ETA_HEAD`]), and the rate is measured from its
+//   end, so the slow start's pace never stands for the whole compile;
+// - a faster rate brings the time down at once (it still goes up by at most
+//   5% a second): it trailed a speed-up by minutes before.
 
 /// The slices the rate is taken in, seconds, and how many are looked at.
 const ETA_SLICE: f64 = 10.0;
@@ -281,9 +302,19 @@ const ETA_STALL: f64 = 20.0;
 /// How quickly the smoothed rate follows the measured one (seconds to about
 /// two thirds of a change).
 const ETA_SMOOTH_SECS: f64 = 10.0;
-/// How far the time shown may move in a second beyond counting down, as a
-/// share of itself (and 2 s at least).
+/// How far the time shown may go up in a second beyond counting down, as a
+/// share of itself (and 2 s at least). (Down it may go at once since
+/// 2026-12-12.)
 const ETA_STEP: f64 = 0.05;
+/// The slow start, as a share of the list (1 in 25: 4%), and its most:
+/// "estimating" until that many are made in the pass (2026-12-12).
+const ETA_HEAD_SHARE: u64 = 25;
+const ETA_HEAD_MOST: u64 = 4_000;
+
+/// How many of a list of `of` the slow start is ([`ETA_HEAD_SHARE`]).
+fn eta_head(of: u64) -> u64 {
+    (of / ETA_HEAD_SHARE).min(ETA_HEAD_MOST)
+}
 
 /// The time left of a compile from its counts ([`Eta::update`]).
 #[derive(Debug, Default)]
@@ -296,6 +327,10 @@ pub(super) struct Eta {
     rate: Option<(f64, f64)>,
     /// The time shown last, seconds left, and when.
     shown: Option<(f64, f64)>,
+    /// The count at the pass's first reading, and whether the slow start
+    /// past it is behind ([`eta_head`]; 2026-12-12).
+    began: Option<u64>,
+    head_done: bool,
 }
 
 impl Eta {
@@ -310,6 +345,18 @@ impl Eta {
         if of > 0 && made >= of {
             self.shown = Some((secs, 0.0));
             return Some(0);
+        }
+        // The slow start (2026-12-12): no time, and only the latest count
+        // kept, so the rate is measured from where it ends.
+        let began = *self.began.get_or_insert(made);
+        if !self.head_done {
+            if made.saturating_sub(began) < eta_head(of) {
+                self.counts.clear();
+                self.counts.push_back((secs, made));
+                self.moved = secs;
+                return None;
+            }
+            self.head_done = true;
         }
         if self.counts.back().is_none_or(|&(_, m)| made > m) {
             self.moved = secs;
@@ -346,9 +393,11 @@ impl Eta {
                 self.rate = Some((rate, secs));
                 let target = of.saturating_sub(made) as f64 / rate;
                 match counted {
+                    // (Up by a step at most; down at once, 2026-12-12: a
+                    // compile that speeds up is shown so straight away.)
                     Some((at, was, counted)) => {
                         let step = (was * ETA_STEP).max(2.0) * (secs - at).max(1.0);
-                        target.clamp((counted - step).max(0.0), counted + step)
+                        target.min(counted + step)
                     }
                     None => target,
                 }
@@ -406,11 +455,14 @@ mod tests {
     fn rates_are_kept_a_line_for_each_engine() {
         let text = with_rate("", Engine::Larp, 458, 43.0);
         let text = with_rate(&text, Engine::Mudskipper, 88_479, 780.0);
-        let text = with_rate(&text, Engine::Larp, 1200, 150.0);
-        assert_eq!(text, "mudskipper 88479 780.0\nlarp 1200 150.0\n");
+        let text = with_rate(&text, Engine::Larp, 24_000, 3000.0);
+        assert_eq!(text, "mudskipper 88479 780.0\nlarp 24000 3000.0\n");
         assert_eq!(parse_rate(&text, Engine::Larp), Some(8.0));
         assert!((parse_rate(&text, Engine::Mudskipper).unwrap() - 113.4).abs() < 0.1);
         assert_eq!(parse_rate("larp 0 10\n", Engine::Larp), None);
+        // (2026-12-12: one from a compile stopped in its slow start, as the
+        // user's PC kept, is not read.)
+        assert_eq!(parse_rate("larp 6322 670.8\n", Engine::Larp), None);
         assert_eq!(parse_rate("larp x 10\n", Engine::Larp), None);
         assert_eq!(parse_rate("", Engine::Mudskipper), None);
     }
@@ -440,13 +492,15 @@ mod tests {
         assert_eq!(q.heading(), "Compile all 12,345 pipelines before playing?");
         assert!(q.text().contains("10 to 20 minutes") && q.text().contains("an estimate"), "{}", q.text());
         // (the file keeps tenths of a second)
-        note(&home, Engine::Mudskipper, 12_345, 123.4);
+        // (24,690 in 246.8 s: the same rate as 12,345 in 123.4 s, which is
+        // too few to keep since 2026-12-12, `MEASURE_MADE`.)
+        note(&home, Engine::Mudskipper, 24_690, 246.8);
         let q = Question::new(Engine::Mudskipper, 12_345, &home, None).unwrap();
         assert!(q.measured && (q.minutes - 123.4 / 60.0).abs() < 1e-6, "{q:?}");
         assert!(!q.text().contains("estimate"));
         // (too short a compile to tell keeps the rate as it was)
         note(&home, Engine::Mudskipper, 10, 1.0);
-        assert!((rate(&home, Engine::Mudskipper).0 - 12_345.0 / 123.4).abs() < 1e-9);
+        assert!((rate(&home, Engine::Mudskipper).0 - 24_690.0 / 246.8).abs() < 1e-9);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -475,8 +529,10 @@ mod tests {
         let left = said[120].unwrap();
         assert!((470..=490).contains(&left), "{left}");
         assert!((made - 1_210.0).abs() < 1e-9);
-        // Each second it counts down by about one.
-        for pair in said[40..].windows(2) {
+        // Each second it counts down by about one (from the first time
+        // shown: after the slow start's 240 since 2026-12-12).
+        let first = said.iter().position(Option::is_some).unwrap();
+        for pair in said[first..].windows(2) {
             let (a, b) = (pair[0].unwrap() as i64, pair[1].unwrap() as i64);
             assert!((0..=2).contains(&(a - b)), "{a} then {b}");
         }
@@ -517,7 +573,10 @@ mod tests {
         let mut eta = Eta::default();
         let of = 20_000;
         let (said, made) = feed(&mut eta, 0, 400, 0.0, of, |s| if s < 120 { 20.0 } else { 5.0 });
-        for pair in said[31..].windows(2) {
+        // (From the first time shown: the slow start's 800 come first since
+        // 2026-12-12.)
+        let first = said.iter().position(Option::is_some).unwrap();
+        for pair in said[first..].windows(2) {
             let (a, b) = (pair[0].unwrap() as f64, pair[1].unwrap() as f64);
             assert!(b <= a + (a * ETA_STEP).max(2.0) + 1.0, "a jump from {a} to {b}");
         }
@@ -551,6 +610,53 @@ mod tests {
         assert!(said[60].is_some());
         assert_eq!(eta.update(61.0, 3, 5_000), None, "the next pass's first count");
         assert_eq!(eta.update(62.0, 5_000, 5_000), Some(0));
+    }
+
+    /// The case the user saw on 2026-12-12 ("it goes slow at first the
+    /// pipelines then really fast ... 0-3k is slow and then it shoots to like
+    /// 50 odd k"), as his preload.log had it: 89,746 listed, 1,289 there at
+    /// the first count, about 20 a second to 3,000, then many times faster.
+    /// No time over the slow start (it said over an hour there), and once the
+    /// fast pace has run 30 seconds the time is near the truth.
+    #[test]
+    fn a_slow_start_then_fast_shows_no_time_until_the_pace_tells() {
+        let mut eta = Eta::default();
+        let of = 89_746;
+        let rate = |made: f64| if made < 3_000.0 { 20.0 } else { 600.0 };
+        let mut made = 1_289.0;
+        let mut said = Vec::new();
+        let mut fast_from = None;
+        for s in 0..=200u64 {
+            said.push(eta.update(s as f64, made as u64, of));
+            if made >= 3_000.0 && fast_from.is_none() {
+                fast_from = Some(s as usize);
+            }
+            made += rate(made);
+        }
+        let fast_from = fast_from.unwrap();
+        // The slow start (about 86 s here): estimating throughout.
+        assert!(said[..fast_from].iter().all(Option::is_none), "no time over the slow start");
+        let first = said.iter().position(Option::is_some).expect("a time once the pace tells");
+        assert!(first <= fast_from + 40, "shown {} s after the speed-up", first - fast_from);
+        // Near the truth from the first time shown on.
+        for (s, shown) in said.iter().enumerate().skip(first) {
+            let Some(shown) = shown else { continue };
+            let at = 1_289.0 + (fast_from as f64) * 20.0 + (s - fast_from) as f64 * 600.0;
+            let truth = ((of as f64 - at) / 600.0).max(0.0);
+            assert!((*shown as f64 - truth).abs() <= truth * 0.15 + 5.0, "at {s} s: {shown} against {truth}");
+        }
+    }
+
+    /// A compile that speeds up part way brings its time down at once
+    /// (2026-12-12): it fell by at most 5% a second before.
+    #[test]
+    fn a_compile_that_speeds_up_shows_it_at_once() {
+        let mut eta = Eta::default();
+        let of = 60_000;
+        let (said, made) = feed(&mut eta, 0, 160, 0.0, of, |s| if s < 100 { 50.0 } else { 400.0 });
+        let truth = (of as f64 - made) / 400.0;
+        let last = said[160].unwrap() as f64;
+        assert!((last - truth).abs() < truth * 0.15 + 5.0, "{last} against {truth}");
     }
 
     #[test]

@@ -60,6 +60,12 @@ const EXCEPTIONS: &[(&str, &str)] = &[
         "apps/mudskipper/assets/mudskipper.ico",
         "the same logo as the executable's and its windows' icon (apps/mudskipper/build.rs); not from the game",
     ),
+    // (2026-12-12, the user: "we have a launcher theme opening tune ...
+    // intergrate into launcher so when you open it ... the tune plays".)
+    (
+        "apps/mudskipper/assets/launcher-theme.mp3",
+        "the launcher's opening tune, made for Mudskipper and given by the project owner (2026-12-12), its tag removed; not from the game",
+    ),
 ];
 
 /// Signatures of formats that must never be committed.

@@ -206,14 +206,21 @@ fn paint(ui: &mut Ui, area: Rect, v: &View) {
 fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
     let c = ui.c;
     let cx = x + w / 2;
+    let glow = fish_glow(ui);
     // The glow: dusk rose behind the mudskipper, a warmer light where it
     // stands, and a thin horizon under it that fades out to both sides.
-    c.radial_glow(cx, s.top + s.seen / 2, s.side * 3 / 4, s.seen, 0x30ff72a8);
-    c.radial_glow(cx, s.top + s.seen, s.side / 2, s.seen / 2, 0x26ff9e5c);
+    // (Both lights rise and fall a little with the fish's glow, 2026-12-12.)
+    let swell = 0.75 + 0.5 * glow;
+    c.radial_glow(cx, s.top + s.seen / 2, s.side * 3 / 4, s.seen, with_alpha(ROSE_BRIGHT, 0x30 as f32 / 255.0 * swell));
+    c.radial_glow(cx, s.top + s.seen, s.side / 2, s.seen / 2, with_alpha(ORANGE, 0x26 as f32 / 255.0 * swell));
     let (ground, half) = (s.top + s.seen + 1, s.side * 11 / 20);
     c.gradient_h_argb([cx - half, ground, half, 1], 0, with_alpha(ROSE_BRIGHT, 0.0), with_alpha(ROSE_BRIGHT, 0.60));
     c.gradient_h_argb([cx, ground, half, 1], 0, with_alpha(ROSE_BRIGHT, 0.60), with_alpha(ORANGE, 0.0));
-    c.image(super::logo(), [cx - s.side / 2, s.top - (s.side as f32 * LOGO_FROM).round() as i32, s.side, s.side]);
+    // The fish's own halo, in its shape, behind it (2026-12-12, the user:
+    // "can we make the fish glow?"; `super::glow`).
+    let fish = [cx - s.side / 2, s.top - (s.side as f32 * LOGO_FROM).round() as i32, s.side, s.side];
+    super::glow::draw(c, super::logo(), fish, glow);
+    c.image(super::logo(), fish);
 
     // The name (the launcher's own, in its heading face), then the engine
     // and the version on one line, as a group in the middle.
@@ -223,6 +230,34 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
     c.text(v.engine_tag, [from, s.tag, tag_w + 2, TAG_H], 13, 600, ROSE, LINE);
     c.text("\u{b7}", [from + tag_w, s.tag, 22, TAG_H], 13, 400, FAINT, LINE | DT_CENTER);
     c.text(v.version, [from + tag_w + 22, s.tag, version_w + 2, TAG_H], 13, 400, DIM, LINE);
+}
+
+/// How bright the fish's glow is in this paint (2026-12-12, the user: "can we
+/// make the fish glow? ... we launch game and it glows in line with music then
+/// glows normally for all builds"): after PLAY, while the game makes sound in
+/// its first minutes (either engine, `super::super::music`), it follows the
+/// music wherever the window can be seen; otherwise it breathes while the
+/// launcher is in front. Anywhere else, or with Windows' animations off, it
+/// stands still ([`super::glow::STILL`]), and where it would move but may not
+/// the window looks again twice a second ([`super::glow_held`]).
+fn fish_glow(ui: &mut Ui) -> f32 {
+    use super::glow::{STILL, breath, brightness};
+    let heard = super::super::music::heard().map(|h| (h.level, h.weight));
+    if !super::glow_may_move(super::sight(), heard.is_some()) {
+        // (Looked at again twice a second: Windows does not always paint a
+        // window brought back to the front. In the tests nothing is seen, so
+        // the pictures stay still.)
+        super::glow_held();
+        return STILL;
+    }
+    // (Every frame for the opening tune with the launcher in front and no
+    // game running, 2026-12-12; else the slow tick.)
+    let fast = heard.is_some() && super::sight() == super::FRONT && !super::PLAYING.load(std::sync::atomic::Ordering::Relaxed);
+    match ui.glow_clock(fast) {
+        Some(now) => brightness(breath(now), heard),
+        // (Not the music either: a level caught by one paint would stay.)
+        None => STILL,
+    }
 }
 
 /// Browse, the game's row's button.

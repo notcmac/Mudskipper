@@ -42,7 +42,8 @@ pub(super) fn backdrop(ui: &mut Ui) {
     // (The layout as large as it is now, 2026-12-11.)
     let (width, height, bottom) = (lw(), lh(), bottom_y());
     c.fill_rect_argb([0, 0, width, height], with_alpha(NIGHT, 1.0));
-    c.gradient_v_argb([SIDE_W, TOP_H, width - SIDE_W, bottom - TOP_H], 0x30281a3c, 0x00281a3c);
+    // (From the left edge since 2026-12-12: the panel slides out of the way.)
+    c.gradient_v_argb([0, TOP_H, width, bottom - TOP_H], 0x30281a3c, 0x00281a3c);
     c.radial_glow(width - 60, TOP_H - 80, 560, 380, 0x34d8487e);
     c.radial_glow(SIDE_W + 120, bottom + 120, 520, 320, 0x305a2a8a);
 }
@@ -87,11 +88,13 @@ pub(super) fn summaries(s: &State) -> (Summary, Summary) {
 /// the pages' tabs (an icon, the name, a number where the page has things to
 /// look at; the open one filled in the rose-to-orange accent), and the
 /// window's two buttons on the right. Its empty parts drag the window.
-pub(super) fn top_bar(ui: &mut Ui, s: &State) {
+pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
     // (Across the layout's width now, 2026-12-11.)
     let width = lw();
     ui.c.fill_rect_argb([0, 0, width, TOP_H], with_alpha(SIDE_RGB, 1.0));
-    ui.c.fill_rect_argb([SIDE_W, TOP_H - 1, width - SIDE_W, 1], 0x16ffffff);
+    // (Its line over the page from the left panel's edge, as far as the
+    // panel is slid in, 2026-12-12.)
+    ui.c.fill_rect_argb([side, TOP_H - 1, width - side, 1], 0x16ffffff);
     ui.c.image(assets().logo, [14, 8, 36, 36]);
     ui.c.heading("MUDSKIPPER", [58, 7, SIDE_W - 62, 22], 17, INK, LINE);
     ui.c.text(engine_tag(&s.choices), [58, 28, SIDE_W - 62, 16], 12, 600, ROSE, LINE);
@@ -189,15 +192,42 @@ fn next_row_h(ui: &Ui, name: &str, value: &str, room: i32) -> i32 {
     if ui.c.text_width(name, 12, 400) + 10 + ui.c.text_width(value, 12, 600) <= room { 22 } else { 38 }
 }
 
+/// The left panel's handle's width past the panel's edge (2026-12-12).
+const HANDLE_W: i32 = 20;
+
+/// The left panel's handle (2026-12-12, the user: "can we add a slider on the
+/// launcher so its auto removed and we can slide it in"): a tab on the
+/// panel's edge near its top, at the window's left edge while the panel is
+/// out, with an arrow the way a click slides it.
+pub(super) fn panel_handle(ui: &mut Ui, s: &State, side: i32) {
+    let (y, h) = (TOP_H + 14, 60);
+    let hover = ui.hit([side, y, HANDLE_W, h], Own::Panel);
+    // (Its inner end under the panel, where the panel is in.)
+    let tab = [side - 10, y, HANDLE_W + 10, h];
+    ui.c.round_argb(tab, 9, mix(0xff00_0000 | SIDE_RGB, 0xff2c1d40, hover));
+    ui.c.stroke_round_argb(tab, 9, 1.0, mix(0x2cffffff, 0x60ffffff, hover));
+    let arrow = if s.panel { Icon::Left } else { Icon::Right };
+    ui.icon(arrow, [side, y, HANDLE_W, h], 12, mix(0xff00_0000 | ROSE, 0xff00_0000 | ROSE_BRIGHT, hover) & 0x00ff_ffff);
+}
+
 /// The slim left panel: "Your PC" at its top, "Next run" under it
 /// (2026-12-11); at its foot Discord (live), GitHub (not a link yet), and
 /// the small Info button (marked while its page is open) with the version.
-pub(super) fn left_panel(ui: &mut Ui, s: &State) {
+/// It stands `side` wide: slid out to the left as far as it is not
+/// (2026-12-12), and not drawn at all where it is out.
+pub(super) fn left_panel(ui: &mut Ui, s: &State, side: i32) {
+    if side <= 0 {
+        return;
+    }
     // (Down to the bottom bar as it is now, 2026-12-11.)
     let bottom = bottom_y();
-    ui.c.fill_rect_argb([0, TOP_H, SIDE_W, bottom - TOP_H], with_alpha(SIDE_RGB, 1.0));
-    ui.c.fill_rect_argb([SIDE_W - 1, TOP_H, 1, bottom - TOP_H], 0x16ffffff);
-    let (x, w) = (12, SIDE_W - 24);
+    // Everything stands `shift` to the left while it slides (2026-12-12),
+    // cut at the window's left edge.
+    let shift = side - SIDE_W;
+    ui.bound([0, TOP_H, side, bottom - TOP_H]);
+    ui.c.fill_rect_argb([shift, TOP_H, SIDE_W, bottom - TOP_H], with_alpha(SIDE_RGB, 1.0));
+    ui.c.fill_rect_argb([shift + SIDE_W - 1, TOP_H, 1, bottom - TOP_H], 0x16ffffff);
+    let (x, w) = (shift + 12, SIDE_W - 24);
     let foot = bottom - FOOT_H;
 
     // Your PC, in a card: each value under its name, on two lines where it
@@ -248,6 +278,7 @@ pub(super) fn left_panel(ui: &mut Ui, s: &State) {
     ui.c.text(name, [info[0] + 30, info[1] - 1, name_w + 4, info[3]], 12, 600, ink, LINE);
     let after = info[0] + info[2] + 10;
     ui.c.text(version(), [after, info[1], x + w - after, info[3]], 12, 400, FAINT, LINE | DT_RIGHT);
+    ui.unbound();
 }
 
 /// "Next run" in `at` (the left panel's, 2026-12-11; Home's right side

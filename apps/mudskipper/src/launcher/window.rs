@@ -64,6 +64,9 @@ mod page_runtimes;
 mod settings;
 /// The compile-before-play question over the window.
 mod ask;
+/// The fish's glow on Home, which breathes and follows the game's music
+/// (2026-12-12).
+mod glow;
 /// The window's frame: the top bar, the left panel, the bottom bar and what stands behind
 /// the pages (2026-12-10, the launcher rework).
 mod shell;
@@ -255,6 +258,8 @@ enum Own {
     /// "Change" on the left panel's "Next run" card: opens Settings
     /// (2026-12-11; Home's card's before).
     NextRun,
+    /// The left panel's handle: slides it in or out (2026-12-12).
+    Panel,
     /// A scroll view's thumb, to drag ([`kit::Ui::scroll_end`]).
     Thumb(&'static str),
     /// A sub-tab of the Settings page.
@@ -355,6 +360,9 @@ enum What {
     Prepare,
     /// The compile-before-play question's "Always do this" (2026-12-06).
     CompileFirst,
+    /// The opening tune when the launcher opens (2026-12-12, Game & tools,
+    /// Sound; `super::music::theme`).
+    ThemeTune,
     Shaders,
     Warm,
     WarmAll,
@@ -441,6 +449,11 @@ struct State {
     progress: Option<Progress>,
     /// The compile-before-play question and PLAY NOW (2026-12-06).
     compile: CompileUi,
+    /// The left panel (Your PC, Next run) is slid in (2026-12-12, the user:
+    /// "can we add a slider on the launcher so its auto removed and we can
+    /// slide it in, im talking about the your pc and next run"): out at every
+    /// start, its handle slides it in and out ([`Own::Panel`]).
+    panel: bool,
 }
 
 /// The pages' summaries and the Components page's rows the chips follow,
@@ -571,9 +584,34 @@ fn bottom_y() -> i32 {
 
 /// The open page's area now: [`PAGE`] at the window's own size, the room
 /// between the bars and the left panel where the window fills the screen
-/// (2026-12-11).
+/// (2026-12-11), beside the panel as far as it is slid in (2026-12-12,
+/// [`SIDE_NOW`]).
 fn page_area() -> Rect {
-    [SIDE_W, TOP_H, lw() - SIDE_W, bottom_y() - TOP_H]
+    page_area_at(SIDE_NOW.load(Ordering::Relaxed))
+}
+
+/// The open page's area beside a left panel `side` wide (2026-12-12).
+fn page_area_at(side: i32) -> Rect {
+    [side, TOP_H, lw() - side, bottom_y() - TOP_H]
+}
+
+// The left panel slides in and out (2026-12-12, the user: "can we add a
+// slider on the launcher so its auto removed and we can slide it in, im
+// talking about the your pc and next run"): out of the way when the launcher
+// opens, so the page has the whole width; a handle on its edge slides it in
+// and out, and the open page makes room as it comes (the text boxes, real
+// controls, follow their rows).
+
+/// How wide the left panel stands in the last paint, layout units: 0 slid
+/// out, [`SIDE_W`] in. For the mouse (the wheel's page, the drag by the
+/// panel's empty parts); the paint works it out from [`State::panel`].
+static SIDE_NOW: AtomicI32 = AtomicI32::new(0);
+/// How long the panel takes to slide, ms.
+const PANEL_MS: u32 = 300;
+
+/// The panel's slide's animation.
+fn panel_key() -> u64 {
+    kit::key("panel.slide", 0)
 }
 
 /// Whether the window is full screen (F11).
@@ -870,6 +908,8 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
         What::SlowCores => &mut c.slow_cores,
         What::Prepare => &mut c.prepare,
         What::CompileFirst => &mut c.compile_first,
+        // The opening tune (2026-12-12).
+        What::ThemeTune => &mut c.theme_tune,
         _ => return None,
     })
 }
@@ -1324,8 +1364,11 @@ fn draw_over(ui: &mut Ui, s: &State) {
     // no alpha of its own: a sheet of the ground's colour over the page,
     // thinner and thinner, is the fade.
     let shown = ui.anim(page_key(), 1.0, kit::PAGE_MS);
+    // How far the left panel is slid in (2026-12-12): the page beside it.
+    let side = (SIDE_W as f32 * ui.anim(panel_key(), if s.panel { 1.0 } else { 0.0 }, PANEL_MS)).round() as i32;
+    SIDE_NOW.store(side, Ordering::Relaxed);
     // (The page's area as large as the layout is now: 2026-12-11.)
-    let page = page_area();
+    let page = page_area_at(side);
     let area = [page[0], page[1] + ((1.0 - shown) * 12.0).round() as i32, page[2], page[3]];
     ui.bound(page);
     // The readiness checks, once for this paint: the bottom bar's. (No page
@@ -1346,8 +1389,10 @@ fn draw_over(ui: &mut Ui, s: &State) {
     if shown < 1.0 || s.compile.asking.is_some() {
         s.edits.set([None; 3]);
     }
-    shell::top_bar(ui, s);
-    shell::left_panel(ui, s);
+    shell::top_bar(ui, s, side);
+    // (The handle first: the panel covers its inner end, 2026-12-12.)
+    shell::panel_handle(ui, s, side);
+    shell::left_panel(ui, s, side);
     shell::bottom_bar(ui, s, &checks);
     // Over everything while it is asked (2026-12-06): nothing under it
     // answers the mouse.
@@ -1363,6 +1408,63 @@ fn draw_over(ui: &mut Ui, s: &State) {
 /// pulse, a job's sheen) and as a stand-in where the frame clock cannot run
 /// ([`paint`]).
 const TICK: usize = 1;
+
+// The fish's glow and what can be seen of the window (2026-12-12, the user:
+// "can we make the fish glow? ... glows in line with music then glows
+// normally"): the glow breathes only while the launcher is the window in
+// front, and follows the game's music only while nothing covers it, so a
+// launcher behind the game never paints for it (the game may need the
+// processor). Where the glow would move and may not, a slow look (twice a
+// second, [`SIGHT_TICK`]) paints again once it may.
+
+/// The window cannot be seen (hidden, minimised, or covered by the window in
+/// front), can be seen, or is the window in front: [`sight_of`].
+const HIDDEN: u8 = 0;
+const SEEN: u8 = 1;
+const FRONT: u8 = 2;
+/// What the last paint found of the window ([`sight_of`]); hidden in the
+/// tests, where the glow stands still.
+static SIGHT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(HIDDEN);
+/// The last paint held the glow still for want of sight.
+static GLOW_HELD: AtomicBool = AtomicBool::new(false);
+/// The timer that looks again ([`GLOW_HELD`]).
+const SIGHT_TICK: usize = 2;
+
+/// What can be seen of `window` now ([`HIDDEN`], [`SEEN`], [`FRONT`]).
+fn sight_of(window: HWND) -> u8 {
+    // SAFETY: plain questions about windows; a closed one answers no.
+    unsafe {
+        if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
+            return HIDDEN;
+        }
+        let front = GetForegroundWindow();
+        if front == window || front.is_null() {
+            return FRONT;
+        }
+        let (mut ours, mut theirs) = (RECT::default(), RECT::default());
+        if GetWindowRect(window, &mut ours) == 0 || GetWindowRect(front, &mut theirs) == 0 {
+            return SEEN;
+        }
+        let covered = theirs.left <= ours.left && theirs.top <= ours.top && theirs.right >= ours.right && theirs.bottom >= ours.bottom;
+        if covered { HIDDEN } else { SEEN }
+    }
+}
+
+/// What the paint now under way found of the window, for the glow.
+fn sight() -> u8 {
+    SIGHT.load(Ordering::Relaxed)
+}
+
+/// The glow would move but may not ([`GLOW_HELD`]).
+fn glow_held() {
+    GLOW_HELD.store(true, Ordering::Relaxed);
+}
+
+/// Whether the glow may move with the window at `sight`: with the game's
+/// `music`, wherever it can be seen; its breath only in front.
+fn glow_may_move(sight: u8, music: bool) -> bool {
+    if music { sight >= SEEN } else { sight == FRONT }
+}
 
 // The frame clock (2026-12-11, the user: "make the scroll and movement of
 // launcher 60fps or higher, it feels very slow"): while something eases to
@@ -1629,6 +1731,9 @@ fn paint(window: HWND) {
             DeleteObject(brush);
             SetViewportOrgEx(dc, ox, oy, null_mut());
         }
+        // (What can be seen of the window, for the fish's glow, 2026-12-12.)
+        SIGHT.store(sight_of(window), Ordering::Relaxed);
+        GLOW_HELD.store(false, Ordering::Relaxed);
         {
             let mut tables = kit_tables();
             render(dc, w, h, &mut tables, now_ms(), |ui| {
@@ -1636,6 +1741,13 @@ fn paint(window: HWND) {
             });
         }
         EndPaint(window, &p);
+        // The glow held still for want of sight: look again twice a second
+        // (2026-12-12).
+        if GLOW_HELD.load(Ordering::Relaxed) {
+            SetTimer(window, SIGHT_TICK, 500, None);
+        } else {
+            KillTimer(window, SIGHT_TICK);
+        }
         // The timer runs only while something moves: every frame while a
         // value eases to its place, slowly for a pulse or a job's sheen,
         // not at all while the window sits idle (2026-12-10). Every frame is
@@ -1864,6 +1976,11 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         Own::Discord => act(window, What::Discord),
         // (2026-12-11: "Next run" is the left panel's.)
         Own::NextRun => open_settings(window, Tab::Graphics),
+        // The left panel slides in or out (2026-12-12).
+        Own::Panel => {
+            with(|s| s.panel = !s.panel);
+            again(window);
+        }
         // A scroll view's thumb is taken hold of: it follows the mouse until
         // the button is let go (`WM_MOUSEMOVE`, `WM_LBUTTONUP`).
         Own::Thumb(key) => {
@@ -2109,8 +2226,13 @@ static PLAYING: AtomicBool = AtomicBool::new(false);
 /// instead (`DONE`), and closing it meanwhile only hides it (`WM_CLOSE`).
 /// The same on both engines. (Since 2026-12-08 it no longer closes with
 /// the game: it stays open and comes back to the front when the game ends.)
-pub(super) fn playing(window: HWND) {
+///
+/// `pid` is the game's process: the fish's glow follows its music for its
+/// first minutes (2026-12-12, the user: "we launch game and it glows in line
+/// with music then glows normally for all builds"; `super::music`).
+pub(super) fn playing(window: HWND, pid: u32) {
     PLAYING.store(true, Ordering::Release);
+    super::music::listen(pid);
     // (2026-12-08: the launcher no longer closes with the game; see
     // `closes_with_the_game`.)
     status(window, "The game is running. The launcher stays open after you close the game.");
@@ -2595,6 +2717,15 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             again(window);
             0
         }
+        // The fish's glow held still: paint again once it may move, as more
+        // of the window can be seen or the game's music has begun
+        // (2026-12-12).
+        WM_TIMER if w == SIGHT_TICK => {
+            if glow_may_move(sight_of(window), super::music::heard().is_some()) {
+                again(window);
+            }
+            0
+        }
         WM_SETTINGCHANGE => {
             read_motion();
             // SAFETY: as the system called us.
@@ -2650,7 +2781,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 }
                 // (Not in full screen, nor from the night around the launcher
                 // where it fills the screen, 2026-12-11.)
-                None if message == WM_LBUTTONDOWN && !full() && (0..lw()).contains(&x) && (0..bottom_y()).contains(&y) && (y < TOP_H || x < SIDE_W) => {
+                // (The panel as far as it is slid in, 2026-12-12.)
+                None if message == WM_LBUTTONDOWN && !full() && (0..lw()).contains(&x) && (0..bottom_y()).contains(&y) && (y < TOP_H || x < SIDE_NOW.load(Ordering::Relaxed)) => {
                     // SAFETY: standard Win32 title-bar drag initiation for our window.
                     unsafe {
                         ReleaseCapture();
@@ -3087,6 +3219,8 @@ pub(super) fn run() -> Result<()> {
         cache: CacheHealth::Checking,
         progress: None,
         compile: CompileUi::default(),
+        // (Slid out at the start, 2026-12-12.)
+        panel: false,
     });
     read_motion();
     let class = wide("MudskipperLauncher");
@@ -3168,6 +3302,13 @@ pub(super) fn run() -> Result<()> {
             tables.restart(intro_key(), 0.0, now);
         }
         ShowWindow(window, SW_SHOW);
+        // The opening tune as the window shows, the fish's glow following it
+        // (2026-12-12, the user: "when you open it it opens and the tune plays
+        // along side it, not too loud just okay"; Settings > Game & tools >
+        // Sound turns it off).
+        if first.theme_tune {
+            super::music::theme();
+        }
         super::update::check_soon(window, test_builds, false);
         let mut message = MSG::default();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
@@ -3496,6 +3637,8 @@ mod tests {
             cache: CacheHealth::Checking,
             progress: None,
             compile: CompileUi::default(),
+            // (The panel in, as the timings were taken, 2026-12-12.)
+            panel: true,
         }
     }
 
@@ -3801,6 +3944,9 @@ mod tests {
             cache: warm,
             progress: None,
             compile: CompileUi::default(),
+            // (The panel slid in, as the pictures were before 2026-12-12; the
+            // panel out has its own pictures below.)
+            panel: true,
         };
 
         // Every page, for the NVIDIA sample and the AMD one, all green.
@@ -3842,6 +3988,23 @@ mod tests {
             // read further up a long run: Auto-scroll off, and its button
             // back to the newest line (2026-12-10). Open logs folder and Bug
             // report are in its toolbar.
+            // The left panel slid out, as at the start (2026-12-12): the page
+            // has the whole width, the handle stands at the left edge, and
+            // Your PC and Next run are gone until it is slid in.
+            for page in [Page::Home, Page::Settings] {
+                let out = State { panel: false, ..state_of(c, page) };
+                let tables = shot(&format!("{prefix}-{page:?}-panel-out").to_ascii_lowercase(), &out);
+                let handle = tables.regions().iter().find(|r| r.hit == Hit::Own(Own::Panel)).map(|r| r.at);
+                assert!(handle.is_some_and(|[x, y, ..]| x == 0 && y >= TOP_H), "{prefix} {page:?}: {handle:?}");
+                assert!(!tables.regions().iter().any(|r| matches!(r.hit, Hit::Own(Own::NextRun | Own::Discord))), "{prefix} {page:?}: the panel is out");
+                for r in tables.regions() {
+                    let [x, y, w, h] = r.at;
+                    assert!(x >= 0 && y >= 0 && x + w <= WIDTH && y + h <= HEIGHT, "{prefix} {page:?}: {r:?}");
+                }
+            }
+            // Slid in, the handle stands on the panel's edge.
+            let tables = shot(&format!("{prefix}-home-panel-in"), &state_of(c, Page::Home));
+            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Panel) && r.at[0] == SIDE_W), "{prefix}: the handle on the edge");
             let console = State { tab: Tab::Console, ..state_of(c, Page::Settings) };
             let tables = shot(&format!("{prefix}-console-1"), &console);
             for id in [4, 6] {

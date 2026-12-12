@@ -873,6 +873,25 @@ impl<'a> Ui<'a> {
         0.5 - 0.5 * (phase * std::f32::consts::TAU).cos()
     }
 
+    /// The time for a glow that breathes or follows the music (2026-12-12,
+    /// the fish's glow, `glow.rs`), and the window's slow tick kept going
+    /// (20 frames a second: enough for a breath and a beat, and light on a
+    /// processor the game may be using), or the frame clock where `fast`
+    /// (the opening tune with the launcher in front and no game running:
+    /// every beat in time); `None` where Windows' "show animations" is off:
+    /// the glow stands still then.
+    pub(super) fn glow_clock(&mut self, fast: bool) -> Option<u64> {
+        if self.t.instant {
+            return None;
+        }
+        if fast {
+            self.fast();
+        } else {
+            self.slow();
+        }
+        Some(self.now)
+    }
+
     /// The window paints again soon although no value is on its way: only
     /// for something that ends by itself (a job's progress bar).
     pub(super) fn keep_moving(&mut self) {

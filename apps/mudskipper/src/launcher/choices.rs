@@ -296,6 +296,11 @@ pub(super) struct Choices {
     /// many are to be made (`super::compile`). Added 2026-12-06 evening,
     /// both engines.
     pub compile_first: bool,
+    /// The launcher's opening tune when it opens, the fish's glow following
+    /// it (2026-12-12, the user: "when you open it it opens and the tune
+    /// plays along side it"; `super::music::theme`). On by default at the
+    /// user's word; Settings > Game & tools > Sound turns it off.
+    pub theme_tune: bool,
     /// NVIDIA Reflex where larp plays: an index of [`REFLEX`] (Off, On, On +
     /// Boost). On by default, as the launcher always set it on an RTX card;
     /// a row of its own since 2026-12-08 (the user: "anything else we can
@@ -562,6 +567,7 @@ impl Default for Choices {
             log: true,
             prepare: false,
             compile_first: false,
+            theme_tune: true,
             extra: String::new(),
         }
     }
@@ -791,6 +797,8 @@ impl Choices {
         c.prepare = on("prepare", c.prepare);
         // The compile-before-play question's "Always do this" (2026-12-06).
         c.compile_first = on("compile_first", c.compile_first);
+        // The opening tune (2026-12-12).
+        c.theme_tune = on("theme_tune", c.theme_tune);
         c.dlss = on("dlss", c.dlss);
         // Reflex and the performance panel at the start where larp plays
         // (2026-12-08); unsaved, their defaults.
@@ -894,6 +902,8 @@ impl Choices {
             ("prepare", bit(self.prepare)),
             // The compile-before-play question's "Always do this" (2026-12-06).
             ("compile_first", bit(self.compile_first)),
+            // The opening tune (2026-12-12).
+            ("theme_tune", bit(self.theme_tune)),
             ("dlss", bit(self.dlss)),
             // The frame cap larp plays with (every card but AMD's), its own:
             // read back in place of the AMD engine's menu file (2026-12-06).
@@ -1586,6 +1596,8 @@ mod tests {
             log: false,
             prepare: true,
             compile_first: true,
+            // The opening tune turned off, kept (2026-12-12).
+            theme_tune: false,
             // Larp's Reflex and performance panel at the start, kept (2026-12-08).
             reflex: 2,
             // AMD Anti-Lag 2, kept (2026-12-10).

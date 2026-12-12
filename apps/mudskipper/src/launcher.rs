@@ -29,6 +29,9 @@ mod recommend;
 /// The Runtimes page's list of what each engine and card needs (2026-12-10,
 /// the launcher rework).
 mod runtimes;
+/// The game's music for the fish's glow, from Windows' per-app meters
+/// (2026-12-12).
+mod music;
 /// The launcher's own updates from GitHub Releases, asked first (2026-12-10,
 /// from vodka's launcher).
 mod update;
@@ -975,7 +978,8 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
         // game does (`window::playing`; 2026-12-07, the user's word: "keep
         // launcher open when game opens", "when you alt f4 the game do not
         // bring up the launcher again"). It was hidden here, then shown again.
-        window::playing(window);
+        // (With the game's process, for the fish's glow, 2026-12-12.)
+        window::playing(window, child.id());
         Ok(child.wait()?.code().unwrap_or(-1) as u32)
     } else {
         let exe = std::env::current_exe()?;

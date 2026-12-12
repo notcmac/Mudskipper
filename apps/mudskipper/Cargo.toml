@@ -47,6 +47,9 @@ windows-sys = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",
+    # The game's processes, for the fish's glow to follow the game's music
+    # (`launcher\music.rs`, 2026-12-12): CreateToolhelp32Snapshot.
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
@@ -64,6 +67,21 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+] }
+# The game's sound level for the fish's glow (`launcher\music.rs`,
+# 2026-12-12, the user: "glows in line with music"): Windows' per-app audio
+# meters, the volume mixer's own, through COM. Already the workspace's (the
+# engine's audio recorder in `mudskipper-hle` uses the same features).
+# (And the launcher's opening tune, 2026-12-12: Media Foundation decodes its
+# MP3, SHCreateMemStream holds it, PlaySound plays it.)
+windows = { workspace = true, features = [
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
 ] }
 
 [build-dependencies]
