@@ -16,6 +16,9 @@
 //! `present` (swap chain).
 
 mod submitzones;
+// `LARP_SUBMIT_AHEAD`: the title's submissions sent on a layer thread (vodka
+// c0014e1, GPL-3.0-or-later, after LarpCity's #5706; 2026-12-11).
+mod submitahead;
 // AMD Anti-Lag 2 (upstream larp's AMD releases, 2026-12-10).
 pub mod antilag;
 // An AMD card's generation by its PCI device id (larp-amd 9e3068f, 2026-12-10).
@@ -54,6 +57,10 @@ pub mod pager;
 pub mod pieces;
 /// Streamed mip levels on the card, under handles (in the title's memory's place).
 pub mod mips;
+// `LARP_GPU_DETILE`: streamed block-compressed levels detiled by a compute
+// pass (vodka 682ed12 and 88d765f, GPL-3.0-or-later, after LarpCity's #5479;
+// 2026-12-11).
+mod detile_gpu;
 mod bufobj;
 /// The title's freed view slots, held back from its pool while lists in flight can name them.
 pub mod slotfree;

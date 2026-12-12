@@ -596,10 +596,11 @@ mod tests {
     }
 
     /// The cards the page is drawn for: an NVIDIA RTX card (larp plays), an
-    /// AMD card with Mudskipper's own engine and with Larp+, and any other.
-    fn cards() -> [(&'static str, Choices); 4] {
-        let of = |maker, amd_larp| Choices { maker, amd_larp, ..Choices::default() };
-        [("nv", of(Maker::NvidiaRtx, false)), ("amd", of(Maker::Amd, false)), ("amd-larp", of(Maker::Amd, true)), ("other", of(Maker::Other, false))]
+    /// AMD card (Mudskipper's own engine), and any other. (An AMD card with
+    /// Larp+ went with Larp+ for AMD, 2026-12-11.)
+    fn cards() -> [(&'static str, Choices); 3] {
+        let of = |maker| Choices { maker, ..Choices::default() };
+        [("nv", of(Maker::NvidiaRtx)), ("amd", of(Maker::Amd)), ("other", of(Maker::Other))]
     }
 
     fn offers(tables: &Tables, id: u32) -> bool {

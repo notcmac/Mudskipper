@@ -1812,18 +1812,36 @@ fn writers_done(generation: usize) {
             || SHARD_WRITING.iter().any(|w| w.0[generation].load(Ordering::Acquire) != 0)
     };
     let mut since = None;
+    let sleeps = feed_wait_sleep();
     while busy() {
         spins += 1;
         if spins < 64 {
             std::hint::spin_loop();
-        } else {
+        } else if !sleeps || spins < 320 {
             since.get_or_insert_with(std::time::Instant::now);
             std::thread::yield_now();
+        } else {
+            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) f66e98a, v0.6.0 wave 7 (credited there to Xmarc /
+            // recompdev, its issue #266), 2026-12-11: past the yields, 1 ms sleeps, so a submitting thread of
+            // higher priority cannot starve a title thread of lower priority that is finishing its copy
+            // (`SwitchToThread` gives way only to threads of the same priority). `LARP_FEED_WAIT_SLEEP`.
+            since.get_or_insert_with(std::time::Instant::now);
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
     if let Some(since) = since {
-        waited_long(since.elapsed());
+        let elapsed = since.elapsed();
+        // The hitch line (`LARP_HITCH_MS`; vodka 360e65a, 2026-12-11).
+        crate::host::note_hitch_us(crate::host::HITCH_HEAPFEED, elapsed.as_micros() as u64);
+        waited_long(elapsed);
     }
+}
+
+/// `LARP_FEED_WAIT_SLEEP` (on; an off word such as `0` or `off`: yields only, as before): [`writers_done`]
+/// sleeps 1 ms at a time past its spins and 256 yields. From vodka f66e98a, which has no switch (2026-12-11).
+fn feed_wait_sleep() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_FEED_WAIT_SLEEP").is_none() || larp_core::switch::on("LARP_FEED_WAIT_SLEEP"))
 }
 
 /// A submission waits this long or more for title writers only when one of

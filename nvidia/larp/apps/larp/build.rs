@@ -331,6 +331,32 @@ const SHADOW_ATLAS: [&str; 7] = [
     "dbdbf36298727135.compute",
 ];
 
+/// The replacement outputs' lock (vodka 2185717, GPL-3.0-or-later; 2026-12-11):
+/// `path` opened with no sharing, so a second build's open fails with a
+/// sharing violation until the first's handle is closed (at the end of
+/// [`replacements`], or when its process ends, so no lock is left behind).
+/// Waits for it, a tenth of a second at a time, for up to 30 minutes.
+#[cfg(windows)]
+fn replacement_lock(path: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    /// `ERROR_SHARING_VIOLATION`.
+    const SHARING_VIOLATION: i32 = 32;
+    let started = std::time::Instant::now();
+    loop {
+        match std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).share_mode(0).open(path) {
+            Ok(file) => return file,
+            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) && started.elapsed() < std::time::Duration::from_secs(30 * 60) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => panic!("{}: {e}", path.display()),
+        }
+    }
+}
+
+/// No lock elsewhere (this workspace builds on Windows; 2026-12-11).
+#[cfg(not(windows))]
+fn replacement_lock(_path: &Path) {}
+
 fn replacements() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let shaders = repo.join("shaders");
@@ -373,6 +399,14 @@ fn replacements() {
     }
     files.sort();
     std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+    // Debug, release and test builds share this output, even with separate
+    // Cargo target folders: the freshness check and the writes are serialised
+    // so another build cannot rename the same staging file under this one.
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 2185717, 2026-12-11; held
+    // until the end of this function. (Vodka's `File::lock` is newer than this
+    // workspace's minimum Rust version: [`replacement_lock`] opens the file
+    // unshared instead.)
+    let _lock = replacement_lock(&repo.join("target").join("shader-replace.lock"));
     let mut include = None;
     shader_inputs(&shaders, &mut include);
     // The compiler and build script are inputs like an include: an output older

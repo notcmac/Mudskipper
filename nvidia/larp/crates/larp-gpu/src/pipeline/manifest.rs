@@ -187,6 +187,35 @@ const RUNTIME_ONLY_VODKA_ROUND5: [&str; 3] = ["LARP_DEFER_LISTS", "LARP_THIN_THR
 /// the layer's own passes after the title's, never on a pipeline of the title's; kept apart from
 /// [`RUNTIME_ONLY`] so that list merges as it is.
 const RUNTIME_ONLY_ROUND5_PICTURE: [&str; 2] = ["LARP_DLSS_REACTIVE", "LARP_SHARPENER"];
+/// Nor do these, the round-6 upstream sync's two switches (ours, 2026-12-11): how the layer copies title
+/// memory it reads in place (`LARP_SAFECOPY_SMALL`, beside LarpCity #4774, 8c61cff6) and whether the title's
+/// achievement progress is kept (`LARP_ACHIEVEMENTS`, beside LarpCity #3313, 2566fff2). Neither touches a
+/// pipeline; kept apart from [`RUNTIME_ONLY`] so that list merges as it is.
+const RUNTIME_ONLY_ROUND6: [&str; 2] = ["LARP_SAFECOPY_SMALL", "LARP_ACHIEVEMENTS"];
+/// Nor do these, round 6's memory and heap ports from vodka v0.6.0 (skuza-oss/vodka, GPL-3.0-or-later,
+/// 2026-12-11): where ray tracing's fixed tiles lie (ec760fe, LarpCity #5692), how a `Barrier` call's
+/// global barriers are merged (505b2e6, vodka lists it runtime-only too) and the texture heaps' size
+/// (88d765f). None is part of a pipeline's description; kept apart so the lists above merge as they are.
+const RUNTIME_ONLY_VODKA6_MEM: [&str; 3] = ["LARP_FIXED_TILE_HEAPS", "LARP_BARRIER_MERGE", "LARP_TEX_BLOCK_STREAMING"];
+/// Nor do these, the round-6 ports of vodka v0.6.0's submission and texture work (skuza-oss/vodka,
+/// GPL-3.0-or-later, 2026-12-11), each in vodka's own list: `LARP_SUBMIT_AHEAD` (c0014e1, which thread sends
+/// the title's submissions) and `LARP_GPU_DETILE` (682ed12, whether streamed levels are detiled by the layer's
+/// own compute pass, an internal helper and no title pipeline). Kept apart from [`RUNTIME_ONLY`] so that list
+/// merges as it is. With wave 7 (f66e98a): `LARP_MMCSS_RELAY` (in vodka's list; threads' priority) and ours,
+/// `LARP_FEED_WAIT_SLEEP` (how the fed heap waits for title writers) and `LARP_ALIAS_FLOAT_APART` (where two
+/// alias-pool textures are placed in a heap, not what a pipeline is). With 360e65a's scheduling and hitch
+/// diagnostics, in vodka's list: `LARP_HITCH_MS`, `LARP_THIN_PRIORITY` and `LARP_THIN_CORES` (a log line and
+/// threads' priority and processors).
+const RUNTIME_ONLY_VODKA6_GPU: [&str; 8] = [
+    "LARP_SUBMIT_AHEAD",
+    "LARP_GPU_DETILE",
+    "LARP_MMCSS_RELAY",
+    "LARP_FEED_WAIT_SLEEP",
+    "LARP_ALIAS_FLOAT_APART",
+    "LARP_HITCH_MS",
+    "LARP_THIN_PRIORITY",
+    "LARP_THIN_CORES",
+];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
 /// Nor do these folders and files, which say where larp keeps or finds
@@ -728,6 +757,12 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_VODKA_ROUND5.contains(&key.as_str())
         // (The round-5 picture switches from vodka, 2026-12-11.)
         && !RUNTIME_ONLY_ROUND5_PICTURE.contains(&key.as_str())
+        // (The round-6 upstream sync's switches, 2026-12-11.)
+        && !RUNTIME_ONLY_ROUND6.contains(&key.as_str())
+        // (Round 6's memory and heap switches from vodka v0.6.0, 2026-12-11.)
+        && !RUNTIME_ONLY_VODKA6_MEM.contains(&key.as_str())
+        // (The round-6 vodka v0.6.0 submission and texture switches, 2026-12-11.)
+        && !RUNTIME_ONLY_VODKA6_GPU.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -986,6 +1021,12 @@ mod tests {
             assert!(!RUNTIME_ONLY_VODKA_ROUND5.contains(&input), "{input} is listed as runtime-only");
             // (2026-12-11: nor among the round-5 picture switches.)
             assert!(!RUNTIME_ONLY_ROUND5_PICTURE.contains(&input), "{input} is listed as runtime-only");
+            // (Round 6, 2026-12-11: nor among the upstream sync's switches.)
+            assert!(!RUNTIME_ONLY_ROUND6.contains(&input), "{input} is listed as runtime-only");
+            // (2026-12-11: nor among round 6's memory and heap switches.)
+            assert!(!RUNTIME_ONLY_VODKA6_MEM.contains(&input), "{input} is listed as runtime-only");
+            // (2026-12-11: nor among the round-6 vodka v0.6.0 submission and texture switches.)
+            assert!(!RUNTIME_ONLY_VODKA6_GPU.contains(&input), "{input} is listed as runtime-only");
         }
         for knob in RUNTIME_ONLY
             .into_iter()
@@ -994,6 +1035,9 @@ mod tests {
             .chain(RUNTIME_ONLY_ROUND5)
             .chain(RUNTIME_ONLY_VODKA_ROUND5)
             .chain(RUNTIME_ONLY_ROUND5_PICTURE)
+            .chain(RUNTIME_ONLY_ROUND6)
+            .chain(RUNTIME_ONLY_VODKA6_MEM)
+            .chain(RUNTIME_ONLY_VODKA6_GPU)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }

@@ -372,6 +372,25 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             }
         }
     }
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) f66e98a, v0.6.0 wave 7, its pull request #443 (rison1337;
+    // its issues #295 and #322), 2026-12-11: the shoreline pass's RGBA32F storage texture and the packed-float
+    // (R11G11B10) render target that lies over part of it on the title's pages have opaque, different layouts
+    // on the host, so even an overlap held to their common bytes left a blue fringe along water's edges. Two
+    // such members that do not share all their bytes never share host memory (`LARP_ALIAS_FLOAT_APART`, on
+    // unless `0` or `off`). Vodka also keeps them apart in its tiled packer (larpcity/larp #5693), which this
+    // tree does not have.
+    if alias_float_apart() {
+        for i in 0..ones.len() {
+            for j in (i + 1)..ones.len() {
+                if shares[i][j]
+                    && incompatible_float_alias((&ones[i].desc, ones[i].bytes), (&ones[j].desc, ones[j].bytes), common_bytes(&ones[i].spans, &ones[j].spans))
+                {
+                    shares[i][j] = false;
+                    shares[j][i] = false;
+                }
+            }
+        }
+    }
     // Each at an offset (0, or the end of one placed) where everything
     // placed that it would overlap shares a page with it: largest first at
     // the lowest such offset, as before, and (from MiniXS, Androtim/MiniXS,
@@ -508,6 +527,101 @@ fn alias_overlap_limit() -> bool {
 fn allowed_overlap(common: u64, bytes_a: u64, size_a: u64, bytes_b: u64, size_b: u64) -> u64 {
     let scaled = |bytes: u64, size: u64| (u128::from(common.min(bytes)) * u128::from(size) / u128::from(bytes.max(1))) as u64;
     scaled(bytes_a, size_a).min(scaled(bytes_b, size_b))
+}
+
+/// `LARP_ALIAS_FLOAT_APART` (on; `0` or `off`: as before): the shoreline pass's two float textures are never
+/// given shared host memory where they share only part of their bytes ([`incompatible_float_alias`]). From
+/// vodka (skuza-oss/vodka, GPL-3.0-or-later) f66e98a, its pull request #443 (rison1337), which has no switch;
+/// 2026-12-11.
+fn alias_float_apart() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_ALIAS_FLOAT_APART").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off"));
+        tracing::info!(on, "alias pool: the shoreline's float storage and packed-float target kept apart (LARP_ALIAS_FLOAT_APART)");
+        on
+    })
+}
+
+/// The bytes two members have in common on the title's pages, from their spans (page, from, to). As vodka
+/// f66e98a's `common_bytes` (2026-12-11).
+fn common_bytes(a: &[([usize; 2], usize, usize)], b: &[([usize; 2], usize, usize)]) -> u64 {
+    let mut total = 0u64;
+    for &(pa, a0, a1) in a {
+        for &(pb, b0, b1) in b {
+            if pa == pb && a1.min(b1) > a0.max(b0) {
+                total += (a1.min(b1) - a0.max(b0)) as u64;
+            }
+        }
+    }
+    total
+}
+
+/// The shoreline pass's pair: an RGBA32F texture with unordered access only and an R11G11B10_FLOAT render
+/// target with unordered access, both 2D (vodka f66e98a, PR #443, 2026-12-11).
+fn is_shoreline_float_pair(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
+    use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT};
+    let (storage, target) = match (a.Format, b.Format) {
+        (DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT) => (a, b),
+        (DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT) => (b, a),
+        _ => return false,
+    };
+    storage.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && target.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && storage.Flags == D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+        && target.Flags == (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+}
+
+/// The shoreline pass writes an RGBA32F texture (program 691c456b95e4519f) and later samples it
+/// (ee153b918d4ef2c9); a packed-float render target lies over part of it on the title's pages. On the host
+/// the two have opaque layouts of their own: even matching the title's page offsets left a blue fringe
+/// (vodka issue #322). Whether `a` and `b`, with `common` title bytes in common, are such a pair sharing only
+/// part of their bytes (vodka f66e98a, PR #443, 2026-12-11).
+fn incompatible_float_alias((a, bytes_a): (&D3D12_RESOURCE_DESC, u64), (b, bytes_b): (&D3D12_RESOURCE_DESC, u64), common: u64) -> bool {
+    if common >= bytes_a && common >= bytes_b {
+        return false;
+    }
+    is_shoreline_float_pair(a, b)
+}
+
+#[cfg(test)]
+#[test]
+fn shoreline_float_views_cannot_share_a_partial_allocation() {
+    // From vodka f66e98a (PR #443), 2026-12-11.
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT};
+    let storage = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        ..Default::default()
+    };
+    let target = D3D12_RESOURCE_DESC {
+        Format: DXGI_FORMAT_R11G11B10_FLOAT,
+        Flags: storage.Flags | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        ..storage
+    };
+    let full = 4 << 20;
+    let part = 960 << 10;
+    assert!(incompatible_float_alias((&storage, full), (&target, part), part));
+    assert!(incompatible_float_alias((&target, part), (&storage, full), part));
+    assert!(!incompatible_float_alias((&storage, full), (&target, full), full));
+    let mask = D3D12_RESOURCE_DESC { Format: DXGI_FORMAT_R8_UNORM, ..target };
+    assert!(!incompatible_float_alias((&storage, full), (&mask, part), part));
+    let sampled = D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_NONE, ..target };
+    assert!(!incompatible_float_alias((&storage, full), (&sampled, part), part));
+}
+
+#[cfg(test)]
+#[test]
+fn common_bytes_count_only_the_same_page() {
+    // 2026-12-11: 0x1000 bytes in common on page [0, 1]; nothing on another page.
+    let a = [([0, 1], 0x0, 0x2000)];
+    let b = [([0, 1], 0x1000, 0x3000), ([0, 2], 0x0, 0x2000)];
+    assert_eq!(common_bytes(&a, &b), 0x1000);
+    assert_eq!(common_bytes(&a, &[([0, 2], 0x0, 0x2000)]), 0);
 }
 
 #[cfg(test)]

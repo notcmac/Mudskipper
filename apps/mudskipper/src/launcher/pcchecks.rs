@@ -471,7 +471,8 @@ enum NvCache {
 #[derive(Debug)]
 struct Facts {
     maker: Maker,
-    /// Whether larp's engine plays (every card but an AMD one, or Larp+).
+    /// Whether larp's engine plays (every card but an AMD one; Larp+ for AMD
+    /// went on 2026-12-11).
     larp: bool,
     /// The card the game runs on: vendor, name, its own memory. (Kept for
     /// the driver checks; whether it can run the game at all went with the

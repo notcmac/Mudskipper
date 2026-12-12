@@ -19,8 +19,8 @@ two goals:
    the output size change the picture and the card's memory far more than the frame rate. What
    raises the number on screen is **frame generation**, where your card has it.
 2. **Which engine plays.** On an NVIDIA card the launcher plays the game with the **Larp+**
-   engine, our own build of larp. On an AMD Radeon card it plays with **Mudskipper's own** engine
-   unless Home's **Engine** row is set to Larp+: see [AMD with the Larp+ engine](#amd-with-the-larp-engine-new).
+   engine, our own build of larp. On an AMD Radeon card it always plays with **Mudskipper's own**
+   engine (Larp+ for AMD went in 1.4).
 3. **Keep the game's own quality levels.** **Game graphics** at **Console (Series X)**. Where larp
    plays (NVIDIA) the launcher starts there since 2026-12-10, and moves a Medium it saved before
    to it once. On an AMD card Mudskipper's engine starts at **Medium**, which lowers shadows,
@@ -227,7 +227,7 @@ RTX 4060 Ti (16 GB), 4070 Ti Super, 4080, 4080 Super, 4090, RTX 5060 Ti (16 GB),
 
 ## AMD Radeon cards (Mudskipper engine)
 
-What the launcher plays on an AMD card unless Home's **Engine** row is set to Larp+.
+What the launcher plays on every AMD card.
 Upstream larp's player reports are for the larp engine, so the rows below lean more on this
 launcher's own memory check and on the PC Mudskipper is tuned on (an RX 7900 XTX). Treat them as
 a first guess.
@@ -312,29 +312,6 @@ RX 7900 XT (20 GB), 7900 XTX (24 GB).
 
 The Max FPS column is what the PC Mudskipper is tuned on (RX 7900 XTX) starts with: FSR Performance,
 FSR 3.1, frame generation on, Uncapped, Extra GPU optimizations on.
-
-### AMD with the Larp+ engine (new)
-
-Only if you set Home's **Engine** row to **Larp+** (new in 1.3, still being tested on AMD). Since
-1.3.1 Larp+ on an AMD card is larp's own AMD release (v1.3.1-amd-rc.4), its engine unchanged, with our
-F1, F3 and F11 menus and keys added; frame caps 30, 40, 60, 120 or 240, and FSR frame generation 3.1 on
-RX 9000 cards, as larp's AMD notes advise. The NVIDIA rules apply, with FSR in place of DLSS:
-
-- **Console:** Xbox Series S on 12 GB or less; Xbox Series X on 16 GB or more.
-- **Upscaler:** FSR Balanced on 8 GB; FSR Quality on 12 GB or more. **Upscaled by:** FSR 4 on RX
-  9000, FSR 3.1 on others.
-- **Output:** 1920 × 1080 on 8 GB; 2560 × 1440 on 12 GB or more with a 16:9 screen of 1440p or more.
-- **Frame generation:** 2x on 12 GB or more (FSR makes one in-between frame); Off on 8 GB for Max
-  quality.
-- **AMD Anti-Lag 2:** On (the default; the same row drives Mudskipper's engine). It stands aside
-  while frame generation runs.
-- **RX 9000:** if **F1 > Graphics > Global illumination quality** <sub>settings.ini
-  `global_illumination_quality`</sub> is Ultra, set it to High: Ultra shows triangle artifacts on
-  cars.
-- **If the pause menu, map or phone close by themselves** (12 GB or more): **VRAM limit** Default and
-  **Streaming budget** 3000 MB.
-- Do not add OptiScaler or other third-party frame generation: Radeon players report device-removed
-  crashes with them.
 
 ---
 

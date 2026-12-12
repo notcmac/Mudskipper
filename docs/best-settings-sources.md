@@ -2,8 +2,8 @@
 
 Every recommendation in `best-settings-by-card.md` / `BEST-SETTINGS.txt`, with where it comes from.
 Paths are in this repository unless marked **upstream** (larpcity/larp
-`release/v1.3.1`, identical in these files to `release/amd-v1.3.1`) or **WIP** (Larp+ on AMD cards, new
-in 1.3.0, branch `feature/amd-larp-engine`, not yet tested on an AMD card). Line numbers are as read on
+`release/v1.3.1`, identical in these files to `release/amd-v1.3.1`). (The **WIP** marks, Larp+ on AMD
+cards, went with Larp+ for AMD before 1.4: AMD cards play Mudskipper's engine alone.) Line numbers are as read on
 2026-12-10, before that day's last launcher edits: some have moved by a few lines. Card memory sizes (e.g.
 RTX 2080 Ti = 11 GB) are public specifications, not from the repo.
 
@@ -79,15 +79,8 @@ RTX 2080 Ti = 11 GB) are public specifications, not from the repo.
 | FSR Performance for Max FPS; FSR Balanced on 8 GB quality | `docs/reference.md:666-667` (a lower profile frees the card; same fps where the processor limits); tuned PC `choices.rs:578-589`; Balanced on 8 GB mirrors `recommend.rs:267` (larp engine) |
 | 20 GB+ Max FPS = tuned choices (FSR Performance, FSR 3.1, FG on, Uncapped, Extra GPU optimizations, borderless) | `choices.rs:545-589` (`for_pc`, `tuned`); `window.rs:461` (needs Translate and Warm) |
 
-## AMD with the Larp+ engine (WIP)
-
-| Recommendation | Source |
-|---|---|
-| Engine row, Larp+ choice, Anti-Lag 2 on by default and stands aside during FG, FSR FG 2x | WIP `apps/mudskipper/src/launcher/choices.rs` (`amd_larp`, `AMD_ENGINES`, `antilag`, `ANTILAG`); WIP `locales/en.json` `launcher.engine.*`, `launcher.antilag.*`, `launcher.amd_larp.framegen` |
-| Series S <= 12 GB, Balanced 8 GB / Quality 12 GB+, FG 2x on 12 GB+ for RDNA2/3/4 | `recommend.rs:242-280` |
-| RX 9000 GI High if Ultra | `recommend.rs:290-292`; `en.json:963` |
-| Menus closing: VRAM limit default, stream budget 3000 | `recommend.rs:300-305`; `en.json:934` |
-| No OptiScaler on Radeon | `en.json:944`; upstream "Never proposed" |
+(The section "AMD with the Larp+ engine (WIP)" went with that section of `best-settings-by-card.md`,
+when Larp+ for AMD was removed before 1.4.)
 
 ## Checking and troubleshooting
 
@@ -130,8 +123,7 @@ RTX 2080 Ti = 11 GB) are public specifications, not from the repo.
    `docs/reference.md`, marked as still being tested.
 8. **Max FPS gains from lower mode/output/RT Off** are reasoning, not measurement; upstream says
    mode/output barely matter.
-9. **Larp+ on AMD** (branch `feature/amd-larp-engine`, 1.3.0) is untested on AMD hardware; its
-   section should ship only with that build.
+9. (**Larp+ on AMD**, untested on AMD hardware, was removed before 1.4 with its section.)
 10. **Cards with no reports at all:** RTX 3050, RTX 5050, RTX 2060 12 GB, RTX 3090/3090 Ti, RX 7600 XT,
     RX 7900 GRE and others get tier rules only.
 11. **`+0x2473e88`** (4K, Native, all ultra) is marked fixed in this build

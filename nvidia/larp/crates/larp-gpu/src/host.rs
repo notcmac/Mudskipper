@@ -2670,6 +2670,117 @@ pub fn on_frame_thread(start: fn()) {
     let _ = ON_FRAME_THREAD.set(start);
 }
 
+// Hitch diagnostics (`LARP_HITCH_MS`) and the translator threads' power
+// setting, from vodka (skuza-oss/vodka, GPL-3.0-or-later) 360e65a, its
+// adaptation of recompdev/tequila b1bafc74 (GPL-3.0); ported 2026-12-11
+// (round 6). A frame whose interval reaches the threshold (65 ms unless set;
+// `0` turns it off) is said at warn with what its threads spent their time
+// in since the last present. The samples overlap across threads and nested
+// waits: they cannot be summed or taken from the frame's time.
+
+/// Opts the current thread out of Windows 11's EcoQoS execution-speed
+/// throttling (vodka 360e65a, 2026-12-11).
+pub(crate) fn disable_thread_power_throttling() {
+    // SAFETY: plain call on our own thread; `state` outlives the call.
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, ThreadPowerThrottling,
+        };
+        let state = THREAD_POWER_THROTTLING_STATE {
+            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: 0,
+        };
+        let _ = SetThreadInformation(
+            GetCurrentThread(),
+            ThreadPowerThrottling,
+            (&raw const state).cast(),
+            size_of_val(&state) as u32,
+        );
+    }
+}
+
+/// The hitch line's slots (vodka 360e65a, 2026-12-11).
+pub(crate) const HITCH_PRESENT: usize = 0;
+pub(crate) const HITCH_DLSSFG: usize = 1;
+pub(crate) const HITCH_PREP: usize = 2;
+pub(crate) const HITCH_PRE_PREP: usize = 3;
+pub(crate) const HITCH_GPU_WAIT: usize = 4;
+pub(crate) const HITCH_THIN_WAIT: usize = 5;
+pub(crate) const HITCH_REFLEX: usize = 6;
+pub(crate) const HITCH_FRAME_WAIT: usize = 7;
+pub(crate) const HITCH_HEAPFEED: usize = 8;
+pub(crate) const HITCH_PSO_WAIT: usize = 9;
+static HITCH_US: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Adds `us` microseconds to the hitch line's `slot` (nothing with the line
+/// off). Vodka 360e65a, 2026-12-11.
+#[inline]
+pub(crate) fn note_hitch_us(slot: usize, us: u64) {
+    if us > 0 && hitch_threshold_us() != 0 {
+        HITCH_US[slot].fetch_add(us, Ordering::Relaxed);
+    }
+}
+
+/// `LARP_HITCH_MS` in microseconds (65 ms unless set; `0`: no hitch line).
+/// Vodka 360e65a, 2026-12-11.
+fn hitch_threshold_us() -> u64 {
+    static THRESH: OnceLock<u64> = OnceLock::new();
+    *THRESH.get_or_init(|| hitch_threshold_us_of(std::env::var("LARP_HITCH_MS").ok().as_deref()))
+}
+
+/// [`hitch_threshold_us`]'s reading of a value (2026-12-11).
+fn hitch_threshold_us_of(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(65).saturating_mul(1000)
+}
+
+/// At a present at `now` after one at `before`: the counters since are
+/// taken, and said at warn if the interval reached the threshold, outside the
+/// menu's hold (vodka 360e65a, 2026-12-11).
+fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
+    let thresh = hitch_threshold_us();
+    if thresh == 0 {
+        return;
+    }
+    let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    let drawn_now = crate::draw::drawn();
+    let frame_draws = drawn_now.saturating_sub(HITCH_DRAWN_PREV.swap(drawn_now, Ordering::Relaxed));
+    let Some(before) = before else { return };
+    let dt_us = now.saturating_duration_since(before).as_micros().min(u128::from(u32::MAX)) as u64;
+    if dt_us < thresh || crate::pipeline::holding_input() {
+        return;
+    }
+    let ms = |us: u64| format!("{:.1}", us as f64 / 1e3);
+    tracing::warn!(
+        dt_ms = %ms(dt_us),
+        present_ms = %ms(h_us[HITCH_PRESENT]),
+        dlssfg_ms = %ms(h_us[HITCH_DLSSFG]),
+        prep_ms = %ms(h_us[HITCH_PREP]),
+        pre_prep_ms = %ms(h_us[HITCH_PRE_PREP]),
+        gpu_wait_ms = %ms(h_us[HITCH_GPU_WAIT]),
+        thin_wait_ms = %ms(h_us[HITCH_THIN_WAIT]),
+        reflex_ms = %ms(h_us[HITCH_REFLEX]),
+        frame_wait_ms = %ms(h_us[HITCH_FRAME_WAIT]),
+        heapfeed_ms = %ms(h_us[HITCH_HEAPFEED]),
+        pso_wait_ms = %ms(h_us[HITCH_PSO_WAIT]),
+        draws = frame_draws,
+        making = crate::pipeline::making(),
+        "hitch: frame interval exceeded threshold (LARP_HITCH_MS; the times overlap across threads)"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn the_hitch_threshold_is_65_ms_unless_set() {
+    // 2026-12-11 (vodka 360e65a).
+    assert_eq!(hitch_threshold_us_of(None), 65_000);
+    assert_eq!(hitch_threshold_us_of(Some(" 100 ")), 100_000);
+    assert_eq!(hitch_threshold_us_of(Some("0")), 0);
+    assert_eq!(hitch_threshold_us_of(Some("soon")), 65_000);
+}
+
 /// Called first by each of the layer's frame threads: the relay, its
 /// helper and the lander, the memory value watcher, the shadow refresh
 /// workers, the texture thread, the frame pacer. The layer's other
@@ -3508,8 +3619,9 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         // Device-removed data (the command that faulted, the faulting
-        // address), read when the device is removed.
-        if dred_on() {
+        // address), read when the device is removed. (With
+        // `LARP_D3D12_DRED=hw` too: vodka a446760, 2026-12-11.)
+        if dred_hw_on() {
             let mut dred: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
             if D3D12GetDebugInterface(&mut dred).is_ok()
                 && let Some(dred) = dred
@@ -4767,7 +4879,37 @@ mod twin_copy_indices_tests {
 /// the card stood in.
 pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::switch::on("LARP_D3D12_DRED"))
+    // `hw` is the runtime's data alone ([`dred_hw_on`]): not this (vodka a446760, 2026-12-11).
+    *ON.get_or_init(|| !dred_hw_asked() && larp_core::switch::on("LARP_D3D12_DRED"))
+}
+
+/// Whether a `LARP_D3D12_DRED` value is the word `hw` (trimmed, one pair of
+/// double quotes taken off, any case). From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) a446760, v0.6.0 wave 8.1 (2026-12-11).
+fn dred_hw_word(value: Option<&std::ffi::OsStr>) -> bool {
+    value
+        .and_then(|v| v.to_str())
+        .map(|v| {
+            let v = v.trim();
+            v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v).trim()
+        })
+        .is_some_and(|v| v.eq_ignore_ascii_case("hw"))
+}
+
+/// `LARP_D3D12_DRED=hw` (vodka a446760, 2026-12-11): read once.
+fn dred_hw_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| dred_hw_word(std::env::var_os("LARP_D3D12_DRED").as_deref()))
+}
+
+/// Whether the runtime keeps device-removed data (breadcrumbs, page faults,
+/// objects' names): with `LARP_D3D12_DRED` on ([`dred_on`]), or with
+/// `LARP_D3D12_DRED=hw`, which asks for the runtime's data alone, without
+/// this layer's notes of every command or program ([`HostList::note_op`],
+/// [`HostList::note_program`]) and what they cost. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) a446760, v0.6.0 wave 8.1 (2026-12-11).
+pub(crate) fn dred_hw_on() -> bool {
+    dred_on() || dred_hw_asked()
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -4856,7 +4998,8 @@ pub(crate) fn names_on() -> bool {
         // (and never warned on an unknown word) when `dred_on` or Aftermath
         // already named objects.
         let named = larp_core::switch::on("LARP_NAME_OBJECTS");
-        dred_on() || aftermath_wanted() || named
+        // (`LARP_D3D12_DRED=hw` names them too: vodka a446760, 2026-12-11.)
+        dred_hw_on() || aftermath_wanted() || named
     })
 }
 
@@ -7876,7 +8019,10 @@ pub(crate) fn settle_now(why: usize) {
     if !late() {
         return;
     }
-    let Some(host) = host() else {
+    // Until the device is made no caller can have submitted flights, so a
+    // CPU fence wait must not start (or wait on) the device's making. From
+    // vodka (skuza-oss/vodka, GPL-3.0-or-later) 88d765f (2026-12-11).
+    let Some(host) = host_if_initialized() else {
         return;
     };
     let locking = crate::submitzones::within(crate::submitzones::Kind::Lock);
@@ -7920,6 +8066,9 @@ static LAND_STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomi
 // f57e5a4 (0.5.1): MMCSS "Games" above 12 logical processors, above normal at
 // 12 or fewer, after dropping both threads to normal showed frame-pacing
 // stutter. Ported 2026-12-10. The same on every card (a processor matter).
+// vodka f66e98a (v0.6.0 wave 7) makes above normal the default on every
+// processor; that default is not taken here (2026-12-11, the existing default
+// stays; `LARP_MMCSS_RELAY=0` gives it; [`relay_boost_for`] says why).
 
 /// `AvSetMmThreadCharacteristicsW`.
 type AvSetMmThreadCharacteristicsW = unsafe extern "system" fn(*const u16, *mut u32) -> *mut std::ffi::c_void;
@@ -7983,9 +8132,18 @@ enum RelayBoost {
 }
 
 /// `LARP_MMCSS_RELAY`: `1`/`on` MMCSS, `0`/`off` above normal (vodka's two),
-/// `none` as before (ours, for an A/B); unset or another value, vodka's
-/// default by `logical` processors: MMCSS above 12, above normal at 12 or
-/// fewer (2026-12-10).
+/// `none` as before (ours, for an A/B); unset or another value, by
+/// `logical` processors: MMCSS above 12, above normal at 12 or fewer.
+///
+/// 2026-12-11 (round 6): vodka (skuza-oss/vodka, GPL-3.0-or-later) f66e98a,
+/// v0.6.0 wave 7 (credited there to Xmarc / recompdev), makes above normal
+/// the default everywhere: MMCSS "Games" lifts the threads into the
+/// real-time range, where they can starve the title's threads they wait on
+/// (priority inversion, worst on hybrid processors). That default is NOT
+/// taken here: the user's rule keeps an existing default until they say
+/// otherwise, and a tester's 9800X3D (16 logical, not hybrid) had our best
+/// lows of the three engines with MMCSS on. `LARP_MMCSS_RELAY=0` gives
+/// vodka 0.6.0's behaviour; vodka f57e5a4's rule stays the default.
 fn relay_boost_for(value: Option<&str>, logical: usize) -> RelayBoost {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("1" | "on" | "true") => RelayBoost::Mmcss,
@@ -8038,12 +8196,16 @@ fn boost_relay_thread() -> MmcssGuard {
 mod relay_boost_tests {
     use super::{RelayBoost, relay_boost_for};
 
+    // 2026-12-11: the existing default is kept (vodka f66e98a's above
+    // normal everywhere is `LARP_MMCSS_RELAY=0`): MMCSS above 12 logical
+    // processors, above normal at 12 or fewer.
     #[test]
     fn mmcss_above_12_logical_processors_above_normal_at_12_or_fewer() {
         assert_eq!(relay_boost_for(None, 12), RelayBoost::AboveNormal);
         assert_eq!(relay_boost_for(None, 6), RelayBoost::AboveNormal);
         assert_eq!(relay_boost_for(None, 16), RelayBoost::Mmcss);
         assert_eq!(relay_boost_for(Some(""), 32), RelayBoost::Mmcss);
+        assert_eq!(relay_boost_for(Some("unknown"), 32), RelayBoost::Mmcss);
     }
 
     #[test]
@@ -8158,6 +8320,8 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     LATE_STATS[12].fetch_add(us, Ordering::Relaxed);
     LATE_WAITED[why.min(10)].fetch_add(us, Ordering::Relaxed);
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
+    // The hitch line (`LARP_HITCH_MS`; vodka 360e65a, 2026-12-11).
+    note_hitch_us(HITCH_GPU_WAIT, us);
 }
 
 /// What the thread that lands flights fetches card copies' pieces with
@@ -9734,12 +9898,17 @@ impl Host {
         let mut seen_at: FastMap<usize, usize> = FastMap::default();
         let mut shows = Vec::new();
         let mut buffers = Vec::new();
+        // The GPU detiles' scratch outputs with their arenas' holds
+        // (`LARP_GPU_DETILE`; vodka 682ed12, GPL-3.0-or-later, 2026-12-11).
+        let mut gpu_holds = Vec::new();
         // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0208882: each op's
         // textures found once, in the queued order, before any recording
         // (an op with a texture that has no copy is left out, as before)
         // (2026-12-10).
         enum Resolved {
             Upload { op: usize, into: usize },
+            // (A piece detiled on the card: vodka 682ed12, 2026-12-11.)
+            GpuUpload { op: usize, into: usize },
             Copy { op: usize, from: usize, into: usize },
         }
         let mut resolved: Vec<Resolved> = Vec::with_capacity(ops.len());
@@ -9749,6 +9918,16 @@ impl Host {
                     buffers.push(buffer.clone());
                     if let Some(i) = find(&mut seen, &mut seen_at, into) {
                         resolved.push(Resolved::Upload { op: op_at, into: i });
+                    }
+                }
+                // Its tiled bytes' upload memory is held as an upload's
+                // buffer is, its scratch output with its arena below (vodka
+                // 682ed12, 2026-12-11).
+                Op::GpuUpload { into, prepared, .. } => {
+                    buffers.push(prepared.raw.clone());
+                    gpu_holds.push((prepared.output.clone(), prepared.scratch_hold()));
+                    if let Some(i) = find(&mut seen, &mut seen_at, into) {
+                        resolved.push(Resolved::GpuUpload { op: op_at, into: i });
                     }
                 }
                 Op::Copy { from, into, .. } => {
@@ -9813,6 +9992,31 @@ impl Host {
                                     list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                                 }
                             }
+                            // The compute pass detiles into the scratch
+                            // output, which is copied into the texture and
+                            // left in the common state for its arena's next
+                            // piece (vodka 682ed12, GPL-3.0-or-later, after
+                            // LarpCity's #5479; 2026-12-11).
+                            Resolved::GpuUpload { op, into: i } => {
+                                let Op::GpuUpload { prepared, subresource, .. } = &ops[op] else { continue };
+                                crate::detile_gpu::record(&list, prepared);
+                                let to = D3D12_TEXTURE_COPY_LOCATION {
+                                    pResource: std::mem::transmute_copy(&seen[i].texture),
+                                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: *subresource },
+                                };
+                                let from = D3D12_TEXTURE_COPY_LOCATION {
+                                    pResource: std::mem::transmute_copy(&prepared.output),
+                                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: prepared.footprint },
+                                };
+                                list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                                list.ResourceBarrier(&[transition(
+                                    &prepared.output,
+                                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                    D3D12_RESOURCE_STATE_COMMON,
+                                )]);
+                            }
                             Resolved::Copy { op, from: f, into: i } => {
                                 let Op::Copy { subresources, .. } = &ops[op] else { continue };
                                 for &(source, destination) in subresources {
@@ -9839,7 +10043,9 @@ impl Host {
                 };
                 for r in &resolved {
                     match *r {
-                        Resolved::Upload { into, .. } => {
+                        // (A piece detiled on the card wants its texture as
+                        // an upload does: vodka 682ed12, 2026-12-11.)
+                        Resolved::Upload { into, .. } | Resolved::GpuUpload { into, .. } => {
                             if !fits(&wave_state, into, D3D12_RESOURCE_STATE_COPY_DEST) {
                                 flush(&mut seen, &mut wave_state, &mut wave_touched, &mut wave_ops, &mut barriers);
                             }
@@ -9922,6 +10128,21 @@ impl Host {
         self.ahead_sent();
         // Until this submission has finished (it is counted started).
         retire_unique_upload_buffers(buffers);
+        // The GPU detiles' scratch outputs, each arena once: the hold beside
+        // each buffer keeps its arena alive until this submission has
+        // finished, as the upload buffers above (vodka 682ed12 and 88d765f,
+        // GPL-3.0-or-later; 2026-12-11).
+        let (gpu_holds, _gpu_bytes) = dedup_buffers_by_key(
+            gpu_holds,
+            |(buffer, _)| buffer.as_raw() as usize,
+            |(buffer, _)| {
+                // SAFETY: live D3D12 buffer resource.
+                usize::try_from(unsafe { buffer.GetDesc() }.Width).unwrap_or(usize::MAX)
+            },
+        );
+        for hold in gpu_holds {
+            retire(hold);
+        }
         drop(seen);
         drop(ops);
         let handles: Vec<u64> = shows.into_iter().map(|(handle, _)| handle).collect();
@@ -12269,7 +12490,7 @@ impl Host {
         // (Or the caller's, held across a title submission's groups:
         // `sendprep`, vodka 64253c8, 2026-12-10.)
         let mut submitted = submitted.unwrap_or_else(|| self.submitted.lock().unwrap_or_else(|e| e.into_inner()));
-        #[cfg(feature = "diagnostics")]
+        // (In every build since vodka 360e65a's hitch line; 2026-12-11.)
         let locked = std::time::Instant::now();
         // Under the submission lock, before this flight is planned: copies that fell back to
         // the PC's memory move to the card where it has room again (`LARP_PLACE_MOVE`, off by
@@ -12359,6 +12580,8 @@ impl Host {
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
         let started = std::time::Instant::now();
+        // The hitch line's time from the lock to here (vodka 360e65a, 2026-12-11).
+        note_hitch_us(HITCH_PRE_PREP, (started - locked).as_micros() as u64);
         #[cfg(feature = "diagnostics")]
         let (lock, before) = ((locked - called).as_micros() as u64, (started - locked).as_micros() as u64);
         #[cfg(feature = "diagnostics")]
@@ -12815,7 +13038,10 @@ impl Host {
                     writes.push((at, what, bytes, mark));
                 }
             }
-            SUBMISSION_US[0].fetch_add((prepared - started).saturating_sub(settled).as_micros() as u64, Ordering::Relaxed);
+            // (And the hitch line's: vodka 360e65a, 2026-12-11.)
+            let prep_us = (prepared - started).saturating_sub(settled).as_micros() as u64;
+            SUBMISSION_US[0].fetch_add(prep_us, Ordering::Relaxed);
+            note_hitch_us(HITCH_PREP, prep_us);
             submitting(0, 0);
             #[cfg(feature = "diagnostics")]
             crate::copystat::submission_ends(lock, before);
@@ -12976,8 +13202,12 @@ impl Host {
         crate::cardzones::layers_unread();
         FINISHED.store(this_submission, Ordering::SeqCst);
         let gpu = prepared.elapsed();
-        SUBMISSION_US[0].fetch_add((prepared - started).as_micros() as u64, Ordering::Relaxed);
-        SUBMISSION_US[1].fetch_add(gpu.as_micros() as u64, Ordering::Relaxed);
+        // (And the hitch line's: vodka 360e65a, 2026-12-11.)
+        let (prep_us, gpu_us) = ((prepared - started).as_micros() as u64, gpu.as_micros() as u64);
+        SUBMISSION_US[0].fetch_add(prep_us, Ordering::Relaxed);
+        SUBMISSION_US[1].fetch_add(gpu_us, Ordering::Relaxed);
+        note_hitch_us(HITCH_PREP, prep_us);
+        note_hitch_us(HITCH_GPU_WAIT, gpu_us);
         #[cfg(feature = "diagnostics")]
         crate::copystat::card_waited(gpu.as_micros() as u64, || {
             let pipelines: std::collections::BTreeSet<String> = runs
@@ -13098,7 +13328,8 @@ impl Host {
     fn removal_data(&self, runs: &[&HostList]) -> String {
         let Ok(dred) = self.device.cast::<ID3D12DeviceRemovedExtendedData1>() else {
             // vkd3d-proton has only the settings, as stubs: no data.
-            return if dred_on() { "; no device-removed data from this D3D12".to_owned() } else { String::new() };
+            // (`dred_hw_on`: `LARP_D3D12_DRED=hw` asked for it too; vodka a446760, 2026-12-11.)
+            return if dred_hw_on() { "; no device-removed data from this D3D12".to_owned() } else { String::new() };
         };
         let mut text = String::new();
         let mut fault_va = None;
@@ -13149,7 +13380,8 @@ impl Host {
                 Ok(crumbs) => crumbs,
                 // Without the settings the runtime answers DXGI_ERROR_UNSUPPORTED
                 // (0x887A0004), which reads like the removal's reason: it is not.
-                Err(_) if !dred_on() => {
+                // (`dred_hw_on`: `hw` turns the runtime's data on too; vodka a446760, 2026-12-11.)
+                Err(_) if !dred_hw_on() => {
                     text.push_str(
                         "; no breadcrumbs: device-removed data is off (LARP_D3D12_DRED=1 records the command \
                          each list stopped at and the faulting address)",
@@ -16945,7 +17177,11 @@ impl Meter {
 
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
-        self.frame_at(hwnd, std::time::Instant::now());
+        let now = std::time::Instant::now();
+        // The hitch line (`LARP_HITCH_MS`; vodka 360e65a, GPL-3.0-or-later,
+        // after recompdev/tequila; 2026-12-11).
+        hitch_line(self.presented, now);
+        self.frame_at(hwnd, now);
     }
 
     /// Counts a frame at `now`, also allowing the meter's interval boundaries
@@ -17155,6 +17391,9 @@ impl Meter {
             // line, not the last second's `frames`.
             let line_frames = std::mem::take(&mut self.line_frames) as f64;
             self.intervals_line();
+            // `LARP_SUBMIT_AHEAD`'s line, over the frames since the last
+            // (vodka c0014e1, GPL-3.0-or-later; 2026-12-11).
+            crate::submitahead::line(line_frames);
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
             #[cfg(feature = "diagnostics")]
@@ -19507,9 +19746,12 @@ impl Host {
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; larp's own stays out.
         let streamline = crate::slfg::live();
-        if !streamline
-            && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
-        {
+        // The hitch line's frame generation (`LARP_HITCH_MS`; vodka 360e65a, 2026-12-11).
+        let dlssfg_t0 = std::time::Instant::now();
+        let dlssfg_presented = !streamline
+            && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now);
+        note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
+        if dlssfg_presented {
             p.meter.frame(p.hwnd);
             return Some(false);
         }
@@ -19699,7 +19941,10 @@ impl Host {
                 // it; nothing where it does not present. larp-amd e1a7de8,
                 // 2026-12-10.)
                 crate::xefg::before_present();
+                // The hitch line's present (`LARP_HITCH_MS`; vodka 360e65a, 2026-12-11).
+                let present_t0 = std::time::Instant::now();
                 presented(self.present_swap_chain(&p.swap_chain));
+                note_hitch_us(HITCH_PRESENT, present_t0.elapsed().as_micros() as u64);
                 crate::xefg::after_present();
                 if streamline {
                     crate::slfg::after_present();
@@ -22995,5 +23240,23 @@ mod in_flight_tests {
         assert!(text.starts_with(", commands 3..6 between its barriers:"), "{text}");
         assert!(text.contains("command 4 (op 5): second"), "{text}");
         assert!(!text.contains("first") && !text.contains("third"), "{text}");
+    }
+}
+
+/// `LARP_D3D12_DRED=hw` (vodka, skuza-oss/vodka, GPL-3.0-or-later, a446760, 2026-12-11): the word
+/// read as the switch's values are spelled (trimmed, quoted, any case); no other value is it.
+#[cfg(test)]
+mod dred_hw_tests {
+    use std::ffi::OsStr;
+
+    #[test]
+    fn the_hw_word_is_read_trimmed_quoted_and_in_any_case() {
+        for value in ["hw", "HW", " hw ", "\"hw\"", "hw "] {
+            assert!(super::dred_hw_word(Some(OsStr::new(value))), "{value:?}");
+        }
+        for value in ["1", "on", "0", "", "hwx", "h w"] {
+            assert!(!super::dred_hw_word(Some(OsStr::new(value))), "{value:?}");
+        }
+        assert!(!super::dred_hw_word(None));
     }
 }

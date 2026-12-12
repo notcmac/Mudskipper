@@ -81,7 +81,11 @@ opt-level = 2
 debug = "line-tables-only"
 # Across crates: every title call enters `larp-hle` and crosses into
 # `larp-gpu`, and without this nothing is inlined over that line.
-lto = "thin"
+# Whole-program (fat) since 2026-12-11, from vodka (skuza-oss/vodka,
+# GPL-3.0-or-later) f66e98a, v0.6.0 wave 7, for the `larp-hle` to `larp-gpu`
+# hot path; it was `thin`. A profile setting only: `Cargo.lock` is unchanged,
+# and release builds take longer to link.
+lto = "fat"
 
 # The development build: release code generation plus the `diagnostics`
 # feature (`cargo build --profile diag -p larp --features diagnostics`),

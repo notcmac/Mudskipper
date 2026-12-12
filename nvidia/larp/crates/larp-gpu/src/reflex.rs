@@ -429,7 +429,10 @@ pub fn tick_begin() {
         if refused {
             REFUSED.fetch_add(1, Relaxed);
         }
-        slept(before.elapsed().as_micros() as u64);
+        let us = before.elapsed().as_micros() as u64;
+        // The hitch line (`LARP_HITCH_MS`; vodka 360e65a, 2026-12-11).
+        crate::host::note_hitch_us(crate::host::HITCH_REFLEX, us);
+        slept(us);
     }
     TICK.store(frame, Relaxed);
     mark(api, frame, Kind::SimulationStart);
