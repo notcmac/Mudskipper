@@ -45,7 +45,8 @@ pub(super) fn kind_of(what: What) -> Kind {
         | What::GpuOpt
         | What::SlowCores
         | What::Prepare
-        | What::CompileFirst => Kind::Switch,
+        | What::CompileFirst
+        | What::ThemeTune => Kind::Switch,
         What::FramegenTarget => Kind::Field,
         What::Browse => Kind::Path,
         What::Overrides => Kind::Overrides,
@@ -142,6 +143,9 @@ pub(super) fn items(tab: Tab, c: &Choices, larp: bool) -> Vec<Item> {
                 all.push(Heading("launcher.heading.dlss"));
                 all.push(Row(What::DlssFiles));
             }
+            // The launcher's opening tune, on both engines (2026-12-12).
+            all.push(Heading("launcher.heading.sound"));
+            all.push(Row(What::ThemeTune));
         }
         // The Console tab has no rows: it is the console (`draw`).
         (Tab::Console, _) => {}

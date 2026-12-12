@@ -51,6 +51,12 @@ from the game and are listed in `xtask/src/policy.rs`. NVIDIA's Streamline
 files for DLSS are not here either: the launcher copies them from a folder the
 user picks (Game & Tools, "Add DLSS files"); nothing is downloaded.
 
+`apps/mudskipper/assets/launcher-theme.mp3` (about 354 KB): the launcher's
+opening tune, nine seconds made for Mudskipper and given by the project owner
+(2026-12-12), as a 320 kbps MP3 with its tag removed. The launcher plays it
+when it opens and the fish's glow follows it (`apps/mudskipper/src/launcher/music.rs`).
+It is not from the game and is listed in `xtask/src/policy.rs`.
+
 ## Where data lives
 
 Outside the repository, configured in `mudskipper.toml`: `game_dir` (the

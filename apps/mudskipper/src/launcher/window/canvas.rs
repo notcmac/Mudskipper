@@ -76,7 +76,8 @@ impl Face {
 /// GDI+'s `PixelFormat32bppPARGB` (`gdipluspixelformats.h`: index 11, 32
 /// bits, alpha, premultiplied alpha, GDI's: 0xE200B), which `windows-sys`
 /// does not name: the form GDI+ draws onto the window's fastest.
-const PARGB: i32 = 11 | (32 << 8) | PixelFormatAlpha as i32 | PixelFormatPAlpha as i32 | PixelFormatGDI as i32;
+/// (The fish's glow makes its halo in it too, 2026-12-12: `glow.rs`.)
+pub(super) const PARGB: i32 = 11 | (32 << 8) | PixelFormatAlpha as i32 | PixelFormatPAlpha as i32 | PixelFormatGDI as i32;
 // (The header's number, checked as the program is built: GDI+ refuses a
 // wrong one, and then no copy is made.)
 const _: () = assert!(PARGB == 0xE_200B);

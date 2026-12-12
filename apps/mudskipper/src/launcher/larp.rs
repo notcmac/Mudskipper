@@ -1284,7 +1284,8 @@ pub(super) fn play(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path:
     let mut child = cmd.spawn().with_context(|| format!("larp could not be started ({})", larp.exe.display()))?;
     // Open while the game runs, closed when it ends: the same as on
     // Mudskipper (`super::window::playing`, 2026-12-07, the user's word).
-    super::window::playing(window);
+    // (With larp's process, for the fish's glow, 2026-12-12.)
+    super::window::playing(window, child.id());
     Ok(child.wait()?.code().unwrap_or(-1) as u32)
 }
 
@@ -2326,13 +2327,15 @@ mod tests {
         // (2026-12-11: no time from one count, "estimating" until there are
         // 30 seconds of counts; `compile::Eta`.)
         assert!(p.detail.contains("22,000 / 88,255") && p.detail.contains("pass 2") && p.detail.contains("estimating"), "{}", p.detail);
+        // (2026-12-12: the pass's slow start, its first 3,530 here, then 30
+        // seconds of counts: the time from 140 s; `compile::Eta`.)
         let mut made = 22_000;
-        for s in 61..=100 {
+        for s in 61..=140 {
             made += 100;
             let said = format!("PROGRESS preload {made} 88255\n");
             let p = preload_progress(&said, 2, s, &mut eta, s as f64).expect("a count");
-            if s == 100 {
-                // 62,255 left at 100 a second: about 10 minutes.
+            if s == 140 {
+                // 58,255 left at 100 a second: about 10 minutes.
                 assert!(p.detail.ends_with("about 10 min left"), "{}", p.detail);
             }
         }
