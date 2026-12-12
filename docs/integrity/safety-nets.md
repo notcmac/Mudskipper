@@ -6,16 +6,16 @@ nets hide, so each one is listed here with its switch, its default and what
 counts it today. The target is every counter at 0, or a short, named and
 explained list of those that fire.
 
-"Larp" gives the twin in `nvidia\larp` where one was found in the code. "Not
-checked" means the larp side has not been looked at yet; it does not mean
+"Cmac" gives the twin in `nvidia\cmac` where one was found in the code. "Not
+checked" means the cmac side has not been looked at yet; it does not mean
 there is no twin.
 
 ## Nets that drop or leave out work (counted on the CPU)
 
-| Net | Switch and default | Where | Counter today | Larp |
+| Net | Switch and default | Where | Counter today | Cmac |
 |---|---|---|---|---|
-| Pipelines the driver's compiler crashed or hung on are not made again | `MUD_COMPILER_GUARD` (on; `0` off), `MUD_WARM_BAD` (the list is read; `0` ignores it) | `mudskipper-gpu` `pipeline\make.rs` | **New (2026-12-06):** the stats line's "N left out so far". Each one is also logged as it is left out | `LARP_COMPILER_GUARD` (twin); the same count is new on its stats line |
-| The glass pre-pass AMD's compiler crashes on is not made | `MUD_AMD_GLASS_PREPASS_SKIP` (off) | `pipeline\make.rs` | In the same "left out so far" count | `LARP_AMD_GLASS_PREPASS` (counterpart: left out on AMD by default) |
+| Pipelines the driver's compiler crashed or hung on are not made again | `MUD_COMPILER_GUARD` (on; `0` off), `MUD_WARM_BAD` (the list is read; `0` ignores it) | `mudskipper-gpu` `pipeline\make.rs` | **New (2026-12-06):** the stats line's "N left out so far". Each one is also logged as it is left out | `CMAC_COMPILER_GUARD` (twin); the same count is new on its stats line |
+| The glass pre-pass AMD's compiler crashes on is not made | `MUD_AMD_GLASS_PREPASS_SKIP` (off) | `pipeline\make.rs` | In the same "left out so far" count | `CMAC_AMD_GLASS_PREPASS` (counterpart: left out on AMD by default) |
 | Programs that trace rays are left out of the pre-play warm with ray tracing off | `MUD_WARM_SKIP_RT` (off) | `apps\mudskipper` `warm.rs`, `pipeline\known.rs` | Warm prints how many it left out; they are listed in `rt-only.txt` | Not yet (S2.5) |
 | Draws and dispatches without a host pipeline are dropped | No switch to stop dropping. `MUD_PIPELINE_NO_DROP` waits for the pipeline instead (off) | `draw.rs` | Stats line: "dropped N/frame without a host pipeline". By reason only in diagnostics builds | Same line; by reason only in diagnostics builds |
 | Indirect executions that cannot run are dropped | None | `list.rs` `take_indirect` | Stats line: "N indirect" | Same line |
@@ -54,7 +54,7 @@ counter yet. Each is part of the shader cache's key.
 
 - Run scenes S1 to S6 on an AMD card and an NVIDIA card and fill in what each
   counter says.
-- Add a clamp counter for `MUD_INDIRECT_CLAMP`, and check the larp side of
+- Add a clamp counter for `MUD_INDIRECT_CLAMP`, and check the cmac side of
   every "not checked" row.
 - Ask the user before any translator change that would count the in-shader
   nets.

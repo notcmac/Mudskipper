@@ -1,8 +1,8 @@
 //! Text widths for the menus of both engines: how many cells a character
 //! takes (two for Chinese, Japanese and Korean, one for the rest).
 //!
-//! Moved here from larp's `larp-core` `i18n.rs` on 2026-12-07 (plan UI-1);
-//! larp-core re-exports them, so its callers are unchanged. The message
+//! Moved here from cmac's `cmac-core` `i18n.rs` on 2026-12-07 (plan UI-1);
+//! cmac-core re-exports them, so its callers are unchanged. The message
 //! catalogs stay with each engine until the menus share their rows.
 
 /// Terminal / overlay column width of a single Unicode scalar value:

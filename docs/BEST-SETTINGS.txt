@@ -6,8 +6,8 @@ What to choose in the Mudskipper launcher (mudskipper.exe) and in the game's F1 
   MAX QUALITY (SMOOTH)  the best picture that still plays evenly
   MAX FPS               the most frames on screen
 
-THESE ARE STARTING POINTS, NOT MEASUREMENTS. They come from the rules behind upstream larp's
-"Recommend settings for my PC" (larp v1.3.1, built from about 170 player reports read on
+THESE ARE STARTING POINTS, NOT MEASUREMENTS. They come from the rules behind LarpCity's
+"Recommend settings for my PC" (LarpCity v1.3.1, built from about 170 player reports read on
 2026-12-09), from the size of your card's memory, and from the launcher's own memory check.
 Nobody has measured every card listed here. Start here, then check in the game (see CHECK IT).
 
@@ -20,11 +20,11 @@ THREE THINGS TO KNOW FIRST
    and the card's memory far more than the frame rate. Frame generation is what raises the number
    on screen, where your card has it.
 
-2. NVIDIA cards play with the Larp+ engine, our own build of larp. AMD Radeon cards play with
-   Mudskipper's own engine unless Home's "Engine" row is set to Larp+ (see AMD WITH THE LARP+
+2. NVIDIA cards play with the CMAC engine, our own build of CMAC. AMD Radeon cards play with
+   Mudskipper's own engine unless Home's "Engine" row is set to CMAC (see AMD WITH THE CMAC+
    ENGINE).
 
-3. Keep the game's own quality levels: "Game graphics" at "Console (Series X)". On NVIDIA (larp)
+3. Keep the game's own quality levels: "Game graphics" at "Console (Series X)". On NVIDIA (CMAC)
    the launcher starts there since 2026-12-10, and moves a Medium it saved before to it once. On
    an AMD card Mudskipper's engine starts at "Medium", which lowers shadows, mirrors, water and
    more (textures stay). "Console (Series X)" changes nothing: the game uses its own levels for
@@ -55,7 +55,7 @@ A laptop card or one not listed: use the group with the same maker, series and m
 
 
 ====================================================================================================
-NVIDIA CARDS (Larp+ engine)
+NVIDIA CARDS (CMAC engine)
 ====================================================================================================
 
 EVERY NVIDIA CARD, BOTH GOALS
@@ -76,7 +76,7 @@ EVERY NVIDIA CARD, BOTH GOALS
     Memory & Tools > NVIDIA shader heap .... 1024 or 2048 MiB (see your group)
     Graphics > Texture detail .............. Full    [settings.ini texture_detail]
 
-  Why: larp sizes the streaming budget for your card (a third of its memory under 10 GB). Higher
+  Why: CMAC sizes the streaming budget for your card (a third of its memory under 10 GB). Higher
   fills the card and the frame rate collapses; lower starves the textures and can crash
   (+0x2279daa). A VRAM limit above your card's memory limits nothing. Mudskipper never lowers
   textures by the card's size.
@@ -105,7 +105,7 @@ FRAME GENERATION ON RTX 20 AND RTX 30
   These cards have no DLSS frame generation. Since 2026-12-10 the launcher gives them FSR's frame
   generator by itself (before, with nvngx_dlssg.dll among the DLSS files, it asked for DLSS's and
   nothing generated). If you set it in the game: F1 > Upscaling > Frame generator = FSR
-  [settings.ini frame_generator = fsr]. FSR makes one in-between frame (2x). Upstream larp does not
+  [settings.ini frame_generator = fsr]. FSR makes one in-between frame (2x). LarpCity does not
   propose it on RTX 20/30 (poor reports at a base under 25 fps), so it is only under Max FPS.
 
 3x AND 4x
@@ -253,7 +253,7 @@ RTX 4060 Ti (16 GB), 4070 Ti Super, 4080, 4080 Super, 4090, 5060 Ti (16 GB), 507
 AMD RADEON CARDS (Mudskipper engine)
 ====================================================================================================
 
-Upstream larp's player reports are for the larp engine, so these rows lean on this launcher's own
+LarpCity's player reports are for the CMAC engine, so these rows lean on this launcher's own
 memory check and on the PC Mudskipper is tuned on (an RX 7900 XTX). Treat them as a first guess.
 
 EVERY AMD CARD, BOTH GOALS
@@ -276,7 +276,7 @@ EVERY AMD CARD, BOTH GOALS
   4x) and "Target frame rate" (the rate shown). The launcher's own examples: 60 with 2x, 90 with
   3x, 120 with 4x each hold the game at 30. It adds about one frame of delay and about 0.65 GB of
   card memory (measured with FSR Quality).
-  In the game (since 1.4, the same menu as Larp+): F1 > Upscaling has the FSR profile, "FSR
+  In the game (since 1.4, the same menu as CMAC): F1 > Upscaling has the FSR profile, "FSR
   version", sharpening and FSR frame generation with its frames per game frame. F1 > Display
   has the frame cap and, for the next start, the output resolution.
 
@@ -347,12 +347,12 @@ AMD 20 GB+: RX 7900 XT (20 GB), 7900 XTX (24 GB)
     Extra GPU optimizations  On [launcher.txt gpu_opt] (needs Translate and warm, GAME & TOOLS)
 
 
-AMD WITH THE LARP+ ENGINE (new in 1.3)
+AMD WITH THE CMAC+ ENGINE (new in 1.3)
 --------------------------------------
-Only if you set Home's "Engine" row to Larp+ (still being tested on AMD). Since 1.3.1 Larp+ on
-an AMD card is larp's own AMD release (v1.3.1-amd-rc.4), engine unchanged, with our F1, F3 and
+Only if you set Home's "Engine" row to CMAC (still being tested on AMD). Since 1.3.1 CMAC on
+an AMD card is LarpCity's own AMD release (v1.3.1-amd-rc.4), engine unchanged, with our F1, F3 and
 F11 menus and keys added; frame caps 30, 40, 60, 120 or 240, and FSR frame generation 3.1 on
-RX 9000 cards, as larp's AMD notes advise. The NVIDIA rules apply, with FSR in place of DLSS:
+RX 9000 cards, as LarpCity's AMD notes advise. The NVIDIA rules apply, with FSR in place of DLSS:
   - Console: Xbox Series S on 12 GB or less; Xbox Series X on 16 GB or more.
   - Upscaler: FSR Balanced on 8 GB; FSR Quality on 12 GB or more. Upscaled by: FSR 4 on RX 9000,
     FSR 3.1 on others.
@@ -373,7 +373,7 @@ RX 9000 cards, as larp's AMD notes advise. The NVIDIA rules apply, with FSR in p
 CHECK IT IN THE GAME
 ====================================================================================================
 
-NVIDIA (larp): F1 > Graphics > Performance. Figures only, read once a second while shown.
+NVIDIA (CMAC): F1 > Graphics > Performance. Figures only, read once a second while shown.
   Frame rate ................... the game's own frames
   Shown with generated frames .. with frame generation
   1% low ....................... the stutter figure (a pink dot marks anything under 30 fps)
@@ -386,7 +386,7 @@ NVIDIA (larp): F1 > Graphics > Performance. Figures only, read once a second whi
 F3 or F9: the performance panel while you play (its VRAM line is marked when over budget). The
 launcher's "Performance overlay" row (PERFORMANCE tab) shows it from the start.
 
-F1 > Display > "Recommend settings for my PC": larp's proposal for your PC, each line with its
+F1 > Display > "Recommend settings for my PC": CMAC's proposal for your PC, each line with its
 reason. Nothing changes until you choose Apply. It follows the same rules as this sheet.
 
 AMD (Mudskipper engine, since 1.4): the same as NVIDIA. F3 or F9 for the panel; F1 > Graphics >
@@ -424,7 +424,7 @@ NEVER USE
 
 NOT COVERED: NVIDIA CONTROL PANEL "SHADER CACHE SIZE"
 -----------------------------------------------------
-Nothing in Mudskipper or larp sets or measures the driver's Shader Cache Size, so this sheet has
+Nothing in Mudskipper or CMAC sets or measures the driver's Shader Cache Size, so this sheet has
 no advice on it. It is not the NVIDIA shader heap above, which is the one that stops the
 lost-device crash.
 
@@ -432,9 +432,9 @@ lost-device crash.
 WHERE THE SETTINGS ARE KEPT
 ---------------------------
   Launcher ........... %LOCALAPPDATA%\mudskipper\launcher.txt and overlay.txt
-  larp engine ........ %LOCALAPPDATA%\mudskipper\larp\data\<title id>\settings.ini,
+  CMAC engine ........ %LOCALAPPDATA%\mudskipper\cmac\data\<title id>\settings.ini,
                        and menu_style.ini beside it
-  NVIDIA shader heap . the NVIDIA driver's profile for larp.exe (larp.exe nv-profile --mb 2048)
+  NVIDIA shader heap . the NVIDIA driver's profile for cmac.exe (cmac.exe nv-profile --mb 2048)
 
 
 Thanks to the players in LarpCity's settings-by-spec forum whose measurements these rules rest on.

@@ -7,7 +7,7 @@ two goals:
 - **Max FPS:** the most frames on screen.
 
 > **These are starting points, not measurements.** They come from the rules behind upstream
-> larp's *Recommend settings for my PC* (larp v1.3.1; built from about 170 player reports in
+> LarpCity's *Recommend settings for my PC* (LarpCity v1.3.1; built from about 170 player reports in
 > LarpCity's settings-by-spec forum, read on 2026-12-09), from the size of your card's memory,
 > and from the launcher's own memory check. Nobody has measured every card in this list. Start
 > here, then check with the in-game figures ([Check it in the game](#check-it-in-the-game)).
@@ -18,10 +18,10 @@ two goals:
    frames a second on nearly every card**, from an RTX 2070 to an RTX 4090. The upscaler mode and
    the output size change the picture and the card's memory far more than the frame rate. What
    raises the number on screen is **frame generation**, where your card has it.
-2. **Which engine plays.** On an NVIDIA card the launcher plays the game with the **Larp+**
-   engine, our own build of larp. On an AMD Radeon card it always plays with **Mudskipper's own**
-   engine (Larp+ for AMD went in 1.4).
-3. **Keep the game's own quality levels.** **Game graphics** at **Console (Series X)**. Where larp
+2. **Which engine plays.** On an NVIDIA card the launcher plays the game with the **CMAC**
+   engine, our own build of CMAC. On an AMD Radeon card it always plays with **Mudskipper's own**
+   engine (CMAC for AMD went in 1.4).
+3. **Keep the game's own quality levels.** **Game graphics** at **Console (Series X)**. Where CMAC
    plays (NVIDIA) the launcher starts there since 2026-12-10, and moves a Medium it saved before
    to it once. On an AMD card Mudskipper's engine starts at **Medium**, which lowers shadows,
    mirrors, water and more (textures stay). *Console (Series X)* sets nothing: the game uses its
@@ -54,7 +54,7 @@ A laptop card, or one not listed: use the row with the same maker, series and me
 
 ---
 
-## NVIDIA cards (Larp+ engine)
+## NVIDIA cards (CMAC engine)
 
 ### Every NVIDIA card, both goals
 
@@ -66,10 +66,10 @@ A laptop card, or one not listed: use the row with the same maker, series and me
 | Launcher, GRAPHICS | **NVIDIA Reflex** <sub>launcher.txt `nv_reflex`; settings.ini `reflex`</sub> | **On** (the default) | DLSS frame generation works best with it on |
 | Launcher, GRAPHICS | **Frame cap** <sub>launcher.txt `nv_cap`; settings.ini `frame_rate`</sub> | **Uncapped** (the default) | With frame generation the cap counts the frames shown: a cap of 60 with 2x holds the game at 30 |
 | Launcher, GRAPHICS | **Sharpening** <sub>settings.ini `upscaler_sharpening`</sub> | **Off** at Quality; **0.2 to 0.5** at Balanced or Performance | The launcher's own guidance |
-| F1, Memory & Tools | **Streaming budget** <sub>menu_style.ini `stream_budget`</sub> | **Default** | larp sizes it for your card (on cards under 10 GB, a third of the card's memory). Higher fills the card and the frame rate collapses; lower starves the textures and can crash (`+0x2279daa`) |
+| F1, Memory & Tools | **Streaming budget** <sub>menu_style.ini `stream_budget`</sub> | **Default** | CMAC sizes it for your card (on cards under 10 GB, a third of the card's memory). Higher fills the card and the frame rate collapses; lower starves the textures and can crash (`+0x2279daa`) |
 | F1, Memory & Tools | **VRAM limit** <sub>menu_style.ini `card_budget`</sub> | **Default** | A limit above your card's memory limits nothing |
 | F1, Graphics | **Texture detail** <sub>settings.ini `texture_detail`</sub> | **Full** | Mudskipper never lowers textures by the card's size |
-| F1, Memory & Tools | **NVIDIA shader heap** <sub>NVIDIA driver profile of larp.exe</sub> | See your section (1024 or 2048 MiB) | At the driver's 512 MiB the game can stop with a lost device (`0x887A0005`) |
+| F1, Memory & Tools | **NVIDIA shader heap** <sub>NVIDIA driver profile of cmac.exe</sub> | See your section (1024 or 2048 MiB) | At the driver's 512 MiB the game can stop with a lost device (`0x887A0005`) |
 
 **The shader heap.** The launcher raises it for you: when you press Play, Windows asks once for
 Administrator rights; say Yes (if you say No, it asks again after the launcher restarts). It picks 1024 MiB on a card under 10 GB and 2048 MiB otherwise. You
@@ -78,7 +78,7 @@ takes effect at the next start).
 
 **Xbox Series S on NVIDIA.** When you set **Console** to **Xbox Series S**, the launcher greys out
 Upscaler, Frame generation and Sharpening, and Home shows "Game's own" and frame generation Off.
-Your DLSS and frame generation choices are still handed to the game (on purpose: larp's 8 GB setup
+Your DLSS and frame generation choices are still handed to the game (on purpose: CMAC's 8 GB setup
 runs DLSS with the Series S profile). So **choose Upscaler and Frame generation first, then switch
 Console to Xbox Series S.** In the game, F1 > Upscaling shows what is really in use, and you can
 change it there.
@@ -95,7 +95,7 @@ in the launcher. Something you set in F1 stays until you change the same option 
 2026-12-10 the launcher gives them FSR's frame generator by itself (before, with NVIDIA's
 `nvngx_dlssg.dll` among the DLSS files, it asked for DLSS's and nothing generated). If you set the
 generator in the game, choose **F1 > Upscaling > Frame generator** <sub>settings.ini
-`frame_generator = fsr`</sub> **FSR**. FSR makes one in-between frame (2x). Upstream larp does not
+`frame_generator = fsr`</sub> **FSR**. FSR makes one in-between frame (2x). LarpCity does not
 propose frame generation on RTX 20/30 (reports at a base under 25 frames a second were poor), so
 it is only in the Max FPS column below; try it and judge.
 
@@ -228,7 +228,7 @@ RTX 4060 Ti (16 GB), 4070 Ti Super, 4080, 4080 Super, 4090, RTX 5060 Ti (16 GB),
 ## AMD Radeon cards (Mudskipper engine)
 
 What the launcher plays on every AMD card.
-Upstream larp's player reports are for the larp engine, so the rows below lean more on this
+LarpCity's player reports are for the CMAC engine, so the rows below lean more on this
 launcher's own memory check and on the PC Mudskipper is tuned on (an RX 7900 XTX). Treat them as
 a first guess.
 
@@ -317,7 +317,7 @@ FSR 3.1, frame generation on, Uncapped, Extra GPU optimizations on.
 
 ## Check it in the game
 
-**NVIDIA (larp): F1 > Graphics > Performance.** Figures only, read once a second while shown.
+**NVIDIA (CMAC): F1 > Graphics > Performance.** Figures only, read once a second while shown.
 
 - **Frame rate**: the game's own frames. **Shown with generated frames**: with frame generation.
   **1% low**: the stutter figure. A pink dot marks a figure under 30 frames a second.
@@ -330,7 +330,7 @@ FSR 3.1, frame generation on, Uncapped, Extra GPU optimizations on.
 **F3 or F9** shows the performance panel while you play (its VRAM line is marked when over budget).
 The launcher's **Performance overlay** row (PERFORMANCE tab) shows it from the start.
 
-**F1 > Display > Recommend settings for my PC** shows larp's proposal for your PC, each line with its
+**F1 > Display > Recommend settings for my PC** shows CMAC's proposal for your PC, each line with its
 reason, and changes nothing until you choose Apply. It follows the same rules as this sheet.
 
 **AMD (Mudskipper engine):** F3 or F9 for the panel; **F1 > PERFORMANCE** for frame rate, 1% low and
@@ -368,19 +368,19 @@ Never set the **Streaming budget** below Default.
 
 ## Not covered: NVIDIA Control Panel "Shader Cache Size"
 
-Nothing in Mudskipper or larp sets or measures the driver's **Shader Cache Size** (NVIDIA Control
+Nothing in Mudskipper or CMAC sets or measures the driver's **Shader Cache Size** (NVIDIA Control
 Panel, 3D settings), so this sheet has no advice on it. It is not the same thing as the **NVIDIA
 shader heap** above, which is the one that stops the lost-device crash.
 
 ## Where the settings are kept
 
 - Launcher: `%LOCALAPPDATA%\mudskipper\launcher.txt` and `overlay.txt`.
-- larp engine (NVIDIA): `%LOCALAPPDATA%\mudskipper\larp\data\<title id>\settings.ini` and
+- CMAC engine (NVIDIA): `%LOCALAPPDATA%\mudskipper\cmac\data\<title id>\settings.ini` and
   `menu_style.ini` beside it.
-- NVIDIA shader heap: the NVIDIA driver's profile for `larp.exe` (`larp.exe nv-profile --mb 2048`).
+- NVIDIA shader heap: the NVIDIA driver's profile for `cmac.exe` (`cmac.exe nv-profile --mb 2048`).
 
 ---
 
-Thanks to the players in LarpCity's settings-by-spec forum whose measurements upstream larp's
+Thanks to the players in LarpCity's settings-by-spec forum whose measurements upstream LarpCity's
 rules rest on. If a row is wrong for your card, tell us what you set and what F1 > Graphics >
 Performance showed.

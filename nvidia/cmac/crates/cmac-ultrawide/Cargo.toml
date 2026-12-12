@@ -1,0 +1,14 @@
+# VI-Ultrawide v0.1.9 by outcome (github.com/outcome/VI-Ultrawide), as vodka built it in (skuza-oss/vodka,
+# GPL-3.0-or-later, 0e0b3ca and e414efc): the title's code edits for ultrawide and any-resolution output, as a
+# list the runner writes with CMAC_ULTRAWIDE=1 (ported 2026-12-10).
+[package]
+name = "cmac-ultrawide"
+description = "Ultrawide and any-resolution output: the edits of the title's code of VI-Ultrawide v0.1.9 by outcome, as a list the runner writes (CMAC_ULTRAWIDE=1)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

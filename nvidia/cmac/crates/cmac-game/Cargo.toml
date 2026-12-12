@@ -1,0 +1,28 @@
+[package]
+name = "cmac-game"
+description = "Everything specific to the title: its containers, build identities, patches."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+memchr.workspace = true
+cmac-core.workspace = true
+cmac-formats.workspace = true
+tracing.workspace = true
+zlib-rs.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+thiserror.workspace = true
+cmac-loader.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
+
+# The shared field table, checked against the settings' rows (2026-12-07,
+# plan UI-6).
+[dev-dependencies]
+mudskipper-menu.workspace = true
+
+[lints]
+workspace = true

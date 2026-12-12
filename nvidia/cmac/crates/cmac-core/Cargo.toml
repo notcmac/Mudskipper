@@ -1,0 +1,23 @@
+[package]
+name = "cmac-core"
+description = "Shared plumbing: paths, the guard that keeps game data out of the source tree, logging."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The menu shared with Mudskipper (2026-12-07, plan UI-1).
+mudskipper-menu.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[features]
+# Lets `CMAC_LOG` enable debug and trace output.
+diagnostics = []
+
+[lints]
+workspace = true

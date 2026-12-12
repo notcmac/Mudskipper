@@ -365,8 +365,10 @@ fn tmin_line(line: &str, least: &str) -> Option<String> {
 /// clamped to the null slot at the end of the views (2^21 - 1), as the
 /// translations clamp theirs, and never reaches the twins; the heap view of
 /// larp's in-place constants is no slot of ours (the lists never ask for it).
-const WIDE_LAYOUT: &str = "#ifndef LARP_VIEW_HEAP_LAYOUT_INCLUDED
-#define LARP_VIEW_HEAP_LAYOUT_INCLUDED
+// (Its guard is the shared file's, renamed with the NVIDIA engine's tree on 2026-12-12 so both stay one
+// guard: the build's output is byte for byte as before.)
+const WIDE_LAYOUT: &str = "#ifndef CMAC_VIEW_HEAP_LAYOUT_INCLUDED
+#define CMAC_VIEW_HEAP_LAYOUT_INCLUDED
 // Written by mudskipper-gpu's build.rs: Mudskipper's view heap with raw twins.
 static const uint NULL_SLOT = 4194303u;
 static const uint TITLE_LIMIT = 2097151u;
@@ -641,7 +643,9 @@ fn replacements(root: &Path) {
     let sources = std::env::var_os("MUD_RT_REPLACE_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("nvidia").join("larp").join("shaders").join("replace"));
+        // (The same files' folder since 2026-12-12, when the NVIDIA engine's tree took the CMAC Engine's
+        // name, at the user's word. Only the path changed; what is compiled here is byte for byte as before.)
+        .unwrap_or_else(|| root.join("nvidia").join("cmac").join("shaders").join("replace"));
     let Some(out) = profile_dir().map(|d| d.join("shader-replace")) else {
         println!("cargo:warning=host ray tracing: OUT_DIR is not known; no replacement shaders are compiled");
         return;

@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The settings store shared with larp (2026-12-07, plan UI-2).
+# The settings store shared with cmac (2026-12-07, plan UI-2).
 mudskipper-menu.workspace = true
 mudskipper-core.workspace = true
 mudskipper-pe.workspace = true
@@ -18,7 +18,7 @@ mudskipper-shader = { workspace = true, features = ["host"] }
 mudskipper-game.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
-# Unpacks the files this program carries (`src/launcher/larp/pack.rs`,
+# Unpacks the files this program carries (`src/launcher/cmac/pack.rs`,
 # 2026-12-08: packed small so the exe is about a third of its 214 MB).
 lzma-rust2.workspace = true
 # Deflates the bug report's zip (`src/ziplogs.rs`, 2026-12-11, the user:
@@ -66,6 +66,10 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    # SHBrowseForFolderW and its item lists: the folder picker of Settings >
+    # Game & tools > Import a save (2026-12-12, the to-do list's "pick your
+    # save in settings before you play").
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 # The game's sound level for the fish's glow (`launcher\music.rs`,
@@ -95,7 +99,7 @@ tempfile.workspace = true
 
 [features]
 # NVIDIA's Aftermath on Windows (`mudskipper-gpu` `aftermath.rs`,
-# `MUD_AFTERMATH`; larp's twin, U8, 2026-12-07): built only when asked for
+# `MUD_AFTERMATH`; cmac's twin, U8, 2026-12-07): built only when asked for
 # (`--features aftermath`).
 aftermath = ["mudskipper-hle/aftermath"]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,

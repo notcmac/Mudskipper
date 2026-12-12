@@ -658,7 +658,7 @@ mod sha {
 /// A small JSON reader for GitHub's list of releases (2026-12-10: no JSON
 /// crate is in the lock file): every value kept, objects in their order.
 // Seen by the launcher's other modules since 2026-12-11: the PC Checks
-// page's recommended settings (`super::recommend`) read larp's
+// page's recommended settings (`super::recommend`) read cmac's
 // `recommend --json` with it, so there is one JSON reader, not two.
 pub(super) mod json {
     use anyhow::{Context, Result, bail, ensure};

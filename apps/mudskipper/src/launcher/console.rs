@@ -6,13 +6,13 @@
 //! code here is ours, for a window we draw ourselves.
 //!
 //! Where the lines come from (`super::start`, `super::run_with_progress`,
-//! `super::one`, `super::larp`):
+//! `super::one`, `super::cmac`):
 //! - a translate or warm job's two pipes, line by line as they are read
 //!   ([`line`]);
 //! - the game's run on either engine, whose output goes straight to
 //!   `logs\launcher-output.txt` and through no pipe: the file is followed as
 //!   it grows ([`follow`]) until the run ends;
-//! - larp's preload passes, whose output goes to its `preload.log`: followed
+//! - cmac's preload passes, whose output goes to its `preload.log`: followed
 //!   the same way;
 //! - the launcher's own line at each job's start and end ([`note`]).
 //!
@@ -232,7 +232,7 @@ fn said_level(text: &str) -> Option<Level> {
     }
 }
 
-/// What a `PROGRESS <what> <numbers>` line counts (the jobs' and larp's
+/// What a `PROGRESS <what> <numbers>` line counts (the jobs' and cmac's
 /// preload passes' lines for the launcher's bar), else `None`.
 fn progress_of(text: &str) -> Option<&str> {
     text.strip_prefix("PROGRESS ")?.split_ascii_whitespace().next()
@@ -674,18 +674,18 @@ mod tests {
     fn a_lines_level_comes_from_its_own_words() {
         let level = |text: &str| said_level(&clean(text));
         // The engines' log lines name their level.
-        assert_eq!(level("2026-12-10T18:51:17.105300Z  WARN larp_gpu::queue: queues: a wait was not met"), Some(Level::Warning));
-        assert_eq!(level("2026-12-10T18:51:17.105300Z ERROR larp_gpu::regions: memory the GPU owns: read outside"), Some(Level::Error));
-        assert_eq!(level("2026-12-10T18:51:17.105300Z  INFO larp::run: no error, nothing failed"), Some(Level::Plain));
+        assert_eq!(level("2026-12-10T18:51:17.105300Z  WARN cmac_gpu::queue: queues: a wait was not met"), Some(Level::Warning));
+        assert_eq!(level("2026-12-10T18:51:17.105300Z ERROR cmac_gpu::regions: memory the GPU owns: read outside"), Some(Level::Error));
+        assert_eq!(level("2026-12-10T18:51:17.105300Z  INFO cmac::run: no error, nothing failed"), Some(Level::Plain));
         assert_eq!(level(" WARN mudskipper_hle::kernel: host DLL refused"), Some(Level::Warning));
         assert_eq!(
-            level("\u{1b}[2m2026-12-10T18:51:17.105300Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m \u{1b}[2mlarp::hooks\u{1b}[0m\u{1b}[2m:\u{1b}[0m audio: no output"),
+            level("\u{1b}[2m2026-12-10T18:51:17.105300Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m \u{1b}[2mcmac::hooks\u{1b}[0m\u{1b}[2m:\u{1b}[0m audio: no output"),
             Some(Level::Warning)
         );
         // Printed lines: a few plain words.
         assert_eq!(level("Error: the game's executable was not found"), Some(Level::Error));
         assert_eq!(level("thread 'main' panicked at src\\run.rs:10:5:"), Some(Level::Error));
-        assert_eq!(level("larp: unhandled exception 0xc0000005 at 0x7ff600001234"), Some(Level::Error));
+        assert_eq!(level("cmac: unhandled exception 0xc0000005 at 0x7ff600001234"), Some(Level::Error));
         assert_eq!(level("it did not load (Windows error 126): running without it."), Some(Level::Error));
         assert_eq!(level("warning: the page file is small"), Some(Level::Warning));
         assert_eq!(level("nvidia         shader heap: the driver's profiles cannot be read; left as it is"), Some(Level::Warning));
@@ -707,9 +707,9 @@ mod tests {
     #[test]
     fn a_continuation_and_a_panics_message_take_the_level_before() {
         let mut buffer = Buffer::new(100);
-        buffer.push("2026-12-10T18:51:17.1Z ERROR larp_gpu::host: the device was removed", NOON, None);
+        buffer.push("2026-12-10T18:51:17.1Z ERROR cmac_gpu::host: the device was removed", NOON, None);
         buffer.push("  reason 0x887A0006, 3 lists in flight", NOON, None);
-        buffer.push("engine         larp", NOON, None);
+        buffer.push("engine         CMAC", NOON, None);
         buffer.push("               a second line of it", NOON, None);
         buffer.push("thread 'main' panicked at src\\run.rs:10:5:", NOON, None);
         buffer.push("called `Option::unwrap()` on a `None` value", NOON, None);
@@ -863,8 +863,8 @@ mod tests {
     fn the_launchers_own_lines_do_not_name_the_user() {
         let profile = r"C:\Users\someone";
         assert_eq!(
-            without_profile(r"larp could not be started (c:\users\SOMEONE\AppData\Local\mudskipper\larp.exe)", profile),
-            r"larp could not be started (%USERPROFILE%\AppData\Local\mudskipper\larp.exe)"
+            without_profile(r"CMAC could not be started (c:\users\SOMEONE\AppData\Local\mudskipper\cmac.exe)", profile),
+            r"CMAC could not be started (%USERPROFILE%\AppData\Local\mudskipper\cmac.exe)"
         );
         assert_eq!(without_profile(r"C:\Users\someone and C:\Users\someone\x", r"C:\Users\someone\"), r"%USERPROFILE% and %USERPROFILE%\x");
         assert!(matches!(without_profile(r"D:\Games\the game has no manifest", profile), Cow::Borrowed(_)));

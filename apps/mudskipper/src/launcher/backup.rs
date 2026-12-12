@@ -3,8 +3,8 @@
 //! of the saves before each start).
 //!
 //! Each engine keeps its own saves: Mudskipper's under its data folder
-//! (`MUD_DATA_DIR`, else `%LOCALAPPDATA%\mudskipper\data`), larp's under
-//! `%LOCALAPPDATA%\mudskipper\larp\data` (`launcher::larp`). Before a Play,
+//! (`MUD_DATA_DIR`, else `%LOCALAPPDATA%\mudskipper\data`), cmac's under
+//! `%LOCALAPPDATA%\mudskipper\cmac\data` (`launcher::cmac`). Before a Play,
 //! every title's `saves` folder of the engine that plays is copied to
 //! `%LOCALAPPDATA%\mudskipper\save-backups\<engine>\<local date_time>\<title>\saves`,
 //! unless nothing changed since that engine's newest backup (same files,
@@ -30,7 +30,7 @@ pub(super) fn enabled(settings: &std::collections::BTreeMap<String, String>) -> 
 }
 
 /// Backs up `data`'s saves for `engine` (a folder name: `mudskipper` or
-/// `larp`) under `home`, named `stamp`. What was done, for the log; `None`
+/// `cmac`) under `home`, named `stamp`. What was done, for the log; `None`
 /// when there were no saves.
 pub(super) fn before_play(engine: &str, data: &Path, home: &Path, stamp: &str) -> Option<String> {
     let saves = saves_of(data);
@@ -63,8 +63,8 @@ pub(super) fn before_play(engine: &str, data: &Path, home: &Path, stamp: &str) -
 }
 
 /// Each title's `saves` folder under `data`: (title folder name, path),
-/// sorted by name.
-fn saves_of(data: &Path) -> Vec<(String, PathBuf)> {
+/// sorted by name. (Also the saves choice's, `super::saves`, 2026-12-12.)
+pub(super) fn saves_of(data: &Path) -> Vec<(String, PathBuf)> {
     let mut saves: Vec<(String, PathBuf)> = std::fs::read_dir(data)
         .into_iter()
         .flatten()
@@ -112,7 +112,9 @@ fn list(dir: &Path, each: &mut dyn FnMut(&Path, &std::fs::Metadata)) {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
+/// Copies the folder `from` into `to` (made where missing), files and
+/// folders; how many files. (Also the saves choice's import, 2026-12-12.)
+pub(super) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
     std::fs::create_dir_all(to)?;
     let mut n = 0;
     for entry in std::fs::read_dir(from)? {
@@ -194,7 +196,7 @@ mod tests {
     #[test]
     fn no_saves_no_backup() {
         let home = tempfile::tempdir().unwrap();
-        assert!(before_play("larp", &home.path().join("larp/data"), home.path(), "x").is_none());
+        assert!(before_play("cmac", &home.path().join("cmac/data"), home.path(), "x").is_none());
         assert!(!home.path().join("save-backups").exists());
     }
 
@@ -207,9 +209,9 @@ mod tests {
             // A different size each time, so the fingerprint differs even
             // where the file system's times are coarse.
             save(&data, "7952987A", "pad", &vec![0; i]);
-            before_play("larp", &data, home.path(), &format!("2026-12-10_10-00-{i:02}")).unwrap();
+            before_play("cmac", &data, home.path(), &format!("2026-12-10_10-00-{i:02}")).unwrap();
         }
-        let left = backups(&home.path().join("save-backups/larp"));
+        let left = backups(&home.path().join("save-backups/cmac"));
         assert_eq!(left.len(), KEPT);
         assert!(left[0].ends_with("2026-12-10_10-00-03"), "{left:?}");
     }

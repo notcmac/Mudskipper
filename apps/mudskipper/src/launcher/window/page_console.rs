@@ -470,11 +470,11 @@ pub(super) fn sample(n: u32) {
     let run = [
         "Detected: a graphics card with 16 GB  \u{00b7}  8 cores / 16 threads  \u{00b7}  32 GB RAM",
         "preload        made before for this engine and driver: none to make",
-        "2026-12-10T21:04:11.105300Z  INFO larp::run: title: started",
-        "2026-12-10T21:04:12.220100Z  INFO larp_gpu::host: device: made on the card, feature level 12_2, ray tracing tier 1.1, mesh shaders, 14.7 GB of card memory for the game",
-        "2026-12-10T21:04:12.640800Z  WARN larp_hle::modules::gameinput: no controls file found (default keybinds in use). To change keys, copy the sample file beside the program.",
+        "2026-12-10T21:04:11.105300Z  INFO cmac::run: title: started",
+        "2026-12-10T21:04:12.220100Z  INFO cmac_gpu::host: device: made on the card, feature level 12_2, ray tracing tier 1.1, mesh shaders, 14.7 GB of card memory for the game",
+        "2026-12-10T21:04:12.640800Z  WARN cmac_hle::modules::gameinput: no controls file found (default keybinds in use). To change keys, copy the sample file beside the program.",
         "PROGRESS preload 41250 60619",
-        "2026-12-10T21:04:15.001200Z  INFO larp_gpu::frames: frames: 60.0 fps over the last 5 s, 16.6 ms a frame, card memory 9.8 of 14.7 GB",
+        "2026-12-10T21:04:15.001200Z  INFO cmac_gpu::frames: frames: 60.0 fps over the last 5 s, 16.6 ms a frame, card memory 9.8 of 14.7 GB",
     ];
     match n {
         0 => {}
@@ -483,7 +483,7 @@ pub(super) fn sample(n: u32) {
             for line in run {
                 console::line(line);
             }
-            console::line("2026-12-10T21:09:47.310000Z ERROR larp_gpu::host: device: removed by the driver (0x887A0005) while 3 lists were in flight");
+            console::line("2026-12-10T21:09:47.310000Z ERROR cmac_gpu::host: device: removed by the driver (0x887A0005) while 3 lists were in flight");
             console::line("  the card hung or ran out of memory: lower Output and Graphics, then start again");
             console::note(Level::Error, "=== The game: ended with exit code 0x887A0005 ===");
             kit::scroll_to_end(VIEW);
@@ -498,7 +498,7 @@ pub(super) fn sample(n: u32) {
                     console::line(line);
                 }
                 console::line(&format!(
-                    "2026-12-10T21:{:02}:15.001200Z  INFO larp_gpu::memory: memory: process commit {} MB; system commit {} of 113721 MB",
+                    "2026-12-10T21:{:02}:15.001200Z  INFO cmac_gpu::memory: memory: process commit {} MB; system commit {} of 113721 MB",
                     5 + round,
                     18_040 + round * 37,
                     41_200 + round * 52
@@ -539,7 +539,7 @@ mod tests {
         // A wide character is two columns.
         assert_eq!(rows("\u{6e38}\u{620f}\u{6e38}\u{620f}\u{6e38}\u{620f}\u{6e38}\u{620f}\u{6e38}\u{620f}\u{6e38}\u{620f}", 16), ["\u{6e38}\u{620f}\u{6e38}\u{620f}\u{6e38}\u{620f}\u{6e38}\u{620f}", "\u{6e38}\u{620f}\u{6e38}\u{620f}"]);
         // Nothing is lost or added, whatever the width.
-        let text = "2026-12-10T21:04:12.640800Z  WARN larp_hle::modules::gameinput: no controls file found (default keybinds in use). \u{e9}\u{e8}";
+        let text = "2026-12-10T21:04:12.640800Z  WARN cmac_hle::modules::gameinput: no controls file found (default keybinds in use). \u{e9}\u{e8}";
         for cols in [FEWEST_COLS, 23, 40, 97, 400] {
             let all = rows(text, cols);
             assert_eq!(all.concat(), text, "{cols}");
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn an_engine_lines_own_date_and_time_are_found() {
-        assert_eq!(stamp_len("2026-12-10T21:04:11.105300Z  INFO larp::run: title: started"), "2026-12-10T21:04:11.105300Z  ".len());
+        assert_eq!(stamp_len("2026-12-10T21:04:11.105300Z  INFO cmac::run: title: started"), "2026-12-10T21:04:11.105300Z  ".len());
         assert_eq!(stamp_len("2026-12-10T21:04:11Z ERROR x"), "2026-12-10T21:04:11Z ".len());
         // The whole line and nothing after it: all of it (nothing is dimmed
         // then, the row has no rest).

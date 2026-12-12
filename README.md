@@ -16,21 +16,31 @@ It brings together the best of the open-source work on this title: the larp engi
   <img src="https://github.com/notcmac/mudskipper_cmac/releases/download/v1.3.0-rc.2/launcher-settings.png" alt="Settings, Graphics: upscaler, frame generation, frame cap and Reflex" width="49%">
 </p>
 
+## New in 1.4.1
+
+- **The CMAC Engine** is the NVIDIA engine's name all the way down: window, Task Manager, F5, logs, driver profile and `CMAC_` switches.
+- **A faster first start** on NVIDIA: PCs with 25 to 32 GB of memory compile up to 16 pipelines at once, and the time left is truer.
+- **A smoother launcher**: a short opening, a smooth glow and logo, and a pipeline bar whose light stays in the bar.
+- **An opt-in speed pack** for NVIDIA (`CMAC_SPEED_PACK=1`, see [Extra settings](#extra-settings)).
+- Coming from 1.4.0 on NVIDIA, the first start prepares every pipeline again, once.
+
+Every change: [docs/release-notes/v1.4.1.md](docs/release-notes/v1.4.1.md).
+
 ## What plays on your card
 
 | Your graphics card | Engine | Upscaling and frame generation |
 |---|---|---|
-| **NVIDIA RTX** (and any card that is not AMD) | **Larp+**, packed inside `mudskipper.exe` | DLSS, DLSS frame generation, Reflex |
+| **NVIDIA RTX** (and any card that is not AMD) | **The CMAC Engine**, packed inside `mudskipper.exe` | DLSS, DLSS frame generation, Reflex |
 | **AMD Radeon** | **Mudskipper**'s own engine, with the same F1, F3 and F11 menus | FSR 4 (RX 9000 cards) or FSR 3.1, FSR frame generation, Anti-Lag 2 |
 
 The launcher picks the engine for your card by itself: AMD cards always play Mudskipper's own engine.
 
-**Larp+** is our build of [larp](https://git.larpcity.xyz/larpcity/larp): upstream's newest fixes, plus speed and memory work from the vodka, MiniXS and larp-amd forks, plus our own F1 settings menu and F11 mod menu. **Mudskipper's own engine** grew from [VIctory](https://github.com/Marvisak/VIctory) and is tuned for Radeon cards.
+**The CMAC Engine** is our own build. It started from [larp](https://git.larpcity.xyz/larpcity/larp)'s open-source code and has the best of the vodka, MiniXS and larp-amd forks merged in, plus a lot of our own work: the F1 settings menu, the F11 mod menu, and speed and memory changes. **Mudskipper's own engine** grew from [VIctory](https://github.com/Marvisak/VIctory) and is tuned for Radeon cards.
 
 ## What makes it easy
 
 - **One file.** Download `mudskipper.exe`, put it in the game's folder, double-click it.
-- **A launcher that tells you what is wrong.** A row of checks along the bottom turns green when you are ready to play. **PC Checks** looks at your driver, page file, shader cache and Windows settings and offers to fix them, and on a lower-end PC it can apply larp's recommended settings for your card. **Components** shows what each engine needs and whether it is there. **Console** shows live output while the game runs.
+- **A launcher that tells you what is wrong.** A row of checks along the bottom turns green when you are ready to play. **PC Checks** looks at your driver, page file, shader cache and Windows settings and offers to fix them, and on a lower-end PC it can apply the CMAC Engine's recommended settings for your card. The **Engine** chip in the bottom row shows what each engine needs and whether it is there. **Settings > Console** shows live output while the game runs and makes a bug report.
 - **No stutter from shaders.** The launcher compiles the game's pipelines before you play.
 - **Menus in the game.** F1 for settings (upscaling, frame generation, ray tracing, field of view, screen effects, controls), F11 for the mod menu.
 - **Best settings for your card.** A list for every RTX 20 to 50 and Radeon RX 6000 to 9000 card ships with each release.
@@ -39,7 +49,7 @@ The launcher picks the engine for your card by itself: AMD cards always play Mud
 ## What you need
 
 - Windows 10 or 11 (64-bit) and a processor with AVX2
-- An NVIDIA RTX or AMD Radeon card with **8 GB** of video memory or more (12 GB or more recommended) and **Resizable BAR** turned on in the BIOS
+- An NVIDIA RTX or AMD Radeon card with **8 GB** of video memory or more (12 GB or more recommended) and **Resizable BAR** turned on in the BIOS. On an 8 GB card, play at 1080p with ray tracing **Off**: Windows gives the game only about 6.3 to 6.8 GB of it, and ray tracing overflows that.
 - **32 GB of RAM** (64 GB recommended; a 16 GB PC gets lighter settings by itself)
 - A big enough page file: let Windows manage it, or set it to 64 GB or more
 - Your own copy of the game
@@ -57,6 +67,10 @@ The launcher stays open while you play and after the game closes. Your saves, se
 **Best settings for your card:** `BEST-SETTINGS.txt` on each release, also [docs/best-settings-by-card.md](docs/best-settings-by-card.md).
 
 **Before playing,** close programs that use the graphics card or a lot of memory (browsers with many tabs, screen recorders). Windows gives the game less video memory while they run.
+
+### Extra settings
+
+Engine switches go in the text box at the bottom of **Settings > Performance**, as `NAME=value`, several separated by `; ` (for example `CMAC_SPEED_PACK=1; MUD_SKIP_INTRO=1`). Delete one to turn it off. `CMAC_SPEED_PACK=1` turns on four NVIDIA speed changes that leave the picture as it is; it is off by default, and Intel processors should gain the most from it. Every switch of both engines is listed in [docs/parity-matrix.md](docs/parity-matrix.md), and Mudskipper's are explained in [docs/reference.md](docs/reference.md).
 
 ## Keys in the game
 
@@ -97,9 +111,9 @@ You need [Rust](https://rustup.rs/) (the version is pinned in `rust-toolchain.to
 git clone <this repository's URL> mudskipper
 cd mudskipper
 
-# 1. Larp+, for NVIDIA. Build it first: mudskipper.exe packs it inside.
-cd nvidia\larp
-cargo build --locked --release -p larp
+# 1. CMAC, for NVIDIA. Build it first: mudskipper.exe packs it inside.
+cd nvidia\cmac
+cargo build --locked --release -p cmac
 cd ..\..
 
 # 2. Mudskipper and the launcher.
@@ -116,8 +130,7 @@ Before sending changes, run the checks in [CONTRIBUTING.md](CONTRIBUTING.md).
 |---|---|
 | `apps/mudskipper` | The launcher and the program that runs the game |
 | `crates/` | Mudskipper's own engine: graphics, shader translation, loader, runtime services, the shared menu |
-| `nvidia/larp` | Larp+, built from larp's GPL source ([what we brought in, change by change](nvidia/larp-port-notes.md)) |
-
+| `nvidia/cmac` | The CMAC Engine, built from larp's GPL source ([what we brought in, change by change](nvidia/cmac-port-notes.md)) |
 | `docs/` | The documentation. Start at [docs/README.md](docs/README.md) |
 | `locales/` | The launcher's and menus' text in nine languages |
 | `xtask/` | The repository's own checks |
@@ -126,7 +139,7 @@ Before sending changes, run the checks in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Mudskipper is made by **Mud** and **Cmac**, on top of a great deal of other people's work:
 
-- **[larp](https://git.larpcity.xyz/larpcity/larp)** by larpcity and its contributors: the engine NVIDIA cards play.
+- **[larp](https://git.larpcity.xyz/larpcity/larp)** by larpcity and its contributors: the source the CMAC Engine, which NVIDIA cards play, is built on (GPL-3.0-or-later).
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its contributors, and **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**: where Mudskipper's own engine comes from.
 - **[vodka](https://github.com/skuza-oss/vodka)**, **[MiniXS](https://github.com/Androtim/MiniXS)**, **[larp-amd](https://github.com/iceboerg00/larp-amd)** and **[Darner](https://github.com/tyr0nsur/Darner)**: forks whose speed, memory, picture and AMD work we carry.
 - GIMZZY, DropItLikeItsHot, OceanDrive, VI-Ultrawide, DexNom, Belobug, FQY55kai, myokex and many more.

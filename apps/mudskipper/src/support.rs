@@ -3,7 +3,7 @@
 //! (`scripts/support-log.ps1` and `Observe.ps1`, GPL-3.0-or-later): fixed
 //! wording and bounded numbers only, never a line of the log, so no user
 //! name, path or anything else a log holds can leave in it. Both engines'
-//! once-a-few-seconds stats lines are read: Mudskipper's and larp's share
+//! once-a-few-seconds stats lines are read: Mudskipper's and cmac's share
 //! their shape (`fps, … ms/frame … draws/frame … dropped … without a host
 //! pipeline (… being made)`).
 //!
@@ -131,7 +131,7 @@ fn out_of_memory(line: &str) -> bool {
 /// (Round 5 R5-1.7, 2026-12-07: the observations table was empty, as no
 /// player marks while playing): a hang dump is a `hitch`, a texture found
 /// changed since its upload a `flicker` (R5-1.4's warning; Mudskipper's,
-/// larp has no such look).
+/// cmac has no such look).
 fn seen_in_log(line: &str) -> Option<&'static str> {
     if line.contains("no frame begun for") {
         Some("hitch")
@@ -151,7 +151,7 @@ pub fn report(log: &str, observations: &str) -> String {
     // What the log shows, by Unix second: one of a kind a second (R5-1.7).
     let mut seen: Vec<(i64, &'static str)> = Vec::new();
     let (mut first, mut last) = (None::<i64>, None::<i64>);
-    let (mut mudskipper, mut larp) = (false, false);
+    let (mut mudskipper, mut cmac) = (false, false);
     for raw in log.lines() {
         let line = plain(raw);
         let at = stamp(&line);
@@ -175,7 +175,7 @@ pub fn report(log: &str, observations: &str) -> String {
         totals[4] += usize::from(line.contains("panicked at"));
         totals[5] += usize::from(out_of_memory(&line));
         mudskipper |= line.contains("mudskipper_gpu::");
-        larp |= line.contains("larp_gpu::");
+        cmac |= line.contains("cmac_gpu::");
         if let Some([fps, ms, draws, dropped, making]) = stats(&line)
             && frames.len() < MOST_ROWS
         {
@@ -186,9 +186,9 @@ pub fn report(log: &str, observations: &str) -> String {
             frames.push(format!("{seconds},{fps:.1},{ms:.1},{draws:.0},{dropped:.0},{making:.0}"));
         }
     }
-    let engine = match (mudskipper, larp) {
+    let engine = match (mudskipper, cmac) {
         (true, false) => "mudskipper",
-        (false, true) => "larp",
+        (false, true) => "cmac",
         (true, true) => "both",
         (false, false) => "unknown",
     };
@@ -263,14 +263,14 @@ mod tests {
 
     #[test]
     fn the_report_keeps_numbers_and_fixed_words_only() {
-        let log = "\u{1b}[2m2026-12-06T19:02:10.824574Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m \u{1b}[2mlarp_gpu::host\u{1b}[0m: 306.4 fps, \
+        let log = "\u{1b}[2m2026-12-06T19:02:10.824574Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m \u{1b}[2mcmac_gpu::host\u{1b}[0m: 306.4 fps, \
                    3.3 ms/frame (0.1 ms preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 1 \
                    draws/frame; dropped per frame: 0 without a host pipeline (919 being made), 0 indirect executions\n\
-                   2026-12-06T19:02:12Z  WARN larp_gpu::host: C:\\Users\\Pat\\secret.txt could not be opened\n\
+                   2026-12-06T19:02:12Z  WARN cmac_gpu::host: C:\\Users\\Pat\\secret.txt could not be opened\n\
                    2026-12-06T19:02:15Z  INFO mudskipper_gpu::host: 59.9 fps, 16.7 ms/frame (2.0 preparing: copies 0.1 ms \
                    0.2 MB, textures 0.3 ms 1.0 MB; 12.0 on the GPU; 0.0 copying back 0.0 MB), 2400 draws/frame, dropped 3 \
                    without a host pipeline (12 being made) and 0 indirect\n\
-                   2026-12-06T19:02:20Z ERROR larp_gpu::host: DXGI_ERROR_DEVICE_REMOVED\n";
+                   2026-12-06T19:02:20Z ERROR cmac_gpu::host: DXGI_ERROR_DEVICE_REMOVED\n";
         let marks = "1796583700,hitch\n1796583735,flicker\n1796583736,rm -rf\n1796583736,Pat's desktop\n";
         let r = report(log, marks);
         assert!(r.starts_with("Mudskipper support report\nengine=both\nrun_s=10\n"), "{r}");

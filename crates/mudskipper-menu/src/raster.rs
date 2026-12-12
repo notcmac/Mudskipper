@@ -1,7 +1,7 @@
 //! Text and shapes into a picture with GDI (a DIB section): the canvas the
 //! painter draws on.
 //!
-//! Moved here from larp's `larp-hle` `settings\look.rs` on 2026-12-07 (plan
+//! Moved here from cmac's `cmac-hle` `settings\look.rs` on 2026-12-07 (plan
 //! UI-1), unchanged but for the `pub` marks and where the text width is
 //! read (`crate::i18n`).
 

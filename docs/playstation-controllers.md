@@ -3,7 +3,7 @@
 Mudskipper now plays with a PS5 DualSense, a DualSense Edge or a PS4 DualShock 4, on every graphics card (AMD, Intel
 and NVIDIA). The user asked for this on 2026-12-05 at about 21:58, for all cards.
 
-All of it is ported from larp (GPL-3.0, `https://github.com/gamingwithhomie/larp` at commit `deb2a0d`). Larp took the
+All of it is ported from larp (GPL-3.0, `https://github.com/gamingwithhomie/larp` at commit `deb2a0d`). CMAC took the
 pad reader from the Darner tree, and Darner's DualShock 4 reading came from VIscosity. Each file names its source.
 
 ## What it does
@@ -27,7 +27,7 @@ With no PlayStation pad connected when the game starts, nothing is placed: the g
   PlayStation pad is connected then and no Xbox pad is; Xbox ones otherwise. With both connected the Xbox pad is
   the one read (unless `MUD_DUALSENSE=1`), so the pictures stay Xbox. Connect the pad before starting the game. A pad
   connected later plays, with the pictures chosen at the start.
-- **Adaptive triggers** are on where a PlayStation pad is connected at the start. Larp leaves them off unless asked
+- **Adaptive triggers** are on where a PlayStation pad is connected at the start. CMAC leaves them off unless asked
   for; here they are on, as the user asked. A DualShock 4 has none; it gets rumble only.
 
 ## Switches
@@ -46,10 +46,10 @@ Type them in the launcher's own settings, like the other `MUD_` switches.
 
 | Part | Files |
 |---|---|
-| Pad reader, rumble, triggers | `crates/mudskipper-hle/src/modules/gameinput/playstation.rs` (from larp's `crates/larp-hle/src/modules/gameinput/playstation.rs`); joined in `gameinput.rs` at `mod playstation`, `Device::new` (four motors with triggers on), `set_rumble` (trigger levels), and `host::Host` (`playstation`, `pad`, `rumble`) |
-| Button pictures | `crates/mudskipper-game/src/prompts.rs` and `prompts/{font,hook,playstation}.rs` (from `crates/larp-game/src/prompts*`); the movie reader `crates/mudskipper-game/src/gfx.rs` (from `crates/larp-formats/src/gfx.rs`); the pad's controls `crates/mudskipper-game/src/pad.rs` (from `crates/larp-core/src/pad.rs`) |
-| The image for the hook | `crates/mudskipper-game/src/prompts/image.rs` (from larp's loader). Mudskipper's own loader is unchanged. |
-| At the start | `apps/mudskipper/src/playstation.rs` (from larp's `apps/larp/src/run.rs`), one call in `run.rs` before the title runs |
+| Pad reader, rumble, triggers | `crates/mudskipper-hle/src/modules/gameinput/playstation.rs` (from CMAC's `crates/cmac-hle/src/modules/gameinput/playstation.rs`); joined in `gameinput.rs` at `mod playstation`, `Device::new` (four motors with triggers on), `set_rumble` (trigger levels), and `host::Host` (`playstation`, `pad`, `rumble`) |
+| Button pictures | `crates/mudskipper-game/src/prompts.rs` and `prompts/{font,hook,playstation}.rs` (from `crates/cmac-game/src/prompts*`); the movie reader `crates/mudskipper-game/src/gfx.rs` (from `crates/cmac-formats/src/gfx.rs`); the pad's controls `crates/mudskipper-game/src/pad.rs` (from `crates/cmac-core/src/pad.rs`) |
+| The image for the hook | `crates/mudskipper-game/src/prompts/image.rs` (from CMAC's loader). Mudskipper's own loader is unchanged. |
+| At the start | `apps/mudskipper/src/playstation.rs` (from CMAC's `apps/cmac/src/run.rs`), one call in `run.rs` before the title runs |
 
 **The game's build.** The button-picture hook uses two offsets for the build with BLAKE3
 `b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93`, the one on this PC. Another build gets no new
@@ -59,9 +59,9 @@ else. Mudskipper's own build table (`mudskipper_game::KNOWN_BUILDS`) is left emp
 **Dependencies.** Two more Windows API sets on the `windows-sys` already used (device installation, HID), and
 `thiserror`, `tracing` and GDI for the game crate. Nothing new is downloaded.
 
-## In larp (the NVIDIA engine)
+## In CMAC (the NVIDIA engine)
 
-Larp has all of this itself. One change there: its adaptive triggers have the same default as Mudskipper's (on where a
+CMAC has all of this itself. One change there: its adaptive triggers have the same default as Mudskipper's (on where a
 PlayStation pad is connected). Its in-game menu row has Auto (the default), On and Off.
 
 ## Not yet seen working

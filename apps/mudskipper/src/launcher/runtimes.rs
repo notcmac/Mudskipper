@@ -9,27 +9,27 @@
 //!
 //! What is on the list was read from the two engines' code:
 //!
-//! - **The engine.** Larp's (`larp.exe` and its replacement shaders, packed
-//!   in this program by `build.rs`, else a `larp` folder beside it:
-//!   `launcher::larp::find`), or Mudskipper's own, which is this program.
-//! - **Direct3D 12 Agility SDK.** Larp will not start without
-//!   `D3D12\D3D12Core.dll` beside it (`larp::complete`; it rides in larp's
+//! - **The engine.** Cmac's (`cmac.exe` and its replacement shaders, packed
+//!   in this program by `build.rs`, else a `cmac` folder beside it:
+//!   `launcher::cmac::find`), or Mudskipper's own, which is this program.
+//! - **Direct3D 12 Agility SDK.** Cmac will not start without
+//!   `D3D12\D3D12Core.dll` beside it (`cmac::complete`; it rides in cmac's
 //!   pack). Mudskipper's engine asks for release 1.621 only on Windows 10
 //!   (`crate::agility`, `MUD_AGILITY`), from an `agility` folder the player
 //!   fills.
 //! - **NVIDIA DLSS** (`nvngx_dlss.dll`) and **DLSS frame generation**
-//!   (`nvngx_dlssg.dll`, RTX 40 and 50 cards) on an NVIDIA RTX card: larp
+//!   (`nvngx_dlssg.dll`, RTX 40 and 50 cards) on an NVIDIA RTX card: cmac
 //!   calls NGX in the driver and needs only these two models in the DLSS
-//!   folder (`larp-gpu` `dlss.rs`, `dlssfg.rs`); without them FSR does the
+//!   folder (`cmac-gpu` `dlss.rs`, `dlssfg.rs`); without them FSR does the
 //!   work. Streamline's `sl.*.dll` are loaded only where a switch asks
-//!   (`LARP_FG_BACKEND=streamline`, or Mudskipper's engine on an NVIDIA
+//!   (`CMAC_FG_BACKEND=streamline`, or Mudskipper's engine on an NVIDIA
 //!   card with `MUD_NV_NGX=0`), so they have no row.
 //! - **AMD FidelityFX** (FSR 4 and 3.1 and FSR frame generation) on every
 //!   card: a run does not start without its folder (`launcher::fidelityfx`),
 //!   and it is the upscaler of every card but an RTX one. Packed in this
 //!   program.
-//! - **SDL3** where larp plays: PlayStation controllers (`larp-hle`
-//!   `gameinput/sdl.rs`); without it XInput's pads still work. In larp's pack.
+//! - **SDL3** where cmac plays: PlayStation controllers (`cmac-hle`
+//!   `gameinput/sdl.rs`); without it XInput's pads still work. In cmac's pack.
 //! - **NVIDIA Reflex** and **AMD Anti-Lag 2** come from the card's driver
 //!   (`nvapi64.dll`, `amdxc64.dll`): nothing to add, shown so each card sees
 //!   its own.
@@ -61,8 +61,8 @@ use super::health::Summary;
 
 const DLSS: &str = "nvngx_dlss.dll";
 const DLSS_G: &str = "nvngx_dlssg.dll";
-/// AMD's three files: larp loads the loader, which takes the two beside it
-/// (`larp-gpu` `ffx.rs`); Mudskipper's engine loads those two itself.
+/// AMD's three files: cmac loads the loader, which takes the two beside it
+/// (`cmac-gpu` `ffx.rs`); Mudskipper's engine loads those two itself.
 const FSR: [&str; 3] =
     ["amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll"];
 /// The FidelityFX SDK release packed in this program (`build.rs`'s `fsr_pack`).
@@ -78,8 +78,8 @@ const UNDER: [&str; 4] = [r"bin\x64", r"lib\Windows_x86_64\rel", r"build\native\
 /// A row of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Id {
-    /// Larp's engine: `larp.exe` and its replacement shaders.
-    Larp,
+    /// Cmac's engine: `cmac.exe` and its replacement shaders.
+    Cmac,
     /// Mudskipper's own engine: this program.
     Mudskipper,
     /// Microsoft's Direct3D 12 Agility SDK runtime (`D3D12Core.dll`).
@@ -90,7 +90,7 @@ pub(super) enum Id {
     DlssFrameGen,
     /// AMD's FidelityFX files: FSR and its frame generation.
     FidelityFx,
-    /// SDL3, larp's controllers.
+    /// SDL3, cmac's controllers.
     Sdl,
     /// NVIDIA Reflex, in the card's driver.
     Reflex,
@@ -104,7 +104,7 @@ impl Id {
     /// Every row there can be, in the enum's order: a row's number on the
     /// page (`id as u32`) names it again when it is clicked.
     pub(super) const ALL: [Id; 10] = [
-        Id::Larp,
+        Id::Cmac,
         Id::Mudskipper,
         Id::Agility,
         Id::Dlss,
@@ -119,7 +119,7 @@ impl Id {
     /// Its name: a product's own, or ours in the display language.
     pub(super) fn name(self) -> &'static str {
         match self {
-            Id::Larp => t("launcher.runtimes.name.larp"),
+            Id::Cmac => t("launcher.runtimes.name.cmac"),
             Id::Mudskipper => t("launcher.runtimes.name.mudskipper"),
             Id::Agility => "Direct3D 12 Agility SDK",
             Id::Dlss => "NVIDIA DLSS",
@@ -294,15 +294,15 @@ struct Found {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Facts {
     maker: Maker,
-    /// Larp's engine is chosen for the next run (`larp::chosen`).
-    larp: bool,
+    /// Cmac's engine is chosen for the next run (`cmac::chosen`).
+    cmac: bool,
     /// DLSS is chosen on an RTX card (`Choices::uses_dlss`).
     dlss_chosen: bool,
-    /// The card runs DLSS frame generation (`larp::runs_dlss_g`).
+    /// The card runs DLSS frame generation (`cmac::runs_dlss_g`).
     card_runs_dlss_g: bool,
-    /// Larp's engine, where chosen.
+    /// Cmac's engine, where chosen.
     engine: Found,
-    /// The Agility SDK's runtime: larp's beside it, or the one Mudskipper's
+    /// The Agility SDK's runtime: cmac's beside it, or the one Mudskipper's
     /// engine takes.
     agility: Found,
     /// Mudskipper's engine asks for the Agility SDK's runtime
@@ -322,9 +322,9 @@ struct Facts {
 /// engine first.
 fn build(f: &Facts) -> Vec<Item> {
     let (rtx, amd) = (f.maker == Maker::NvidiaRtx, f.maker == Maker::Amd);
-    // Larp plays where it is chosen and found; Mudskipper's engine plays
-    // otherwise, also in larp's place (`launcher::one`).
-    let larp_plays = f.larp && f.engine.there;
+    // Cmac plays where it is chosen and found; Mudskipper's engine plays
+    // otherwise, also in cmac's place (`launcher::one`).
+    let cmac_plays = f.cmac && f.engine.there;
     let row = |id: Id, found: &Found, need: Need, tag: &'static str, why: &'static str| {
         let state = match (found.inside, found.there, need) {
             (true, ..) => State::BuiltIn,
@@ -352,13 +352,13 @@ fn build(f: &Facts) -> Vec<Item> {
         }
     };
     let mut items = Vec::new();
-    if f.larp {
-        items.push(row(Id::Larp, &f.engine, Need::Required, "launcher.runtimes.use.engine", "launcher.runtimes.why.engine"));
+    if f.cmac {
+        items.push(row(Id::Cmac, &f.engine, Need::Required, "launcher.runtimes.use.engine", "launcher.runtimes.why.engine"));
     } else {
         let own = Found { inside: true, there: true, version: Some(env!("CARGO_PKG_VERSION").to_owned()), ..Found::default() };
         items.push(row(Id::Mudskipper, &own, Need::Required, "launcher.runtimes.use.engine", "launcher.runtimes.why.engine"));
     }
-    if larp_plays {
+    if cmac_plays {
         items.push(row(Id::Agility, &f.agility, Need::Required, "launcher.runtimes.use.direct3d", "launcher.runtimes.why.agility"));
     } else if let Some(by_itself) = f.agility_asked {
         let need = if by_itself { Need::Required } else { Need::Recommended };
@@ -376,7 +376,7 @@ fn build(f: &Facts) -> Vec<Item> {
     }
     if rtx {
         // FSR upscales and makes the frames where the files are not there
-        // (`larp::larp_env`): worth fixing where DLSS is chosen, no more.
+        // (`cmac::cmac_env`): worth fixing where DLSS is chosen, no more.
         let need = if f.dlss_chosen { Need::Recommended } else { Need::Optional };
         let mut item = row(Id::Dlss, &f.dlss, need, "launcher.runtimes.use.upscaling", "launcher.runtimes.why.dlss");
         item.add = !f.dlss.there;
@@ -390,7 +390,7 @@ fn build(f: &Facts) -> Vec<Item> {
     // On an RTX card FSR stands behind DLSS; on every other it is the upscaler.
     let fsr_tag = if rtx { "launcher.runtimes.use.fsr_backup" } else { "launcher.runtimes.use.fsr" };
     items.push(row(Id::FidelityFx, &f.fsr, Need::Required, fsr_tag, "launcher.runtimes.why.fsr"));
-    if larp_plays {
+    if cmac_plays {
         items.push(row(Id::Sdl, &f.sdl, Need::Optional, "launcher.runtimes.use.controllers", "launcher.runtimes.why.sdl"));
     }
     if rtx || amd {
@@ -417,7 +417,7 @@ fn count(items: &[Item]) -> Summary {
 
 /// The file version in a program file's bytes (a DLL's version resource):
 /// its `VS_FIXEDFILEINFO`, found by its signature with the structure version
-/// 1.0 behind it. As larp reads `nvngx_dlssg.dll`'s (`larp-gpu` `dlssfg.rs`
+/// 1.0 behind it. As cmac reads `nvngx_dlssg.dll`'s (`cmac-gpu` `dlssfg.rs`
 /// `file_version`: the signature alone is also in some files' code).
 fn file_version(bytes: &[u8]) -> Option<[u16; 4]> {
     let start = [0xFEEF_04BD_u32.to_le_bytes(), 0x0001_0000_u32.to_le_bytes()].concat();
@@ -475,42 +475,42 @@ fn in_folder(dir: &Path, files: &[&'static str], parts: usize) -> Found {
     }
 }
 
-/// The folder of larp at `exe` where it has what it needs beside it, as
-/// `larp::complete` asks: its Agility runtime and its replacement shaders.
-fn larp_folder(exe: &Path) -> Option<PathBuf> {
+/// The folder of cmac at `exe` where it has what it needs beside it, as
+/// `cmac::complete` asks: its Agility runtime and its replacement shaders.
+fn cmac_folder(exe: &Path) -> Option<PathBuf> {
     let dir = exe.parent().filter(|_| exe.is_file())?;
     let shaders = [dir.join("shader-replace"), dir.join("..").join("shader-replace"), dir.join("..").join("..").join("shader-replace")];
     (dir.join("D3D12").join(CORE).is_file() && shaders.iter().any(|s| s.is_dir())).then(|| dir.to_path_buf())
 }
 
-/// Larp's engine as `larp::find` looks for it, without unpacking anything
-/// (a run may be unpacking beside this look): the one `MUD_LARP_EXE` names,
+/// Cmac's engine as `cmac::find` looks for it, without unpacking anything
+/// (a run may be unpacking beside this look): the one `MUD_CMAC_EXE` names,
 /// the one packed in this program (`carried`, and its folder once
-/// unpacked), a `larp` folder beside the program, the build tree's.
-fn larp_found(here: &Path, named: Option<&Path>, carried: (bool, Option<PathBuf>)) -> Found {
+/// unpacked), a `cmac` folder beside the program, the build tree's.
+fn cmac_found(here: &Path, named: Option<&Path>, carried: (bool, Option<PathBuf>)) -> Found {
     let there = |dir: PathBuf| Found { there: true, folder: Some(dir), ..Found::default() };
-    if let Some(dir) = named.and_then(larp_folder) {
+    if let Some(dir) = named.and_then(cmac_folder) {
         return there(dir);
     }
     if carried.0 {
         let version = Some(env!("CARGO_PKG_VERSION").to_owned());
         return Found { inside: true, there: true, version, folder: carried.1, missing: Vec::new() };
     }
-    let beside = here.join("larp");
-    let tree = here.join("..").join("..").join("nvidia").join("larp").join("target").join("release");
-    match [beside.clone(), tree].iter().find_map(|dir| larp_folder(&dir.join("larp.exe"))) {
+    let beside = here.join("cmac");
+    let tree = here.join("..").join("..").join("nvidia").join("cmac").join("target").join("release");
+    match [beside.clone(), tree].iter().find_map(|dir| cmac_folder(&dir.join("cmac.exe"))) {
         Some(dir) => there(dir),
-        None => Found { folder: Some(beside), missing: vec!["larp.exe"], ..Found::default() },
+        None => Found { folder: Some(beside), missing: vec!["cmac.exe"], ..Found::default() },
     }
 }
 
-/// One of larp's own files beside it (`D3D12\D3D12Core.dll`, `SDL3.dll`):
-/// inside where larp is, else as its folder has it.
-fn beside_larp(engine: &Found, file: &'static str, under: &str) -> Found {
+/// One of cmac's own files beside it (`D3D12\D3D12Core.dll`, `SDL3.dll`):
+/// inside where cmac is, else as its folder has it.
+fn beside_cmac(engine: &Found, file: &'static str, under: &str) -> Found {
     let dir = engine.folder.as_ref().map(|dir| if under.is_empty() { dir.clone() } else { dir.join(under) });
     let mut found = dir.as_deref().map(|dir| in_folder(dir, &[file], 3)).unwrap_or_default();
     if engine.inside {
-        // Larp's pack always holds both (`build.rs`'s `larp_pack`).
+        // Cmac's pack always holds both (`build.rs`'s `cmac_pack`).
         (found.inside, found.there, found.missing) = (true, true, Vec::new());
     }
     found
@@ -541,7 +541,7 @@ fn fsr_found(here: &Path, named: Option<&Path>, carried: (bool, Option<PathBuf>)
     Found { version: None, ..in_folder(&beside, &FSR, 3) }
 }
 
-/// The DLSS folder a run reads (`larp::dlss_folder`): `MUD_DLSS_DIR` typed
+/// The DLSS folder a run reads (`cmac::dlss_folder`): `MUD_DLSS_DIR` typed
 /// in the launcher's own settings, else the environment's (the launcher
 /// points it at the files it carries: `launcher::provide_dlss`), else `dlss`
 /// beside the program.
@@ -560,16 +560,16 @@ fn system32() -> PathBuf {
 fn gather(c: &Choices) -> Facts {
     let here = super::here();
     let home = super::home().unwrap_or_default();
-    // (An AMD card's own larp, larp's official AMD release, went with Larp+
+    // (An AMD card's own cmac, LarpCity's official AMD release, went with CMAC
     // for AMD on 2026-12-11: an AMD card plays Mudskipper's engine alone.)
-    let [larp_pack, dlss_pack, fsr_pack] = super::larp::pack::carried(&home);
-    let larp = super::larp::chosen(c);
+    let [cmac_pack, dlss_pack, fsr_pack] = super::cmac::pack::carried(&home);
+    let cmac = super::cmac::chosen(c);
     let named = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let engine = if larp { larp_found(&here, named("MUD_LARP_EXE").as_deref(), larp_pack) } else { Found::default() };
-    let larp_plays = larp && engine.there;
+    let engine = if cmac { cmac_found(&here, named("MUD_CMAC_EXE").as_deref(), cmac_pack) } else { Found::default() };
+    let cmac_plays = cmac && engine.there;
     let asked = crate::agility::asked();
-    let (agility, agility_asked) = if larp_plays {
-        (beside_larp(&engine, CORE, "D3D12"), None)
+    let (agility, agility_asked) = if cmac_plays {
+        (beside_cmac(&engine, CORE, "D3D12"), None)
     } else if asked {
         // By the switch set to 1 by hand, or by itself (Windows 10).
         let by_hand = std::env::var(crate::agility::SWITCH).is_ok_and(|v| v.trim() == "1");
@@ -586,7 +586,7 @@ fn gather(c: &Choices) -> Facts {
         found
     };
     let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, _)| name.as_str());
-    let sdl = if larp_plays { beside_larp(&engine, SDL, "") } else { Found::default() };
+    let sdl = if cmac_plays { beside_cmac(&engine, SDL, "") } else { Found::default() };
     let driver = match c.maker {
         Maker::NvidiaRtx => in_folder(&system32(), &["nvapi64.dll"], 3),
         Maker::Amd => in_folder(&system32(), &["amdxc64.dll"], 3),
@@ -594,9 +594,9 @@ fn gather(c: &Choices) -> Facts {
     };
     Facts {
         maker: c.maker,
-        larp,
+        cmac,
         dlss_chosen: c.uses_dlss(),
-        card_runs_dlss_g: rtx && card.is_none_or(super::larp::runs_dlss_g),
+        card_runs_dlss_g: rtx && card.is_none_or(super::cmac::runs_dlss_g),
         agility,
         agility_asked,
         dlss: dlss_in(DLSS),
@@ -718,7 +718,7 @@ pub(super) fn look(window: HWND, c: &Choices, again: bool) {
     if !window.is_null() {
         WINDOW.store(window as usize, Ordering::Relaxed);
     }
-    let key: Key = (c.maker, super::larp::chosen(c), c.uses_dlss(), c.extra.clone());
+    let key: Key = (c.maker, super::cmac::chosen(c), c.uses_dlss(), c.extra.clone());
     {
         let mut cache = cache();
         if again {
@@ -780,7 +780,7 @@ fn holding(from: &Path, file: &str) -> Option<PathBuf> {
 /// (`launcher::copy_dlss_files`: its four files, the frame generation and
 /// pacing ones, the licence texts). A folder with the models alone (NVIDIA's
 /// DLSS package, another program's folder) gives the models and the licence
-/// texts, which is all larp's engine loads.
+/// texts, which is all cmac's engine loads.
 fn add_dlss(id: Id, from: &Path, to: &Path) -> Result<(usize, PathBuf), AddError> {
     use mudskipper_hle::modules::dlss;
     let wanted = if id == Id::DlssFrameGen { DLSS_G } else { DLSS };
@@ -989,11 +989,11 @@ pub(super) mod samples {
         Found { folder: Some(PathBuf::from(dir)), missing: files.to_vec(), ..Found::default() }
     }
 
-    /// An NVIDIA RTX 40 card with larp and everything in the exe.
+    /// An NVIDIA RTX 40 card with cmac and everything in the exe.
     pub(super) fn nvidia() -> Facts {
         Facts {
             maker: Maker::NvidiaRtx,
-            larp: true,
+            cmac: true,
             dlss_chosen: true,
             card_runs_dlss_g: true,
             engine: inside("1.3.0"),
@@ -1012,7 +1012,7 @@ pub(super) mod samples {
     pub(super) fn amd() -> Facts {
         Facts {
             maker: Maker::Amd,
-            larp: false,
+            cmac: false,
             dlss_chosen: false,
             card_runs_dlss_g: false,
             engine: Found::default(),
@@ -1024,8 +1024,8 @@ pub(super) mod samples {
         }
     }
 
-    /// Larp on any other card than NVIDIA's or AMD's, everything in the exe.
-    /// (Larp+ on an AMD card, `larp_plus`, went with Larp+ for AMD on
+    /// Cmac on any other card than NVIDIA's or AMD's, everything in the exe.
+    /// (CMAC on an AMD card, `cmac_plus`, went with CMAC for AMD on
     /// 2026-12-11.)
     pub(super) fn other_card() -> Facts {
         Facts { maker: Maker::Other, dlss: Found::default(), dlss_g: Found::default(), dlss_chosen: false, ..nvidia() }
@@ -1111,13 +1111,13 @@ mod tests {
     #[test]
     fn each_card_and_engine_lists_only_its_own() {
         use Id::*;
-        assert_eq!(ids(&build(&nvidia())), [Larp, Agility, Dlss, DlssFrameGen, FidelityFx, Sdl, Reflex, VcRuntime]);
+        assert_eq!(ids(&build(&nvidia())), [Cmac, Agility, Dlss, DlssFrameGen, FidelityFx, Sdl, Reflex, VcRuntime]);
         // An RTX 20 or 30 card has no DLSS frame generation.
-        assert_eq!(ids(&build(&Facts { card_runs_dlss_g: false, ..nvidia() })), [Larp, Agility, Dlss, FidelityFx, Sdl, Reflex, VcRuntime]);
+        assert_eq!(ids(&build(&Facts { card_runs_dlss_g: false, ..nvidia() })), [Cmac, Agility, Dlss, FidelityFx, Sdl, Reflex, VcRuntime]);
         assert_eq!(ids(&build(&amd())), [Mudskipper, FidelityFx, AntiLag, VcRuntime]);
-        // (Larp+ on an AMD card's row went with Larp+ for AMD, 2026-12-11.)
-        // Any other card plays larp with FSR, and has no driver row.
-        assert_eq!(ids(&build(&other_card())), [Larp, Agility, FidelityFx, Sdl, VcRuntime]);
+        // (CMAC on an AMD card's row went with CMAC for AMD, 2026-12-11.)
+        // Any other card plays cmac with FSR, and has no driver row.
+        assert_eq!(ids(&build(&other_card())), [Cmac, Agility, FidelityFx, Sdl, VcRuntime]);
         // Windows 10 with Mudskipper's engine: the Agility SDK's runtime too.
         let ten = Facts { agility_asked: Some(true), agility: lacking("agility", &[CORE]), ..amd() };
         assert_eq!(ids(&build(&ten)), [Mudskipper, Agility, FidelityFx, AntiLag, VcRuntime]);
@@ -1154,13 +1154,13 @@ mod tests {
         let items = build(&Facts { vc: lacking("s", &["msvcp140.dll"]), ..amd() });
         assert_eq!(count(&items), Summary { known: true, problems: 1, recommended: 0 });
         assert_eq!((items[3].level(), items[3].add, &items[3].place), (Level::Problem, false, &Place::Windows));
-        // Larp chosen and not found: Mudskipper's engine plays in its place,
-        // so larp's own files have no rows.
-        let items = build(&Facts { engine: lacking("larp", &["larp.exe"]), ..nvidia() });
-        assert_eq!(ids(&items), [Id::Larp, Id::Dlss, Id::DlssFrameGen, Id::FidelityFx, Id::Reflex, Id::VcRuntime]);
+        // Cmac chosen and not found: Mudskipper's engine plays in its place,
+        // so cmac's own files have no rows.
+        let items = build(&Facts { engine: lacking("cmac", &["cmac.exe"]), ..nvidia() });
+        assert_eq!(ids(&items), [Id::Cmac, Id::Dlss, Id::DlssFrameGen, Id::FidelityFx, Id::Reflex, Id::VcRuntime]);
         assert_eq!(count(&items).problems, 1);
         // No driver library, no controllers' file: optional, counted nowhere.
-        let beside = Facts { engine: there("larp"), sdl: lacking("larp", &[SDL]), driver: lacking("s", &["nvapi64.dll"]), ..nvidia() };
+        let beside = Facts { engine: there("cmac"), sdl: lacking("cmac", &[SDL]), driver: lacking("s", &["nvapi64.dll"]), ..nvidia() };
         let items = build(&beside);
         assert_eq!((items[5].state, items[6].state), (State::Optional, State::Optional));
         assert_eq!(count(&items), Summary { known: true, problems: 0, recommended: 0 });
@@ -1211,34 +1211,34 @@ mod tests {
     }
 
     #[test]
-    fn larp_is_found_as_the_launcher_finds_it_without_unpacking() {
+    fn cmac_is_found_as_the_launcher_finds_it_without_unpacking() {
         let dir = tempfile::tempdir().unwrap();
         let here = dir.path().join("game");
         // Nothing: it would go beside the program.
-        let none = larp_found(&here, None, (false, None));
-        assert_eq!((none.there, none.folder.clone(), none.missing.clone()), (false, Some(here.join("larp")), vec!["larp.exe"]));
-        // A larp folder beside the program, complete only with its runtime and shaders.
-        touch(&here.join("larp").join("larp.exe"));
-        assert!(!larp_found(&here, None, (false, None)).there);
-        touch(&here.join("larp").join("D3D12").join(CORE));
-        std::fs::create_dir_all(here.join("larp").join("shader-replace")).unwrap();
-        let beside = larp_found(&here, None, (false, None));
-        assert_eq!((beside.inside, beside.there, beside.folder.clone()), (false, true, Some(here.join("larp"))));
+        let none = cmac_found(&here, None, (false, None));
+        assert_eq!((none.there, none.folder.clone(), none.missing.clone()), (false, Some(here.join("cmac")), vec!["cmac.exe"]));
+        // A cmac folder beside the program, complete only with its runtime and shaders.
+        touch(&here.join("cmac").join("cmac.exe"));
+        assert!(!cmac_found(&here, None, (false, None)).there);
+        touch(&here.join("cmac").join("D3D12").join(CORE));
+        std::fs::create_dir_all(here.join("cmac").join("shader-replace")).unwrap();
+        let beside = cmac_found(&here, None, (false, None));
+        assert_eq!((beside.inside, beside.there, beside.folder.clone()), (false, true, Some(here.join("cmac"))));
         // Its own files beside it: the runtime there, SDL3 not.
-        assert!(beside_larp(&beside, CORE, "D3D12").there);
-        let sdl = beside_larp(&beside, SDL, "");
+        assert!(beside_cmac(&beside, CORE, "D3D12").there);
+        let sdl = beside_cmac(&beside, SDL, "");
         assert_eq!((sdl.there, sdl.missing), (false, vec![SDL]));
         // The one in the exe goes before it, unpacked yet or not.
-        let packed = larp_found(&here, None, (true, None));
+        let packed = cmac_found(&here, None, (true, None));
         assert_eq!((packed.inside, packed.there, packed.folder.clone()), (true, true, None));
-        let sdl = beside_larp(&packed, SDL, "");
+        let sdl = beside_cmac(&packed, SDL, "");
         assert_eq!((sdl.inside, sdl.there, sdl.missing.is_empty()), (true, true, true));
         // And a named one before both.
-        let named = dir.path().join("own").join("larp.exe");
+        let named = dir.path().join("own").join("cmac.exe");
         touch(&named);
         touch(&dir.path().join("own").join("D3D12").join(CORE));
         std::fs::create_dir_all(dir.path().join("shader-replace")).unwrap();
-        assert_eq!(larp_found(&here, Some(&named), (true, None)).folder, Some(dir.path().join("own")));
+        assert_eq!(cmac_found(&here, Some(&named), (true, None)).folder, Some(dir.path().join("own")));
     }
 
     #[test]
@@ -1326,7 +1326,7 @@ mod tests {
             assert!(english(item.why.0).is_some(), "{}", item.why.0);
         }
         for key in [
-            "launcher.runtimes.name.larp",
+            "launcher.runtimes.name.cmac",
             "launcher.runtimes.name.mudskipper",
             "launcher.runtimes.name.vc",
             "launcher.runtimes.state.ready",
@@ -1393,7 +1393,7 @@ mod tests {
     #[test]
     fn a_look_at_this_pc_lists_an_engine_and_the_runtime() {
         let items = build(&gather(&Choices::for_this_pc()));
-        assert!(matches!(items[0].id, Id::Larp | Id::Mudskipper));
+        assert!(matches!(items[0].id, Id::Cmac | Id::Mudskipper));
         assert_eq!(items.last().map(|i| i.id), Some(Id::VcRuntime));
         assert!(items.iter().any(|i| i.id == Id::FidelityFx && i.state != State::Missing));
     }

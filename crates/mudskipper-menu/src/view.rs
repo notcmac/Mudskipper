@@ -2,7 +2,7 @@
 //! frame, read from an engine's state under its lock so that the painter
 //! needs nothing of the engine.
 //!
-//! Moved here from larp's `larp-hle` `settings\look.rs` on 2026-12-07 (plan
+//! Moved here from cmac's `cmac-hle` `settings\look.rs` on 2026-12-07 (plan
 //! UI-1), unchanged but for the `pub` marks and the switch words, so that
 //! Mudskipper's menu can draw the same picture.
 
@@ -67,7 +67,7 @@ pub struct Words {
     pub yes: String,
     pub no: String,
     /// A switch's two words, "On" and "Off" in the language shown (2026-12-07,
-    /// UI-1: the painter read them from larp's catalog before).
+    /// UI-1: the painter read them from cmac's catalog before).
     pub on: String,
     pub off: String,
 }

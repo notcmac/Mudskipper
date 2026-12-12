@@ -24,11 +24,11 @@ fn stem(what: What) -> &'static str {
         What::Framegen => "launcher.framegen",
         What::FramegenTimes => "launcher.framegen_times",
         What::FramegenTarget => "launcher.framegen_target",
-        // Larp's own rows (2026-12-08).
+        // Cmac's own rows (2026-12-08).
         What::FramegenLevel => "launcher.framegen_level",
         What::Reflex => "launcher.reflex",
         What::AntiLag => "launcher.antilag",
-        // (`What::Engine` went with Larp+ for AMD, 2026-12-11.)
+        // (`What::Engine` went with CMAC for AMD, 2026-12-11.)
         What::PerfOverlay => "launcher.perf_overlay",
         What::Sharpen => "launcher.sharpen",
         What::Output => "launcher.output",
@@ -54,6 +54,9 @@ fn stem(what: What) -> &'static str {
         What::CompileFirst => "launcher.compile_first",
         // The opening tune (2026-12-12).
         What::ThemeTune => "launcher.theme_tune",
+        // The saves choice for the next Play (2026-12-12).
+        What::FreshGame => "launcher.fresh_game",
+        What::ImportSave => "launcher.import_save",
         What::Shaders => "launcher.shaders",
         What::Warm => "launcher.warm",
         What::WarmAll => "launcher.warm_all",
@@ -121,12 +124,12 @@ mod tests {
     #[test]
     fn every_row_has_its_name_its_short_explanation_and_its_help() {
         for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
-            // (One pass per card since Larp+ for AMD went, 2026-12-11.)
+            // (One pass per card since CMAC for AMD went, 2026-12-11.)
             {
                 let c = Choices { maker, ..Choices::default() };
-                let larp = super::super::super::larp::chosen(&c);
+                let cmac = super::super::super::cmac::chosen(&c);
                 for tab in Tab::ALL {
-                    for item in settings::items(tab, &c, larp) {
+                    for item in settings::items(tab, &c, cmac) {
                         let Item::Row(what) = item else { continue };
                         assert!(!label(what).is_empty(), "{what:?}: no name");
                         assert!(!short(what).is_empty(), "{what:?}: no short explanation");
@@ -139,7 +142,7 @@ mod tests {
                 }
             }
         }
-        // (`What::Engine` went with Larp+ for AMD, 2026-12-11.)
+        // (`What::Engine` went with CMAC for AMD, 2026-12-11.)
         assert!(!label(What::Play).is_empty(), "{:?}", What::Play);
     }
 
