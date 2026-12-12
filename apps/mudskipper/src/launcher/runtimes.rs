@@ -560,9 +560,9 @@ fn system32() -> PathBuf {
 fn gather(c: &Choices) -> Facts {
     let here = super::here();
     let home = super::home().unwrap_or_default();
-    // On an AMD card larp's official AMD release is the one Larp+ plays
-    // (2026-12-11), so that is the one looked for.
-    let [larp_pack, dlss_pack, fsr_pack] = super::larp::pack::carried(&home, c.maker == Maker::Amd);
+    // (An AMD card's own larp, larp's official AMD release, went with Larp+
+    // for AMD on 2026-12-11: an AMD card plays Mudskipper's engine alone.)
+    let [larp_pack, dlss_pack, fsr_pack] = super::larp::pack::carried(&home);
     let larp = super::larp::chosen(c);
     let named = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let engine = if larp { larp_found(&here, named("MUD_LARP_EXE").as_deref(), larp_pack) } else { Found::default() };
@@ -1024,15 +1024,18 @@ pub(super) mod samples {
         }
     }
 
-    /// Larp+ on an AMD card, everything in the exe.
-    pub(super) fn larp_plus() -> Facts {
-        Facts { maker: Maker::Amd, dlss: Found::default(), dlss_g: Found::default(), dlss_chosen: false, ..nvidia() }
+    /// Larp on any other card than NVIDIA's or AMD's, everything in the exe.
+    /// (Larp+ on an AMD card, `larp_plus`, went with Larp+ for AMD on
+    /// 2026-12-11.)
+    pub(super) fn other_card() -> Facts {
+        Facts { maker: Maker::Other, dlss: Found::default(), dlss_g: Found::default(), dlss_chosen: false, ..nvidia() }
     }
 
     /// The page's sample state `n` for the card of `c`, put in the place of
     /// the last look (so [`summary`] and [`list`] give it) and returned:
     /// 0 nothing known yet; 1 something missing; 2 all ready; 3 files beside
-    /// the program and a word from "Add files..." (NVIDIA), Larp+ (AMD).
+    /// the program and a word from "Add files..." (NVIDIA), the Agility SDK's
+    /// runtime beside it on Windows 10 (AMD, since 2026-12-11).
     pub(in crate::launcher) fn show(c: &Choices, n: u32) -> List {
         // (Beside this test program, so the page names the folder as it
         // does beside mudskipper.exe.)
@@ -1056,7 +1059,7 @@ pub(super) mod samples {
                 let dlss = Found { version: Some("310.9.16".into()), ..there(&beside("dlss")) };
                 (Facts { dlss: dlss.clone(), dlss_g: dlss, ..nvidia() }, Some(super::said(Ok((7, PathBuf::from(beside("dlss")))))))
             }
-            (_, false) => (larp_plus(), None),
+            (_, false) => (Facts { agility_asked: Some(true), agility: there(&beside("agility")), ..amd() }, None),
         };
         let mut items = build(&facts);
         // (The sample folders are not on the disk: their rows keep them, as
@@ -1078,7 +1081,7 @@ pub(super) mod samples {
 
 #[cfg(test)]
 mod tests {
-    use super::samples::{amd, lacking, larp_plus, nvidia, there};
+    use super::samples::{amd, lacking, nvidia, other_card, there};
     use super::*;
 
     /// The page follows the choices only once a look has been given the
@@ -1112,10 +1115,9 @@ mod tests {
         // An RTX 20 or 30 card has no DLSS frame generation.
         assert_eq!(ids(&build(&Facts { card_runs_dlss_g: false, ..nvidia() })), [Larp, Agility, Dlss, FidelityFx, Sdl, Reflex, VcRuntime]);
         assert_eq!(ids(&build(&amd())), [Mudskipper, FidelityFx, AntiLag, VcRuntime]);
-        // Larp+ on an AMD card: larp's own files, FSR, Anti-Lag 2; nothing of NVIDIA's.
-        assert_eq!(ids(&build(&larp_plus())), [Larp, Agility, FidelityFx, Sdl, AntiLag, VcRuntime]);
+        // (Larp+ on an AMD card's row went with Larp+ for AMD, 2026-12-11.)
         // Any other card plays larp with FSR, and has no driver row.
-        assert_eq!(ids(&build(&Facts { maker: Maker::Other, ..larp_plus() })), [Larp, Agility, FidelityFx, Sdl, VcRuntime]);
+        assert_eq!(ids(&build(&other_card())), [Larp, Agility, FidelityFx, Sdl, VcRuntime]);
         // Windows 10 with Mudskipper's engine: the Agility SDK's runtime too.
         let ten = Facts { agility_asked: Some(true), agility: lacking("agility", &[CORE]), ..amd() };
         assert_eq!(ids(&build(&ten)), [Mudskipper, Agility, FidelityFx, AntiLag, VcRuntime]);

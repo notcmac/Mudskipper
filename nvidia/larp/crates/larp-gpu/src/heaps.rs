@@ -29,7 +29,10 @@
 //! A piece may also be taken with no buffer in it ([`Tiles`]): the memory
 //! that tiles of a reserved buffer are mapped to, ray tracing's structure
 //! memory and positions' pool (`crate::sparse`), whose takers write every
-//! byte before it is read too.
+//! byte before it is read too. Ray tracing's never move and lie in small card
+//! heaps of their own ([`Kind::CardTilesFixed`], [`FIXED_TILE_HEAP`];
+//! `LARP_FIXED_TILE_HEAPS`). (From vodka (skuza-oss/vodka, GPL-3.0-or-later)
+//! ec760fe, v0.6.0 wave 1, its port of LarpCity PR #5692; 2026-12-11.)
 //!
 //! **Heaps go back.** A piece is taken from the fullest heap that has room
 //! for it, so that pieces gather in few heaps and the others empty. A heap
@@ -77,8 +80,31 @@ fn piece_len(size: u64) -> Option<u64> {
 /// What a buffer is placed on (`D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT`).
 const STEP: u64 = 64 << 10;
 
+/// A heap's size for [`Kind::CardTilesFixed`]. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) ec760fe, v0.6.0 wave 1: its port of the fixed-heap
+/// sizing of LarpCity PR #5692 (commit `15e0c686`), without the PR's chunk
+/// moves (2026-12-11). Its chunks are ray tracing's structures' single tiles
+/// (`crate::rt` `BLOCK_CHUNK`, 64 KiB) and the positions' pool's 1 MiB, let go
+/// in no order and never moved, so a heap goes back only once its last chunk
+/// does. Among the frame's buffers in the card's [`HEAP`]s they kept those
+/// from emptying; in 4 MiB heaps of their own a 6 GB card held 39 heaps with
+/// 15-38 MB free, about 90 MB back to the texture streamer, the frame rate
+/// unchanged (#5692's figures). No texture or budget is lowered: only where
+/// those chunks lie.
+const FIXED_TILE_HEAP: u64 = 4 << 20;
+
+/// `LARP_FIXED_TILE_HEAPS` (default on, as vodka has it with no switch; `0` or
+/// `off`: ray tracing's tiles share the card's buffer heaps, as before):
+/// whether [`tiles`] puts ray tracing's fixed chunks in heaps of
+/// [`FIXED_TILE_HEAP`] (vodka ec760fe / LarpCity #5692, 2026-12-11).
+fn fixed_tile_heaps_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_FIXED_TILE_HEAPS", "ray tracing's fixed tiles in small card heaps of their own")
+}
+
 /// Where a buffer's memory is and how it is reached.
-#[derive(Clone, Copy, PartialEq, Eq)]
+// (`Debug` for the fixed heaps' test; vodka ec760fe, 2026-12-11.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub(crate) enum Kind {
     /// The card's memory; shaders may write it.
@@ -90,17 +116,55 @@ pub(crate) enum Kind {
     /// System memory the CPU maps (write-back) and shaders read and write
     /// (`Host::shared_buffer`'s).
     Shared = 3,
+    /// The card's memory for [`Tiles`] of chunks that never move: ray
+    /// tracing's structures and positions' pool (`crate::sparse`), in heaps
+    /// of [`FIXED_TILE_HEAP`] apart from the buffers a frame makes. Chosen by
+    /// [`tiles`] only; callers ask for [`Kind::Card`]. (From vodka
+    /// (skuza-oss/vodka, GPL-3.0-or-later) ec760fe, LarpCity #5692;
+    /// 2026-12-11.)
+    CardTilesFixed = 4,
+}
+
+/// How many [`Kind`]s there are (vodka ec760fe, 2026-12-11).
+const KINDS: usize = 5;
+
+/// The size of a new heap of `kind` (vodka ec760fe / LarpCity #5692,
+/// 2026-12-11).
+fn heap_size_of(kind: Kind) -> u64 {
+    match kind {
+        Kind::CardTilesFixed => FIXED_TILE_HEAP,
+        _ => HEAP,
+    }
 }
 
 impl Kind {
     /// Where its heaps lie, for `crate::hostmem`.
     fn place(self) -> crate::hostmem::Place {
-        if self == Kind::Card { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc }
+        if self.on_card() { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc }
+    }
+
+    /// Whether its heaps are in the card's own memory (vodka ec760fe,
+    /// 2026-12-11: the fixed tiles' heaps are too).
+    fn on_card(self) -> bool {
+        matches!(self, Kind::Card | Kind::CardTilesFixed)
+    }
+
+    /// The kind of a pool's index (`POOLS`), for [`release`] (2026-12-11).
+    fn of_index(kind: usize) -> Kind {
+        match kind {
+            0 => Kind::Card,
+            1 => Kind::Upload,
+            2 => Kind::ReadBack,
+            3 => Kind::Shared,
+            _ => Kind::CardTilesFixed,
+        }
     }
 }
 
 struct Heap<T = ID3D12Heap> {
     heap: T,
+    /// Its size ([`heap_size_of`] its kind; vodka ec760fe, 2026-12-11).
+    size: u64,
     free: Free,
     /// When a card heap was left with every piece free, cleared when a piece
     /// is taken from it again ([`trim_idle_card_spare`]; from vodka
@@ -110,7 +174,9 @@ struct Heap<T = ID3D12Heap> {
 
 impl<T> Heap<T> {
     fn empty(&self) -> bool {
-        self.free.empty(HEAP)
+        // Against its own size: the fixed tiles' heaps are smaller (vodka
+        // ec760fe, 2026-12-11).
+        self.free.empty(self.size)
     }
 }
 
@@ -280,8 +346,10 @@ impl<T: Clone> Pool<T> {
     }
 }
 
-static POOLS: Mutex<[Pool; 4]> = Mutex::new(
-    [const { Pool { heaps: Vec::new(), creation: HeapCreation::Ready(0) } }; 4],
+// One pool more for the fixed tiles' heaps (vodka ec760fe / LarpCity #5692,
+// 2026-12-11).
+static POOLS: Mutex<[Pool; KINDS]> = Mutex::new(
+    [const { Pool { heaps: Vec::new(), creation: HeapCreation::Ready(0) } }; KINDS],
 );
 
 // From LarpCity (larpcity/larp, GPL-3.0-or-later) #5997 (540346c1, vanya890): Kind::Card pool tests serialised across heaps and shadow (2026-12-11, round 5 upstream sync).
@@ -292,7 +360,7 @@ pub(crate) static CARD_POOL_TEST_LOCK: Mutex<()> = Mutex::new(());
 /// private data), heaps released.
 static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
+fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -315,10 +383,15 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         HeapRequest::Existing(heap, number, at) => return Some((heap, number, at)),
         HeapRequest::Grow(attempt) => attempt,
     };
+    // The kind's own heap size: the fixed tiles' heaps are 4 MiB (vodka
+    // ec760fe / LarpCity #5692, 2026-12-11).
+    let size = heap_size_of(kind);
     let desc = D3D12_HEAP_DESC {
-        SizeInBytes: HEAP,
+        SizeInBytes: size,
         Properties: match kind {
-            Kind::Card => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+            Kind::Card | Kind::CardTilesFixed => {
+                D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() }
+            }
             Kind::Upload => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
             Kind::ReadBack => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
             Kind::Shared => D3D12_HEAP_PROPERTIES {
@@ -352,17 +425,20 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         }
         return None;
     };
-    crate::made::at("heap of placed buffers", HEAP);
-    crate::hostmem::heap_of_pieces(kind.place(), HEAP);
+    // (Each with its size, and the fixed tiles' card heaps at the card
+    // heaps' priority: vodka ec760fe / LarpCity #5692, 2026-12-11.)
+    crate::made::at("heap of placed buffers", size);
+    crate::hostmem::heap_of_pieces(kind.place(), size);
     crate::residency::set_heap(
         device,
         &heap,
-        if kind == Kind::Card { crate::residency::Priority::Critical } else { crate::residency::Priority::Low },
+        if kind.on_card() { crate::residency::Priority::Critical } else { crate::residency::Priority::Low },
     );
     crate::host::name(&heap, || "a heap of placed buffers".into());
     let made = Heap {
         heap: heap.clone(),
-        free: Free::first_taken(HEAP, len),
+        size,
+        free: Free::first_taken(size, len),
         empty_since: None,
     };
     let mut pools = pools();
@@ -420,8 +496,9 @@ fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
 /// [`trim_idle_card_spare`] too; vodka 4880fc4, 2026-12-10.)
 fn release(kind: usize, released: Option<Heap>) {
     if let Some(h) = released {
-        let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
-        crate::hostmem::heap_of_pieces_gone(place, HEAP);
+        // The fixed tiles' heaps are the card's too, and each goes with its
+        // own size (vodka ec760fe / LarpCity #5692, 2026-12-11).
+        crate::hostmem::heap_of_pieces_gone(Kind::of_index(kind).place(), h.size);
         COUNT[3].fetch_add(1, Ordering::Relaxed);
         drop(h);
     }
@@ -651,9 +728,26 @@ pub(crate) fn tiles(device: &ID3D12Device, kind: Kind, pool: crate::hostmem::Poo
     if len == 0 || !len.is_multiple_of(STEP) || len > MOST {
         return None;
     }
+    // Ray tracing's fixed chunks in heaps of their own (vodka ec760fe /
+    // LarpCity #5692, 2026-12-11; `LARP_FIXED_TILE_HEAPS`).
+    let kind = if fixed_tile_heaps_on() { fixed_kind(kind, pool, len) } else { kind };
     let (heap, number, at) = take(device, kind, len)?;
     crate::hostmem::piece(pool, kind.place(), len);
     Some(Tiles { heap, number, at, len, kind, pool })
+}
+
+/// The kind a chunk of `len` bytes for `pool` asked of `kind` is taken from:
+/// the card's chunks of ray tracing (the structures' and positions' pool's,
+/// `crate::sparse`, which never move) go to heaps of their own of
+/// [`FIXED_TILE_HEAP`]; the rest as asked. From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) ec760fe, LarpCity #5692 (`15e0c686`); 2026-12-11.
+fn fixed_kind(kind: Kind, pool: crate::hostmem::Pool, len: u64) -> Kind {
+    match kind {
+        Kind::Card if matches!(pool, crate::hostmem::Pool::RayTracing) && len <= FIXED_TILE_HEAP => {
+            Kind::CardTilesFixed
+        }
+        kind => kind,
+    }
 }
 
 /// For the line of `crate::made`: buffers placed and given back since the
@@ -756,7 +850,8 @@ mod tests {
         let mut pool = Pool {
             // (2026-12-11, round 3 upstream sync: this tree's heaps also
             // carry vodka 4880fc4's `empty_since`.)
-            heaps: vec![Some(Heap { heap: 17u8, free: Free::first_taken(HEAP, HEAP), empty_since: None })],
+            // (2026-12-11: and vodka ec760fe's `size`.)
+            heaps: vec![Some(Heap { heap: 17u8, size: HEAP, free: Free::first_taken(HEAP, HEAP), empty_since: None })],
             creation: HeapCreation::Ready(0),
         };
         let growth = |pool: &mut Pool<u8>, now| match pool.request(STEP, || now) {
@@ -859,6 +954,38 @@ mod tests {
             assert_eq!(unsafe { again.GetGPUVirtualAddress() }, at, "the piece given back is taken again");
         }
         assert!(copy(MOST + STEP).is_none(), "past the largest piece: committed by the caller");
+    }
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) ec760fe, v0.6.0 wave 1
+    /// (LarpCity #5692), 2026-12-11: ray tracing's fixed chunks take small
+    /// card heaps of their own; geometry's and larger ones keep the card's
+    /// buffer heaps.
+    #[test]
+    fn fixed_chunks_have_small_card_heaps_of_their_own() {
+        assert!(Kind::CardTilesFixed.on_card() && Kind::Card.on_card());
+        assert!(!Kind::Upload.on_card() && !Kind::ReadBack.on_card() && !Kind::Shared.on_card());
+        assert!(matches!(Kind::CardTilesFixed.place(), crate::hostmem::Place::Card));
+        assert_eq!(Kind::CardTilesFixed as usize, KINDS - 1);
+        for kind in [Kind::Card, Kind::Upload, Kind::ReadBack, Kind::Shared, Kind::CardTilesFixed] {
+            assert_eq!(Kind::of_index(kind as usize), kind);
+        }
+        assert_eq!(heap_size_of(Kind::CardTilesFixed), FIXED_TILE_HEAP);
+        assert_eq!(heap_size_of(Kind::Card), HEAP);
+        // The fixed chunks (a structure's 64 KiB tile, the positions' pool's 1 MiB) fit,
+        // several of the largest to a heap.
+        const { assert!(FIXED_TILE_HEAP < HEAP && FIXED_TILE_HEAP.is_multiple_of(STEP)) };
+        const { assert!(FIXED_TILE_HEAP >= 4 * (1 << 20)) };
+        assert_eq!(fixed_kind(Kind::Card, crate::hostmem::Pool::RayTracing, 1 << 20), Kind::CardTilesFixed);
+        assert_eq!(fixed_kind(Kind::Card, crate::hostmem::Pool::RayTracing, 64 << 10), Kind::CardTilesFixed);
+        assert_eq!(fixed_kind(Kind::Card, crate::hostmem::Pool::Geometry, 4 << 20), Kind::Card);
+        assert_eq!(fixed_kind(Kind::Card, crate::hostmem::Pool::RayTracing, 8 << 20), Kind::Card);
+        assert_eq!(fixed_kind(Kind::Upload, crate::hostmem::Pool::RayTracing, 1 << 20), Kind::Upload);
+        // A fixed heap is empty against its own size, not the buffer heaps'.
+        let heap = Heap { heap: 0u8, size: FIXED_TILE_HEAP, free: Free::first_taken(FIXED_TILE_HEAP, STEP), empty_since: None };
+        assert!(!heap.empty());
+        let mut heap = heap;
+        heap.free.give_back(0, STEP);
+        assert!(heap.empty());
     }
 
     #[test]

@@ -130,11 +130,45 @@ fn tight_alignment_asked(value: Option<&str>) -> bool {
 /// upstream's card-size test added in the merge the same day: the card's own
 /// memory is known when the allocator is made, where the budget may not be
 /// yet.
-fn block_size(asked_mb: Option<&str>, segregated: bool, tight_budget: bool, dedicated: u64) -> u64 {
+///
+/// `roomy` ([`streaming_room`], `LARP_TEX_BLOCK_STREAMING`): where the card
+/// is not a small one and has room, [`BLOCK_STREAMING`] in place of
+/// [`BLOCK`] (vodka 88d765f, 2026-12-11).
+fn block_size(asked_mb: Option<&str>, segregated: bool, tight_budget: bool, dedicated: u64, roomy: bool) -> u64 {
     if let Some(mb) = asked_mb.and_then(|v| v.trim().parse::<u64>().ok()).filter(|mb| (8..=256).contains(mb)) {
         return mb << 20;
     }
-    if block_for(dedicated) == SMALL_CARD_BLOCK || (segregated && tight_budget) { SMALL_CARD_BLOCK } else { BLOCK }
+    if block_for(dedicated) == SMALL_CARD_BLOCK || (segregated && tight_budget) {
+        SMALL_CARD_BLOCK
+    } else if roomy {
+        BLOCK_STREAMING
+    } else {
+        BLOCK
+    }
+}
+
+/// The largest heap of the pools on a card with room, so that a burst of
+/// streamed textures (a busy change of scene) makes fewer heaps: each heap
+/// made is a driver call that can hold up the lists' recording. The two
+/// busiest pools that are no targets take half of it (`d3d12ma/shim.cpp`).
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 88d765f, "Reduce texture
+/// streaming stalls" (2026-12-11). No texture is placed coarser and no budget
+/// changes: only the size of the heaps they are cut from.
+const BLOCK_STREAMING: u64 = 128 << 20;
+
+/// Whether the card has room for [`BLOCK_STREAMING`]: a budget of 6 GiB or
+/// more and at least 4 GiB under the layer's target when the first streamed
+/// texture is placed (vodka 88d765f's test, 2026-12-11). Unknown figures: no.
+fn streaming_room(figures: Option<crate::cardmem::Figures>) -> bool {
+    figures.is_some_and(|f| f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30)
+}
+
+/// `LARP_TEX_BLOCK_STREAMING` (default on, as vodka 88d765f has it with no
+/// switch; `0` or `off`: [`BLOCK`] as before): whether a card with room
+/// takes [`BLOCK_STREAMING`] (2026-12-11).
+fn streaming_blocks_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "LARP_TEX_BLOCK_STREAMING", "larger texture heaps on a card with room")
 }
 
 /// The largest heap size of the pools, for the budget's line
@@ -168,6 +202,9 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     let segregated = segregated();
     let asked_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
     let tight = segregated && crate::cardmem::tight_budget();
+    // Room for the larger heaps, asked here too, outside the allocator's
+    // making (vodka 88d765f, 2026-12-11).
+    let roomy = streaming_blocks_on() && streaming_room(crate::cardmem::figures());
     // (MiniXS f3e870a, 2026-12-10.)
     let tight_alignment = tight_alignment_asked(std::env::var("LARP_TIGHT_ALIGNMENT").ok().as_deref());
     ALLOCATOR
@@ -182,7 +219,8 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     // budget test and size override ([`block_size`], merged
                     // 2026-12-10).
                     let dedicated = adapter.GetDesc().map_or(0, |d| d.DedicatedVideoMemory as u64);
-                    let block = block_size(asked_mb.as_deref(), segregated, tight, dedicated);
+                    // (`roomy`: vodka 88d765f's larger heaps, 2026-12-11.)
+                    let block = block_size(asked_mb.as_deref(), segregated, tight, dedicated, roomy);
                     let mut allocator = std::ptr::null_mut();
                     larp_d3d12ma_create(
                         host.device.as_raw(),
@@ -332,19 +370,44 @@ mod tests {
     #[test]
     fn heap_block_override_is_bounded() {
         const BIG: u64 = 16 << 30;
-        assert_eq!(block_size(None, true, true, BIG), SMALL_CARD_BLOCK);
-        assert_eq!(block_size(None, true, false, BIG), BLOCK);
-        assert_eq!(block_size(Some(" 8 "), true, false, BIG), 8 << 20);
-        assert_eq!(block_size(Some("256"), true, true, BIG), 256 << 20);
-        assert_eq!(block_size(Some("7"), true, true, BIG), SMALL_CARD_BLOCK);
-        assert_eq!(block_size(Some("257"), true, false, BIG), BLOCK);
+        // (2026-12-11: `false`, no room asked for vodka 88d765f's larger heaps.)
+        assert_eq!(block_size(None, true, true, BIG, false), SMALL_CARD_BLOCK);
+        assert_eq!(block_size(None, true, false, BIG, false), BLOCK);
+        assert_eq!(block_size(Some(" 8 "), true, false, BIG, false), 8 << 20);
+        assert_eq!(block_size(Some("256"), true, true, BIG, false), 256 << 20);
+        assert_eq!(block_size(Some("7"), true, true, BIG, false), SMALL_CARD_BLOCK);
+        assert_eq!(block_size(Some("257"), true, false, BIG, false), BLOCK);
         // Without the pools, the budget test does not pick the size; a card's
         // own memory under 10 GiB still does (upstream #5690).
-        assert_eq!(block_size(None, false, true, BIG), BLOCK);
-        assert_eq!(block_size(None, false, false, 8 << 30), SMALL_CARD_BLOCK);
-        assert_eq!(block_size(Some("16"), false, true, 8 << 30), 16 << 20);
+        assert_eq!(block_size(None, false, true, BIG, false), BLOCK);
+        assert_eq!(block_size(None, false, false, 8 << 30, false), SMALL_CARD_BLOCK);
+        assert_eq!(block_size(Some("16"), false, true, 8 << 30, false), 16 << 20);
         // An unknown card size (0) leaves it to the budget test.
-        assert_eq!(block_size(None, true, false, 0), BLOCK);
+        assert_eq!(block_size(None, true, false, 0, false), BLOCK);
+    }
+
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 88d765f, 2026-12-11: a
+    /// card with a budget of 6 GiB or more and 4 GiB under its target takes
+    /// the larger heaps; a small card, a tight budget and an asked size keep
+    /// theirs, so nothing a small card gets changes.
+    #[test]
+    fn streaming_blocks_require_budget_and_headroom() {
+        const BIG: u64 = 16 << 30;
+        let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: budget });
+        assert!(!streaming_room(None));
+        assert!(!streaming_room(card(5 << 30, 0)));
+        assert!(streaming_room(card(7 << 30, 1 << 30)));
+        assert!(!streaming_room(card(7 << 30, 3 << 30)));
+        assert!(!streaming_room(card(6 << 30, 8 << 30)));
+        // The user's 16 GB card early in a run.
+        assert!(streaming_room(card(15 << 30, 2 << 30)));
+        assert_eq!(block_size(None, true, false, BIG, true), BLOCK_STREAMING);
+        assert_eq!(block_size(None, false, false, BIG, true), BLOCK_STREAMING);
+        assert_eq!(block_size(None, true, true, BIG, true), SMALL_CARD_BLOCK);
+        assert_eq!(block_size(None, true, false, 8 << 30, true), SMALL_CARD_BLOCK);
+        assert_eq!(block_size(Some(" 8 "), true, false, BIG, true), 8 << 20);
+        assert_eq!(block_size(Some("257"), true, false, BIG, true), BLOCK_STREAMING);
+        const { assert!(BLOCK_STREAMING > BLOCK && BLOCK_STREAMING.is_multiple_of(1 << 16)) };
     }
 
     /// `LARP_TIGHT_ALIGNMENT` is off unless asked for (MiniXS f3e870a, where

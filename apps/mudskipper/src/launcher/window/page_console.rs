@@ -1,4 +1,6 @@
-//! The Console page (2026-12-10, the launcher rework): what the game and the
+//! The Console (2026-12-10, the launcher rework; a tab of the Settings page
+//! since 2026-12-11, the user: "console move to settings as a tab next to
+//! games and tools"): what the game and the
 //! launcher's jobs print, shown as it happens. Modelled on the Console page
 //! of vodka's launcher (skuza-oss/vodka, GPL-3.0-or-later, f779d93,
 //! `launcher/src/main.ts`: a toolbar over a monospace log that follows its
@@ -30,6 +32,8 @@ const COPY: u32 = 2;
 const CLEAR: u32 = 3;
 const OPEN_LOGS: u32 = 4;
 const JUMP: u32 = 5;
+/// The bug report's button (2026-12-11).
+const BUG_REPORT: u32 = 6;
 /// The size of the log's text and the height of one row of it.
 const SIZE: i32 = 13;
 const ROW_H: i32 = 19;
@@ -204,12 +208,15 @@ fn turn(auto: bool, sticks: bool, offset: i32, most: i32, before: i32) -> Turn {
     }
 }
 
-/// Draws the page in `area` (layout units: the room the shell gives a
-/// page) for the choices `c`. Called at every paint.
+/// Draws the console in `area` (layout units: the room under the Settings
+/// page's sub-tabs since 2026-12-11, the user: "console move to settings as
+/// a tab next to games and tools"; a page of its own with its own header
+/// before) for the choices `c`. Called at every paint.
 pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     // (The same on every card and engine: it shows whatever the run printed.)
     let _ = c;
-    let [x, y, w, h] = ui.page_header(area, t("launcher.nav.console"), t("launcher.console.subtitle"));
+    // (Settings' header names the page; the tab's own line says what it is.)
+    let [x, y, w, h] = area;
     // Asked at every paint: that is also what lets the console tell the
     // window of the next lines (`console::lines`).
     let lines = console::lines();
@@ -238,20 +245,26 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
 }
 
 /// The toolbar in `at`: Auto-scroll on the left (lit while it is on), then
-/// Copy, Clear and Open logs folder on the right. `some`: there are lines
-/// (Copy and Clear have something to do).
+/// Copy, Clear, Open logs folder and Bug report on the right. `some`: there
+/// are lines (Copy and Clear have something to do).
 fn toolbar(ui: &mut Ui, at: Rect, auto: bool, some: bool) {
     let [x, y, w, _] = at;
     let follow = Button::secondary(t("launcher.console.auto_scroll")).icon(Icon::Down).active(auto);
     let copy = Button::secondary(t("launcher.console.copy")).icon(Icon::Copy).enabled(some);
     let clear = Button::secondary(t("launcher.console.clear")).icon(Icon::Delete).enabled(some);
     let logs = Button::secondary(t("launcher.console.open_logs")).icon(Icon::Folder);
-    let all = [(&follow, AUTO_SCROLL), (&copy, COPY), (&clear, CLEAR), (&logs, OPEN_LOGS)];
-    let natural = all.iter().map(|(b, _)| ui.button_w(b)).sum::<i32>() + 3 * 8;
+    // Beside Open logs folder (2026-12-11, the user: "the button will be in
+    // the new console tab in there next to open logs folder"): one zip of
+    // the logs a bug report needs, on the Desktop (`super::bug_report`). It
+    // was a row of the Game & tools tab before.
+    let report = Button::primary(t("launcher.bug_report.label")).icon(Icon::Page);
+    let all = [(&follow, AUTO_SCROLL), (&copy, COPY), (&clear, CLEAR), (&logs, OPEN_LOGS), (&report, BUG_REPORT)];
+    let gaps = (all.len() as i32 - 1) * 8;
+    let natural = all.iter().map(|(b, _)| ui.button_w(b)).sum::<i32>() + gaps;
     if natural > w {
-        // A page narrower than its buttons: four equal shares of the row,
-        // the labels cut where they do not fit.
-        let each = ((w - 3 * 8) / 4).max(0);
+        // A page narrower than its buttons: equal shares of the row, the
+        // labels cut where they do not fit.
+        let each = ((w - gaps) / all.len() as i32).max(0);
         for (n, (b, id)) in all.into_iter().enumerate() {
             ui.button([x + n as i32 * (each + 8), y, each, BUTTON_H], b, id);
         }
@@ -259,7 +272,7 @@ fn toolbar(ui: &mut Ui, at: Rect, auto: bool, some: bool) {
     }
     ui.button([x, y, ui.button_w(&follow), BUTTON_H], &follow, AUTO_SCROLL);
     let mut right = x + w;
-    for (b, id) in [(&logs, OPEN_LOGS), (&clear, CLEAR), (&copy, COPY)] {
+    for (b, id) in [(&report, BUG_REPORT), (&logs, OPEN_LOGS), (&clear, CLEAR), (&copy, COPY)] {
         right = ui.button_right(right, y, b, id);
     }
 }
@@ -402,6 +415,8 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
             super::status(window, t("launcher.console.cleared"));
         }
         OPEN_LOGS => super::open_logs(window),
+        // (2026-12-11: from the Game & tools tab, beside Open logs folder.)
+        BUG_REPORT => super::bug_report(window),
         _ => {}
     }
 }

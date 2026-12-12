@@ -238,12 +238,10 @@ pub(super) struct Choices {
     /// The maker of the PC's card ([`Maker::of_this_pc`]; not saved): which
     /// upscalers are offered.
     pub maker: Maker,
-    /// On an AMD card, larp's engine in place of Mudskipper's: Home's Engine
-    /// choice, saved as `amd_engine` (2026-12-10, the user: "when you open
-    /// launcher and it knows you have amd card, you can choose mudskipper or
-    /// amd larp"). Off by default: an AMD card plays Mudskipper as before.
-    /// No meaning on any other card ([`Choices::plays_mudskipper`]).
-    pub amd_larp: bool,
+    // (No Engine choice on an AMD card since 2026-12-11: Larp+ for AMD is
+    // removed, the user: "for amd, remove larp+, all engine details
+    // everything, keep mudskipper and all engine details". An AMD card plays
+    // Mudskipper's engine alone; an `amd_engine` saved before is ignored.)
     /// The maker of the PC's processor (`mudskipper_gpu::maker::this_cpu`;
     /// not saved): on an AMD processor the game's threads are never put on
     /// E-cores, whatever [`Choices::slow_cores`] says.
@@ -317,12 +315,6 @@ pub(super) struct Choices {
     pub extra: String,
 }
 
-/// The engines an AMD card can play with (Home's Engine choice,
-/// [`Choices::amd_larp`]): the word saved as `amd_engine` and the shown
-/// name. Mudskipper's own first, the default. 2026-12-10. "Larp+" since the
-/// same day (the user: "dont just call it larp ... i want people to know its
-/// not just a copy and paste of larp"); the saved word stays "larp".
-pub(super) const AMD_ENGINES: [(&str, &str); 2] = [("mudskipper", "Mudskipper"), ("larp", "Larp+")];
 
 /// NVIDIA Reflex's levels where larp plays: larp's own word (saved as it
 /// is) and the shown name. 2026-12-08.
@@ -423,18 +415,6 @@ pub(super) fn profiles_for(c: &Choices) -> usize {
     if c.plays_mudskipper() { 4 } else { PROFILES.len() }
 }
 
-/// The profile Mudskipper's engine plays for `fsr` (an index of
-/// [`PROFILES`]) when an AMD card goes back to it from larp (2026-12-10):
-/// larp's Ultra Quality and Native AA as Quality, its Ultra Performance as
-/// Performance, the rest as they are.
-pub(super) fn mudskipper_profile(fsr: usize) -> usize {
-    match PROFILES.get(fsr).map(|(key, _)| *key) {
-        Some("ultra_quality" | "native") => 1,
-        Some("ultra_performance") => 3,
-        Some(_) => fsr,
-        None => 0,
-    }
-}
 
 /// The label of profile `at` with the size it renders at for output `output`
 /// (an index of [`OUTPUTS`]; the game's own is 4K): "FSR Quality (1440p to
@@ -552,9 +532,6 @@ impl Default for Choices {
             fsr4: true,
             dlss: false,
             maker: Maker::Amd,
-            // Mudskipper's engine on an AMD card unless larp is chosen
-            // (2026-12-10).
-            amd_larp: false,
             cpu: CpuMaker::Other,
             framegen: true,
             framegen_times: 2,
@@ -640,38 +617,12 @@ impl Choices {
     }
 
     /// Whether a run with these choices plays Mudskipper's own engine as
-    /// the launcher's rows go: on an AMD card, unless larp is chosen there
-    /// ([`Choices::amd_larp`], 2026-12-10). Every other card plays larp's
+    /// the launcher's rows go: on an AMD card, always since 2026-12-11 (Larp+
+    /// for AMD removed with Home's Engine choice, the user: "for amd, remove
+    /// larp+ ... keep mudskipper"). Every other card plays larp's
     /// (`larp::chosen` also reads `MUD_ENGINE` and `MUD_NV_ENGINE`).
     pub(super) fn plays_mudskipper(&self) -> bool {
-        self.maker.plays_mudskipper() && !self.amd_larp
-    }
-
-    /// Larp on an AMD card: chosen in the launcher (2026-12-10).
-    pub(super) fn larp_on_amd(&self) -> bool {
-        self.maker == Maker::Amd && self.amd_larp
-    }
-
-    /// Home's Engine choice on an AMD card: `larp` true plays larp's engine,
-    /// false Mudskipper's (2026-12-10). The choices the two keep apart
-    /// follow: Mudskipper's engine is offered the game's own upscaler to
-    /// Performance ([`mudskipper_profile`]) and ray tracing on or off; larp
-    /// keeps a level for ray tracing (High where it was on). Game graphics
-    /// left at the one engine's default start at the other's: Medium on
-    /// Mudskipper's, Console on larp's ([`Choices::for_maker`], 2026-12-10);
-    /// a level chosen stands.
-    pub(super) fn choose_amd_engine(&mut self, larp: bool) {
-        let (left, entered) = if larp { (1, CONSOLE_GRAPHICS) } else { (CONSOLE_GRAPHICS, 1) };
-        if self.amd_larp != larp && self.graphics == left {
-            self.graphics = entered;
-        }
-        self.amd_larp = larp;
-        if self.plays_mudskipper() {
-            self.fsr = mudskipper_profile(self.fsr);
-            self.rt_level = if self.ray_tracing { RT_LEVELS.len() - 1 } else { 0 };
-        } else if self.ray_tracing && self.rt_level == 0 {
-            self.rt_level = RT_LEVELS.len() - 1;
-        }
+        self.maker.plays_mudskipper()
     }
 
     /// The choices on the PC Mudskipper is tuned on (RX 7900 XTX 24 GB,
@@ -805,9 +756,8 @@ impl Choices {
         let on = |key: &str, unset: bool| own.get(key).map_or(unset, |v| v == "1");
         c.exe = own.get("exe").cloned().unwrap_or_default();
         c.extra = own.get("extra").cloned().unwrap_or_default();
-        // The engine an AMD card plays (2026-12-10) first: what follows is
-        // read for that engine.
-        c.amd_larp = own.get("amd_engine").is_some_and(|v| v.trim() == AMD_ENGINES[1].0);
+        // (`amd_engine`, Home's Engine choice on an AMD card, is no longer
+        // read: Larp+ for AMD removed 2026-12-11.)
         c.framegen_times = match own.get("framegen_times").map(String::as_str) {
             Some("3") => 3,
             Some("4") => 4,
@@ -927,8 +877,7 @@ impl Choices {
         let bit = |b: bool| if b { "1" } else { "0" };
         let all = [
             ("exe", self.exe.as_str()),
-            // The engine an AMD card plays (2026-12-10).
-            ("amd_engine", AMD_ENGINES[usize::from(self.amd_larp)].0),
+
             ("framegen_times", match self.framegen_times { 4.. => "4", 3 => "3", _ => "2" }),
             ("target_fps", self.target_fps.as_str()),
             ("output", OUTPUTS[self.output.min(OUTPUTS.len() - 1)].0),
@@ -1306,8 +1255,6 @@ mod tests {
         assert_eq!(c.settings(false).get("MUD_ANTILAG").map(String::as_str), Some("1"));
         let off = Choices { antilag: false, ..c.clone() };
         assert_eq!(off.settings(false).get("MUD_ANTILAG").map(String::as_str), Some("0"));
-        let larp = Choices { amd_larp: true, ..c.clone() };
-        assert!(!larp.settings(false).contains_key("MUD_ANTILAG"));
         let nvidia = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
         assert!(!nvidia.settings(false).contains_key("MUD_ANTILAG"));
     }
@@ -1326,10 +1273,6 @@ mod tests {
         assert!(!graphics_moved_once(&nvidia, Some("low"), None), "chosen: stands");
         assert!(!graphics_moved_once(&Choices::default(), Some("medium"), None), "Mudskipper keeps medium");
         assert!(nvidia.own().contains("\ndefaults=2026-12-10\n"));
-        // Larp chosen on an AMD card: the game's own levels too.
-        let amd_larp = Choices { amd_larp: true, ..Choices::default() }.for_maker(Maker::Amd);
-        assert_eq!(amd_larp.graphics, CONSOLE_GRAPHICS);
-        assert!(graphics_moved_once(&amd_larp, Some("medium"), None));
     }
 
     #[test]
@@ -1389,8 +1332,6 @@ mod tests {
         // order of its row, native first and the game's own last.
         assert_eq!(profiles_for(&on(Maker::NvidiaRtx)), 7);
         assert_eq!(profiles_for(&on(Maker::Other)), 7);
-        // An AMD card that chose larp has larp's (2026-12-10).
-        assert_eq!(profiles_for(&Choices { amd_larp: true, ..on(Maker::Amd) }), 7);
         assert_eq!(fsr_label(5, 2, true), "DLSS Native AA (1440p)");
         assert_eq!(fsr_label(6, 0, true), "DLSS Ultra Performance (720p to 4K)");
         assert_eq!(NV_LADDER.map(|p| PROFILES[p].0), ["native", "ultra_quality", "quality", "balanced", "performance", "ultra_performance", "off"]);
@@ -1562,12 +1503,10 @@ mod tests {
 
     #[test]
     fn an_nvidia_cards_own_output_is_the_screens() {
-        // Where larp plays: the choices of a card of `maker`, larp chosen on
-        // an AMD one by `amd_larp` (2026-12-10).
-        let on = |maker: Maker, amd_larp: bool, chosen: usize, screen: Option<u32>| {
-            output_on(Choices { maker, amd_larp, ..Choices::default() }.plays_mudskipper(), chosen, screen)
-        };
-        let nv = |chosen, screen| on(Maker::NvidiaRtx, false, chosen, screen);
+        // Where larp plays: the choices of a card of `maker` (an AMD card's
+        // Larp+ choice removed 2026-12-11).
+        let on = |maker: Maker, chosen: usize, screen: Option<u32>| output_on(Choices { maker, ..Choices::default() }.plays_mudskipper(), chosen, screen);
+        let nv = |chosen, screen| on(Maker::NvidiaRtx, chosen, screen);
         // The game's own output on a smaller screen: the mode at or under it.
         assert_eq!(nv(0, Some(1440)), 2);
         assert_eq!(nv(0, Some(1600)), 2);
@@ -1581,17 +1520,15 @@ mod tests {
         // An AMD card on Mudskipper's engine: always as chosen (unchanged).
         for chosen in 0..OUTPUTS.len() {
             for screen in [None, Some(768), Some(1080), Some(1440), Some(2160)] {
-                assert_eq!(on(Maker::Amd, false, chosen, screen), chosen);
+                assert_eq!(on(Maker::Amd, chosen, screen), chosen);
             }
         }
-        // Any other card plays larp since 2026-12-06, and an AMD card that
-        // chose larp since 2026-12-10: fitted to the screen as NVIDIA RTX's is.
+        // Any other card plays larp since 2026-12-06: fitted to the screen as
+        // NVIDIA RTX's is.
         for screen in [None, Some(768), Some(1080), Some(1440), Some(2160)] {
-            assert_eq!(on(Maker::Other, false, 0, screen), nv(0, screen));
-            assert_eq!(on(Maker::Amd, true, 0, screen), nv(0, screen));
+            assert_eq!(on(Maker::Other, 0, screen), nv(0, screen));
         }
-        assert_eq!(on(Maker::Other, false, 3, Some(1440)), 3);
-        assert_eq!(on(Maker::Amd, true, 3, Some(1440)), 3);
+        assert_eq!(on(Maker::Other, 3, Some(1440)), 3);
         assert_eq!((OUTPUTS[1].0, OUTPUTS[2].0), ("1920x1080", "2560x1440"));
         // (The tests read no screen: the output is as chosen.)
         assert_eq!(Choices::default().for_maker(Maker::NvidiaRtx).output_in_effect(), 0);
@@ -1629,7 +1566,6 @@ mod tests {
             fsr4: false,
             dlss: true,
             maker: Maker::Amd,
-            amd_larp: false,
             cpu: CpuMaker::Other,
             framegen: true,
             framegen_times: 3,
@@ -1661,14 +1597,8 @@ mod tests {
         assert!(menu.contains("cheats=1\n"), "the menu's other settings stay: {menu}");
         assert_eq!(Choices::read(&c.own(), &menu), c);
         assert_eq!(Choices::read("", ""), Choices::default());
-        // An AMD card's engine is kept, larp's own choices with it: its
-        // frame cap, its ray tracing level and larp's upscaler profiles
-        // (2026-12-10).
-        let larp = Choices { amd_larp: true, fsr: 5, rt_level: 2, cap: "8.333".into(), ..c.clone() };
-        let menu = larp.menu("");
-        assert!(larp.own().contains("amd_engine=larp\n"));
-        assert_eq!(Choices::read(&larp.own(), &menu), larp);
-        assert!(c.own().contains("amd_engine=mudskipper\n"));
+        // No engine choice is saved any more (Larp+ for AMD removed, 2026-12-11).
+        assert!(!c.own().contains("amd_engine="));
     }
 
     /// The in-game F1 menu's next-start rows (2026-12-11, the user's request
@@ -1700,72 +1630,23 @@ mod tests {
         let read = Choices::read(&c.own(), &f1);
         assert_eq!((read.output, read.graphics, read.ray_tracing, read.antilag, read.framegen_times), (3, 0, false, true, 4));
         assert_eq!(read.rt_level, 0);
-        // Where larp plays on the AMD card, larp's own choices stand.
-        let larp = Choices { amd_larp: true, ..c.clone() };
-        let read = Choices::read(&larp.own(), &f1);
-        assert_eq!((read.output, read.graphics), (2, 3));
-        // ...and the launcher writes none of these lines into the menu's file
-        // there, so larp's own F1 `ray_tracing` row keeps its value (2026-12-11).
-        assert!(!larp.plays_mudskipper());
-        let kept = larp.menu("ray_tracing=0\n");
-        assert!(kept.contains("ray_tracing=0\n") && !kept.contains("output=") && !kept.contains("framegen_times="), "{kept}");
     }
 
-    /// Home's Engine choice on an AMD card (2026-12-10): larp's rows where
-    /// larp is chosen, Mudskipper's as before otherwise; going back to
-    /// Mudskipper's engine leaves no choice it does not take.
+    /// An AMD card plays Mudskipper's engine alone since 2026-12-11 (Larp+ for
+    /// AMD removed with Home's Engine choice, the user: "for amd, remove
+    /// larp+ ... keep mudskipper"): a file saved with the old choice at Larp+
+    /// reads back as Mudskipper's, with Mudskipper's frame cap from its menu.
     #[test]
-    fn an_amd_card_chooses_its_engine() {
+    fn an_amd_card_plays_mudskipper_alone() {
         let amd = Choices { maker: Maker::Amd, ..Choices::default() };
-        assert!(amd.plays_mudskipper() && !amd.larp_on_amd(), "Mudskipper's engine by default");
-        let mut c = amd.clone();
-        c.choose_amd_engine(true);
-        assert!(!c.plays_mudskipper() && c.larp_on_amd());
-        // Larp's Native AA and a ray tracing level, then back.
-        c.fsr = 5;
-        c.ray_tracing = true;
-        c.rt_level = 2;
-        c.choose_amd_engine(false);
-        assert!(c.plays_mudskipper() && !c.larp_on_amd());
-        assert_eq!(PROFILES[c.fsr].0, "quality", "Native AA is Quality on Mudskipper's engine");
-        assert!(c.fsr < profiles_for(&c));
-        assert_eq!(c.rt_level, RT_LEVELS.len() - 1, "ray tracing on, as Mudskipper's engine has it");
-        // Ultra Performance is Performance; the others stand.
-        assert_eq!(PROFILES[mudskipper_profile(6)].0, "performance");
-        assert_eq!(PROFILES[mudskipper_profile(4)].0, "quality");
-        for kept in 0..4 {
-            assert_eq!(mudskipper_profile(kept), kept);
-        }
-        // Ray tracing on with no level yet: High where larp plays.
-        let mut on = Choices { ray_tracing: true, rt_level: 0, ..amd.clone() };
-        on.choose_amd_engine(true);
-        assert_eq!(on.rt_level, RT_LEVELS.len() - 1);
-        // Each engine's default game graphics; a level chosen stands, and
-        // choosing the engine already chosen changes nothing.
-        let mut g = amd.clone();
-        assert_eq!(g.graphics, 1);
-        g.choose_amd_engine(true);
-        assert_eq!(g.graphics, CONSOLE_GRAPHICS, "larp: the game's own levels");
-        g.choose_amd_engine(true);
-        assert_eq!(g.graphics, CONSOLE_GRAPHICS);
-        g.choose_amd_engine(false);
-        assert_eq!(g.graphics, 1, "Mudskipper: medium");
-        let mut high = Choices { graphics: 3, ..amd.clone() };
-        high.choose_amd_engine(true);
-        assert_eq!(high.graphics, 3, "chosen: stands");
-        // The choice means nothing on another card's.
-        for maker in [Maker::NvidiaRtx, Maker::Other] {
-            let other = Choices { maker, amd_larp: true, ..Choices::default() };
-            assert!(!other.plays_mudskipper() && !other.larp_on_amd());
-        }
-        // A saved larp choice reads back on an AMD card with larp's frame
-        // cap (uncapped unless one was saved), not the AMD engine's menu's.
+        assert!(amd.plays_mudskipper());
+        assert!(!amd.own().contains("amd_engine="));
         let read = Choices::read("amd_engine=larp\n", "frame_interval_ms=33.333\n");
-        assert!(read.larp_on_amd());
-        assert_eq!(read.cap, UNCAPPED);
-        let read = Choices::read("amd_engine=mudskipper\n", "frame_interval_ms=33.333\n");
         assert!(read.plays_mudskipper());
         assert_eq!(read.cap, "33.333");
+        for maker in [Maker::NvidiaRtx, Maker::Other] {
+            assert!(!Choices { maker, ..Choices::default() }.plays_mudskipper(), "{maker:?}");
+        }
     }
 
     #[test]

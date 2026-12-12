@@ -37,8 +37,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use mudskipper_core::i18n::{format as tf, text as t};
 
+// (`AMD_ENGINES` went with Larp+ for AMD, 2026-12-11.)
 use super::choices::{
-    AMD_ENGINES, ANTILAG, CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, NV_LADDER, OUTPUTS, PERF_OVERLAY, PROFILES, REFLEX, RT_LEVELS,
+    ANTILAG, CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, NV_LADDER, OUTPUTS, PERF_OVERLAY, PROFILES, REFLEX, RT_LEVELS,
     SHARPEN, fsr_label, profiles_for, screen, shown,
 };
 use super::{
@@ -99,10 +100,18 @@ const TARGET: i32 = 102;
 const WIDTH: i32 = 1260;
 const HEIGHT: i32 = 760;
 const TOP_H: i32 = 52;
-const SIDE_W: i32 = 200;
+// 240 since 2026-12-11 (200 before): the left panel holds "Next run" under
+// "Your PC" (the user: "the next run detils go under your pc details on left
+// side"), a name and its value on one line where they fit.
+const SIDE_W: i32 = 240;
 const BOTTOM_H: i32 = 80;
+// (At the window's own size: `bottom_y` and `page_area` are the layout's as
+// it is now, the screen's where the window fills it, 2026-12-11. These two
+// are the tests' and the pictures'.)
+#[cfg(test)]
 const BOTTOM_Y: i32 = HEIGHT - BOTTOM_H;
 /// The open page's area.
+#[cfg(test)]
 const PAGE: Rect = [SIDE_W, TOP_H, WIDTH - SIDE_W, BOTTOM_Y - TOP_H];
 
 // Where larp plays (an NVIDIA card's, or any but AMD's), 2026-12-08, the
@@ -178,23 +187,27 @@ enum Page {
     /// PC Checks (`page_checks.rs`).
     Checks,
     /// Shown as "Components" (`page_runtimes.rs`; the user: "runtimes call
-    /// it something else and put it third").
+    /// it something else and put it third"). No tab since 2026-12-11 (the
+    /// user: "remove componets options"): the bottom bar's Engine and
+    /// upscaler chips open it, where their files are missing.
     Runtimes,
-    /// Graphics, Performance and Game & tools, as sub-tabs (`settings.rs`).
+    /// Graphics, Performance, Game & tools and Console, as sub-tabs
+    /// (`settings.rs`).
     Settings,
-    /// Console (`page_console.rs`).
-    Console,
+    // (The Console, a page of its own with a tab, is a Settings sub-tab
+    // since 2026-12-11, the user: "console move to settings as a tab next to
+    // games and tools": `Tab::Console`.)
     /// Info (`page_info.rs`): not a tab, the left panel's button opens it.
     Info,
 }
 
 impl Page {
     /// The tabs along the top, in their order. Q and E and Ctrl+Tab go
-    /// through these.
-    const TABS: [Page; 5] = [Page::Home, Page::Checks, Page::Runtimes, Page::Settings, Page::Console];
+    /// through these. (Components and Console went from here on 2026-12-11.)
+    const TABS: [Page; 3] = [Page::Home, Page::Checks, Page::Settings];
     /// Every page (for the tests and pictures).
     #[cfg(test)]
-    const ALL: [Page; 6] = [Page::Home, Page::Checks, Page::Runtimes, Page::Settings, Page::Console, Page::Info];
+    const ALL: [Page; 5] = [Page::Home, Page::Checks, Page::Runtimes, Page::Settings, Page::Info];
 
     /// The tab before this one, round the end. (Info is no tab: the window
     /// asks for the page that was open before it.)
@@ -216,7 +229,6 @@ impl Page {
             Page::Settings => "launcher.nav.settings",
             Page::Info => "launcher.nav.info",
             Page::Runtimes => "launcher.nav.runtimes",
-            Page::Console => "launcher.nav.console",
         }
     }
 }
@@ -240,6 +252,9 @@ enum Own {
     Chip(u8),
     /// The left panel's Discord button.
     Discord,
+    /// "Change" on the left panel's "Next run" card: opens Settings
+    /// (2026-12-11; Home's card's before).
+    NextRun,
     /// A scroll view's thumb, to drag ([`kit::Ui::scroll_end`]).
     Thumb(&'static str),
     /// A sub-tab of the Settings page.
@@ -269,10 +284,15 @@ enum Tab {
     Graphics,
     Performance,
     Tools,
+    /// What the game and the launcher's jobs print (`page_console.rs`), with
+    /// Open logs folder and Bug report: after Game & tools since 2026-12-11
+    /// (the user: "console move to settings as a tab next to games and
+    /// tools"; a page with its own tab before).
+    Console,
 }
 
 impl Tab {
-    const ALL: [Tab; 3] = [Tab::Graphics, Tab::Performance, Tab::Tools];
+    const ALL: [Tab; 4] = [Tab::Graphics, Tab::Performance, Tab::Tools, Tab::Console];
 
     /// Its name on the strip (a catalog key).
     fn name(self) -> &'static str {
@@ -280,6 +300,8 @@ impl Tab {
             Tab::Graphics => "launcher.settings.tab.graphics",
             Tab::Performance => "launcher.settings.tab.performance",
             Tab::Tools => "launcher.settings.tab.tools",
+            // (The page's own name, as on its old tab.)
+            Tab::Console => "launcher.nav.console",
         }
     }
 }
@@ -287,9 +309,10 @@ impl Tab {
 /// What a row sets or a button does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum What {
-    /// The engine an AMD card plays, Mudskipper or Larp (2026-12-10): on
-    /// Home, on an AMD card alone.
-    Engine,
+    // (`Engine`, the engine an AMD card played, Mudskipper or Larp+, went
+    // with Larp+ for AMD on 2026-12-11, the user: "for amd, remove larp+,
+    // all engine details everything, keep mudskipper and all engine
+    // details": an AMD card plays Mudskipper's engine alone.)
     // Settings: Graphics
     Fsr,
     FsrVersion,
@@ -335,9 +358,9 @@ enum What {
     Shaders,
     Warm,
     WarmAll,
-    ToolsLogs,
-    /// "Send a bug report" (the master plan's S3.7, 2026-12-06).
-    BugReport,
+    // (`ToolsLogs` and `BugReport`, the Game & tools tab's Open logs folder
+    // and Bug report rows, went on 2026-12-11: both are buttons of the
+    // Console tab's toolbar now, `page_console.rs`.)
     DlssFiles,
     // The left panel and the Info page (2026-12-10)
     Discord,
@@ -522,6 +545,37 @@ fn origin() -> (i32, i32) {
     (ORIGIN[0].load(Ordering::Relaxed), ORIGIN[1].load(Ordering::Relaxed))
 }
 
+/// The layout's size now, in layout units (2026-12-11, the user: "scale
+/// full screen option so it doesnt feel as zoomed in but don't feel as
+/// zoomed out, anchor locations"): [`WIDTH`] x [`HEIGHT`] at the window's
+/// own size; filling the screen, the whole screen at the scale
+/// [`fill_dpi`] picks, so the bars, the left panel and PLAY stand at the
+/// screen's edges and the open page takes the room between them (the
+/// whole launcher was drawn larger in the middle, with the night round it,
+/// before). Never smaller than the window's own.
+static LAYOUT: [AtomicI32; 2] = [AtomicI32::new(WIDTH), AtomicI32::new(HEIGHT)];
+
+/// The layout's width and height now ([`LAYOUT`]).
+fn lw() -> i32 {
+    LAYOUT[0].load(Ordering::Relaxed)
+}
+
+fn lh() -> i32 {
+    LAYOUT[1].load(Ordering::Relaxed)
+}
+
+/// The bottom bar's top now: [`BOTTOM_Y`] at the window's own size.
+fn bottom_y() -> i32 {
+    lh() - BOTTOM_H
+}
+
+/// The open page's area now: [`PAGE`] at the window's own size, the room
+/// between the bars and the left panel where the window fills the screen
+/// (2026-12-11).
+fn page_area() -> Rect {
+    [SIDE_W, TOP_H, lw() - SIDE_W, bottom_y() - TOP_H]
+}
+
 /// Whether the window is full screen (F11).
 fn full() -> bool {
     FULL.lock().unwrap_or_else(|e| e.into_inner()).is_some()
@@ -537,9 +591,12 @@ fn filled() -> bool {
 /// The launcher's window, for [`filled`] (set as it is made).
 static WINDOW: std::sync::atomic::AtomicPtr<core::ffi::c_void> = std::sync::atomic::AtomicPtr::new(null_mut());
 
-/// The scale and place of the drawing for the window's size now: its own
-/// scale at its own size; filling the screen, the largest that fits whole,
-/// in the middle (2026-12-11). The text boxes take the new scale's font.
+/// The scale and size of the drawing for the window's size now: its own
+/// scale at its own size; filling the screen, the scale [`fill_dpi`] picks
+/// and the layout as large as the screen at it, anchored to its edges
+/// (2026-12-11: the largest scale that fit the window's own layout whole, in
+/// the middle, earlier the same day). The text boxes take the new scale's
+/// font.
 fn fit_window(window: HWND) {
     let mut client = RECT::default();
     // SAFETY: our window.
@@ -552,10 +609,17 @@ fn fit_window(window: HWND) {
     }
     let normal = NORMAL_DPI.load(Ordering::Relaxed);
     let big = filled();
-    let dpi = if big { fit_dpi(normal * 4, cw, ch) } else { normal };
-    let (w, h) = (WIDTH * dpi as i32 / 96, HEIGHT * dpi as i32 / 96);
+    let dpi = if big { fill_dpi(normal, cw, ch) } else { normal };
+    // Filling the screen, the layout is the screen (at least the window's
+    // own), drawn from its top left: everything anchored to its edges
+    // (2026-12-11). The origin stays for a screen too small for the window's
+    // own layout even at half size (it is then in the middle).
+    let (lw, lh) = if big { ((cw * 96 / dpi as i32).max(WIDTH), (ch * 96 / dpi as i32).max(HEIGHT)) } else { (WIDTH, HEIGHT) };
+    let (w, h) = (lw * dpi as i32 / 96, lh * dpi as i32 / 96);
     let (ox, oy) = if big { (((cw - w) / 2).max(0), ((ch - h) / 2).max(0)) } else { (0, 0) };
     let was = DPI.swap(dpi, Ordering::Relaxed);
+    LAYOUT[0].store(lw, Ordering::Relaxed);
+    LAYOUT[1].store(lh, Ordering::Relaxed);
     ORIGIN[0].store(ox, Ordering::Relaxed);
     ORIGIN[1].store(oy, Ordering::Relaxed);
     if was != dpi {
@@ -653,6 +717,22 @@ fn fit_dpi(system: u32, work_w: i32, work_h: i32) -> u32 {
     (48..=system.max(48)).rev().find(|&dpi| fits(dpi)).unwrap_or(48)
 }
 
+/// The scale the launcher is drawn at where it fills a screen of `w` x `h`
+/// pixels, from the window's own scale `normal` (2026-12-11, the user:
+/// "scale full screen option so it doesnt feel as zoomed in but don't feel
+/// as zoomed out"): half way between its own scale (everything as small as
+/// in the window: "zoomed out") and the largest at which the window's own
+/// layout fits the screen whole (what it was: "zoomed in"). The layout then
+/// takes the rest of the screen ([`LAYOUT`]). 1440p at 100% draws at 144%,
+/// 1080p at 100% at 121%.
+fn fill_dpi(normal: u32, w: i32, h: i32) -> u32 {
+    let most = fit_dpi(normal.saturating_mul(4), w, h);
+    if most <= normal {
+        return most;
+    }
+    normal + (most - normal) / 2
+}
+
 fn colour(rgb: u32) -> COLORREF {
     (rgb & 0xff) << 16 | rgb & 0xff00 | rgb >> 16
 }
@@ -670,17 +750,17 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         ),
         // Frame generation in one row, the frames shown to each of the
         // game's; Reflex; the performance panel (2026-12-08, larp's).
-        // (Larp on an AMD card, 2026-12-10: FSR's frame generation makes one
-        // frame to each of the game's, `larp_gpu::dlssfg::FSR_MOST`: Off or 2x.)
+        // (Larp on an AMD card's Off or 2x went with Larp+ for AMD,
+        // 2026-12-11: larp plays on every card but AMD's.)
         What::FramegenLevel => {
-            let levels: &[&'static str] = if c.larp_on_amd() { &["Off", "2x"] } else { &["Off", "2x", "3x", "4x"] };
+            let levels: &[&'static str] = &["Off", "2x", "3x", "4x"];
             let at = if c.framegen && c.fsr != 0 { usize::from(c.framegen_times.clamp(2, 4) - 1) } else { 0 };
             fixed(levels, at.min(levels.len() - 1))
         }
         What::Reflex => fixed(&REFLEX.map(|(_, name)| name), c.reflex.min(REFLEX.len() - 1)),
-        // AMD Anti-Lag 2 and the engine an AMD card plays (2026-12-10).
+        // AMD Anti-Lag 2 (2026-12-10). (The engine an AMD card played went
+        // with Larp+ for AMD, 2026-12-11.)
         What::AntiLag => fixed(&ANTILAG.map(|(_, name)| name), usize::from(c.antilag)),
-        What::Engine => fixed(&AMD_ENGINES.map(|(_, name)| name), usize::from(c.amd_larp)),
         What::PerfOverlay => fixed(&PERF_OVERLAY.map(|(.., name)| name), c.perf_overlay.min(PERF_OVERLAY.len() - 1)),
         // Ultra Quality where larp plays; DLSS's names where it upscales (2026-12-07, the user's word).
         What::Fsr => {
@@ -741,14 +821,13 @@ fn choose(what: What, at: usize, c: &mut Choices) {
         What::FramegenLevel => {
             c.framegen = at > 0;
             if at > 0 {
-                // (2x at most for larp on an AMD card, 2026-12-10.)
-                let most = if c.larp_on_amd() { 1 } else { 3 };
-                c.framegen_times = (at.min(most) + 1) as u8;
+                // (Up to 4x: the 2x cap of larp on an AMD card went with
+                // Larp+ for AMD, 2026-12-11.)
+                c.framegen_times = (at.min(3) + 1) as u8;
             }
         }
         What::Reflex => c.reflex = at.min(REFLEX.len() - 1),
         What::AntiLag => c.antilag = at == 1,
-        What::Engine => c.choose_amd_engine(at == 1),
         What::PerfOverlay => c.perf_overlay = at.min(PERF_OVERLAY.len() - 1),
         What::FsrVersion => match c.maker {
             Maker::Amd => c.fsr4 = at == 0,
@@ -805,8 +884,7 @@ fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
         What::Reflex => c.maker == Maker::NvidiaRtx,
         // (AMD Anti-Lag 2: an AMD card's, 2026-12-10.)
         What::AntiLag => c.maker == Maker::Amd,
-        // (The engine is not changed while something runs, 2026-12-10.)
-        What::Engine => c.maker == Maker::Amd && !BUSY.load(Ordering::Acquire),
+        // (The engine row, 2026-12-10, went with Larp+ for AMD, 2026-12-11.)
         What::FramegenTimes | What::FramegenTarget => !c.series_s && c.fsr != 0 && c.framegen,
         // (Not while an update is put in place, 2026-12-10.)
         What::Play => (!BUSY.load(Ordering::Acquire) || has_progress) && !super::update::installing(),
@@ -940,8 +1018,9 @@ fn settings_rows(c: &Choices) -> Vec<(String, String, u32)> {
     };
     rows.push((t("launcher.row.upscaler").into(), upscaler, if fsr_on && (c.uses_dlss() || fsr4) { TEAL } else { INK }));
     let framegen = c.framegen && fsr_on;
-    // (2x at most for larp on an AMD card, 2026-12-10.)
-    let times = c.framegen_times.clamp(2, if c.larp_on_amd() { 2 } else { 4 });
+    // (2x, 3x or 4x: larp on an AMD card's 2x cap went with Larp+ for AMD,
+    // 2026-12-11.)
+    let times = c.framegen_times.clamp(2, 4);
     rows.push((t("launcher.row.frame_generation").into(), if framegen { tf("launcher.value.framegen_on", &[&times]) } else { t("launcher.value.off").into() }, if framegen { ROSE } else { DIM }));
     let (caps, at) = values(What::Cap, c);
     rows.push((t("launcher.row.frame_cap").into(), caps.get(at).cloned().unwrap_or_default(), INK));
@@ -1008,13 +1087,11 @@ fn cache_summary(health: CacheHealth) -> (String, u32) {
 }
 
 
-/// The engine the next run plays, as both in-game menus name it.
-/// The engine the next run plays, as Home says it under the name: larp on
-/// an AMD card has its own words (2026-12-10).
+/// The engine the next run plays, as Home says it under the name. (Larp on
+/// an AMD card's own words, 2026-12-10, went with Larp+ for AMD on
+/// 2026-12-11.)
 fn engine_tag(c: &Choices) -> &'static str {
-    if c.larp_on_amd() {
-        t("launcher.engine.amd_larp")
-    } else if super::larp::chosen(c) {
+    if super::larp::chosen(c) {
         t("launcher.engine.nvidia")
     } else {
         t("launcher.engine.amd")
@@ -1074,10 +1151,9 @@ fn pc_rows(c: &Choices) -> Vec<(String, String, u32)> {
     found_rows(c)
 }
 
-/// Home: what the next run gets, one row each: its name, its value, and the
-/// value's colour (`0xRRGGBB`). Safe in `draw`.
-// (For the Home page.)
-#[allow(dead_code)]
+/// "Next run": what the next run gets, one row each: its name, its value,
+/// and the value's colour (`0xRRGGBB`). Safe in `draw`. (For the left
+/// panel since 2026-12-11; Home's before.)
 fn next_run_rows(c: &Choices) -> Vec<(String, String, u32)> {
     settings_rows(c)
 }
@@ -1089,53 +1165,8 @@ fn game_chosen(c: &Choices) -> bool {
     Path::new(&c.exe).is_file()
 }
 
-/// The engine choice an AMD card has: the two engines' names (Mudskipper,
-/// then Larp+), which is chosen, and whether it can be changed now (not
-/// while something runs).
-// (For the Home page.)
-#[allow(dead_code)]
-struct EngineChoice {
-    names: [String; 2],
-    larp: bool,
-    enabled: bool,
-}
-
-/// The engine choice for the choices `c`; `None` on any card but an AMD one
-/// (they have no choice: larp plays). Safe in `draw`.
-// (For the Home page.)
-#[allow(dead_code)]
-fn engine_choice(c: &Choices) -> Option<EngineChoice> {
-    (c.maker == Maker::Amd).then(|| EngineChoice {
-        names: AMD_ENGINES.map(|(_, name)| shown(name).to_owned()),
-        larp: c.amd_larp,
-        enabled: usable(What::Engine, c, false),
-    })
-}
-
-/// Chooses the engine an AMD card plays: Larp+ where `larp`, else
-/// Mudskipper. Says so in the status line and looks at the other engine's
-/// pipelines. Takes the window: for `click`.
-// (For the Home page.)
-#[allow(dead_code)]
-fn choose_engine(window: HWND, larp: bool) {
-    if !with(|s| usable(What::Engine, &s.choices, s.progress.is_some())).unwrap_or(false) {
-        return;
-    }
-    let changed = with(|s| {
-        let was = s.choices.amd_larp;
-        choose(What::Engine, usize::from(larp), &mut s.choices);
-        was != s.choices.amd_larp
-    })
-    .unwrap_or(false);
-    if changed {
-        status(window, t(if larp { "launcher.engine.chose_larp" } else { "launcher.engine.chose_mudskipper" }));
-        refresh_cache(window);
-        // The other engine's components and PC checks (2026-12-10, the
-        // shell's joins).
-        look_again(window, false);
-    }
-    again(window);
-}
+// (`EngineChoice`, `engine_choice` and `choose_engine`, the engine choice an
+// AMD card had on Home, went with Larp+ for AMD on 2026-12-11.)
 
 // (`headline_now`, the bottom bar's line for Home's line of state, went
 // with that line, 2026-12-11.)
@@ -1204,8 +1235,8 @@ fn advanced(what: What, larp: bool) -> Option<&'static str> {
             What::Framegen | What::FramegenTimes | What::FramegenLevel => Some("LARP_FRAME_GENERATION"),
             // (Larp's own rows, 2026-12-08.)
             What::Reflex => Some("LARP_REFLEX"),
-            // (Larp on an AMD card, 2026-12-10.)
-            What::AntiLag => Some("LARP_ANTILAG2"),
+            // (`LARP_ANTILAG2`, larp on an AMD card's, went with Larp+ for
+            // AMD, 2026-12-11.)
             What::PerfOverlay => Some("LARP_PERF_OVERLAY"),
             What::Output => Some("LARP_RESOLUTION"),
             What::Cap => Some("LARP_FRAME_RATE"),
@@ -1239,27 +1270,11 @@ fn advanced(what: What, larp: bool) -> Option<&'static str> {
 
 /// A row's help for the engine the next run plays: where the NVIDIA engine
 /// (larp) does a thing otherwise, or its F1 menu has it otherwise, it says so.
-fn help_text(what: What, larp: bool, amd: bool) -> String {
+/// (Larp on an AMD card's own help, 2026-12-10, went with Larp+ for AMD on
+/// 2026-12-11.)
+fn help_text(what: What, larp: bool) -> String {
     if !larp {
         return lang::help(what).to_owned();
-    }
-    // Larp on an AMD card (2026-12-10): FSR 4 or FSR 3.1, FSR's frame
-    // generation, AMD Anti-Lag 2; "the Larp engine", not NVIDIA's.
-    if amd {
-        let own = match what {
-            What::FsrVersion => Some("launcher.amd_larp.fsr_version"),
-            What::Framegen | What::FramegenLevel => Some("launcher.amd_larp.framegen"),
-            What::Sharpen => Some("launcher.amd_larp.sharpen"),
-            What::Cap => Some("launcher.amd_larp.cap"),
-            What::MediumGraphics => Some("launcher.amd_larp.graphics"),
-            What::Log => Some("launcher.amd_larp.log"),
-            _ => None,
-        };
-        return match own {
-            Some(key) => t(key).to_owned(),
-            None if mudskipper_only(what) => tf("launcher.amd_larp.only", &[&lang::help(what)]),
-            None => lang::help(what).to_owned(),
-        };
     }
     let own = match what {
         What::FsrVersion => Some("launcher.larp.fsr_version"),
@@ -1309,8 +1324,10 @@ fn draw_over(ui: &mut Ui, s: &State) {
     // no alpha of its own: a sheet of the ground's colour over the page,
     // thinner and thinner, is the fade.
     let shown = ui.anim(page_key(), 1.0, kit::PAGE_MS);
-    let area = [PAGE[0], PAGE[1] + ((1.0 - shown) * 12.0).round() as i32, PAGE[2], PAGE[3]];
-    ui.bound(PAGE);
+    // (The page's area as large as the layout is now: 2026-12-11.)
+    let page = page_area();
+    let area = [page[0], page[1] + ((1.0 - shown) * 12.0).round() as i32, page[2], page[3]];
+    ui.bound(page);
     // The readiness checks, once for this paint: the bottom bar's. (No page
     // asks for its line since Home's line of state went, 2026-12-11.)
     let checks = shell::readiness(&shell::seen(s));
@@ -1318,12 +1335,12 @@ fn draw_over(ui: &mut Ui, s: &State) {
         Page::Home => page_home::draw(ui, area, &s.choices),
         Page::Checks => page_checks::draw(ui, area, &s.choices),
         Page::Runtimes => page_runtimes::draw(ui, area, &s.choices),
-        Page::Console => page_console::draw(ui, area, &s.choices),
+        // (The Console is drawn by Settings, as its tab, since 2026-12-11.)
         Page::Info => page_info::draw(ui, area, &s.choices),
         Page::Settings => settings::draw(ui, area, s),
     }
     ui.unbound();
-    ui.sheet(PAGE, kit::NIGHT, 1.0 - shown);
+    ui.sheet(page, kit::NIGHT, 1.0 - shown);
     // The text boxes are real controls over the painting, which neither
     // slide nor fade: they come once the page is in place.
     if shown < 1.0 || s.compile.asking.is_some() {
@@ -1339,7 +1356,7 @@ fn draw_over(ui: &mut Ui, s: &State) {
         ask::draw(ui, &s.compile);
     }
     // A thin edge around the frameless window.
-    ui.c.stroke_round_argb([0, 0, WIDTH - 1, HEIGHT - 1], 0, 1.0, 0x26ffffff);
+    ui.c.stroke_round_argb([0, 0, lw() - 1, lh() - 1], 0, 1.0, 0x26ffffff);
 }
 
 /// The window's timer, which runs only while something moves slowly (a
@@ -1588,7 +1605,9 @@ fn paint(window: HWND) {
     // SAFETY: one off-screen painting of our window, blitted once to prevent flicker.
     unsafe {
         let dc = BeginPaint(window, &mut p);
-        let (w, h) = (px(WIDTH), px(HEIGHT));
+        // (The layout's size now: the screen's where the window fills it,
+        // 2026-12-11.)
+        let (w, h) = (px(lw()), px(lh()));
         // Filling the screen (2026-12-11): the night around the launcher,
         // then the launcher drawn from its place in the middle.
         let (ox, oy) = origin();
@@ -1658,13 +1677,14 @@ fn place_edits(window: HWND) {
     static PLACED: Mutex<[Option<Rect>; 3]> = Mutex::new([None; 3]);
     // (Placed again when the scale or the drawing's place changes: the
     // window filled the screen or came back, 2026-12-11.)
-    static AT: Mutex<(u32, i32, i32)> = Mutex::new((0, 0, 0));
+    static AT: Mutex<(u32, i32, i32, i32, i32)> = Mutex::new((0, 0, 0, 0, 0));
     let Some(now) = with(|s| s.edits.get()) else { return };
     let mut placed = PLACED.lock().unwrap_or_else(|e| e.into_inner());
     let (ox, oy) = origin();
     {
         let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
-        let scale = (DPI.load(Ordering::Relaxed), ox, oy);
+        // (And when the layout's size changes, 2026-12-11.)
+        let scale = (DPI.load(Ordering::Relaxed), ox, oy, lw(), lh());
         if *at != scale {
             *at = scale;
             *placed = [None; 3];
@@ -1732,13 +1752,15 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
             if right {
                 return;
             }
-            let Some((page, c)) = with(|s| (s.page, s.choices.clone())) else { return };
+            let Some((page, tab, c)) = with(|s| (s.page, s.tab, s.choices.clone())) else { return };
             match page {
                 Page::Home => page_home::click(window, id, &c),
                 Page::Checks => page_checks::click(window, id, &c),
                 Page::Runtimes => page_runtimes::click(window, id, &c),
-                Page::Console => page_console::click(window, id, &c),
                 Page::Info => page_info::click(window, id, &c),
+                // The Console tab's own buttons (2026-12-11: the Console is a
+                // Settings tab); the other tabs' are the window's own.
+                Page::Settings if tab == Tab::Console => page_console::click(window, id, &c),
                 Page::Settings => {}
             }
             return again(window);
@@ -1840,6 +1862,8 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
             }
         }
         Own::Discord => act(window, What::Discord),
+        // (2026-12-11: "Next run" is the left panel's.)
+        Own::NextRun => open_settings(window, Tab::Graphics),
         // A scroll view's thumb is taken hold of: it follows the mouse until
         // the button is let go (`WM_MOUSEMOVE`, `WM_LBUTTONUP`).
         Own::Thumb(key) => {
@@ -2364,14 +2388,12 @@ fn act(window: HWND, what: What) {
             return;
         }
         // (What::Tier, FIT MY CARD's tier preset, gone 2026-12-08 with the tier system.)
-        What::ToolsLogs => return open_logs(window),
         What::Discord | What::Github => {
             if let Some(url) = link_of(what) {
                 open_link(window, url);
             }
             return;
         }
-        What::BugReport => return bug_report(window),
         // The player asked (2026-12-10, from vodka's updater): found or not,
         // it is said ([`update_checked`]).
         What::UpdateCheck => {
@@ -2623,12 +2645,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 // window or brings it back (2026-12-11, the user: "add a full
                 // screen maximise option to launcher"); the first press
                 // started the drag, so the second is told by its time here.
-                None if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && (0..WIDTH).contains(&x) && (0..TOP_H).contains(&y) && second_bar_press(message, x, y) => {
+                None if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && (0..lw()).contains(&x) && (0..TOP_H).contains(&y) && second_bar_press(message, x, y) => {
                     toggle_maximise(window);
                 }
                 // (Not in full screen, nor from the night around the launcher
                 // where it fills the screen, 2026-12-11.)
-                None if message == WM_LBUTTONDOWN && !full() && (0..WIDTH).contains(&x) && (0..BOTTOM_Y).contains(&y) && (y < TOP_H || x < SIDE_W) => {
+                None if message == WM_LBUTTONDOWN && !full() && (0..lw()).contains(&x) && (0..bottom_y()).contains(&y) && (y < TOP_H || x < SIDE_W) => {
                     // SAFETY: standard Win32 title-bar drag initiation for our window.
                     unsafe {
                         ReleaseCapture();
@@ -2662,17 +2684,18 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             let (ox, oy) = origin();
             let (x, y) = ((at.x - ox) * 96 / dpi, (at.y - oy) * 96 / dpi);
             let by = -i32::from((w >> 16) as u16 as i16) * kit::WHEEL_STEP / 120;
-            let Some(page) = with(|s| s.compile.asking.is_none().then_some(s.page)).flatten() else { return 0 };
+            let Some((page, tab)) = with(|s| s.compile.asking.is_none().then_some((s.page, s.tab))).flatten() else { return 0 };
             if by == 0 {
                 return 0;
             }
-            let taken = kit::inside(PAGE, x, y)
+            let taken = kit::inside(page_area(), x, y)
                 && match page {
                     Page::Home => page_home::wheel(by),
                     Page::Checks => page_checks::wheel(by),
                     Page::Runtimes => page_runtimes::wheel(by),
-                    Page::Console => page_console::wheel(by),
                     Page::Info => page_info::wheel(by),
+                    // (The Console as a Settings tab, 2026-12-11.)
+                    Page::Settings if tab == Tab::Console => page_console::wheel(by),
                     Page::Settings => false,
                 };
             if !taken {
@@ -2862,7 +2885,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     // its last lines and what went wrong in red under them
                     // (2026-12-10, the shell's joins).
                     if play {
-                        switch_page(window, Page::Console);
+                        // (Settings' Console tab since 2026-12-11.)
+                        open_settings(window, Tab::Console);
                     }
                     // What went wrong, in plain words with its fix, where the run's output says.
                     if !(play && explain_failure(window, code)) {
@@ -3241,6 +3265,28 @@ mod tests {
         assert_eq!(fit_dpi(96, 0, 0), 48, "never under half size");
     }
 
+    /// Filling the screen (2026-12-11, the user: "scale full screen option
+    /// so it doesnt feel as zoomed in but don't feel as zoomed out, anchor
+    /// locations"): half way between the window's own scale and the largest
+    /// at which its layout fits whole; the layout at that scale covers the
+    /// whole screen and is never smaller than the window's own.
+    #[test]
+    fn filling_the_screen_zooms_half_way_and_covers_it() {
+        assert_eq!(fill_dpi(96, 1920, 1080), 116, "1080p at 100%: 121%");
+        for (normal, w, h) in [(96, 2560, 1440), (96, 1920, 1080), (144, 3840, 2160), (120, 2560, 1600), (96, 3440, 1440), (96, 1366, 768)] {
+            let most = fit_dpi(normal * 4, w, h);
+            let dpi = fill_dpi(normal, w, h);
+            assert!(dpi >= normal.min(most) && dpi <= most, "{normal} on {w}x{h}: {dpi} (most {most})");
+            if most > normal {
+                assert_eq!(dpi, normal + (most - normal) / 2, "{normal} on {w}x{h}: half way");
+            }
+            // The layout in layout units at that scale: at least the
+            // window's own, so every page has its room.
+            let (lw, lh) = (w * 96 / dpi as i32, h * 96 / dpi as i32);
+            assert!(lw >= WIDTH && lh >= HEIGHT, "{normal} on {w}x{h}: {lw}x{lh}");
+        }
+    }
+
     /// One bug report a minute, however often the button is clicked (Round 5
     /// R5-1.7, 2026-12-07: two to four identical zips within a minute).
     #[test]
@@ -3298,11 +3344,12 @@ mod tests {
         assert_eq!(short_cpu("AMD Ryzen 7 9800X3D 8-Core Processor"), "AMD Ryzen 7 9800X3D");
         assert_eq!(short_cpu("Intel(R) Core(TM) i9-14900KF"), "Intel Core i9-14900KF");
         assert_eq!(short_cpu("Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz"), "Intel Core i7-8700K");
-        // An AMD card's, either engine (the same rows as NVIDIA's since
-        // 2026-12-10): the FSR version with the profile, Anti-Lag 2 in
-        // Reflex's place, no renderer, threads or Series X console.
-        for amd_larp in [false, true] {
-            let c = Choices { maker: Maker::Amd, amd_larp, fsr: 2, fsr4: true, framegen: true, antilag: true, ..Choices::default() };
+        // An AMD card's (the same rows as NVIDIA's since 2026-12-10): the
+        // FSR version with the profile, Anti-Lag 2 in Reflex's place, no
+        // renderer, threads or Series X console. (Mudskipper's engine alone
+        // since 2026-12-11: Larp+ for AMD removed.)
+        {
+            let c = Choices { maker: Maker::Amd, fsr: 2, fsr4: true, framegen: true, antilag: true, ..Choices::default() };
             let rows = settings_rows(&c);
             let value = |name: &str| rows.iter().find(|r| r.0 == name).map(|r| r.1.clone()).unwrap_or_default();
             assert_eq!((value("Upscaler").as_str(), value("Frame generation").as_str()), ("FSR 4 Balanced", "On, 2x"));
@@ -3525,7 +3572,8 @@ mod tests {
         const WARM: usize = 5;
         const FRAMES: usize = 60;
         let mut all = Vec::new();
-        for page in [Page::Home, Page::Checks, Page::Settings, Page::Runtimes, Page::Console, Page::Info] {
+        // (The Console is a Settings tab since 2026-12-11.)
+        for page in [Page::Home, Page::Checks, Page::Settings, Page::Runtimes, Page::Info] {
             let state = timed_state(page);
             let mut tables = Tables::default();
             let mut times = Vec::new();
@@ -3759,17 +3807,19 @@ mod tests {
         for (prefix, c) in [("nv", &nv_sample), ("amd", &sample)] {
             for page in Page::ALL {
                 let tables = shot(&format!("{prefix}-{page:?}").to_ascii_lowercase(), &state_of(c, page));
-                // The five tabs and the Info button, the window's three
+                // The three tabs and the Info button, the window's three
                 // buttons (maximise since 2026-12-11), Discord, PLAY and the
-                // six checks are there to click on every page.
-                for page in Page::ALL {
+                // five checks are there to click on every page (Components
+                // and Console have no tab since 2026-12-11).
+                for page in Page::TABS.into_iter().chain([Page::Info]) {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Nav(page))), "{prefix} {page:?}");
                 }
+                assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Nav(Page::Runtimes))), "{prefix} {page:?}: no Components tab");
                 // (The tabs end before the window's three buttons begin.)
                 for r in tables.regions().iter().filter(|r| matches!(r.hit, Hit::Own(Own::Nav(_))) && r.at[1] < TOP_H) {
                     assert!(r.at[0] + r.at[2] <= WIDTH - 46 * 3, "{prefix} {page:?}: {r:?}");
                 }
-                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Play, Own::Discord, Own::Chip(0), Own::Chip(5)] {
+                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Play, Own::Discord, Own::Chip(0), Own::Chip(shell::CHECKS as u8 - 1)] {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(own)), "{prefix} {page:?}: {own:?}");
                 }
                 // Nothing clickable lies outside the window.
@@ -3785,15 +3835,23 @@ mod tests {
             page_runtimes::sample(1);
             page_console::sample(1);
             page_info::sample(1);
-            for page in [Page::Home, Page::Checks, Page::Runtimes, Page::Console, Page::Info] {
+            for page in [Page::Home, Page::Checks, Page::Runtimes, Page::Info] {
                 shot(&format!("{prefix}-{page:?}-1").to_ascii_lowercase(), &state_of(c, page));
             }
-            // The Console page read further up a long run: Auto-scroll off,
-            // and its button back to the newest line (2026-12-10).
+            // The Console, Settings' tab since 2026-12-11, with a run, then
+            // read further up a long run: Auto-scroll off, and its button
+            // back to the newest line (2026-12-10). Open logs folder and Bug
+            // report are in its toolbar.
+            let console = State { tab: Tab::Console, ..state_of(c, Page::Settings) };
+            let tables = shot(&format!("{prefix}-console-1"), &console);
+            for id in [4, 6] {
+                assert!(tables.regions().iter().any(|r| r.hit == Hit::Page(id)), "{prefix} console: {id}");
+            }
             page_console::sample(2);
-            shot(&format!("{prefix}-console-2"), &state_of(c, Page::Console));
+            shot(&format!("{prefix}-console-2"), &console);
             // The Components page's other states (2026-12-10: all ready;
-            // files beside the program, or Larp+ on the AMD card).
+            // files beside the program; on the AMD card the Agility SDK's
+            // runtime beside it since Larp+ for AMD went, 2026-12-11).
             for n in 2..=3 {
                 page_runtimes::sample(n);
                 shot(&format!("{prefix}-runtimes-{n}"), &state_of(c, Page::Runtimes));
@@ -3901,25 +3959,33 @@ mod tests {
         let tables = shot("state-ask-steps", &ask(compile::Engine::Mudskipper, 81_900, 11.6, true, None, true));
         assert_eq!(asks(&tables), [0, 1, 2, ASK_EXPLAIN as u8]);
 
-        // The Settings page: each sub-tab for an NVIDIA RTX card (larp), an
-        // AMD card with Mudskipper's engine and one with Larp+; from the top
-        // and scrolled to the end; a row's full help open.
-        let amd_larp = Choices { amd_larp: true, ..sample.clone() };
-        for (prefix, c) in [("nv", &nv_sample), ("amd", &sample), ("amd-larp", &amd_larp)] {
+        // The Settings page: each sub-tab for an NVIDIA RTX card (larp) and
+        // an AMD card (Mudskipper's engine; the one with Larp+ went with
+        // Larp+ for AMD, 2026-12-11); from the top and scrolled to the end; a
+        // row's full help open.
+        for (prefix, c) in [("nv", &nv_sample), ("amd", &sample)] {
             let larp = super::super::larp::chosen(c);
             for tab in Tab::ALL {
                 let state = State { tab, ..state_of(c, Page::Settings) };
                 let name = format!("{prefix}-settings-{tab:?}").to_ascii_lowercase();
                 let mut tables = Tables::default();
                 picture(&name, &mut tables, |ui| draw(ui, &state));
-                controls_lie_clear(&tables, &name);
+                // (The Console tab has no rows' controls: its toolbar's
+                // buttons are its own, 2026-12-11.)
+                if tab != Tab::Console {
+                    controls_lie_clear(&tables, &name);
+                }
                 // The sub-tabs are there to click, and every row that shows
                 // opens its help.
                 for other in Tab::ALL {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: {other:?}");
                 }
                 let first = settings::items(tab, c, larp).into_iter().find_map(|item| if let settings::Item::Row(what) = item { Some(what) } else { None });
-                assert!(tables.regions().iter().any(|r| Some(r.hit) == first.map(|what| Hit::Own(Own::Expand(what)))), "{name}: its first row");
+                // (The Console tab has no rows: its toolbar, 2026-12-11.)
+                assert!(
+                    tab == Tab::Console || tables.regions().iter().any(|r| Some(r.hit) == first.map(|what| Hit::Own(Own::Expand(what)))),
+                    "{name}: its first row"
+                );
                 // The game's place has its text box where its row shows whole.
                 if tab == Tab::Tools {
                     assert!(state.edits.get()[0].is_some_and(|at| kit::meet(at, PAGE) == Some(at)), "{name}: {:?}", state.edits.get());
@@ -3927,7 +3993,9 @@ mod tests {
                 // To its end: what was under the fold.
                 kit::scroll_to(settings::scroll_key(tab), 100_000);
                 picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
-                controls_lie_clear(&tables, &name);
+                if tab != Tab::Console {
+                    controls_lie_clear(&tables, &name);
+                }
             }
             let open = State { expanded: Some(What::Fsr), ..state_of(c, Page::Settings) };
             shot(&format!("{prefix}-settings-open"), &open);

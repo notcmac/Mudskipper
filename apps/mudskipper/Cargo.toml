@@ -21,6 +21,10 @@ blake3.workspace = true
 # Unpacks the files this program carries (`src/launcher/larp/pack.rs`,
 # 2026-12-08: packed small so the exe is about a third of its 214 MB).
 lzma-rust2.workspace = true
+# Deflates the bug report's zip (`src/ziplogs.rs`, 2026-12-11, the user:
+# "compressed size so not too big"); already the workspace's, for the game's
+# own packages (`mudskipper-game`).
+zlib-rs.workspace = true
 memchr.workspace = true
 clap.workspace = true
 walkdir.workspace = true

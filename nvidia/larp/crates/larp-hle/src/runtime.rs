@@ -145,6 +145,13 @@ impl Title {
     pub fn settings_file(&self) -> PathBuf {
         self.storage.with_file_name("settings.ini")
     }
+
+    // From LarpCity (larpcity/larp, GPL-3.0-or-later) #3313 (2566fff2, zorde23): the progress file's place (2026-12-11, round 6 upstream sync).
+    /// The achievement progress the title reported (`crate::achievements`):
+    /// beside the settings.
+    pub fn achievements_file(&self) -> PathBuf {
+        self.storage.with_file_name(crate::achievements::FILE)
+    }
 }
 
 /// Each element of an XML text as its path from the root (`Game/TitleId`)

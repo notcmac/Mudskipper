@@ -28,7 +28,7 @@ fn stem(what: What) -> &'static str {
         What::FramegenLevel => "launcher.framegen_level",
         What::Reflex => "launcher.reflex",
         What::AntiLag => "launcher.antilag",
-        What::Engine => "launcher.engine",
+        // (`What::Engine` went with Larp+ for AMD, 2026-12-11.)
         What::PerfOverlay => "launcher.perf_overlay",
         What::Sharpen => "launcher.sharpen",
         What::Output => "launcher.output",
@@ -55,9 +55,9 @@ fn stem(what: What) -> &'static str {
         What::Shaders => "launcher.shaders",
         What::Warm => "launcher.warm",
         What::WarmAll => "launcher.warm_all",
-        What::ToolsLogs => "launcher.logs",
-        // The master plan's S3.7 (2026-12-06).
-        What::BugReport => "launcher.bug_report",
+        // (`launcher.logs` and `launcher.bug_report`, the rows of Open logs
+        // folder and Bug report, went to the Console tab's toolbar on
+        // 2026-12-11.)
         What::DlssFiles => "launcher.dlss_files",
         What::Play => "launcher.play",
     }
@@ -119,8 +119,9 @@ mod tests {
     #[test]
     fn every_row_has_its_name_its_short_explanation_and_its_help() {
         for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
-            for amd_larp in [false, true] {
-                let c = Choices { maker, amd_larp, ..Choices::default() };
+            // (One pass per card since Larp+ for AMD went, 2026-12-11.)
+            {
+                let c = Choices { maker, ..Choices::default() };
                 let larp = super::super::super::larp::chosen(&c);
                 for tab in Tab::ALL {
                     for item in settings::items(tab, &c, larp) {
@@ -136,9 +137,8 @@ mod tests {
                 }
             }
         }
-        for what in [What::Engine, What::Play] {
-            assert!(!label(what).is_empty(), "{what:?}");
-        }
+        // (`What::Engine` went with Larp+ for AMD, 2026-12-11.)
+        assert!(!label(What::Play).is_empty(), "{:?}", What::Play);
     }
 
     #[test]

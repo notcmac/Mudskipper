@@ -13,7 +13,7 @@ Start with the page that fits what you want to do. The project's front page is t
 | [Full reference](reference.md) | Every launcher setting, script option and switch |
 | [Release notes](release-notes/) | What changed in each version |
 
-Larp+ (the engine NVIDIA cards play, and a choice on AMD cards) has its own pages in [`nvidia/larp/docs`](../nvidia/larp/docs): [setup](../nvidia/larp/docs/setup-and-quickstart.md), [controls](../nvidia/larp/docs/controls-and-input.md), [troubleshooting](../nvidia/larp/docs/troubleshooting-and-crashes.md), [recommended settings](../nvidia/larp/docs/recommended-settings.md), [every switch](../nvidia/larp/docs/environment-variables.md) and a [FAQ](../nvidia/larp/docs/faq.md).
+Larp+ (the engine NVIDIA cards play; AMD cards play Mudskipper's own) has its own pages in [`nvidia/larp/docs`](../nvidia/larp/docs): [setup](../nvidia/larp/docs/setup-and-quickstart.md), [controls](../nvidia/larp/docs/controls-and-input.md), [troubleshooting](../nvidia/larp/docs/troubleshooting-and-crashes.md), [recommended settings](../nvidia/larp/docs/recommended-settings.md), [every switch](../nvidia/larp/docs/environment-variables.md) and a [FAQ](../nvidia/larp/docs/faq.md).
 
 ## How it works
 

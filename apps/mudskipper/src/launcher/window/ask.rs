@@ -10,10 +10,13 @@ use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_RIGHT, DT_WORDBREAK};
 
 use super::super::compile;
 use super::kit::{AMBER, Button, DIM, FAINT, INK, INK_DARK, LINE, ORANGE, ORANGE_HOT, ROSE_BRIGHT, ROSE_HOT, Rect, SUBTEXT, Ui, mix, with_alpha};
-use super::{ASK_EXPLAIN, CompileUi, HEIGHT, Own, WIDTH};
+use super::{ASK_EXPLAIN, CompileUi, Own, lh, lw};
 
-/// The question's panel, in the middle of the window.
-const PANEL: Rect = [(WIDTH - 780) / 2, (HEIGHT - 430) / 2, 780, 430];
+/// The question's panel, in the middle of the window (of the layout as it
+/// is now: the screen's where the window fills it, 2026-12-11).
+fn panel() -> Rect {
+    [(lw() - 780) / 2, (lh() - 430) / 2, 780, 430]
+}
 /// Its three answers, in the order of [`Own::Ask`]'s numbers.
 const ANSWERS: [&str; 3] = ["Compile now", "Play now", "Always do this"];
 
@@ -21,10 +24,11 @@ const ANSWERS: [&str; 3] = ["Compile now", "Play now", "Always do this"];
 pub(super) fn draw(ui: &mut Ui, asked: &CompileUi) {
     let Some(a) = &asked.asking else { return };
     let q = &a.question;
-    ui.c.fill_rect_argb([0, 0, WIDTH, HEIGHT], 0xcc0c0714);
-    ui.c.round_argb(PANEL, 14, 0xff211634);
-    ui.c.stroke_round_argb(PANEL, 14, 1.0, 0x3cffffff);
-    let [left, top, width, height] = PANEL;
+    ui.c.fill_rect_argb([0, 0, lw(), lh()], 0xcc0c0714);
+    let panel = panel();
+    ui.c.round_argb(panel, 14, 0xff211634);
+    ui.c.stroke_round_argb(panel, 14, 1.0, 0x3cffffff);
+    let [left, top, width, height] = panel;
     let (x, w) = (left + 32, width - 64);
     ui.c.text(&q.heading(), [x, top + 24, w, 30], 20, 600, INK, LINE);
     ui.c.gradient_h_argb([x, top + 60, 64, 3], 1, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));

@@ -323,8 +323,9 @@ fn set_choice(c: &mut Choices, key: &str, value: &str) -> bool {
             v => match v.strip_suffix('x').and_then(|n| n.parse::<u8>().ok()).filter(|n| (2..=4).contains(n)) {
                 Some(times) => {
                     c.framegen = true;
-                    // (2x at most for larp on an AMD card, as its row has it.)
-                    c.framegen_times = times.min(if c.larp_on_amd() { 2 } else { 4 });
+                    // (2x to 4x, as its row has it: larp on an AMD card's 2x
+                    // cap went with Larp+ for AMD, 2026-12-11.)
+                    c.framegen_times = times;
                     true
                 }
                 None => false,

@@ -12,7 +12,7 @@ Thanks for wanting to help. This page says how to build, what to check before yo
 |---|---|
 | `apps/mudskipper` | The launcher, and the program that runs the game |
 | `crates/` | Mudskipper's own engine (AMD cards): graphics, shader translation, loader, runtime services, the shared menu |
-| `nvidia/larp` | Larp+, our build of larp: the engine NVIDIA cards play, and a choice on AMD cards. It is a Cargo workspace of its own. |
+| `nvidia/larp` | Larp+, our build of larp: the engine NVIDIA cards (and every card but AMD's) play. It is a Cargo workspace of its own. |
 | `docs/` | The documentation; [docs/README.md](docs/README.md) is its index |
 | `xtask/` | The repository's own checks |
 
@@ -61,7 +61,7 @@ cargo test --workspace --locked
 
 ## Reporting a problem
 
-Use the bug report form. The most useful thing you can attach is the launcher's bug report zip (Settings, Game & tools, "Send a bug report"): it holds the logs and what the launcher found on your PC, with your Windows user and computer names taken out. Say what happened and after how long.
+Use the bug report form. The most useful thing you can attach is the launcher's bug report zip (Settings, Console, "Bug report"; it is saved to your Desktop): it holds the logs and what the launcher found on your PC, with your Windows user and computer names taken out. Say what happened and after how long.
 
 ## Licence
 

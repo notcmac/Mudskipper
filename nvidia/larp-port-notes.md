@@ -4190,3 +4190,407 @@ Checks (2026-12-11, in `nvidia/larp`, this tree's own target folder): `cargo cli
 exit 0, 44 test results, 2,673 passed, 0 failed, 74 ignored (the first run failed vodka's switch-off widen test, changed
 as above). In the worktree root, with `MUD_D3D12_ADAPTER=__ci_no_hardware__`: `cargo test --offline --locked -p
 mudskipper-gpu --lib rt::replace`, 9 passed, 0 failed. No game was run.
+
+## 2026-12-11: Larp+ for AMD removed
+
+The user: "for amd, remove larp+, all engine details everything, keep mudskipper and all engine details". The
+launcher starts larp on no AMD card (`MUD_ENGINE=larp` included); `amd/larp`, its port notes and the pack of larp's
+official Windows AMD package are gone, with Home's Engine choice and the launcher's Larp+ for AMD texts. This tree's own
+AMD code from upstream (`larp-gpu` `antilag.rs`, `amdgen.rs`, the larp-amd ports above) stays as upstream has it.
+Nothing under `nvidia/larp` changed.
+
+## 2026-12-11: round 6, LarpCity main to 53ce8118, and MiniXS
+
+Worktree `up6`, branch `wip/larp-up6`, base 5428f6e. Checked against LarpCity (larpcity/larp, GPL-3.0-or-later) on
+2026-12-11: the forge's `main` 53ce8118, 12 commits (no merges) past 96323425 (round 5). Method as rounds 4 and 5: each
+file a taken commit changes was merged three ways with `git merge-file` on LF copies (this tree's file, 96323425's,
+53ce8118's; for `docs/faq.md` ff15528a's, as #1208 is left out). Only `dlssfg.rs` conflicted (this tree's
+`MOST_GENERATED` of 3 against upstream's 5, beside #3782's new constant); `safecopy.rs` was merged by hand (below).
+No file under `shaders/replace` is changed. No `Cargo.toml` or `Cargo.lock` changes upstream in this range. Every taken
+item carries a comment dated 2026-12-11 naming LarpCity, the pull request, its commit and author.
+
+### Taken (PR, author, commit)
+
+- **#4774** (shreezzz, 8c61cff6), speed: reads in place of the title's memory (`larp-gpu` `safecopy.rs`, the refresh
+  phase's copies and `copy_known`) of up to 1 KiB use a leaf SSE2 routine (64-byte, then 16-byte moves, then 8/4/2/1
+  byte tails; no `rep movsb` start-up, no saved registers), as LarpCity's main build does. Done by hand: this tree
+  already had vodka a6ec222's AVX2 routine for reads of 64 bytes or more (`LARP_SAFECOPY_AVX2`, on). The dispatcher
+  `read_in_place` now asks in this order: up to 1 KiB the SSE2 routine (`LARP_SAFECOPY_SMALL`), else 64 bytes or more
+  the AVX2 routine where it is on, else `rep movsb`. So a short read is as LarpCity's and a long one as before. The
+  vectored handler sends a fault in either routine's range to that routine's own failure return. Upstream's tests are
+  in a module of their own beside the AVX2 tests (`tests` beside `avx2_tests`); its microbenchmark is `#[ignore]`d as
+  upstream has it. Switch `LARP_SAFECOPY_SMALL`, new, **on** (LarpCity always uses the routine; `0`/`off`/`false`/`no`
+  turns it off, to compare), read once like `LARP_SAFECOPY_AVX2`.
+- **#3782** (chefulano, 31931924): after DLSS frame generation's evaluation fails with 0xbad00005 (invalid
+  parameter), the loaded `nvngx_dlss.dll` and `nvngx_dlssg.dll` are compared once and one warning names both paths
+  and versions where they differ (`larp-gpu` `dlssfg.rs`; `dlssg_version` reads the loaded file through the same new
+  helper). Log only; nothing runs on a healthy frame. This tree's `MOST_GENERATED` stays 3 (a 4x rate; upstream 5).
+  The warning's text has upstream's Wine sentence, shown only under Wine (`host::on_wine`, already here); it is text,
+  not a path that behaves differently, and its tests read it, so it was left as upstream has it.
+- **#3313** (zorde23, with vanya890, 2566fff2): the achievement progress the title reports offline is kept on this
+  PC. The title asks for a token before each progress update; that call now reads the update's body (bounded, strict
+  JSON, at most 64 KiB) and keeps each numeric id with its highest percentage in `achievements.txt` beside the title's
+  `settings.ini` (written beside and renamed over, only when a percentage goes up). The token request fails exactly as
+  before; nothing goes over the network. `larp-hle` new `achievements.rs` (upstream's whole, with its tests),
+  `lib.rs`, `modules/xuser.rs`, `runtime.rs` (`achievements_file`). Switch `LARP_ACHIEVEMENTS`, new, ours, **on**
+  (upstream always records; `0` leaves the file alone), read once with `larp_core::switch`.
+- **#6039** (mihalij, with Pedro Castro, 0a0bc137): ABC int and uint pool entries read as full 32-bit values (counts
+  and indices stay u30), so a pool with -1 or 2^30 no longer makes the asset-class rename give up (`larp-formats`
+  `abc.rs`, two tests).
+- **#4550** (cjt42554-crypto, 3c5225dc), shader translator: an inline ray's validity check compares its extents by
+  their bits, so it agrees with the range traced where a driver flushes subnormals (`larp-shader` `emit/rayquery.rs`).
+- **#4524** (cjt42554-crypto, 571e4875): `LARP_WARP=1` takes only a software adapter (`Host::warp_adapter`; the shader
+  tests' WARP paths in `emit/host.rs`, `buffer_tests.rs`, `lower/perm.rs`, `rayquery.rs`). Test and developer path.
+- **#2922** (Arno DUBOIS, 53ce8118): the med3 clamp test of a NaN between -0 and +0 takes either zero sign on any
+  backend (`buffer_tests.rs`). Test only.
+- **#6036** (mihalij, ca83220c): the write-combined heap's tests check the exact final overlap (`finals::meeting` is
+  built for the tests too). Test only.
+- **#4948** (Saurabh Bhoir, ff15528a): `docs/faq.md` explains that the internet connection seen with frame generation
+  on is NVIDIA Streamline's. Numbered 14 here (this file has one question fewer than LarpCity's).
+
+Docs: `docs/environment-variables.md` has rows for `LARP_SAFECOPY_SMALL` and `LARP_ACHIEVEMENTS`.
+
+### Left out
+
+- #1208 (skid, with vanya890, 16e7939b): the 16 GB RAM / 8 GB card starting profile (two example files, README, faq,
+  setup and troubleshooting text). It describes LarpCity's automatic streaming budget by card size and its F10 "new
+  look" memory rows; this tree lowers no budget by card size (the user's rule) and has its own menus, so the text
+  would be wrong here. Part of it is also about the Linux package.
+- #6038 (vanya890, 82aecdd6): the `LARP_CONTROLS_INI` row's search order. This tree's `environment-variables.md` does
+  not carry that row (nor `LARP_SDL_PATH`'s); the variable is named in the quoted-paths paragraph only.
+- #6048 (mihalij, 9dde1ded): `tools/frame-report` (skips zero-length present samples). `tools/` here is not
+  upstream's unchanged (as round 5's tools items).
+
+### Translated output
+
+#4550 changes what the translator emits for shaders with an inline ray query; #4524 changes `emit/host.rs`. Every
+changed translator source is part of the shader cache's key, so every player's shaders are translated and their
+pipelines made again once, on the first start of this build.
+
+### MiniXS
+
+Read Androtim/MiniXS (GPL-3.0-or-later) again: `v2.1` is still c057e8c (tag `v2.1.3-rc.1`, taken in the section of that
+name), and no tag or branch is newer. `main` (8a58d63) is MiniXS's v2.1.0 line, behind `v2.1` (their merge base is
+9fb5c96, the merge of v2.1.0-rc.4 and rc.5, which `v2.1` contains), plus two commits of its own. Round 2's MiniXS
+section read all of it already:
+
+- #531 (Shashank Mahajan, 8a58d63, a high-performance adapter for the start-up VRAM estimate): already here, as round 2
+  says. It is in MiniXS's own `play.rs` CLI; this tree reads the card through `larp-gpu` `hwinfo.rs` and `adapter.rs`,
+  which ask DXGI for the high-performance adapter first. Nothing for the launcher either: the Mudskipper launcher does
+  not estimate a VRAM budget.
+- #507 (Arthur, 92e2f33, what `LARP_SKIP_BINK` and `LARP_SKIP_INTRO` skip, docs): this tree's rows already say it
+  (from LarpCity), in other words.
+- rc.4 (b33d725, #501) and rc.5 (49aed73, #502): in round 2's table (save retries and storage priority taken; the
+  6-core scheduler and the sync pipeline wait already here; the "General Smart Memory Engine" left out under the
+  card-size rule).
+
+No MiniXS item was ported this round; nothing new is there.
+
+### New switches (no Mudskipper twin; `docs/parity-classes.txt` needs a line for each)
+
+- `LARP_SAFECOPY_SMALL`: on; `0` sends reads in place of up to 1 KiB to vodka's AVX2 routine or `rep movsb` as before.
+- `LARP_ACHIEVEMENTS`: on; `0` leaves `achievements.txt` alone.
+
+Both are left out of the pipeline warm manifest's identity (`larp-gpu` `pipeline/manifest.rs`, a list of their own,
+`RUNTIME_ONLY_ROUND6`, checked by `runtime_knobs_never_name_a_description_input`): neither touches a pipeline, so
+setting one for a run keeps the manifest.
+
+### Commits (branch `wip/larp-up6`)
+
+- 3dcc168 `perf(larp): copy short title reads with larpcity's sse2 routine` (#4774, `safecopy.rs`)
+- a0f45ce `feat(larp): keep the title's achievement progress on this pc` (#3313)
+- a290e8d `fix(larp): take larpcity's fixes from main up to 53ce8118` (#3782, #6039, #4550, #4524, #2922, #6036)
+- 7b6c646 `docs(larp): list round 6 switches and the streamline faq entry` (doc rows, the manifest list, #4948)
+
+### Checks (2026-12-11, MSVC, `--offline --locked`, `CARGO_BUILD_JOBS=4`, a target of its own)
+
+- In `nvidia\larp`: `cargo clippy --workspace --all-targets -- -D warnings` finished with no warning or error (exit 0).
+- `cargo test --workspace --no-fail-fast`: exit 0, 44 test results, 2,706 passed, 0 failed, 75 ignored. Among them the
+  new ones: `safecopy::tests` (two; the microbenchmark ignored as upstream has it) beside `safecopy::avx2_tests`,
+  thirteen `achievements::tests`, six `dlssfg::dlssg_version_tests` of #3782, the two `abc` tests of #6039,
+  `emit::host::explicit_warp_selection_requires_a_software_adapter`, the `wcheap` tests of #6036.
+- In the worktree root (target `up6-target-root`, `MUD_D3D12_ADAPTER=__ci_no_hardware__`): `cargo test -p
+  mudskipper-gpu --lib rt::replace`, 9 passed, 0 failed.
+- The build needs `crates/larp-formats/src/bcpack-tables.bin`, which git ignores; it was copied (read only) from the
+  main tree into the worktree and is not committed.
+- Nothing was run in the game.
+
+## 2026-12-11: round 6, vodka v0.6.0, memory, texture streaming and heaps
+
+Branch `wip/vodka6-mem` (from 5428f6e). Source: vodka (skuza-oss/vodka, GPL-3.0-or-later, by skuza-oss),
+the commits after this tree's last vodka round (8c65543, v0.5.5) up to `origin/main` 88d765f that touch
+memory, texture streaming and heaps. Every item was checked against this tree's code (not only these notes)
+before it was ported. Nothing was run in the game.
+
+### Taken
+
+- **Ray tracing's fixed tiles in small heaps of their own** (vodka ec760fe, v0.6.0 wave 1, its port of
+  LarpCity PR #5692, commit 15e0c686, without the PR's chunk moves). `larp-gpu` `heaps.rs`: a fifth kind of
+  heap, `Kind::CardTilesFixed`, 4 MiB heaps in the card's memory (`FIXED_TILE_HEAP`), taken by `tiles` for the
+  ray tracing pool's chunks of 4 MiB or less (the structures' 64 KiB tiles and the positions' pool's 1 MiB,
+  `crate::sparse`), which never move and go back in no order. Among the frame's buffers in the 128 MiB heaps
+  they kept those heaps from emptying; vodka measured about 90 MB of a 6 GB card back to the texture
+  streamer, the frame rate unchanged. Each heap now knows its own size (`Heap::size`), so a fixed heap is
+  empty against 4 MiB and goes back with its own size counted; the fixed heaps are at the card heaps'
+  residency priority (`Critical`, as `Kind::Card`). Geometry's chunks and anything larger stay in the
+  buffer heaps, as in vodka. Switch **`LARP_FIXED_TILE_HEAPS`** (new): on (vodka has it with no switch);
+  `0`/`off` puts the tiles back in the buffer heaps. Test: `fixed_chunks_have_small_card_heaps_of_their_own`.
+- **Same-sync merge of a `Barrier` call's global barriers** (vodka 505b2e6, v0.6.0 wave 2, "OceanDrive
+  barrier merge", adapted from OceanDrive 58d4718b8b). `larp-gpu` `barriers.rs` (`merge_globals`, called from
+  `Read::coalesce_globals`): entries with the same sync scopes merge into one with both accesses (where
+  neither is `NO_ACCESS` and D3D12 takes the pair in a global barrier, `Global::global_takes`), then an entry
+  another entry of the call covers on both syncs and both accesses goes, with the aggregate scopes counted
+  (`DRAW` covers index input, vertex and pixel shading, depth and render target; `ALL_SHADING` covers vertex,
+  pixel and compute shading). `FULL` keeps split halves beside it; split halves are never merged, dropped or
+  used to cover. Ours on top of vodka's: (1) a specific access never covers `COMMON` (vodka's bitwise test lets
+  `UNORDERED_ACCESS` cover `COMMON`, which would drop a barrier that flushes every write for one that flushes
+  some; this tree's `Global::subsumes` already refused that), (2) only an entry still kept may cover another
+  (vodka tests every pair at once, so two entries that cover each other, as two with `ALL` before and the
+  same accesses, would both go). Switch **`LARP_BARRIER_MERGE`** (vodka's name): on; `0`/`off` keeps this
+  tree's subsumption alone (LarpCity's, as before), not vodka's exact-duplicate pass. Tests: vodka's five
+  (renamed to `merge_globals_*`), plus `merge_globals_keeps_one_of_two_that_cover_each_other` and the
+  `COMMON` case; this tree's existing `coalesce_globals` tests run through the merge (the switch is on).
+- **No device made by a CPU fence wait** (vodka 88d765f, "avoid initializing the GPU on CPU fence waits").
+  `larp-gpu` `host.rs` `settle_now`: takes the host only if it is made already (`host_if_initialized`), as
+  no flight can be in the air before it is; a fence wait early in the start no longer makes (or waits on the
+  making of) the D3D12 device. No switch: it changes nothing once the device stands.
+- **Larger streamed-texture heaps on a card with room** (vodka 88d765f, "Reduce texture streaming stalls":
+  "allocating textures in larger blocks when VRAM permits"). `larp-gpu` `texheap.rs` (`block_size`,
+  `streaming_room`, `BLOCK_STREAMING`): where the budget is 6 GiB or more and the use is at least 4 GiB under
+  the target when the first streamed texture is placed, the pools' largest heap is 128 MiB instead of 64 (the
+  two busiest pools take half, `d3d12ma/shim.cpp`), so a burst of textures makes fewer heaps, each a driver
+  call that can hold up recording. Adapted: vodka's else-branch (32 MiB on any card short of that room) is not
+  taken; this tree's rules stay for everything else (32 MiB under 10 GiB of the card's own memory or a tight
+  budget with the size-segregated pools, 64 MiB otherwise, `LARP_TEX_BLOCK_MB` first), so nothing a smaller
+  card gets changes. No texture is placed coarser and no budget changes. Switch **`LARP_TEX_BLOCK_STREAMING`**
+  (new): on (vodka has it with no switch); `0`/`off` keeps 64 MiB. Test:
+  `streaming_blocks_require_budget_and_headroom`.
+- **`LARP_D3D12_DRED=hw`** (vodka a446760, v0.6.0 wave 8.1). `larp-gpu` `host.rs` (`dred_hw_on`,
+  `dred_hw_word`): `hw` turns the runtime's device-removed data on (breadcrumbs, page faults, object names)
+  without this layer's notes of every command or program (`dred_on` stays off, with what it costs); the
+  report reads the data as with `1`. A new word of an existing switch, off unless set. Test:
+  `the_hw_word_is_read_trimmed_quoted_and_in_any_case`.
+- Warm manifest (`pipeline/manifest.rs`, `RUNTIME_ONLY_VODKA6_MEM`): `LARP_FIXED_TILE_HEAPS`,
+  `LARP_BARRIER_MERGE` and `LARP_TEX_BLOCK_STREAMING` leave the manifest's identity (none is part of a
+  pipeline's description; vodka lists `LARP_BARRIER_MERGE` runtime-only too).
+- Docs: `docs/environment-variables.md` rows for the three new switches and the `hw` word.
+
+### Already here (nothing to do)
+
+- Wave 1's mimalloc tuning (`LARP_MIMALLOC_TUNE`, from MiniXS 179d80e / Praisser 03ad2d8, round 2), #5399
+  (`slots_showing_batch`, the deduplicated retirement, upstream 0605797f) and #5646 (`asked_any`,
+  `writes_into`, the lock-free `card_dirty` hints, upstream b99238c7).
+- Wave 3's DXIL shedding: this tree has it as `LARP_SHED_DXIL` (MiniXS 179d80e, round 2), **off**. Vodka 0.6.0
+  has it on by default. Not changed: round 2's reason holds (this tree lets most pipelines go after the start
+  and makes them again at their first draw, so with shedding a read back of the code from the shader cache is
+  the common case in play; whether that shows as hitches needs a run). `LARP_SHED_DXIL=1` gives vodka's.
+- The streaming pressure and the target margin of #5691 (`cardmem.rs` `band_drop`, `Pressure`,
+  `pressure_tick`, the budget less a thirty-second) are this tree's already, from LarpCity.
+- Wave 8.1's copy-queue use-after-free fix: this tree never skipped `behind_copies` for `execute_own`
+  submissions (that skip came with wave 2's "host hots", not taken), so the fix has nothing to fix here.
+  `MOST_PENDING_CLOSES` is not in this tree.
+
+### Left out, and why
+
+- **Sparse alias pool** (LarpCity PR #5693 as vodka ec760fe ports it, about 600 lines of `poolheap.rs` with
+  `resource.rs`, `host.rs` `owned_title_buffer_reserved`, `poolheap::send` before every submission) with its
+  race fixes, wave 6C ab873b8 (the copy queue against the pool's tile mappings) and wave 8.1 a446760's
+  `LARP_ALIAS_TILED`. A rewrite of the alias pool's layout into reserved resources whose 64 KiB tiles are
+  mapped as the title maps its pages; this tree's `poolheap.rs` is its own (MiniXS's multi-order packer
+  `LARP_ALIAS_PACK`, the overlap limit, `LARP_RESIDENCY_ALIAS_POOL`), so it would be a port by hand, needs two
+  later race fixes in vodka already, and cannot be proved without the game. Vodka measured 389 MB for what
+  took 476 to 499 MB placed: little on a 16 GB card. Left with its fixes.
+- **Direct VRAM writes** (LarpCity PR #5707 as vodka 505b2e6 ports it: `heapfeed/direct.rs`,
+  `shadow/objdirect.rs`, `LARP_HEAP_DIRECT`, `LARP_OBJECT_DIRECT`) with wave 6A ddc2baa's fixes (post-cut
+  writes, memcpy order, objdirect epoch races). Both switches are **off by default in vodka** (opt-in), the
+  feature is about 900 lines across the fed heap and buffer objects, and it needed a round of race fixes
+  there. Left with its fixes.
+- **"Host hots"** (vodka 505b2e6, OceanDrive 58d4718b8b): the early `pieces_send`/`small_send`/
+  `signal_copies` before the submission's write-watch asking, and skipping `behind_copies` on `execute_own`
+  submissions. Vodka's own wave 8.1 (a446760) found the skip caused a copy-queue use-after-free and device
+  hangs (0x887A0006) and put the wait back; the early drain alone touches the submission's send order, which
+  this tree has reworked (fold sends, scopes, reused marks), and cannot be checked without the game. Not
+  taken.
+- **RT scoped UAV barriers** (vodka 505b2e6, `rt.rs`): the global UAV barriers around the structure builds
+  and their input decoders become barriers on the known resources. The global barrier before the decoders
+  and builds also orders the title's own shader writes to the buffers they read (this tree's comment says
+  so: "the decoders can read title shader writes, just like the builds"); a barrier scoped to the decoded
+  output no longer does. On NVIDIA a UAV barrier costs about the same scoped or global, so the gain is small
+  against a risk of broken ray-traced geometry. Not taken.
+- **Streamed texture heap compaction** (LarpCity PR #5691 as vodka 3fa131b ports it: `d3d12ma/shim.cpp`'s
+  counted pieces, `larp_d3d12ma_sparse`/`_relocate`/`_where`, `/EHsc` in `build.rs`, `mips.rs` `compact`,
+  `texheap.rs`, `pager.rs`'s elastic budget, `texevents.rs`) with wave 3.1 cab1ce0 (only within 256 MiB of
+  the target) and 88d765f's cadence change (`check_compaction`, at most once a frame, `try_lock`). About
+  1,400 lines in C++ and Rust against files this tree has reworked (`shim.cpp` has the size-segregated pools
+  and tight alignment, `pager.rs` is half again vodka's); not portable and provable in this round's time. With
+  3.1's gate it would act only near the budget, which a 16 GB card seldom reaches. Candidate for a later
+  round, gate included.
+- 88d765f's GPU detile scratch pool (`detile_gpu.rs`): part of wave 6B's GPU detiling (#5479), ported by
+  another agent this round, not this one.
+
+### New switches
+
+- `LARP_FIXED_TILE_HEAPS`: on. Ray tracing's fixed tiles in 4 MiB card heaps of their own.
+- `LARP_BARRIER_MERGE`: on. Same-sync merge and aggregate-aware subsumption of a call's global barriers.
+- `LARP_TEX_BLOCK_STREAMING`: on. 128 MiB streamed-texture heaps on a card with room.
+- `LARP_D3D12_DRED=hw`: a new word of an existing switch (unset as before: off).
+
+`docs/parity-classes.txt` in the main tree has no line for the three new switches (larp only, no
+Mudskipper twin), left to the coordinator.
+
+## 2026-12-11: round 6, vodka's experimental Frame Warp (NVIDIA Reflex 2)
+
+Nothing was ported. Branch `wip/framewarp` has no commits for this area and `nvidia/larp` is unchanged.
+
+- **Frame Warp, Reflex 2 only** (vodka, skuza-oss/vodka, GPL-3.0-or-later; author skuza-oss; 3c70b8f, a1070b5,
+  09a4fe7, a207513 and the camera prediction and "keep Frame Warp INI-only" parts of 360e65a, end state as of
+  `origin/main` 88d765f): at present time it shifts the HUD-less 3D picture toward the newest mouse or stick
+  aim (input newer than the rendered view, with a radial angle budget of 1.9 degrees and an orbit worked out
+  from recent camera positions), then draws the HUD on top unwarped. It is off by default and turned on only by
+  `frame_warp = on` in `settings.ini` (page Picture). After 360e65a that key is INI-only: it is kept in the
+  file but neither vodka's F10 menu nor vodka's launcher lists it, and it has no environment variable of its own.
+  Its tuning variables are `LARP_FRAME_WARP_WITH_FG`, `LARP_FRAME_WARP_MAX_DEG`, `LARP_FRAME_WARP_INPUT_DELAY_MS`
+  and `LARP_FRAME_WARP_TRACE`, and `LARP_LATEWARP_PATH` names the DLL's folder.
+  **Left out, as the job's stop rule says.** The end state needs NVIDIA's `nvngx_latewarp.dll` (NGX feature 15),
+  and this tree does not carry it. Checked: `git grep -i latewarp` finds nothing in the worktree. The DLSS pack
+  (`apps/mudskipper/build.rs` `dlss_pack`, every file of the repository's git-ignored `dlss` folder) holds
+  `nvngx_dlss.dll`, `nvngx_dlssg.dll`, `sl.common.dll`, `sl.dlss.dll`, `sl.dlss_g.dll`, `sl.interposer.dll`,
+  `sl.pcl.dll`, `sl.reflex.dll` and their licence texts, and no `nvngx_latewarp.dll`. Vodka does not ship the
+  file either. Its code looks for it beside the program, in `dlss\` or `streamline\`, in the folders
+  `LARP_LATEWARP_PATH`, `LARP_DLSS_PATH` or `LARP_STREAMLINE_DIR` name, and last in the NVIDIA driver's
+  over-the-air model store (`C:\ProgramData\NVIDIA\NGX\models\latewarp`), which the driver fills by
+  downloading. That store is not on the user's PC either. No DLL-free part is left: 3c70b8f also had a
+  native D3D12 compute reprojection and an "async reprojection" mode that worked without the DLL, but a207513
+  removed both, so vodka's end state is Reflex 2 only. Porting the earlier compute path would not be vodka's
+  end state, and porting only the input and overlay hooks would be a part-port with nothing behind it.
+  A part-port was not allowed, so nothing went in.
+
+### For a later port, if NVIDIA's `nvngx_latewarp.dll` is ever carried
+
+- Vodka's hooks outside `framewarp.rs` would go into: `larp-gpu` `dlss.rs` (NGX search path list),
+  `dlssfg.rs` (capture of depth and camera, `take_for_framewarp`, the warp with frame generation), `host.rs`
+  (the warp before HUD planes, `before_resize`), `overlay/perf.rs` (the expanded overlay's frame warp rows),
+  `pipeline/manifest.rs` (`LARP_LATEWARP_PATH`, `LARP_FRAME_WARP` as runtime-only), `larp-game` `settings.rs`
+  (the `frame_warp` entry and `Setting::ini_only`), `larp-hle` `settings.rs`, `settings/file.rs` and
+  `settings/menu.rs` (INI-only filtering), `firstperson.rs`, `modules/gameinput.rs` and `mouselook.rs`.
+- Vodka's off path is not fully free of work, so a port would have to gate these behind the mode:
+  `dlss.rs` calls `latewarp_search_dir()` at every NGX start even with Frame Warp off, which scans several
+  folders and the driver's model store four levels deep and may add a folder to NGX's search list;
+  `dlssfg::dispatched` takes `snapshot_consumed()` every frame when frame generation is on;
+  `mouselook.rs` after 360e65a resets the look latch on every discard (`discard_raw`) and calls
+  `mark_input_consumed` on every fresh drain whether Frame Warp is on or not, which changes input timing
+  with it off; `gameinput.rs` always calls `set_menu_locked` and `record_stick`.
+- What the launcher (`apps/mudskipper`) would need: copy `nvngx_latewarp.dll` with the other DLSS files (the
+  DLSS files page and the DLSS pack), pass its folder as `LARP_LATEWARP_PATH` or keep it in the DLSS folder
+  `LARP_DLSS_PATH` already names, and keep `frame_warp` out of any settings page, as vodka's launcher does
+  after 360e65a (it is INI-only). Vodka's own launcher change (`launcher/src/controls.ts`, a Frame Warp row
+  added in 3c70b8f and removed again in 360e65a) needs no counterpart.
+- Credit, if ported: vodka (skuza-oss/vodka, GPL-3.0-or-later), author skuza-oss.
+
+## 2026-12-11: round 6, vodka v0.6.0: submission, pipelines, RT and picture fixes
+
+Branch `wip/vodka6-gpu`. Source: vodka (skuza-oss/vodka, GPL-3.0-or-later), range 8c65543..origin/main.
+All work is in `nvidia/larp` (Larp+ for NVIDIA). Nothing in the Mudskipper engine or `apps/mudskipper` was touched.
+
+### Taken
+
+- **Ordered submit-ahead** (vodka c0014e1, skuza-oss; LarpCity #5706). A FIFO worker thread
+  (`larp-gpu` `submitahead.rs`, new) sends the title's command list submissions, signals and waits in the
+  order they were made, so the title's thread does not wait on the submission work. `queue.rs` hands
+  `submit_cut`, `signal` and `wait` to the worker while it is on. The worker is drained before a fence
+  wait with no event (`fence.rs`), before the held line is released, at present, before suspend and for a
+  null-queue execute. The 5 s meter line reports its counts. Switch `LARP_SUBMIT_AHEAD`, **off** unless
+  set to 1 (vodka's and LarpCity's default). PIX markers are not routed through it (debug only).
+- **Volumetric froxel shader** (vodka c0014e1; the shader is OceanDrive's, SpaYco and contributors,
+  GPL-3.0). `shaders/replace/6697dff15287e544.compute.hlsl` and `volumetric_froxel_march.hlsli`, byte
+  copies with a credit comment. No switch: shader replacements follow the existing replacement switch.
+  The root `rt::replace` test passed after it (9 passed).
+- **GPU detiling of streamed block-compressed levels** (vodka 682ed12, skuza-oss; LarpCity #5479).
+  `larp-gpu` `detile_gpu.rs` (new) is a compute shader that detiles a streamed level on the card. `mips.rs`
+  sends eligible changed levels to it as `Op::GpuUpload`: whole rows, depth 1, no hashing. Everything else
+  stays on the CPU path. `host.rs` `mips_send` records the dispatch and the copy into the texture, and
+  keeps the scratch buffers alive until the copy is done. Vodka's origin/main version of the file is
+  used, which includes 88d765f's bounded scratch pool (8 MiB arenas, at most 2). Switch
+  `LARP_GPU_DETILE`, **on** unless `0` or `off` (vodka's default). Its hardware test
+  `gpu_matches_cpu_detile_byte_for_byte` passed on the RTX 5070 Ti with the debug layer clean.
+- **Shoreline blue fringe** (vodka f66e98a; vodka pull request #443 by rison1337). In the alias pool
+  (`poolheap.rs` `lay_out`), the shoreline pass's RGBA32F storage texture and the packed-float render
+  target never share host memory unless they share all their bytes. Their host layouts differ, and the
+  partial overlap showed as a blue fringe at water's edges. Switch `LARP_ALIAS_FLOAT_APART`, **on**
+  unless `0` or `off`. Only the placed packer is covered; this tree has no tiled packer (that comes with
+  wave 1).
+- **Fed heap wait backoff** (vodka f66e98a). In `heapfeed.rs` `writers_done`, after its spins and 256
+  yields the wait sleeps 1 ms at a time, so a higher-priority submitting thread cannot starve the title's
+  writers. Switch `LARP_FEED_WAIT_SLEEP`, **on** unless `off` or `0`.
+- **Relay priority default** (vodka f66e98a, after Xmarc/recompdev): vodka makes ABOVE_NORMAL the default
+  for the relay and lander on every processor count, MMCSS "Games" only when `LARP_MMCSS_RELAY=1`. Ported in
+  the worktree, then **not taken as the default** when merged (2026-12-11, the coordinator): the user's rule keeps an
+  existing default until they say otherwise, and a tester's 9800X3D (16 logical, not hybrid) had Larp+'s best lows
+  of the three engines with MMCSS on. So MMCSS above 12 logical processors stays the default; `LARP_MMCSS_RELAY=0`
+  gives vodka 0.6.0's above normal (worth an A/B on a hybrid processor).
+- **Fat LTO** (vodka f66e98a). `[profile.release]` now uses `lto = "fat"` instead of `"thin"`. The diag
+  and tracy profiles inherit it. `Cargo.lock` is unchanged. Release links take longer.
+- **Replacement shader build lock** (vodka 2185717). `apps/larp/build.rs` holds
+  `target/shader-replace.lock` over the freshness check and writes, so debug, release and test builds
+  cannot rename the same staging file under each other. Vodka's `File::lock` is newer than this
+  workspace's minimum Rust version (1.88). The lock here is the file opened with no sharing, retried
+  every 100 ms for up to 30 minutes. No switch: build only.
+- **Hitch line** (vodka 360e65a, skuza-oss, adapting recompdev/tequila b1bafc74, GPL-3.0). A presented
+  frame whose interval reaches `LARP_HITCH_MS` (default 65; `0` turns it off) is logged at warn, outside
+  the menu's hold. The line gives the frame's present, frame generation, preparation, pre-preparation,
+  GPU wait, translator wait, Reflex sleep, frame pacing wait, fed heap wait and pipeline wait. It also
+  gives the draws and the pipelines being made. The times overlap across threads and cannot be summed.
+  The counters are in `host.rs`, fed from `thin.rs`, `reflex.rs`, `frame.rs`, `heapfeed.rs` and
+  `pipeline/make.rs`.
+- **Translator thread priority** (vodka 360e65a, from tequila). The deferred lists' translator threads
+  (`list/thin.rs`) run at ABOVE_NORMAL and opt out of Windows 11 power throttling. Switch
+  `LARP_THIN_PRIORITY`, **on** unless `0`, `normal` or `off` (vodka's default). With `LARP_THIN_CORES`
+  set to `1`, `fast` or `pcores`, they are bound where the title's frame threads are. That switch is
+  **off** unless set.
+- All the new switches are listed as runtime-only in `pipeline/manifest.rs` (`RUNTIME_ONLY_VODKA6_GPU`),
+  so they never change the warm pipeline blobs' identity.
+
+### Already in this tree
+
+- **Wave 8** (vodka 05788f5: LarpCity #2004, #5484, #5507) is already here from the earlier LarpCity
+  syncs: meshlet bounds checks and the NaN/Inf BLAS sanitize in `rt.rs`, the deduplicated copy barriers
+  (`pre_copy_uav_targets`) and the cross-queue RT ordering test in `host.rs`. Nothing was ported.
+
+### Left out
+
+- **Keep DLSS Super Resolution with Ray Reconstruction** (f66e98a): this tree has no Ray Reconstruction.
+- **Fed heap direct path backoff** (f66e98a, `heapfeed/direct.rs`): that file comes with wave 2, which
+  is another agent's.
+- **Tiled half of the shoreline fix** (f66e98a): it needs wave 1's tiled packer (LarpCity #5693). Whoever
+  ports wave 1 should apply `incompatible_float_alias` there too.
+- **Preloading the no-depth graphics pipelines** (7240810) and **preloading before cutscenes** (3db3d95):
+  both are built on vodka's lazy pipeline tiers and asynchronous geometry pipelines. Neither is in this
+  tree, and asynchronous geometry pipelines were left out on purpose in round 5. This tree keeps drawn
+  pipelines through LarpCity's own mechanism when they are made. Keeping every never-drawn no-depth
+  pipeline resident is a memory trade-off on a 31 GB PC, left for the user to decide.
+- From 360e65a:
+  - **Camera prediction and Frame Warp**: these belong to the Frame Warp agent.
+  - **Background workers on efficiency cores** (`LARP_BG_ECORES`) and the "effective frame threads"
+    count: these need `larp-hle` placement, storage worker and pipeline worker changes. This tree's
+    placement module, storage scheduler and pipeline worker count differ from vodka's (there is no
+    `sync_worker_priority`), so the change would be a heavy adaptation that cannot be proven without a
+    game run.
+  - **Broader graphics pipeline retention** (`LARP_KEEP_GRAPHICS_PIPELINES` base/all): built on vodka's
+    preload tiers.
+  - **`LARP_PIPELINE_BANNER`** startup mode and **`LARP_IN_WORLD_PIPELINE_WORKERS`**: this tree's
+    progress banner and worker count are not vodka's.
+  - **The DLSS frame generation pause reasons**: Frame Warp agent's file area, and a log detail only.
+  - **The launcher and settings parts.**
+
+### For the coordinator
+
+- `docs/parity-classes.txt` needs lines for the new switches. These are larp-only (NVIDIA path):
+  `LARP_SUBMIT_AHEAD`, `LARP_GPU_DETILE`, `LARP_ALIAS_FLOAT_APART`, `LARP_FEED_WAIT_SLEEP`, `LARP_HITCH_MS`,
+  `LARP_THIN_PRIORITY`, `LARP_THIN_CORES`. The existing `LARP_MMCSS_RELAY` line ("raised by processor count") stays right: that default was kept.
+- 88d765f's `detile_gpu.rs` scratch pool bound was taken with 682ed12, because the file is new in this
+  branch. The memory agent should not port that part again.
+- If wave 3's `made_ahead` lands in `mips.rs` `landed`, its condition should also count the GPU detile
+  ops: `d.upload.is_some() || !d.gpu.is_empty()`.
+- The ignored file `crates/larp-formats/src/bcpack-tables.bin` was missing from this worktree, and
+  clippy cannot build without it. It was copied read-only from the main tree into the worktree. It is
+  gitignored and not committed.

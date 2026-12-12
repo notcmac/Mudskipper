@@ -17,7 +17,7 @@ use super::kit::{self, AMBER, Button, CHIP_H, DIM, FAINT, INK, INK_DARK, Icon, L
 use super::super::health::Summary;
 use super::super::runtimes::{self, Id, Level};
 use super::super::{BUSY, CacheHealth, PLAY_NOW_FITS};
-use super::{BOTTOM_H, BOTTOM_Y, HEIGHT, Own, PLAYING, Page, SIDE_W, State, TOP_H, WIDTH, What, assets, engine_tag, intro_key, lang, short_cpu, usable, version};
+use super::{BOTTOM_H, Own, PLAYING, Page, SIDE_W, State, TOP_H, What, assets, bottom_y, engine_tag, intro_key, lang, lh, lw, short_cpu, usable, version};
 
 /// The top bar's, the left panel's and the bottom bar's ground: a shade
 /// darker than the page.
@@ -28,28 +28,37 @@ const CLOSE_RGB: u32 = 0xd9385e;
 
 /// PLAY, bottom right, and its two halves while the pipelines are compiled
 /// before play: PLAY NOW, then CANCEL.
-pub(super) const PLAY_AT: Rect = [WIDTH - 24 - 204, BOTTOM_Y + 14, 204, 52];
+/// (At the layout's bottom right as it is now: the screen's corner where the
+/// window fills it, 2026-12-11.)
+pub(super) fn play_at() -> Rect {
+    [lw() - 24 - 204, bottom_y() + 14, 204, 52]
+}
 const PLAY_NOW_W: i32 = 100;
 
 /// What stands behind everything: the dusk-plum night with a soft rose
 /// glow from the top right and a plum one from the bottom left.
 pub(super) fn backdrop(ui: &mut Ui) {
     let c = ui.c;
-    c.fill_rect_argb([0, 0, WIDTH, HEIGHT], with_alpha(NIGHT, 1.0));
-    c.gradient_v_argb([SIDE_W, TOP_H, WIDTH - SIDE_W, BOTTOM_Y - TOP_H], 0x30281a3c, 0x00281a3c);
-    c.radial_glow(WIDTH - 60, TOP_H - 80, 560, 380, 0x34d8487e);
-    c.radial_glow(SIDE_W + 120, BOTTOM_Y + 120, 520, 320, 0x305a2a8a);
+    // (The layout as large as it is now, 2026-12-11.)
+    let (width, height, bottom) = (lw(), lh(), bottom_y());
+    c.fill_rect_argb([0, 0, width, height], with_alpha(NIGHT, 1.0));
+    c.gradient_v_argb([SIDE_W, TOP_H, width - SIDE_W, bottom - TOP_H], 0x30281a3c, 0x00281a3c);
+    c.radial_glow(width - 60, TOP_H - 80, 560, 380, 0x34d8487e);
+    c.radial_glow(SIDE_W + 120, bottom + 120, 520, 320, 0x305a2a8a);
 }
 
 /// A page's picture on its tab.
 fn icon_of(page: Page) -> Icon {
     match page {
         Page::Home => Icon::Home,
-        Page::Checks => Icon::Shield,
+        // (A checklist since 2026-12-11, the user asking for new icons
+        // beside PC Checks and Components; the shield before.)
+        Page::Checks => Icon::Checklist,
         Page::Settings => Icon::Settings,
         Page::Info => Icon::Info,
+        // (Components has no tab since 2026-12-11: its picture is its
+        // page's empty state's.)
         Page::Runtimes => Icon::Layers,
-        Page::Console => Icon::Terminal,
     }
 }
 
@@ -79,8 +88,10 @@ pub(super) fn summaries(s: &State) -> (Summary, Summary) {
 /// look at; the open one filled in the rose-to-orange accent), and the
 /// window's two buttons on the right. Its empty parts drag the window.
 pub(super) fn top_bar(ui: &mut Ui, s: &State) {
-    ui.c.fill_rect_argb([0, 0, WIDTH, TOP_H], with_alpha(SIDE_RGB, 1.0));
-    ui.c.fill_rect_argb([SIDE_W, TOP_H - 1, WIDTH - SIDE_W, 1], 0x16ffffff);
+    // (Across the layout's width now, 2026-12-11.)
+    let width = lw();
+    ui.c.fill_rect_argb([0, 0, width, TOP_H], with_alpha(SIDE_RGB, 1.0));
+    ui.c.fill_rect_argb([SIDE_W, TOP_H - 1, width - SIDE_W, 1], 0x16ffffff);
     ui.c.image(assets().logo, [14, 8, 36, 36]);
     ui.c.heading("MUDSKIPPER", [58, 7, SIDE_W - 62, 22], 17, INK, LINE);
     ui.c.text(engine_tag(&s.choices), [58, 28, SIDE_W - 62, 16], 12, 600, ROSE, LINE);
@@ -119,7 +130,7 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State) {
     // (2026-12-11, the user: "add a full screen maximise option to launcher").
     let size_icon = if super::filled() { Icon::Restore } else { Icon::Maximize };
     for (n, (own, icon)) in [(Own::Close, Icon::Close), (Own::Maximize, size_icon), (Own::Minimize, Icon::Minimize)].into_iter().enumerate() {
-        let at = [WIDTH - 46 * (n as i32 + 1), 0, 46, 32];
+        let at = [width - 46 * (n as i32 + 1), 0, 46, 32];
         let hover = ui.hit(at, own);
         let fill = if own == Own::Close { with_alpha(CLOSE_RGB, hover) } else { with_alpha(0xffffff, 0.12 * hover) };
         ui.c.fill_rect_argb(at, fill);
@@ -162,52 +173,122 @@ fn without_maker(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-/// The slim left panel: "Your PC" at its top; at its foot Info (marked
-/// while its page is open), Discord (live), GitHub (not a link yet) and the
-/// version.
+/// The left panel's foot's height (2026-12-11: Discord, GitHub, then the
+/// small Info button with the version beside it; 170 with a large Info
+/// button on top before).
+const FOOT_H: i32 = 116;
+
+/// The heading of one of the left panel's cards (Your PC, Next run): an
+/// icon and the name in the rose, from `top` in the card at `x`, `w` wide.
+const SIDE_HEAD: i32 = 34;
+
+/// One "Next run" row's height: the name and the value on one line where
+/// both fit `room` side by side, else the value under the name
+/// (2026-12-11).
+fn next_row_h(ui: &Ui, name: &str, value: &str, room: i32) -> i32 {
+    if ui.c.text_width(name, 12, 400) + 10 + ui.c.text_width(value, 12, 600) <= room { 22 } else { 38 }
+}
+
+/// The slim left panel: "Your PC" at its top, "Next run" under it
+/// (2026-12-11); at its foot Discord (live), GitHub (not a link yet), and
+/// the small Info button (marked while its page is open) with the version.
 pub(super) fn left_panel(ui: &mut Ui, s: &State) {
-    ui.c.fill_rect_argb([0, TOP_H, SIDE_W, BOTTOM_Y - TOP_H], with_alpha(SIDE_RGB, 1.0));
-    ui.c.fill_rect_argb([SIDE_W - 1, TOP_H, 1, BOTTOM_Y - TOP_H], 0x16ffffff);
+    // (Down to the bottom bar as it is now, 2026-12-11.)
+    let bottom = bottom_y();
+    ui.c.fill_rect_argb([0, TOP_H, SIDE_W, bottom - TOP_H], with_alpha(SIDE_RGB, 1.0));
+    ui.c.fill_rect_argb([SIDE_W - 1, TOP_H, 1, bottom - TOP_H], 0x16ffffff);
     let (x, w) = (12, SIDE_W - 24);
+    let foot = bottom - FOOT_H;
 
     // Your PC, in a card: each value under its name, on two lines where it
-    // is long.
+    // is long. (A little tighter since 2026-12-11, for "Next run" under it.)
     let rows = your_pc(s);
     let heights: Vec<i32> = rows.iter().map(|(_, value, _)| ui.c.text_height(value, w - 28, 13, 600).clamp(18, 36)).collect();
-    let card_h = 42 + heights.iter().map(|h| 18 + h + 8).sum::<i32>() + 4;
-    let top = TOP_H + 14;
+    let card_h = SIDE_HEAD + 4 + heights.iter().map(|h| 16 + h + 6).sum::<i32>() + 4;
+    let top = TOP_H + 12;
     ui.card([x, top, w, card_h]);
-    ui.icon(Icon::Pc, [x + 12, top + 10, 18, 22], 14, ROSE);
-    ui.c.text(t("launcher.side.pc"), [x + 38, top + 10, w - 50, 22], 13, 700, ROSE, LINE);
-    let mut y = top + 40;
+    ui.icon(Icon::Pc, [x + 12, top + 8, 18, 22], 14, ROSE);
+    ui.c.text(t("launcher.side.pc"), [x + 38, top + 8, w - 50, 22], 13, 700, ROSE, LINE);
+    let mut y = top + SIDE_HEAD + 4;
     for ((name, value, ink), h) in rows.iter().zip(&heights) {
-        ui.c.text(name, [x + 14, y, w - 28, 18], 12, 400, DIM, LINE);
-        ui.c.text(value, [x + 14, y + 18, w - 28, *h], 13, 600, *ink, DT_WORDBREAK);
-        y += 18 + h + 8;
+        ui.c.text(name, [x + 14, y, w - 28, 16], 12, 400, DIM, LINE);
+        ui.c.text(value, [x + 14, y + 16, w - 28, *h], 13, 600, *ink, DT_WORDBREAK);
+        y += 16 + h + 6;
     }
 
-    // The foot, from the top down: Info, Discord, GitHub, the version.
-    let foot = BOTTOM_Y - 170;
-    let info = [x, foot, w, 40];
+    // "Next run" under it (2026-12-11, the user: "the next run detils go
+    // under your pc details on left side"; Home's right side before): what
+    // the next run gets, each name with its value in the value's colour,
+    // and a quiet "Change" that opens Settings. It ends over the foot,
+    // whatever is left out at the end where a language's rows are long.
+    let next = top + card_h + 10;
+    next_run(ui, [x, next, w, foot - 12 - next], &super::next_run_rows(&s.choices));
+
+    // The foot, from the top down: Discord, GitHub, then Info, small as the
+    // bottom bar's chips, beside the version (2026-12-11, the user: "make
+    // the info tab smaller like game or engine and under GitHub soming soon";
+    // a large Info button on top before).
+    ui.button([x, foot, w, 36], &Button::secondary(t("launcher.nav.discord")).icon(Icon::Chat), Own::Discord);
+    // (Not a link yet, so not a button: a quiet line.)
+    ui.icon(Icon::Code, [x + 12, foot + 42, 16, 26], 14, FAINT);
+    ui.c.text(t("launcher.nav.github"), [x + 36, foot + 42, w - 40, 26], 13, 400, DIM, LINE);
+    let name = t(Page::Info.name());
+    let name_w = ui.c.text_width(name, 12, 600);
+    let info = [x, foot + 76, 10 + 14 + 6 + name_w + 12, CHIP_H];
     let hover = ui.hit(info, Own::Nav(Page::Info));
     let ink = if s.page == Page::Info {
-        ui.c.gradient_h_argb(info, 8, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
+        ui.c.gradient_h_argb(info, CHIP_H / 2, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
         INK_DARK
     } else {
-        ui.c.round_argb(info, 8, mix(0x16ffffff, 0x2affffff, hover));
-        ui.c.stroke_round_argb(info, 8, 1.0, mix(0x2cffffff, 0x50ffffff, hover));
-        INK
+        ui.c.round_argb(info, CHIP_H / 2, mix(0x16ffffff, 0x2affffff, hover));
+        ui.c.stroke_round_argb(info, CHIP_H / 2, 1.0, mix(0x2cffffff, 0x50ffffff, hover));
+        mix(0xff00_0000 | SUBTEXT, 0xff00_0000 | INK, hover) & 0x00ff_ffff
     };
-    let name = t(Page::Info.name());
-    let name_w = ui.c.text_width(name, 13, 600);
-    let from = info[0] + (info[2] - name_w - 24) / 2;
-    ui.icon(Icon::Info, [from, info[1], 16, info[3]], 15, ink);
-    ui.c.text(name, [from + 24, info[1] - 1, name_w + 4, info[3]], 13, 600, ink, LINE);
-    ui.button([x, foot + 48, w, 40], &Button::secondary(t("launcher.nav.discord")).icon(Icon::Chat), Own::Discord);
-    // (Not a link yet, so not a button: a quiet line.)
-    ui.icon(Icon::Code, [x + 12, foot + 96, 16, 30], 14, FAINT);
-    ui.c.text(t("launcher.nav.github"), [x + 36, foot + 95, w - 40, 30], 13, 400, DIM, LINE);
-    ui.c.text(version(), [x + 12, BOTTOM_Y - 34, w - 24, 20], 12, 400, FAINT, LINE);
+    ui.icon(Icon::Info, [info[0] + 10, info[1], 14, info[3]], 12, ink);
+    ui.c.text(name, [info[0] + 30, info[1] - 1, name_w + 4, info[3]], 12, 600, ink, LINE);
+    let after = info[0] + info[2] + 10;
+    ui.c.text(version(), [after, info[1], x + w - after, info[3]], 12, 400, FAINT, LINE | DT_RIGHT);
+}
+
+/// "Next run" in `at` (the left panel's, 2026-12-11; Home's right side
+/// before): a card headed with its name and a quiet "Change" that opens
+/// Settings, then the rows of `rows` (name, value, the value's colour) as
+/// many as fit its height.
+fn next_run(ui: &mut Ui, at: Rect, rows: &[(String, String, u32)]) {
+    let [x, y, w, room] = at;
+    let inner = w - 28;
+    let heights: Vec<i32> = rows.iter().map(|(name, value, _)| next_row_h(ui, name, value, inner)).collect();
+    // As many rows as the room takes, whole.
+    let mut card_h = SIDE_HEAD + 6;
+    let mut shown = 0;
+    for h in &heights {
+        if card_h + h + 2 > room {
+            break;
+        }
+        card_h += h;
+        shown += 1;
+    }
+    card_h += 2;
+    if room < SIDE_HEAD + 8 {
+        return;
+    }
+    ui.card([x, y, w, card_h]);
+    let change = Button::link(t("launcher.home.change"));
+    let change_w = ui.button_w(&change);
+    ui.icon(Icon::Play, [x + 12, y + 8, 18, 22], 12, ROSE);
+    ui.c.text(t("launcher.home.next.title"), [x + 38, y + 8, w - 50 - change_w, 22], 13, 700, ROSE, LINE);
+    ui.button([x + w - 8 - change_w, y + 2, change_w, 32], &change, Own::NextRun);
+    let mut row_y = y + SIDE_HEAD + 4;
+    for ((name, value, ink), h) in rows.iter().zip(&heights).take(shown) {
+        if *h == 22 {
+            ui.c.text(name, [x + 14, row_y, inner, 22], 12, 400, DIM, LINE);
+            ui.c.text(value, [x + 14, row_y, inner, 22], 12, 600, *ink, LINE | DT_RIGHT);
+        } else {
+            ui.c.text(name, [x + 14, row_y + 1, inner, 18], 12, 400, DIM, LINE);
+            ui.c.text(value, [x + 14, row_y + 18, inner, 18], 12, 600, *ink, LINE);
+        }
+        row_y += h;
+    }
 }
 
 /// One of the bottom bar's readiness checks: its name (a catalog key), how
@@ -267,13 +348,31 @@ fn tone_of_row(level: Option<Level>) -> Tone {
     }
 }
 
-/// The readiness checks along the bottom, the same six on every card: the
+/// How many readiness checks the bottom bar has (six until 2026-12-11).
+pub(super) const CHECKS: usize = 5;
+
+/// The worse of two chips' colours: red over amber over the grey of a look
+/// not done over green (2026-12-11, for the Engine chip that took in the
+/// Components chip's).
+fn worse(a: Tone, b: Tone) -> Tone {
+    let rank = |t: Tone| match t {
+        Tone::Bad => 3,
+        Tone::Warn => 2,
+        Tone::Busy => 1,
+        _ => 0,
+    };
+    if rank(b) > rank(a) { b } else { a }
+}
+
+/// The readiness checks along the bottom, the same five on every card: the
 /// game, the engine, the upscaler's files (DLSS's where it is chosen on an
-/// NVIDIA RTX card, else AMD FidelityFX's), the PC checks, the components
-/// (the Runtimes page) and the shaders (the shader cache, or larp's
-/// pipelines). The engine's and the upscaler's say what their rows on the
-/// Components page say, and open it (2026-12-10, the shell's joins).
-pub(super) fn readiness(seen: &Seen) -> [Check; 6] {
+/// NVIDIA RTX card, else AMD FidelityFX's), the PC checks and the shaders
+/// (the shader cache, or larp's pipelines). The engine's and the upscaler's
+/// say what their rows on the Components page say, and open it (2026-12-10,
+/// the shell's joins). The Components chip went on 2026-12-11 (the user:
+/// "remove componets options"): what it said, the rest of what the engine
+/// needs to run, is in the Engine chip's colour since.
+pub(super) fn readiness(seen: &Seen) -> [Check; CHECKS] {
     let upscaler = Check {
         name: if seen.dlss { "launcher.ready.dlss" } else { "launcher.ready.fsr" },
         tone: tone_of_row(seen.upscaler),
@@ -282,10 +381,9 @@ pub(super) fn readiness(seen: &Seen) -> [Check; 6] {
     [
         // Without the game nothing plays: red, and Home's first step is to choose it.
         Check { name: "launcher.ready.game", tone: if seen.game { Tone::Good } else { Tone::Bad }, opens: Page::Home },
-        Check { name: "launcher.ready.engine", tone: tone_of_row(seen.engine), opens: Page::Runtimes },
+        Check { name: "launcher.ready.engine", tone: worse(tone_of_row(seen.engine), tone_of(seen.runtimes)), opens: Page::Runtimes },
         upscaler,
         Check { name: "launcher.ready.checks", tone: tone_of(seen.checks), opens: Page::Checks },
-        Check { name: "launcher.ready.runtimes", tone: tone_of(seen.runtimes), opens: Page::Runtimes },
         // (Shaders to translate and pipelines to warm do not stop play:
         // they are made as it goes, or PLAY offers to compile first.)
         Check {
@@ -303,7 +401,7 @@ pub(super) fn readiness(seen: &Seen) -> [Check; 6] {
 
 /// The line over the checks: "Ready to play" when all are green, else what
 /// to do next in a few words, and its colour.
-pub(super) fn headline(checks: &[Check; 6]) -> (String, Tone) {
+pub(super) fn headline(checks: &[Check; CHECKS]) -> (String, Tone) {
     let wants = checks.iter().filter(|c| matches!(c.tone, Tone::Bad | Tone::Warn)).count();
     if checks[0].tone == Tone::Bad {
         (t("launcher.ready.choose").to_owned(), Tone::Bad)
@@ -341,7 +439,7 @@ fn rows(s: &State, dlss: bool) -> [Option<Level>; 2] {
 
 /// The line the bottom bar shows over its checks, and its colour: the
 /// game running, a job working, or the checks' own headline.
-pub(super) fn line_now(checks: &[Check; 6]) -> (String, Tone) {
+pub(super) fn line_now(checks: &[Check; CHECKS]) -> (String, Tone) {
     if PLAYING.load(Ordering::Acquire) {
         (t("launcher.ready.playing").to_owned(), Tone::Accent)
     } else if BUSY.load(Ordering::Acquire) {
@@ -356,16 +454,18 @@ pub(super) fn line_now(checks: &[Check; 6]) -> (String, Tone) {
 /// ("Prepare shaders" stood beside PLAY in the first shape; taken out the
 /// same evening at the user's word: PLAY already offers to compile first,
 /// and Translate and Warm are under Settings, Game & tools.)
-pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; 6]) {
-    ui.c.fill_rect_argb([0, BOTTOM_Y, WIDTH, BOTTOM_H], with_alpha(BAR_RGB, 1.0));
-    ui.c.fill_rect_argb([0, BOTTOM_Y, WIDTH, 1], 0x1cffffff);
-    ui.c.gradient_h_argb([0, BOTTOM_Y, 420, 1], 0, with_alpha(ROSE_BRIGHT, 0.55), with_alpha(ROSE_BRIGHT, 0.0));
+pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
+    // (Across the layout's width, at its bottom, as it is now: 2026-12-11.)
+    let (width, bottom) = (lw(), bottom_y());
+    ui.c.fill_rect_argb([0, bottom, width, BOTTOM_H], with_alpha(BAR_RGB, 1.0));
+    ui.c.fill_rect_argb([0, bottom, width, 1], 0x1cffffff);
+    ui.c.gradient_h_argb([0, bottom, 420, 1], 0, with_alpha(ROSE_BRIGHT, 0.55), with_alpha(ROSE_BRIGHT, 0.0));
 
     let has_progress = s.progress.is_some();
-    let (x, w) = (24, PLAY_AT[0] - 24 - 24);
+    let (x, w) = (24, play_at()[0] - 24 - 24);
     if let Some(p) = &s.progress {
         // A job runs: its step, percent, bar and detail.
-        let top = BOTTOM_Y + 12;
+        let top = bottom + 12;
         ui.dot(x + 6, top + 10, Tone::Accent, true);
         let title = if p.steps > 1 { tf("launcher.bar.step", &[&p.step, &p.steps, &p.title]) } else { p.title.clone() };
         ui.c.text(&title, [x + 20, top, w - 130, 20], 14, 600, INK, LINE);
@@ -376,7 +476,7 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; 6]) {
         ui.progress([x, top + 27, w, 8], ratio, done);
         ui.c.text(&p.detail, [x, top + 40, w, 20], 13, 400, SUBTEXT, LINE);
     } else {
-        let top = BOTTOM_Y + 11;
+        let top = bottom + 11;
         let (line, tone) = line_now(checks);
         let working = BUSY.load(Ordering::Acquire) && !PLAYING.load(Ordering::Acquire);
         ui.dot(x + 6, top + 12, tone, working);
@@ -411,7 +511,7 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; 6]) {
 /// PLAY, large, in the rose-to-orange gradient; CANCEL while a job runs,
 /// with PLAY NOW beside it while the pipelines are compiled before play.
 fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
-    let at = PLAY_AT;
+    let at = play_at();
     let on = usable(What::Play, &s.choices, has_progress);
     let cancel = |ui: &mut Ui, at: Rect| {
         let hover = ui.hit(at, Own::Play);
@@ -468,7 +568,7 @@ mod tests {
     }
 
     /// All green reads "Ready to play", with DLSS and without (an AMD card,
-    /// or FSR chosen on an RTX one); the same six checks either way.
+    /// or FSR chosen on an RTX one); the same five checks either way.
     #[test]
     fn all_green_is_ready_to_play_on_every_card() {
         for dlss in [true, false] {
@@ -499,24 +599,29 @@ mod tests {
         let two = Seen { checks: Summary { known: true, problems: 0, recommended: 3 }, cache: CacheHealth::Cold, ..all_green(false) };
         let checks = readiness(&two);
         assert_eq!((checks[3].tone, checks[3].opens), (Tone::Warn, Page::Checks));
-        assert_eq!((checks[5].tone, checks[5].opens), (Tone::Warn, Page::Settings));
+        assert_eq!((checks[4].tone, checks[4].opens), (Tone::Warn, Page::Settings));
         assert_eq!(headline(&checks), ("2 things to look at".to_owned(), Tone::Warn));
 
+        // A component the engine needs missing: the Engine chip is red and
+        // opens the Components page (the Components chip's, until 2026-12-11).
         let problem = Seen { runtimes: Summary { known: true, problems: 1, recommended: 0 }, ..all_green(true) };
         let checks = readiness(&problem);
-        assert_eq!((checks[4].tone, checks[4].opens), (Tone::Bad, Page::Runtimes));
+        assert_eq!((checks[1].tone, checks[1].opens), (Tone::Bad, Page::Runtimes));
         assert_eq!(headline(&checks).1, Tone::Bad, "red where something stops play");
+        let worth = Seen { runtimes: Summary { known: true, problems: 0, recommended: 1 }, engine: Some(Level::Problem), ..all_green(true) };
+        assert_eq!(readiness(&worth)[1].tone, Tone::Bad, "the worse of the two");
+        assert!(!readiness(&all_green(true)).iter().any(|c| c.name == "launcher.ready.runtimes"), "no Components chip");
 
         let looking = Seen { checks: Summary::default(), engine: None, upscaler: None, cache: CacheHealth::Checking, ..all_green(false) };
         let checks = readiness(&looking);
-        assert_eq!([checks[1].tone, checks[2].tone, checks[3].tone, checks[5].tone], [Tone::Busy; 4]);
+        assert_eq!([checks[1].tone, checks[2].tone, checks[3].tone, checks[4].tone], [Tone::Busy; 4]);
         assert_eq!(headline(&checks), ("Checking your PC...".to_owned(), Tone::Busy));
         // Larp's files not found: red, as the engine's row on the Components
         // page (amber until 2026-12-10, the shell's joins).
         assert_eq!(readiness(&Seen { engine: Some(Level::Problem), ..all_green(true) })[1].tone, Tone::Bad);
         // Shaders out of date or pipelines to warm: amber, never red.
         let stale = CacheHealth::NeedsWork(super::super::super::CacheCounts { shaders_any: true, used_missing: 12, ..Default::default() });
-        assert_eq!(readiness(&Seen { cache: stale, ..all_green(false) })[5].tone, Tone::Warn);
+        assert_eq!(readiness(&Seen { cache: stale, ..all_green(false) })[4].tone, Tone::Warn);
     }
 
     #[test]
@@ -537,7 +642,7 @@ mod tests {
         let runtimes = Summary { known: true, problems: 0, recommended: 4 };
         assert_eq!(badge_of(Page::Checks, checks, runtimes), (3, Tone::Bad));
         assert_eq!(badge_of(Page::Runtimes, checks, runtimes), (4, Tone::Warn));
-        for page in [Page::Home, Page::Settings, Page::Info, Page::Console] {
+        for page in [Page::Home, Page::Settings, Page::Info] {
             assert_eq!(badge_of(page, checks, runtimes).0, 0, "{page:?}");
         }
         assert_eq!(badge_of(Page::Checks, Summary::default(), runtimes).0, 0, "nothing until the look is done");

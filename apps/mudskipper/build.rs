@@ -17,7 +17,7 @@ fn main() {
     // about a third of that.
     std::thread::scope(|s| {
         s.spawn(larp_pack);
-        s.spawn(larp_amd_pack);
+        // (larp_amd_pack went with Larp+ for AMD, 2026-12-11.)
         s.spawn(dlss_pack);
         s.spawn(fsr_pack);
     });
@@ -127,100 +127,10 @@ fn larp_pack() {
     write_pack(&out, &files);
 }
 
-/// Larp's official AMD release packed into `OUT_DIR/larp-amd-pack.bin`
-/// (2026-12-11): the engine Larp+ runs on an AMD card. The user: "larp+ amd IS
-/// LARP AMD", "keep the larp+ thing the same and all thast just change the
-/// engine it uses in the background". A tester's RX 9070 XT lost the device on
-/// our NVIDIA-built larp twice. The files are larp's own Windows AMD package
-/// (`larp-v<version>-windows-amd-FULL.zip` from its releases,
-/// git.larpcity.xyz/larpcity/larp, GPL-3.0-or-later), unpacked into
-/// `amd/larp-amd` at the repository's root (kept out of git, as `dlss`).
-/// `MUD_LARP_AMD_DIR` names another folder; `MUD_LARP_AMD_PACK=0` leaves it out.
-/// From its `bin` folder every file but NVIDIA's DLSS files (`bin\dlss`, of no
-/// use on an AMD card) and its PowerShell scripts (the launcher starts larp as
-/// its `launch.ps1` does, `src/launcher/larp.rs` `play_amd`), at the pack's
-/// top; and its `BUILD.txt` and `LICENSE.txt`. Without `bin\larp.exe` there the
-/// pack is empty, and an AMD card plays Mudskipper's engine.
-fn larp_amd_pack() {
-    println!("cargo:rerun-if-env-changed=MUD_LARP_AMD_PACK");
-    println!("cargo:rerun-if-env-changed=MUD_LARP_AMD_DIR");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("larp-amd-pack.bin");
-    let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let root = std::env::var_os("MUD_LARP_AMD_DIR")
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| here.join("..").join("..").join("amd").join("larp-amd"), PathBuf::from);
-    let bin = root.join("bin");
-    let off = std::env::var("MUD_LARP_AMD_PACK").is_ok_and(|v| v.trim() == "0");
-    let mut files: Vec<(String, PathBuf)> = Vec::new();
-    let mut folders = vec![bin.clone()];
-    while let Some(folder) = folders.pop() {
-        println!("cargo:rerun-if-changed={}", folder.display());
-        for path in std::fs::read_dir(&folder).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()) {
-            let name = path.strip_prefix(&bin).expect("listed under the folder").components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
-            // Left out to keep the exe small (2026-12-11, the user: "its 116mb
-            // ... can you compress the exe"): `fsr` (the very files of the
-            // launcher's own FSR pack, `fsr_pack`, byte for byte: larp is
-            // pointed there), `shader-replace/nvidia-od` (NVIDIA drivers
-            // only) and `D3D12/d3d12SDKLayers.dll` (Direct3D's debug layer).
-            let lower = name.to_ascii_lowercase();
-            if path.is_dir() {
-                if !matches!(lower.as_str(), "dlss" | "fsr" | "shader-replace/nvidia-od") {
-                    folders.push(path);
-                }
-            } else if path.is_file() && !lower.ends_with(".ps1") && lower != "d3d12/d3d12sdklayers.dll" {
-                println!("cargo:rerun-if-changed={}", path.display());
-                files.push((name, path));
-            }
-        }
-    }
-    for extra in ["BUILD.txt", "LICENSE.txt"] {
-        let path = root.join(extra);
-        println!("cargo:rerun-if-changed={}", path.display());
-        if path.is_file() {
-            files.push((extra.to_owned(), path));
-        }
-    }
-    // Larp+ for AMD (2026-12-11): the same AMD release built from its source
-    // in `amd/larp` with our F1, F3, F11 menus and keys added (the user: "keep
-    // the larp amd engine ... then port over all the custom changes to f1
-    // menu, f2, f3, f4, f5, the mod menu"). Where its release build is there,
-    // its `larp.exe` takes the place of the package's; the package gives the
-    // rest, its replacement shaders too (the same sources; the package's were
-    // compiled by larp's own release compiler, `amd/larp-port-notes.md`).
-    // `MUD_LARP_AMD_OFFICIAL=1` packs the package's own `larp.exe` instead.
-    println!("cargo:rerun-if-env-changed=MUD_LARP_AMD_OFFICIAL");
-    let ours_exe = here.join("..").join("..").join("amd").join("larp").join("target").join("release").join("larp.exe");
-    println!("cargo:rerun-if-changed={}", ours_exe.display());
-    let official_only = std::env::var("MUD_LARP_AMD_OFFICIAL").is_ok_and(|v| v.trim() == "1");
-    if !official_only && ours_exe.is_file() {
-        files.retain(|(name, _)| name != "larp.exe");
-        files.push(("larp.exe".to_owned(), ours_exe.clone()));
-        // SDL3, which larp loads for DualShock and DualSense pads where XInput
-        // sees none (2026-12-11, the tester's log: "SDL3.dll not loaded"): the
-        // AMD package has none; NVIDIA's larp build makes it, the same library.
-        let sdl = here.join("..").join("..").join("nvidia").join("larp").join("target").join("release").join("SDL3.dll");
-        println!("cargo:rerun-if-changed={}", sdl.display());
-        if sdl.is_file() && !files.iter().any(|(name, _)| name.eq_ignore_ascii_case("SDL3.dll")) {
-            files.push(("SDL3.dll".to_owned(), sdl));
-        }
-        // Says which it is in the launcher's log (`launcher::larp::play_amd`).
-        let note = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("larp-plus-amd.txt");
-        std::fs::write(&note, "Larp+ for AMD: larp's official AMD release, built from its source with our F1, F3 and F11 menus and keys (amd/larp)\n").expect("writing the note");
-        files.push(("LARP-PLUS.txt".to_owned(), note));
-    }
-    files.sort();
-    if off || !bin.join("larp.exe").is_file() {
-        if !off {
-            println!(
-                "cargo:warning=larp's official AMD package is not in {}: mudskipper.exe is built without it (an AMD card with Larp+ chosen then plays Mudskipper's engine)",
-                root.display()
-            );
-        }
-        files.clear();
-    }
-    write_pack(&out, &files);
-}
-
+// (Larp's official AMD release's pack, `larp_amd_pack`, with Larp+ for AMD's
+// `larp.exe` from `amd/larp`, went with Larp+ for AMD on 2026-12-11, the user:
+// "for amd, remove larp+, all engine details everything, keep mudskipper and
+// all engine details". An AMD card plays Mudskipper's engine alone.)
 /// NVIDIA's DLSS files packed into `OUT_DIR/dlss-pack.bin` (added
 /// 2026-12-06): a launcher sent on its own had no `dlss` folder beside it,
 /// so an NVIDIA card got FSR in DLSS's place. Every file of the folder

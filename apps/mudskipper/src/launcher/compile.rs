@@ -20,10 +20,8 @@
 //!   world starts when they are made. It is offered only where they fit in
 //!   this PC's memory (`larp::fits_in_play`): NVIDIA's compiler keeps 70 to
 //!   130 MB of commit for each pipeline it compiles fresh until the process
-//!   ends, which the passes give back. Larp+ for AMD the same since
-//!   2026-12-11 (the user's note: "on larp+ for amd the compiling pipelines,
-//!   do it in launcher like nvidia does"): passes of its own preload mode,
-//!   its Play now always offered (`larp::no_play_now`).
+//!   ends, which the passes give back. (Larp+ for AMD's own passes, added
+//!   earlier on 2026-12-11, went with Larp+ for AMD the same day.)
 //! - **Always do this**: Compile now, and every later start compiles first
 //!   without asking (`Choices::compile_first`; Settings > Game & tools turns
 //!   it off, the launcher rework's place for it since 2026-12-10).

@@ -207,6 +207,9 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
             // (`crate::host::late`) the signal may be behind them: settle
             // them without holding `fence.waiters` before blocking.
             if crate::host::late() {
+                // `LARP_SUBMIT_AHEAD`: what is queued for `larp-submit-ahead`
+                // is sent first (vodka c0014e1, GPL-3.0-or-later; 2026-12-11).
+                crate::submitahead::drain(crate::submitahead::Drain::Fence);
                 crate::host::settle_for_fence();
             }
         });

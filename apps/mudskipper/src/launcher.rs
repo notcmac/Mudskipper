@@ -270,12 +270,11 @@ fn play_now() -> bool {
 /// being checked; none known on a first start).
 fn compile_question(c: &Choices, cache: CacheHealth) -> Option<compile::Question> {
     let home = home().ok()?;
+    // (`larp::find` since 2026-12-11: Larp+ for AMD's `find_for` went with it.)
     if larp::chosen(c)
-        && let Ok(engine) = larp::find_for(&here(), c)
+        && let Ok(engine) = larp::find(&here())
     {
         let missing = larp::to_compile(&engine, c, &home);
-        // (Always offered on Larp+ for AMD, whose pipelines the launcher
-        // compiles too since 2026-12-11: `larp::no_play_now`.)
         let no_play_now = larp::no_play_now(&engine, missing);
         return compile::Question::new(compile::Engine::Larp, missing, &home, no_play_now);
     }
@@ -313,7 +312,7 @@ fn probe_cache_sync(c: &Choices) -> Result<CacheHealth> {
     // reads (2026-12-08, the user's "cache is cold" with larp's full;
     // `larp::cache_health`).
     if larp::chosen(c)
-        && let Ok(engine) = larp::find_for(&here, c)
+        && let Ok(engine) = larp::find(&here)
     {
         return Ok(larp::cache_health(&engine, c, &home()?));
     }
@@ -941,7 +940,7 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
     // Mudskipper's shader and pipeline jobs, which larp does not read, are
     // passed over. Mudskipper where larp's files are not found.
     if larp::chosen(c) {
-        match larp::find_for(&here, c) {
+        match larp::find(&here) {
             Ok(engine) if job == Job::Play => {
                 back_up_saves(c, &home, true);
                 return larp::play(&engine, c, game, &home, &log_path, window);
@@ -1359,10 +1358,9 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     let saved = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
     let c = Choices { maker: choices::Maker::of_this_pc(), ..saved.clone() };
     let card = pc.card.as_ref().map_or_else(|| "none found".to_owned(), |(_, name, _)| name.clone());
-    // (An AMD card's Engine choice, 2026-12-10.)
-    let engine = if larp::chosen(&c) && c.larp_on_amd() {
-        "larp (an AMD card: Home's Engine choice is Larp+)"
-    } else if larp::chosen(&c) {
+    // (An AMD card's Engine choice, 2026-12-10, went with Larp+ for AMD on
+    // 2026-12-11: an AMD card plays Mudskipper's engine alone.)
+    let engine = if larp::chosen(&c) {
         "larp (every card but AMD's)"
     } else if c.plays_mudskipper() {
         "Mudskipper (an AMD card)"
@@ -1371,7 +1369,7 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     };
     println!("graphics card  {card}: {engine}");
     if larp::chosen(&c) {
-        match larp::find_for(&here, &c) {
+        match larp::find(&here) {
             Ok(engine) => println!("larp           {}", engine.describe()),
             Err(why) => println!("larp           NOT FOUND, Mudskipper plays instead: {why}"),
         }

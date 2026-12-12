@@ -495,7 +495,8 @@ pub(crate) fn in_class(class: Class, at: usize) -> bool {
 /// The final ranges sharing a byte with `[from, to)`, in address order
 /// (diagnostics: the write-combined heap's refreshes are classified by
 /// them).
-#[cfg(feature = "diagnostics")]
+// From LarpCity (larpcity/larp, GPL-3.0-or-later) #6036 (ca83220c, mihalij): also built for the tests, which need the exact overlap (2026-12-11, round 6 upstream sync).
+#[cfg(any(feature = "diagnostics", test))]
 pub(crate) fn meeting(from: usize, to: usize) -> Vec<Arc<Final>> {
     if !touches(from, to) {
         return Vec::new();

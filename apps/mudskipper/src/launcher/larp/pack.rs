@@ -21,9 +21,8 @@ use anyhow::{Context, Result, bail};
 /// The pack `build.rs` wrote: `LARPPACK`, the number of files (u32), then for
 /// each its path with `/` (u16 length, UTF-8) and its bytes (u64 length).
 static PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/larp-pack.bin"));
-/// Larp's official AMD release, in the same format (`build.rs`'s
-/// `larp_amd_pack`, 2026-12-11): the engine Larp+ runs on an AMD card.
-static AMD_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/larp-amd-pack.bin"));
+// (Larp's official AMD release's pack, `AMD_PACK`, went with Larp+ for AMD on
+// 2026-12-11, the user: "for amd, remove larp+ ... keep mudskipper".)
 /// NVIDIA's DLSS files, in the same format (`build.rs`'s `dlss_pack`).
 static DLSS_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dlss-pack.bin"));
 /// AMD's FidelityFX files, in the same format (`build.rs`'s `fsr_pack`,
@@ -53,13 +52,6 @@ pub(in crate::launcher) fn unpacked(home: &Path) -> Result<Option<PathBuf>> {
     Ok(unpack(PACK, name_of(PACK, &NAME), &home.join("larp-engine"))?.map(|dir| dir.join("larp.exe")))
 }
 
-/// Larp's official AMD release unpacked from this one into
-/// `home\larp-amd-engine` (2026-12-11); `None` where this launcher was built
-/// without it.
-pub(in crate::launcher) fn amd_unpacked(home: &Path) -> Result<Option<PathBuf>> {
-    static NAME: OnceLock<String> = OnceLock::new();
-    Ok(unpack(AMD_PACK, name_of(AMD_PACK, &NAME), &home.join("larp-amd-engine"))?.map(|dir| dir.join("larp.exe")))
-}
 
 /// The folder of NVIDIA's DLSS files unpacked from this program into
 /// `home\dlss-files`; `None` where it was built without them.
@@ -81,13 +73,10 @@ pub(in crate::launcher) fn fsr_unpacked(home: &Path) -> Result<Option<PathBuf>> 
 /// unpacked into, once they have been. Read only: nothing is unpacked here,
 /// so it can be asked beside a run that is unpacking (2026-12-10, the
 /// launcher rework: the Runtimes page says "Built in" for what rides in the
-/// exe, `launcher::runtimes`).
-///
-/// On an AMD card (`amd`) larp's are larp's official AMD release's
-/// (2026-12-11, `amd_unpacked`): what Larp+ plays there.
-pub(in crate::launcher) fn carried(home: &Path, amd: bool) -> [(bool, Option<PathBuf>); 3] {
-    let larp = if amd { (AMD_PACK, "larp-amd-engine") } else { (PACK, "larp-engine") };
-    [larp, (DLSS_PACK, "dlss-files"), (FSR_PACK, "fidelityfx-files")].map(|(pack, root)| {
+/// exe, `launcher::runtimes`). (An AMD card's own larp, 2026-12-11, went
+/// with Larp+ for AMD the same day.)
+pub(in crate::launcher) fn carried(home: &Path) -> [(bool, Option<PathBuf>); 3] {
+    [(PACK, "larp-engine"), (DLSS_PACK, "dlss-files"), (FSR_PACK, "fidelityfx-files")].map(|(pack, root)| {
         let has = is_compressed(pack) || entries(pack).is_ok_and(|files| !files.is_empty());
         let unpacked = || std::fs::read_dir(home.join(root)).ok()?.flatten().map(|e| e.path()).find(|dir| dir.join(DONE).is_file());
         (has, if has { unpacked() } else { None })
@@ -301,25 +290,6 @@ mod tests {
                 assert!(names.iter().any(|n| n == needed), "{needed} in the pack");
             }
             assert!(names.iter().any(|n| n.starts_with("shader-replace/")), "shaders in the pack");
-        }
-    }
-
-    /// Larp's AMD release reads back whole through the x86 filter, with what
-    /// it needs beside it and without what it does not (2026-12-11).
-    #[test]
-    fn this_launchers_amd_pack_reads() {
-        let plain = plain(AMD_PACK).unwrap();
-        let files = entries(&plain).unwrap();
-        if !files.is_empty() {
-            assert!(AMD_PACK.starts_with(PACKED_X86));
-            let names: Vec<String> = files.iter().map(|(p, _)| p.join("/")).collect();
-            for needed in ["larp.exe", "D3D12/D3D12Core.dll", "LICENSE.txt"] {
-                assert!(names.iter().any(|n| n == needed), "{needed} in the pack");
-            }
-            assert!(names.iter().any(|n| n.starts_with("shader-replace/")), "shaders in the pack");
-            assert!(!names.iter().any(|n| n.starts_with("fsr/") || n.starts_with("dlss/") || n.contains("nvidia-od") || n.ends_with(".ps1")), "{names:?}");
-            let exe = files.iter().find(|(p, _)| p.join("/") == "larp.exe").unwrap().1;
-            assert!(exe.starts_with(b"MZ"), "larp.exe whole");
         }
     }
 }

@@ -527,7 +527,10 @@ pub(crate) extern "system" fn wait(
         tick -= 1;
         wait = Duration::ZERO;
     }
-    crate::framewaits::slept(wait.min(limit).as_micros() as u64);
+    let wait_us = wait.min(limit).as_micros() as u64;
+    crate::framewaits::slept(wait_us);
+    // The hitch line (`LARP_HITCH_MS`; vodka 360e65a, 2026-12-11).
+    crate::host::note_hitch_us(crate::host::HITCH_FRAME_WAIT, wait_us);
     // (On the high-resolution timer, [`pace_sleep`]: from larpcity/larp
     // 6f93247b, ported 2026-12-10; `LARP_FRAME_TIMER=0` sleeps as before.)
     let hr = if wait > limit {

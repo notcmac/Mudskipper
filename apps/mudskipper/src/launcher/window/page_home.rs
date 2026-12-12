@@ -5,12 +5,15 @@
 //! - **the hero**, in the middle where the logo always stood: the logo over
 //!   a soft glow, the name, and the engine the next run plays with the
 //!   version;
-//! - **the engine choice** on an AMD card, under the hero: Mudskipper or
-//!   Larp+ with its NEW tag and a sentence on each, greyed while something
-//!   runs;
-//! - **"Next run"** on the right, where the old Home had its current
-//!   settings: what the next run gets, with a quiet "Change" that opens
-//!   Settings;
+//! - (the engine choice an AMD card had under the hero, Mudskipper or Larp+,
+//!   went with Larp+ for AMD on 2026-12-11, the user: "for amd, remove larp+,
+//!   all engine details everything, keep mudskipper and all engine details";
+//!   the hero still names the engine the next run plays);
+//! - (**"Next run"**, what the next run gets with a quiet "Change" that
+//!   opens Settings, stood on the right until 2026-12-11; it is in the
+//!   window's left panel under "Your PC" since, the user: "the next run
+//!   detils go under your pc details on left side - keep the logo and info
+//!   centred": the hero has the page's whole width, in its middle);
 //! - **the game's row** along the bottom of the page, under all of it:
 //!   "Choose your game" (numbered, one sentence on what to pick, Browse)
 //!   until the game is chosen, then a quiet "Game chosen" line with where it
@@ -32,28 +35,21 @@
 
 use mudskipper_core::i18n::text as t;
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::Graphics::Gdi::{DRAW_TEXT_FORMAT, DT_CENTER, DT_PATH_ELLIPSIS, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK};
+use windows_sys::Win32::Graphics::Gdi::{DRAW_TEXT_FORMAT, DT_CENTER, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK};
 
 use super::super::choices::Choices;
-use super::kit::{BUTTON_H, Button, DIM, FAINT, INK, INK_DARK, Icon, LINE, ORANGE, PAGE_PAD, RADIUS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, TEAL, Ui, mix, with_alpha};
+use super::kit::{BUTTON_H, Button, DIM, FAINT, INK, INK_DARK, Icon, LINE, ORANGE, PAGE_PAD, RADIUS, ROSE, ROSE_BRIGHT, Rect, SUBTEXT, TEAL, Ui, with_alpha};
 
 // The numbers of the page's clickable places (`click` gets them back).
 /// Browse for the game, and "Change" once it is chosen.
 const BROWSE: u32 = 1;
-/// "Change" on the "Next run" card: opens Settings.
-const SETTINGS: u32 = 2;
-// (3, the link to PC Checks under the line of state, went with that line,
-// 2026-12-11.)
-/// The engine choice's two halves.
-const ENGINE_MUDSKIPPER: u32 = 10;
-const ENGINE_LARP: u32 = 11;
+// (2, "Change" on the "Next run" card, went with the card to the left panel
+// on 2026-12-11 (the shell's `Own::NextRun`); 3, the link to PC Checks under
+// the line of state, went with that line, 2026-12-11; 10 and 11, the engine
+// choice's halves, with Larp+ for AMD the same day.)
 
-/// The "Next run" card's width, and the room between it and the hero's column.
-const NEXT_W: i32 = 320;
-const GAP: i32 = 32;
-/// The card's heading, and a row of it.
-const NEXT_HEAD: i32 = 52;
-const ROW_STEP: i32 = 36;
+// (`NEXT_W`, `GAP`, `NEXT_HEAD` and `ROW_STEP`, the "Next run" card's
+// sizes, went with it to the left panel, 2026-12-11.)
 /// The least room kept above and below the hero's column.
 const EDGE: i32 = 16;
 /// The logo is drawn in a square of this side at most and at least: as
@@ -70,8 +66,6 @@ const LOGO_TO: f32 = 0.73;
 const NAME_ABOVE: i32 = 10;
 const NAME_H: i32 = 38;
 const TAG_H: i32 = 20;
-/// The room between the engine and version and the engine choice.
-const ENGINE_ABOVE: i32 = 22;
 /// The game's row: what stands left of its text (the card's edge, the
 /// number, a gap), and its height once the game is chosen.
 const STEP_LEAD: i32 = 16 + 28 + 14;
@@ -80,34 +74,17 @@ const DONE_H: i32 = 48;
 /// between it and what stands above it, and under it (above the bottom bar).
 const ROW_ABOVE: i32 = 20;
 const ROW_BELOW: i32 = 24;
-/// The engine choice: what each engine is (catalog keys; Mudskipper, then
-/// Larp+), and how far the NEW tag hangs under the choice.
-const ENGINE_TEXT: [&str; 2] = ["launcher.home.engine.mudskipper", "launcher.home.engine.larp"];
-const NEW_OVER: i32 = 10;
-
-/// The engine choice an AMD card has, as the page shows it.
-struct Engine {
-    /// Mudskipper, then Larp+.
-    names: [String; 2],
-    /// Larp+ is the one chosen.
-    larp: bool,
-    /// False while something runs: shown greyed, not clickable.
-    enabled: bool,
-}
 
 /// Everything the page shows, gathered once per paint ([`View::of`]; the
 /// tests make it by hand for every state). (The line of state, its colour
-/// and PC Checks' count went with the line, 2026-12-11.)
+/// and PC Checks' count went with the line, 2026-12-11; the "Next run"
+/// rows with their card to the left panel, the same day.)
 struct View {
     /// The engine the next run plays, and the launcher's version.
     engine_tag: &'static str,
     version: &'static str,
     /// Where the chosen game is; `None` until it is chosen.
     game: Option<String>,
-    /// `None` on any card but an AMD one.
-    engine: Option<Engine>,
-    /// What the next run gets: name, value, the value's colour.
-    rows: Vec<(String, String, u32)>,
 }
 
 impl View {
@@ -118,8 +95,6 @@ impl View {
             engine_tag: super::engine_tag(c),
             version: super::version(),
             game: super::game_chosen(c).then(|| c.exe.clone()),
-            engine: super::engine_choice(c).map(|e| Engine { names: e.names, larp: e.larp, enabled: e.enabled }),
-            rows: super::next_run_rows(c),
         }
     }
 }
@@ -135,68 +110,49 @@ struct Stack {
     top: i32,
     name: i32,
     tag: i32,
-    engine: i32,
     /// Where the column ends.
     end: i32,
 }
 
 /// Lays the hero's column out in an area from `top`, `room` high: the logo
 /// as large as the rest allows (between [`LOGO_LEAST`] and [`LOGO_MOST`]),
-/// and the whole column in the middle, up and down. `engine_h` is the
-/// height of the engine choice (0 where there is none). (The line of state
-/// and the game's row no longer stand in the column, 2026-12-11.)
-fn stack(top: i32, room: i32, engine_h: i32) -> Stack {
+/// and the whole column in the middle, up and down. (The line of state and
+/// the game's row no longer stand in the column, 2026-12-11; nor the engine
+/// choice, with Larp+ for AMD, the same day.)
+fn stack(top: i32, room: i32) -> Stack {
     let words = NAME_ABOVE + NAME_H + TAG_H;
-    let below = if engine_h > 0 { ENGINE_ABOVE + engine_h } else { 0 };
     let band = LOGO_TO - LOGO_FROM;
-    let side = (((room - 2 * EDGE - words - below) as f32 / band) as i32).clamp(LOGO_LEAST, LOGO_MOST);
+    let side = (((room - 2 * EDGE - words) as f32 / band) as i32).clamp(LOGO_LEAST, LOGO_MOST);
     let seen = (side as f32 * band).round() as i32;
-    let all = seen + words + below;
+    let all = seen + words;
     let from = top + ((room - all) / 2).max(4);
     let name = from + seen + NAME_ABOVE;
     let tag = name + NAME_H;
-    let engine = tag + TAG_H + ENGINE_ABOVE;
-    Stack { side, seen, top: from, name, tag, engine, end: from + all }
+    Stack { side, seen, top: from, name, tag, end: from + all }
 }
 
-/// The height of the "Next run" card for `rows` rows.
-fn next_h(rows: usize) -> i32 {
-    NEXT_HEAD + rows as i32 * ROW_STEP + 8
-}
-
-/// Where everything on the page stands (2026-12-11): the hero's column on
-/// the left and "Next run" on the right, both in the middle of the room
-/// above the game's row, which runs along the page's bottom the whole width.
+/// Where everything on the page stands (2026-12-11): the hero's column in
+/// the middle of the room above the game's row, which runs along the page's
+/// bottom the whole width. (Since the same day the column has the page's
+/// whole width, centred: "Next run" beside it went to the left panel.)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Layout {
     /// The column's left and width.
     x: i32,
     column_w: i32,
     stack: Stack,
-    /// The "Next run" card.
-    card: Rect,
     /// The game's row.
     row: Rect,
 }
 
 /// The page's layout in `area` (layout units) for a game's row `row_h`
-/// high, an engine choice `engine_h` high (0: none) and a "Next run" card of
-/// `rows` rows.
-fn layout(area: Rect, row_h: i32, engine_h: i32, rows: usize) -> Layout {
+/// high.
+fn layout(area: Rect, row_h: i32) -> Layout {
     let [ax, ay, aw, ah] = area;
     let (x, w) = (ax + PAGE_PAD, aw - 2 * PAGE_PAD);
-    let next_w = NEXT_W.min(w * 2 / 5);
-    let column_w = w - next_w - GAP;
     let row = [x, ay + ah - ROW_BELOW - row_h, w, row_h];
     let room = row[1] - ROW_ABOVE - ay;
-    let card_h = next_h(rows);
-    Layout {
-        x,
-        column_w,
-        stack: stack(ay, room, engine_h),
-        card: [x + w - next_w, ay + ((room - card_h) / 2).max(4), next_w, card_h],
-        row,
-    }
+    Layout { x, column_w: w, stack: stack(ay, room), row }
 }
 
 #[cfg(test)]
@@ -228,27 +184,18 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     #[cfg(test)]
     let c = &sampled_choices(c);
     let view = View::of(c);
-    #[cfg(test)]
-    let view = sampled_view(view);
     paint(ui, area, &view);
 }
 
-/// The page for `v` in `area`: the hero's column with the engine choice
-/// under it and "Next run" on the right, both in the middle of the room
-/// above the game's row along the bottom.
+/// The page for `v` in `area`: the hero's column in the middle of the room
+/// above the game's row along the bottom. ("Next run" on the right went to
+/// the left panel, 2026-12-11.)
 fn paint(ui: &mut Ui, area: Rect, v: &View) {
     let w = area[2] - 2 * PAGE_PAD;
-    // (The column's width does not hang on the heights measured here.)
-    let column_w = layout(area, 0, 0, 0).column_w;
     let row_h = step_height(ui, w, v.game.is_some());
-    let engine_h = v.engine.as_ref().map_or(0, |e| engine_height(ui, column_w, e));
-    let l = layout(area, row_h, engine_h, v.rows.len());
+    let l = layout(area, row_h);
 
     hero(ui, l.x, l.column_w, &l.stack, v);
-    if let Some(e) = &v.engine {
-        engine(ui, l.x, l.stack.engine, l.column_w, e);
-    }
-    next_run(ui, l.card, v);
     step(ui, l.row, v);
 }
 
@@ -335,107 +282,20 @@ fn step(ui: &mut Ui, at: Rect, v: &View) {
     ui.button([right, y + (h - BUTTON_H) / 2, change_w, BUTTON_H], &change, BROWSE);
 }
 
-/// The engine choice's text width in one half of a column `w` wide, and
-/// the height of its two halves.
-fn engine_sizes(ui: &Ui, w: i32) -> (i32, i32) {
-    let text_w = (w / 2 - 44 - 18).max(80);
-    let text_h = ENGINE_TEXT.iter().map(|key| ui.c.text_height(t(key), text_w, 13, 400)).max().unwrap_or(0);
-    (text_w, 14 + 22 + 2 + text_h + 16)
-}
+// (The engine choice, `engine`, `engine_height` and `engine_sizes`, went with
+// Larp+ for AMD on 2026-12-11.)
 
-/// The engine choice's height in a column `w` wide: its halves, the NEW
-/// tag under them, and the line that says why it is greyed where it is.
-fn engine_height(ui: &Ui, w: i32, e: &Engine) -> i32 {
-    engine_sizes(ui, w).1 + NEW_OVER + if e.enabled { 0 } else { 6 + 20 }
-}
-
-/// The engine choice of an AMD card at `x`, `y`, `w` wide: a two-part
-/// control, Mudskipper and Larp+, each half with its mark, its name and one
-/// sentence on what it is; the one chosen is tinted in the accent, the
-/// other is a click away. The NEW tag hangs under Larp+. Greyed, and not
-/// clickable, while something runs, with a line that says so.
-fn engine(ui: &mut Ui, x: i32, y: i32, w: i32, e: &Engine) {
-    let (text_w, h) = engine_sizes(ui, w);
-    let half = w / 2;
-    ui.card([x, y, w, h]);
-    for (n, id) in [ENGINE_MUDSKIPPER, ENGINE_LARP].into_iter().enumerate() {
-        let chosen = usize::from(e.larp) == n;
-        let left = x + n as i32 * half;
-        let place = [left + 4, y + 4, half - 8, h - 8];
-        let hover = if e.enabled && !chosen { ui.hit(place, id) } else { 0.0 };
-        if chosen {
-            let (tint, fill, edge) = if e.enabled { (ROSE, 0.14, 0.55) } else { (0xffffff, 0.06, 0.14) };
-            ui.c.round_argb(place, RADIUS - 3, with_alpha(tint, fill));
-            ui.c.stroke_round_argb(place, RADIUS - 3, 1.0, with_alpha(tint, edge));
-        } else if hover > 0.01 {
-            ui.c.round_argb(place, RADIUS - 3, with_alpha(0xffffff, 0.07 * hover));
-        }
-        let lit = |from: u32, to: u32| mix(0xff00_0000 | from, 0xff00_0000 | to, hover) & 0x00ff_ffff;
-        let (mark, name_ink, text_ink) = match (e.enabled, chosen) {
-            (true, true) => (ROSE_BRIGHT, INK, SUBTEXT),
-            (true, false) => (lit(DIM, INK), lit(SUBTEXT, INK), lit(DIM, SUBTEXT)),
-            (false, true) => (FAINT, DIM, FAINT),
-            (false, false) => (FAINT, FAINT, FAINT),
-        };
-        // The mark: a ring, filled for the one chosen.
-        let (mark_x, mark_y) = (left as f32 + 26.0, y as f32 + 25.0);
-        ui.c.ring_f(mark_x, mark_y, 7.0, 1.5, with_alpha(mark, 1.0));
-        if chosen {
-            ui.c.circle_f(mark_x, mark_y, 3.5, with_alpha(mark, 1.0));
-        }
-        line(ui, &e.names[n], [left + 44, y + 14, text_w, 22], 15, 600, name_ink, LINE);
-        ui.c.text(t(ENGINE_TEXT[n]), [left + 44, y + 38, text_w, h - 54], 13, 400, text_ink, DT_WORDBREAK);
-    }
-    // NEW, under Larp+: on the choice's lower edge, in the middle of its half.
-    let new = t("launcher.engine.new");
-    let new_w = ui.c.text_width(new, 12, 700) + 18;
-    let tag = [x + half + (half - new_w) / 2, y + h - 20 + NEW_OVER, new_w, 20];
-    if e.enabled {
-        ui.c.gradient_h_argb(tag, 10, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
-    } else {
-        ui.c.round_argb(tag, 10, 0xff2b2138);
-        ui.c.stroke_round_argb(tag, 10, 1.0, 0x1cffffff);
-    }
-    ui.c.text(new, [tag[0], tag[1] - 1, tag[2], tag[3]], 12, 700, if e.enabled { INK_DARK } else { FAINT }, LINE | DT_CENTER);
-    if !e.enabled {
-        line(ui, t("launcher.home.engine.busy"), [x, y + h + NEW_OVER + 6, w, 20], 13, 400, DIM, LINE | DT_CENTER);
-    }
-}
-
-/// "Next run" in `at`: a card of what the next run gets, each a name and
-/// its value in the value's own colour, and a quiet "Change" in its heading
-/// that opens Settings.
-fn next_run(ui: &mut Ui, at: Rect, v: &View) {
-    let [x, y, w, _] = at;
-    ui.card(at);
-    let change = Button::link(t("launcher.home.change"));
-    let change_w = ui.button_w(&change);
-    line(ui, t("launcher.home.next.title"), [x + 18, y + 14, w - 36 - change_w - 12, 24], 15, 600, INK, LINE);
-    ui.button([x + w - 18 - change_w, y + 8, change_w, BUTTON_H], &change, SETTINGS);
-    ui.hairline(x + 1, y + NEXT_HEAD - 3, w - 2);
-    let mut row_y = y + NEXT_HEAD;
-    for (n, (name, value, ink)) in v.rows.iter().enumerate() {
-        // The value keeps its width; the name has the rest.
-        let value_w = ui.c.text_width(value, 13, 600).min(w - 36 - 72);
-        line(ui, name, [x + 18, row_y, w - 36 - value_w - 14, ROW_STEP], 13, 400, SUBTEXT, LINE);
-        line(ui, value, [x + w - 18 - value_w - 4, row_y, value_w + 4, ROW_STEP], 13, 600, *ink, LINE | DT_RIGHT);
-        if n + 1 < v.rows.len() {
-            ui.hairline(x + 18, row_y + ROW_STEP - 1, w - 36);
-        }
-        row_y += ROW_STEP;
-    }
-}
+// (`next_run`, the "Next run" card, went to the left panel on 2026-12-11:
+// `shell::next_run`.)
 
 /// A click on one of this page's own regions: `id` is the number the page
 /// gave when it drew it. The window paints again afterwards.
 pub(super) fn click(window: HWND, id: u32, c: &Choices) {
     let _ = c;
-    match id {
-        BROWSE => super::browse(window),
-        SETTINGS => super::open_settings(window, super::Tab::Graphics),
-        ENGINE_MUDSKIPPER => super::choose_engine(window, false),
-        ENGINE_LARP => super::choose_engine(window, true),
-        _ => {}
+    // (SETTINGS, the card's "Change", is the left panel's since 2026-12-11:
+    // Browse is the page's one place.)
+    if id == BROWSE {
+        super::browse(window);
     }
 }
 
@@ -449,11 +309,10 @@ pub(super) fn wheel(by: i32) -> bool {
 /// For the pictures (tests only): puts the page in its sample state `n`
 /// before it is drawn, on this thread.
 ///
-/// - 0: as it is.
-/// - 1: Larp+ chosen (on an AMD card). (The window's picture after it shows
-///   its bottom bar all green: PC Checks keeps its own count, so the two agree.)
-/// - 2: something runs: the engine choice greyed (on an AMD card).
-/// - 3: Larp+ chosen (on an AMD card) and the game not chosen yet.
+/// - 0, 1 and 2: as it is. (1 was Larp+ chosen on an AMD card, 2 the engine
+///   choice greyed: both went with Larp+ for AMD on 2026-12-11; the window's
+///   own pictures still ask for 1.)
+/// - 3: the game not chosen yet.
 ///
 /// (4, PC Checks with things to look at, went with the link to it,
 /// 2026-12-11.)
@@ -465,28 +324,11 @@ pub(super) fn sample(n: u32) {
 /// The choices as the sample has them ([`sample`]).
 #[cfg(test)]
 fn sampled_choices(c: &Choices) -> Choices {
-    let n = SAMPLE.get();
     let mut c = c.clone();
-    if matches!(n, 1 | 3) && c.maker == super::super::choices::Maker::Amd {
-        c.amd_larp = true;
-    }
-    if n == 3 {
+    if SAMPLE.get() == 3 {
         c.exe.clear();
     }
     c
-}
-
-/// The page as the sample has it ([`sample`]).
-#[cfg(test)]
-fn sampled_view(mut view: View) -> View {
-    // Every sample but 2 is drawn with nothing running: the engine choice is
-    // usable whatever another test in the same process is doing at that
-    // moment (a job it starts sets the launcher's busy flag, which
-    // `engine_choice` reads). Found 2026-12-10 when Home met the shell's tests.
-    if let Some(e) = &mut view.engine {
-        e.enabled = SAMPLE.get() != 2;
-    }
-    view
 }
 
 #[cfg(test)]
@@ -608,15 +450,15 @@ mod tests {
 
     /// What the next run gets on a card of `maker`, as the window's own
     /// pictures have it.
-    fn choices(maker: Maker, larp: bool) -> Choices {
+    fn choices(maker: Maker) -> Choices {
         let here = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        let c = Choices { exe: here, maker, amd_larp: larp, fsr: 1, fsr4: true, framegen: true, cap: "16.667".into(), ..Choices::default() };
+        let c = Choices { exe: here, maker, fsr: 1, fsr4: true, framegen: true, cap: "16.667".into(), ..Choices::default() };
         if maker == Maker::NvidiaRtx { Choices { fsr: 2, dlss: true, cap: "8.333".into(), ..c } } else { c }
     }
 
     /// The page's view on a card of `maker`; the game chosen where `game`.
-    fn view(maker: Maker, larp: bool, game: bool) -> View {
-        let mut v = View::of(&choices(maker, larp));
+    fn view(maker: Maker, game: bool) -> View {
+        let mut v = View::of(&choices(maker));
         v.game = game.then(|| r"D:\Games\Console library\The title\Programs\game.exe".to_owned());
         v
     }
@@ -627,12 +469,14 @@ mod tests {
     }
 
     /// What every picture of the page must keep: its clickable places lie
-    /// inside its area and none over another, Browse (or Change) and the
-    /// way to Settings are always there, Browse below everything else (the
-    /// game's row is the page's bottom, 2026-12-11), the engine choice only
-    /// on an AMD card and only while nothing runs (the half not chosen), and
-    /// no single line of text is cut.
+    /// inside its area and none over another, Browse (or Change) is always
+    /// there (the way to Settings went with "Next run" to the left panel,
+    /// 2026-12-11), Browse below everything else (the game's row is the
+    /// page's bottom, 2026-12-11), and no single line of text is cut. (The
+    /// engine choice's halves went with Larp+ for AMD, 2026-12-11: no region
+    /// of theirs is left, `the_samples_show_what_they_say`.)
     fn check(name: &str, area: Rect, v: &View, tables: &Tables, cut: &[String]) {
+        let _ = v;
         let regions = tables.regions();
         for (n, r) in regions.iter().enumerate() {
             assert_eq!(meet(r.at, area), Some(r.at), "{name}: {r:?} lies outside the page");
@@ -640,37 +484,25 @@ mod tests {
                 assert_eq!(meet(r.at, other.at), None, "{name}: {r:?} and {other:?} overlap");
             }
         }
-        assert!(has(tables, BROWSE) && has(tables, SETTINGS), "{name}");
+        assert!(has(tables, BROWSE), "{name}");
         let browse = regions.iter().find(|r| r.hit == Hit::Page(BROWSE)).map(|r| r.at[1]).unwrap_or_default();
         for r in regions.iter().filter(|r| r.hit != Hit::Page(BROWSE)) {
             assert!(r.at[1] + r.at[3] <= browse, "{name}: {r:?} stands below the game's row");
-        }
-        let (mudskipper, larp) = (has(tables, ENGINE_MUDSKIPPER), has(tables, ENGINE_LARP));
-        match &v.engine {
-            Some(e) if e.enabled => assert_eq!((mudskipper, larp), (e.larp, !e.larp), "{name}: the other engine is a click away"),
-            _ => assert!(!mudskipper && !larp, "{name}: no engine to choose"),
         }
         assert!(cut.is_empty(), "{name}: text cut: {cut:?}");
     }
 
     /// Every state the page has, on every kind of card: named, and as a
     /// view. (Since 2026-12-11 the line of state is not the page's: the
-    /// states are the game chosen or not, and something running.)
+    /// states are the game chosen or not. An AMD card's Larp+ and its greyed
+    /// engine choice went with Larp+ for AMD the same day.)
     fn states() -> Vec<(String, View)> {
         let mut all = Vec::new();
-        for (card, maker, larp) in [("nv", Maker::NvidiaRtx, false), ("amd", Maker::Amd, false), ("amd-larp", Maker::Amd, true), ("other", Maker::Other, false)] {
-            all.push((format!("{card}-ready"), view(maker, larp, true)));
-            all.push((format!("{card}-choose"), view(maker, larp, false)));
-            // Something runs: the engine choice greyed, on a card that has one.
-            let mut working = view(maker, larp, true);
-            if let Some(e) = &mut working.engine {
-                e.enabled = false;
-            }
-            all.push((format!("{card}-working"), working));
-            // The Series S adds a row to "Next run": the longest card.
-            let mut series_s = View::of(&Choices { series_s: true, ..choices(maker, larp) });
-            series_s.game = None;
-            all.push((format!("{card}-choose-series-s"), series_s));
+        for (card, maker) in [("nv", Maker::NvidiaRtx), ("amd", Maker::Amd), ("other", Maker::Other)] {
+            all.push((format!("{card}-ready"), view(maker, true)));
+            all.push((format!("{card}-choose"), view(maker, false)));
+            // (The Series S's own state, the longest "Next run", went with
+            // the card to the left panel, 2026-12-11.)
         }
         all
     }
@@ -690,35 +522,36 @@ mod tests {
         assert!(!code.contains("headline_now") && !code.contains("\"launcher.ready."), "Home draws no line of state");
     }
 
-    /// The game's row runs along the page's bottom, under the hero's column,
-    /// the engine choice and "Next run" (2026-12-11, the user: "put the game
-    /// chosen to bottom"); the column fits above it and stands in the middle
-    /// of the room there; the logo is as large as the rest allows.
+    /// The game's row runs along the page's bottom, under the hero's column
+    /// (2026-12-11, the user: "put the game chosen to bottom"); the column
+    /// fits above it and stands in the middle of the room there, and of the
+    /// page's width ("keep the logo and info centred", the same day); the
+    /// logo is as large as the rest allows.
     #[test]
     fn the_game_row_is_at_the_bottom_and_the_column_fits_above_it() {
-        for (row_h, engine_h, rows) in [(DONE_H, 0, 6), (64, 0, 7), (DONE_H, 128, 8), (80, 154, 8)] {
-            let l = layout(AREA, row_h, engine_h, rows);
-            let [_, row_y, row_w, h] = l.row;
+        for row_h in [DONE_H, 64, 80] {
+            let l = layout(AREA, row_h);
+            let [row_x, row_y, row_w, h] = l.row;
             assert_eq!((row_y + h, h), (AREA[1] + AREA[3] - ROW_BELOW, row_h), "{l:?}: at the page's bottom");
             assert_eq!(row_w, AREA[2] - 2 * PAGE_PAD, "{l:?}: the whole width");
             assert!(l.stack.end + ROW_ABOVE <= row_y, "{l:?}: the column above it");
-            assert!(engine_h == 0 || l.stack.engine + engine_h <= l.stack.end, "{l:?}: the engine choice in the column");
-            assert!(l.card[1] + l.card[3] + ROW_ABOVE <= row_y && l.card[1] >= AREA[1], "{l:?}: Next run above it");
             assert!(l.stack.top >= AREA[1] + 4, "{l:?}");
+            // The column is the page's width: the logo in the page's middle.
+            assert_eq!((l.x, l.column_w), (row_x, row_w), "{l:?}: centred");
+            assert_eq!(l.x + l.column_w / 2, AREA[0] + AREA[2] / 2, "{l:?}: the page's middle");
         }
-        // Little in the column (an NVIDIA card): the logo at its largest, in
-        // the middle of the room above the row.
-        let roomy = layout(AREA, DONE_H, 0, 6);
+        // Little in the column: the logo at its largest, in the middle of
+        // the room above the row.
+        let roomy = layout(AREA, DONE_H);
         assert_eq!(roomy.stack.side, LOGO_MOST);
         let room = roomy.row[1] - ROW_ABOVE - AREA[1];
         assert_eq!(roomy.stack.top - AREA[1], AREA[1] + room - roomy.stack.end, "in the middle, up and down");
         // The lines follow each other, none over another.
-        for s in [roomy.stack, layout(AREA, 80, 154, 8).stack, stack(0, 400, 0)] {
-            assert!(s.top + s.seen <= s.name && s.name < s.tag && s.tag < s.engine, "{s:?}");
+        for s in [roomy.stack, layout(AREA, 80).stack, stack(0, 400)] {
+            assert!(s.top + s.seen <= s.name && s.name < s.tag && s.tag < s.end, "{s:?}");
             assert_eq!(s.seen, (s.side as f32 * (LOGO_TO - LOGO_FROM)).round() as i32);
         }
-        assert_eq!(stack(0, 100, 0).side, LOGO_LEAST, "never smaller than its least");
-        assert_eq!(next_h(7), NEXT_HEAD + 7 * ROW_STEP + 8);
+        assert_eq!(stack(0, 100).side, LOGO_LEAST, "never smaller than its least");
     }
 
     /// Every state on every card, drawn: the pictures `home-...` (with
@@ -728,17 +561,13 @@ mod tests {
         for (name, v) in states() {
             let (tables, cut) = picture(&format!("home-{name}"), None, AREA, Of::View(&v));
             check(&name, AREA, &v, &tables, &cut);
-            assert_eq!(v.engine.is_some(), name.starts_with("amd"), "{name}: the engine choice is an AMD card's");
-            assert!((6..=8).contains(&v.rows.len()), "{name}: {} rows", v.rows.len());
         }
         // A smaller area than the window gives: everything still inside it.
         let small = [40, 30, 860, 520];
-        let v = view(Maker::Amd, true, false);
+        let v = view(Maker::Amd, false);
         let (tables, cut) = picture("home-small-area", None, small, Of::View(&v));
         check("small", small, &v, &tables, &cut);
-        // The mouse over the engine not chosen, and over Browse.
-        let v = view(Maker::Amd, false, false);
-        picture("home-hover-larp", Some(ENGINE_LARP), AREA, Of::View(&v));
+        // The mouse over Browse.
         picture("home-hover-browse", Some(BROWSE), AREA, Of::View(&v));
     }
 
@@ -746,26 +575,18 @@ mod tests {
     /// window's own pictures use.
     #[test]
     fn the_samples_show_what_they_say() {
-        let amd = choices(Maker::Amd, false);
-        // 0, as it is: Mudskipper chosen, so Larp+ is the click; the game is there.
-        sample(0);
-        let (tables, _) = picture("home-sample-0", None, AREA, Of::Choices(&amd));
-        assert!(has(&tables, ENGINE_LARP) && !has(&tables, ENGINE_MUDSKIPPER) && has(&tables, BROWSE));
-        // 1: Larp+ chosen, so Mudskipper is the click.
-        sample(1);
-        let (tables, _) = picture("home-sample-1", None, AREA, Of::Choices(&amd));
-        assert!(has(&tables, ENGINE_MUDSKIPPER) && !has(&tables, ENGINE_LARP));
-        // 2: something runs, the engine choice greyed.
-        sample(2);
-        let (tables, _) = picture("home-sample-2", None, AREA, Of::Choices(&amd));
-        assert!(!has(&tables, ENGINE_MUDSKIPPER) && !has(&tables, ENGINE_LARP));
-        // 3: Larp+ and no game: the game's row offers Browse at the bottom.
-        sample(3);
-        let (tables, _) = picture("home-sample-3", None, AREA, Of::Choices(&amd));
-        assert!(has(&tables, ENGINE_MUDSKIPPER) && has(&tables, BROWSE));
-        // An NVIDIA card has no engine to choose, whatever the sample.
-        let (tables, _) = picture("home-sample-3-nv", None, AREA, Of::Choices(&choices(Maker::NvidiaRtx, false)));
-        assert!(!has(&tables, ENGINE_MUDSKIPPER) && !has(&tables, ENGINE_LARP) && has(&tables, SETTINGS) && has(&tables, BROWSE));
+        let amd = choices(Maker::Amd);
+        // No card has an engine to choose since 2026-12-11 (Larp+ for AMD
+        // removed), and "Next run" with its way to Settings is the left
+        // panel's since the same day: Home's only place is Browse.
+        let only_ours = |tables: &Tables| tables.regions().iter().all(|r| matches!(r.hit, Hit::Page(BROWSE)));
+        for n in 0..=3 {
+            sample(n);
+            let (tables, _) = picture(&format!("home-sample-{n}"), None, AREA, Of::Choices(&amd));
+            assert!(has(&tables, BROWSE) && only_ours(&tables), "sample {n}");
+        }
+        let (tables, _) = picture("home-sample-3-nv", None, AREA, Of::Choices(&choices(Maker::NvidiaRtx)));
+        assert!(has(&tables, BROWSE) && only_ours(&tables));
         sample(0);
     }
 

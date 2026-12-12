@@ -289,6 +289,19 @@ fn submit_cut(this: This, lists: &[This]) {
     let Some(host) = crate::host::host() else {
         return;
     };
+    // `LARP_SUBMIT_AHEAD` (off unless set): the host lists are detached here,
+    // on the title's thread, and sent on `larp-submit-ahead` in the order of
+    // the title's calls ([`Ahead`]). From vodka (skuza-oss/vodka,
+    // GPL-3.0-or-later) c0014e1, v0.6.0 wave 5, after LarpCity's pull request
+    // #5706; the F2 pictures' note is this tree's (2026-12-11).
+    if crate::submitahead::on() {
+        let began = std::time::Instant::now();
+        let ahead = Ahead::take(this, lists);
+        crate::dlssfg::submitted(lists);
+        crate::overlay::pictures::submitted(lists);
+        crate::submitahead::push_lists(ahead, began);
+        return;
+    }
     // (Held until the lists that run at once are sent: below; vodka
     // 64253c8, 2026-12-10.)
     let held = lock(&queue(this).held);
@@ -376,6 +389,81 @@ fn submit_cut(this: This, lists: &[This]) {
     // What ran may be what another queue waits for, and what was just
     // given to the queue may be free to run already.
     release_held(false, Releaser::Queue);
+}
+
+/// `LARP_SUBMIT_AHEAD` (`crate::submitahead`): a title submission detached on
+/// the title's thread and sent on `larp-submit-ahead`. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) c0014e1, v0.6.0 wave 5, which ported
+/// LarpCity's pull request #5706; ported 2026-12-11 to this tree's held line
+/// (a `Vec`, no length mirror). Sends as [`submit_cut`]'s late path does,
+/// without send-as-prepared (the title's lists are detached by then).
+pub(crate) struct Ahead {
+    queue: usize,
+    to: usize,
+    head: Vec<(Vec<crate::list::Detached>, Vec<usize>)>,
+    tail: crate::list::Parts,
+    lists: usize,
+}
+
+// SAFETY: detached host command lists are Send, and the queue stays live until `release`,
+// which drains `submitahead` first.
+unsafe impl Send for Ahead {}
+
+impl Ahead {
+    fn take(this: This, lists: &[This]) -> Ahead {
+        let cut = lists.iter().position(|&l| crate::list::cut_list(l)).unwrap_or(lists.len());
+        let head = if cut > 0 { vec![crate::list::detach(&lists[..cut])] } else { Vec::new() };
+        let tail = if cut < lists.len() { crate::list::detach_parts(&lists[cut..]) } else { Vec::new() };
+        Ahead {
+            queue: this as usize,
+            to: crate::queues::for_kind(queue(this).kind),
+            head,
+            tail,
+            lists: lists.len(),
+        }
+    }
+
+    pub(crate) fn lists(&self) -> usize {
+        self.lists
+    }
+
+    /// On `larp-submit-ahead`: the lists before the first wait run at once
+    /// if the queue holds nothing, else they go behind what it holds; the
+    /// parts cut at waits go behind them, as in [`submit_cut`].
+    pub(crate) fn run(self) {
+        let this = self.queue as This;
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        let (now, behind) = if lock(&queue(this).held).is_empty() {
+            (self.head, Vec::new())
+        } else {
+            (Vec::new(), self.head)
+        };
+        for (taken, order) in now {
+            host.execute_late(taken, order, self.to, [0; 2]);
+        }
+        let mut pushed = false;
+        {
+            let mut held = lock(&queue(this).held);
+            for (taken, order) in behind {
+                held.push(Held::Run(taken, order, [0; 2]));
+                pushed = true;
+            }
+            for (waits, taken, order) in self.tail {
+                held.extend(waits.into_iter().map(Held::Value));
+                held.push(Held::Run(taken, order, [0; 2]));
+                pushed = true;
+            }
+        }
+        if pushed {
+            let mut waiting = lock(&WAITING);
+            if !waiting.contains(&(this as usize)) {
+                waiting.push(this as usize);
+            }
+        }
+        release_held(false, Releaser::Queue);
+    }
 }
 
 /// Adds `what()` to what the queue holds, if it holds anything (it waits
@@ -757,6 +845,10 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
 extern "system" fn release(this: This) -> u32 {
     let mut held_releasing = false;
     let count = object::release_boxed_held::<Queue, _>(this, || {
+        // `LARP_SUBMIT_AHEAD`: what was queued for this queue runs before it
+        // is freed, and before `RELEASING` is taken (the worker's run takes
+        // it). From vodka c0014e1 (GPL-3.0-or-later), 2026-12-11.
+        crate::submitahead::drain(crate::submitahead::Drain::Release);
         let one = releasing(Releaser::Queue);
         held_releasing = true;
         let mut waiting = lock(&WAITING);
@@ -806,6 +898,9 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             submit_cut(this, lists);
             return;
         }
+        // `LARP_SUBMIT_AHEAD`: a submission with no queue runs after what was
+        // queued before it. From vodka c0014e1 (GPL-3.0-or-later), 2026-12-11.
+        crate::submitahead::drain(crate::submitahead::Drain::Other);
         let kept = hold(this, || {
             let (taken, order) = crate::list::detach(lists);
             Held::Run(taken, order, [0; 2])
@@ -987,6 +1082,22 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Signal);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Signal);
     crate::framewaits::signalled(fence as usize, value);
+    // `LARP_SUBMIT_AHEAD`: with submissions still queued for
+    // `larp-submit-ahead`, the signal goes behind them there. From vodka
+    // c0014e1 (GPL-3.0-or-later), after LarpCity's #5706; 2026-12-11.
+    if !this.is_null() && crate::submitahead::busy() {
+        let (queue, fence) = (this as usize, crate::fence::FenceRef::retain(fence));
+        crate::submitahead::push_call(move || {
+            let _ = signal_now(queue as This, fence.as_this(), value);
+        });
+        return S_OK;
+    }
+    signal_now(this, fence, value)
+}
+
+/// [`signal`]'s work, on the title's thread or on `larp-submit-ahead` (vodka
+/// c0014e1, 2026-12-11).
+fn signal_now(this: This, fence: This, value: u64) -> HRESULT {
     // A queue that waits signals after what it holds.
     if hold(this, || Held::Signal(crate::fence::FenceRef::retain(fence), value)) {
         return S_OK;
@@ -1012,6 +1123,21 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     }
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Wait);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
+    // `LARP_SUBMIT_AHEAD`: with submissions still queued for
+    // `larp-submit-ahead`, the wait goes behind them there. From vodka
+    // c0014e1 (GPL-3.0-or-later), after LarpCity's #5706; 2026-12-11.
+    if !this.is_null() && crate::submitahead::busy() {
+        let (queue, fence) = (this as usize, crate::fence::FenceRef::retain(fence));
+        crate::submitahead::push_call(move || wait_now(queue as This, fence.as_this(), value));
+        return S_OK;
+    }
+    wait_now(this, fence, value);
+    S_OK
+}
+
+/// [`wait`]'s work, on the title's thread or on `larp-submit-ahead` (vodka
+/// c0014e1, 2026-12-11).
+fn wait_now(this: This, fence: This, value: u64) {
     if !this.is_null() {
         let now = crate::fence::value(fence);
         // Whether the title uses this at all (the first calls).
@@ -1054,7 +1180,6 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
         }
     }
     let _ = (this, value);
-    S_OK
 }
 /// Ticks per second of GPU timestamps (see [`Written::GpuTimestamp`]).
 extern "system" fn timestamp_frequency(_: This, out: *mut u64) -> HRESULT {
@@ -1205,6 +1330,9 @@ extern "system" fn present(
     larp_tracy::title_thread_name("title: presents");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
+    // `LARP_SUBMIT_AHEAD`: every queued submission is sent before the present
+    // (vodka c0014e1, GPL-3.0-or-later, after LarpCity's #5706; 2026-12-11).
+    crate::submitahead::drain(crate::submitahead::Drain::Present);
     #[cfg(feature = "diagnostics")]
     crate::copystat::present_begins();
     #[cfg(feature = "diagnostics")]
@@ -1358,6 +1486,10 @@ fn blinks(frame: u64, resource: This, shown: Option<bool>) {
 /// warning on every exit. The submissions sent to the card are settled so
 /// the queue is idle, as a suspended one is; arguments are not read.
 extern "system" fn suspend(_: This) -> HRESULT {
+    // `LARP_SUBMIT_AHEAD`: what is queued is sent before it is settled, as
+    // LarpCity's #5706 drains at a suspend (vodka c0014e1 says its tree has no
+    // suspend; this one does). 2026-12-11.
+    crate::submitahead::drain(crate::submitahead::Drain::Other);
     crate::host::settle_for_suspend();
     S_OK
 }

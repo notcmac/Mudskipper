@@ -186,6 +186,10 @@ pub(super) enum Icon {
     Page,
     Clock,
     Cancel,
+    /// A list with ticks: PC Checks' tab since 2026-12-11 (the user: "the pc
+    /// checks and commpents icons next to the words needs to be changed";
+    /// the shield before).
+    Checklist,
 }
 
 impl Icon {
@@ -235,6 +239,8 @@ impl Icon {
             Icon::Page => "\u{e8a5}",
             Icon::Clock => "\u{e823}",
             Icon::Cancel => "\u{e711}",
+            // "CheckList" in Segoe MDL2 Assets and Segoe Fluent Icons alike.
+            Icon::Checklist => "\u{e9d5}",
         }
     }
 }

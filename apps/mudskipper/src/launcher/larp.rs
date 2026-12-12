@@ -6,10 +6,11 @@
 //!
 //! On every card but an AMD one ([`Maker::plays_mudskipper`]; the user,
 //! 2026-12-06: NVIDIA's, RTX or not, Intel's and any other). An AMD card
-//! plays Mudskipper exactly as before unless Home's Engine choice is Larp
-//! (`Choices::amd_larp`, 2026-12-10: the same larp, F1 and F11 menus as on
-//! NVIDIA, with FSR 4 or 3.1, FSR frame generation and AMD Anti-Lag 2 in
-//! place of DLSS and Reflex) or `MUD_ENGINE=larp`. Elsewhere
+//! plays Mudskipper's engine alone: Larp+ for AMD (Home's Engine choice and
+//! larp's official AMD release built in, 2026-12-10 and 2026-12-11) was
+//! removed on 2026-12-11 (the user: "for amd, remove larp+, all engine
+//! details everything, keep mudskipper and all engine details"), and
+//! `MUD_ENGINE=larp` no longer reaches an AMD card. Elsewhere
 //! Mudskipper's own NVIDIA work stays the fallback:
 //! - `MUD_NV_ENGINE=mudskipper` (in the environment or the launcher's own
 //!   settings) plays Mudskipper;
@@ -19,9 +20,9 @@
 //!   larp's release build falls back so.
 //!
 //! `MUD_ENGINE` (off by default; plan-hardware-unlocks Phase 7) picks the
-//! engine on any card and goes before `MUD_NV_ENGINE`: `larp` plays larp on
-//! any card maker (FSR in place of DLSS and Reflex off where the card is not
-//! an NVIDIA RTX one), `mudskipper` plays Mudskipper on any card ([`decide`]).
+//! engine on any card but an AMD one and goes before `MUD_NV_ENGINE`: `larp`
+//! plays larp (FSR in place of DLSS and Reflex off where the card is not an
+//! NVIDIA RTX one), `mudskipper` plays Mudskipper ([`decide`]).
 //!
 //! Larp is started as its own package starts it (`launch.ps1`: `run <game>
 //! --execute -- -skipToIIS`: straight to loading; see [`command`]), with the
@@ -43,7 +44,8 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result};
 use windows_sys::Win32::Foundation::HWND;
 
-use super::choices::{ANTILAG, Choices, GRAPHICS, Maker, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
+// (`ANTILAG` went with Larp+ for AMD's Anti-Lag 2, 2026-12-11.)
+use super::choices::{Choices, GRAPHICS, Maker, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
 
 /// What larp needs to start: its program, beside it `D3D12\D3D12Core.dll`
 /// (the Agility SDK runtime its exports name, `nvidia/larp/apps/larp/src/
@@ -51,40 +53,39 @@ use super::choices::{ANTILAG, Choices, GRAPHICS, Maker, OUTPUTS, PERF_OVERLAY, P
 pub(super) struct Larp {
     exe: PathBuf,
     shaders: PathBuf,
-    /// Larp's official AMD release (2026-12-11, [`find_for`]): started as its
-    /// own `launch.ps1` starts it ([`play_amd`]), none of our NVIDIA build's
-    /// switches, menu files or preload passes.
-    official_amd: bool,
+    // (Its `official_amd`, larp's official AMD release, went with Larp+ for
+    // AMD on 2026-12-11: the user, "for amd, remove larp+ ...".)
 }
 
-/// Whether this run is larp's: `MUD_ENGINE` where it names an engine, else
-/// on an AMD card Home's Engine choice (`Choices::amd_larp`, 2026-12-10),
-/// else any other card not switched off by `MUD_NV_ENGINE` ([`decide`]).
+/// Whether this run is larp's: never on an AMD card (2026-12-11, Larp+ for
+/// AMD removed), else `MUD_ENGINE` where it names an engine, else any other
+/// card not switched off by `MUD_NV_ENGINE` ([`decide`]).
 pub(super) fn chosen(c: &Choices) -> bool {
     let settings = c.settings(false);
     let named = |name: &str| settings.get(name).cloned().or_else(|| std::env::var(name).ok());
-    decide(c.maker, c.amd_larp, named("MUD_ENGINE").as_deref(), named("MUD_NV_ENGINE").as_deref())
+    decide(c.maker, named("MUD_ENGINE").as_deref(), named("MUD_NV_ENGINE").as_deref())
 }
 
 /// Whether larp plays on a card of `maker` with `MUD_ENGINE` as `engine`
-/// and `MUD_NV_ENGINE` as `nv_engine`: `MUD_ENGINE=larp` on any card,
-/// `MUD_ENGINE=mudskipper` never; otherwise (unset or another word) as
-/// before it: every card but an AMD one unless `MUD_NV_ENGINE=mudskipper`,
-/// and an AMD card where Home's Engine choice is Larp (`amd_larp`,
-/// 2026-12-10; `MUD_NV_ENGINE` is NVIDIA's side's and not read there).
-/// `MUD_ENGINE` came with Mudskipper(1) (off by default; merged 2026-12-06,
-/// master plan I-D's engine choice); the default stays the user's routing
-/// of 2026-12-06 (Mudskipper(1) still had NVIDIA RTX alone).
-fn decide(maker: Maker, amd_larp: bool, engine: Option<&str>, nv_engine: Option<&str>) -> bool {
+/// and `MUD_NV_ENGINE` as `nv_engine`: never on an AMD card, whatever either
+/// says (2026-12-11: Larp+ for AMD removed, the user: "for amd, remove larp+
+/// ... keep mudskipper"; Home's Engine choice and `MUD_ENGINE=larp` played it
+/// there before); else `MUD_ENGINE=larp` plays it, `MUD_ENGINE=mudskipper`
+/// never, and otherwise (unset or another word) every card unless
+/// `MUD_NV_ENGINE=mudskipper`. `MUD_ENGINE` came with Mudskipper(1) (off by
+/// default; merged 2026-12-06, master plan I-D's engine choice); the default
+/// stays the user's routing of 2026-12-06 (Mudskipper(1) still had NVIDIA
+/// RTX alone).
+fn decide(maker: Maker, engine: Option<&str>, nv_engine: Option<&str>) -> bool {
     let is = |v: Option<&str>, word: &str| v.is_some_and(|v| v.trim().eq_ignore_ascii_case(word));
+    if maker == Maker::Amd {
+        return false;
+    }
     if is(engine, "larp") {
         return true;
     }
     if is(engine, "mudskipper") {
         return false;
-    }
-    if maker == Maker::Amd {
-        return amd_larp;
     }
     !maker.plays_mudskipper() && !is(nv_engine, "mudskipper")
 }
@@ -136,67 +137,25 @@ pub(super) fn find(here: &Path) -> Result<Larp, String> {
     Err(looked.join("; "))
 }
 
-/// Larp's engine for the card of `c` (2026-12-11): on an AMD card larp's
-/// official AMD release ([`find_amd`]), on every other card our build
-/// ([`find`]). The user, after a tester's RX 9070 XT lost the device twice on
-/// our NVIDIA-built larp: "larp+ amd IS LARP AMD", "keep the larp+ thing the
-/// same and all thast just change the engine it uses in the background". The
-/// launcher's Larp+ choice, pages and words are unchanged.
-pub(super) fn find_for(here: &Path, c: &Choices) -> Result<Larp, String> {
-    if c.maker == Maker::Amd { find_amd(here) } else { find(here) }
-}
-
-/// Larp's official AMD release (2026-12-11): `MUD_LARP_AMD_EXE`, else the one
-/// built into this program (`build.rs`'s `larp_amd_pack`, unpacked under
-/// `%LOCALAPPDATA%\mudskipper\larp-amd-engine`), else `larp-amd\larp.exe`
-/// beside this program. Why not, where none is complete; an AMD card then
-/// plays Mudskipper's engine, never our NVIDIA build.
-fn find_amd(here: &Path) -> Result<Larp, String> {
-    let mut looked = Vec::new();
-    if let Some(named) = std::env::var_os("MUD_LARP_AMD_EXE").filter(|v| !v.is_empty()).map(PathBuf::from) {
-        match complete_as(named, true) {
-            Ok(larp) => return Ok(larp),
-            Err(why) => looked.push(why),
-        }
-    }
-    match super::home().and_then(|home| pack::amd_unpacked(&home)) {
-        Ok(Some(exe)) => match complete_as(exe, true) {
-            Ok(larp) => return Ok(larp),
-            Err(why) => looked.push(why),
-        },
-        Ok(None) => looked.push("no larp AMD files built into this program".to_owned()),
-        Err(e) => looked.push(format!("larp AMD's files built into this program could not be unpacked: {e:#}")),
-    }
-    match complete_as(here.join("larp-amd").join("larp.exe"), true) {
-        Ok(larp) => return Ok(larp),
-        Err(why) => looked.push(why),
-    }
-    Err(looked.join("; "))
-}
+// (`find_for` and `find_amd`, larp's official AMD release for an AMD card,
+// went with Larp+ for AMD on 2026-12-11: [`find`] is larp's only engine.)
 
 impl Larp {
     /// Where its program and shaders are, in a line.
     pub(super) fn describe(&self) -> String {
-        let which = if self.official_amd { "larp's official AMD release: " } else { "" };
-        format!("{which}{} (shaders: {})", self.exe.display(), self.shaders.display())
+        format!("{} (shaders: {})", self.exe.display(), self.shaders.display())
     }
 
     /// Its own folder under the launcher's `home`: its cache, saves and
-    /// settings. The AMD release's are apart from our build's (2026-12-11):
-    /// its cache and settings files are its own.
+    /// settings (`home\larp`; Larp+ for AMD's `home\larp-amd` went with it on
+    /// 2026-12-11).
     fn own(&self, home: &Path) -> PathBuf {
-        home.join(if self.official_amd { "larp-amd" } else { "larp" })
+        home.join("larp")
     }
 }
 
 /// Larp at `exe` with what it needs beside it; why not otherwise.
 fn complete(exe: PathBuf) -> Result<Larp, String> {
-    complete_as(exe, false)
-}
-
-/// [`complete`], for larp's official AMD release where `official_amd`
-/// (2026-12-11).
-fn complete_as(exe: PathBuf, official_amd: bool) -> Result<Larp, String> {
     let Some(dir) = exe.parent().filter(|_| exe.is_file()) else {
         return Err(format!("{}: not there", exe.display()));
     };
@@ -214,7 +173,7 @@ fn complete_as(exe: PathBuf, official_amd: bool) -> Result<Larp, String> {
     };
     let exe = std::path::absolute(&exe).unwrap_or(exe);
     let shaders = std::path::absolute(&shaders).unwrap_or(shaders);
-    Ok(Larp { exe, shaders, official_amd })
+    Ok(Larp { exe, shaders })
 }
 
 /// Larp's frame-rate cap for the launcher's cap, and why: the same (30, 40,
@@ -332,17 +291,9 @@ impl MenuFile {
 /// folders it is given are left out.
 pub(super) fn passed(c: &Choices) -> Vec<String> {
     let none = PathBuf::new();
-    // On an AMD card the switches larp's official AMD release starts with
-    // (2026-12-11, [`amd_env`]).
-    if c.maker == Maker::Amd {
-        return amd_env(c, &none, &none, "")
-            .0
-            .into_iter()
-            .filter(|(k, _)| !k.ends_with("_DIR") && !k.ends_with("_PATH"))
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect();
-    }
-    let larp = Larp { exe: none.clone(), shaders: none.clone(), official_amd: false };
+    // (An AMD card's, larp's official AMD release's, went with Larp+ for AMD
+    // on 2026-12-11.)
+    let larp = Larp { exe: none.clone(), shaders: none.clone() };
     let (env, _, menu) = larp_env(c, &larp, &none, &none);
     env.into_iter()
         .filter(|(k, _)| !k.ends_with("_DIR") && !k.ends_with("_PATH") && k != "LARP_SHADER_REPLACE")
@@ -380,13 +331,10 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         to_menu("resolution", size, "LARP_RESOLUTION", "the output chosen");
     }
     // DLSS, its frame generation and Reflex on an NVIDIA RTX card only
-    // (Mudskipper(1), merged 2026-12-06): an older NVIDIA card, Intel's or an
-    // AMD one by `MUD_ENGINE=larp` gets FSR and Reflex off.
+    // (Mudskipper(1), merged 2026-12-06): an older NVIDIA card or Intel's gets
+    // FSR and Reflex off. (An AMD card's FSR version, FSR frame generation and
+    // Anti-Lag 2 went with Larp+ for AMD on 2026-12-11.)
     let rtx = c.maker == Maker::NvidiaRtx;
-    // An AMD card (Home's Engine choice, 2026-12-10): FSR 4 or 3.1 as chosen,
-    // FSR's frame generation (one frame to each of the game's), AMD Anti-Lag
-    // 2 in Reflex's place.
-    let amd = c.maker == Maker::Amd;
     let dlss = dlss_folder(c).filter(|_| rtx);
     // DLSS and its frame generation as a Series S too (2026-12-06, for 8 GB
     // cards: larp's guide runs them with its Series S mode; every profile
@@ -405,30 +353,12 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             "the game's own upscaler chosen"
         } else if by_dlss {
             "DLSS on an RTX card"
-        } else if amd {
-            "FSR on an AMD card"
         } else if !rtx {
             "FSR: not an NVIDIA RTX card"
         } else {
             "FSR: no DLSS models found"
         },
     );
-    // FSR 4 or FSR 3.1 as chosen on an AMD card (2026-12-10): larp's F1 start
-    // row of the same name, in its menu's file (`LARP_FSR_VERSION` where there
-    // is none yet). FSR 4 where the card has it; the runtime's FSR 3.1 where
-    // it does not (larp's `fsr.rs` says so in its log). Handed over with the
-    // menu file's others, below.
-    let fsr_version = (amd && upscales).then(|| {
-        let version = if c.fsr4 { "4" } else { "3.1" };
-        ForMenu {
-            key: "fsr_version",
-            value: version.to_owned(),
-            switch: "LARP_FSR_VERSION",
-            switch_value: version.to_owned(),
-            why: "the FSR version chosen for the AMD card",
-            file: MenuFile::Menu,
-        }
-    });
     if upscales {
         to_menu("upscaler_mode", upscaler_mode(c.fsr), "LARP_UPSCALER_SCALE", "the upscaler profile chosen");
     }
@@ -439,10 +369,6 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         "frame_generation",
         if !generates {
             "off"
-        } else if amd {
-            // (FSR's frame generation makes one frame to each of the game's,
-            // `larp_gpu::dlssfg::FSR_MOST`, 2026-12-10.)
-            "2x"
         } else {
             match c.framegen_times {
                 4.. => "4x",
@@ -468,8 +394,6 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
             "LARP_FRAME_GENERATOR",
             if dlss_g {
                 "DLSS frame generation"
-            } else if amd {
-                "FSR's on an AMD card"
             } else if !rtx {
                 "FSR's: not an NVIDIA RTX card"
             } else if has_dll {
@@ -483,12 +407,6 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // since 2026-12-08; it was always On); off on any other.
     let reflex = REFLEX[c.reflex.min(REFLEX.len() - 1)].0;
     to_menu("reflex", if rtx { reflex } else { "off" }, "LARP_REFLEX", if rtx { "NVIDIA Reflex as chosen" } else { "Reflex: not an NVIDIA RTX card" });
-    // AMD Anti-Lag 2 as chosen on an AMD card (2026-12-10): larp's F1 row of
-    // the same name (`larp_gpu::antilag`), which stands aside while frame
-    // generation runs.
-    if amd {
-        to_menu("antilag2", ANTILAG[usize::from(c.antilag)].0, "LARP_ANTILAG2", "AMD Anti-Lag 2 as chosen");
-    }
     // Sharpening of the upscaled picture: larp's F1 Picture row, by the
     // same names ("off", "0.1" to "1"). (Mudskipper(1), merged 2026-12-06.)
     let sharpen = SHARPEN[c.sharpen.min(SHARPEN.len() - 1)].0;
@@ -517,8 +435,6 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     } else {
         "Ray tracing Off chosen"
     };
-    // (An AMD card's FSR version, above.)
-    menu.extend(fsr_version);
     menu.push(ForMenu {
         key: "ray_tracing",
         value: if c.ray_tracing { "1" } else { "0" }.to_owned(),
@@ -627,224 +543,10 @@ fn larp_env(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     (env, said, menu)
 }
 
-/// The switches larp's official AMD release starts with (2026-12-11), as its
-/// own `bin\launch.ps1` sets them, and what each came from: its cache and data
-/// folders (`own`), its frame-rate cap from `options.ini` (30, 40 or 60; 60
-/// where the launcher's cap is another), its FSR files (`fsr` beside its
-/// program), DualSense triggers, prompts that follow the last device and its
-/// trainer. `LARP_FSR_FG_VERSION=3.1` on an RX 9000 card (`card` is the card's
-/// name): its own `options.ini` says "If frame generation loses the card or
-/// misbehaves on an RX 9000 card, try 3.1", and the tester's RX 9070 XT lost
-/// the device 1.2 s after FSR 4.0's frame generation began (MiniXS and
-/// larp-amd pin 3.1 there for the same hang). `LARP_*` typed in Extra last, as
-/// its `user.env`.
-/// `fsr` is the FSR folder: larp's own beside its program where there is one,
-/// else the launcher's ([`amd_fsr`]).
-fn amd_env(c: &Choices, own: &Path, fsr: &Path, card: &str) -> (BTreeMap<String, String>, Vec<String>) {
-    let mut env = BTreeMap::new();
-    let mut said = Vec::new();
-    let mut set = |k: &str, v: String, why: &str| {
-        said.push(format!("{k}={v} ({why})"));
-        env.insert(k.to_owned(), v);
-    };
-    set("LARP_CACHE_DIR", own.join("cache").display().to_string(), "its shader and pipeline cache");
-    set("LARP_DATA_DIR", own.join("data").display().to_string(), "its saves and settings");
-    let rate = match frame_rate(&c.cap).0 {
-        r @ ("30" | "40") => r,
-        // (20, from Larp+'s F1 since 2026-12-11: its nearest, 30.)
-        "20" => "30",
-        _ => "60",
-    };
-    set("LARP_FRAME_RATE", rate.to_owned(), "its options.ini: 30, 40 or 60");
-    set("LARP_FSR_PATH", fsr.display().to_string(), "AMD's FSR files, the same as its package's");
-    set("LARP_DS_TRIGGERS", "1".to_owned(), "as its launch.ps1");
-    set("LARP_PROMPTS", "auto".to_owned(), "as its launch.ps1");
-    set("LARP_TRAINER", "1".to_owned(), "as its launch.ps1");
-    if rx9000(card) {
-        set("LARP_FSR_FG_VERSION", "3.1".to_owned(), "an RX 9000 card: its options.ini's advice for frame generation that loses the card");
-    }
-    for (k, v) in typed(&c.extra) {
-        set(&k, v, "typed in the launcher");
-    }
-    (env, said)
-}
-
-/// The FSR folder larp's official AMD release is given (2026-12-11): its own
-/// `fsr` beside its program where it has one (a whole package named by
-/// `MUD_LARP_AMD_EXE`), else the launcher's FidelityFX files, which are the
-/// same files (version 2.4.0, byte for byte), so the exe carries them once.
-fn amd_fsr(larp: &Larp, home: &Path) -> Result<PathBuf> {
-    let own = larp.exe.parent().map(|d| d.join("fsr")).filter(|d| d.join("amd_fidelityfx_upscaler_dx12.dll").is_file());
-    match own {
-        Some(dir) => Ok(dir),
-        None => super::fidelityfx(home),
-    }
-}
-
-/// The F1 menu's values Larp+ for AMD reads, of the launcher's choices
-/// (2026-12-11): NVIDIA's ([`larp_env`]) less what that build has no row for
-/// (Reflex, ray tracing's rows: its port left them out, `amd/larp-port-notes.md`),
-/// with the frame cap at one of its rows (30, 40, 60, 120 or 240: 90 is
-/// 60, 144 is 120, uncapped 240).
-const AMD_MENU_KEYS: [&str; 12] = [
-    "frame_rate",
-    "resolution",
-    "upscaler",
-    "upscaler_mode",
-    "frame_generation",
-    "frame_generator",
-    "antilag2",
-    "upscaler_sharpening",
-    "graphics_preset",
-    "fsr_version",
-    "display_mode",
-    "perf_overlay",
-];
-
-fn amd_menu(c: &Choices, larp: &Larp, home: &Path, fsr: &Path) -> Vec<ForMenu> {
-    let (_, _, menu) = larp_env(c, larp, home, fsr);
-    menu.into_iter()
-        .filter(|m| AMD_MENU_KEYS.contains(&m.key))
-        .map(|mut m| {
-            if m.key == "frame_rate" {
-                let rate = match m.value.as_str() {
-                    r @ ("30" | "40" | "60" | "120") => r.to_owned(),
-                    // (20, from NVIDIA's F1 list since 2026-12-11: this
-                    // build's lowest, 30.)
-                    "20" => "30".to_owned(),
-                    "90" => "60".to_owned(),
-                    "144" => "120".to_owned(),
-                    _ => "240".to_owned(),
-                };
-                m.switch_value.clone_from(&rate);
-                m.value = rate;
-            }
-            m
-        })
-        .collect()
-}
-
-/// Whether the card named `card` is an AMD RX 9000 one (RDNA 4), by its name
-/// ("AMD Radeon RX 9070 XT"; 2026-12-11).
-fn rx9000(card: &str) -> bool {
-    let upper = card.to_ascii_uppercase();
-    upper.split("RX ").skip(1).any(|rest| rest.starts_with('9') && rest[1..].starts_with(|c: char| c.is_ascii_digit()))
-}
-
-/// Plays the game with larp's official AMD release (2026-12-11): as its own
-/// `bin\launch.ps1` does (`run <game> --execute`, `--console series-s` for a
-/// Series S, `-- -skipToIIS` where the intro is skipped), with [`amd_env`]'s
-/// switches only, in its own folder `home\larp-amd` with Mudskipper's saves
-/// copied in on its first start. Its pipelines compiled first in the
-/// launcher's preload passes since 2026-12-11 where many are left (below), no
-/// menu files of our NVIDIA build and none of its switches. Its exit code.
-fn play_amd(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path: &Path, window: HWND) -> Result<u32> {
-    let own = larp.own(home);
-    std::fs::create_dir_all(own.join("cache"))?;
-    std::fs::create_dir_all(own.join("data"))?;
-    let seeded = seed_saves(c, home, &own.join("data"));
-    let (env, said, handed) = amd_switches(larp, c, home, &own)?;
-    let mut out = std::fs::File::create(log_path)?;
-    let _console = super::console::follow(log_path);
-    writeln!(out, "{}", super::window::found().line)?;
-    let build = larp.exe.parent().and_then(|d| std::fs::read_to_string(d.join("BUILD.txt")).ok()).and_then(|t| t.lines().next().map(str::to_owned));
-    writeln!(out, "engine         Larp+ on an AMD card: larp's official AMD release, {}: {}", build.as_deref().unwrap_or("its build line not found"), larp.exe.display())?;
-    // Built from its source with our menus added, where it was (2026-12-11,
-    // `build.rs`'s `larp_amd_pack`).
-    if let Some(note) = larp.exe.parent().and_then(|d| std::fs::read_to_string(d.join("LARP-PLUS.txt")).ok()) {
-        writeln!(out, "engine         {}", note.trim())?;
-    }
-    for line in &said {
-        writeln!(out, "larp switch    {line}")?;
-    }
-    for line in &seeded {
-        writeln!(out, "saves          copied from Mudskipper's for larp's first start: {line}")?;
-    }
-    for line in &handed {
-        writeln!(out, "larp menu      {line}")?;
-    }
-    // The pipelines compiled first in the launcher, in passes of its preload
-    // mode, with the bar, CANCEL and PLAY NOW, as on NVIDIA (2026-12-11, the
-    // user's note: "on larp+ for amd the compiling pipelines, do it in
-    // launcher like nvidia does"; [`preload`]). Only where the compile-before-
-    // play question would ask (`compile::ASK_FROM` or more to make): with
-    // fewer, or "Always compile pipelines before playing" off (PLAY_NOW,
-    // `window::go`), the game makes them at its menu as before.
-    if to_compile(larp, c, home) >= super::compile::ASK_FROM {
-        let prepared = preload(larp, c, game, &own, &env, &mut out, window);
-        super::window::progress(window, None);
-        // (Its game has no play-while-compiling switch: what is left is made
-        // at its menu, as always.)
-        MADE_IN_GAME.store(false, std::sync::atomic::Ordering::Release);
-        if !prepared? {
-            return Ok(super::CANCELLED_CODE);
-        }
-    }
-    super::window::status(window, "The game ...");
-    let mut cmd = amd_command(larp, c, game, &own, &env);
-    cmd.stdout(out.try_clone()?).stderr(out);
-    let mut child = cmd.spawn().with_context(|| format!("larp could not be started ({})", larp.exe.display()))?;
-    super::window::playing(window);
-    Ok(child.wait()?.code().unwrap_or(-1) as u32)
-}
-
-/// Larp's official AMD release's switches for a start in `own` and what was
-/// said of them: [`amd_env`]'s, and the launcher's choices handed to Larp+ for
-/// AMD's F1 menu. Taken out of [`play_amd`] 2026-12-11 for the launcher's
-/// warm too ([`warm`]; the user's note: "on larp+ for amd the compiling
-/// pipelines, do it in launcher like nvidia does"); unchanged.
-#[allow(clippy::type_complexity)]
-fn amd_switches(larp: &Larp, c: &Choices, home: &Path, own: &Path) -> Result<(BTreeMap<String, String>, Vec<String>, Vec<String>)> {
-    let card = mudskipper_hle::maker::pc().card.as_ref().map(|(_, name, _)| name.clone()).unwrap_or_default();
-    let fsr = amd_fsr(larp, home)?;
-    let (mut env, said) = amd_env(c, own, &fsr, &card);
-    // Larp+ for AMD (built with our F1, F3 and F11 menus, `build.rs`'s
-    // `larp_amd_pack`, 2026-12-11): the launcher's choices go to its F1 menu
-    // as on NVIDIA ([`amd_menu`], [`hand_to_menu`]), so the menu can change
-    // them in the game. The frame cap then too, not as a switch (a switch
-    // greys the menu's row out), unless typed in Extra.
-    let ours = larp.exe.parent().is_some_and(|d| d.join("LARP-PLUS.txt").is_file());
-    let handed = if ours {
-        if !typed(&c.extra).contains_key("LARP_FRAME_RATE") {
-            env.remove("LARP_FRAME_RATE");
-        }
-        if mudskipper_menu::store::asked("MUD_SETTINGS_STORE") {
-            env.insert(STORE_SWITCH.to_owned(), "1".to_owned());
-        }
-        hand_to_menu(own, &amd_menu(c, larp, home, &fsr), &mut env)
-    } else {
-        Vec::new()
-    };
-    Ok((env, said, handed))
-}
-
-/// Larp's official AMD release on `game` with the run's switches `env`, in its
-/// own folder `own`, without a console, as its `bin\launch.ps1` starts it
-/// ([`play_amd`]). Taken out of `play_amd` 2026-12-11 for its preload passes
-/// too ([`preload`]; the user's note: "on larp+ for amd the compiling
-/// pipelines, do it in launcher like nvidia does"); unchanged.
-fn amd_command(larp: &Larp, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<String, String>) -> Command {
-    let mut cmd = Command::new(&larp.exe);
-    cmd.arg("run").arg(game).arg("--execute");
-    if c.series_s {
-        cmd.args(["--console", "series-s"]);
-    }
-    cmd.arg("--");
-    if super::choices::skip_intro(c) {
-        cmd.arg("-skipToIIS");
-    }
-    cmd.env_clear();
-    for (k, v) in std::env::vars_os() {
-        let upper = k.to_string_lossy().to_ascii_uppercase();
-        if !(upper.starts_with("LARP_") || upper.starts_with("MUD_") || mudskipper_core::names::is_old(&upper)) {
-            cmd.env(k, v);
-        }
-    }
-    cmd.envs(env);
-    cmd.current_dir(own);
-    cmd.stdin(Stdio::null()).creation_flags(super::CREATE_NO_WINDOW);
-    cmd
-}
+// (Larp's official AMD release, Larp+ for AMD: its switches `amd_env`, its FSR folder
+// `amd_fsr`, its F1 menu's values `amd_menu`, `rx9000`, `play_amd`, `amd_switches` and
+// `amd_command` went with it on 2026-12-11, the user: "for amd, remove larp+, all
+// engine details everything, keep mudskipper and all engine details".)
 
 /// The game's own ray tracing settings for a level of `RT_LEVELS` above Off
 /// (2026-12-06): Low, the sun's and local lights' ray-traced shadows at the
@@ -1135,15 +837,15 @@ fn written_last(own: &Path) -> BTreeMap<String, String> {
 /// choice where the launcher can hold it (it would hand the same value on
 /// again: [`handed`]), and the mark is set to it. So the launcher shows what
 /// the game plays, and a choice changed in the launcher differs from the mark
-/// and is written ([`hand_to_menu`]). Both Larp+ builds (NVIDIA's in
-/// `home\larp`, Larp+ for AMD's in `home\larp-amd`). Mudskipper's own engine
+/// and is written ([`hand_to_menu`]). Larp+'s, in `home\larp` (Larp+ for
+/// AMD's `home\larp-amd` went with it on 2026-12-11). Mudskipper's own engine
 /// already shares its F1's (read back by `Choices::read`). Whether anything
 /// changed.
 pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
     if !chosen(c) {
         return false;
     }
-    let own = home.join(if c.maker == Maker::Amd { "larp-amd" } else { "larp" });
+    let own = home.join("larp");
     let mut last = written_last(&own);
     if last.is_empty() {
         // Nothing written yet: the launcher's choices go to the game at the
@@ -1177,11 +879,11 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
         let (Some(now), Some(wrote)) = (now, last.get(key).cloned()) else {
             continue;
         };
-        if same_value(key, &now, &wrote, c.maker) && !(with_it && key == "upscaler_mode") {
+        if same_value(key, &now, &wrote) && !(with_it && key == "upscaler_mode") {
             continue;
         }
         let mut next = c.clone();
-        if adopt(&mut next, key, &now) && handed(&next, home, key).is_some_and(|v| same_value(key, &v, &now, c.maker)) {
+        if adopt(&mut next, key, &now) && handed(&next, home, key).is_some_and(|v| same_value(key, &v, &now)) {
             tracing::info!(key, menu = %now, launcher = %wrote, "changed in the game's F1 menu: the launcher's choice follows");
             with_it |= key == "upscaler" && c.fsr == 0 && next.fsr != 0;
             *c = next;
@@ -1203,8 +905,9 @@ pub(super) fn follow_menu(c: &mut Choices, home: &Path) -> bool {
 /// The choices the launcher and larp's F1 menu share, followed back from F1
 /// ([`follow_menu`], 2026-12-11), by the key and file larp keeps each in.
 /// In this order: the upscaler before its mode, and both before frame
-/// generation, which needs one.
-const FOLLOWED: [(&str, MenuFile); 13] = [
+/// generation, which needs one. (Larp+ for AMD's Anti-Lag 2 and FSR version
+/// went with it on 2026-12-11.)
+const FOLLOWED: [(&str, MenuFile); 11] = [
     ("resolution", MenuFile::Settings),
     ("upscaler", MenuFile::Settings),
     ("upscaler_mode", MenuFile::Settings),
@@ -1212,9 +915,7 @@ const FOLLOWED: [(&str, MenuFile); 13] = [
     ("frame_generation", MenuFile::Settings),
     ("frame_rate", MenuFile::Settings),
     ("reflex", MenuFile::Settings),
-    ("antilag2", MenuFile::Settings),
     ("graphics_preset", MenuFile::Settings),
-    ("fsr_version", MenuFile::Menu),
     ("ray_tracing", MenuFile::Menu),
     ("display_mode", MenuFile::Menu),
     ("perf_overlay", MenuFile::Menu),
@@ -1222,9 +923,9 @@ const FOLLOWED: [(&str, MenuFile); 13] = [
 
 /// Whether F1's value `a` and `b` of `key` are the same choice (2026-12-11,
 /// [`follow_menu`]): caps by their rate ([`cap_of_rate`]), the rest by word.
-fn same_value(key: &str, a: &str, b: &str, maker: Maker) -> bool {
+fn same_value(key: &str, a: &str, b: &str) -> bool {
     if key == "frame_rate" {
-        return cap_of_rate(a, maker) == cap_of_rate(b, maker);
+        return cap_of_rate(a) == cap_of_rate(b);
     }
     a.trim().eq_ignore_ascii_case(b.trim())
 }
@@ -1272,17 +973,9 @@ fn adopt(c: &mut Choices, key: &str, v: &str) -> bool {
             }
             _ => false,
         },
-        "frame_rate" => cap_of_rate(v, c.maker).map(|cap| c.cap = cap).is_some(),
+        "frame_rate" => cap_of_rate(v).map(|cap| c.cap = cap).is_some(),
         "reflex" => REFLEX.iter().position(|r| is(r.0)).map(|at| c.reflex = at).is_some(),
-        "antilag2" => ANTILAG.iter().position(|a| is(a.0)).map(|at| c.antilag = at == 1).is_some(),
         "graphics_preset" => GRAPHICS.iter().position(|g| is(g.0)).map(|at| c.graphics = at).is_some(),
-        "fsr_version" => match v {
-            "4" | "3.1" => {
-                c.fsr4 = v == "4";
-                true
-            }
-            _ => false,
-        },
         "ray_tracing" => match v {
             "0" => {
                 c.ray_tracing = false;
@@ -1316,21 +1009,19 @@ fn adopt(c: &mut Choices, key: &str, v: &str) -> bool {
 }
 
 /// The value of `key` the launcher would hand larp's F1 menu for the choices
-/// `c` (2026-12-11, [`follow_menu`]): as [`larp_env`] makes them, or
-/// [`amd_menu`] for Larp+ for AMD; none where it hands none.
+/// `c` (2026-12-11, [`follow_menu`]): as [`larp_env`] makes them; none where
+/// it hands none.
 fn handed(c: &Choices, home: &Path, key: &str) -> Option<String> {
-    let larp = Larp { exe: PathBuf::new(), shaders: PathBuf::new(), official_amd: c.maker == Maker::Amd };
-    let menu = if larp.official_amd { amd_menu(c, &larp, home, Path::new("")) } else { larp_env(c, &larp, home, Path::new("")).2 };
-    menu.into_iter().find(|m| m.key == key).map(|m| m.value)
+    let larp = Larp { exe: PathBuf::new(), shaders: PathBuf::new() };
+    larp_env(c, &larp, home, Path::new("")).2.into_iter().find(|m| m.key == key).map(|m| m.value)
 }
 
 /// The launcher's cap (`choices::CAPS`' milliseconds) for larp's F1 frame
-/// cap `rate` on a card of `maker` (2026-12-11, [`follow_menu`]):
-/// `uncapped` (or 0) none; on an AMD card 240, Larp+ for AMD's highest, none
-/// too, as [`amd_menu`] hands none on as 240. Not a rate: nothing.
-fn cap_of_rate(rate: &str, maker: Maker) -> Option<String> {
+/// cap `rate` (2026-12-11, [`follow_menu`]): `uncapped` (or 0) none. Not a
+/// rate: nothing. (Larp+ for AMD's 240 as none went with it, 2026-12-11.)
+fn cap_of_rate(rate: &str) -> Option<String> {
     let rate = rate.trim();
-    if rate.eq_ignore_ascii_case("uncapped") || (maker == Maker::Amd && rate == "240") {
+    if rate.eq_ignore_ascii_case("uncapped") {
         return Some(super::choices::UNCAPPED.to_owned());
     }
     let r = rate.parse::<f64>().ok().filter(|r| r.is_finite() && *r >= 0.0)?;
@@ -1367,7 +1058,7 @@ fn store_for(c: &Choices) -> Option<mudskipper_menu::store::Store> {
 /// is used ("off"); the console is Series S where the launcher names it.
 pub(super) fn recommend_now(c: &Choices, home: &Path) -> Vec<(String, String)> {
     let none = PathBuf::new();
-    let larp = Larp { exe: none.clone(), shaders: none.clone(), official_amd: false };
+    let larp = Larp { exe: none.clone(), shaders: none.clone() };
     let (_, _, menu) = larp_env(c, &larp, home, &none);
     let own = home.join("larp");
     let has_files = !title_settings(&own).is_empty();
@@ -1528,11 +1219,8 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
 /// Plays the game with larp for the choices `c`, its output in `log_path`;
 /// larp's exit code.
 pub(super) fn play(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path: &Path, window: HWND) -> Result<u32> {
-    // Larp's official AMD release on an AMD card, as its own package starts it
-    // (2026-12-11, [`play_amd`]).
-    if larp.official_amd {
-        return play_amd(larp, c, game, home, log_path, window);
-    }
+    // (Larp's official AMD release, `play_amd`, went with Larp+ for AMD on
+    // 2026-12-11.)
     let own = home.join("larp");
     std::fs::create_dir_all(own.join("cache"))?;
     std::fs::create_dir_all(own.join("data"))?;
@@ -1551,7 +1239,7 @@ pub(super) fn play(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path:
         writeln!(out, "engine         larp (NVIDIA RTX card): {}", larp.exe.display())?;
         writeln!(out, "               MUD_NV_ENGINE=mudskipper or MUD_ENGINE=mudskipper plays Mudskipper instead")?;
     } else {
-        let (line, then) = off_nvidia_line(c.maker, c.amd_larp);
+        let (line, then) = off_nvidia_line();
         tracing::warn!(maker = ?c.maker, "{line}");
         writeln!(out, "engine         {line}: {}", larp.exe.display())?;
         writeln!(out, "               {then}")?;
@@ -1854,10 +1542,9 @@ fn preload(
     // The commit before the passes: what PLAY NOW's game would start from
     // (a pass's own commit is given back when it is ended).
     let used_before = commit().map(|(used, _)| used);
-    // Larp+ for AMD (2026-12-11, below): PLAY NOW may always end the passes:
-    // its game has always made the rest at its menu, and the commit NVIDIA's
-    // compiler keeps (`fits`) is not AMD's.
-    super::PLAY_NOW_FITS.store(larp.official_amd, Ordering::Release);
+    // (PLAY NOW is offered as what is left fits, below; Larp+ for AMD's
+    // "always" went with it on 2026-12-11.)
+    super::PLAY_NOW_FITS.store(false, Ordering::Release);
     // The time left on the bar, from the recent rate across the passes
     // (2026-12-11, the user's note: "need a decent eta for time to do that for
     // both amd and nvidia"; `super::compile::Eta`).
@@ -1876,19 +1563,13 @@ fn preload(
                  launcher stops it) ..."
             ),
         );
-        // Larp+ for AMD's passes (2026-12-11, the user's note: "on larp+ for
-        // amd the compiling pipelines, do it in launcher like nvidia does"):
-        // its program started as `play_amd` starts it ([`amd_command`]), with
-        // its own preload mode (`LARP_PRELOAD=1`: the title held at its menu
-        // while the listed pipelines are made, then it leaves). Neither switch
-        // below: its compiler's worker cap (8, larp #208) stays, and it has no
-        // blob queue bound.
-        let mut cmd = if larp.official_amd { amd_command(larp, c, game, own, env) } else { command(larp, c, game, own, env) };
+        // (Larp+ for AMD's passes went with it on 2026-12-11.)
+        let mut cmd = command(larp, c, game, own, env);
         cmd.env("LARP_PRELOAD", "1").stdout(log.try_clone()?).stderr(log.try_clone()?);
         // Every processor for the compiles (2026-12-06): with a list the
         // title does not start in a pass (larp's `preload_before_title`), so
         // nothing else needs them; larp's own default is three quarters.
-        if !larp.official_amd && !env.contains_key("LARP_PRELOAD_THREADS") {
+        if !env.contains_key("LARP_PRELOAD_THREADS") {
             cmd.env("LARP_PRELOAD_THREADS", "max");
         }
         // No bound on the pipeline blob writer's queue while the launcher prepares
@@ -1897,7 +1578,7 @@ fn preload(
         // queue small while the game runs), and a dropped blob is made again in the
         // game, a hitch. Nothing else runs during a pass, so the memory is free; in
         // the game the bound stays. `LARP_PIPELINE_BLOB_QUEUE_MB` typed in Extra wins.
-        if !larp.official_amd && !env.contains_key("LARP_PIPELINE_BLOB_QUEUE_MB") {
+        if !env.contains_key("LARP_PIPELINE_BLOB_QUEUE_MB") {
             cmd.env("LARP_PIPELINE_BLOB_QUEUE_MB", "0");
         }
         let mut child = cmd.spawn().with_context(|| format!("larp could not be started ({})", larp.exe.display()))?;
@@ -1913,9 +1594,9 @@ fn preload(
                 preload_progress(&said_since(&log_path, from), pass, began.elapsed().as_secs(), &mut eta, passes_began.elapsed().as_secs_f64())
             {
                 // PLAY NOW is offered while what is left fits in the game's
-                // own process (2026-12-06, `fits`); always on AMD (above).
+                // own process (2026-12-06, `fits`).
                 let left = p.total.saturating_sub(p.done) as u64;
-                super::PLAY_NOW_FITS.store(larp.official_amd || fits(left, used_before).is_ok(), Ordering::Release);
+                super::PLAY_NOW_FITS.store(fits(left, used_before).is_ok(), Ordering::Release);
                 super::window::progress(window, Some(p));
             }
             if super::CANCELLED.load(Ordering::Acquire) {
@@ -2016,12 +1697,9 @@ impl Drop for PassRate {
 /// or there is no list yet: on a first start the title has to run to create
 /// its set, which the first pass does as before.
 pub(super) fn to_compile(larp: &Larp, c: &Choices, home: &Path) -> u64 {
-    // Larp+ for AMD's too since 2026-12-11 (the user's note: "on larp+ for amd
-    // the compiling pipelines, do it in launcher like nvidia does"), in its
-    // own folder ([`Larp::own`]); it was none, its pipelines made only while
-    // the title was held at its menu. Its list is the same kind of file as
-    // NVIDIA's larp's (records of the title's creations), so the count is
-    // read the same way ([`LISTED_EACH`]).
+    // (In larp's own folder, [`Larp::own`]; Larp+ for AMD's count, 2026-12-11,
+    // went with it the same day. `c` is kept for the callers.)
+    let _ = c;
     let pipelines = larp.own(home).join("cache").join("pipelines");
     let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
     if listed == 0 {
@@ -2044,8 +1722,7 @@ pub(super) fn to_compile(larp: &Larp, c: &Choices, home: &Path) -> u64 {
 /// pipelines (about one a [`LISTED_EACH`]) and how many are still to make
 /// ([`to_compile`]).
 pub(super) fn cache_health(larp: &Larp, c: &Choices, home: &Path) -> super::CacheHealth {
-    // The engine's own folder: larp's official AMD release keeps its cache
-    // apart (2026-12-11, [`Larp::own`]).
+    // The engine's own folder ([`Larp::own`]).
     let cache = larp.own(home).join("cache");
     let pipelines = cache.join("pipelines");
     let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len()) / LISTED_EACH;
@@ -2069,27 +1746,7 @@ pub(super) fn cache_health(larp: &Larp, c: &Choices, home: &Path) -> super::Cach
 /// nothing": larp's run passed them over). The same preload passes Play runs
 /// first ([`preload`]), with the same switches and settings as a start.
 pub(super) fn warm(larp: &Larp, c: &Choices, game: &Path, home: &Path, log_path: &Path, window: HWND) -> Result<u32> {
-    // Larp+ for AMD's pipelines made ahead too, in the same passes as its
-    // Play ([`play_amd`]; 2026-12-11, the user's note: "on larp+ for amd the
-    // compiling pipelines, do it in launcher like nvidia does"). It said
-    // "nothing to do here" before: its game made them at its menu only.
-    if larp.official_amd {
-        let own = larp.own(home);
-        std::fs::create_dir_all(own.join("cache"))?;
-        std::fs::create_dir_all(own.join("data"))?;
-        let (env, _, handed) = amd_switches(larp, c, home, &own)?;
-        let mut out = std::fs::File::create(log_path)?;
-        let _console = super::console::follow(log_path);
-        writeln!(out, "{}", super::window::found().line)?;
-        writeln!(out, "warm           Larp+ for AMD's pipelines made ahead, without play: {}", larp.exe.display())?;
-        for line in &handed {
-            writeln!(out, "larp menu      {line}")?;
-        }
-        let prepared = preload(larp, c, game, &own, &env, &mut out, window);
-        super::window::progress(window, None);
-        MADE_IN_GAME.store(false, std::sync::atomic::Ordering::Release);
-        return Ok(if prepared? { 0 } else { super::CANCELLED_CODE });
-    }
+    // (Larp+ for AMD's passes went with it on 2026-12-11.)
     let own = home.join("larp");
     std::fs::create_dir_all(own.join("cache"))?;
     std::fs::create_dir_all(own.join("data"))?;
@@ -2127,14 +1784,13 @@ pub(super) fn fits_in_play(missing: u64) -> Result<(), String> {
     fits(missing, commit().map(|(used, _)| used))
 }
 
-/// Why the compile-before-play question's Play now is not offered for `larp`
-/// with `missing` pipelines to make ([`fits_in_play`]), else `None`. Always
-/// offered on Larp+ for AMD (2026-12-11, with its passes, the user's note: "on
-/// larp+ for amd the compiling pipelines, do it in launcher like nvidia
-/// does"): its game has always made them at its menu, and the commit NVIDIA's
-/// compiler keeps for each ([`FRESH_COMMIT`]) is not AMD's.
+/// Why the compile-before-play question's Play now is not offered with
+/// `missing` pipelines to make ([`fits_in_play`]), else `None`. (Larp+ for
+/// AMD's "always offered" went with it on 2026-12-11; `larp` is kept for the
+/// callers.)
 pub(super) fn no_play_now(larp: &Larp, missing: u64) -> Option<String> {
-    if larp.official_amd { None } else { fits_in_play(missing).err() }
+    let _ = larp;
+    fits_in_play(missing).err()
 }
 
 /// [`fits_in_play`] with the commit in use `used` (`None`: not known).
@@ -2335,28 +1991,15 @@ fn driver_library(maker: Maker) -> &'static str {
     if maker == Maker::Amd { "atiadlxx.dll" } else { "nvapi64.dll" }
 }
 
-/// The launcher's lines for larp started on a card not NVIDIA RTX: an AMD
-/// card by Home's Engine choice (`amd_larp`, 2026-12-10) or `MUD_ENGINE=larp`;
-/// any other (an older NVIDIA card, Intel's) by the user's routing of
-/// 2026-12-06. (Mudskipper(1)'s line, merged 2026-12-06, with the routing's
-/// case added.)
-fn off_nvidia_line(maker: Maker, amd_larp: bool) -> (String, &'static str) {
-    if maker == Maker::Amd && amd_larp {
-        (
-            "larp on an AMD card (Home's Engine choice: Larp+)".to_owned(),
-            "FSR 4 or FSR 3.1 in place of DLSS, FSR frame generation, AMD Anti-Lag 2 in place of Reflex; Home's Engine choice Mudskipper plays Mudskipper",
-        )
-    } else if maker == Maker::Amd {
-        (
-            "larp on an AMD card (MUD_ENGINE=larp; larp has not been tried on such a card here)".to_owned(),
-            "FSR in place of DLSS, Reflex off; unset MUD_ENGINE for Mudskipper",
-        )
-    } else {
-        (
-            "larp on a card not NVIDIA RTX (every card but an AMD one plays larp)".to_owned(),
-            "FSR in place of DLSS, Reflex off; MUD_ENGINE=mudskipper plays Mudskipper instead",
-        )
-    }
+/// The launcher's lines for larp started on a card not NVIDIA RTX (an older
+/// NVIDIA card, Intel's) by the user's routing of 2026-12-06. (Mudskipper(1)'s
+/// line, merged 2026-12-06; an AMD card's lines went with Larp+ for AMD on
+/// 2026-12-11, as an AMD card never plays larp now.)
+fn off_nvidia_line() -> (String, &'static str) {
+    (
+        "larp on a card not NVIDIA RTX (every card but an AMD one plays larp)".to_owned(),
+        "FSR in place of DLSS, Reflex off; MUD_ENGINE=mudskipper plays Mudskipper instead",
+    )
 }
 
 /// The files under `dir`, in its folders too (larp's blobs).
@@ -2613,7 +2256,7 @@ mod tests {
         let mut c = Choices { maker: Maker::NvidiaRtx, ray_tracing: false, borderless: true, graphics: 1, ..Choices::default() };
         c.extra.clear();
         let dir = std::env::temp_dir();
-        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders"), official_amd: false };
+        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders") };
         let (_, _, menu) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
         let find = |k: &str| menu.iter().find(|m| m.key == k).unwrap_or_else(|| panic!("{k} not handed on"));
         let rt = find("ray_tracing");
@@ -2637,7 +2280,7 @@ mod tests {
         // the starved textures, animations, sound and menus back.
         c.extra = ["MUD_LARP_SMALL_CARD", "MUD_LARP_STREAM_BUDGET", "MUD_RAM_TIER"].map(|k| format!("{k}=1")).join(";");
         let dir = std::env::temp_dir();
-        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders"), official_amd: false };
+        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders") };
         // Every graphics level and output the launcher offers, at its default
         // and at each other: nothing that holds the textures or the card's
         // memory down goes to larp unless typed in Extra (the user: "make
@@ -2792,7 +2435,7 @@ mod tests {
     #[test]
     fn the_pipelines_to_compile_are_the_list_less_the_blobs() {
         let home = tempfile::tempdir().unwrap();
-        let larp = Larp { exe: home.path().join("larp.exe"), shaders: home.path().join("shaders"), official_amd: false };
+        let larp = Larp { exe: home.path().join("larp.exe"), shaders: home.path().join("shaders") };
         let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
         let pipelines = home.path().join("larp").join("cache").join("pipelines");
         assert_eq!(to_compile(&larp, &c, home.path()), 0, "no list: a first start");
@@ -2807,32 +2450,8 @@ mod tests {
         assert_eq!(to_compile(&larp, &c, home.path()), 0, "covered by finished passes");
     }
 
-    /// Larp+ for AMD's pipelines are counted too, in its own folder, and its
-    /// Play now is always offered (2026-12-11, the user's note: "on larp+ for
-    /// amd the compiling pipelines, do it in launcher like nvidia does").
-    #[test]
-    fn larp_plus_for_amd_counts_its_own_pipelines() {
-        let home = tempfile::tempdir().unwrap();
-        let larp = Larp { exe: home.path().join("larp.exe"), shaders: home.path().join("shaders"), official_amd: true };
-        let c = Choices { maker: Maker::Amd, amd_larp: true, ..Choices::default() };
-        assert_eq!(to_compile(&larp, &c, home.path()), 0, "no list: a first start");
-        // NVIDIA's folder is not AMD's.
-        let nvidia = home.path().join("larp").join("cache").join("pipelines");
-        std::fs::create_dir_all(&nvidia).unwrap();
-        std::fs::write(nvidia.join("created-pipelines.bin"), vec![0u8; (LISTED_EACH * 1000) as usize]).unwrap();
-        assert_eq!(to_compile(&larp, &c, home.path()), 0);
-        let pipelines = home.path().join("larp-amd").join("cache").join("pipelines");
-        std::fs::create_dir_all(pipelines.join("blobs-windows-v1-amd").join("ab")).unwrap();
-        std::fs::write(pipelines.join("created-pipelines.bin"), vec![0u8; (LISTED_EACH * 500) as usize]).unwrap();
-        for n in 0..20 {
-            std::fs::write(pipelines.join("blobs-windows-v1-amd").join("ab").join(n.to_string()), b"x").unwrap();
-        }
-        assert_eq!(to_compile(&larp, &c, home.path()), 480);
-        assert_eq!(no_play_now(&larp, 1_000_000), None);
-        let mark = Mark::now(&larp, c.maker, LISTED_EACH * 500, 20);
-        std::fs::write(pipelines.join(PRELOAD_MARK), mark.text()).unwrap();
-        assert_eq!(to_compile(&larp, &c, home.path()), 0, "covered by finished passes");
-    }
+    // (`larp_plus_for_amd_counts_its_own_pipelines` went with Larp+ for AMD
+    // on 2026-12-11.)
 
     /// The launcher's cache line on NVIDIA reads larp's own cache (2026-12-08,
     /// the user's "cache is cold" with larp's full): cold with nothing, to
@@ -2841,7 +2460,7 @@ mod tests {
     fn the_cache_line_reads_larps_own_cache() {
         use super::super::CacheHealth;
         let home = tempfile::tempdir().unwrap();
-        let larp = Larp { exe: home.path().join("larp.exe"), shaders: home.path().join("shaders"), official_amd: false };
+        let larp = Larp { exe: home.path().join("larp.exe"), shaders: home.path().join("shaders") };
         let c = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
         assert_eq!(cache_health(&larp, &c, home.path()), CacheHealth::Cold, "a first start");
         let cache = home.path().join("larp").join("cache");
@@ -2884,7 +2503,7 @@ mod tests {
         // Choosing 60 in the launcher again now differs from the mark, so
         // it is written to the game's file.
         c.cap = "16.667".into();
-        let (_, _, menu) = larp_env(&c, &Larp { exe: PathBuf::new(), shaders: PathBuf::new(), official_amd: false }, home.path(), Path::new(""));
+        let (_, _, menu) = larp_env(&c, &Larp { exe: PathBuf::new(), shaders: PathBuf::new() }, home.path(), Path::new(""));
         let mut env = BTreeMap::new();
         hand_to_menu(&own, &menu, &mut env);
         assert_eq!(ini_value(&std::fs::read_to_string(&settings).unwrap(), "frame_rate").as_deref(), Some("60"));
@@ -2895,19 +2514,14 @@ mod tests {
         std::fs::write(&settings, "[picture]\r\nframe_rate = uncapped\r\n").unwrap();
         assert!(follow_menu(&mut c, home.path()));
         assert_eq!(c.cap, super::super::choices::UNCAPPED);
-        // Mudskipper's own engine is not larp's: nothing read.
-        let mut amd = Choices { maker: Maker::Amd, amd_larp: false, cap: "16.667".into(), ..Choices::default() };
+        // Mudskipper's own engine (an AMD card's alone since 2026-12-11) is
+        // not larp's: nothing read. (Larp+ for AMD's own folder and its 240
+        // went with it the same day.)
+        let mut amd = Choices { maker: Maker::Amd, cap: "16.667".into(), ..Choices::default() };
         assert!(!follow_menu(&mut amd, home.path()));
-        // Larp+ for AMD: its own folder, and its 240 is uncapped.
-        let amd_own = home.path().join("larp-amd");
-        std::fs::create_dir_all(amd_own.join("data").join("T")).unwrap();
-        std::fs::write(amd_own.join(MENU_MARK), "frame_rate = 60\r\n").unwrap();
-        std::fs::write(amd_own.join("data").join("T").join("settings.ini"), "[picture]\r\nframe_rate = 240\r\n").unwrap();
-        amd.amd_larp = true;
-        assert!(follow_menu(&mut amd, home.path()));
-        assert_eq!(amd.cap, super::super::choices::UNCAPPED);
-        assert_eq!(cap_of_rate("40", Maker::Amd).as_deref(), Some("25.000"));
-        assert_eq!(cap_of_rate("fast", Maker::NvidiaRtx), None);
+        assert_eq!(amd.cap, "16.667");
+        assert_eq!(cap_of_rate("40").as_deref(), Some("25.000"));
+        assert_eq!(cap_of_rate("fast"), None);
     }
 
     /// The other choices the launcher shares with larp's F1 menu follow it
@@ -2958,7 +2572,7 @@ mod tests {
     #[test]
     fn an_nvidia_card_gets_larps_sun_shadow_fix() {
         let dir = std::env::temp_dir();
-        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders"), official_amd: false };
+        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders") };
         for (maker, fixed) in [(Maker::NvidiaRtx, true), (Maker::Other, false), (Maker::Amd, false)] {
             let mut c = Choices { maker, ..Choices::default() };
             c.extra.clear();
@@ -3027,24 +2641,24 @@ mod tests {
         assert!(!chosen(&c), "switched off");
     }
 
-    /// Home's Engine choice on an AMD card (2026-12-10): Larp plays larp,
-    /// Mudskipper (the default) Mudskipper; no other card reads it.
+    /// An AMD card plays Mudskipper's engine alone (2026-12-11, Larp+ for AMD
+    /// removed, the user: "for amd, remove larp+ ... keep mudskipper"; Home's
+    /// Engine choice played larp there from 2026-12-10): whatever
+    /// `MUD_ENGINE` or `MUD_NV_ENGINE` says; every other card plays larp.
     #[test]
-    fn an_amd_card_plays_the_engine_chosen() {
-        if std::env::var_os("MUD_ENGINE").is_some() {
+    fn an_amd_card_plays_mudskipper_alone() {
+        if std::env::var_os("MUD_ENGINE").is_some() || std::env::var_os("MUD_NV_ENGINE").is_some() {
             return;
         }
-        let amd = |amd_larp| Choices { maker: Maker::Amd, amd_larp, ..Choices::default() };
-        assert!(chosen(&amd(true)), "Larp chosen");
-        assert!(!chosen(&amd(false)), "Mudskipper chosen");
+        assert!(!chosen(&Choices { maker: Maker::Amd, ..Choices::default() }));
+        assert!(!chosen(&Choices { maker: Maker::Amd, extra: "MUD_ENGINE=larp".into(), ..Choices::default() }));
         for maker in [Maker::NvidiaRtx, Maker::Other] {
-            assert!(chosen(&Choices { maker, amd_larp: false, ..Choices::default() }), "{maker:?}");
+            assert!(chosen(&Choices { maker, ..Choices::default() }), "{maker:?}");
         }
-        // MUD_ENGINE still goes first; MUD_NV_ENGINE is NVIDIA's side's alone.
-        assert!(!decide(Maker::Amd, true, Some("mudskipper"), None));
-        assert!(decide(Maker::Amd, false, Some("larp"), None));
-        assert!(decide(Maker::Amd, true, None, Some("mudskipper")));
-        assert!(!decide(Maker::NvidiaRtx, true, None, Some("mudskipper")));
+        for (engine, nv) in [(Some("larp"), None), (None, Some("larp")), (Some("mudskipper"), None), (None, None)] {
+            assert!(!decide(Maker::Amd, engine, nv), "MUD_ENGINE={engine:?} MUD_NV_ENGINE={nv:?}");
+        }
+        assert!(!decide(Maker::NvidiaRtx, None, Some("mudskipper")));
     }
 
     #[test]
@@ -3061,12 +2675,13 @@ mod tests {
             (Amd, None, Some("mudskipper"), false),
             (NvidiaRtx, None, Some("mudskipper"), false),
             (NvidiaRtx, None, Some("larp"), true),
-            // MUD_ENGINE=larp: larp on any card, over MUD_NV_ENGINE.
-            (Amd, Some("larp"), None, true),
+            // MUD_ENGINE=larp: larp on any card but an AMD one (never there
+            // since 2026-12-11, Larp+ for AMD removed), over MUD_NV_ENGINE.
+            (Amd, Some("larp"), None, false),
             (Other, Some(" LARP "), None, true),
             (NvidiaRtx, Some("larp"), None, true),
             (NvidiaRtx, Some("larp"), Some("mudskipper"), true),
-            (Amd, Some("larp"), Some("mudskipper"), true),
+            (Amd, Some("larp"), Some("mudskipper"), false),
             // MUD_ENGINE=mudskipper: Mudskipper on any card.
             (NvidiaRtx, Some("mudskipper"), None, false),
             (NvidiaRtx, Some("Mudskipper"), Some("larp"), false),
@@ -3078,21 +2693,25 @@ mod tests {
             (NvidiaRtx, Some("junk"), Some("mudskipper"), false),
         ];
         for (maker, engine, nv, larp) in cases {
-            assert_eq!(decide(maker, false, engine, nv), larp, "{maker:?} MUD_ENGINE={engine:?} MUD_NV_ENGINE={nv:?}");
+            assert_eq!(decide(maker, engine, nv), larp, "{maker:?} MUD_ENGINE={engine:?} MUD_NV_ENGINE={nv:?}");
         }
-        // Typed in the launcher's own settings.
+        // Typed in the launcher's own settings. (An AMD card's
+        // `MUD_ENGINE=larp` plays Mudskipper since 2026-12-11.)
         if std::env::var_os("MUD_ENGINE").is_none() && std::env::var_os("MUD_NV_ENGINE").is_none() {
-            let c = Choices { maker: Amd, extra: "MUD_ENGINE=larp".into(), ..Choices::default() };
+            let c = Choices { maker: Other, extra: "MUD_ENGINE=larp".into(), ..Choices::default() };
             assert!(chosen(&c));
             let c = Choices { maker: NvidiaRtx, extra: "MUD_ENGINE=mudskipper".into(), ..Choices::default() };
             assert!(!chosen(&c));
         }
     }
 
+    /// Larp on a card not NVIDIA RTX gets FSR and no Reflex. (Still for both
+    /// makers: `larp_env` is the same whatever plays it; an AMD card never
+    /// starts larp since 2026-12-11.)
     #[test]
     fn larp_on_an_amd_card_gets_fsr_and_no_reflex() {
         let dir = std::env::temp_dir();
-        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders"), official_amd: false };
+        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders") };
         for maker in [Maker::Amd, Maker::Other] {
             let mut c = Choices { maker, fsr: 1, framegen: true, dlss: true, ..Choices::default() };
             c.extra.clear();
@@ -3110,43 +2729,18 @@ mod tests {
         assert_eq!(menu.iter().find(|m| m.key == "reflex").map(|m| m.value.as_str()), Some("on"));
         assert_eq!(driver_library(Maker::Amd), "atiadlxx.dll");
         assert_eq!(driver_library(Maker::NvidiaRtx), "nvapi64.dll");
-        assert!(off_nvidia_line(Maker::Amd, false).0.contains("AMD"));
-        assert!(off_nvidia_line(Maker::Amd, true).0.contains("Engine choice"));
-        assert!(off_nvidia_line(Maker::Other, false).1.contains("MUD_ENGINE=mudskipper"));
+        let (line, then) = off_nvidia_line();
+        assert!(line.contains("not NVIDIA RTX") && then.contains("MUD_ENGINE=mudskipper"));
     }
 
-    /// Larp on an AMD card by Home's Engine choice (2026-12-10): FSR 4 or 3.1
-    /// as chosen in larp's menu file, FSR's frame generation at 2x at most,
-    /// AMD Anti-Lag 2 as chosen, Reflex off; no NVIDIA fix for shadows.
+    /// Larp hands over no FSR version and no Anti-Lag 2 on any card: both
+    /// were Larp+ for AMD's, which went on 2026-12-11 (its own test,
+    /// `larp_on_an_amd_card_gets_its_fsr_version_and_anti_lag`, with it).
     #[test]
-    fn larp_on_an_amd_card_gets_its_fsr_version_and_anti_lag() {
+    fn larp_hands_over_no_fsr_version_or_anti_lag() {
         let dir = std::env::temp_dir();
-        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders"), official_amd: false };
-        let mut c = Choices { maker: Maker::Amd, amd_larp: true, fsr: 2, framegen: true, framegen_times: 4, antilag: true, ..Choices::default() };
-        c.extra.clear();
-        c.series_s = false;
-        for (fsr4, version) in [(true, "4"), (false, "3.1")] {
-            c.fsr4 = fsr4;
-            let (env, _, menu) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
-            let entry = |k: &str| menu.iter().find(|m| m.key == k);
-            let fsr_version = entry("fsr_version").expect("the FSR version");
-            assert_eq!((fsr_version.value.as_str(), fsr_version.switch, fsr_version.file), (version, "LARP_FSR_VERSION", MenuFile::Menu));
-            assert_eq!(entry("frame_generation").map(|m| m.value.as_str()), Some("2x"));
-            assert_eq!(entry("frame_generator").map(|m| m.value.as_str()), Some("fsr"));
-            assert_eq!(entry("antilag2").map(|m| (m.value.as_str(), m.switch)), Some(("on", "LARP_ANTILAG2")));
-            assert_eq!(entry("reflex").map(|m| m.value.as_str()), Some("off"));
-            assert!(!env.contains_key("LARP_DLSS_PATH"));
-            assert!(SUN_SHADOW_FIX.iter().all(|(k, _)| entry(k).is_none()), "NVIDIA's shadow fix");
-        }
-        c.antilag = false;
-        let (_, _, menu) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
-        assert_eq!(menu.iter().find(|m| m.key == "antilag2").map(|m| m.value.as_str()), Some("off"));
-        // Upscaler off: no FSR version handed over.
-        c.fsr = 0;
-        let (_, _, menu) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
-        assert!(menu.iter().all(|m| m.key != "fsr_version"));
-        // NVIDIA's runs hand over neither (2026-12-10: unchanged there).
-        for maker in [Maker::NvidiaRtx, Maker::Other] {
+        let larp = Larp { exe: dir.join("larp.exe"), shaders: dir.join("shaders") };
+        for maker in [Maker::NvidiaRtx, Maker::Other, Maker::Amd] {
             let mut c = Choices { maker, fsr: 2, ..Choices::default() };
             c.extra.clear();
             let (_, _, menu) = larp_env(&c, &larp, &dir, &dir.join("fsr"));
@@ -3154,43 +2748,8 @@ mod tests {
         }
     }
 
-    /// Larp+ on an AMD card is larp's official AMD release (2026-12-11): its
-    /// `launch.ps1`'s switches only, 3.1 frame generation on an RX 9000 card,
-    /// Extra last; nothing of our build's (`LARP_SHADER_OPT`, menu values).
-    #[test]
-    fn larp_on_an_amd_card_starts_as_larps_amd_package() {
-        let dir = std::env::temp_dir();
-        let fsr = dir.join("fidelityfx");
-        let mut c = Choices { maker: Maker::Amd, amd_larp: true, ..Choices::default() };
-        c.extra.clear();
-        let own = dir.join("larp-amd");
-        let (env, said) = amd_env(&c, &own, &fsr, "AMD Radeon RX 9070 XT");
-        let get = |k: &str| env.get(k).map(String::as_str);
-        assert_eq!(get("LARP_CACHE_DIR"), Some(own.join("cache").to_str().unwrap()));
-        assert_eq!(get("LARP_DATA_DIR"), Some(own.join("data").to_str().unwrap()));
-        assert_eq!(get("LARP_FSR_PATH"), Some(fsr.to_str().unwrap()));
-        for (k, v) in [("LARP_DS_TRIGGERS", "1"), ("LARP_PROMPTS", "auto"), ("LARP_TRAINER", "1"), ("LARP_FSR_FG_VERSION", "3.1")] {
-            assert_eq!(get(k), Some(v), "{k}");
-        }
-        assert!(matches!(get("LARP_FRAME_RATE"), Some("30" | "40" | "60")));
-        assert_eq!(env.len(), 8, "{env:?}");
-        assert_eq!(said.len(), env.len());
-        assert!(!env.contains_key("LARP_SHADER_OPT") && !env.contains_key("LARP_SHADER_REPLACE"));
-        // Not an RX 9000: the newest frame generation, as its options.ini's default.
-        let (env, _) = amd_env(&c, &own, &fsr, "AMD Radeon RX 7900 XTX");
-        assert!(!env.contains_key("LARP_FSR_FG_VERSION"));
-        // Extra wins.
-        c.extra = "LARP_FSR_FG_VERSION=default; LARP_HDR=1".to_owned();
-        let (env, _) = amd_env(&c, &own, &fsr, "AMD Radeon RX 9070");
-        assert_eq!(env.get("LARP_FSR_FG_VERSION").map(String::as_str), Some("default"));
-        assert_eq!(env.get("LARP_HDR").map(String::as_str), Some("1"));
-        // The names: RX 9000 by its four digits.
-        for (name, is) in [("AMD Radeon RX 9070 XT", true), ("AMD Radeon RX 9060 XT", true), ("AMD Radeon RX 7900 XT", false), ("AMD Radeon RX 6800", false), ("AMD Radeon(TM) Graphics", false), ("", false)] {
-            assert_eq!(rx9000(name), is, "{name}");
-        }
-        // The Play help shows these switches on an AMD card.
-        assert!(passed(&Choices { maker: Maker::Amd, amd_larp: true, ..Choices::default() }).iter().any(|s| s == "LARP_TRAINER=1"));
-    }
+    // (`larp_on_an_amd_card_starts_as_larps_amd_package`, larp's official
+    // AMD release's switches, went with Larp+ for AMD on 2026-12-11.)
 
     #[test]
     fn saves_are_copied_once_and_only_read() {

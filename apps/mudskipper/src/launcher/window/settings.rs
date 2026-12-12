@@ -49,7 +49,7 @@ pub(super) fn kind_of(what: What) -> Kind {
         What::FramegenTarget => Kind::Field,
         What::Browse => Kind::Path,
         What::Overrides => Kind::Overrides,
-        What::Safe | What::Defaults | What::Shaders | What::Warm | What::WarmAll | What::ToolsLogs | What::BugReport | What::DlssFiles => Kind::Button,
+        What::Safe | What::Defaults | What::Shaders | What::Warm | What::WarmAll | What::DlssFiles => Kind::Button,
         _ => Kind::Step,
     }
 }
@@ -112,8 +112,9 @@ pub(super) fn items(tab: Tab, c: &Choices, larp: bool) -> Vec<Item> {
             all.push(Row(What::Overrides));
         }
         (Tab::Performance, true) => {
-            // (Larp on an AMD card by its own name, 2026-12-10.)
-            all.push(Heading(if c.larp_on_amd() { "launcher.heading.amd_larp_engine" } else { "launcher.heading.nvidia_engine" }));
+            // (Larp on an AMD card's own name, 2026-12-10, went with Larp+
+            // for AMD on 2026-12-11.)
+            all.push(Heading("launcher.heading.nvidia_engine"));
             all.push(Row(What::PerfOverlay));
             all.push(Heading("launcher.heading.presets"));
             all.push(Row(What::Defaults));
@@ -134,13 +135,16 @@ pub(super) fn items(tab: Tab, c: &Choices, larp: bool) -> Vec<Item> {
                 all.push(Heading("launcher.heading.cache"));
                 all.extend([What::Shaders, What::Warm, What::WarmAll].map(Row));
             }
-            all.push(Heading("launcher.heading.diagnostics"));
-            all.extend([What::ToolsLogs, What::BugReport].map(Row));
+            // (Diagnostics, Open logs folder and Bug report, went to the
+            // Console tab's toolbar on 2026-12-11, the user: "the button will
+            // be in the new console tab in there next to open logs folder".)
             if rtx {
                 all.push(Heading("launcher.heading.dlss"));
                 all.push(Row(What::DlssFiles));
             }
         }
+        // The Console tab has no rows: it is the console (`draw`).
+        (Tab::Console, _) => {}
     }
     all
 }
@@ -157,6 +161,8 @@ pub(super) fn scroll_key(tab: Tab) -> &'static str {
         Tab::Graphics => "settings.graphics",
         Tab::Performance => "settings.performance",
         Tab::Tools => "settings.tools",
+        // (Not scrolled by Settings: the console's log has its own view.)
+        Tab::Console => "settings.console",
     }
 }
 
@@ -190,6 +196,14 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let view = [x - 12, y + 42, w + 28, h - 42];
     // A sub-tab's rows slide up a little and fade in as it opens.
     let came = ui.anim(tab_key(), 1.0, PAGE_MS);
+    // The Console tab (2026-12-11): the console under the strip, with its
+    // own toolbar and log, in place of rows.
+    if s.tab == Tab::Console {
+        let drop = ((1.0 - came) * 10.0).round() as i32;
+        super::page_console::draw(ui, [x, y + 54 + drop, w, h - 54], &s.choices);
+        ui.sheet(view, NIGHT, 1.0 - came);
+        return;
+    }
     let top = ui.scroll_begin(scroll_key(s.tab), view);
     let mut at = top + ((1.0 - came) * 10.0).round() as i32;
     for (n, item) in items(s.tab, &s.choices, larp).into_iter().enumerate() {
@@ -380,7 +394,7 @@ struct Detail {
 
 impl Detail {
     fn of(ui: &Ui, s: &State, what: What, larp: bool, w: i32) -> Detail {
-        let mut help = help_text(what, larp, s.choices.larp_on_amd());
+        let mut help = help_text(what, larp);
         // What the next start passes, with the launch overrides
         // (2026-12-07, plan UI-11: it stood under Play's help).
         if what == What::Overrides {
@@ -449,7 +463,7 @@ fn more(s: &State, what: What, larp: bool) -> Vec<(&'static str, String, u32)> {
                 more.push((t("launcher.meta.cache"), t("launcher.meta.needs_warm").to_owned(), AMBER));
             }
         }
-        What::Browse | What::Prepare | What::CompileFirst | What::Shaders | What::Warm | What::WarmAll | What::ToolsLogs | What::BugReport => {
+        What::Browse | What::Prepare | What::CompileFirst | What::Shaders | What::Warm | What::WarmAll => {
             let found = Path::new(&c.exe).is_file();
             more.push((
                 t("launcher.meta.game_binary"),
@@ -505,13 +519,13 @@ mod tests {
 
     /// Each card and engine has its own rows, and none that means nothing
     /// there: Reflex and the DLSS files on an NVIDIA RTX card alone, Anti-Lag
-    /// 2 on an AMD card (either engine), Mudskipper's renderer and shader
-    /// cache only where its engine plays.
+    /// 2 on an AMD card, Mudskipper's renderer and shader cache only where
+    /// its engine plays. (An AMD card with Larp+ went with Larp+ for AMD,
+    /// 2026-12-11.)
     #[test]
     fn each_card_and_engine_has_its_own_rows() {
         let nvidia = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
-        let amd = Choices { maker: Maker::Amd, amd_larp: false, ..Choices::default() };
-        let amd_larp = Choices { maker: Maker::Amd, amd_larp: true, ..Choices::default() };
+        let amd = Choices { maker: Maker::Amd, ..Choices::default() };
         let other = Choices { maker: Maker::Other, ..Choices::default() };
 
         let g = rows(Tab::Graphics, &nvidia);
@@ -520,13 +534,11 @@ mod tests {
         let g = rows(Tab::Graphics, &amd);
         assert!(g.contains(&What::AntiLag) && g.contains(&What::Framegen) && g.contains(&What::FramegenTimes) && g.contains(&What::FramegenTarget));
         assert!(!g.contains(&What::Reflex) && !g.contains(&What::FramegenLevel));
-        let g = rows(Tab::Graphics, &amd_larp);
-        assert!(g.contains(&What::AntiLag) && g.contains(&What::FramegenLevel) && !g.contains(&What::Reflex) && !g.contains(&What::Framegen));
         let g = rows(Tab::Graphics, &other);
         assert!(!g.contains(&What::Reflex) && !g.contains(&What::AntiLag), "neither maker's own on another card");
         // The same eleven things to set on every one: only who upscales,
         // generates frames and shortens the delay differs.
-        for c in [&nvidia, &amd, &amd_larp, &other] {
+        for c in [&nvidia, &amd, &other] {
             let g = rows(Tab::Graphics, c);
             for what in [What::Fsr, What::FsrVersion, What::Sharpen, What::Cap, What::Output, What::Console, What::Borderless, What::RayTracing, What::MediumGraphics] {
                 assert!(g.contains(&what), "{:?}: {what:?}", c.maker);
@@ -535,11 +547,10 @@ mod tests {
 
         let p = rows(Tab::Performance, &amd);
         assert!(p.contains(&What::Fast) && p.contains(&What::Safe) && p.contains(&What::Log) && !p.contains(&What::PerfOverlay));
-        for c in [&nvidia, &amd_larp] {
+        for c in [&nvidia, &other] {
             let p = rows(Tab::Performance, c);
             assert_eq!(p, [What::PerfOverlay, What::Defaults, What::Overrides], "{:?}", c.maker);
         }
-        assert_eq!(items(Tab::Performance, &amd_larp, true)[0], Item::Heading("launcher.heading.amd_larp_engine"));
         assert_eq!(items(Tab::Performance, &nvidia, true)[0], Item::Heading("launcher.heading.nvidia_engine"));
 
         let tools = rows(Tab::Tools, &nvidia);
@@ -547,10 +558,15 @@ mod tests {
         let tools = rows(Tab::Tools, &amd);
         assert!(tools.contains(&What::Shaders) && tools.contains(&What::Warm) && tools.contains(&What::WarmAll) && tools.contains(&What::Prepare));
         assert!(!tools.contains(&What::DlssFiles), "no DLSS files on an AMD card");
-        assert!(!rows(Tab::Tools, &amd_larp).contains(&What::Shaders));
-        for c in [&nvidia, &amd, &amd_larp, &other] {
+        assert!(!rows(Tab::Tools, &other).contains(&What::Shaders));
+        for c in [&nvidia, &amd, &other] {
             let tools = rows(Tab::Tools, c);
-            assert!(tools.contains(&What::Browse) && tools.contains(&What::ToolsLogs) && tools.contains(&What::BugReport));
+            assert!(tools.contains(&What::Browse));
+        }
+        // The Console tab has no rows: it is the console, with Open logs
+        // folder and Bug report in its toolbar (2026-12-11).
+        for c in [&nvidia, &amd, &other] {
+            assert!(rows(Tab::Console, c).is_empty() && items(Tab::Console, c, true).is_empty());
         }
     }
 
@@ -558,8 +574,9 @@ mod tests {
     #[test]
     fn every_row_stands_once_and_has_a_kind() {
         for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
-            for amd_larp in [false, true] {
-                let c = Choices { maker, amd_larp, ..Choices::default() };
+            // (One pass per card since Larp+ for AMD went, 2026-12-11.)
+            {
+                let c = Choices { maker, ..Choices::default() };
                 let mut seen = Vec::new();
                 for tab in Tab::ALL {
                     for what in rows(tab, &c) {

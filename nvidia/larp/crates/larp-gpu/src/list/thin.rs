@@ -727,12 +727,60 @@ fn threads() -> usize {
     (cpus / 2).clamp(2, 8)
 }
 
+/// The translator threads' priority: above normal, and out of Windows 11's
+/// power throttling, unless `LARP_THIN_PRIORITY` is `0`, `normal` or `off`
+/// (vodka 360e65a, GPL-3.0-or-later, after recompdev/tequila b1bafc74;
+/// 2026-12-11).
+fn thin_priority_on(value: Option<&str>) -> bool {
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "normal" | "off"))
+}
+
+/// The translator threads bound where the title's frame threads are
+/// (`crate::host::frame_thread`) with `LARP_THIN_CORES` `1`, `fast` or
+/// `pcores`; on every processor otherwise (vodka 360e65a; 2026-12-11).
+fn thin_cores_fast(value: Option<&str>) -> bool {
+    matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("1" | "fast" | "pcores"))
+}
+
+#[cfg(test)]
+#[test]
+fn translator_priority_is_raised_and_binding_asked_for() {
+    // 2026-12-11 (vodka 360e65a).
+    assert!(thin_priority_on(None));
+    assert!(thin_priority_on(Some("1")));
+    assert!(!thin_priority_on(Some(" OFF ")));
+    assert!(!thin_priority_on(Some("normal")));
+    assert!(!thin_priority_on(Some("0")));
+    assert!(!thin_cores_fast(None));
+    assert!(thin_cores_fast(Some("PCores")));
+    assert!(!thin_cores_fast(Some("0")));
+}
+
 fn start() {
     let n = threads();
+    // Vodka 360e65a (skuza-oss/vodka, GPL-3.0-or-later), its adaptation of
+    // recompdev/tequila's scheduling (2026-12-11): the threads translating
+    // the title's lists are frame work, so they run above normal and are not
+    // throttled when the window loses focus.
+    let boost_prio = thin_priority_on(std::env::var("LARP_THIN_PRIORITY").ok().as_deref());
+    let fast_cores = thin_cores_fast(std::env::var("LARP_THIN_CORES").ok().as_deref());
     for i in 0..n {
         let worker = move || {
             TRANSLATOR.set(true);
             SHARD.set(i.min(MOST_THREADS - 1));
+            if fast_cores {
+                crate::host::frame_thread();
+            }
+            if boost_prio {
+                crate::host::disable_thread_power_throttling();
+                // SAFETY: plain call on our own translator thread.
+                unsafe {
+                    use windows::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+                    };
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+                }
+            }
             loop {
                 let recording = {
                     let mut ready = held(&READY);
@@ -750,7 +798,12 @@ fn start() {
             tracing::warn!(error = %e, "deferred lists: a thread less to translate them");
         }
     }
-    tracing::info!(threads = n, "deferred lists: list calls are written down and translated by threads of ours (LARP_DEFER_LISTS=1, or auto: as tried)");
+    tracing::info!(
+        threads = n,
+        priority = if boost_prio { "above_normal" } else { "normal" },
+        cores = if fast_cores { "fast" } else { "all" },
+        "deferred lists: list calls are written down and translated by threads of ours (LARP_DEFER_LISTS=1, or auto: as tried)"
+    );
 }
 
 /// The front of a title list whose calls are written down.
@@ -809,6 +862,9 @@ pub(crate) fn submitted_as(this: This) -> This {
 /// and lets the submitting thread steal & translate any queued recording in
 /// the batch before ever sleeping on a condvar.
 pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
+    // The hitch line's wait for translators (`LARP_HITCH_MS`; vodka
+    // 360e65a, 2026-12-11).
+    let thin_t0 = std::time::Instant::now();
     let mut out = Vec::with_capacity(lists.len());
     let mut slots: Vec<Option<Arc<Recording>>> = Vec::with_capacity(lists.len());
     let mut pending: Vec<Arc<Recording>> = Vec::new();
@@ -903,6 +959,7 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             }
         }
     }
+    crate::host::note_hitch_us(crate::host::HITCH_THIN_WAIT, thin_t0.elapsed().as_micros() as u64);
     final_out
 }
 
