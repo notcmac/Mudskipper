@@ -4,7 +4,7 @@ Mudskipper runs an Xbox Series title on a Windows PC, from your own copy of the 
 
 It brings together the best of the open-source work on this title: the larp engine and its forks, VIctory and its forks, and our own fixes, menus and launcher on top. [CREDITS.md](CREDITS.md) lists every project it builds on.
 
-> This repository holds no game files, code or assets. You need your own copy of the game. The project is not affiliated with or endorsed by the game's developer or publisher.
+> This repository holds no game files, code or assets. You need your own copy of the game. The project is not affiliated with or endorsed by the game's developer or publisher. Please read the [legal notice](#legal-notice).
 
 <!-- The launcher's pictures (2026-12-11): drawn by its own render test
      (`embedded_assets_decode_and_tabs_render`, MUD_LAUNCHER_SHOTS) with sample PCs, and kept as files
@@ -145,6 +145,10 @@ Mudskipper is made by **Mud** and **Cmac**, on top of a great deal of other peop
 - GIMZZY, DropItLikeItsHot, OceanDrive, VI-Ultrawide, DexNom, Belobug, FQY55kai, myokex and many more.
 
 **[CREDITS.md](CREDITS.md) has the full list**: every project, its licence and what we took from it. Commits taken from elsewhere name their source and author.
+
+## Legal notice
+
+Mudskipper does not condone, encourage, or support piracy in any form. Users are solely responsible for how they obtain their game files. Please ensure that all game files are acquired through legal and ethical means in accordance with applicable laws. Mudskipper and its developers accept no responsibility for illegally obtained game files or their use.
 
 ## Licence
 
