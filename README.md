@@ -107,7 +107,7 @@ The launcher is where Mudskipper starts, and it does the setup for you.
 - Windows 10 or 11 (64-bit) and a processor with AVX2
 - An NVIDIA RTX or AMD Radeon card with **8 GB** of video memory or more (12 GB or more recommended) and **Resizable BAR** turned on in the BIOS. On an 8 GB card, play at 1080p with ray tracing **Off**: Windows gives the game only about 6.3 to 6.8 GB of it, and ray tracing overflows that.
 - **32 GB of RAM** (64 GB recommended; a 16 GB PC gets lighter settings by itself)
-- A big enough page file: let Windows manage it, or set it to 64 GB or more
+- A fixed page file of 32 GB (32768 MB) or more, set by hand or by **PC Checks** (one that Windows sizes grows while you play, and that stutters)
 - Your own copy of the game
 
 ## Get playing

@@ -405,8 +405,10 @@ Try in this order:
   6. Last: Texture detail 1 level down (the launcher's own advice).
 Never set the Streaming budget below Default.
 
-16 GB of system memory or less: let Windows manage the page file, on an SSD, and close browsers and
-overlays. Players with 16 GB report crashes every 1 to 2 hours otherwise.
+Every PC: a fixed page file of 32 GB (32768 MB) or more, on an SSD; 40 GB (40960 MB) with 16 GB of
+system memory. PC Checks sets it for you and says how to do it by hand. One Windows sizes grows while
+the game plays, and that stutters. With 16 GB or less, also close browsers and overlays: players with
+16 GB report crashes every 1 to 2 hours otherwise.
 8 processor threads or fewer: expect 15 to 25 fps whatever the graphics settings.
 
 
