@@ -9,14 +9,14 @@
 
 > Mudskipper contains no game files, code or assets, and never will. You need your own legally obtained copy of the game. This is an independent open-source project, not affiliated with or endorsed by the game's developer or publisher, Microsoft, NVIDIA or AMD. Please read the [legal notice](#legal).
 
-<!-- The launcher's pictures (2026-12-12, the public launch): drawn by its own render test
-     (`embedded_assets_decode_and_tabs_render`, MUD_LAUNCHER_SHOTS) with sample PCs, and kept as files
-     of the v1.4.2 release, not in the repository: the asset policy allows only text here. -->
+<!-- The launcher's pictures (2026-12-12, the public launch; drawn again from 1.5 on 2026-12-13): drawn by its own
+     render test (`embedded_assets_decode_and_tabs_render`, MUD_LAUNCHER_SHOTS) with sample PCs, and kept as files
+     of the v1.5.0 release, not in the repository: the asset policy allows only text here. -->
 <p align="center">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.4.2/launcher-home-nvidia.png" alt="The launcher's Home page on an NVIDIA card: ready to play, with the row of checks along the bottom" width="49%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.4.2/launcher-home-amd.png" alt="The launcher's Home page on an AMD card" width="49%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.4.2/launcher-pc-checks.png" alt="PC Checks: driver, page file, shader cache and Windows settings, each with a fix" width="49%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.4.2/launcher-settings.png" alt="Settings: upscaler, frame generation, frame cap and more" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.5.0/launcher-home-nvidia.png" alt="The launcher's Home page on an NVIDIA card: ready to play, with the row of checks along the bottom" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.5.0/launcher-home-amd.png" alt="The launcher's Home page on an AMD card" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.5.0/launcher-pc-checks.png" alt="PC Checks: driver, page file, shader cache and Windows settings, each with a fix" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.5.0/launcher-settings.png" alt="Settings: upscaler, frame generation, frame cap and more" width="49%">
 </p>
 
 **[Download the latest release](https://github.com/notcmac/Mudskipper/releases/latest)** &nbsp;|&nbsp; **[Join the Discord](https://discord.com/invite/UjhwgXUuue)** &nbsp;|&nbsp; [What's new in 1.5](docs/release-notes/v1.5.0.md)
@@ -73,7 +73,7 @@ It happens once. It runs again after a new graphics driver (which empties the dr
 
 **The CMAC Engine is not a copy of one port.** It starts from LarpCity's open-source engine and brings together the core work of the major open-source projects for this title: vodka, MiniXS, larp-amd, Darner, Kelvaroq, VI-Ultrawide and many single fixes from their contributors. Each is credited by name in [CREDITS.md](CREDITS.md), down to the change ([port notes](nvidia/cmac-port-notes.md)). On top of that sits a large body of our own work:
 
-- **DLSS, DLSS frame generation and Reflex**, NVIDIA's own, packed in. Since 1.4.2, frame generation no longer rebuilds its frames when the HUD changes (a vehicle spawned, a menu switched), which caused a hitch of 40 to 57 ms.
+- **DLSS, DLSS frame generation and Reflex**, NVIDIA's own, packed in. Frame generation doesn't rebuild its frames when the HUD changes (a vehicle spawned, a menu switched), which used to cause a hitch of 40 to 57 ms.
 - **The speed pack, on by default.** Faster shader maths, a lighter render-context clear on Intel processors, tighter texture memory, buffers moved back to the card when there is room, and cached lookups while command lists are translated. Any one can be turned off (see [Extra settings](#extra-settings)). The game's own anti-aliasing stays on since 1.5: leaving it out changed the picture, and benchmarks showed the pack is faster without it.
 - **Memory work for every card size**: card copies that ask only whether the card has room, memory committed in pieces, idle textures aged out on time as well as frames.
 - **Mudskipper's menus.** The F1 settings menu, the F3 performance panel and the F11 mod menu, the same as on AMD.
