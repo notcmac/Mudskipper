@@ -1521,8 +1521,6 @@
     "row.mud_reflect_standin_most.label": "Reflexionsgrenze",
     "row.mud_reflect_water.about": "Begrenzt Himmelsreflexionen in überdachtem Wasser (unter Brücken, Stegen, in Hallenbädern) mit derselben Schätzung und Himmelslicht-Prüfung wie bei undurchsichtigen Reflexionen. 0 behält den Wert des Titels.",
     "row.mud_reflect_water.label": "Wasserreflexionen",
-    "row.mud_sharpen.about": "Schärft das hochskalierte Bild mit der eigenen Schärfung von FSR (RCAS): 0 aus (das Spiel verlangt keine) bis 1 am stärksten; etwa 0,2 bis 0,5 bringt bei Leistung und Ausgewogen Details zurück. FSR auf jeder Karte; mit DLSS schärft NVIDIA Image Scaling sein Bild. Wirkt sofort.",
-    "row.mud_sharpen.label": "Schärfung",
     "row.mud_skip_empty_lists.about": "Listen des Spiels, in die nur Einstellungen aufgezeichnet wurden (kein Draw, Dispatch, Kopieren, Löschen oder Barriere), werden nicht an die Grafikkarte gesendet: eine solche Liste tut dort nichts, und der Wechsel in eine Liste kostet die Karte etwa 7 µs. Ein Frame hatte etwa 225 Listen des Spiels, davon etwa 138 ohne Draw. Standardmäßig an; aus: wie bisher gesendet. Die zweiten Zeilen der Aufzeichnung zählen die Listen und die ausgelassenen. Wirkt sofort.",
     "row.mud_skip_empty_lists.label": "Leere Listen auslassen",
     "row.mud_startup_card.about": "Die kleine Anzeige oben rechts, die sagt, was der Start gerade tut (Shader, Pipelines, das Spiel lädt). Bleibt für die nächsten Läufe gespeichert.",

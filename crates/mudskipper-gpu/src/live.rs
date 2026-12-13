@@ -225,11 +225,13 @@ impl LiveLanguage {
 /// test and lighting switches are not, so a switch turned on for an A/B
 /// test never stays on by itself. A variable set at the start wins over
 /// the kept value. (Numbers kept lie within their range: -2 and 2 unless
-/// [`LiveF32::ranged`] says other; Sharpening 0 to 1, Exposure -2 to 2.)
+/// [`LiveF32::ranged`] says other; Exposure -2 to 2.)
 /// Also the display language ([`LANGUAGE`]). `MUD_HDR` and
 /// `MUD_HDR_PAPER_WHITE` are no longer kept, so a run is SDR whatever an
-/// earlier menu left (Round 5 R5-5, 2026-12-07).
-const KEPT: [&str; 6] = ["MUD_BORDERLESS", "MUD_FIRST_PERSON", "MUD_NO_AUTO_CENTER", "MUD_SHARPEN", "MUD_EXPOSURE", "MUD_LANGUAGE"];
+/// earlier menu left (Round 5 R5-5, 2026-12-07). Nor is `MUD_SHARPEN`:
+/// sharpening was removed at the user's word (2026-12-13), and a line an
+/// earlier menu left is ignored, so the upscaling stays as the game asks.
+const KEPT: [&str; 5] = ["MUD_BORDERLESS", "MUD_FIRST_PERSON", "MUD_NO_AUTO_CENTER", "MUD_EXPOSURE", "MUD_LANGUAGE"];
 
 /// The value kept for `name`, if it is one of [`KEPT`] and its variable is
 /// not set.
@@ -564,18 +566,6 @@ pub(crate) static PIPELINE_WAIT_MS: LiveF32 = LiveF32::new("MUD_PIPELINE_WAIT_MS
     let millis = std::env::var("MUD_PIPELINE_WAIT_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(500);
     tracing::info!(millis, "host pipeline wait budget per frame");
     millis as f32
-});
-/// Sharpening of the upscaled picture, 0 (none, as the game) to 1
-/// (`MUD_SHARPEN`): FSR's own sharpening (RCAS), asked for in the
-/// upscaling the game dispatches (`mudskipper_hle` fidelityfx). The game
-/// asks for none; with DLSS, NVIDIA Image Scaling's sharpening behind it
-/// (`crate::nis`). Ported from larp's `sharpen.rs`.
-pub(crate) static SHARPEN: LiveF32 = LiveF32::new("MUD_SHARPEN", || {
-    let strength = env_f32("MUD_SHARPEN").filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0);
-    if strength > 0.0 {
-        tracing::info!(strength, "the upscaled picture is sharpened (MUD_SHARPEN)");
-    }
-    strength
 });
 /// The title's window borderless over its screen (`MUD_BORDERLESS=1` from
 /// the start; the menu or Alt+Enter while it runs: `crate::window_mode`);
@@ -1193,7 +1183,7 @@ const fn number(value: &'static LiveF32, min: f32, max: f32, decimals: usize, un
 /// The switches the menu can change, in the order shown.
 pub(crate) fn entries() -> &'static [Entry] {
     // (82: HDR's two rows removed, Round 5 R5-5, 2026-12-07.)
-    static ENTRIES: [Entry; 82] = [
+    static ENTRIES: [Entry; 81] = [
         // Larp's start rows (2026-12-07, plan UI-7): taken at the next start.
         Entry {
             group: "Controls",
@@ -1712,14 +1702,6 @@ pub(crate) fn entries() -> &'static [Entry] {
             label: "Resource read tracking",
             description: "For the recording: over two frames every two seconds, the views each draw and dispatch reads and writes are noted, and for the game's lighting passes the recording writes their views (format, size) and which other programs write them, read them in the same frame and read them the next (READS). Costs some time on the game's threads in those two frames. Off by default; the timed test (]) turns it on in its last stretch. MUD_READS_WATCH. Live.",
             kind: Kind::Bool(&READS_WATCH),
-            apply: None,
-        },
-        Entry {
-            // Shown under UPSCALING & FRAME GENERATION, before frame generation.
-            group: "Upscaling",
-            label: "Sharpening",
-            description: "Sharpens the upscaled picture with FSR's own sharpening (RCAS): 0 off (the game asks for none) to 1 the strongest; about 0.2 to 0.5 brings back detail at Performance and Balanced. FSR on any card; with DLSS, NVIDIA Image Scaling sharpens its picture. Live.",
-            kind: number(&SHARPEN, 0.0, 1.0, 2, ""),
             apply: None,
         },
         Entry {

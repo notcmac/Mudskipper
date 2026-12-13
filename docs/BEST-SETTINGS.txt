@@ -270,8 +270,6 @@ EVERY AMD CARD, BOTH GOALS
                             (on this engine it about halves the frame rate; still being tested)
     Game graphics ......... Console (Series X), unless your group says otherwise
     Frame cap ............. Uncapped         [overlay.txt frame_interval_ms]
-    Sharpening ............ Off at Quality; 0.2 to 0.5 at Balanced or Performance [overlay.txt
-                            MUD_SHARPEN]
   Launcher, PERFORMANCE:
     Fast renderer, Larger streaming limits, Software page table ... On (marked Recommended;
     RESTORE DEFAULTS sets them). If something goes wrong, SAFE SETTINGS turns them off.
@@ -281,7 +279,7 @@ EVERY AMD CARD, BOTH GOALS
   3x, 120 with 4x each hold the game at 30. It adds about one frame of delay and about 0.65 GB of
   card memory (measured with FSR Quality).
   In the game (since 1.4, the same menu as CMAC): F1 > Upscaling has the FSR profile, "FSR
-  version", sharpening and FSR frame generation with its frames per game frame. F1 > Display
+  version" and FSR frame generation with its frames per game frame. F1 > Display
   has the frame cap and, for the next start, the output resolution.
 
   Small print: Output resolution [launcher.txt output]  Upscaler [overlay.txt fsr_profile]

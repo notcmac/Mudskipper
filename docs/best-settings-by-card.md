@@ -246,7 +246,6 @@ a first guess.
 | Launcher, GRAPHICS | **Ray tracing** <sub>launcher.txt `ray_tracing`</sub> | **Off** | On this engine it about halves the frame rate (to about 15), and it is still being tested |
 | Launcher, GRAPHICS | **Game graphics** <sub>launcher.txt `graphics`</sub> | **Console (Series X)**, except where your section says | The game's own levels |
 | Launcher, GRAPHICS | **Frame cap** <sub>overlay.txt `frame_interval_ms`</sub> | **Uncapped** | Use Target frame rate with frame generation |
-| Launcher, GRAPHICS | **Sharpening** <sub>overlay.txt `MUD_SHARPEN`</sub> | **Off** at Quality; **0.2 to 0.5** at Balanced or Performance | The launcher's own guidance |
 | Launcher, PERFORMANCE | **Fast renderer**, **Larger streaming limits**, **Software page table** <sub>launcher.txt `fast`, `stream`, `soft`</sub> | **On** (RESTORE DEFAULTS sets them) | Marked Recommended. If something goes wrong, SAFE SETTINGS turns them off |
 
 **Frame generation on this engine:** **Frame generation** On, then **Frames per game frame** 2x, 3x

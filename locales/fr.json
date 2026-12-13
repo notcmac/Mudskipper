@@ -1521,8 +1521,6 @@
     "row.mud_reflect_standin_most.label": "Limite des reflets",
     "row.mud_reflect_water.about": "Borne les reflets du ciel dans l’eau couverte (sous les ponts, les jetées, piscines intérieures) avec la même estimation et le même test d’éclairage par le ciel que les reflets opaques. 0 garde ceux du jeu.",
     "row.mud_reflect_water.label": "Reflets de l’eau",
-    "row.mud_sharpen.about": "Rend l’image mise à l’échelle plus nette avec la netteté propre de FSR (RCAS) : de 0 désactivé (le jeu n’en demande pas) à 1 le plus fort ; environ 0.2 à 0.5 rend du détail en Performance et Équilibré. FSR sur toute carte ; avec DLSS, NVIDIA Image Scaling rend son image plus nette. Effet immédiat.",
-    "row.mud_sharpen.label": "Netteté",
     "row.mud_skip_empty_lists.about": "Les listes du jeu dans lesquelles rien d’autre que des réglages n’a été enregistré (ni draw, ni dispatch, ni copie, ni effacement, ni barrière) ne sont pas envoyées à la carte graphique : une telle liste n’y fait rien, et passer à une liste prend environ 7 µs à la carte. Une image comptait quelque 225 listes du jeu, dont environ 138 sans draw. Activé par défaut ; désactivé : envoyées comme avant. Les secondes lignes de l’enregistrement comptent les listes et celles omises. Effet immédiat.",
     "row.mud_skip_empty_lists.label": "Omettre les listes vides",
     "row.mud_startup_card.about": "La petite carte en haut à droite qui indique ce que fait le démarrage (shaders, pipelines, chargement du jeu). Conservé pour les sessions suivantes.",

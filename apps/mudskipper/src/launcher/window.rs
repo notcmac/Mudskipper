@@ -1479,7 +1479,6 @@ fn advanced(what: What, cmac: bool) -> Option<&'static str> {
         What::Borderless => Some("MUD_BORDERLESS"),
         What::RayTracing => Some("MUD_RT_HOST, MUD_BVH_BUILDER"),
         What::MediumGraphics => Some("MUD_TITLE_QUALITY"),
-        What::Sharpen => Some("MUD_SHARPEN"),
         What::SlowCores => Some("MUD_TITLE_SLOW_CORES"),
         // (AMD Anti-Lag 2 on Mudskipper's own engine, 2026-12-10.)
         What::AntiLag => Some("MUD_ANTILAG"),

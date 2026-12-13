@@ -1521,8 +1521,6 @@
     "row.mud_reflect_standin_most.label": "Reflection limit",
     "row.mud_reflect_water.about": "Bounds sky reflections in covered water (under bridges, piers, indoor pools) using the same estimate and sky-lit test as opaque reflections. 0 keeps the title's.",
     "row.mud_reflect_water.label": "Water reflections",
-    "row.mud_sharpen.about": "Sharpens the upscaled picture with FSR's own sharpening (RCAS): 0 off (the game asks for none) to 1 the strongest; about 0.2 to 0.5 brings back detail at Performance and Balanced. FSR on any card; with DLSS, NVIDIA Image Scaling sharpens its picture. Live.",
-    "row.mud_sharpen.label": "Sharpening",
     "row.mud_skip_empty_lists.about": "Lists of the game's into which nothing but settings were recorded (no draw, dispatch, copy, clear or barrier) are not sent to the graphics card: such a list does nothing there, and changing into a list takes the card about 7 µs. A frame had some 225 of the game's lists, about 138 of them without a draw. On by default; off: sent as before. The recording's second lines count the lists and those left out. Live.",
     "row.mud_skip_empty_lists.label": "Leave out empty lists",
     "row.mud_startup_card.about": "The small card at the top right that says what the start is doing (shaders, pipelines, the game loading). Remembered for the next runs.",

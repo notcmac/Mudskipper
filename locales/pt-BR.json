@@ -1521,8 +1521,6 @@
     "row.mud_reflect_standin_most.label": "Limite dos reflexos",
     "row.mud_reflect_water.about": "Limita os reflexos do céu em água coberta (sob pontes, píeres, piscinas cobertas) usando a mesma estimativa e o mesmo teste de iluminação pelo céu dos reflexos opacos. 0 mantém o do jogo.",
     "row.mud_reflect_water.label": "Reflexos na água",
-    "row.mud_sharpen.about": "Aumenta a nitidez da imagem após o upscaling com a nitidez própria do FSR (RCAS): de 0, desativado (o jogo não pede nenhuma), a 1, a mais forte; cerca de 0,2 a 0,5 recupera detalhes em Desempenho e Balanceado. FSR em qualquer placa; com DLSS, o NVIDIA Image Scaling aplica nitidez à imagem dele. Em tempo real.",
-    "row.mud_sharpen.label": "Nitidez",
     "row.mud_skip_empty_lists.about": "Listas do jogo em que nada além de configurações foi gravado (nenhum desenho, dispatch, cópia, limpeza ou barreira) não são enviadas à placa de vídeo: uma lista assim não faz nada lá, e trocar para uma lista custa cerca de 7 µs à placa. Um quadro tinha umas 225 listas do jogo, cerca de 138 delas sem desenho. Ativado por padrão; desativado: enviadas como antes. As linhas por segundo da gravação contam as listas e as que ficaram de fora. Em tempo real.",
     "row.mud_skip_empty_lists.label": "Deixar de fora listas vazias",
     "row.mud_startup_card.about": "O pequeno cartão no canto superior direito que diz o que a inicialização está fazendo (shaders, pipelines, o jogo carregando). Lembrado nas próximas execuções.",
