@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
-use mudskipper_shader::emit::{PROBE_DWORDS, PROBE_SLOTS, index_probe_slots};
+use mudskipper_shader::emit::{LOOP_PROBE_SLOT, PROBE_DWORDS, PROBE_SLOTS, index_probe_slots, loop_probe_on};
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 /// The buffer: the resource, its mapping, its address on the card.
@@ -50,6 +50,14 @@ fn probe() -> Option<&'static Probe> {
         .as_ref()
 }
 
+/// Whether programs write to the buffer: watched indices (`MUD_INDEX_PROBE`), or
+/// loops' limits noted (`MUD_LOOP_PROBE`, 2026-12-12: the translator's place
+/// [`LOOP_PROBE_SLOT`] of each program, written where a lane reached a loop's
+/// limit, `mudskipper_shader::emit::LoopLimits`).
+fn on() -> bool {
+    !index_probe_slots().is_empty() || loop_probe_on()
+}
+
 /// The programs bound since the start, by the first 32 bits of their hash:
 /// their names.
 static NAMES: Mutex<BTreeMap<u32, String>> = Mutex::new(BTreeMap::new());
@@ -64,7 +72,7 @@ pub(crate) fn id_of(hash: &str) -> Option<u32> {
 /// with `hash` (named by `name`) whose translation writes to it; `None`
 /// while the probe is off or its buffer could not be made.
 pub(crate) fn buffer(hash: &str, name: impl FnOnce() -> String) -> Option<u64> {
-    if index_probe_slots().is_empty() {
+    if !on() {
         return None;
     }
     let p = probe()?;
@@ -107,7 +115,7 @@ pub(crate) fn index_of(place: u32, slots: &[u32]) -> Option<u32> {
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) fn read() {
     let slots = index_probe_slots();
-    if slots.is_empty() {
+    if !on() {
         return;
     }
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -127,6 +135,16 @@ pub(crate) fn read() {
     let names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     for (place, id) in found {
+        // (`MUD_LOOP_PROBE`: a lane of the program reached a loop's limit.)
+        if is_loop_place(place, loop_probe_on()) {
+            if said.len() >= 1024 || !said.insert((u32::MAX, id)) {
+                continue;
+            }
+            let program = names.get(&id).cloned().unwrap_or_else(|| format!("(unnamed {id:08x})"));
+            let limits = format!("{:?}", mudskipper_shader::emit::loop_limits());
+            tracing::warn!(program = %program, limits, "loop probe: a lane of a program reached a loop's limit, which cut the loop short where the console runs it on (MUD_LOOP_PROBE; MUD_LOOP_LIMITS)");
+            continue;
+        }
         let Some(index) = index_of(place, slots) else { continue };
         if said.len() >= 1024 || !said.insert((index, id)) {
             continue;
@@ -136,9 +154,28 @@ pub(crate) fn read() {
     }
 }
 
+/// Whether `place` is a program's loop place ([`LOOP_PROBE_SLOT`]) while the loop probe is
+/// `on`. Pure.
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+fn is_loop_place(place: u32, on: bool) -> bool {
+    on && place.checked_sub(1).is_some_and(|p| p % PROBE_SLOTS == LOOP_PROBE_SLOT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // `MUD_LOOP_PROBE` (2026-12-12): the translator's loop place reads back as one, and
+    // a watched index's place does not.
+    #[test]
+    fn loop_places_read_back_as_the_translator_writes_them() {
+        use mudskipper_shader::emit::probe_place;
+        let id = id_of("9f3a12bc55aa0011").unwrap();
+        assert!(is_loop_place(probe_place(id, LOOP_PROBE_SLOT), true));
+        assert!(!is_loop_place(probe_place(id, LOOP_PROBE_SLOT), false));
+        assert!(!is_loop_place(probe_place(id, 0), true));
+        assert!(!is_loop_place(0, true));
+    }
 
     #[test]
     fn places_and_ids_read_back_as_the_translator_writes_them() {

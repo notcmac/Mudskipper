@@ -66,6 +66,14 @@ const LOGO_TO: f32 = 0.73;
 const NAME_ABOVE: i32 = 10;
 const NAME_H: i32 = 38;
 const TAG_H: i32 = 20;
+/// The opening theme's credit under the engine and version (2026-12-12 late
+/// evening, the user: "the credits to m3dw1g didnt go in like i asked", after
+/// "in launcher add a credit to m3dw1g for opening theme for both amd and
+/// nvidia": it stood on the Info page alone, three cards down): the room above
+/// it and its line. Its room is kept whether it shows or not, so the hero
+/// never moves when the theme is turned on or off.
+const CREDIT_ABOVE: i32 = 6;
+const CREDIT_H: i32 = 18;
 /// The game's row: what stands left of its text (the card's edge, the
 /// number, a gap), and its height once the game is chosen.
 const STEP_LEAD: i32 = 16 + 28 + 14;
@@ -85,6 +93,10 @@ struct View {
     version: &'static str,
     /// Where the chosen game is; `None` until it is chosen.
     game: Option<String>,
+    /// Whether the opening theme is on (Settings > Game & tools > Sound):
+    /// its maker is credited under the hero while it is (2026-12-12 late
+    /// evening, [`CREDIT_H`]).
+    theme: bool,
 }
 
 impl View {
@@ -95,6 +107,7 @@ impl View {
             engine_tag: super::engine_tag(c),
             version: super::version(),
             game: super::game_chosen(c).then(|| c.exe.clone()),
+            theme: c.theme_tune,
         }
     }
 }
@@ -110,6 +123,8 @@ struct Stack {
     top: i32,
     name: i32,
     tag: i32,
+    /// The opening theme's credit's top (2026-12-12 late evening).
+    credit: i32,
     /// Where the column ends.
     end: i32,
 }
@@ -120,7 +135,8 @@ struct Stack {
 /// the game's row no longer stand in the column, 2026-12-11; nor the engine
 /// choice, with CMAC for AMD, the same day.)
 fn stack(top: i32, room: i32) -> Stack {
-    let words = NAME_ABOVE + NAME_H + TAG_H;
+    // (The opening theme's credit under the tag since 2026-12-12 late evening.)
+    let words = NAME_ABOVE + NAME_H + TAG_H + CREDIT_ABOVE + CREDIT_H;
     let band = LOGO_TO - LOGO_FROM;
     let side = (((room - 2 * EDGE - words) as f32 / band) as i32).clamp(LOGO_LEAST, LOGO_MOST);
     let seen = (side as f32 * band).round() as i32;
@@ -128,7 +144,8 @@ fn stack(top: i32, room: i32) -> Stack {
     let from = top + ((room - all) / 2).max(4);
     let name = from + seen + NAME_ABOVE;
     let tag = name + NAME_H;
-    Stack { side, seen, top: from, name, tag, end: from + all }
+    let credit = tag + TAG_H + CREDIT_ABOVE;
+    Stack { side, seen, top: from, name, tag, credit, end: from + all }
 }
 
 /// Where everything on the page stands (2026-12-11): the hero's column in
@@ -230,7 +247,13 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
     // largest, `Canvas::image_breathing`. It grew in whole layout units
     // before, about ten steps a breath, and each new size had the 1024-pixel
     // logo scaled again with GDI+'s best filter, about 11 ms, in a paint.)
-    c.image_breathing(super::logo(), fish, super::glow::logo_scale(glow), super::glow::logo_scale(1.0));
+    // (Anchored since 2026-12-12 evening, the user: "anchor it, and just make
+    // the glow breathe keep the fish static": drawn as a still picture, its
+    // square fixed by the layout alone, on whole pixels, the same size in the
+    // same place at every paint; nothing of the glow reaches it. Only the
+    // halo behind it and the lights around it breathe. It was drawn grown
+    // about its middle by the glow, `Canvas::image_breathing`, now gone.)
+    c.image(super::logo(), fish);
 
     // The name (the launcher's own, in its heading face), then the engine
     // and the version on one line, as a group in the middle.
@@ -240,6 +263,19 @@ fn hero(ui: &mut Ui, x: i32, w: i32, s: &Stack, v: &View) {
     c.text(v.engine_tag, [from, s.tag, tag_w + 2, TAG_H], 13, 600, ROSE, LINE);
     c.text("\u{b7}", [from + tag_w, s.tag, 22, TAG_H], 13, 400, FAINT, LINE | DT_CENTER);
     c.text(v.version, [from + tag_w + 22, s.tag, version_w + 2, TAG_H], 13, 400, DIM, LINE);
+
+    // The opening theme's maker, quietly under them, while the theme is on
+    // (2026-12-12 late evening, the user: "the credits to m3dw1g didnt go in
+    // like i asked"; the same words and name as the Info page's credits,
+    // `page_info::THEME_BY`, so both engines' players see it where the theme
+    // plays). Still: it does not breathe with the glow.
+    if v.theme {
+        let (label, by) = (t("launcher.info.credits.theme_label"), super::page_info::THEME_BY.join(", "));
+        let (label_w, by_w) = (c.text_width(label, 12, 400), c.text_width(&by, 12, 600));
+        let from = cx - (label_w + 5 + by_w) / 2;
+        line(ui, label, [from, s.credit, label_w + 2, CREDIT_H], 12, 400, DIM, LINE);
+        line(ui, &by, [from + label_w + 5, s.credit, by_w + 2, CREDIT_H], 12, 600, SUBTEXT, LINE);
+    }
 }
 
 /// How bright the fish's glow is in this paint (2026-12-12, the user: "can we
@@ -596,7 +632,8 @@ mod tests {
         assert_eq!(roomy.stack.top - AREA[1], AREA[1] + room - roomy.stack.end, "in the middle, up and down");
         // The lines follow each other, none over another.
         for s in [roomy.stack, layout(AREA, 80).stack, stack(0, 400)] {
-            assert!(s.top + s.seen <= s.name && s.name < s.tag && s.tag < s.end, "{s:?}");
+            // (The opening theme's credit under the tag, 2026-12-12 late evening.)
+            assert!(s.top + s.seen <= s.name && s.name < s.tag && s.tag + TAG_H <= s.credit && s.credit + CREDIT_H <= s.end, "{s:?}");
             assert_eq!(s.seen, (s.side as f32 * (LOGO_TO - LOGO_FROM)).round() as i32);
         }
         assert_eq!(stack(0, 100).side, LOGO_LEAST, "never smaller than its least");

@@ -115,6 +115,181 @@ const DEVICES: usize = PADS + 3;
 const HISTORY: usize = 256;
 const POLL: Duration = Duration::from_millis(8);
 
+/// `MUD_INPUT_FRESH=1` (off by default; `MUD_AB` can pick it; the latency
+/// review, 2026-12-12): the title's first input read of a frame waits, at
+/// most [`fresh::MOST`], for a poll of the host made then on the poll
+/// thread (device callbacks stay on that thread), of the pads already
+/// connected, the keys and the mouse. Without it the read takes what the
+/// poll thread found up to [`POLL`] before: 0 to 8 ms old, which
+/// `MUD_LATENCY` does not see (it times from the read). With the switch, or
+/// with `MUD_LATENCY`, a line every 5 s: how old the last poll was at those
+/// reads, and the waits for one.
+#[cfg(windows)]
+mod fresh {
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+    use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+    use std::time::{Duration, Instant};
+
+    /// The longest the title's read waits for its poll.
+    pub(super) const MOST: Duration = Duration::from_millis(2);
+
+    /// On or off for the run, or `MUD_AB`'s word and the switch's bit.
+    fn bit() -> &'static Result<bool, (usize, u32)> {
+        static BIT: OnceLock<Result<bool, (usize, u32)>> = OnceLock::new();
+        BIT.get_or_init(|| {
+            let bit = match crate::ab_bit_word("MUD_INPUT_FRESH") {
+                Some(word) => Err(word),
+                None => Ok(std::env::var_os("MUD_INPUT_FRESH").is_some_and(|v| v != "0")),
+            };
+            if bit != Ok(false) {
+                tracing::info!(
+                    ab = bit.is_err(),
+                    "input: the title's first read of a frame waits for a poll of the host made then (MUD_INPUT_FRESH)"
+                );
+            }
+            bit
+        })
+    }
+
+    /// Whether the title's reads may ask for polls: the switch is on, or
+    /// `MUD_AB` may turn it on.
+    fn armed() -> bool {
+        !matches!(bit(), Ok(false))
+    }
+
+    /// Whether the title's reads ask for polls now.
+    fn on() -> bool {
+        match bit() {
+            Ok(on) => *on,
+            Err((word, bit)) => {
+                // SAFETY: `MUD_AB`'s word of the switches on now
+                // (`mudskipper_gpu::ab_bit_word`), a static of the process.
+                let word = unsafe { &*(*word as *const AtomicU32) };
+                word.load(Relaxed) >> bit & 1 != 0
+            }
+        }
+    }
+
+    /// Polls asked for by the title's reads and polls made for them.
+    static ASKED: Mutex<(u64, u64)> = Mutex::new((0, 0));
+    static ASK: Condvar = Condvar::new();
+    static DONE: Condvar = Condvar::new();
+
+    fn asked() -> MutexGuard<'static, (u64, u64)> {
+        ASKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The poll thread between polls: `Some(asked)` as soon as a read asks
+    /// for one, `None` after `every` (without the switch, a plain sleep as
+    /// before).
+    pub(super) fn wait(every: Duration) -> Option<u64> {
+        if !armed() {
+            std::thread::sleep(every);
+            return None;
+        }
+        let until = Instant::now() + every;
+        let mut a = asked();
+        loop {
+            if a.0 > a.1 {
+                return Some(a.0);
+            }
+            let now = Instant::now();
+            if now >= until {
+                return None;
+            }
+            a = ASK.wait_timeout(a, until - now).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+    }
+
+    /// The polls asked for up to `asked` are made.
+    pub(super) fn done(asked_up_to: u64) {
+        let mut a = asked();
+        a.1 = a.1.max(asked_up_to);
+        drop(a);
+        DONE.notify_all();
+    }
+
+    /// When the host was last read (`super::now`, microseconds).
+    static POLLED_US: AtomicU64 = AtomicU64::new(0);
+
+    /// The host was read just now.
+    pub(super) fn polled() {
+        POLLED_US.store(super::now(), Relaxed);
+    }
+
+    /// Since the last line: first reads of a frame, the last poll's age at
+    /// them (sum, most; microseconds), polls waited for, their time (sum,
+    /// most) and time-outs.
+    static READS: AtomicU64 = AtomicU64::new(0);
+    static AGE_US: AtomicU64 = AtomicU64::new(0);
+    static AGE_MOST_US: AtomicU64 = AtomicU64::new(0);
+    static WAITS: AtomicU64 = AtomicU64::new(0);
+    static WAITED_US: AtomicU64 = AtomicU64::new(0);
+    static WAITED_MOST_US: AtomicU64 = AtomicU64::new(0);
+    static TIMED_OUT: AtomicU64 = AtomicU64::new(0);
+    static SAID_US: AtomicU64 = AtomicU64::new(0);
+
+    /// The title takes its input in frame `frame` (`crate::frames_begun`):
+    /// at the frame's first read, the last poll's age is noted and, with the
+    /// switch, a poll is asked for and waited for.
+    pub(super) fn read(frame: u64) {
+        if !armed() && !mudskipper_gpu::latency::wanted() {
+            return;
+        }
+        static LAST_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+        if LAST_FRAME.swap(frame, Relaxed) == frame {
+            return;
+        }
+        let now = super::now();
+        let age = now.saturating_sub(POLLED_US.load(Relaxed));
+        READS.fetch_add(1, Relaxed);
+        AGE_US.fetch_add(age, Relaxed);
+        AGE_MOST_US.fetch_max(age, Relaxed);
+        if on() {
+            let began = Instant::now();
+            let mut a = asked();
+            a.0 += 1;
+            let mine = a.0;
+            ASK.notify_one();
+            let until = began + MOST;
+            while a.1 < mine {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    TIMED_OUT.fetch_add(1, Relaxed);
+                    break;
+                }
+                a = DONE.wait_timeout(a, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+            }
+            drop(a);
+            let waited = began.elapsed().as_micros() as u64;
+            WAITS.fetch_add(1, Relaxed);
+            WAITED_US.fetch_add(waited, Relaxed);
+            WAITED_MOST_US.fetch_max(waited, Relaxed);
+        }
+        let said = SAID_US.load(Relaxed);
+        if now.saturating_sub(said) >= 5_000_000 && SAID_US.compare_exchange(said, now, Relaxed, Relaxed).is_ok() && said != 0 {
+            say();
+        }
+    }
+
+    /// The line every 5 s.
+    fn say() {
+        let reads = READS.swap(0, Relaxed).max(1);
+        let waits = WAITS.swap(0, Relaxed);
+        let ms = |us: u64| us as f64 / 1000.0;
+        tracing::info!(
+            "input (MUD_INPUT_FRESH {}): the title's first reads of a frame in the last 5 s: {reads}; the host last read by the poll thread {:.2} ms before on average, {:.2} at most; polls made for them {waits}, waited {:.2} ms on average, {:.2} at most, {} not made within {} ms",
+            if on() { "on" } else { "off" },
+            ms(AGE_US.swap(0, Relaxed)) / reads as f64,
+            ms(AGE_MOST_US.swap(0, Relaxed)),
+            ms(WAITED_US.swap(0, Relaxed)) / waits.max(1) as f64,
+            ms(WAITED_MOST_US.swap(0, Relaxed)),
+            TIMED_OUT.swap(0, Relaxed),
+            MOST.as_millis(),
+        );
+    }
+}
+
 /// The keyboard's stand-in gamepad (virtual key, button); README lists it.
 /// Sticks: W/A/S/D left, I/J/K/L right; triggers Z and C.
 const FALLBACK_BUTTONS: [(u8, u32); 14] = [
@@ -411,6 +586,14 @@ fn fly_controls(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> u32 {
     held
 }
 
+/// Whether the button that gets the player out of a vehicle is held: Y on a
+/// pad (Triangle on a PlayStation one), F or Enter on the keyboard (the seat
+/// belt's, 2026-12-12 evening, as the CMAC Engine's).
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn exit_held(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
+    keys.iter().any(|k| matches!(k.virtual_key, 0x46 | 0x0D)) || pads.iter().flatten().any(|p| p.buttons & Y != 0)
+}
+
 /// Whether the PC-style keys and the mouse are on (`MUD_KBM_PC`), for
 /// the map's mouse and the 1:1 camera (`crate::mapmouse`, `crate::mousehook`).
 pub(crate) fn kbm_on() -> bool {
@@ -688,6 +871,21 @@ fn mouse_click_lock() -> bool {
 #[cfg(any(windows, test))]
 fn click_locks(enabled: bool, locked: bool, down: bool, was_down: bool, in_client: bool) -> bool {
     enabled && !locked && down && !was_down && in_client
+}
+
+/// The cursor's moves `moved` times `scale` (`MUD_DPI_AWARE`: 96 / the
+/// window's DPI, so that a process aware of the desktop's scale turns the
+/// view as much for a move as one that is not; 1 without the switch, the
+/// moves as they are), the fractions carried in `rest` to the next poll.
+#[cfg(any(windows, test))]
+fn dpi_scaled(rest: &mut (f32, f32), moved: (i32, i32), scale: f32) -> (i32, i32) {
+    if scale >= 1.0 {
+        return moved;
+    }
+    let (x, y) = (moved.0 as f32 * scale + rest.0, moved.1 as f32 * scale + rest.1);
+    let (whole_x, whole_y) = (x.trunc(), y.trunc());
+    *rest = (x - whole_x, y - whole_y);
+    (whole_x as i32, whole_y as i32)
 }
 
 /// Whether F6 frees or locks the mouse now: just pressed, with no Shift,
@@ -1012,6 +1210,11 @@ trait Source: Send {
     fn player(&mut self) -> PlayerState {
         PlayerState::NOT_READ
     }
+    /// Until told otherwise, only pads already connected are read: a slot
+    /// found empty is not asked again (`MUD_INPUT_FRESH`'s polls, on the
+    /// title's first read of a frame: an empty XInput slot can take tens of
+    /// milliseconds to answer).
+    fn connected_only(&mut self, _only: bool) {}
 }
 
 /// The mouse for the stand-in pad: look as a right stick, and the buttons
@@ -1052,6 +1255,14 @@ enum Press {
     /// left one (moving) or the right one (the camera), x and y from -1 to 1,
     /// up positive.
     Stick { right: bool, x: f32, y: f32 },
+    /// Pad buttons pressed straight on the first pad and the stand-in,
+    /// whatever the keys' table (by context) says (`PadMenu`, `PadB`, ...;
+    /// 2026-12-12, scripted menu cycles for the crackle test).
+    Button(u32),
+    /// A trigger pressed straight on the first pad and the stand-in, the
+    /// right one (the accelerator in a vehicle) or the left (`PadRT`,
+    /// `PadLT`, by `*<0 to 1>`; 2026-12-12, driving test runs).
+    Trigger { right: bool, value: f32 },
 }
 
 /// The entries of `MUD_KEYS` (`<seconds>:<what>,...`): each pressed 0.2 s
@@ -1060,21 +1271,50 @@ enum Press {
 /// `Left`, `Right`, `Space`; or a stick, `LeftStickUp`, `LeftStickDown`,
 /// `LeftStickLeft`, `LeftStickRight` and the same of `RightStick` (any case),
 /// pushed all the way or by `*<0 to 1>` (`30-90:LeftStickUp` walks for a
-/// minute; `40-45:RightStickRight*0.5` turns the camera at half speed).
-/// Entries that say nothing known are left out.
+/// minute; `40-45:RightStickRight*0.5` turns the camera at half speed); or a
+/// pad button pressed straight on the pad, whatever the keys' table says:
+/// `PadMenu` (or `PadStart`), `PadView`, `PadA`, `PadB`, `PadX`, `PadY`,
+/// `PadLB`, `PadRB`, `PadL3`, `PadR3`, `PadUp`, `PadDown`, `PadLeft`,
+/// `PadRight` (any case); or a trigger, `PadRT` or `PadLT` (by `*<0 to 1>`).
+/// `<at>+<seconds>:<what>` holds it that long from
+/// `<at>` (`120+0.3:PadMenu`). Entries that say nothing known are left out.
 fn parse_keys(list: &str) -> Vec<(Duration, Duration, Press)> {
     list.split(',')
         .filter_map(|entry| {
             let (at, what) = entry.split_once(':')?;
             let press = press_of(what.trim())?;
             let time = |t: &str| Duration::try_from_secs_f64(t.trim().parse().ok()?).ok();
-            let (from, to) = match at.split_once('-') {
-                Some((from, to)) => (time(from)?, time(to)?),
-                None => (time(at)?, time(at)? + Duration::from_millis(200)),
+            let (from, to) = if let Some((from, to)) = at.split_once('-') {
+                (time(from)?, time(to)?)
+            } else if let Some((from, held)) = at.split_once('+') {
+                (time(from)?, time(from)? + time(held)?)
+            } else {
+                (time(at)?, time(at)? + Duration::from_millis(200))
             };
             Some((from, to, press))
         })
         .collect()
+}
+
+/// [`press_of`]'s pad buttons, by name after `Pad` (lower case).
+fn pad_button(name: &str) -> Option<u32> {
+    Some(match name {
+        "menu" | "start" => MENU,
+        "view" | "back" => VIEW,
+        "a" => A,
+        "b" => B,
+        "x" => X,
+        "y" => Y,
+        "lb" => LEFT_SHOULDER,
+        "rb" => RIGHT_SHOULDER,
+        "l3" => LEFT_STICK,
+        "r3" => RIGHT_STICK,
+        "up" => UP,
+        "down" => DOWN,
+        "left" => LEFT,
+        "right" => RIGHT,
+        _ => return None,
+    })
 }
 
 /// [`parse_keys`]'s one entry's what.
@@ -1084,6 +1324,14 @@ fn press_of(what: &str) -> Option<Press> {
         None => (what, 1.0),
     };
     let lower = name.to_ascii_lowercase();
+    if let Some(button) = lower.strip_prefix("pad").and_then(pad_button) {
+        return Some(Press::Button(button));
+    }
+    match lower.as_str() {
+        "padrt" => return Some(Press::Trigger { right: true, value: strength }),
+        "padlt" => return Some(Press::Trigger { right: false, value: strength }),
+        _ => {}
+    }
     let stick = [("leftstick", false), ("rightstick", true)]
         .into_iter()
         .find_map(|(prefix, right)| lower.strip_prefix(prefix).map(|way| (right, way)));
@@ -1120,24 +1368,26 @@ fn keys_at(script: &[(Duration, Duration, Press)], now: Duration) -> Vec<u8> {
         .filter(|(from, to, _)| (*from..*to).contains(&now))
         .filter_map(|&(_, _, press)| match press {
             Press::Key(vk) => Some(vk),
-            Press::Stick { .. } => None,
+            Press::Stick { .. } | Press::Button(_) | Press::Trigger { .. } => None,
         })
         .collect()
 }
 
 /// The sticks `script` pushes at `now`: those held then, added, each axis
-/// within -1 and 1; nothing else of the pad.
+/// within -1 and 1; and the pad buttons it presses then (`Pad...`).
 fn sticks_at(script: &[(Duration, Duration, Press)], now: Duration) -> PadState {
     let mut pad = PadState::default();
     for &(from, to, press) in script {
-        if let Press::Stick { right, x, y } = press
-            && (from..to).contains(&now)
-        {
-            if right {
-                (pad.right_x, pad.right_y) = (pad.right_x + x, pad.right_y + y);
-            } else {
-                (pad.left_x, pad.left_y) = (pad.left_x + x, pad.left_y + y);
-            }
+        if !(from..to).contains(&now) {
+            continue;
+        }
+        match press {
+            Press::Stick { right: true, x, y } => (pad.right_x, pad.right_y) = (pad.right_x + x, pad.right_y + y),
+            Press::Stick { right: false, x, y } => (pad.left_x, pad.left_y) = (pad.left_x + x, pad.left_y + y),
+            Press::Button(button) => pad.buttons |= button,
+            Press::Trigger { right: true, value } => pad.right_trigger = pad.right_trigger.max(value),
+            Press::Trigger { right: false, value } => pad.left_trigger = pad.left_trigger.max(value),
+            Press::Key(_) => {}
         }
     }
     let clamp = |v: f32| v.clamp(-1.0, 1.0);
@@ -1840,6 +2090,15 @@ impl Hub {
         hub.poll();
         std::thread::spawn(move || {
             loop {
+                // (`MUD_INPUT_FRESH`: woken early by the title's first read
+                // of a frame, which waits for this poll; [`fresh`].)
+                #[cfg(windows)]
+                if let Some(asked) = fresh::wait(POLL) {
+                    hub.poll_with(true);
+                    fresh::done(asked);
+                    continue;
+                }
+                #[cfg(not(windows))]
                 std::thread::sleep(POLL);
                 hub.poll();
             }
@@ -1856,8 +2115,15 @@ impl Hub {
     /// (still connected), no key as held, and the mouse stand-in lets the
     /// cursor go.
     fn poll(&self) {
+        self.poll_with(false);
+    }
+
+    /// [`Self::poll`]; `connected_only`: of the pads already connected only
+    /// ([`Source::connected_only`]).
+    fn poll_with(&self, connected_only: bool) {
         let (pads, keys, mouse, player, sticks) = {
             let mut source = lock(&self.source);
+            source.connected_only(connected_only);
             let mut read: [Option<PadState>; PADS] = std::array::from_fn(|slot| source.pad(slot));
             // The scripted sticks (`MUD_KEYS`) on the first pad, and below on
             // the stand-in.
@@ -1881,12 +2147,23 @@ impl Hub {
             let player = if self.follows_player { source.player() } else { PlayerState::NOT_READ };
             (pads, keys, mouse, player, if captured { PadState::default() } else { sticks })
         };
+        // (How old the host's state is when the title reads it, for
+        // `MUD_INPUT_FRESH`'s line.)
+        #[cfg(windows)]
+        fresh::polled();
         // Noclip's controls, read while it is on (the F11 mod menu's noclip;
         // larp's, ported 2026-12-11 at the user's request). While a menu has
         // the input the pads are at rest and no key is held, so nothing moves.
         #[cfg(all(windows, target_arch = "x86_64"))]
         if crate::mod_cheats::noclip() {
             crate::mod_cheats::set_fly_controls(fly_controls(&pads, &keys));
+        }
+        // The exit button, read while the seat belt is on: a leave of the
+        // player's soon after it is their own (2026-12-12 evening, the user:
+        // "seatbelt and motorbike grip no fall off"; as the CMAC Engine's).
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if crate::mod_cheats::seat_belt() && exit_held(&pads, &keys) {
+            crate::mod_cheats::note_exit_held();
         }
         let (events, report) = {
             let mut state = self.state();
@@ -2159,6 +2436,9 @@ extern "system" fn current_reading(
         // (MUD_FRAME_LATENCY's wait and MUD_INPUT_LATE's hold: one load each
         // when off.)
         mudskipper_gpu::lowlag::before_input();
+        // (MUD_INPUT_FRESH: the frame's first read waits for a poll made now;
+        // a load and a swap when off.)
+        fresh::read(crate::frames_begun());
         mudskipper_gpu::latency::input_read(before);
     }
     // A change of the title's settings the overlay's menu asked for may be
@@ -2793,6 +3073,11 @@ mod host {
         /// Mouse look let the cursor go because the world map opened
         /// (`crate::mapmouse`); it is locked again when the map closes.
         map_released: bool,
+        /// Only pads already connected are read ([`Source::connected_only`]).
+        connected_only: bool,
+        /// The cursor's moves in the desktop's scaled units left over from
+        /// the last poll (`MUD_DPI_AWARE`: [`dpi_scaled`]).
+        dpi_rest: (f32, f32),
     }
 
     impl Host {
@@ -2860,8 +3145,12 @@ mod host {
             scripted_sticks()
         }
 
+        fn connected_only(&mut self, only: bool) {
+            self.connected_only = only;
+        }
+
         fn pad(&mut self, slot: usize) -> Option<PadState> {
-            if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
+            if self.empty_until[slot].is_some_and(|until| self.connected_only || Instant::now() < until) {
                 return self.playstation(slot);
             }
             let mut state = XINPUT_STATE::default();
@@ -3079,6 +3368,9 @@ mod host {
                         (0, 0)
                     }
                 };
+                // (`MUD_DPI_AWARE`: in the desktop's scaled units, as the
+                // mouse look was tuned; unchanged without it.)
+                let (dx, dy) = dpi_scaled(&mut self.dpi_rest, (dx, dy), mudskipper_gpu::window_mode::unscale(hwnd as isize));
                 if self.mouse_locked {
                     moved = (dx, dy);
                     // F8's auto holds the vehicle camera while the mouse
@@ -3148,10 +3440,38 @@ mod host {
         let (start, script) = script();
         let mut sticks = super::sticks_at(script, start.elapsed());
         if mudskipper_gpu::steer::on() {
-            let walking = sticks.left_y > 0.5;
+            // (`MUD_AUTO_STEER_DRIVE=1`: driving while the script holds the
+            // accelerator, the right trigger or W in a vehicle; the turn is
+            // the left stick's, the wheel, not the camera's.)
+            let wants_to_drive = mudskipper_gpu::steer::driving() && (sticks.right_trigger > 0.5 || scripted().contains(&b'W'));
+            // (Not in a vehicle yet, 2026-12-12, the user's: the character
+            // wandered off before getting in. The accelerator and the wheel
+            // wait, and Y is pressed for 0.3 s every 3 s: the game walks the
+            // player to the nearest vehicle and gets in; none once in, where
+            // Y would get out again.)
+            if wants_to_drive && !super::player_in_vehicle() {
+                sticks.right_trigger = 0.0;
+                sticks.left_x = 0.0;
+                sticks.left_y = 0.0;
+                if start.elapsed().as_millis() % 3000 < 300 {
+                    sticks.buttons |= super::Y;
+                }
+                mudskipper_gpu::steer::walking(false);
+                return sticks;
+            }
+            let driving = wants_to_drive;
+            let walking = sticks.left_y > 0.5 || driving;
             mudskipper_gpu::steer::walking(walking);
-            if walking {
+            // (The pace by the room ahead, `mudskipper_gpu::steer::throttle`:
+            // the accelerator eased off and the brake on as something nears,
+            // on foot the stick.)
+            if driving {
+                sticks.left_x = (sticks.left_x + mudskipper_gpu::steer::turn()).clamp(-1.0, 1.0);
+                sticks.right_trigger = sticks.right_trigger.min(mudskipper_gpu::steer::throttle());
+                sticks.left_trigger = sticks.left_trigger.max(mudskipper_gpu::steer::brake());
+            } else if walking {
                 sticks.right_x = (sticks.right_x + mudskipper_gpu::steer::turn()).clamp(-1.0, 1.0);
+                sticks.left_y *= 0.4 + 0.6 * mudskipper_gpu::steer::throttle();
             }
         }
         sticks
@@ -3257,6 +3577,42 @@ mod tests {
 
     /// `MUD_KEYS`: keys pressed for 0.2 s or held over a span, sticks pushed
     /// all the way or in part, any case; what says nothing known is left out.
+    #[test]
+    fn scripted_pad_buttons_are_pressed_for_their_time() {
+        let script = parse_keys("120+0.3:PadMenu,123:padA,126-126.2:PadB,129:PadStart,130:PadNothing,131+x:PadB");
+        let s = Duration::from_secs_f64;
+        assert_eq!(
+            script,
+            [
+                (s(120.0), s(120.3), Press::Button(MENU)),
+                (s(123.0), s(123.2), Press::Button(A)),
+                (s(126.0), s(126.2), Press::Button(B)),
+                (s(129.0), s(129.2), Press::Button(MENU)),
+            ]
+        );
+        assert_eq!(sticks_at(&script, s(120.25)), PadState { buttons: MENU, ..Default::default() });
+        assert_eq!(sticks_at(&script, s(120.35)), PadState::default());
+        assert_eq!(sticks_at(&script, s(126.1)), PadState { buttons: B, ..Default::default() });
+        // No key from a pad button: the keys' table is not asked.
+        assert!(keys_at(&script, s(123.1)).is_empty());
+        // With a stick at once, both.
+        let both = parse_keys("0-1:LeftStickUp,0+1:PadRB");
+        assert_eq!(sticks_at(&both, s(0.5)), PadState { left_y: 1.0, buttons: RIGHT_SHOULDER, ..Default::default() });
+    }
+
+    #[test]
+    fn scripted_triggers_press_the_pads_triggers() {
+        let script = parse_keys("10-20:PadRT,15-20:PadLT*0.5,30-40:padrt*0.25");
+        assert_eq!(script.len(), 3);
+        let at = |s: f64| sticks_at(&script, Duration::from_secs_f64(s));
+        assert_eq!((at(12.0).right_trigger, at(12.0).left_trigger), (1.0, 0.0));
+        assert_eq!((at(16.0).right_trigger, at(16.0).left_trigger), (1.0, 0.5));
+        assert_eq!(at(35.0).right_trigger, 0.25);
+        assert_eq!(at(25.0), PadState::default());
+        // No key: the keys' table is not asked.
+        assert!(keys_at(&script, Duration::from_secs(12)).is_empty());
+    }
+
     #[test]
     fn scripted_keys_hold_keys_and_push_sticks() {
         let script = parse_keys("10:Enter, 30-90:LeftStickUp,40-45:rightstickright*0.5,50-60:W,61:Nothing,70-71:LeftStickUp*2");
@@ -4168,6 +4524,24 @@ mod tests {
     /// switched off); a button held from before, a click on the frame, or
     /// one while locked does not. The click that locks does not shoot: the
     /// buttons start over and the held button counts once pressed again.
+    /// `MUD_DPI_AWARE`: at 150% the cursor's moves count two thirds, the
+    /// fractions carried, so no move is lost; at 100% (or not DPI aware)
+    /// they are as they were.
+    #[test]
+    fn the_cursor_moves_keep_their_turn_with_the_process_dpi_aware() {
+        let mut rest = (0.0, 0.0);
+        assert_eq!(dpi_scaled(&mut rest, (7, -4), 1.0), (7, -4));
+        assert_eq!(rest, (0.0, 0.0));
+        let third = 96.0 / 144.0;
+        let mut sum = (0, 0);
+        for _ in 0..30 {
+            let (x, y) = dpi_scaled(&mut rest, (3, -3), third);
+            sum = (sum.0 + x, sum.1 + y);
+        }
+        assert!((59..=60).contains(&sum.0), "{sum:?}");
+        assert!((-60..=-59).contains(&sum.1), "{sum:?}");
+    }
+
     #[test]
     fn a_click_in_the_window_locks_mouse_look_without_shooting() {
         assert!(click_locks(true, false, true, false, true));

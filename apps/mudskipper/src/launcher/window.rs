@@ -129,7 +129,9 @@ const PAGE: Rect = [SIDE_W, TOP_H, WIDTH - SIDE_W, BOTTOM_Y - TOP_H];
 /// live since the launcher rework), and GitHub's once the repository is
 /// public: empty until then, and it says "coming soon".
 const DISCORD_URL: &str = "https://discord.gg/UjhwgXUuue";
-const GITHUB_URL: &str = "";
+// (The public repository since 2026-12-12 late evening, the user: "make
+// GitHub public, were going to launch", "change repo to Mudskipper".)
+const GITHUB_URL: &str = "https://github.com/notcmac/Mudskipper";
 
 /// The keys in the game on the Info page: the keys, what they do (a catalog
 /// key), and whether cmac's engine (CMAC) alone has them. From cmac's
@@ -2424,7 +2426,8 @@ fn checked(window: HWND, c: Choices) -> Option<Choices> {
 /// fix it ([`doctor::explain`]), told to the player; whether there was any.
 fn explain_failure(window: HWND, code: u32) -> bool {
     let Result::Ok(h) = home() else { return false };
-    let output = doctor::tail(&h.join("logs").join("launcher-output.txt"), 256 << 10);
+    // The run's own output (2026-12-12, `super::latest_output`).
+    let output = doctor::tail(&super::latest_output(&h.join("logs")), 256 << 10);
     // From vodka (skuza-oss/vodka, GPL-3.0-or-later) 3de473b and 570d8d6,
     // skuza: the engine's own crash log of the last two minutes is read
     // too, and the likely cause told in plain words in the display language
@@ -4321,7 +4324,9 @@ mod tests {
                 for r in tables.regions().iter().filter(|r| matches!(r.hit, Hit::Own(Own::Nav(_))) && r.at[1] < TOP_H) {
                     assert!(r.at[0] + r.at[2] <= WIDTH - 46 * 3, "{prefix} {page:?}: {r:?}");
                 }
-                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Play, Own::Discord, Own::Chip(0), Own::Chip(shell::CHECKS as u8 - 1)] {
+                // (The GitHub link too since 2026-12-12 late evening, the
+                // repository public: "update launcher so it shows github link too".)
+                for own in [Own::Minimize, Own::Maximize, Own::Close, Own::Play, Own::Discord, Own::Do(What::Github), Own::Chip(0), Own::Chip(shell::CHECKS as u8 - 1)] {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(own)), "{prefix} {page:?}: {own:?}");
                 }
                 // Nothing clickable lies outside the window.

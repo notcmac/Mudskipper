@@ -862,19 +862,181 @@ pub(crate) fn texture_pages(at: usize, len: usize) -> (usize, Option<u64>) {
 /// there with that number taken before is what is there. False of memory the
 /// table does not show (nothing here tells of its changes).
 pub(crate) fn unchanged_since(at: usize, len: usize, asked: u64) -> bool {
-    let (first, last) = (at / PAGE, at.saturating_add(len).div_ceil(PAGE));
-    if asked == 0 || len == 0 || !all(at, at.saturating_add(len)) || WAITING.any_in(first, last) || COMING_BITS.any_in(first, last) {
-        return false;
+    unchanged_why(at, len, asked) == Unproven::Proven
+}
+
+/// [`unchanged_since`], with why not if not (S6 of the speed list: the
+/// slots whose copy nothing proved current, counted by reason,
+/// [`unproven_counted`]). The same questions in the same order.
+pub(crate) fn unchanged_why(at: usize, len: usize, asked: u64) -> Unproven {
+    let end = at.saturating_add(len);
+    let (first, last) = (at / PAGE, end.div_ceil(PAGE));
+    if asked == 0 || len == 0 {
+        return Unproven::Unasked;
+    }
+    if !all(at, end) {
+        return unshown_why(ANY.load(Ordering::Acquire), any(at, end), crate::watch::guarded(at, end), crate::watch::gpu_only(at, end));
+    }
+    if WAITING.any_in(first, last) {
+        return Unproven::Waiting;
+    }
+    if COMING_BITS.any_in(first, last) {
+        return Unproven::Coming;
     }
     if newest_in(first, last).is_some_and(|newest| newest <= asked) {
-        return true;
+        return Unproven::Proven;
     }
     let stamps = STAMPS.read().unwrap_or_else(|e| e.into_inner());
-    let mut pages = 0;
-    stamps.range(first..last).all(|(_, &stamp)| {
-        pages += 1;
-        stamp <= asked
-    }) && pages == last - first
+    stamps_why(asked, last - first, stamps.range(first..last).map(|(_, &stamp)| stamp))
+}
+
+/// Why a copy's memory was not proven unchanged since it was read
+/// ([`unchanged_why`]; `NoBytes` from `crate::resource::there_now`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unproven {
+    /// Proven unchanged.
+    Proven = 0,
+    /// No asking number, or no bytes to ask about.
+    Unasked = 1,
+    /// The runtime's table never showed a page (`MUD_SOFT_PAGES` off, or
+    /// nothing streamed through it yet): nothing stamps any memory.
+    NoTable = 2,
+    /// The table shows none of its pages, and a block of them is view
+    /// memory guarded by our hand (mapped by a fault, the title's pool):
+    /// the guards know of its writes, the stamps do not.
+    UnshownGuarded = 3,
+    /// The table shows none of its pages, all of it memory only the GPU
+    /// uses (`crate::watch::gpu_only`).
+    UnshownGpuOnly = 4,
+    /// The table shows none of its pages: ordinary title memory (the
+    /// kernel's write watch, or nothing, knows of its writes).
+    UnshownOther = 5,
+    /// The table shows some of its pages, not all (some mapped by a fault
+    /// since, or the copy spans memory of both kinds).
+    SomeShown = 6,
+    /// A page of it waits to be looked at: another view of it was opened
+    /// for writing, or cannot be guarded ([`PENDING`]).
+    Waiting = 7,
+    /// Bytes are coming into a page of it ([`title_memory_coming`]).
+    Coming = 8,
+    /// A page of it was stamped after the copy's asking: changed since.
+    Newer = 9,
+    /// A page the table shows has no stamp (against the table's invariant).
+    Unstamped = 10,
+    /// The bytes of the copy's levels are not known (`crate::resource`'s
+    /// `placed_bytes_from`).
+    NoBytes = 11,
+}
+
+/// The reasons' names, by [`Unproven`]'s numbers.
+const UNPROVEN_NAMES: [&str; 12] = [
+    "proven",
+    "no asking or no bytes",
+    "the runtime's table never showed a page",
+    "none of its pages in the table, view memory guarded by us",
+    "none of its pages in the table, GPU-only memory",
+    "none of its pages in the table, other title memory",
+    "some of its pages in the table, not all",
+    "a page waiting to be looked at (a view opened or unguardable)",
+    "bytes coming into a page",
+    "a page stamped after the copy was read",
+    "a page in the table without a stamp",
+    "its levels' bytes not known",
+];
+
+/// [`unchanged_why`] of a range the table does not show whole: whether the
+/// table ever showed a page, shows one of the range, and whether the range
+/// is guarded view memory or GPU-only.
+fn unshown_why(table: bool, some_shown: bool, guarded: bool, gpu_only: bool) -> Unproven {
+    if !table {
+        Unproven::NoTable
+    } else if some_shown {
+        Unproven::SomeShown
+    } else if guarded {
+        Unproven::UnshownGuarded
+    } else if gpu_only {
+        Unproven::UnshownGpuOnly
+    } else {
+        Unproven::UnshownOther
+    }
+}
+
+/// [`unchanged_why`] by the stamps of a range of `pages` pages the table
+/// shows whole (in page order, those it has): all at or before `asked`, and
+/// one for every page.
+fn stamps_why(asked: u64, pages: usize, stamps: impl Iterator<Item = u64>) -> Unproven {
+    let mut had = 0;
+    for stamp in stamps {
+        had += 1;
+        if stamp > asked {
+            return Unproven::Newer;
+        }
+    }
+    if had == pages { Unproven::Proven } else { Unproven::Unstamped }
+}
+
+/// Since the start, by [`Unproven`]: slots written with a texture's view
+/// whose copy nothing proved current (`crate::descriptor::host`'s
+/// `known_now`, its `There::Changed`), and of them those its digest check
+/// showed at once all the same (`MUD_SHOW_KNOWN_BYTES`).
+static UNPROVEN: [[AtomicU64; 2]; 12] = [const { [const { AtomicU64::new(0) }; 2] }; 12];
+
+thread_local! {
+    /// The reason of this thread's last `crate::resource::there_now` that
+    /// found a copy not proven current ([`unproven_note`]).
+    static UNPROVEN_LAST: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// `crate::resource::there_now` found a copy not proven current, for `why`.
+pub(crate) fn unproven_note(why: Unproven) {
+    UNPROVEN_LAST.set(why as u8);
+}
+
+/// A slot whose copy this thread's last `there_now` found not proven
+/// current ([`unproven_note`]) is counted by its reason, `rescued` if its
+/// digest check showed it at once all the same.
+pub(crate) fn unproven_counted(rescued: bool) {
+    let why = usize::from(UNPROVEN_LAST.get()).min(UNPROVEN.len() - 1);
+    UNPROVEN[why][0].fetch_add(1, Ordering::Relaxed);
+    if rescued {
+        UNPROVEN[why][1].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// [`UNPROVEN`]'s line: the reasons that have counts, each with how many
+/// the digest check rescued. `None` if none.
+fn unproven_text(counts: &[[u64; 2]; 12]) -> Option<String> {
+    let all: u64 = counts.iter().map(|c| c[0]).sum();
+    if all == 0 {
+        return None;
+    }
+    let rescued: u64 = counts.iter().map(|c| c[1]).sum();
+    let parts: Vec<String> = counts
+        .iter()
+        .zip(UNPROVEN_NAMES)
+        .filter(|(c, _)| c[0] > 0)
+        .map(|(c, name)| format!("{name} {} ({} told by its bytes)", c[0], c[1]))
+        .collect();
+    Some(format!(
+        "slots written with a texture's view whose copy nothing proved current, by reason, since the start (S6; the \"as its memory had \
+         changed or nothing told\" count of the stand-in line): {all} in all, {rescued} shown at once by their bytes \
+         (MUD_SHOW_KNOWN_BYTES); {}",
+        parts.join("; ")
+    ))
+}
+
+/// Every few seconds, with the stand-in line (`crate::descriptor::host`'s
+/// `neutral_line`): [`UNPROVEN`]'s line, if it has counts and they grew.
+pub(crate) fn log_unproven() {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let counts: [[u64; 2]; 12] = std::array::from_fn(|i| [UNPROVEN[i][0].load(Ordering::Relaxed), UNPROVEN[i][1].load(Ordering::Relaxed)]);
+    let all: u64 = counts.iter().map(|c| c[0]).sum();
+    if LAST.swap(all, Ordering::Relaxed) == all {
+        return;
+    }
+    if let Some(line) = unproven_text(&counts) {
+        tracing::info!("{line}");
+    }
 }
 
 /// Whether a page of `[start, end)` is shown by the table.
@@ -2746,5 +2908,39 @@ mod tests {
             CloseHandle(section);
             VirtualFree(heap as *mut _, 0, MEM_RELEASE);
         }
+    }
+
+    #[test]
+    fn unproven_reasons_by_stamps_and_shown_pages() {
+        // Stamps: all at or before the asking and one a page is proven; a
+        // newer one is a change; one missing is unstamped.
+        assert_eq!(stamps_why(10, 3, [4, 10, 9].into_iter()), Unproven::Proven);
+        assert_eq!(stamps_why(10, 3, [4, 11, 9].into_iter()), Unproven::Newer);
+        assert_eq!(stamps_why(10, 3, [4, 9].into_iter()), Unproven::Unstamped);
+        assert_eq!(stamps_why(10, 2, [11].into_iter()), Unproven::Newer, "a newer stamp first, though one is missing");
+        // Not shown whole: the table first, then some shown, then the kind of memory.
+        assert_eq!(unshown_why(false, true, true, true), Unproven::NoTable);
+        assert_eq!(unshown_why(true, true, true, true), Unproven::SomeShown);
+        assert_eq!(unshown_why(true, false, true, true), Unproven::UnshownGuarded);
+        assert_eq!(unshown_why(true, false, false, true), Unproven::UnshownGpuOnly);
+        assert_eq!(unshown_why(true, false, false, false), Unproven::UnshownOther);
+        // Nothing to ask about.
+        assert_eq!(unchanged_why(PAGE, 0, 5), Unproven::Unasked);
+        assert_eq!(unchanged_why(PAGE, PAGE, 0), Unproven::Unasked);
+        assert!(!unchanged_since(PAGE, PAGE, 0));
+    }
+
+    #[test]
+    fn unproven_line_names_the_counted_reasons() {
+        let mut counts = [[0u64; 2]; 12];
+        assert_eq!(unproven_text(&counts), None, "no line without counts");
+        counts[Unproven::UnshownOther as usize] = [700, 90];
+        counts[Unproven::Waiting as usize] = [5, 0];
+        let line = unproven_text(&counts).unwrap();
+        assert!(line.contains("705 in all, 90 shown at once"), "{line}");
+        assert!(line.contains("none of its pages in the table, other title memory 700 (90 told by its bytes)"), "{line}");
+        assert!(line.contains("a page waiting to be looked at (a view opened or unguardable) 5 (0 told by its bytes)"), "{line}");
+        assert!(!line.contains("GPU-only"), "reasons without counts left out: {line}");
+        assert_eq!(UNPROVEN_NAMES.len(), Unproven::NoBytes as usize + 1);
     }
 }

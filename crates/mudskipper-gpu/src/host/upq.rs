@@ -181,6 +181,7 @@ fn make_queue(device: &ID3D12Device) -> Option<Queue> {
     match made {
         Ok(q) => {
             super::name(&q.queue, || "copies in the card's memory: up queue".into());
+            super::loss::watch("the up queue (copies in the card's memory)", &q.fence);
             Some(q)
         }
         Err(e) => {

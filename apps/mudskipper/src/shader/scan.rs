@@ -76,6 +76,17 @@ impl FileScan {
         }
     }
 
+    /// Files read so far.
+    pub(crate) fn files_read(&self) -> usize {
+        self.files_read
+    }
+
+    /// Whether every file and folder met could be read (files over the
+    /// limit are skipped on purpose, not counted here).
+    pub(crate) fn clean(&self) -> bool {
+        self.walk_errors + self.metadata_errors + self.read_errors == 0
+    }
+
     /// Of a file or folder that could not be read: always said.
     fn problem(&self, message: fmt::Arguments<'_>) {
         eprintln!("{message}");
@@ -204,6 +215,20 @@ mod tests {
             summary(&scan),
             "file scan: 0 files read; 1 could not be read, named above (walk errors 0, metadata errors 0, read errors 1)"
         );
+    }
+
+    /// (B1: a scan that could not read everything leaves no record.)
+    #[test]
+    fn a_scan_is_clean_until_something_could_not_be_read() {
+        let root = tempdir().unwrap();
+        fs::write(root.path().join("large.bin"), b"12345").unwrap();
+        fs::write(root.path().join("small.bin"), b"1").unwrap();
+        let mut scan = FileScan::new(4, false);
+        assert_eq!(scan.files(root.path()).count(), 1);
+        assert!(scan.clean(), "a file over the limit is skipped on purpose");
+        assert_eq!(scan.files_read(), 1);
+        assert_eq!(scan.files(&root.path().join("missing")).count(), 0);
+        assert!(!scan.clean());
     }
 
     #[test]

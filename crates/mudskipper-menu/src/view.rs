@@ -17,6 +17,12 @@ pub enum Control {
     /// and the highest (1); the row's value is its text with the unit
     /// (2026-12-07, plan UI-4).
     Number(f32),
+    /// A box a number is typed into: the row's value is what the box shows
+    /// (the digits typed while it is typed, else the setting's text); `true`
+    /// while it is typed, when its frame is lit and a caret follows the
+    /// digits (2026-12-12 evening, the user: "no frame rate cap that can be
+    /// set by user in display under cap frame rate ... a input box").
+    Input(bool),
 }
 
 /// A line of the list as it is laid out.

@@ -2,6 +2,7 @@
 //! what it cannot handle yet is tallied (decision 0003).
 
 pub(crate) mod host_wave;
+pub(crate) mod scan_skip;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -435,6 +436,26 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf
     let paths = crate::default_paths(paths)?;
     let threads = worker_threads(jobs);
     let started = std::time::Instant::now();
+    // B1 (the loading review, 2026-12-12; `MUD_SCAN_SKIP`, on unset): the
+    // scan is passed over where the last full one's record has this key and
+    // all its translations are still in the cache (`scan_skip`).
+    let translator = mudskipper_hle::modules::d3d12x::scan_key();
+    let scan_key = (!translator.is_empty()).then(|| scan_skip::key(&paths, &translator, MAX_FILE)).flatten();
+    let why_scan = match &scan_key {
+        None => "a game file or folder could not be looked at".to_owned(),
+        Some(_) if !scan_skip::on() => "MUD_SCAN_SKIP=0".to_owned(),
+        Some(_) if list.is_some() => "--list asks for each shader's outcome".to_owned(),
+        // (`MUD_WARM_ALL_COMPUTE`: the book in the pipelines' folder beside the cache's.)
+        #[cfg(windows)]
+        Some(_) if mudskipper_hle::known_pipelines::compute::due(&shaders_dir.with_file_name("pipelines")) => {
+            "MUD_WARM_ALL_COMPUTE: the game's compute programs are not in the pipeline book yet".to_owned()
+        }
+        Some(key) => match scan_skip::fresh(&shaders_dir, key) {
+            Ok(stamp) => return passed_over(&shaders_dir, &stamp, progress, started),
+            Err(why) => why,
+        },
+    };
+    println!("shader scan: every game file is read ({why_scan})");
     let files_total = if progress {
         let mut total = 0usize;
         for root in &paths {
@@ -455,6 +476,10 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf
     let last_emit_ms = AtomicUsize::new(0);
     let failed = Mutex::new(BTreeMap::<String, (usize, String)>::new());
     let lines = Mutex::new(Vec::<String>::new());
+    // The cache entry of each translation, for the scan's record (B1); set
+    // where one was kept outside the cache.
+    let entries = Mutex::new(Vec::<PathBuf>::new());
+    let unkept = std::sync::atomic::AtomicBool::new(false);
     let mut scan = FileScan::new(MAX_FILE, false);
     let mut files_done = 0usize;
     for root in &paths {
@@ -470,8 +495,22 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf
                             if !lock(&seen).insert(hash) {
                                 continue;
                             }
-                            match mudskipper_hle::modules::d3d12x::precompile(&bytes) {
-                                Ok(_) => {
+                            // (`MUD_WARM_ALL_COMPUTE`: a compute program, for the pipeline book.)
+                            #[cfg(windows)]
+                            mudskipper_hle::known_pipelines::compute::offer(&bytes);
+                            // A translator panic is that program's failure, not the
+                            // whole step's (2026-12-12: `MUD_LOOP_PROBE` panicked in
+                            // one program, the step ended and no game started).
+                            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                mudskipper_hle::modules::d3d12x::precompile_at(&bytes)
+                            }))
+                            .unwrap_or_else(|panic| Err(format!("the translator panicked: {}", panic_text(panic.as_ref()))));
+                            match made {
+                                Ok((_, entry)) => {
+                                    match entry {
+                                        Some(entry) => lock(&entries).push(entry),
+                                        None => unkept.store(true, Ordering::Relaxed),
+                                    }
                                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                                     if n.is_multiple_of(1000) {
                                         println!("{n} shaders in the cache, {:.0} s", started.elapsed().as_secs_f64());
@@ -557,10 +596,87 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>, list: Option<PathBuf
             }
         );
     }
+    // `MUD_WARM_ALL_COMPUTE`: the game's compute programs the pipeline book
+    // does not have yet go into it, for `mudskipper warm` to make.
+    #[cfg(windows)]
+    if mudskipper_hle::known_pipelines::compute::on() {
+        let book = shaders_dir.with_file_name("pipelines");
+        match mudskipper_hle::known_pipelines::compute::add_offered(&book) {
+            Ok((added, offered)) => println!(
+                "pipeline book: {added} of the game's {offered} compute programs added for warm to make (MUD_WARM_ALL_COMPUTE)"
+            ),
+            Err(e) => println!("pipeline book: the game's compute programs could not be added ({e}) (MUD_WARM_ALL_COMPUTE)"),
+        }
+    }
+    // The scan's record (B1): kept only where the next scan could find
+    // nothing else, else taken away.
+    let entries = entries.into_inner().unwrap_or_else(|e| e.into_inner());
+    let why_not = if scan_key.is_none() {
+        Some("a game file or folder could not be looked at")
+    } else if !scan.clean() {
+        Some("a game file could not be read")
+    } else if unkept.load(Ordering::Relaxed) || entries.len() != total_done {
+        Some("a translation was kept outside the cache")
+    } else if total_done == 0 {
+        Some("no shader is in the cache")
+    } else if !failed.keys().all(|why| scan_skip::translator_failure(why)) {
+        Some("a translation failed for another reason than the translator's")
+    } else {
+        None
+    };
+    match (why_not, scan_key) {
+        (None, Some(key)) => {
+            let stamp = scan_skip::Stamp {
+                key,
+                files: scan.files_read(),
+                shaders: total_done,
+                failed: failed.iter().map(|(why, (n, hash))| (why.clone(), *n, hash.clone())).collect(),
+                entries,
+            };
+            match scan_skip::write(&shaders_dir, &stamp) {
+                Ok(()) => println!(
+                    "shader scan: record kept; the next Translate passes over the scan while the game's files, the translator and its settings stay as they are (MUD_SCAN_SKIP)"
+                ),
+                Err(e) => println!("shader scan: its record could not be kept ({e}); the next Translate scans again"),
+            }
+        }
+        (why, _) => {
+            scan_skip::remove(&shaders_dir);
+            println!("shader scan: no record kept ({}); the next Translate scans again", why.unwrap_or("no key"));
+        }
+    }
     for (why, (n, hash)) in failed {
         println!("  {n:>5}  {why}  (e.g. {hash})");
     }
     println!("{scan}");
+    Ok(())
+}
+
+/// The Translate step with its scan passed over (B1, `scan_skip`): what the
+/// last full scan found is said as it said it, and the launcher shown it
+/// done.
+fn passed_over(shaders_dir: &Path, stamp: &scan_skip::Stamp, progress: bool, started: std::time::Instant) -> Result<()> {
+    use std::io::Write as _;
+    let key = mudskipper_hle::modules::d3d12x::translation_key();
+    if !key.is_empty() {
+        let _ = std::fs::write(shaders_dir.join("last-build.txt"), format!("{key} {}\n", stamp.shaders));
+    }
+    let failed: usize = stamp.failed.iter().map(|f| f.1).sum();
+    println!(
+        "shader scan passed over (MUD_SCAN_SKIP; =0 scans anyway): the game's files, the translator and its settings are as the \
+         last full scan found them, and all {} of its translations are in the cache; {:.2} s",
+        stamp.shaders,
+        started.elapsed().as_secs_f64()
+    );
+    if progress {
+        println!("PROGRESS shaders {0} {0} {1} {2}", stamp.files, stamp.shaders, started.elapsed().as_secs());
+        let _ = std::io::stdout().flush();
+    }
+    println!("{} shaders in the cache, {failed} do not translate, {:.0} s", stamp.shaders, started.elapsed().as_secs_f64());
+    for (why, n, hash) in &stamp.failed {
+        println!("  {n:>5}  {why}  (e.g. {hash})");
+    }
+    println!("file scan: passed over ({} files read by the last full scan)", stamp.files);
     Ok(())
 }
 
@@ -749,7 +865,9 @@ fn translate_programs(container: &Container, programs: Vec<NativeProgram>, examp
 
 /// `MUD_SHADER_CENSUS=<file>`: one line per emitted program, appended:
 /// its label, the console program's instructions by encoding class (a
-/// static count of the whole program, not of one thread's path), and the
+/// static count of the whole program as its machine code has it, waits and
+/// all, not of one thread's path; of the control class its waits `c_wait`
+/// and branches `c_branch`), and the
 /// host module's instructions by kind (`emit::census::KINDS`).
 fn census_line(label: &str, native: &NativeProgram, p: &ir::Program, shader: &emit::HostShader) {
     use std::io::Write;
@@ -765,24 +883,51 @@ fn census_line(label: &str, native: &NativeProgram, p: &ir::Program, shader: &em
     let Some(census) = emit::census::take(&shader.dxil) else {
         return;
     };
-    // total, vector, scalar, descriptor loads, buffer and memory, image, LDS, control, other
-    let mut console = [0u32; 9];
-    for inst in p.blocks.iter().flat_map(|b| &b.insts) {
+    // total, vector, scalar, descriptor loads, buffer and memory, image, LDS,
+    // control, other; then of control the waits and the branches.
+    // Counted over the console's machine code as decoded (2026-12-12): the IR
+    // (`p`) leaves out what only schedules (`s_waitcnt*`, `s_nop`, ...), so a
+    // census against the host's code (RGA's, which has its waits) gave "branches
+    // and waits 5x" where the console's own waits were simply not counted
+    // (RaytracingResolve 1,351 console waits and branches against 1,962 on the
+    // host, not 441). The IR's count, where the code does not decode.
+    let class = |fields: &Fields| match fields {
+        Fields::Valu(_) => 1,
+        Fields::Sop { .. } => 2,
+        Fields::Smem { .. } => 3,
+        Fields::Buffer { .. } | Fields::Flat { .. } => 4,
+        Fields::Image { .. } => 5,
+        Fields::Ds { .. } => 6,
+        Fields::Sopp { .. } => 7,
+        _ => 8,
+    };
+    let mut console = [0u32; 11];
+    let mut count = |name: &str, k: usize| {
         console[0] += 1;
-        let k = match &inst.fields {
-            Fields::Valu(_) => 1,
-            Fields::Sop { .. } => 2,
-            Fields::Smem { .. } => 3,
-            Fields::Buffer { .. } | Fields::Flat { .. } => 4,
-            Fields::Image { .. } => 5,
-            Fields::Ds { .. } => 6,
-            Fields::Sopp { .. } => 7,
-            _ => 8,
-        };
         console[k] += 1;
+        if name.starts_with("s_waitcnt") {
+            console[9] += 1;
+        } else if name.starts_with("s_cbranch") || name == "s_branch" {
+            console[10] += 1;
+        }
+    };
+    match mudskipper_shader::gfx10::decode(&native.code) {
+        Ok(insts) => {
+            for inst in &insts {
+                count(inst.name().unwrap_or(""), class(&inst.fields(native.wave64)));
+            }
+        }
+        Err(_) => {
+            for inst in p.blocks.iter().flat_map(|b| &b.insts) {
+                count(inst.name(), class(&inst.fields));
+            }
+        }
     }
     let mut line = format!("{label}\twave64={}\tvgprs={}", u8::from(native.wave64), native.vgprs);
-    for (name, n) in ["c_total", "c_valu", "c_sop", "c_smem", "c_buffer", "c_image", "c_ds", "c_sopp", "c_other"].iter().zip(console) {
+    for (name, n) in ["c_total", "c_valu", "c_sop", "c_smem", "c_buffer", "c_image", "c_ds", "c_sopp", "c_other", "c_wait", "c_branch"]
+        .iter()
+        .zip(console)
+    {
         line.push_str(&format!("\t{name}={n}"));
     }
     for (name, n) in emit::census::KINDS.iter().zip(census.counts) {
@@ -1098,12 +1243,55 @@ fn tally_structured(program: &ir::Program, s: &structure::Structured, t: &mut Ta
     }
 }
 
+/// A caught panic's message ([`precompile`]'s workers).
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "(no message)".to_owned())
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
 mod tests {
+    /// Debugging aid (ignored; no game file in the repository): every container of the file
+    /// `MUD_TEST_FILE` names translated as the shader cache translates it
+    /// (`mudskipper_shader::emit::translate`, so with `MUD_LOOP_PROBE`'s ids, which the
+    /// `translate` subcommand's path does not set), those whose hash starts with
+    /// `MUD_TEST_ONLY` alone if set; a panic shows where with `RUST_BACKTRACE=1`.
+    #[test]
+    #[ignore = "reads a game file named by MUD_TEST_FILE"]
+    fn translate_a_file_as_the_cache_does() {
+        let Some(path) = std::env::var_os("MUD_TEST_FILE") else { return };
+        let data = std::fs::read(path).expect("MUD_TEST_FILE is readable");
+        let only = std::env::var("MUD_TEST_ONLY").ok();
+        for job in crate::shader::sources(&data) {
+            let Some(bytes) = job.bytes() else { continue };
+            let hash = blake3::hash(&bytes).to_hex();
+            if only.as_deref().is_some_and(|o| !hash.starts_with(o)) {
+                continue;
+            }
+            eprintln!("translating {}", &hash[..16]);
+            if let Err(why) = mudskipper_shader::emit::translate(&bytes) {
+                eprintln!("  not translated: {why}");
+            }
+        }
+    }
+
+    /// A caught panic's message, from `panic!` with or without arguments.
+    #[test]
+    fn a_caught_panic_says_its_message() {
+        let caught = |f: fn()| super::panic_text(std::panic::catch_unwind(f).unwrap_err().as_ref());
+        let plain = caught(|| panic!("forward reference outside a phi"));
+        let formatted = caught(|| panic!("{} {}", "a", 1));
+        assert_eq!(plain, "forward reference outside a phi");
+        assert_eq!(formatted, "a 1");
+    }
+
     /// No `--jobs` is every logical core on the three paths, `--warm`
     /// included, and never fewer than one worker.
     #[test]

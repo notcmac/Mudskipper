@@ -632,7 +632,8 @@ fn land_now(tiled: &Tiled, _mapping: crate::watch::Reading) {
     }
     let copied = COPIED.fetch_add(1, Ordering::Relaxed) + 1;
     if copied == 1 || copied.is_multiple_of(128) {
-        tracing::info!(copied, bytes = bytes.len(), "texture readback landed");
+        // (Debug since 2026-12-12: some 3-4 a second on the relay.)
+        tracing::debug!(copied, bytes = bytes.len(), "texture readback landed");
     }
 }
 

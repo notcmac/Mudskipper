@@ -723,7 +723,8 @@ enum Stand {
 
 /// The stand-ins made so far, for [`HostHeap::neutral_census`]: the four
 /// shapes with alpha 0.5, then with alpha 1 ([`standin_opaque`]).
-static NEUTRALS: [std::sync::OnceLock<Option<ID3D12Resource>>; 8] = [const { std::sync::OnceLock::new() }; 8];
+/// Then the title's white and flat normal ([`standin_title`]).
+static NEUTRALS: [std::sync::OnceLock<Option<ID3D12Resource>>; 16] = [const { std::sync::OnceLock::new() }; 16];
 
 /// Whether the gray stand-in is opaque, alpha 1 (`MUD_STANDIN_OPAQUE`,
 /// on; `0`: alpha 0.5, as before; A/B-able).
@@ -742,7 +743,7 @@ fn standin_opaque() -> bool {
 /// yet; made at its first use.
 fn neutral_of(stand: Stand) -> Option<&'static ID3D12Resource> {
     let opaque = standin_opaque();
-    NEUTRALS[stand as usize + 4 * usize::from(opaque)].get_or_init(|| make_neutral(stand, opaque)).as_ref()
+    NEUTRALS[stand as usize + 4 * usize::from(opaque)].get_or_init(|| make_neutral(stand, opaque, None)).as_ref()
 }
 
 /// The texel of the stand-in: gray, with alpha 1 if `opaque`, else 0.5.
@@ -760,7 +761,7 @@ fn standin_magenta() -> bool {
     *ON.get_or_init(|| crate::switch::on("MUD_STANDIN_MAGENTA"))
 }
 
-fn make_neutral(stand: Stand, opaque: bool) -> Option<ID3D12Resource> {
+fn make_neutral(stand: Stand, opaque: bool, given: Option<[u8; 4]>) -> Option<ID3D12Resource> {
     let host = host()?;
     let device = &host.device;
     let (from, data) = host.upload_buffer(256)?;
@@ -775,7 +776,7 @@ fn make_neutral(stand: Stand, opaque: bool) -> Option<ID3D12Resource> {
     unsafe {
         for texel in 0..64 {
             let [r, g, b, a] = standin_texel(opaque);
-            let rgba = if standin_magenta() { [0xff, 0x00, 0xff, a] } else { [r, g, b, a] };
+            let rgba = given.unwrap_or(if standin_magenta() { [0xff, 0x00, 0xff, a] } else { [r, g, b, a] });
             std::ptr::copy_nonoverlapping(rgba.as_ptr(), data.add(4 * texel), 4);
         }
         let mut made: Option<ID3D12Resource> = None;
@@ -1568,6 +1569,8 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
     };
     let kinds = neutral_kinds();
     let (integer, data) = null_stand(format);
+    let title = standin_title::pick(format, integer, data);
+    let data = data && title.is_none();
     let srv = |dimension, anonymous| D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: DXGI_FORMAT_R8G8B8A8_UNORM,
         ViewDimension: dimension,
@@ -1660,7 +1663,8 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
         null_for(view, at);
         return None;
     };
-    let (Some(texture), Some(host)) = (neutral_of(stand), host()) else {
+    let neutral = title.map_or_else(|| neutral_of(stand), |t| standin_title::neutral(stand, t));
+    let (Some(texture), Some(host)) = (neutral, host()) else {
         null_for(view, at);
         return None;
     };
@@ -1743,6 +1747,8 @@ pub(crate) fn standins_now() -> (u64, u64, u64) {
 /// memory lines).
 pub(crate) fn neutral_line() -> String {
     use std::sync::atomic::Ordering::Relaxed;
+    // (S6: the slots below "as its memory had changed or nothing told", by reason.)
+    crate::soft::log_unproven();
     let (now, had, longest) = super::with_view_heap(HostHeap::neutral_census).unwrap_or_default();
     let [given, after, nulls, kept_full] = NEUTRAL.each_ref().map(|n| n.load(Relaxed));
     let by = NEUTRAL_BY.each_ref().map(|n| n.each_ref().map(|n| n.load(Relaxed)));
@@ -4463,6 +4469,8 @@ impl HostHeap {
                 at.store(frame, std::sync::atomic::Ordering::Relaxed);
             }
         }
+        // (`MUD_SLOT_CAUSES`, `MUD_LEVEL_VIEW_SWAP`: a wait ends.)
+        self.cause_shown(index);
     }
 
     /// Slot `index`, which showed a texture, is given the stand-in by `by`:
@@ -5953,6 +5961,7 @@ impl HostHeap {
     /// [`HostHeap::neutral_census`].
     fn neutral_given(&self, index: u32, given: bool, had: Had, by: Gave) {
         use std::sync::atomic::Ordering::Relaxed;
+        self.cause_blanked(index);
         // (The null view [`neutral_for`] gave instead, of an integer or data
         // format, where a texture was: [`NULL_AFTER_TEXTURE`].)
         let null = LAST_NULL.with(std::cell::Cell::take);
@@ -7253,6 +7262,13 @@ impl HostHeap {
             // Not a view of ours (never written, or of a resource the
             // title released): nothing to read.
             if shown != 0 {
+                // (`MUD_SLOT_CAUSES`: a freed slot's link, or another record;
+                // `MUD_SLOT_FREELIST`: a link keeps what the slot shows.)
+                let link = self.freelist_keeps(index, [tag, i, generation], shown, for_draw);
+                self.cause_unviewed(index, [tag, i, generation], shown, for_draw, link);
+                if link {
+                    return None;
+                }
                 self.quick_is(index, 0);
                 self.made.set(index, 0);
                 self.make_null(index);
@@ -7285,6 +7301,13 @@ impl HostHeap {
             let known = if waits { self.known_now(index, &view, shown) } else { None };
             crate::waste::step("keep the shown view");
             let later = waits && known != Some(crate::resource::There::Yes);
+            // (`MUD_LEVEL_MOVE_KEEP`: a move the title told of keeps the old
+            // level until the new one is on the card, `level_move`.)
+            if self.move_kept(index, handle, (shown, key), &view) {
+                drop(held);
+                self.unmake_stale(index, stale);
+                return Some(view);
+            }
             // Another view of the placed texture the slot shows already (a
             // title that streams a texture in writes its view again with
             // more mips each time some arrive): the slot goes on showing
@@ -7300,6 +7323,8 @@ impl HostHeap {
                 let another = kin == Kin::Same && known == Some(crate::resource::There::Changed) && holds_other(&view);
                 if kin == Kin::Same && !another {
                     KEPT_VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    // (`MUD_LEVEL_VIEW_SWAP`: made now from the copy shown, `level_swap`.)
+                    self.level_view_swap(index, &old, (key, &view), handle);
                     drop(held);
                     self.unmake_stale(index, stale);
                     return Some(view);
@@ -7342,6 +7367,17 @@ impl HostHeap {
                         return Some(view);
                     }
                 }
+            }
+            // (`MUD_CLAMP_OTHER`: a texture whose copy lacks the view's levels,
+            // shown from that copy clamped to them rather than the stand-in,
+            // `clamp_other`.)
+            if later
+                && known == Some(crate::resource::There::NoCopy)
+                && self.clamp_other(index, (key, &view), handle)
+            {
+                drop(held);
+                self.unmake_stale(index, stale);
+                return Some(view);
             }
             // A texture made while lists sent before it may still run: those
             // read this slot by index, and must not find it ([`show_new_later`]).
@@ -7578,6 +7614,7 @@ impl HostHeap {
         }
         let found = crate::resource::there_now(address, resource, crate::resource::first_mip(desc));
         SHOWN_KNOWN[found as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let unproven = found == crate::resource::There::Changed;
         // ([`show_known_bytes`]: nothing told of its memory, told by its bytes,
         // of a slot that would go from a texture to the stand-in, or to black.)
         let found = if found == crate::resource::There::Changed
@@ -7590,6 +7627,10 @@ impl HostHeap {
         } else {
             found
         };
+        // (S6: why nothing proved its copy current, by reason.)
+        if unproven {
+            crate::soft::unproven_counted(found == crate::resource::There::Yes);
+        }
         #[cfg(feature = "diagnostics")]
         if found == crate::resource::There::NoCopy {
             crate::resource::no_copy_why(address, resource, crate::resource::first_mip(desc));
@@ -9007,6 +9048,24 @@ mod keep_away;
 mod keep_prev;
 /// The slots that keep each host resource (`MUD_UNPIN_INDEX`).
 mod unpin_index;
+/// Slot rewrites by cause (`MUD_SLOT_CAUSES`), the defaults named
+/// (`MUD_DEFAULT_SLOTS`), level changes on the same copy
+/// (`MUD_LEVEL_VIEW_SWAP`), batches held for the card (`MUD_LEVEL_SWAP_HOLD`).
+pub(crate) mod slot_causes;
+mod default_slots;
+mod level_swap;
+/// Another texture whose copy lacks the view's levels shown clamped to them
+/// (`MUD_CLAMP_OTHER`).
+mod clamp_other;
+pub(crate) mod swap_hold;
+/// Moves the title's level mover told of keep the old level (`MUD_LEVEL_MOVE_KEEP`).
+pub(crate) mod level_move;
+/// Listed moves' uploads sent ahead (`MUD_LEVEL_MOVE_KEEP=2`); free-list
+/// links are not views (`MUD_SLOT_FREELIST`).
+pub(crate) mod level_pre;
+mod slot_freelist;
+/// The title's own stand-ins by channels (`MUD_STANDIN_TITLE`).
+mod standin_title;
 
 /// Diagnostics: the program [`reading_program`] named last on this thread, as
 /// a number (its hash's first 16 digits; 0: none), for `crate::volwrite`.
@@ -9754,13 +9813,16 @@ fn make_twinned(
             }
             let mut desc = desc.as_ref().map(uav_desc);
             // A depth texture's unordered access is its colour twin's: the
-            // host gives a depth texture none.
-            let twin = crate::resource::twin_resource(resource)
-                .and_then(|twin| Some((twin, twin_uav(twin, desc.as_ref())?)))
+            // host gives a depth texture none. (`MUD_LAZY_TWINS`: made here,
+            // at its first such view; held while the view is made.)
+            let twinned = crate::resource::twin_for_view(resource);
+            let twin = twinned
+                .as_ref()
+                .and_then(|t| Some((&t.colour.texture, twin_uav(&t.colour.texture, desc.as_ref())?)))
                 // A view of the depth plane of a texture with a stencil
                 // plane: of that plane's own twin.
                 .or_else(|| {
-                    let twin = crate::resource::twin_plane_resource(resource)?;
+                    let twin = &twinned.as_ref()?.plane.as_ref()?.texture;
                     Some((twin, twin_uav(twin, desc.as_ref())?))
                 });
             let texture = match twin {

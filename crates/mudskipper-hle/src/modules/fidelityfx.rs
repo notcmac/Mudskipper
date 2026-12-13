@@ -16,9 +16,9 @@
 //! through unchanged: sizes, flags, jitter, motion-vector scale, camera
 //! values, the resource descriptions, the context. Only the upscaler: other
 //! effects the title asks for (frame generation) are refused. Frame
-//! generation of our own (`MUD_FSR_FRAMEGEN`, `mudskipper_gpu::framegen`)
-//! takes each upscaling's depth, motion vectors and camera values for its
-//! prepare pass, recorded right behind it on the title's list.
+//! generation of our own (GDFG, `mudskipper_gpu::framegen`) takes each
+//! upscaling's depth, motion vectors and camera values, stashed right
+//! behind it on the title's list.
 #![allow(non_snake_case)]
 // Title code calls these through its import table.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -403,9 +403,9 @@ pub fn use_host_dir(dir: &Path) -> Result<(), String> {
     if let Some(host) = HOST.get() {
         super::dlss::start(&host.device);
     }
-    // FSR frame generation, if asked for (MUD_FSR_FRAMEGEN): its DLL from
-    // the same folder; without it, upscaling only (said which file to copy).
-    mudskipper_gpu::framegen::use_dir(dir);
+    // Our frame generation (GDFG, `mudskipper_gpu::framegen`) is made from
+    // this upscaler's dispatches.
+    mudskipper_gpu::framegen::upscaler_selected();
     Ok(())
 }
 
@@ -414,8 +414,8 @@ pub fn on_frame_interval(f: impl Fn(f64) + Send + Sync + 'static) {
     mudskipper_gpu::overlay::on_frame_interval(f);
 }
 
-/// The run has no PC upscaler: frame generation, if asked for, is not used
-/// (said so).
+/// The run has no PC upscaler: our frame generation has nothing to be made
+/// from (said so if it was asked for).
 pub fn without_upscaler() {
     mudskipper_gpu::framegen::no_upscaler();
 }
@@ -1005,8 +1005,9 @@ fn record_dispatch(
     };
     if code == OK {
         mudskipper_gpu::external::output_written(output);
-        // FSR frame generation's prepare pass, right behind on the same list,
-        // from the same depth and motion vectors in the same states.
+        // Our frame generation's stash of the game's motion, right behind on
+        // the same list, from the same depth and motion vectors in the same
+        // states.
         mudskipper_gpu::framegen::prepare(list, &prepare_inputs(dispatch, &ctx.creation.description));
         ctx.first_dispatch.call_once(|| {
             tracing::info!(provider = host.provider_name, render = ?dispatch.render_size, output = ?output_size, ?backing_extents,

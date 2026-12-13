@@ -725,6 +725,13 @@ fn map_marks(pads: &[Option<PadState>; PADS]) {
     }
 }
 
+/// Whether the button that gets the player out of a vehicle is held: Y on a
+/// pad (Triangle on a PlayStation one), F or Enter on the keyboard (the seat
+/// belt's, 2026-12-12 evening).
+fn exit_held(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
+    keys.iter().any(|k| matches!(k.virtual_key, 0x46 | 0x0D)) || pads.iter().flatten().any(|p| p.buttons & Y != 0)
+}
+
 fn fly_controls(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> u32 {
     use crate::title_cheats as fly;
     const KEYS: [(u8, u32); 11] = [
@@ -1200,6 +1207,12 @@ impl Hub {
         // Noclip's controls, read while it is on (the mod menu, 2026-12-09).
         if crate::title_cheats::noclip() {
             crate::title_cheats::set_fly_controls(if blocked { 0 } else { fly_controls(&pads, &keys) });
+        }
+        // The exit button, read while the seat belt is on: a leave of the
+        // player's soon after it is their own (2026-12-12 evening, the user:
+        // "seatbelt and motorbike grip no fall off").
+        if crate::title_cheats::seat_belt() && !blocked && exit_held(&pads, &keys) {
+            crate::title_cheats::note_exit_held();
         }
         // A or X newly pressed on the map (Cross or Square on a PlayStation
         // pad) marks the waypoint under the map's cursor for the mod menu's

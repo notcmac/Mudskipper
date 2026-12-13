@@ -239,13 +239,21 @@ pub(super) enum Waits {
 /// put the bytes of both copies into title memory, and what a shader made of
 /// them in the first (a counter copied to zero and counted up) may end under
 /// the second's zeros.
+///
+/// With `MUD_AB` naming it (2026-12-12, the full sweep's "read too early"):
+/// its value (1 if unset) in the phases it is on, 0 in those it is off.
 pub(super) fn others() -> u32 {
     static ON: OnceLock<u32> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("MUD_PLACED_OTHERS").ok().as_deref() {
+    let set = *ON.get_or_init(|| match std::env::var("MUD_PLACED_OTHERS").ok().as_deref() {
         None | Some("0") => 0,
         Some("2") => 2,
         Some(_) => 1,
-    })
+    });
+    match crate::ab::pick("MUD_PLACED_OTHERS") {
+        Some(true) => set.max(1),
+        Some(false) => 0,
+        None => set,
+    }
 }
 
 /// Whether a step of `runs` reads on the CPU what one of their copies at its

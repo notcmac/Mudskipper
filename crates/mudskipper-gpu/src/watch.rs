@@ -1566,6 +1566,8 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
     if !once() {
         return;
     }
+    // (`MUD_RING_FROM_TITLE=check`: whether any of it lies in the constant ring.)
+    crate::ringwrites::submission_asked(ranges);
     let mut spent = crate::timeline::span("asking: ahead");
     let began = std::time::Instant::now();
     ask_once_end();
@@ -1900,6 +1902,8 @@ pub(crate) fn ask_views_once(ranges: &[(usize, usize)]) {
     if !once() || !views_once() || ranges.is_empty() {
         return;
     }
+    // (`MUD_RING_FROM_TITLE=check`: whether any of it lies in the constant ring.)
+    crate::ringwrites::submission_asked(ranges);
     let began = std::time::Instant::now();
     // (`MUD_ASK_HOLD_OWN`: the pages of `ranges` alone.)
     let _all = AskHold::of(ranges);
@@ -3355,6 +3359,9 @@ pub fn title_memory_streamed(at: usize, len: usize) {
             STREAMED.set(block);
         }
     }
+    // (`MUD_LEVEL_SWAP_HOLD`: the texture slots there, waited for by the
+    // status entries asked for next; a load when off.)
+    crate::descriptor::host::swap_hold::landed(at, len);
 }
 
 /// Blocks made read-only by our guards since the last line, by the memory
@@ -5690,6 +5697,9 @@ fn unguard(g: &Guards, blocks: &[usize]) {
 /// The runtime calls it (as `kernel_will_write`) before the title's kernel
 /// reads into its own memory.
 pub fn writing(at: usize, len: usize) {
+    // Pages of the pager's arena whose RAM copy was let go
+    // (`MUD_TEX_RAM_RELEASE`): filled first, the kernel's write fails there.
+    crate::arena::release::ensure_present(at, len);
     // Pages the read probe made no-access (`crate::home`): the kernel's
     // write would fail there, not fault.
     crate::home::kernel_writes(at, len);
@@ -6612,6 +6622,21 @@ fn title_memory_changed(at: usize, len: usize) -> GuardsAlone {
     g
 }
 
+/// Whether every block of `[at, at + len)` is guarded (read-only, a title
+/// write faults and is noted): `crate::arena::release`.
+pub(crate) fn protected(at: usize, len: usize) -> bool {
+    let (first, last) = (at / BLOCK, at.saturating_add(len.max(1)).div_ceil(BLOCK));
+    (first..last).all(|block| PROTECTED.any(block, block + 1))
+}
+
+/// Runs `f` with [`GUARDS`] held alone: no block is guarded or opened
+/// meanwhile, and a write fault on a guarded block waits for it
+/// (`crate::arena::release`).
+pub(crate) fn with_guards_held<R>(f: impl FnOnce() -> R) -> R {
+    let _g = guards();
+    f()
+}
+
 /// Registers the handler that takes writes to guarded blocks, once, ahead
 /// of the crash reporter's.
 pub(crate) fn install() {
@@ -6634,6 +6659,15 @@ pub(crate) fn install() {
         let r = unsafe { &*(*info).ExceptionRecord };
         const READ: usize = 0;
         const WRITE: usize = 1;
+        // A page of the pager's arena whose RAM copy was let go
+        // (`MUD_TEX_RAM_RELEASE`): filled again, and the access made again.
+        if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
+            && r.NumberParameters >= 2
+            && r.ExceptionInformation[0] <= WRITE
+            && crate::arena::release::fault(r.ExceptionInformation[1])
+        {
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         // Title memory committed at its first touch
         // (`MUD_TITLE_COMMIT_ON_TOUCH`): committed now, by whichever thread
         // touched it (our copies' reads among them), and the access made again.

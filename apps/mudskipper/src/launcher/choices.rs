@@ -187,15 +187,19 @@ pub(super) const GRAPHICS: [(&str, &str, Set); 4] = [
 pub(super) const CONSOLE_GRAPHICS: usize = 2;
 
 /// The defaults the launcher's file was saved under, kept in it as
-/// `defaults` (2026-12-10): a file without it was saved under the defaults
-/// before, which [`graphics_moved_once`] reads.
-const DEFAULTS_OF: &str = "2026-12-10";
+/// `defaults` (since 2026-12-10; a file without it was saved under the
+/// defaults before), which [`graphics_moved_once`] reads. Dates compare as
+/// text.
+const DEFAULTS_OF: &str = "2026-12-12";
 
-/// Whether a saved file's graphics move to the game's own levels on reading
-/// (2026-12-10): where cmac plays, saved before then (no `defaults`), and
-/// at the old default, medium.
+/// Whether a saved file's graphics move to the game's own levels (the
+/// Series X ones) on reading: held at the old default, medium, and saved
+/// under the defaults before the game's own became the default. Where cmac
+/// plays that was 2026-12-10; where Mudskipper plays 2026-12-12 (the user:
+/// "make series x setting default"; Mud's change, merged 2026-12-12).
 fn graphics_moved_once(c: &Choices, saved: Option<&str>, defaults: Option<&str>) -> bool {
-    !c.plays_mudskipper() && defaults.is_none() && saved == Some(GRAPHICS[1].0)
+    let since = if c.plays_mudskipper() { "2026-12-12" } else { "2026-12-10" };
+    saved == Some(GRAPHICS[1].0) && defaults.is_none_or(|d| d < since)
 }
 /// Sharpening of the upscaled picture (`MUD_SHARPEN`, kept in the menu's
 /// file; the NVIDIA engine's `upscaler_sharpening`): the value, then its
@@ -573,7 +577,9 @@ impl Default for Choices {
             soft: true,
             gpu_opt: false,
             slow_cores: true,
-            graphics: 1,
+            // The game's own levels, the Series X ones (the user,
+            // 2026-12-12: "make series x setting default"); medium until then.
+            graphics: CONSOLE_GRAPHICS,
             log: true,
             prepare: false,
             compile_first: false,
@@ -631,7 +637,8 @@ impl Choices {
         // The game's own graphics levels where cmac plays (2026-12-10, the
         // user: "keep that game default like series x or s"; LarpCity sets
         // no preset, and the day's audit found Medium's smaller sun shadows
-        // among what made ours look worse). Mudskipper keeps its medium.
+        // among what made ours look worse). Mudskipper's default is the same
+        // since 2026-12-12; a level chosen there stands.
         let graphics = if c.plays_mudskipper() { c.graphics } else { CONSOLE_GRAPHICS };
         Choices { cap, fsr, graphics, ..c }
     }
@@ -642,13 +649,16 @@ impl Choices {
     /// cmac+ ... keep mudskipper"). Every other card plays cmac's
     /// (`cmac::chosen` also reads `MUD_ENGINE` and `MUD_NV_ENGINE`).
     pub(super) fn plays_mudskipper(&self) -> bool {
+        // (Merging Mud's branch, 2026-12-12: his base still had Larp+ for
+        // AMD and its Engine choice; both stay removed here, 5428f6e.)
         self.maker.plays_mudskipper()
     }
 
     /// The choices on the PC Mudskipper is tuned on (RX 7900 XTX 24 GB,
     /// 64 GB of RAM), as saved there on 2026-12-05: FSR 3.1 Performance
     /// with frame generation (the user's word, 2026-12-05), uncapped, borderless, the extra GPU
-    /// optimizations, the game's graphics at medium.
+    /// optimizations; the game's graphics its own, the Series X levels
+    /// (medium until 2026-12-12).
     pub(super) fn tuned() -> Choices {
         Choices {
             fsr: 3,
@@ -657,7 +667,7 @@ impl Choices {
             cap: UNCAPPED.into(),
             borderless: true,
             gpu_opt: true,
-            graphics: 1,
+            graphics: CONSOLE_GRAPHICS,
             ..Choices::default()
         }
     }
@@ -800,13 +810,6 @@ impl Choices {
             None if own.get("medium_graphics").is_some_and(|v| v == "1") => 1,
             None => c.graphics,
         };
-        // A file saved before 2026-12-10 holds medium where cmac plays because
-        // it was the default then: moved once to the game's own levels, the
-        // new default there ([`Choices::for_maker`]). A file saved since says
-        // so ([`DEFAULTS_OF`]), and what it holds stands.
-        if graphics_moved_once(&c, own.get("graphics").map(String::as_str), own.get("defaults").map(String::as_str)) {
-            c.graphics = CONSOLE_GRAPHICS;
-        }
         c.log = on("log", c.log);
         c.prepare = on("prepare", c.prepare);
         // The compile-before-play question's "Always do this" (2026-12-06).
@@ -865,6 +868,16 @@ impl Choices {
             if let Some(n) = menu.get("framegen_times").and_then(|v| v.trim().parse::<u8>().ok()).filter(|n| (2..=4).contains(n)) {
                 c.framegen_times = n;
             }
+        }
+        // A file saved under older defaults holds medium because it was the
+        // default then: moved once to the game's own levels, the default
+        // since ([`graphics_moved_once`]; where Mudskipper plays, F1's
+        // next-start row above counts as what was saved). A file saved since
+        // says so ([`DEFAULTS_OF`]), and what it holds stands. (Mud's change,
+        // merged 2026-12-12; where cmac plays it reads as before.)
+        let saved = menu.get("graphics").filter(|_| c.plays_mudskipper()).or(own.get("graphics"));
+        if graphics_moved_once(&c, saved.map(String::as_str), own.get("defaults").map(String::as_str)) {
+            c.graphics = CONSOLE_GRAPHICS;
         }
         // Every card but AMD's (cmac plays): its own frame cap, saved by the
         // launcher; none (Uncapped) until one is picked. The AMD engine's
@@ -1029,8 +1042,12 @@ impl Choices {
             out.remove("MUD_CARD_BUFFERS_MIN_MB");
         }
         let mut set = |k: &str, v: &str| out.insert(k.to_owned(), v.to_owned());
+        // A diagnostics build's breadcrumbs, with Fast too (2026-12-12: the
+        // device-removed crash of play-1797080240 came with "faults" alone,
+        // which names no list and no command). `MUD_D3D12_DRED=faults` in
+        // Extra goes back to the address alone.
         if diagnostics {
-            set(DRED, if self.fast_in_effect() { "faults" } else { "light" });
+            set(DRED, "light");
         }
         // (Named always, so what the menu saved for a next start does not
         // go before what is chosen here. FSR 4K is Series X only.)
@@ -1222,7 +1239,7 @@ mod tests {
         let s = c.settings(false);
         assert_eq!((s["MUD_FSR_FRAMEGEN"].as_str(), s["MUD_FRAMEGEN_VECTORS"].as_str()), ("1", "1"));
         assert_eq!(s["MUD_FRAMEGEN_TIMES"], "2");
-        assert!(!s.contains_key("MUD_FRAMEGEN_MOTION") && !s.contains_key("MUD_FRAMEGEN_VERSION"));
+        assert!(!s.contains_key("MUD_FRAMEGEN_VERSION"));
         let off = Choices { framegen: false, ..c.clone() }.settings(false);
         assert!(!off.contains_key("MUD_FRAMEGEN_VECTORS") && !off.contains_key("MUD_FRAMEGEN_TIMES"));
         let no_fsr = Choices { fsr: 0, ..c.clone() }.settings(false);
@@ -1292,20 +1309,39 @@ mod tests {
         assert!(!nvidia.settings(false).contains_key("MUD_ANTILAG"));
     }
 
-    /// Where cmac plays, the game's own graphics levels by default, and a
-    /// file saved before 2026-12-10 at the old default, medium, moved to
-    /// them once; Mudskipper keeps medium (2026-12-10).
+    /// The game's own graphics levels (the Series X ones) by default on every
+    /// engine, and a file saved under older defaults at the old default,
+    /// medium, moved to them once: where cmac plays before 2026-12-10, where
+    /// Mudskipper plays before 2026-12-12 (Mud's change, merged 2026-12-12).
     #[test]
-    fn cmac_plays_the_games_own_graphics_levels() {
-        assert_eq!(Choices::default().for_maker(Maker::NvidiaRtx).graphics, CONSOLE_GRAPHICS);
-        assert_eq!(Choices::default().for_maker(Maker::Other).graphics, CONSOLE_GRAPHICS);
-        assert_eq!(Choices::default().for_maker(Maker::Amd).graphics, 1);
+    fn the_games_own_graphics_levels_by_default() {
+        for maker in [Maker::NvidiaRtx, Maker::Other, Maker::Amd] {
+            assert_eq!(Choices::default().for_maker(maker).graphics, CONSOLE_GRAPHICS, "{maker:?}");
+            assert_eq!(Choices::for_pc(true, maker).graphics, CONSOLE_GRAPHICS, "{maker:?}, the tuned PC's");
+        }
         let nvidia = Choices::default().for_maker(Maker::NvidiaRtx);
         assert!(graphics_moved_once(&nvidia, Some("medium"), None));
-        assert!(!graphics_moved_once(&nvidia, Some("medium"), Some(DEFAULTS_OF)), "saved since: stands");
+        assert!(!graphics_moved_once(&nvidia, Some("medium"), Some("2026-12-10")), "saved since: stands");
         assert!(!graphics_moved_once(&nvidia, Some("low"), None), "chosen: stands");
-        assert!(!graphics_moved_once(&Choices::default(), Some("medium"), None), "Mudskipper keeps medium");
-        assert!(nvidia.own().contains("\ndefaults=2026-12-10\n"));
+        let ours = Choices::default().for_maker(Maker::Amd);
+        assert!(ours.plays_mudskipper());
+        assert!(graphics_moved_once(&ours, Some("medium"), None));
+        assert!(graphics_moved_once(&ours, Some("medium"), Some("2026-12-10")), "Mudskipper's medium of before");
+        assert!(!graphics_moved_once(&ours, Some("medium"), Some(DEFAULTS_OF)), "saved since: stands");
+        assert!(!graphics_moved_once(&ours, Some("high"), Some("2026-12-10")), "chosen: stands");
+        assert!(nvidia.own().contains("\ndefaults=2026-12-12\n"));
+        // (Mud's Larp-on-AMD case left out: that choice is gone since
+        // 2026-12-11, 5428f6e.)
+        // Read back where Mudskipper plays: the launcher's file or F1's
+        // next-start row at medium under older defaults moves once; saved
+        // since, it stands.
+        assert_eq!(Choices::read("graphics=medium\ndefaults=2026-12-10\n", "").graphics, CONSOLE_GRAPHICS);
+        assert_eq!(Choices::read("graphics=console\ndefaults=2026-12-10\n", "graphics=medium\n").graphics, CONSOLE_GRAPHICS);
+        assert_eq!(Choices::read("graphics=medium\ndefaults=2026-12-12\n", "graphics=medium\n").graphics, 1);
+        assert_eq!(Choices::read("graphics=high\ndefaults=2026-12-10\n", "graphics=high\n").graphics, 3);
+        assert_eq!(Choices::read(&ours.own(), &ours.menu("")).graphics, CONSOLE_GRAPHICS, "a round trip");
+        let medium = Choices { graphics: 1, ..ours.clone() };
+        assert_eq!(Choices::read(&medium.own(), &medium.menu("")).graphics, 1, "medium chosen and saved: stands");
     }
 
     #[test]
@@ -1333,7 +1369,6 @@ mod tests {
         .flat_map(|set| set.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())))
         .collect();
         ours.insert((DRED.into(), "light".into()));
-        ours.insert((DRED.into(), "faults".into()));
         assert_eq!(ours, script());
     }
 
@@ -1487,9 +1522,9 @@ mod tests {
             assert!(!amd.contains_key("MUD_PORT_CONSTANTS"));
             assert!(amd.keys().all(|k| !k.starts_with("MUD_PORT_TWIN")));
         }
-        // With diagnostics, the device's breadcrumbs as without Fast.
+        // With diagnostics, the device's breadcrumbs, with Fast too (2026-12-12).
         assert_eq!(Choices::default().for_maker(Maker::NvidiaRtx).settings(true)[DRED], "light");
-        assert_eq!(Choices::default().for_maker(Maker::Amd).settings(true)[DRED], "faults");
+        assert_eq!(Choices::default().for_maker(Maker::Amd).settings(true)[DRED], "light");
     }
 
     /// `MUD_NV_FAST` (on by default): an NVIDIA RTX card with Fast chosen gets
@@ -1575,6 +1610,36 @@ mod tests {
         assert_eq!(kept.replace("textureQuality=2", "textureQuality=1"), medium, "the other levels stand");
         assert_eq!(console_textures(LOW_GRAPHICS[0].1), LOW_GRAPHICS[0].1);
         assert_eq!(console_textures(HIGH_GRAPHICS[0].1), HIGH_GRAPHICS[0].1);
+    }
+
+    /// No choice lowers the game's texture level pool (the decompile plan's
+    /// R2.3, 2026-12-11): its quality governor picks levels from the pool's
+    /// limit less its use (title +0x3e44840), so `MUD_TITLE_TEX_POOL_MB` under
+    /// the Series X's 6,236 MB makes it pick fewer levels than the console.
+    /// The small card's 2,048 and the RAM tier's 4,096 went on 2026-12-08;
+    /// this keeps them gone. Typed in Extra, it still goes.
+    #[test]
+    fn no_choice_lowers_the_games_texture_pool() {
+        for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
+            for like in [false, true] {
+                let base = Choices::for_pc(like, maker);
+                for graphics in 0..GRAPHICS.len() {
+                    for output in 0..OUTPUTS.len() {
+                        for (fast, stream, soft, gpu_opt, series_s) in
+                            [(true, true, true, true, false), (false, false, false, false, false), (true, true, true, false, true)]
+                        {
+                            let c = Choices { graphics, output, fast, stream, soft, gpu_opt, series_s, ..base.clone() };
+                            for diagnostics in [false, true] {
+                                let s = c.settings(diagnostics);
+                                assert!(!s.contains_key("MUD_TITLE_TEX_POOL_MB"), "{maker:?} {graphics} {output}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let typed = Choices { extra: "MUD_TITLE_TEX_POOL_MB=4096".into(), ..Choices::default() };
+        assert_eq!(typed.settings(false).get("MUD_TITLE_TEX_POOL_MB").map(String::as_str), Some("4096"));
     }
 
     // Mudskipper(1)'s test again (the user's word, 2026-12-07: keep the previous build's switch settings on both engines).
@@ -1680,6 +1745,10 @@ mod tests {
         let amd = Choices { maker: Maker::Amd, ..Choices::default() };
         assert!(amd.plays_mudskipper());
         assert!(!amd.own().contains("amd_engine="));
+        // The game's own levels by default on an AMD card too (Mud's change,
+        // merged 2026-12-12; his engine-choice cases stay out, the choice is
+        // gone).
+        assert_eq!(amd.graphics, CONSOLE_GRAPHICS);
         let read = Choices::read("amd_engine=cmac\n", "frame_interval_ms=33.333\n");
         assert!(read.plays_mudskipper());
         assert_eq!(read.cap, "33.333");
@@ -1742,9 +1811,11 @@ mod tests {
         assert_eq!(intel.settings(false)["MUD_TITLE_SLOW_CORES"], "2");
         // The upload queue off with the fast renderer.
         assert_eq!(s["MUD_UP_QUEUE"], "0");
-        // Medium by default and uncapped, as in Mudskipper(1) (the user's word, 2026-12-07: keep the previous build's switch settings on both engines).
+        // The game's own levels (Series X) by default since 2026-12-12 (medium
+        // until then), so no levels held; uncapped, as in Mudskipper(1) (the
+        // user's word, 2026-12-07).
         let d = Choices::default().settings(false);
-        assert!(d.contains_key("MUD_TITLE_QUALITY"));
+        assert!(!d.contains_key("MUD_TITLE_QUALITY"));
         assert_eq!(Choices::default().cap, UNCAPPED);
         // HDR is no option (Round 5 R5-5, 2026-12-07): never passed, and the
         // menu file's HDR lines go when the launcher writes it.
@@ -1784,7 +1855,7 @@ mod tests {
         // Frame generation needs the upscaler.
         let s = Choices { fsr: 0, framegen: true, ..Choices::default() }.settings(true);
         assert_eq!((s["MUD_FSR_4K"].as_str(), s["MUD_FSR_FRAMEGEN"].as_str()), ("0", "0"));
-        assert_eq!(s[DRED], "faults");
+        assert_eq!(s[DRED], "light");
         let safe = Choices { fast: false, stream: false, soft: false, ..Choices::default() }.settings(false);
         assert_eq!(safe["MUD_LAND_ECHO"], "0");
         assert!(!safe.contains_key("MUD_THIN"));

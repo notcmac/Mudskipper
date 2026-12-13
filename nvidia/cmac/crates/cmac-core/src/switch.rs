@@ -40,6 +40,23 @@ fn value_on(name: &str, value: Option<&OsStr>) -> bool {
     }
 }
 
+/// Read a switch that is on unless turned off: on when unset, otherwise as
+/// [`on`] reads it (an off word, or an empty value, turns it off; an unknown
+/// word warns and reads as on). For the switches turned on by default on
+/// 2026-12-12 evening, the user: "with these swtiches i cba to trial them one
+/// at a time, if they will increase fps turn them on".
+pub fn on_unless_off(name: &str) -> bool {
+    value_on_unless_off(name, std::env::var_os(name).as_deref())
+}
+
+/// [`on_unless_off`] for a value already read.
+fn value_on_unless_off(name: &str, value: Option<&OsStr>) -> bool {
+    match said(value) {
+        Said::Unset => true,
+        _ => value_on(name, value),
+    }
+}
+
 /// Read the word variable `name` from the environment: the one of `words`
 /// it is set to, `None` when unset or empty, and `None` with a warning for
 /// any other value (the caller decides what `None` means). Each call reads the variable again and warns again, so
@@ -120,8 +137,21 @@ fn said(value: Option<&OsStr>) -> Said<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Said, exact_on_in, said, value_on, word_in};
+    use super::{Said, exact_on_in, said, value_on, value_on_unless_off, word_in};
     use std::ffi::OsStr;
+
+    /// A switch on by default (2026-12-12 evening): on unset, off only when
+    /// turned off.
+    #[test]
+    fn on_unless_off_is_on_unset_and_off_when_turned_off() {
+        assert!(value_on_unless_off("CMAC_X", None));
+        for off in ["0", " off ", "FALSE", "no", "\"0\""] {
+            assert!(!value_on_unless_off("CMAC_X", Some(OsStr::new(off))), "{off:?}");
+        }
+        for on in ["1", "On", "yes", "true"] {
+            assert!(value_on_unless_off("CMAC_X", Some(OsStr::new(on))), "{on:?}");
+        }
+    }
 
     fn said_str(value: &str) -> Said<'_> {
         said(Some(OsStr::new(value)))

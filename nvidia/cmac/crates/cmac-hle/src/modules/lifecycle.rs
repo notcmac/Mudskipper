@@ -439,6 +439,15 @@ fn close_request(message: u32, wparam: WPARAM, close_target: bool) -> Option<&'s
     }
 }
 
+/// The window the picture is shown in is gone, or the layer's own window was
+/// closed (`cmac_gpu::on_window_gone`): the title ends as on a close, with no
+/// `std::process::exit`, whose DLL teardown would run under the frame
+/// generation threads. From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #385,
+/// 0b59cf6 by rinsrevenge, issue #267 (2026-12-12, round 8).
+pub(crate) fn window_gone() {
+    end_title("window gone", Box::new(|| {}));
+}
+
 /// Suspends the title as the console does when it ends it, runs `then`
 /// (once), then ends the process. Returns at once; later calls do nothing.
 pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {

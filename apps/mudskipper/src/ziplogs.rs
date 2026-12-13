@@ -237,7 +237,9 @@ fn cleaned(path: &Path, most: usize, user: Option<&str>, computer: Option<&str>)
 fn collect(home: &Path, most: usize, user: Option<&str>, computer: Option<&str>) -> (Vec<(String, Vec<u8>)>, Vec<PathBuf>) {
     let mut wanted: Vec<(String, PathBuf)> = Vec::new();
     let logs = home.join("logs");
-    wanted.push(("logs/launcher-output.txt".into(), logs.join("launcher-output.txt")));
+    // The newest run's output under its old name (2026-12-12: each run has a
+    // file of its own, `crate::launcher::latest_output`).
+    wanted.push(("logs/launcher-output.txt".into(), crate::launcher::latest_output(&logs)));
     for p in newest(&logs, "play-", 3) {
         wanted.push((format!("logs/{}", p.file_name().unwrap_or_default().to_string_lossy()), p));
     }

@@ -246,6 +246,10 @@ struct State<W> {
     /// what is behind a wait may have been written only before the wait was
     /// met, not before it was put in the line.
     floors: Vec<(usize, u64)>,
+    /// Presents (their numbers) whose title thread was let go before they
+    /// were sent (`MUD_PRESENT_EARLY`, [`Lane::wait_presents_early`]), and
+    /// when: the time until each is sent is what the title gained.
+    early: VecDeque<(u64, Instant)>,
 }
 
 impl<W> State<W> {
@@ -282,6 +286,7 @@ impl<W: Work> Lane<W> {
                 presents: 0,
                 runs: 0,
                 floors: Vec::new(),
+                early: VecDeque::new(),
             }),
             work: Condvar::new(),
             moved: Condvar::new(),
@@ -371,6 +376,47 @@ impl<W: Work> Lane<W> {
         let mut state = self.lock();
         while state.presents > most {
             state = self.moved.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// [`Lane::wait_presents`], but returns once the one present over `most`
+    /// is near being sent (`MUD_PRESENT_EARLY`, C1 of the CPU sweep): the
+    /// line has begun the last submission before it, or what is left before
+    /// it is at most `budget_us` of work at `per_run_us` a submission (0: not
+    /// measured yet, only the first), and nothing before it stands at a wait
+    /// not met. The title's restart after its present then overlaps the
+    /// line's last work; what it gives the line next goes behind, in order.
+    /// Whether it returned early.
+    pub(super) fn wait_presents_early(&self, most: usize, budget_us: u64, per_run_us: impl Fn() -> u64) -> bool {
+        let mut state = self.lock();
+        loop {
+            if state.presents <= most {
+                return false;
+            }
+            if state.presents == most + 1 {
+                let Some(present) = state.items.iter().find(|e| e.what.shows()).map(|e| e.number) else {
+                    // Being sent now.
+                    return false;
+                };
+                let (mut runs, mut unmet) = (0usize, false);
+                for e in state.items.iter().filter(|e| e.number < present) {
+                    if e.what.folded() || e.what.runs() {
+                        runs += 1;
+                    } else if let Some(ask) = e.what.ask() {
+                        unmet |= !W::met(&ask);
+                    }
+                }
+                if early_enough(runs, state.running.is_some(), unmet, per_run_us(), budget_us) {
+                    if state.early.len() >= 8 {
+                        state.early.pop_front();
+                    }
+                    state.early.push_back((present, Instant::now()));
+                    return true;
+                }
+            }
+            // (What is before the present moves without a word while a
+            // submission is prepared: looked at again every millisecond.)
+            state = self.moved.wait_timeout(state, Duration::from_millis(1)).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
 
@@ -766,12 +812,21 @@ impl<W: Work> Lane<W> {
             choosing_part(CHOOSE_MARKS, marking);
         }
         chose(choosing);
+        let number = entry.number;
         entry.what.go(forced);
+        if runs > 0 && present_early_us().is_some() {
+            // (`MUD_PRESENT_EARLY`: what a submission takes the line.)
+            per_run_seen(choosing.elapsed().as_micros() as u64 / runs as u64);
+        }
         {
             let mut state = self.lock();
             state.running = None;
             state.presents -= usize::from(shows);
             state.runs -= runs;
+            if shows && let Some(at) = state.early.iter().position(|e| e.0 == number) {
+                let gained = state.early.remove(at).map_or(0, |e| e.1.elapsed().as_micros() as u64);
+                early_sent(gained);
+            }
         }
         self.moved.notify_all();
         true
@@ -1310,6 +1365,96 @@ fn frames_most() -> usize {
     *MOST.get_or_init(|| number("MUD_SUBMIT_FRAMES").unwrap_or(0))
 }
 
+/// `MUD_PRESENT_EARLY` (off by default; C1 of the CPU sweep, 2026-12-12): the
+/// title's present returns a little before its frame is sent
+/// ([`Lane::wait_presents_early`]): once the line has begun the frame's last
+/// submission, or has at most this much of its work left before the
+/// present. `1`: 2 ms; another number: that many ms (at most 8). The
+/// title's 1.7-2.0 ms restart after its present then overlaps the line's
+/// last work (the line is the CPU's critical path at 16.5 ms a frame). Its
+/// next frame's input may be read up to that much sooner: the frame-rate
+/// line says how much it gained. In microseconds; `None`: off.
+fn present_early_us() -> Option<u64> {
+    static US: OnceLock<Option<u64>> = OnceLock::new();
+    *US.get_or_init(|| {
+        let us = present_early_of(std::env::var("MUD_PRESENT_EARLY").ok().as_deref());
+        if let Some(us) = us {
+            tracing::info!(budget_ms = us as f64 / 1000.0, "the title's present returns once its frame is nearly sent (MUD_PRESENT_EARLY)");
+        }
+        us
+    })
+}
+
+/// [`present_early_us`] for the variable's text.
+fn present_early_of(value: Option<&str>) -> Option<u64> {
+    let value = value?.trim();
+    if value == "1" {
+        return Some(2000);
+    }
+    let ms: f64 = value.parse().ok()?;
+    if ms.is_nan() || ms <= 0.0 {
+        return None;
+    }
+    Some((ms.min(8.0) * 1000.0) as u64)
+}
+
+/// Whether the title may be let go at its present with `runs` submissions
+/// (or parts of them) still before it in the line, `running` one being done
+/// now, `unmet` a wait before it not met: not past a wait; at once if only
+/// what is being done is left (the frame's last submission has begun);
+/// else if what is left is at most `budget_us` at `per_run_us` each (half of
+/// one for what is being done), once that is known.
+fn early_enough(runs: usize, running: bool, unmet: bool, per_run_us: u64, budget_us: u64) -> bool {
+    if unmet {
+        return false;
+    }
+    if runs == 0 {
+        return true;
+    }
+    per_run_us > 0 && (runs as u64).saturating_mul(per_run_us).saturating_add(if running { per_run_us / 2 } else { 0 }) <= budget_us
+}
+
+/// What a submission took the line's thread lately, in microseconds (an
+/// average of 1/8 weight a sample; 0: none yet).
+static PER_RUN_US: AtomicU64 = AtomicU64::new(0);
+
+fn per_run_seen(us: u64) {
+    let old = PER_RUN_US.load(Relaxed);
+    let new = if old == 0 { us } else { (old * 7 + us) / 8 };
+    PER_RUN_US.store(new.max(1), Relaxed);
+}
+
+/// Since the last frame-rate line: presents let go early, the microseconds
+/// from then until each was sent (what the title gained), the longest; and
+/// presents in all ([`STATS`] counts them too, but is emptied elsewhere).
+static EARLY: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+fn early_sent(gained_us: u64) {
+    EARLY[1].fetch_add(gained_us, Relaxed);
+    EARLY[2].fetch_max(gained_us, Relaxed);
+}
+
+/// For the frame-rate line: what `MUD_PRESENT_EARLY` did.
+fn early_line(frames: f64) {
+    let Some(budget) = present_early_us() else {
+        return;
+    };
+    let e = EARLY.each_ref().map(|n| n.swap(0, Relaxed) as f64);
+    tracing::info!(
+        "the title's present let go before its frame was sent (MUD_PRESENT_EARLY, {:.1} ms): {:.0} of {:.0} presents ({:.1} a \
+         frame), the title {:.2} ms sooner on average (the longest {:.2} ms; its next frame's input read up to that much \
+         sooner), {:.2} ms a frame in all; a submission takes the line {:.2} ms lately",
+        budget as f64 / 1000.0,
+        e[0],
+        e[3],
+        e[0] / frames.max(1e-9),
+        e[1] / 1000.0 / e[0].max(1.0),
+        e[2] / 1000.0,
+        e[1] / 1000.0 / frames.max(1e-9),
+        PER_RUN_US.load(Relaxed) as f64 / 1000.0,
+    );
+}
+
 fn number(name: &str) -> Option<usize> {
     std::env::var(name).ok()?.trim().parse().ok()
 }
@@ -1573,7 +1718,15 @@ pub(super) fn present(
     LANE.push(this as usize, [Job::Present(texture, overlay, shown)]);
     let began = Instant::now();
     let _waiting = crate::timeline::span("a present waits for the one before it to be sent");
-    LANE.wait_presents(frames_most());
+    match present_early_us() {
+        Some(budget) => {
+            EARLY[3].fetch_add(1, Relaxed);
+            if LANE.wait_presents_early(frames_most(), budget, || PER_RUN_US.load(Relaxed)) {
+                EARLY[0].fetch_add(1, Relaxed);
+            }
+        }
+        None => LANE.wait_presents(frames_most()),
+    }
     let waited = began.elapsed().as_micros() as u64;
     // (`MUD_INPUT_LATE`, `crate::lowlag`: one load when off.)
     crate::lowlag::title_waited(waited);
@@ -1612,6 +1765,7 @@ pub(super) fn line(frames: f64) {
         s[FORCED] / frames,
         s[JOINED] / frames
     );
+    early_line(frames);
     if let Some(text) = oncpu::text(frames) {
         tracing::info!("{text}");
     }
@@ -2134,6 +2288,58 @@ mod tests {
         assert_eq!(FORCED_HERE.get(), 1);
         let state = lane.lock();
         assert_eq!((state.presents, state.runs, state.items.len()), (0, 0, 0));
+    }
+
+    /// `MUD_PRESENT_EARLY`: the switch's text, and when the title is let go.
+    #[test]
+    fn an_early_present_waits_for_the_last_submission_or_the_budget() {
+        assert_eq!(present_early_of(None), None);
+        assert_eq!(present_early_of(Some("0")), None);
+        assert_eq!(present_early_of(Some("off")), None);
+        assert_eq!(present_early_of(Some("1")), Some(2000), "on: 2 ms");
+        assert_eq!(present_early_of(Some("3")), Some(3000));
+        assert_eq!(present_early_of(Some("1.5")), Some(1500));
+        assert_eq!(present_early_of(Some("40")), Some(8000), "at most 8 ms");
+        // Only what is being done is left: the frame's last submission began.
+        assert!(early_enough(0, true, false, 9000, 2000));
+        assert!(early_enough(0, false, false, 0, 2000));
+        // Never past a wait not met.
+        assert!(!early_enough(0, true, true, 100, 2000));
+        // Submissions left: by their cost, once it is known.
+        assert!(!early_enough(1, false, false, 0, 2000), "not measured yet");
+        assert!(early_enough(1, false, false, 1500, 2000));
+        assert!(!early_enough(1, true, false, 1500, 2000), "half of the one being done counts too");
+        assert!(!early_enough(3, false, false, 1000, 2000));
+    }
+
+    /// With the thread: the title is let go while the frame's last
+    /// submission is being prepared, not before; what it gives next goes
+    /// behind it and the present, and the gain is told when the present is
+    /// sent.
+    #[test]
+    fn an_early_present_lets_the_title_go_during_the_last_submission() {
+        let lane: &'static Lane<T> = Box::leak(Box::new(Lane::new()));
+        std::thread::spawn(|| lane.serve());
+        let log: Log = Default::default();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        lane.push(1, [T::Run("first", log.clone()), T::Slow("last", log.clone(), gate.clone())]);
+        lane.push(1, [T::Present("present", log.clone())]);
+        // 5 ms a submission against 2 ms allowed: only once the last began.
+        assert!(lane.wait_presents_early(0, 2000, || 5000));
+        assert_eq!(*log.lock().unwrap(), ["first"]);
+        assert_eq!(lane.lock().early.len(), 1);
+        lane.push(1, [T::Run("next frame", log.clone())]);
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        lane.drain();
+        assert_eq!(*log.lock().unwrap(), ["first", "last", "present", "next frame"]);
+        assert!(lane.lock().early.is_empty(), "told when the present was sent");
+        // Nothing before the present: as without the switch.
+        lane.push(1, [T::Present("present 2", log.clone())]);
+        while lane.lock().presents > 0 {
+            std::thread::yield_now();
+        }
+        assert!(!lane.wait_presents_early(0, 2000, || 5000));
     }
 
     /// With the thread: a fence behind a submission is not reached before the

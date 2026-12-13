@@ -293,7 +293,8 @@ if ($Fast -or $Cbv) {
     $settings.MUD_MESH_REAL_COUNTS = '1'
     # (With -SoftPages only: they came with the builds whose streaming was reworked, after 11:55.)
     if ($SoftPages) { $settings.MUD_INDIRECT_BATCH_WIDE = '1'; $settings.MUD_CLAMP_SCAN = '1'; $settings.MUD_JOIN_SEND = '1' }
-    if ($Build -eq 'diag') { $settings.MUD_D3D12_DRED = 'faults' }
+    # (A diagnostics build keeps its breadcrumbs with -Fast too, 2026-12-12: the device-removed crash came with
+    # the faulting address alone. -More @{MUD_D3D12_DRED='faults'} goes back to it.)
 }
 if ($Cbv) { $settings.MUD_PORT_CBV = '1' }
 if ($Stream) { $settings.MUD_TITLE_STREAM_RING = '32'; $settings.MUD_TITLE_TEX_JOB_CAPS = '2' }

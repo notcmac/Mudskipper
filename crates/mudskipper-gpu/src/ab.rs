@@ -54,6 +54,14 @@ pub(crate) fn on(bit: u32) -> bool {
     BITS.load(Relaxed) >> bit & 1 != 0
 }
 
+/// Where the switches on now are (their word's address) and `switch`'s bit
+/// in it, for code placed in the title's at load that looks at it at each
+/// call (`mudskipper_loader::at_load`, 2026-12-11); `None` where `MUD_AB`
+/// does not name it.
+pub fn bit_word(switch: &str) -> Option<(usize, u32)> {
+    Some((BITS.as_ptr() as usize, bit(switch)?))
+}
+
 /// The switches that are on now, a bit each (0 without `MUD_AB`).
 pub(crate) fn bits() -> u32 {
     BITS.load(Relaxed)

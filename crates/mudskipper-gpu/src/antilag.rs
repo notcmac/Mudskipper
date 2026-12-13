@@ -122,15 +122,61 @@ impl ApiDataV2 {
 /// generation) just before each of the swap chain's own presents, generated
 /// or real ([`frame_type`]; seen by `crate::latency`'s hook on DXGI's
 /// presents, placed for this too).
+///
+/// `MUD_AB` can pick it (2026-12-12, the latency review's item 7: L3 was
+/// void, the desktop's mode changed under it), so that one standing run
+/// with `MUD_LATENCY=1` compares both: the hook on DXGI's presents is
+/// placed while it may be on ([`fg_marks_armed`]).
 pub(crate) fn fg_marks() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = crate::switch::on("MUD_ANTILAG_FG_MARKS");
-        if on {
-            tracing::info!("Anti-Lag 2's frame generation marks (MUD_ANTILAG_FG_MARKS): sent where Anti-Lag 2 is on");
+    match marks_bit() {
+        Ok(on) => *on,
+        Err(bit) => crate::ab::on(*bit),
+    }
+}
+
+/// Whether the marks may be sent in this run: the switch, or `MUD_AB`
+/// naming it.
+pub(crate) fn fg_marks_armed() -> bool {
+    !matches!(marks_bit(), Ok(false))
+}
+
+/// [`fg_marks`]: on or off for the run, or `MUD_AB`'s bit.
+fn marks_bit() -> &'static Result<bool, u32> {
+    static BIT: OnceLock<Result<bool, u32>> = OnceLock::new();
+    BIT.get_or_init(|| {
+        let bit = match crate::ab::bit("MUD_ANTILAG_FG_MARKS") {
+            Some(bit) => Err(bit),
+            None => Ok(crate::switch::on("MUD_ANTILAG_FG_MARKS")),
+        };
+        if bit != Ok(false) {
+            tracing::info!(
+                ab = bit.is_err(),
+                "Anti-Lag 2's frame generation marks (MUD_ANTILAG_FG_MARKS): sent where Anti-Lag 2 is on"
+            );
         }
-        on
+        bit
     })
+}
+
+/// Marks sent since the last [`marks_said`]: frame ends, generated frames'
+/// types, real frames' types, and those the driver refused.
+static MARKS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+const MARK_END: usize = 0;
+const MARK_GENERATED: usize = 1;
+const MARK_REAL: usize = 2;
+const MARK_REFUSED: usize = 3;
+
+/// The marks for `crate::latency`'s line: on or off, and what was sent
+/// since the last line.
+pub(crate) fn marks_said() -> String {
+    let [end, generated, real, refused] = MARKS.each_ref().map(|m| m.swap(0, Ordering::Relaxed));
+    if !fg_marks_armed() {
+        return "off".to_owned();
+    }
+    format!(
+        "{} (MUD_ANTILAG_FG_MARKS: {end} frame ends, {generated} generated and {real} real frames' types sent, {refused} refused)",
+        if fg_marks() { "on" } else { "off this phase" }
+    )
 }
 
 /// Whether Anti-Lag 2 is on (the driver has it and it was asked for).
@@ -138,11 +184,22 @@ pub(crate) fn active() -> bool {
     matches!(API.get(), Some(Some(_)))
 }
 
-fn mark(flags: u32) {
+/// Sends the mark `flags`, counted as `kind` ([`MARKS`]). A refusal is
+/// counted and said once (a driver without the header's version 2 data).
+fn mark(flags: u32, kind: usize) {
     if let Some(Some(api)) = API.get() {
         let mut data = ApiDataV2::new(flags);
-        // An error is the driver's to keep, as for the per-frame update.
-        let _ = api.update((&raw mut data).cast());
+        let hr = api.update((&raw mut data).cast());
+        // S_OK and S_FALSE are both success.
+        if hr == 0 || hr == 1 {
+            MARKS[kind].fetch_add(1, Ordering::Relaxed);
+        } else {
+            MARKS[MARK_REFUSED].fetch_add(1, Ordering::Relaxed);
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::warn!(hr = format_args!("{:#010x}", hr as u32), flags, "Anti-Lag 2: the driver refused a frame generation mark");
+            });
+        }
     }
 }
 
@@ -150,7 +207,7 @@ fn mark(flags: u32) {
 /// ([`fg_marks`]).
 pub(crate) fn end_of_rendering() {
     if fg_marks() {
-        mark(SIGNAL_END_OF_FRAME);
+        mark(SIGNAL_END_OF_FRAME, MARK_END);
     }
 }
 
@@ -161,7 +218,8 @@ pub(crate) fn frame_type(generated: Option<bool>) {
     if let Some(generated) = generated
         && fg_marks()
     {
-        mark(SIGNAL_FG_FRAME_TYPE | if generated { IS_INTERPOLATED } else { 0 });
+        let kind = if generated { MARK_GENERATED } else { MARK_REAL };
+        mark(SIGNAL_FG_FRAME_TYPE | if generated { IS_INTERPOLATED } else { 0 }, kind);
     }
 }
 

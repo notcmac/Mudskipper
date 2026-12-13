@@ -38,6 +38,8 @@ impl Coming {
     pub(crate) fn wait(&self) -> Arc<Vec<Refresh>> {
         let began = std::time::Instant::now();
         let _waiting = crate::timeline::span("a list's close waits for the heap's views");
+        // (`MUD_LINE_WAITS`: the line's thread waiting for its helpers.)
+        let _helpers = crate::linewaits::helpers();
         let mut found = self.0.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if let Some(found) = found.as_ref() {

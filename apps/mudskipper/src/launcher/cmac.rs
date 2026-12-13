@@ -1555,7 +1555,12 @@ fn preload(
         PRELOAD_ROOM >> 30,
         ceiling >> 30
     )?;
-    let log_path = own.join("preload.log");
+    // The passes' output in a file of its own in the logs folder,
+    // `run-<date>_<time>-prepare.txt`, and `preload.log` a second name of it
+    // (2026-12-12, the to-do list: "launcher output keeps overridings logs
+    // not making new standalone logs"; every Play wrote over `preload.log`).
+    let logs = own.parent().map_or_else(|| own.join("logs"), |home| home.join("logs"));
+    let log_path = super::start_log(&logs, "prepare", &own.join("preload.log"));
     let log = std::fs::File::create(&log_path)?;
     // What cmac says in its passes goes to this file: the Console page
     // follows it too, for as long as the passes run (2026-12-10, the

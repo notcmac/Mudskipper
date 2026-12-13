@@ -69,14 +69,22 @@ struct Opt {
     /// The environment's value, when a variable fixes the option: its text
     /// and the number.
     env: Option<(String, f64)>,
+    /// A value typed in the menu over the option's choices: the frame-rate
+    /// cap's "Custom frame-rate cap" row (2026-12-12, the to-do list: "fps
+    /// cap, allow user input in f1 settings under frame rate cap in
+    /// display"; `menu::set_typed_cap`), kept in the menu's own file. `None`
+    /// for every other option and while it is off.
+    typed: Option<f64>,
 }
 
 impl Opt {
-    /// The number this run writes, if any.
+    /// The number this run writes, if any: the variable's, else a typed one
+    /// ([`Opt::typed`], 2026-12-12), else the choice's.
     fn written(&self) -> Option<f64> {
         self.env
             .as_ref()
             .map(|e| e.1)
+            .or(self.typed)
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
     }
 
@@ -982,8 +990,16 @@ pub fn load(path: PathBuf) {
             queued: None,
             title: None,
             env: env(def),
+            typed: None,
         })
         .collect();
+    // The typed frame-rate cap, kept in the menu's own file (2026-12-12,
+    // `menu::set_typed_cap`): over the cap's choice from the first apply.
+    if let Some(cap) = menu_values(&path).get(menu::TYPED_CAP_KEY).and_then(|v| menu::typed_cap_of(v))
+        && let Some(o) = opts.iter_mut().find(|o| o.def.key == "frame_rate")
+    {
+        o.typed = Some(f64::from(cap));
+    }
     for line in file.strays() {
         tracing::warn!(
             "settings: {} line {line}: not a `key = value` line, ignored",
@@ -1728,8 +1744,10 @@ unsafe fn hand_over(manager: usize) {
             recalc_draw_scale = true;
             given.push(format!("draw_scale={}", pick.map_or("default", |i| o.def.choices[i].text)));
         } else if o.def.target.in_block()
+            // A typed value over the choice (the frame-rate cap's custom row,
+            // 2026-12-12, [`Opt::typed`]).
             && let Some(v) =
-                effective_block_value(o.def.key, pick.map(|i| o.def.choices[i].value), external_upscaler, skip_taa)
+                effective_block_value(o.def.key, o.typed.or_else(|| pick.map(|i| o.def.choices[i].value)), external_upscaler, skip_taa)
                     .or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
@@ -1852,7 +1870,7 @@ mod our_tests {
     fn a_preset_covers_its_levels_and_console_gives_them_back() {
         let opts: Vec<Opt> = SETTINGS
             .iter()
-            .map(|def| Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+            .map(|def| Opt { def, wanted: None, running: None, queued: None, title: None, env: None, typed: None })
             .collect();
         let high = preset_picks(&opts, 3.0);
         // (The ten levels and, since 2026-12-12, the twenty High raises.)
@@ -1870,7 +1888,7 @@ mod our_tests {
         // stay on console style".)
         let mut opts: Vec<Opt> = SETTINGS
             .iter()
-            .map(|def| Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+            .map(|def| Opt { def, wanted: None, running: None, queued: None, title: None, env: None, typed: None })
             .collect();
         let at = |key: &str| SETTINGS.iter().position(|s| s.key == key).unwrap();
         let (gi, refl, rt) = (at("global_illumination_quality"), at("reflection_quality"), at("rt_local_shadows"));
@@ -1982,6 +2000,7 @@ mod tests {
             queued: None,
             title: None,
             env: None,
+            typed: None,
         }
     }
 
@@ -2198,6 +2217,7 @@ mod tests {
                     queued: None,
                     title: None,
                     env: None,
+                    typed: None,
                 }],
                 menu: menu::Menu::default(),
                 manager: None,
@@ -2338,7 +2358,26 @@ mod tests {
     // its catalog says "Game" for the title's own value and writes choices with a capital.
     fn opt_with_title(key: &str, title: f64) -> Opt {
         let def = SETTINGS.iter().find(|s| s.key == key).expect("setting exists");
-        Opt { def, wanted: None, running: None, queued: None, title: Some(title), env: None }
+        Opt { def, wanted: None, running: None, queued: None, title: Some(title), env: None, typed: None }
+    }
+
+    /// (2026-12-12, the to-do list's typed frame-rate cap) A typed cap goes
+    /// in over the cap's choice and under a variable's; only 20 to 500 is one.
+    #[test]
+    fn a_typed_cap_is_written_over_the_choice() {
+        let def = SETTINGS.iter().find(|s| s.key == "frame_rate").expect("frame_rate");
+        let mut o = Opt { def, wanted: Some(3), running: Some(3), queued: None, title: None, env: None, typed: None };
+        assert_eq!(o.written(), Some(def.choices[3].value));
+        o.typed = Some(75.0);
+        assert_eq!(o.written(), Some(75.0));
+        o.env = Some(("30".to_owned(), 30.0));
+        assert_eq!(o.written(), Some(30.0));
+        assert_eq!(menu::typed_cap_of(" 75 "), Some(75));
+        assert_eq!(menu::typed_cap_of("20"), Some(20));
+        assert_eq!(menu::typed_cap_of("500"), Some(500));
+        assert_eq!(menu::typed_cap_of("19"), None);
+        assert_eq!(menu::typed_cap_of("501"), None);
+        assert_eq!(menu::typed_cap_of("fast"), None);
     }
 
     #[test]

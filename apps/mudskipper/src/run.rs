@@ -67,10 +67,24 @@ fn use_fsr(
         unsafe { std::env::set_var("MUD_FSR_VERSION", version.trim()) };
     }
     fsr_4k::prepare_fsr_4k(prepared, preset)?;
+    fsr_load(dir)?;
+    fsr_loaded(preset, from_menu);
+    cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))
+}
+
+/// [`use_fsr`]'s load of AMD's DLL, which makes the host device first (and
+/// frame generation's DLL).
+#[cfg(windows)]
+fn fsr_load(dir: &Path) -> Result<()> {
     // Select the provider before the first lookup builds the import registry.
     mudskipper_hle::modules::fidelityfx::use_host_dir(dir)
         .map_err(anyhow::Error::msg)
-        .with_context(|| format!("loading the PC FSR upscaler from {}", dir.display()))?;
+        .with_context(|| format!("loading the PC FSR upscaler from {}", dir.display()))
+}
+
+/// What [`use_fsr`] does once AMD's DLL is loaded.
+#[cfg(windows)]
+fn fsr_loaded(preset: fsr_4k::FsrPreset, from_menu: bool) {
     if from_menu {
         tracing::info!(
             profile = preset.name(),
@@ -80,7 +94,76 @@ fn use_fsr(
     // SAFETY: Windows supports setting the environment across threads.
     // No title code has run or queried DXGI yet.
     unsafe { std::env::set_var("MUD_DISPLAY_MODE", "3840x2160") };
-    cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))
+}
+
+/// `MUD_FSR_LOAD_ASIDE` (on unset, `0`: off; the loading review,
+/// 2026-12-12): [`use_fsr`]'s load of AMD's DLL (0.39 s for the host device
+/// and 0.27 s for the SDK's and frame generation's DLLs in
+/// play-1797035828) runs on a thread of its own while the patched image is
+/// loaded (0.22 s), and is waited for before anything else: the same steps
+/// with the same inputs, the image's load beside them instead of after.
+/// Where the DLL does not load, the image is let go again and the run goes on
+/// as [`use_fsr`]'s failure would have it.
+#[cfg(windows)]
+fn fsr_load_aside() -> bool {
+    std::env::var_os("MUD_FSR_LOAD_ASIDE").is_none_or(|v| v != "0")
+}
+
+/// [`use_fsr`] with the DLL's load beside the image's
+/// ([`fsr_load_aside`]): the image cache folder, and the image loaded from
+/// it or why it did not load (an error of the image's own, as the load after
+/// [`use_fsr`] would give: not one of [`use_fsr`]'s).
+#[cfg(windows)]
+#[allow(clippy::type_complexity)]
+fn use_fsr_aside(
+    prepared: &mut mudskipper_loader::PreparedImage,
+    preset: fsr_4k::FsrPreset,
+    console: Console,
+    cfg: &mudskipper_core::Config,
+    from_menu: bool,
+) -> Result<(std::path::PathBuf, Result<mudskipper_loader::LoadedImage>)> {
+    anyhow::ensure!(
+        matches!(console, Console::SeriesX),
+        "FSR 4K requires Series X mode"
+    );
+    let dir = cfg.fidelityfx_dir.clone().context(
+        "FSR 4K requires amd_fidelityfx_upscaler_dx12.dll. Set MUD_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
+    )?;
+    if from_menu
+        && std::env::var_os("MUD_FSR_VERSION").is_none()
+        && let Some(version) = mudskipper_hle::modules::fidelityfx::saved_setting("fsr_version")
+    {
+        // SAFETY: Windows supports setting the environment across threads.
+        // No title code has run yet, and the DLL's thread is not started.
+        unsafe { std::env::set_var("MUD_FSR_VERSION", version.trim()) };
+    }
+    fsr_4k::prepare_fsr_4k(prepared, preset)?;
+    let cache = cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))?;
+    let began = std::time::Instant::now();
+    let sdk = std::thread::Builder::new()
+        .name("mudskipper-fsr-load".into())
+        .spawn(move || fsr_load(&dir))
+        .context("starting the FidelityFX load's thread")?;
+    let image = mudskipper_loader::load(prepared, &cache);
+    let loaded = sdk.join().map_err(|_| anyhow::anyhow!("the FidelityFX load's thread panicked"))?;
+    match loaded {
+        Ok(()) => {
+            fsr_loaded(preset, from_menu);
+            tracing::info!(
+                ms = began.elapsed().as_millis() as u64,
+                "the PC FSR upscaler and the host device loaded beside the image (MUD_FSR_LOAD_ASIDE)"
+            );
+            Ok((cache, image))
+        }
+        Err(e) => {
+            if let Ok(image) = image {
+                // SAFETY: no title code has run, and nothing holds a pointer
+                // into the image yet.
+                unsafe { image.unload() };
+            }
+            Err(e)
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -95,6 +178,12 @@ pub fn run(
     use mudskipper_hle::{HleResolver, HostPolicy};
     use mudskipper_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
 
+    // Aware of each screen's scale before any window is made
+    // (`MUD_DPI_AWARE`, off without it).
+    #[cfg(windows)]
+    if execute {
+        mudskipper_hle::runtime::dpi_aware_if_asked();
+    }
     if execute {
         check_cpu_features()?;
         // The start-up advisor (G3, 2026-12-06; larp's twin): memory below
@@ -131,9 +220,24 @@ pub fn run(
     // default; the master plan's S2.3, 2026-12-06): a thread that waits for
     // the title's first frames.
     crate::warm::in_play();
+    // The pipelines' records opened on a thread of their own meanwhile
+    // (`MUD_PIPELINE_PRELOAD`, on; the loading review, 2026-12-12).
+    if execute {
+        mudskipper_hle::preload_pipelines();
+    }
     let mut fsr_cache = None;
+    // The image, where it was loaded beside AMD's DLL (`MUD_FSR_LOAD_ASIDE`).
+    let mut loaded = None;
     if let Some(preset) = fsr {
-        match use_fsr(&mut prepared, preset, console, &cfg, from_menu) {
+        let used = if fsr_load_aside() {
+            use_fsr_aside(&mut prepared, preset, console, &cfg, from_menu).map(|(cache, image)| {
+                loaded = Some(image);
+                cache
+            })
+        } else {
+            use_fsr(&mut prepared, preset, console, &cfg, from_menu)
+        };
+        match used {
             Ok(cache) => fsr_cache = Some(cache),
             // The menu's choice for this start cannot be had (another console
             // mode, no DLL folder): the game's own upscaling, from an
@@ -155,7 +259,10 @@ pub fn run(
         // The profile a live change starts from (MUD_LIVE_UPSCALER).
         Some(preset) => mudskipper_hle::upscale_live::started_with(preset.render_scale()),
     }
-    let image = mudskipper_loader::load(&prepared, fsr_cache.as_deref().unwrap_or(&images))?;
+    let image = match loaded {
+        Some(image) => image?,
+        None => mudskipper_loader::load(&prepared, fsr_cache.as_deref().unwrap_or(&images))?,
+    };
     // The program is mapped from the copy `load` wrote: the file's bytes
     // and their patched copy are not read again, and were held for the
     // whole run (two blocks of 114.7 MB each for the title, in
@@ -453,6 +560,29 @@ pub fn run(
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { mudskipper_loader::glass_ssr::apply_asked(image.base(), size) };
     }
+    // The title's GPU fence wait sleeps (MUD_FENCE_WAIT; off without it,
+    // MUD_AB can pick it): its two sleeps there call ours.
+    #[cfg(windows)]
+    if execute && mudskipper_hle::fence_wait::asked() {
+        let size = image.info().size_of_image as usize;
+        type Hook = extern "system" fn(*const u64, u64, usize, usize);
+        let hooks: [Hook; 2] = [mudskipper_hle::fence_wait::title_wait_spin, mudskipper_hle::fence_wait::title_wait_poll];
+        // SAFETY: the image stays mapped and nothing of it has run yet; the
+        // hooks are functions of ours of that signature that do not unwind.
+        unsafe {
+            mudskipper_loader::fence_wait::apply(image.base(), size, hooks.map(|h| h as usize), &mudskipper_loader::fence_wait::SITES)
+        };
+    }
+    // Console-only instructions dealt with at load (MUD_PATCH_AT_LOAD,
+    // MUD_CLZERO_FAST, MUD_CLWB_SKIP; each off without it, MUD_AB can pick
+    // the last two).
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        let ab = mudskipper_hle::ab_bit_word;
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { mudskipper_loader::at_load::apply_asked(image.base(), size, ab("MUD_CLZERO_FAST"), ab("MUD_CLWB_SKIP")) };
+    }
     // The title's environment cubes (MUD_CUBE_GATE_PROBE, MUD_CUBE_GATE_KEEP,
     // MUD_CUBE_GATE_PHASE; each off without it): what stops them said, and
     // the two gates opened for tests.
@@ -461,6 +591,49 @@ pub fn run(
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { mudskipper_loader::cube_gate::apply_asked(image.base(), size) };
+    }
+    // The title's texture level mover tells the GPU side of each move before
+    // it writes the texture's slot again (MUD_LEVEL_MOVE_KEEP; off without
+    // it): the slot keeps the old level until the new one is on the card.
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        let entered: extern "system" fn(u64, u64) = mudskipper_hle::level_move_entered;
+        // SAFETY: the image stays mapped and nothing of it has run yet; the
+        // routine is a function of ours of that signature that does not
+        // unwind.
+        unsafe { mudskipper_loader::level_move::apply_asked(image.base(), size, entered as usize) };
+    }
+    // The constant ring's contexts tell the GPU side of each list close and
+    // page take (MUD_RING_FROM_TITLE; off without it, MUD_AB can pick it):
+    // which ring bytes their CPU wrote, checked against the kernel's.
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        let closed: extern "system" fn(u64) = mudskipper_hle::ringwrites::closed;
+        let taken: extern "system" fn(u64) = mudskipper_hle::ringwrites::page_taken;
+        let asked = mudskipper_hle::ringwrites::asked();
+        // SAFETY: the image stays mapped and nothing of it has run yet; the
+        // routines are functions of ours of that signature that do not
+        // unwind.
+        unsafe { mudskipper_loader::ring_writes::apply_asked(image.base(), size, asked, closed as usize, taken as usize) };
+    }
+    // The title's own view gate of one ray-traced light pass (MUD_RT_GI_GATE;
+    // off without it): the GI presets' view bits cleared, so that pass and
+    // its barriers are not recorded.
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { mudskipper_loader::rt_gi_gate::apply_asked(image.base(), size) };
+    }
+    // The order of the title's RT instances told (MUD_RT_ORDER_PROBE) and
+    // made stable (MUD_RT_STABLE_ORDER); each off without it.
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { mudskipper_loader::rt_order::apply_asked(image.base(), size) };
     }
     // PlayStation button pictures and DualSense adaptive triggers, where a
     // PlayStation pad is connected or MUD_PROMPTS asks (`crate::playstation`).
@@ -499,6 +672,11 @@ pub fn run(
     mudskipper_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    // (The launch's times, `mudskipper_gpu::launch`.)
+    #[cfg(windows)]
+    if execute {
+        mudskipper_hle::launch::title_entry();
+    }
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls)? };
     let code = main

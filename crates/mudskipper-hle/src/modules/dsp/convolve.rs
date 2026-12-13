@@ -28,6 +28,7 @@
 //! (`MUD_DSP_CONVOLUTION=samples`) or when a response is not blocks.
 
 /// An in-place iterative radix-2 FFT over split real and imaginary parts.
+#[derive(Clone)]
 pub struct Fft {
     n: usize,
     /// Stage-contiguous twiddles for `half = 1, 2, 4, ..., n/2` at offset `half - 1`.
@@ -521,7 +522,9 @@ fn looks_planar(ir: &[f32]) -> bool {
     start_of_second > 4.0 * end_of_first.max(f32::MIN_POSITIVE)
 }
 
-/// One stream's convolution state.
+/// One stream's convolution state. (A copy of one that has convolved
+/// nothing yet is a fresh stream of the same response: `MUD_DSP_IR_CACHE`.)
+#[derive(Clone)]
 pub struct Convolver {
     p: usize,
     fft: Fft,
@@ -639,6 +642,14 @@ impl Convolver {
         self.parts
     }
 
+    /// About the bytes it holds: the response's spectra and the stream's
+    /// (`MUD_DSP_IR_CACHE`'s budget).
+    pub fn bytes(&self) -> usize {
+        let floats = |v: &[Vec<f32>]| v.iter().map(Vec::len).sum::<usize>();
+        let spectra = floats(&self.h_re) + floats(&self.h_im) + floats(&self.x_re) + floats(&self.x_im);
+        (spectra + floats(&self.tail) + self.re.len() + self.im.len()) * size_of::<f32>()
+    }
+
     /// Convolves one block: `input` and `output` hold `p` frames of each
     /// channel, one channel after the other, scaled by `ramp`.
     pub fn process(&mut self, input: &[f32], output: &mut [f32], ramp: Ramp) {
@@ -727,6 +738,28 @@ mod tests {
                 (s >> 8) as f32 / (1 << 24) as f32 - 0.5
             })
             .collect()
+    }
+
+    /// `MUD_DSP_IR_CACHE`: a copy of a convolver that has convolved nothing
+    /// yet gives the same blocks, bit for bit, as one made anew from the same
+    /// response, whatever the one copied from does afterwards.
+    #[test]
+    fn a_copy_of_a_fresh_convolver_is_a_fresh_stream_of_its_response() {
+        let p = 16;
+        let h = signal(70, 3);
+        let layout = Layout::Samples { planar: true };
+        let kept = Convolver::new(&h, 1, layout, p, 2, 1 << 20);
+        let (mut copy, mut made) = (kept.clone(), Convolver::new(&h, 1, layout, p, 2, 1 << 20));
+        assert!(kept.bytes() >= 2 * kept.partitions() * (p + 1) * 4);
+        let mut used = kept;
+        for block in 0..6 {
+            let x = signal(2 * p, 10 + block);
+            let (mut a, mut b, mut c) = (vec![0.0; 2 * p], vec![0.0; 2 * p], vec![0.0; 2 * p]);
+            copy.process(&x, &mut a, Ramp::ONE);
+            made.process(&x, &mut b, Ramp::ONE);
+            used.process(&signal(2 * p, 99), &mut c, Ramp::ONE);
+            assert_eq!(a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), b.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+        }
     }
 
     #[test]

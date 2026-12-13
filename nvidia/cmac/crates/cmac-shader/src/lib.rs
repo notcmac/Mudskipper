@@ -32,6 +32,8 @@ pub mod io;
 pub mod ir;
 pub mod native;
 pub mod resource;
+// From LarpCity (larpcity/larp, GPL-3.0) #1586 cf0996a2b (mihalij, ExzoTikStyle, vanya890): flags restored on unwind (2026-12-12, round 8).
+pub(crate) mod scope;
 pub mod spill;
 pub mod structure;
 
@@ -124,6 +126,8 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("lib.rs"),
         include_str!("native.rs"),
         include_str!("resource.rs"),
+        // (LarpCity #1586 cf0996a2b, 2026-12-12, round 8.)
+        include_str!("scope.rs"),
         include_str!("spill.rs"),
         include_str!("structure.rs"),
     ]

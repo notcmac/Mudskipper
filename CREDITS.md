@@ -26,6 +26,7 @@ Each of these is a project in its own right. We took the parts named here, kept 
 | **[MiniXS](https://github.com/Androtim/MiniXS)** by Androtim and its contributors | GPL-3.0-or-later | Memory work (the allocator's tuning, the guarded free, letting translations' host code go, the alias pool packer, tight texture alignment), the striped write watch, save retries on a locked file, the storage workers' priority, mouse-wheel scope zoom, Xbox trigger rumble through SDL, and fixes reviewed and carried from its releases. |
 | **[larp-amd](https://github.com/iceboerg00/larp-amd)** by iceboerg00 and its contributors | GPL-3.0-or-later | larp on AMD cards: Radeon workarounds and fixes carried into the CMAC Engine on AMD (until it went from AMD cards in 1.4) and, by its own developer's hand, into Mudskipper's AMD engine. |
 | **[Darner](https://github.com/tyr0nsur/Darner)** by tyr0nsur | GPL-3.0-or-later | NVIDIA speed work and the lighting stand-in used where ray tracing is off. |
+| **[Kelvaroq](https://github.com/iamdarshg/kelvaroq)** by iamdarshg | GPL-3.0 | Its measured memory findings, carried into the CMAC Engine (2026-12-12, each behind a switch of its own, on by default since that evening): a new card copy of a buffer asks only whether the card has room, a page-pool mapping Windows will not commit whole is committed in pieces, and idle placed textures age by time as well as by frames. Its host RAM floor came earlier by way of larp. |
 | **GIMZZY** (GimzzyLarpSrc) | GPL-3.0-or-later | The audio suite (decode-ahead, pooled buffers, mixer priority, denormal flushing), sending a submission as it is prepared, and the placement mover. |
 | **DropItLikeItsHot** | GPL-3.0-or-later | Trimming the driver's shader cache from the working set, waiting in full for culling pipelines, and denormal handling. |
 | **OceanDrive** | GPL-3.0-or-later | Shader translator work carried by vodka, and the merge of a barrier call's same-sync global barriers (by way of vodka v0.6.0, 2026-12-11). |
@@ -50,7 +51,7 @@ Many single fixes come from pull requests on larp's forge. Their authors are nam
 | Library | Licence | Where |
 |---|---|---|
 | **AMD FidelityFX SDK** 2.4.0 (FSR upscaling and frame generation) | MIT | `bin/fidelityfx-2.4.0/`, AMD's signed files, unchanged |
-| **D3D12 Memory Allocator** by AMD GPUOpen | MIT | `nvidia/cmac/crates/cmac-gpu/d3d12ma/` |
+| **D3D12 Memory Allocator** by AMD GPUOpen | MIT | `nvidia/cmac/crates/cmac-gpu/d3d12ma/`; its free-list search carries a fix from AMD's **VulkanMemoryAllocator** (MIT, 59734bb, by way of LarpCity #3700; 2026-12-12) |
 | **libopus** 1.5.2 by Xiph.Org and contributors | BSD 3-Clause | `nvidia/cmac/third-party/opus-1.5.2/` |
 | **libdeflate** 1.27 by Eric Biggers | MIT | `nvidia/cmac/third-party/libdeflate-1.27/` |
 | **SDL** 3 | zlib | packed with the CMAC Engine for PlayStation controllers |
@@ -61,9 +62,13 @@ Each library's licence text is kept beside its files.
 
 ## Not shipped
 
-**NVIDIA DLSS and Streamline** are NVIDIA's. Their files are not in this repository and are never downloaded: a player who wants DLSS adds their own copy in the launcher.
+**NVIDIA DLSS and Streamline** are NVIDIA's. Their files are not in this repository and are never downloaded. The release's `mudskipper.exe` carries NVIDIA's DLSS and Streamline runtime files with their licence texts, under NVIDIA's licence for them; a build made from this repository has them only if you add your own copy (a `dlss` folder, see the README).
 
 **The game** is not here in any form, and never will be. See [docs/asset-policy.md](docs/asset-policy.md).
+
+## Music
+
+The launcher's **opening tune** was made by **m3dw1g**. It plays when the launcher opens, whichever engine the card plays (AMD and NVIDIA), and the launcher's Info page credits it too.
 
 ## Tools
 

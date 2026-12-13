@@ -1,8 +1,12 @@
 //! The CMAC speed pack (2026-12-12, the user's CMAC Engine plan: "looking for
 //! big performance upgrades" with "best stability"): one word turns on, for an
 //! A/B, the speed switches that change no picture and are off by default here
-//! ([`SPEED_PACK`]). Off by default, as every new switch starts (the parity
-//! rule).
+//! ([`SPEED_PACK`]; since 2026-12-12 late evening also the faster shader math
+//! the AMD engine has run since 2026-12-07, whose rare change is told there).
+//! Off by default at first, as every new switch starts (the
+//! parity rule); on unless `CMAC_SPEED_PACK=0` since 2026-12-12 evening, the
+//! user: "with these swtiches i cba to trial them one at a time, if they will
+//! increase fps turn them on".
 //!
 //! (Until the engine's full rename the same day this file also handed each
 //! `CMAC_` name on under the engine's old switch prefix. Every switch is a
@@ -10,7 +14,8 @@
 //! saved into these once, `apps/mudskipper/src/launcher/legacy.rs`: the user
 //! asked for the engine's old name to be gone from every file.)
 
-/// The speed pack's switch (off unless set).
+/// The speed pack's switch (on unless an off word: `0`, `off`, `false` or `no`;
+/// since 2026-12-12 evening).
 const SPEED_PACK_SWITCH: &str = "CMAC_SPEED_PACK";
 
 /// What the speed pack turns on, each with why it is in it. A switch of the
@@ -30,19 +35,53 @@ const SPEED_PACK: &[(&str, &str)] = &[
     // PC does not need, not run (`heap_events::skips_write_backs`, the
     // decompile study's CPU P5; 2026-12-12).
     ("CMAC_CLWB_SKIP", "1"),
+    // (Both below since 2026-12-12 late evening, the user, after a run at
+    // 33-40 fps with the card at 98-100 %: "fps is low, lows are really low
+    // ... review swtiches and anymore we need to turn on".)
+    // Faster shader math, less of the card's time a frame: the twin of the
+    // AMD engine's `MUD_LEGACY_MUL=data`, which Mudskipper's launcher has
+    // passed on every PC since 2026-12-07 by the user's word (GPU busy 29.66
+    // to 28.20 ms on an RX 7900 XTX; -1.46 ms in the CMAC port's own notes),
+    // so the two engines no longer differ (the parity rule). A legacy
+    // product's zero test is dropped where a factor is computed from what
+    // the shader reads; the AMD engine has drawn that way since. Part of the
+    // shader cache's key: the first start after it prepares the pipelines
+    // again.
+    ("CMAC_LEGACY_MUL", "data"),
+    // Upstream LarpCity's per-list memo of buffer-copy lookups: the command
+    // lists are translated with fewer lookups, the work behind the run's
+    // 60-150 ms waits for translated lists ("thin_wait" in its hitch lines).
+    // It forgets everything at each new list, stage and frame.
+    ("CMAC_COPY_MEMO", "1"),
+    // (Both below since 2026-12-12 late evening, the user's second review:
+    // "check all switchs make sure were hapopy that the ones that increase
+    // fps are turned on", after a run with the card at 98-100 %.)
+    // The title's own temporal anti-aliasing left out while DLSS or FSR
+    // upscales (unless the menu or `options.ini` sets it): the upscaler
+    // filters over time itself, so the picture is no longer filtered twice
+    // and the card is spared the title's pass. LarpCity's default (the user's
+    // rule: never slower than LarpCity).
+    ("CMAC_SKIP_GAME_TAA", "1"),
+    // Upstream LarpCity's per-thread cache of texture lookups while lists are
+    // translated: fewer waits on the placed textures' lock, under the waits
+    // for translated lists in the hitch lines. Upstream saw no steady gain
+    // where the card was the limit; about 1 MiB a recording thread.
+    ("CMAC_TEXTURE_AT_CACHE", "1"),
 ];
 
 /// Whether `value` is an on word (`1`, `on`, `true`, `yes`, in any case), as
 /// `cmac_core::switch` reads them; read here before the log exists.
+// (Only the tests ask it since 2026-12-12 evening: the pack is on unless an off word.)
+#[cfg(test)]
 fn on_word(value: &str) -> bool {
     ["1", "on", "true", "yes"].iter().any(|w| value.trim().eq_ignore_ascii_case(w))
 }
 
 /// The switches the speed pack sets, given what the environment holds
-/// (`given`): none unless [`SPEED_PACK_SWITCH`] is on, and none that is given
-/// already.
+/// (`given`): none when [`SPEED_PACK_SWITCH`] is turned off (on when unset since
+/// 2026-12-12 evening), and none that is given already.
 fn pack(given: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, &'static str)> {
-    if !given(SPEED_PACK_SWITCH).is_some_and(|v| on_word(&v)) {
+    if given(SPEED_PACK_SWITCH).is_some_and(|v| off_word(&v)) {
         return Vec::new();
     }
     SPEED_PACK.iter().copied().filter(|(name, _)| given(name).is_none()).collect()
@@ -63,17 +102,23 @@ pub(crate) fn apply() {
     let _ = PACKED.set(packed);
 }
 
+/// Whether `value` is an off word (`0`, `off`, `false`, `no`, in any case, or
+/// nothing), as `cmac_core::switch` reads them (2026-12-12 evening).
+fn off_word(value: &str) -> bool {
+    ["", "0", "off", "false", "no"].iter().any(|w| value.trim().eq_ignore_ascii_case(w))
+}
+
 /// Says in the log what the speed pack set (once the log exists).
 pub(crate) fn report() {
     match PACKED.get() {
         Some(packed) if !packed.is_empty() => {
             let names = packed.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(", ");
-            tracing::info!("CMAC speed pack ({SPEED_PACK_SWITCH}=1): set {names}");
+            tracing::info!("CMAC speed pack (on unless {SPEED_PACK_SWITCH}=0): set {names}");
         }
-        _ if std::env::var(SPEED_PACK_SWITCH).is_ok_and(|v| on_word(&v)) => {
-            tracing::info!("CMAC speed pack ({SPEED_PACK_SWITCH}=1): each of its switches was given on its own");
+        _ if std::env::var(SPEED_PACK_SWITCH).is_ok_and(|v| off_word(&v)) => {
+            tracing::info!("CMAC speed pack off ({SPEED_PACK_SWITCH}=0)");
         }
-        _ => {}
+        _ => tracing::info!("CMAC speed pack: each of its switches was given on its own"),
     }
 }
 
@@ -81,14 +126,15 @@ pub(crate) fn report() {
 mod tests {
     use super::*;
 
-    /// The speed pack (2026-12-12): nothing unless asked; when asked, each of
-    /// its switches that is not given on its own.
+    /// The speed pack (2026-12-12): on unless turned off (since that evening,
+    /// the user's word); then each of its switches that is not given on its own.
     #[test]
     fn the_speed_pack_sets_only_what_is_not_given() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
             move |name: &str| pairs.iter().find(|(n, _)| *n == name).map(|(_, v)| (*v).to_owned())
         };
-        assert!(pack(env(&[])).is_empty(), "off unless set");
+        assert_eq!(pack(env(&[])), SPEED_PACK.to_vec(), "on unless turned off");
+        assert!(pack(env(&[("CMAC_SPEED_PACK", " Off ")])).is_empty(), "off words in any case");
         assert!(pack(env(&[("CMAC_SPEED_PACK", "0")])).is_empty(), "an off word is off");
         assert_eq!(pack(env(&[("CMAC_SPEED_PACK", "1")])), SPEED_PACK.to_vec(), "on: the whole pack");
         assert_eq!(pack(env(&[("CMAC_SPEED_PACK", " On ")])).len(), SPEED_PACK.len(), "on words in any case");
@@ -97,13 +143,19 @@ mod tests {
         assert_eq!(kept.len(), SPEED_PACK.len() - 1);
     }
 
-    /// Every switch of the pack is a whole switch name, set to an on word.
+    /// Every switch of the pack is a whole switch name, set to an on word
+    /// (or, for the faster shader math, its one faster form, `data`; since
+    /// 2026-12-12 late evening).
     #[test]
     fn the_speed_pack_names_only_engine_switches() {
         for (name, value) in SPEED_PACK {
             let rest = name.strip_prefix("CMAC_").unwrap_or_default();
             assert!(!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'), "{name}");
-            assert!(on_word(value), "{name}={value}");
+            assert!(on_word(value) || (*name, *value) == ("CMAC_LEGACY_MUL", "data"), "{name}={value}");
         }
+        // The two the user's late-evening review added (2026-12-12).
+        assert!(SPEED_PACK.contains(&("CMAC_LEGACY_MUL", "data")) && SPEED_PACK.contains(&("CMAC_COPY_MEMO", "1")));
+        // And the second review's two (the same night).
+        assert!(SPEED_PACK.contains(&("CMAC_SKIP_GAME_TAA", "1")) && SPEED_PACK.contains(&("CMAC_TEXTURE_AT_CACHE", "1")));
     }
 }

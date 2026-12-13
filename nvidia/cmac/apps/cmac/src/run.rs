@@ -333,6 +333,10 @@ pub fn run(
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
+    // The mod menu's seat belt, on the game's way out of a seat; it lets every
+    // leave go until the belt is turned on (2026-12-12 evening, the user:
+    // "seatbelt and motorbike grip no fall off").
+    cmac_hle::title_cheats::install_seat_belt(image.base());
     dlss(&hash, &image)?;
     if cmac_hle::modules::d3d12x::virtual_hud()
         && let Some(mode) = cmac_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)

@@ -74,6 +74,16 @@ pub enum Cheat {
     /// Moves the player (and the vehicle) to the waypoint set on the map
     /// (2026-12-09, the user: "fix way point teleport").
     TeleportWaypoint,
+    /// Seat belt on or off (2026-12-12 evening, the user's to-do list: "seat
+    /// belt for motor bikes - its in menyoo"; then "its in vehichle, seatbelt
+    /// and motorbike grip no fall off ... take it"): while on, the player is
+    /// not thrown out of a vehicle in a crash nor knocked off a motorbike or
+    /// bicycle; getting out as usual still works ([`leave_asked`]).
+    SeatBelt(bool),
+    /// Auto repair on or off: while on, the vehicle the player is in is
+    /// repaired every second (2026-12-12 evening, Menyoo's auto-fix, from the
+    /// to-do list's "take mods from him that we don't have too").
+    AutoRepair(bool),
 }
 
 /// The cash a press of "Add cash" asks for (2026-12-09, the user's to-do
@@ -85,7 +95,8 @@ pub const POSITION_SLOTS: usize = 5;
 
 impl Cheat {
     /// Each kind once (an hour, a vehicle, on or off stand for all).
-    pub const ALL: [Cheat; 15] = [
+    // (16 since the seat belt, 17 since auto repair, 2026-12-12 evening.)
+    pub const ALL: [Cheat; 17] = [
         Cheat::Heal,
         Cheat::ClearWanted,
         Cheat::WantedUp,
@@ -101,6 +112,8 @@ impl Cheat {
         Cheat::Teleport(0),
         Cheat::Noclip(false),
         Cheat::TeleportWaypoint,
+        Cheat::SeatBelt(false),
+        Cheat::AutoRepair(false),
     ];
 
     /// The cheat without its value.
@@ -114,6 +127,8 @@ impl Cheat {
             Cheat::SavePosition(_) => Cheat::SavePosition(0),
             Cheat::Teleport(_) => Cheat::Teleport(0),
             Cheat::Noclip(_) => Cheat::Noclip(false),
+            Cheat::SeatBelt(_) => Cheat::SeatBelt(false),
+            Cheat::AutoRepair(_) => Cheat::AutoRepair(false),
             c => c,
         }
     }
@@ -136,6 +151,9 @@ impl Cheat {
             Cheat::Teleport(_) => "Teleport to saved position",
             Cheat::Noclip(_) => "Noclip",
             Cheat::TeleportWaypoint => "Teleport to waypoint",
+            // (2026-12-12 evening.)
+            Cheat::SeatBelt(_) => "Seat belt",
+            Cheat::AutoRepair(_) => "Auto repair",
         }
     }
 
@@ -163,6 +181,14 @@ impl Cheat {
             Cheat::TeleportWaypoint => {
                 "Moves you, and the vehicle you are in, to the last place you set a destination or a marker on the map, onto the map's ground there, and holds you there a moment while it loads."
             }
+            // (2026-12-12 evening, the user: "seatbelt and motorbike grip no fall off".)
+            Cheat::SeatBelt(_) => {
+                // (Said as it is since 2026-12-12 late evening, the user's run: a hard crash
+                // throws the rider by the game's physics, which the belt cannot stop yet.)
+                "While on, the game is refused when it asks you to leave your seat; get out as usual (Y on a pad, F or Enter on the keyboard). A hard crash can still throw you off (being worked on). Turn it off if a story scene waits for you to get out."
+            }
+            // (2026-12-12 evening, Menyoo's auto-fix.)
+            Cheat::AutoRepair(_) => "While on, the vehicle you are in is repaired by the game every second, every part, as Repair vehicle does.",
         }
     }
 }
@@ -174,6 +200,10 @@ struct Vehicle {
     hash: u64,
     kind: u8,
     index: u32,
+    /// Where its model's data is (2026-12-12, the to-do list: "their names
+    /// should be there instead of car 1 helicopter 1 etc": read for its name,
+    /// [`crate::vehicle_names`]).
+    entry: usize,
 }
 
 /// Every vehicle model the game has, by kind, then as the registry has them
@@ -215,6 +245,10 @@ fn vehicle_list() -> std::sync::MutexGuard<'static, Vec<Vehicle>> {
         *list = read_vehicles(base);
         let kinds: Vec<String> = vehicle_kinds_of(&list).iter().map(|k| format!("{} x{}", kind_name(k.0), k.2)).collect();
         tracing::info!(vehicles = list.len(), kinds = %kinds.join(", "), "title cheats: the game's vehicles read from its model registry");
+        // Their own names looked for in the game's text, on a thread of its
+        // own (2026-12-12, the to-do list: "in mod menu for all vehicles their
+        // names should be there instead of car 1 helicopter 1 etc").
+        crate::vehicle_names::begin(base, list.iter().map(|v| (v.hash, v.entry)).collect(), read);
     }
     list
 }
@@ -247,14 +281,18 @@ pub fn vehicle_kind_of(i: u16) -> usize {
     vehicle_kinds().iter().position(|k| (k.1..k.1 + k.2).contains(&i)).unwrap_or(0)
 }
 
-/// What the menu calls vehicle `i`: its kind and its number in that kind,
-/// e.g. "Motorbike 3 of 20".
+/// What the menu calls vehicle `i`: its own name from the game's text once it
+/// is found (2026-12-12, [`crate::vehicle_names`]), else its kind and its
+/// number in that kind, e.g. "Motorbike 3 of 20".
 pub fn vehicle_name(i: u16) -> String {
     let list = vehicle_list();
     if list.is_empty() {
         return "the game's vehicles are read in the world".to_owned();
     }
     let Some(v) = list.get(usize::from(i)) else { return String::new() };
+    if let Some(name) = crate::vehicle_names::name_of(v.hash) {
+        return name;
+    }
     let kinds = vehicle_kinds_of(&list);
     let Some(k) = kinds.iter().find(|k| k.0 == v.kind) else { return String::new() };
     format!("{} {} of {}", kind_name(v.kind), i - k.1 + 1, k.2)
@@ -364,7 +402,7 @@ fn read_vehicles(base: usize) -> Vec<Vehicle> {
         .filter_map(|&(hash, index)| {
             let entry = entry_of(index)?;
             (peek(entry, 8)? == kind_of && peek(entry + MODEL_HASH, 8)? == hash)
-                .then(|| Vehicle { hash, kind: peek(entry + MODEL_KIND, 1).unwrap_or(0) as u8, index: index & NO_MODEL })
+                .then(|| Vehicle { hash, kind: peek(entry + MODEL_KIND, 1).unwrap_or(0) as u8, index: index & NO_MODEL, entry })
         })
         .collect();
     out.sort_by_key(|v| (v.kind, v.index));
@@ -426,7 +464,8 @@ struct Check {
     hex: &'static str,
 }
 
-const CHECKS: [Check; 35] = [
+// (36 since the seat belt's "leave seat", 2026-12-12 evening.)
+const CHECKS: [Check; 36] = [
     Check {
         what: "player ped",
         at: 0x301_19a0,
@@ -542,6 +581,8 @@ const CHECKS: [Check; 35] = [
     },
     Check { what: "model loaded", at: 0x51e_7ff0, hex: "564883ec204889cee8e300120084c0740d4889f14883c4205ee99201000031c04883c4205ec3" },
     Check { what: "model release", at: 0x52d_56f0, hex: "564883ec200fb701a9ff3f000075064883c4205ec34889cee8c3a320fb66c7060000ebeb" },
+    // The way out of a seat the seat belt holds (2026-12-12 evening, [`LEAVE_SEAT`]).
+    Check { what: "leave seat", at: LEAVE_SEAT, hex: LEAVE_SEAT_HEX },
 ];
 
 /// The check every cheat needs (the player).
@@ -556,7 +597,10 @@ fn needs(cheat: Cheat) -> &'static [&'static str] {
         Cheat::SavePosition(_) | Cheat::Teleport(_) | Cheat::Noclip(_) | Cheat::TeleportWaypoint => &[],
         Cheat::WantedUp => &["raise wanted level", "wanted component"],
         Cheat::WantedDown => &["lower wanted level", "wanted component", "raise wanted level"],
-        Cheat::RepairVehicle => &["vehicle repair cheat", "vehicle repair", "vehicle parts", "part repair"],
+        // (Auto repair runs the same repair, 2026-12-12 evening.)
+        Cheat::RepairVehicle | Cheat::AutoRepair(_) => &["vehicle repair cheat", "vehicle repair", "vehicle parts", "part repair"],
+        // The game's way out of a seat, and the health read to let the dead go (2026-12-12 evening).
+        Cheat::SeatBelt(_) => &["leave seat", "health component"],
         Cheat::NextWeather => &["next weather"],
         Cheat::SetHour(_) => &["advance clock", "set clock thunk", "set clock"],
         Cheat::SpawnVehicle(_) => &[
@@ -638,9 +682,17 @@ fn verify(base: usize) -> Vec<(Cheat, Result<(), String>)> {
     let mut differ: Vec<&str> = Vec::new();
     for c in &CHECKS {
         let expected = bytes(c.hex);
+        // Our own hook's bytes are passed over (2026-12-12 late evening, the
+        // user: "seatbelt doesnt work"; the menu said "Not offered ... leave
+        // seat"): the seat belt's detour went in before the title ran, after
+        // these same bytes were compared (`install_seat_belt`), and its jump
+        // stands in the head it displaced, so this later look found "first
+        // difference at +0x0" and the entry was greyed out though the hook was
+        // in. The rest of the function is still compared.
+        let skip = hooked_head(c.at).min(expected.len());
         let found = match read(base + c.at, expected.len()) {
             None => Err("not readable".to_owned()),
-            Some(live) => same(&live, &expected).map_err(|o| format!("first difference at +{o:#x}")),
+            Some(live) => same(&live[skip..], &expected[skip..]).map_err(|o| format!("first difference at +{:#x}", o + skip)),
         };
         if let Err(first) = found {
             tracing::info!(what = c.what, at = format_args!("{:#x}", c.at), first = %first, "title cheats: the game's code differs from the expected");
@@ -751,6 +803,22 @@ pub fn update_point() {
     if let Some(base) = base() {
         let _ = std::panic::catch_unwind(|| track_origin(base));
     }
+    // The vehicle the player sits in looked at once for its name's key, where
+    // the names' search found none (2026-12-12 late evening, the user: "cars
+    // and all vehichles have no name"; `vehicle_names::probe`): two atomic
+    // loads a frame, and once a second a read of the player's vehicle until
+    // there is one.
+    static PROBE_LAST: AtomicU64 = AtomicU64::new(0);
+    if crate::vehicle_names::wants_probe()
+        && millis_since_start().saturating_sub(PROBE_LAST.load(Relaxed)) >= 1_000
+        && let Some(base) = base()
+    {
+        PROBE_LAST.store(millis_since_start(), Relaxed);
+        let vehicle = peek(base + PLAYER_VEHICLE, 8).unwrap_or(0) as usize;
+        if vehicle != 0 && peek(base + PLAYER_PED, 8).unwrap_or(0) != 0 {
+            crate::vehicle_names::probe(base, vehicle, read);
+        }
+    }
     let god_due = GOD.load(Relaxed) && millis_since_start().saturating_sub(GOD_LAST.load(Relaxed)) >= GOD_EVERY.as_millis() as u64;
     // Never wanted's check and the work that runs over several updates (a
     // vehicle's model loading, cash granted, a teleport checked; 2026-12-09).
@@ -759,7 +827,9 @@ pub fn update_point() {
     let jobs = JOBS.load(Relaxed);
     // Noclip moves the player on every update (2026-12-09).
     let flying = NOCLIP.load(Relaxed);
-    if !PENDING.load(Relaxed) && !god_due && !wanted_due && !jobs && !flying {
+    // Auto repair's turn, once a second (2026-12-12 evening).
+    let fix_due = AUTO_REPAIR.load(Relaxed) && millis_since_start().saturating_sub(AUTO_LAST.load(Relaxed)) >= AUTO_EVERY.as_millis() as u64;
+    if !PENDING.load(Relaxed) && !god_due && !wanted_due && !jobs && !flying && !fix_due {
         return;
     }
     let Some(base) = base() else { return };
@@ -802,6 +872,11 @@ pub fn update_point() {
     if flying && NOCLIP.load(Relaxed) {
         let _ = std::panic::catch_unwind(|| noclip_tick(base));
     }
+    // (2026-12-12 evening.)
+    if fix_due && AUTO_REPAIR.load(Relaxed) {
+        AUTO_LAST.store(millis_since_start(), Relaxed);
+        let _ = std::panic::catch_unwind(|| auto_repair_tick(base));
+    }
     if made_any {
         crate::settings::reshow();
     }
@@ -810,6 +885,54 @@ pub fn update_point() {
 static NEVER_WANTED: AtomicBool = AtomicBool::new(false);
 static NEVER_LAST: AtomicU64 = AtomicU64::new(0);
 static NEVER_CLEARED: AtomicU64 = AtomicU64::new(0);
+
+/// Auto repair (2026-12-12 evening, the to-do list: "take mods from him [Menyoo]
+/// that we don't have too": its vehicle auto-fix): while on, the vehicle the
+/// player is in is repaired by the game, every part, every [`AUTO_EVERY`].
+static AUTO_REPAIR: AtomicBool = AtomicBool::new(false);
+static AUTO_LAST: AtomicU64 = AtomicU64::new(0);
+static AUTO_REPAIRS: AtomicU64 = AtomicU64::new(0);
+const AUTO_EVERY: Duration = Duration::from_secs(1);
+
+/// Whether auto repair is on.
+pub fn auto_repair() -> bool {
+    AUTO_REPAIR.load(Relaxed)
+}
+
+/// Repairs `vehicle` with the game's own repair, then each of its parts, as
+/// the vehicle repair cheat does: how many parts (the Repair vehicle entry's
+/// body until 2026-12-12 evening, here since auto repair runs it too).
+fn repair(base: usize, vehicle: usize) -> Result<usize, String> {
+    // SAFETY (each call): the game's own function, its bytes compared, with
+    // the arguments its own callers pass, on the game's update.
+    unsafe { game::<Entity>(base, REPAIR_VEHICLE)(vehicle) };
+    let id = peek(vehicle + ENTITY_ID, 4).ok_or("the vehicle cannot be read")? as u32;
+    let parts = unsafe { game::<EntityToComponent>(base, VEHICLE_PARTS)(id) };
+    let count = if parts == 0 { 0 } else { peek(parts + 0xc4, 4).unwrap_or(0) as usize };
+    let list = if count == 0 { 0 } else { peek(parts + 0xc8, 8).unwrap_or(0) as usize };
+    if list == 0 {
+        return Ok(0);
+    }
+    for i in 0..count {
+        unsafe { game::<Entity>(base, REPAIR_PART)(list + i * 0x14) };
+    }
+    Ok(count)
+}
+
+/// Auto repair's turn, on the game's update: the vehicle the player is in,
+/// if any, repaired (said in the log at first and every 100th).
+fn auto_repair_tick(base: usize) {
+    let vehicle = peek(base + PLAYER_VEHICLE, 8).unwrap_or(0) as usize;
+    if vehicle == 0 || peek(base + PLAYER_PED, 8).unwrap_or(0) == 0 {
+        return;
+    }
+    if repair(base, vehicle).is_ok() {
+        let n = AUTO_REPAIRS.fetch_add(1, Relaxed) + 1;
+        if n == 1 || n.is_multiple_of(100) {
+            tracing::info!(n, "title cheats: auto repair: the player's vehicle repaired");
+        }
+    }
+}
 
 /// Never wanted's check, on the game's update: a wanted level is cleared
 /// with the game's own function, as the clear wanted cheat does.
@@ -904,6 +1027,19 @@ fn run_jobs(base: usize) -> bool {
             }
         }
     }
+    {
+        // A spawned vehicle's tracker taken off (2026-12-12, the to-do list).
+        let mut watch = lock(&TRACKER);
+        if let Some(w) = watch.as_mut() {
+            let (going, taken) = tracker_step(base, w);
+            ended |= taken;
+            if going {
+                busy = true;
+            } else {
+                *watch = None;
+            }
+        }
+    }
     JOBS.store(busy, Relaxed);
     ended
 }
@@ -969,7 +1105,19 @@ fn health(base: usize, ped: usize) -> Option<(f32, f32)> {
 /// game did, read back.
 fn apply(base: usize, cheat: Cheat) -> Result<String, String> {
     let ped = peek(base + PLAYER_PED, 8).unwrap_or(0) as usize;
-    if ped == 0 && !matches!(cheat, Cheat::NextWeather | Cheat::SetHour(_) | Cheat::GodMode(false) | Cheat::NeverWanted(false) | Cheat::Noclip(false)) {
+    // (The seat belt turns off with no player too, 2026-12-12 evening.)
+    if ped == 0
+        && !matches!(
+            cheat,
+            Cheat::NextWeather
+                | Cheat::SetHour(_)
+                | Cheat::GodMode(false)
+                | Cheat::NeverWanted(false)
+                | Cheat::Noclip(false)
+                | Cheat::SeatBelt(false)
+                | Cheat::AutoRepair(false)
+        )
+    {
         return Err("No player in the world yet (the game's player pointer is empty).".to_owned());
     }
     // SAFETY (each call below): the game's own function, its bytes compared,
@@ -1013,17 +1161,19 @@ fn apply(base: usize, cheat: Cheat) -> Result<String, String> {
             if vehicle == 0 {
                 return Err("No vehicle: the player is not in one.".to_owned());
             }
-            unsafe { game::<Entity>(base, REPAIR_VEHICLE)(vehicle) };
-            let id = peek(vehicle + ENTITY_ID, 4).ok_or("the vehicle cannot be read")? as u32;
-            let parts = unsafe { game::<EntityToComponent>(base, VEHICLE_PARTS)(id) };
-            let count = if parts == 0 { 0 } else { peek(parts + 0xc4, 4).unwrap_or(0) as usize };
-            let list = if count == 0 { 0 } else { peek(parts + 0xc8, 8).unwrap_or(0) as usize };
-            if list != 0 {
-                for i in 0..count {
-                    unsafe { game::<Entity>(base, REPAIR_PART)(list + i * 0x14) };
-                }
+            // (In `repair` since auto repair runs it too, 2026-12-12 evening.)
+            let parts = repair(base, vehicle)?;
+            Ok(format!("Repaired by the game ({parts} parts)."))
+        }
+        // (2026-12-12 evening, Menyoo's auto-fix.)
+        Cheat::AutoRepair(on) => {
+            AUTO_REPAIR.store(on, Relaxed);
+            if !on {
+                return Ok(format!("Off ({} repairs while on).", AUTO_REPAIRS.load(Relaxed)));
             }
-            Ok(format!("Repaired by the game ({} parts).", if list != 0 { count } else { 0 }))
+            AUTO_REPAIRS.store(0, Relaxed);
+            AUTO_LAST.store(0, Relaxed);
+            Ok("On: the vehicle you are in is repaired every second.".to_owned())
         }
         Cheat::NextWeather => {
             let types = || Some((peek(base + WEATHER_FROM, 4)?, peek(base + WEATHER_TO, 4)?));
@@ -1048,6 +1198,8 @@ fn apply(base: usize, cheat: Cheat) -> Result<String, String> {
         }
         Cheat::SpawnVehicle(i) => spawn_vehicle(base, i),
         Cheat::AddCash(i) => add_cash_or_wait(base, i),
+        // (2026-12-12 evening.)
+        Cheat::SeatBelt(on) => seat_belt_set(on),
         Cheat::NeverWanted(on) => {
             NEVER_WANTED.store(on, Relaxed);
             if !on {
@@ -1200,9 +1352,147 @@ fn make_vehicle(base: usize, i: u16) -> Result<String, String> {
     // SAFETY: the game's spawner (compared) with a vehicle model's hash, as
     // its own cheat passes one, on the game's update, with a player (checked above).
     unsafe { game::<Spawn>(base, SPAWN_VEHICLE)(hash) };
+    // Its tracker, if it has one, taken off once the game has made it
+    // (2026-12-12, the to-do list; [`watch_tracker`]).
+    watch_tracker(base, i);
     // (Not judged by the pool's count: it did not change on 2026-12-09 for a
     // dirt bike that was there in front of the player.)
     Ok(format!("Spawned {} in front of you.", vehicle_name(i)))
+}
+
+// ------------------------------------------------ a spawned vehicle's tracker
+//
+// 2026-12-12, the to-do list (mod.txt): "for all vehichles with a tracker when
+// you spawn them in with the mod menu, remove tracker". Read from the game's
+// code (nothing was run): the spawner's callback keeps the handle of the
+// vehicle it made in a global ([`CHEAT_VEHICLE`]: `mov [..], edi` with edi
+// the vehicle's +0x9c), and the HUD's tracker bindings (trackerStatus,
+// trackerMod) find a vehicle's tracker with the game's own query, made by
+// [`TRACKER_QUERY`] and asked by [`QUERY_BY_ID`] with the vehicle's handle.
+// The slot the query finds (the query's +0x18) keeps the tracker's kind at
+// +0x20, and a kind of 0 is what the HUD and the game's other readers of the
+// tracker slot take for no tracker at all. So a spawned vehicle's tracker kind
+// is made 0, on the game's update thread, found as the HUD finds it.
+
+/// The handle of the vehicle the game's spawner made last (written by its callback).
+const CHEAT_VEHICLE: usize = 0x6a9_3230;
+/// Makes the HUD's tracker query (its kind 0x72 and the tracker's class).
+const TRACKER_QUERY: usize = 0x38_a7e0;
+/// Asks a query of the thing with a handle (true: found).
+const QUERY_BY_ID: usize = 0x4e6_81a0;
+/// Where a query keeps the slot it found.
+const QUERY_FOUND: usize = 0x18;
+/// Where a tracker slot keeps its kind (0: none).
+const TRACKER_KIND: usize = 0x20;
+/// A handle with its slot bits all set: no vehicle (the spawner's
+/// `or [CHEAT_VEHICLE], 0x1ffff` before it makes one).
+const NO_HANDLE: u32 = 0x1_ffff;
+/// How long a spawned vehicle is watched once the game has made it (a tracker
+/// put on a moment later is taken off too).
+const TRACKER_WATCH_FOR: Duration = Duration::from_secs(5);
+/// How long the game is given to make the vehicle.
+const TRACKER_WAIT: Duration = Duration::from_secs(15);
+
+/// The game's code the tracker's removal goes through, compared once before
+/// it is done at all (a spawn is offered without it).
+const TRACKER_CHECKS: [Check; 5] = [
+    Check { what: "cheat vehicle kept", at: 0x301_2013, hex: "418bb89c0000004c89c689f9893d0b12a803" },
+    Check {
+        what: "tracker query",
+        at: TRACKER_QUERY,
+        hex: "4889c831c9c5f857c0488d153078050648894808c5f811401848894828c740308dde9207488910c7401072000000c3",
+    },
+    Check { what: "query by id", at: QUERY_BY_ID, hex: "564883ec204889d6e8230000004885c074104889c14889f24883c4205ee97e00000031c04883c4205ec3" },
+    Check {
+        what: "entity of handle",
+        at: 0x4e6_81d0,
+        hex: "b811050000488d15d471d505c4e278f7c14c69c038020000418b44101485c074414c01c2440fb642784181f8ff000000743081e1ffff01004c8b4a200fafc14401c0410fb70441483dffff00007413488b4a3041c1e0044a0faf4401084a030401c3",
+    },
+    Check { what: "query of a thing", at: 0x4e6_8240, hex: "41565657534883ec284889d68b52104889cf83faff741c488d8f60020000e84d01000084c0750c31c04883c4285b5f5e415ec3" },
+];
+
+/// Whether the game's code for the tracker's removal is the one expected
+/// (compared once; the log says if not).
+fn tracker_checked(base: usize) -> bool {
+    static CHECKED: OnceLock<bool> = OnceLock::new();
+    *CHECKED.get_or_init(|| {
+        let differ: Vec<&str> = TRACKER_CHECKS
+            .iter()
+            .filter(|c| read(base + c.at, c.hex.len() / 2).is_none_or(|live| same(&live, &bytes(c.hex)).is_err()))
+            .map(|c| c.what)
+            .collect();
+        if !differ.is_empty() {
+            tracing::info!(differ = %differ.join(", "), "title cheats: spawned vehicles keep their trackers (the game's code is not the one expected)");
+        }
+        differ.is_empty()
+    })
+}
+
+/// A spawned vehicle watched for its tracker: which of the list, since when,
+/// the handle the game made it with and when that was first seen.
+struct TrackerWatch {
+    vehicle: u16,
+    since: std::time::Instant,
+    seen: Option<(u32, std::time::Instant)>,
+}
+
+static TRACKER: Mutex<Option<TrackerWatch>> = Mutex::new(None);
+
+/// Watches the vehicle the spawner is making for a tracker ([`tracker_step`]).
+fn watch_tracker(base: usize, i: u16) {
+    if !tracker_checked(base) {
+        return;
+    }
+    *lock(&TRACKER) = Some(TrackerWatch { vehicle: i, since: std::time::Instant::now(), seen: None });
+    JOBS.store(true, Relaxed);
+}
+
+/// One update's look at the spawned vehicle's tracker: (whether to keep
+/// watching, whether one was taken off).
+fn tracker_step(base: usize, w: &mut TrackerWatch) -> (bool, bool) {
+    let handle = peek(base + CHEAT_VEHICLE, 4).map(|h| h as u32).filter(|h| h & NO_HANDLE != NO_HANDLE);
+    let Some(handle) = handle else {
+        // Not made yet (or not at all: the watch ends in time).
+        return (w.since.elapsed() < TRACKER_WAIT, false);
+    };
+    if w.seen.is_none_or(|(h, _)| h != handle) {
+        w.seen = Some((handle, std::time::Instant::now()));
+    }
+    let taken = take_tracker(base, handle);
+    if let Some(kind) = taken {
+        let name = vehicle_name(w.vehicle);
+        tracing::info!(vehicle = %name, kind = format_args!("{kind:#010x}"), "title cheats: a spawned vehicle's tracker taken off");
+        outcome(Cheat::SpawnVehicle(w.vehicle), true, format!("Spawned {name} in front of you; its tracker was taken off."));
+    }
+    (w.seen.is_some_and(|(_, at)| at.elapsed() < TRACKER_WATCH_FOR), taken.is_some())
+}
+
+/// Makes the tracker kind of the vehicle with `handle` 0 (none), found with
+/// the HUD's own query; the kind it had, if it had one.
+fn take_tracker(base: usize, handle: u32) -> Option<u32> {
+    type MakeQuery = unsafe extern "system" fn(*mut u64) -> *mut u64;
+    type AskById = unsafe extern "system" fn(u32, *mut u64) -> u8;
+    // Larger than the HUD's query (it writes up to +0x34).
+    let mut query = [0u64; 16];
+    // SAFETY: the game's query maker and its ask by handle (compared), as the
+    // HUD calls them, on the game's update thread, with a query of ours.
+    let found = unsafe {
+        game::<MakeQuery>(base, TRACKER_QUERY)(query.as_mut_ptr());
+        game::<AskById>(base, QUERY_BY_ID)(handle, query.as_mut_ptr())
+    } & 1
+        != 0;
+    let slot = query[QUERY_FOUND / 8] as usize;
+    if !found || slot == 0 {
+        return None;
+    }
+    let kind = peek(slot + TRACKER_KIND, 4)? as u32;
+    if kind == 0 {
+        return None;
+    }
+    // SAFETY: the slot's kind (a u32), read just now, written on the game's
+    // update thread as the HUD reads it; 0 is the game's own "no tracker".
+    unsafe { ((slot + TRACKER_KIND) as *mut u32).write_volatile(0) };
+    Some(kind)
 }
 
 /// Moves the player, and the vehicle they are in, to the place kept in
@@ -1212,6 +1502,185 @@ fn teleport(base: usize, slot: u8) -> Result<String, String> {
     let to = our_place(saved_position(slot).ok_or_else(|| format!("Nothing kept in slot {} yet: save a position there first.", slot + 1))?);
     // A little above the place kept, so the feet or wheels are not under the ground.
     start_flight(base, Cheat::Teleport(slot), [to[0], to[1], to[2] + 0.5])
+}
+
+// ---------------------------------------------------------- the seat belt
+// (2026-12-12 evening, the user's to-do list: "seat belt for motor bikes - its
+// in menyoo - take mods from him that we don't have too"; then "menyoo has the
+// seatbelt so take from there, its in vehichle, seatbelt and motorbike grip no
+// fall off ... take it" and "do whatever needs to be done to take the
+// motorbike stuff over".)
+//
+// Menyoo's seat belt is two of the older game's script commands (a ped's "flies
+// through the windscreen" flag and its "can be knocked off a vehicle" setting).
+// This game has neither: not by name, not by their names' hashes, not by their
+// ids. Its own way out of a seat was found instead, from the player's vehicle
+// global (`PLAYER_VEHICLE`) back: every way a ped leaves a vehicle starts with
+// one function, which takes the ped's seat part and the reason's flags
+// ([`LEAVE_SEAT`]; 25 callers: getting out, being pulled out, thrown out,
+// falling off...), sets the seat's leave going (its state at +0x910, the flags
+// at +0x918, the vehicle at +0x924) and, a few states on, takes the ped out
+// (`+0x2db4350`, which empties the player's vehicle). While the seat belt is
+// on, the player's own leave is refused unless they asked for it (the exit
+// button in the last 2 s: Y on a pad, F or Enter on the keyboard) or are dead,
+// so a crash keeps them in their seat and a motorbike or bicycle its rider.
+// Everyone else's leaves, and the player's with the belt off, go on as they
+// were. Each leave held, and each one let go while on, is in the log with its
+// flags, to tell the reasons apart from a game run.
+
+/// `title+0x78d0c0`: sets the leave of a seat part's ped going:
+/// `(seat part, flags)`; `[part + 8]` is the ped, its low 4 bits a tag.
+const LEAVE_SEAT: usize = 0x78_d0c0;
+/// Its first 40 bytes as compared ([`CHECKS`]).
+const LEAVE_SEAT_HEX: &str = "415741565657534883ec40488b79084889ce4989d64883e7f08b8f9c000000e82ca464044885c00f";
+/// The bytes the detour moves: `push r15; push r14; push rsi; push rdi; push
+/// rbx; sub rsp, 0x40` (whole instructions, none RIP-relative; its callers
+/// call or jump to its start only).
+const LEAVE_SEAT_HEAD: [u8; 11] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x40];
+/// How long after the exit button a leave of the player's is their own.
+const EXIT_GRACE_MS: u64 = 2_000;
+
+static SEAT_BELT: AtomicBool = AtomicBool::new(false);
+/// The game's leave as it was (0 until the detour is in, [`install_seat_belt`]).
+static LEAVE_ORIG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// When the exit button was last held ([`millis_since_start`]; 0: not yet).
+static EXIT_HELD_AT: AtomicU64 = AtomicU64::new(0);
+/// The player's leaves held, and let go, while the belt is on.
+static SEAT_HELD: AtomicU64 = AtomicU64::new(0);
+static SEAT_LET_GO: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the seat belt is on.
+pub fn seat_belt() -> bool {
+    SEAT_BELT.load(Relaxed)
+}
+
+/// How many bytes at the game's function `at` our own hook stands in (its
+/// jump over the head it displaced): the seat belt's, once it is in; none
+/// elsewhere (2026-12-12 late evening, [`verify`] passes them over).
+fn hooked_head(at: usize) -> usize {
+    if at == LEAVE_SEAT && LEAVE_ORIG.load(Relaxed) != 0 { LEAVE_SEAT_HEAD.len() } else { 0 }
+}
+
+/// The exit button is held now (`modules::gameinput`'s poll, while the belt is on).
+pub fn note_exit_held() {
+    EXIT_HELD_AT.store(millis_since_start(), Relaxed);
+}
+
+/// Puts the seat belt's detour on the game's leave, where its code is the one
+/// expected, before the title runs (cmac's `run`, with its other detours).
+/// It passes every leave on as it was until the belt is turned on.
+pub fn install_seat_belt(base: usize) {
+    let expected = bytes(LEAVE_SEAT_HEX);
+    if !read(base + LEAVE_SEAT, expected.len()).is_some_and(|live| same(&live, &expected).is_ok()) {
+        tracing::info!("title cheats: the game's way out of a seat is not the code expected; no seat belt");
+        return;
+    }
+    // SAFETY: the bytes are the ones compared just above (`LEAVE_SEAT_HEAD`
+    // is their start: whole instructions, none RIP-relative, no branch lands
+    // in them); `leave_asked` has the function's signature and lives as long
+    // as the process; no title thread runs yet.
+    match unsafe { cmac_loader::detour(base + LEAVE_SEAT, &LEAVE_SEAT_HEAD, &[], leave_asked as *const () as usize, &LEAVE_ORIG) } {
+        Ok(()) => tracing::info!("title cheats: the seat belt's hook is in (title+{LEAVE_SEAT:#x}); it lets every leave go until the belt is on"),
+        Err(error) => tracing::warn!(%error, "title cheats: the seat belt's hook did not go in"),
+    }
+}
+
+/// The game's leave, through the seat belt: the player's leave is refused
+/// while the belt is on unless they asked for it or are dead
+/// ([`keeps_seat`]); every other leave goes on as it was.
+extern "system" fn leave_asked(part: usize, flags: u64) -> u64 {
+    if SEAT_BELT.load(Relaxed)
+        && let Some(keep) = keeps_seat(part)
+    {
+        let (count, what) = if keep { (&SEAT_HELD, "held in the seat") } else { (&SEAT_LET_GO, "let out of the seat") };
+        let n = count.fetch_add(1, Relaxed) + 1;
+        if n <= 20 || n.is_multiple_of(100) {
+            tracing::info!(flags = format_args!("{flags:#x}"), n, "title cheats: seat belt: the player {what}");
+        }
+        if keep {
+            return 0;
+        }
+    }
+    // SAFETY: the function as it was, stored by the detour before this
+    // could be reached, called with what its callers passed.
+    let original: extern "system" fn(usize, u64) -> u64 = unsafe { std::mem::transmute(LEAVE_ORIG.load(Relaxed)) };
+    original(part, flags)
+}
+
+/// For a leave of `part`'s ped: `None` if it is not the player's; else
+/// whether the seat belt keeps them in (not when the exit button was held
+/// in the last [`EXIT_GRACE_MS`], nor when they are dead).
+fn keeps_seat(part: usize) -> Option<bool> {
+    let base = base()?;
+    let player = peek(base + PLAYER_PED, 8).filter(|&p| p != 0)? as usize;
+    let ped = (peek(part + 8, 8)? as usize) & !0xf;
+    if ped != player {
+        return None;
+    }
+    let pressed = EXIT_HELD_AT.load(Relaxed);
+    if pressed != 0 && millis_since_start().saturating_sub(pressed) <= EXIT_GRACE_MS {
+        return Some(false);
+    }
+    if matches!(health(base, player), Some((now, _)) if now <= 0.0) {
+        return Some(false);
+    }
+    Some(!belt_gives_way())
+}
+
+/// The game insisting on a leave the belt refused (2026-12-12 late evening,
+/// the user: "seat belt kinda works but i fall off an it teleports me back
+/// to it very buggy"): in that run a crash threw the rider by the game's
+/// physics before any leave was asked, the belt refused the three leaves
+/// that followed, and the game asked again every 55 ms for half a minute,
+/// the rider pulled back to the seat at each refusal. Asked [`INSISTS`]
+/// times within [`INSISTS_WITHIN_MS`] of each other, the rider is thrown
+/// already, so every leave goes for [`GIVES_WAY_FOR_MS`]: the fall is the
+/// game's own, not a fight. A leave asked once is still refused.
+const INSISTS: u64 = 4;
+const INSISTS_WITHIN_MS: u64 = 400;
+const GIVES_WAY_FOR_MS: u64 = 4_000;
+/// The last refusal's time, how many in a row, and until when the belt gives way.
+static REFUSED_LAST: AtomicU64 = AtomicU64::new(0);
+static REFUSED_RUN: AtomicU64 = AtomicU64::new(0);
+static GIVES_WAY_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the belt lets this leave of the player's go as the game insists
+/// on it ([`INSISTS`]); counts it as a refusal where not.
+fn belt_gives_way() -> bool {
+    let now = millis_since_start();
+    if now < GIVES_WAY_UNTIL.load(Relaxed) {
+        return true;
+    }
+    let again = now.saturating_sub(REFUSED_LAST.swap(now, Relaxed)) <= INSISTS_WITHIN_MS;
+    let run = if again {
+        REFUSED_RUN.fetch_add(1, Relaxed) + 1
+    } else {
+        REFUSED_RUN.store(1, Relaxed);
+        1
+    };
+    if run < INSISTS {
+        return false;
+    }
+    REFUSED_RUN.store(0, Relaxed);
+    GIVES_WAY_UNTIL.store(now + GIVES_WAY_FOR_MS, Relaxed);
+    tracing::info!(asked = run, "title cheats: seat belt: the game kept asking for the player's leave (thrown by the crash already); let go");
+    true
+}
+
+/// Turns the seat belt on or off (on the game's update).
+fn seat_belt_set(on: bool) -> Result<String, String> {
+    if on && LEAVE_ORIG.load(Relaxed) == 0 {
+        return Err("The seat belt's hook did not go in at the start (the log says why).".to_owned());
+    }
+    SEAT_BELT.store(on, Relaxed);
+    if !on {
+        return Ok(format!("Off ({} times kept in the seat while on).", SEAT_HELD.load(Relaxed)));
+    }
+    SEAT_HELD.store(0, Relaxed);
+    SEAT_LET_GO.store(0, Relaxed);
+    // (Said as it is since 2026-12-12 late evening, the user's run: a hard crash
+    // throws the rider by the game's physics, which the belt cannot stop yet.)
+    Ok("On: the game is refused when it asks you to leave your seat; a hard crash can still throw you off.".to_owned())
 }
 
 // ------------------------------------------------ noclip and the waypoint
@@ -1918,9 +2387,25 @@ mod tests {
 
     #[test]
     fn every_check_is_whole_bytes() {
-        for c in &CHECKS {
+        // The tracker's checks too (2026-12-12).
+        for c in CHECKS.iter().chain(&TRACKER_CHECKS) {
             assert_eq!(c.hex.len() % 2, 0, "{}", c.what);
             assert_eq!(bytes(c.hex).len() * 2, c.hex.len(), "{}", c.what);
+        }
+    }
+
+    /// The tracker's checks hold what the removal relies on: the query's
+    /// kind and the tracker's class, the handle kept at +0x9c, and both
+    /// query paths ending in a return (2026-12-12, read from the game's code).
+    #[test]
+    fn the_tracker_checks_hold_the_query_and_the_handle() {
+        let what = |w: &str| bytes(TRACKER_CHECKS.iter().find(|c| c.what == w).map(|c| c.hex).unwrap_or(""));
+        let query = what("tracker query");
+        assert!(query.windows(4).any(|b| b == 0x0792_de8du32.to_le_bytes()), "the tracker's class");
+        assert!(query.windows(7).any(|b| b == [0xc7, 0x40, 0x10, 0x72, 0, 0, 0]), "the query's kind");
+        assert!(what("cheat vehicle kept").starts_with(&[0x41, 0x8b, 0xb8, 0x9c, 0, 0, 0]), "the handle at +0x9c");
+        for w in ["tracker query", "query by id", "entity of handle", "query of a thing"] {
+            assert_eq!(what(w).last(), Some(&0xc3), "{w}");
         }
     }
 

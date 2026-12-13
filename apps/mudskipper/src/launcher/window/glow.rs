@@ -54,23 +54,26 @@ const MUSIC_HIGH: f32 = 1.0;
 /// of a song sits lower and a beat stands out above it.
 const MUSIC_CURVE: f32 = 1.6;
 /// How much the halo and the fish grow from the glow's darkest to its
-/// brightest (2026-12-12 midday, the to-do list's "audio responsive logo too
-/// and glow"): the halo by a fifth, the fish by 4% (enough to be seen to
-/// breathe, not enough to wobble).
-const HALO_GROWS: f32 = 0.20;
-const LOGO_GROWS: f32 = 0.04;
+/// brightest. Nothing since 2026-12-12 evening, the user: "make the fish stop
+/// moving left and right just pulse and breathe the glow": as they grew and
+/// shrank about their middle, the fish's head and tail (and its halo's, in
+/// the same shape) slid out and back with every breath, which reads as the
+/// fish swaying from side to side. Both now stand still at their own size and
+/// only the glow's brightness breathes (and follows the music). (Were 0.20
+/// for the halo and 0.04 for the fish, from 2026-12-12 midday, the to-do
+/// list's "audio responsive logo too and glow".)
+const HALO_GROWS: f32 = 0.0;
+// (The fish's own `LOGO_GROWS` and `logo_scale` went later that evening, the
+// user: "anchor it, and just make the glow breathe keep the fish static": the
+// fish is drawn as a still picture, `page_home::hero`, and has no size to grow.)
 
-/// The halo's size for a glow `brightness`, as a share of its own: 0.90 to
-/// 1.10 (2026-12-12 midday).
+/// The halo's size for a glow `brightness`, as a share of its own: always
+/// its own size since 2026-12-12 evening ([`HALO_GROWS`]; 0.90 to 1.10 from
+/// midday).
 pub(super) fn halo_scale(brightness: f32) -> f32 {
     1.0 + HALO_GROWS * (brightness.clamp(0.0, 1.0) - 0.5)
 }
 
-/// The fish's size for a glow `brightness`, as a share of its own: 0.98 to
-/// 1.02 (2026-12-12 midday).
-pub(super) fn logo_scale(brightness: f32) -> f32 {
-    1.0 + LOGO_GROWS * (brightness.clamp(0.0, 1.0) - 0.5)
-}
 /// The blur's reach as a share of the halo's side, and how much the blurred
 /// edge is strengthened (so the light hugs the fish before it fades).
 /// (Stronger since 2026-12-12, "more glow"; was 230. The reach, `SPREAD`, is
@@ -389,10 +392,25 @@ mod tests {
         // A beat at three quarters is far brighter than the music at a quarter.
         let (soft, loud) = (brightness(0.6, Some((0.25, 1.0))), brightness(0.6, Some((0.75, 1.0))));
         assert!(loud - soft > 0.4, "{soft} {loud}");
-        // The fish and its halo swell with the glow, the halo more.
-        assert!(halo_scale(1.0) > halo_scale(REST_LOW) && logo_scale(1.0) > logo_scale(REST_LOW));
-        assert!(halo_scale(1.0) - halo_scale(REST_LOW) > logo_scale(1.0) - logo_scale(REST_LOW));
-        assert!((logo_scale(1.0) - 1.0).abs() < 0.05, "the fish only a little");
+        // (The fish and its halo swelled with the glow from 2026-12-12 midday
+        // until the evening; asserted the other way since: see below.)
+    }
+
+    /// The fish's halo stands still at its own size through the whole breath
+    /// and any beat (2026-12-12 evening, the user: "make the fish stop moving
+    /// left and right just pulse and breathe the glow"): only the glow's
+    /// brightness changes. (The fish itself is a still picture since later
+    /// that evening, "anchor it": it has no scale left to test.)
+    #[test]
+    fn the_fish_stands_still_and_only_the_glow_breathes() {
+        for t in (0..BREATH_MS).step_by(50) {
+            assert_eq!(halo_scale(breath(t)), 1.0, "the halo at {t} ms");
+        }
+        for level in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            assert_eq!(halo_scale(brightness(0.6, Some((level, 1.0)))), 1.0, "a beat at {level}");
+        }
+        // The glow itself still comes and goes deeply.
+        assert!(breath(BREATH_MS / 2) - breath(0) >= 0.75);
     }
 
     #[test]

@@ -72,6 +72,12 @@ struct Counters {
     apu_work_us: AtomicU64,
     apu_work_us_max: AtomicU64,
     apu_pending: AtomicU64,
+    /// With `MUD_DSP_ASYNC`: the convolution workers' time on blocks, the
+    /// longest, and the blocks they finished a period or more after their
+    /// submission (the title then found them late: silence, as on the console).
+    dsp_work_us: AtomicU64,
+    dsp_work_us_max: AtomicU64,
+    dsp_work_late: AtomicU64,
     /// DSP streams activated or deactivated (a response made ready), their
     /// time and the longest.
     dsp_starts: AtomicU64,
@@ -210,7 +216,7 @@ pub(crate) fn command(start: Instant) {
         c.slow_commands.fetch_add(1, Relaxed);
     }
     c.cmd_threads.note(took);
-    #[cfg(all(windows, feature = "diagnostics"))]
+    #[cfg(windows)]
     stall::called();
 }
 
@@ -279,8 +285,20 @@ pub(crate) fn dsp(start: Instant, gap: Option<Duration>, period: Duration) {
         c.dsp_late_blocks.fetch_add(1, Relaxed);
         c.dsp_gap_us_max.fetch_max(us(gap), Relaxed);
     }
-    #[cfg(all(windows, feature = "diagnostics"))]
+    #[cfg(windows)]
     stall::called();
+}
+
+/// A convolution worker's block begun at `start` is done (`MUD_DSP_ASYNC`);
+/// the title submitted it at `submitted`, and checks it a `period` later.
+pub(crate) fn dsp_work(start: Instant, submitted: Instant, period: Duration) {
+    let c = counters();
+    let took = us(start.elapsed());
+    c.dsp_work_us.fetch_add(took, Relaxed);
+    c.dsp_work_us_max.fetch_max(took, Relaxed);
+    if submitted.elapsed() >= period {
+        c.dsp_work_late.fetch_add(1, Relaxed);
+    }
 }
 
 /// A DSP stream's activation or deactivation begun at `start` is done.
@@ -302,7 +320,7 @@ pub(crate) fn apu(start: Instant) {
     c.apu_us.fetch_add(took, Relaxed);
     c.apu_us_max.fetch_max(took, Relaxed);
     c.apu_threads.note(took);
-    #[cfg(all(windows, feature = "diagnostics"))]
+    #[cfg(windows)]
     stall::called();
 }
 
@@ -343,6 +361,9 @@ struct Report {
     apu_work_us: u64,
     apu_work_us_max: u64,
     apu_pending: u64,
+    dsp_work_us: u64,
+    dsp_work_us_max: u64,
+    dsp_work_late: u64,
     dsp_starts: u64,
     dsp_start_us: u64,
     dsp_start_us_max: u64,
@@ -374,6 +395,9 @@ impl Counters {
             apu_work_us: t(&self.apu_work_us),
             apu_work_us_max: t(&self.apu_work_us_max),
             apu_pending: t(&self.apu_pending),
+            dsp_work_us: t(&self.dsp_work_us),
+            dsp_work_us_max: t(&self.dsp_work_us_max),
+            dsp_work_late: t(&self.dsp_work_late),
             dsp_starts: t(&self.dsp_starts),
             dsp_start_us: t(&self.dsp_start_us),
             dsp_start_us_max: t(&self.dsp_start_us_max),
@@ -403,6 +427,7 @@ fn worth_logging(r: &Report, first: bool) -> bool {
         || r.dsp_us >= DSP_BUSY_US
         || r.apu_us_max >= SLOW_CALL_US
         || r.dsp_start_us_max >= SLOW_CALL_US
+        || r.dsp_work_late > 0
 }
 
 fn ms(us: u64) -> f32 {
@@ -429,6 +454,9 @@ fn log(r: &Report, threads: &Threads) {
         apu_work_ms = ms(r.apu_work_us),
         apu_work_max_ms = ms(r.apu_work_us_max),
         apu_pending = r.apu_pending,
+        dsp_work_ms = ms(r.dsp_work_us),
+        dsp_work_max_ms = ms(r.dsp_work_us_max),
+        dsp_work_late = r.dsp_work_late,
         commands = r.commands,
         command_max_ms = ms(r.command_us_max),
         slow_commands = r.slow_commands,
@@ -452,17 +480,40 @@ fn log(r: &Report, threads: &Threads) {
     );
 }
 
-/// Diagnostics builds: where the title's mixer is when it stops.
+/// Where the title's mixer is when it stops (`MUD_AUDIO_STALLS`: on unless
+/// `0` in diagnostics builds; in release builds on when set and not `0`).
 ///
 /// At menu exits the mixer (the thread that makes the title's audio calls of
 /// ours, "time critical") stopped for 130 to 160 ms at a time, outside every
 /// call of ours (drive of 2026-12-11, play-1797011524). When it has made no
 /// audio call for [`STALL_US`], a thread of ours reads its stack (the loader's
 /// unwinder, `module+rva`, the thread suspended only while it is read) and
-/// logs it, and once more at [`AGAIN_US`] if it is still there; at most
-/// [`PER_WINDOW`] stops a window (a menu with no sound is one long stop, read
-/// twice).
-#[cfg(all(windows, feature = "diagnostics"))]
+/// logs it, with the title's audio device flags of the moment
+/// (`super::probe`), and once more at [`AGAIN_US`] if it is still there; at
+/// most [`PER_WINDOW`] stops a window (a menu with no sound is one long stop,
+/// read twice).
+///
+/// (Until 2026-12-12 diagnostics builds alone had it, and the user's runs
+/// are release builds: it never printed. The switch also starts
+/// `super::probe`.)
+#[cfg(windows)]
+pub(crate) fn stalls_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let value = std::env::var_os("MUD_AUDIO_STALLS");
+        let on = if cfg!(feature = "diagnostics") {
+            value.is_none_or(|v| v != "0")
+        } else {
+            value.is_some_and(|v| v != "0")
+        };
+        if on {
+            tracing::info!("audio: the title's mixer's stops read, and its device's flags each second (MUD_AUDIO_STALLS)");
+        }
+        on
+    })
+}
+
+#[cfg(windows)]
 mod stall {
     use super::{AtomicBool, AtomicU32, AtomicU64, Relaxed, WINDOW, now_us};
 
@@ -476,6 +527,9 @@ mod stall {
 
     /// The mixer made an audio call.
     pub(super) fn called() {
+        if !super::stalls_on() {
+            return;
+        }
         // SAFETY: a plain query of the calling thread.
         let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
         MIXER.store(id, Relaxed);
@@ -535,7 +589,8 @@ mod stall {
                 priority,
                 quiet_ms = quiet as f32 / 1000.0,
                 frames = %frames.join(" < "),
-                "audio: the title's mixer has made no audio call for a while; where it is now"
+                device = %super::super::probe::latest(),
+                "audio: the title's mixer has made no audio call for a while; where it is now (MUD_AUDIO_STALLS)"
             );
         }
     }
@@ -546,6 +601,11 @@ fn start_reporter() {
     static STARTED: AtomicBool = AtomicBool::new(false);
     if STARTED.load(Relaxed) || STARTED.swap(true, Relaxed) {
         return;
+    }
+    // The title's audio device flags each second (`MUD_AUDIO_STALLS`).
+    #[cfg(windows)]
+    if stalls_on() {
+        super::probe::start();
     }
     let spawned = std::thread::Builder::new()
         .name("mudskipper audio timing".into())
@@ -648,7 +708,7 @@ mod tests {
 
     /// A stop of the mixer is read at 40 ms without a call, again at 100 ms,
     /// then not again.
-    #[cfg(all(windows, feature = "diagnostics"))]
+    #[cfg(windows)]
     #[test]
     fn a_stop_is_read_at_40_ms_then_at_100_ms() {
         use super::stall::{AGAIN_US, STALL_US, due};

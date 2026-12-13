@@ -195,6 +195,10 @@ const LARP_ROWS: &[(&str, &str)] = &[
     ("MUD_BORDERLESS", "+display_mode"),
     ("*output", "resolution"),
     ("*frame_cap", "frame_rate"),
+    // The frame cap typed as a number, under the cap (2026-12-12, the to-do
+    // list: "fps cap, allow user input in f1 settings under frame rate cap in
+    // display"; cmac's row of the same key).
+    (extra::TYPED_CAP_ROW, extra::TYPED_CAP_ROW),
     ("*text", "*text"),
     ("*language", "language"),
     // (`MUD_CHEATS`, larp's `+cheats`: gone from F1 with the Cheats section,
@@ -576,6 +580,9 @@ struct Menu {
     open: Option<Tab>,
     /// The value the cursor is on while one is chosen from a row's list.
     choosing: Option<usize>,
+    /// The digits typed so far into the typed frame cap's row while Enter
+    /// opened it for typing (2026-12-12, `extra::TYPED_CAP_ROW`).
+    typing: Option<String>,
     /// The page's reset asked about (yes or no).
     ask_reset: bool,
     /// A line for the foot (a row that is held, ...), until the next key.
@@ -595,6 +602,7 @@ impl Default for Menu {
             scroll: [0.0; PAGES.len()],
             open: None,
             choosing: None,
+            typing: None,
             ask_reset: false,
             note: None,
             shown: None,
@@ -611,12 +619,52 @@ impl Menu {
         self.in_pages = true;
         self.open = None;
         self.choosing = None;
+        // (Nothing is being typed at an opening: 2026-12-12.)
+        self.typing = None;
         self.ask_reset = false;
         self.note = None;
     }
+
+    /// A key while a number is typed (2026-12-12, `extra::TYPED_CAP_ROW`):
+    /// a digit is added, up to three; Backspace takes the last one off,
+    /// Delete all.
+    fn type_in(&mut self, what: Typed) {
+        let Some(text) = self.typing.as_mut() else { return };
+        match what {
+            Typed::Digit(d) if text.len() < 3 => text.push(d),
+            Typed::Digit(_) => {}
+            Typed::Back => {
+                text.pop();
+            }
+            Typed::Clear => text.clear(),
+        }
+    }
+}
+
+/// What a key does to a number being typed (2026-12-12).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Typed {
+    Digit(char),
+    Back,
+    Clear,
+}
+
+/// A key or a press as the menu takes it in this frame, in order: a menu
+/// action, or an edit of the number being typed (2026-12-12).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Input {
+    Act(u32),
+    Type(Typed),
 }
 
 static MENU: Mutex<Option<Menu>> = Mutex::new(None);
+
+/// Held by the tests that drive [`MENU`] (here, and `ui`'s, whose menu is
+/// this one by default): run beside each other, one moved the menu's page
+/// and pick under the other (`clicks_open_a_page_and_press_a_row` failed in a
+/// full run of the diagnostics tests, 2026-12-12, passing alone).
+#[cfg(test)]
+pub(crate) static MENU_TESTS: Mutex<()> = Mutex::new(());
 
 // The menu's actions, as larp's (`settings::menu`).
 const UP: u32 = 1;
@@ -756,6 +804,24 @@ fn act_on(m: &mut Menu, table: &Table, act: u32) -> bool {
         }
         return true;
     }
+    // Typing the frame cap (2026-12-12, `extra::TYPED_CAP_ROW`): Enter sets
+    // what was typed (nothing typed: off), Esc leaves the cap as it was;
+    // nothing else moves while it is open.
+    if let Some(text) = m.typing.clone() {
+        if act & CONFIRM != 0 {
+            m.typing = None;
+            if text.is_empty() {
+                extra::set_typed(None);
+            } else if let Some(cap) = extra::typed_cap_of(&text) {
+                extra::set_typed(Some(cap));
+            } else {
+                m.note = Some(t("look.frame_cap_typed.refused").to_owned());
+            }
+        } else if act & BACK != 0 {
+            m.typing = None;
+        }
+        return true;
+    }
     // Choosing from the row's list: up and down move, Enter takes, back leaves.
     if let Some(k) = m.choosing {
         let Some(&Slot::Row(i)) = list.get(at) else {
@@ -851,6 +917,18 @@ fn act_on(m: &mut Menu, table: &Table, act: u32) -> bool {
         m.note = Some(why.clone());
         return true;
     }
+    // The typed frame cap (2026-12-12): Enter opens it for typing, the
+    // arrows step it by 5, Space or X turns it off.
+    if r.key == extra::TYPED_CAP_ROW {
+        if act & CONFIRM != 0 {
+            m.typing = Some(String::new());
+        } else if act & RESET != 0 {
+            extra::set_typed(None);
+        } else {
+            extra::step_typed(act & RIGHT != 0);
+        }
+        return true;
+    }
     if act & CONFIRM != 0 {
         match place_of(r) {
             Some((now, n)) if n > 2 && !extra::is_action(&r.key) => m.choosing = Some(now.min(n - 1)),
@@ -880,6 +958,10 @@ fn click(m: &mut Menu, table: &Table, hit: Hit) -> bool {
             Hit::Button(b) => act_on(m, table, if b == 0 { CONFIRM } else { BACK }),
             _ => true,
         };
+    }
+    // A click while a cap is typed sets it, as Enter does (2026-12-12).
+    if m.typing.is_some() {
+        return act_on(m, table, CONFIRM);
     }
     match hit {
         Hit::Tab(i) => {
@@ -994,6 +1076,10 @@ fn card(m: &Menu, table: &Table, page: usize, picked: Option<Slot>) -> (String, 
             if let Availability::Dimmed(why) = &table.avail[i] {
                 notes.push(why.clone());
             }
+            // While the cap is typed, the keys again (2026-12-12).
+            if m.typing.is_some() && r.key == extra::TYPED_CAP_ROW {
+                notes.push(t("look.frame_cap_typed.typing").to_owned());
+            }
             if r.effect == Effect::NextStart {
                 notes.push(t("look.console.next").to_owned());
             }
@@ -1053,7 +1139,16 @@ fn view(m: &mut Menu, table: &Table) -> SideView {
                     picked = lines.len();
                 }
                 n += 1;
-                let (line, pending) = line_of(table, i);
+                let (mut line, pending) = line_of(table, i);
+                // The typed cap's digits with a cursor while it is typed (2026-12-12).
+                if let (Some(text), SideLine::Row { value, values, control, .. }) = (&m.typing, &mut line)
+                    && table.rows[i].key == extra::TYPED_CAP_ROW
+                {
+                    // (In its input box, lit, with a caret after the digits: 2026-12-12 evening.)
+                    *value = text.clone();
+                    *values = vec![value.clone()];
+                    *control = Control::Input(true);
+                }
                 pending_any |= pending;
                 lines.push(line);
             }
@@ -1127,14 +1222,25 @@ pub(crate) fn menu(ctx: &egui::Context, stats: &super::ui::Stats, actions: &mut 
     }
     let table = Table::read();
 
-    // Keys, in the order pressed (their repeats too).
+    // Keys, in the order pressed (their repeats too). While a frame cap is
+    // typed (2026-12-12, `extra::TYPED_CAP_ROW`) the digits typed, Backspace
+    // and Delete edit it, Backspace no longer going back.
+    let typing = m.typing.is_some();
     let mut acts = Vec::new();
     ctx.input(|i| {
         for e in &i.events {
-            if let egui::Event::Key { key, pressed: true, .. } = e
-                && let Some(act) = act_of(*key)
-            {
-                acts.push(act);
+            match e {
+                egui::Event::Text(text) if typing => {
+                    acts.extend(text.chars().filter(char::is_ascii_digit).map(|d| Input::Type(Typed::Digit(d))));
+                }
+                egui::Event::Key { key: egui::Key::Backspace, pressed: true, .. } if typing => acts.push(Input::Type(Typed::Back)),
+                egui::Event::Key { key: egui::Key::Delete, pressed: true, .. } if typing => acts.push(Input::Type(Typed::Clear)),
+                egui::Event::Key { key, pressed: true, .. } => {
+                    if let Some(act) = act_of(*key) {
+                        acts.push(Input::Act(act));
+                    }
+                }
+                _ => {}
             }
         }
     });
@@ -1143,8 +1249,11 @@ pub(crate) fn menu(ctx: &egui::Context, stats: &super::ui::Stats, actions: &mut 
     let (pos, pressed, wheel) =
         ctx.input(|i| (i.pointer.interact_pos().map(|p| (p.x * ppp, p.y * ppp)), i.pointer.primary_pressed(), i.raw_scroll_delta.y));
     let mut open = true;
-    for act in acts {
-        open = act_on(m, &table, act);
+    for input in acts {
+        match input {
+            Input::Act(act) => open = act_on(m, &table, act),
+            Input::Type(what) => m.type_in(what),
+        }
         if !open {
             break;
         }
@@ -1244,6 +1353,8 @@ mod tests {
         // The rows larp's F1 has for this engine.
         let find = |key: &str| table.rows.iter().find(|r| r.key == key).unwrap_or_else(|| panic!("{key}"));
         assert_eq!(find("*frame_cap").tab, Tab::Display);
+        // (The typed cap, 2026-12-12.)
+        assert_eq!(find(extra::TYPED_CAP_ROW).tab, Tab::Display);
         assert_eq!(find("*output").tab, Tab::Display);
         assert_eq!(find("*mod_key").section, "look.section.mod_menu");
         assert_eq!(find("*mod_pad").section, "look.section.mod_menu");
@@ -1258,6 +1369,51 @@ mod tests {
         for gone in ["upscaler", "reflex", "*heap", "fov_third_on_foot", "vignette", "*console", "*restart"] {
             assert!(table.rows.iter().all(|r| r.key != gone), "{gone}");
         }
+    }
+
+    /// (2026-12-12, the to-do list's typed frame-rate cap) The row sits on
+    /// Display right under the cap; Enter opens it for typing, three digits
+    /// at most, Backspace and Delete edit, Esc leaves without a change; only
+    /// 20 to 500 is a cap.
+    #[test]
+    fn the_frame_cap_is_typed_under_the_cap() {
+        let _one = MENU_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let table = Table::read();
+        let display = page_of(&table, "look.tab.display");
+        let keys: Vec<&str> = entries(&table, display, None)
+            .into_iter()
+            .filter_map(|s| match s {
+                Slot::Row(i) => Some(table.rows[i].key.as_str()),
+                _ => None,
+            })
+            .collect();
+        let cap = keys.iter().position(|k| *k == "*frame_cap").expect("the cap");
+        assert_eq!(keys.get(cap + 1), Some(&extra::TYPED_CAP_ROW), "{keys:?}");
+        let mut m = Menu { page: display, in_pages: false, ..Menu::default() };
+        m.row[display] = cap + 1;
+        if table.avail[table.rows.iter().position(|r| r.key == extra::TYPED_CAP_ROW).unwrap()] == Availability::Shown {
+            assert!(act_on(&mut m, &table, CONFIRM));
+            assert_eq!(m.typing.as_deref(), Some(""));
+            for d in ['1', '4', '4', '9'] {
+                m.type_in(Typed::Digit(d));
+            }
+            assert_eq!(m.typing.as_deref(), Some("144"));
+            m.type_in(Typed::Back);
+            assert_eq!(m.typing.as_deref(), Some("14"));
+            m.type_in(Typed::Clear);
+            assert_eq!(m.typing.as_deref(), Some(""));
+            // Up and down do nothing while it is typed; Esc leaves it.
+            assert!(act_on(&mut m, &table, DOWN));
+            assert_eq!(m.row[display], cap + 1);
+            assert!(act_on(&mut m, &table, BACK));
+            assert!(m.typing.is_none() && !m.in_pages);
+        }
+        assert_eq!(extra::typed_cap_of(" 75 "), Some(75));
+        assert_eq!(extra::typed_cap_of("20"), Some(20));
+        assert_eq!(extra::typed_cap_of("500"), Some(500));
+        assert_eq!(extra::typed_cap_of("19"), None);
+        assert_eq!(extra::typed_cap_of("501"), None);
+        assert_eq!(extra::typed_cap_of(""), None);
     }
 
     /// The Graphics page's groups start closed and open one at a time; the
@@ -1393,6 +1549,7 @@ mod tests {
     /// nothing behind them but their value are pressed (no setting kept).
     #[test]
     fn clicks_open_a_page_and_press_a_row() {
+        let _serial = MENU_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let ppp = 1.5;
         let ctx = egui::Context::default();
         assert!(frame(&ctx, ppp, Vec::new()));
@@ -1836,12 +1993,77 @@ mod extra {
     /// in frames shown kept as `frame_interval_ms`, the launcher's value,
     /// over the game's interval that keeps.
     fn set_cap(i: usize) {
-        let shown = CAPS[i.min(CAPS.len() - 1)].0;
+        set_cap_ms(CAPS[i.min(CAPS.len() - 1)].0);
+    }
+
+    /// [`set_cap`] for an interval of `shown` ms a frame shown (2026-12-12:
+    /// also the typed cap's, [`TYPED_CAP_ROW`]).
+    fn set_cap_ms(shown: f32) {
         let ms = (shown * shown_per_frame()).min(1000.0);
         let set = MudRows.set(CAP_MS, &ms.to_string());
         if set && MudRows.set(CAP_SET, "on") {
             choose_value("frame_interval_ms", &format!("{shown:.3}"));
         }
+    }
+
+    // ------------------------------------------------ the typed frame cap (2026-12-12)
+
+    /// The row of the frame cap typed as a number, under the cap (2026-12-12,
+    /// the to-do list: "fps cap, allow user input in f1 settings under frame
+    /// rate cap in display"; cmac's `look::Item::TypedCap`, one to one): Enter
+    /// opens it for typing, the digits and Backspace edit, Enter sets, Esc
+    /// leaves; the arrows step by 5; Space or X off. It is the same frame
+    /// clock as the cap's row: a cap not among [`CAPS`] is a typed one.
+    pub(super) const TYPED_CAP_ROW: &str = "*frame_cap_typed";
+    /// The caps that can be typed, in frames a second (cmac's `TYPED_CAPS`).
+    pub(super) const TYPED_CAPS: std::ops::RangeInclusive<u32> = 20..=500;
+    /// How far the arrows step it.
+    const TYPED_STEP: u32 = 5;
+
+    /// A typed cap's text as a cap, if it is one ([`TYPED_CAPS`]).
+    pub(super) fn typed_cap_of(text: &str) -> Option<u32> {
+        text.trim().parse::<u32>().ok().filter(|cap| TYPED_CAPS.contains(cap))
+    }
+
+    /// The typed cap now: the frame clock's cap in frames shown where it is
+    /// none of [`CAPS`].
+    pub(super) fn typed_now() -> Option<u32> {
+        let ms = cap_ms().filter(|ms| *ms > 0.0)?;
+        cap_now().is_none().then(|| (1000.0 / ms).round() as u32)
+    }
+
+    /// The typed row's value: the cap, or off.
+    fn typed_text() -> String {
+        typed_now().map_or_else(|| t("menu.choice.off").to_owned(), |cap| format!("{cap} fps"))
+    }
+
+    /// The typed cap set (`None`: off, the nearest of the cap's own choices
+    /// in its place).
+    pub(super) fn set_typed(cap: Option<u32>) {
+        match cap.filter(|c| TYPED_CAPS.contains(c)) {
+            Some(cap) => {
+                set_cap_ms(1000.0 / cap as f32);
+                tracing::info!("menu: frame cap typed = {cap} fps");
+            }
+            None => {
+                let Some(now) = typed_now() else { return };
+                let near = (0..CAPS.len() - 1).min_by(|&a, &b| {
+                    let off = |i: usize| (1000.0 / CAPS[i].0 - now as f32).abs();
+                    off(a).total_cmp(&off(b))
+                });
+                if let Some(i) = near {
+                    set_cap(i);
+                }
+            }
+        }
+    }
+
+    /// The arrows on the typed row: 5 up or down from the cap now (60 where
+    /// the game's own or uncapped holds it).
+    pub(super) fn step_typed(right: bool) {
+        let now = cap_ms().filter(|ms| *ms > 0.0).map_or(60, |ms| (1000.0 / ms).round() as u32);
+        let to = if right { now + TYPED_STEP } else { now.saturating_sub(TYPED_STEP) };
+        set_typed(Some(to.clamp(*TYPED_CAPS.start(), *TYPED_CAPS.end())));
     }
 
     // ------------------------------------------------ the menu's text size (2026-12-11)
@@ -2061,6 +2283,8 @@ mod extra {
         let mut out = vec![
             row("*output", Tab::Display, display, t("setting.resolution.label"), t("look.mud.output.about"), Kind::Choice(next_words(&NEXT[0])), Effect::NextStart),
             row("*frame_cap", Tab::Display, display, t("setting.frame_rate.label"), t("look.mud.frame_cap.about"), Kind::Choice(cap_words()), Effect::Now),
+            // (2026-12-12, [`TYPED_CAP_ROW`].)
+            row(TYPED_CAP_ROW, Tab::Display, display, t("look.frame_cap_typed.label"), t("look.frame_cap_typed.about"), Kind::Choice(vec![typed_text()]), Effect::Now),
             row("*text", Tab::Display, display, t("look.text.label"), t("look.text.about"), Kind::Choice(TEXTS.iter().map(|x| word(x.1)).collect()), Effect::Now),
             row("*language", Tab::Display, display, t("setting.language.label"), t("language.row.about"), Kind::Choice(languages()), Effect::Now),
             row("*mod_key", Tab::Controls, "look.section.mod_menu", t("look.mod_key.label"), t("look.mod_key.about"), Kind::Choice(mod_key_words()), Effect::Now),
@@ -2205,6 +2429,9 @@ mod extra {
         }
         Some(match key {
             "*frame_cap" => (cap_text(), cap_words(), Control::Choice),
+            // (2026-12-12; what is being typed is the menu's, `view`.)
+            // An input box since 2026-12-12 evening (the user: "a input box"): its text, framed.
+            TYPED_CAP_ROW => { let text = typed_text(); (text.clone(), vec![text], Control::Input(false)) }
             "*text" => list(TEXTS.iter().map(|x| word(x.1)).collect(), text_now()),
             "*language" => list(languages(), crate::live::LANGUAGE.get().map_or(0, |n| n + 1)),
             "*mod_key" => list(mod_key_words(), mod_key_now()),
@@ -2302,7 +2529,8 @@ mod extra {
             return Availability::Dimmed(tf("look.start.fixed_by", &[&"MUD_FSR_VERSION"]));
         }
         let held_by = match key {
-            "*frame_cap" => Some(CAP_MS),
+            // (The typed cap is the same frame clock: 2026-12-12.)
+            "*frame_cap" | TYPED_CAP_ROW => Some(CAP_MS),
             k => next(k).map(|n| n.var),
         };
         if let Some(var) = held_by.filter(|v| super::set_by_hand(v)) {

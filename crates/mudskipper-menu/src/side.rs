@@ -252,6 +252,9 @@ fn draw_control(c: &mut Canvas, geo: Geo, control: Control, value: &str, values:
             c.chevron(geo.x(ARROW_RIGHT), mid, chevron_h, true, ink);
             x0
         }
+        // A box to type a number into, where a slider stands (2026-12-12
+        // evening, the user: "a input box" for their own frame cap).
+        Control::Input(typing) => crate::paint::input_box(c, geo, (geo.x(ARROW_RIGHT - 250.0), geo.x(ARROW_RIGHT + 10.0)), mid, value, typing, picked, font),
     }
 }
 

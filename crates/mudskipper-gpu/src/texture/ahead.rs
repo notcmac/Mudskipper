@@ -108,6 +108,13 @@ pub(crate) fn take(resource: This, first: u32, there: u64) -> Option<Taken> {
     if on() { claim(resource, first, there) } else { None }
 }
 
+/// [`take`] whatever `MUD_UPLOAD_AHEAD` says, its mapped bytes not known:
+/// the uploads of listed level moves sent ahead
+/// (`crate::descriptor::host`'s `level_pre`, `MUD_LEVEL_MOVE_KEEP=2`).
+pub(crate) fn take_now(resource: This, first: u32) -> Option<Taken> {
+    claim(resource, first, u64::MAX)
+}
+
 fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
     workers()?;
     let turned_down = |why: Turned| {

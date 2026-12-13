@@ -1,50 +1,95 @@
 # Mudskipper
 
-Mudskipper runs an Xbox Series title on a Windows PC, from your own copy of the game. It works on **NVIDIA** and **AMD** graphics cards, and it comes as one file: a launcher that checks your PC, sets things up, compiles the game's shaders ahead of time and starts the game.
+**Play your own copy of an Xbox Series title on a Windows PC.** One file, `mudskipper.exe`, with two engines inside: one built for **AMD Radeon** cards and one built for **NVIDIA GeForce RTX** cards. The launcher looks at your card and starts the engine made for it.
 
-It brings together the best of the open-source work on this title: the larp engine and its forks, VIctory and its forks, and our own fixes, menus and launcher on top. [CREDITS.md](CREDITS.md) lists every project it builds on.
+[![Latest release](https://img.shields.io/github/v/release/notcmac/Mudskipper?label=release&color=e8590c)](https://github.com/notcmac/Mudskipper/releases/latest)
+[![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.com/invite/UjhwgXUuue)
+[![Licence: GPL-3.0-or-later](https://img.shields.io/badge/licence-GPL--3.0--or--later-2b7489)](LICENSE)
+![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d6)
 
-> This repository holds no game files, code or assets. You need your own copy of the game. The project is not affiliated with or endorsed by the game's developer or publisher. Please read the [legal notice](#legal-notice).
+> Mudskipper contains no game files, code or assets, and never will. You need your own legally obtained copy of the game. This is an independent open-source project, not affiliated with or endorsed by the game's developer or publisher, Microsoft, NVIDIA or AMD. Please read the [legal notice](#legal).
 
-<!-- The launcher's pictures (2026-12-11): drawn by its own render test
+<!-- The launcher's pictures (2026-12-12, the public launch): drawn by its own render test
      (`embedded_assets_decode_and_tabs_render`, MUD_LAUNCHER_SHOTS) with sample PCs, and kept as files
-     of the v1.3.0-rc.2 release, not in the repository: the asset policy allows only text here. -->
+     of the v1.4.2 release, not in the repository: the asset policy allows only text here. -->
 <p align="center">
-  <img src="https://github.com/notcmac/mudskipper_cmac/releases/download/v1.3.0-rc.2/launcher-home-nvidia.png" alt="The launcher's Home page on an NVIDIA card: ready to play, the next run's settings, and the row of checks" width="49%">
-
-  <img src="https://github.com/notcmac/mudskipper_cmac/releases/download/v1.3.0-rc.2/launcher-pc-checks.png" alt="PC Checks: the page file, driver and shader cache, each with a fix" width="49%">
-  <img src="https://github.com/notcmac/mudskipper_cmac/releases/download/v1.3.0-rc.2/launcher-settings.png" alt="Settings, Graphics: upscaler, frame generation, frame cap and Reflex" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.4.2/launcher-home-nvidia.png" alt="The launcher's Home page on an NVIDIA card: ready to play, with the row of checks along the bottom" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.4.2/launcher-home-amd.png" alt="The launcher's Home page on an AMD card" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.4.2/launcher-pc-checks.png" alt="PC Checks: driver, page file, shader cache and Windows settings, each with a fix" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.4.2/launcher-settings.png" alt="Settings: upscaler, frame generation, frame cap and more" width="49%">
 </p>
 
-## New in 1.4.1
+**[Download the latest release](https://github.com/notcmac/Mudskipper/releases/latest)** &nbsp;|&nbsp; **[Join the Discord](https://discord.com/invite/UjhwgXUuue)** &nbsp;|&nbsp; [What's new in 1.4.2](docs/release-notes/v1.4.2.md)
 
-- **The CMAC Engine** is the NVIDIA engine's name all the way down: window, Task Manager, F5, logs, driver profile and `CMAC_` switches.
-- **A faster first start** on NVIDIA: PCs with 25 to 32 GB of memory compile up to 16 pipelines at once, and the time left is truer.
-- **A smoother launcher**: a short opening, a smooth glow and logo, and a pipeline bar whose light stays in the bar.
-- **An opt-in speed pack** for NVIDIA (`CMAC_SPEED_PACK=1`, see [Extra settings](#extra-settings)).
-- Coming from 1.4.0 on NVIDIA, the first start prepares every pipeline again, once.
+## One file, everything inside
 
-Every change: [docs/release-notes/v1.4.1.md](docs/release-notes/v1.4.1.md).
+There is nothing to install, unzip or download on the side. `mudskipper.exe` carries:
 
-## What plays on your card
+- **the launcher**, which checks your PC, prepares the game's shaders and starts the game;
+- **two engines**: Mudskipper's own engine for AMD Radeon cards, and the CMAC Engine for NVIDIA cards;
+- **the upscalers**: NVIDIA's DLSS, DLSS frame generation and Reflex files, and AMD's FidelityFX (FSR) files;
+- **the extras**: PlayStation controller support, the in-game menus in nine languages, and the mod menu.
 
-| Your graphics card | Engine | Upscaling and frame generation |
+Put it in the game's folder and double-click it. The launcher reads your graphics card and picks the engine by itself:
+
+| Your graphics card | The engine that plays | Upscaling and frame generation |
 |---|---|---|
-| **NVIDIA RTX** (and any card that is not AMD) | **The CMAC Engine**, packed inside `mudskipper.exe` | DLSS, DLSS frame generation, Reflex |
-| **AMD Radeon** | **Mudskipper**'s own engine, with the same F1, F3 and F11 menus | FSR 4 (RX 9000 cards) or FSR 3.1, FSR frame generation, Anti-Lag 2 |
+| **AMD Radeon** | **Mudskipper engine** | FSR 4 (RX 9000) or FSR 3.1, Mudskipper's own frame generation, Anti-Lag 2 |
+| **NVIDIA GeForce RTX** (and any card that is not AMD) | **CMAC Engine** | DLSS, DLSS frame generation, Reflex |
 
-The launcher picks the engine for your card by itself: AMD cards always play Mudskipper's own engine.
+Two engines, not one engine stretched over both: each is tuned for its own hardware, and they share the same menus, keys and launcher, so the game feels the same on either.
 
-**The CMAC Engine** is our own build. It started from [larp](https://git.larpcity.xyz/larpcity/larp)'s open-source code and has the best of the vodka, MiniXS and larp-amd forks merged in, plus a lot of our own work: the F1 settings menu, the F11 mod menu, and speed and memory changes. **Mudskipper's own engine** grew from [VIctory](https://github.com/Marvisak/VIctory) and is tuned for Radeon cards.
+---
 
-## What makes it easy
+## AMD side: the Mudskipper engine
 
-- **One file.** Download `mudskipper.exe`, put it in the game's folder, double-click it.
-- **A launcher that tells you what is wrong.** A row of checks along the bottom turns green when you are ready to play. **PC Checks** looks at your driver, page file, shader cache and Windows settings and offers to fix them, and on a lower-end PC it can apply the CMAC Engine's recommended settings for your card. The **Engine** chip in the bottom row shows what each engine needs and whether it is there. **Settings > Console** shows live output while the game runs and makes a bug report.
-- **No stutter from shaders.** The launcher compiles the game's pipelines before you play.
-- **Menus in the game.** F1 for settings (upscaling, frame generation, ray tracing, field of view, screen effects, controls), F11 for the mod menu.
-- **Best settings for your card.** A list for every RTX 20 to 50 and Radeon RX 6000 to 9000 card ships with each release.
-- **Nine languages.**
+**Mudskipper's own engine, built by Mud for this project.** It is made to get the best performance and the best picture a Radeon card can give today, and every part of it is tuned for AMD's hardware.
+
+- **FSR 4 on RX 9000 cards, FSR 3.1 on the rest.** AMD's own FidelityFX files are packed in, signed and unchanged.
+- **Mudskipper's own frame generation.** Extra frames are made from the game's own motion data and shown on their own lane, with the HUD kept still. It's switched on and off in F1.
+- **AMD Anti-Lag 2** for a quicker response.
+- **Ray tracing on the card's ray-tracing hardware**: reflections and shadows.
+- **Its own shader translator.** The console's GPU programs are turned into DirectX 12 for your Radeon, and the launcher compiles them before you play.
+- **Memory and frame-time work.** Less video memory used, steadier frames, no audio crackle in heavy scenes, and a watcher that names the cause if the card stalls.
+- **Mods.** `.dll` and `.asi` mods in a `mods` folder load as the game starts, just as on the NVIDIA side.
+- **The same menus as NVIDIA.** F1 settings, the F3 performance panel and the F11 mod menu look and work the same on both engines.
+
+---
+
+## NVIDIA side: the CMAC Engine
+
+**The CMAC Engine is not a copy of one port.** It starts from LarpCity's open-source engine and brings together the core work of the major open-source projects for this title: vodka, MiniXS, larp-amd, Darner, Kelvaroq, VI-Ultrawide and many single fixes from their contributors. Each is credited by name in [CREDITS.md](CREDITS.md), down to the change ([port notes](nvidia/cmac-port-notes.md)). On top of that sits a large body of our own work:
+
+- **DLSS, DLSS frame generation and Reflex**, NVIDIA's own, packed in. Since 1.4.2, frame generation no longer rebuilds its frames when the HUD changes (a vehicle spawned, a menu switched), which caused a hitch of 40 to 57 ms.
+- **The speed pack, on by default.** Faster shader maths, a lighter render-context clear on Intel processors, tighter texture memory, buffers moved back to the card when there is room, cached lookups while command lists are translated, and the game's own anti-aliasing left out while DLSS does that job. Any one can be turned off (see [Extra settings](#extra-settings)).
+- **Memory work for every card size**: card copies that ask only whether the card has room, memory committed in pieces, idle textures aged out on time as well as frames.
+- **Mudskipper's menus.** The F1 settings menu, the F3 performance panel and the F11 mod menu, the same as on AMD.
+- **A faster first start** (below), and **ray tracing**, with Darner's lighting stand-in where ray tracing is off. Ultrawide output is an option.
+
+### The first start on NVIDIA: 10 to 15 minutes, once
+
+The first time you press **Play**, choose **Compile now**. The launcher prepares every one of the game's pipelines for your card, so you never stutter on a new shader in play. It is quicker than LarpCity's own first start, compiling up to 16 pipelines at once on most PCs. What you will see:
+
+1. **A few minutes to reach about 2,500.** These are the ones the rest are built from.
+2. **A jump to about 58,000.** That happens quickly.
+3. **The rest over the next few minutes.**
+
+Plan on 10 to 15 minutes in all. It happens once. It runs again only after a new graphics driver, or an update that changes the engine's shaders, and the release notes say when that is.
+
+---
+
+## The launcher
+
+The launcher is where Mudskipper starts, and it does the setup for you.
+
+- **It tells you what's wrong before you play.** A row of checks along the bottom turns green when you're ready. Click any amber or red one and it opens the page that fixes it.
+- **PC Checks** looks at your graphics driver, page file, shader cache and Windows settings, and offers to fix each one in a click. On a lower-end PC it can apply recommended settings for your card.
+- **No shader stutter.** It compiles the game's pipelines before you play, with a progress bar and an honest time left.
+- **Settings for everything**: upscaler, frame generation, frame cap, Reflex or Anti-Lag, ray tracing, field of view, screen effects and controls. Each engine shows only the settings it uses.
+- **Your saves are safe.** Before every Play it backs up your saves (the newest 10 are kept). It can also start a fresh game or import a save.
+- **A Console and bug reports.** You can watch the game's live output. One button makes a bug report zip, with your Windows user and computer names taken out.
+- **Updates**: it tells you when a new Mudskipper is out, and nothing is downloaded until you say yes.
+- **Nine languages.** It is friendly and readable, and it stays open while you play.
 
 ## What you need
 
@@ -54,23 +99,21 @@ The launcher picks the engine for your card by itself: AMD cards always play Mud
 - A big enough page file: let Windows manage it, or set it to 64 GB or more
 - Your own copy of the game
 
-## Play
+## Get playing
 
-1. Download `mudskipper.exe` from the [Releases](../../releases) page. That one file is all you need. Versions marked "pre-release" are release candidates: newer, and still being tested.
+1. Download `mudskipper.exe` from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest). That one file is all you need.
 2. Put it in the game's folder: the one with `MicrosoftGame.config` in it.
-3. Double-click it. The launcher opens, finds the game and your card, and shows its checks.
-4. Press **Play**. The first time it asks to compile the game's pipelines: choose **Compile now**. It takes a while once, and the game then runs without stutters.
+3. Double-click it. If Windows says it protected your PC, click **More info**, then **Run anyway**. The launcher opens, finds the game and your card, and shows its checks.
+4. Press **Play**. The first time, choose **Compile now** and let it finish (see [the first start](#the-first-start-on-nvidia-10-to-15-minutes-once)).
 5. In the game, press **F1** for the settings menu.
 
-The launcher stays open while you play and after the game closes. Your saves, settings and logs are kept in `%LOCALAPPDATA%\mudskipper`; before every Play the launcher backs up the saves to `save-backups` there (the newest 10).
+Your saves, settings and logs are kept in `%LOCALAPPDATA%\mudskipper`. The best settings for every RTX 20 to 50 and Radeon RX 6000 to 9000 card are in `BEST-SETTINGS.txt` on each release, and in [docs/best-settings-by-card.md](docs/best-settings-by-card.md).
 
-**Best settings for your card:** `BEST-SETTINGS.txt` on each release, also [docs/best-settings-by-card.md](docs/best-settings-by-card.md).
-
-**Before playing,** close programs that use the graphics card or a lot of memory (browsers with many tabs, screen recorders). Windows gives the game less video memory while they run.
+**Before playing,** close programs that use the graphics card or a lot of memory, such as browsers with many tabs or screen recorders. Windows gives the game less video memory while they run.
 
 ### Extra settings
 
-Engine switches go in the text box at the bottom of **Settings > Performance**, as `NAME=value`, several separated by `; ` (for example `CMAC_SPEED_PACK=1; MUD_SKIP_INTRO=1`). Delete one to turn it off. `CMAC_SPEED_PACK=1` turns on four NVIDIA speed changes that leave the picture as it is; it is off by default, and Intel processors should gain the most from it. Every switch of both engines is listed in [docs/parity-matrix.md](docs/parity-matrix.md), and Mudskipper's are explained in [docs/reference.md](docs/reference.md).
+Engine switches go in the text box at the bottom of **Settings > Performance**, as `NAME=value`, several separated by `; ` (for example `MUD_SKIP_INTRO=1`). Delete one to go back to its default. `CMAC_SPEED_PACK=0` turns the NVIDIA speed pack off. Every switch of both engines is listed in [docs/parity-matrix.md](docs/parity-matrix.md). The AMD engine's switches are explained in [docs/reference.md](docs/reference.md), and the CMAC Engine's in [nvidia/cmac/docs/environment-variables.md](nvidia/cmac/docs/environment-variables.md).
 
 ## Keys in the game
 
@@ -86,70 +129,93 @@ Engine switches go in the text box at the bottom of **Settings > Performance**, 
 | `F8` | Car camera centring: auto, stays put, the game's own |
 | `F11` | Mod menu: Player, Vehicle, World and Teleport |
 
-**Mod menu on a controller:** hold `RB` and press left on the d-pad. The key and the buttons can be changed in F1 > Controls > Mod menu. The launcher's **Info** page lists these keys too.
-
-A PlayStation controller works too, with its buttons, light bar and adaptive triggers.
+**Mod menu on a controller:** hold `RB` and press left on the d-pad. The key and the buttons can be changed in F1 > Controls > Mod menu. A PlayStation controller works too, with its buttons, light bar and adaptive triggers.
 
 ## If something goes wrong
 
 | Problem | What to do |
 |---|---|
 | The launcher's bottom row is not all green | Click the amber or red check: it opens the page that fixes it. |
-| Windows Defender blocks or deletes `mudskipper.exe` | A false alarm: the file is not signed and carries other programs inside it. Restore it and add the game's folder to Defender's exclusions, or build it yourself (below). |
+| Windows Defender blocks or deletes `mudskipper.exe` | A false alarm: the file is not signed and carries other programs inside it. Restore it and add the game's folder to Defender's exclusions, or [build it yourself](#build-it-yourself). |
 | Stutters | Let the launcher compile the pipelines (Play, then **Compile now**). After a new graphics driver this runs again. |
 | The game won't start or crashes | The launcher says the likely cause when the game closes. If that does not help: **Settings**, **Performance**, **Safe settings**, then try again. |
 | "Device Removed" on NVIDIA | Open **PC Checks**: it raises the driver's shader memory for you. More: [On an NVIDIA RTX card](docs/reference.md#on-an-nvidia-rtx-card). |
-| Low frame rate | Lower the game's graphics or ray tracing, or pick a faster upscaler setting under **Settings**, **Graphics**. |
+| Low frame rate | Pick a faster upscaler setting (DLSS Balanced, or FSR Balanced) or lower ray tracing under **Settings**, **Graphics**. Your card's best settings are in `BEST-SETTINGS.txt`. |
 
-To report a bug, press `F4` when it happens, then make the launcher's bug report (**Settings**, **Console**, **Bug report**: a zip on your Desktop) and attach it to an issue. It holds the logs and what the launcher found on your PC, with your Windows user and computer names taken out. What each crash code means: [docs/crash-guide.md](docs/crash-guide.md).
+To report a bug, press `F4` when it happens, make the launcher's bug report (**Settings**, **Console**, **Bug report**: a zip on your Desktop), and attach it to a [new issue](https://github.com/notcmac/Mudskipper/issues/new/choose). What each crash code means: [docs/crash-guide.md](docs/crash-guide.md). For quick help, ask on [Discord](https://discord.com/invite/UjhwgXUuue).
 
 ## Build it yourself
 
-You need [Rust](https://rustup.rs/) (the version is pinned in `rust-toolchain.toml`) and Visual Studio Build Tools with "Desktop development with C++".
+You can build `mudskipper.exe` from this repository yourself. You need [Rust](https://rustup.rs/) (the version is pinned in `rust-toolchain.toml`) and Visual Studio Build Tools with "Desktop development with C++".
 
 ```powershell
-git clone <this repository's URL> mudskipper
-cd mudskipper
+git clone https://github.com/notcmac/Mudskipper.git
+cd Mudskipper
 
-# 1. CMAC, for NVIDIA. Build it first: mudskipper.exe packs it inside.
+# 1. The CMAC Engine, for NVIDIA. Build it first: mudskipper.exe packs it inside.
 cd nvidia\cmac
 cargo build --locked --release -p cmac
 cd ..\..
 
-# 2. Mudskipper and the launcher.
+# 2. Mudskipper, its AMD engine and the launcher.
 cargo build --locked --release -p mudskipper
 ```
 
-The program is `target\release\mudskipper.exe`. To pack NVIDIA's DLSS files into it, put them in a `dlss` folder at the top of the repository before step 2 (they are not in the repository). Without them, NVIDIA cards use FSR instead.
-
-Before sending changes, run the checks in [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Find your way around
+The program is `target\release\mudskipper.exe`. NVIDIA's DLSS and Streamline files are not in the repository. To pack them in, put your own copy in a `dlss` folder at the top of the repository before step 2. Without them, NVIDIA cards use FSR instead. AMD's FidelityFX files are in `bin/` and are packed in by themselves.
 
 | Folder | What is in it |
 |---|---|
 | `apps/mudskipper` | The launcher and the program that runs the game |
-| `crates/` | Mudskipper's own engine: graphics, shader translation, loader, runtime services, the shared menu |
-| `nvidia/cmac` | The CMAC Engine, built from larp's GPL source ([what we brought in, change by change](nvidia/cmac-port-notes.md)) |
+| `crates/` | The Mudskipper engine (AMD): graphics, shader translation, loader, runtime services, the shared menus |
+| `nvidia/cmac` | The CMAC Engine (NVIDIA) |
 | `docs/` | The documentation. Start at [docs/README.md](docs/README.md) |
 | `locales/` | The launcher's and menus' text in nine languages |
 | `xtask/` | The repository's own checks |
+
+## Contributing: forks, pull requests and issues are welcome
+
+Mudskipper is open source under the GPL, and it is meant to be built on.
+
+- **Fork it**, build it, change it. The licence lets you share your changes as long as you keep them open too.
+- **Pull requests are welcome**: fixes, speed, new hardware, translations. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. It covers the local checks to run and the one rule that is never bent: nothing from the game goes into this repository.
+- **Issues**: bug reports (with the launcher's bug report zip) and ideas, through the [issue templates](https://github.com/notcmac/Mudskipper/issues/new/choose).
+- **Security problems**: please report them privately, as [SECURITY.md](SECURITY.md) explains.
+- **Talk to us** on [Discord](https://discord.com/invite/UjhwgXUuue).
 
 ## Credits
 
 Mudskipper is made by **Mud** and **Cmac**, on top of a great deal of other people's work:
 
-- **[larp](https://git.larpcity.xyz/larpcity/larp)** by larpcity and its contributors: the source the CMAC Engine, which NVIDIA cards play, is built on (GPL-3.0-or-later).
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its contributors, and **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**: where Mudskipper's own engine comes from.
-- **[vodka](https://github.com/skuza-oss/vodka)**, **[MiniXS](https://github.com/Androtim/MiniXS)**, **[larp-amd](https://github.com/iceboerg00/larp-amd)** and **[Darner](https://github.com/tyr0nsur/Darner)**: forks whose speed, memory, picture and AMD work we carry.
+- **[larp](https://git.larpcity.xyz/larpcity/larp)** by larpcity and its contributors (GPL-3.0-or-later): the open-source engine the CMAC Engine starts from.
+- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its contributors, and **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**: the open-source line the Mudskipper engine grew from.
+- **[vodka](https://github.com/skuza-oss/vodka)**, **[MiniXS](https://github.com/Androtim/MiniXS)**, **[larp-amd](https://github.com/iceboerg00/larp-amd)**, **[Darner](https://github.com/tyr0nsur/Darner)** and **[Kelvaroq](https://github.com/iamdarshg/kelvaroq)**: projects whose speed, memory, picture and AMD work we carry.
 - GIMZZY, DropItLikeItsHot, OceanDrive, VI-Ultrawide, DexNom, Belobug, FQY55kai, myokex and many more.
+- The launcher's opening tune is by **m3dw1g**.
 
-**[CREDITS.md](CREDITS.md) has the full list**: every project, its licence and what we took from it. Commits taken from elsewhere name their source and author.
+**[CREDITS.md](CREDITS.md) has the full list**: every project, its licence and what we took from it. If something of yours is here and is credited wrongly, or not at all, open an issue and we will fix it.
 
-## Legal notice
+## Legal
 
-Mudskipper does not condone, encourage, or support piracy in any form. Users are solely responsible for how they obtain their game files. Please ensure that all game files are acquired through legal and ethical means in accordance with applicable laws. Mudskipper and its developers accept no responsibility for illegally obtained game files or their use.
+**No game content.** This repository and its releases contain no game code, game data, game assets, encryption keys or any other copyrighted material from the game or the console. Mudskipper does not help anyone obtain, download, unlock or share games, and requests for game files are not answered.
+
+**Bring your own copy.** You need your own legally obtained copy of the game, and you are responsible for how you obtain it. Mudskipper does not condone, encourage or support piracy in any form. Please make sure your game files are acquired legally, as the laws where you live require. Mudskipper and its developers accept no responsibility for illegally obtained game files or their use.
+
+**Independent and unaffiliated.** Mudskipper is a free, independent, open-source compatibility project. It is not affiliated with, endorsed, sponsored or approved by the game's developer or publisher, Microsoft, Xbox, NVIDIA or AMD. All product names and trademarks belong to their owners and are used only to say what Mudskipper works with.
+
+**Single-player.** The mod menu is for single-player play on your own PC.
+
+**No warranty.** Mudskipper is provided as is, without warranty of any kind, as sections 15 and 16 of its licence say. You use it at your own risk. The launcher backs up your saves before every Play, and keeping your own backups is wise too.
+
+**Rights holders.** If you believe something in this repository or one of its releases infringes your rights, please open an issue (or contact us on Discord) with the details. We will look into it promptly and remove material where that is right.
 
 ## Licence
 
-GPL-3.0-or-later, as larp and VIctory. See [LICENSE](LICENSE); the files it does not cover are named in [docs/asset-policy.md](docs/asset-policy.md).
+Mudskipper is free software under the **GNU General Public License v3.0 or later**, as larp and VIctory are: see [LICENSE](LICENSE). The third-party files it carries keep their own licences, which are kept beside them and listed in [CREDITS.md](CREDITS.md):
+- AMD FidelityFX (MIT);
+- D3D12 Memory Allocator (MIT);
+- libopus (BSD);
+- libdeflate (MIT);
+- SDL (zlib);
+- NVIDIA's DLSS and Streamline runtime files in the release `mudskipper.exe` (NVIDIA's licence, whose text ships with them).
+
+The files the GPL does not cover are named in [docs/asset-policy.md](docs/asset-policy.md).

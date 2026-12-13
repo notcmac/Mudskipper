@@ -246,6 +246,19 @@ const RUNTIME_ONLY_MINIXS_220: [&str; 7] = [
     "CMAC_FSR_VERSION",
     "CMAC_TIGHT_ALIGNMENT",
 ];
+/// Nor do these, round 8's ports of vodka's open pull requests (skuza-oss/vodka, GPL-3.0-or-later,
+/// 2026-12-12): zlib blocks cut inside their checksum trailer (#856), a lost or closed window ending the
+/// title through its suspend (#385), a panic while a pipeline is made kept as not made (#857), the
+/// compile's critical free-memory band (#402) and the fed heap's submissions woken by their last writer
+/// (#804). None reaches a pipeline's description; kept apart from [`RUNTIME_ONLY`] so that list merges as
+/// it is.
+const RUNTIME_ONLY_FORKS8: [&str; 5] = [
+    "CMAC_ZLIB_CUT_TRAILER",
+    "CMAC_WINDOW_GONE_SUSPEND",
+    "CMAC_PIPELINE_CATCH_PANIC",
+    "CMAC_COMPILE_RAM_CRITICAL",
+    "CMAC_FEED_WAIT_WAKE",
+];
 /// Nor do these, the round-7 ports of LarpCity's open pull requests (larpcity/larp, GPL-3.0-or-later; ours,
 /// 2026-12-12): how a refused command allocator is tried again (#5124), how unsent mip levels are read
 /// (#4969), which slots the heap pass names for the next pass (#2839) and how it finds them (#2252), how
@@ -272,6 +285,30 @@ const RUNTIME_ONLY_UP7: [&str; 2] = ["CMAC_CRASH_DUMP", "CMAC_RENDER_LIT_CAP"];
 /// ("it takes 20mins plus to do all the pipeline shit before you play for the first time").
 // (`CMAC_CLWB_SKIP` too since 2026-12-12: the title's cache write-backs, which make no pipeline.)
 const RUNTIME_ONLY_SPEED_PACK: [&str; 4] = ["CMAC_SPEED_PACK", "CMAC_CLEAR_NATIVE", "CMAC_PLACE_MOVE", "CMAC_CLWB_SKIP"];
+/// Nor do these, the round-8 ports of LarpCity's open pull requests (larpcity/larp, GPL-3.0; ours, 2026-12-12):
+/// how the texture heaps' allocator searches a heap with no room (#3700), whether its failed make is tried again
+/// (#4950), and the residency priority of the placed target heaps and owned-copy slabs (#3288). None reaches a
+/// pipeline's description; kept apart so the lists above merge as they are.
+const RUNTIME_ONLY_ROUND8_PRS: [&str; 3] = ["CMAC_TLSF_FAST_FAIL", "CMAC_TEXHEAP_RETRY", "CMAC_RESIDENCY_PLACED_HEAPS"];
+/// Nor do the round-8 LarpCity sync's (2026-12-12): the alias pool's sharing (`CMAC_ALIAS_SHARE`, which picks
+/// the memory resources lie in, never a pipeline's description; LarpCity #6192 47cffcc37, mihalij), render
+/// targets placed in heaps for a test (`CMAC_COMMITTED_RT_PLACED_TEST`, #3285), the early heap feed
+/// (`CMAC_HEAP_FEED_EARLY`, #6200), zeros for discarded pooled textures (`CMAC_DISCARD_ZEROS`, #6271), a replaced
+/// alias pool let go (`CMAC_POOL_LET_GO`, #6271) and a present's release kept to its own queue
+/// (`CMAC_PRESENT_RELEASE_SCOPED`, #6286). Kept apart so the lists above merge as they are.
+const RUNTIME_ONLY_UP8: [&str; 6] = [
+    "CMAC_ALIAS_SHARE",
+    "CMAC_COMMITTED_RT_PLACED_TEST",
+    "CMAC_HEAP_FEED_EARLY",
+    "CMAC_DISCARD_ZEROS",
+    "CMAC_POOL_LET_GO",
+    "CMAC_PRESENT_RELEASE_SCOPED",
+];
+/// Nor do Kelvaroq's round-8 findings (iamdarshg/kelvaroq, GPL-3.0; ours, 2026-12-12): a card copy's room asked
+/// alone (`CMAC_CARD_ROOM_SPLIT`), a page-pool mapping committed in pieces (`CMAC_COMMIT_PIECES`) and placed
+/// textures aged in time (`CMAC_PLACED_AGE_IN_TIME`). Memory only, never a pipeline's description; listed so that
+/// trying one keeps the manifest (before, it threw it away and the next start prepared every pipeline again).
+const RUNTIME_ONLY_KEL8: [&str; 3] = ["CMAC_CARD_ROOM_SPLIT", "CMAC_COMMIT_PIECES", "CMAC_PLACED_AGE_IN_TIME"];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CMAC_PRELOAD_", "CMAC_LOG_"];
 /// Nor do these folders and files, which say where cmac keeps or finds
@@ -823,12 +860,20 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_VODKA7.contains(&key.as_str())
         // (Pad feedback, the upscaler's version and texture placement, MiniXS d690c55b, 2026-12-12.)
         && !RUNTIME_ONLY_MINIXS_220.contains(&key.as_str())
+        // (Round 8's vodka open pull request switches, 2026-12-12.)
+        && !RUNTIME_ONLY_FORKS8.contains(&key.as_str())
         // (The round-7 switches of LarpCity's open pull requests, 2026-12-12.)
         && !RUNTIME_ONLY_ROUND7_PRS.contains(&key.as_str())
         // (The round-7 LarpCity sync's switches, 2026-12-12.)
         && !RUNTIME_ONLY_UP7.contains(&key.as_str())
         // (The CMAC speed pack's switches, 2026-12-12.)
         && !RUNTIME_ONLY_SPEED_PACK.contains(&key.as_str())
+        // (The round-8 switches of LarpCity's open pull requests, 2026-12-12.)
+        && !RUNTIME_ONLY_ROUND8_PRS.contains(&key.as_str())
+        // (The round-8 LarpCity sync's switches, 2026-12-12.)
+        && !RUNTIME_ONLY_UP8.contains(&key.as_str())
+        // (Kelvaroq's round-8 findings, 2026-12-12.)
+        && !RUNTIME_ONLY_KEL8.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -957,6 +1002,15 @@ mod tests {
             ("CMAC_TRACY_WAIT", "10"),
             ("CMAC_DSP_REVERB", "0"),
             ("CMAC_SUBRENDER_WORKERS", "6"),
+            // From LarpCity (larpcity/larp, GPL-3.0) #6192 47cffcc37 (mihalij), and this round's other switches
+            // (2026-12-12, round 8).
+            ("CMAC_ALIAS_SHARE", "0"),
+            ("CMAC_ALIAS_SHARE", "1"),
+            ("CMAC_COMMITTED_RT_PLACED_TEST", "1"),
+            ("CMAC_HEAP_FEED_EARLY", "1"),
+            ("CMAC_DISCARD_ZEROS", "1"),
+            ("CMAC_POOL_LET_GO", "0"),
+            ("CMAC_PRESENT_RELEASE_SCOPED", "0"),
         ] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
@@ -1134,12 +1188,20 @@ mod tests {
             assert!(!RUNTIME_ONLY_VODKA7.contains(&input), "{input} is listed as runtime-only");
             // (MiniXS d690c55b, 2026-12-12: nor among its pad, upscaler and placement switches.)
             assert!(!RUNTIME_ONLY_MINIXS_220.contains(&input), "{input} is listed as runtime-only");
+            // (Round 8, 2026-12-12: nor among the vodka open pull request switches.)
+            assert!(!RUNTIME_ONLY_FORKS8.contains(&input), "{input} is listed as runtime-only");
             // (2026-12-12: nor among the round-7 switches of LarpCity's open pull requests.)
             assert!(!RUNTIME_ONLY_ROUND7_PRS.contains(&input), "{input} is listed as runtime-only");
             // (2026-12-12: nor among the round-7 LarpCity sync's switches.)
             assert!(!RUNTIME_ONLY_UP7.contains(&input), "{input} is listed as runtime-only");
             // (2026-12-12: nor among the CMAC speed pack's.)
             assert!(!RUNTIME_ONLY_SPEED_PACK.contains(&input), "{input} is listed as runtime-only");
+            // (2026-12-12: nor among the round-8 switches of LarpCity's open pull requests.)
+            assert!(!RUNTIME_ONLY_ROUND8_PRS.contains(&input), "{input} is listed as runtime-only");
+            // (2026-12-12: nor among the round-8 LarpCity sync's.)
+            assert!(!RUNTIME_ONLY_UP8.contains(&input), "{input} is listed as runtime-only");
+            // (2026-12-12: nor among Kelvaroq's round-8 findings.)
+            assert!(!RUNTIME_ONLY_KEL8.contains(&input), "{input} is listed as runtime-only");
         }
         for knob in RUNTIME_ONLY
             .into_iter()
@@ -1153,11 +1215,17 @@ mod tests {
             .chain(RUNTIME_ONLY_VODKA6_GPU)
             .chain(RUNTIME_ONLY_VODKA7)
             .chain(RUNTIME_ONLY_MINIXS_220)
+            // (Round 8, 2026-12-12.)
+            .chain(RUNTIME_ONLY_FORKS8)
             // (2026-12-12.)
             .chain(RUNTIME_ONLY_ROUND7_PRS)
             .chain(RUNTIME_ONLY_UP7)
             // (2026-12-12.)
             .chain(RUNTIME_ONLY_SPEED_PACK)
+            // (Round 8, 2026-12-12.)
+            .chain(RUNTIME_ONLY_ROUND8_PRS)
+            .chain(RUNTIME_ONLY_UP8)
+            .chain(RUNTIME_ONLY_KEL8)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }

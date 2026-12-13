@@ -70,11 +70,21 @@ pub enum ModCheat {
     Noclip(bool),
     /// Moves the player (and the vehicle) to the waypoint set on the map.
     TeleportWaypoint,
+    /// Seat belt on or off: while on, the player is not thrown out of a
+    /// vehicle in a crash nor knocked off a motorbike or bicycle (2026-12-12
+    /// evening, the user: "its in vehichle, seatbelt and motorbike grip no
+    /// fall off"; `mudskipper_hle::mod_cheats`, as the CMAC Engine's).
+    SeatBelt(bool),
+    /// Auto repair on or off: while on, the vehicle the player is in is
+    /// repaired every second (2026-12-12 evening, Menyoo's auto-fix, from the
+    /// to-do list's "take mods from him that we don't have too").
+    AutoRepair(bool),
 }
 
 impl ModCheat {
     /// Each kind once (an hour, a vehicle, on or off stand for all).
-    pub const ALL: [ModCheat; 15] = [
+    // (16 since the seat belt, 17 since auto repair, 2026-12-12 evening.)
+    pub const ALL: [ModCheat; 17] = [
         ModCheat::Heal,
         ModCheat::ClearWanted,
         ModCheat::WantedUp,
@@ -90,6 +100,8 @@ impl ModCheat {
         ModCheat::Teleport(0),
         ModCheat::Noclip(false),
         ModCheat::TeleportWaypoint,
+        ModCheat::SeatBelt(false),
+        ModCheat::AutoRepair(false),
     ];
 
     /// The entry without its value.
@@ -103,6 +115,8 @@ impl ModCheat {
             ModCheat::SavePosition(_) => ModCheat::SavePosition(0),
             ModCheat::Teleport(_) => ModCheat::Teleport(0),
             ModCheat::Noclip(_) => ModCheat::Noclip(false),
+            ModCheat::SeatBelt(_) => ModCheat::SeatBelt(false),
+            ModCheat::AutoRepair(_) => ModCheat::AutoRepair(false),
             c => c,
         }
     }
@@ -126,6 +140,9 @@ impl ModCheat {
             ModCheat::Teleport(_) => "Teleport to saved position",
             ModCheat::Noclip(_) => "Noclip",
             ModCheat::TeleportWaypoint => "Teleport to waypoint",
+            // (2026-12-12 evening.)
+            ModCheat::SeatBelt(_) => "Seat belt",
+            ModCheat::AutoRepair(_) => "Auto repair",
         }
     }
 }
@@ -161,9 +178,26 @@ pub trait Cheats: Sync {
     fn god_mode(&self) -> bool;
     fn never_wanted(&self) -> bool;
     fn noclip(&self) -> bool;
+    /// Whether the seat belt is on (2026-12-12 evening; off where nothing
+    /// serves it).
+    fn seat_belt(&self) -> bool {
+        false
+    }
+    /// Whether auto repair is on (2026-12-12 evening; off where nothing serves it).
+    fn auto_repair(&self) -> bool {
+        false
+    }
     /// The kinds of the game's vehicles, as (the game's kind byte, the
     /// kind's first vehicle's index, how many); empty until read in the world.
     fn vehicle_kinds(&self) -> Vec<(u8, u16, u16)>;
+    /// Vehicle `i`'s own name from the game's text, once found; `None` keeps
+    /// its kind and number (2026-12-12, the to-do list: "in mod menu for all
+    /// vehicles their names should be there instead of car 1 helicopter 1
+    /// etc"; the CMAC Engine's menu shows the same).
+    fn vehicle_label(&self, i: u16) -> Option<String> {
+        let _ = i;
+        None
+    }
     /// The place kept in `slot`, if any.
     fn saved_position(&self, slot: u8) -> Option<[f32; 3]>;
     /// Puts a place back in `slot` (read from the settings at the start).
@@ -536,7 +570,15 @@ fn all_lines(sub: Sub, p: &Panel) -> Vec<Line> {
             Line::Cheat(ModCheat::WantedUp),
             Line::Cheat(ModCheat::WantedDown),
         ],
-        Sub::Vehicle => vec![Line::Kind, Line::Cheat(ModCheat::SpawnVehicle(p.vehicle)), Line::Cheat(ModCheat::RepairVehicle)],
+        // The seat belt last, as on the CMAC Engine (2026-12-12 evening).
+        Sub::Vehicle => vec![
+            Line::Kind,
+            Line::Cheat(ModCheat::SpawnVehicle(p.vehicle)),
+            Line::Cheat(ModCheat::RepairVehicle),
+            // Menyoo's auto-fix (2026-12-12 evening).
+            Line::Cheat(ModCheat::AutoRepair(false)),
+            Line::Cheat(ModCheat::SeatBelt(false)),
+        ],
         Sub::World => vec![Line::Cheat(ModCheat::SetHour(p.hour)), Line::Cheat(ModCheat::NextWeather)],
         Sub::Teleport => vec![
             Line::Cheat(ModCheat::TeleportWaypoint),
@@ -693,6 +735,9 @@ fn act_on(p: &mut Panel, cheats: &dyn Cheats, kinds: &[(u8, u16, u16)], act: u32
                 ModCheat::GodMode(_) if switch => flip(cheats.god_mode(), ModCheat::GodMode),
                 ModCheat::NeverWanted(_) if switch => flip(cheats.never_wanted(), ModCheat::NeverWanted),
                 ModCheat::Noclip(_) if switch => flip(cheats.noclip(), ModCheat::Noclip),
+                // (2026-12-12 evening.)
+                ModCheat::SeatBelt(_) if switch => flip(cheats.seat_belt(), ModCheat::SeatBelt),
+                ModCheat::AutoRepair(_) if switch => flip(cheats.auto_repair(), ModCheat::AutoRepair),
                 ModCheat::AddCash(_) if left || right => p.cash = step(CASH_AMOUNTS.len(), usize::from(p.cash)) as u8,
                 // Through the vehicles of the kind picked.
                 ModCheat::SpawnVehicle(_) if left || right => {
@@ -702,7 +747,7 @@ fn act_on(p: &mut Panel, cheats: &dyn Cheats, kinds: &[(u8, u16, u16)], act: u32
                 }
                 ModCheat::SetHour(_) if left || right => p.hour = step(24, usize::from(p.hour)) as u8,
                 ModCheat::SavePosition(_) | ModCheat::Teleport(_) if left || right => p.slot = step(POSITION_SLOTS, usize::from(p.slot)) as u8,
-                ModCheat::GodMode(_) | ModCheat::NeverWanted(_) | ModCheat::Noclip(_) => {}
+                ModCheat::GodMode(_) | ModCheat::NeverWanted(_) | ModCheat::Noclip(_) | ModCheat::SeatBelt(_) | ModCheat::AutoRepair(_) => {}
                 c if act & CONFIRM != 0 => cheats.ask(c),
                 _ => {}
             }
@@ -728,6 +773,9 @@ fn label_of(cheat: ModCheat) -> String {
         ModCheat::Teleport(slot) => tf("modmenu.teleport_slot.label", &[&(slot + 1)]),
         ModCheat::Noclip(_) => t("modmenu.noclip.label").to_owned(),
         ModCheat::TeleportWaypoint => t("modmenu.waypoint.label").to_owned(),
+        // (2026-12-12 evening.)
+        ModCheat::SeatBelt(_) => t("modmenu.seat_belt.label").to_owned(),
+        ModCheat::AutoRepair(_) => t("modmenu.auto_repair.label").to_owned(),
     }
 }
 
@@ -748,6 +796,8 @@ fn about_of(cheat: ModCheat) -> &'static str {
         ModCheat::Teleport(_) => "modmenu.teleport_slot.about",
         ModCheat::Noclip(_) => "modmenu.noclip.about",
         ModCheat::TeleportWaypoint => "modmenu.waypoint.about",
+        ModCheat::SeatBelt(_) => "modmenu.seat_belt.about",
+        ModCheat::AutoRepair(_) => "modmenu.auto_repair.about",
     })
 }
 
@@ -776,8 +826,11 @@ fn row_of(p: &Panel, cheats: &dyn Cheats, kinds: &[(u8, u16, u16)], line: Line) 
                 ModCheat::GodMode(_) => (String::new(), PanelKind::Toggle(cheats.god_mode())),
                 ModCheat::NeverWanted(_) => (String::new(), PanelKind::Toggle(cheats.never_wanted())),
                 ModCheat::Noclip(_) => (String::new(), PanelKind::Toggle(cheats.noclip())),
+                ModCheat::SeatBelt(_) => (String::new(), PanelKind::Toggle(cheats.seat_belt())),
+                ModCheat::AutoRepair(_) => (String::new(), PanelKind::Toggle(cheats.auto_repair())),
                 ModCheat::AddCash(i) => (dollars(CASH_AMOUNTS[usize::from(i).min(CASH_AMOUNTS.len() - 1)]), PanelKind::Choice),
-                ModCheat::SpawnVehicle(i) => (vehicle_name(kinds, i), PanelKind::Choice),
+                // (Its own name once found, 2026-12-12; else kind and number.)
+                ModCheat::SpawnVehicle(i) => (cheats.vehicle_label(i).unwrap_or_else(|| vehicle_name(kinds, i)), PanelKind::Choice),
                 ModCheat::SetHour(h) => (format!("{h:02}:00"), PanelKind::Choice),
                 _ => (String::new(), PanelKind::Action),
             };

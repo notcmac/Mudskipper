@@ -1,8 +1,10 @@
-# Frame generation from the game's motion vectors: architecture and plan
+# GDFG, game data frame generation (from the game's motion vectors and its other data): architecture and plan
+
+**Name (2026-12-12, the user's):** GDFG, game data frame generation; "MVFG" (motion vector frame generation) in the plans before. Since 2026-12-12 it also uses the game's camera (from its velocity pass: the depth check where only the camera moved a surface, `MUD_FRAMEGEN_CAMERA`), its UI layer (laid over the in-between frames as its UI composite lays it, `MUD_FRAMEGEN_UI_LAYER`) and its stencil classes as the game writes them (`MUD_FRAMEGEN_STENCIL_MASK` 0x47: people 0x41, vehicles 0x42, hair 0x45, what moves 0x40, foliage 0x03). The old motion search and shadow masks v1-v2 are removed. Cmac's own generator keeps its name, MVFG.
 
 Written 2026-12-02, from the user's plan *Temporal Motion Vector Frame Generation* (a PDF, "the plan" below) and a read of Mudskipper's frame generation code.
 
-**Aim:** in-between frames that are cheap on the card and look as close to real frames as possible. They replace the "Playstation Window" in-between frames (`MUD_FRAMEGEN_MOTION`, `crate::interp`'s block-matching search), which the user judged poor.
+**Aim:** in-between frames that are cheap on the card and look as close to real frames as possible. They replace the "Playstation Window" in-between frames (`crate::interp`'s block-matching search, removed with its switch on 2026-12-12), which the user judged poor.
 
 ---
 

@@ -70,6 +70,7 @@ mod hostmem;
 /// DropItLikeItsHot 46fd9740, ported 2026-12-10).
 mod drivercache;
 mod poolheap;
+mod placedrt;
 mod ownedslab;
 mod copyheaps;
 pub mod heapfeed;
@@ -219,6 +220,9 @@ pub use host::{
 };
 // The F1 menu's VSync row (from vodka 9ce1d88's `CMAC_VSYNC`, 2026-12-10).
 pub use host::set_vsync;
+// What ends the run when the shown window is gone or our own window is closed (`cmac-hle` lifecycle's title
+// ending). From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #385, issue #267 (2026-12-12, round 8).
+pub use host::on_window_gone;
 // `set_output_sizes` from LarpCity (larpcity/larp, GPL-3.0-or-later) #5951 (45c85098): the
 // frame-generation size warning names a size `CMAC_RESOLUTION` takes (2026-12-11, round 5 upstream sync).
 pub use output_mode::{set_default_present_cap, set_output_sizes, set_present_size};

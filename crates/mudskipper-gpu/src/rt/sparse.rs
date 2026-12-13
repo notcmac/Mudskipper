@@ -81,6 +81,47 @@ pub(crate) const BLOCK_CHUNK: u64 = TILE;
 /// is in use lies low, and a chunk of several tiles is mapped in one go.
 pub(crate) const POOL_CHUNK: u64 = 1 << 20;
 
+/// `MUD_RT_HELD_TRIM=1` (off by default, A/B-able with `MUD_AB`; 2026-12-12):
+/// host ray tracing's structure memory no level holds is cut where it is
+/// slack (drive C, 2026-12-11: 1.1 GB of 1.65 GB): the positions' pool is
+/// mapped in chunks of one tile instead of [`POOL_CHUNK`] ([`pool_chunk`]:
+/// its in-use 294 MB held 355), the work buffers are sized in quarter steps
+/// and at most 16 MB of idle ones kept (`super::work`, 260 MB), and the slab
+/// moves empty shared slabs under three quarters full, eight at a time
+/// (`super::builds`), and what a list holds for its builds is let go once
+/// the list has run, not at its reset after the burial lag
+/// (`super::work::release_after_run`; drive D, 2026-12-12: ended levels'
+/// slab ranges held 1 to 30 s, up to 640 MB, while driving). Nothing in use
+/// or in flight is freed: memory goes the
+/// ways it always did (a chunk unmapped once idle and its piece back after
+/// the unmapping ran, a buffer after the submissions running), and a moved
+/// structure is a clone taken once its copy has run. The same builds.
+pub(crate) fn held_trim() -> bool {
+    if let Some(on) = crate::ab::pick("MUD_RT_HELD_TRIM") {
+        return on;
+    }
+    held_trim_at_start()
+}
+
+/// [`held_trim`] as the run started (the switch alone): what is set up once,
+/// the positions' pool's chunk, follows it.
+fn held_trim_at_start() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("MUD_RT_HELD_TRIM") || crate::ab::bit("MUD_RT_HELD_TRIM").is_some();
+        if on {
+            tracing::info!("host ray tracing: structure memory slack trimmed (MUD_RT_HELD_TRIM)");
+        }
+        on
+    })
+}
+
+/// The positions' pool's chunk: one tile with [`held_trim`] at the start,
+/// else [`POOL_CHUNK`].
+pub(crate) fn pool_chunk() -> u64 {
+    if held_trim_at_start() { BLOCK_CHUNK } else { POOL_CHUNK }
+}
+
 /// A slab of prebuilt structures: they are ranges of it on 256 bytes
 /// (D3D12's alignment of a structure), so a structure costs its own bytes
 /// and not the 64 KiB a buffer of its own is placed on.
@@ -226,6 +267,8 @@ static HELD: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static MAPPED: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static WHOLE: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static WHOLE_BYTES: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
+/// Per [`Class`]: the most whole bytes alive at once since the start.
+static WHOLE_MOST: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static REFUSED: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static MAPS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static UNMAPS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
@@ -239,6 +282,8 @@ pub(crate) struct ClassTotals {
     pub(crate) mapped_chunks: u64,
     pub(crate) whole_buffers: u64,
     pub(crate) whole_bytes: u64,
+    /// The most whole bytes alive at once since the start.
+    pub(crate) whole_most: u64,
     pub(crate) refused: u64,
     pub(crate) maps: u64,
     pub(crate) unmaps: u64,
@@ -272,6 +317,7 @@ pub(crate) fn totals() -> Totals {
         mapped_chunks: get(&MAPPED, i),
         whole_buffers: get(&WHOLE, i),
         whole_bytes: get(&WHOLE_BYTES, i),
+        whole_most: get(&WHOLE_MOST, i),
         refused: get(&REFUSED, i),
         maps: get(&MAPS, i),
         unmaps: get(&UNMAPS, i),
@@ -363,7 +409,8 @@ impl Whole {
             format!("a ray tracing buffer ({class:?})")
         });
         WHOLE[class as usize].fetch_add(1, Ordering::Relaxed);
-        WHOLE_BYTES[class as usize].fetch_add(bytes, Ordering::Relaxed);
+        let now = WHOLE_BYTES[class as usize].fetch_add(bytes, Ordering::Relaxed) + bytes;
+        WHOLE_MOST[class as usize].fetch_max(now, Ordering::Relaxed);
         Some(Whole { resource, bytes, class })
     }
 
@@ -732,6 +779,27 @@ fn send_at(queue: &ID3D12CommandQueue, now: u64) {
     }
     if !maps.is_empty() {
         update(queue, &mut maps);
+    }
+    // (For a lost device's report: the card addresses mapped and unmapped,
+    // `crate::host::loss`.)
+    if !maps.is_empty() || !unmaps.is_empty() || !ended.is_empty() {
+        crate::host::loss::rt_event(|| {
+            let span = |ops: &[Op]| {
+                super::builds::event_span(ops.iter().map(|o| {
+                    // SAFETY: a plain query of a live buffer.
+                    let gpu = unsafe { o.resource.GetGPUVirtualAddress() };
+                    (gpu + u64::from(o.tile) * TILE, u64::from(o.tiles) * TILE)
+                }))
+            };
+            format!(
+                "structure memory: {} chunks mapped at {}, {} mapped to NULL at {} ({} buffers ended)",
+                maps.len(),
+                span(&maps),
+                unmaps.len(),
+                span(&unmaps),
+                ended.len()
+            )
+        });
     }
     // The buffers before their pieces: no buffer left maps a piece given back.
     if !back.is_empty() || !ended.is_empty() {
@@ -1143,7 +1211,7 @@ pub(crate) fn positions() -> Option<(ID3D12Resource, u64, u64)> {
 fn make_positions(size: u64) -> Option<Positions> {
     let host = crate::host::host()?;
     const STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    let (resource, sparse, whole) = match Sparse::new(size, POOL_CHUNK, STATE, Class::Positions) {
+    let (resource, sparse, whole) = match Sparse::new(size, pool_chunk(), STATE, Class::Positions) {
         Some(s) => (s.resource().clone(), Some(s), None),
         None => {
             let w = Whole::new(&host.device, size, STATE, Class::Positions)?;

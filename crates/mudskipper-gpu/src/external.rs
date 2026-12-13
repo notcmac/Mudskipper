@@ -22,10 +22,27 @@ pub fn measured_card<T>(name: &str, f: impl FnOnce() -> T) -> T {
     crate::ledger::measured(name, f)
 }
 
-/// The active host list for one synchronous external recording call.
-pub struct Recording<'a>(&'a crate::host::HostList);
+/// The active host list for one synchronous external recording call, and
+/// the card-cost timing running on it ([`Recording::retime`]).
+pub struct Recording<'a>(&'a crate::host::HostList, std::cell::Cell<Option<u32>>);
+
+/// What the card-cost ring calls the upscaling (`MUD_CARD_COSTS`'s names):
+/// the upscaler alone since 2026-12-12; frame generation's prepare pass is
+/// [`PREPARE_COST`].
+pub const UPSCALER_COST: &str = "FidelityFX upscaler";
+/// What it calls frame generation's prepare pass behind the upscaling
+/// (`crate::framegen::prepare`).
+pub const PREPARE_COST: &str = "frame generation: the prepare pass";
 
 impl Recording<'_> {
+    /// Ends the card-cost timing so far and times what is recorded from
+    /// here as `what` (the upscaler and frame generation's prepare pass
+    /// apart, 2026-12-12).
+    pub fn retime(&self, what: &'static str) {
+        self.0.cost_end(self.1.take());
+        self.1.set(self.0.own_begin(what));
+    }
+
     /// Move a title texture to the state the provider will see. The list
     /// holds the backing resource through submission.
     pub fn texture(&self, resource: This, state: u32) -> Option<(ID3D12Resource, u32)> {
@@ -81,6 +98,12 @@ impl Recording<'_> {
     pub(crate) fn prepared(&self, id: u64) {
         self.0.prepared(id);
     }
+
+    /// The game's host list this records on (the auto-steer's sample of its
+    /// depth at frame generation's prepare pass, `crate::host::steer_at_prepare`).
+    pub(crate) fn host_list(&self) -> &crate::host::HostList {
+        self.0
+    }
 }
 
 /// The producer recorded its output on the host's command list.
@@ -102,10 +125,11 @@ pub fn record<R>(list: This, f: impl FnOnce(&Recording<'_>) -> R) -> Option<R> {
     let list = crate::list::thin::for_external(list)?;
     let mut out = None;
     crate::list::with_state(list, |host, state| {
-        // (Timed as ours while the card's costs are measured.)
-        let timed = host.own_begin("FidelityFX upscaler and frame generation");
-        out = Some(f(&Recording(host)));
-        host.cost_end(timed);
+        // (Timed as ours while the card's costs are measured: the upscaler,
+        // then what `f` names with `retime`.)
+        let recording = Recording(host, std::cell::Cell::new(host.own_begin(UPSCALER_COST)));
+        out = Some(f(&recording));
+        host.cost_end(recording.1.take());
         state.external_compute();
     });
     out

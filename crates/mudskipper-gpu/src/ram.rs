@@ -82,8 +82,14 @@ pub(crate) fn start() {
 
 /// Whether the line walks the address space (`MUD_RAM_WALK`, on; `0` or
 /// `off`: only the counters, no `VirtualQuery`, which takes the address
-/// space's lock shared, region by region).
+/// space's lock shared, region by region, and no `QueryWorkingSetEx` of the
+/// sampled pages, which takes the working set's). `MUD_AB` can pick it
+/// (2026-12-12: whether the walk is the freezes of 0.15-0.6 s every 10-12 s
+/// in drive D, where no heap was summed).
 fn walk_on() -> bool {
+    if let Some(on) = crate::ab::pick("MUD_RAM_WALK") {
+        return on;
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| !matches!(std::env::var("MUD_RAM_WALK").as_deref().map(str::trim), Ok("0" | "off")))
 }
@@ -194,8 +200,14 @@ fn heap_optimize() -> Option<(u64, (u64, u64), (u64, u64))> {
 /// Whether the line sums the heaps (`MUD_RAM_HEAPS=1`; off by default):
 /// `HeapSummary` holds each heap's lock while it walks it, and every thread
 /// that allocates waits meanwhile (24 ms for a process heap of two million
-/// small blocks, `tests::cost`, release, 2026-12-10).
+/// small blocks, `tests::cost`, release, 2026-12-10; but 1.2-2.0 s in the
+/// game's world, runs 2 and 3 of 2026-12-12: every list thread, the relay
+/// and the submitting thread stood still that long every 10-12 s, the
+/// screen with them). A probe for short runs only. `MUD_AB` can pick it.
 fn heaps_on() -> bool {
+    if let Some(on) = crate::ab::pick("MUD_RAM_HEAPS") {
+        return on;
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("MUD_RAM_HEAPS").is_some_and(|v| v == "1"))
 }
@@ -410,9 +422,31 @@ const GPU_BITS: u32 = 0x7_f800;
 const WRITE_COMBINED: u32 = 0x400;
 
 /// The kinds of the title's memory, as the line names them.
-const KINDS: [&str; 3] = ["its GPU reaches, write-combined", "its GPU reaches, other", "its CPU's alone"];
+const KINDS: [&str; 4] = [
+    "its GPU reaches, write-combined",
+    "its GPU reaches, other",
+    "its CPU's alone",
+    "the texture pool's CPU window (window A, or the pager's arena)",
+];
+
+/// Set in a reservation's protection as [`paint`] keeps it: the texture
+/// pool's CPU window ([`pool_window`]). Above every console bit.
+const POOL_WINDOW: u32 = 0x8000_0000;
+
+/// Whether a reservation of `len` bytes asked with `protect` is the texture
+/// pool's CPU window: window A (protection 4, flags 0x21, 24 GiB, made in
+/// FUN_141e6c110), or the pager's arena that stands for both windows
+/// (`MUD_PAGER`, asked so too, 48 GiB). Its protection names no GPU bit, but
+/// it is the texture pool's memory (the decompile plan's R0.10 walk of
+/// 2026-12-12: 5,185 MB there were "its CPU's alone").
+fn pool_window(len: usize, protect: u32) -> bool {
+    protect == 4 && len >= 16 << 30
+}
 
 fn kind_of(protect: u32) -> usize {
+    if protect & POOL_WINDOW != 0 {
+        return 3;
+    }
     match (protect & GPU_BITS != 0, protect & WRITE_COMBINED != 0) {
         (true, true) => 0,
         (true, false) => 1,
@@ -425,8 +459,14 @@ fn kind_of(protect: u32) -> usize {
 type Painted = BTreeMap<usize, (usize, u32)>;
 
 /// Paints `regions` (base, bytes, protection) largest first, so that a
-/// smaller one inside a larger one has its part.
+/// smaller one inside a larger one has its part; the texture pool's CPU
+/// window marked ([`POOL_WINDOW`]).
 fn paint(mut regions: Vec<(usize, usize, u32)>) -> Painted {
+    for r in &mut regions {
+        if pool_window(r.1, r.2) {
+            r.2 |= POOL_WINDOW;
+        }
+    }
     regions.sort_by_key(|r| std::cmp::Reverse(r.1));
     let mut map = Painted::new();
     for (start, len, protect) in regions {
@@ -449,9 +489,9 @@ fn paint(mut regions: Vec<(usize, usize, u32)>) -> Painted {
 
 /// How `[at, at + len)` splits between the title's kinds: bytes in each,
 /// and the bytes in none.
-fn split(map: &Painted, at: usize, len: usize) -> ([u64; 3], u64) {
+fn split(map: &Painted, at: usize, len: usize) -> ([u64; 4], u64) {
     let end = at.saturating_add(len);
-    let mut by = [0u64; 3];
+    let mut by = [0u64; 4];
     let mut inside = 0u64;
     for (&s, &(e, p)) in map.range(..end).rev().take_while(|(_, (e, _))| *e > at) {
         let n = (e.min(end) - s.max(at)) as u64;
@@ -467,7 +507,7 @@ fn split(map: &Painted, at: usize, len: usize) -> ([u64; 3], u64) {
 struct Walk {
     /// In the title's reservations, by [`KINDS`]: private, views of physical
     /// pages, reserved and not committed.
-    title: [[u64; 3]; 3],
+    title: [[u64; 3]; 4],
     images: u64,
     private: u64,
     mapped: u64,
@@ -480,7 +520,7 @@ struct Walk {
     /// working set after the walk ([`resident`]).
     samples: Vec<(usize, u8, u8)>,
     /// By [`SAMPLED`] place: pages sampled, and of them in the working set.
-    sampled: [[u64; 2]; 6],
+    sampled: [[u64; 2]; 7],
     /// Bytes of a block of ours (`crate::pool::block_bytes`), for
     /// [`REST_SIZES`]; 0: 32 MiB.
     block: usize,
@@ -540,14 +580,18 @@ const STRIDE: usize = 256 << 10;
 
 /// The places [`Walk::sampled`] counts: the title's private memory by
 /// [`KINDS`], its views of physical pages, the rest private and mapped.
-const SAMPLED: [&str; 6] = [
+const SAMPLED: [&str; 7] = [
     "the title's private memory its GPU reaches write-combined",
     "its GPU reaches otherwise",
     "its CPU's alone",
+    "the texture pool's CPU window",
     "the title's views of physical pages",
     "the private rest",
     "the mapped rest",
 ];
+/// Of [`SAMPLED`]: the title's views, the private rest, the mapped rest.
+const VIEWS: usize = 4;
+const REST: usize = 5;
 
 impl Walk {
     /// Adds a region of `size` bytes at `at` in `state` (`MEM_COMMIT`,
@@ -574,11 +618,11 @@ impl Walk {
         let mut page = at.next_multiple_of(STRIDE);
         while page < at.saturating_add(size) {
             let place = match split(map, page, 1) {
-                (_, 1) => 4 + usize::from(mapped),
-                _ if mapped => 3,
+                (_, 1) => REST + usize::from(mapped),
+                _ if mapped => VIEWS,
                 (by, _) => by.iter().position(|&n| n > 0).unwrap_or(2),
             };
-            self.samples.push((page, place as u8, if place == 4 { class as u8 } else { NO_CLASS }));
+            self.samples.push((page, place as u8, if place == REST { class as u8 } else { NO_CLASS }));
             page += STRIDE;
         }
         let (by, rest) = split(map, at, size);
@@ -837,6 +881,10 @@ struct Found {
     card_mapped: [u64; 4],
     /// [`heap_identity`] (with [`heaps_on`], once a minute).
     heap_identity: Option<(u64, u64, u64, Vec<(String, u64)>, String)>,
+    /// With [`heaps_on`]: our blocks under 1 MiB alive (the process heap's
+    /// Rust allocations) and of them the title's `XMemAlloc`
+    /// (`crate::bigalloc::small_live`).
+    small: [u64; 2],
 }
 
 /// The line.
@@ -871,6 +919,7 @@ fn line() -> String {
         pictures: crate::overlay::pictures::kept_bytes(),
         card_mapped: card_mapped_now().0,
         heap_identity: if heaps_on() { heap_identity() } else { None },
+        small: crate::bigalloc::small_live(),
     })
 }
 
@@ -957,7 +1006,7 @@ fn text(f: &Found) -> String {
         // What of it is in the working set, by the sampled pages: the rest
         // was never touched, or was trimmed.
         let views: u64 = w.title.iter().map(|t| t[1]).sum();
-        let committed = [w.title[0][0], w.title[1][0], w.title[2][0], views, w.private, w.mapped];
+        let committed = [w.title[0][0], w.title[1][0], w.title[2][0], w.title[3][0], views, w.private, w.mapped];
         let _ = write!(s, " Out of the working set (one page in each {} KiB looked at):", STRIDE >> 10);
         for ((name, &[n, valid]), bytes) in SAMPLED.iter().zip(&w.sampled).zip(committed) {
             let out = (u128::from(bytes) * u128::from(n - valid)).checked_div(u128::from(n)).unwrap_or(0) as u64;
@@ -974,10 +1023,12 @@ fn text(f: &Found) -> String {
          shader containers {} ({:.0} MB), translations {} ({:.0} MB), the pipeline library's file {:.0} MB (in the heap and the big blocks).",
         if f.heaps.is_some() {
             format!(
-                "the process heap {:.0} MB committed ({:.0} MB allocated); {other_heaps} other heaps (the title's own, the driver's) {:.0} MB ({:.0} MB), \
-                 the largest of them {}",
+                "the process heap {:.0} MB committed ({:.0} MB allocated: our blocks under 1 MiB {:.0} MB, of them the title's XMemAlloc {:.0} MB; the rest, about {:.0} MB, the C and C++ runtimes' of the driver, D3D12 and the other libraries); {other_heaps} other heaps (the title's own, the driver's) {:.0} MB ({:.0} MB), the largest of them {}",
                 mb(heap),
                 mb(heap_allocated),
+                mb(f.small[0]),
+                mb(f.small[1]),
+                mb(heap_allocated.saturating_sub(f.small[0])),
                 mb(others),
                 mb(others_allocated),
                 f.largest_heaps.iter().map(|&[c, a]| format!("{:.0} MB ({:.0})", mb(c), mb(a))).collect::<Vec<_>>().join(", "),
@@ -1158,11 +1209,11 @@ mod tests {
     #[test]
     fn memory_is_told_by_the_smallest_reservation() {
         let map = paint(vec![(0x1000_0000, 0x100_0000, 0x4), (0x1040_0000, 0x10_0000, 0x2404), (0x2000_0000, 0x1000, 0x22004)]);
-        assert_eq!(split(&map, 0x1000_1000, 0x1000), ([0, 0, 0x1000], 0));
-        assert_eq!(split(&map, 0x1040_8000, 0x1000), ([0x1000, 0, 0], 0), "the part inside");
-        assert_eq!(split(&map, 0x103F_F000, 0x2000), ([0x1000, 0, 0x1000], 0), "across its start");
-        assert_eq!(split(&map, 0x2000_0000, 0x2000), ([0, 0x1000, 0], 0x1000), "past its end");
-        assert_eq!(split(&map, 0x10, 0x10), ([0; 3], 0x10));
+        assert_eq!(split(&map, 0x1000_1000, 0x1000), ([0, 0, 0x1000, 0], 0));
+        assert_eq!(split(&map, 0x1040_8000, 0x1000), ([0x1000, 0, 0, 0], 0), "the part inside");
+        assert_eq!(split(&map, 0x103F_F000, 0x2000), ([0x1000, 0, 0x1000, 0], 0), "across its start");
+        assert_eq!(split(&map, 0x2000_0000, 0x2000), ([0, 0x1000, 0, 0], 0x1000), "past its end");
+        assert_eq!(split(&map, 0x10, 0x10), ([0; 4], 0x10));
         let mut w = Walk::default();
         w.add(&map, 0x1040_8000, 0x1000, MEM_COMMIT, MEM_PRIVATE, RW);
         w.add(&map, 0x1000_1000, 0x2000, MEM_COMMIT, MEM_MAPPED, RW);
@@ -1170,7 +1221,7 @@ mod tests {
         w.add(&map, 0x3000_0000, 100, MEM_COMMIT, MEM_PRIVATE, RW);
         w.add(&map, 0x4000_0000, 200, MEM_COMMIT, MEM_MAPPED, RW);
         w.add(&map, 0x5000_0000, 300, MEM_COMMIT, MEM_IMAGE, RW);
-        assert_eq!(w.title, [[0x1000, 0, 0], [0, 0, 0], [0, 0x2000, 0x3000]]);
+        assert_eq!(w.title, [[0x1000, 0, 0], [0, 0, 0], [0, 0x2000, 0x3000], [0, 0, 0]]);
         assert_eq!((w.private, w.mapped, w.images), (100, 200, 300));
         assert_eq!(w.rest_sizes[0], [1, 100, 0, 0], "the private rest's one region");
         // One page in each 256 KiB sampled, by place.
@@ -1179,7 +1230,23 @@ mod tests {
         w.add(&map, 0x1000_0000, 0x8_0000, MEM_COMMIT, MEM_MAPPED, RW);
         w.add(&map, 0x3000_0000, 0x4_0000, MEM_COMMIT, MEM_PRIVATE, RW);
         let places: Vec<u8> = w.samples.iter().map(|s| s.1).collect();
-        assert_eq!(places, [0, 0, 0, 0, 3, 3, 4]);
+        assert_eq!(places, [0, 0, 0, 0, 4, 4, 5]);
+    }
+
+    /// The texture pool's CPU window (protection 4, 16 GiB or more: window A,
+    /// or the pager's arena) is the pool's memory, not the CPU's alone.
+    #[test]
+    fn the_texture_pools_cpu_window_is_told_apart() {
+        let map = paint(vec![(0x1_0000_0000, 24 << 30, 0x4), (0x7_0000_0000, 1 << 30, 0x4), (0x9_0000_0000, 48 << 30, 0x4)]);
+        assert_eq!(split(&map, 0x1_0000_0000, 0x1000), ([0, 0, 0, 0x1000], 0));
+        assert_eq!(split(&map, 0x9_1000_0000, 0x1000), ([0, 0, 0, 0x1000], 0), "the pager's arena");
+        assert_eq!(split(&map, 0x7_0000_0000, 0x1000), ([0, 0, 0x1000, 0], 0), "a smaller one is the CPU's alone");
+        let mut w = Walk::default();
+        w.add(&map, 0x1_0000_0000, 0x8_0000, MEM_COMMIT, MEM_PRIVATE, RW);
+        w.add(&map, 0x1_0010_0000, 0x4_0000, MEM_COMMIT, MEM_MAPPED, RW);
+        assert_eq!(w.title[3], [0x8_0000, 0x4_0000, 0]);
+        let places: Vec<u8> = w.samples.iter().map(|s| s.1).collect();
+        assert_eq!(places, [3, 3, VIEWS as u8]);
     }
 
     /// The private rest by its regions' size and protection: the card's own
@@ -1211,7 +1278,7 @@ mod tests {
         assert_eq!(w.rest_sizes[0], [1, 0x1000, 0, 0]);
         assert_eq!(w.rest_protects, [32 << 20, 0x1000, 0, 0]);
         assert_eq!(w.samples.iter().filter(|s| s.2 == 2).count(), 128, "one page in each 256 KiB of the block");
-        assert!(w.samples.iter().filter(|s| s.1 != 4).all(|s| s.2 == NO_CLASS));
+        assert!(w.samples.iter().filter(|s| usize::from(s.1) != REST).all(|s| s.2 == NO_CLASS));
         // The line: the classes, our blocks beside those of a block's size,
         // and the unknown less the card's own memory.
         let mut rest_sizes = [[0u64; 4]; 5];
@@ -1463,6 +1530,7 @@ mod tests {
                 vec![("objects of amdxc64.dll".to_owned(), 3 << 20), ("other data".to_owned(), 1 << 20)],
                 "made 3 of the process's 9 heaps".to_owned(),
             )),
+            small: [600 << 20, 200 << 20],
         }
     }
 
@@ -1473,7 +1541,7 @@ mod tests {
             mapped: 1 << 30,
             regions: 5,
             ms: 7,
-            sampled: [[0, 0], [0, 0], [0, 0], [0, 0], [4, 1], [0, 0]],
+            sampled: [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [4, 1], [0, 0]],
             ..Default::default()
         };
         let found = Found {
@@ -1501,6 +1569,7 @@ mod tests {
             pictures: 0,
             card_mapped: [0; 4],
             heap_identity: None,
+            small: [0; 2],
         };
         let text = text(&found);
         assert!(text.contains("the card's own memory in use 2048 MB (it counts against the commit, never in the working set), the PC's memory the card uses 1024 MB, the rest 2048 MB"), "{text}");

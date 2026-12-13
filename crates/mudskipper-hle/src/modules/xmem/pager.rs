@@ -134,6 +134,28 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool) {
     let _ = IN_FLIGHT.set(in_flight);
 }
 
+/// Whether arena memory at `at` is the GPU's: in a GPU block, a mip range,
+/// or a small page of theirs; not a map's CPU memory, nor free
+/// (`MUD_TEX_RAM_RELEASE`, `crate::modules::dstorage`'s `release`, lets go
+/// of the GPU's alone).
+pub fn gpu_memory(at: usize) -> bool {
+    state().as_ref().is_some_and(|st| st.gpu_memory(at))
+}
+
+impl State {
+    /// [`gpu_memory`] of this state.
+    fn gpu_memory(&self, at: usize) -> bool {
+        if self.mip_at(at).is_some() {
+            return true;
+        }
+        let Some(page) = self.page_of(at) else { return false };
+        if let Some(small) = self.small.get(&page) {
+            return usize::from(small.class) != Kind::Cpu.class();
+        }
+        self.blocks.range(..=page).next_back().is_some_and(|(&first, b)| page - first < 1u32 << b.order && b.kind != Kind::Cpu)
+    }
+}
+
 /// Whether `[at, at + len)` lies in the arena (none before [`open`]).
 pub fn in_arena(at: usize, len: usize) -> bool {
     let (base, size) = (ARENA[0].load(Relaxed), ARENA[1].load(Relaxed));
@@ -147,7 +169,7 @@ pub fn open(base: usize, len: usize) {
     ARENA[0].store(base, Relaxed);
     ARENA[1].store(pages as usize * PAGE, Relaxed);
     let in_flight = IN_FLIGHT.get().copied();
-    *state() = Some(State::new(base, pages, in_flight, system_change));
+    *state() = Some(State::new(base, pages, in_flight, system_change).with_warm(keep_pages().min(pages)));
     mudskipper_gpu::arena::open(base, pages as usize * PAGE);
     // Reserved without the write watch (`apps/mudskipper` `pager.rs`): the
     // GPU side guards it as view memory and does not ask the kernel.
@@ -345,6 +367,29 @@ impl Buddy {
         Some(at)
     }
 
+    /// The block of 2^`order` pages at `at` (aligned to its size), if it is
+    /// free, whole or as part of a larger free block (cut from it).
+    fn take_at(&mut self, at: u32, order: usize) -> bool {
+        if order > MAX_ORDER || !at.is_multiple_of(1 << order) {
+            return false;
+        }
+        let Some(mut k) = (order..=MAX_ORDER).find(|&k| self.free[k].contains(&(at & !((1u32 << k) - 1)))) else {
+            return false;
+        };
+        let mut base = at & !((1u32 << k) - 1);
+        self.free[k].remove(&base);
+        while k > order {
+            k -= 1;
+            if at & (1 << k) != 0 {
+                self.free[k].insert(base);
+                base += 1 << k;
+            } else {
+                self.free[k].insert(base + (1 << k));
+            }
+        }
+        true
+    }
+
     fn give(&mut self, mut at: u32, mut order: usize) {
         while order < MAX_ORDER {
             let buddy = at ^ (1 << order);
@@ -369,15 +414,50 @@ fn round64k(bytes: u64) -> u64 {
     bytes.wrapping_add(0xFFFF) & !0xFFFF
 }
 
-/// A change of the arena's pages: commit or decommit.
+/// A change of the arena's pages: commit or decommit; with the warm pool
+/// (`MUD_PAGER_KEEP_MB`) also keep (given back but left committed) and
+/// rewarm (kept pages handed out again, no commit).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Change {
     Commit,
     Decommit,
+    /// The GPU side is told of an unmapping as at a decommit, and the pages
+    /// stay committed, read-write. False: they could not be kept (a page
+    /// with no memory, `MUD_TEX_RAM_RELEASE`) and were decommitted instead.
+    Keep,
+    /// The pages are zeroed, as a fresh commit's are, and the GPU side is
+    /// told of a mapping as at a commit; nothing is asked of the system (the
+    /// pages are committed already).
+    Rewarm,
 }
 
 /// Makes a change of `[at, at + len)`; false if the host refused.
 type Changer = fn(Change, usize, usize) -> bool;
+
+/// The warm pool's cap in pages (`MUD_PAGER_KEEP_MB`, megabytes; unset or 0:
+/// off, every page given back is decommitted as before). 2026-12-12, the
+/// HLE sweep's F2: about 1,000 commits and decommits a second came and went
+/// while the total stayed flat; each decommit is an address-space lock and a
+/// TLB shootdown, each commit zero-fill faults. Kept pages are zeroed when
+/// handed out again ([`Change::Rewarm`]), as a fresh commit's are: the
+/// title's own pager would not need it (`FUN_14014c640` → `FUN_1400f7c20` →
+/// `FUN_14221bad0` records page-map commands, no fill), but no stale bytes
+/// can then show (the user, 2026-12-12).
+fn keep_pages() -> u32 {
+    static PAGES: OnceLock<u32> = OnceLock::new();
+    *PAGES.get_or_init(|| {
+        let mb = std::env::var("MUD_PAGER_KEEP_MB").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
+        let pages = mb.saturating_mul(((1 << 20) / PAGE) as u32);
+        if pages != 0 {
+            tracing::info!(
+                mb,
+                "pager (MUD_PAGER_KEEP_MB): the warm pool is on: pages given back stay committed up to this many MB \
+                 and are handed out first; the GPU side is told of unmappings and mappings as before"
+            );
+        }
+        pages
+    })
+}
 
 /// The change, told to the GPU side as the runtime tells it of a mapping
 /// and an unmapping (`xmem`), and to the arena's bits.
@@ -386,7 +466,11 @@ fn system_change(change: Change, at: usize, len: usize) -> bool {
     match change {
         Change::Commit => {
             let done = {
-                let _changing = mudskipper_gpu::title_memory_remapping();
+                // (Only the reads in place that meet this range wait, with
+                // `MUD_REMAP_RANGE_LOCK`; else the whole lock, as before.)
+                let asked = std::time::Instant::now();
+                let _changing = mudskipper_gpu::title_memory_remapping_at(at, len);
+                LOCK_WAIT_MOST_NS.fetch_max(asked.elapsed().as_nanos() as u64, Relaxed);
                 // SAFETY: pages of the arena's reservation, which is ours.
                 let done = !unsafe { VirtualAlloc(at as *const _, len, MEM_COMMIT, PAGE_READWRITE) }.is_null();
                 if done {
@@ -401,7 +485,9 @@ fn system_change(change: Change, at: usize, len: usize) -> bool {
         }
         Change::Decommit => {
             mudskipper_gpu::arena::set(at, len, false);
-            let _changing = mudskipper_gpu::title_memory_remapping();
+            let asked = std::time::Instant::now();
+            let _changing = mudskipper_gpu::title_memory_remapping_at(at, len);
+            LOCK_WAIT_MOST_NS.fetch_max(asked.elapsed().as_nanos() as u64, Relaxed);
             mudskipper_gpu::title_memory_unmapping(at, len);
             // SAFETY: pages of the arena's reservation that nothing is handed
             // out in and no storage read writes.
@@ -410,6 +496,56 @@ fn system_change(change: Change, at: usize, len: usize) -> bool {
                 mudskipper_gpu::arena::set(at, len, true);
             }
             done
+        }
+        Change::Keep => {
+            use windows_sys::Win32::System::Memory::VirtualProtect;
+            mudskipper_gpu::arena::set(at, len, false);
+            let asked = std::time::Instant::now();
+            let _changing = mudskipper_gpu::title_memory_remapping_at(at, len);
+            LOCK_WAIT_MOST_NS.fetch_max(asked.elapsed().as_nanos() as u64, Relaxed);
+            mudskipper_gpu::title_memory_unmapping(at, len);
+            // The GPU side forgot its guards there (a decommit would take
+            // them away): write access back, before the change ends and a
+            // refresh may guard them again (then known, and opened at the
+            // mapping). It fails where a page has no memory (let go by
+            // `MUD_TEX_RAM_RELEASE`): then decommitted, as before.
+            let mut old = 0;
+            // SAFETY: pages of the arena's reservation that nothing is handed
+            // out in and no storage read writes.
+            if unsafe { VirtualProtect(at as *const _, len, PAGE_READWRITE, &mut old) } != 0 {
+                return true;
+            }
+            // SAFETY: as above.
+            if unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) } == 0 {
+                mudskipper_gpu::arena::set(at, len, true);
+                tracing::error!(
+                    at = format_args!("{at:#x}"),
+                    len = format_args!("{len:#x}"),
+                    error = std::io::Error::last_os_error().to_string(),
+                    "pager (MUD_PAGER_KEEP_MB): pages that could not be kept could not be decommitted either; they stay \
+                     committed"
+                );
+            }
+            false
+        }
+        Change::Rewarm => {
+            // Zeroed first, as a fresh commit's pages are (the system fills
+            // them with zeros at their first touch): the title gets what it
+            // got before, never a block's stale bytes (2026-12-12, the
+            // user's "add a clear"; the cost is about that of the zero-fill
+            // faults a fresh commit would take). Nothing uses the pages yet:
+            // no hand-out holds them, the GPU side has them unmapped.
+            // SAFETY: committed read-write pages of the arena's reservation
+            // that nothing is handed out in.
+            unsafe { std::ptr::write_bytes(at as *mut u8, 0, len) };
+            {
+                let asked = std::time::Instant::now();
+                let _changing = mudskipper_gpu::title_memory_remapping_at(at, len);
+                LOCK_WAIT_MOST_NS.fetch_max(asked.elapsed().as_nanos() as u64, Relaxed);
+                mudskipper_gpu::title_memory_remapped(at, len);
+            }
+            mudskipper_gpu::arena::set(at, len, true);
+            true
         }
     }
 }
@@ -442,9 +578,9 @@ struct State {
     /// Live mip ranges by address.
     mips: BTreeMap<usize, Mip>,
     /// Blocks given back while a storage read still wrote them (first page,
-    /// order and the committed runs of pages): free again once it does not
-    /// ([`State::settle`]).
-    resting: Vec<(u32, usize, Vec<(u32, u32)>)>,
+    /// order, the committed runs of pages and whether it was taken from the
+    /// top): free again once it does not ([`State::settle`]).
+    resting: Vec<(u32, usize, Vec<(u32, u32)>, bool)>,
     /// What maps hold, by the allocator's own count (blocks by their chunks'
     /// bytes rounded to 64 KiB, small pages of maps 64 KiB each), and what
     /// mip ranges hold (their sizes).
@@ -452,6 +588,65 @@ struct State {
     mip_bytes: u64,
     in_flight: Option<fn(usize, usize) -> bool>,
     change: Changer,
+    /// The warm pool (`MUD_PAGER_KEEP_MB`); None: off.
+    warm: Option<Warm>,
+}
+
+/// Pages given back that stay committed, up to a cap, and the blocks they
+/// were given back in, handed out first ([`keep_pages`]).
+struct Warm {
+    /// The cap, in pages.
+    cap: u32,
+    /// A bit per page of the arena: committed and handed out to nobody (or
+    /// past what a live block committed).
+    bits: Vec<u64>,
+    count: u32,
+    /// Blocks given back warm, by side (0: taken from the bottom, the GPU
+    /// chunks'; 1: from the top) and order, to be taken first. Hints only:
+    /// one no longer free or warm is dropped when met.
+    hints: [Vec<BTreeSet<u32>>; 2],
+}
+
+impl Warm {
+    fn new(cap: u32, pages: u32) -> Warm {
+        Warm {
+            cap,
+            bits: vec![0; (pages as usize).div_ceil(64)],
+            count: 0,
+            hints: std::array::from_fn(|_| vec![BTreeSet::new(); MAX_ORDER + 1]),
+        }
+    }
+
+    fn is(&self, page: u32) -> bool {
+        self.bits.get(page as usize / 64).is_some_and(|w| w >> (page % 64) & 1 != 0)
+    }
+
+    fn mark(&mut self, page: u32, pages: u32, warm: bool) {
+        for p in page..page + pages {
+            let (w, b) = (p as usize / 64, 1u64 << (p % 64));
+            if (self.bits[w] & b != 0) == warm {
+                continue;
+            }
+            self.bits[w] ^= b;
+            if warm {
+                self.count += 1;
+            } else {
+                self.count -= 1;
+            }
+        }
+    }
+
+    /// A block given back warm, to be taken first; stale hints of its set
+    /// go once the set outgrows what the pool can hold.
+    fn hint(&mut self, page: u32, order: usize, high: bool) {
+        let limit = (self.cap as usize).max(64);
+        let set = &mut self.hints[usize::from(high)][order];
+        set.insert(page);
+        if set.len() > limit {
+            let bits = &self.bits;
+            set.retain(|&p| bits.get(p as usize / 64).is_some_and(|w| w >> (p % 64) & 1 != 0));
+        }
+    }
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -475,7 +670,14 @@ impl State {
             mip_bytes: 0,
             in_flight,
             change,
+            warm: None,
         }
+    }
+
+    /// With the warm pool of `cap` pages (0: none).
+    fn with_warm(mut self, cap: u32) -> State {
+        self.warm = (cap != 0).then(|| Warm::new(cap, self.pages));
+        self
     }
 
     fn address(&self, page: u32) -> usize {
@@ -502,17 +704,27 @@ impl State {
     }
 
     /// A block nothing holds any more, with its committed runs of pages,
-    /// goes back to the free ones and its pages to the system, unless a
-    /// storage read still writes it: then it rests as it is.
-    fn give(&mut self, page: u32, order: usize, committed: Vec<(u32, u32)>) {
+    /// goes back to the free ones and its pages to the system (or to the
+    /// warm pool), unless a storage read still writes it: then it rests as
+    /// it is. `high`: it was taken from the top ([`State::take`]).
+    fn give(&mut self, page: u32, order: usize, committed: Vec<(u32, u32)>, high: bool) {
         if self.written(page, order) {
-            self.resting.push((page, order, committed));
+            self.resting.push((page, order, committed, high));
             add(RESTED, 1);
         } else {
-            for (at, n) in committed {
-                self.decommit(at, n);
-            }
-            self.buddy.give(page, order);
+            self.give_now(page, order, committed, high);
+        }
+    }
+
+    /// [`State::give`] once no read writes the block.
+    fn give_now(&mut self, page: u32, order: usize, committed: Vec<(u32, u32)>, high: bool) {
+        let mut kept = false;
+        for (at, n) in committed {
+            kept |= self.decommit(at, n);
+        }
+        self.buddy.give(page, order);
+        if kept && let Some(w) = self.warm.as_mut() {
+            w.hint(page, order, high);
         }
     }
 
@@ -521,28 +733,69 @@ impl State {
         if self.resting.is_empty() {
             return;
         }
-        for (page, order, committed) in std::mem::take(&mut self.resting) {
+        for (page, order, committed, high) in std::mem::take(&mut self.resting) {
             if self.written(page, order) {
-                self.resting.push((page, order, committed));
+                self.resting.push((page, order, committed, high));
             } else {
-                for (at, n) in committed {
-                    self.decommit(at, n);
-                }
-                self.buddy.give(page, order);
+                self.give_now(page, order, committed, high);
             }
         }
     }
 
-    /// Commits `pages` pages from `page` (none of them committed); false if
+    /// Commits `pages` pages from `page` (none of them handed out); false if
+    /// the host refused (said; what this call had committed goes back). With
+    /// the warm pool, the pages it holds are handed out again as they are
+    /// and only the rest is committed.
+    fn commit(&mut self, page: u32, pages: u32) -> bool {
+        if self.warm.is_none() {
+            return self.commit_cold(page, pages);
+        }
+        let end = page + pages;
+        let mut p = page;
+        while p < end {
+            let warm = self.warm.as_ref().is_some_and(|w| w.is(p));
+            let mut q = p + 1;
+            while q < end && self.warm.as_ref().is_some_and(|w| w.is(q)) == warm {
+                q += 1;
+            }
+            if warm {
+                self.rewarm(p, q - p);
+            } else if !self.commit_cold(p, q - p) {
+                // What this call committed or took from the pool goes back.
+                self.decommit(page, p - page);
+                return false;
+            }
+            p = q;
+        }
+        true
+    }
+
+    /// Hands out again `pages` pages from `page` of the warm pool: the GPU
+    /// side is told of a mapping; the system is asked nothing.
+    fn rewarm(&mut self, page: u32, pages: u32) {
+        let started = std::time::Instant::now();
+        let (at, len) = (self.address(page), pages as usize * PAGE);
+        (self.change)(Change::Rewarm, at, len);
+        add(WARM_NS, started.elapsed().as_nanos() as u64);
+        if let Some(w) = self.warm.as_mut() {
+            w.mark(page, pages, false);
+        }
+        add(REWARMS, 1);
+        add(REWARM_PAGES, u64::from(pages));
+    }
+
+    /// Commits `pages` pages from `page`, none of them committed; false if
     /// the host refused (said).
-    fn commit(&self, page: u32, pages: u32) -> bool {
+    fn commit_cold(&self, page: u32, pages: u32) -> bool {
         if pages == 0 {
             return true;
         }
         let started = std::time::Instant::now();
         let (at, len) = (self.address(page), pages as usize * PAGE);
         let done = (self.change)(Change::Commit, at, len);
-        add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
+        let ns = started.elapsed().as_nanos() as u64;
+        add(SYSTEM_NS, ns);
+        SYSTEM_MOST_NS.fetch_max(ns, Relaxed);
         if !done {
             tracing::error!(
                 at = format_args!("{at:#x}"),
@@ -557,17 +810,41 @@ impl State {
         true
     }
 
-    /// The `pages` committed pages from `page` go back to the system. Refused
-    /// (said): they stay committed and counted, and a later commit finds
-    /// them so.
-    fn decommit(&self, page: u32, pages: u32) {
+    /// The `pages` committed pages from `page` go back to the system, or to
+    /// the warm pool while it has room (true: kept). Refused (said): they
+    /// stay committed and counted, and a later commit finds them so.
+    fn decommit(&mut self, page: u32, pages: u32) -> bool {
         if pages == 0 {
-            return;
+            return false;
+        }
+        if self.warm.as_ref().is_some_and(|w| w.count + pages <= w.cap) {
+            let started = std::time::Instant::now();
+            let (at, len) = (self.address(page), pages as usize * PAGE);
+            let kept = (self.change)(Change::Keep, at, len);
+            add(WARM_NS, started.elapsed().as_nanos() as u64);
+            if kept {
+                if let Some(w) = self.warm.as_mut() {
+                    w.mark(page, pages, true);
+                }
+                add(KEPT, 1);
+                add(KEPT_PAGES, u64::from(pages));
+                return true;
+            }
+            // Not kept: decommitted by the change (a page with no memory).
+            add(KEEP_REFUSED, 1);
+            add(DECOMMITS, 1);
+            COMMITTED.fetch_sub(len as u64, Relaxed);
+            return false;
+        }
+        if self.warm.is_some() {
+            add(KEEP_FULL, 1);
         }
         let started = std::time::Instant::now();
         let (at, len) = (self.address(page), pages as usize * PAGE);
         let done = (self.change)(Change::Decommit, at, len);
-        add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
+        let ns = started.elapsed().as_nanos() as u64;
+        add(SYSTEM_NS, ns);
+        SYSTEM_MOST_NS.fetch_max(ns, Relaxed);
         if !done {
             tracing::error!(
                 at = format_args!("{at:#x}"),
@@ -575,10 +852,11 @@ impl State {
                 error = std::io::Error::last_os_error().to_string(),
                 "pager (MUD_PAGER): the host refused to decommit pages of the arena; they stay committed"
             );
-            return;
+            return false;
         }
         add(DECOMMITS, 1);
         COMMITTED.fetch_sub(len as u64, Relaxed);
+        false
     }
 
     /// A block of 2^`order` pages for `kind`: a GPU chunk's from the bottom
@@ -587,8 +865,29 @@ impl State {
     /// few of the GPU side's 4 MiB windows as it can, not spread among the mip
     /// ranges and the CPU's chunks (recording 2026-12-06 13:55: 7.5 GiB of
     /// windows left in system memory for want of card room in 3.6 min).
+    /// With the warm pool, a block given back warm on the same side and of
+    /// the same order is taken first.
     fn take(&mut self, order: usize, kind: Kind) -> Option<u32> {
+        if let Some(page) = self.take_warm(order, kind != Kind::Gpu) {
+            add(WARM_FIRST, 1);
+            return Some(page);
+        }
         if kind == Kind::Gpu { self.buddy.take(order) } else { self.buddy.take_high(order) }
+    }
+
+    /// A block of 2^`order` pages given back warm on this side (`high`: the
+    /// top's), still free and its first page still warm: the lowest (the
+    /// bottom's) or the highest (the top's).
+    fn take_warm(&mut self, order: usize, high: bool) -> Option<u32> {
+        let w = self.warm.as_mut()?;
+        let set = w.hints[usize::from(high)].get_mut(order)?;
+        loop {
+            let page = if high { set.pop_last()? } else { set.pop_first()? };
+            let warm = w.bits.get(page as usize / 64).is_some_and(|b| b >> (page % 64) & 1 != 0);
+            if warm && self.buddy.take_at(page, order) {
+                return Some(page);
+            }
+        }
     }
 
     /// The end of the highest page of the GPU chunks' blocks and small
@@ -637,7 +936,7 @@ impl State {
             return None;
         }
         self.blocks.remove(&page);
-        self.give(page, b.order as usize, vec![(page, b.committed)]);
+        self.give(page, b.order as usize, vec![(page, b.committed)], b.kind != Kind::Gpu);
         self.counted = self.counted.saturating_sub(round64k(bytes));
         Some(b)
     }
@@ -749,7 +1048,7 @@ impl State {
         }
         self.index(page, self.small[&page], false);
         self.small.remove(&page);
-        self.give(page, 0, vec![(page, 1)]);
+        self.give(page, 0, vec![(page, 1)], usize::from(s.class) != Kind::Gpu.class());
         if usize::from(s.class) != Kind::Mip.class() {
             if let Some(t) = t {
                 t.set_used(t.used().wrapping_sub(PAGE as u64));
@@ -874,7 +1173,7 @@ impl State {
                     }
                     runs.push((page + run as u32, (p - run) as u32));
                 }
-                self.give(page, order as usize, runs);
+                self.give(page, order as usize, runs, true);
             }
         }
         true
@@ -1185,15 +1484,53 @@ const IN_FLIGHT_ASKS: usize = 19;
 const IN_FLIGHT_NS: usize = 20;
 const MIPS_OUT: usize = 21;
 const MIPS_BACK: usize = 22;
-const COUNTS: usize = 23;
+/// The warm pool (`MUD_PAGER_KEEP_MB`): runs of pages kept and their pages,
+/// runs that could not be kept (decommitted), runs decommitted for want of
+/// room in it, runs handed out again and their pages, blocks taken first as
+/// given back warm, and the nanoseconds in its changes.
+const KEPT: usize = 23;
+const KEPT_PAGES: usize = 24;
+const KEEP_REFUSED: usize = 25;
+const KEEP_FULL: usize = 26;
+const REWARMS: usize = 27;
+const REWARM_PAGES: usize = 28;
+const WARM_FIRST: usize = 29;
+const WARM_NS: usize = 30;
+const COUNTS: usize = 31;
 
 static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 static BREACHES: AtomicU64 = AtomicU64::new(0);
 /// Bytes of the arena committed now.
 static COMMITTED: AtomicU64 = AtomicU64::new(0);
+/// Since the last line: the longest single commit or decommit, and the
+/// longest wait for the lock over title memory's mapping within one
+/// (nanoseconds; 2026-12-12, the HLE sweep's F1: the pager's changes take
+/// that lock under the title's own pager lock, and the whole of it unless
+/// `MUD_REMAP_RANGE_LOCK`).
+static SYSTEM_MOST_NS: AtomicU64 = AtomicU64::new(0);
+static LOCK_WAIT_MOST_NS: AtomicU64 = AtomicU64::new(0);
 
 fn add(i: usize, n: u64) {
     COUNT[i].fetch_add(n, Relaxed);
+}
+
+/// The process's open handles now (2026-12-12, the HLE sweep's F6: no line
+/// told whether a long session leaks them); 0 where unknown.
+fn handles() -> u32 {
+    #[cfg(windows)]
+    {
+        let mut n = 0u32;
+        // SAFETY: the process's own pseudo handle and a count to fill.
+        let ok = unsafe {
+            windows_sys::Win32::System::Threading::GetProcessHandleCount(
+                windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                &mut n,
+            )
+        };
+        if ok != 0 { n } else { 0 }
+    }
+    #[cfg(not(windows))]
+    0
 }
 
 /// The allocator's line, every ten seconds while it works: in the log and
@@ -1210,8 +1547,9 @@ fn line() {
     }
     let secs = ((ms - last) as f64 / 1000.0).max(0.001);
     let c: [f64; COUNTS] = std::array::from_fn(|i| COUNT[i].swap(0, Relaxed) as f64 / secs);
-    let (counted, mip_bytes, resting, gpu_top) =
-        state().as_ref().map_or((0, 0, 0, 0), |s| (s.counted, s.mip_bytes, s.resting.len(), s.gpu_top()));
+    let (counted, mip_bytes, resting, gpu_top, warm) = state().as_ref().map_or((0, 0, 0, 0, None), |s| {
+        (s.counted, s.mip_bytes, s.resting.len(), s.gpu_top(), s.warm.as_ref().map(|w| (w.count, w.cap)))
+    });
     let (used, budget) = TITLE.get().map_or((0, 0), |t| {
         // SAFETY: the title's counters, eight bytes each in its image; read
         // without its lock, for the line.
@@ -1226,11 +1564,11 @@ fn line() {
          runs, {:.1} GPU slot runs, {:.1} mip ranges ({:.1} small pages emptied, {:.2} trims, {:.2} blocks made small \
          pages); refused {:.2} for the budget, {:.2} maps undone, {:.2} for room in the arena; given back under a read \
          {:.2} (resting now {resting}); in use {:.1} MB of maps by its count, {:.1} MB by the title's (budget {:.1} \
-         MB), {:.1} MB of mip ranges; arena committed {:.1} MB ({:.1} commits, {:.1} decommits, {:.3} ms in them); \
+         MB), {:.1} MB of mip ranges; arena committed {:.1} MB ({:.1} commits, {:.1} decommits, {:.3} ms in them, the longest one {:.3} ms, the          longest wait for the mapping's lock in one {:.3} ms); \
          {:.1} asks of DirectStorage's destinations ({:.3} ms); write watch over the arena {:.1} askings, {:.3} ms, \
          {:.0} pages named (0 expected: the arena is guarded); guards over the arena {:.0} blocks made read-only, \
          {:.1} opened by a write of the title's; GPU chunks' blocks below {:.1} MB of the arena; broken invariants \
-         since the start {}",
+         since the start {}; the process's handles {} (a count that only grows over a long session is a leak)",
         c[BLOCKS_CPU],
         c[BLOCKS_GPU],
         c[SLOTS_CPU],
@@ -1257,6 +1595,8 @@ fn line() {
         c[COMMITS],
         c[DECOMMITS],
         c[SYSTEM_NS] / 1e6,
+        SYSTEM_MOST_NS.swap(0, Relaxed) as f64 / 1e6,
+        LOCK_WAIT_MOST_NS.swap(0, Relaxed) as f64 / 1e6,
         c[IN_FLIGHT_ASKS],
         c[IN_FLIGHT_NS] / 1e6,
         watch_asks as f64 / secs,
@@ -1266,7 +1606,25 @@ fn line() {
         faulted as f64 / secs,
         mb(gpu_top),
         BREACHES.load(Relaxed),
+        handles(),
     );
+    // The warm pool's part (`MUD_PAGER_KEEP_MB`), when it is on.
+    let text = match warm {
+        Some((count, cap)) => format!(
+            "{text}; warm pool (MUD_PAGER_KEEP_MB) a second: {:.1} runs kept ({:.1} MB), {:.1} handed out again ({:.1}              MB, no commit), {:.1} blocks taken first as given back warm, {:.2} not kept for want of memory behind a              page, {:.1} decommitted for want of room in it, {:.3} ms in its changes; warm now {:.1} of {:.1} MB",
+            c[KEPT],
+            c[KEPT_PAGES] * PAGE as f64 / (1 << 20) as f64,
+            c[REWARMS],
+            c[REWARM_PAGES] * PAGE as f64 / (1 << 20) as f64,
+            c[WARM_FIRST],
+            c[KEEP_REFUSED],
+            c[KEEP_FULL],
+            c[WARM_NS] / 1e6,
+            mb(u64::from(count) * PAGE as u64),
+            mb(u64::from(cap) * PAGE as u64),
+        ),
+        None => text,
+    };
     tracing::info!("{text}");
     mudskipper_gpu::overlay::recording_line(&text);
 }
@@ -1330,8 +1688,22 @@ mod tests {
             match change {
                 Change::Commit => !VirtualAlloc(at as *const _, len, MEM_COMMIT, PAGE_READWRITE).is_null(),
                 Change::Decommit => VirtualFree(at as *mut _, len, MEM_DECOMMIT) != 0,
+                // Kept: the pages stay committed; handed out again: nothing.
+                Change::Keep | Change::Rewarm => true,
             }
         }
+    }
+
+    /// As [`plain_change`], but no page can be kept: decommitted instead.
+    fn keepless_change(change: Change, at: usize, len: usize) -> bool {
+        use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
+        if change != Change::Keep {
+            return plain_change(change, at, len);
+        }
+        CHANGES.with(|c| c.borrow_mut().push((change, at, len)));
+        // SAFETY: pages of the test's reservation.
+        unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) };
+        false
     }
 
     fn changes() -> Vec<(Change, usize, usize)> {
@@ -1399,6 +1771,37 @@ mod tests {
         assert_eq!((g - st.base, g2 - st.base), (0, 4 * PAGE));
         assert_eq!((c - st.base, m - st.base), (60 * PAGE, 56 * PAGE));
         assert_eq!(st.gpu_top(), 5 * PAGE as u64);
+    }
+
+    /// `MUD_TEX_RAM_RELEASE` lets go of the GPU's memory alone: GPU blocks,
+    /// mip ranges (blocks and slots), small pages of the GPU's; never a map's
+    /// CPU block or CPU slots, nor memory nobody was handed.
+    #[test]
+    fn gpu_memory_is_the_gpus_blocks_mips_and_small_pages() {
+        let mut st = arena(64, None);
+        let gpu = st.block(3 * PAGE as u64, Kind::Gpu).unwrap();
+        let cpu = st.block(2 * PAGE as u64, Kind::Cpu).unwrap();
+        let mip = st.mip(5 * PAGE as u64, true).unwrap();
+        let small_mip = st.mip(3000, false).unwrap();
+        let cpu_slots = st.slots(None, 2, Kind::Cpu.class()).unwrap();
+        let gpu_slots = st.slots(None, 1, Kind::Gpu.class()).unwrap();
+        // A block of 3 pages takes 4 (its order): all of them the GPU's.
+        for at in [gpu, gpu + PAGE + 7, gpu + 3 * PAGE + PAGE - 1] {
+            assert!(st.gpu_memory(at), "{:#x}", at - st.base);
+        }
+        assert!(!st.gpu_memory(cpu) && !st.gpu_memory(cpu + PAGE + 1), "a map's CPU block");
+        assert!(st.gpu_memory(mip) && st.gpu_memory(mip + 4 * PAGE + 9), "a mip range");
+        assert!(st.gpu_memory(small_mip), "a mip range in slots");
+        assert!(!st.gpu_memory(cpu_slots) && !st.gpu_memory(cpu_slots + SLOT), "CPU slots");
+        assert!(st.gpu_memory(gpu_slots), "GPU slots");
+        // Free memory and memory past the arena.
+        let free = (0..64u32).map(|p| (p, st.base + p as usize * PAGE)).find(|&(page, at)| {
+            st.blocks.range(..=page).next_back().is_none_or(|(&f, b)| page - f >= 1 << b.order)
+                && !st.small.contains_key(&page)
+                && st.mip_at(at).is_none()
+        });
+        assert!(free.is_some_and(|(_, at)| !st.gpu_memory(at)), "nobody's");
+        assert!(!st.gpu_memory(st.base + 64 * PAGE) && !st.gpu_memory(st.base - 1));
     }
 
     #[test]
@@ -1574,6 +1977,106 @@ mod tests {
         assert_eq!(st.mip_bytes, 0);
         assert_eq!(st.counted, 0);
         assert_eq!(st.buddy.free[6].len(), 1);
+    }
+
+    #[test]
+    fn the_buddy_takes_a_given_block_cut_from_a_larger_one() {
+        let mut b = Buddy::new(16);
+        assert!(b.take_at(4, 1));
+        // The rest of the 16: 0-3 (order 2), 6-7 (order 1), 8-15 (order 3).
+        assert_eq!(b.free[2].iter().copied().collect::<Vec<_>>(), [0]);
+        assert_eq!(b.free[1].iter().copied().collect::<Vec<_>>(), [6]);
+        assert_eq!(b.free[3].iter().copied().collect::<Vec<_>>(), [8]);
+        assert!(!b.take_at(4, 1), "taken already");
+        assert!(!b.take_at(5, 1), "not aligned to its order");
+        assert!(b.take_at(7, 0));
+        assert_eq!(b.free[0].iter().copied().collect::<Vec<_>>(), [6]);
+        b.give(7, 0);
+        b.give(4, 1);
+        assert_eq!(b.free[4].iter().copied().collect::<Vec<_>>(), [0]);
+    }
+
+    /// `MUD_PAGER_KEEP_MB`: a block given back stays committed (the GPU side
+    /// told of an unmapping), and the next hand-out of its order and side
+    /// takes it first and commits nothing (told of a mapping).
+    #[test]
+    fn the_warm_pool_keeps_pages_and_hands_them_out_first() {
+        let mut st = arena(64, None).with_warm(16);
+        let a = st.block(3 * PAGE as u64, Kind::Cpu).unwrap();
+        let _b = st.block(4 * PAGE as u64, Kind::Cpu).unwrap();
+        let _ = changes();
+        assert!(st.unblock(a, 3 * PAGE as u64, Kind::Cpu, "test").is_some());
+        assert_eq!(changes(), [(Change::Keep, a, 3 * PAGE)]);
+        assert_eq!(st.warm.as_ref().unwrap().count, 3);
+        // A CPU block of the same order: the same pages, none committed.
+        let again = st.block(4 * PAGE as u64, Kind::Cpu).unwrap();
+        assert_eq!(again, a);
+        assert_eq!(changes(), [(Change::Rewarm, a, 3 * PAGE), (Change::Commit, a + 3 * PAGE, PAGE)]);
+        assert_eq!(st.warm.as_ref().unwrap().count, 0);
+        // The pages are there to be written.
+        // SAFETY: committed (kept or committed now).
+        unsafe { ((again + 4 * PAGE - 1) as *mut u8).write(1) };
+        // A GPU block does not take a top-side block given back warm.
+        assert!(st.unblock(again, 4 * PAGE as u64, Kind::Cpu, "test").is_some());
+        let _ = changes();
+        let g = st.block(4 * PAGE as u64, Kind::Gpu).unwrap();
+        assert_eq!(g - st.base, 0);
+        assert_eq!(changes(), [(Change::Commit, g, 4 * PAGE)]);
+    }
+
+    /// Past the cap, pages given back are decommitted as before; a run that
+    /// could not be kept is decommitted and not counted warm.
+    #[test]
+    fn the_warm_pool_stops_at_its_cap_and_when_a_page_cannot_be_kept() {
+        let mut st = arena(64, None).with_warm(4);
+        let a = st.block(4 * PAGE as u64, Kind::Gpu).unwrap();
+        let b = st.block(2 * PAGE as u64, Kind::Gpu).unwrap();
+        let _ = changes();
+        assert!(st.unblock(a, 4 * PAGE as u64, Kind::Gpu, "test").is_some());
+        assert!(st.unblock(b, 2 * PAGE as u64, Kind::Gpu, "test").is_some());
+        assert_eq!(changes(), [(Change::Keep, a, 4 * PAGE), (Change::Decommit, b, 2 * PAGE)]);
+        assert_eq!(st.warm.as_ref().unwrap().count, 4);
+
+        let mut st = arena(64, None).with_warm(16);
+        st.change = keepless_change;
+        let a = st.block(4 * PAGE as u64, Kind::Gpu).unwrap();
+        let _ = changes();
+        assert!(st.unblock(a, 4 * PAGE as u64, Kind::Gpu, "test").is_some());
+        assert_eq!(changes(), [(Change::Keep, a, 4 * PAGE)]);
+        assert_eq!(st.warm.as_ref().unwrap().count, 0);
+        assert!(st.warm.as_ref().unwrap().hints.iter().all(|side| side.iter().all(|set| set.is_empty())));
+        let again = st.block(4 * PAGE as u64, Kind::Gpu).unwrap();
+        assert_eq!(changes(), [(Change::Commit, again, 4 * PAGE)]);
+    }
+
+    /// A hand-out over warm and cold pages commits only the cold runs, and
+    /// a refused commit gives back what the call took (to the pool).
+    #[test]
+    fn a_commit_over_warm_and_cold_pages_commits_only_the_cold() {
+        let mut st = arena(64, None).with_warm(64);
+        let at = st.mip(8 * PAGE as u64, false).unwrap();
+        let page = st.page_of(at).unwrap();
+        // Pages 2-3 and 6 of the range warm.
+        st.warm.as_mut().unwrap().mark(page + 2, 2, true);
+        st.warm.as_mut().unwrap().mark(page + 6, 1, true);
+        let _ = changes();
+        assert!(st.mip_commit(at, 0, 8 * PAGE as u64));
+        assert_eq!(
+            changes(),
+            [
+                (Change::Commit, at, 2 * PAGE),
+                (Change::Rewarm, at + 2 * PAGE, 2 * PAGE),
+                (Change::Commit, at + 4 * PAGE, 2 * PAGE),
+                (Change::Rewarm, at + 6 * PAGE, PAGE),
+                (Change::Commit, at + 7 * PAGE, PAGE),
+            ]
+        );
+        assert_eq!(st.warm.as_ref().unwrap().count, 0);
+        // Given back: all eight kept, in one run.
+        assert!(st.mip_release(at));
+        assert_eq!(changes(), [(Change::Keep, at, 8 * PAGE)]);
+        assert_eq!(st.warm.as_ref().unwrap().count, 8);
+        assert_eq!(st.mip_bytes, 0);
     }
 
     #[test]

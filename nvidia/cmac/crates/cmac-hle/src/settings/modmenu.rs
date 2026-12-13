@@ -107,7 +107,15 @@ fn lines(p: &Panel) -> Vec<Line> {
             Line::Cheat(Cheat::WantedUp),
             Line::Cheat(Cheat::WantedDown),
         ],
-        Sub::Vehicle => vec![Line::Kind, Line::Cheat(Cheat::SpawnVehicle(p.vehicle)), Line::Cheat(Cheat::RepairVehicle)],
+        // The seat belt last (2026-12-12 evening, the user: "its in vehichle, seatbelt and motorbike grip no fall off").
+        Sub::Vehicle => vec![
+            Line::Kind,
+            Line::Cheat(Cheat::SpawnVehicle(p.vehicle)),
+            Line::Cheat(Cheat::RepairVehicle),
+            // Menyoo's auto-fix (2026-12-12 evening).
+            Line::Cheat(Cheat::AutoRepair(false)),
+            Line::Cheat(Cheat::SeatBelt(false)),
+        ],
         Sub::World => vec![Line::Cheat(Cheat::SetHour(p.hour)), Line::Cheat(Cheat::NextWeather)],
         // The map's waypoint first (2026-12-09, the user: "fix way point teleport").
         Sub::Teleport => vec![Line::Cheat(Cheat::TeleportWaypoint), Line::Slot, Line::Cheat(Cheat::SavePosition(p.slot)), Line::Cheat(Cheat::Teleport(p.slot))],
@@ -301,6 +309,19 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                         title_cheats::ask(Cheat::Noclip(!on));
                     }
                 }
+                // A toggle as the others (2026-12-12 evening).
+                Cheat::SeatBelt(_) if act & (CONFIRM | LEFT | RIGHT | RESET) != 0 => {
+                    let on = title_cheats::seat_belt();
+                    if act & RESET == 0 || on {
+                        title_cheats::ask(Cheat::SeatBelt(!on));
+                    }
+                }
+                Cheat::AutoRepair(_) if act & (CONFIRM | LEFT | RIGHT | RESET) != 0 => {
+                    let on = title_cheats::auto_repair();
+                    if act & RESET == 0 || on {
+                        title_cheats::ask(Cheat::AutoRepair(!on));
+                    }
+                }
                 Cheat::AddCash(_) if left || right => p.cash = step(CASH_AMOUNTS.len(), usize::from(p.cash)) as u8,
                 // Through the vehicles of the kind picked (2026-12-09).
                 Cheat::SpawnVehicle(_) if left || right => {
@@ -311,7 +332,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 }
                 Cheat::SetHour(_) if left || right => p.hour = step(24, usize::from(p.hour)) as u8,
                 Cheat::SavePosition(_) | Cheat::Teleport(_) if left || right => p.slot = step(POSITION_SLOTS, usize::from(p.slot)) as u8,
-                Cheat::GodMode(_) | Cheat::NeverWanted(_) | Cheat::Noclip(_) => {}
+                Cheat::GodMode(_) | Cheat::NeverWanted(_) | Cheat::Noclip(_) | Cheat::SeatBelt(_) | Cheat::AutoRepair(_) => {}
                 c if act & CONFIRM != 0 => title_cheats::ask(c),
                 _ => {}
             }
@@ -341,6 +362,9 @@ fn row_of(p: &Panel, line: Line) -> PanelRow {
                 Cheat::GodMode(_) => (cheat.label().to_owned(), String::new(), PanelKind::Toggle(title_cheats::god_mode())),
                 Cheat::NeverWanted(_) => (cheat.label().to_owned(), String::new(), PanelKind::Toggle(title_cheats::never_wanted())),
                 Cheat::Noclip(_) => (cheat.label().to_owned(), String::new(), PanelKind::Toggle(title_cheats::noclip())),
+                // (2026-12-12 evening.)
+                Cheat::SeatBelt(_) => (cheat.label().to_owned(), String::new(), PanelKind::Toggle(title_cheats::seat_belt())),
+                Cheat::AutoRepair(_) => (cheat.label().to_owned(), String::new(), PanelKind::Toggle(title_cheats::auto_repair())),
                 Cheat::AddCash(i) => (cheat.label().to_owned(), title_cheats::dollars(CASH_AMOUNTS[usize::from(i).min(CASH_AMOUNTS.len() - 1)]), PanelKind::Choice),
                 Cheat::SpawnVehicle(i) => ("Spawn vehicle".to_owned(), title_cheats::vehicle_name(i), PanelKind::Choice),
                 Cheat::SetHour(h) => (cheat.label().to_owned(), format!("{h:02}:00"), PanelKind::Choice),

@@ -30,6 +30,31 @@ pub fn picture_window(hwnd: isize) {
     PICTURE_WINDOW.store(hwnd, Relaxed);
 }
 
+/// The desktop's scale taken off `hwnd`'s pixels: 96 over the window's DPI.
+/// 1 in a process not aware of the scale (Windows gives it 96 and scales
+/// its windows itself: the default), 2/3 at 150% with `MUD_DPI_AWARE=1`
+/// (`mudskipper_hle::runtime::dpi_aware_if_asked`). Sizes and moves in
+/// these units are what they were without the switch: the picture is
+/// placed in the window, and the mouse turns the view, as before.
+pub fn unscale(hwnd: isize) -> f32 {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetDpiForWindow(hwnd: HWND) -> u32;
+    }
+    // SAFETY: a plain query; 0 for a window that is not (any more).
+    let dpi = unsafe { GetDpiForWindow(hwnd as HWND) };
+    if dpi > 96 { 96.0 / dpi as f32 } else { 1.0 }
+}
+
+/// `size` in `hwnd`'s pixels, in the units [`unscale`] gives.
+pub(crate) fn unscaled(size: (u32, u32), hwnd: isize) -> (u32, u32) {
+    let scale = unscale(hwnd);
+    if scale >= 1.0 {
+        return size;
+    }
+    ((size.0 as f32 * scale).round() as u32, (size.1 as f32 * scale).round() as u32)
+}
+
 /// Our message to the window: make it as the switch says.
 fn switch_message() -> u32 {
     static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();

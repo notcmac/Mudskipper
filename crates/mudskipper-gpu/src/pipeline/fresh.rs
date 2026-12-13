@@ -115,6 +115,9 @@ pub(super) fn made(key: &str, shaders: &[Arc<Shader>], graphics: bool, screen: b
         warm_done_kept_for_this = ?warm.map(|w| w.kept.len()),
         warm_done_lines = ?warm.map(|w| w.lines),
         other_processes = super::known::others_of_this_executable(),
+        // (`MUD_PRECOMPILED_LOG`: whether the title's own cached list named
+        // it; not looked at without the switch.)
+        named_by_precompiled_list = ?super::precompiled::named(key),
         frame = crate::frame::current(),
         made = there,
         "pipeline: a host pipeline took long to make, compiled rather than found in the driver's cache: why it was not made ahead (MUD_FRESH_WHY)"

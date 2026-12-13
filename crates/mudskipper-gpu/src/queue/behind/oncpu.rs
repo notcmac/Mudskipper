@@ -126,6 +126,8 @@ impl Go {
             crate::cores::follow_lane_core();
         }
         let was = if lane_critical() { raise_critical() } else { None };
+        // (`MUD_LINE_WAITS`: where it is while off the processor.)
+        crate::linewaits::work_begins();
         Go {
             kind,
             cycles: thread_cycles(),
@@ -137,6 +139,7 @@ impl Go {
 
     /// The work took `wall_us` microseconds.
     pub(super) fn end(self, wall_us: u64) {
+        crate::linewaits::work_ends();
         let go = &GO[self.kind as usize];
         go[WALL].fetch_add(wall_us, Relaxed);
         go[CYCLES].fetch_add(thread_cycles().saturating_sub(self.cycles), Relaxed);
@@ -210,7 +213,9 @@ pub(super) fn text(frames: f64) -> Option<String> {
             slow_us: go[SLOW].swap(0, Relaxed) as f64,
         }
     });
-    (frames > 0.0 && sums.iter().any(|s| s.wall_us > 0.0)).then(|| words(&sums, frames, cycles_per_us(), lane_critical()))
+    let waits = crate::linewaits::words(frames).unwrap_or_default();
+    (frames > 0.0 && sums.iter().any(|s| s.wall_us > 0.0))
+        .then(|| words(&sums, frames, cycles_per_us(), lane_critical()) + &waits)
 }
 
 #[cfg(test)]

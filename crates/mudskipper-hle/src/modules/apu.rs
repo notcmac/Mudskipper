@@ -197,7 +197,10 @@ fn lock_stream(c: &Connection, stream: usize) -> std::sync::MutexGuard<'_, Optio
 fn async_decoding() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("MUD_APU_ASYNC").is_some_and(|v| v == "1");
+        // (on by default since 2026-12-12 (the user's drive F: the crackle gone); `0` turns it off.)
+        // (The tests drive the decoding step by step: off there unless set.)
+        let set = std::env::var_os("MUD_APU_ASYNC");
+        let on = if cfg!(test) { set.is_some_and(|v| v == "1") } else { set.is_none_or(|v| v != "0") };
         if on {
             tracing::info!(threads = DECODERS, "audio decoder: packets decoded by threads of ours, not the title's (MUD_APU_ASYNC)");
         }
@@ -523,14 +526,24 @@ fn send(job: Job) {
 }
 
 /// A decoding thread: at "highest" (the title's job workers' level, above
-/// our helpers), its line's commands one after the other.
+/// our helpers), its line's commands one after the other. Since 2026-12-12
+/// with denormal floats flushed and off the slow cores
+/// (`super::audio::worker::audio_worker`): the title's mixer, whose thread
+/// the packets were decoded on before, has flush-to-zero set by the title
+/// (title+0x43a42e0) and ours had neither bit; and a slow core decoded the
+/// mixer's packets two to three times as slowly (play-1797033689).
 fn decode_line(line: &'static Line) {
+    let fast = super::audio::worker::audio_worker();
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
         // SAFETY: this thread's own priority.
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
     }
+    tracing::info!(
+        kept_off_slow_cores = fast,
+        "audio decoder: a decoding thread started, denormals flushed (MUD_APU_ASYNC)"
+    );
     loop {
         let job = {
             let mut jobs = line.jobs.lock().unwrap_or_else(|e| e.into_inner());

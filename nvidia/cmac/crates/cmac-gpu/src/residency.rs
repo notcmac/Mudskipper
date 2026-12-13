@@ -130,6 +130,35 @@ pub(crate) fn alias_pool() -> bool {
     })
 }
 
+
+
+/// `CMAC_RESIDENCY_PLACED_HEAPS` (on unless `0`, `off`, `false` or `no` since 2026-12-12 evening; needs
+/// `CMAC_RESIDENCY_PRIORITY` on): the last heaps left at WDDM's default priority that hold what a
+/// frame draws into or writes are tagged as their committed kind is: the texture heaps' pool of
+/// render targets and depth buffers and a target's heap of its own (`d3d12ma/shim.cpp`,
+/// `crate::texheap`) at [`Priority::Critical`], and the slabs of host copies of memory the GPU owns
+/// (`crate::ownedslab`) at [`Priority::Elevated`], as the committed shader-writable buffers are.
+/// Streamed textures stay at the default, so under pressure the system moves those out first.
+///
+/// From LarpCity (larpcity/larp, GPL-3.0) #3288 cfd3e7c4, by AndyRCC (2026-12-12, round 8); its
+/// alias-pool part is here already (`CMAC_RESIDENCY_ALIAS_POOL`). Off at first: open upstream with the
+/// review's evidence split, an 8 GB card's paging stalls of over 1 GB past its budget gone with the
+/// tiers on, a 6 GB card slower with them (18.4 against 21.6 fps on average). On by default
+/// since 2026-12-12 evening, the user: "if they will increase fps turn them on", for the 8 to 12 GB cards the to-do list names, read as this module's other switches
+/// ([`flag_on`]); it read `1`, `on`, `true` or `yes` only before.
+pub(crate) fn placed_heaps() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = enabled() && flag_on(std::env::var_os("CMAC_RESIDENCY_PLACED_HEAPS").as_deref());
+        tracing::info!(
+            on,
+            "residency: the placed target texture heaps and the owned-copy slabs at their committed kind's priority \
+             (CMAC_RESIDENCY_PLACED_HEAPS)"
+        );
+        on
+    })
+}
+
 /// Classifies a committed texture's `D3D12_RESOURCE_FLAGS` bitmask into a
 /// residency tier, or `None` to leave read-only/streamed textures at WDDM's
 /// default `NORMAL` priority.
@@ -232,6 +261,19 @@ mod tests {
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 
     use super::{Priority, counts, flag_on, for_texture_flags, set_heap, set_resource};
+
+    /// `CMAC_RESIDENCY_PLACED_HEAPS` is on unless turned off (LarpCity #3288's port, 2026-12-12,
+    /// round 8; on by default since that evening, the user's word): read by `flag_on`.
+    #[test]
+    fn the_placed_heaps_switch_is_on_unless_turned_off() {
+        assert!(flag_on(None));
+        for off in ["0", "off", "OFF", "false", "no", " 0 "] {
+            assert!(!flag_on(Some(OsStr::new(off))), "{off:?} should turn it off");
+        }
+        for on in ["", "1", "on", "true", "Yes"] {
+            assert!(flag_on(Some(OsStr::new(on))), "{on:?} should leave it on");
+        }
+    }
 
     #[test]
     fn env_flag_defaults_on_and_respects_disable_values() {

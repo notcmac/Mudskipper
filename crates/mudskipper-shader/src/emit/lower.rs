@@ -504,6 +504,10 @@ struct Lower<'a> {
     /// index a view was made from, 0 for none; written at the end
     /// ([`Lower::probe_finish`]).
     probe_place: Option<V>,
+    /// A counted compute program's guard ([`Lower::run`]): the block the threads past the
+    /// dispatch's size return from at once. None of the program runs there, and the
+    /// handles made in the entry since (the guard's other side) do not reach it.
+    guard_done: Option<usize>,
     /// `MUD_MEMORY_PAGES` ([`memory_pages_on`]): the pages of title memory
     /// [`Lower::memory_slot`] looked up, by DXIL block, address (without constants an `or`
     /// put below its page), high dword and whether for a store.
@@ -2223,6 +2227,17 @@ pub fn exact_changes_key() -> String {
     if cvt_max_nan_on() {
         key.push_str("CVT_MAX_NAN=1;");
     }
+    match super::loop_limits() {
+        super::LoopLimits::Stage => {}
+        super::LoopLimits::Wide => key.push_str("LOOP_LIMITS=wide;"),
+        super::LoopLimits::Console => key.push_str("LOOP_LIMITS=console;"),
+    }
+    if super::loop_probe_on() {
+        key.push_str("LOOP_PROBE=1;");
+    }
+    if super::uniform_branches_on() {
+        key.push_str("UNIFORM_BRANCHES=1;");
+    }
     if legacy_uses_on() && legacy_mul_form() == LegacyMul::Data {
         key.push_str("LEGACY_USES=1;");
     }
@@ -3315,6 +3330,7 @@ impl<'a> Lower<'a> {
             page_there: None,
             faults_due: Vec::new(),
             probe_place: None,
+            guard_done: None,
             memory_pages: HashMap::new(),
             wave_slots: HashMap::new(),
             ordered: if x.native.stage == HwStage::Ps {
@@ -4055,6 +4071,7 @@ impl<'a> Lower<'a> {
                 self.s.m.terminate(original, Term::CondBr(runs, body, done));
                 self.s.m.terminate(done, Term::Ret);
                 self.s.entry = body;
+                self.guard_done = Some(done);
             }
         }
         self.find_coherent();
@@ -4072,10 +4089,13 @@ impl<'a> Lower<'a> {
         // Loop headers count iterations (`LOOP_LIMIT`), but, with
         // `MUD_COUNTED_LOOPS=1`, those of loops that count to a literal
         // (`super::counted`): they end by what the code states.
+        // (`MUD_LOOP_LIMITS=console`: none counts, as on the console.)
         let mut counted = None;
+        let limited = super::loop_limits() != super::LoopLimits::Console;
         for &b in &order {
             let back = |q: usize| self.block[q].is_some() && self.rpo[b] <= self.rpo[q];
-            let header = p.blocks[b].preds.iter().any(|&q| back(q))
+            let header = limited
+                && p.blocks[b].preds.iter().any(|&q| back(q))
                 && !(super::counted_loops()
                     && counted.get_or_insert_with(|| super::counted::Counted::new(p)).passes(b, back).is_some());
             if header {
@@ -5261,7 +5281,10 @@ impl<'a> Lower<'a> {
         let id = probe_id();
         let (zero, iu) = (self.s.m.i32(0), self.s.m.undef(self.s.t.i32));
         let (value, void, mask, align) = (self.s.m.i32(id), self.s.t.void, self.s.m.i8(1), self.s.m.i32(4));
-        for end in self.s.m.returning_blocks() {
+        // (Not where the guard returns: the probe's handle is made past it, and nothing of
+        // the program ran there. 2026-12-12: 19 of the builder's compute programs failed
+        // with "forward reference outside a phi" under `MUD_LOOP_PROBE`.)
+        for end in self.s.m.returning_blocks().into_iter().filter(|&e| Some(e) != self.guard_done) {
             let place = self.s.m.load(end, var);
             let any = self.s.m.cmp(end, pred::NE, place, zero);
             let (write, done) = (self.s.m.new_block(), self.s.m.new_block());
@@ -13685,6 +13708,16 @@ impl<'a> Lower<'a> {
                         (c, taken, not_taken)
                     }
                 };
+                // (`MUD_UNIFORM_BRANCHES`: a branch on SCC alone is the wave's.)
+                let cond = if super::uniform_branches_on() && self.uniform_branch(when) {
+                    let i32t = self.s.t.i32;
+                    let wide = self.s.m.cast(self.cur, Cast::ZExt, cond, i32t);
+                    let first = self.s.op(self.cur, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[wide]);
+                    let zero = self.s.m.i32(0);
+                    self.s.m.cmp(self.cur, pred::NE, first, zero)
+                } else {
+                    cond
+                };
                 // A back edge is taken only below the iteration limit.
                 let back =
                     |l: &Self, to: usize| l.counters.contains_key(&to) && l.rpo[to] <= l.rpo[b];
@@ -13744,6 +13777,13 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// Whether a branch on `when` is the wave's: its condition is over SCC values alone
+    /// ([`Atom::Uniform`], the same in every lane on the console), not over lane masks.
+    fn uniform_branch(&self, when: Bool) -> bool {
+        let atoms = self.x.st.bools.support(when);
+        !atoms.is_empty() && atoms.iter().all(|a| matches!(a, Atom::Uniform(_)))
+    }
+
     /// A forward edge into loop header `to` (from DXIL block `via`) starts
     /// its count at 0.
     fn enter_loop(&mut self, _from: usize, to: usize, via: usize) {
@@ -13788,7 +13828,9 @@ impl<'a> Lower<'a> {
         // 14-25 frames in, in a minimap or shadow mesh draw; with every
         // loop cut at 64 it ran 90 frames. Raise them again once shaders
         // stop reading data that is not there yet.)
+        // (`MUD_LOOP_LIMITS=wide`: the default limit in every stage, `super::LoopLimits`.)
         let limit = match super::loop_limit() {
+            LOOP_LIMIT if super::loop_limits() == super::LoopLimits::Wide => LOOP_LIMIT,
             LOOP_LIMIT if self.s.pixel => 1 << 7,
             LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
             LOOP_LIMIT => 1 << 12,
@@ -13797,7 +13839,32 @@ impl<'a> Lower<'a> {
         let limit = self.s.m.i32(limit);
         let over = self.s.m.cmp(c, p, next, limit);
         self.s.m.tag(over, Tag::Counter);
+        if super::loop_probe_on() && super::loop_probe_id() != 0 {
+            let hit = if p == pred::IUGE { over } else { self.s.m.cmp(c, pred::IUGE, next, limit) };
+            self.loop_probe(hit);
+        }
         (over, next)
+    }
+
+    /// `MUD_LOOP_PROBE` ([`super::loop_probe_on`]): a lane for which `hit` holds reached a
+    /// loop's limit; its place in the probe buffer goes to the invocation's variable
+    /// ([`Lower::probe_place`], written at the program's ends by [`Lower::probe_finish`]).
+    fn loop_probe(&mut self, hit: V) {
+        use super::shader::{probe_id, probe_place};
+        let c = self.cur;
+        let var = match self.probe_place {
+            Some(v) => v,
+            None => {
+                let zero = self.s.m.i32(0);
+                let v = self.s.m.private_global("index_probe_place", zero);
+                self.probe_place = Some(v);
+                v
+            }
+        };
+        let at = self.s.m.i32(4 * probe_place(probe_id(), super::LOOP_PROBE_SLOT));
+        let place = self.s.m.load(c, var);
+        let place = self.s.m.select(c, hit, at, place);
+        self.s.m.store(c, var, place);
     }
 
     /// `MUD_LOOP_EXIT` ([`loop_exit_on`]): the loop header `latch` jumps back to, when IR
@@ -13849,6 +13916,16 @@ impl<'a> Lower<'a> {
             return a;
         }
         let a = self.s.m.new_block();
+        // (`MUD_LOOP_PROBE`: noted here, before a pixel's discard drops what it writes.)
+        if super::loop_probe_on() && super::loop_probe_id() != 0 {
+            use super::shader::{SLOT_PROBE, probe_id, probe_place};
+            let probe = self.s.root_uav_handle(SLOT_PROBE);
+            let id = probe_id();
+            let at = self.s.m.i32(4 * probe_place(id, super::LOOP_PROBE_SLOT));
+            let iu = self.s.m.undef(self.s.t.i32);
+            let (value, void, mask, align) = (self.s.m.i32(id), self.s.t.void, self.s.m.i8(1), self.s.m.i32(4));
+            self.s.op(a, "rawBufferStore.i32", Attr::NoUnwind, void, 140, &[probe, at, iu, value, iu, iu, iu, mask, align]);
+        }
         if self.s.pixel {
             let t = self.s.m.bool(true);
             self.s

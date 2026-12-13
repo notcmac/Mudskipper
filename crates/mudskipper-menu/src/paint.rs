@@ -140,8 +140,40 @@ pub(crate) fn draw_control(
             c.chevron(geo.x(arrow_right - 36.0), mid, chevron_h, false, ink);
             c.chevron(geo.x(arrow_right), mid, chevron_h, true, ink);
         }
+        Control::Input(typing) => {
+            // A box to type a number into (2026-12-12 evening), where the
+            // other controls' values and arrows stand.
+            input_box(c, geo, (geo.x(NUMBER_TRACK.0), geo.x(arrow_right + 10.0)), mid, value, typing, picked, font);
+        }
     }
 }
+
+/// The input box of [`Control::Input`] between `x0` and `x1` (pixels), its
+/// middle at `mid`: a dark field framed lilac, or pink while it is typed,
+/// `value` at its left and, while typed, a caret after it, then the unit
+/// "fps" at its right in a dim ink (2026-12-12 evening, the user's "a input
+/// box" for the frame cap they set themselves). Where its text begins.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn input_box(c: &mut Canvas, geo: Geo, (x0, x1): (f32, f32), mid: f32, value: &str, typing: bool, picked: bool, font: Font) -> f32 {
+    let (half, pad, edge) = (geo.s(17.0), geo.s(12.0), geo.s(2.0).max(1.0));
+    let (y0, y1) = (mid - half, mid + half);
+    c.rect(x0, y0, x1, y1, PANEL_FIELD, 0.92, true);
+    let frame = if typing { PINK } else if picked { TRACK_PICKED } else { TRACK };
+    c.outline(x0, y0, x1, y1, edge, frame, 1.0);
+    let ink = if typing || picked { IVORY } else { WHITE };
+    let room = (x1 - x0 - 2.0 * pad).max(0.0);
+    let shown = c.fitted(value, font, room);
+    c.text(x0 + pad, mid, &shown, font, ink);
+    if typing {
+        // The caret: a bar after the digits, with the unit at the right.
+        let at = x0 + pad + c.width(&shown, font) + geo.s(3.0);
+        c.rect(at, mid - geo.s(11.0), at + geo.s(2.0).max(1.0), mid + geo.s(11.0), PINK, 1.0, true);
+        c.text_right(x1 - pad, mid, "fps", font, DIM);
+    }
+    x0
+}
+/// The input box's field: the panel's dusk, a little deeper.
+pub(crate) const PANEL_FIELD: Rgb = (14, 8, 24);
 
 /// A number row's track, in reference pixels from the left (2026-12-07, UI-4).
 pub(crate) const NUMBER_TRACK: (f32, f32) = (600.0, 760.0);

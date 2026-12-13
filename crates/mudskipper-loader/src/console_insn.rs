@@ -186,6 +186,40 @@ pub(crate) fn configure() {
     insertq_thunk::configure();
 }
 
+/// Replaces the wait instructions at `waits` and the `clzero` loops at `loops` (offsets in the
+/// image of `size` bytes at `base`) now, as their first fault would (`MUD_PATCH_AT_LOAD`,
+/// `crate::at_load`): how many of each were replaced. One whose bytes are not such an
+/// instruction, or that its fault would leave alone, is left to its fault.
+///
+/// # Safety
+/// The image is mapped and no thread runs its code yet.
+pub(crate) unsafe fn patch_now(base: usize, size: usize, waits: &[usize], loops: &[usize]) -> (usize, usize) {
+    let mut done = (0, 0);
+    for &at in waits.iter().filter(|&&at| at + 3 <= size && patches_waits()) {
+        // SAFETY: inside the mapped image (checked).
+        let code: [u8; 3] = unsafe { std::ptr::read((base + at) as *const [u8; 3]) };
+        if let Some((what, 3)) = decode::decode(&code)
+            && let Some(new) = wait_patch(what)
+            // SAFETY: the title's code, which nothing runs yet; a wait that waits for nothing,
+            // as at its first fault.
+            && unsafe { patch(base + at, code, new) }
+        {
+            done.0 += 1;
+        }
+    }
+    for &at in loops.iter().filter(|&&at| at + 12 <= size && patches_clzero()) {
+        // SAFETY: inside the mapped image (checked).
+        let code: [u8; 12] = unsafe { std::ptr::read((base + at) as *const [u8; 12]) };
+        if let Some((ConsoleOnly::ClzeroLoop { .. }, 12)) = decode::decode(&code)
+            // SAFETY: as above; the loop as at its first fault.
+            && unsafe { patch_clzero(base + at, &code) }
+        {
+            done.1 += 1;
+        }
+    }
+    done
+}
+
 /// Replaces the bytes at `at`, which are `was`, by `patch`, in one store that other threads
 /// see whole: whether they are replaced now (not where they cross 16 aligned bytes, or the page
 /// cannot be written).

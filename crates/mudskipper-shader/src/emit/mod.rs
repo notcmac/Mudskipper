@@ -500,6 +500,151 @@ pub fn counted_loops() -> bool {
     *ON.get_or_init(|| std::env::var_os("MUD_COUNTED_LOOPS").is_none_or(|v| v != "0"))
 }
 
+/// How translated loops are bounded (`MUD_LOOP_LIMITS`; 2026-12-12, the translator
+/// review). The console bounds no loop: a GFX10 loop is a scalar branch back, taken as
+/// long as the program's data says, and nothing in the hardware counts its passes (a
+/// program that never leaves one is ended only by the GPU's hang recovery). The
+/// translation counts the passes of every loop that does not count to a literal
+/// ([`counted_loops`]) and cuts it short at a limit per stage (`lower.rs` `count_ahead`):
+/// 128 in pixel programs, 256 in vertex and mesh programs, 4,096 in compute programs.
+/// They were set so low (from 1,024, 4,096 and 65,536) when the opening cutscene lost the
+/// card in shaders that looped over data the host had not mirrored yet; a genuine loop
+/// longer than that (a ray march, a long light list in a pixel) is cut, a picture the
+/// console does not draw.
+/// - unset or `stage`: as before.
+/// - `wide`: 2^20 passes in every stage ([`DEFAULT_LOOP_LIMIT`]): no loop the console
+///   finishes in a frame's time is cut; a runaway one still ends.
+/// - `console`: no count at all, the console's own loops (and no counter's add and
+///   compare per pass). A loop over data that never ends it hangs the card as it would
+///   the console's.
+///
+/// Part of the translation (the shader cache keys on its value): one cold start each.
+/// A `MUD_LOOP_PROBE=1` run says which programs reach the limits as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopLimits {
+    Stage,
+    Wide,
+    Console,
+}
+
+/// [`LoopLimits`] from `MUD_LOOP_LIMITS`, read once.
+pub fn loop_limits() -> LoopLimits {
+    #[cfg(test)]
+    if let Some(limits) = TEST_LOOP_LIMITS.get() {
+        return limits;
+    }
+    static LIMITS: std::sync::OnceLock<LoopLimits> = std::sync::OnceLock::new();
+    *LIMITS.get_or_init(|| parse_loop_limits(std::env::var("MUD_LOOP_LIMITS").ok().as_deref()))
+}
+
+/// [`loop_limits`]' text. Pure.
+fn parse_loop_limits(text: Option<&str>) -> LoopLimits {
+    match text.map(|t| t.trim().to_ascii_lowercase()).as_deref() {
+        Some("wide") => LoopLimits::Wide,
+        Some("console" | "none" | "off") => LoopLimits::Console,
+        _ => LoopLimits::Stage,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`loop_limits`], for its thread only.
+    pub(crate) static TEST_LOOP_LIMITS: std::cell::Cell<Option<LoopLimits>> = const { std::cell::Cell::new(None) };
+}
+
+/// `MUD_LOOP_PROBE=1` (off unless set; a diagnostic, part of the translation): a lane that
+/// reaches a loop's limit ([`loop_limits`]) has its program write the first 32 bits of its
+/// hash into the probe buffer (`u<SLOT_PROBE>`, [`LOOP_PROBE_SLOT`]'s place), which the host
+/// reads back and names (`mudskipper-gpu`'s `indexprobe`): which shipped programs the
+/// limits cut. Every translated program carries it (one cold start).
+pub fn loop_probe_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LOOP_PROBE.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MUD_LOOP_PROBE").is_ok_and(|v| matches!(v.trim(), "1" | "on")))
+}
+
+/// The place of [`loop_probe_on`]'s notes among a program's probe places (the last of
+/// them: `MUD_INDEX_PROBE` takes one per watched index from the first, so the two meet
+/// only with all [`PROBE_SLOTS`] indices watched).
+pub const LOOP_PROBE_SLOT: u32 = PROBE_SLOTS - 1;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`loop_probe_on`], for its thread only.
+    pub(crate) static TEST_LOOP_PROBE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `MUD_UNIFORM_BRANCHES=1` (off unless set; part of the translation; 2026-12-12, the
+/// translator review's "ActivateRays' scalar collapse"): a branch whose condition is over
+/// SCC values alone (the console's `s_cbranch_scc*` and the like: one bit for the wave)
+/// takes that condition through `WaveReadLaneFirst`, which tells AMD's compiler the branch
+/// is the wave's. Where it cannot see that (a condition made from a per-lane load read
+/// back for the wave, say), every join after the branch is a per-lane one to it: the
+/// wave's values meeting there go to vector registers and are read back one by one.
+/// `CS_ScreenProbes_ActivateRays` (66,501 console instructions, 79 % scalar, 49 VGPRs):
+/// 22,505 `v_readfirstlane`, 256 VGPRs and 2.5 KB of scratch on the RX 7900 XTX (RGA),
+/// against 1,989 lane reads on the console. Exact: the condition is the same in every lane
+/// that gets there, so the first lane's is each lane's.
+///
+/// **Measured worse; stays off** (RGA, gfx1100, ActivateRays as the game translates it):
+/// lane reads 22,774 -> 26,202, scratch accesses 7,553 -> 9,594, code 481 -> 587 KB; only
+/// the scalar registers' spills to lanes fell (2,404 -> 289). AMD's compiler saw those
+/// branches as the wave's already: the collapse is register pressure (102 of 106 SGPRs,
+/// 256 VGPRs), not divergence. Kept as the experiment's record.
+pub fn uniform_branches_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_UNIFORM_BRANCHES.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MUD_UNIFORM_BRANCHES").is_ok_and(|v| matches!(v.trim(), "1" | "on")))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`uniform_branches_on`], for its thread only.
+    pub(crate) static TEST_UNIFORM_BRANCHES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+mod loop_limit_tests {
+    use super::*;
+
+    /// Not a check (ignored; `cargo test -p mudskipper-shader translate_to_a_file --
+    /// --ignored`): the container at `MUD_TEST_CONTAINER` translated as on the game's AMD
+    /// card (waves up to 64, RDNA, the view heap's raw twins at 2^21) into the DXIL file
+    /// `MUD_TEST_DXIL_OUT` (outside the repository: the title's code), for an offline
+    /// compiler (RGA); the switches as the environment says.
+    #[test]
+    #[ignore]
+    fn translate_to_a_file() {
+        let (Some(input), Some(output)) = (std::env::var_os("MUD_TEST_CONTAINER"), std::env::var_os("MUD_TEST_DXIL_OUT")) else {
+            eprintln!("MUD_TEST_CONTAINER and MUD_TEST_DXIL_OUT not set: nothing done");
+            return;
+        };
+        set_host_max_wave(64);
+        set_host_rdna(true);
+        set_raw_views(1 << 21);
+        set_view_heap_limit((1 << 21) - 1);
+        let container = std::fs::read(input).expect("container");
+        let shader = translate(&container).expect("translates");
+        std::fs::write(output, &shader.dxil).expect("written");
+    }
+
+    #[test]
+    fn the_switch_names_the_bounds() {
+        assert_eq!(parse_loop_limits(None), LoopLimits::Stage);
+        assert_eq!(parse_loop_limits(Some("stage")), LoopLimits::Stage);
+        assert_eq!(parse_loop_limits(Some(" Wide ")), LoopLimits::Wide);
+        assert_eq!(parse_loop_limits(Some("console")), LoopLimits::Console);
+        assert_eq!(parse_loop_limits(Some("none")), LoopLimits::Console);
+        assert_eq!(parse_loop_limits(Some("12")), LoopLimits::Stage);
+    }
+}
+
 /// Everything a translation depends on besides the container: the
 /// translator's own source (hashed at build time), the value of every
 /// `MUD_*` switch it reads, the host facts the device hands it (widest
@@ -651,7 +796,31 @@ pub fn census_of(container: &[u8]) -> Option<census::Census> {
 }
 
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
-    heap_first::translating(container, || translate_retried(container))
+    heap_first::translating(container, || with_loop_probe(container, || translate_retried(container)))
+}
+
+thread_local! {
+    /// [`loop_probe_on`]: the program being translated's id (the first 32 bits of its
+    /// container's hash, never 0); 0 outside [`with_loop_probe`].
+    static LOOP_PROBE_ID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs `f` (a translation of `container`) with [`loop_probe_on`]'s notes in it.
+pub(crate) fn with_loop_probe<T>(container: &[u8], f: impl FnOnce() -> T) -> T {
+    if !loop_probe_on() {
+        return f();
+    }
+    let hash = blake3::hash(container);
+    let id = u32::from_be_bytes(hash.as_bytes()[..4].try_into().expect("4 bytes")).max(1);
+    let before = LOOP_PROBE_ID.replace(id);
+    let out = f();
+    LOOP_PROBE_ID.set(before);
+    out
+}
+
+/// The id [`with_loop_probe`] set; 0 when none.
+pub(crate) fn loop_probe_id() -> u32 {
+    LOOP_PROBE_ID.get()
 }
 
 /// `MUD_INDEX_PROBE` (diagnostics): whether the host translates `container`'s program

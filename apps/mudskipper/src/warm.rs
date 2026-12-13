@@ -22,6 +22,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use mudskipper_hle::known_pipelines as known;
 
+mod made;
+
+/// The name of the launcher's Warm (used) job, said where it runs in the
+/// Translate process (`shaders --then-warm-used`, `MUD_WARM_FOLD`).
+pub(crate) const FOLDED_NAME: &str = "Warming the pipelines you have used";
+
 /// Pipelines a process makes on each of its threads before another process
 /// takes its place: the compiler's and the translations' memory goes with
 /// it. (A process's first pipeline takes some 400 ms, the driver opening its
@@ -208,19 +214,12 @@ pub fn check_status() -> Result<()> {
 
     let keys = known::keys(&dir);
     let listed = std::fs::read_to_string(dir.join("warm-done.txt")).unwrap_or_default();
-    let mut done: HashSet<&str> = HashSet::new();
-    for line in listed.lines() {
-        if let Some((of, key)) = line.split_once(' ')
-            && (of == kept || (trust_old && of == fingerprint))
-        {
-            done.insert(key);
-        }
-    }
-    // (S1.3b, 2026-12-06: the driver's cache lost, nothing counts as made.)
+    // (S1.3b, 2026-12-06: the driver's cache lost, nothing counts as made.
+    // B2, 2026-12-12: a pipeline counts as made by its own fingerprint too,
+    // `MUD_WARM_OWN`.)
     let cache_lost = driver_cache_lost(&dir, &kept);
-    if cache_lost {
-        done.clear();
-    }
+    let own = known::own::fingerprints(&dir);
+    let done = made::made(&listed, &keys, &own, &fingerprint, &kept, trust_old, cache_lost).done;
     let bad: HashSet<String> = if known::bad_list_disabled() {
         HashSet::new()
     } else {
@@ -292,15 +291,11 @@ fn compile_in_play() -> Result<()> {
     let done_file = dir.join("warm-done.txt");
     let keys = known::keys(&dir);
     let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
-    // (Nothing counts as made where the driver's cache was lost, S1.3b.)
+    // (Nothing counts as made where the driver's cache was lost, S1.3b; by
+    // its own fingerprint too, B2.)
     let cache_lost = driver_cache_lost(&dir, &kept);
-    let done: HashSet<&str> = listed
-        .lines()
-        .filter(|_| !cache_lost)
-        .filter_map(|line| line.split_once(' '))
-        .filter(|(of, _)| *of == kept || (trust_old && *of == fingerprint))
-        .map(|(_, key)| key)
-        .collect();
+    let own = known::own::fingerprints(&dir);
+    let done = made::made(&listed, &keys, &own, &fingerprint, &kept, trust_old, cache_lost).done;
     let bad: HashSet<String> = if known::bad_list_disabled() {
         HashSet::new()
     } else {
@@ -318,7 +313,7 @@ fn compile_in_play() -> Result<()> {
     let done_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?);
     let refused = mudskipper_hle::play_compile::run(&dir, &all, |n, came| {
         if came.is_some() {
-            let _ = writeln!(lock(&done_out), "{kept} {}", keys[n]);
+            let _ = write!(lock(&done_out), "{}", done_lines(&kept, &keys[n], own.get(n)));
         }
     });
     if !refused.is_empty() {
@@ -352,24 +347,38 @@ pub fn run(
     let bad_file = dir.join(known::WARM_BAD_FILE);
     let keys = known::keys(&dir);
     let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
-    let mut done: HashSet<&str> = HashSet::new();
-    let mut old: HashSet<&str> = HashSet::new();
-    for line in listed.lines() {
-        if let Some((of, key)) = line.split_once(' ') {
-            if of == kept || (trust_old && of == fingerprint) {
-                done.insert(key);
-            } else if of == fingerprint {
-                old.insert(key);
-            }
-        }
-    }
     // (S1.3b, 2026-12-06: the driver's cache lost since the last warm, every
     // pipeline is made again.)
-    if driver_cache_lost(&dir, &kept) {
+    let cache_lost = driver_cache_lost(&dir, &kept);
+    if cache_lost {
         println!("the graphics driver's cache was lost since the last warm: every pipeline is made again");
-        done.clear();
     }
-    let old = old.difference(&done).count();
+    // B2 (2026-12-12, `MUD_WARM_OWN`): each pipeline's own fingerprint, by
+    // its programs' translations (`known::own`).
+    let own_began = Instant::now();
+    let own = known::own::fingerprints(&dir);
+    let made = made::made(&listed, &keys, &own, &fingerprint, &kept, trust_old, cache_lost);
+    let done = made.done;
+    let old = made.old.difference(&done).count();
+    if known::own::on() {
+        let with_own = own.iter().filter(|o| o.is_some()).count();
+        println!(
+            "own fingerprints (MUD_WARM_OWN; =0 as before): {with_own} of {} pipelines have one ({} have a program not in the \
+             cache); {} made by an earlier translator count as made, their programs translated the same; {:.1} s",
+            keys.len(),
+            keys.len().saturating_sub(with_own),
+            made.by_own,
+            own_began.elapsed().as_secs_f64()
+        );
+    }
+    // Those made under the whole fingerprint get a line of their own once.
+    if !made.own_missing.is_empty() {
+        let lines: String = made.own_missing.iter().map(|&n| own_line(&keys[n], own.get(n))).collect();
+        match std::fs::OpenOptions::new().create(true).append(true).open(&done_file).and_then(|mut f| f.write_all(lines.as_bytes())) {
+            Ok(()) => println!("{} pipelines made before given a line of their own fingerprint", made.own_missing.len()),
+            Err(e) => println!("pipelines made before could not be given a line of their own fingerprint: {e}"),
+        }
+    }
     let bad: HashSet<String> = if known::bad_list_disabled() {
         HashSet::new()
     } else {
@@ -430,6 +439,7 @@ pub fn run(
     // (Read back by the runs: these are made beside the others, not before.)
     let slow_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?);
     let bad_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&bad_file)?);
+    let own_later = Mutex::new(Vec::<usize>::new());
     run_batches(
         &all,
         processes,
@@ -468,7 +478,12 @@ pub fn run(
                     let _ = std::io::stdout().flush();
                 }
             }
-            let _ = writeln!(lock(&done_out), "{kept} {}", keys[n]);
+            let _ = write!(lock(&done_out), "{}", done_lines(&kept, &keys[n], own.get(n)));
+            // (One without an own fingerprint before, its program translated
+            // by this warm: given one after.)
+            if known::own::on() && !matches!(own.get(n), Some(Some(_))) {
+                lock(&own_later).push(n);
+            }
         },
         |n, why| {
             println!("pipeline {n} {}: {why}", keys[n]);
@@ -502,9 +517,31 @@ pub fn run(
         times.last().copied().unwrap_or(0.0),
         times.iter().sum::<f64>() / 1e3
     );
+    // Those made whose programs had no translation in the cache before:
+    // their own fingerprints now (B2).
+    let later = own_later.into_inner().unwrap_or_else(|e| e.into_inner());
+    if !later.is_empty() {
+        let now = known::own::fingerprints(&dir);
+        let lines: String = later.iter().filter(|&&n| matches!(now.get(n), Some(Some(_)))).map(|&n| own_line(&keys[n], now.get(n))).collect();
+        let _ = lock(&done_out).write_all(lines.as_bytes());
+    }
     // The drivers' cache sizes this warm leaves (S1.3b, 2026-12-06).
     record_driver_cache(&dir, &kept);
     Ok(())
+}
+
+/// The line of `key`'s own fingerprint (B2, `known::own`), where it has one.
+fn own_line(key: &str, own: Option<&Option<String>>) -> String {
+    match own {
+        Some(Some(own)) => format!("{own}{} {key}\n", known::own::OWN),
+        _ => String::new(),
+    }
+}
+
+/// The lines of a pipeline made: under the whole fingerprint (`kept`), and
+/// under its own where it has one (B2).
+fn done_lines(kept: &str, key: &str, own: Option<&Option<String>>) -> String {
+    format!("{kept} {key}\n{}", own_line(key, own))
 }
 
 /// How a worker process ended that did not end well.

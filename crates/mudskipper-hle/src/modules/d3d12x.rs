@@ -53,6 +53,34 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
     }
 }
 
+/// [`precompile`], with the cache's entry the translation is kept in
+/// (`mudskipper_gpu::shader_cache::precompile_at`; the scan's record, B1).
+pub fn precompile_at(container: &[u8]) -> Result<(bool, Option<std::path::PathBuf>), String> {
+    #[cfg(windows)]
+    {
+        mudskipper_gpu::shader_cache::precompile_at(container)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = container;
+        Err("no host".into())
+    }
+}
+
+/// What `mudskipper shaders`' outcome depends on besides the containers it
+/// finds (`mudskipper_gpu::shader_cache::scan_key`; B1, `MUD_SCAN_SKIP`);
+/// empty where there is no host.
+pub fn scan_key() -> String {
+    #[cfg(windows)]
+    {
+        mudskipper_gpu::shader_cache::scan_key()
+    }
+    #[cfg(not(windows))]
+    {
+        String::new()
+    }
+}
+
 /// Of the cached translations met since the start: those an earlier build
 /// of the translator made, those translated again, and those that came out
 /// different (`mudskipper_gpu::shader_cache`).

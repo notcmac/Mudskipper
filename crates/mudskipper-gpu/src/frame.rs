@@ -22,10 +22,18 @@ use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
 
+/// Flip after the card (`MUD_FLIP_ON_CARD`, off by default).
+#[cfg(windows)]
+pub(crate) mod flip;
+
 /// What a wait returns when its time is up first.
 const TIMEOUT: HRESULT = S_FALSE;
 /// The frame-origin event: the one that starts frames and makes tokens.
 const ORIGIN: u32 = 0;
+/// The flip event: the title waits for it, with an earlier frame's token,
+/// before each present.
+#[cfg(windows)]
+const FLIP_EVENT: u32 = 2;
 /// Make the frame's token even if the wait times out (the title starts the
 /// frame early).
 const TOKEN_ON_TIMEOUT: u32 = 2;
@@ -217,6 +225,13 @@ pub(crate) extern "system" fn wait(
     // taken here, on the title's thread (one load while none waits).
     #[cfg(windows)]
     crate::overlay::feed::title_thread_point();
+    // Flip after the card (`MUD_FLIP_ON_CARD`; one load when off): the flip
+    // of the frame whose token the title passes waits for our card to have
+    // run that frame's present first, and then for the clock as before.
+    #[cfg(windows)]
+    if kind == FLIP_EVENT {
+        flip::before_flip(token, timeout_ms);
+    }
     let (mut tick, mut wait) = next_tick(kind);
     let limit = Duration::from_millis(u64::from(timeout_ms));
     // Timed as a poll when its time is up before the clock's next tick can
@@ -285,10 +300,17 @@ pub(crate) extern "system" fn wait(
         // (`MUD_SET_HOUR`: the time of day asked for once in the world.)
         #[cfg(windows)]
         crate::overlay::feed::set_hour_tick();
+        // (The launch's times, until the world's first frame; one load after.)
+        #[cfg(windows)]
+        crate::launch::frame_begun();
         // (Diagnostics, `MUD_SLOT_STALE`: the title's records against the
         // host slots, about once a second.)
         #[cfg(all(windows, feature = "diagnostics"))]
         crate::descriptor::host::slot_watch_tick();
+        // (`MUD_SLOT_CAUSES`, `MUD_DEFAULT_SLOTS`, `MUD_LEVEL_VIEW_SWAP`,
+        // `MUD_LEVEL_SWAP_HOLD`: their looks and lines; a load each when off.)
+        #[cfg(windows)]
+        crate::descriptor::host::slot_causes::level_tick();
         if !token.is_null() {
             // SAFETY: checked non-null; the title passes its token.
             unsafe { token.write(frame) };

@@ -63,9 +63,132 @@ pub(crate) struct Readback {
     /// The hash of its title memory as the layer last left it (its creation,
     /// a landing, or a CPU write found and sent up); `None` if unreadable.
     hash: Mutex<Option<[u8; 32]>>,
+    /// With [`at_lock`]: copies that ran and wait for the title's next lock
+    /// to land, oldest first.
+    pending: Mutex<Vec<Pending>>,
+}
+
+/// A copy that ran and waits for a lock ([`at_lock`]): its read-back
+/// buffer (kept from being taken again meanwhile: [`HELD_BUFFER`]) and the
+/// range, as offsets in the object.
+struct Pending {
+    buffer: ID3D12Resource,
+    from: usize,
+    to: usize,
+}
+
+/// A read-back buffer's "last used by" while a copy waits in it for a lock:
+/// no finished submission is ever this late, so [`Readback::buffer`] does
+/// not take it.
+const HELD_BUFFER: u64 = u64::MAX;
+
+/// At most so many copies of one object wait for a lock ([`Readback::hold`]);
+/// fewer than the read-back buffers an object keeps (four), so one is free.
+const PENDING_MOST: usize = 3;
+
+/// `MUD_READBACK_AT_LOCK=1` (off by default; read once; with
+/// `MUD_READBACK_EVENTS`): a readback object's copies land in title memory
+/// when the title takes its next lock on it, not as soon as their
+/// submission has run; a copy a later one covers before any lock is never
+/// landed (nobody could have read it).
+///
+/// Why: the title reads its readback objects through a read lock
+/// (`tex_lock` of mode 1, larp's reading; `crate::wcheap::locked`), which is
+/// where this lands them, ahead of the title's read; every other landing
+/// was work nobody read, done on the relay thread ahead of telling the title
+/// its fences: in play-1797088305 some 750 copies (16 MB) a second landed,
+/// each mapped, copied and its whole object hashed, among the relay's
+/// "read-backs themselves" of 1.2-1.4 ms a frame. The READBACKS line counts
+/// those landed at a lock and those never landed.
+///
+/// What it risks: a read of the object's memory that is not under a lock
+/// (none seen so far: the title's code reads them after `tex_lock`) finds
+/// the copy before; and a lock lands on the title's thread (a map, the
+/// copy, a hash of the object: microseconds).
+pub(crate) fn at_lock() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("MUD_READBACK_AT_LOCK").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!(
+                "readback objects' copies land at the title's next lock on them, and one a later copy covers first never \
+                 lands (MUD_READBACK_AT_LOCK)"
+            );
+        }
+        on
+    })
+}
+
+/// Whether a waiting copy of `old` (offsets in the object) is covered by
+/// the newer `new`: then nobody can read it any more. Pure.
+fn covers(new: (usize, usize), old: (usize, usize)) -> bool {
+    new.0 <= old.0 && old.1 <= new.1
 }
 
 impl Readback {
+    /// With [`at_lock`]: the copy of `[from, to)` in `buffer` (its
+    /// submission has run) waits for the title's next lock; the waiting
+    /// copies it covers are let go unlanded.
+    fn hold(&self, buffer: ID3D12Resource, from: usize, to: usize) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = Vec::with_capacity(pending.len() + 1);
+        for p in pending.drain(..) {
+            if covers((from, to), (p.from, p.to)) {
+                add(SUPERSEDED, 1);
+                add(SUPERSEDED_BYTES, (p.to - p.from) as u64);
+                self.mark_buffer(&p.buffer, 0);
+            } else {
+                kept.push(p);
+            }
+        }
+        self.mark_buffer(&buffer, HELD_BUFFER);
+        kept.push(Pending { buffer, from, to });
+        // At most so many wait (an object never locked, written in ranges
+        // that do not cover each other, would hold a buffer for each): the
+        // oldest lands now, as without the switch.
+        while kept.len() > PENDING_MOST {
+            let p = kept.remove(0);
+            if land_one(self, &p.buffer, p.from, p.to) {
+                add(EAGER, 1);
+            }
+            self.mark_buffer(&p.buffer, 0);
+        }
+        *pending = kept;
+        add(HELD, 1);
+    }
+
+    /// The copies waiting for a lock ([`at_lock`]) land now, oldest first
+    /// (the title has just taken a lock on it).
+    fn land_pending(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.is_empty() {
+            return;
+        }
+        for p in pending.drain(..) {
+            if self.alive() && land_one(self, &p.buffer, p.from, p.to) {
+                add(AT_LOCK, 1);
+                add(AT_LOCK_BYTES, (p.to - p.from) as u64);
+            }
+            self.mark_buffer(&p.buffer, 0);
+        }
+    }
+
+    /// Notes `buffer`, one of its read-back buffers, as last used by `used`
+    /// (0: free; [`HELD_BUFFER`]: a copy waits in it).
+    fn mark_buffer(&self, buffer: &ID3D12Resource, used: u64) {
+        let mut buffers = self.buffers.lock().unwrap_or_else(|e| e.into_inner());
+        use windows::core::Interface;
+        if let Some(b) = buffers.iter_mut().find(|(b, _)| b.as_raw() == buffer.as_raw()) {
+            b.1 = used;
+        }
+    }
+
+    /// Lets go of the copies waiting for a lock (released, or let go under
+    /// a creation over it): their buffers go with it.
+    fn drop_pending(&self) {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     /// A read-back buffer of its size that no submission still in the air
     /// uses (`finished`: the newest finished submission), noted as used by
     /// `number`; `make` makes one when none is free (at most four kept).
@@ -140,7 +263,16 @@ const CLOSE_UNCHANGED: usize = 21;
 const CPU_WRITES: usize = 22;
 const CPU_WRITE_BYTES: usize = 23;
 const CLOSE_NOT_JUDGED: usize = 24;
-const N: usize = 25;
+/// With [`at_lock`]: copies that waited for a lock; of them landed at one
+/// (and bytes), and let go unlanded, a later copy covering them (and bytes).
+const HELD: usize = 25;
+const AT_LOCK: usize = 26;
+const AT_LOCK_BYTES: usize = 27;
+const SUPERSEDED: usize = 28;
+const SUPERSEDED_BYTES: usize = 29;
+/// Landed at once for too many waiting ([`PENDING_MOST`]).
+const EAGER: usize = 30;
+const N: usize = 31;
 
 static EVER: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
 
@@ -179,6 +311,7 @@ pub(crate) fn created(start: usize, len: usize, coherent: bool) {
         landed: AtomicU64::new(0),
         seq: AtomicU64::new(0),
         hash: Mutex::new(None),
+        pending: Mutex::default(),
     });
     // What the layer leaves there to begin with is what the creation left: a
     // lock closed before any landing is judged against it.
@@ -189,6 +322,7 @@ pub(crate) fn created(start: usize, len: usize, coherent: bool) {
     for s in over {
         if let Some(old) = map.remove(&s) {
             old.alive.store(false, Relaxed);
+            old.drop_pending();
             add(OVER, 1);
         }
     }
@@ -221,6 +355,7 @@ pub(crate) fn released(start: usize) -> bool {
     }
     let Some(rb) = OBJECTS.write().unwrap_or_else(|e| e.into_inner()).remove(&start) else { return false };
     rb.alive.store(false, Relaxed);
+    rb.drop_pending();
     add(RELEASED, 1);
     true
 }
@@ -261,6 +396,8 @@ fn title_hash(rb: &Readback) -> Option<[u8; 32]> {
 /// The copies of a submission that has run: each range written at the
 /// title's address as the layer's own write.
 pub(crate) fn land(backs: Vec<Back>) {
+    // (`MUD_READBACK_AT_LOCK`: they wait for the title's next lock.)
+    let wait = at_lock();
     for back in backs {
         let rb = &back.rb;
         let _ = rb.in_air.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1));
@@ -268,35 +405,47 @@ pub(crate) fn land(backs: Vec<Back>) {
             add(GONE, 1);
             continue;
         }
-        let len = back.to - back.from;
-        let mut data = std::ptr::null_mut();
-        let read = D3D12_RANGE { Begin: back.from, End: back.to };
-        // SAFETY: our read-back buffer, written by the submission that has
-        // run; the range lies inside it.
-        if unsafe { back.buffer.Map(0, Some(&read), Some(&mut data)) }.is_err() || data.is_null() {
-            add(NOT_MAPPED, 1);
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!("a readback object's read-back buffer could not be mapped: not written (said once)"));
+        if wait {
+            rb.hold(back.buffer.clone(), back.from, back.to);
             continue;
         }
-        let at = rb.start + back.from;
-        rb.seq.fetch_add(1, Relaxed);
-        {
-            let _ours = crate::watch::our_write_guard(at, len);
-            // SAFETY: the mapped range read above; the title's object, alive.
-            crate::host::copy_mapped(at as *mut u8, unsafe { data.cast::<u8>().add(back.from) }, len, true);
-        }
-        // SAFETY: mapped above; nothing written.
-        unsafe { back.buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 })) };
-        // The whole object as the layer leaves it: what a lock's close
-        // compares title memory with.
-        *rb.hash.lock().unwrap_or_else(|e| e.into_inner()) = title_hash(rb);
-        rb.seq.fetch_add(1, Relaxed);
-        rb.landed.fetch_add(1, Relaxed);
-        add(LANDED, 1);
-        add(LANDED_BYTES, len as u64);
+        land_one(rb, &back.buffer, back.from, back.to);
     }
     line();
+}
+
+/// The copy of `[from, to)` (offsets in the object) in `buffer`, whose
+/// submission has run, written at the title's address as the layer's own
+/// write. Whether it was.
+fn land_one(rb: &Readback, buffer: &ID3D12Resource, from: usize, to: usize) -> bool {
+    let len = to - from;
+    let mut data = std::ptr::null_mut();
+    let read = D3D12_RANGE { Begin: from, End: to };
+    // SAFETY: our read-back buffer, written by the submission that has
+    // run; the range lies inside it.
+    if unsafe { buffer.Map(0, Some(&read), Some(&mut data)) }.is_err() || data.is_null() {
+        add(NOT_MAPPED, 1);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::warn!("a readback object's read-back buffer could not be mapped: not written (said once)"));
+        return false;
+    }
+    let at = rb.start + from;
+    rb.seq.fetch_add(1, Relaxed);
+    {
+        let _ours = crate::watch::our_write_guard(at, len);
+        // SAFETY: the mapped range read above; the title's object, alive.
+        crate::host::copy_mapped(at as *mut u8, unsafe { data.cast::<u8>().add(from) }, len, true);
+    }
+    // SAFETY: mapped above; nothing written.
+    unsafe { buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 })) };
+    // The whole object as the layer leaves it: what a lock's close
+    // compares title memory with.
+    *rb.hash.lock().unwrap_or_else(|e| e.into_inner()) = title_hash(rb);
+    rb.seq.fetch_add(1, Relaxed);
+    rb.landed.fetch_add(1, Relaxed);
+    add(LANDED, 1);
+    add(LANDED_BYTES, len as u64);
+    true
 }
 
 // ----- The title's locks -----
@@ -305,6 +454,11 @@ pub(crate) fn land(backs: Vec<Back>) {
 /// read finds title memory as it is, the newest copy landed, and is counted
 /// by what that is; nothing waits.
 pub(crate) fn locked(rb: &Readback, read: bool) {
+    // (`MUD_READBACK_AT_LOCK`: what waits lands now, before the title has
+    // the pointer's bytes, for any lock: a write lock's bytes go on top.)
+    if at_lock() {
+        rb.land_pending();
+    }
     if !read {
         add(WRITE_LOCKS, 1);
         return;
@@ -379,7 +533,9 @@ fn line() {
          released {}, let go under a creation over them {}; copied back {} ({:.2} MB), not copied: no read-back buffer {}, \
          no list {}; read-back buffers made {} ({:.2} MB); landed {} ({:.2} MB), not written: released {}, not mapped {}; \
          read locks: every copy landed {}, a copy in the air {}, none landed yet {}; locks that may write {}; at a lock's \
-         close {}: as left {}, a CPU write sent up whole {} ({:.2} MB), not judged {}",
+         close {}: as left {}, a CPU write sent up whole {} ({:.2} MB), not judged {}; waiting for a lock \
+         (MUD_READBACK_AT_LOCK {}): {} copies, landed at a lock {} ({:.2} MB), never landed as a later copy covered them {} \
+         ({:.2} MB), landed at once as too many waited {}",
         secs - last,
         now[1].0,
         mb(now[1].1),
@@ -406,6 +562,13 @@ fn line() {
         d[CPU_WRITES],
         mb(d[CPU_WRITE_BYTES]),
         d[CLOSE_NOT_JUDGED],
+        if at_lock() { "on" } else { "off" },
+        d[HELD],
+        d[AT_LOCK],
+        mb(d[AT_LOCK_BYTES]),
+        d[SUPERSEDED],
+        mb(d[SUPERSEDED_BYTES]),
+        d[EAGER],
     );
     tracing::info!("{text}");
     crate::overlay::recording_line(&text);
@@ -450,6 +613,37 @@ mod tests {
         locked(&rb, true);
         assert!(EVER[READ_NEVER].load(Relaxed) >= 1);
         assert!(released(start));
+        drop(bytes);
+    }
+
+    /// `MUD_READBACK_AT_LOCK`: a waiting copy is let go unlanded only where
+    /// a newer copy holds all of its bytes (nobody can read it any more);
+    /// one the newer holds in part still lands, before the newer.
+    #[test]
+    fn a_waiting_copy_goes_unlanded_only_when_a_newer_one_covers_it() {
+        assert!(covers((0, 256), (0, 256)), "the same range again");
+        assert!(covers((0, 256), (64, 128)), "a part of it");
+        assert!(!covers((64, 256), (0, 128)), "in part: the first bytes are only in the older copy");
+        assert!(!covers((0, 64), (64, 128)), "beside it");
+        assert!(!covers((64, 128), (0, 256)), "a smaller newer copy");
+        // Fewer wait than an object keeps read-back buffers: one stays free.
+        const { assert!(PENDING_MOST < 4) };
+    }
+
+    /// Nothing waiting: a lock lands nothing and the object is as it was.
+    #[test]
+    fn a_lock_with_nothing_waiting_changes_nothing() {
+        let bytes = vec![3u8; 0x100];
+        let start = bytes.as_ptr() as usize;
+        created(start, 0x100, true);
+        let rb = at(start).unwrap();
+        let hash = *rb.hash.lock().unwrap();
+        rb.land_pending();
+        assert_eq!(*rb.hash.lock().unwrap(), hash);
+        assert_eq!(rb.landed.load(Relaxed), 0);
+        assert!(!closing(&rb));
+        assert!(released(start));
+        assert!(rb.pending.lock().unwrap().is_empty());
         drop(bytes);
     }
 }

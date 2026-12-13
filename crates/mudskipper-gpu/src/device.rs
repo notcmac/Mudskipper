@@ -373,6 +373,10 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         // SAFETY: the title's out pointer (a local of its own).
         unsafe { *out = std::ptr::null() };
     }
+    // `MUD_PRECOMPILED_LOG`: every call's description logged and matched
+    // against the pipelines the title then makes (still E_NOTIMPL).
+    #[cfg(windows)]
+    crate::pipeline::precompiled::called(SLOT, calls, desc);
     if calls <= 4 || calls.is_power_of_two() {
         // Sixteen 64-bit words at `at`, read through the kernel: neither
         // pointer is known to be mapped.

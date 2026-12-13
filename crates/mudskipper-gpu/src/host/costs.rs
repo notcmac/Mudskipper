@@ -447,6 +447,13 @@ pub(crate) const PRELUDE: &str = "texture uploads and copies ahead of a list";
 /// of the time between our lists.
 pub(crate) const FRAMEGEN_OURS: &str = "frame generation: our in-between frames";
 
+/// Whether a pair of ours is frame generation's, [`FRAMEGEN_OURS`] or one of
+/// its passes timed on its own (`crate::interp`, `MUD_FG_PASS_TIMES`): on a
+/// queue of its own, kept out of the time between our lists.
+fn framegen_ours(what: &str) -> bool {
+    what == FRAMEGEN_OURS || what.starts_with("frame generation pass:")
+}
+
 /// What the ring calls the card copies' changed bytes sent up ahead of a
 /// submission (`card_before`, in a call of its own).
 pub(crate) const SENT_UP: &str = "card copies: changed bytes sent up";
@@ -1705,7 +1712,7 @@ fn sum(s: &mut Sums, marks: &[Mark], stamps: &[u64], gaps: bool, origin: Option<
         }
         if gaps {
             span = Some(span.map_or((start, end), |(a, b)| (a.min(start), b.max(end))));
-        } else if *ours != Some(FRAMEGEN_OURS) {
+        } else if !ours.is_some_and(framegen_ours) {
             // (Pairs of several lists of ours: each on its own.)
             s.spans.push((start, end, ours.map_or(5, list_kind_of)));
         }

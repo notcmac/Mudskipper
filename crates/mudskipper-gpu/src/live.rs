@@ -883,46 +883,32 @@ fn fps_counter_changed() {
     crate::overlay::save("fps_counter", if FPS_COUNTER.get() { "1" } else { "0" });
 }
 
-/// FSR frame generation (`crate::framegen`): `MUD_FSR_FRAMEGEN` if set;
-/// else what the menu saved last; off by default. It switches live once the
-/// swap chain is FFX's (made at the start when asked for and the DLL is
-/// there); otherwise a change applies at the next start. Saved when changed
-/// in the menu.
+/// Frame generation (`crate::framegen`, GDFG's in-between frames; the user's
+/// mode 2, the switch shown as frame generation): `MUD_FSR_FRAMEGEN` if set
+/// (the name kept from FSR's frame generation, removed 2026-12-12, so saved
+/// settings and the launcher keep working); else what the menu saved last;
+/// off by default. Switches live in a run with the upscaler. Saved when
+/// changed in the menu. (The gaps filled unseen, mode 1, are
+/// `MUD_FG_GAP_FILL`'s, not this switch's.)
 pub(crate) static FRAMEGEN: LiveBool = LiveBool::new("MUD_FSR_FRAMEGEN", crate::framegen::asked);
-/// Frame generation's in-between frames made by motion search of our own
-/// (`crate::interp`, the user's "Playstation Window"), in place of FSR's
-/// interpolation, inside the same swap chain (`MUD_FRAMEGEN_MOTION=1`;
-/// off). No longer offered in the launcher or the menu (the user,
-/// 2026-12-04: the game's motion vectors are better); with
-/// [`FRAMEGEN_VECTORS`] on, that is used first.
-pub(crate) static FRAMEGEN_MOTION: LiveBool =
-    LiveBool::new("MUD_FRAMEGEN_MOTION", || crate::switch::on("MUD_FRAMEGEN_MOTION"));
-/// With [`FRAMEGEN_MOTION`]: the motion is the game's own (its motion vectors
-/// and depth as the upscaler had them), not searched for in the pictures
-/// (`MUD_FRAMEGEN_GAME_MOTION`; on, `0` or `off`: the search). Searched,
-/// the in-between frames looked bad in the game.
-pub(crate) static FRAMEGEN_GAME_MOTION: LiveBool = LiveBool::new("MUD_FRAMEGEN_GAME_MOTION", || {
-    std::env::var("MUD_FRAMEGEN_GAME_MOTION").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
-});
 
 /// Frame generation's in-between frames by the new method (`crate::interp`,
 /// `docs/framegen-plan.md`): moved along the game's own motion vectors to
-/// the in-between time, blended by time, the HUD kept still; FSR's
-/// interpolation for frames without the game's motion (menus). The only
-/// way offered in the launcher and the menu since 2026-12-04, so on by
-/// default (`MUD_FRAMEGEN_VECTORS`; `0` or `off`: FSR's interpolation, or
-/// [`FRAMEGEN_MOTION`] when that is set).
+/// the in-between time, blended by time, the HUD kept still; frames without
+/// the game's motion (menus) shown as they are. The only way offered in the
+/// launcher and the menu since 2026-12-04, so on by default
+/// (`MUD_FRAMEGEN_VECTORS`; `0` or `off`: no in-between frames, and no gap
+/// frames). The motion search it replaced (`MUD_FRAMEGEN_MOTION`,
+/// `MUD_FRAMEGEN_GAME_MOTION`) was removed on 2026-12-12.
 pub(crate) static FRAMEGEN_VECTORS: LiveBool = LiveBool::new("MUD_FRAMEGEN_VECTORS", || {
     std::env::var("MUD_FRAMEGEN_VECTORS").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
 });
 
 /// How many frames are shown for each of the game's with frame generation
-/// on (`MUD_FRAMEGEN_TIMES`, 2 to 4; 2). 2: one in-between frame, which
-/// FFX's swap chain paces. 3: two in-between frames of ours, made together
-/// at the game's present and shown by a thread of ours a third of the
-/// game's frame time apart (`crate::host::multi`); 4: three, a quarter
-/// apart (as larp's `mvfg.rs`). 3 and 4 need our in-between frames
-/// ([`FRAMEGEN_VECTORS`]), else 2.
+/// on (`MUD_FRAMEGEN_TIMES`, 2 to 4; 2): one to three in-between frames of
+/// ours, shown by a thread of ours evenly over the game's frame time
+/// (`crate::host::multi`; 4 as larp's `mvfg.rs`). They need our in-between
+/// frames ([`FRAMEGEN_VECTORS`]).
 pub(crate) static FRAMEGEN_TIMES: LiveF32 = LiveF32::new("MUD_FRAMEGEN_TIMES", || {
     env_f32("MUD_FRAMEGEN_TIMES").map_or(2.0, |v| v.clamp(2.0, 4.0).round())
 });
@@ -991,13 +977,18 @@ pub(crate) static FRAMEGEN_PATH: LiveBool = LiveBool::new("MUD_FRAMEGEN_PATH", |
 pub(crate) static FRAMEGEN_STENCIL: LiveBool = LiveBool::new("MUD_FRAMEGEN_STENCIL", || {
     std::env::var("MUD_FRAMEGEN_STENCIL").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
 });
-/// The stencil bits that make a class for [`FRAMEGEN_STENCIL`], as read off
-/// debug view 6 (`MUD_FRAMEGEN_STENCIL_MASK`, 0 to 255, decimal or `0x`
-/// hex; 0 none). 255 by default, every bit, until the game's car bits are
-/// known (2026-12-07, unrecorded).
+/// The stencil bits that make a class for [`FRAMEGEN_STENCIL`]
+/// (`MUD_FRAMEGEN_STENCIL_MASK`, 0 to 255, decimal or `0x` hex; 0 none).
+/// `0x47` by default since 2026-12-12 (255, every bit, before): the game's
+/// programs as `MUD_FRAMEGEN_STENCIL_LOG` read them (play-1797074810) write
+/// 0x40 for what moves, with 1 people (`PS_DeferredPed*`: 0x41), 2 vehicles
+/// (`PS_Vehicle*`: 0x42), 5 hair (0x45), and 3 foliage and trees (0x03);
+/// later passes set 0x08 (interiors), 0x10 (water's resolve, blits), 0x20
+/// (full-screen passes) and 0x80 (fire volumes) over them, which with every
+/// bit made one car two classes from one frame to the next.
 pub(crate) static FRAMEGEN_STENCIL_MASK: LiveF32 = LiveF32::ranged(
     "MUD_FRAMEGEN_STENCIL_MASK",
-    || std::env::var("MUD_FRAMEGEN_STENCIL_MASK").ok().and_then(|v| parse_mask(&v)).map_or(255.0, f32::from),
+    || std::env::var("MUD_FRAMEGEN_STENCIL_MASK").ok().and_then(|v| parse_mask(&v)).map_or(71.0, f32::from),
     0.0,
     255.0,
 );
@@ -1052,8 +1043,8 @@ pub(crate) static FRAMEGEN_WIDE_SEARCH: LiveBool = LiveBool::new("MUD_FRAMEGEN_W
     std::env::var("MUD_FRAMEGEN_WIDE_SEARCH").map_or(true, |v| !matches!(v.trim(), "0" | "off"))
 });
 
-/// Even pacing of our presenting thread (`host::multi`; 3x, 4x, and 2x with
-/// `MUD_FG_OWN_PACER`): in-between frames at exact even steps of the game's
+/// Even pacing of our presenting thread (`host::multi`; 2x to 4x off the
+/// lane, `MUD_FRAMEGEN_ASYNC=0`): in-between frames at exact even steps of the game's
 /// frame time (a steady timeline, a high-resolution timer), late ones
 /// dropped (the MVFG plan of 2026-12-09, G7; `MUD_FRAMEGEN_EVEN_PACE`; off
 /// by default: on the lane, `MUD_FRAMEGEN_ASYNC`, the ready-first pacing the
@@ -1677,7 +1668,7 @@ pub(crate) fn entries() -> &'static [Entry] {
         Entry {
             group: "Overlay",
             label: "FPS counter (top left)",
-            description: "A small counter at the top left while playing: the frames shown a second and, with frame generation, the game's own and what makes the in-between ones (FSR or the motion interpolation). The full HUD (F3) shows more and takes its place while on. Remembered for the next runs.",
+            description: "A small counter at the top left while playing: the frames shown a second and, with frame generation, the game's own and what makes the in-between ones (FSR or GDFG). The full HUD (F3) shows more and takes its place while on. Remembered for the next runs.",
             kind: Kind::Bool(&FPS_COUNTER),
             apply: Some(fps_counter_changed),
         },
@@ -1712,7 +1703,7 @@ pub(crate) fn entries() -> &'static [Entry] {
         Entry {
             group: "Overlay",
             label: "Pictures with F2",
-            description: "For finding what looks wrong: while F2 records, the picture the upscaler is given (at the render size, before the upscaling and the game's UI) is kept for every frame, and when F2 stops it is saved beside the recording, in a folder of its name ending -pictures: a PNG each named by its frame's line in the recording (clock and frame number), pictures.csv, and flipbook.html, which steps through them with the recording's lines beside them. Light is made 8-bit with one exposure for the whole recording; texels that are no number or infinite show magenta. Kept in memory until F2 stops: the last 4 GB (about 11 s at 60 frames a second; MUD_REC_PICTURES_GB, MUD_REC_PICTURES_EVERY keeps one in so many). While frame generation makes frames, the frames shown are kept instead, in the order shown: each in-between frame (a cyan square edged black in its bottom-right corner, its name ending _between) and the real frame after it (_real), as presented with the game's UI, at half the size each way (MUD_REC_PICTURES_BETWEEN=0: the upscaler's pictures). Costs a copy on the card and some CPU a frame while recording. Off by default. MUD_REC_PICTURES. Live.",
+            description: "For finding what looks wrong: while F2 records, the picture the upscaler is given (at the render size, before the upscaling and the game's UI) is kept for every frame, and when F2 stops it is saved beside the recording, in a folder of its name ending -pictures: a PNG each named by its frame's line in the recording (clock and frame number), pictures.csv, and flipbook.html, which steps through them with the recording's lines beside them. Light is made 8-bit with one exposure for the whole recording; texels that are no number or infinite show magenta. Kept in memory until F2 stops: the last 4 GB (about 11 s at 60 frames a second; MUD_REC_PICTURES_GB, MUD_REC_PICTURES_EVERY keeps one in so many). Costs a copy on the card and some CPU a frame while recording. Off by default. MUD_REC_PICTURES. Live.",
             kind: Kind::Bool(&REC_PICTURES),
             apply: None,
         },
@@ -1764,7 +1755,7 @@ pub(crate) fn entries() -> &'static [Entry] {
         Entry {
             group: "Frame generation",
             label: "Frame generation",
-            description: "In-between frames made from the game's own motion vectors: each pixel moved along the game's motion to the in-between time, both frames blended by time, the HUD kept still, with depth, motion, edge light, picture and edge motion checks against ghosts and seams (each can be turned off for a test: MUD_FRAMEGEN_DEPTH, _SAME_MOTION, _EDGE_LIGHT, _PICTURE, _EDGE_MOTION = 0). FSR's swap chain paces them; frames without the game's motion (menus) get FSR's. Live once the run started with it; otherwise from the next start. Remembered for the next runs.",
+            description: "GDFG (game data frame generation): in-between frames made from the game's own data: each pixel moved along the game's motion to the in-between time, both frames blended by time, the depth checked with the game's camera where only the camera moved, people and vehicles kept apart by the game's stencil classes, the HUD laid over from the game's own UI layer, with depth, motion, edge light, picture and edge motion checks against ghosts and seams (each can be turned off for a test: MUD_FRAMEGEN_DEPTH, _SAME_MOTION, _EDGE_LIGHT, _PICTURE, _EDGE_MOTION = 0). Our own thread shows them evenly through a plain swap chain (FSR's frame generation was removed); frames without the game's motion (menus) are shown as they are. Switches at the next frame in a run with the upscaler. Remembered for the next runs.",
             kind: Kind::Bool(&FRAMEGEN),
             apply: Some(framegen_changed),
         },

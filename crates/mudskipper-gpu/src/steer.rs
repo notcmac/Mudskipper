@@ -19,7 +19,17 @@
 //! - when the walk is stuck: the view beside and above the player (the sky
 //!   left out) has not changed from a second before for 2 s while the stick
 //!   is up: for 1.2 s, the other way each time and longer each time in a row
-//!   (up to 4.8 s), so a corner is got out of.
+//!   (up to 4.8 s), so a corner is got out of;
+//! - otherwise towards open ground (2026-12-12, the user: "path find better and
+//!   actually walk towards open areas"): each column's openness is how far
+//!   the ground reaches there ([`OPEN_ROWS`], each sample at most
+//!   [`OPEN_CAP`] m, so the sky is no way), smoothed over five columns and a
+//!   little in favour of the middle; where the most open column is at least
+//!   [`SEEK_BETTER`] times as open as straight ahead, and straight ahead is
+//!   under [`SEEK_ENOUGH`] m, the camera turns towards it in proportion to how
+//!   far off it is (at most [`SEEK_MOST`]), smoothed from frame to frame. The
+//!   way it opens moves to the middle as the camera turns, so the turn ends
+//!   by itself.
 //!
 //! The player is the nearest thing in the lower middle of the view (a
 //! third-person camera); its distance makes the obstacle test relative.
@@ -49,6 +59,23 @@ pub fn on() -> bool {
         let on = crate::switch::on("MUD_AUTO_STEER");
         if on {
             tracing::info!(beyond_player_m = near_m(), "auto-steer (MUD_AUTO_STEER): the scripted walk is steered by the game's depth");
+        }
+        on
+    })
+}
+
+/// `MUD_AUTO_STEER_DRIVE=1` (off unless set; 2026-12-12, driving test runs,
+/// `claude-tools/test-run.ps1 -Drive`): the steering drives a vehicle while
+/// the scripted keys hold W (its accelerator): the turn goes to the left
+/// stick (the wheel) and the chase camera, following the vehicle, turns
+/// with it; the vehicle is the nearest thing in the lower middle, as the
+/// player on foot.
+pub fn driving() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("MUD_AUTO_STEER_DRIVE");
+        if on {
+            tracing::info!("auto-steer (MUD_AUTO_STEER_DRIVE): a vehicle is driven: the turn goes to its wheel while W is held");
         }
         on
     })
@@ -118,9 +145,118 @@ const PLAYER_NEAREST: f32 = 0.5;
 const PLAYER_FARTHEST: f32 = 12.0;
 /// The player's distance taken while none has been seen (m).
 const PLAYER_UNSEEN: f32 = 3.0;
+/// The rows a column's openness is read from (the ground from the horizon
+/// to near the player's feet), and the most a sample counts (m).
+const OPEN_ROWS: std::ops::Range<usize> = 3..7;
+const OPEN_CAP: f32 = 150.0;
+/// Seeking open ground: the most open column at least this many times as
+/// open as straight ahead, straight ahead under [`SEEK_ENOUGH`] m; the turn
+/// per share of half the view the way is off the middle, at most
+/// [`SEEK_MOST`]; the share of a frame's new turn taken (smoothing).
+const SEEK_BETTER: f32 = 1.6;
+const SEEK_ENOUGH: f32 = 60.0;
+/// Early avoidance (2026-12-12, the user: "doesnt look far enough away so
+/// you hit something before turning"): an obstacle ahead within this many
+/// times the obstacle distance, not yet within it, turns gently towards the
+/// more open side, harder as it nears (at most [`EARLY_MOST`] of a full turn).
+const EARLY: f32 = 1.6;
+const EARLY_MOST: f32 = 0.5;
+const SEEK_GAIN: f32 = 0.9;
+const SEEK_MOST: f32 = 0.45;
+const SEEK_EASE: f32 = 0.25;
 
 /// The stick's x the steering asks for now (f32 bits).
 static TURNING: AtomicU32 = AtomicU32::new(0);
+/// The pace asked for now ([`Pace`]): the throttle (or on foot the stick's
+/// share) and the brake, from 0 to 1 (f32 bits).
+static THROTTLE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+static BRAKE: AtomicU32 = AtomicU32::new(0);
+
+/// The throttle the steering asks for now (2026-12-12, the user: "speed
+/// depending on how much space you have in front of you"): 1 with the switch
+/// off or nothing read yet.
+pub fn throttle() -> f32 {
+    if !on() {
+        return 1.0;
+    }
+    f32::from_bits(THROTTLE.load(Relaxed))
+}
+
+/// The brake the steering asks for now (0 with the switch off).
+pub fn brake() -> f32 {
+    if !on() {
+        return 0.0;
+    }
+    f32::from_bits(BRAKE.load(Relaxed))
+}
+
+/// Pace by the free distance ahead (`gap`: the distance ahead less the
+/// player's or the vehicle's, in metres): the throttle rises from 0 at
+/// [`STOP_SHARE`] of the obstacle distance past the player to 1 at
+/// [`OPEN_SHARE`] of it; within the first it brakes ([`STOP_BRAKE`]); when the
+/// gap closes fast enough to be gone within [`CONTACT_S`] it brakes the harder
+/// the sooner, the throttle cut; while turning hard at most [`TURN_PACE`]. The
+/// throttle and the brake ease from frame to frame ([`PACE_EASE`]); while
+/// there is room at least [`LEAST_PACE`], so the walk or the drive goes on.
+const STOP_SHARE: f32 = 0.6;
+const OPEN_SHARE: f32 = 2.5;
+const STOP_BRAKE: f32 = 0.6;
+const CONTACT_S: f32 = 1.5;
+const TURN_PACE: f32 = 0.5;
+const PACE_EASE: f32 = 0.2;
+const LEAST_PACE: f32 = 0.25;
+
+/// The pace's state: the gap and when it was read last (for how fast it
+/// closes, smoothed), and the throttle and brake asked last.
+#[derive(Debug, Default)]
+pub(crate) struct Pace {
+    gap: Option<(Duration, f32)>,
+    closing: f32,
+    pub(crate) throttle: f32,
+    pub(crate) brake: f32,
+}
+
+impl Pace {
+    /// One frame at `now`: the free distance ahead `gap` (m), the obstacle
+    /// distance past the player `beyond` (m), the turn asked (`turn`): the
+    /// throttle and the brake.
+    pub(crate) fn step(&mut self, now: Duration, gap: f32, beyond: f32, turn: f32) -> (f32, f32) {
+        let gap = gap.max(0.0);
+        if let Some((at, was)) = self.gap {
+            let dt = now.saturating_sub(at).as_secs_f32();
+            if dt > 0.0 {
+                let rate = ((was - gap) / dt).clamp(-100.0, 100.0);
+                self.closing += (rate - self.closing) * 0.3;
+            }
+        }
+        self.gap = Some((now, gap));
+        let (stop, open) = (beyond * STOP_SHARE, beyond * OPEN_SHARE);
+        let mut throttle = ((gap - stop) / (open - stop).max(1e-3)).clamp(0.0, 1.0);
+        let mut brake = 0.0f32;
+        if gap < stop {
+            throttle = 0.0;
+            brake = STOP_BRAKE;
+        } else {
+            throttle = throttle.max(LEAST_PACE);
+        }
+        if self.closing > 0.5 {
+            let contact = gap / self.closing;
+            if contact < CONTACT_S {
+                throttle = 0.0;
+                brake = brake.max((1.0 - contact / CONTACT_S).clamp(0.0, 1.0));
+            }
+        }
+        if turn.abs() >= TURN - 1e-6 {
+            throttle = throttle.min(TURN_PACE);
+        }
+        self.throttle += (throttle - self.throttle) * PACE_EASE;
+        self.brake += (brake - self.brake) * PACE_EASE;
+        if self.brake < 0.02 {
+            self.brake = 0.0;
+        }
+        (self.throttle, self.brake)
+    }
+}
 /// Whether the scripted keys hold the left stick up now.
 static WALKING: AtomicBool = AtomicBool::new(false);
 
@@ -200,7 +336,7 @@ pub(crate) fn chose(title: usize, same_size: usize) {
 /// right thirds', how much the view beside and above the player changed from
 /// the samples it is compared with, and the middle third's distance row by
 /// row.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct View {
     pub(crate) player: Option<f32>,
     pub(crate) ahead: f32,
@@ -208,6 +344,16 @@ pub(crate) struct View {
     pub(crate) right: f32,
     pub(crate) change: f32,
     pub(crate) rows: [f32; ROWS],
+    /// Each column's openness: the median distance of its ground rows
+    /// ([`OPEN_ROWS`]; the player's columns above the player only), each
+    /// sample at most [`OPEN_CAP`] m.
+    pub(crate) open: [f32; COLUMNS],
+}
+
+impl Default for View {
+    fn default() -> View {
+        View { player: None, ahead: 0.0, left: 0.0, right: 0.0, change: 0.0, rows: [0.0; ROWS], open: [0.0; COLUMNS] }
+    }
 }
 
 /// Whether depth is larger near, told from the far values among `raw`:
@@ -281,7 +427,29 @@ pub(crate) fn view(raw: &[f32; SAMPLES], before: Option<&[f32; SAMPLES]>, revers
             quantile(&mut changes, 0.75)
         }
     });
-    View { player, ahead, left, right, change, rows }
+    let mut open = [0.0; COLUMNS];
+    for (c, o) in open.iter_mut().enumerate() {
+        let rows = if PLAYER.contains(&c) { OPEN_ROWS.start..BESIDE.start } else { OPEN_ROWS };
+        let mut column: Vec<f32> = rows.map(|r| at(r, c).min(OPEN_CAP)).collect();
+        *o = quantile(&mut column, 0.5);
+    }
+    View { player, ahead, left, right, change, rows, open }
+}
+
+/// Of a view's column openness `open`: the most open way (smoothed over five
+/// columns, a little in favour of the middle) as its column, its openness,
+/// and straight ahead's openness. Pure.
+fn open_way(open: &[f32; COLUMNS]) -> (usize, f32, f32) {
+    let smooth = |c: usize| {
+        let from = c.saturating_sub(2);
+        let to = (c + 2).min(COLUMNS - 1);
+        open[from..=to].iter().sum::<f32>() / (to - from + 1) as f32
+    };
+    let middle = (COLUMNS - 1) as f32 / 2.0;
+    let score = |c: usize| smooth(c) * (1.0 - 0.25 * (c as f32 - middle).abs() / middle);
+    let best = (0..COLUMNS).max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap_or(COLUMNS / 2);
+    let ahead = 0.5 * (smooth(COLUMNS / 2 - 1) + smooth(COLUMNS / 2));
+    (best, smooth(best), ahead)
 }
 
 /// A turn: the way (+1 right, -1 left), since when, and for how long when
@@ -304,6 +472,8 @@ pub(crate) struct Steer {
     stuck_ended: Option<Duration>,
     /// The player's distance, smoothed.
     player: Option<f32>,
+    /// The turn towards open ground last asked for (smoothed).
+    seeking: f32,
     pub(crate) counts: Counts,
 }
 
@@ -316,6 +486,10 @@ pub(crate) struct Counts {
     /// Frames nudged off a wall, and frames the view was unchanged.
     pub(crate) nudged: u32,
     pub(crate) still: u32,
+    /// Frames turned towards open ground, and away from an obstacle coming
+    /// ([`EARLY`]).
+    pub(crate) seek: u32,
+    pub(crate) early: u32,
 }
 
 impl Steer {
@@ -326,6 +500,7 @@ impl Steer {
         if !walking {
             self.turning = None;
             self.still_since = None;
+            self.seeking = 0.0;
             return 0.0;
         }
         if let Some(p) = v.player {
@@ -375,6 +550,15 @@ impl Steer {
             self.turning = Some(Turn { way, since: now, stuck_for: None });
             return way * TURN;
         }
+        // An obstacle coming (within [`EARLY`] times the distance): a gentle
+        // turn towards the more open side, harder as it nears.
+        if v.ahead < near * EARLY {
+            let way = if v.right >= v.left { 1.0 } else { -1.0 };
+            let closeness = (1.0 - (v.ahead - near) / (near * (EARLY - 1.0))).clamp(0.0, 1.0);
+            self.counts.early += 1;
+            self.seeking = 0.0;
+            return way * TURN * EARLY_MOST * (0.3 + 0.7 * closeness);
+        }
         // Along a wall: a side within the obstacle distance, the other at
         // least twice as far: a little away from it.
         if v.left < near && v.right >= v.left * 2.0 {
@@ -385,7 +569,21 @@ impl Steer {
             self.counts.nudged += 1;
             return -NUDGE;
         }
-        0.0
+        // Towards open ground.
+        let (best, best_open, ahead_open) = open_way(&v.open);
+        let middle = (COLUMNS - 1) as f32 / 2.0;
+        let want = if best_open >= ahead_open * SEEK_BETTER && ahead_open < SEEK_ENOUGH {
+            ((best as f32 - middle) / middle * SEEK_GAIN).clamp(-SEEK_MOST, SEEK_MOST)
+        } else {
+            0.0
+        };
+        self.seeking += (want - self.seeking) * SEEK_EASE;
+        if self.seeking.abs() < 0.03 {
+            self.seeking = if want == 0.0 { 0.0 } else { self.seeking };
+            return 0.0;
+        }
+        self.counts.seek += 1;
+        self.seeking
     }
 
     /// The player's distance (smoothed) and the obstacle distance with
@@ -398,6 +596,9 @@ impl Steer {
 /// The steering, the samples of about the last second, and the line's sums.
 struct Live {
     steer: Steer,
+    pace: Pace,
+    paces: Vec<f32>,
+    brakes: Vec<f32>,
     history: VecDeque<(Instant, [f32; SAMPLES])>,
     reversed: bool,
     start: Instant,
@@ -429,6 +630,9 @@ pub(crate) fn feed(raw: &[f32; SAMPLES], size: (u32, u32), format: i32) {
     let now = Instant::now();
     let l = live.get_or_insert_with(|| Live {
         steer: Steer::default(),
+        pace: Pace::default(),
+        paces: Vec::new(),
+        brakes: Vec::new(),
         history: VecDeque::new(),
         reversed: true,
         start: now,
@@ -454,6 +658,13 @@ pub(crate) fn feed(raw: &[f32; SAMPLES], size: (u32, u32), format: i32) {
     l.history.push_back((now, *raw));
     let x = l.steer.step(now - l.start, WALKING.load(Relaxed), v, near_m());
     TURNING.store(x.to_bits(), Relaxed);
+    // The pace by the free distance ahead, past the player or the vehicle.
+    let player = l.steer.near(near_m()).0.unwrap_or(PLAYER_UNSEEN);
+    let (throttle, brake) = l.pace.step(now - l.start, v.ahead - player, near_m(), x);
+    THROTTLE.store(throttle.to_bits(), Relaxed);
+    BRAKE.store(brake.to_bits(), Relaxed);
+    l.paces.push(throttle);
+    l.brakes.push(brake);
     l.seen += u64::from(v.player.is_some());
     l.ahead.push(v.ahead);
     l.left.push(v.left);
@@ -478,15 +689,17 @@ pub(crate) fn feed(raw: &[f32; SAMPLES], size: (u32, u32), format: i32) {
             .collect();
         let far = 100.0 * l.far as f64 / (l.frames as f64 * (SAMPLES - COLUMNS) as f64).max(1.0);
         tracing::info!(
-            "auto-steer (MUD_AUTO_STEER), the last 5 s: turns right {}, left {}, stuck {}; frames nudged off a wall {}, \
+            "auto-steer (MUD_AUTO_STEER), the last 5 s: turns right {}, left {}, stuck {}; frames turned towards open ground {}, early away from an obstacle coming {}, nudged off a wall {}, \
              unchanged {} (median change over 1 s {change:.3}); the player {player} from the camera (seen in {} of {} frames), \
              obstacles within {near:.1} m; ahead {ahead:.1} m (median; nearest tenth {near_ahead:.1}), left third {left:.1}, \
              right third {right:.1}; the middle third by row (m): {}; far (sky or nothing drawn) {far:.0}% of the samples below the \
              top row; {} frames without a free readback; depth target {:?} format {}, {}, the choice changed {} times, up to {} of \
-             the picture's size a frame",
+             the picture's size a frame; the pace (throttle, or on foot the stick) median {:.2}, lowest {:.2}; braking in {} frames",
             c.right,
             c.left,
             c.stuck,
+            c.seek,
+            c.early,
             c.nudged,
             c.still,
             l.seen,
@@ -498,7 +711,12 @@ pub(crate) fn feed(raw: &[f32; SAMPLES], size: (u32, u32), format: i32) {
             if l.reversed { "larger near" } else { "larger far" },
             CHOSEN_CHANGED.swap(0, Relaxed),
             RIVALS.swap(0, Relaxed),
+            quantile(&mut l.paces.clone(), 0.5),
+            l.paces.iter().copied().fold(1.0, f32::min),
+            l.brakes.iter().filter(|&&b| b > 0.05).count(),
         );
+        l.paces.clear();
+        l.brakes.clear();
         l.seen = 0;
         l.ahead.clear();
         l.left.clear();
@@ -607,8 +825,9 @@ mod tests {
         assert_eq!(s.counts.left, 1);
         // Still turning while it is not clear by half as much again (10.5 m).
         assert_eq!(s.step(ms(600), true, view(&scene(3.0, 9.0, 20.0, 9.0), None, true), 4.0), -TURN);
-        // Clear: straight again.
-        assert_eq!(s.step(ms(900), true, view(&scene(3.0, 12.0, 20.0, 20.0), None, true), 4.0), 0.0);
+        // Clear (past the early band, 11.2 m, and no side more open): straight
+        // again.
+        assert_eq!(s.step(ms(900), true, view(&scene(3.0, 12.0, 12.0, 12.0), None, true), 4.0), 0.0);
         // A turn ends after 3 s whatever is ahead, and a new one begins.
         assert_eq!(s.step(ms(1000), true, wall, 4.0), -TURN);
         assert_eq!(s.step(ms(4100), true, wall, 4.0), -TURN);
@@ -661,6 +880,114 @@ mod tests {
         }
         assert_eq!(s.step(ms(13_100), true, still, 4.0), TURN);
         assert_eq!(s.step(ms(13_300), true, still, 4.0), 0.0);
+    }
+
+    /// A scene whose columns from `from` on are open `far` metres (the rest
+    /// as `scene` has them).
+    fn opening(raw: [f32; SAMPLES], from: usize, far: f32) -> [f32; SAMPLES] {
+        let mut raw = raw;
+        for r in 1..ROWS {
+            for c in from..COLUMNS {
+                if !(PLAYER.contains(&c) && r >= BESIDE.start) {
+                    raw[r * COLUMNS + c] = NEAR_PLANE / far;
+                }
+            }
+        }
+        raw
+    }
+
+    #[test]
+    fn the_walk_turns_towards_open_ground_and_stops_turning_when_it_faces_it() {
+        let mut s = Steer::default();
+        // A street 25 m ahead, a wide open square to the right: turns right,
+        // easing in, no more than the most.
+        let square = view(&opening(scene(3.0, 25.0, 20.0, 20.0), 26, 140.0), None, true);
+        let mut x = 0.0;
+        for t in 0..10 {
+            x = s.step(ms(t * 30), true, square, 4.0);
+        }
+        assert!(x > 0.1 && x <= SEEK_MOST, "{x}");
+        assert!(s.counts.seek > 0);
+        // Facing it (the open ground ahead now): straight again, eased out.
+        let facing = view(&scene(3.0, 140.0, 20.0, 20.0), None, true);
+        for t in 10..30 {
+            x = s.step(ms(t * 30), true, facing, 4.0);
+        }
+        assert_eq!(x, 0.0);
+        // The left: the other way.
+        let mut s = Steer::default();
+        let mut left = scene(3.0, 25.0, 20.0, 20.0);
+        for r in 1..ROWS {
+            for c in 0..6 {
+                left[r * COLUMNS + c] = NEAR_PLANE / 140.0;
+            }
+        }
+        let left = view(&left, None, true);
+        for t in 0..10 {
+            x = s.step(ms(t * 30), true, left, 4.0);
+        }
+        assert!(x < -0.1, "{x}");
+        // Open enough ahead already (40 m and more), or the side not twice as
+        // open: no seeking.
+        let mut s = Steer::default();
+        assert_eq!(s.step(ms(0), true, view(&opening(scene(3.0, 60.0, 30.0, 30.0), 26, 150.0), None, true), 4.0), 0.0);
+        assert_eq!(s.step(ms(30), true, view(&opening(scene(3.0, 25.0, 20.0, 20.0), 26, 35.0), None, true), 4.0), 0.0);
+        // The sky is no way: a column of sky counts as 150 m at most.
+        let v = view(&opening(scene(3.0, 25.0, 20.0, 20.0), 26, 1000.0), None, true);
+        assert!(v.open[30] <= OPEN_CAP);
+    }
+
+    #[test]
+    fn an_obstacle_coming_turns_gently_before_it_is_near() {
+        let mut s = Steer::default();
+        // 7 m is near (3 m to the player, 4 past it); at 10 m, inside the early
+        // band (11.2 m): a gentle turn to the open right, under a full one.
+        let x = s.step(ms(0), true, view(&scene(3.0, 10.0, 8.0, 30.0), None, true), 4.0);
+        assert!(x > 0.0 && x < TURN * EARLY_MOST + 1e-6, "{x}");
+        assert_eq!(s.counts.early, 1);
+        // Nearer, harder; at the obstacle distance the full turn takes over.
+        let nearer = s.step(ms(30), true, view(&scene(3.0, 7.5, 8.0, 30.0), None, true), 4.0);
+        assert!(nearer > x, "{nearer} > {x}");
+        assert_eq!(s.step(ms(60), true, view(&scene(3.0, 6.0, 8.0, 30.0), None, true), 4.0), TURN);
+    }
+
+    #[test]
+    fn the_pace_follows_the_room_ahead_and_brakes_for_what_closes_in() {
+        let ms = |n: u64| Duration::from_millis(n);
+        // Driving, obstacles 25 m past the vehicle: open road (80 m free)
+        // eases to full throttle, no brake.
+        let mut p = Pace::default();
+        let mut out = (0.0, 0.0);
+        for t in 0..40 {
+            out = p.step(ms(t * 30), 80.0, 25.0, 0.0);
+        }
+        assert!(out.0 > 0.95 && out.1 == 0.0, "{out:?}");
+        // Half the room (37 m): less throttle, still going.
+        let mut p = Pace::default();
+        for t in 0..40 {
+            out = p.step(ms(t * 30), 37.0, 25.0, 0.0);
+        }
+        assert!(out.0 > LEAST_PACE - 1e-3 && out.0 < 0.6 && out.1 == 0.0, "{out:?}");
+        // Something closing in fast (30 m to 10 m in under a second): throttle
+        // off, braking.
+        let mut p = Pace::default();
+        let mut gap = 30.0;
+        for t in 0..30 {
+            out = p.step(ms(t * 30), gap, 25.0, 0.0);
+            gap -= 0.7;
+        }
+        assert!(out.0 < 0.2 && out.1 > 0.3, "{out:?}");
+        // It moved away and the road is open again: speeding up.
+        for t in 30..90 {
+            out = p.step(ms(t * 30), 80.0, 25.0, 0.0);
+        }
+        assert!(out.0 > 0.9 && out.1 == 0.0, "{out:?}");
+        // Turning hard: at most half throttle.
+        let mut p = Pace::default();
+        for t in 0..40 {
+            out = p.step(ms(t * 30), 80.0, 25.0, TURN);
+        }
+        assert!(out.0 <= TURN_PACE + 1e-3, "{out:?}");
     }
 
     #[test]

@@ -75,6 +75,68 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CANCELLED_CODE: u32 = 0xC000_013A;
 static BUSY: AtomicBool = AtomicBool::new(false);
 static CANCELLED: AtomicBool = AtomicBool::new(false);
+/// The last start's click (milliseconds since 1970) and the jobs it has run
+/// so far with their seconds, given to each job as `MUD_LAUNCH_AT_MS` and
+/// `MUD_LAUNCH_STEPS`: the game says its launch times from the click in one
+/// line (`mudskipper_gpu::launch`; the loading review, 2026-12-12).
+static LAUNCH: Mutex<(u64, String)> = Mutex::new((0, String::new()));
+
+/// [`LAUNCH`]'s two variables put in a job's `env`.
+fn launch_env(env: &mut BTreeMap<String, (String, String)>) {
+    let (at, steps) = LAUNCH.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if at == 0 {
+        return;
+    }
+    for (name, value) in [("MUD_LAUNCH_AT_MS", at.to_string()), ("MUD_LAUNCH_STEPS", steps)] {
+        env.insert(name.to_owned(), (name.to_owned(), value));
+    }
+}
+
+/// A job's part of `MUD_LAUNCH_STEPS`: its short name and seconds.
+fn launch_step(steps: &mut String, job: Job, folded: bool, secs: f64) {
+    let name = match job {
+        Job::Shaders if folded => "shaders and warm",
+        Job::Shaders => "shaders",
+        Job::Warm => "warm",
+        Job::WarmAll => "warm-all",
+        Job::Play => return,
+    };
+    if !steps.is_empty() {
+        steps.push_str(", ");
+    }
+    steps.push_str(&format!("{name} {secs:.1} s"));
+}
+
+/// `MUD_WARM_FOLD` (on unset, `0`: off; the loading review, 2026-12-12):
+/// where a start's Translate is followed by Warm (used), the warm runs in the
+/// Translate process after it (`shaders --then-warm-used`): one process
+/// start and one host device instead of two (some 0.65 s: 0.19 s to start
+/// the program, 0.45 s for the device, in run-2026-12-12_00-37-08), the same
+/// steps in the same order with the same settings (`job_env` is the same for
+/// both). Not on the CMAC Engine, whose Warm is its own. (Mud's change;
+/// `larp::chosen` became `cmac::chosen` with the engine's rename, merged
+/// 2026-12-12.)
+fn warm_fold(c: &Choices) -> bool {
+    let asked = c.settings(false).get("MUD_WARM_FOLD").cloned().or_else(|| std::env::var("MUD_WARM_FOLD").ok());
+    asked.is_none_or(|v| v.trim() != "0") && !cmac::chosen(c)
+}
+
+/// Whether `jobs` has Translate with Warm (used) right after it, the pair
+/// [`warm_fold`] runs as one.
+fn foldable(jobs: &[Job]) -> bool {
+    jobs.windows(2).any(|w| w == [Job::Shaders, Job::Warm])
+}
+
+/// The job and step a `line` of job `job` (step `step`) is shown as: a warm's
+/// progress in a Translate process that warms after it (`then_warm`,
+/// [`warm_fold`]) is the Warm (used) step's, the next.
+fn shown_as(job: Job, step: usize, then_warm: bool, line: &str) -> (Job, usize) {
+    if then_warm && job == Job::Shaders && line.starts_with("PROGRESS warm ") {
+        (Job::Warm, step + 1)
+    } else {
+        (job, step)
+    }
+}
 static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_JOB: Mutex<Option<usize>> = Mutex::new(None);
 /// Play now (the compile-before-play question, `compile`; 2026-12-06): the
@@ -375,6 +437,17 @@ impl Job {
             Job::Warm => "Warming the pipelines you have used",
             Job::WarmAll => "Warming every known pipeline",
             Job::Play => "The game",
+        }
+    }
+
+    /// The job's word in its output file's name, `run-<date>_<time>-<word>.txt`
+    /// (2026-12-12, `start_output`).
+    fn file_word(self) -> &'static str {
+        match self {
+            Job::Shaders => "translate",
+            Job::Warm => "warm",
+            Job::WarmAll => "warm-all",
+            Job::Play => "play",
         }
     }
 
@@ -726,7 +799,8 @@ impl Drop for JobGuard {
 
 /// Runs a headless shader-translation or pipeline-warming child process with
 /// piped output, streaming live `PROGRESS` lines into the launcher UI while
-/// mirroring normal output into `launcher-output.txt`.
+/// mirroring normal output into the run's own output file `log_path`
+/// (`start_output`, 2026-12-12; also named `launcher-output.txt`).
 #[allow(clippy::too_many_arguments)]
 fn run_with_progress(
     job: Job,
@@ -738,9 +812,13 @@ fn run_with_progress(
     log_path: &Path,
     append_log: bool,
     window: HWND,
+    then_warm: bool,
 ) -> Result<u32> {
     let mut cmd = Command::new(exe);
     cmd.args(job.arguments()).arg("--progress");
+    if then_warm {
+        cmd.arg("--then-warm-used");
+    }
     cmd.env_clear();
     for (k, v) in env.values() {
         cmd.env(k, v);
@@ -809,10 +887,13 @@ fn run_with_progress(
             // console keeps a run of them as one row that counts up
             // (`console::Buffer::push`).
             console::line(&line);
-            if matches!(job, Job::Warm | Job::WarmAll) {
+            // (`MUD_WARM_FOLD`: the warm's lines in the Translate process are
+            // shown as the Warm (used) step's, the next one.)
+            let (shown, shown_step) = shown_as(job, step, then_warm, &line);
+            if matches!(shown, Job::Warm | Job::WarmAll) {
                 warmed = warm_done(&line).or(warmed);
             }
-            if let Some(p) = parse_progress(&line, job, step, steps) {
+            if let Some(p) = parse_progress(&line, shown, shown_step, steps) {
                 window::progress(window, Some(p));
             } else if let Ok(mut f) = log.lock() {
                 let _ = writeln!(f, "{line}");
@@ -844,15 +925,26 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
     console::attach(window);
     CANCELLED.store(false, Ordering::Release);
     PLAY_NOW_FITS.store(true, Ordering::Release);
+    // (The launch's click, `LAUNCH`.)
+    let clicked = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    *LAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = (clicked, String::new());
     let target = window as usize;
     let prep_steps = jobs.iter().filter(|j| **j != Job::Play).count();
+    // (`MUD_WARM_FOLD`: Translate and Warm (used) in one process.)
+    let fold = foldable(&jobs) && warm_fold(&c);
     std::thread::spawn(move || {
         let (mut code, mut last) = (0u32, Job::Play);
         let mut prep_idx = 0usize;
+        // Warm (used) ran in the Translate process just before.
+        let mut warmed_in_translate = false;
         for job in jobs {
             if CANCELLED.load(Ordering::Acquire) {
                 code = CANCELLED_CODE;
                 break;
+            }
+            if job == Job::Warm && std::mem::take(&mut warmed_in_translate) {
+                prep_idx += 1;
+                continue;
             }
             // Play now (2026-12-06, `compile`): what was still to come
             // before the game is left out. (Cmac's passes are in its Play
@@ -881,7 +973,11 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
             // job this is, and how it ended (2026-12-10; in the console
             // only, the log files are as they were).
             console::note(console::Level::Plain, &format!("=== {} ===", job.name()));
-            let how = one(job, prep_idx, prep_steps, &c, target as HWND);
+            let began = std::time::Instant::now();
+            let folded = fold && job == Job::Shaders;
+            let how = one(job, prep_idx, prep_steps, &c, target as HWND, folded);
+            warmed_in_translate = folded && matches!(how, Ok(0));
+            launch_step(&mut LAUNCH.lock().unwrap_or_else(|e| e.into_inner()).1, job, folded, began.elapsed().as_secs_f64());
             let by_play_now = job != Job::Play && PLAY_NOW.load(Ordering::Acquire) && !CANCELLED.load(Ordering::Acquire);
             let (level, said) = ended(job, &how, by_play_now);
             console::note(level, &said);
@@ -923,7 +1019,7 @@ fn ended(job: Job, how: &Result<u32>, by_play_now: bool) -> (console::Level, Str
     }
 }
 
-fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result<u32> {
+fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND, then_warm: bool) -> Result<u32> {
     let game = Path::new(&c.exe);
     let dir = game.parent().filter(|p| p.is_dir()).context("The game's executable was not found.")?;
     // Refused only when the executable is plainly alone: no manifest and no
@@ -945,9 +1041,11 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
     let here = here();
     prepare_agility(&here);
-    let env = job_env(job, c, dir, &home, &here, stamp)?;
-    let log_path = home.join("logs").join("launcher-output.txt");
-    keep_earlier_output(&log_path);
+    let mut env = job_env(job, c, dir, &home, &here, stamp)?;
+    launch_env(&mut env);
+    // Each job's output in a file of its own from its start (2026-12-12,
+    // `start_output`); `launcher-output.txt` is a second name of it.
+    let log_path = start_output(&home.join("logs"), job);
     // Every card but an AMD one (or any card with MUD_ENGINE=cmac, from
     // Mudskipper(1), merged 2026-12-06): cmac's engine plays (`cmac`), and
     // Mudskipper's shader and pipeline jobs, which cmac does not read, are
@@ -1000,7 +1098,7 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result
         Ok(child.wait()?.code().unwrap_or(-1) as u32)
     } else {
         let exe = std::env::current_exe()?;
-        run_with_progress(job, step, steps, &exe, &env, &here, &log_path, step > 1, window)
+        run_with_progress(job, step, steps, &exe, &env, &here, &log_path, step > 1, window, then_warm)
     }
 }
 
@@ -1060,36 +1158,136 @@ fn choose_saves(c: &Choices, home: &Path, cmac_plays: bool) -> Result<Option<Str
     }
 }
 
-/// How many earlier runs' outputs the logs folder keeps (`run-*.txt`).
-const KEPT_OUTPUTS: usize = 20;
+/// How many runs' outputs the logs folder keeps (`run-*.txt`). It was 20
+/// until 2026-12-12: with Translate, Warm and Play each a file of their own
+/// that was six or seven clicks of Play, and a day's tests lost the morning's
+/// logs (the user: "launcher output keeps overridings logs"). About 0.1-2 MB
+/// each.
+const KEPT_OUTPUTS: usize = 100;
 
-/// Keeps the last run's `launcher-output.txt` as `run-<date>_<time>.txt`
-/// beside it (its local time when last written) before a new run replaces
-/// it, and the newest [`KEPT_OUTPUTS`] of those only.
+/// The output file of a run of `job` that starts now, in the logs folder
+/// `logs`: `run-<date>_<time>-<job>.txt`, new and empty, never one an earlier
+/// run wrote. `launcher-output.txt` is made a second name of it (an NTFS hard
+/// link), so whatever reads that name (the bug report, the doctor, the docs'
+/// and the launcher's own "send launcher-output.txt") reads this run's.
 ///
-/// Added 2026-12-06: the user asked whether the logs folder holds the latest
-/// logs ("i havent seen any of my ones in their"). On the NVIDIA engine a
-/// run's whole log is its output (cmac writes no `play-*.log`), and every
-/// start replaced the one before, so only the last run was ever there.
-fn keep_earlier_output(log_path: &Path) {
-    let Ok(meta) = std::fs::metadata(log_path) else { return };
-    let (Some(dir), Ok(written)) = (log_path.parent(), meta.modified()) else { return };
-    if meta.len() == 0 {
-        return;
+/// Added 2026-12-12, from the to-do list: "launcher output keeps overridings
+/// logs not making new standalone logs". Until then every run wrote into
+/// `launcher-output.txt` itself, and the last one was renamed to `run-*.txt`
+/// (named by the time it was last written) as the next one started: where
+/// that rename failed (the file held open by another program) the next run
+/// emptied it, and the 20 kept ([`KEPT_OUTPUTS`]) went in a few clicks. Now a
+/// run's file is its own from the start and nothing writes over it.
+fn start_output(logs: &Path, job: Job) -> PathBuf {
+    start_log(logs, job.file_word(), &logs.join("launcher-output.txt"))
+}
+
+/// [`start_output`] for any output: `run-<date>_<time>-<word>.txt` in `logs`,
+/// new, with `latest` made a second name of it (cmac's preload passes:
+/// `prepare` and `cmac\preload.log`, which every Play wrote over until
+/// 2026-12-12).
+pub(super) fn start_log(logs: &Path, word: &str, latest: &Path) -> PathBuf {
+    let _ = std::fs::create_dir_all(logs);
+    keep_earlier_output(latest, logs);
+    let stamp = local_stamp(std::time::SystemTime::now());
+    let mut path = logs.join(format!("run-{stamp}-{word}.txt"));
+    let mut made = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).is_ok();
+    // Two jobs in the same second: `-2`, `-3`, ...
+    for n in 2..100 {
+        if made {
+            break;
+        }
+        path = logs.join(format!("run-{stamp}-{word}-{n}.txt"));
+        made = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).is_ok();
     }
-    let _ = std::fs::rename(log_path, dir.join(format!("run-{}.txt", local_stamp(written))));
-    let mut runs: Vec<PathBuf> = std::fs::read_dir(dir)
+    if made {
+        // Where the link cannot be made (the old name still held open), the
+        // run's own file is still there: readers take the newest
+        // ([`latest_output`]).
+        let _ = std::fs::hard_link(&path, latest);
+    }
+    prune_outputs(logs);
+    path
+}
+
+/// The newest run's output in the logs folder `logs`: of `launcher-output.txt`
+/// and the `run-*.txt` files, the one last written (2026-12-12, with
+/// [`start_output`]: where `launcher-output.txt` could not be made a second
+/// name of the run's own file, it is an earlier run's). `launcher-output.txt`
+/// where there is none.
+pub(crate) fn latest_output(logs: &Path) -> PathBuf {
+    let named = logs.join("launcher-output.txt");
+    let written = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut best = (written(&named), named);
+    for run in run_outputs(logs) {
+        let at = written(&run);
+        if at > best.0 {
+            best = (at, run);
+        }
+    }
+    best.1
+}
+
+/// The `run-*.txt` files in the logs folder `logs`, by name: by the date and
+/// time in it.
+fn run_outputs(logs: &Path) -> Vec<PathBuf> {
+    let mut runs: Vec<PathBuf> = std::fs::read_dir(logs)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).is_some_and(|n| n.starts_with("run-") && n.ends_with(".txt")))
         .collect();
-    // (Their names sort by date and time.)
     runs.sort();
+    runs
+}
+
+/// Only the newest [`KEPT_OUTPUTS`] runs' outputs are kept.
+fn prune_outputs(logs: &Path) {
+    let runs = run_outputs(logs);
     for old in &runs[..runs.len().saturating_sub(KEPT_OUTPUTS)] {
         let _ = std::fs::remove_file(old);
     }
+}
+
+/// Before a new run: `launcher-output.txt` (or another such name, `log_path`)
+/// let go of. Where it is a second name of a run's own file (since
+/// 2026-12-12, [`start_log`]) only the name goes and the run's file stays as
+/// it is; where it is a file of its own (written by a launcher before that)
+/// it is kept as `run-<date>_<time>.txt` in the logs folder `logs`, its local
+/// time when last written.
+///
+/// Added 2026-12-06: the user asked whether the logs folder holds the latest
+/// logs ("i havent seen any of my ones in their"). On the NVIDIA engine a
+/// run's whole log is its output (cmac writes no `play-*.log`), and every
+/// start replaced the one before, so only the last run was ever there.
+fn keep_earlier_output(log_path: &Path, logs: &Path) {
+    let Ok(meta) = std::fs::metadata(log_path) else { return };
+    if names_of(log_path) > 1 {
+        let _ = std::fs::remove_file(log_path);
+        return;
+    }
+    let Ok(written) = meta.modified() else { return };
+    if meta.len() == 0 {
+        let _ = std::fs::remove_file(log_path);
+        return;
+    }
+    let _ = std::fs::rename(log_path, logs.join(format!("run-{}.txt", local_stamp(written))));
+}
+
+/// How many names (NTFS hard links) the file at `path` has; 1 where Windows
+/// cannot say (2026-12-12, [`keep_earlier_output`]).
+fn names_of(path: &Path) -> u32 {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let Ok(file) = std::fs::File::open(path) else { return 1 };
+    // SAFETY: a plain out value; the handle is the open file's, alive here.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+        return 1;
+    }
+    info.nNumberOfLinks
 }
 
 /// `at` as this PC's local date and time, `YYYY-MM-DD_HH-MM-SS` (seconds
@@ -1118,24 +1316,64 @@ mod output_tests {
     use super::*;
 
     /// (2026-12-06) Each run's output stays as `run-<date>_<time>.txt`, the
-    /// newest twenty of them.
+    /// newest [`KEPT_OUTPUTS`] of them. (2026-12-12: a `launcher-output.txt`
+    /// of its own, from a launcher before `start_output`, is still kept so.)
     #[test]
-    fn earlier_outputs_are_kept_by_date_twenty_at_most() {
+    fn earlier_outputs_are_kept_by_date_the_newest_only() {
         let dir = tempfile::tempdir().unwrap();
-        for day in 1..=25u32 {
-            std::fs::write(dir.path().join(format!("run-2026-11-{day:02}_10-00-00.txt")), "old").unwrap();
+        for day in 0..KEPT_OUTPUTS + 5 {
+            std::fs::write(dir.path().join(format!("run-2026-11-01_10-{:02}-{:02}.txt", day / 60, day % 60)), "old").unwrap();
         }
         let out = dir.path().join("launcher-output.txt");
         std::fs::write(&out, "the last run").unwrap();
-        keep_earlier_output(&out);
-        assert!(!out.exists());
-        let mut runs: Vec<String> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let mine = start_output(dir.path(), Job::Play);
+        assert_eq!(names_of(&mine), 2, "launcher-output.txt names the new run's file");
+        let mut runs: Vec<String> = run_outputs(dir.path()).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
         runs.sort();
         assert_eq!(runs.len(), KEPT_OUTPUTS);
-        let newest = runs.last().unwrap();
-        assert!(newest.starts_with("run-20") && newest.len() == "run-2026-12-06_06-03-35.txt".len(), "{newest}");
-        assert_eq!(std::fs::read_to_string(dir.path().join(newest)).unwrap(), "the last run");
+        let kept = runs.iter().find(|n| std::fs::read_to_string(dir.path().join(n)).unwrap() == "the last run").expect("the last run kept");
+        assert!(kept.starts_with("run-20") && kept.len() == "run-2026-12-06_06-03-35.txt".len(), "{kept}");
         assert!(!runs.contains(&"run-2026-11-01_10-00-00.txt".to_owned()), "the oldest went");
+    }
+
+    /// (2026-12-12, the to-do list: "launcher output keeps overridings logs
+    /// not making new standalone logs") Every run writes a file of its own
+    /// from its start, and `launcher-output.txt` is always the newest run's:
+    /// what a run wrote stays as it was when the next one starts.
+    #[test]
+    fn every_run_has_a_file_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let latest = dir.path().join("launcher-output.txt");
+        let first = start_output(dir.path(), Job::Shaders);
+        std::fs::write(&first, "translate's output").unwrap();
+        assert_eq!(std::fs::read_to_string(&latest).unwrap(), "translate's output");
+        let second = start_output(dir.path(), Job::Play);
+        assert_ne!(first, second);
+        assert!(second.file_name().unwrap().to_string_lossy().ends_with("-play.txt"), "{second:?}");
+        // The game writes through the run's file as `cmac::play` does.
+        std::fs::File::create(&second).unwrap().write_all(b"the game's output").unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "translate's output", "the earlier run's file is as it was");
+        assert_eq!(std::fs::read_to_string(&latest).unwrap(), "the game's output");
+        assert_eq!(names_of(&first), 1);
+        assert_eq!(latest_output(dir.path()), latest);
+        // Another in the same second gets a name of its own.
+        let third = start_output(dir.path(), Job::Play);
+        assert!(third != second && third.exists());
+        assert_eq!(run_outputs(dir.path()).len(), 3);
+    }
+
+    /// (2026-12-12) Where `launcher-output.txt` is an earlier run's (its
+    /// second name could not be made), the newest run's own file is read.
+    #[test]
+    fn the_newest_output_is_the_one_last_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let latest = dir.path().join("launcher-output.txt");
+        std::fs::write(&latest, "an earlier run").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&latest).unwrap().set_modified(old).unwrap();
+        let run = dir.path().join("run-2026-12-12_18-00-00-play.txt");
+        std::fs::write(&run, "this run").unwrap();
+        assert_eq!(latest_output(dir.path()), run);
     }
 }
 
@@ -1482,7 +1720,8 @@ pub(crate) fn doctor(from: Option<PathBuf>) -> Result<()> {
     } else {
         println!("choices        will not work well here (the launcher offers the fixes at Play):\n{}", doctor::message(&found));
     }
-    let last = home().map(|h| doctor::tail(&h.join("logs").join("launcher-output.txt"), 256 << 10)).unwrap_or_default();
+    // The newest run's own output (2026-12-12, `latest_output`).
+    let last = home().map(|h| doctor::tail(&latest_output(&h.join("logs")), 256 << 10)).unwrap_or_default();
     match doctor::explain(&last, None) {
         Some(f) => println!("last run       {}\n               Fix: {}", f.issue, f.fix),
         None if last.is_empty() => println!("last run       none yet"),
@@ -1698,6 +1937,40 @@ mod tests {
         let code = run_in_new_console(Path::new(&comspec), &["/c", "exit", "0"], &env, Path::new(""))
             .expect("CreateProcessW with CREATE_NEW_CONSOLE should not fail with os error 50");
         assert_eq!(code, 0);
+    }
+
+    /// The loading review (2026-12-12): the jobs before the game, as the
+    /// game's line of launch times names them.
+    #[test]
+    fn the_jobs_before_the_game_are_named_with_their_seconds() {
+        let mut folded = String::new();
+        launch_step(&mut folded, Job::Shaders, true, 2.04);
+        assert_eq!(folded, "shaders and warm 2.0 s");
+        let mut steps = String::new();
+        launch_step(&mut steps, Job::Shaders, false, 1.24);
+        launch_step(&mut steps, Job::Warm, false, 0.96);
+        launch_step(&mut steps, Job::Play, false, 40.0);
+        assert_eq!(steps, "shaders 1.2 s, warm 1.0 s");
+        let mut env = BTreeMap::new();
+        *LAUNCH.lock().unwrap() = (1_797_035_781_000, steps);
+        launch_env(&mut env);
+        assert_eq!(env["MUD_LAUNCH_AT_MS"].1, "1797035781000");
+        assert_eq!(env["MUD_LAUNCH_STEPS"].1, "shaders 1.2 s, warm 1.0 s");
+    }
+
+    /// `MUD_WARM_FOLD`: Translate followed by Warm (used) is one process,
+    /// the warm's progress shown as the next step's.
+    #[test]
+    fn translate_and_warm_used_fold_into_one_process() {
+        assert!(foldable(&[Job::Shaders, Job::Warm, Job::Play]));
+        assert!(!foldable(&[Job::Shaders, Job::WarmAll, Job::Play]), "warm all stays its own job");
+        assert!(!foldable(&[Job::Shaders]) && !foldable(&[Job::Warm, Job::Shaders]));
+        let warm = "PROGRESS warm 3 10 2 1 0";
+        assert!(shown_as(Job::Shaders, 1, true, warm) == (Job::Warm, 2));
+        assert!(shown_as(Job::Shaders, 1, true, "PROGRESS shaders 1 2 3 0") == (Job::Shaders, 1));
+        assert!(shown_as(Job::Shaders, 1, false, warm) == (Job::Shaders, 1));
+        let p = parse_progress(warm, Job::Warm, 2, 2).unwrap();
+        assert_eq!((p.step, p.done, p.total), (2, 3, 10));
     }
 
     #[test]

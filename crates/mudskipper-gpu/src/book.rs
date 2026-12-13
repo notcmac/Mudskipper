@@ -59,7 +59,27 @@ struct Book {
     gone: VecDeque<(Entry, u64)>,
     /// Objects whose address could not be told, by what they are.
     unknown: BTreeMap<String, u64>,
+    /// Heaps ([`heap`]; ids with [`HEAP_ID`]), by id and by the object's
+    /// address; those gone with when, newest last.
+    heaps: HashMap<u64, Heap>,
+    heap_ids: HashMap<usize, u64>,
+    heaps_gone: VecDeque<(Heap, u64)>,
 }
+
+/// A heap of ours: bytes, what it is, when it was made.
+#[derive(Clone, Debug)]
+struct Heap {
+    size: u64,
+    what: String,
+    made: u64,
+}
+
+/// The bit of a heap's id ([`Book::add_heap`]).
+const HEAP_ID: u64 = 1 << 63;
+/// Heaps gone that are kept.
+const HEAPS_GONE: usize = 4096;
+/// How far back a loss says the heaps gone ([`Book::heaps_text`]).
+const HEAPS_GONE_MS: u64 = 10_000;
 
 static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 /// Root descriptors given by address lately: time, address, bytes.
@@ -107,7 +127,47 @@ impl Book {
         id
     }
 
+    /// A heap: its id, which has [`HEAP_ID`].
+    fn add_heap(&mut self, object: usize, size: u64, what: String, now: u64) -> u64 {
+        self.next += 1;
+        let id = self.next | HEAP_ID;
+        self.heaps.insert(id, Heap { size, what, made: now });
+        self.heap_ids.insert(object, id);
+        id
+    }
+
+    /// The heaps alive (count, bytes), and those gone in the
+    /// [`HEAPS_GONE_MS`] before `now`, newest first (at most 12).
+    fn heaps_text(&self, now: u64) -> String {
+        let bytes: u64 = self.heaps.values().map(|h| h.size).sum();
+        let mut text = format!("; heaps: {} alive ({} MB), {} gone kept", self.heaps.len(), bytes >> 20, self.heaps_gone.len());
+        let recent: Vec<String> = self
+            .heaps_gone
+            .iter()
+            .rev()
+            .take_while(|(_, gone)| now.saturating_sub(*gone) <= HEAPS_GONE_MS)
+            .take(12)
+            .map(|(h, gone)| format!("[{} {:#x} bytes made at {:.3} s gone at {:.3} s]", h.what, h.size, h.made as f64 / 1e3, *gone as f64 / 1e3))
+            .collect();
+        if !recent.is_empty() {
+            text.push_str(&format!("; heaps gone in the last {} s, newest first: {}", HEAPS_GONE_MS / 1000, recent.join(" ")));
+        }
+        text
+    }
+
     fn remove(&mut self, id: u64, object: usize, now: u64) {
+        if id & HEAP_ID != 0 {
+            if let Some(heap) = self.heaps.remove(&id) {
+                if self.heaps_gone.len() >= HEAPS_GONE {
+                    self.heaps_gone.pop_front();
+                }
+                self.heaps_gone.push_back((heap, now));
+            }
+            if self.heap_ids.get(&object) == Some(&id) {
+                self.heap_ids.remove(&object);
+            }
+            return;
+        }
         if let Some(entry) = self.live.remove(&id) {
             self.by_start.remove(&(entry.start, id));
             if entry.size > LONG {
@@ -208,13 +268,17 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
 /// Has the book told when `object` goes.
 fn watch(object: &ID3D12Object, id: u64) {
     const KEY: GUID = GUID::from_u128(0x2c7d1a55_9e0b_46f2_8c11_5b8e70a4d913);
+    // A heap's entry as a heap under a key of its own: a block of textures
+    // in the same heap ([`block`]) does not put it out.
+    const HEAP_KEY: GUID = GUID::from_u128(0x6f1e_2b90_4c3d_4a7e_9d05_e1c8_3a27_b614);
+    let key = if id & HEAP_ID != 0 { HEAP_KEY } else { KEY };
     let raw = object.as_raw() as usize;
     let notice = Box::into_raw(Box::new(Notice { methods: &NOTICE.0, references: AtomicU32::new(1), id, object: raw }));
     // SAFETY: a COM object of ours with one reference, which this drops; the
     // object takes its own.
     unsafe {
         let notice = IUnknown::from_raw(notice.cast());
-        if object.SetPrivateDataInterface(&KEY, &notice).is_err() {
+        if object.SetPrivateDataInterface(&key, &notice).is_err() {
             std::mem::forget(notice);
         }
     }
@@ -371,6 +435,33 @@ pub(crate) fn block(heap: &ID3D12Heap, resource: &ID3D12Resource, offset: u64, b
     if let Some(id) = id {
         watch(&heap, id);
     }
+}
+
+/// A heap of ours (`crate::host::name`): no address of its own, so a loss
+/// says the heaps alive and those gone lately ([`Book::heaps_text`]). A
+/// second name renames it.
+pub(crate) fn heap(heap: &ID3D12Heap, what: impl FnOnce() -> String) {
+    if !on() {
+        return;
+    }
+    let Ok(object) = heap.cast::<ID3D12Object>() else { return };
+    let raw = object.as_raw() as usize;
+    let what = what();
+    let renamed = with(|b| match b.heap_ids.get(&raw).copied().and_then(|id| b.heaps.get_mut(&id)) {
+        Some(h) => {
+            h.what.clone_from(&what);
+            true
+        }
+        None => false,
+    });
+    if renamed {
+        return;
+    }
+    // SAFETY: a live heap.
+    let size = unsafe { heap.GetDesc() }.SizeInBytes;
+    let now = crate::host::now_ms();
+    let id = with(|b| b.add_heap(raw, size, what, now));
+    watch(&object, id);
 }
 
 /// Something to say of the object at `raw` if it is in the book.
@@ -701,6 +792,7 @@ pub(crate) fn at_loss(va: u64) -> String {
             text.push_str(&format!(" [{} gone at {:.3} s]", one(e), *gone as f64 / 1e3));
         }
         text.push_str(&format!("; now {:.3} s, submissions (begun, finished) {:?}, {} alive, {} gone", crate::host::now_ms() as f64 / 1e3, crate::host::submissions(), b.live.len(), b.gone.len()));
+        text.push_str(&b.heaps_text(crate::host::now_ms()));
         text
     });
     // What of ours the CPU wrote still names the gone memory there (R27 of
@@ -779,6 +871,25 @@ pub(crate) fn at_loss(va: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Heaps are kept apart from what has an address: one that goes is
+    /// said among those gone lately, not found at any address.
+    #[test]
+    fn heaps_alive_and_gone_are_told() {
+        let mut b = Book::default();
+        let rt = b.add_heap(0x10, 64 << 20, "host ray tracing: a heap of structure memory".into(), 1_000);
+        let pool = b.add_heap(0x20, 32 << 20, "a block of textures".into(), 1_500);
+        assert!(rt & HEAP_ID != 0 && pool & HEAP_ID != 0 && rt != pool);
+        assert!(b.heaps_text(2_000).starts_with("; heaps: 2 alive (96 MB), 0 gone kept"));
+        b.remove(rt, 0x10, 50_000);
+        assert!(!b.heap_ids.contains_key(&0x10));
+        assert!(b.live.is_empty() && b.gone.is_empty(), "no entry with an address");
+        let text = b.heaps_text(51_000);
+        assert!(text.starts_with("; heaps: 1 alive (32 MB), 1 gone kept"), "{text}");
+        assert!(text.contains("[host ray tracing: a heap of structure memory 0x4000000 bytes made at 1.000 s gone at 50.000 s]"), "{text}");
+        // Older than the window: not said.
+        assert!(!b.heaps_text(50_000 + HEAPS_GONE_MS + 1).contains("gone in the last"));
+    }
 
     /// Eight-byte values inside a gone range are found on any 4 bytes, and
     /// none outside it.

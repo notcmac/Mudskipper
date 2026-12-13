@@ -464,7 +464,30 @@ pub extern "system" fn XMemVirtualAlloc(
         mudskipper_gpu::nv_title_memory_noncoherent(u64::from(asked), flags, at as usize, size);
     }
     note_protection(asked, kind, flags, at as usize, size);
+    // The title's code that asked, for the card's memory by the title's call
+    // site (`MUD_VRAM_BY_SITE`, a diagnostic; off).
+    if base.is_null() && !at.is_null() && mudskipper_gpu::reservations::sites::on() {
+        mudskipper_gpu::reservations::sites::title_site(at as usize, size, asked, flags, &title_frames());
+    }
     at
+}
+
+/// The title's code on this thread's stack, innermost first: the image
+/// offsets of the first [`mudskipper_gpu::reservations::sites::FRAMES`]
+/// return addresses that lie in the title's image.
+fn title_frames() -> Vec<usize> {
+    use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
+    let Some(image) = crate::runtime::main_image() else { return Vec::new() };
+    let mut frames = [std::ptr::null_mut::<c_void>(); 32];
+    // SAFETY: room for as many frames as said.
+    let got = unsafe { RtlCaptureStackBackTrace(1, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) };
+    frames[..got as usize]
+        .iter()
+        .map(|&at| at as usize)
+        .filter(|&at| at >= image && at - image < 1 << 30)
+        .map(|at| at - image)
+        .take(mudskipper_gpu::reservations::sites::FRAMES)
+        .collect()
 }
 
 /// What the title asks for its render-target aliasing pool
@@ -641,6 +664,9 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
         tracing::warn!(size, "XMemAllocDefault: the host heap is out of memory");
         return block.cast();
     }
+    // (The line of RAM by owner, `MUD_RAM_HEAPS=1`: the title's share of
+    // our heap; nothing without it.)
+    mudskipper_gpu::title_heap_bytes(layout.size() as i64);
     // SAFETY: the block holds the alignment (at least the header) and then
     // `size` bytes.
     unsafe {
@@ -667,6 +693,7 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
         }
         let user = address.cast::<u8>();
         let [size, align] = user.sub(HEADER).cast::<[usize; 2]>().read();
+        mudskipper_gpu::title_heap_bytes(-(size as i64));
         dealloc(
             user.sub(align),
             Layout::from_size_align_unchecked(size, align),
@@ -1850,6 +1877,15 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
         && (0..n).all(|i| in_private_heap(unsafe { *addresses.add(i) } as usize, PAGE))
     {
         return 1;
+    }
+    // The title's page map as it asks (`MUD_TEX_FOLLOW_TITLE`, kept with the
+    // switch set or `MUD_AB` naming it; one load without).
+    if mudskipper_gpu::resource::follow::tracking() {
+        for i in 0..n {
+            // SAFETY: the title passes `n` addresses and, unless null, `n` pages.
+            let (address, page) = unsafe { (*addresses.add(i) as usize, if pages.is_null() { 0 } else { *pages.add(i) }) };
+            mudskipper_gpu::resource::follow::title_page_scattered(address, page != 0);
+        }
     }
     let _doing = crate::title_pump::doing(crate::title_pump::Doing::Scatter);
     lift_thread();

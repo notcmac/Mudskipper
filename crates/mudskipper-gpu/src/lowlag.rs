@@ -27,6 +27,12 @@
 //!   gives the object of its own; where a swap chain gives none, the log
 //!   says so and nothing is waited for. (L6, 2026-12-11: FFX's object never
 //!   made it wait, composed by the desktop: no change.)
+//! - `MUD_INPUT_SLACK=1` ([`slack`], 2026-12-12): the hold sized by what
+//!   the title waits at its presents for our line, while the line is the
+//!   limit, falling at once if the line is left waiting or frames slow.
+
+/// `MUD_INPUT_SLACK`: the hold by our line's slack.
+mod slack;
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -120,7 +126,8 @@ static TIMED_OUT: AtomicU64 = AtomicU64::new(0);
 pub fn before_input() {
     let late = input_late();
     let waitable = WAITABLE.load(Relaxed);
-    if !late && waitable == 0 {
+    let by_slack = slack::armed();
+    if !late && waitable == 0 && !by_slack {
         return;
     }
     let frame = crate::frames_begun();
@@ -137,7 +144,16 @@ pub fn before_input() {
             TIMED_OUT.fetch_add(1, Relaxed);
         }
     }
-    if late {
+    // (`MUD_INPUT_SLACK`: the hold by our line's slack, in place of
+    // `MUD_INPUT_LATE`'s while it is on.)
+    if let Some(hold) = by_slack.then(slack::hold_us).flatten() {
+        if hold > 0 {
+            let _span = crate::timeline::span("MUD_INPUT_SLACK: the hold before the title's input");
+            crate::host::multi::precise_sleep(Duration::from_micros(hold));
+            slack::HELD.fetch_add(1, Relaxed);
+            slack::HELD_US.fetch_add(hold, Relaxed);
+        }
+    } else if late {
         let hold = hold().now_us();
         if hold > 0 {
             let _span = crate::timeline::span("MUD_INPUT_LATE: the hold before the title's input");
@@ -160,8 +176,10 @@ pub(crate) fn title_waited(us: u64) {
 /// Waited since the last line (us).
 static WAITED_SINCE_LINE_US: AtomicU64 = AtomicU64::new(0);
 
-/// The title presented a frame: the hold follows the frame rate.
+/// The title presented a frame: the hold follows the frame rate
+/// (`MUD_INPUT_LATE`), or our line's slack (`MUD_INPUT_SLACK`, [`slack`]).
 pub(crate) fn title_presented() {
+    slack::presented();
     if !input_late() {
         return;
     }

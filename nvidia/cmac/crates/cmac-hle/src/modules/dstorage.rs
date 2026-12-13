@@ -319,6 +319,8 @@ struct File {
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
+    /// The file's length, asked of the host once ([`File::len`]).
+    len: std::sync::OnceLock<u64>,
 }
 
 impl File {
@@ -333,7 +335,23 @@ impl File {
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(seeks != Some(false)),
             id,
+            len: std::sync::OnceLock::new(),
         }
+    }
+
+    // From LarpCity (larpcity/larp, GPL-3.0) #6267 3771517c8 (Yahia Kemari, after Lloyd Nicholson on #5914):
+    // the range check asked the host for the file's length before every read; it is asked once and kept
+    // (2026-12-12, round 8).
+    /// The file's length: asked of the host at the first read and kept. The
+    /// title's files are read-only archives, the same length while open;
+    /// under Wine each ask is a wineserver round trip that the workers'
+    /// reads queue on (about 1.7 ms a read with ten workers).
+    fn len(&self) -> std::io::Result<u64> {
+        if let Some(&len) = self.len.get() {
+            return Ok(len);
+        }
+        let len = self.file.metadata()?.len();
+        Ok(*self.len.get_or_init(|| len))
     }
 
     /// A handle of its own for one read: a returned one, else `file`
@@ -1608,7 +1626,24 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
     // was decoded lately, else decoded and kept ([`inflate_cache`]; `CMAC_INFLATE_CACHE_MB=0` turns it
     // off). The bytes written are the decode's, as before.
     if let Some(result) = inflate_cache::serve(request) {
-        let data = result?;
+        let data = match result {
+            Ok(data) => data,
+            // A failed decode still leaves what it decoded in the
+            // destination, as decoding in place did before the working set:
+            // the title reads some of these blocks whatever their status.
+            // From vodka PR #856 (2b7b4d6, kstaff123, vodka issue #827):
+            // with nothing written the title faulted on the unwritten
+            // destination (2026-12-12, round 8).
+            Err((hr, decoded)) => {
+                let n = decoded.len().min(size);
+                return Err(into_destination(request, into, size, |out| {
+                    out[..n].copy_from_slice(&decoded[..n]);
+                    Err(hr)
+                })
+                .err()
+                .unwrap_or(hr));
+            }
+        };
         stats::timed(Phase::Write, || {
             into_destination(request, into, size, |out| {
                 out[..data.len()].copy_from_slice(&data);
@@ -1704,8 +1739,14 @@ fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out
 /// that ends short of `out` passes: the title's chunks fill it exactly, and
 /// nothing says that is required.
 fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    inflate_or_partial(source, out).map_err(|(hr, _)| hr)
+}
+
+/// [`inflate`], a failure with the bytes of `out` that were decoded before
+/// it (vodka PR #856, 2b7b4d6 by kstaff123; 2026-12-12, round 8).
+fn inflate_or_partial(source: &[u8], out: &mut [u8]) -> Result<usize, (HRESULT, usize)> {
     let _zone = cmac_tracy::zone!("dstorage: inflate");
-    stats::timed(Phase::Inflate, || inflate_into(source, out))
+    stats::timed(Phase::Inflate, || inflate_with(use_libdeflate(), source, out))
 }
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b, from the Bandaid
@@ -1723,12 +1764,126 @@ fn use_libdeflate() -> bool {
 }
 
 /// [`inflate`] with libdeflate or zlib-rs ([`use_libdeflate`], vodka
-/// 682324b, 2026-12-10).
-fn inflate_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
-    if use_libdeflate() {
-        return inflate_libdeflate(source, out);
+/// 682324b, 2026-12-10): a whole stream through one backend. One that the
+/// backend refuses is decoded again by [`inflate_cut_short`], which decides
+/// for both: they accept and refuse the same streams. From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) PR #856, 2b7b4d6 by kstaff123, vodka
+/// issue #827 (2026-12-12, round 8).
+fn inflate_with(libdeflate: bool, source: &[u8], out: &mut [u8]) -> Result<usize, (HRESULT, usize)> {
+    let whole = if libdeflate {
+        inflate_libdeflate(source, out)
+    } else {
+        inflate_zlib(source, out)
+    };
+    whole.or_else(|_| inflate_cut_short(source, out))
+}
+
+/// Whether a zlib stream cut inside its checksum trailer is accepted
+/// ([`inflate_cut_short`]; `CMAC_ZLIB_CUT_TRAILER`, on unless `0`, `off`,
+/// `false` or `no`). Off, such a stream fails as before, its decoded bytes
+/// still left in the destination as decoding in place left them. Read once.
+/// From vodka PR #856 (2b7b4d6, kstaff123; vodka has it with no switch),
+/// 2026-12-12, round 8.
+fn cut_trailer_accepted() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| cut_trailer_switch(std::env::var("CMAC_ZLIB_CUT_TRAILER").ok().as_deref()))
+}
+
+/// `CMAC_ZLIB_CUT_TRAILER`'s value: on unless `0`, `off`, `false` or `no`
+/// (2026-12-12, round 8).
+fn cut_trailer_switch(value: Option<&str>) -> bool {
+    !value.map(str::trim).is_some_and(|v| {
+        v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no")
+    })
+}
+
+/// Decodes a zlib stream the whole-stream backends refused, and accepts one
+/// whose source ends inside its 4-byte Adler-32 trailer: the title asks for
+/// blocks with a `source_size` 1 to 3 bytes short of the stream (three such
+/// 64 KiB blocks in the game's package files on every start), and reads them
+/// whatever the request's status. Such a stream passes when its deflate data
+/// ran to the end of its final block, filled `out` exactly, and the trailer
+/// bytes that are there match the checksum of what was decoded. Everything
+/// else fails as before (a bad block, deflate data cut short, more or less
+/// than `out` with no whole trailer, a trailer that does not match), with the
+/// count of bytes decoded into `out`.
+///
+/// From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #856, 2b7b4d6 by
+/// kstaff123, vodka issue #827 (2026-12-12, round 8): before the decoded zlib
+/// working set ([`inflate_cache`], taken in round 7) such a block was
+/// inflated in place, so the destination held the decoded bytes although the
+/// request failed; the working set decodes into its own buffer and returned
+/// the error before anything was copied, so the destination stayed unwritten
+/// and the title faulted on it (vodka's crash on entering play, #820/#827).
+fn inflate_cut_short(source: &[u8], out: &mut [u8]) -> Result<usize, (HRESULT, usize)> {
+    thread_local! {
+        static RAW: std::cell::RefCell<zlib_rs::Inflate> =
+            std::cell::RefCell::new(zlib_rs::Inflate::new(false, 15));
     }
-    inflate_zlib(source, out)
+    // The 2-byte header is checked here and the deflate data decoded raw:
+    // the end of the final block and the trailer are then told apart.
+    let header = match source {
+        [cmf, flg, ..] => u16::from_be_bytes([*cmf, *flg]),
+        _ => return Err((INVALID_DATA, 0)),
+    };
+    if header & 0x0f00 != 0x0800 || header >> 12 > 7 || header % 31 != 0 || header & 0x20 != 0 {
+        return Err((INVALID_DATA, 0));
+    }
+    let deflate = &source[2..];
+    RAW.with_borrow_mut(|state| {
+        state.reset(false);
+        // Past the end of `out` a byte of scratch takes the output: the end
+        // of the final block is read with `out` full, and a stream that
+        // holds more than `out` shows.
+        let mut scratch = [0u8; 1];
+        let (mut in_pos, mut out_pos, mut over) = (0usize, 0usize, 0usize);
+        let ended = loop {
+            let dest = if out_pos < out.len() { &mut out[out_pos..] } else { &mut scratch[..] };
+            let status = state.decompress(&deflate[in_pos..], dest, zlib_rs::InflateFlush::NoFlush);
+            let next_in = state.total_in() as usize;
+            let next_out = state.total_out() as usize;
+            let stalled = next_in == in_pos && next_out == out_pos + over;
+            in_pos = next_in;
+            over = next_out.saturating_sub(out.len());
+            out_pos = next_out - over;
+            match status {
+                Ok(zlib_rs::Status::StreamEnd) => break over == 0,
+                Ok(zlib_rs::Status::Ok) if over == 0 && !stalled => {}
+                _ => break false,
+            }
+        };
+        let trailer = &deflate[in_pos.min(deflate.len())..];
+        let checksum = zlib_rs::adler32::adler32(1, &out[..out_pos]).to_be_bytes();
+        let passes = ended
+            && match trailer.get(..4) {
+                Some(whole) => whole == checksum,
+                None => out_pos == out.len() && checksum.starts_with(trailer),
+            };
+        if !passes {
+            tracing::debug!(
+                ended,
+                decoded = out_pos,
+                wanted = out.len(),
+                trailer = trailer.len(),
+                "dstorage: zlib stream refused"
+            );
+            return Err((INVALID_DATA, out_pos));
+        }
+        if trailer.len() < 4 {
+            // (`CMAC_ZLIB_CUT_TRAILER=0`: refused as before, its bytes left
+            // in `out`; 2026-12-12, round 8.)
+            if !cut_trailer_accepted() {
+                return Err((INVALID_DATA, out_pos));
+            }
+            tracing::debug!(
+                source_size = source.len(),
+                missing = 4 - trailer.len(),
+                decoded = out_pos,
+                "dstorage: zlib stream accepted with its checksum trailer cut short"
+            );
+        }
+        Ok(out_pos)
+    })
 }
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 682324b (2026-12-10): a
@@ -1840,7 +1995,7 @@ fn read_file_bytes(request: &Request) -> Result<Vec<u8>, HRESULT> {
     }
     // SAFETY: a file object we created; the title keeps it open.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
-    let file_len = state.file.metadata().map_err(|error| from_win32(&error))?.len();
+    let file_len = state.len().map_err(|error| from_win32(&error))?;
     if request
         .offset
         .checked_add(u64::from(request.source_size))
@@ -2038,6 +2193,161 @@ pub(crate) fn module() -> HleModule {
     }
 }
 
+/// vodka PR #856's tests (2b7b4d6, kstaff123, vodka issue #827), with the
+/// switch's (2026-12-12, round 8).
+#[cfg(test)]
+pub(crate) mod inflate_tests {
+    use super::*;
+
+    /// On unless switched off (2026-12-12, round 8).
+    #[test]
+    fn a_cut_trailer_is_accepted_unless_switched_off() {
+        assert!(cut_trailer_switch(None));
+        assert!(cut_trailer_switch(Some("1")));
+        assert!(!cut_trailer_switch(Some(" 0")));
+        assert!(!cut_trailer_switch(Some("OFF")));
+        assert!(!cut_trailer_switch(Some("no")));
+    }
+
+    /// 64 KiB that deflate packs into Huffman blocks with matches, as the
+    /// title's blocks are.
+    pub(crate) fn payload() -> Vec<u8> {
+        let mut x = 0x2545_f491u32;
+        (0..65536)
+            .map(|i| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if i % 97 < 40 { b'a' + (i % 7) as u8 } else { (x >> 27) as u8 }
+            })
+            .collect()
+    }
+
+    /// `data` as one whole zlib stream: header, deflate data, Adler-32.
+    pub(crate) fn zlib_stream(data: &[u8]) -> Vec<u8> {
+        let mut buf = vec![0; zlib_rs::compress_bound(data.len())];
+        let (stream, rc) = zlib_rs::compress_slice(&mut buf, data, zlib_rs::DeflateConfig::default());
+        assert_eq!(rc, zlib_rs::ReturnCode::Ok);
+        let stream = stream.to_vec();
+        let trailer = zlib_rs::adler32::adler32(1, data).to_be_bytes();
+        assert_eq!(stream[stream.len() - 4..], trailer);
+        stream
+    }
+
+    const BACKENDS: [bool; 2] = [true, false];
+
+    #[test]
+    fn a_stream_cut_inside_its_checksum_trailer_inflates_whole_with_both_backends() {
+        let data = payload();
+        let stream = zlib_stream(&data);
+        for libdeflate in BACKENDS {
+            for cut in 0..=4 {
+                let mut out = vec![0xA5; data.len()];
+                let n = inflate_with(libdeflate, &stream[..stream.len() - cut], &mut out);
+                assert_eq!(n, Ok(data.len()), "libdeflate={libdeflate} cut={cut}");
+                assert!(out == data, "libdeflate={libdeflate} cut={cut}");
+            }
+        }
+    }
+
+    #[test]
+    fn deflate_data_cut_short_or_damaged_still_fails_with_both_backends() {
+        let data = payload();
+        let stream = zlib_stream(&data);
+        // The end of the deflate data gone with the trailer, by a byte and
+        // by many; bytes missing from the middle; a byte changed.
+        let mut holed = stream.clone();
+        holed.drain(stream.len() / 2..stream.len() / 2 + 3);
+        let mut holed_and_cut = holed.clone();
+        holed_and_cut.truncate(holed.len() - 2);
+        let mut flipped = stream.clone();
+        flipped[stream.len() / 2] ^= 0x10;
+        let bad: [(&str, &[u8]); 8] = [
+            ("cut 5", &stream[..stream.len() - 5]),
+            ("cut 6", &stream[..stream.len() - 6]),
+            ("cut 64", &stream[..stream.len() - 64]),
+            ("half", &stream[..stream.len() / 2]),
+            ("header only", &stream[..2]),
+            ("holed", &holed),
+            ("holed and cut", &holed_and_cut),
+            ("flipped", &flipped),
+        ];
+        for libdeflate in BACKENDS {
+            for (what, source) in bad {
+                let mut out = vec![0xA5; data.len()];
+                let (hr, n) = inflate_with(libdeflate, source, &mut out).unwrap_err();
+                assert_eq!(hr, INVALID_DATA, "libdeflate={libdeflate} {what}");
+                assert!(n <= data.len(), "libdeflate={libdeflate} {what}");
+                if matches!(what, "cut 64" | "half") {
+                    // What was decoded before the end of the source is there.
+                    assert!(n > 0 && n < data.len(), "libdeflate={libdeflate} {what} n={n}");
+                    assert!(out[..n] == data[..n], "libdeflate={libdeflate} {what}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_checksum_that_does_not_match_fails_whole_or_cut_with_both_backends() {
+        let data = payload();
+        let stream = zlib_stream(&data);
+        let at = stream.len() - 4;
+        for libdeflate in BACKENDS {
+            // All four bytes there, the last wrong.
+            let mut wrong = stream.clone();
+            wrong[at + 3] ^= 1;
+            let mut out = vec![0; data.len()];
+            assert_eq!(
+                inflate_with(libdeflate, &wrong, &mut out),
+                Err((INVALID_DATA, data.len())),
+                "libdeflate={libdeflate}"
+            );
+            // The bytes of a cut trailer that are there are checked too.
+            for cut in 1..=3 {
+                let mut wrong = stream[..stream.len() - cut].to_vec();
+                wrong[at] ^= 0x80;
+                let mut out = vec![0; data.len()];
+                assert_eq!(
+                    inflate_with(libdeflate, &wrong, &mut out),
+                    Err((INVALID_DATA, data.len())),
+                    "libdeflate={libdeflate} cut={cut}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_trailer_passes_only_when_the_output_is_filled_exactly() {
+        let data = payload();
+        let stream = zlib_stream(&data);
+        for libdeflate in BACKENDS {
+            for cut in [0, 1, 4] {
+                let source = &stream[..stream.len() - cut];
+                // More than the destination holds: refused, cut or whole.
+                let mut small = vec![0; data.len() - 1];
+                assert_eq!(
+                    inflate_with(libdeflate, source, &mut small).map_err(|(hr, _)| hr),
+                    Err(INVALID_DATA),
+                    "libdeflate={libdeflate} cut={cut}"
+                );
+                // Less than the destination: a whole stream passes as it
+                // did, a cut one has nothing that says it is complete.
+                let mut large = vec![0; data.len() + 1];
+                let n = inflate_with(libdeflate, source, &mut large);
+                if cut == 0 {
+                    assert_eq!(n, Ok(data.len()), "libdeflate={libdeflate}");
+                } else {
+                    assert_eq!(n, Err((INVALID_DATA, data.len())), "libdeflate={libdeflate} cut={cut}");
+                }
+            }
+            // An empty stream into an empty destination, and no stream.
+            let empty = zlib_stream(&[]);
+            assert_eq!(inflate_with(libdeflate, &empty, &mut []), Ok(0));
+            assert_eq!(inflate_with(libdeflate, &[], &mut []), Err((INVALID_DATA, 0)));
+            assert_eq!(inflate_with(libdeflate, &[0x78], &mut [0; 4]), Err((INVALID_DATA, 0)));
+            assert_eq!(inflate_with(libdeflate, &[0x79, 0x9c, 3, 0], &mut []), Err((INVALID_DATA, 0)));
+        }
+    }
+}
+
 #[cfg(test)]
 mod queue_tests {
     use super::*;
@@ -2200,6 +2510,7 @@ mod queue_tests {
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             id: None,
+            len: std::sync::OnceLock::new(),
         };
         let (mut a, mut b) = (state.reader().unwrap(), state.reader().unwrap());
         let handles = [state.file.as_raw_handle(), a.as_raw_handle(), b.as_raw_handle()];
@@ -2281,6 +2592,7 @@ mod queue_tests {
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             id: None,
+            len: std::sync::OnceLock::new(),
         };
         assert!(state.reader().is_none());
         assert!(state.no_readers.load(Ordering::Relaxed));
@@ -3153,6 +3465,9 @@ mod queue_tests {
         // A range that fits is still read, and its bytes still come back.
         let in_range = Request { offset: 1, source_size: 4, ..request };
         assert_eq!(read_file_bytes(&in_range).unwrap(), b"ello");
+        // The length was asked once and kept for the reads after.
+        // SAFETY: the file object made above, still alive.
+        assert_eq!(unsafe { &*file.cast_const().cast::<Instance<File>>() }.state.len.get(), Some(&5));
         release::<File>(file.cast());
         std::fs::remove_file(&path).unwrap();
     }

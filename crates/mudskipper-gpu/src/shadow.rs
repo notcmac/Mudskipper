@@ -24,6 +24,10 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use crate::host::{HostList, host};
 use crate::watch::PAGE;
 
+/// Windows over the title's texture pool follow its page map
+/// (`MUD_WINDOWS_FOLLOW_TITLE`).
+pub(crate) mod follow;
+
 /// A title buffer's host copy.
 pub(crate) struct Shadow {
     /// Title memory's pages of 4 KiB (from the one `start` lies in on), a bit
@@ -191,8 +195,10 @@ struct Card {
     /// The card side's bytes as they were when the submission's shaders
     /// started, in the card's memory too: made when shader writes are
     /// first declared for the copy, and compared with the card's side, on
-    /// the card, after each submission that declares some.
-    before: Mutex<Option<ID3D12Resource>>,
+    /// the card, after each submission that declares some. (The hashes of
+    /// its pieces, not the bytes: a buffer of its own, or with
+    /// `MUD_HASH_POOL` a slot of a shared one, `crate::host::hash_pool`.)
+    before: Mutex<Option<crate::host::hash_pool::HashBuf>>,
     /// Offsets of the copy whose bytes changed on the CPU's side and have
     /// not gone to the card's side yet.
     dirty: Mutex<Vec<(usize, usize)>>,
@@ -485,6 +491,38 @@ pub(crate) fn owner_bytes() -> [u64; 5] {
         WINDOW_MAPPED_BYTES.load(Ordering::Relaxed),
         CARD_BYTES[1].load(Ordering::Relaxed),
     ]
+}
+
+/// For the card's memory by the title's call site (`MUD_VRAM_BY_SITE`,
+/// `crate::reservations::sites`): each copy of title memory with memory on
+/// the card, once (buffers', windows' and single views' copies): the title
+/// memory it starts at, its bytes on the card (its card side's; a window
+/// mapped in the card's memory, its own).
+pub(crate) fn card_sides_at() -> Vec<(u64, u64)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut take = |s: &Arc<Shadow>| {
+        let bytes = match &s.card {
+            Some(card) => card.size,
+            None if s.mapped => s.len,
+            None => return,
+        };
+        if seen.insert(Arc::as_ptr(s) as usize) {
+            out.push((s.start, bytes));
+        }
+    };
+    for entry in BUFFERS.read().unwrap_or_else(|e| e.into_inner()).values() {
+        if let Some(s) = &entry.shadow {
+            take(s);
+        }
+    }
+    for s in LOOSE.read().unwrap_or_else(|e| e.into_inner()).values() {
+        take(s);
+    }
+    for (s, _) in EXACT.lock().unwrap_or_else(|e| e.into_inner()).1.values() {
+        take(s);
+    }
+    out
 }
 
 /// Local-VRAM buffer breakdown for the HUD: `[card_buffers_and_windows, bvh_arenas]`.
@@ -1509,8 +1547,11 @@ fn make_ready() {
             }
             *asked = false;
         }
+        // (`MUD_WORLD_READY_MB`: those made for the world's first frame and
+        // left 30 s into it go.)
+        trim_world_ready();
         loop {
-            let n = windows_ready();
+            let n = windows_ready_now();
             let ready = READY.lock().unwrap_or_else(|e| e.into_inner()).len();
             let Some(host) = host() else { break };
             let cell = window();
@@ -1536,14 +1577,118 @@ pub(crate) fn ready_windows_line() -> String {
     if n == 0 {
         return "windows' buffers made ahead (MUD_WINDOWS_READY) off".into();
     }
+    let world: [u64; 3] = std::array::from_fn(|i| WORLD_READY[i].load(Ordering::Relaxed));
     format!(
         "windows' buffers made ahead (MUD_WINDOWS_READY {n}): {} ready now; since the start made {}, taken by windows {}, \
-         windows made on their asking thread for want of one {}",
+         windows made on their asking thread for want of one {}; for the world's first frame (MUD_WORLD_READY_MB {}): {} ready \
+         when it began, {} taken in its first 30 s, {} left then and let go",
         READY.lock().unwrap_or_else(|e| e.into_inner()).len(),
         READY_COUNTS[0].load(Ordering::Relaxed),
         READY_COUNTS[1].load(Ordering::Relaxed),
         READY_COUNTS[2].load(Ordering::Relaxed),
+        world_ready_bytes().map_or_else(|| "off".to_owned(), |b| (b >> 20).to_string()),
+        world[0],
+        world[1],
+        world[2],
     )
+}
+
+/// `MUD_WORLD_READY_MB=<mb>` (off by default; `1`: 1,600 MB; with the
+/// windows made ahead on, [`windows_ready`]): until the world's first frame
+/// (`crate::draw::world_begun`) the windows' buffers made ahead are as many
+/// as hold that many MB, made, made resident and mapped by their thread
+/// while the title loads, and the thread is woken while it does
+/// ([`world_ready_tick`]). The world's first frame asks for some 1.58 GB of
+/// windows (B4 of the loading review, 2026-12-12: a freeze of 1.8 s, with
+/// 425 MB of buffers): it takes them made, instead of making each and
+/// waiting for its `MakeResident` on the threads that translate lists (only
+/// [`windows_ready`]'s 4 were ready). What is left of them 30 s into the
+/// world goes ([`trim_world_ready`]). Windows still go there only while a
+/// window would (under the room line and the most of such windows).
+fn world_ready_bytes() -> Option<u64> {
+    static BYTES: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let bytes = world_ready_of(std::env::var("MUD_WORLD_READY_MB").ok().as_deref());
+        if let Some(b) = bytes {
+            tracing::info!(mb = b >> 20, "windows' buffers made ahead while the title loads, for the world's first frame (MUD_WORLD_READY_MB)");
+        }
+        bytes
+    })
+}
+
+/// [`world_ready_bytes`] for the variable's text: `1` 1,600 MB, another
+/// number that many MB, unset, `0` or not a number none.
+fn world_ready_of(value: Option<&str>) -> Option<u64> {
+    match value.map(str::trim)?.parse::<u64>().ok()? {
+        0 => None,
+        1 => Some(1_600 << 20),
+        mb => Some(mb << 20),
+    }
+}
+
+/// Since the start ([`world_ready_bytes`]): buffers ready when the world
+/// began, taken in its first 30 s, left then and let go.
+static WORLD_READY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// The windows' buffers to keep made ahead now: [`windows_ready`]'s, and
+/// until the world begins as many as [`world_ready_bytes`] holds.
+fn windows_ready_now() -> usize {
+    let n = windows_ready();
+    match world_ready_bytes() {
+        Some(bytes) if n > 0 && crate::draw::world_begun().is_none() => n.max((bytes / window().max(1)) as usize),
+        _ => n,
+    }
+}
+
+/// Before each submission ([`let_go_idle`]): while the title loads, the
+/// thread that makes windows' buffers ahead is started and woken, a quarter
+/// second apart at most ([`world_ready_bytes`]).
+fn world_ready_tick() {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if world_ready_bytes().is_none() || windows_ready() == 0 || crate::draw::world_begun().is_some() {
+        return;
+    }
+    let now = crate::host::now_ms();
+    let last = LAST.load(Ordering::Relaxed);
+    if now >= last + 250 && LAST.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        wake_ready();
+    }
+}
+
+/// The thread's look ([`make_ready`]): when the world began, how many were
+/// ready (once); 30 s into it, those past [`windows_ready`] go.
+fn trim_world_ready() {
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    if world_ready_bytes().is_none() {
+        return;
+    }
+    let Some(began) = crate::draw::world_begun() else { return };
+    // Windows' takings when the world began.
+    static TAKEN_BEFORE: AtomicU64 = AtomicU64::new(0);
+    // (Once: what was ready at the world's first frame, taken since.)
+    match SEEN.load(Ordering::Relaxed) {
+        0 => {
+            SEEN.store(1, Ordering::Relaxed);
+            let ready = READY.lock().unwrap_or_else(|e| e.into_inner()).len() as u64;
+            WORLD_READY[0].store(ready, Ordering::Relaxed);
+            TAKEN_BEFORE.store(READY_COUNTS[1].load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        1 if crate::host::now_ms() >= began + 30_000 => {
+            SEEN.store(2, Ordering::Relaxed);
+            let taken = READY_COUNTS[1].load(Ordering::Relaxed).saturating_sub(TAKEN_BEFORE.load(Ordering::Relaxed));
+            WORLD_READY[1].store(taken, Ordering::Relaxed);
+            let extra: Vec<Ready> = {
+                let mut r = READY.lock().unwrap_or_else(|e| e.into_inner());
+                let keep = windows_ready().min(r.len());
+                r.split_off(keep)
+            };
+            WORLD_READY[2].store(extra.len() as u64, Ordering::Relaxed);
+            for Ready(buffer, _) in extra {
+                crate::host::retire_resource(buffer);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether windows outside buffers have two sides too, so that submissions
@@ -2903,6 +3048,8 @@ impl Latch {
     }
 
     fn wait(&self) {
+        // (`MUD_LINE_WAITS`: the line's thread waiting for its helpers.)
+        let _helpers = crate::linewaits::helpers();
         spin(|| self.rem.load(Ordering::Acquire) == 0);
         if self.rem.load(Ordering::Acquire) == 0 {
             return;
@@ -5023,6 +5170,11 @@ pub(crate) fn let_go_idle() {
     const IDLE_FRAMES: u64 = 4;
     // Those let go before whose quarantine is over (`MUD_WINDOWS_QUARANTINE_S`).
     release_quarantined();
+    // Those over pages the title unmapped (`MUD_WINDOWS_FOLLOW_TITLE`).
+    follow::pass();
+    // While the title loads, windows' buffers made ahead for the world's
+    // first frame (`MUD_WORLD_READY_MB`).
+    world_ready_tick();
     // The windows in the PC's memory kept under their cap (`MUD_WINDOWS_PC_MB`).
     cap_pc_windows();
     // (`MUD_WINDOWS_FIRST`: those used lately back onto the card where it
@@ -7609,9 +7761,10 @@ impl Shadow {
     /// Of a copy in the card's memory: the CPU's side (PC memory) if it has
     /// one ([`card_sides_bare`]), the card side's bytes from before if made
     /// yet, and their size.
-    pub(crate) fn card_sides(&self) -> Option<(Option<&ID3D12Resource>, Option<ID3D12Resource>, u64)> {
+    pub(crate) fn card_sides(&self) -> Option<(Option<&ID3D12Resource>, Option<u64>, u64)> {
         let card = self.card.as_ref()?;
-        let before = card.before.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // (Where its hashes lie for the card: a root view's address.)
+        let before = card.before.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(crate::host::hash_pool::HashBuf::gpu);
         Some((card.side.get().map(|side| &side.buffer), before, card.size))
     }
 
@@ -7620,7 +7773,7 @@ impl Shadow {
     /// Whether one was made now: the caller fills it, whole, from the
     /// card's side before the submission's lists run. Without one (no
     /// memory) every piece of a declared range is fetched.
-    pub(crate) fn card_make_before(&self, make: impl FnOnce(u64) -> Option<ID3D12Resource>) -> bool {
+    pub(crate) fn card_make_before(&self, make: impl FnOnce(u64) -> Option<crate::host::hash_pool::HashBuf>) -> bool {
         let Some(card) = &self.card else {
             return false;
         };
@@ -9015,7 +9168,9 @@ fn lookup_slow(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         let (buffer, card) = match (on_card, side) {
             (Some(on_card), side) => {
                 crate::host::name(&on_card, || format!("title buffer {:#x}+{buf_len:#x} on the card", key.0));
-                tracing::info!(
+                // (Debug since 2026-12-12: some 35 a second in the world, on
+                // the thread that makes the copy.)
+                tracing::debug!(
                     start = format_args!("{:#x}", key.0),
                     len = buf_len,
                     "a buffer's host copy is in the card's memory"
@@ -10059,6 +10214,18 @@ mod window_tests {
         assert_eq!(windows_ready_of(None, 256 << 10), Some(16));
         assert_eq!(windows_ready_of(Some("2"), 1 << 20), Some(2));
         assert_eq!(windows_ready_of(Some("0"), 1 << 20), None);
+    }
+
+    /// `MUD_WORLD_READY_MB`: `1` is 1,600 MB, a number that many MB, the rest
+    /// off.
+    #[test]
+    fn the_world_s_windows_made_ahead_are_off_unless_asked() {
+        use super::world_ready_of;
+        assert_eq!(world_ready_of(None), None);
+        assert_eq!(world_ready_of(Some("0")), None);
+        assert_eq!(world_ready_of(Some("x")), None);
+        assert_eq!(world_ready_of(Some("1")), Some(1_600 << 20));
+        assert_eq!(world_ready_of(Some(" 800 ")), Some(800 << 20));
     }
 
     /// Windows go on the card up to the share of its budget, and with the

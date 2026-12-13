@@ -133,9 +133,12 @@ static SHADER_HEAPS: std::sync::RwLock<Vec<(u64, u64, usize)>> = std::sync::RwLo
 
 /// Makes the host descriptor for what the title wrote at `handle`, if it
 /// is in a shader-visible heap. Keeps `SHADER_HEAPS` locked for the duration
-/// so `Heap::drop` cannot free the heap concurrently.
+/// so `Heap::drop` cannot free the heap concurrently. With `MUD_SLOT_CAUSES`,
+/// a write of a view heap slot that held the record `cause.0` (copied from
+/// `cause.1`, 0: made there) is classed before the slot is made and its
+/// outcome noted after (`host::slot_causes`).
 #[cfg(windows)]
-fn mirror(handle: u64) {
+fn mirror(handle: u64, cause: Option<([u32; 3], u64)>) {
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
     let Some(&(_, _, at)) = heaps
         .iter()
@@ -157,7 +160,11 @@ fn mirror(handle: u64) {
         Some(host) => {
             drop(pending);
             if let Some(host) = host {
+                let noted = cause.and_then(|(before, source)| host.cause_noted(index, handle, before, source));
                 host.mirror(index, handle, false);
+                if let Some(noted) = noted {
+                    host.cause_outcome(index, noted);
+                }
             }
         }
     }
@@ -1898,10 +1905,21 @@ fn record(handle: u64, view: View) {
         return;
     }
     let [i, generation] = words_for(view);
+    // (`MUD_SLOT_CAUSES`: what the slot held before, for its class.)
+    #[cfg(windows)]
+    let before = cause_before(handle);
     // SAFETY: the handle is a descriptor slot, at least 16 bytes.
     unsafe { (handle as *mut [u32; 3]).write_unaligned([VIEW_TAG, i, generation]) };
     #[cfg(windows)]
-    mirror(handle);
+    mirror(handle, before.map(|b| (b, 0)));
+}
+
+/// `MUD_SLOT_CAUSES` (`host::slot_causes`): the record at descriptor slot
+/// `handle` before a write; `None` with it off.
+#[cfg(windows)]
+fn cause_before(handle: u64) -> Option<[u32; 3]> {
+    // SAFETY: the handle is a descriptor slot, at least 16 bytes.
+    host::slot_causes::on().then(|| unsafe { (handle as *const [u32; 3]).read_unaligned() })
 }
 
 /// The title released `resource`: the views naming it go stale.
@@ -2190,6 +2208,16 @@ pub(crate) fn view(handle: u64) -> Option<View> {
     view_at(i, generation)
 }
 
+/// [`view`] of record words read already ([`record_at`]): the view `view`
+/// gives for a handle that holds them (`crate::draw`, `MUD_TABLE_READ_MEMO`:
+/// a table's entry read once, for its memo key and its view alike).
+pub(crate) fn view_of_record([tag, i, generation]: [u32; 3]) -> Option<View> {
+    if tag != VIEW_TAG {
+        return None;
+    }
+    view_at(i, generation)
+}
+
 /// A description of `N` words, if the title passes one.
 fn words<const N: usize>(desc: *const [u32; N]) -> Option<[u32; N]> {
     // SAFETY: the title passes a description or null.
@@ -2243,6 +2271,9 @@ pub(crate) extern "system" fn create_placed_srv(
     handle: u64,
 ) {
     if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
+        // (`MUD_LEVEL_SWAP_HOLD=reads`: the last placed view of the slot.)
+        #[cfg(windows)]
+        host::level_pre::note_placed(handle, &resource, &desc);
         record(handle, View::Placed(false, resource, desc));
     }
 }
@@ -2284,6 +2315,10 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
     };
     let len = u64::from(count) * step;
     if dst != 0 && src != 0 {
+        // (`MUD_SLOT_CAUSES`: what the slots held before, for their class.)
+        #[cfg(windows)]
+        let before: Option<Vec<[u32; 3]>> =
+            host::slot_causes::on().then(|| (0..u64::from(count)).filter_map(|i| cause_before(dst + i * step)).collect());
         // SAFETY: both ranges are descriptor slots the title owns.
         #[cfg(windows)]
         unsafe {
@@ -2296,7 +2331,8 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
         };
         #[cfg(windows)]
         for i in 0..u64::from(count) {
-            mirror(dst + i * step);
+            let cause = before.as_ref().and_then(|b| b.get(i as usize)).map(|&b| (b, src + i * step));
+            mirror(dst + i * step, cause);
         }
     }
 }
@@ -2841,6 +2877,34 @@ mod tests {
         // SAFETY: both slots are in `slots`.
         let (old, new) = unsafe { (*(a as *const [u32; 3]), *(b as *const [u32; 3])) };
         assert_ne!(old, new, "a new generation");
+    }
+
+    /// `MUD_TABLE_READ_MEMO` (`crate::draw`): the view of a record read once
+    /// ([`record_at`], then [`view_of_record`]) is the view [`view`] gives
+    /// for its handle, for every kind of record and for none.
+    #[test]
+    fn a_record_read_once_gives_the_view_its_handle_gives() {
+        let null = std::ptr::null();
+        let slots = [0u64; 5 * 4];
+        let at = |k: u64| slots.as_ptr() as u64 + 32 * k;
+        let resource = 0x7778_0000usize as This;
+        create_cbv(null, &[0x80, 6, 256, 0], at(0));
+        create_srv(null, resource, std::ptr::null(), at(1));
+        create_srv(null, resource, std::ptr::null(), at(2));
+        forget(0x7778_0000);
+        let placed: [u32; 14] = std::array::from_fn(|k| if matches!(k, 1 | 13) { 0 } else { 0x5ef8_0000 + k as u32 });
+        let mut desc: [u32; 16] = std::array::from_fn(|k| if k > 11 { 0 } else { 0x7a78_0000 + k as u32 });
+        (desc[10], desc[11]) = (0, 0x100);
+        create_placed_srv(null, &placed, &desc, at(3));
+        // (Slot 4: never written.)
+        for k in 0..5 {
+            let once = record_at(at(k)).and_then(view_of_record);
+            assert_eq!(once, view(at(k)), "slot {k}");
+        }
+        assert_eq!(view(at(0)), Some(View::Constant(0x6_0000_0080, 256)));
+        assert_eq!(view(at(1)), None, "released");
+        assert_eq!(record_at(at(4)), None);
+        assert_eq!(view_of_record([0, 1, 2]), None, "not a view's record");
     }
 
     /// Views this thread keeps ([`view_at`]) go stale with their entry: a

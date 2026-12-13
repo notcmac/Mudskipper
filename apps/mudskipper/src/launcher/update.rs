@@ -30,15 +30,21 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Where the releases are looked for, `owner/repo` on GitHub: one constant
-/// so it can be pointed elsewhere later (2026-12-10, the brief).
-pub(super) const RELEASES: &str = "notcmac/mudskipper_cmac";
+/// so it can be pointed elsewhere later (2026-12-10, the brief). The public
+/// repository since 2026-12-12 late evening (the user: "change repo to
+/// Mudskipper", "make GitHub public, were going to launch"): the old private
+/// one keeps the history.
+pub(super) const RELEASES: &str = "notcmac/Mudskipper";
 /// Whether updates are looked for at all (2026-12-10, the launcher rework,
 /// the user: "remove the check for updates - make it say coming soon as
 /// github not public yet"). Off while the repository is private: nothing is
 /// asked of GitHub, at the start or by a button, and the launcher says
 /// updates are coming soon. Set to `true` when the repository is public:
 /// everything below is kept ready for that.
-pub(super) const LIVE: bool = false;
+// (On since 2026-12-12 late evening: the repository is public, the user:
+// "make GitHub public, were going to launch". Still nothing is downloaded
+// until the player says yes.)
+pub(super) const LIVE: bool = true;
 /// The release's executable: this name, else one named `mudskipper*.exe`
 /// (the CI's release names it by its version).
 const ASSET: &str = "mudskipper.exe";

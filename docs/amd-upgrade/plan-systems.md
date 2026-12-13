@@ -380,6 +380,21 @@ The outline as first written:
 - Fixing what stage 1 or 2 shows on today's code: 2-6 h, likely in `cq.rs` ties and `list.rs` cuts.
 - Async compute with eight threads (title patching): 1-3 days, only if B3-2 pays and the thread loss matters.
 
+*Step 1 result (2026-12-12): not built; unsafe as a title patch.* Found with the decompile and a disassembly of the build (rvas from image base 0x1_4000_0000):
+- **There are three slot spaces, not one.**
+  - Drawing contexts: the byte mask at 0x75D_DB7C (0x1F, set at 0x247_0CE4; taken at 0x583_645C, given back at 0x248_3ABF). Slot `31 − lzcnt(bit)`, 0-4, an int at `ctx+0x12300`. The render thread's context has −1.
+  - Async compute contexts: their own byte mask at 0x75E_7C15 (0x3F, set at 0x247_1140; taken in 0x1C2_B790, given back at 0x247_53CB). The id is `12 − (lzcnt(bit) − 24)`, so 5-10, a byte at `ctx+0x12300`. It is the fence id's top byte and indexes the async queue object (0x75E_7088): six 0x210 rings in a 0xC60 block, with base 5 at +0x20 and count 6 at +0x24, made in 0x247_A670. It also indexes `DAT_1475df050[11]`, the queue table at 0x689_29D0 ([11]) and the arrays at 0x75E_72A0 and 0x75E_7300 ([11] each). Two fence functions (0x4DA_D000, 0x4FB_0A50) hard-code ids 5-10: `lea ecx,[rax-0xb]; cmp ecx,-7`.
+  - **The "twelve": the context index.** A u16 mask at 0x75E_7EB8 (0xFFF, set at 0x247_116E; taken in 0x5EB_21B0, given back in 0x247_51C0) gives every context (render, each drawing context and each compute context) an index 0-11 at `ctx+0x12190`. 473 instructions load it.
+- **Why it can't be widened safely.** Every texture's state record is sized by this index: `0x84 + subresources × 12 × 8` (0x48_D845). It is addressed as `+0x84 + (index × count + sub) × 8`. Its fixed 0x80-byte header holds a u32 stamp per index at +0x50..+0x80, followed by the count and size at +0x80/+0x82, so the stamps can't grow in place. Besides the records, about 300 of the 473 loads index other arrays of 12, heap and static (`[reg+idx*8]` 210, `[reg+idx*4]` 96). Another 139 could not be followed automatically.
+- **The count.** The title uses 1 + 5 + 5 = 11 of the 12 indexes. Eight threads with async compute need 1 + 8 + 8 = 17. When the mask is empty, the index comes out −1, and the title then writes outside every per-index array.
+- **What 17 would take.** A wider index allocator, the record size, a side table for the header stamps, and finding and moving or growing every per-index array. Compute ids 5-12 would also need eight rings, both range checks, and the 11-entry id arrays. That is the original cmac table scan again (hundreds of sites), with corruption of the title's own barrier state as the failure mode. That is not a conservative patch.
+- **The one variant that stays within 12:** eight drawing threads, but async contexts on only three of them (1 + 8 + 3). It would need three more things:
+  - a patch to the worker loop in 0x43C_38A0, which today drops to the thread count where the first compute context fails;
+  - per-thread gating of "use async for this pass" (0x522_DDA0 reads only the global flag);
+  - proof that no structure is indexed by both the drawing slots 5-7 (which the thread patch gives) and compute ids 5-7, since both live at `ctx+0x12300`.
+  With no index to spare, it is unproven, and it is not built.
+- **Next:** the cheap check above (five threads against eight, async off). Use async compute with five threads (`MUD_RECORD_THREADS=5; MUD_COMPUTE_QUEUE=2`) if the walk loses under about 1 ms.
+
 **B4. The game's shaders: the largest card lever** (parked translator work; listed because 45 fps 1% lows need it, section 4).
 - The game's commands are 15.3 ms standing and an estimated 19-21 ms in heavy scenes.
 - Against the console: 1.4-1.7× the instructions; vector ALU 1.8×, scalar 3×, branches and waits 5×. The legacy-multiply zero tests are the largest single part.
@@ -459,7 +474,7 @@ Today, in the heavy walk, which matches the user's driving:
 All of them use `claude-tools\test-run.ps1`, with the settings in `-Extra`.
 
 1. **T0, the critical path (diagnostics build).**
-   - `-Build diag -Move -Seconds 240 -Extra "MUD_TIMELINE=170+190+210,6,%USERPROFILE%\AppData\Local\mudskipper\logs\timeline-heavy.json; MUD_FRAME_WAITS=1"`
+   - `-Build diag -Move -Seconds 240 -Extra "MUD_TIMELINE=170+190+210,6,%LOCALAPPDATA%\mudskipper\logs\timeline-heavy.json; MUD_FRAME_WAITS=1"`
    - The times are seconds after the process starts. In walk run 1 the heavy stretch began about 130 s after the world; move them to the heavy stretch if the load is shorter or longer.
    - Read: per long frame, which thread's work or wait each present's chain ran through. In particular, what the title's render and submission threads do in the "nothing in the line" gaps.
 2. **Q1, R2 in check mode.**

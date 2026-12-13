@@ -68,6 +68,10 @@ pub(crate) struct Pending {
     /// ([`wait_for`]): its later draws wait within the frame's budget only
     /// (2026-12-07, Round 5 R5-1.5).
     gave_up: AtomicBool,
+    /// A title thread waits for it ([`raise_maker`], `MUD_PIPELINE_WAITED_RAISE`).
+    waited: AtomicBool,
+    /// The slot of the worker making it now (`usize::MAX`: none).
+    maker: AtomicUsize,
     /// Started at the title's creation of it ([`early`]; diagnostics,
     /// `MUD_FRESH_WHY`).
     #[cfg(feature = "diagnostics")]
@@ -98,6 +102,8 @@ impl Pending {
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
             gave_up: AtomicBool::new(false),
+            waited: AtomicBool::new(false),
+            maker: AtomicUsize::new(usize::MAX),
             #[cfg(feature = "diagnostics")]
             early: AtomicBool::new(false),
         }
@@ -266,6 +272,115 @@ impl Drop for Compile {
                 *job = None;
             }
         }
+    }
+}
+
+/// `MUD_PIPELINE_WAITED_RAISE` (off unless set; `MUD_AB` can pick it; 2026-12-12, the
+/// translator review): the worker compiling a pipeline a title thread waits for runs at
+/// the priority of the title's own job threads ("highest") until that compile ends,
+/// instead of its own (the general workers "lowest", the screen workers "below normal",
+/// the rush workers "normal": [`spawn_worker`]). The driver's compiler is one thread per
+/// pipeline; with the processor full (the title's eight job threads at "highest", our
+/// list translators at "normal" and above) a compile the title waits for got the time
+/// they left: in the drive play-1797021364 ten fresh compiles took 487 ms each (the
+/// longest 2,373 ms), where the warm makes a pipeline in about 140 ms of a thread
+/// (1,000 every 8.5 s on 16 threads). The waiting title thread gives up its processor
+/// meanwhile. `above`: "above normal" instead. The same pipelines, the same code: only
+/// when it is ready changes. The pipelines line counts the compiles raised.
+fn waited_raise() -> Option<i32> {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
+    static SAID: OnceLock<Option<i32>> = OnceLock::new();
+    if let Some(on) = crate::ab::pick("MUD_PIPELINE_WAITED_RAISE") {
+        return on.then_some(THREAD_PRIORITY_HIGHEST);
+    }
+    *SAID.get_or_init(|| match std::env::var("MUD_PIPELINE_WAITED_RAISE").as_deref().map(str::trim) {
+        Ok("1" | "on" | "highest") => Some(THREAD_PRIORITY_HIGHEST),
+        Ok("above") => Some(THREAD_PRIORITY_ABOVE_NORMAL),
+        _ => None,
+    })
+}
+
+/// Per worker slot: a handle of its thread (0: none), the priority it runs at when
+/// not raised, and whether it is raised now ([`raise_maker`]).
+static WORKER_THREAD: [AtomicUsize; MAX_SLOTS] = [const { AtomicUsize::new(0) }; MAX_SLOTS];
+static WORKER_BASE: [std::sync::atomic::AtomicI32; MAX_SLOTS] =
+    [const { std::sync::atomic::AtomicI32::new(0) }; MAX_SLOTS];
+static RAISED_NOW: [AtomicBool; MAX_SLOTS] = [const { AtomicBool::new(false) }; MAX_SLOTS];
+/// Compiles raised because a title thread waited for them.
+static RAISED: AtomicU64 = AtomicU64::new(0);
+
+/// The calling worker's thread, kept for [`raise_maker`] at `slot`, running at `base`.
+fn note_worker_thread(slot: usize, base: i32) {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThreadId, OpenThread, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_INFORMATION,
+    };
+    if slot >= MAX_SLOTS {
+        return;
+    }
+    // SAFETY: our own thread; the handle stays open as long as the worker (for good).
+    let thread = unsafe { OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, 0, GetCurrentThreadId()) };
+    if !thread.is_null() {
+        WORKER_BASE[slot].store(base, Ordering::Relaxed);
+        WORKER_THREAD[slot].store(thread as usize, Ordering::Release);
+    }
+}
+
+/// Sets the priority of the worker at `slot`.
+fn set_worker_priority(slot: usize, priority: i32) {
+    let thread = WORKER_THREAD.get(slot).map_or(0, |t| t.load(Ordering::Acquire));
+    if thread != 0 {
+        // SAFETY: a handle of one of our worker threads, open for good.
+        unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread as windows_sys::Win32::Foundation::HANDLE, priority) };
+    }
+}
+
+/// A title thread is about to wait for `p` ([`wait`], [`wait_for`]): with
+/// [`waited_raise`], the worker making it now runs at that priority until it is made;
+/// a worker that takes it later raises itself ([`worker_takes`]).
+fn raise_maker(p: &Pending) {
+    let Some(priority) = waited_raise() else { return };
+    p.waited.store(true, Ordering::SeqCst);
+    let slot = p.maker.load(Ordering::SeqCst);
+    if slot < MAX_SLOTS && p.made.get().is_none() && !RAISED_NOW[slot].swap(true, Ordering::SeqCst) {
+        set_worker_priority(slot, priority);
+        RAISED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The worker at `slot` takes `p`: noted as its maker, and raised if a title thread
+/// waits for it already (else back at its own priority, should a raise for the
+/// pipeline before have come after that one was made).
+fn worker_takes(slot: usize, p: &Pending) {
+    if slot >= MAX_SLOTS {
+        return;
+    }
+    p.maker.store(slot, Ordering::SeqCst);
+    let Some(priority) = waited_raise() else {
+        if RAISED_NOW[slot].swap(false, Ordering::SeqCst) {
+            set_worker_priority(slot, WORKER_BASE[slot].load(Ordering::Relaxed));
+        }
+        return;
+    };
+    // (Set every time: a raise that came just after the last compile ended is undone here.)
+    if p.waited.load(Ordering::SeqCst) {
+        if !RAISED_NOW[slot].swap(true, Ordering::SeqCst) {
+            RAISED.fetch_add(1, Ordering::Relaxed);
+        }
+        set_worker_priority(slot, priority);
+    } else {
+        RAISED_NOW[slot].store(false, Ordering::SeqCst);
+        set_worker_priority(slot, WORKER_BASE[slot].load(Ordering::Relaxed));
+    }
+}
+
+/// The worker at `slot` has made `p`: back at its own priority if it was raised.
+fn worker_made(slot: usize, p: &Pending) {
+    if slot >= MAX_SLOTS {
+        return;
+    }
+    p.maker.store(usize::MAX, Ordering::SeqCst);
+    if RAISED_NOW[slot].swap(false, Ordering::SeqCst) {
+        set_worker_priority(slot, WORKER_BASE[slot].load(Ordering::Relaxed));
     }
 }
 
@@ -694,6 +809,7 @@ fn wait(p: &Arc<Pending>, frame: u64) {
     if !screen && make_here() {
         hurry(p);
     }
+    raise_maker(p);
     let waiting = crate::timeline::span("pipeline: first use waits for a host pipeline");
     let started = Instant::now();
     let (lock, done) = &DONE;
@@ -975,22 +1091,28 @@ fn spawn_worker(kind: Kind) -> bool {
             // (`MUD_PIPELINE_LOWEST=0`: level with it, as before). Rush
             // workers stay at normal: a title thread waits for each.
             let lowest = kind == Kind::Any && std::env::var_os("MUD_PIPELINE_LOWEST").is_none_or(|v| v != "0");
+            let mut base = windows::Win32::System::Threading::THREAD_PRIORITY_NORMAL;
             if kind != Kind::Rush {
                 // SAFETY: a plain call on our own thread.
                 unsafe {
                     use windows::Win32::System::Threading::*;
                     let priority = if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
                     let _ = SetThreadPriority(GetCurrentThread(), priority);
+                    base = priority;
                 }
             }
+            // (`MUD_PIPELINE_WAITED_RAISE`: raised while a title thread waits for its compile.)
+            note_worker_thread(slot, base.0);
             loop {
                 let p = next(kind);
+                worker_takes(slot, &p);
                 {
                     // (If the compiler crashes in here this thread never
                     // returns: `lost` does what follows for it.)
                     let _compile = Compile::begin(slot, &p, kind);
                     p.make();
                 }
+                worker_made(slot, &p);
                 if kind == Kind::Rush {
                     MADE_RUSHED.fetch_add(1, Ordering::Relaxed);
                 }
@@ -1044,13 +1166,14 @@ fn drained() {
             let line = format!(
                 "PIPELINES all made: made by rush workers {}, waits without a budget {} (longest {} ms, \
                  {} stopped at MUD_PIPELINE_WAIT_MOST_S), crashed-list pipelines left out without a wait {}, \
-                 watchdog fed {} times",
+                 watchdog fed {} times, compiles raised while waited for {} (MUD_PIPELINE_WAITED_RAISE)",
                 MADE_RUSHED.load(Ordering::Relaxed),
                 WAITS_FOR.load(Ordering::Relaxed),
                 LONGEST_WAIT_MS.load(Ordering::Relaxed),
                 GAVE_UP.load(Ordering::Relaxed),
                 NOT_WAITED.load(Ordering::Relaxed),
                 FEEDS.load(Ordering::Relaxed),
+                RAISED.load(Ordering::Relaxed),
             );
             tracing::info!("{line}");
             crate::overlay::recording_line(&line);
@@ -1206,6 +1329,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     if make_here() {
         hurry(p);
     }
+    raise_maker(p);
     IN_WAIT.fetch_add(1, Ordering::Relaxed);
     let span = crate::timeline::span("pipeline: first use waits until a host pipeline is made");
     let started = Instant::now();

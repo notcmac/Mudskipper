@@ -22,6 +22,8 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 mod destinations;
+/// The RAM copies of streamed pages let go (`MUD_TEX_RAM_RELEASE`).
+mod release;
 mod store;
 
 use std::cell::RefCell;
@@ -158,11 +160,15 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     store::start();
     let id = store::FileId::of(&kept, &file);
     let files = Files::new(file, Io::chosen());
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { files, id });
+    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { files, id, kept: OnceLock::new() });
     if stream_log::on() {
         stream_log::line(format_args!("F\t{:x}\t{kept}", file as usize));
     }
-    WALLS_FILES.lock().unwrap_or_else(|e| e.into_inner()).push((file as usize, kept));
+    // (Only while the walls trace names them: unbounded otherwise, one entry
+    // an open for the process's life; 2026-12-12, the HLE sweep's F5.)
+    if walls_trace() > 0 {
+        WALLS_FILES.lock().unwrap_or_else(|e| e.into_inner()).push((file as usize, kept));
+    }
     put(out, file)
 }
 
@@ -234,11 +240,12 @@ extern "system" fn create_queue(
     lanes.next_id += 1;
     let mut lane = Lane::new(desc.priority, desc.capacity);
     lane.auto_submit = desc.options & AUTO_SUBMIT_DISABLED == 0;
+    let inbox = Inbox::new(&lane);
     lanes.lanes.insert(id, lane);
     drop(lanes);
     put(
         out,
-        Instance::create(Object::new("dstorage queue", &QUEUE_VTABLE), Queue { id }),
+        Instance::create(Object::new("dstorage queue", &QUEUE_VTABLE), Queue { id, inbox }),
     )
 }
 
@@ -294,6 +301,9 @@ struct File {
     files: Files,
     /// The store's name for the file (`store`, `MUD_DSTORAGE_STORE`).
     id: Option<store::FileId>,
+    /// A handle of our own on it, for reads after the title let go of it
+    /// (`release`, `MUD_TEX_RAM_RELEASE`): made at its first use there.
+    kept: OnceLock<Option<std::sync::Arc<std::fs::File>>>,
 }
 
 /// How files are read (`MUD_DSTORAGE_IO`).
@@ -561,11 +571,173 @@ static STATUS_VTABLE: Methods<5> = Methods([
 /// A queue object: its lane in the scheduler.
 struct Queue {
     id: u64,
+    /// The commands enqueued and not yet handed to the scheduler
+    /// (`MUD_DSTORAGE_BATCH`, [`batched`]).
+    inbox: Inbox,
 }
 
 impl Drop for Queue {
     fn drop(&mut self) {
+        self.inbox.close();
         close_lane(self.id);
+    }
+}
+
+/// `MUD_DSTORAGE_BATCH=1` (off unset; `MUD_AB` can name it; B3 of the
+/// loading review, 2026-12-12): the title's enqueues are held by their
+/// queue ([`Inbox`]) and handed to the scheduler at its submit, under one
+/// take of the queues' lock, instead of one take each. In a burst frame the
+/// title's thread waited 21.8 of 22.1 ms for that lock over 250 requests
+/// (`Part::DsLock`), the workers taking it for each read they start and
+/// finish. An enqueue that could find its queue full, or make it submit
+/// itself, takes the lock as before, what its queue held handed over first,
+/// in order; so does every enqueue with the switch off.
+fn batched() -> bool {
+    #[cfg(windows)]
+    if let Some(on) = mudskipper_gpu::switched("MUD_DSTORAGE_BATCH") {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("MUD_DSTORAGE_BATCH").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!(
+                "dstorage: the title's enqueues held by their queue until its submit, one take of the queues' lock a submit (MUD_DSTORAGE_BATCH)"
+            );
+        }
+        on
+    })
+}
+
+/// Since the start: enqueues held by their queue ([`batched`]), and those
+/// that took the queues' lock with the switch on.
+static HELD_ENQUEUES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// The address destinations of the reads held by the queues ([`Inbox`]),
+/// for [`destination_in_flight`] (`MUD_PAGER`): a read is in this index or
+/// the scheduler's from its enqueue until it lands or is dropped (put in the
+/// scheduler's before it leaves this one, [`hand_over`]). Taken after the
+/// queues' lock where both are held, never before it.
+static HELD_DESTINATIONS: std::sync::LazyLock<Mutex<destinations::Destinations>> =
+    std::sync::LazyLock::new(|| Mutex::new(destinations::Destinations::default()));
+
+/// A queue's commands enqueued and not yet handed to the scheduler
+/// ([`batched`]). Its lock is taken before the queues' lock, never after.
+struct Inbox {
+    held: Mutex<Vec<Command>>,
+    /// Its lane's entries and whether reads of it wait or run, as the
+    /// scheduler last left them (`entries << 1 | busy`, [`Lane::publish`]).
+    lane: std::sync::Arc<AtomicU64>,
+    /// Its lane's capacity.
+    capacity: usize,
+    closed: AtomicBool,
+    /// Tests: 1 held whatever the switch says, 2 never.
+    forced: std::sync::atomic::AtomicU8,
+}
+
+impl Inbox {
+    fn new(lane: &Lane) -> Inbox {
+        Inbox {
+            held: Mutex::new(Vec::new()),
+            lane: lane.published.clone(),
+            capacity: lane.capacity,
+            closed: AtomicBool::new(false),
+            forced: std::sync::atomic::AtomicU8::new(0),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Command>> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn batched(&self) -> bool {
+        match self.forced.load(Ordering::Relaxed) {
+            1 => true,
+            2 => false,
+            _ => batched(),
+        }
+    }
+
+    /// Whether a command may be held with `held` held already: [`queue`]'s
+    /// way through the lock would neither wait for room nor have the queue
+    /// submit itself, by its lane as the scheduler last left it (which has
+    /// at most the entries it says: they grow only under this queue's own
+    /// lock).
+    fn room(&self, held: usize) -> bool {
+        if half_submits() {
+            return false;
+        }
+        let lane = self.lane.load(Ordering::Acquire);
+        room_for((lane >> 1) as usize + held, lane & 1 != 0, self.capacity, roomy())
+    }
+
+    /// Ends it: what it holds is dropped.
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        let held = std::mem::take(&mut *self.lock());
+        unindex(&held);
+    }
+}
+
+/// Whether one more command to a lane of `entries` (with what its queue
+/// holds) and `capacity` neither waits for room nor makes its queue submit
+/// itself in [`queue`]'s loop (`busy`: reads of it wait or run), `roomy`
+/// times its capacity allowed ([`roomy`]).
+fn room_for(entries: usize, busy: bool, capacity: usize, roomy: usize) -> bool {
+    let room = capacity.max(2);
+    entries + 1 < room * roomy && (busy || entries + 1 < room)
+}
+
+/// Takes the reads of `commands` out of [`HELD_DESTINATIONS`] (dropped,
+/// or in the scheduler's index now).
+fn unindex(commands: &[Command]) {
+    if commands.is_empty() || !super::xmem::pager::live() {
+        return;
+    }
+    let mut index = HELD_DESTINATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    for command in commands {
+        if let Command::Read(r) = command {
+            index.remove(r.request.address_destination());
+        }
+    }
+}
+
+/// Hands what queue `id` holds to its lane, in order, before anything
+/// enqueued after (the queues' lock held); dropped where the lane is closed.
+fn hand_over(lanes: &mut Lanes, id: u64, held: &mut Vec<Command>) {
+    if held.is_empty() {
+        return;
+    }
+    let commands = std::mem::take(held);
+    let Lanes { lanes: queues, destinations, .. } = lanes;
+    let Some(lane) = queues.get_mut(&id).filter(|l| !l.closed) else {
+        unindex(&commands);
+        return;
+    };
+    if super::xmem::pager::live() {
+        for command in &commands {
+            if let Command::Read(r) = command {
+                destinations.add(r.request.address_destination());
+            }
+        }
+    }
+    unindex(&commands);
+    lane.unsubmitted.extend(commands);
+    lane.publish();
+}
+
+/// Every 10 s while on: how many enqueues were held by their queue, and how
+/// many took the lock (`MUD_DSTORAGE_BATCH`).
+fn say_held() {
+    static SAID_S: AtomicU64 = AtomicU64::new(0);
+    let now = counts::now_us() / 1_000_000;
+    let said = SAID_S.load(Ordering::Relaxed);
+    if now >= said + 10 && SAID_S.compare_exchange(said, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        tracing::info!(
+            held = HELD_ENQUEUES[0].load(Ordering::Relaxed),
+            locked = HELD_ENQUEUES[1].load(Ordering::Relaxed),
+            "dstorage: enqueues held by their queue until its submit, and those that took the queues' lock, since the start (MUD_DSTORAGE_BATCH)"
+        );
     }
 }
 
@@ -645,6 +817,8 @@ struct Lane {
     /// Whether the queue may submit itself once half full (its options
     /// allow it, [`AUTO_SUBMIT_DISABLED`]); only with [`half_submits`].
     auto_submit: bool,
+    /// How full it is, for its queue's [`Inbox`] ([`Lane::publish`]).
+    published: std::sync::Arc<AtomicU64>,
 }
 
 // SAFETY: requests point into title memory and our own objects, which stay
@@ -1311,6 +1485,7 @@ impl Lanes {
                 lane.failures.insert(job.seq, hr);
             }
             lane.flush();
+            lane.publish();
         }
     }
 
@@ -1372,6 +1547,7 @@ impl Lanes {
         costliest_first(&mut lane.reads, batch);
         let added = lane.reads.len() - before;
         lane.flush();
+        lane.publish();
         added
     }
 }
@@ -1389,12 +1565,21 @@ impl Lane {
             failures: BTreeMap::new(),
             closed: false,
             auto_submit: true,
+            published: Default::default(),
         }
     }
 
     /// Requests and status entries held, submitted or not.
     fn entries(&self) -> usize {
         self.unsubmitted.len() + self.reads.len() + self.statuses.len() + self.running.len()
+    }
+
+    /// Tells its queue's [`Inbox`] how full it is now: after every change
+    /// of its entries, and of whether reads of it wait or run, under the
+    /// queues' lock (`MUD_DSTORAGE_BATCH`).
+    fn publish(&self) {
+        let busy = !self.reads.is_empty() || !self.running.is_empty();
+        self.published.store(((self.entries() as u64) << 1) | u64::from(busy), Ordering::Release);
     }
 
     /// Writes the status entries whose earlier reads have all finished.
@@ -1430,6 +1615,13 @@ impl Lane {
                 }
                 return;
             }
+            // (`MUD_LEVEL_SWAP_HOLD`: and once the textures its reads landed
+            // in are on the card.)
+            if let Some((_, status)) = self.statuses.front_mut()
+                && swap_held(status)
+            {
+                return;
+            }
             let Some((_, status)) = self.statuses.pop_front() else {
                 return;
             };
@@ -1439,6 +1631,9 @@ impl Lane {
             }
             counts::written(now_us.saturating_sub(status.enqueued_us), (status.held_us != 0).then(|| now_us.saturating_sub(status.held_us)));
             status.written_us().store(now_us, Ordering::Relaxed);
+            // (A batch done, for `MUD_SLOT_CAUSES`; the time held for the
+            // card, `MUD_LEVEL_SWAP_HOLD`.)
+            mudskipper_gpu::stream_status_written(status.hold.map_or(0, |(_, since)| now_us.saturating_sub(since).max(1)));
             let later = self.failures.split_off(&seq);
             let first = std::mem::replace(&mut self.failures, later)
                 .into_values()
@@ -1547,7 +1742,11 @@ pub fn destination_in_flight(at: usize, len: usize) -> bool {
     let Some(scheduler) = scheduler() else {
         return false;
     };
-    scheduler.lock().destinations.meets(at, len)
+    // Held by a queue first (`MUD_DSTORAGE_BATCH`): one handed over is in
+    // the scheduler's index before it leaves the held one. (Its lock let go
+    // before the queues' lock is taken.)
+    let held = HELD_DESTINATIONS.lock().unwrap_or_else(|e| e.into_inner()).meets(at, len);
+    held || scheduler.lock().destinations.meets(at, len)
 }
 
 // Request options.
@@ -1783,6 +1982,9 @@ struct Status {
     /// copies (0: never), [`counts::now_us`].
     enqueued_us: u64,
     held_us: u64,
+    /// `MUD_LEVEL_SWAP_HOLD` ([`swap_held`]): what it waits for and since
+    /// when ([`counts::now_us`]), once its reads and copies are done.
+    hold: Option<((u64, u64), u64)>,
 }
 
 impl Drop for Status {
@@ -1817,6 +2019,8 @@ extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
         return;
     };
     let note = Note::enqueued(&request);
+    // (The launch's times: when the load began; one load once in the world.)
+    mudskipper_gpu::launch::read_asked();
     // (The GPU side holds the textures in its destination back until it
     // lands: `MUD_LAND_REFRESH`. Told as the title enqueues it, not when the
     // queue is submitted: the title writes a texture's view before or as it
@@ -1846,7 +2050,54 @@ extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
     // (Every copy asked before it on the streaming path of 11:55.)
     let need = if super::xmem::streaming_1155() { None } else { super::xmem::status_needs() };
     let enqueued_us = counts::now_us();
-    queue(this, Command::Status(Status { array, index, enqueued, aliases, need, enqueued_us, held_us: 0 }));
+    queue(this, Command::Status(Status { array, index, enqueued, aliases, need, enqueued_us, held_us: 0, hold: None }));
+}
+
+/// `MUD_LEVEL_SWAP_HOLD` (`mudskipper_gpu`'s swap hold): whether status
+/// entry `status`, whose reads and page-mapping copies are all done, is held
+/// still: until the textures they landed in are on the card (or at most
+/// `MUD_LEVEL_SWAP_HOLD_MS`). The title takes a batch's texture levels into
+/// its views and materials once it sees the batch done; so it then never
+/// shows one the card lacks. Held ones are looked at again every 2 ms
+/// ([`hold_ticker`]).
+fn swap_held(status: &mut Status) -> bool {
+    if !mudskipper_gpu::stream_hold_on() {
+        return false;
+    }
+    let now = counts::now_us();
+    let (mark, since) = *status.hold.get_or_insert_with(|| (mudskipper_gpu::stream_hold_begin(), now.max(1)));
+    if mudskipper_gpu::stream_hold_ready(mark, now.saturating_sub(since) / 1000) {
+        return false;
+    }
+    hold_ticker();
+    true
+}
+
+/// Set while a status entry is held ([`swap_held`]).
+static HOLDING: AtomicBool = AtomicBool::new(false);
+
+/// A thread that writes the status entries held for the card once they may
+/// be ([`aliases_done_now`] every 2 ms while one is held): nothing else may
+/// come to write them, no read being left to finish and no copy. It has the
+/// GPU side look at the ranges landed first, holding no lock (those with no
+/// texture slot then hold nothing).
+fn hold_ticker() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    HOLDING.store(true, Ordering::Relaxed);
+    STARTED.get_or_init(|| {
+        let spawned = std::thread::Builder::new().name("mudskipper-dstorage-hold".into()).spawn(|| {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                if HOLDING.swap(false, Ordering::Relaxed) {
+                    mudskipper_gpu::stream_hold_sort();
+                    aliases_done_now();
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(%e, "dstorage: no thread looks at the status entries held for the card again (MUD_LEVEL_SWAP_HOLD)");
+        }
+    });
 }
 
 /// Page-mapping copies done beside the title (`xmem::map_aliases_later`):
@@ -1858,6 +2109,7 @@ pub(super) fn aliases_done_now() {
     let mut lanes = scheduler.lock();
     for lane in lanes.lanes.values_mut() {
         lane.flush();
+        lane.publish();
     }
     drop(lanes);
     scheduler.finished.notify_all();
@@ -1930,11 +2182,34 @@ fn roomy_of(value: Option<&str>) -> usize {
 /// submitted submits itself, since nothing else could make room.
 fn queue(this: QueueRef, command: Command) {
     // SAFETY: a queue we created and the title still holds.
-    let id = unsafe { &*this }.state.id;
+    let state = &unsafe { &*this }.state;
+    let id = state.id;
     let Some(scheduler) = scheduler() else {
         return;
     };
+    let mut held = state.inbox.lock();
+    // (`MUD_DSTORAGE_BATCH`: held by the queue until its submit, where the
+    // way through the lock would neither wait nor submit.)
+    if state.inbox.batched() {
+        if state.inbox.closed.load(Ordering::Acquire) {
+            return; // closed: dropped (a status releases its array)
+        }
+        if state.inbox.room(held.len()) {
+            if super::xmem::pager::live()
+                && let Command::Read(r) = &command
+            {
+                HELD_DESTINATIONS.lock().unwrap_or_else(|e| e.into_inner()).add(r.request.address_destination());
+            }
+            held.push(command);
+            HELD_ENQUEUES[0].fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        HELD_ENQUEUES[1].fetch_add(1, Ordering::Relaxed);
+    }
     let mut lanes = locked(scheduler);
+    // What the queue held goes first, in order.
+    hand_over(&mut lanes, id, &mut held);
+    drop(held);
     // (For the recording: since when the title's thread waits for room.)
     let mut waiting: Option<std::time::Instant> = None;
     let counted = |waiting: Option<std::time::Instant>| {
@@ -1985,6 +2260,7 @@ fn queue(this: QueueRef, command: Command) {
         return;
     };
     lane.unsubmitted.push(command);
+    lane.publish();
     if half_submits() && lane.auto_submit && lane.unsubmitted.len() >= (lane.capacity / 2).max(1) {
         let added = lanes.submit(id, true);
         wake(scheduler, added);
@@ -2000,15 +2276,25 @@ extern "system" fn submit(this: QueueRef) {
     let _doing = crate::title_pump::doing(crate::title_pump::Doing::Submit);
     let _called = mudskipper_gpu::timeline::span("the title's DirectStorage Submit");
     // SAFETY: as above.
-    let id = unsafe { &*this }.state.id;
+    let state = &unsafe { &*this }.state;
+    let id = state.id;
     let Some(scheduler) = scheduler() else {
         return;
     };
+    // (`MUD_DSTORAGE_BATCH`: what the queue held goes in now, under this
+    // one take of the queues' lock; with the switch off it holds nothing.)
+    let mut held = state.inbox.lock();
     let mut lanes = locked(scheduler);
+    hand_over(&mut lanes, id, &mut held);
+    drop(held);
     let pending = lanes.lanes.get(&id).map_or(0, |l| l.unsubmitted.len());
     tracing::debug!(commands = pending, "dstorage: submit");
     let added = lanes.submit(id, false);
+    drop(lanes);
     wake(scheduler, added);
+    if state.inbox.batched() {
+        say_held();
+    }
 }
 
 /// Ends the queue whatever its reference count: what was not started never
@@ -2018,11 +2304,25 @@ extern "system" fn close(this: QueueRef) {
     let _counted = mudskipper_gpu::titlecalls::span(mudskipper_gpu::titlecalls::Call::DStorage);
     let _part = mudskipper_gpu::titlecalls::part_span(mudskipper_gpu::titlecalls::Part::DsClose);
     // SAFETY: as above.
-    close_lane(unsafe { &*this }.state.id);
+    let state = &unsafe { &*this }.state;
+    // (What it held unsubmitted is dropped, as the lane's is.)
+    state.inbox.close();
+    close_lane(state.id);
 }
 
 /// Reads, inflates and/or unpacks, and writes one request.
 fn execute(request: &Request) -> Result<(), HRESULT> {
+    let done = execute_request(request);
+    // (`MUD_TEX_RAM_RELEASE`: where the pages it wrote came from, to fill
+    // them again once their RAM copy is let go.)
+    if done.is_ok() {
+        release::landed(request);
+    }
+    done
+}
+
+/// [`execute`]'s work.
+fn execute_request(request: &Request) -> Result<(), HRESULT> {
     let options = request.options;
     let fail = |hr: HRESULT, why: &str| {
         tracing::warn!(
@@ -2416,12 +2716,18 @@ fn into_destination(
     mut fill: impl FnMut(&mut [u8]) -> Result<usize, HRESULT>,
 ) -> Result<(), HRESULT> {
     if request.options & PAGE_DESTINATION == 0 {
+        // Pages of it whose RAM copy was let go, or are being filled again
+        // (`MUD_TEX_RAM_RELEASE`): filled first, so that this write meets no
+        // fill under way (one load without it).
+        mudskipper_gpu::arena::release::ensure_present(request.destination as usize, len);
         // Into the pages behind the address, if they are the table of streamed
         // pages' and mapped nowhere there (`MUD_SOFT_WRITE_PAGES`).
         if let Some(behind) = super::xmem::pages_behind(request.destination as usize, len) {
             match behind.write(&mut fill) {
                 Some(filled) if filled.is_err() || behind.still() => {
                     mudskipper_gpu::title_memory_read_into(request.destination as usize, len);
+                    // (`MUD_LEVEL_SWAP_HOLD`: the textures there waited for.)
+                    mudskipper_gpu::stream_landed(request.destination as usize, len);
                     return filled;
                 }
                 Some(_) => {}
@@ -2449,6 +2755,8 @@ fn into_destination(
         } else {
             mudskipper_gpu::title_memory_written(request.destination as usize, len, false);
         }
+        // (`MUD_LEVEL_SWAP_HOLD`: the textures there waited for.)
+        mudskipper_gpu::stream_landed(request.destination as usize, len);
         return filled;
     }
     let offset = (request.page_offset & 0xffff) as usize;
@@ -2473,6 +2781,13 @@ fn into_destination(
             "dstorage: a destination's page list changed during the write; written to its new pages too"
         );
         pages = now;
+    }
+    // (`MUD_LEVEL_SWAP_HOLD`: the textures where the title sees the bytes,
+    // waited for.)
+    if mudskipper_gpu::stream_hold_on() {
+        for (at, n) in super::xmem::shown_at(&pages, offset, len) {
+            mudskipper_gpu::stream_landed(at, n);
+        }
     }
     Ok(())
 }
@@ -3194,7 +3509,7 @@ mod tests {
         // SAFETY: an array we created.
         let entries = unsafe { &(*array).state.entries };
         entries[index as usize].store(E_PENDING, Ordering::Release);
-        let status = Status { array, index, enqueued: 0, aliases: 0, need: None, enqueued_us: counts::now_us(), held_us: 0 };
+        let status = Status { array, index, enqueued: 0, aliases: 0, need: None, enqueued_us: counts::now_us(), held_us: 0, hold: None };
         l.lanes.get_mut(&id).unwrap().unsubmitted.push(Command::Status(status));
     }
 
@@ -3304,6 +3619,116 @@ mod tests {
         });
     }
 
+    /// `MUD_DSTORAGE_BATCH` (B3, 2026-12-12): a queue made by `new_queue`
+    /// holding its enqueues whatever the switch says (`on`), or never.
+    fn force_batch(queue: *mut c_void, on: bool) {
+        // SAFETY: a queue made by `new_queue`, never released here.
+        let state = &unsafe { &*queue.cast::<Instance<Queue>>() }.state;
+        state.inbox.forced.store(if on { 1 } else { 2 }, Ordering::Relaxed);
+    }
+
+    /// What such a queue holds, and what its lane has.
+    fn held_and_lane(queue: *mut c_void) -> (usize, usize) {
+        // SAFETY: as above.
+        let state = &unsafe { &*queue.cast::<Instance<Queue>>() }.state;
+        let held = state.inbox.lock().len();
+        (held, scheduler().unwrap().lock().lanes.get(&state.id).map_or(0, Lane::entries))
+    }
+
+    /// The room a held enqueue needs is what the way through the lock would
+    /// find: no wait, and no queue submitting itself.
+    #[test]
+    fn a_command_is_held_only_where_the_lock_would_neither_wait_nor_submit() {
+        assert!(room_for(0, false, 128, 4));
+        assert!(room_for(126, false, 128, 4));
+        assert!(!room_for(127, false, 128, 4), "at its capacity with nothing read: it would submit itself");
+        assert!(room_for(127, true, 128, 4), "reads of it run: room past its capacity");
+        assert!(room_for(510, true, 128, 4));
+        assert!(!room_for(511, true, 128, 4), "full: the enqueue would wait");
+        assert!(!room_for(127, true, 128, 1), "MUD_DSTORAGE_ROOMY=1");
+        assert!(room_for(0, false, 0, 1) && !room_for(1, true, 0, 1), "one slot stays free");
+    }
+
+    /// Held by their queue until its submit, then read, from many threads;
+    /// a read held is in flight for the pager until it lands.
+    #[test]
+    fn held_enqueues_go_in_at_the_submit_and_all_complete() {
+        super::super::xmem::pager::set_live();
+        const THREADS: usize = 6;
+        const BATCHES: usize = 30;
+        std::thread::scope(|s| {
+            for t in 0..THREADS {
+                s.spawn(move || {
+                    let (queue, array) = (new_queue(0), status_array(1));
+                    force_batch(queue, true);
+                    let source = pattern(4096 + t);
+                    let len = source.len();
+                    for b in 0..BATCHES {
+                        let n = 1 + (b * 5 + t) % 9;
+                        let mut out = vec![0u8; len * n];
+                        for i in 0..n {
+                            let at = out[i * len..].as_mut_ptr().cast();
+                            enqueue(queue, &request(MEMORY_SOURCE, at, len, source.as_ptr().cast(), 0, len));
+                        }
+                        enqueue_status(queue, array, 0);
+                        assert_eq!(held_and_lane(queue), (n + 1, 0), "thread {t} batch {b}: held, not in the lane");
+                        assert!(destination_in_flight(out.as_ptr() as usize, len), "held: in flight");
+                        void(queue, 0x30);
+                        assert_eq!(wait(array, 0), S_OK, "thread {t} batch {b}");
+                        assert!(out.chunks(len).all(|c| c == source));
+                        assert!(!destination_in_flight(out.as_ptr() as usize, len * n), "landed");
+                    }
+                    void(queue, 0x40);
+                });
+            }
+        });
+    }
+
+    /// More than a queue's capacity enqueued before its submit: the held
+    /// ones go to the lane where the queue would submit itself, and later
+    /// ones wait for room through the lock, as without the switch.
+    #[test]
+    fn a_held_queue_past_its_capacity_takes_the_lock_as_before() {
+        for on in [true, false] {
+            let (queue, array) = (new_queue(0), status_array(1));
+            force_batch(queue, on);
+            let source = pattern(64);
+            let n = 700; // capacity 0x80: past 4 times it too
+            let mut out = vec![0u8; 64 * n];
+            for i in 0..n {
+                enqueue(queue, &request(MEMORY_SOURCE, out[i * 64..].as_mut_ptr().cast(), 64, source.as_ptr().cast(), 0, 64));
+            }
+            enqueue_status(queue, array, 0);
+            void(queue, 0x30);
+            assert_eq!(wait(array, 0), S_OK, "held {on}");
+            assert!(out.chunks(64).all(|c| c == source), "held {on}");
+            void(queue, 0x40);
+        }
+    }
+
+    /// A queue closed with commands held drops them, as the lane drops
+    /// those not started: none is read, and none stays in flight.
+    #[test]
+    fn a_closed_queue_drops_what_it_held() {
+        super::super::xmem::pager::set_live();
+        let (queue, array) = (new_queue(0), status_array(1));
+        force_batch(queue, true);
+        let source = pattern(4096);
+        let mut out = vec![0u8; 4096];
+        let at = out.as_ptr() as usize;
+        enqueue(queue, &request(MEMORY_SOURCE, out.as_mut_ptr().cast(), 4096, source.as_ptr().cast(), 0, 4096));
+        enqueue_status(queue, array, 0);
+        assert_eq!(held_and_lane(queue), (2, 0));
+        assert!(destination_in_flight(at, 4096));
+        void(queue, 0x40);
+        assert_eq!(held_and_lane(queue), (0, 0));
+        assert!(!destination_in_flight(at, 4096), "dropped");
+        enqueue(queue, &request(MEMORY_SOURCE, out.as_mut_ptr().cast(), 4096, source.as_ptr().cast(), 0, 4096));
+        assert_eq!(held_and_lane(queue), (0, 0), "closed: dropped");
+        void(queue, 0x30);
+        assert!(out.iter().all(|&b| b == 0), "never read");
+    }
+
     #[test]
     fn staging_bounds_compressed_bytes_in_flight() {
         let mut l = lanes(100);
@@ -3333,7 +3758,7 @@ mod tests {
         let array = status_array(2).cast::<Instance<StatusArray>>();
         let status = |index| {
             add_ref_instance(array);
-            Command::Status(Status { array, index, enqueued: 0, aliases: 0, need: None, enqueued_us: counts::now_us(), held_us: 0 })
+            Command::Status(Status { array, index, enqueued: 0, aliases: 0, need: None, enqueued_us: counts::now_us(), held_us: 0, hold: None })
         };
         read(&mut l, 0, 0, 16);
         read(&mut l, 0, 0, 16);

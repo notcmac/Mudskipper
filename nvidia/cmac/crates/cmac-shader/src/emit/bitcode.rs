@@ -2719,6 +2719,13 @@ impl Writer {
 // the test module here, for clippy's items_after_test_module.)
 #[cfg(test)]
 impl Module {
+    // From LarpCity (larpcity/larp, GPL-3.0) #6235 2fac2bf25 (ExzoTikStyle): the block and phi counts its
+    // compacted float atomic min/max loop test reads (2026-12-12, round 8).
+    #[cfg(windows)]
+    pub(crate) fn blocks_and_phis(&self) -> (usize, usize) {
+        (self.blocks.len(), self.blocks.iter().map(|b| b.phis.len()).sum())
+    }
+
     // From LarpCity (larpcity/larp, GPL-3.0-or-later) #1837 (ebee99cf, DanteP): s_add_i32, s_sub_i32 and s_addk_i32 set SCC to their signed overflow (2026-12-11, round 5 upstream sync).
     /// The instructions of the blocks reached from the entry, one per line,
     /// with results numbered in order and constants and functions written

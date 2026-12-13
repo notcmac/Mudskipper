@@ -31,6 +31,17 @@
 //!
 //! Other block transforms (mono streams without a response) are not
 //! computed: their outputs are silence.
+//!
+//! `MUD_DSP_ASYNC=1` (2026-12-12; off unless set; `MUD_AB` can switch it):
+//! as the console's DSP does, a command is only taken when submitted (its
+//! input copied), and a worker of ours convolves it, writes its output and
+//! then completes its ticket. The title checks the ticket at its next block,
+//! 21 ms later (title+0x43b2a40: the output of the block before is what it
+//! plays, and a command not yet complete is an overrun, a silent block), so
+//! what it plays is the same, bit for bit, as long as a worker finishes
+//! within that block, as the console's DSP must. Each stream's blocks go to
+//! one worker, in order. Convolution took 4 to 5 % of the title's mixer
+//! thread, at "time critical", in drives (play-1797011524).
 // shortcut: other transforms output zeros; the title's only one (four
 // channels of 1024 floats, `FUN_1443b3980`) never reads its output back
 // into a mix.
@@ -39,9 +50,11 @@
 
 mod convolve;
 
+use std::cell::UnsafeCell;
+use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use convolve::{Convolver, Layout, Ramp};
@@ -150,22 +163,354 @@ pub struct Stream {
     channels: u32,
     /// Stereo blocks interleaved (activated without option 2).
     interleaved: bool,
-    status: Box<Status>,
-    work: Work,
-    flow: Flow,
-    /// Reusable per-block scratch buffers (avoids heap allocations in `XDspSubmitCommand`).
-    in_scratch: Vec<f32>,
-    out_scratch: Vec<f32>,
+    /// Its status block and what its blocks go through, shared with a
+    /// convolution worker while blocks of it are under way (`MUD_DSP_ASYNC`).
+    shared: Arc<Shared>,
+    /// Its activation number: the worker its blocks go to.
+    id: u32,
     /// When its last command came, for the audio timing line
     /// (`super::audio::timing`): a block late is the title's mix late.
     last_command: Option<Instant>,
 }
 
+/// A stream's part that its blocks under way share (`MUD_DSP_ASYNC`): the
+/// status block, at the address the title was given; what the blocks go
+/// through; and how many of its blocks a worker has not completed yet.
+struct Shared {
+    status: UnsafeCell<Status>,
+    engine: Mutex<Engine>,
+    pending: AtomicU32,
+}
+
+// SAFETY: the status block's words are only written with volatile stores
+// (`submitted` and `result` by the title's thread, `completed` by the thread
+// that completes the block, the blocks of a stream one after the other) and
+// read by the title; the rest is behind the mutex.
+unsafe impl Sync for Shared {}
+
+impl Shared {
+    fn engine(&self) -> MutexGuard<'_, Engine> {
+        self.engine.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The ticket of the last submission.
+    fn last_submitted(&self) -> u32 {
+        // SAFETY: a word of our status block, which lives as long as `self`.
+        unsafe { std::ptr::read_volatile(&raw const (*self.status.get()).submitted) }
+    }
+
+    /// A submission of `ticket`: its words of the status block.
+    fn submitted(&self, ticket: u32) {
+        // SAFETY: words of our status block, which lives as long as `self`.
+        unsafe {
+            std::ptr::write_volatile(&raw mut (*self.status.get()).submitted, ticket);
+            std::ptr::write_volatile(&raw mut (*self.status.get()).result, S_OK);
+        }
+    }
+
+    /// `ticket` is done: the status block says so.
+    fn completed(&self, ticket: u32) {
+        // SAFETY: a word of our status block, which lives as long as `self`.
+        unsafe { std::ptr::write_volatile(&raw mut (*self.status.get()).completed, ticket) };
+    }
+}
+
+/// What a stream's blocks go through.
+struct Engine {
+    work: Work,
+    flow: Flow,
+    /// Reusable per-block scratch buffers (avoids heap allocations in `XDspSubmitCommand`).
+    in_scratch: Vec<f32>,
+    out_scratch: Vec<f32>,
+    /// The stream was deactivated: its blocks still queued write nothing.
+    gone: bool,
+}
+
+impl Engine {
+    /// One block: `in_scratch` (one channel after the other; `has_input`)
+    /// through the stream's work, scaled by `ramp`, into the title's `output`
+    /// (interleaved with `interleaved`).
+    fn block(&mut self, frames: usize, channels: usize, interleaved: bool, has_input: bool, ramp: Ramp, output: &mut [f32]) {
+        self.out_scratch.resize(frames * channels, 0.0);
+        match (&mut self.work, has_input) {
+            (Work::Convolve(conv), true) => {
+                conv.process(&self.in_scratch, &mut self.out_scratch, ramp);
+            }
+            (Work::Dry, true) => {
+                for ch in 0..channels {
+                    let base = ch * frames;
+                    let inp = &self.in_scratch[base..base + frames];
+                    let out = &mut self.out_scratch[base..base + frames];
+                    for (i, (o, &v)) in out.iter_mut().zip(inp).enumerate() {
+                        *o = v * ramp.at(i, frames);
+                    }
+                }
+            }
+            _ => {
+                self.out_scratch.fill(0.0);
+            }
+        }
+        if interleaved {
+            let (left, right) = self.out_scratch.split_at(frames);
+            for (i, pair) in output.chunks_exact_mut(2).enumerate() {
+                pair[0] = left[i];
+                pair[1] = right[i];
+            }
+        } else {
+            output.copy_from_slice(&self.out_scratch);
+        }
+        if !matches!(self.work, Work::Silence) && has_input {
+            self.flow.note(&self.in_scratch, &self.out_scratch);
+        }
+    }
+}
+
+/// The title's input block `raw`, one channel after the other, into `into`.
+fn take_input(raw: &[f32], frames: usize, interleaved: bool, into: &mut Vec<f32>) {
+    into.resize(raw.len(), 0.0);
+    if interleaved {
+        let (left, right) = into.split_at_mut(frames);
+        for (i, pair) in raw.chunks_exact(2).enumerate() {
+            left[i] = pair[0];
+            right[i] = pair[1];
+        }
+    } else {
+        into.copy_from_slice(raw);
+    }
+}
+
+/// Whether blocks are convolved by workers of ours (`MUD_DSP_ASYNC=1`; off
+/// unless set; `MUD_AB` can switch it): on or off for the run, or `MUD_AB`'s
+/// word and the switch's bit.
+fn async_bit() -> &'static Result<bool, (usize, u32)> {
+    static BIT: OnceLock<Result<bool, (usize, u32)>> = OnceLock::new();
+    BIT.get_or_init(|| {
+        #[cfg(windows)]
+        let ab = crate::ab_bit_word("MUD_DSP_ASYNC");
+        #[cfg(not(windows))]
+        let ab: Option<(usize, u32)> = None;
+        let bit = match ab {
+            Some(word) => Err(word),
+            // (on by default since 2026-12-12 (the user's drive F: the crackle gone); `0` turns it off.)
+            // (The tests drive the streams step by step: off there unless set.)
+            None => Ok({
+                let set = std::env::var_os("MUD_DSP_ASYNC");
+                if cfg!(test) { set.is_some_and(|v| v != "0") } else { set.is_none_or(|v| v != "0") }
+            }),
+        };
+        if bit != Ok(false) {
+            tracing::info!(
+                workers = DSP_WORKERS,
+                ab = bit.is_err(),
+                "audio DSP: blocks convolved by workers of ours, completed before the title's next block (MUD_DSP_ASYNC)"
+            );
+        }
+        bit
+    })
+}
+
+/// [`async_bit`] now.
+fn async_now() -> bool {
+    match async_bit() {
+        Ok(on) => *on,
+        Err((word, bit)) => {
+            // SAFETY: `MUD_AB`'s word of the switches on now
+            // (`mudskipper_gpu::ab_bit_word`), a static of the process.
+            let word = unsafe { &*(*word as *const AtomicU32) };
+            word.load(Ordering::Relaxed) >> bit & 1 != 0
+        }
+    }
+}
+
+/// The convolution workers (`MUD_DSP_ASYNC`): each stream's blocks go to one
+/// of them, in order.
+const DSP_WORKERS: usize = 2;
+
+/// A block for a worker: its stream's shared part, its input (one channel
+/// after the other), its ramp, the title's output (an address; 0: none) and
+/// the block's shape, its ticket, and when it was submitted.
+struct Job {
+    shared: Arc<Shared>,
+    input: Vec<f32>,
+    has_input: bool,
+    ramp: Ramp,
+    output: usize,
+    frames: usize,
+    channels: usize,
+    interleaved: bool,
+    ticket: u32,
+    submitted: Instant,
+}
+
+struct Lane {
+    jobs: Mutex<VecDeque<Job>>,
+    ready: Condvar,
+    /// Its worker started (else its blocks are convolved where submitted).
+    running: AtomicBool,
+}
+
+/// The workers' lanes, the workers started the first time.
+fn lanes() -> &'static [Lane] {
+    static LANES: OnceLock<Box<[Lane]>> = OnceLock::new();
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    let lanes: &'static [Lane] = LANES.get_or_init(|| {
+        (0..DSP_WORKERS)
+            .map(|_| Lane { jobs: Mutex::new(VecDeque::new()), ready: Condvar::new(), running: AtomicBool::new(false) })
+            .collect()
+    });
+    STARTED.call_once(|| {
+        for (n, lane) in lanes.iter().enumerate() {
+            let spawned = std::thread::Builder::new().name(format!("mudskipper audio convolver {n}")).spawn(move || {
+                #[cfg(windows)]
+                let placed = super::audio::worker::beside_title_audio();
+                #[cfg(not(windows))]
+                let placed = false;
+                tracing::info!(worker = n, placed, "audio DSP: a convolution worker started, denormals flushed (MUD_DSP_ASYNC)");
+                convolve_lane(lane);
+            });
+            match spawned {
+                Ok(_) => lane.running.store(true, Ordering::Release),
+                Err(e) => tracing::error!(%e, "audio DSP: a convolution worker did not start; its streams are convolved where submitted"),
+            }
+        }
+    });
+    lanes
+}
+
+/// Hands a block to its stream's worker (`lane`: the stream's number).
+fn send(job: Job, lane: usize) {
+    let lane = &lanes()[lane % DSP_WORKERS];
+    if !lane.running.load(Ordering::Acquire) {
+        convolve_job(job);
+        return;
+    }
+    lane.jobs.lock().unwrap_or_else(|e| e.into_inner()).push_back(job);
+    lane.ready.notify_one();
+}
+
+/// A worker: its lane's blocks one after the other.
+fn convolve_lane(lane: &'static Lane) {
+    loop {
+        let job = {
+            let mut jobs = lane.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(job) = jobs.pop_front() {
+                    break job;
+                }
+                jobs = lane.ready.wait(jobs).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        convolve_job(job);
+    }
+}
+
+/// Convolves a block, writes its output, then completes its ticket.
+fn convolve_job(mut job: Job) {
+    let start = Instant::now();
+    {
+        let mut engine = job.shared.engine();
+        if !engine.gone && job.output != 0 {
+            if job.has_input {
+                std::mem::swap(&mut engine.in_scratch, &mut job.input);
+            }
+            // SAFETY: the title's output buffer for this block, which it
+            // leaves to the DSP until it finds the ticket complete; the
+            // stream is still active (`gone` is set under this lock).
+            let output = unsafe { std::slice::from_raw_parts_mut(job.output as *mut f32, job.frames * job.channels) };
+            engine.block(job.frames, job.channels, job.interleaved, job.has_input, job.ramp, output);
+        }
+    }
+    // The output written before the ticket the title checks.
+    std::sync::atomic::fence(Ordering::Release);
+    job.shared.completed(job.ticket);
+    job.shared.pending.fetch_sub(1, Ordering::AcqRel);
+    let period = Duration::from_secs_f32(job.frames as f32 / RATE);
+    super::audio::timing::dsp_work(start, job.submitted, period);
+}
+
 /// What a stream's commands do with their blocks.
+#[derive(Clone)]
 enum Work {
     Silence,
     Dry,
     Convolve(Box<Convolver>),
+}
+
+/// Whether a response made ready for a stream is kept for the next stream
+/// activated with the same response (`MUD_DSP_IR_CACHE=1`; off unless set;
+/// 2026-12-12, the crackling sound). Making one ready (its layout found, its
+/// partitions' spectra computed) took 1 to 5 ms of the title's mixer thread,
+/// at "time critical", at every activation (`dsp_start_max_ms`,
+/// play-1797033689), and the title activates its reverbs again and again
+/// with the same few responses. A kept one is copied (the same spectra, bit
+/// for bit, and a fresh stream state), after its bytes are hashed.
+fn ir_cache_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        // (on by default since 2026-12-12 (the user's drive F: the crackle gone); `0` turns it off.)
+        // (The tests drive the streams step by step: off there unless set.)
+        let set = std::env::var_os("MUD_DSP_IR_CACHE");
+        let on = if cfg!(test) { set.is_some_and(|v| v != "0") } else { set.is_none_or(|v| v != "0") };
+        if on {
+            tracing::info!(kept_mb = KEPT_BYTES >> 20, "audio DSP: responses made ready kept for streams that use them again (MUD_DSP_IR_CACHE)");
+        }
+        on
+    })
+}
+
+/// A response's identity for [`ir_cache_on`]: its bytes' hash, and the shape
+/// of the stream it was made ready for. (The convolution mode and the longest
+/// response kept are the process's.)
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IrKey {
+    hash: [u8; 32],
+    floats: usize,
+    ir_channels: usize,
+    frames: u32,
+    channels: u32,
+}
+
+/// A response made ready: its analysis, what the stream does with it, and
+/// about how many bytes that holds.
+struct Prepared {
+    key: IrKey,
+    analysis: convolve::Analysis,
+    work: Work,
+    bytes: usize,
+}
+
+/// The responses kept, the oldest first, at most [`KEPT_BYTES`] of them.
+static PREPARED: Mutex<Vec<Prepared>> = Mutex::new(Vec::new());
+const KEPT_BYTES: usize = 48 << 20;
+
+/// The key of `ir` for a stream of `frames` and `channels`.
+fn ir_key(ir: &[f32], ir_channels: usize, frames: u32, channels: u32) -> IrKey {
+    // SAFETY: the floats' own bytes, as many as they hold.
+    let bytes = unsafe { std::slice::from_raw_parts(ir.as_ptr().cast::<u8>(), std::mem::size_of_val(ir)) };
+    IrKey { hash: *blake3::hash(bytes).as_bytes(), floats: ir.len(), ir_channels, frames, channels }
+}
+
+/// A kept response's analysis and a copy of its work, if `key`'s is kept.
+fn prepared(key: &IrKey) -> Option<(convolve::Analysis, Work)> {
+    let kept = PREPARED.lock().unwrap_or_else(|e| e.into_inner());
+    kept.iter().find(|p| p.key == *key).map(|p| (p.analysis, p.work.clone()))
+}
+
+/// Keeps a response made ready, letting the oldest go past [`KEPT_BYTES`].
+fn keep(key: IrKey, analysis: convolve::Analysis, work: &Work) {
+    let bytes = match work {
+        Work::Convolve(c) => c.bytes(),
+        Work::Silence | Work::Dry => 0,
+    };
+    if bytes > KEPT_BYTES {
+        return;
+    }
+    let mut kept = PREPARED.lock().unwrap_or_else(|e| e.into_inner());
+    kept.retain(|p| p.key != key);
+    while kept.iter().map(|p| p.bytes).sum::<usize>() + bytes > KEPT_BYTES && !kept.is_empty() {
+        kept.remove(0);
+    }
+    kept.push(Prepared { key, analysis, work: work.clone(), bytes });
 }
 
 /// What went through a stream, for the log.
@@ -219,30 +564,18 @@ fn convolution_work(desc: &StreamDesc, id: u32) -> Work {
         unsafe { std::slice::from_raw_parts(ir, ir_floats as usize * ir_channels) }
     };
     let p = frames as usize;
-    let analysis = convolve::analyse(ir, ir_channels, p);
     let mode = mode();
-    let layout = match mode {
-        Mode::Auto => analysis.layout,
-        Mode::Samples => Some(match analysis.layout {
-            Some(Layout::Samples { planar }) => Layout::Samples { planar },
-            _ => Layout::Samples { planar: false },
-        }),
-        Mode::Dry | Mode::Silent => None,
-    };
-    let max_taps = (max_ir_seconds() * RATE) as usize;
-    let work = match (mode, layout) {
-        (Mode::Silent, _) => Work::Silence,
-        (_, Some(layout)) if !ir.is_empty() => Work::Convolve(Box::new(Convolver::new(
-            ir,
-            ir_channels,
-            layout,
-            p,
-            channels as usize,
-            max_taps,
-        ))),
-        // Unrecognised: the sound goes through unconvolved rather than
-        // silencing everything on the submix.
-        _ => Work::Dry,
+    // `MUD_DSP_IR_CACHE`: a response made ready before, copied.
+    let key = (ir_cache_on() && !ir.is_empty()).then(|| ir_key(ir, ir_channels, frames, channels));
+    let (analysis, work, kept) = match key.as_ref().and_then(prepared) {
+        Some((analysis, work)) => (analysis, work, true),
+        None => {
+            let (analysis, work) = make_ready(ir, ir_channels, p, channels as usize, mode);
+            if let Some(key) = key {
+                keep(key, analysis, &work);
+            }
+            (analysis, work, false)
+        }
     };
     let (what, partitions) = match &work {
         Work::Silence => ("silence", 0),
@@ -268,6 +601,7 @@ fn convolution_work(desc: &StreamDesc, id: u32) -> Work {
                 partitions,
                 ir_ms = partitions as f32 * p as f32 / RATE * 1000.0,
                 what,
+                kept,
                 "audio DSP convolution stream"
             )
         };
@@ -287,6 +621,31 @@ fn convolution_work(desc: &StreamDesc, id: u32) -> Work {
         );
     }
     work
+}
+
+/// `ir` made ready for a stream of `p`-frame blocks of `channels` channels:
+/// its analysis, and what the stream does with it in `mode`.
+fn make_ready(ir: &[f32], ir_channels: usize, p: usize, channels: usize, mode: Mode) -> (convolve::Analysis, Work) {
+    let analysis = convolve::analyse(ir, ir_channels, p);
+    let layout = match mode {
+        Mode::Auto => analysis.layout,
+        Mode::Samples => Some(match analysis.layout {
+            Some(Layout::Samples { planar }) => Layout::Samples { planar },
+            _ => Layout::Samples { planar: false },
+        }),
+        Mode::Dry | Mode::Silent => None,
+    };
+    let max_taps = (max_ir_seconds() * RATE) as usize;
+    let work = match (mode, layout) {
+        (Mode::Silent, _) => Work::Silence,
+        (_, Some(layout)) if !ir.is_empty() => {
+            Work::Convolve(Box::new(Convolver::new(ir, ir_channels, layout, p, channels, max_taps)))
+        }
+        // Unrecognised: the sound goes through unconvolved rather than
+        // silencing everything on the submix.
+        _ => Work::Dry,
+    };
+    (analysis, work)
 }
 
 /// One block of work.
@@ -405,24 +764,31 @@ pub extern "system" fn XDspActivate(
         frames: desc.frames,
         channels: desc.channels,
         interleaved: desc.channels == 2 && options & DEINTERLEAVED == 0,
-        status: Box::new(Status {
-            submitted: 0,
-            completed: 0,
-            reserved: 0,
-            result: S_OK,
+        shared: Arc::new(Shared {
+            status: UnsafeCell::new(Status {
+                submitted: 0,
+                completed: 0,
+                reserved: 0,
+                result: S_OK,
+            }),
+            engine: Mutex::new(Engine {
+                work,
+                flow: Flow {
+                    id,
+                    ..Flow::default()
+                },
+                in_scratch: vec![0.0f32; samples],
+                out_scratch: vec![0.0f32; samples],
+                gone: false,
+            }),
+            pending: AtomicU32::new(0),
         }),
-        work,
-        flow: Flow {
-            id,
-            ..Flow::default()
-        },
-        in_scratch: vec![0.0f32; samples],
-        out_scratch: vec![0.0f32; samples],
+        id,
         last_command: None,
     });
     // SAFETY: checked non-null.
     unsafe {
-        status.write(&*new.status);
+        status.write(new.shared.status.get().cast_const());
         stream.write(Box::into_raw(new));
     }
     super::audio::timing::dsp_start(start);
@@ -436,16 +802,22 @@ pub extern "system" fn XDspDeactivate(stream: *mut Stream) -> HRESULT {
     let start = Instant::now();
     // SAFETY: made by `XDspActivate`; deactivated once.
     let stream = unsafe { Box::from_raw(stream) };
-    let flow = &stream.flow;
-    if !matches!(stream.work, Work::Silence) && flow.id < LOGGED_ACTIVATIONS {
-        tracing::info!(
-            stream = flow.id,
-            blocks = flow.blocks,
-            with_sound = flow.heard,
-            peak_in = flow.peak_in,
-            peak_out = flow.peak_out,
-            "audio DSP stream deactivated"
-        );
+    {
+        // After the block a worker may be convolving; those still queued
+        // then write nothing (`MUD_DSP_ASYNC`).
+        let mut engine = stream.shared.engine();
+        engine.gone = true;
+        let flow = &engine.flow;
+        if !matches!(engine.work, Work::Silence) && flow.id < LOGGED_ACTIVATIONS {
+            tracing::info!(
+                stream = flow.id,
+                blocks = flow.blocks,
+                with_sound = flow.heard,
+                peak_in = flow.peak_in,
+                peak_out = flow.peak_out,
+                "audio DSP stream deactivated"
+            );
+        }
     }
     // SAFETY: the connection outlives its streams.
     let dsp = unsafe { &*stream.dsp };
@@ -455,8 +827,9 @@ pub extern "system" fn XDspDeactivate(stream: *mut Stream) -> HRESULT {
     S_OK
 }
 
-/// Completes the command at once: its output block is the input convolved
-/// (or passed through, or silence; see the module comment).
+/// Takes the command: its output block is the input convolved (or passed
+/// through, or silence; see the module comment), made at once, or with
+/// `MUD_DSP_ASYNC` by a worker before the title's next block.
 pub extern "system" fn XDspSubmitCommand(
     stream: *mut Stream,
     command: *const Command,
@@ -467,76 +840,69 @@ pub extern "system" fn XDspSubmitCommand(
     }
     // SAFETY: a stream from `XDspActivate`, the title's command.
     let (stream, command) = unsafe { (&mut *stream, &*command) };
+    // (Blocks of the stream still with a worker: this one follows them.)
+    let asynchronous = async_now() || stream.shared.pending.load(Ordering::Acquire) > 0;
+    submit(stream, command, ticket, asynchronous);
+    S_OK
+}
+
+/// [`XDspSubmitCommand`]'s work, the block made at once or by a worker
+/// (`asynchronous`).
+fn submit(stream: &mut Stream, command: &Command, ticket: *mut u32, asynchronous: bool) {
     // For the audio timing line: what this took of the title's mixer, and
     // how long after the stream's command before it it came.
     let start = Instant::now();
     let gap = stream.last_command.replace(start).map(|t| start.saturating_duration_since(t));
-    if !command.output.is_null() {
-        let frames = stream.frames as usize;
-        let samples = frames * stream.channels as usize;
-        // SAFETY: the title's output buffer holds one block of the stream,
-        // one channel after the other when deinterleaved (the title's
-        // `FUN_1443b2a40` reads it back that way), else interleaved.
-        let output = unsafe { std::slice::from_raw_parts_mut(command.output, samples) };
-        let interleaved = stream.interleaved;
-        let has_input = !command.input.is_null();
+    let (frames, channels, interleaved) = (stream.frames as usize, stream.channels as usize, stream.interleaved);
+    let samples = frames * channels;
+    let has_input = !command.input.is_null();
+    let ramp = Ramp {
+        begin: command.begin,
+        end: command.end,
+    };
+    let shared = &stream.shared;
+    let next = shared.last_submitted().wrapping_add(1);
+    if asynchronous {
+        let mut input = Vec::new();
         if has_input {
-            // SAFETY: as the output; copied into `in_scratch` first since `input` may alias `output`.
+            // SAFETY: the title's input block, as `submit`'s at once below.
             let raw_in = unsafe { std::slice::from_raw_parts(command.input, samples) };
-            stream.in_scratch.resize(samples, 0.0);
-            if interleaved {
-                let (left, right) = stream.in_scratch.split_at_mut(frames);
-                for (i, pair) in raw_in.chunks_exact(2).enumerate() {
-                    left[i] = pair[0];
-                    right[i] = pair[1];
-                }
-            } else {
-                stream.in_scratch.copy_from_slice(raw_in);
-            }
+            take_input(raw_in, frames, interleaved, &mut input);
         }
-        stream.out_scratch.resize(samples, 0.0);
-        let ramp = Ramp {
-            begin: command.begin,
-            end: command.end,
+        shared.pending.fetch_add(1, Ordering::AcqRel);
+        shared.submitted(next);
+        let job = Job {
+            shared: Arc::clone(shared),
+            input,
+            has_input,
+            ramp,
+            output: command.output as usize,
+            frames,
+            channels,
+            interleaved,
+            ticket: next,
+            submitted: start,
         };
-        match (&mut stream.work, has_input) {
-            (Work::Convolve(conv), true) => {
-                conv.process(&stream.in_scratch, &mut stream.out_scratch, ramp);
+        send(job, stream.id as usize);
+    } else {
+        if !command.output.is_null() {
+            let mut engine = shared.engine();
+            if has_input {
+                // SAFETY: the title's input buffer holds one block of the
+                // stream; copied into `in_scratch` first since `input` may
+                // alias `output`.
+                let raw_in = unsafe { std::slice::from_raw_parts(command.input, samples) };
+                take_input(raw_in, frames, interleaved, &mut engine.in_scratch);
             }
-            (Work::Dry, true) => {
-                for ch in 0..stream.channels as usize {
-                    let base = ch * frames;
-                    let inp = &stream.in_scratch[base..base + frames];
-                    let out = &mut stream.out_scratch[base..base + frames];
-                    for (i, (o, &v)) in out.iter_mut().zip(inp).enumerate() {
-                        *o = v * ramp.at(i, frames);
-                    }
-                }
-            }
-            _ => {
-                stream.out_scratch.fill(0.0);
-            }
+            // SAFETY: the title's output buffer holds one block of the
+            // stream, one channel after the other when deinterleaved (the
+            // title's `FUN_1443b2a40` reads it back that way), else
+            // interleaved.
+            let output = unsafe { std::slice::from_raw_parts_mut(command.output, samples) };
+            engine.block(frames, channels, interleaved, has_input, ramp, output);
         }
-        if interleaved {
-            let (left, right) = stream.out_scratch.split_at(frames);
-            for (i, pair) in output.chunks_exact_mut(2).enumerate() {
-                pair[0] = left[i];
-                pair[1] = right[i];
-            }
-        } else {
-            output.copy_from_slice(&stream.out_scratch);
-        }
-        if !matches!(stream.work, Work::Silence) && has_input {
-            stream.flow.note(&stream.in_scratch, &stream.out_scratch);
-        }
-    }
-    let status = &mut *stream.status;
-    let next = status.submitted.wrapping_add(1);
-    // SAFETY: the status block is read by title code on other threads.
-    unsafe {
-        std::ptr::write_volatile(&mut status.submitted, next);
-        std::ptr::write_volatile(&mut status.result, S_OK);
-        std::ptr::write_volatile(&mut status.completed, next);
+        shared.submitted(next);
+        shared.completed(next);
     }
     if !ticket.is_null() {
         // SAFETY: optional out parameter.
@@ -544,7 +910,6 @@ pub extern "system" fn XDspSubmitCommand(
     }
     let period = Duration::from_secs_f32(stream.frames as f32 / RATE);
     super::audio::timing::dsp(start, gap, period);
-    S_OK
 }
 
 pub(crate) fn module() -> HleModule {
@@ -564,6 +929,88 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `MUD_DSP_ASYNC`: blocks a worker convolves (in place, interleaved
+    /// stereo, a ramp, a response over several partitions) are the blocks
+    /// made at once, bit for bit; each ticket completes once its output is
+    /// written, in order; and a stream deactivated with a block queued is let
+    /// go without the block writing.
+    #[test]
+    fn blocks_convolved_by_a_worker_are_the_same_bit_for_bit() {
+        let mut base = vec![0u8; 0x10_0000];
+        let mut dsp = std::ptr::null_mut();
+        assert_eq!(XDspConnectWithMaximumStreamLimit(base.as_mut_ptr().cast(), 0x10_0000, 24, 8, 2, &mut dsp), S_OK);
+        let p = 0x200usize;
+        let ir: Vec<f32> = (0..3 * p + 17).map(|i| ((i * 7919) % 101) as f32 / 400.0 * (-(i as f32) / 600.0).exp()).collect();
+        let desc = StreamDesc { kind: CONVOLUTION, options: 0, frames: p as u32, channels: 2, ir_floats: ir.len() as u32, ir: ir.as_ptr() };
+        let activate = || {
+            let (mut status, mut stream) = (std::ptr::null(), std::ptr::null_mut());
+            assert_eq!(XDspActivate(dsp, &desc, &mut status, &mut stream), S_OK);
+            (status, stream)
+        };
+        let ((_, now), (status, later)) = (activate(), activate());
+        // SAFETY: a stream just activated.
+        assert!(matches!(unsafe { &*later }.shared.engine().work, Work::Convolve(_)), "convolved, not passed through");
+        let signal = |n: usize| -> Vec<f32> { (0..2 * p).map(|j| (((j + 31 * n) * 2_654_435_761) % 1000) as f32 / 1000.0 - 0.5).collect() };
+        for n in 0..6 {
+            let (mut a, mut b) = (signal(n), signal(n));
+            let ramp = (1.0 - n as f32 / 10.0, 1.0 - (n + 1) as f32 / 10.0);
+            let command = |block: &mut Vec<f32>| Command { begin: ramp.0, end: ramp.1, input: block.as_ptr(), output: block.as_mut_ptr(), reserved: 0 };
+            let (mut ta, mut tb) = (0, 0);
+            // SAFETY: streams just activated, the commands' blocks alive.
+            unsafe {
+                submit(&mut *now, &command(&mut a), &mut ta, false);
+                submit(&mut *later, &command(&mut b), &mut tb, true);
+            }
+            assert_eq!(ta, tb, "the same tickets");
+            let since = Instant::now();
+            // SAFETY: the stream's status block.
+            while unsafe { std::ptr::read_volatile(&raw const (*status).completed) } != tb {
+                assert!(since.elapsed() < Duration::from_secs(5), "the worker completes the block");
+                std::thread::yield_now();
+            }
+            assert_eq!(a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), "block {n}");
+        }
+        // A block queued, then the stream deactivated: nothing written after.
+        let mut c = signal(9);
+        let before = c.clone();
+        // SAFETY: as above.
+        unsafe { (&*later).shared.engine().gone = true };
+        let command = Command { begin: 1.0, end: 1.0, input: c.as_ptr(), output: c.as_mut_ptr(), reserved: 0 };
+        // SAFETY: as above.
+        unsafe { submit(&mut *later, &command, std::ptr::null_mut(), true) };
+        // SAFETY: as above.
+        while unsafe { (&*later).shared.pending.load(Ordering::Acquire) } != 0 {
+            std::thread::yield_now();
+        }
+        assert_eq!(c, before, "a deactivated stream's block writes nothing");
+        assert_eq!(XDspDeactivate(now), S_OK);
+        assert_eq!(XDspDeactivate(later), S_OK);
+        assert_eq!(XDspDisconnect(dsp), S_OK);
+    }
+
+    /// `MUD_DSP_IR_CACHE`: a response made ready is found again by its bytes
+    /// and the stream's shape, and only so.
+    #[test]
+    fn a_kept_response_is_found_by_its_bytes_and_shape() {
+        let mut ir = vec![0f32; 0x800];
+        ir[3] = 0.5;
+        let key = ir_key(&ir, 1, 0x400, 2);
+        let (analysis, work) = make_ready(&ir, 1, 0x400, 2, Mode::Samples);
+        keep(key, analysis, &work);
+        let (_, again) = prepared(&key).expect("kept");
+        match (&work, &again) {
+            (Work::Convolve(a), Work::Convolve(b)) => {
+                assert_eq!(a.partitions(), b.partitions());
+                assert_eq!(a.bytes(), b.bytes());
+            }
+            _ => panic!("convolved"),
+        }
+        assert!(prepared(&ir_key(&ir, 1, 0x200, 2)).is_none(), "another block size");
+        assert!(prepared(&ir_key(&ir, 1, 0x400, 1)).is_none(), "another stream width");
+        ir[4] = 0.25;
+        assert!(prepared(&ir_key(&ir, 1, 0x400, 2)).is_none(), "other bytes");
+    }
 
     #[test]
     fn convolution_stream_as_the_title_drives_it() {

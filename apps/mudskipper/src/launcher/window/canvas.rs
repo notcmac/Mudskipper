@@ -442,44 +442,10 @@ impl Canvas {
         }
     }
 
-    /// The picture `bitmap` `scale` times the size of `at`, about `at`'s
-    /// middle, placed and sized at fractions of a pixel, from one copy made
-    /// at the most it grows to (`most`, at least `scale`) and drawn smaller
-    /// with a smooth filter (2026-12-12 afternoon, the user: "the logo is
-    /// breathing in like 5 fps make it smoother": the fish's breath, which
-    /// went in whole layout units through [`Canvas::image`], about ten steps
-    /// a breath, each new size a new copy).
-    pub(super) fn image_breathing(&self, bitmap: usize, at: [i32; 4], scale: f32, most: f32) {
-        if bitmap == 0 {
-            return;
-        }
-        let [x, y, w, h] = at.map(px);
-        let most = most.max(scale).max(1e-3);
-        let (copy_w, copy_h) = ((w as f32 * most).ceil() as i32, (h as f32 * most).ceil() as i32);
-        if w <= 0 || h <= 0 || copy_w <= 0 || copy_h <= 0 {
-            return;
-        }
-        let (dw, dh) = (w as f32 * scale, h as f32 * scale);
-        let (dx, dy) = (x as f32 + (w as f32 - dw) / 2.0, y as f32 + (h as f32 - dh) / 2.0);
-        // (Held while drawing, as in `image`.)
-        let mut made = SCALED.lock().unwrap_or_else(|e| e.into_inner());
-        let copy = made.of(bitmap, copy_w, copy_h);
-        // SAFETY: as in `image`; the graphics' filter and pixel offset are
-        // read and given back around the one picture.
-        unsafe {
-            let (mut filter, mut offset) = (InterpolationModeHighQualityBicubic, PixelOffsetModeDefault);
-            GdipGetInterpolationMode(self.graphics, &mut filter);
-            GdipGetPixelOffsetMode(self.graphics, &mut offset);
-            // A smooth filter that is cheap at every frame (the copy is at
-            // most a few percent larger than drawn), and pixels' middles where
-            // GDI+'s best quality has them, so a fraction of a pixel shows.
-            GdipSetInterpolationMode(self.graphics, InterpolationModeHighQualityBilinear);
-            GdipSetPixelOffsetMode(self.graphics, PixelOffsetModeHighQuality);
-            GdipDrawImageRect(self.graphics, (if copy == 0 { bitmap } else { copy }) as *mut GpImage, dx, dy, dw, dh);
-            GdipSetInterpolationMode(self.graphics, filter);
-            GdipSetPixelOffsetMode(self.graphics, offset);
-        }
-    }
+    // (`image_breathing`, which drew the fish grown about its middle at
+    // fractions of a pixel for its breath, went on 2026-12-12 evening, the
+    // user: "anchor it, and just make the glow breathe keep the fish static":
+    // the fish is drawn by `image` alone now, in one place at one size.)
 
     /// A progress bar's sheen (2026-12-12 afternoon, the user: "the white
     /// dash ... is laggy and out of the bar length, make it smoother and in

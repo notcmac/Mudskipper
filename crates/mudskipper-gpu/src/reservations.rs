@@ -10,6 +10,10 @@
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+/// The card's memory by the title's call site of the reservation it copies
+/// (`MUD_VRAM_BY_SITE`, a diagnostic).
+pub mod sites;
+
 /// The console's "GPU coherent" label in a reservation's protection: the
 /// title's coherent heaps (protection 0x22004), from which buffers with
 /// cpu_kind 2 or 3 are allocated.
@@ -131,9 +135,54 @@ pub(crate) fn in_execute_read(at: usize, len: usize) -> bool {
         && !regions.iter().any(|r| r.0 > at && r.0 < end && r.1 < holder.1)
 }
 
+/// Of `regions`: the smallest holding `at`, else the nearest below it and
+/// the nearest above it.
+fn around(regions: &[Region], at: usize) -> (Option<Region>, Option<Region>, Option<Region>) {
+    let holder = regions.iter().filter(|r| r.0 <= at && at - r.0 < r.1).min_by_key(|r| r.1).copied();
+    if holder.is_some() {
+        return (holder, None, None);
+    }
+    let below = regions.iter().filter(|r| r.0 <= at).max_by_key(|r| r.0 + r.1).copied();
+    let above = regions.iter().filter(|r| r.0 > at).min_by_key(|r| r.0).copied();
+    (None, below, above)
+}
+
+/// For a lost device's faulting address taken as the title's
+/// (`crate::host::loss`): the reservation holding `at`, or the nearest
+/// ones around it.
+pub(crate) fn at_loss(at: usize) -> String {
+    let regions = REGIONS.read().unwrap_or_else(|e| e.into_inner());
+    match around(&regions, at) {
+        (Some((base, len, protect)), ..) => {
+            format!(" in the title's reservation {base:#x}+{len:#x} (protection {protect:#x}, offset {:#x});", at - base)
+        }
+        (None, below, above) => {
+            let mut text = format!(" in none of the title's {} reservations", regions.len());
+            if let Some((base, len, _)) = below {
+                text.push_str(&format!(", the nearest below {base:#x}+{len:#x} ({:#x} past its end)", at - (base + len)));
+            }
+            if let Some((base, len, _)) = above {
+                text.push_str(&format!(", the nearest above {base:#x}+{len:#x} ({:#x} before it)", base - at));
+            }
+            text.push(';');
+            text
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_placed_among_the_reservations() {
+        let regions = [(0x1000, 0x1000, 1), (0x1000, 0x10_0000, 2), (0x20_0000, 0x1000, 3)];
+        assert_eq!(around(&regions, 0x1800), (Some((0x1000, 0x1000, 1)), None, None));
+        assert_eq!(around(&regions, 0x8000), (Some((0x1000, 0x10_0000, 2)), None, None));
+        assert_eq!(around(&regions, 0x18_0000), (None, Some((0x1000, 0x10_0000, 2)), Some((0x20_0000, 0x1000, 3))));
+        assert_eq!(around(&regions, 0x30_0000), (None, Some((0x20_0000, 0x1000, 3)), None));
+        assert_eq!(around(&[], 5), (None, None, None));
+    }
 
     /// (Addresses of their own: the registry is the process's.)
     #[test]

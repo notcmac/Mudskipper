@@ -1054,6 +1054,12 @@ impl Written {
                 at.cast::<u64>().write_unaligned(value);
             }
         }
+        // A fence's value written by a list: the title's fence wait asleep on
+        // it wakes (`MUD_FENCE_WAIT`; one load when off).
+        #[cfg(windows)]
+        if bytes == 8 {
+            crate::fence::wait::wake(at.cast_const().cast());
+        }
         // Into the graphics heap's twin, when fed (`crate::heapfeed`).
         #[cfg(windows)]
         crate::heapfeed::layer_wrote(at as usize, bytes);
@@ -1123,6 +1129,10 @@ extern "system" fn present(
 ) -> HRESULT {
     #[cfg(not(windows))]
     let _ = this;
+    // The loading screen held to its rate (`MUD_LOADING_FPS`; nothing
+    // without it or outside the loading screen), before anything is timed.
+    #[cfg(windows)]
+    crate::loading_cap::pace();
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::copystat::present_begins();
     // (When the title asked, for the recording's frame lines.)
@@ -1158,6 +1168,18 @@ extern "system" fn present(
         release_held(forces());
     }
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    // The frame token the present carries, its first plane's
+    // (`MUD_FLIP_ON_CARD`, `crate::frame::flip`; one load when off).
+    #[cfg(windows)]
+    if crate::frame::flip::armed() {
+        let token = if planes > 0 {
+            // SAFETY: the title passes `planes` plane descriptions.
+            unsafe { plane_parameters.as_ref() }.map(|p| p.token)
+        } else {
+            None
+        };
+        crate::frame::flip::title_presents(token, frame);
+    }
     // (The present's number the latency's times find the frame by, on our
     // line and on our pacer's thread: `crate::latency`.)
     #[cfg(windows)]
@@ -1515,6 +1537,17 @@ extern "system" fn copy_page_mappings(
             let len = u64::from(r.count) * PAGE;
             let inside = |pages: u32| r.start.checked_add(pages).is_some_and(|e| e <= pool_pages);
             let source = pool + u64::from(r.start) * PAGE;
+            // The title's page map as it asks (`MUD_TEX_FOLLOW_TITLE`; one
+            // load without it).
+            #[cfg(windows)]
+            if let Some(mapped) = match r.kind {
+                0 => inside(r.count).then_some(true),
+                1 => inside(1).then_some(true),
+                2 => Some(false),
+                _ => None,
+            } {
+                crate::resource::follow::pages_copied(at, len, mapped);
+            }
             ok &= match r.kind {
                 0 if inside(r.count) => map(at, source, len),
                 1 if inside(1) => (0..u64::from(r.count)).all(|k| map(at + k * PAGE, source, PAGE)),

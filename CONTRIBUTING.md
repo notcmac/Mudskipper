@@ -1,6 +1,6 @@
 # Contributing to Mudskipper
 
-Thanks for wanting to help. This page says how to build, what to check before you send a change, and the few rules that are not negotiable.
+Thanks for wanting to help. Forks, pull requests, translations and bug reports are all welcome. This page says how to build, what to check before you send a change, and the few rules that are not negotiable. Questions are welcome on [Discord](https://discord.com/invite/UjhwgXUuue).
 
 ## The one rule that comes first
 
@@ -12,7 +12,7 @@ Thanks for wanting to help. This page says how to build, what to check before yo
 |---|---|
 | `apps/mudskipper` | The launcher, and the program that runs the game |
 | `crates/` | Mudskipper's own engine (AMD cards): graphics, shader translation, loader, runtime services, the shared menu |
-| `nvidia/cmac` | CMAC, our build of CMAC: the engine NVIDIA cards (and every card but AMD's) play. It is a Cargo workspace of its own. |
+| `nvidia/cmac` | The CMAC Engine: the engine NVIDIA cards (and every card but AMD's) play, started from LarpCity's open-source engine. It is a Cargo workspace of its own. |
 | `docs/` | The documentation; [docs/README.md](docs/README.md) is its index |
 | `xtask/` | The repository's own checks |
 
@@ -21,6 +21,9 @@ Thanks for wanting to help. This page says how to build, what to check before yo
 You need [Rust](https://rustup.rs/) (the version is pinned in `rust-toolchain.toml`) and Visual Studio Build Tools with "Desktop development with C++". This is a Windows project.
 
 ```powershell
+git clone https://github.com/notcmac/Mudskipper.git
+cd Mudskipper
+
 # 1. CMAC first: mudskipper.exe packs it inside.
 cd nvidia\cmac
 cargo build --locked --release -p cmac
@@ -62,6 +65,14 @@ cargo test --workspace --locked
 ## Reporting a problem
 
 Use the bug report form. The most useful thing you can attach is the launcher's bug report zip (Settings, Console, "Bug report"; it is saved to your Desktop): it holds the logs and what the launcher found on your PC, with your Windows user and computer names taken out. Say what happened and after how long.
+
+## Security problems
+
+Please do not open a public issue for a security problem: report it privately as [SECURITY.md](SECURITY.md) says.
+
+## Be decent
+
+Be respectful and patient with everyone, in issues, pull requests and on Discord. Criticism of code is welcome; attacks on people are not.
 
 ## Licence
 

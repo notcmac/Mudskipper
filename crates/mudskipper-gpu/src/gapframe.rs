@@ -1,0 +1,662 @@
+//! Gap frames (`MUD_FG_GAP_FILL`, on by default; 2026-12-12, the user's
+//! "always on use of mvfg to bump up and fill gaps in our fps lows (not
+//! displayed as frame gen on)"): while the game's next frame is late, the
+//! last real frame carried on along its own motion, shown at the time it was
+//! due (`crate::host::multi` decides when and shows it).
+//!
+//! Extrapolation, not interpolation: an in-between frame needs the next real
+//! frame, so showing one always holds every real frame back by part of a
+//! frame (frame generation's latency); a gap frame needs only the frame
+//! already shown, so a real frame on time is never held and a late one is
+//! shown the moment it is ready. What it cannot know is what the last frame
+//! hides (what a moving thing uncovers, what comes in at an edge): there the
+//! background around is carried on, or the edge stretched. So a gap frame is
+//! made only from a frame with its HUD-less picture and the game's motion,
+//! never after a camera cut, at most a frame ahead; and the title's UI is
+//! never moved: wherever the frame has UI (the title's UI layer covers it,
+//! or the frame differs from its HUD-less picture), the frame's own point.
+//!
+//! The passes are compute shaders of their own (the interpolator's stash of
+//! the game's motion read through `crate::interp::with_stash`), on the lane
+//! of our in-between frames (`crate::host::multi`), into a texture of ours.
+
+use std::sync::Mutex;
+
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::core::s;
+
+const SOURCE: &str = r#"
+#define RS "RootConstants(num32BitConstants=16, b0), DescriptorTable(SRV(t0, numDescriptors=5)), DescriptorTable(UAV(u0)), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP, addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s1, filter=FILTER_MIN_MAG_MIP_POINT, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP, addressW=TEXTURE_ADDRESS_CLAMP)"
+// sz: this target's width, height, 1/width, 1/height; prm, ext, more: the
+// pass's own.
+cbuffer Set : register(b0) { float4 sz; float4 prm; float4 ext; float4 more; };
+Texture2D<float4> T0 : register(t0);
+Texture2D<float4> T1 : register(t1);
+Texture2D<float4> T2 : register(t2);
+Texture2D<float4> T3 : register(t3);
+Texture2D<float4> T4 : register(t4);
+RWTexture2D<float4> O : register(u0);
+SamplerState lin : register(s0);
+SamplerState pnt : register(s1);
+
+#define BEGIN uint2 id = di.xy; if (id.x >= (uint)sz.x || id.y >= (uint)sz.y) return; float2 fc = float2(id) + 0.5;
+
+float maxc(float3 v) { return max(v.r, max(v.g, v.b)); }
+
+// A picture T sampled bicubic at uv (Catmull-Rom from 9 bilinear taps; sz
+// its size).
+float3 cubic(Texture2D<float4> T, float2 uv) {
+    float2 ts = sz.xy, sp = uv * ts, p1 = floor(sp - 0.5) + 0.5, f = sp - p1;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2, p0 = (p1 - 1.0) / ts, p3 = (p1 + 2.0) / ts, p12 = (p1 + w2 / w12) / ts;
+    float3 r = T.SampleLevel(lin, float2(p0.x, p0.y), 0).rgb * w0.x * w0.y + T.SampleLevel(lin, float2(p12.x, p0.y), 0).rgb * w12.x * w0.y
+             + T.SampleLevel(lin, float2(p3.x, p0.y), 0).rgb * w3.x * w0.y + T.SampleLevel(lin, float2(p0.x, p12.y), 0).rgb * w0.x * w12.y
+             + T.SampleLevel(lin, float2(p12.x, p12.y), 0).rgb * w12.x * w12.y + T.SampleLevel(lin, float2(p3.x, p12.y), 0).rgb * w3.x * w12.y
+             + T.SampleLevel(lin, float2(p0.x, p3.y), 0).rgb * w0.x * w3.y + T.SampleLevel(lin, float2(p12.x, p3.y), 0).rgb * w12.x * w3.y
+             + T.SampleLevel(lin, float2(p3.x, p3.y), 0).rgb * w3.x * w3.y;
+    return max(r, 0.0);
+}
+
+// The largest motion in each tile of the picture (xy), and the motion of its
+// farthest surface (zw) (sz: the tiles; T0 the stash, its used share prm.xy;
+// its nearness rises with z when prm.z is 1), from 8 x 8 points of it. The
+// stash holds each pixel's motion from the last frame to this one in shares
+// of the picture, and its depth.
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void tiles(uint3 di : SV_DispatchThreadID) {
+    BEGIN
+    float best = -1.0, far = 3.4e38;
+    float2 bv = float2(0.0, 0.0), fv = float2(0.0, 0.0);
+    [loop] for (int y = 0; y < 8; y++)
+        [loop] for (int x = 0; x < 8; x++) {
+            float2 pu = (float2(id) + (float2(x, y) + 0.5) / 8.0) * sz.zw;
+            float4 s = T0.SampleLevel(pnt, pu * prm.xy, 0);
+            float l = dot(s.xy, s.xy);
+            if (l > best) { best = l; bv = s.xy; }
+            float nk = prm.z > 0.5 ? s.z : -s.z;
+            if (nk < far) { far = nk; fv = s.xy; }
+        }
+    O[id] = float4(bv, fv);
+}
+
+// The stash (T0, its used share prm.xy) at pu, in shares of the picture.
+float4 at_b(float2 pu) { return T0.SampleLevel(pnt, saturate(pu) * prm.xy, 0); }
+
+// The gap frame: this frame carried on by s (prm.w) of a frame along its own
+// motion. T0 the stash (prm.z 1: nearness rises with z), T1 its tiles, T2 the
+// frame's HUD-less picture, T3 the frame as presented, T4 the title's UI
+// layer (ext.x 1: given). Each point x looks for the surface p of this
+// frame with p + s v(p) = x: three fixed-point steps from its own motion,
+// none, and the largest of each tile around; of the starts that land (within
+// a pixel and a twentieth of the motion), the nearest surface. None landing
+// (what this frame hides: uncovered behind something moving): the farthest
+// surface's motion of the tiles around, the nearest of those on the picture
+// (the background carried on); else (coming in at an edge) the point's own
+// motion, the edge stretched. The scene from the HUD-less picture; wherever
+// the frame has UI (the UI layer covers it over 3 x 3, or the frame differs
+// from its HUD-less picture there), the frame's own point, unmoved.
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void ahead(uint3 di : SV_DispatchThreadID) {
+    BEGIN
+    int2 p0 = int2(id);
+    int2 last = int2(sz.xy) - 1;
+    float2 x = fc * sz.zw;
+    float3 c0 = max(T3.Load(int3(p0, 0)).rgb, 0.0);
+    float hud = 0.0;
+    [unroll] for (int hy = -1; hy <= 1; hy++)
+        [unroll] for (int hx = -1; hx <= 1; hx++) {
+            int2 q = clamp(p0 + int2(hx, hy), int2(0, 0), last);
+            float3 cq = max(T3.Load(int3(q, 0)).rgb, 0.0);
+            float3 hq = max(T2.Load(int3(q, 0)).rgb, 0.0);
+            hud = max(hud, smoothstep(0.03, 0.07, maxc(abs(cq - hq)) / (maxc(hq) + 0.1)));
+            if (ext.x > 0.5) hud = max(hud, smoothstep(0.004, 0.02, T4.SampleLevel(lin, x + float2(hx, hy) * sz.zw, 0).a));
+        }
+    if (hud > 0.999) { O[id] = float4(c0, 1.0); return; }
+    float s = prm.w;
+    uint sw, sh, tw, th;
+    T0.GetDimensions(sw, sh);
+    T1.GetDimensions(tw, th);
+    float2 rs = prm.xy * float2(sw, sh);
+    int2 tm = int2(tw, th) - 1;
+    int2 tc = clamp(int2(floor(x * float2(tw, th))), int2(0, 0), tm);
+    float near = prm.z > 0.5 ? 1.0 : -1.0;
+    float4 own = at_b(x);
+    float2 cand[11];
+    float2 back[9];
+    cand[0] = own.xy;
+    cand[1] = float2(0.0, 0.0);
+    int n = 2;
+    [unroll] for (int j = -1; j <= 1; j++)
+        [unroll] for (int i = -1; i <= 1; i++) {
+            float4 t = T1.Load(int3(clamp(tc + int2(i, j), int2(0, 0), tm), 0));
+            back[n - 2] = t.zw;
+            cand[n++] = t.xy;
+        }
+    bool found = false;
+    float bd = -3.4e38;
+    float2 bp = x;
+    [unroll] for (int c = 0; c < 11; c++) {
+        float2 v0 = cand[c];
+        // (Starts within half a pixel of one tried already add nothing.)
+        if (c == 1 && length(own.xy * rs * s) < 0.5) continue;
+        if (c >= 2 && (length((v0 - own.xy) * rs * s) < 0.5 || length(v0 * rs * s) < 0.5)) continue;
+        float2 p = x - s * v0;
+        float4 st = at_b(p);
+        [unroll] for (int it = 0; it < 3; it++) {
+            p = x - s * st.xy;
+            st = at_b(p);
+        }
+        float e = length((p + s * st.xy - x) * rs);
+        bool inside = all(p >= 0.0) && all(p <= 1.0);
+        float d = st.z * near;
+        if (inside && e < 1.0 + 0.05 * length(st.xy * rs * s) && (!found || d > bd)) {
+            found = true;
+            bd = d;
+            bp = p;
+        }
+    }
+    if (!found) {
+        float fd = 3.4e38;
+        [unroll] for (int b = 0; b < 9; b++) {
+            float2 p = x - s * back[b];
+            float4 st = at_b(p);
+            bool inside = all(p >= 0.0) && all(p <= 1.0);
+            float d = st.z * near;
+            // (Only where that background is on this frame there.)
+            if (inside && length((p + s * st.xy - x) * rs) < 1.0 + 0.05 * length(st.xy * rs * s) && d < fd) {
+                fd = d;
+                bp = p;
+                found = true;
+            }
+        }
+    }
+    if (!found) bp = saturate(x - s * own.xy);
+    float3 o = cubic(T2, bp);
+    O[id] = float4(lerp(o, c0, hud), 1.0);
+}
+"#;
+
+/// Tiles of this many pixels a side of the picture.
+const TILE: u32 = 32;
+/// Sets of descriptors in our heap, used in turn (a list of the lane may
+/// still wait to run with the sets before).
+const SETS: u32 = 64;
+/// Descriptors a pass takes: five shader resources and one unordered-access
+/// view.
+const PER: u32 = 6;
+
+/// The tiles across and down for a picture of `frame`.
+fn tile_grid(frame: [u32; 2]) -> [u32; 2] {
+    [frame[0].div_ceil(TILE).max(1), frame[1].div_ceil(TILE).max(1)]
+}
+
+/// A format a shader can read a picture of `format` as (typeless and sRGB
+/// forms as their plain ones).
+fn readable(format: DXGI_FORMAT) -> DXGI_FORMAT {
+    match format {
+        DXGI_FORMAT_R8G8B8A8_TYPELESS | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_B8G8R8A8_TYPELESS | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => DXGI_FORMAT_B8G8R8A8_UNORM,
+        DXGI_FORMAT_R10G10B10A2_TYPELESS => DXGI_FORMAT_R10G10B10A2_UNORM,
+        DXGI_FORMAT_R16G16B16A16_TYPELESS => DXGI_FORMAT_R16G16B16A16_FLOAT,
+        f => f,
+    }
+}
+
+struct Passes {
+    device: ID3D12Device,
+    root: ID3D12RootSignature,
+    tiles: ID3D12PipelineState,
+    ahead: ID3D12PipelineState,
+    heap: ID3D12DescriptorHeap,
+    step: u32,
+    next: u32,
+    /// The tiles' texture and its size.
+    tile_tex: Option<(ID3D12Resource, [u32; 2])>,
+    /// Formats asked whether a shader can store to them.
+    stores: Vec<(i32, bool)>,
+}
+
+// SAFETY: D3D12 objects are free-threaded; used under `PASSES`' lock.
+unsafe impl Send for Passes {}
+
+static PASSES: Mutex<Option<Result<Passes, ()>>> = Mutex::new(None);
+
+impl Passes {
+    fn new(device: &ID3D12Device) -> windows::core::Result<Passes> {
+        let tiles_code = crate::host::compile(SOURCE, s!("tiles"), s!("cs_5_1"))?;
+        let ahead_code = crate::host::compile(SOURCE, s!("ahead"), s!("cs_5_1"))?;
+        // SAFETY: the root signature is inside the shader; plain creations.
+        unsafe {
+            let root: ID3D12RootSignature = device.CreateRootSignature(0, &tiles_code)?;
+            let pipe = |code: &[u8]| {
+                device.CreateComputePipelineState::<ID3D12PipelineState>(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: std::mem::transmute_copy(&root),
+                    CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                    ..Default::default()
+                })
+            };
+            let (tiles, ahead) = (pipe(&tiles_code)?, pipe(&ahead_code)?);
+            let heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: SETS * PER,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })?;
+            let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            Ok(Passes { device: device.clone(), root, tiles, ahead, heap, step, next: 0, tile_tex: None, stores: Vec::new() })
+        }
+    }
+
+    /// Whether a shader can store to a texture of `format`.
+    fn can_store(&mut self, format: DXGI_FORMAT) -> bool {
+        if let Some(&(_, fits)) = self.stores.iter().find(|(f, _)| *f == format.0) {
+            return fits;
+        }
+        let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: format, ..Default::default() };
+        // SAFETY: the query writes the structure of its size.
+        let asked = unsafe {
+            self.device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, (&raw mut support).cast(), size_of_val(&support) as u32)
+        };
+        let fits = asked.is_ok() && support.Support2.0 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE.0 != 0;
+        self.stores.push((format.0, fits));
+        fits
+    }
+
+    /// The tiles' texture for a picture of `frame` (in the unordered-access
+    /// state between passes).
+    fn tiles_for(&mut self, frame: [u32; 2]) -> Option<ID3D12Resource> {
+        let grid = tile_grid(frame);
+        if let Some((t, g)) = &self.tile_tex
+            && *g == grid
+        {
+            return Some(t.clone());
+        }
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(grid[0]),
+            Height: grid[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: a plain creation of a texture of ours.
+        unsafe {
+            self.device
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &desc,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    None,
+                    &mut made,
+                )
+                .ok()?;
+        }
+        let made = made?;
+        self.tile_tex = Some((made.clone(), grid));
+        Some(made)
+    }
+
+    /// One pass's descriptors (`srvs`, then `uav`) in the next set; the
+    /// table's first.
+    fn table(&mut self, srvs: [Option<(&ID3D12Resource, DXGI_FORMAT)>; 5], uav: (&ID3D12Resource, DXGI_FORMAT)) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+        let at = self.next * PER;
+        self.next = (self.next + 1) % SETS;
+        // SAFETY: our heap; views of live resources (or none).
+        unsafe {
+            let cpu = self.heap.GetCPUDescriptorHandleForHeapStart();
+            let gpu = self.heap.GetGPUDescriptorHandleForHeapStart();
+            let cpu_at = |k: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + ((at + k) * self.step) as usize };
+            for (k, srv) in srvs.iter().enumerate() {
+                let format = srv.map_or(DXGI_FORMAT_R8G8B8A8_UNORM, |(_, f)| readable(f));
+                let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: format,
+                    ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, PlaneSlice: 0, ResourceMinLODClamp: 0.0 },
+                    },
+                };
+                self.device.CreateShaderResourceView(srv.map(|(r, _)| r), Some(&desc), cpu_at(k as u32));
+            }
+            let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: readable(uav.1),
+                ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
+            };
+            self.device.CreateUnorderedAccessView(uav.0, None, Some(&desc), cpu_at(5));
+            D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + u64::from(at * self.step) }
+        }
+    }
+
+    /// One pass on `list`: its table, its constants, its size.
+    fn dispatch(&self, list: &ID3D12GraphicsCommandList, pipe: &ID3D12PipelineState, table: D3D12_GPU_DESCRIPTOR_HANDLE, size: [u32; 2], prm: [f32; 4], ext: [f32; 4]) {
+        let consts = [
+            size[0] as f32,
+            size[1] as f32,
+            1.0 / size[0] as f32,
+            1.0 / size[1] as f32,
+            prm[0],
+            prm[1],
+            prm[2],
+            prm[3],
+            ext[0],
+            ext[1],
+            ext[2],
+            ext[3],
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ];
+        // SAFETY: an open list; our root signature, pipeline and heap.
+        unsafe {
+            list.SetComputeRootSignature(&self.root);
+            list.SetPipelineState(pipe);
+            list.SetComputeRoot32BitConstants(0, 16, consts.as_ptr().cast(), 0);
+            list.SetComputeRootDescriptorTable(1, table);
+            list.SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table.ptr + u64::from(5 * self.step) });
+            list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+        }
+    }
+}
+
+/// A gap frame asked for: the list to record on (a compute list of the
+/// lane), the prepare pass the frame is of (its stash of the game's motion),
+/// the frame as presented, its HUD-less picture and the title's UI layer (if
+/// taken), and the texture to write (the frame's size, unordered access), all
+/// in the common state and left in it; how far ahead, in shares of the
+/// game's frame.
+pub(crate) struct Request<'a> {
+    pub list: &'a ID3D12GraphicsCommandList,
+    pub game: u64,
+    pub frame: &'a ID3D12Resource,
+    pub hudless: &'a ID3D12Resource,
+    pub ui: Option<&'a ID3D12Resource>,
+    pub out: &'a ID3D12Resource,
+    pub ahead: f32,
+}
+
+/// The most a gap frame is carried on: a whole frame (further, the late
+/// real frame shown next would step back).
+pub(crate) const MOST_AHEAD: f32 = 1.0;
+
+/// Records the gap frame of `r`; false: not made (no stash of the game's
+/// motion for its frame, sizes or formats that do not fit, the passes not
+/// built), the frame then shown again instead.
+pub(crate) fn record(r: &Request) -> bool {
+    let mut slot = PASSES.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        let made = crate::host::host().ok_or(()).and_then(|h| {
+            Passes::new(&h.device).map_err(|e| tracing::warn!(error = %e, "gap frames: the passes did not build; none made"))
+        });
+        *slot = Some(made);
+    }
+    let Some(Ok(p)) = slot.as_mut() else {
+        return false;
+    };
+    // SAFETY: live resources' descriptions.
+    let (fd, hd, od) = unsafe { (r.frame.GetDesc(), r.hudless.GetDesc(), r.out.GetDesc()) };
+    let frame = [fd.Width as u32, fd.Height];
+    if frame.contains(&0)
+        || [hd.Width as u32, hd.Height] != frame
+        || [od.Width as u32, od.Height] != frame
+        || od.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 == 0
+        || !p.can_store(readable(od.Format))
+    {
+        return false;
+    }
+    let Some(tiles) = p.tiles_for(frame) else { return false };
+    let ahead = r.ahead.clamp(0.0, MOST_AHEAD);
+    let list = r.list;
+    const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const UAV: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    const COMMON: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_COMMON;
+    let tr = crate::host::transition;
+    crate::interp::with_stash(list, r.game, |stash| {
+        let near = if stash.near_larger || stash.log_depth { 1.0 } else { 0.0 };
+        let mut inputs: Vec<&ID3D12Resource> = vec![r.frame, r.hudless];
+        inputs.extend(r.ui);
+        // SAFETY: an open list; our heap; the inputs in the common state,
+        // read and put back; ours.
+        unsafe {
+            list.SetDescriptorHeaps(&[Some(p.heap.clone())]);
+            let mut before: Vec<_> = inputs.iter().map(|t| tr(t, COMMON, READ)).collect();
+            before.push(tr(r.out, COMMON, UAV));
+            list.ResourceBarrier(&before);
+        }
+        let stash_in = Some((&stash.tex, DXGI_FORMAT_R16G16B16A16_FLOAT));
+        let table = p.table([stash_in, None, None, None, None], (&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT));
+        p.dispatch(list, &p.tiles.clone(), table, tile_grid(frame), [stash.share[0], stash.share[1], near, 0.0], [0.0; 4]);
+        // SAFETY: an open list; the tiles of ours, written then read.
+        unsafe { list.ResourceBarrier(&[tr(&tiles, UAV, READ)]) };
+        let ui = r.ui.map(|u| {
+            // SAFETY: a live resource's description.
+            (u, unsafe { u.GetDesc() }.Format)
+        });
+        let table = p.table(
+            [stash_in, Some((&tiles, DXGI_FORMAT_R32G32B32A32_FLOAT)), Some((r.hudless, hd.Format)), Some((r.frame, fd.Format)), ui],
+            (r.out, od.Format),
+        );
+        p.dispatch(list, &p.ahead.clone(), table, frame, [stash.share[0], stash.share[1], near, ahead], [if ui.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]);
+        // SAFETY: as above; everything back to its state between uses.
+        unsafe {
+            let mut after: Vec<_> = inputs.iter().map(|t| tr(t, READ, COMMON)).collect();
+            after.push(tr(r.out, UAV, COMMON));
+            after.push(tr(&tiles, READ, UAV));
+            list.ResourceBarrier(&after);
+        }
+    })
+    .is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+    use windows::core::Interface;
+
+    #[test]
+    fn the_tiles_cover_the_picture() {
+        assert_eq!(tile_grid([3840, 2160]), [120, 68]);
+        assert_eq!(tile_grid([31, 1]), [1, 1]);
+        assert_eq!(readable(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB), DXGI_FORMAT_R8G8B8A8_UNORM);
+        assert_eq!(readable(DXGI_FORMAT_R10G10B10A2_UNORM), DXGI_FORMAT_R10G10B10A2_UNORM);
+    }
+
+    /// On the host GPU: a bright square (x 100 to 131, y 56 to 87) moving
+    /// 16 pixels right a frame over a still pattern, with the game's motion
+    /// and depth stashed as at a prepare pass; a red box of the HUD (x 200
+    /// to 219, y 10 to 19) in the frame and not in its HUD-less picture;
+    /// with `ui`, the title's UI layer covering x 100 to 107 over the
+    /// square. The gap frame half a frame ahead, as RGBA8 bytes.
+    fn gap_frame(ui_layer: bool, ahead: f32, game: u64) -> Option<Vec<u8>> {
+        let host = crate::host::host()?;
+        let device = &host.device;
+        let (w, h) = (256u32, 144u32);
+        let square = |x: u32, y: u32| (100..132).contains(&x) && (56..88).contains(&y);
+        let pattern = |x: u32, y: u32| ((x * 7 + y * 13) % 17) as u8 + 40;
+        let picture = |hud: bool| -> Vec<u8> {
+            let mut px = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let red = hud && (200..220).contains(&x) && (10..20).contains(&y);
+                    px.extend(if red {
+                        [255, 0, 0, 255]
+                    } else if square(x, y) {
+                        [230, 230, 230, 255]
+                    } else {
+                        let v = pattern(x, y);
+                        [v, v, v, 255]
+                    });
+                }
+            }
+            px
+        };
+        let floats = |f: &dyn Fn(u32, u32) -> Vec<f32>| -> Vec<u8> {
+            (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| f(x, y)).flat_map(f32::to_le_bytes).collect()
+        };
+        // (Where each pixel was: 16 to the left on the square, in shares of
+        // the picture with the render size as their scale.)
+        let motion = floats(&|x, y| if square(x, y) { vec![-16.0 / w as f32, 0.0] } else { vec![0.0, 0.0] });
+        let depth = floats(&|x, y| vec![if square(x, y) { 0.9 } else { 0.1 }]);
+        let ui_bytes: Vec<u8> =
+            (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| if (100..108).contains(&x) && (56..88).contains(&y) { [0, 0, 0, 255] } else { [0, 0, 0, 0] }).collect();
+        // SAFETY: plain creations; the list is waited for before reading.
+        unsafe {
+            let queue: ID3D12CommandQueue =
+                device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }).ok()?;
+            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).ok()?;
+            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).ok()?;
+            let resource = |desc: D3D12_RESOURCE_DESC, kind: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES| -> Option<ID3D12Resource> {
+                let mut made: Option<ID3D12Resource> = None;
+                device
+                    .CreateCommittedResource(&D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() }, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made)
+                    .ok()?;
+                made
+            };
+            let tex_desc = |format: DXGI_FORMAT, uav: bool| D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: u64::from(w),
+                Height: h,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: if uav { D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS } else { D3D12_RESOURCE_FLAG_NONE },
+                ..Default::default()
+            };
+            let buf_desc = |bytes: u64| D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: bytes,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            };
+            let placed = |r: &ID3D12Resource, format: DXGI_FORMAT, texel: u32| D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(r),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                        Offset: 0,
+                        Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: w, Height: h, Depth: 1, RowPitch: w * texel },
+                    },
+                },
+            };
+            let at = |r: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(r),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            let mut held = Vec::new();
+            // A texture of `format` filled with `bytes`, left in `state`.
+            let mut filled = |format: DXGI_FORMAT, texel: u32, bytes: &[u8], state: D3D12_RESOURCE_STATES| -> Option<ID3D12Resource> {
+                let t = resource(tex_desc(format, false), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST)?;
+                let up = resource(buf_desc(bytes.len() as u64), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ)?;
+                let mut data = std::ptr::null_mut();
+                up.Map(0, None, Some(&mut data)).ok()?;
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), data.cast::<u8>(), bytes.len());
+                up.Unmap(0, None);
+                list.CopyTextureRegion(&at(&t), 0, 0, 0, &placed(&up, format, texel), None);
+                list.ResourceBarrier(&[crate::host::transition(&t, D3D12_RESOURCE_STATE_COPY_DEST, state)]);
+                held.push(up);
+                Some(t)
+            };
+            let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            let common = D3D12_RESOURCE_STATE_COMMON;
+            let frame = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &picture(true), common)?;
+            let hudless = filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &picture(false), common)?;
+            let ui = if ui_layer { Some(filled(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &ui_bytes, common)?) } else { None };
+            let mv = filled(DXGI_FORMAT_R32G32_FLOAT, 8, &motion, read)?;
+            let dp = filled(DXGI_FORMAT_R32_FLOAT, 4, &depth, read)?;
+            let out = resource(tex_desc(DXGI_FORMAT_R8G8B8A8_UNORM, true), D3D12_HEAP_TYPE_DEFAULT, common)?;
+            let back = resource(buf_desc(u64::from(w * h * 4)), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)?;
+            let stashed = crate::interp::stash(&crate::interp::GameMotion {
+                list: &list,
+                frame: game,
+                motion: (&mv, read),
+                depth: (&dp, read),
+                render: [w, h],
+                grid: [w, h],
+                scale: [w as f32, h as f32],
+                inverted: true,
+                reactive: None,
+                transparency: None,
+                camera: None,
+            });
+            assert!(stashed, "stashed");
+            let made = record(&Request { list: &list, game, frame: &frame, hudless: &hudless, ui: ui.as_ref(), out: &out, ahead });
+            assert!(made, "a gap frame recorded");
+            list.ResourceBarrier(&[crate::host::transition(&out, common, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            list.CopyTextureRegion(&placed(&back, DXGI_FORMAT_R8G8B8A8_UNORM, 4), 0, 0, 0, &at(&out), None);
+            list.Close().ok()?;
+            queue.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>().ok()?)]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
+            queue.Signal(&fence, 1).ok()?;
+            let event = CreateEventW(None, false, false, None).ok()?;
+            fence.SetEventOnCompletion(1, event).ok()?;
+            WaitForSingleObject(event, INFINITE);
+            let _ = windows::Win32::Foundation::CloseHandle(event);
+            let mut data = std::ptr::null_mut();
+            back.Map(0, None, Some(&mut data)).ok()?;
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), (w * h * 4) as usize).to_vec();
+            back.Unmap(0, None);
+            drop((frame, hudless, ui, mv, dp, out, held));
+            Some(bytes)
+        }
+    }
+
+    fn px(bytes: &[u8], x: u32, y: u32) -> [u8; 4] {
+        let at = ((y * 256 + x) * 4) as usize;
+        [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
+    }
+
+    /// The square carried on half a frame (8 pixels) right: its new right
+    /// edge covered, its old left edge uncovered (the still background there),
+    /// the still background and the HUD's box unmoved.
+    #[test]
+    fn a_gap_frame_carries_the_scene_on_and_leaves_the_hud_alone() {
+        let Some(out) = gap_frame(false, 0.5, 900_001) else {
+            return;
+        };
+        let bright = |p: [u8; 4]| p[0] > 200 && p[1] > 200;
+        assert!(bright(px(&out, 136, 70)), "ahead of the square: covered {:?}", px(&out, 136, 70));
+        assert!(bright(px(&out, 120, 70)), "inside it {:?}", px(&out, 120, 70));
+        let bg = |x: u32, y: u32| ((x * 7 + y * 13) % 17) as u8 + 40;
+        let p = px(&out, 103, 70);
+        // (What the square uncovers was hidden in the frame: the background
+        // just behind it carried in, never the square smeared.)
+        assert!((36..=60).contains(&p[0]), "behind it: background, not the square {p:?}");
+        assert!(px(&out, 40, 30)[0].abs_diff(bg(40, 30)) <= 1, "the background unmoved {:?}", px(&out, 40, 30));
+        for (x, y) in [(200, 10), (210, 15), (219, 19)] {
+            assert_eq!(px(&out, x, y), [255, 0, 0, 255], "the HUD's box at {x},{y}");
+        }
+        // Nothing ahead: the frame as it is (the HUD-less picture with its HUD).
+        let Some(still) = gap_frame(false, 0.0, 900_002) else { return };
+        assert!(bright(px(&still, 103, 70)) && !bright(px(&still, 136, 70)));
+    }
+
+    /// Where the title's UI layer covers the picture, the frame's own point,
+    /// though the scene under it moves: the UI is never moved.
+    #[test]
+    fn what_the_ui_layer_covers_stays_put() {
+        let Some(out) = gap_frame(true, 0.5, 900_003) else {
+            return;
+        };
+        let bright = |p: [u8; 4]| p[0] > 200 && p[1] > 200;
+        // (Without the layer this point would be the background uncovered.)
+        assert!(bright(px(&out, 103, 70)), "covered by the UI layer: unmoved {:?}", px(&out, 103, 70));
+        assert!(bright(px(&out, 136, 70)), "elsewhere carried on {:?}", px(&out, 136, 70));
+    }
+}

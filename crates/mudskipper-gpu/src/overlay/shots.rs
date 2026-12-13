@@ -157,6 +157,8 @@ fn backdrop(ctx: &egui::Context) {
 
 #[test]
 fn every_tab_is_drawn_and_written() {
+    // (The menu is the shared one by default: its state is global.)
+    let _serial = super::shared_menu::MENU_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(host) = crate::host::host() else {
         eprintln!("skipping the overlay's pictures: no D3D12 device");
         return;

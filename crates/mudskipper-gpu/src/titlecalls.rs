@@ -408,6 +408,13 @@ pub fn add(call: Call, took: Duration) {
 /// The title's image: its start and end (0, 0: not known).
 static IMAGE: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 
+/// The title's image's start and its size (0, 0: not known yet), for code
+/// of ours that reads its globals (`crate::loading_cap`).
+pub(crate) fn image() -> (usize, usize) {
+    let (start, end) = (IMAGE[0].load(std::sync::atomic::Ordering::Relaxed), IMAGE[1].load(std::sync::atomic::Ordering::Relaxed));
+    (start, end.saturating_sub(start))
+}
+
 /// The title's main image is mapped at `base` (by the loader, with its
 /// headers): its extent, from them, tells its code from ours in [`fault`].
 ///
@@ -433,6 +440,13 @@ pub unsafe fn set_image(base: usize) {
     };
     IMAGE[1].store(base.saturating_add(size), Relaxed);
     IMAGE[0].store(base, Relaxed);
+}
+
+/// Where the title's main image is mapped ([`set_image`]), once it is: for
+/// looks at its globals by image offset (`crate::descriptor::host`'s
+/// `MUD_SLOT_CAUSES`, `MUD_DEFAULT_SLOTS`).
+pub(crate) fn image_base() -> Option<usize> {
+    Some(IMAGE[0].load(Relaxed)).filter(|&base| base != 0)
 }
 
 /// Whether the code at `at` is the title's own (its main image).

@@ -9,6 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::object::{self, E_NOTIMPL, FENCE, HRESULT, Iid, Object, S_OK, Table, This, guid};
 use crate::resource::PAGEABLE_IIDS;
 
+/// The title's GPU fence wait sleeps (`MUD_FENCE_WAIT`, off by default).
+#[cfg(windows)]
+pub mod wait;
+
 pub(crate) const FENCE_IIDS: [Iid; 5] = [
     guid(
         0x0a753dcf,
@@ -133,6 +137,10 @@ pub(crate) fn set(this: This, value: u64) {
     crate::timeline::told("a fence set", this as usize, value);
     let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
     fence.value.store(value, Ordering::Release);
+    // The title's fence wait asleep on the value wakes (`MUD_FENCE_WAIT`;
+    // one load when off).
+    #[cfg(windows)]
+    wait::wake(fence.value.as_ptr());
     // The title's signals up to `value` have it (MUD_FRAME_WAITS, R2-B1,
     // 2026-12-06; one load when off).
     crate::framewaits::reached(this as usize, value);

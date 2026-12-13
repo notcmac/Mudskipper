@@ -30,6 +30,9 @@ mod launcher;
 // The PC FSR profile changed while the title runs (MUD_LIVE_UPSCALER).
 #[cfg(windows)]
 mod live_upscaler;
+// Outside mods (`.dll`, `.asi`) from the mods folders as a play run starts,
+// as the CMAC Engine loads them (2026-12-12; MUD_NO_MODS=1: none).
+mod mods;
 // NVIDIA Reflex's places in the title (MUD_REFLEX; U8, ported from cmac
 // 2026-12-07).
 #[cfg(windows)]
@@ -191,6 +194,10 @@ enum Command {
         /// Emit machine-readable `PROGRESS` lines for the launcher UI.
         #[arg(long, hide = true)]
         progress: bool,
+        /// (Then `warm --used` in this process, as the launcher's next job
+        /// would: `MUD_WARM_FOLD`.)
+        #[arg(long, hide = true)]
+        then_warm_used: bool,
     },
     /// Make the host pipelines of every pipeline the title ever created
     /// (runs with `MUD_PIPELINE_BOOK=1` write them down), so that the
@@ -454,11 +461,22 @@ fn main() -> Result<()> {
             }
             translate::run(paths, validate, pipelines, list, jobs, wave)
         }
-        Command::Shaders { paths, jobs, list, progress } => {
+        Command::Shaders { paths, jobs, list, progress, then_warm_used } => {
             // (A compile process: S1.3c's guard, 2026-12-06.)
             #[cfg(windows)]
             run_guard::begin(run_guard::Role::Compile)?;
-            translate::precompile(paths, jobs, list, progress)
+            translate::precompile(paths, jobs, list, progress)?;
+            // `MUD_WARM_FOLD` (the loading review, 2026-12-12): the launcher's
+            // Warm (used) job in this process, its host device and all, as
+            // `warm --used --progress` would run it.
+            #[cfg(windows)]
+            if then_warm_used {
+                println!("=== {} ===", warm::FOLDED_NAME);
+                return warm::run(None, None, false, true, None, 1, progress);
+            }
+            #[cfg(not(windows))]
+            let _ = then_warm_used;
+            Ok(())
         }
         #[cfg(windows)]
         Command::Warm { jobs, limit, again, used, these, threads, check, progress } => {
@@ -481,6 +499,13 @@ fn main() -> Result<()> {
             // (A play run: S1.3c's guard, 2026-12-06.)
             #[cfg(windows)]
             run_guard::begin(run_guard::Role::Play)?;
+            // The mods folders' DLLs, on a run that starts the title only,
+            // before its image is loaded: where the CMAC Engine loads them
+            // (2026-12-12, the user: "amd mod loading capabilities for outside
+            // menus dll files like nvidia has"; `mods`).
+            if execute {
+                mods::load_all();
+            }
             mudskipper_hle::runtime::set_title_args(title_args);
             run::run(&exe, unimplemented, strict, execute, console)
         }

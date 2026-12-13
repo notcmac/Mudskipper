@@ -69,6 +69,9 @@ pub(super) struct Place {
     pub(super) choosing: Option<usize>,
     /// The last input came from a pad: its buttons are shown at the foot.
     pub(super) pad: bool,
+    /// The digits typed so far into the custom frame-rate cap's row while
+    /// Enter opened it for typing (2026-12-12, [`Item::TypedCap`]).
+    pub(super) typing: Option<String>,
     /// The Cheats tab's hour and vehicle picked.
     hour: u8,
     /// The vehicle picked: its index in the game's vehicle list (2026-12-09).
@@ -184,6 +187,50 @@ pub(super) enum Item {
     /// The key and the pad chord that open the mod menu (2026-12-09).
     ModKey,
     ModPad,
+    /// The frame-rate cap typed as a number (2026-12-12, the to-do list:
+    /// "fps cap, allow user input in f1 settings under frame rate cap in
+    /// display"): Enter opens it for typing, the digits and Backspace edit,
+    /// Enter sets, Esc leaves; the arrows step by 5; Space or X off
+    /// (`menu::set_typed_cap`).
+    TypedCap,
+}
+
+/// How far the arrows step the typed frame-rate cap ([`Item::TypedCap`]).
+const TYPED_CAP_STEP: u32 = 5;
+
+/// Whether a number is being typed into the custom frame-rate cap's row
+/// (2026-12-12, [`Item::TypedCap`]): the menu's poll gives it the digits.
+pub(super) fn typing(s: &State) -> bool {
+    s.menu.look.typing.is_some()
+}
+
+/// A key pressed while a number is typed: a digit (the row or the number
+/// pad) is added, up to three; Backspace takes the last one off, Delete all.
+/// Whether it was one of those (2026-12-12, [`Item::TypedCap`]).
+pub(super) fn type_key(s: &mut State, vk: u8) -> bool {
+    let Some(text) = s.menu.look.typing.as_mut() else { return false };
+    match vk {
+        0x30..=0x39 | 0x60..=0x69 => {
+            if text.len() < 3 {
+                text.push(char::from(b'0' + (vk & 0x0F)));
+            }
+            true
+        }
+        0x08 => {
+            text.pop();
+            true
+        }
+        0x2E => {
+            text.clear();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The typed cap now, in frames a second, if one is set.
+fn typed_cap(s: &State) -> Option<u32> {
+    s.opts.iter().find(|o| o.def.key == "frame_rate").and_then(|o| o.typed).map(|v| v as u32)
 }
 
 struct Section {
@@ -385,6 +432,8 @@ fn other_parts(s: &State) -> Vec<Part> {
                                 "*console" => return Some(Item::Console),
                                 "*mod_key" => return Some(Item::ModKey),
                                 "*mod_pad" => return Some(Item::ModPad),
+                                // Under the frame-rate cap, where there is one (2026-12-12).
+                                "*frame_cap_typed" => return find("frame_rate").map(|_| Item::TypedCap),
                                 _ => {}
                             }
                             if let Some(key) = k.strip_prefix('+') {
@@ -568,7 +617,8 @@ fn set_to(s: &mut State, item: Item, to: usize) {
                 menu::switch_console(s);
             }
         }
-        Item::Restart | Item::Export | Item::Import | Item::Recommend | Item::Stat(..) | Item::Tool(_) => {}
+        // (The typed cap has no list: 2026-12-12.)
+        Item::Restart | Item::Export | Item::Import | Item::Recommend | Item::Stat(..) | Item::Tool(_) | Item::TypedCap => {}
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
         Item::ModKey => super::modmenu::set_key(s, to),
         Item::ModPad => super::modmenu::set_pad(s, to),
@@ -638,6 +688,8 @@ pub(super) fn opened(s: &mut State) {
     p.ask_reset = false;
     p.ask_restart = None;
     p.choosing = None;
+    // (Nothing is being typed at an opening: 2026-12-12.)
+    p.typing = None;
     p.at_open = values;
 }
 
@@ -717,6 +769,24 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             s.menu.look.ask_reset = false;
         } else if act & BACK != 0 {
             s.menu.look.ask_reset = false;
+        }
+        return;
+    }
+    // Typing the custom frame-rate cap (2026-12-12, [`Item::TypedCap`]):
+    // Enter sets what was typed (nothing typed: off), Esc leaves the cap as
+    // it was; nothing else moves while it is open.
+    if let Some(text) = s.menu.look.typing.clone() {
+        if act & CONFIRM != 0 {
+            s.menu.look.typing = None;
+            if text.is_empty() {
+                menu::set_typed_cap(s, None);
+            } else if let Some(cap) = menu::typed_cap_of(&text) {
+                menu::set_typed_cap(s, Some(cap));
+            } else {
+                s.menu.note = Some(t("look.frame_cap_typed.refused").to_owned());
+            }
+        } else if act & BACK != 0 {
+            s.menu.look.typing = None;
         }
         return;
     }
@@ -940,6 +1010,24 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     menu::set_keyboard_driving(s, to != 0);
                 }
             }
+            // The typed frame-rate cap (2026-12-12): Enter opens it for
+            // typing, the arrows step it by 5 (from the cap there is now, 60
+            // where it is uncapped), Space or X turns it off.
+            Item::TypedCap => {
+                if act & RESET != 0 {
+                    menu::set_typed_cap(s, None);
+                } else if act & CONFIRM != 0 {
+                    s.menu.look.typing = Some(String::new());
+                } else {
+                    let o = s.opts.iter().position(|o| o.def.key == "frame_rate");
+                    let now = typed_cap(s)
+                        .or_else(|| o.and_then(|o| s.opts[o].written()).map(|v| v as u32).filter(|v| menu::TYPED_CAPS.contains(v)))
+                        .unwrap_or(60);
+                    let to = if back { now.saturating_sub(TYPED_CAP_STEP) } else { now + TYPED_CAP_STEP };
+                    let to = to.clamp(*menu::TYPED_CAPS.start(), *menu::TYPED_CAPS.end());
+                    menu::set_typed_cap(s, Some(to));
+                }
+            }
             Item::Opt(o) => match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
                 Some(var) => s.menu.note = Some(cmac_core::i18n::format("menu.note.fixed_by_env", &[&var])),
                 None if act & RESET != 0 => menu::change(s, o, None),
@@ -982,6 +1070,12 @@ pub(super) fn click(s: &mut State, x: f32, y: f32, w: f32, h: f32) {
         if let Hit::Button(b) = hit {
             act_on(s, if b == 0 { CONFIRM } else { BACK });
         }
+        return;
+    }
+    // A click while a cap is typed sets it, as Enter does (2026-12-12, the
+    // typed frame-rate cap).
+    if s.menu.look.typing.is_some() {
+        act_on(s, CONFIRM);
         return;
     }
     match hit {
@@ -1177,6 +1271,29 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
                 default: now == 0,
             }
         }
+        // The typed frame-rate cap (2026-12-12): what is being typed with a
+        // cursor, else the cap set, else off (the cap's choice above applies).
+        Item::TypedCap => {
+            let typed = typed_cap(s);
+            // (In an input box since 2026-12-12 evening, the user: "a input
+            // box": the digits typed with a caret in a lit frame, else what is
+            // set. Mudskipper's menu draws the same box.)
+            let value = match (&s.menu.look.typing, typed) {
+                (Some(text), _) => text.clone(),
+                (None, Some(cap)) => format!("{cap} fps"),
+                (None, None) => t("menu.choice.off").to_owned(),
+            };
+            let fixed = s.opts.iter().any(|o| o.def.key == "frame_rate" && o.env.is_some());
+            SideLine::Row {
+                label: t("look.frame_cap_typed.label").to_owned(),
+                values: vec![value.clone()],
+                value,
+                control: Control::Input(s.menu.look.typing.is_some()),
+                dim: fixed,
+                pending: false,
+                default: typed.is_none() && s.menu.look.typing.is_none(),
+            }
+        }
         Item::Text => SideLine::Row {
             label: t("look.text.label").to_owned(),
             value: t(text_size(s).1).to_owned(),
@@ -1343,6 +1460,14 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
                 Vec::new(),
             )
         }
+        // The typed frame-rate cap (2026-12-12): what to do, and while typing
+        // the keys again as the card's note.
+        Item::TypedCap => (
+            t("look.frame_cap_typed.label").to_owned(),
+            t("look.frame_cap_typed.about").to_owned(),
+            Vec::new(),
+            if s.menu.look.typing.is_some() { vec![t("look.frame_cap_typed.typing").to_owned()] } else { Vec::new() },
+        ),
         Item::Text => (
             t("look.text.label").to_owned(),
             t("look.text.about").to_owned(),

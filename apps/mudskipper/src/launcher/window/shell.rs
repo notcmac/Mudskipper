@@ -259,9 +259,35 @@ pub(super) fn left_panel(ui: &mut Ui, s: &State, side: i32) {
     // the info tab smaller like game or engine and under GitHub soming soon";
     // a large Info button on top before).
     ui.button([x, foot, w, 36], &Button::secondary(t("launcher.nav.discord")).icon(Icon::Chat), Own::Discord);
-    // (Not a link yet, so not a button: a quiet line.)
-    ui.icon(Icon::Code, [x + 12, foot + 42, 16, 26], 14, FAINT);
-    ui.c.text(t("launcher.nav.github"), [x + 36, foot + 42, w - 40, 26], 13, 400, DIM, LINE);
+    // (A quiet line while there was no link. Since 2026-12-12 late evening
+    // the repository is public, the user: "make GitHub public, were going
+    // to launch": the line opens it, brighter under the mouse.)
+    // (And it shows the link itself, the user the same night: "update
+    // launcher so it shows github link too": the repository's address in
+    // the accent, as a link reads, at 13 px where it fits the panel, else
+    // 12 px, else without its host.)
+    let github = [x, foot + 42, w, 26];
+    let room = w - 40;
+    match super::github_link() {
+        Some(url) => {
+            let hover = ui.hit(github, Own::Do(What::Github));
+            let full = url.trim_start_matches("https://");
+            let (shown, size) = if ui.c.text_width(full, 13, 600) <= room {
+                (full, 13)
+            } else if ui.c.text_width(full, 12, 600) <= room {
+                (full, 12)
+            } else {
+                (full.trim_start_matches("github.com/"), 13)
+            };
+            let ink = mix(0xff00_0000 | ROSE, 0xff00_0000 | ROSE_BRIGHT, hover) & 0x00ff_ffff;
+            ui.icon(Icon::Code, [x + 12, foot + 42, 16, 26], 14, ink);
+            ui.c.text(shown, [x + 36, foot + 42, room, 26], size, 600, ink, LINE);
+        }
+        None => {
+            ui.icon(Icon::Code, [x + 12, foot + 42, 16, 26], 14, FAINT);
+            ui.c.text(t("launcher.nav.github"), [x + 36, foot + 42, room, 26], 13, 400, DIM, LINE);
+        }
+    }
     let name = t(Page::Info.name());
     let name_w = ui.c.text_width(name, 12, 600);
     let info = [x, foot + 76, 10 + 14 + 6 + name_w + 12, CHIP_H];

@@ -27,7 +27,7 @@ labels: bug
 
 ## The launcher's bug report
 
-<!-- In the launcher: Settings, Game & tools, "Send a bug report". Attach the zip it makes.
+<!-- In the launcher: Settings, Console, "Bug report" (it saves a zip to your Desktop). Attach that zip.
      It holds the logs and what the launcher found on your PC, with your Windows user and
      computer names taken out. Without it we can usually only guess. -->
 

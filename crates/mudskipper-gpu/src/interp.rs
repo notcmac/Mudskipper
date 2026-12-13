@@ -1,47 +1,39 @@
-//! Frame generation's in-between frame made by motion search of our own
-//! (`MUD_FRAMEGEN_MOTION=1`; off; no longer offered in the menu), in place of FSR's
-//! interpolation inside FFX's frame-generation swap chain, which still paces
-//! and presents the frames ([`crate::framegen`]'s `generate`).
+//! GDFG, game data frame generation (the name since 2026-12-12, the user's;
+//! "MVFG", motion vector frame generation, in the plans before): frame
+//! generation's in-between frames made by passes of our own from the game's
+//! own data: its motion vectors and depth, its camera (`crate::fgcamera`),
+//! its UI layer (`crate::framegen::ui_layer`) and its stencil classes
+//! (`MUD_FRAMEGEN_VECTORS`; on, the only method the launcher and the menu
+//! offer; `docs/framegen-plan.md`). Since 2026-12-12 every generated frame
+//! is ours: FSR's frame generation (its interpolation and its swap chain)
+//! was removed, and our own thread shows the frames (`crate::host::multi`).
+//! (The gap frames, the last frame carried on while the next is late, are
+//! `crate::gapframe`'s, reading the stash here through [`with_stash`].)
 //!
-//! Ported from the user's capture viewer "Playstation Window" (its
-//! `hdr/luma`, `down`, `search`, `median`, `select` and `smooth` passes and
-//! its window shader's in-between frame), which makes in-between frames of
-//! a capture card's picture that way: once per real frame, a brightness
-//! pyramid of it (1/2 to 1/64 of 1600 pixels wide), bilateral block
-//! matching between the last real frame and this one from the coarsest level
-//! to the finest (each point of the in-between frame finds the motion v for
-//! which the last frame at p - v/2 matches this one at p + v/2), a vector
-//! median at each level, a wide consensus re-search and a tall spread-out
-//! refinement at the finest, then every pixel's choice among the motions
-//! around it (judged on the pictures themselves) and a clean-up; then each
-//! in-between frame in one pass: the last frame moved forward by t of the
-//! motion and this one back by the rest, blended by time, with bicubic
-//! samples, falling back softly to the nearer frame where nothing matches.
-//!
-//! With the game's own motion (`MUD_FRAMEGEN_GAME_MOTION`, on): the
-//! motion vectors and depth the upscaler was given are stashed at frame
+//! The motion vectors and depth the upscaler was given are stashed at frame
 //! generation's prepare pass, on the game's list ([`stash`]: each pixel the
 //! motion of the nearest surface around it, as the picture moved from the
-//! last frame to this one), and stand in for the whole search; the per-pixel
-//! choice still judges them on the pictures (the HUD, which the game's motion
-//! does not know, stays still that way). Without a stash for the frame (the
-//! game's menus, the first frame), the search.
+//! last frame to this one). For each in-between time, the motion there (each
+//! point the surface that reaches it, found from this frame's motion by
+//! fixed-point steps, the nearest of those that land), then the frame: this
+//! one and the last sampled along it and blended by time, the scene read from
+//! the HUD-less pictures and the HUD this frame's, unmoved. Without a stash
+//! for the frame (the game's menus), or with no last frame (the first frame,
+//! after a reset), this frame as it is.
 //!
-//! The new method (`MUD_FRAMEGEN_VECTORS`; on, the only one the menu offers; in place of
-//! the above while on; `docs/framegen-plan.md`): from the stash alone, no
-//! search and no choice on the pictures. For each in-between time, the motion
-//! there (each point the surface that reaches it, found from this frame's
-//! motion by fixed-point steps, the nearest of those that land), then the
-//! frame: this one and the last sampled along it and blended by time, the
-//! scene read from the HUD-less pictures and the HUD this frame's, unmoved.
-//! Without a stash for the frame, FSR's interpolation.
+//! The method before it, ported from the user's capture viewer "Playstation
+//! Window" (`MUD_FRAMEGEN_MOTION`: block matching over a brightness pyramid,
+//! then each pixel's motion chosen on the pictures; `MUD_FRAMEGEN_GAME_MOTION`:
+//! the game's motion in place of the search, still chosen on the pictures),
+//! was removed on 2026-12-12: off and out of the menu since 2026-12-04, when
+//! the game's vectors alone did better.
 //!
-//! Here the passes are compute shaders on the list FFX hands its
-//! generation callback, with descriptor tables of our own heap; this frame
-//! is FFX's copy of the real frame about to be presented, the last one our
-//! own copy of it (RGBA16F), the outputs FFX's in-between frames. Any part
-//! that cannot be done (an output without unordered access, a format the
-//! card cannot store to) leaves the request to FSR's interpolation.
+//! Here the passes are compute shaders on a list of ours (the lane's,
+//! `crate::host::multi`), with descriptor tables of our own heap; this frame
+//! is our copy of the real frame about to be presented, the last one our own
+//! copy of it (RGBA16F), the outputs our in-between frames. A request that
+//! cannot be done (an output without unordered access, a format the card
+//! cannot store to) is not made: the real frame is shown alone.
 
 use std::sync::Mutex;
 
@@ -49,39 +41,64 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{PCSTR, s};
 
-/// Levels of the brightness pyramid, finest first.
-const LEVELS: usize = 6;
-/// Search steps at each level (finest .. coarsest; the coarsest about
-/// +-380 pixels of a 1600-wide level).
-const RADIUS: [u32; LEVELS] = [2, 2, 2, 2, 2, 6];
-/// Patch half-sizes at each level (5 x 5 .. 9 x 9).
-const PATCH: [u32; LEVELS] = [2, 2, 2, 2, 3, 4];
-/// Cost per pixel of difference from the predicted motion.
-const PENALTY: f32 = 0.15;
-/// The finest level's width, whatever the picture's (its height by the
-/// picture's shape).
+/// The tiles ([`tile_grid`]) are of the picture at this width, whatever the
+/// picture's (its height by the picture's shape): the finest level of the
+/// old search's pyramid, which they were first made at; kept so that the
+/// tiles, and the in-between frames made with them, stay as they were.
 const BASE_WIDTH: u32 = 1600;
-/// The per-pixel choice at most this size (smaller pictures: theirs).
-const CHOICE_MOST: [u32; 2] = [2560, 1440];
 /// The new method's motion at the in-between time at most this size (the
 /// render size of a 4K picture upscaled 2x; smaller pictures: theirs).
 const MOTION_MOST: [u32; 2] = [1920, 1080];
+/// `MUD_FRAMEGEN_STATIC` (on unless `0`; 2026-12-12, the user's fast drives:
+/// the minimap garbled and the shadow under the car smeared into black bands
+/// in every in-between frame): what stays put on the screen while the
+/// game's motion there says it moves (the minimap and other panels drawn
+/// before the HUD-less picture, the shadow a car the camera follows carries,
+/// the car itself) is taken unmoved where the two real frames agree at that
+/// very point much better than along the motion (the `vectors` pass).
+fn static_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("MUD_FRAMEGEN_STATIC").map_or(true, |v| !matches!(v.trim(), "0" | "off"));
+        tracing::info!(on, "frame generation: what stays put on the screen is taken unmoved (MUD_FRAMEGEN_STATIC)");
+        on
+    })
+}
+
+/// [`static_on`], or the tests' own.
+fn static_on_here() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_STATIC.get() {
+        return on;
+    }
+    static_on()
+}
+
+/// How unlike the two real frames must be along the motion (the largest
+/// channel's difference against the brightness, over five points) for
+/// [`static_on`] to look at a point standing still.
+const STATIC_ABOVE: f32 = 0.12;
+
+/// How far, as a share of the brightness, the title's UI layer laid over
+/// this frame's HUD-less picture may be from this frame for the in-between
+/// frames to lay it so there (`MUD_FRAMEGEN_UI_LAYER`; the `vectors` pass):
+/// a little over the rounding of an 8-bit picture.
+const UI_TOLERANCE: f32 = 0.02;
 /// Descriptors of our heap (a ring; a frame takes some 150).
 const DESCRIPTORS: u32 = 8192;
 /// Stashes of the game's motion kept (a ring by the prepare pass's number).
 const STASHES: usize = 4;
 
-/// Whether in-between frames are made here ([`crate::live::FRAMEGEN_MOTION`],
-/// or the new method, [`crate::live::FRAMEGEN_VECTORS`]).
+/// Whether in-between frames are made here ([`crate::live::FRAMEGEN_VECTORS`]).
 pub(crate) fn on() -> bool {
-    crate::live::FRAMEGEN_MOTION.get() || crate::live::FRAMEGEN_VECTORS.get()
+    crate::live::FRAMEGEN_VECTORS.get()
 }
 
-/// Whether the game's motion vectors are stashed at the prepare pass: for the
-/// new method, the Playstation Window's use of them
-/// ([`crate::live::FRAMEGEN_GAME_MOTION`]) or a debug view.
+/// Whether the game's motion vectors are stashed at the prepare pass:
+/// whenever the in-between frames are made here (the new method and the
+/// debug views read the stash).
 pub(crate) fn stash_wanted() -> bool {
-    on() && (crate::live::FRAMEGEN_VECTORS.get() || crate::live::FRAMEGEN_GAME_MOTION.get() || view() > 0)
+    on()
 }
 
 /// What makes the in-between frames, for the fps counter (none: FSR).
@@ -95,17 +112,13 @@ pub(crate) fn method_label() -> Option<&'static str> {
             Some(seen) => LINE.get_or_init(|| format!("view 6 · {seen}")).as_str(),
             None => "view 6 · no game motion yet",
         })
-    } else if crate::live::FRAMEGEN_VECTORS.get() {
-        Some("game vectors (new)")
-    } else if crate::live::FRAMEGEN_GAME_MOTION.get() {
-        Some("window · game motion")
     } else {
-        Some("window · picture search")
+        Some("GDFG")
     }
 }
 
 pub(crate) const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=16, b0), DescriptorTable(SRV(t0, numDescriptors=6)), DescriptorTable(UAV(u0)), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP, addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s1, filter=FILTER_MIN_MAG_MIP_POINT, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP, addressW=TEXTURE_ADDRESS_CLAMP)"
+#define RS "RootConstants(num32BitConstants=16, b0), DescriptorTable(SRV(t0, numDescriptors=6)), DescriptorTable(UAV(u0, numDescriptors=2)), CBV(b1), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP, addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s1, filter=FILTER_MIN_MAG_MIP_POINT, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP, addressW=TEXTURE_ADDRESS_CLAMP)"
 // sz: this target's width, height, 1/width, 1/height; prm, ext, more: the
 // pass's own.
 cbuffer Set : register(b0) { float4 sz; float4 prm; float4 ext; float4 more; };
@@ -120,6 +133,9 @@ Texture2D<float4> T5 : register(t5);
 // The depth's stencil plane where the stash reads it in place of T2.
 Texture2D<uint4> SP : register(t2);
 RWTexture2D<float4> O : register(u0);
+// A second output, for the passes that take one (`pass_two`; a null view
+// otherwise): `vectors_keep`'s kept frame (MUD_FG_FOLD_KEEP).
+RWTexture2D<float4> O2 : register(u1);
 SamplerState lin : register(s0);
 SamplerState pnt : register(s1);
 static const float3 LUMA = float3(0.299, 0.587, 0.114);
@@ -131,202 +147,11 @@ static bool LOGZ = false;
 
 #define BEGIN uint2 id = di.xy; if (id.x >= (uint)sz.x || id.y >= (uint)sz.y) return; float2 fc = float2(id) + 0.5;
 
-// Step 1: the picture (T0) -> brightness at the finest level's size: four
-// bilinear taps a quarter texel of this level apart.
-[RootSignature(RS)]
-[numthreads(8, 8, 1)]
-void luma(uint3 di : SV_DispatchThreadID) {
-    BEGIN
-    float2 u = fc * sz.zw;
-    float2 d = 0.25 * sz.zw;
-    float3 c = T0.SampleLevel(lin, u + float2(-d.x, -d.y), 0).rgb + T0.SampleLevel(lin, u + float2(d.x, -d.y), 0).rgb
-             + T0.SampleLevel(lin, u + float2(-d.x, d.y), 0).rgb + T0.SampleLevel(lin, u + float2(d.x, d.y), 0).rgb;
-    O[id] = float4(dot(max(c, 0.0) * 0.25, LUMA), 0.0, 0.0, 1.0);
-}
-
-// Step 2: halve (one bilinear tap in the middle of each 2 x 2 block).
-[RootSignature(RS)]
-[numthreads(8, 8, 1)]
-void down(uint3 di : SV_DispatchThreadID) {
-    BEGIN
-    O[id] = float4(T0.SampleLevel(lin, fc * sz.zw, 0).r, 0.0, 0.0, 1.0);
-}
-
-// Step 3: bilateral block matching, coarse to fine. T0 the last frame's
-// level, T1 this frame's, T2 the coarser level's motion, T3 the last
-// frame's final motion. prm: x = radius + 16 x patch half-size + 256 x patch
-// sample spacing + 4096 x step spacing, y = has a coarser level, z = penalty
-// per pixel away from the prediction, w = the last motion is valid.
-static int PH;
-static int RAD;
-static float DIL;
-static float STEP;
-static float2 gpred;
-static float2 pv;
-
-float cost(float2 u, float2 v) {
-    float c = 0.0;
-    float n = 25.0 / float((2 * PH + 1) * (2 * PH + 1));
-    [loop] for (int y = -PH; y <= PH; y++) {
-        [loop] for (int x = -PH; x <= PH; x++) {
-            float2 q = u + float2(float(x), float(y)) * DIL * sz.zw;
-            float a = T0.SampleLevel(lin, q - 0.5 * v, 0).r;
-            float b = T1.SampleLevel(lin, q + 0.5 * v, 0).r;
-            c += abs(a - b) / (0.5 * (a + b) + 0.25) * n;
-        }
-    }
-    return c;
-}
-
-// Motion costs a little in itself (standing still wins where nothing tells
-// motions apart), and every candidate pays for its distance to the nearer of
-// the coarser level's motion and this spot's motion last frame.
-float prior(float2 v) {
-    float d = length((v - gpred) * sz.xy);
-    if (prm.w > 0.5) d = min(d, length((v - pv) * sz.xy));
-    float mc = prm.y > 0.5 ? 0.01 : 0.08;
-    return prm.z * d + mc * length(v * sz.xy);
-}
-
-void consider(float2 u, float2 v, inout float best, inout float2 bv) {
-    float c = cost(u, v) + prior(v);
-    if (c < best) { best = c; bv = v; }
-}
-
-[RootSignature(RS)]
-[numthreads(8, 8, 1)]
-void search(uint3 di : SV_DispatchThreadID) {
-    BEGIN
-    float2 u = fc * sz.zw;
-    int pk = int(prm.x + 0.5);
-    RAD = pk % 16;
-    PH = (pk / 16) % 16;
-    DIL = float(max(1, (pk / 256) % 16));
-    STEP = float(max(1, (pk / 4096) % 16));
-    float2 pred = prm.y > 0.5 ? T2.SampleLevel(lin, u, 0).xy : float2(0.0, 0.0);
-    pv = prm.w > 0.5 ? T3.SampleLevel(lin, u, 0).xy : pred;
-    gpred = pred;
-    float best = 1e9;
-    float2 bv = pred;
-    consider(u, pred, best, bv);
-    consider(u, float2(0.0, 0.0), best, bv);
-    if (prm.w > 0.5) consider(u, T3.SampleLevel(lin, u, 0).xy, best, bv);
-    if (prm.y > 0.5) {
-        uint cw, ch;
-        T2.GetDimensions(cw, ch);
-        float2 cs = 1.0 / float2(cw, ch);
-        [loop] for (int j = -1; j <= 1; j++)
-            [loop] for (int i = -1; i <= 1; i++)
-                if (i != 0 || j != 0) consider(u, T2.SampleLevel(lin, u + float2(float(i), float(j)) * cs, 0).xy, best, bv);
-    }
-    float2 base = bv;
-    [loop] for (int j = -RAD; j <= RAD; j++)
-        [loop] for (int i = -RAD; i <= RAD; i++)
-            if (i != 0 || j != 0) consider(u, base + float2(float(i), float(j)) * STEP * sz.zw, best, bv);
-    float2 b2 = bv;
-    [loop] for (int j2 = -1; j2 <= 1; j2++)
-        [loop] for (int i2 = -1; i2 <= 1; i2++)
-            if (i2 != 0 || j2 != 0) consider(u, b2 + float2(float(i2), float(j2)) * 0.5 * sz.zw, best, bv);
-    O[id] = float4(clamp(bv, -0.25, 0.25), best, 1.0);
-}
-
-// Step 4: 3 x 3 vector median (prm.x: spacing in texels, 0 = 1).
-[RootSignature(RS)]
-[numthreads(8, 8, 1)]
-void median(uint3 di : SV_DispatchThreadID) {
-    BEGIN
-    int2 p = int2(id);
-    int2 m = int2(sz.xy) - 1;
-    int sp = max(1, int(prm.x));
-    float2 v[9];
-    int n = 0;
-    [unroll] for (int y = -1; y <= 1; y++)
-        [unroll] for (int x = -1; x <= 1; x++)
-            v[n++] = T0.Load(int3(clamp(p + int2(x, y) * sp, int2(0, 0), m), 0)).xy;
-    int bi = 4;
-    float bs = 1e9;
-    [unroll] for (int i = 0; i < 9; i++) {
-        float s = 0.0;
-        [unroll] for (int k = 0; k < 9; k++) s += length(v[i] - v[k]);
-        if (s < bs) { bs = s; bi = i; }
-    }
-    O[id] = float4(v[bi], 0.0, 1.0);
-}
-
-// Step 5: every point of the in-between frames picks its motion among the
-// smoothed one here, the 9 of the estimate around it and none, by how well
-// the two moved frames agree at the halfway time (5 points 2 pixels apart).
-// T0 the last frame, T1 this one, T2 the motion; prm: the picture's width,
-// height, 1/width, 1/height.
+// The largest of a colour's channels.
 float maxc(float3 v) { return max(v.r, max(v.g, v.b)); }
 
-float differ(float2 qx, float2 qy) {
-    static const float2 o5[5] = { float2(0.0, 0.0), float2(2.0, 0.0), float2(-2.0, 0.0), float2(0.0, 2.0), float2(0.0, -2.0) };
-    float e = 0.0;
-    [unroll] for (int k = 0; k < 5; k++) {
-        float2 d = o5[k] * prm.zw;
-        float3 a = max(T0.SampleLevel(lin, qx + d, 0).rgb, 0.0);
-        float3 b = max(T1.SampleLevel(lin, qy + d, 0).rgb, 0.0);
-        e += maxc(abs(a - b)) / (maxc(0.5 * (a + b)) + 0.25);
-    }
-    return e * 0.2;
-}
-
-[RootSignature(RS)]
-[numthreads(8, 8, 1)]
-void choose(uint3 di : SV_DispatchThreadID) {
-    BEGIN
-    float2 u = fc * sz.zw;
-    uint fw, fh;
-    T2.GetDimensions(fw, fh);
-    int2 fs = int2(fw, fh);
-    int2 c0 = int2(floor(u * float2(fs)));
-    float2 vs = T2.SampleLevel(lin, u, 0).xy;
-    float2 bv = vs;
-    float be = differ(u - 0.5 * vs, u + 0.5 * vs) - 0.05;
-    [loop] for (int j = -1; j <= 1; j++)
-        [loop] for (int i = -1; i <= 1; i++) {
-            float2 v = T2.Load(int3(clamp(c0 + int2(i, j), int2(0, 0), fs - 1), 0)).xy;
-            float e = differ(u - 0.5 * v, u + 0.5 * v) + 0.004 * length((v - vs) * prm.xy);
-            if (e < be) { be = e; bv = v; }
-        }
-    float e0 = differ(u, u);
-    if (e0 < be) { be = e0; bv = float2(0.0, 0.0); }
-    O[id] = float4(bv, max(be, 0.0), 0.0);
-}
-
-// Step 6: clean-up of the choices: a 3 x 3 vector median 2 pixels apart, and
-// the mismatch averaged over 5 x 5 points 2 pixels apart.
-[RootSignature(RS)]
-[numthreads(8, 8, 1)]
-void smooth(uint3 di : SV_DispatchThreadID) {
-    BEGIN
-    int2 p = int2(id);
-    int2 m = int2(sz.xy) - 1;
-    float4 c[9];
-    int n = 0;
-    [unroll] for (int y = -1; y <= 1; y++)
-        [unroll] for (int x = -1; x <= 1; x++)
-            c[n++] = T0.Load(int3(clamp(p + 2 * int2(x, y), int2(0, 0), m), 0));
-    int bi = 4;
-    float bs = 1e9;
-    [unroll] for (int i = 0; i < 9; i++) {
-        float s = 0.0;
-        [unroll] for (int k = 0; k < 9; k++) s += length(c[i].xy - c[k].xy) + (c[i].w != c[k].w ? 0.002 : 0.0);
-        if (s < bs) { bs = s; bi = i; }
-    }
-    float e = 0.0;
-    [loop] for (int y2 = -2; y2 <= 2; y2++)
-        [loop] for (int x2 = -2; x2 <= 2; x2++)
-            e += T0.Load(int3(clamp(p + 2 * int2(x2, y2), int2(0, 0), m), 0)).z;
-    O[id] = float4(c[bi].xy, e / 25.0, c[bi].w);
-}
-
-// The in-between frame at time t (prm.x): the last frame (T0) moved forward
-// by t of each point's motion and this one (T1) back by the rest, blended
-// by time, bicubic (Catmull-Rom from 9 bilinear taps); where the motion does
-// not match well it blends towards the nearer real frame, moved. T2 the
-// cleaned choice. prm.y: 1 with a last frame (0: this frame as it is).
+// A picture T sampled bicubic at uv (Catmull-Rom from 9 bilinear taps; sz
+// its size).
 float3 cubic(Texture2D<float4> T, float2 uv) {
     float2 ts = sz.xy, sp = uv * ts, p1 = floor(sp - 0.5) + 0.5, f = sp - p1;
     float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
@@ -340,35 +165,14 @@ float3 cubic(Texture2D<float4> T, float2 uv) {
     return max(r, 0.0);
 }
 
+// The in-between frame where no motion was made (no last frame: the first
+// frame, after a reset; a debug view without the game's motion): this frame
+// (T1) as it is.
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void between(uint3 di : SV_DispatchThreadID) {
     BEGIN
-    if (prm.y < 0.5) {
-        O[id] = float4(T1.Load(int3(int2(id), 0)).rgb, 1.0);
-        return;
-    }
-    float t = prm.x;
-    float2 u = fc * sz.zw;
-    uint sw, sh;
-    T2.GetDimensions(sw, sh);
-    float4 c = T2.Load(int3(clamp(int2(u * float2(sw, sh)), int2(0, 0), int2(sw, sh) - 1), 0));
-    float2 v = c.xy;
-    float2 ua = u - t * v, ub = u + (1.0 - t) * v;
-    bool ina = all(ua >= 0.0) && all(ua <= 1.0);
-    bool inb = all(ub >= 0.0) && all(ub <= 1.0);
-    float3 o;
-    if (!ina || !inb) {
-        float3 a0 = T0.Load(int3(int2(id), 0)).rgb, b0 = T1.Load(int3(int2(id), 0)).rgb;
-        if (!ina && !inb) o = t < 0.5 ? a0 : b0;
-        else o = ina ? cubic(T0, ua) : cubic(T1, ub);
-    } else {
-        float3 a = cubic(T0, ua), b = cubic(T1, ub);
-        float3 moved = lerp(a, b, t);
-        float3 nearest = t < 0.5 ? a : b;
-        o = lerp(moved, nearest, smoothstep(0.2, 0.5, c.z));
-    }
-    O[id] = float4(o, 1.0);
+    O[id] = float4(T1.Load(int3(int2(id), 0)).rgb, 1.0);
 }
 
 // The game's motion, stashed at the prepare pass (on the game's list), at
@@ -442,61 +246,9 @@ void tiles(uint3 di : SV_DispatchThreadID) {
     O[id] = float4(bv, fv);
 }
 
-// The stashed motion (T0, its used share prm.xy; T1 its tiles) as the
-// in-between frames' motion field at this target's size, in shares of the
-// frame: the picture is the rectangle ext (left, top, width, height in
-// shares of the frame); outside it, none. The game's motion is where things
-// are in this frame; at time t (prm.z) a thing is (1 - t) of its motion back
-// from there. So each point tries motions (its own, its own one step on, none,
-// and the largest of each tile around) and keeps one that lands, that far on,
-// on a pixel moving so (within a pixel and a tenth of the motion), the
-// nearest such (prm.w: 1 for depth larger near); with none, the one that
-// misses least (the choice after judges it on the pictures).
+// This frame's stash (T0, its used share prm.xy) at pu, in shares of the
+// picture.
 float4 at_b(float2 pu) { return T0.SampleLevel(pnt, saturate(pu) * prm.xy, 0); }
-
-[RootSignature(RS)]
-[numthreads(8, 8, 1)]
-void gameflow(uint3 di : SV_DispatchThreadID) {
-    BEGIN
-    float2 u = fc * sz.zw;
-    float2 pu = (u - ext.xy) / max(ext.zw, 1e-6);
-    if (any(pu < 0.0) || any(pu > 1.0)) { O[id] = float4(0.0, 0.0, 0.0, 1.0); return; }
-    float t = prm.z;
-    uint sw, sh, tw, th;
-    T0.GetDimensions(sw, sh);
-    T1.GetDimensions(tw, th);
-    // (The tiles' last row is the cut verdict's, `cuts`.)
-    th -= 1;
-    float2 rs = prm.xy * float2(sw, sh);
-    int2 tm = int2(tw, th) - 1;
-    int2 tc = clamp(int2(floor(pu * float2(tw, th))), int2(0, 0), tm);
-    float near = prm.w > 0.5 ? 1.0 : -1.0;
-    float4 here = at_b(pu);
-    float2 cand[12];
-    cand[0] = here.xy;
-    cand[1] = at_b(pu + (1.0 - t) * here.xy).xy;
-    cand[2] = float2(0.0, 0.0);
-    int n = 3;
-    [unroll] for (int j = -1; j <= 1; j++)
-        [unroll] for (int i = -1; i <= 1; i++)
-            cand[n++] = T1.Load(int3(clamp(tc + int2(i, j), int2(0, 0), tm), 0)).xy;
-    bool found = false;
-    float bd = -3.4e38, be = 3.4e38;
-    float2 bv = here.xy;
-    [unroll] for (int k = 0; k < 12; k++) {
-        float2 v = cand[k];
-        float4 s = at_b(pu + (1.0 - t) * v);
-        float e = length((s.xy - v) * rs);
-        float d = s.z * near;
-        if (e < 1.0 + 0.1 * length(v * rs)) {
-            if (!found || d > bd) { found = true; bd = d; bv = v; }
-        } else if (!found && e < be) {
-            be = e;
-            bv = v;
-        }
-    }
-    O[id] = float4(bv * ext.zw, 0.0, 1.0);
-}
 
 // The new method (`crate::live::FRAMEGEN_VECTORS`), step 1: the motion at
 // time t (prm.z) over the picture, at this target's size, from this frame's
@@ -597,6 +349,57 @@ float nearness(float d) { return LOGZ ? exp2(d) : prm.w > 0.5 ? d : 1.0 - d; }
 bool same_surface(float a, float b) {
     float ka = nearness(a), kb = nearness(b);
     return abs(ka - kb) <= 0.12 * max(ka, kb) + 1e-7;
+}
+
+// GDFG (`crate::fgcamera`, b1): this frame's camera CC and the last frame's
+// CB, each right, up, back, position, (scale x, scale y, offset x, offset
+// y), (depth terms a, b); CF.x 1 where both are given.
+cbuffer Cams : register(b1) { float4 CC[6]; float4 CB[6]; float4 CF; };
+
+// The device depth a stash holds as s (prm.w 1: larger near).
+float device_depth(float s) { return LOGZ ? (prm.w > 0.5 ? exp2(s) : 1.0 - exp2(s)) : s; }
+
+// Where this frame's surface at p (shares of the picture), of device depth
+// D, was in the last frame by the cameras alone (j 1: with the projections'
+// offsets, the jitter; 0 without): xy there, z its device depth there; w 0
+// where it cannot be told (the sky, behind either camera).
+float4 by_cameras(float2 p, float D, float j) {
+    float den = D + CC[5].x;
+    if (abs(den) < 1e-12) return float4(0.0, 0.0, 0.0, 0.0);
+    float z = -CC[5].y / den;
+    if (!(z < 0.0)) return float4(0.0, 0.0, 0.0, 0.0);
+    float2 ndc = float2(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0);
+    float3 v = float3(-z * (ndc.x + j * CC[4].z) / CC[4].x, -z * (ndc.y + j * CC[4].w) / CC[4].y, z);
+    float3 w = CC[3].xyz + v.x * CC[0].xyz + v.y * CC[1].xyz + v.z * CC[2].xyz;
+    float3 r = w - CB[3].xyz;
+    float3 b = float3(dot(r, CB[0].xyz), dot(r, CB[1].xyz), dot(r, CB[2].xyz));
+    if (!(b.z < 0.0)) return float4(0.0, 0.0, 0.0, 0.0);
+    float iw = -1.0 / b.z;
+    float2 nb = float2(b.x * CB[4].x + j * b.z * CB[4].z, b.y * CB[4].y + j * b.z * CB[4].w) * iw;
+    float db = (b.z * CB[5].x + CB[5].y) * iw;
+    return float4(nb.x * 0.5 + 0.5, 0.5 - nb.y * 0.5, db, 1.0);
+}
+
+// With the cameras (CF.x): whether the last frame's depth lb (a stash's) at
+// the partner is of this frame's surface at p (its stash s: motion, depth)
+// where only the camera moved it (its motion within a pixel of the cameras',
+// with or without the jitter, rs the picture's size in pixels): 1 the same
+// (the depth the cameras give it there, within 4 %), 0 not; -1 where the
+// cameras cannot tell (none given, the sky, a surface that moved itself),
+// for the rule without them. Without it, a surface nearing the camera by
+// more than 12 % a frame (the road just ahead while driving) failed.
+float cam_same(float2 p, float4 s, float lb, float2 rs) {
+    if (CF.x < 0.5) return -1.0;
+    float D = device_depth(s.z);
+    float4 q0 = by_cameras(p, D, 0.0);
+    float4 q1 = by_cameras(p, D, 1.0);
+    float e0 = q0.w > 0.5 ? length((p - q0.xy - s.xy) * rs) : 1e30;
+    float e1 = q1.w > 0.5 ? length((p - q1.xy - s.xy) * rs) : 1e30;
+    float4 q = e0 <= e1 ? q0 : q1;
+    if (min(e0, e1) > 1.0) return -1.0;
+    float kp = prm.w > 0.5 ? q.z : 1.0 - q.z;
+    float kl = nearness(lb);
+    return abs(kp - kl) <= 0.04 * max(kp, kl) + 1e-7 ? 1.0 : 0.0;
 }
 
 // The same surface's motion a frame apart (in shares of the picture, rs its
@@ -733,6 +536,8 @@ void vecflow(uint3 di : SV_DispatchThreadID) {
     float bd = -3.4e38, be = 3.4e38;
     float4 best = float4(own.xy, own.z, 0.0);
     float bw = own.w;
+    // (Where the surface taken lands, for the cameras' check.)
+    float2 bp = x;
     [unroll] for (int c = 0; c < 27; c++) {
         if (c >= nc) continue;
         float2 v0 = cand[c];
@@ -751,7 +556,7 @@ void vecflow(uint3 di : SV_DispatchThreadID) {
         bool inside = all(p >= 0.0) && all(p <= 1.0);
         float d = s.z * near;
         if (inside && e < 1.0 + 0.05 * length(s.xy * rs)) {
-            if (!found || d > bd) { found = true; bd = d; best = float4(s.xy, s.z, 1.0); bw = s.w; }
+            if (!found || d > bd) { found = true; bd = d; best = float4(s.xy, s.z, 1.0); bw = s.w; bp = p; }
         } else if (!found) {
             float miss = e + (inside ? 0.0 : 1000.0);
             if (miss < be) { be = miss; best = float4(s.xy, s.z, 0.0); bw = s.w; }
@@ -783,7 +588,10 @@ void vecflow(uint3 di : SV_DispatchThreadID) {
             float4 lb = at_last(ub);
             lbv = lb.xy;
             lbok = true;
-            bool same = same_surface(lb.z, best.z);
+            // (GDFG: where only the camera moved the surface, the depth the
+            // cameras give it in the last frame, not the 12 % rule.)
+            float by_cam = cam_same(bp, best, lb.z, rs);
+            bool same = by_cam >= 0.0 ? by_cam > 0.5 : same_surface(lb.z, best.z);
             if (same && (fl & 16u) != 0u) same = class_of(lb.w) == class_of(bw);
             if (same && (fl & 1u) != 0) {
                 // (And the pixels around it: the motion was taken from the
@@ -1170,6 +978,12 @@ float3 now_at(float2 uv) {
     return cubic(T1, uv);
 }
 
+// This frame at uv, bilinear (HUD-less where given, as `now_at`).
+float3 this_lin(float2 uv) {
+    if (prm.y > 0.5) return max(T3.SampleLevel(lin, uv, 0).rgb, 0.0);
+    return max(T1.SampleLevel(lin, uv, 0).rgb, 0.0);
+}
+
 // This frame at uc and the last at ub, as bright as at the point made
 // (log V there gu) if lit.
 float3 moved_c(float2 uc, float gu, float4 la, float lb, bool lit, bool linf) {
@@ -1250,11 +1064,239 @@ void vectors(uint3 di : SV_DispatchThreadID) {
     else if (inb) o = moved_b(ub, gu, la, lb, lit, linf);
     else if (t < 0.5) o = max(T0.Load(int3(int2(id), 0)).rgb, 0.0);
     else o = h0;
+    // (more.z 1, MUD_FRAMEGEN_STATIC: what stays put on the screen while the
+    // motion says it moves: the minimap and other panels drawn before the
+    // HUD-less picture, the shadow a car the camera follows carries along,
+    // its own body. Where the two real frames at this very point agree much
+    // better (within more.w, against the brightness) than along the motion,
+    // over a cross of five points, the point is taken unmoved, from uniform ground agrees both ways and keeps its
+    // motion.)
+    if (more.z > 0.5 && inc && inb) {
+        float2 px = sz.zw;
+        float es = 0.0, em = 0.0;
+        [unroll] for (int k = 0; k < 5; k++) {
+            float2 d = k == 0 ? float2(0.0, 0.0) : k == 1 ? float2(px.x, 0.0) : k == 2 ? float2(-px.x, 0.0) : k == 3 ? float2(0.0, px.y) : float2(0.0, -px.y);
+            float3 cs = this_lin(u + d);
+            float3 bs = max(T0.SampleLevel(lin, u + d, 0).rgb, 0.0);
+            float3 cm = this_lin(uc + d);
+            float3 bm = max(T0.SampleLevel(lin, ub + d, 0).rgb, 0.0);
+            float lum = maxc(0.5 * (cs + bs)) + 0.05;
+            es = max(es, maxc(abs(cs - bs)) / lum);
+            em = max(em, maxc(abs(cm - bm)) / (maxc(0.5 * (cm + bm)) + 0.05));
+        }
+        // (Taken unmoved from one real frame, never two blended: a wheel
+        // turning in place stands still too, and two of its pictures would
+        // show its spokes twice. The frame the motion made it from where that
+        // was one whole, else the nearer.)
+        if (em > more.w && es < 0.5 * em) {
+            bool from_c = wc >= 0.999 || (wc > 0.001 && t >= 0.5);
+            o = from_c ? h0 : max(T0.Load(int3(int2(id), 0)).rgb, 0.0);
+        }
+    }
     if (prm.y > 0.5) {
-        float hud = smoothstep(0.03, 0.07, maxc(abs(c0 - h0)) / (maxc(h0) + 0.1));
-        o = lerp(o, c0, hud);
+        // (The HUD where this frame and its HUD-less picture differ, over the
+        // 3 x 3 around the point: a see-through panel whose colour meets the
+        // scene's behind it at some points (the minimap over the road) is
+        // HUD there too, not the scene's motion in holes, 2026-12-12.)
+        float hud = 0.0;
+        [unroll] for (int hy = -1; hy <= 1; hy++)
+            [unroll] for (int hx = -1; hx <= 1; hx++) {
+                int2 q = clamp(int2(id) + int2(hx, hy), int2(0, 0), int2(sz.xy) - 1);
+                float3 cq = max(T1.Load(int3(q, 0)).rgb, 0.0);
+                float3 hq = max(T3.Load(int3(q, 0)).rgb, 0.0);
+                hud = max(hud, smoothstep(0.03, 0.07, maxc(abs(cq - hq)) / (maxc(hq) + 0.1)));
+            }
+        // With the title's UI layer (more.x, T5; MUD_FRAMEGEN_UI_LAYER): laid
+        // over the scene as its composite lays it, premultiplied or by its
+        // alpha, whichever remakes this frame from its HUD-less picture here
+        // (within more.y of the brightness); elsewhere the HUD as told by
+        // the pictures.
+        bool exact = false;
+        // What the UI layer covers (its alpha over the 3 x 3 around the point)
+        // is never moved by the scene's motion: there the UI laid as the
+        // composite lays it, or else this frame's point as it is (2026-12-12,
+        // the user: "why are motion vectors being applied to UI?").
+        bool covered = false;
+        if (more.x > 0.5) {
+            float4 U = T5.SampleLevel(lin, u, 0);
+            float a = saturate(U.a);
+            float cover = 0.0;
+            [unroll] for (int uy = -1; uy <= 1; uy++)
+                [unroll] for (int ux = -1; ux <= 1; ux++)
+                    cover = max(cover, T5.SampleLevel(lin, u + float2(ux, uy) * sz.zw, 0).a);
+            float3 pre = U.rgb, str = U.rgb * a;
+            float rp = maxc(abs(c0 - (h0 * (1.0 - a) + pre)));
+            float rs = maxc(abs(c0 - (h0 * (1.0 - a) + str)));
+            float tol = more.y * (maxc(c0) + 0.1);
+            if (min(rp, rs) <= tol) {
+                o = o * (1.0 - a) + (rp <= rs ? pre : str);
+                exact = true;
+            } else if (cover > 0.01) {
+                o = c0;
+                covered = true;
+            }
+        }
+        if (!exact && !covered) o = lerp(o, c0, hud);
     }
     O[id] = float4(o, 1.0);
+}
+
+// MUD_FG_LEAN_VECTORS (FG1, the speed list's frame generation cost): `vectors`
+// with what it does not use left unread, the same to the bit: the UI layer
+// judged first, a covered point (not remade exactly) this frame's point
+// before any motion is sampled; its 3 x 3 cover read only where the layer
+// does not remake the point; the 3 x 3 HUD only where the layer does not lay
+// it; the static check's ten samples at this very point only once the ten
+// along the motion pass its bar. Every value as `vectors` reckons it.
+void vectors_lean(uint3 di) {
+    BEGIN
+    float2 u = fc * sz.zw;
+    float3 c0 = max(T1.Load(int3(int2(id), 0)).rgb, 0.0);
+    float2 pu = (u - ext.xy) / max(ext.zw, 1e-6);
+    if (any(pu < 0.0) || any(pu > 1.0)) { O[id] = float4(c0, 1.0); return; }
+    float t = prm.x;
+    bool lit = prm.w > 0.5, linf = prm.w > 1.5;
+    float4 la = lit ? T4.Load(int3(7, 0, 0)) : float4(0.0, 0.0, 0.0, 0.0);
+    float lb = lit ? T4.Load(int3(8, 0, 0)).x : 0.0;
+    float gu = light_log(pu, la, lb);
+    if (prm.z > 1.5) {
+        O[id] = float4(saturate(exp(gu) * 0.5).xxx, 1.0);
+        return;
+    }
+    float4 m = T2.SampleLevel(pnt, pu, 0);
+    float pn = floor((m.w + 0.5) / 8.0);
+    float mi = m.w - 8.0 * pn;
+    float made = mi > 4.5 ? 0.75 : mi > 3.5 ? 0.0 : mi > 2.5 ? 1.0 : mi > 1.5 ? 0.75 : mi > 0.5 ? 0.5 : 0.0;
+    float2 kf = float2(0.0, 0.0);
+    if (pn > 0.5) {
+        float qx = floor((pn + 0.5) / 1024.0);
+        kf = (float2(qx, pn - 1024.0 * qx) - 512.0) / 65536.0 * ext.zw;
+    }
+    if (prm.z > 2.5) {
+        float3 src = mi > 4.5 ? float3(1.0, 1.0, 1.0)
+                   : mi > 3.5 ? float3(1.0, 0.5, 0.0)
+                   : mi > 2.5 ? (m.z > 0.999 ? float3(0.1, 0.3, 1.0) : m.z < 0.001 ? float3(1.0, 0.1, 0.1) : pn > 0.5 ? float3(0.1, 0.9, 0.9) : float3(0.1, 0.9, 0.2))
+                   : mi > 1.5 ? float3(1.0, 0.1, 0.9)
+                   : mi > 0.5 ? float3(1.0, 0.1, 0.1) : float3(1.0, 0.9, 0.1);
+        O[id] = float4(lerp(dot(c0, LUMA).xxx * 0.5, src, 0.6), 1.0);
+        return;
+    }
+    if (prm.z > 0.5) {
+        float3 mode = made > 0.875 ? (m.z > 0.999 ? float3(0.1, 0.3, 1.0) : pn > 0.5 ? float3(0.1, 0.9, 0.9) : float3(0.1, 0.9, 0.2))
+                    : made > 0.625 ? float3(1.0, 0.1, 0.9)
+                    : made > 0.25 ? float3(1.0, 0.1, 0.1) : float3(1.0, 0.9, 0.1);
+        O[id] = float4(lerp(dot(c0, LUMA).xxx * 0.5, mode, 0.5), 1.0);
+        return;
+    }
+    float3 h0 = prm.y > 0.5 ? max(T3.Load(int3(int2(id), 0)).rgb, 0.0) : c0;
+    // (The UI layer first: what it remakes exactly is laid at the end; what
+    // it covers otherwise is this frame's point, whatever the motion.)
+    bool exact = false;
+    float a = 0.0;
+    float3 lay = float3(0.0, 0.0, 0.0);
+    if (prm.y > 0.5 && more.x > 0.5) {
+        float4 U = T5.SampleLevel(lin, u, 0);
+        a = saturate(U.a);
+        float3 pre = U.rgb, str = U.rgb * a;
+        float rp = maxc(abs(c0 - (h0 * (1.0 - a) + pre)));
+        float rs = maxc(abs(c0 - (h0 * (1.0 - a) + str)));
+        float tol = more.y * (maxc(c0) + 0.1);
+        if (min(rp, rs) <= tol) {
+            exact = true;
+            lay = rp <= rs ? pre : str;
+        } else {
+            float cover = 0.0;
+            [unroll] for (int uy = -1; uy <= 1; uy++)
+                [unroll] for (int ux = -1; ux <= 1; ux++)
+                    cover = max(cover, T5.SampleLevel(lin, u + float2(ux, uy) * sz.zw, 0).a);
+            if (cover > 0.01) { O[id] = float4(c0, 1.0); return; }
+        }
+    }
+    float2 v = m.xy * ext.zw;
+    float wc = m.z;
+    float2 uc = u + (1.0 - t) * v + kf, ub = u - t * v + kf;
+    float2 lo = ext.xy, hi = ext.xy + ext.zw;
+    bool inc = all(uc >= lo) && all(uc <= hi);
+    bool inb = all(ub >= lo) && all(ub <= hi);
+    float3 o;
+    if (inc && inb) {
+        if (wc >= 0.999) o = moved_c(uc, gu, la, lb, lit, linf);
+        else if (wc <= 0.001) o = moved_b(ub, gu, la, lb, lit, linf);
+        else o = lerp(moved_b(ub, gu, la, lb, lit, linf), moved_c(uc, gu, la, lb, lit, linf), wc);
+    }
+    else if (inc) o = moved_c(uc, gu, la, lb, lit, linf);
+    else if (inb) o = moved_b(ub, gu, la, lb, lit, linf);
+    else if (t < 0.5) o = max(T0.Load(int3(int2(id), 0)).rgb, 0.0);
+    else o = h0;
+    if (more.z > 0.5 && inc && inb) {
+        float2 px = sz.zw;
+        float em = 0.0;
+        [unroll] for (int k = 0; k < 5; k++) {
+            float2 d = k == 0 ? float2(0.0, 0.0) : k == 1 ? float2(px.x, 0.0) : k == 2 ? float2(-px.x, 0.0) : k == 3 ? float2(0.0, px.y) : float2(0.0, -px.y);
+            float3 cm = this_lin(uc + d);
+            float3 bm = max(T0.SampleLevel(lin, ub + d, 0).rgb, 0.0);
+            em = max(em, maxc(abs(cm - bm)) / (maxc(0.5 * (cm + bm)) + 0.05));
+        }
+        if (em > more.w) {
+            float es = 0.0;
+            [unroll] for (int k2 = 0; k2 < 5; k2++) {
+                float2 d = k2 == 0 ? float2(0.0, 0.0) : k2 == 1 ? float2(px.x, 0.0) : k2 == 2 ? float2(-px.x, 0.0) : k2 == 3 ? float2(0.0, px.y) : float2(0.0, -px.y);
+                float3 cs = this_lin(u + d);
+                float3 bs = max(T0.SampleLevel(lin, u + d, 0).rgb, 0.0);
+                float lum = maxc(0.5 * (cs + bs)) + 0.05;
+                es = max(es, maxc(abs(cs - bs)) / lum);
+            }
+            if (es < 0.5 * em) {
+                bool from_c = wc >= 0.999 || (wc > 0.001 && t >= 0.5);
+                o = from_c ? h0 : max(T0.Load(int3(int2(id), 0)).rgb, 0.0);
+            }
+        }
+    }
+    if (prm.y > 0.5) {
+        if (exact) {
+            o = o * (1.0 - a) + lay;
+        } else {
+            float hud = 0.0;
+            [unroll] for (int hy = -1; hy <= 1; hy++)
+                [unroll] for (int hx = -1; hx <= 1; hx++) {
+                    int2 q = clamp(int2(id) + int2(hx, hy), int2(0, 0), int2(sz.xy) - 1);
+                    float3 cq = max(T1.Load(int3(q, 0)).rgb, 0.0);
+                    float3 hq = max(T3.Load(int3(q, 0)).rgb, 0.0);
+                    hud = max(hud, smoothstep(0.03, 0.07, maxc(abs(cq - hq)) / (maxc(hq) + 0.1)));
+                }
+            o = lerp(o, c0, hud);
+        }
+    }
+    O[id] = float4(o, 1.0);
+}
+
+// MUD_FG_FOLD_KEEP (FG5): this frame (its HUD-less picture where given, as
+// `keep` is given it) kept as the next one's last frame, into the second
+// output, by the in-between frame's own pass: `keep`'s pass left out.
+void keep_too(uint3 di) {
+    uint2 id = di.xy;
+    if (id.x >= (uint)sz.x || id.y >= (uint)sz.y) return;
+    O2[id] = prm.y > 0.5 ? T3.Load(int3(int2(id), 0)) : T1.Load(int3(int2(id), 0));
+}
+
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void vectors_keep(uint3 di : SV_DispatchThreadID) {
+    keep_too(di);
+    vectors(di);
+}
+
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void vectors_lean_pass(uint3 di : SV_DispatchThreadID) {
+    vectors_lean(di);
+}
+
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void vectors_lean_keep(uint3 di : SV_DispatchThreadID) {
+    keep_too(di);
+    vectors_lean(di);
 }
 
 // Debug views (`crate::live::FRAMEGEN_VIEW`), in place of an in-between
@@ -1330,17 +1372,10 @@ void keep(uint3 di : SV_DispatchThreadID) {
 "#;
 
 /// The passes' entry points, in [`Pipes`] order.
-pub(crate) const ENTRIES: [(&str, PCSTR); 18] = [
-    ("luma", s!("luma")),
-    ("down", s!("down")),
-    ("search", s!("search")),
-    ("median", s!("median")),
-    ("choose", s!("choose")),
-    ("smooth", s!("smooth")),
+pub(crate) const ENTRIES: [(&str, PCSTR); 14] = [
     ("between", s!("between")),
     ("keep", s!("keep")),
     ("stash", s!("stash")),
-    ("gameflow", s!("gameflow")),
     ("tiles", s!("tiles")),
     ("view", s!("view")),
     ("vecflow", s!("vecflow")),
@@ -1349,20 +1384,16 @@ pub(crate) const ENTRIES: [(&str, PCSTR); 18] = [
     ("litfit", s!("litfit")),
     ("litsolve", s!("litsolve")),
     ("cuts", s!("cuts")),
+    ("vectors_keep", s!("vectors_keep")),
+    ("vectors_lean_pass", s!("vectors_lean_pass")),
+    ("vectors_lean_keep", s!("vectors_lean_keep")),
 ];
 
 struct Pipes {
     root: ID3D12RootSignature,
-    luma: ID3D12PipelineState,
-    down: ID3D12PipelineState,
-    search: ID3D12PipelineState,
-    median: ID3D12PipelineState,
-    choose: ID3D12PipelineState,
-    smooth: ID3D12PipelineState,
     between: ID3D12PipelineState,
     keep: ID3D12PipelineState,
     stash: ID3D12PipelineState,
-    gameflow: ID3D12PipelineState,
     tiles: ID3D12PipelineState,
     view: ID3D12PipelineState,
     vecflow: ID3D12PipelineState,
@@ -1371,6 +1402,12 @@ struct Pipes {
     litfit: ID3D12PipelineState,
     litsolve: ID3D12PipelineState,
     cuts: ID3D12PipelineState,
+    /// `vectors` with this frame kept as the next one's last too
+    /// ([`fold_keep_on_here`]), and the lean `vectors` ([`lean_on_here`]),
+    /// alone and so.
+    vectors_keep: ID3D12PipelineState,
+    vectors_lean: ID3D12PipelineState,
+    vectors_lean_keep: ID3D12PipelineState,
 }
 
 /// One pass's bytecode, compiled once a process (`SOURCE` is fixed, so it
@@ -1416,16 +1453,9 @@ impl Pipes {
         let mut next = || it.next().ok_or_else(windows::core::Error::empty);
         Ok(Pipes {
             root,
-            luma: next()?,
-            down: next()?,
-            search: next()?,
-            median: next()?,
-            choose: next()?,
-            smooth: next()?,
             between: next()?,
             keep: next()?,
             stash: next()?,
-            gameflow: next()?,
             tiles: next()?,
             view: next()?,
             vecflow: next()?,
@@ -1434,6 +1464,9 @@ impl Pipes {
             litfit: next()?,
             litsolve: next()?,
             cuts: next()?,
+            vectors_keep: next()?,
+            vectors_lean: next()?,
+            vectors_lean_keep: next()?,
         })
     }
 }
@@ -1472,33 +1505,24 @@ struct Stashed {
     levels: bool,
     /// Its depth as log2 of nearness ([`depth_log_on_here`]).
     log_depth: bool,
+    /// The title's camera for its frame (`crate::fgcamera`), if read.
+    camera: Option<crate::fgcamera::Camera>,
 }
 
-/// Tiles of the finest level's picture for the largest motions in them
-/// (32 of its pixels a side).
+/// Tiles for the largest motions in them, 32 pixels a side of the picture
+/// at [`BASE_WIDTH`] ([`tile_grid`]).
 const TILE: u32 = 32;
 
 /// The textures for pictures of one size and format.
 struct Sized {
     frame: [u32; 2],
     format: DXGI_FORMAT,
-    levels: [[u32; 2]; LEVELS],
-    choice: [u32; 2],
     texs: Vec<Tex>,
     /// Indices into `texs`.
     last: usize,
-    pyr: [[usize; LEVELS]; 2],
-    flow: [usize; LEVELS],
-    flowc: [usize; LEVELS],
-    flowm: [usize; 2],
-    wide: usize,
-    refined: usize,
-    tall: usize,
-    /// The game's motion at the finest level's size, and its tiles.
-    game: usize,
+    /// The game's motion's tiles ([`tile_grid`], and a row for the cut
+    /// verdict).
     tiles: usize,
-    chosen: usize,
-    cleaned: usize,
     /// The new method's motion at an in-between time ([`motion_size`]).
     motion_t: usize,
     /// The edge light: each group's sums ([`light_sums_size`]), the two
@@ -1508,47 +1532,47 @@ struct Sized {
     light: [usize; 2],
     light_at: usize,
     light_valid: bool,
-    /// Whether the last frame's pyramid was made (not with the new method).
-    pyramid_last: bool,
     /// The prepare pass's number the last frame is of (its stash, for the
     /// new method's depth checks).
     last_game: Option<u64>,
     /// A shot's textures (made at the first): each picture at 16 bits, and
     /// as 8-bit colour to read back.
     shot: Option<(usize, usize)>,
-    /// Which pyramid this frame's goes into, and which final motion.
-    new: usize,
-    slot: usize,
-    /// Whether the last frame, its pyramid and each final motion are of the
-    /// frames before (none after a reset or a change of size).
+    /// Whether the last frame is of the frame before (not after a reset or a
+    /// change of size).
     last_valid: bool,
-    flow_valid: [bool; 2],
     /// The frame before the last one (A), kept as the last one is, made
     /// only with [`three_on_here`] at the start; and whether it is of the
     /// frame before the last one.
     before_last: Option<usize>,
     before_last_valid: bool,
+    /// [`last_hudless_on_here`]: the last frame, and the one before it, as
+    /// the HUD-less picture of its frame where the title keeps it (and the
+    /// state it rests in), in place of `texs[last]` and
+    /// `texs[before_last]`.
+    last_frame: Option<Held>,
+    before_frame: Option<Held>,
+    /// [`fold_keep_on_here`] without the frame before the last one's
+    /// texture: one more, the next last frame is written to.
+    spare: Option<usize>,
 }
 
-/// The level sizes for a picture of `frame`: 1600 wide (or the picture's,
-/// if narrower) by its shape, then halved.
-pub(crate) fn level_sizes(frame: [u32; 2]) -> [[u32; 2]; LEVELS] {
+/// A picture of the title's read as a frame of ours ([`Sized::last_frame`]):
+/// the resource, its format and the state it rests in.
+#[derive(Clone)]
+struct Held {
+    res: ID3D12Resource,
+    format: DXGI_FORMAT,
+    state: D3D12_RESOURCE_STATES,
+}
+
+/// The tiles across and down for a picture of `frame`: [`TILE`]-pixel
+/// tiles of it at [`BASE_WIDTH`] wide (or its own width, if narrower), its
+/// height by its shape.
+fn tile_grid(frame: [u32; 2]) -> [u32; 2] {
     let w = BASE_WIDTH.min(frame[0]).max(1);
     let h = ((u64::from(w) * u64::from(frame[1])).div_ceil(u64::from(frame[0].max(1))) as u32).max(1);
-    let mut out = [[1, 1]; LEVELS];
-    let (mut w, mut h) = (w, h);
-    for level in &mut out {
-        *level = [w.max(1), h.max(1)];
-        w = w.div_ceil(2);
-        h = h.div_ceil(2);
-    }
-    out
-}
-
-/// The per-pixel choice's size for a picture of `frame`: the picture's, at
-/// most [`CHOICE_MOST`] by its shape.
-pub(crate) fn choice_size(frame: [u32; 2]) -> [u32; 2] {
-    fit(frame, CHOICE_MOST)
+    [w.div_ceil(TILE), h.div_ceil(TILE)]
 }
 
 /// The new method's motion size for a picture of `frame`: the picture's, at
@@ -1601,14 +1625,117 @@ pub(crate) struct Interp {
     /// frames later, once the card is past them).
     retired: Vec<(Tex, u64)>,
     stashed: u64,
-    /// In-between frames made from the game's motion (tests).
-    pub(crate) by_game: u64,
-    /// Requests made by the new method, and those it left to FSR (no stash
-    /// for the frame).
+    /// Requests made by the new method, and those without the game's motion
+    /// for the frame (left to FSR's interpolation until 2026-12-12; since,
+    /// the frame as it is).
     pub(crate) by_vectors: u64,
     pub(crate) to_fsr: u64,
     /// Shots being read back ([`shoot`]).
     shots: Vec<Shot>,
+    /// The cameras' constants ([`Cams`]), and the slot bound to the passes
+    /// now (its card address; slot 0: none given).
+    cams: Option<Cams>,
+    cam_slot: u64,
+    /// [`batch_barriers_on_here`] for the request being recorded, and the
+    /// state changes held until the next pass ([`Self::flush`]).
+    batching: bool,
+    held_barriers: Vec<D3D12_RESOURCE_BARRIER>,
+    /// [`fold_keep_on_here`]: our texture the next `vectors` pass keeps this
+    /// frame in (taken by [`Self::new_method`]).
+    fold_into: Option<usize>,
+    /// [`last_hudless_on_here`]: the title's pictures no longer read as a
+    /// last frame, with the requests' count then: held some requests on,
+    /// once the lists that read them have surely run (the title may let its
+    /// slots go at a change of size).
+    old_frames: Vec<(Held, u64)>,
+}
+
+/// GDFG: the cameras of this frame and the last (`crate::fgcamera`) for the
+/// passes (the shaders' `Cams`, b1): an upload buffer of [`CAM_SLOTS`] slots
+/// of 256 bytes, written in turn (slot 0 stays zeros: no cameras), mapped
+/// for good.
+struct Cams {
+    buffer: ID3D12Resource,
+    map: *mut u8,
+    next: u32,
+}
+
+// SAFETY: the buffer is free-threaded; its mapping is used under the
+// interpolator's lock.
+unsafe impl Send for Cams {}
+
+/// Since the start: in-between frames whose motion was made with both
+/// frames' cameras (`crate::fgcamera`).
+pub(crate) static CAMERA_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Since the start: frames without the game's motion (the menus, paused),
+/// their in-between frames the frame as it is.
+pub(crate) fn without_motion() -> u64 {
+    INTERP.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|i| i.as_ref().ok()).map_or(0, |i| i.to_fsr)
+}
+
+/// Since the start: frames with UI and no HUD-less picture (its copy found
+/// no slot), their in-between frames the frame as it is
+/// (`crate::framegen::hudless_missed`).
+pub(crate) static MISSED_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Since the start: in-between frames made with the title's UI layer
+/// (`crate::framegen::ui_layer_on`).
+pub(crate) static UI_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Slots of [`Cams`]: a list made with one stays a few frames in the air;
+/// a frame writes one slot an in-between frame.
+const CAM_SLOTS: u32 = 256;
+
+impl Cams {
+    fn new(device: &ID3D12Device) -> Option<Cams> {
+        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: u64::from(CAM_SLOTS) * 256,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let mut buffer: Option<ID3D12Resource> = None;
+        // SAFETY: a plain creation of a buffer of ours.
+        unsafe {
+            device
+                .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, None, &mut buffer)
+                .ok()?;
+        }
+        let buffer = buffer?;
+        let mut map: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: an upload buffer of ours, mapped for good.
+        unsafe { buffer.Map(0, None, Some(&mut map)).ok()? };
+        if map.is_null() {
+            return None;
+        }
+        // SAFETY: the whole buffer is ours and mapped.
+        unsafe { std::ptr::write_bytes(map.cast::<u8>(), 0, (CAM_SLOTS * 256) as usize) };
+        Some(Cams { buffer, map: map.cast(), next: 1 })
+    }
+
+    /// The card address of slot 0 (zeros: no cameras).
+    fn none(&self) -> u64 {
+        // SAFETY: a live buffer.
+        unsafe { self.buffer.GetGPUVirtualAddress() }
+    }
+
+    /// The next slot with this frame's camera `c` and the last frame's `b`
+    /// (and the fourth vector after them: 1, 0, 0, 0); its card address.
+    fn put(&mut self, c: &crate::fgcamera::Camera, b: &crate::fgcamera::Camera) -> u64 {
+        let slot = self.next;
+        self.next = if self.next + 1 >= CAM_SLOTS { 1 } else { self.next + 1 };
+        let mut words = [0f32; 52];
+        words[..24].copy_from_slice(&c.words());
+        words[24..48].copy_from_slice(&b.words());
+        words[48] = 1.0;
+        // SAFETY: slot `slot` lies in the mapped buffer (256 bytes, 208 used).
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), self.map.add(slot as usize * 256), 52 * 4) };
+        self.none() + u64::from(slot) * 256
+    }
 }
 
 /// A shot's pictures being read back: saved once the requests' count is
@@ -1633,9 +1760,13 @@ struct NewMethod {
     near_larger: bool,
     tiles: usize,
     motion_t: usize,
-    last: usize,
+    /// The last frame (our texture, or the title's picture it is:
+    /// [`Interp::last_in`]).
+    last: In,
     this: In,
     hud: Option<In>,
+    /// The title's UI layer ([`Request::ui`]), with the HUD-less picture.
+    ui: Option<In>,
     frame: [u32; 2],
     ext: [f32; 4],
     same_motion: bool,
@@ -1646,7 +1777,7 @@ struct NewMethod {
     light: Option<usize>,
     /// The frame before the last one, when kept and of it
     /// ([`three_on_here`]).
-    before: Option<usize>,
+    before: Option<In>,
 }
 
 /// What [`Interp::new_method`] makes: the in-between frame, or debug view 5
@@ -1699,6 +1830,9 @@ pub(crate) struct Request<'a> {
     /// This frame's picture before the game's UI composite, and its state
     /// (FFX's frame generation is given it: `crate::framegen`), if taken.
     pub hudless: Option<(&'a ID3D12Resource, D3D12_RESOURCE_STATES)>,
+    /// The title's UI layer copied with the HUD-less picture, and its state
+    /// (`crate::framegen::ui_layer`, `MUD_FRAMEGEN_UI_LAYER`), if taken.
+    pub ui: Option<(&'a ID3D12Resource, D3D12_RESOURCE_STATES)>,
 }
 
 /// The debug view asked for ([`crate::live::FRAMEGEN_VIEW`]; 0 none).
@@ -1731,6 +1865,8 @@ pub(crate) struct GameMotion<'a> {
     /// game gave them (each in the state it is in, which it is left in).
     pub reactive: Option<(&'a ID3D12Resource, D3D12_RESOURCE_STATES)>,
     pub transparency: Option<(&'a ID3D12Resource, D3D12_RESOURCE_STATES)>,
+    /// The title's camera for this frame (`crate::fgcamera`), if read.
+    pub camera: Option<crate::fgcamera::Camera>,
 }
 
 /// The unsigned format the stencil plane of a depth resource of `format` is
@@ -1778,6 +1914,8 @@ impl Interp {
         };
         // SAFETY: a plain query.
         let step = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+        // (Every pass binds it: without it, none runs.)
+        let cams = Cams::new(device).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY))?;
         Ok(Interp {
             device: device.clone(),
             pipes,
@@ -1788,10 +1926,15 @@ impl Interp {
             stashes: Vec::new(),
             retired: Vec::new(),
             stashed: 0,
-            by_game: 0,
             by_vectors: 0,
             to_fsr: 0,
             shots: Vec::new(),
+            cams: Some(cams),
+            cam_slot: 0,
+            batching: false,
+            held_barriers: Vec::new(),
+            fold_into: None,
+            old_frames: Vec::new(),
         })
     }
 
@@ -1824,8 +1967,6 @@ impl Interp {
 
     /// The textures for pictures of `frame` in `format`.
     fn make_sized(&self, frame: [u32; 2], format: DXGI_FORMAT) -> windows::core::Result<Sized> {
-        let levels = level_sizes(frame);
-        let choice = choice_size(frame);
         let mut texs = Vec::new();
         let mut add = |t: Tex| {
             texs.push(t);
@@ -1835,27 +1976,9 @@ impl Interp {
         const F32: DXGI_FORMAT = DXGI_FORMAT_R32G32B32A32_FLOAT;
         let last = add(self.texture(frame, F16)?);
         let before_last = if three_on_here() { Some(add(self.texture(frame, F16)?)) } else { None };
-        let mut pyr = [[0; LEVELS]; 2];
-        for side in &mut pyr {
-            for (l, at) in side.iter_mut().enumerate() {
-                *at = add(self.texture(levels[l], F16)?);
-            }
-        }
-        let mut flow = [0; LEVELS];
-        let mut flowc = [0; LEVELS];
-        for l in 0..LEVELS {
-            flow[l] = add(self.texture(levels[l], F32)?);
-            flowc[l] = add(self.texture(levels[l], F32)?);
-        }
-        let flowm = [add(self.texture(levels[0], F32)?), add(self.texture(levels[0], F32)?)];
-        let wide = add(self.texture(levels[0], F32)?);
-        let refined = add(self.texture(levels[0], F32)?);
-        let tall = add(self.texture(levels[0], F32)?);
-        let game = add(self.texture(levels[0], F32)?);
         // (One row more than the tiles: the cut verdict's, `cuts`.)
-        let tiles = add(self.texture([levels[0][0].div_ceil(TILE), levels[0][1].div_ceil(TILE) + 1], F32)?);
-        let chosen = add(self.texture(choice, F32)?);
-        let cleaned = add(self.texture(choice, F32)?);
+        let grid = tile_grid(frame);
+        let tiles = add(self.texture([grid[0], grid[1] + 1], F32)?);
         // (Single floats: the fourth channel packs the motion path's offset;
         // `vecflow`'s `packed`.)
         let motion_t = add(self.texture(motion_size(frame), F32)?);
@@ -1864,46 +1987,39 @@ impl Interp {
         Ok(Sized {
             frame,
             format,
-            levels,
-            choice,
             texs,
             last,
-            pyr,
-            flow,
-            flowc,
-            flowm,
-            wide,
-            refined,
-            tall,
-            game,
             tiles,
-            chosen,
-            cleaned,
             motion_t,
             light_sums,
             light,
             light_at: 0,
             light_valid: false,
-            pyramid_last: false,
             last_game: None,
             shot: None,
-            new: 0,
-            slot: 0,
             last_valid: false,
-            flow_valid: [false, false],
             before_last,
             before_last_valid: false,
+            last_frame: None,
+            before_frame: None,
+            spare: None,
         })
     }
 
-    /// Six descriptors in a row of the ring: five shader resources and one
-    /// unordered-access view; the table's first.
-    fn table(&mut self, srvs: &[In; 6], uav: (&ID3D12Resource, DXGI_FORMAT)) -> D3D12_GPU_DESCRIPTOR_HANDLE {
-        if self.next + 7 > DESCRIPTORS {
+    /// Eight descriptors in a row of the ring: six shader resources and two
+    /// unordered-access views (the second `uav2`, or a null view); the
+    /// table's first.
+    fn table(
+        &mut self,
+        srvs: &[In; 6],
+        uav: (&ID3D12Resource, DXGI_FORMAT),
+        uav2: Option<(&ID3D12Resource, DXGI_FORMAT)>,
+    ) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+        if self.next + 8 > DESCRIPTORS {
             self.next = 0;
         }
         let at = self.next;
-        self.next += 7;
+        self.next += 8;
         // SAFETY: our heap; the views are made of live resources (or none).
         unsafe {
             let cpu = self.heap.GetCPUDescriptorHandleForHeapStart();
@@ -1939,6 +2055,14 @@ impl Interp {
                 Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
             };
             self.device.CreateUnorderedAccessView(uav.0, None, Some(&desc), cpu_at(6));
+            // (The second output: `vectors_keep`'s kept frame; a null view
+            // for every other pass, which never writes it.)
+            let desc2 = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: uav2.map_or(DXGI_FORMAT_R16G16B16A16_FLOAT, |u| readable(u.1)),
+                ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
+            };
+            self.device.CreateUnorderedAccessView(uav2.map(|u| u.0), None, Some(&desc2), cpu_at(7));
             D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + u64::from(at * self.step) }
         }
     }
@@ -1951,8 +2075,51 @@ impl Interp {
         }
         let barrier = crate::host::transition(&t.res, t.state, state);
         t.state = state;
-        // SAFETY: an open list; our texture.
-        unsafe { list.ResourceBarrier(&[barrier]) };
+        self.barrier(list, barrier);
+    }
+
+    /// A state change on `list`: at once, or held for the next pass while
+    /// batching ([`batch_barriers_on_here`]; the resources it names live
+    /// till then, as everything a request names does).
+    fn barrier(&mut self, list: &ID3D12GraphicsCommandList, barrier: D3D12_RESOURCE_BARRIER) {
+        if self.batching {
+            self.held_barriers.push(barrier);
+        } else {
+            // SAFETY: an open list; a live resource's change.
+            unsafe { list.ResourceBarrier(&[barrier]) };
+        }
+    }
+
+    /// The state changes held ([`Self::barrier`]) sent, in their order, in one
+    /// call.
+    fn flush(&mut self, list: &ID3D12GraphicsCommandList) {
+        if !self.held_barriers.is_empty() {
+            // SAFETY: an open list; live resources' changes.
+            unsafe { list.ResourceBarrier(&self.held_barriers) };
+            self.held_barriers.clear();
+        }
+    }
+
+    /// What the ring calls pass `pipe` ([`pass_times_on`]).
+    fn pass_name(&self, pipe: &ID3D12PipelineState) -> &'static str {
+        let p = &self.pipes;
+        let named: [(&ID3D12PipelineState, &'static str); 14] = [
+            (&p.between, "frame generation pass: between (the frame as it is)"),
+            (&p.keep, "frame generation pass: keep (the last frame kept)"),
+            (&p.stash, "frame generation pass: stash (the game's motion)"),
+            (&p.tiles, "frame generation pass: tiles"),
+            (&p.view, "frame generation pass: view (debug)"),
+            (&p.vecflow, "frame generation pass: vecflow (the motion at the time)"),
+            (&p.vectors, "frame generation pass: vectors (the in-between frame)"),
+            (&p.shot, "frame generation pass: shot"),
+            (&p.litfit, "frame generation pass: litfit"),
+            (&p.litsolve, "frame generation pass: litsolve"),
+            (&p.cuts, "frame generation pass: cuts"),
+            (&p.vectors_keep, "frame generation pass: vectors and keep"),
+            (&p.vectors_lean, "frame generation pass: vectors, lean"),
+            (&p.vectors_lean_keep, "frame generation pass: vectors, lean, and keep"),
+        ];
+        named.iter().find(|(q, _)| *q == pipe).map_or("frame generation pass: other", |(_, n)| n)
     }
 
     /// One pass: its inputs read, our texture `out` written (or `external`),
@@ -2014,6 +2181,23 @@ impl Interp {
         ext: [f32; 4],
         more: [f32; 4],
     ) {
+        self.pass_two(list, pipe, inputs, out, None, size, prm, ext, more);
+    }
+
+    /// [`Self::pass_six`] with a second output (`O2`), our texture `out2`.
+    #[allow(clippy::too_many_arguments)]
+    fn pass_two(
+        &mut self,
+        list: &ID3D12GraphicsCommandList,
+        pipe: &ID3D12PipelineState,
+        inputs: [In; 6],
+        out: Result<usize, (&ID3D12Resource, DXGI_FORMAT)>,
+        out2: Option<usize>,
+        size: [u32; 2],
+        prm: [f32; 4],
+        ext: [f32; 4],
+        more: [f32; 4],
+    ) {
         const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         for input in &inputs {
             if let In::Own(i) = input {
@@ -2028,7 +2212,18 @@ impl Interp {
             }
             Err((r, f)) => (r.clone(), f),
         };
-        let table = self.table(&inputs, (&uav.0, uav.1));
+        let uav2 = out2.map(|i| {
+            self.to(list, i, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            let t = &self.sized.as_ref().expect("sized").texs[i];
+            (t.res.clone(), t.format)
+        });
+        let table = self.table(&inputs, (&uav.0, uav.1), uav2.as_ref().map(|(r, f)| (r, *f)));
+        // (GDFG: the cameras' slot; zeros where none is given.)
+        let cam = match &self.cams {
+            Some(_) if self.cam_slot != 0 => self.cam_slot,
+            Some(c) => c.none(),
+            None => return,
+        };
         let consts = [
             size[0] as f32,
             size[1] as f32,
@@ -2047,6 +2242,9 @@ impl Interp {
             more[2],
             more[3],
         ];
+        // (Batching: the changes held so far go before this pass, together.)
+        self.flush(list);
+        let timed = if pass_times_on() { crate::host::costs::ring_begin(list, self.pass_name(pipe)) } else { None };
         // SAFETY: an open list; our root signature, pipeline and heap.
         unsafe {
             list.SetComputeRootSignature(&self.pipes.root);
@@ -2055,7 +2253,14 @@ impl Interp {
             list.SetComputeRootDescriptorTable(1, table);
             let uav_table = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table.ptr + u64::from(6 * self.step) };
             list.SetComputeRootDescriptorTable(2, uav_table);
+            list.SetComputeRootConstantBufferView(3, cam);
             list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+        }
+        // (Read with the request's own stamps, some requests on.)
+        if let Some(stamp) = timed {
+            crate::host::costs::ring_end(list, &stamp);
+            let count = RECORDED.load(std::sync::atomic::Ordering::Relaxed);
+            TIMED.lock().unwrap_or_else(|e| e.into_inner()).push_back((count, stamp));
         }
     }
 
@@ -2081,7 +2286,14 @@ impl Interp {
         }
         if self.sized.as_ref().is_none_or(|s| s.frame != frame || s.format != format) {
             match self.make_sized(frame, format) {
-                Ok(s) => self.sized = Some(s),
+                Ok(s) => {
+                    // (The title's pictures read as last frames, held a
+                    // while: `old_frames`.)
+                    if let Some(old) = self.sized.replace(s) {
+                        let now = RECORDED.load(std::sync::atomic::Ordering::Relaxed);
+                        self.old_frames.extend(old.last_frame.into_iter().chain(old.before_frame).map(|h| (h, now)));
+                    }
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, "motion interpolation: no textures; FSR's interpolation instead");
                     return false;
@@ -2089,22 +2301,42 @@ impl Interp {
             }
         }
         let view = view();
-        // (Views 1 to 4 and 6 replace the in-between frames; 5 is the new
-        // method's.)
+        // (Views 1 to 4 and 6 replace the in-between frames; 5 and 7 are the
+        // new method's.)
         let debug = (1..=4).contains(&view) || view == 6;
         // The new method works from the game's motion for this frame only;
-        // without it (the game's menus), FSR's interpolation, and the next
-        // frame starts afresh (no last frame kept).
+        // without it (the game's menus, paused), the in-between frames are
+        // this frame as it is, and the next frame starts afresh (no last frame
+        // kept). Since 2026-12-12 (the user: "why are motion vectors being
+        // applied to UI? if i move the camera and pause the game the UI is all
+        // fucked up"): before, FSR's interpolation made them, which moves the
+        // picture by motion it finds in it, the menu with it.
         let vectors = matches!(view, 0 | 5 | 7) && vectors_on_here();
         let stash_any = r.game.and_then(|id| self.stashes.iter().position(|s| s.frame == id && id != 0));
         if vectors && stash_any.is_none() {
             self.sized.as_mut().expect("sized").last_valid = false;
             self.to_fsr += 1;
+        }
+        // (A frame with UI and no HUD-less picture, its copy without a slot:
+        // the same, this frame as it is, and not kept as a last frame: made
+        // from the picture with its UI, an in-between frame moves the UI.)
+        let missed = vectors && r.hudless.is_none() && MISSED_GIVEN.get().unwrap_or_else(crate::framegen::hudless_missed);
+        if missed {
+            self.sized.as_mut().expect("sized").last_valid = false;
+            MISSED_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        // (The new method's switch turned off since `on` was asked, and no
+        // debug view: FSR's interpolation, as with the switch off.)
+        if !vectors && !debug {
+            self.sized.as_mut().expect("sized").last_valid = false;
             return false;
         }
         let list = r.list;
         // SAFETY: an open list; our heap.
         unsafe { list.SetDescriptorHeaps(&[Some(self.heap.clone())]) };
+        // (MUD_FG_BATCH_BARRIERS: this request's state changes held for its
+        // passes, sent together; all sent by its end.)
+        self.batching = batch_barriers_on_here();
         // (Timed as ours while the card's costs are measured: read eight
         // requests on, when FFX's list has run.)
         let count = RECORDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -2120,6 +2352,9 @@ impl Interp {
             drop(queue);
             crate::host::costs::ring_read(&ready);
         }
+        // (The title's pictures no longer read as last frames, let go once
+        // the lists that read them have surely run.)
+        self.old_frames.retain(|(_, at)| count < at + 8);
         // Shots whose list has run, saved.
         let (due, waiting): (Vec<Shot>, Vec<Shot>) = std::mem::take(&mut self.shots).into_iter().partition(|s| s.due <= count);
         self.shots = waiting;
@@ -2131,60 +2366,50 @@ impl Interp {
         let frame_before = r.frame_state;
         let frame_read = if frame_before.0 & READ.0 == READ.0 { frame_before } else { READ };
         if frame_read != frame_before {
-            // SAFETY: an open list; FFX's resource, put back below.
-            unsafe { list.ResourceBarrier(&[crate::host::transition(r.frame, frame_before, frame_read)]) };
+            // (FFX's resource, put back below.)
+            self.barrier(list, crate::host::transition(r.frame, frame_before, frame_read));
         }
         let this = In::Frame(r.frame.clone(), format);
         let p = self.pipes_clone();
-        let (levels, choice) = {
+        if r.reset {
             let s = self.sized.as_mut().expect("sized");
-            if r.reset {
+            s.last_valid = false;
+            s.before_last_valid = false;
+        }
+        // (MUD_FG_LAST_HUDLESS: the last frame and the one before it where
+        // the title keeps them, readable as long as needed, put back below;
+        // never this frame's own pictures, which a title keeping one texture
+        // would hand again: then no last frame.)
+        let frames_back: Vec<Held> = {
+            let s = self.sized.as_mut().expect("sized");
+            let this_one = |h: &Held| h.res == *r.frame || r.hudless.is_some_and(|(x, _)| h.res == *x);
+            if s.last_frame.as_ref().is_some_and(this_one) {
+                s.last_frame = None;
                 s.last_valid = false;
-                s.flow_valid = [false, false];
+            }
+            let twice = matches!((&s.last_frame, &s.before_frame), (Some(a), Some(b)) if a.res == b.res);
+            if twice || s.before_frame.as_ref().is_some_and(this_one) {
+                s.before_frame = None;
                 s.before_last_valid = false;
             }
-            (s.levels, s.choice)
+            s.last_frame.iter().chain(s.before_frame.iter()).filter(|h| h.state.0 & READ.0 != READ.0).cloned().collect()
         };
-        let (new, prev, slot, last, valid, start, pyramid_last) = {
-            let s = self.sized.as_ref().expect("sized");
-            let new = s.new;
-            (new, 1 - new, s.slot, s.last, s.last_valid, s.last_valid && s.flow_valid[1 - s.slot], s.pyramid_last)
-        };
-        // The pyramid of this frame (for the search; not with the new method).
-        let (pyr_new, pyr_prev) = {
-            let s = self.sized.as_ref().expect("sized");
-            (s.pyr[new], s.pyr[prev])
-        };
-        if !vectors {
-            self.pass(list, &p.luma, [this.clone(), In::None, In::None, In::None, In::None], Ok(pyr_new[0]), levels[0], [0.0; 4]);
-            for l in 1..LEVELS {
-                self.pass(list, &p.down, [In::Own(pyr_new[l - 1]), In::None, In::None, In::None, In::None], Ok(pyr_new[l]), levels[l], [0.0; 4]);
-            }
+        for h in &frames_back {
+            self.barrier(list, crate::host::transition(&h.res, h.state, READ));
         }
-        let (flow, flowc, flowm, wide, refined, tall, chosen, cleaned, motion_t) = {
+        let (last, valid, motion_t) = {
             let s = self.sized.as_ref().expect("sized");
-            (s.flow, s.flowc, s.flowm, s.wide, s.refined, s.tall, s.chosen, s.cleaned, s.motion_t)
+            (self.last_in(), s.last_valid, s.motion_t)
         };
-        let top = LEVELS - 1;
-        // The game's motion for this frame, if stashed (and its rectangle).
-        let stash = r
-            .game
-            .filter(|_| !vectors && valid && game_motion_on_here())
-            .and_then(|id| self.stashes.iter().position(|s| s.frame == id && id != 0));
         // (A debug view needs the stash whatever the switches say.)
         let viewed = stash_any.filter(|_| debug);
-        // Whether this frame's motion was made (else: this frame as it is),
-        // and whether by the search (its own last motion for the next).
-        let mut moved = false;
-        let mut searched = false;
         // The new method's stash for this frame, readable through the
         // in-between frames (with a last frame): its stash, the stash's used
         // share, whether depth is larger near, the tiles, and for the depth
-        // checks the last frame's stash and its used share.
+        // checks the last frame's stash and its used share. None (a debug
+        // view, or no last frame): no motion is made.
         let mut by_vectors = None;
-        if debug {
-            // (The view replaces the in-between frames: no motion is made.)
-        } else if let Some(k) = stash_any.filter(|_| vectors && valid) {
+        if let Some(k) = stash_any.filter(|_| vectors && valid && !missed) {
             let (used, size, near_larger) = {
                 let s = &self.stashes[k];
                 // SAFETY: a live resource's description.
@@ -2193,7 +2418,7 @@ impl Interp {
             };
             let share = [used[0] as f32 / size[0] as f32, used[1] as f32 / size[1] as f32];
             let tiles = self.sized.as_ref().expect("sized").tiles;
-            let tile_size = [levels[0][0].div_ceil(TILE), levels[0][1].div_ceil(TILE)];
+            let tile_size = tile_grid(frame);
             self.stash_to(list, k, READ);
             self.pass(list, &p.tiles, [In::Stash(k), In::None, In::None, In::None, In::None], Ok(tiles), tile_size, [share[0], share[1], if near_larger { 1.0 } else { 0.0 }, if self.stashes[k].log_depth { 1.0 } else { 0.0 }]);
             let last_game = self.sized.as_ref().expect("sized").last_game;
@@ -2211,99 +2436,11 @@ impl Interp {
                 self.stash_to(list, b, READ);
             }
             by_vectors = Some((k, share, near_larger, tiles, prior));
-            moved = true;
             self.by_vectors += 1;
-        } else if vectors {
-            // (No last frame: this frame as it is.)
-        } else if let Some(k) = stash {
-            let (used, size, near_larger) = {
-                let s = &self.stashes[k];
-                // SAFETY: a live resource's description.
-                let d = unsafe { s.tex.res.GetDesc() };
-                (s.used, [d.Width as u32, d.Height], s.near_larger)
-            };
-            let rect = r.rect.unwrap_or([0, 0, frame[0], frame[1]]);
-            let ext = [
-                rect[0] as f32 / frame[0] as f32,
-                rect[1] as f32 / frame[1] as f32,
-                rect[2] as f32 / frame[0] as f32,
-                rect[3] as f32 / frame[1] as f32,
-            ];
-            let share = [used[0] as f32 / size[0] as f32, used[1] as f32 / size[1] as f32];
-            let (game, tiles) = {
-                let s = self.sized.as_ref().expect("sized");
-                (s.game, s.tiles)
-            };
-            let tile_size = [levels[0][0].div_ceil(TILE), levels[0][1].div_ceil(TILE)];
-            self.stash_to(list, k, READ);
-            self.pass(list, &p.tiles, [In::Stash(k), In::None, In::None, In::None, In::None], Ok(tiles), tile_size, [share[0], share[1], if near_larger { 1.0 } else { 0.0 }, if self.stashes[k].log_depth { 1.0 } else { 0.0 }]);
-            // (At the middle in-between frame's time: the choice after is
-            // judged there.)
-            let middle = time_of(r.outputs.len().saturating_sub(1) as u32 / 2, r.outputs.len().max(1) as u32);
-            self.pass_with(
-                list,
-                &p.gameflow,
-                [In::Stash(k), In::Own(tiles), In::None, In::None, In::None],
-                Ok(game),
-                levels[0],
-                [share[0], share[1], middle, if near_larger { 1.0 } else { 0.0 }],
-                ext,
-            );
-            self.stash_to(list, k, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            let pic = [frame[0] as f32, frame[1] as f32, 1.0 / frame[0] as f32, 1.0 / frame[1] as f32];
-            self.pass(list, &p.choose, [In::Own(last), this.clone(), In::Own(game), In::None, In::None], Ok(chosen), choice, pic);
-            self.pass(list, &p.smooth, [In::Own(chosen), In::None, In::None, In::None, In::None], Ok(cleaned), choice, [0.0; 4]);
-            self.by_game += 1;
-            moved = true;
-        } else if valid && pyramid_last {
-            moved = true;
-            searched = true;
-            // Coarse to fine, each level cleaned before the next builds on it.
-            for l in (0..LEVELS).rev() {
-                let coarse = if l < top { In::Own(flowc[l + 1]) } else { In::None };
-                let packed = (RADIUS[l] + 16 * PATCH[l]) as f32;
-                let prm = [packed, if l < top { 1.0 } else { 0.0 }, PENALTY, if start { 1.0 } else { 0.0 }];
-                self.pass(
-                    list,
-                    &p.search,
-                    [In::Own(pyr_prev[l]), In::Own(pyr_new[l]), coarse, In::Own(flowm[1 - slot]), In::None],
-                    Ok(flow[l]),
-                    levels[l],
-                    prm,
-                );
-                if l > 0 {
-                    self.pass(list, &p.median, [In::Own(flow[l]), In::None, In::None, In::None, In::None], Ok(flowc[l]), levels[l], [0.0; 4]);
-                }
-            }
-            // A wide consensus (a median 24 texels apart), the finest level
-            // searched again against it, and once more with a tall,
-            // spread-out patch; then the final median.
-            self.pass(list, &p.median, [In::Own(flow[0]), In::None, In::None, In::None, In::None], Ok(wide), levels[0], [24.0, 0.0, 0.0, 0.0]);
-            self.pass(
-                list,
-                &p.search,
-                [In::Own(pyr_prev[0]), In::Own(pyr_new[0]), In::Own(wide), In::Own(flow[0]), In::None],
-                Ok(refined),
-                levels[0],
-                [(1 + 16 * 2) as f32, 1.0, PENALTY * 2.0, 1.0],
-            );
-            self.pass(
-                list,
-                &p.search,
-                [In::Own(pyr_prev[0]), In::Own(pyr_new[0]), In::Own(refined), In::Own(refined), In::None],
-                Ok(tall),
-                levels[0],
-                [(2 + 16 + 256 * 10 + 4096 * 3) as f32, 1.0, 0.02, 0.0],
-            );
-            self.pass(list, &p.median, [In::Own(tall), In::None, In::None, In::None, In::None], Ok(flowm[slot]), levels[0], [0.0; 4]);
-            // Every point's choice and its clean-up.
-            let pic = [frame[0] as f32, frame[1] as f32, 1.0 / frame[0] as f32, 1.0 / frame[1] as f32];
-            self.pass(list, &p.choose, [In::Own(last), this.clone(), In::Own(flowm[slot]), In::None, In::None], Ok(chosen), choice, pic);
-            self.pass(list, &p.smooth, [In::Own(chosen), In::None, In::None, In::None, In::None], Ok(cleaned), choice, [0.0; 4]);
         }
         // A shot (the `[` key) of the first in-between frame made from the
         // game's motion with a last frame (else of a later one).
-        let shot_stash = by_vectors.map(|b| b.0).or(stash);
+        let shot_stash = by_vectors.map(|b| b.0);
         let shooting = !debug
             && valid
             && !r.outputs.is_empty()
@@ -2320,10 +2457,21 @@ impl Interp {
             let format = readable(d.Format);
             let read = if state.0 & READ.0 == READ.0 { state } else { READ };
             if read != state {
-                // SAFETY: an open list; the HUD-less picture, put back below.
-                unsafe { list.ResourceBarrier(&[crate::host::transition(res, state, read)]) };
+                // (The HUD-less picture, put back below.)
+                self.barrier(list, crate::host::transition(res, state, read));
             }
             Some((res, state, read, format))
+        });
+        // The UI layer, with the HUD-less picture, for the new method.
+        let ui = r.ui.filter(|_| vectors && hudless.is_some()).map(|(res, state)| {
+            // SAFETY: a live resource's description.
+            let format = readable(unsafe { res.GetDesc() }.Format);
+            let read = if state.0 & READ.0 == READ.0 { state } else { READ };
+            if read != state {
+                // (The UI layer, put back below.)
+                self.barrier(list, crate::host::transition(res, state, read));
+            }
+            (res, state, read, format)
         });
         let rect = r.rect.unwrap_or([0, 0, frame[0], frame[1]]);
         let ext = [
@@ -2341,13 +2489,27 @@ impl Interp {
         if let Some(k) = viewed {
             self.stash_to(list, k, READ);
         }
-        // The in-between frames.
         let n = r.outputs.len() as u32;
+        // (MUD_FG_LAST_HUDLESS: this frame's HUD-less picture is the next
+        // one's last frame where the title keeps it; nothing kept.)
+        let kept_frame = hudless
+            .filter(|_| vectors && last_hudless_on_here())
+            .map(|(res, state, _, f)| Held { res: res.clone(), format: f, state });
+        let three_now = self.sized.as_ref().expect("sized").before_last.is_some() && vectors && three_on_here();
+        // (MUD_FG_FOLD_KEEP: the last in-between frame's pass keeps this
+        // frame, into the texture the next last frame takes.)
+        let fold_target = if fold_keep_on_here() && kept_frame.is_none() && by_vectors.is_some() && !debug && !shooting && n > 0 {
+            self.fold_texture(three_now)
+        } else {
+            None
+        };
+        let mut folded = None;
+        // The in-between frames.
         for (i, (out, state)) in r.outputs.iter().enumerate() {
             let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
             if *state != uav {
-                // SAFETY: an open list; FFX's resource, put back below.
-                unsafe { list.ResourceBarrier(&[crate::host::transition(out, *state, uav)]) };
+                // (FFX's resource, put back below.)
+                self.barrier(list, crate::host::transition(out, *state, uav));
             }
             // SAFETY: a live resource's description.
             let o_format = unsafe { out.GetDesc() }.Format;
@@ -2356,7 +2518,7 @@ impl Interp {
                 self.pass_with(
                     list,
                     &p.view,
-                    [In::Own(last), this.clone(), In::Stash(k), hud, In::None],
+                    [last.clone(), this.clone(), In::Stash(k), hud, In::None],
                     Err((out, o_format)),
                     frame,
                     [share[0], share[1], view as f32, if near_larger { 1.0 } else { 0.0 }],
@@ -2369,9 +2531,10 @@ impl Interp {
                     near_larger,
                     tiles,
                     motion_t,
-                    last,
+                    last: last.clone(),
                     this: this.clone(),
                     hud: hudless.map(|(res, _, _, f)| In::Frame(res.clone(), f)),
+                    ui: ui.map(|(res, _, _, f)| In::Frame(res.clone(), f)),
                     frame,
                     ext,
                     same_motion: same_motion_on_here(),
@@ -2391,29 +2554,33 @@ impl Interp {
                     7 => Show::Sources,
                     _ => Show::Frame,
                 };
+                // (The last in-between frame's pass keeps this frame too,
+                // MUD_FG_FOLD_KEEP: taken by its `vectors` pass.)
+                let last_one = i + 1 == r.outputs.len();
+                if last_one {
+                    self.fold_into = fold_target;
+                }
                 self.new_method(list, &p, &how, prior, time_of(i as u32, n), Err((out, o_format)), show);
+                if last_one && fold_target.is_some() && self.fold_into.take().is_none() {
+                    folded = fold_target;
+                }
             } else {
-                self.pass(
-                    list,
-                    &p.between,
-                    [In::Own(last), this.clone(), In::Own(cleaned), In::None, In::None],
-                    Err((out, o_format)),
-                    frame,
-                    [time_of(i as u32, n), if moved { 1.0 } else { 0.0 }, 0.0, 0.0],
-                );
+                // (No motion made: this frame as it is.)
+                self.pass(list, &p.between, [In::None, this.clone(), In::None, In::None, In::None], Err((out, o_format)), frame, [0.0; 4]);
             }
-            // SAFETY: as above.
-            unsafe {
-                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+            self.barrier(
+                list,
+                D3D12_RESOURCE_BARRIER {
                     Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
                     Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
                     Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                        UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: std::mem::transmute_copy(*out) }),
+                        // SAFETY: a borrowed pointer; the barrier never releases it.
+                        UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: unsafe { std::mem::transmute_copy(*out) } }),
                     },
-                }]);
-                if *state != uav {
-                    list.ResourceBarrier(&[crate::host::transition(out, uav, *state)]);
-                }
+                },
+            );
+            if *state != uav {
+                self.barrier(list, crate::host::transition(out, uav, *state));
             }
         }
         if let (true, Some(k)) = (shooting, shot_stash) {
@@ -2440,9 +2607,10 @@ impl Interp {
                 near_larger,
                 tiles,
                 motion_t,
-                last,
+                last: last.clone(),
                 this: this.clone(),
                 hud: hudless.map(|(res, _, _, f)| In::Frame(res.clone(), f)),
+                ui: ui.map(|(res, _, _, f)| In::Frame(res.clone(), f)),
                 frame,
                 ext,
                 same_motion: same_motion_on_here(),
@@ -2451,26 +2619,26 @@ impl Interp {
                 light: self.light_now(),
                 before: self.before_now(),
             };
-            let shown = by_vectors.map(|b| b.4);
+            // (The last frame's stash the frame shown checked depth against.)
+            let shown = by_vectors.and_then(|b| b.4);
             let about = format!(
-                "In-between time {:.3} (0 the last frame, 1 this one) of {} in-between frame(s); made by {}; depth checks {}; motion checks {}; edge light correction {}; picture checks {}; edge motion {}; HUD-less picture {}; frame {}x{}, format {}.\n\
+                "In-between time {:.3} (0 the last frame, 1 this one) of {} in-between frame(s); made by the new method (game vectors); depth checks {}; motion checks {}; edge light correction {}; picture checks {}; edge motion {}; HUD-less picture {}; frame {}x{}, format {}.\n\
                  this-frame: the real frame after it; last-frame: the real frame before it (the new method keeps it without the HUD).\n\
                  0-in-between: the in-between frame as shown. 1-motion: the game's motion (direction as colour, speed as brightness, 32 pixels a frame full). 2-depth: near bright. 3-hud: the HUD in red. 4-this-vs-last-moved: this frame against the last one moved by the motion (dark where they match).\n\
                  5-how-made: the new method's choice per pixel (green both frames, blue this frame alone, red the last frame alone, yellow neither, magenta by the picture checks). 6-new-without-depth-checks, 7-new-with-depth-checks and 8-new-with-depth-and-motion-checks: the new method's in-between frame each way (with the edge light correction as set; 7 and 8 without the picture checks and the edge motion, as before them). 9-new-without-edge-light: as 8 without the edge light correction. edge-light-map: the screen's own darkening as fitted (grey half: none; darker: the picture darker there).\n",
                 time_of(0, n),
                 n,
-                if shown.is_some() { "the new method (game vectors)" } else { "the Playstation Window (game motion)" },
-                if shown.is_some_and(|p| p.is_some()) { "on" } else { "off" },
-                if shown.is_some_and(|p| p.is_some()) && how.same_motion { "on" } else { "off" },
-                if shown.is_some() && how.light.is_some() { "on" } else { "off" },
-                if shown.is_some_and(|p| p.is_some()) && how.picture { "on" } else { "off" },
-                if shown.is_some_and(|p| p.is_some()) && how.edge_motion { "on" } else { "off" },
+                if shown.is_some() { "on" } else { "off" },
+                if shown.is_some() && how.same_motion { "on" } else { "off" },
+                if how.light.is_some() { "on" } else { "off" },
+                if shown.is_some() && how.picture { "on" } else { "off" },
+                if shown.is_some() && how.edge_motion { "on" } else { "off" },
                 if hudless.is_some() { "given" } else { "not given" },
                 frame[0],
                 frame[1],
                 format.0,
             );
-            self.take_shot(list, &p, &how, shown, prior, (cleaned, moved), time_of(0, n), about, count);
+            self.take_shot(list, &p, &how, shown, prior, time_of(0, n), about, count);
         }
         // This frame kept as the next one's last (for the new method its
         // HUD-less picture, if given: the HUD stays out of the scene).
@@ -2479,17 +2647,24 @@ impl Interp {
             _ => this,
         };
         // (With the three frames, the last one first becomes the one before.)
-        let (before_last, last_was_valid) = {
+        let (before_last, last_was_valid, last_idx) = {
             let s = self.sized.as_ref().expect("sized");
-            (s.before_last, s.last_valid)
+            (s.before_last, s.last_valid, s.last)
         };
-        if let Some(a) = before_last.filter(|_| vectors && three_on_here()) {
-            if last_was_valid {
-                self.pass(list, &p.keep, [In::Own(last), In::None, In::None, In::None, In::None], Ok(a), frame, [0.0; 4]);
+        if swap_last_on_here() || kept_frame.is_some() || folded.is_some() || self.sized.as_ref().is_some_and(|s| s.last_frame.is_some() || s.before_frame.is_some()) {
+            // (MUD_FG_SWAP_LAST, MUD_FG_LAST_HUDLESS, MUD_FG_FOLD_KEEP: by
+            // reference, nothing copied but this frame where it is not
+            // kept already.)
+            self.rotate(list, &p, kept, kept_frame, folded, three_now, last_was_valid);
+        } else {
+            if let Some(a) = before_last.filter(|_| vectors && three_on_here()) {
+                if last_was_valid {
+                    self.pass(list, &p.keep, [In::Own(last_idx), In::None, In::None, In::None, In::None], Ok(a), frame, [0.0; 4]);
+                }
+                self.sized.as_mut().expect("sized").before_last_valid = last_was_valid;
             }
-            self.sized.as_mut().expect("sized").before_last_valid = last_was_valid;
+            self.pass(list, &p.keep, [kept, In::None, In::None, In::None, In::None], Ok(last_idx), frame, [0.0; 4]);
         }
-        self.pass(list, &p.keep, [kept, In::None, In::None, In::None, In::None], Ok(last), frame, [0.0; 4]);
         if let Some(k) = viewed.or(by_vectors.map(|(k, ..)| k)) {
             self.stash_to(list, k, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         }
@@ -2499,28 +2674,119 @@ impl Interp {
         if let Some((res, state, read, _)) = hudless
             && read != state
         {
-            // SAFETY: as above.
-            unsafe { list.ResourceBarrier(&[crate::host::transition(res, read, state)]) };
+            self.barrier(list, crate::host::transition(res, read, state));
+        }
+        if let Some((res, state, read, _)) = ui
+            && read != state
+        {
+            self.barrier(list, crate::host::transition(res, read, state));
+        }
+        for h in &frames_back {
+            self.barrier(list, crate::host::transition(&h.res, READ, h.state));
         }
         if frame_read != frame_before {
-            // SAFETY: as above.
-            unsafe { list.ResourceBarrier(&[crate::host::transition(r.frame, frame_read, frame_before)]) };
+            self.barrier(list, crate::host::transition(r.frame, frame_read, frame_before));
         }
+        // (Batching: whatever is held goes now, before the stamp's end.)
+        self.flush(list);
+        self.batching = false;
         if let Some(stamp) = timed {
             crate::host::costs::ring_end(list, &stamp);
             TIMED.lock().unwrap_or_else(|e| e.into_inner()).push_back((count, stamp));
         }
         let s = self.sized.as_mut().expect("sized");
-        // (The search's own last motion only from the search.)
-        s.flow_valid[slot] = searched;
-        if searched {
-            s.slot = 1 - slot;
-        }
-        s.new = prev;
-        s.pyramid_last = !vectors;
         s.last_game = r.game;
-        s.last_valid = true;
+        s.last_valid = !missed;
         true
+    }
+
+    /// The texture `vectors_keep` keeps this frame in (MUD_FG_FOLD_KEEP):
+    /// with the three frames now (`three_now`), the frame before the last
+    /// one's (read by then, and the next last frame's once the last one
+    /// becomes the one before); else one more texture of ours, made once.
+    fn fold_texture(&mut self, three_now: bool) -> Option<usize> {
+        let s = self.sized.as_ref()?;
+        if three_now {
+            return s.before_last;
+        }
+        if let Some(t) = s.spare {
+            return Some(t);
+        }
+        let made = self.texture(s.frame, DXGI_FORMAT_R16G16B16A16_FLOAT).ok()?;
+        let s = self.sized.as_mut()?;
+        s.texs.push(made);
+        s.spare = Some(s.texs.len() - 1);
+        s.spare
+    }
+
+    /// The last frame becomes the one before it (with the three frames now,
+    /// `three_now`) by reference: its texture, or the title's picture it is
+    /// ([`Sized::last_frame`]), taken, not copied (MUD_FG_SWAP_LAST); the
+    /// one before's texture, free then, is the next last frame's. This frame
+    /// is then the last one: its HUD-less picture where the title keeps it
+    /// (`kept_frame`, MUD_FG_LAST_HUDLESS), or already kept by the last
+    /// in-between frame's pass (`folded`, MUD_FG_FOLD_KEEP), or `kept`
+    /// copied by `keep`, as before.
+    #[allow(clippy::too_many_arguments)]
+    fn rotate(
+        &mut self,
+        list: &ID3D12GraphicsCommandList,
+        p: &Pipes,
+        kept: In,
+        kept_frame: Option<Held>,
+        folded: Option<usize>,
+        three_now: bool,
+        last_was_valid: bool,
+    ) {
+        let Some(s) = self.sized.as_mut() else {
+            return;
+        };
+        let frame = s.frame;
+        // (The title's pictures no longer read, held a while: `old_frames`.)
+        let mut let_go = Vec::new();
+        match s.before_last.filter(|_| three_now) {
+            Some(b) => {
+                seen(3);
+                s.before_last = Some(s.last);
+                let_go.extend(std::mem::replace(&mut s.before_frame, s.last_frame.take()));
+                s.before_last_valid = last_was_valid;
+                s.last = b;
+            }
+            None => {
+                // (The one before not kept on now: a picture of the title's
+                // let go, as its slot will be.)
+                if let Some(h) = s.before_frame.take() {
+                    let_go.push(h);
+                    s.before_last_valid = false;
+                }
+                let_go.extend(s.last_frame.take());
+            }
+        }
+        if let Some(h) = kept_frame {
+            s.last_frame = Some(h);
+        } else if let Some(t) = folded {
+            if t != s.last {
+                // (Without the three frames: the spare taken, the old last
+                // the spare.)
+                s.spare = Some(s.last);
+                s.last = t;
+            }
+        } else {
+            let last = s.last;
+            self.pass(list, &p.keep, [kept, In::None, In::None, In::None, In::None], Ok(last), frame, [0.0; 4]);
+        }
+        let now = RECORDED.load(std::sync::atomic::Ordering::Relaxed);
+        self.old_frames.extend(let_go.into_iter().map(|h| (h, now)));
+    }
+
+    /// The last frame as read by the passes: the title's picture it is
+    /// (MUD_FG_LAST_HUDLESS), or our texture of it.
+    fn last_in(&self) -> In {
+        let s = self.sized.as_ref().expect("sized");
+        if s.last_frame.is_some() && s.last_valid {
+            seen(2);
+        }
+        s.last_frame.as_ref().map_or(In::Own(s.last), |h| In::Frame(h.res.clone(), h.format))
     }
 
     /// The new method's in-between frame at time `t` into `out`: its motion
@@ -2550,8 +2816,8 @@ impl Interp {
         let levels = reactive_on_here() && this_levels;
         let speed_strict = speed_strict_on_here();
         // (The frame before the last one for the picture checks' choice.)
-        let before_picture = match how.before {
-            Some(a) if how.picture && prior.is_some() => In::Own(a),
+        let before_picture = match &how.before {
+            Some(a) if how.picture && prior.is_some() => a.clone(),
             _ => In::None,
         };
         let three = !matches!(before_picture, In::None);
@@ -2585,10 +2851,17 @@ impl Interp {
             + 2048 * u16::from(three)
             + 4096 * u16::from(cut_check);
         let (last_picture, this_picture) = if how.picture {
-            (In::Own(how.last), how.hud.clone().unwrap_or_else(|| how.this.clone()))
+            (how.last.clone(), how.hud.clone().unwrap_or_else(|| how.this.clone()))
         } else {
             (In::None, In::None)
         };
+        // (GDFG: the cameras of this frame and the last, where both were read:
+        // `crate::fgcamera`; the depth checks of what only the camera moved.)
+        let cameras = prior.and_then(|(b, _)| Some((self.stashes[how.stash].camera?, self.stashes[b].camera?)));
+        if let (Some((c, b)), Some(ring)) = (cameras, self.cams.as_mut()) {
+            self.cam_slot = ring.put(&c, &b);
+            CAMERA_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         self.pass_six(
             list,
             &p.vecflow,
@@ -2599,6 +2872,7 @@ impl Interp {
             [last_share[0], last_share[1], if prior.is_some() { 1.0 } else { 0.0 }, f32::from(flags)],
             how.ext,
         );
+        self.cam_slot = 0;
         let linear = self.sized.as_ref().is_some_and(|s| s.format == DXGI_FORMAT_R16G16B16A16_FLOAT);
         let lit = match how.light {
             None => 0.0,
@@ -2611,14 +2885,42 @@ impl Interp {
             Show::Light => 2.0,
             Show::Sources => 3.0,
         };
-        self.pass_with(
+        let ui = how.ui.clone().filter(|_| how.hud.is_some());
+        if ui.is_some() {
+            UI_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        // (MUD_FG_FOLD_KEEP: this frame kept too, into `fold_into`;
+        // MUD_FG_LEAN_VECTORS: what is not used left unread.)
+        let keep_to = self.fold_into.take();
+        if lean_on_here() {
+            seen(0);
+        }
+        if keep_to.is_some() {
+            seen(1);
+        }
+        let pipe = match (lean_on_here(), keep_to.is_some()) {
+            (false, false) => &p.vectors,
+            (false, true) => &p.vectors_keep,
+            (true, false) => &p.vectors_lean,
+            (true, true) => &p.vectors_lean_keep,
+        };
+        self.pass_two(
             list,
-            &p.vectors,
-            [In::Own(how.last), how.this.clone(), In::Own(how.motion_t), how.hud.clone().unwrap_or(In::None), how.light.map_or(In::None, In::Own)],
+            pipe,
+            [
+                how.last.clone(),
+                how.this.clone(),
+                In::Own(how.motion_t),
+                how.hud.clone().unwrap_or(In::None),
+                how.light.map_or(In::None, In::Own),
+                ui.clone().unwrap_or(In::None),
+            ],
             out,
+            keep_to,
             how.frame,
             [t, if how.hud.is_some() { 1.0 } else { 0.0 }, shown, lit],
             how.ext,
+            [if ui.is_some() { 1.0 } else { 0.0 }, UI_TOLERANCE, if static_on_here() { 1.0 } else { 0.0 }, STATIC_ABOVE],
         );
     }
 
@@ -2635,7 +2937,7 @@ impl Interp {
         self.pass_more(
             list,
             &p.litfit,
-            [In::Stash(how.stash), In::Stash(prior.0), In::Own(how.last), how.hud.clone().unwrap_or_else(|| how.this.clone()), In::None],
+            [In::Stash(how.stash), In::Stash(prior.0), how.last.clone(), how.hud.clone().unwrap_or_else(|| how.this.clone()), In::None],
             Ok(sums),
             grid,
             [how.share[0], how.share[1], 0.0, if how.near_larger { 1.0 } else { 0.0 }],
@@ -2657,9 +2959,16 @@ impl Interp {
 
     /// The frame before the last one, when kept and of it, with the three
     /// frames on ([`three_on_here`]).
-    fn before_now(&self) -> Option<usize> {
+    fn before_now(&self) -> Option<In> {
         let s = self.sized.as_ref()?;
-        s.before_last.filter(|_| s.before_last_valid && three_on_here())
+        if !(s.before_last_valid && three_on_here()) {
+            return None;
+        }
+        // (MUD_FG_LAST_HUDLESS: the title's picture it is, where kept so.)
+        match &s.before_frame {
+            Some(h) => Some(In::Frame(h.res.clone(), h.format)),
+            None => s.before_last.map(In::Own),
+        }
     }
 
     /// The edge light's current state, if its switch is on and a fit was
@@ -2671,20 +2980,18 @@ impl Interp {
 
     /// A shot ([`shoot`]) of this request's first in-between frame, at time
     /// `t`, before this frame replaces the last: both real frames, the
-    /// in-between frame as shown (`shown`: by the new method, with the stash
-    /// it checked depth against; none: the Playstation Window's, from
-    /// `window`: its cleaned motion and whether it moved), every debug view,
-    /// and the new method's frame without and with its depth checks; each
-    /// read back, saved some requests on.
+    /// in-between frame as shown (`shown`: the stash it checked depth
+    /// against, if any), every debug view, and the new method's frame
+    /// without and with its depth checks; each read back, saved some
+    /// requests on.
     #[allow(clippy::too_many_arguments)]
     fn take_shot(
         &mut self,
         list: &ID3D12GraphicsCommandList,
         p: &Pipes,
         how: &NewMethod,
-        shown: Option<Option<(usize, [f32; 2])>>,
+        shown: Option<(usize, [f32; 2])>,
         prior: Option<(usize, [f32; 2])>,
-        window: (usize, bool),
         t: f32,
         about: String,
         count: u64,
@@ -2707,25 +3014,15 @@ impl Interp {
         self.pass(list, &p.keep, [how.this.clone(), a, b, c, d], Ok(scratch), how.frame, [0.0; 4]);
         self.shot_out(list, p, "this-frame", float, &mut taken);
         let [a, b, c, d] = none();
-        self.pass(list, &p.keep, [In::Own(how.last), a, b, c, d], Ok(scratch), how.frame, [0.0; 4]);
+        self.pass(list, &p.keep, [how.last.clone(), a, b, c, d], Ok(scratch), how.frame, [0.0; 4]);
         self.shot_out(list, p, "last-frame", float, &mut taken);
-        match shown {
-            Some(checked) => self.new_method(list, p, how, checked, t, Ok(scratch), Show::Frame),
-            None => self.pass(
-                list,
-                &p.between,
-                [In::Own(how.last), how.this.clone(), In::Own(window.0), In::None, In::None],
-                Ok(scratch),
-                how.frame,
-                [t, if window.1 { 1.0 } else { 0.0 }, 0.0, 0.0],
-            ),
-        }
+        self.new_method(list, p, how, shown, t, Ok(scratch), Show::Frame);
         self.shot_out(list, p, "0-in-between", float, &mut taken);
         for (v, name) in [(1.0, "1-motion"), (2.0, "2-depth"), (3.0, "3-hud"), (4.0, "4-this-vs-last-moved")] {
             self.pass_with(
                 list,
                 &p.view,
-                [In::Own(how.last), how.this.clone(), In::Stash(how.stash), how.hud.clone().unwrap_or_else(|| how.this.clone()), In::None],
+                [how.last.clone(), how.this.clone(), In::Stash(how.stash), how.hud.clone().unwrap_or_else(|| how.this.clone()), In::None],
                 Ok(scratch),
                 how.frame,
                 [how.share[0], how.share[1], v, if how.near_larger { 1.0 } else { 0.0 }],
@@ -2772,6 +3069,8 @@ impl Interp {
         };
         self.pass(list, &p.shot, [In::Own(scratch), In::None, In::None, In::None, In::None], Ok(rgba), frame, [if float { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]);
         self.to(list, rgba, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        // (Batching: the change to the copy's state goes before the copy.)
+        self.flush(list);
         let tex = self.sized.as_ref().expect("sized").texs[rgba].res.clone();
         if let Some((buffer, footprint)) = read_back(&self.device, list, &tex) {
             taken.push((name.to_owned(), buffer, footprint));
@@ -2796,16 +3095,9 @@ impl Interp {
     fn pipes_clone(&self) -> Pipes {
         Pipes {
             root: self.pipes.root.clone(),
-            luma: self.pipes.luma.clone(),
-            down: self.pipes.down.clone(),
-            search: self.pipes.search.clone(),
-            median: self.pipes.median.clone(),
-            choose: self.pipes.choose.clone(),
-            smooth: self.pipes.smooth.clone(),
             between: self.pipes.between.clone(),
             keep: self.pipes.keep.clone(),
             stash: self.pipes.stash.clone(),
-            gameflow: self.pipes.gameflow.clone(),
             tiles: self.pipes.tiles.clone(),
             view: self.pipes.view.clone(),
             vecflow: self.pipes.vecflow.clone(),
@@ -2814,6 +3106,9 @@ impl Interp {
             litfit: self.pipes.litfit.clone(),
             litsolve: self.pipes.litsolve.clone(),
             cuts: self.pipes.cuts.clone(),
+            vectors_keep: self.pipes.vectors_keep.clone(),
+            vectors_lean: self.pipes.vectors_lean.clone(),
+            vectors_lean_keep: self.pipes.vectors_lean_keep.clone(),
         }
     }
 
@@ -2825,8 +3120,7 @@ impl Interp {
         }
         let barrier = crate::host::transition(&t.res, t.state, state);
         t.state = state;
-        // SAFETY: an open list; our texture.
-        unsafe { list.ResourceBarrier(&[barrier]) };
+        self.barrier(list, barrier);
     }
 
     /// A stash texture for `render`, or why not.
@@ -2839,6 +3133,7 @@ impl Interp {
             classes: false,
             levels: false,
             log_depth: false,
+            camera: None,
         })
     }
 
@@ -2858,7 +3153,7 @@ impl Interp {
             match self.stash_texture(g.render) {
                 Ok(s) => self.stashes.push(s),
                 Err(e) => {
-                    tracing::warn!(error = %e, "motion interpolation: no stash for the game's motion; the search instead");
+                    tracing::warn!(error = %e, "motion interpolation: no stash for the game's motion; FSR's interpolation instead");
                     return false;
                 }
             }
@@ -2941,6 +3236,7 @@ impl Interp {
         s.classes = plane.is_some();
         s.levels = levels;
         s.log_depth = log_depth;
+        s.camera = g.camera;
         true
     }
 
@@ -3067,6 +3363,24 @@ fn save_shot(shot: Shot) -> std::thread::JoinHandle<()> {
 /// The interpolator, made at the first request.
 static INTERP: Mutex<Option<Result<Interp, ()>>> = Mutex::new(None);
 
+thread_local! {
+    /// [`crate::framegen::hudless_missed`] as it was for the request this
+    /// thread records, where it records it later than it was asked
+    /// ([`generate_later`]).
+    static MISSED_GIVEN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// [`generate`] for a request asked earlier, on another thread
+/// (`MUD_FG_RECORD_THREAD`, `crate::host::multi`): `missed` is
+/// [`crate::framegen::hudless_missed`] as it was then (it is of the newest
+/// present).
+pub(crate) fn generate_later(r: &Request, missed: bool) -> bool {
+    MISSED_GIVEN.set(Some(missed));
+    let done = generate(r);
+    MISSED_GIVEN.set(None);
+    done
+}
+
 /// Records `r`'s in-between frames with ours ([`on`]); false: the request is
 /// left to FSR's interpolation (not made, or not possible for it).
 pub(crate) fn generate(r: &Request) -> bool {
@@ -3092,8 +3406,8 @@ pub(crate) fn generate(r: &Request) -> bool {
 }
 
 /// Stashes the game's motion for the in-between frames of prepare pass
-/// `g.frame` ([`stash_wanted`]); false: nothing recorded (they are then
-/// made by the search, or FSR with the new method).
+/// `g.frame` ([`stash_wanted`]); false: nothing recorded (FSR's
+/// interpolation then makes them).
 pub(crate) fn stash(g: &GameMotion) -> bool {
     let mut slot = INTERP.lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() {
@@ -3108,13 +3422,41 @@ pub(crate) fn stash(g: &GameMotion) -> bool {
     interp.stash(g)
 }
 
-/// Whether a stash is used (the menu's switch; tests set their own).
-fn game_motion_on_here() -> bool {
-    #[cfg(test)]
-    if let Some(on) = TEST_GAME_MOTION.get() {
-        return on;
-    }
-    crate::live::FRAMEGEN_GAME_MOTION.get()
+/// A stash of the game's motion as a gap frame reads it (`crate::gapframe`):
+/// its texture (in a state compute shaders read), the share of it used,
+/// whether depth is larger near, and whether it holds log2 of nearness.
+pub(crate) struct StashRead {
+    pub tex: ID3D12Resource,
+    pub share: [f32; 2],
+    pub near_larger: bool,
+    pub log_depth: bool,
+}
+
+/// `record` with the stash of prepare pass `game` readable on `list` (put
+/// back to the state the stash pass leaves it in after), under the
+/// interpolator's lock; `None` without that stash (another frame's since,
+/// or none made). For the gap frames (`crate::gapframe`).
+pub(crate) fn with_stash<R>(list: &ID3D12GraphicsCommandList, game: u64, record: impl FnOnce(&StashRead) -> R) -> Option<R> {
+    let mut slot = INTERP.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(Ok(interp)) = slot.as_mut() else {
+        return None;
+    };
+    let k = interp.stashes.iter().position(|s| s.frame == game && game != 0)?;
+    interp.stash_to(list, k, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    let read = {
+        let s = &interp.stashes[k];
+        // SAFETY: a live resource's description.
+        let d = unsafe { s.tex.res.GetDesc() };
+        StashRead {
+            tex: s.tex.res.clone(),
+            share: [s.used[0] as f32 / d.Width as f32, s.used[1] as f32 / d.Height as f32],
+            near_larger: s.near_larger,
+            log_depth: s.log_depth,
+        }
+    };
+    let out = record(&read);
+    interp.stash_to(list, k, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    Some(out)
 }
 
 /// Whether the new method checks depth (the menu's switch; tests set their
@@ -3277,6 +3619,135 @@ fn cut_detect_on_here() -> bool {
     crate::live::FRAMEGEN_CUT_DETECT.get()
 }
 
+/// One of frame generation's cost switches (the speed list's "frame
+/// generation's cost", 2026-12-12; off by default, set and not `0` on): read
+/// once, said once on the log when on.
+fn cost_switch(cell: &std::sync::OnceLock<bool>, name: &str, what: &str) -> bool {
+    *cell.get_or_init(|| {
+        let on = crate::switch::on(name);
+        if on {
+            tracing::info!("frame generation: {what} ({name})");
+        }
+        on
+    })
+}
+
+/// `MUD_FG_LEAN_VECTORS=1` (FG1): the in-between frame's pass (`vectors`)
+/// leaves what it does not use unread (`vectors_lean`): the same frame to
+/// the bit, some half of its reads at a typical point.
+fn lean_on_here() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LEAN.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cost_switch(&ON, "MUD_FG_LEAN_VECTORS", "the in-between frames' pass leaves what it does not use unread")
+}
+
+/// `MUD_FG_SWAP_LAST=1` (FG2): with the three frames ([`three_on_here`]), the
+/// last frame becomes the one before it by taking its texture, not by a copy
+/// of the frame's size: the same frames to the bit.
+fn swap_last_on_here() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_SWAP_LAST.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cost_switch(&ON, "MUD_FG_SWAP_LAST", "the last frame becomes the one before it by taking its texture, not by a copy")
+}
+
+/// `MUD_FG_LAST_HUDLESS=1` (FG4; not the same to the bit: the last frame is
+/// read as the title's 8-bit HUD-less picture, not as its copy at 16 bits,
+/// so a point of an in-between frame may differ by its lowest bit): the last
+/// frame (and the one before it) is the HUD-less picture of its frame where
+/// that was given, read where `crate::hudfirst` keeps it (its two slots
+/// before the newest held as long), not copied to a texture of ours. Only
+/// with the HUD-less copies in slots of their own (`MUD_FRAMEGEN_HUD_FIRST`,
+/// on by default): one texture every copy overwrites cannot be read a frame
+/// on.
+pub(crate) fn last_hudless_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cost_switch(&ON, "MUD_FG_LAST_HUDLESS", "the last frame read from its HUD-less picture's slot, not copied (not the same to the bit)")
+        && crate::hudfirst::on()
+}
+
+/// [`last_hudless_on`], or the tests' own.
+fn last_hudless_on_here() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LAST_HUDLESS.get() {
+        return on;
+    }
+    last_hudless_on()
+}
+
+/// `MUD_FG_FOLD_KEEP=1` (FG5): this frame is kept as the next one's last by
+/// the last in-between frame's own pass, as a second output
+/// (`vectors_keep`), not by a pass of its own (`keep`): the same frames to
+/// the bit. Into the frame before the last one's texture, once read (with
+/// the three frames), or one more texture of the frame's size.
+fn fold_keep_on_here() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_FOLD_KEEP.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cost_switch(&ON, "MUD_FG_FOLD_KEEP", "this frame kept as the next one's last by the in-between frame's own pass")
+}
+
+/// `MUD_FG_BATCH_BARRIERS=1` (FG7): the state changes our passes need go to
+/// the card together, in one call before each pass (and at the end), in
+/// their order: the same frames to the bit.
+fn batch_barriers_on_here() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_BATCH.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cost_switch(&ON, "MUD_FG_BATCH_BARRIERS", "our passes' state changes sent together before each pass")
+}
+
+/// `MUD_FG_PASS_TIMES=1`: with the card's costs measured
+/// (`MUD_SHADER_COSTS=1`), each of our passes timed on its own with the
+/// ring's pairs (`crate::host::costs::ring_begin`), named by its pass
+/// ([`pass_name`]): in the recording's OURS line and the costs overlay, beside
+/// "frame generation: our in-between frames" (which holds them, and the
+/// state changes between them).
+fn pass_times_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_PASS_TIMES.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cost_switch(&ON, "MUD_FG_PASS_TIMES", "each of our passes timed on its own (with MUD_SHADER_COSTS=1)")
+}
+
+/// The tests' count, on this thread, of what the cost switches did (so a
+/// test of one knows it ran): 0 the lean `vectors` pass, 1 this frame kept by
+/// the in-between frame's pass, 2 a last frame read where the title keeps
+/// it, 3 the last frame made the one before by reference.
+#[cfg(test)]
+fn seen(what: usize) {
+    TEST_SEEN.with(|s| {
+        let mut v = s.get();
+        v[what] += 1;
+        s.set(v);
+    });
+}
+
+#[cfg(not(test))]
+fn seen(_: usize) {}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SEEN: std::cell::Cell<[u32; 4]> = const { std::cell::Cell::new([0; 4]) };
+    static TEST_LEAN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static TEST_SWAP_LAST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static TEST_LAST_HUDLESS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static TEST_FOLD_KEEP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static TEST_BATCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static TEST_PASS_TIMES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(test)]
 thread_local! {
     static TEST_CUT_DETECT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
@@ -3289,13 +3760,13 @@ thread_local! {
     static TEST_PATH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_STENCIL: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
     static TEST_REACTIVE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-    static TEST_GAME_MOTION: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_VECTORS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_DEPTH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_SAME_MOTION: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_EDGE_LIGHT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_PICTURE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_EDGE_MOTION: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static TEST_STATIC: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_SHOOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -3305,15 +3776,12 @@ mod tests {
     use windows::core::Interface;
 
     #[test]
-    fn the_levels_halve_from_1600_by_the_picture_shape() {
-        let l = level_sizes([3840, 2160]);
-        assert_eq!(l[0], [1600, 900]);
-        assert_eq!(l[1], [800, 450]);
-        assert_eq!(l[5], [50, 29]);
+    fn the_tiles_are_of_the_picture_1600_wide_by_its_shape() {
+        // (1600 x 900 in 32-pixel tiles.)
+        assert_eq!(tile_grid([3840, 2160]), [50, 29]);
+        assert_eq!(tile_grid([2560, 1440]), [50, 29]);
         // A narrow picture keeps its width.
-        assert_eq!(level_sizes([640, 360])[0], [640, 360]);
-        assert_eq!(choice_size([3840, 2160]), [2560, 1440]);
-        assert_eq!(choice_size([1920, 1080]), [1920, 1080]);
+        assert_eq!(tile_grid([640, 360]), [20, 12]);
         assert_eq!(time_of(0, 1), 0.5);
         assert_eq!(time_of(1, 3), 0.5);
     }
@@ -3328,188 +3796,11 @@ mod tests {
         assert_eq!(made.len(), ENTRIES.len());
     }
 
-    /// On the host GPU: a bright square on grey moves 64 pixels right between
-    /// two frames; the in-between frame shows it halfway, and the frame
-    /// after a reset is the frame itself.
-    #[test]
-    fn the_in_between_frame_shows_a_moving_square_halfway() {
-        use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
-        let Some(host) = crate::host::host() else {
-            return;
-        };
-        // (The search: the new method, on by default, needs a stash.)
-        TEST_VECTORS.set(Some(false));
-        let device = &host.device;
-        let (w, h) = (512u32, 288u32);
-        let square = |x0: u32| -> Vec<u8> {
-            let mut px = vec![0u8; (w * h * 4) as usize];
-            for y in 0..h {
-                for x in 0..w {
-                    let inside = (x0..x0 + 48).contains(&x) && (120..168).contains(&y);
-                    let v = if inside { 230 } else { 60 };
-                    // A faint texture: the background's stays, the square's
-                    // moves with it.
-                    let tx = if inside { x - x0 } else { x };
-                    let n = ((tx * 7 + y * 13) % 17) as u8;
-                    let at = ((y * w + x) * 4) as usize;
-                    px[at..at + 4].copy_from_slice(&[v + n, v + n, v + n, 255]);
-                }
-            }
-            px
-        };
-        let mut interp = Interp::new(device).expect("the interpolator");
-        // SAFETY: plain creations; the list is waited for before reading.
-        unsafe {
-            let queue: ID3D12CommandQueue =
-                device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }).expect("a queue");
-            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).expect("an allocator");
-            let list: ID3D12GraphicsCommandList =
-                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).expect("a list");
-            list.Close().expect("closed");
-            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("a fence");
-            let event = CreateEventW(None, false, false, None).expect("an event");
-            let mut done = 0u64;
-            let mut submit = |list: &ID3D12GraphicsCommandList| {
-                list.Close().expect("closed");
-                queue.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>().expect("a list"))]);
-                done += 1;
-                queue.Signal(&fence, done).expect("a signal");
-                fence.SetEventOnCompletion(done, event).expect("an event");
-                WaitForSingleObject(event, INFINITE);
-            };
-            let tex = |uav: bool| -> ID3D12Resource {
-                let mut made: Option<ID3D12Resource> = None;
-                device
-                    .CreateCommittedResource(
-                        &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
-                        D3D12_HEAP_FLAG_NONE,
-                        &D3D12_RESOURCE_DESC {
-                            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-                            Width: u64::from(w),
-                            Height: h,
-                            DepthOrArraySize: 1,
-                            MipLevels: 1,
-                            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                            Flags: if uav { D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS } else { D3D12_RESOURCE_FLAG_NONE },
-                            ..Default::default()
-                        },
-                        D3D12_RESOURCE_STATE_COPY_DEST,
-                        None,
-                        &mut made,
-                    )
-                    .expect("a texture");
-                made.expect("a texture")
-            };
-            let buffer = |kind: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES| -> ID3D12Resource {
-                let mut made: Option<ID3D12Resource> = None;
-                device
-                    .CreateCommittedResource(
-                        &D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() },
-                        D3D12_HEAP_FLAG_NONE,
-                        &D3D12_RESOURCE_DESC {
-                            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-                            Width: u64::from(w * h * 4),
-                            Height: 1,
-                            DepthOrArraySize: 1,
-                            MipLevels: 1,
-                            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-                            ..Default::default()
-                        },
-                        state,
-                        None,
-                        &mut made,
-                    )
-                    .expect("a buffer");
-                made.expect("a buffer")
-            };
-            let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                Offset: 0,
-                Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: DXGI_FORMAT_R8G8B8A8_UNORM, Width: w, Height: h, Depth: 1, RowPitch: w * 4 },
-            };
-            let at = |r: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
-                pResource: std::mem::transmute_copy(r),
-                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
-            };
-            let placed = |r: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
-                pResource: std::mem::transmute_copy(r),
-                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
-            };
-            let output = tex(true);
-            let back = buffer(D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
-            // Two frames: the square at x 200, then at x 264; an in-between
-            // frame for each (the first has no last frame: the frame itself).
-            let mut shown = Vec::new();
-            for (k, x0) in [200u32, 264].into_iter().enumerate() {
-                let frame = tex(false);
-                let upload = buffer(D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
-                let mut data = std::ptr::null_mut();
-                upload.Map(0, None, Some(&mut data)).expect("mapped");
-                let px = square(x0);
-                std::ptr::copy_nonoverlapping(px.as_ptr(), data.cast::<u8>(), px.len());
-                upload.Unmap(0, None);
-                allocator.Reset().expect("reset");
-                list.Reset(&allocator, None).expect("reset");
-                list.CopyTextureRegion(&at(&frame), 0, 0, 0, &placed(&upload), None);
-                list.ResourceBarrier(&[crate::host::transition(&frame, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
-                let out_state = if k == 0 { D3D12_RESOURCE_STATE_COPY_DEST } else { D3D12_RESOURCE_STATE_COPY_SOURCE };
-                let request = Request {
-                    list: &list,
-                    frame: &frame,
-                    frame_state: D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                    outputs: vec![(&output, out_state)],
-                    reset: k == 0,
-                    game: None,
-                    rect: None,
-                    hudless: None,
-                };
-                assert!(interp.record(&request), "recorded");
-                if out_state != D3D12_RESOURCE_STATE_COPY_SOURCE {
-                    list.ResourceBarrier(&[crate::host::transition(&output, out_state, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
-                }
-                list.CopyTextureRegion(&placed(&back), 0, 0, 0, &at(&output), None);
-                submit(&list);
-                let mut data = std::ptr::null_mut();
-                back.Map(0, None, Some(&mut data)).expect("mapped");
-                let got = std::slice::from_raw_parts(data.cast::<u8>(), (w * h * 4) as usize).to_vec();
-                back.Unmap(0, None);
-                shown.push(got);
-            }
-            // The longest run of bright columns on row 144 (above 150): the
-            // square (an occlusion edge may leave a thin ghost beside it).
-            let longest = |px: &[u8]| -> (u32, u32) {
-                let (mut best, mut start) = ((0u32, 0u32), None);
-                for x in 0..=w {
-                    let bright = x < w && px[((144 * w + x) * 4) as usize] > 150;
-                    match (bright, start) {
-                        (true, None) => start = Some(x),
-                        (false, Some(s)) => {
-                            if x - s > best.1 - best.0 {
-                                best = (s, x);
-                            }
-                            start = None;
-                        }
-                        _ => {}
-                    }
-                }
-                best
-            };
-            assert_eq!(longest(&shown[0]), (200, 248), "after a reset: the frame itself");
-            let (lo, hi) = longest(&shown[1]);
-            eprintln!("in-between square from x {lo} to {} (halfway: 232 to 279)", hi - 1);
-            let centre = (lo + hi) as f32 / 2.0;
-            assert!((40..=56).contains(&(hi - lo)) && (252.0..=260.0).contains(&centre), "the square at {lo}..{hi}, not halfway");
-        }
-    }
-
     /// What [`with_stash`] gives back: each frame's in-between frame (none
-    /// where it was left to FSR), the counters after it (by the game's
-    /// motion, by the new method, left to FSR), and with a shot asked for at
-    /// the second frame the files it saved and its about.txt.
-    type Shown = (Vec<Option<Vec<u8>>>, Vec<[u64; 3]>, Vec<String>, String);
+    /// where it was left to FSR), the counters after it (by the new method,
+    /// left to FSR), and with a shot asked for at the second frame the files
+    /// it saved and its about.txt.
+    type Shown = (Vec<Option<Vec<u8>>>, Vec<[u64; 2]>, Vec<String>, String);
 
     /// On the host GPU: a square moves 64 pixels right (x 200, then 264, then
     /// 264 again), with the game's motion vectors (where each pixel of the
@@ -3518,7 +3809,8 @@ mod tests {
     /// and depth (the square nearer, larger near) stashed as at a prepare
     /// pass for the first two frames (passes 6 and 7: none, then the move);
     /// the third asks for pass 8, which has none. With `vectors`, the new
-    /// method (with `depth`, its depth checks); with `hud`, a red box over
+    /// method (with `depth`, its depth checks; without, every frame is left
+    /// to FSR); with `hud`, a red box over
     /// the square's path (x 240 to 260, y 130 to 140) drawn into each frame
     /// and not into its HUD-less picture; with `shoot`, a shot of the second
     /// frame (the `[` key), saved to a folder of the system's temporary ones.
@@ -3551,15 +3843,18 @@ mod tests {
             depth_log,
             perspective,
             cut_detect,
+            static_check,
+            ui_layer,
+            long,
         } = setup;
         let host = crate::host::host()?;
-        TEST_GAME_MOTION.set(Some(true));
         TEST_VECTORS.set(Some(vectors));
         TEST_DEPTH.set(Some(depth));
         TEST_SAME_MOTION.set(Some(same_motion));
         TEST_EDGE_LIGHT.set(Some(light));
         TEST_PICTURE.set(Some(pictures));
         TEST_EDGE_MOTION.set(Some(edge_motion));
+        TEST_STATIC.set(Some(static_check));
         TEST_PATH.set(Some(path));
         TEST_STENCIL.set(Some(stencil));
         TEST_REACTIVE.set(Some(reactive));
@@ -3781,12 +4076,33 @@ mod tests {
             // (The game's textures live until the lists that read them ran.)
             let mut held = Vec::new();
             let mut out_state = D3D12_RESOURCE_STATE_COPY_DEST;
-            for (k, x0) in [start, start + step, start + step].into_iter().enumerate() {
+            let places = if long {
+                vec![start, start + step, start + 2 * step, start + 2 * step]
+            } else {
+                vec![start, start + step, start + step]
+            };
+            let moving = places.len() - 1;
+            for (k, x0) in places.into_iter().enumerate() {
                 allocator.Reset().expect("reset");
                 list.Reset(&allocator, None).expect("reset");
                 let frame = filled(&list, DXGI_FORMAT_R8G8B8A8_UNORM, 4, &picture(x0, hud));
                 let hudless = hud.then(|| filled(&list, DXGI_FORMAT_R8G8B8A8_UNORM, 4, &picture(x0, false)));
-                if k < 2 {
+                // (With `ui_layer`: the title's UI layer, premultiplied.)
+                let ui = (hud && ui_layer).then(|| {
+                    let mut px = vec![0u8; (w * h * 4) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let at = ((y * w + x) * 4) as usize;
+                            if (240..250).contains(&x) && (130..140).contains(&y) {
+                                px[at..at + 4].copy_from_slice(&[255, 0, 0, 255]);
+                            } else if (100..120).contains(&x) && (50..60).contains(&y) {
+                                px[at..at + 4].copy_from_slice(&[128, 128, 128, 128]);
+                            }
+                        }
+                    }
+                    filled(&list, DXGI_FORMAT_R8G8B8A8_UNORM, 4, &px)
+                });
+                if k < moving {
                     let mv = filled(&list, DXGI_FORMAT_R32G32_FLOAT, 8, &motion(x0));
                     // (With `stencil`, depth with a stencil plane: the square's
                     // bit 0x10, the rest 0x01.)
@@ -3853,6 +4169,7 @@ mod tests {
                             inverted: true,
                             reactive: rm.as_ref().map(|r| (r, read)),
                             transparency: None,
+                            camera: None,
                         }),
                         "stashed"
                     );
@@ -3866,6 +4183,7 @@ mod tests {
                     game: Some(6 + k as u64),
                     rect: Some([0, 0, w, h]),
                     hudless: hudless.as_ref().map(|t| (t, read)),
+                    ui: ui.as_ref().map(|t| (t, read)),
                 };
                 TEST_SHOOT.set(shoot && k == 1);
                 let recorded = interp.record(&request);
@@ -3878,6 +4196,7 @@ mod tests {
                 }
                 held.push(frame);
                 held.extend(hudless);
+                held.extend(ui);
                 submit(&list);
                 if recorded {
                     let mut data = std::ptr::null_mut();
@@ -3887,7 +4206,7 @@ mod tests {
                 } else {
                     shown.push(None);
                 }
-                counts.push([interp.by_game, interp.by_vectors, interp.to_fsr]);
+                counts.push([interp.by_vectors, interp.to_fsr]);
                 if shoot && k == 1 {
                     let mut shot = interp.shots.pop().expect("a shot taken");
                     shot.folder = std::env::temp_dir().join(format!("mudskipper-shot-test-{}", std::process::id()));
@@ -3903,13 +4222,13 @@ mod tests {
                 }
             }
         }
-        TEST_GAME_MOTION.set(None);
         TEST_VECTORS.set(None);
         TEST_DEPTH.set(None);
         TEST_SAME_MOTION.set(None);
         TEST_EDGE_LIGHT.set(None);
         TEST_PICTURE.set(None);
         TEST_EDGE_MOTION.set(None);
+        TEST_STATIC.set(None);
         TEST_PATH.set(None);
         TEST_STENCIL.set(None);
         TEST_REACTIVE.set(None);
@@ -3995,6 +4314,17 @@ mod tests {
         perspective: bool,
         /// Camera cuts the game does not flag ([`cut_detect_on_here`]).
         cut_detect: bool,
+        /// What stays put on the screen taken unmoved ([`static_on_here`]).
+        static_check: bool,
+        /// With `hud`: the title's UI layer given too ([`Request::ui`]): the
+        /// left half of the red box laid by it (premultiplied, whole), a
+        /// half-clear grey box it holds that the frame does not show (x 100 to
+        /// 120, y 50 to 60), nothing elsewhere.
+        ui_layer: bool,
+        /// Four frames, the first three with the game's motion (the square at
+        /// x 200, 264, 328, 328): the third made with the frame before the
+        /// last one too ([`three_on_here`]).
+        long: bool,
     }
 
     /// The new method with every check and correction, a HUD, no shot.
@@ -4026,6 +4356,9 @@ mod tests {
             depth_log: false,
             perspective: false,
             cut_detect: false,
+            static_check: false,
+            ui_layer: false,
+            long: false,
         };
 
     /// The longest run of bright grey columns on row `y` of a 512-wide
@@ -4050,36 +4383,21 @@ mod tests {
         best
     }
 
-    /// With the game's motion (the Playstation Window's use of it): the
-    /// square halfway from the stash; a frame without a stash is searched
-    /// (the same pictures: the square where it is).
-    #[test]
-    fn the_games_motion_puts_the_square_halfway() {
-        let Some((shown, counts, ..)) = with_stash(Setup::default()) else {
-            return;
-        };
-        let by_game: Vec<u64> = counts.iter().map(|c| c[0]).collect();
-        assert_eq!(by_game, [0, 1, 1], "made from the game's motion only with its stash and a last frame");
-        let (lo, hi) = longest(shown[1].as_ref().expect("recorded"), 144);
-        eprintln!("from the game's motion: the square from x {lo} to {} (halfway: 232 to 279)", hi - 1);
-        let centre = (lo + hi) as f32 / 2.0;
-        assert!((44..=52).contains(&(hi - lo)) && (254.0..=258.0).contains(&centre), "the square at {lo}..{hi}, not halfway");
-        // Standing still (no stash): where it is.
-        let (lo, hi) = longest(shown[2].as_ref().expect("recorded"), 144);
-        assert!((262..=266).contains(&lo) && (310..=314).contains(&hi), "still: {lo}..{hi}");
-    }
-
     /// The new method: after a reset the frame itself; then the square
     /// halfway, the HUD's red box where it is (none of it moved with the
     /// scene, none kept in the last frame); a frame without the game's motion
-    /// is left to FSR.
+    /// is this frame as it is.
     #[test]
     fn the_new_method_puts_the_square_halfway_and_keeps_the_hud_still() {
         let Some((shown, counts, ..)) = with_stash(CHECKED) else {
             return;
         };
-        assert_eq!(counts, [[0, 0, 0], [0, 1, 0], [0, 1, 1]], "by the game's motion, by the new method, left to FSR");
-        assert!(shown[2].is_none(), "no stash: left to FSR");
+        assert_eq!(counts, [[0, 0], [1, 0], [1, 1]], "by the new method, then a frame without the game's motion");
+        // No stash (the game's menus, paused): this frame as it is, the
+        // square once, not FSR's interpolation (2026-12-12).
+        let copied = shown[2].as_ref().expect("recorded: this frame copied");
+        let (clo, chi) = longest(copied, 144);
+        assert_eq!(chi - clo, 48, "no stash: the square once, as in a real frame ({clo}..{chi})");
         let first = shown[0].as_ref().expect("recorded");
         assert_eq!(longest(first, 144), (200, 248), "after a reset: the frame itself");
         let px = shown[1].as_ref().expect("recorded");
@@ -4498,6 +4816,14 @@ mod tests {
         eprintln!("pixels of the wrong shade around the still shadow: {off} by the road's motion, {on} with the picture checks");
         assert!(off > 500, "the road's motion should move the shadow ({off})");
         assert!(on < 60, "the shadow where it is ({on})");
+        // MUD_FRAMEGEN_STATIC alone (no picture checks): the shadow fixed to
+        // the screen stays where it is too.
+        let Some((fixed, ..)) = with_stash(Setup { static_check: true, ..base }) else {
+            return;
+        };
+        let fixed = wrong(fixed[1].as_ref().expect("recorded"));
+        eprintln!("pixels of the wrong shade around the still shadow with the screen-fixed check: {fixed}");
+        assert!(fixed < 60, "the screen-fixed shadow where it is ({fixed})");
     }
 
     /// The `[` key's shot: every picture saved, of the frame made by the new
@@ -4526,5 +4852,191 @@ mod tests {
         assert_eq!(saved, want);
         assert!(about.contains("made by the new method") && about.contains("depth checks on") && about.contains("motion checks on") && about.contains("edge light correction on") && about.contains("picture checks on") && about.contains("edge motion on") && about.contains("HUD-less picture given"), "{about}");
         assert_eq!(plain[1], shown[1], "a shot changes the frame shown");
+    }
+
+    /// The scenes the cost switches (the speed list's frame generation cost,
+    /// 2026-12-12) are tried on: every check of the new method, the UI layer
+    /// (laid exactly, covering, and the HUD told by the pictures), what stays
+    /// put on the screen, the turning wheel, the speeding-up scene at the
+    /// edge, the darkened edges, the fast square; each four frames long, the
+    /// third with the frame before the last one.
+    fn cost_scenes() -> Vec<Setup> {
+        let all = Setup { path: true, backfill: true, perspective: true, cut_detect: true, static_check: true, long: true, ..CHECKED };
+        vec![
+            all,
+            Setup { ui_layer: true, ..all },
+            Setup { vectors: true, depth: true, same_motion: true, picture: true, road_shadow: true, static_check: true, long: true, ..Setup::default() },
+            Setup { vectors: true, depth: true, same_motion: true, picture: true, wheel: true, stencil: 0x10, reactive: true, long: true, ..Setup::default() },
+            // (A HUD-less picture given, the same as the frame: these scenes
+            // draw no HUD.)
+            Setup { vectors: true, depth: true, same_motion: true, edge_motion: true, accel: true, slow_start: true, car: true, path: true, static_check: true, hud: true, long: true, ..Setup::default() },
+            Setup { vectors: true, depth: true, same_motion: true, light: true, vignette: true, hud: true, long: true, ..Setup::default() },
+            Setup { fast: true, wide_search: true, speed_strict: true, ui_layer: true, ..all },
+        ]
+    }
+
+    /// Each scene of [`cost_scenes`] with the three frames as `three`, once
+    /// with `set` given false and once true: every frame shown by each; and
+    /// what the cost switches did ([`seen`]) in all the runs with it off, and
+    /// with it on.
+    #[allow(clippy::type_complexity)]
+    fn both_ways(three: bool, set: &dyn Fn(Option<bool>)) -> (Vec<(Vec<Option<Vec<u8>>>, Vec<Option<Vec<u8>>>)>, [[u32; 4]; 2]) {
+        let mut out = Vec::new();
+        let mut did = [[0; 4]; 2];
+        for scene in cost_scenes() {
+            TEST_THREE.set(Some(three));
+            set(Some(false));
+            TEST_SEEN.set([0; 4]);
+            let off = with_stash(scene);
+            let off_did = TEST_SEEN.get();
+            set(Some(true));
+            TEST_SEEN.set([0; 4]);
+            let on = with_stash(scene);
+            let on_did = TEST_SEEN.get();
+            set(None);
+            TEST_THREE.set(None);
+            let (Some((off, ..)), Some((on, ..))) = (off, on) else {
+                return (Vec::new(), did);
+            };
+            for k in 0..4 {
+                did[0][k] += off_did[k];
+                did[1][k] += on_did[k];
+            }
+            out.push((off, on));
+        }
+        (out, did)
+    }
+
+    /// Every frame of every scene the same to the byte with `set` on as off,
+    /// with and without the three frames; `what` names the switch, `does` what
+    /// it must be seen doing ([`seen`]) with it on (and never with it off).
+    fn same_both_ways(what: &str, does: &[usize], set: &dyn Fn(Option<bool>)) {
+        for three in [true, false] {
+            let (pairs, did) = both_ways(three, set);
+            if pairs.is_empty() {
+                return;
+            }
+            eprintln!("{what}, three frames {three}: seen off {:?}, on {:?}", did[0], did[1]);
+            assert_eq!(did[0], [0; 4], "{what}: a cost switch's work with all off");
+            for &k in does {
+                // (The last frame made the one before only with the three frames.)
+                if k == 3 && !three {
+                    continue;
+                }
+                assert!(did[1][k] > 0, "{what}, three frames {three}: never did its work ({k})");
+            }
+            for (i, (off, on)) in pairs.into_iter().enumerate() {
+                assert!(off.iter().skip(1).all(Option::is_some), "{what}: scene {i} made its in-between frames");
+                for (k, (a, b)) in off.iter().zip(&on).enumerate() {
+                    let differ = a.as_ref().zip(b.as_ref()).map_or(0, |(a, b)| a.iter().zip(b).filter(|(x, y)| x != y).count());
+                    assert!(a == b, "{what}, three frames {three}: scene {i}, frame {k} not the same ({differ} bytes differ)");
+                }
+            }
+        }
+    }
+
+    /// MUD_FG_LEAN_VECTORS: the lean `vectors` pass gives every frame to the
+    /// byte.
+    #[test]
+    fn the_lean_vectors_pass_gives_the_same_frames() {
+        same_both_ways("MUD_FG_LEAN_VECTORS", &[0], &|on| TEST_LEAN.set(on));
+    }
+
+    /// MUD_FG_SWAP_LAST: the last frame made the one before by its texture,
+    /// not a copy: every frame to the byte.
+    #[test]
+    fn swapping_the_last_frame_gives_the_same_frames() {
+        same_both_ways("MUD_FG_SWAP_LAST", &[3], &|on| TEST_SWAP_LAST.set(on));
+    }
+
+    /// MUD_FG_FOLD_KEEP: this frame kept by the last in-between frame's pass:
+    /// every frame to the byte (with the three frames into the one before's
+    /// texture, without into a texture more).
+    #[test]
+    fn keeping_the_frame_in_the_in_between_pass_gives_the_same_frames() {
+        same_both_ways("MUD_FG_FOLD_KEEP", &[1, 3], &|on| TEST_FOLD_KEEP.set(on));
+    }
+
+    /// MUD_FG_BATCH_BARRIERS: the state changes sent together: every frame to
+    /// the byte.
+    #[test]
+    fn batched_state_changes_give_the_same_frames() {
+        same_both_ways("MUD_FG_BATCH_BARRIERS", &[], &|on| TEST_BATCH.set(on));
+    }
+
+    /// MUD_FG_PASS_TIMES: the passes timed (where the card's costs are
+    /// measured; else nothing more recorded): every frame to the byte.
+    #[test]
+    fn timing_each_pass_gives_the_same_frames() {
+        same_both_ways("MUD_FG_PASS_TIMES", &[], &|on| TEST_PASS_TIMES.set(on));
+    }
+
+    /// The switches that keep every frame to the byte, all on together.
+    #[test]
+    fn the_same_to_the_byte_switches_together_give_the_same_frames() {
+        same_both_ways("all of them", &[0, 1, 3], &|on| {
+            TEST_LEAN.set(on);
+            TEST_SWAP_LAST.set(on);
+            TEST_FOLD_KEEP.set(on);
+            TEST_BATCH.set(on);
+            TEST_PASS_TIMES.set(on);
+        });
+    }
+
+    /// MUD_FG_LAST_HUDLESS: the last frame (and the one before it) read as
+    /// the 8-bit HUD-less picture it was copied from: not to the byte (the
+    /// copy at 16 bits rounds), but within a level or two at a point, at few
+    /// points; alone, and with every other cost switch.
+    #[test]
+    fn the_last_frame_read_from_its_hudless_picture_is_within_a_level() {
+        for with_others in [false, true] {
+            let set = |on: Option<bool>| {
+                TEST_LAST_HUDLESS.set(on);
+                if with_others {
+                    TEST_LEAN.set(on);
+                    TEST_SWAP_LAST.set(on);
+                    TEST_FOLD_KEEP.set(on);
+                    TEST_BATCH.set(on);
+                }
+            };
+            for three in [true, false] {
+                let (pairs, did) = both_ways(three, &set);
+                if pairs.is_empty() {
+                    return;
+                }
+                assert!(did[1][2] > 0, "MUD_FG_LAST_HUDLESS (others {with_others}, three {three}): no last frame read where the title keeps it");
+                for (i, (off, on)) in pairs.into_iter().enumerate() {
+                    for (k, (a, b)) in off.iter().zip(&on).enumerate() {
+                        let (a, b) = (a.as_ref().expect("made"), b.as_ref().expect("made"));
+                        let most = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+                        let differ = a.iter().zip(b).filter(|(x, y)| x != y).count();
+                        eprintln!("MUD_FG_LAST_HUDLESS (others {with_others}, three {three}): scene {i}, frame {k}: {differ} bytes differ, by {most} at most");
+                        assert!(most <= 2, "scene {i}, frame {k}: a point {most} levels off");
+                        assert!(differ < a.len() / 20, "scene {i}, frame {k}: {differ} bytes differ");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The ring's name of every pass its own, none "other"
+    /// (MUD_FG_PASS_TIMES).
+    #[test]
+    fn every_pass_has_a_name_of_its_own() {
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        let interp = Interp::new(&host.device).expect("the interpolator");
+        let p = interp.pipes_clone();
+        let all = [
+            &p.between, &p.keep, &p.stash, &p.tiles, &p.view, &p.vecflow, &p.vectors, &p.shot, &p.litfit, &p.litsolve, &p.cuts,
+            &p.vectors_keep, &p.vectors_lean, &p.vectors_lean_keep,
+        ];
+        assert_eq!(all.len(), ENTRIES.len());
+        let names: Vec<&str> = all.iter().map(|q| interp.pass_name(q)).collect();
+        for (i, n) in names.iter().enumerate() {
+            assert!(n.starts_with("frame generation pass:") && !n.ends_with("other"), "{n}");
+            assert!(!names[..i].contains(n), "{n} twice");
+        }
     }
 }

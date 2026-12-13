@@ -97,6 +97,10 @@ fn look() -> Census {
     // title's format, the bytes, the title texture, when last used, whether
     // a list or a slot holds it.
     let mut by_address: HashMap<usize, Vec<Placed>> = HashMap::new();
+    // (`MUD_VRAM_BY_SITE`: the copies by the title's call site of the
+    // reservation their memory lies in.)
+    let sites = crate::reservations::sites::on().then(crate::reservations::sites::snapshot);
+    let mut by_site = crate::reservations::sites::Tally::default();
     each_texture(|at| {
         // SAFETY: a texture leaves the table before it is freed, under the
         // lock held while this runs (`Drop for Resource`).
@@ -106,6 +110,9 @@ fn look() -> Census {
         let Some((host, twin)) = made.as_ref() else { return true };
         let bytes = host.bytes;
         add(&mut c.all, bytes);
+        if let Some(snapshot) = &sites {
+            by_site.add(snapshot, r.data() as usize, bytes);
+        }
         if host.tiled.is_some() {
             c.tiled += 1;
         }
@@ -166,6 +173,9 @@ fn look() -> Census {
         }
         true
     });
+    if sites.is_some() {
+        crate::reservations::sites::told_textures(by_site);
+    }
     let mut stale: Vec<usize> = Vec::new();
     for mut copies in by_address.into_values() {
         if copies.len() < 2 {
@@ -252,14 +262,14 @@ pub(crate) fn line(c: &Census, ms: u128) -> String {
     format!(
         "TEXTURES by kind (MUD_VRAM_LEDGER; a look over {} title textures, {ms} ms): host copies {}; the title fills them, \
          placed in its memory {}, with memory of their own {}, of those the host copied into {}; the host writes them \
-         (targets, depth, unordered access) {}; depth twins {}; made tile by tile {}. By format: block-compressed {}, not {} \
+         (targets, depth, unordered access) {}; depth twins {} ({}); made tile by tile {}. By format: block-compressed {}, not {} \
          (of them the title's block-compressed kept otherwise {}); the largest formats: {}. Held by a list or a slot {}; \
          unused 30 s and 60 frames and held by nothing {} (could go now and come back at their next use), unused but held {}. \
          From a later level than the title's first (held levels) {}. Copies of the same title memory beyond the largest one \
          {} (of their MB: the same format {:.0}, the same family {:.0}, another {:.0}; by the formats, the largest's and the \
          other's: {}); of the copies but the one used last at their memory: stale (unused 2 s and more since that one was \
          used) and held by nothing {}, stale and held by a list or a slot {}, live (used within 2 s of it) {}; stale ones \
-         let go since the start (MUD_DEDUPE_STALE {}) {}. The host's bytes over the title's own for the same levels {:.0} MB of {:.0} MB (in copies of 64 KiB or \
+         let go since the start (MUD_DEDUPE_STALE {}) {}, looked for every {} (MUD_DEDUPE_EVERY_MS: {} looks, {} ms in all, {} found). The host's bytes over the title's own for the same levels {:.0} MB of {:.0} MB (in copies of 64 KiB or \
          less {:.0}, the larger ones' rounding to 64 KiB {:.0}, the rest the host's layout {:.0}); copies of 64 KiB or less {} \
          ({:.1} MB of the title's own)",
         c.textures,
@@ -269,6 +279,7 @@ pub(crate) fn line(c: &Census, ms: u128) -> String {
         part(&c.copied_into),
         part(&c.written),
         part(&c.twins),
+        super::lazy_twins_text(),
         c.tiled,
         part(&c.compressed),
         part(&c.plain),
@@ -288,6 +299,10 @@ pub(crate) fn line(c: &Census, ms: u128) -> String {
         part(&c.live),
         if super::dedupe_stale_on() { "on" } else { "off" },
         part(&[super::DEDUPED[0].load(Relaxed), super::DEDUPED[1].load(Relaxed)]),
+        dedupe_every_ms().map_or_else(|| "10 s".to_owned(), |ms| format!("{ms} ms")),
+        FAST[0].load(Relaxed),
+        FAST[1].load(Relaxed),
+        FAST[2].load(Relaxed),
         mb(c.over),
         mb(c.title_bytes),
         mb(c.over_small),
@@ -310,6 +325,11 @@ pub(crate) fn start() {
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(10));
                 let began = std::time::Instant::now();
+                // (`MUD_CENSUS_LEAN`: only what the dedupe needs.)
+                if lean() && !crate::reservations::sites::on() {
+                    lean_look(began);
+                    continue;
+                }
                 let c = look();
                 let text = line(&c, began.elapsed().as_millis());
                 tracing::info!("{text}");
@@ -320,11 +340,217 @@ pub(crate) fn start() {
             tracing::warn!(%error, "no thread for the texture census");
         }
     });
+    start_dedupe();
+}
+
+/// `MUD_CENSUS_LEAN=1` (off by default; read once): the census's look every
+/// ten seconds leaves out what only its TEXTURES line uses (the kinds, the
+/// formats with a description asked of each copy, the host's bytes over the
+/// title's, the held and idle bytes, the copies of the same memory by
+/// format), and keeps what `MUD_DEDUPE_STALE` needs: the stale copies, looked
+/// for as the dedupe's own look does ([`stale_look`]), and only when that
+/// look is not running every `MUD_DEDUPE_EVERY_MS` already (on by default:
+/// then nothing is looked at here). A look over 62-135 thousand title
+/// textures took 28-52 ms of its thread, walking the table of textures
+/// part by part under each part's lock (play-1797088305), every ten
+/// seconds. With `MUD_VRAM_BY_SITE` on, the whole look stays (that line
+/// comes from it). A short line every ten seconds says what was done.
+fn lean() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("MUD_CENSUS_LEAN").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!(
+                "the texture census looks only for what the dedupe needs: its statistics are left out (MUD_CENSUS_LEAN)"
+            );
+        }
+        on
+    })
+}
+
+/// What a lean look does ([`lean`]), by the dedupe's switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeanPart {
+    /// `MUD_DEDUPE_STALE` off: nothing needs the look.
+    Nothing,
+    /// The dedupe's own look runs often (`MUD_DEDUPE_EVERY_MS`): it finds
+    /// the stale copies, as the census's look would.
+    DedupeLooks,
+    /// The stale copies are looked for here (the census's look was where
+    /// the dedupe found them).
+    Here,
+}
+
+/// [`LeanPart`] of the dedupe's switches. Pure.
+fn lean_part(dedupe: bool, every_ms: Option<u64>) -> LeanPart {
+    match (dedupe, every_ms) {
+        (false, _) => LeanPart::Nothing,
+        (true, Some(_)) => LeanPart::DedupeLooks,
+        (true, None) => LeanPart::Here,
+    }
+}
+
+/// Since the start, with [`lean`]: looks left lean, stale looks made here,
+/// their milliseconds, the stale copies they found.
+static LEAN: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// A lean look ([`lean`]) and its line.
+fn lean_look(began: std::time::Instant) {
+    LEAN[0].fetch_add(1, Relaxed);
+    let part = lean_part(super::dedupe_stale_on(), dedupe_every_ms());
+    if part == LeanPart::Here {
+        // As [`look`] leaves it: the list replaced, empty or not.
+        let stale = stale_look();
+        LEAN[1].fetch_add(1, Relaxed);
+        LEAN[2].fetch_add(began.elapsed().as_millis() as u64, Relaxed);
+        LEAN[3].fetch_add(stale.len() as u64, Relaxed);
+        *STALE.lock().unwrap_or_else(|e| e.into_inner()) = stale;
+    }
+    let text = format!(
+        "TEXTURES (MUD_CENSUS_LEAN): the census's statistics left out, {} looks so far; this one: {}; stale copies looked \
+         for here {} times ({} ms in all, {} found)",
+        LEAN[0].load(Relaxed),
+        match part {
+            LeanPart::Nothing => "nothing (MUD_DEDUPE_STALE off)",
+            LeanPart::DedupeLooks => "nothing, the dedupe's own look finds the stale copies (MUD_DEDUPE_EVERY_MS)",
+            LeanPart::Here => "the stale copies for the dedupe (MUD_DEDUPE_STALE)",
+        },
+        LEAN[1].load(Relaxed),
+        LEAN[2].load(Relaxed),
+        LEAN[3].load(Relaxed),
+    );
+    tracing::info!("{text}");
+    crate::overlay::recording_line(&text);
+}
+
+/// `MUD_DEDUPE_EVERY_MS=<ms>` (off by default; 250 at least; with
+/// `MUD_DEDUPE_STALE`, on): the stale copies of title memory another texture
+/// holds now are looked for this often, on a thread of their own
+/// ([`stale_look`]), not only at the census's look every ten seconds; the
+/// sweep lets them go as before (`super::dedupe_stale`).
+///
+/// Why: in drive C (play-1797030984, traffic) the census's looks found
+/// 1,821 MB of such copies held by nothing, waiting for the next look: about
+/// 47 MB a second of them were let go (9,860 MB in 3.5 minutes), so the
+/// card held some 0.5-1 GB of them at any time, against 0.1-0.2 GB looked
+/// for every 2 s. A look walks the table of textures in parts, as the
+/// census does, without its asking of each copy's description.
+fn dedupe_every_ms() -> Option<u64> {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        let ms = dedupe_every_of(std::env::var("MUD_DEDUPE_EVERY_MS").ok().as_deref());
+        if let Some(ms) = ms {
+            tracing::info!(ms, "stale copies of title memory looked for this often (MUD_DEDUPE_EVERY_MS)");
+        }
+        ms
+    })
+}
+
+/// [`dedupe_every_ms`] for the variable's text: unset off; 0 or not a
+/// number off; at least 250 (`2000` is Mud's every 2 s). Mud's merge
+/// (a5094fe) made unset 2000; off by default again since 2026-12-12 at the
+/// user's word ("set those for default values for those switches on amd
+/// side": `MUD_DEDUPE_EVERY_MS=0`).
+fn dedupe_every_of(value: Option<&str>) -> Option<u64> {
+    let value = value?;
+    value.trim().parse::<u64>().ok().filter(|&ms| ms > 0).map(|ms| ms.max(250))
+}
+
+/// Since the start ([`dedupe_every_ms`]): looks, their milliseconds, stale
+/// copies found.
+static FAST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// The thread of [`dedupe_every_ms`], once.
+fn start_dedupe() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let Some(ms) = dedupe_every_ms() else { return };
+    ONCE.call_once(|| {
+        let spawned = std::thread::Builder::new().name("mudskipper-dedupe".into()).spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                if !super::dedupe_stale_on() {
+                    continue;
+                }
+                let began = std::time::Instant::now();
+                let stale = stale_look();
+                FAST[0].fetch_add(1, Relaxed);
+                FAST[1].fetch_add(began.elapsed().as_millis() as u64, Relaxed);
+                FAST[2].fetch_add(stale.len() as u64, Relaxed);
+                if !stale.is_empty() {
+                    *STALE.lock().unwrap_or_else(|e| e.into_inner()) = stale;
+                }
+            }
+        });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "no thread to look for stale copies (MUD_DEDUPE_EVERY_MS)");
+        }
+    });
+}
+
+/// The copies of placed textures held by nothing whose title memory another
+/// copy at the same address was used at least 2 s after them (as the census
+/// finds them, [`look`]): by their title texture.
+fn stale_look() -> Vec<usize> {
+    let mut by_address: HashMap<usize, Vec<Placed>> = HashMap::new();
+    each_texture(|at| {
+        // SAFETY: as in [`look`].
+        let r = unsafe { &*(at as *const Resource) };
+        if !r.host.placed.load(Relaxed) || !fills(&r.desc) {
+            return true;
+        }
+        let Ok(made) = r.host.made.try_lock() else { return true };
+        let Some((host, _)) = made.as_ref() else { return true };
+        let held = std::sync::Arc::strong_count(host) > 1 || crate::host::references(&host.texture) > 1;
+        let used = r.host.used.load(Relaxed);
+        by_address.entry(r.data() as usize).or_default().push(Placed { format: r.desc.format, bytes: host.bytes, at, used, held });
+        true
+    });
+    stale_of(by_address.into_values())
+}
+
+/// Of the copies at each address, those held by nothing and unused for 2 s
+/// and more since the one used last there was. Pure.
+fn stale_of(groups: impl Iterator<Item = Vec<Placed>>) -> Vec<usize> {
+    let mut stale = Vec::new();
+    for copies in groups.filter(|c| c.len() > 1) {
+        let last = copies.iter().map(|c| c.used & 0xffff_ffff).max().unwrap_or(0);
+        // (Tenths of a second, `crate::host::moment`.)
+        stale.extend(copies.iter().filter(|c| !c.held && last.saturating_sub(c.used & 0xffff_ffff) >= 20).map(|c| c.at));
+    }
+    stale
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_copies_are_those_held_by_nothing_2_s_behind_the_last_used() {
+        let p = |at, used, held| Placed { format: 71, bytes: 1 << 20, at, used, held };
+        let mut stale = stale_of(
+            [
+                vec![p(1, 100, false), p(2, 79, false), p(3, 81, false), p(4, 10, true)],
+                vec![p(5, 5, false)],
+                vec![p(6, 50, false), p(7, 50, false)],
+            ]
+            .into_iter(),
+        );
+        stale.sort_unstable();
+        assert_eq!(stale, vec![2], "2 s behind and held by nothing; a held one and one under 2 s stay; one alone stays");
+        // Off unless set (2026-12-12, the user's word after Mud's merge).
+        assert_eq!(dedupe_every_of(None), None, "off unless set");
+        assert_eq!(dedupe_every_of(Some("0")), None);
+        assert_eq!(dedupe_every_of(Some("100")), Some(250));
+        assert_eq!(dedupe_every_of(Some(" 2000 ")), Some(2000));
+    }
+
+    #[test]
+    fn a_lean_look_looks_only_where_the_dedupe_needs_it() {
+        assert_eq!(lean_part(false, None), LeanPart::Nothing, "no dedupe: nothing");
+        assert_eq!(lean_part(false, Some(2000)), LeanPart::Nothing);
+        assert_eq!(lean_part(true, Some(2000)), LeanPart::DedupeLooks, "the dedupe's own look every 2 s finds them");
+        assert_eq!(lean_part(true, None), LeanPart::Here, "the census's look was the only one: it stays, stale copies only");
+    }
 
     #[test]
     fn the_line_names_each_kind() {

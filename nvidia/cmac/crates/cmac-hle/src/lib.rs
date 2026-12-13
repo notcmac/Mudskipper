@@ -72,6 +72,10 @@ pub mod mapmouse;
 pub mod memcheck;
 pub mod settings;
 pub mod title_cheats;
+/// The vehicles' own names for the mod menu, from the game's text
+/// (2026-12-12, the to-do list: "their names should be there instead of car 1
+/// helicopter 1 etc").
+mod vehicle_names;
 pub mod weather;
 pub mod spatial_fallback;
 pub mod vehicle;

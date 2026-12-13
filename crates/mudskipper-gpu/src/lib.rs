@@ -53,6 +53,9 @@ pub mod firstperson;
 pub mod console;
 #[cfg(windows)]
 mod bigalloc;
+/// The title's `XMemAlloc` bytes, for the line of RAM by owner (`MUD_RAM_HEAPS=1`).
+#[cfg(windows)]
+pub use bigalloc::title_heap_bytes;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
 /// Our allocations alive by the code that asked (`MUD_HEAP_SITES`).
@@ -94,6 +97,9 @@ pub mod dxgi;
 pub mod external;
 pub mod fence;
 pub mod frame;
+// The launch's times in one line (the loading review, 2026-12-12).
+#[cfg(windows)]
+pub mod launch;
 // NVIDIA's Aftermath (`MUD_AFTERMATH`; U8, 2026-12-07): only in a build with
 // the `aftermath` feature.
 #[cfg(all(windows, feature = "aftermath"))]
@@ -108,6 +114,9 @@ mod gibarrier;
 // Frame generation shows the pixels whose sun shadow changed from the real
 // frame (MUD_FG_SHADOW_MASK, a test, off by default; 2026-12-11).
 #[cfg(windows)]
+mod fgcamera;
+/// The process's stalls, named by time (always on).
+mod gaps;
 mod fgshadow;
 pub mod titlecalls;
 mod refreshcost;
@@ -131,6 +140,10 @@ mod uncapped;
 pub mod reflex;
 #[cfg(windows)]
 pub mod framegen;
+// Gap frames: the last real frame carried on while the next is late
+// (MUD_FG_GAP_FILL, 2026-12-12).
+#[cfg(windows)]
+mod gapframe;
 #[cfg(windows)]
 mod hudfirst;
 #[cfg(windows)]
@@ -170,6 +183,18 @@ mod ledger;
 // A framed window's picture with black bars (MUD_LETTERBOX_WINDOW).
 #[cfg(windows)]
 mod letterbox;
+// Where our line's thread is while off the processor in its work
+// (MUD_LINE_WAITS, a diagnostic in every build).
+#[cfg(windows)]
+mod linewaits;
+// Who holds the line and submission locks for long, and what slow list
+// calls do (MUD_LOCK_HOLDS, a diagnostic in every build).
+#[cfg(windows)]
+mod lockholds;
+// The constant ring's writes as the title's allocator names them
+// (MUD_RING_FROM_TITLE; the loader's `ring_writes` hooks call it).
+#[cfg(windows)]
+pub mod ringwrites;
 pub mod list;
 mod live;
 // F6 frees or locks the mouse, F8 goes through the vehicle camera's centring,
@@ -233,6 +258,10 @@ pub mod signature;
 mod switch;
 #[cfg(windows)]
 mod ab;
+/// `MUD_AB`'s word and a switch's bit in it, for code placed in the title's
+/// at load (`mudskipper_loader::at_load`).
+#[cfg(windows)]
+pub use ab::bit_word as ab_bit_word;
 #[cfg(windows)]
 mod tdr;
 #[cfg(windows)]
@@ -255,6 +284,15 @@ pub mod maker;
 mod nv;
 #[cfg(windows)]
 mod vram;
+/// The engine's reaction near or over the card's budget (`MUD_VRAM_SQUEEZE`).
+#[cfg(windows)]
+mod squeeze;
+/// What the card's unknown memory steps up with (`MUD_VRAM_STEPS`).
+#[cfg(windows)]
+mod vram_steps;
+/// The loading screen held to a frame rate (`MUD_LOADING_FPS`).
+#[cfg(windows)]
+mod loading_cap;
 #[cfg(windows)]
 mod ram;
 #[cfg(windows)]
@@ -309,7 +347,10 @@ pub mod reservations;
 mod home;
 
 #[cfg(windows)]
-pub use cores::{thread_on_slow_core, title_named_processors, title_names_processors};
+pub use cores::{
+    keep_off_slow_cores, keep_with_title_audio, thread_on_slow_core, title_named_processors, title_names_processors,
+    title_sets_process_boost,
+};
 #[cfg(windows)]
 pub use host::on_failure;
 #[cfg(windows)]
@@ -428,6 +469,19 @@ pub use draw::title_memory_read_into;
 /// (`MUD_NOTICE_REACH`: the texture pass is told again).
 #[cfg(windows)]
 pub use draw::title_memory_read_done;
+/// `MUD_LEVEL_SWAP_HOLD`: DirectStorage's status entries written once the
+/// textures their reads landed in are on the card; a status entry written
+/// (`MUD_SLOT_CAUSES`: a batch done). `descriptor::host::swap_hold`.
+#[cfg(windows)]
+pub use descriptor::host::swap_hold::{
+    begin as stream_hold_begin, landed as stream_landed, on as stream_hold_on, ready as stream_hold_ready,
+    sort as stream_hold_sort, written as stream_status_written,
+};
+/// `MUD_LEVEL_MOVE_KEEP`: the loader's hook at the title's texture level
+/// mover tells of each move before the texture's slot is written again
+/// (`descriptor::host::level_move`).
+#[cfg(windows)]
+pub use descriptor::host::level_move::entered as level_move_entered;
 /// NVIDIA only (`MUD_NV_NONCOHERENT_NO_BACK`): the title's graphics memory
 /// not asked to be coherent (`nv::noncoherent`).
 #[cfg(windows)]

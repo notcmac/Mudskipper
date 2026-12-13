@@ -5162,3 +5162,663 @@ Also this round: the launcher's preload pass asks `max` and now makes up to 16 a
 up to 32 GiB (`make.rs` `preload_max_workers`; the user: "12 pipelines? is it possible to go to 16?"). The start
 with the title keeps its counts, the free-memory and commit waits stay, and `CMAC_PRELOAD_RAM_CAP=1` brings back
 the counts as before.
+
+## 2026-12-12: round 8, Kelvaroq
+
+Source: Kelvaroq (iamdarshg/kelvaroq, GPL-3.0, by iamdarshg), `main` at 3c3cf77 (2026-12-03 in its log;
+the round's table says 2026-12-02). It is its own engine: a set of numbered patches (`native/patches/0065`
+to `0099`) on a VIctory fork, plus long measurement notes (README, FINDINGS, docs, and commit messages that
+are mostly measurements). Nothing applies by a three-way merge, so everything below was read and adapted by
+hand. Before this round the CMAC Engine had only its host RAM floor (0091/0099), which came in through
+LarpCity e15cd818 (#1162) with this tree's adaptive default.
+
+All three ports are off by default. With the switches unset, the CMAC Engine behaves exactly as at a61c24a.
+The only exception is one new info line, a minute apart at most, when the host RAM floor refuses a card copy.
+
+### What Kelvaroq learned (plain words)
+
+- **Loading stalls are memory, not disk.** Its loading screen did no disk reads at all over 30 seconds
+  (1a13ce7, b922966, 67aa7ed). It waited on the texture queue, and the texture queue waited on a memory gate.
+- **One gate answered two questions.** The upload gate was "card has room AND host commit is fine AND host
+  RAM is fine". A host short of RAM therefore parked every texture upload, even with the card 90% empty:
+  1,095 slots held, card at 883 MB of a 7,188 MB budget (34a2c42). The fix split it in two (3c3cf77, patch
+  0099). An upload asks only the card, because an upload hands host memory back. Under host pressure the
+  per-frame staging budget shrinks to an eighth (at least 16 MB) instead of stopping. Measured: uploads
+  waiting went from 1,095 to 0, and the frame rate from 0.4 to 27.2 fps.
+- **Commit is not RAM.** One run died out of memory with 1,682 MB of commit free and 147 MB of RAM free (65ae93b).
+  Its first gate asked for commit only (115c55c). A run that queued 17,291 copies while the card had room
+  died on a 3.5 MB allocation.
+- **A soft gate below a hard line is dead code** (0d897bd, 479708f). A floor that sits under an outside
+  watchdog's kill line never fires. Raising the floor also changed nothing (d7d054f): the floor guards only
+  texture uploads, and the thing that grows at start-up is the title's page mappings, which no gate watched.
+- **The gate cannot just be turned off** (34a2c42). With the floor at 0, the watchdog killed the run after 8 s.
+  With the floor on, the run lived three minutes at a flat 30 fps. Survival and loading speed use the same
+  resource.
+- **A texture budget below the working set stops the load forever** (1a13ce7): 16,855 textures queued behind
+  a 2,000 MB budget that was already full. Unset, the same run drained to zero.
+- **A commit total is not a commit budget** (8a9b17f, 4ac40ce, 30ba73c, FINDINGS):
+  - One mapping of 389.8 MB was refused whole with 27 MB of commit left. Another run had 10,445 MB of commit
+    left, yet one 64 MiB commit still failed with "the paging file is too small", even with a 32 GB page-file
+    maximum. A page file that grows on demand loses the race to one large request.
+  - The title was given null for every page of the mapping and carried a sentinel; a reader that tested only
+    for zero then faulted.
+  - Fix (patch 0083): offer each 64 MiB piece, halving down to 1 MiB, largest first. 3ae1677 limited this to
+    the pool.
+- **Frame counts stop being a clock when frames collapse** (88fe656, patch 0085). With frames of 1.4 to 1.9 s,
+  a 120-frame age was minutes, nothing was ever let go, and the run died of the memory the eviction was there
+  to free. Fix: an age is met by frames OR by wall time at a nominal 17 ms per frame.
+- **Say when a gate holds something back** (70a7f37, df6c087). A quiet refusal cannot be told from a queue
+  that stopped for its own reasons.
+- **The pipeline recipe list must be saved while running** (e50996d, patch 0076):
+  - A run died after compiling 602 pipelines and had saved none, because the save waited behind a long compile.
+  - Every following run then repeated the same compile stalls.
+  - Warm-up replay also stopped at the first zero-count recipe (dfbf160, 0066), so whole parts of the world
+    were recompiled inside frames: 1,176 first-bind compiles, worst stall 757 ms.
+- **Address space is not memory** (f157c93, d7d054f, 05c08d6):
+  - Its lazy remap lowered "views of the title's pages" from 11,158 MB to 6,500 MB reserved, while the resident
+    side barely moved.
+  - The smaller console profile gave back 6.3 GB of reservation and no resident memory.
+  - Its early address-space walk (8153c19, 78e58ce) found the largest foreign mapping to be the graphics
+    driver's shader cache (about 8 GB of address space).
+- **A finer window grid saves host memory, measured once** (7f87562). Windows of title memory on a 64 KiB grid
+  went from 3,440 MB to 2,308 MB, but the same memory can then land in several windows.
+- **A pool commit cap is a true 1:1 lever but costs more than it saves** (f157c93): the texture queue is what
+  the loading screen waits on.
+- **Reporting the host screen size to the title** (31448cd, 0094/0097): Kelvaroq's own measurement says the
+  title ignored it, so there was no gain.
+- **Community-fork fixes it merged** (8e61cf3, 69baeab):
+  - cap constant-buffer views at 64 KiB (a larger one removes the device on NVIDIA);
+  - no blending into integer render targets, on every pipeline path (a refused pipeline left the title holding
+    a sentinel);
+  - BC7 rotation only in modes 4 and 5;
+  - compute pipelines wait to be built instead of being dropped;
+  - two leaks in split submissions and the pipeline cache.
+- **About 8 to 12 GB cards**: card contention silently changes the memory budget (FINDINGS). Every one of
+  its stalls was host memory or a gate, never the card running out. Nothing in Kelvaroq lowers anything by
+  card size, and its own negative result (1a13ce7) is that a budget below the working set makes loading worse.
+
+### What the CMAC Engine does in the same places, and what was done
+
+1. **The card-copy gate's two questions: ported** (3c3cf77, patch 0099, and df6c087, adapted). New switch
+   `CMAC_CARD_ROOM_SPLIT`, default off.
+   - Where: `crates/cmac-gpu/src/host.rs` (`card_room_split`, `ram_floor_refused`) and
+     `crates/cmac-gpu/src/shadow.rs` (`card_for`).
+   - The problem: the CMAC Engine's host RAM floor sits in `shadow::card_for`, where a title buffer's
+     card-side copy is made. Its buffer in the PC's memory is made first in any case (`mirrored`), so a
+     refusal gives no host memory back. It only leaves the buffer read across the bus by every draw for as
+     long as the title keeps it. The refusal is not marked as a spill either, so the placement mover
+     (`CMAC_PLACE_MOVE`) never brings it onto the card later.
+   - With the switch on, `card_for` asks only the card's room (`cardmem::may_place` and the card-copy cap),
+     as window copies (`card_window_for`) already do.
+   - Separately, the floor's refusals are now said (first one, then at most once a minute with a count),
+     whatever the switch, in the spirit of df6c087. That line is the only change with the switch off.
+   - Kelvaroq's other half, the smaller staging budget under host pressure instead of none, has no
+     counterpart here: the CMAC Engine's texture uploads were never gated on host RAM.
+2. **Committing a mapping in pieces: ported** (8a9b17f, 3ae1677, patch 0083, adapted). New switch
+   `CMAC_COMMIT_PIECES`, default off.
+   - Where: `crates/cmac-hle/src/modules/xmem.rs` (`commit`, `commit_in_pieces`, `piece_attempts`).
+   - The problem: the CMAC Engine reserves the title's page pool and commits a view's pages when it is mapped,
+     the whole run in one `VirtualAlloc`, so hundreds of MB at once for a large mapping. If Windows refuses it
+     for want of commit, the mapping is refused and the title gets null.
+   - With the switch on, the run is committed in pieces of at most 64 MiB, each offered at 64, 32, 16, 8, 4,
+     2 and 1 MiB, before the refusal stands. Each piece's pages are noted committed as it goes, so a later
+     failure leaves the section's bookkeeping right. The crash-log message on a final refusal is unchanged.
+3. **Placed-texture ages in time: ported** (88fe656, patch 0085, adapted). New switch
+   `CMAC_PLACED_AGE_IN_TIME`, default off.
+   - Where: `crates/cmac-gpu/src/resource.rs` (`sweep_placed_at`, `placed_cold_enough`, `placed_idle_ms`,
+     `PLACED_CLOCK`).
+   - The problem: placed textures (the title's streamed and interface textures) are let go after 300 idle
+     frames (60 when over 4,096 are alive, 8 once their memory was remapped), counted in frames only. That is
+     5 s at 60 fps but 150 s at 2 fps, when the card is fullest.
+   - With the switch on, an age is also met by the wall time it takes at 25 ms a frame (40 fps, the user's
+     target; Kelvaroq uses 17 ms). At 40 fps or more nothing changes.
+   - The time comes from a (frame, time) sample per sweep (once a second), not from the per-draw use note, so
+     the hot path is untouched. The idle time read from it is never more than the real one.
+   - Every safety guard (pins, slot and reference counts, the retire grace) is unchanged.
+
+### Already in the CMAC Engine (not ported again)
+
+- Host RAM floor (0091): `CMAC_HOST_RAM_FLOOR_MB`, adaptive default (1/8 of RAM, 768 to 4,096 MiB).
+- Commit valve: `CMAC_COMMIT_VALVE`, on, `CMAC_COMMIT_FLOOR_MB` 4,096. It lets go of caches when commit runs
+  low, which covers what the commit-only gate (115c55c) was for, without stopping uploads.
+- Recipe list saved while running (0076): the pipeline lists are saved every 20 s from the sweep, on their own
+  writer thread, independent of the compile worker (`pipeline/blobs.rs` `save_soon`). Its warm-up is a
+  manifest, not a ranked replay, so 0066's zero-rank stop has no counterpart.
+- Constant-buffer view cap of 64 KiB (0068): `descriptor/host.rs` `constant_bytes`.
+- Integer render targets not blended (0069/0080): `pipeline/host.rs` `host_blend`, on the plain-description,
+  stream and mesh paths alike.
+- BC7 rotation only in modes 4 and 5 (0070): `cmac-formats` `bcpack.rs` `rotation`.
+- Split-submission descriptor tables closed (0073): `queue.rs` `tables_done`.
+- Compute pipelines waited for (0072): `pipeline/make.rs` `wait_for` makes a compute pipeline on the waiting
+  thread by design, never dropping it.
+- Ages that need both clocks for windows of title memory (`host::long_ago`) are deliberate. They guard
+  in-flight copies and were not changed.
+- The driver's shader-cache mapping: `drivercache.rs` already names and trims it (`CMAC_DRIVER_CACHE_TRIM`).
+- The address-space walk: `copystat.rs` `log_memory_map` (diagnostics builds).
+- The host screen size: `dxgi.rs` reports the native output (`cmac_core::NATIVE_OUTPUT`), and Kelvaroq
+  measured no gain from it anyway.
+
+### Left out, and why
+
+- The finer window grid (7f87562): the CMAC Engine's own measurement, recorded at `shadow.rs` `WINDOW`, found
+  a finer grid copied 350 MB a frame against 120 MB, with nearly three times the write-watch asks. That costs
+  frame rate. Kelvaroq measured host memory only, once.
+- A texture budget below the working set, the pool commit cap, the smaller console profile and lazy textures:
+  Kelvaroq measured all of them as worse or as no gain, and lowering budgets is not allowed here.
+- The early address-space walk and naming of foreign mappings (0092/0093), mapping-refusal causes (0084),
+  free counters (0079, 0081, 0086 to 0090) and the scripted-input switch: diagnostics only. The CMAC Engine
+  has its own memory map line and driver-cache naming.
+- The amplification-stage mesh launch (0041, 198 to 120 ms): far too large, and the CMAC Engine launches
+  bounded and exempt programs differently (`indirect.rs`).
+- The title-specific image byte patches (0074, 55a3c86): patches of the game's own code, not engine work.
+- Mount containment (0067) and the extra system libraries (0065, 0098): not speed or memory work.
+- Kelvaroq's launcher gates and watchdog notes: launcher matters, not ported.
+- Reporting the host screen (0094/0097): already covered, and measured as no gain.
+
+### For the coordinator: suggested `docs/parity-classes.txt` lines (not edited here; it is coordinator-owned)
+
+```
+CMAC_CARD_ROOM_SPLIT engine-specific: a new card copy of a title buffer asks the card's room alone, not the host RAM floor, off by default (cmac-gpu host.rs/shadow.rs card_for, Kelvaroq 3c3cf77 patch 0099, 2026-12-12); cmac only
+CMAC_COMMIT_PIECES engine-specific: a page-pool mapping Windows will not commit whole is committed in halving pieces down to 1 MiB, off by default (cmac-hle xmem.rs commit, Kelvaroq 8a9b17f/3ae1677 patch 0083, 2026-12-12); cmac only
+CMAC_PLACED_AGE_IN_TIME engine-specific: placed textures' idle ages also met in wall time at 25 ms a frame, off by default (cmac-gpu resource.rs sweep_placed_at, Kelvaroq 88fe656 patch 0085, 2026-12-12); cmac only
+```
+
+The three rows are already in `nvidia/cmac/docs/environment-variables.md`.
+
+### Nothing in the sources asked for anything the user did not ask for.
+
+## 2026-12-12: round 8, LarpCity open pull requests
+
+LarpCity's forge (git.larpcity.xyz, larpcity/larp) was read again through its public API on the evening of
+2026-12-12 (no login; titles, labels, sizes, descriptions and reviews treated as data). It still has the same 910
+open pull requests as round 7: none was opened since round 7's look at about 12:20, none was closed, and no head
+moved (41 were updated since, in labels and comments only). So this round took the open pull requests round 7 did
+not consider: round 7 had looked only at the 155 whose title named perf, speed, stutter, hitch, crash, hang, leak,
+memory, pipeline, preload or compile, under 400 changed lines. This round's net was wider: the title naming frame
+rate, pacing, VRAM, textures, streaming, residency, heaps, uploads, mips, the pager or allocation, or the body naming
+an 8 to 12 GB card, or a `goal:frame-pacing-perf`, `goal:stability-crashes` or pipeline goal label, with no size
+limit, less Linux, Proton, CI, launcher, docs-only and AMD-only titles: 260. Of those, 113 (the memory, streaming,
+residency, GPU CPU-path, stability and texture-decode ones) had their own change (merge base with `forge/main`
+234903960 to head) exported, renamed with `cargo xtask engine-names` and three-way merged (`git merge-file`) into
+this tree (worktree `D:\mudskipper-wt\prs8`, base a61c24a), and their added lines looked for here. The rest are
+shader translator and replacement shader changes, menus, input, tools, diagnostics, audio features and frame
+generation back ends (below).
+
+Taken are three, all in the texture heaps and their memory: each read to the end with its reviews, the source's
+tests running here. None changes what is drawn.
+
+### Taken
+
+| PR | Branch, author | What | Where | Switch |
+|---|---|---|---|---|
+| #3700 | `1b7272e6` (popgirl993), **approved twice on the forge** | The texture heaps' allocator (the vendored D3D12 Memory Allocator) walked every free piece of a heap before it refused a texture that did not fit, and a texture is asked of every heap of its pool, fullest first, so every placement paid that walk in each heap that refused it: 12-64 ms inside most of the long frames in the pull request's profile, with fragmented pools (the state a long session, and a card short of memory, leaves them in). Two initial values in `BlockMetadata_TLSF::CreateAllocationRequest` become `m_ListsCount`: VulkanMemoryAllocator's own fix to the same function (59734bb, its issue #343). Every request is still placed at the same heap and offset. Measured here, in the source's test on a virtual heap with 32,768 free pieces: 132.7 µs a refusal with the switch off, 41 ns with it on. Adapted: the switch is ours (an atomic in the vendored file, set before the allocator is made); the tests' helpers (`d3d12ma/test_shim.cpp`) are compiled always into the same static library, where upstream compiles them under a test-only crate feature, so no `Cargo.toml` or `Cargo.lock` change was needed (a linker takes the object only where a test names it). The source's three tests, the two answer tests with the switch both on and off. | `cmac-gpu` `d3d12ma/D3D12MemAlloc.cpp` (marked `cmac:`), `d3d12ma/shim.cpp` (`cmac_d3d12ma_set_tlsf_fast_fail`), `d3d12ma/test_shim.cpp` (new), `build.rs`, `texheap.rs` (`tlsf_fast_fail`, `search_tests`) | `CMAC_TLSF_FAST_FAIL`, **on** (the source's behaviour, which has no switch; tests pass here). `0`/`off`: the search as released. Every card. |
+| #4950 | `5e618172` (saurabhbhoir456; its #4513 item 10) | The texture heaps' allocator was made once into a `OnceLock<Option<_>>`: one failed make (the DXGI factory, the adapter or the allocator refused, e.g. at a moment of memory pressure) was kept for the run, and from then on no streamed texture was placed in a heap: each became a committed resource of its own, the slow path the heaps exist to spare. Now a failed make rests one second and is tried again; a made allocator is kept for the run as before. Adapted to this tree's allocator (vodka's pools and heap sizes, MiniXS's tight alignment) and with the fix the forge's last review asked for: the failure is dated when the make returns, not before it, so a slow failure still rests a whole second (a test of ours with a clock that moves during the make). While a failure rests nothing else is asked per texture. The source's two tests, ours for the dating and for the switch off. | `cmac-gpu` `texheap.rs` (`AllocatorCell`, `texheap_retry`) | `CMAC_TEXHEAP_RETRY`, **on** (a stability fix with tests; it acts only after a failed make). `0`/`off`: a failure is final for the run, as before. Every card. |
+| #3288 (part) | `cfd3e7c4` (AndyRCC) | The heaps that still sat at WDDM's default residency priority while holding what a frame draws into or writes: the texture heaps' pool of render targets and depth buffers and a target's heap of its own (`D3D12_RESIDENCY_PRIORITY_HIGH`, as the committed targets and the alias pool already are here), and the slabs of host copies of memory the GPU owns (`Elevated`, as the committed shader-writable buffers are). Streamed textures stay at the default, so under memory pressure the system moves those out first. Its alias-pool part is here already (`CMAC_RESIDENCY_ALIAS_POOL`). The own heap is tagged through its `GetHeap()` (the forge's review checked that `AllocateMemory` makes a heap, not a resource, there). | `cmac-gpu` `d3d12ma/shim.cpp` (`target_priority`, `set_target_priority`), `texheap.rs`, `ownedslab.rs` (`make`), `residency.rs` (`placed_heaps`, `flag_asked`) | `CMAC_RESIDENCY_PLACED_HEAPS`, **off** (needs `CMAC_RESIDENCY_PRIORITY` on, which it is by default). Open upstream with its evidence split in review: on an 8 GB RTX 4060 the paging stalls of over 1 GB past the budget were gone with the tiers on, on a 6 GB RTX 3060 the tiers were slower (18.4 against 21.6 fps on average). For 8 to 12 GB cards to try. |
+
+All three are runtime-only: listed in the warm manifest's new `RUNTIME_ONLY_ROUND8_PRS` (`pipeline/manifest.rs`), so
+setting one for a run keeps the manifest. None has a Mudskipper twin; `docs/parity-classes.txt` needs a line for each.
+
+### Already in this tree (their added lines stand here, 85% or more)
+
+#3732 (queued upload bytes restored on a concurrent release, `texevents.rs`), #3746 (the pager's refusal back-off on
+cards under 10 GiB), #3896 (placed-texture and journal leaks), #3859 (the heap feed's 8 shards), #3863 (list calls
+written down and translated by our threads), #4764 (the AVX2/BMI2 BCPack decoder), #5461 (large BC mip detiling on
+the card), #2755 (a console line that cannot be written no longer ends the run), #3549 (a message when there is no
+usable D3D12 device), #3557 (oversized save blobs), #3684 (BinkWait paced for a skipped looping movie), #1832 (the
+crash memory dump). About half of #5541 (`SUBMIT_AHEAD`) and of #3618 are here too.
+
+### In `forge/main` already (left to the round-8 upstream helper)
+
+#1998, #2613, #3323, #3335, #3958, #4133, #4153 (their change reverse-applies to `forge/main` 234903960), and #2669
+(merged).
+
+### Looked at and left
+
+- **#4256** (empty texture heaps stay mapped under a byte ceiling, so a late read of a freed texture does not
+  remove the device; approved on the forge): 650 lines, 180 of them in the vendored allocator; every run in its
+  evidence was on Linux under Proton (vkd3d-proton's fault report), the byte ceiling it was approved with has not
+  been played, and it keeps up to 1 GiB of empty heaps on the card. Worth a port of its own with a run, first among
+  the rest.
+- **#4942** (retry a failed host descriptor heap make instead of caching it): the forge's last review still blocks
+  it (a process-global set that grows for the run, and a second item); #4950, its twin for the texture heaps, is
+  taken.
+- **#392** (clamp loose write-combined windows clear of GPU-owned buffers; on an 8 GB RTX 5070 Mobile p95 113.8 to
+  56.0 ms): no conflict here, but the forge's last review finds a time-of-check race in `shadow::loose`, a lock and
+  map walk added to every non-window buffer copy, and it does not build on current `forge/main`. For a later round
+  once reworked.
+- **#4097** (128 MiB above a lowered stream budget kept for small allocations; approved): after review it acts only
+  with an explicit `--stream-budget`, which the launcher no longer passes.
+- **#3633** (lower the stream budget from the card's physical memory when DXGI's process budget reads 0), **#3231**
+  (cap the automatic stream budget on 6 GiB cards), **#3781** (a smaller RT positions pool on cards of 8 GiB or
+  less), **#2136** (a stream budget floor and modes for cards under 10 GiB), **#2073** (D3D12MA pool sizes by an
+  8 GB card): each sets or lowers a budget by card size.
+- **#4684** (`MakeResident` on every card heap after VRAM pressure and all of them at Critical): reviewers found no
+  matching `Evict`, priorities raised even where `MakeResident` failed, and no before/after; its tagging half is the
+  part of #3288 taken above.
+- **#3638** (`XTaskQueueTerminate(wait)` from a task of its own queue): the last review found two more self-deadlock
+  paths in the same change; for a later round.
+- **#2434** (the pager refuses a resource-map chunk whose size overflows its estimate; approved): only sizes near
+  2^64 are affected, which the title does not ask for; small and safe, left for time.
+- **#5405** and **#403** (keep the last complete texture visible when a streamed mip upload fails; the texture
+  problem the user names): 1,162 and 960 lines over nine and eight files, 29 conflicts here (much of
+  `texevents.rs` changed since); a port of its own with a run.
+- **#2784** (no fixed ceiling on kept unused mips, emptied at the frame reset): changes requested five times on the
+  forge; it lets the kept set grow to the card's budget, a memory change to try with a run.
+- **#2203**, **#2634**, **#2640**, **#905**, **#5496**, **#4310**, **#4834**, **#5238**, **#3662**, **#4495**,
+  **#4911**, **#5490**, **#3571**, **#3900**, **#4057**, **#1534**, **#4177**, **#2016**, **#1413**, **#4175**
+  (stream budget lending, alias-pool migration on a renderer reset, descriptor slot sweeps, scratch and spare
+  budgets, a VRAM governor, compaction, pre-made upload memory, placed host copies, heap thrash, dirty-span
+  uploads, byte-budgeted draw states, bounded caches, pipeline blob memory): each is several hundred lines over
+  files this tree has changed (3 to 85 conflicts), most with changes still requested on the forge and no
+  before/after on Windows; worth a pass each with a run, #2634 (alias-pool heaps freed on a renderer reset, for
+  8 GB cards) and #5496 first.
+- CPU paths of recording, submission and the heap feed (#888, #1229, #1260, #1309, #1432, #1444, #1459, #1555,
+  #1596, #1931, #1959, #1969, #2456, #2505, #2581, #2883, #2886, #3156, #3326, #3462, #3568, #3667, #3728, #3753,
+  #3906, #3945, #3988, #5367, #5402, #5408, #5409, #5458, #5499, #5522, #5525, #5542, #5521, #2652, #5071, #4307,
+  #4573, #4111): in `draw.rs`, `host.rs`, `heapfeed.rs`, `shadow.rs`, `barriers.rs` and `queue.rs`, where this tree
+  has vodka's and round 7's versions (most in conflict), and none with a measured gain on Windows that holds
+  against this tree; #1555 (no conflict) and #3667 are the smallest for a next round with a profile.
+- BCPack decoders #666 and #1881: #4764's AVX2 decoder is here already.
+- Frame generation and DLSS back ends (#4297 present queue, #2014 DLSS-G out-of-VRAM state, #3792, #4020, #1558,
+  #1971, #3369, #3611, #3140, #3157, #4555, #3969, #4130, #4132, #5174, #1446, #3142, #2018, #2910): each needs a
+  run with frame generation; several change the picture (mip bias, anisotropy, presets) or are FSR's. #2014 (DLSS-G
+  that reports out of VRAM rearmed) is the one for 8 to 12 GB cards to look at next.
+- Shader translator and replacement shaders (#710, #772, #1509, #1634, #1635, #1636, #1860, #1957, #1964, #1967,
+  #2098, #2572, #2580, #2805, #2890, #3096, #3121, #3386, #3394, #3458, #3505, #3511, #3625, #3656, #3765, #3785,
+  #3813, #3854, #3887, #3908, #3913, #3941, #3991, #4114, #4123, #4294, #4534, #4536, #4566, #4793, #4796, #5255,
+  #5294, #5305, #5368, #5441, #5510): they change what shaders compute or are in code vodka's translator sets
+  changed; #4294 (approved: a null view for an empty heap slot) and #3813 (opaque rays in eleven replacement
+  programs that hang NVIDIA cards, which changes shadows) are the ones to weigh next, each with a run.
+- Linux or Wine only (#4703, #5549: a breakpoint under Wine), Intel or AMD only (#1983, #3990, #4648, #4487,
+  #3727), loader rewrites (#1386, #1439, #2289, #3078, #3367, #4621, #3588), audio (#2458, #2791, #2818, #2819,
+  #3123, #3828, #3858, #4649, #5130, #2997), menus, input and settings (#994, #1871, #1879, #1999, #2134, #2220,
+  #2563, #2604, #2658, #3274, #3362, #3524, #3731, #3890, #3891, #3892, #3932, #4160, #4567, #4571, #4686, #5021,
+  #4980, #5480), tools, tests and diagnostics (#629, #664, #1724, #1789, #1812, #1946, #2079, #2669, #2671, #2930,
+  #3061, #3224, #3377, #4093, #4485, #4822, #5085, #5508, #5528), and the build profile (#5407).
+
+### Checks (2026-12-12, worktree `D:\mudskipper-wt\prs8`, MSVC, `--offline --locked`, `CARGO_BUILD_JOBS=2`, target `D:\mudskipper-wt\target-prs7`)
+
+`cargo clippy --workspace --all-targets -- -D warnings` in `nvidia/cmac`: clean. `cargo test --workspace
+--no-fail-fast`: 46 test binaries and doc-tests, 2,838 passed, 0 failed, 79 ignored, among them the sources'
+tests ported with each item and ours (`texheap::search_tests`, `texheap::tests`, `residency::tests`, the warm
+manifest's runtime-knob tests). With `CMAC_TLSF_FAST_FAIL` turned off by hand in the timing test, it failed as it
+should (132.7 µs against 342 ns a refusal); the file was put back. No shader, replacement shader or translator
+file was changed, so the `mudskipper-gpu` `rt::replace` tests were not needed. Nothing was run in the game. The
+worktree needed `cmac-formats`' `bcpack-tables.bin` (ignored by git) to build; it was copied from the worktree's
+own `crates/mudskipper-formats` copy (same hash).
+
+### Credits
+
+LarpCity (larpcity/larp, GPL-3.0): #3700 by popgirl993 (with VulkanMemoryAllocator's fix 59734bb, MIT), #4950 by
+saurabhbhoir456, #3288 by AndyRCC.
+
+### New switches (no Mudskipper twin; `docs/parity-classes.txt` needs a line for each)
+
+`CMAC_TLSF_FAST_FAIL` (on), `CMAC_TEXHEAP_RETRY` (on), `CMAC_RESIDENCY_PLACED_HEAPS` (off). Each is read once.
+
+## 2026-12-12: round 8, vodka open PRs and MiniXS
+
+Worktree `D:\mudskipper-wt\forks8` (detached at a61c24a), nothing committed. Sources: vodka (skuza-oss/vodka,
+GPL-3.0-or-later; no release since v0.6.3, b419376, which round 7 ported) and its open pull requests
+`origin/pr/<n>`; MiniXS (Androtim/MiniXS, GPL-3.0-or-later) `v2.2.0-rc.2..origin/main` and its branches
+`exp/minixs-x-vodka`, `feat/auto-cold-cache-warmup`, `feat/pool-sparse-compaction`,
+`fix/gpu-card-bump-pool-recycling`. Every item was checked against this tree's code, not only against the
+notes. Method: each pull request's files exported (merge base and head) with `git archive`, renamed with
+`cargo xtask engine-names`, then a three-way `git merge-file` on LF copies against this tree's file (#856
+merged clean; #385, #857, #402 and #804 were placed by hand because the tree's code around them differs).
+All work is in `nvidia/cmac` (the CMAC Engine). Nothing in `crates/mudskipper-*`, `apps/mudskipper`, the
+settings files or the coordinator's files was touched. Nothing was run in the game.
+
+### Taken
+
+- **zlib blocks cut inside their checksum trailer** (vodka PR #856, 2b7b4d6 by kstaff123, its issue #827).
+  Round 7's decoded zlib working set (`CMAC_INFLATE_CACHE_MB`, vodka bc10254) made a crash on entering play:
+  a decode that failed on a block whose 4-byte Adler-32 trailer is cut short (the title asks for a few such
+  64 KiB blocks) left the destination unwritten, where decoding in place had left the decoded bytes there.
+  `cmac-hle` `modules/dstorage.rs`: `inflate_with` tries the whole stream (libdeflate or zlib-rs) and then
+  `inflate_cut_short` (zlib-rs raw inflate, header and the trailer bytes that are there checked), which
+  accepts a stream only when its deflate data is whole and fills the destination exactly;
+  `inflate_or_partial` returns what it decoded with the error, and `execute` copies it to the destination
+  either way. `dstorage/inflate_cache.rs`: `serve` returns the decoded part with the error and never
+  remembers a failed block. Switch **`CMAC_ZLIB_CUT_TRAILER`** (ours; vodka has none): on, `0`/`off` refuses
+  such blocks as before (their decoded bytes still written). Tests: vodka's four (`inflate_tests`, both
+  back ends) and three of the cache's, plus `a_cut_trailer_is_accepted_unless_switched_off`.
+- **A lost or closed window ends the title through its suspend** (vodka PR #385, 0b59cf6 by rinsrevenge and
+  ecda75f by Anon0ne, its issue #267). `std::process::exit` after the window was lost ran the DLL teardown
+  while DLSS frame generation's threads still used what it tore down (an access violation after closing).
+  `cmac-gpu` `host.rs`: `lost_window_ends` calls `window_gone` (once), which runs the handler the HLE set
+  (`on_window_gone`, new, exported from `lib.rs`), else saves the pipeline cache and terminates the process;
+  the fallback window's `window_proc` (the layer's own window, when the title made none) sends `WM_CLOSE` to
+  the same handler. `cmac-hle` `modules/d3d12x.rs` sets it at device creation to `lifecycle::window_gone`
+  (new), which is `end_title("window gone", ...)`: the title's suspend routines, the deadline thread, the
+  pipeline cache saved, `TerminateProcess`. The tree already routed `WM_CLOSE`/`SC_CLOSE` of the title's own
+  window through `end_title` (`is_title_window`), so only the lost-window and fallback-window halves were
+  new. Switch **`CMAC_WINDOW_GONE_SUSPEND`** (ours): on, `0`/`off` exits as before. Test:
+  `host::window_gone_tests::close_routes_in_a_private_process` (a child process, as vodka's). Vodka's HLE
+  subprocess test was not taken: `end()` saves the pipeline cache and has other side effects in a test
+  process.
+- **A panic while a pipeline is made is kept as a pipeline not made** (vodka PR #857, 22c4902 by kstaff123).
+  A panic in `Pending::make` ended the worker with its pipeline still counted as waiting, and the startup
+  compile and its progress line waited for good. `cmac-gpu` `pipeline/make.rs`: `make_caught` wraps `make`
+  in `catch_unwind` (`make_with`); `failed_by_panic` logs the key, the shaders and the message at error
+  level, closes the blob warm-up scope (`unless_on_disk`), forgets the description, sets `made` to
+  `Some(None)` (its draws dropped, as for a refused pipeline) and wakes the waiters (`notify_done`). Used on
+  the title's thread (`make_here`), with no workers (`start`) and in the worker loop. Switch
+  **`CMAC_PIPELINE_CATCH_PANIC`** (ours): on. Test: `a_make_that_panics_is_kept_as_a_pipeline_not_made`.
+- **The compile's critical free-memory band** (vodka PR #402, f918bed by rinsrevenge, its issue #244: on a
+  32 GiB PC the compile RAM guard throttled to two workers with 842 MB free and the driver's compiler still
+  ran the PC out of memory and froze it). `cmac-gpu` `pipeline/make.rs` `wait_for_commit_headroom`: with the
+  compile RAM guard (`CMAC_COMPILE_RAM_GUARD`) and the commit wait on, the second worker waits too while the
+  free physical memory or the commit headroom (this tree's figure, page file growth counted) is under 1 GiB,
+  until both are back to 2 GiB (`waits_critical`, `wait_for_critical_memory`); the first never waits, so the
+  queue keeps draining. The workers past the second read the free memory before every pipeline they take
+  (`GlobalMemoryStatusEx`, under a microsecond) instead of every sixteenth; the commit is still read every
+  sixteenth turn (`K32GetPerformanceInfo` costs more). Only during the bulk compile (the startup hold and
+  the render phases' wait), as before. Not taken: vodka's fit of the worker counts to the free memory at the
+  start (one worker per 1.5 GiB free): the waits already follow the memory as it changes, and a count fixed
+  at the start would slow a first compile for the whole run. Switch **`CMAC_COMPILE_RAM_CRITICAL`** (ours;
+  vodka has none): on, `0`/`off` as before. Test: `the_second_worker_waits_only_when_free_memory_is_critical`.
+- **Fed-heap submissions woken by their last writer** (vodka PR #804, c616294 by Altroo). `cmac-gpu`
+  `heapfeed.rs` `writers_done`: past its spins and yields, a submission waiting for the title's threads to
+  finish copying their bytes slept 1 ms at a time (round 6's port of vodka f66e98a), which on Windows can be
+  a whole timer tick. Now it blocks on the first busy writers' count (`WaitOnAddress` through
+  `fence::wait_on_address`, 1 ms at most at a time, so a missed wake costs no more than before) and the last
+  writer of that count wakes it (`WriterWaiters`, `Pending::take`). Switch **`CMAC_FEED_WAIT_WAKE`** (ours;
+  vodka has none): on, `0`/`off` sleeps as before; only with `CMAC_FEED_WAIT_SLEEP`. Tests: vodka's two.
+
+All five new switches are in `pipeline/manifest.rs` (`RUNTIME_ONLY_FORKS8`), so changing one keeps the warm
+manifest, and in `docs/environment-variables.md`.
+
+### Already here (checked in the code)
+
+- #930 (audio: unlock the mix when the title has no output, vodka #279): here from LarpCity #211, with a
+  fuller hook.
+- #919 (host RAM floor): here as `CMAC_HOST_RAM_FLOOR_MB` (LarpCity #1162).
+- #405 (high-performance adapter on two-GPU PCs): `host.rs` and `adapter.rs` already pick it.
+- #585 (Blackwell `-Od` variant of `191ecaed66eea3b1`): `shader_replace.rs` and `apps/cmac/build.rs` have it.
+- #793's texture heap block change: cards under 10 GiB already get 32 MiB blocks (`texheap.rs`).
+- #905, #683, #690, #677: round 7.
+- #601 (indirect dispatch split from 2 to 4, KleynArt): `indirect.rs` `SPLIT = 4` already.
+
+### Left out
+
+- #904 (indirect dispatches split in eight, rinsrevenge, its issue #502): fixes stale indirect lighting in
+  the bottom tiles at render sizes over 32,767 tiles of 16x16 (with four parts), which this tree reaches only
+  with `CMAC_ULTRAWIDE` at large native sizes (5120x2160 and up). It changes the clamp's HLSL (`SPLIT`, the
+  list budget 2^27 to 2^29) for every size and adds four empty dispatches to every split record. A picture
+  change for an ultrawide case; worth a later port behind a switch that starts off if an ultrawide player
+  reports it.
+- #547 (tighter 8 GB heap blocks, placement cap and mip retention, x0sman): lowers the target and the
+  placement cap on cards under 10 GiB. Nothing lowers budgets by card size here.
+- #793's DetailGuard and #826 (adaptive VRAM profile): drop detail or budgets by card size. Same rule.
+- #516 (`CMAC_KEPT_FLOOR_MB`, 384 MiB of mips kept over the target): would keep 8 GB cards over their target;
+  against the kept ceiling this tree took from an 8 GB card's report.
+- #352 (upload memory made ahead on a worker, CarpetHead, port of LarpCity #3662): 1,463 lines on vodka
+  v0.5.5's `heaps.rs`; vodka took its own answer instead (a3afc7a, shared upload arenas made ahead), which
+  round 7 ported (`CMAC_UPLOAD_ARENA_SHARED`, `CMAC_UPLOAD_ARENA_AHEAD`). Its 128 MiB pooled heaps (up to 16)
+  would also cost RAM on 16 GB PCs.
+- #512, #513, #514 (MunchkinSlayer: job workers woken when the main thread joins a task graph, the title's
+  job wait through `WaitOnAddress`, the lighting phase split three ways and the heaviest phases first): byte
+  patches of the title's code for one build and changes to how its job system sleeps and wakes (2,300
+  lines together, no measurement in the pull requests, not merged). A hang in the title's job system cannot
+  be ruled out without playing; a candidate for a round with game tests.
+- #909, #870, #889, #844 (Altroo: command list scratch buffers pooled by size, small descriptor watch sets
+  inline, deferred list chunk slots reused, deferred streams recycled without a spill vector): CPU
+  allocation work in hot paths (`host.rs`, `draw.rs`, `list/thin.rs`) with no measurement given, not merged;
+  #870 reshapes the descriptor watch sets that decide what is redrawn. Left for when vodka merges them.
+- #530 and #528 (aqu1nex: "placed uploaded copies, OOM heap retry, mip lock release, fillclose batch, draw
+  rebuild, and bvh guards", 880 lines in 7 files; "HLE memory, storage, save, crash, and alias pool stability
+  fixes", 505 lines in 5 files): rollups on vodka v0.5.5 that name no source but one LarpCity issue (#5210, a
+  save manifest cut short, which this tree already mentions), not merged. Each part would have to be matched
+  to its source and checked against this tree's heaps, shadow, crash and save code first; not in this round's
+  time. Round 7 took LarpCity's own allocator retry (#5124), copy staging placement (#5404) and mip reads
+  (#4969), which may cover some of it.
+- #470 (fast BCPack crate): a new dependency.
+- #412 (diagnostics) and #729 (needs the tiled alias pool, not in this tree).
+- #402's start-up fit of the worker counts (above).
+- By kind, as in round 7: launcher and Tauri app, translations of the launcher, updater, installer and
+  packaging, input mapping, gyro and pad features (#636, #923, #617, #913 and others), ultrawide options,
+  docs and agent instructions, CI, tests-only changes, Linux and Wine paths, mod loading.
+- #628 (merges v0.6.3 and localizes a launcher warning): launcher only.
+
+### MiniXS
+
+- `v2.2.0-rc.2..origin/main`: `origin/main` (8a58d63b) is the v2.1.0 line and does not descend from
+  v2.2.0-rc.2. Its two commits are #531 (here since rounds 2 and 6) and #507 (docs). `origin/v2.1` is
+  b42c54b2 (= v2.2.0-rc.2, round 7). Nothing new.
+- The four branches have not moved since round 2 (`exp/minixs-x-vodka` 83be6c92, `feat/auto-cold-cache-warmup`
+  ba6a9d38, `feat/pool-sparse-compaction` e3065e2a, `fix/gpu-card-bump-pool-recycling` d31fa431). Checked
+  again in the code:
+  - `feat/pool-sparse-compaction`: against VIctory's `pool.rs`; this tree has no such pool (textures come
+    from D3D12 Memory Allocator heaps, best fit by size, `texheap.rs`). Not portable.
+  - `fix/gpu-card-bump-pool-recycling`: against VIctory's bump-only `CardBumpPool` in `ahead.rs`; this tree
+    has none (`heaps.rs` releases empty card heaps, keeps one spare of each kind and trims an idle spare,
+    `CMAC_SPARE_TRIM`). Nothing to fix.
+  - `feat/auto-cold-cache-warmup`: the old CLI's warm-up; the launcher's preload passes do it here.
+  - `exp/minixs-x-vodka`: vodka v0.4.15's shaders and DXIL passes on MiniXS v2.1; this tree has vodka's later
+    work (`f16native`, `meshexact`, `CMAC_RT_FAST_TRACE`, `CMAC_ALIAS_DIRECT`; `FAST_FP` off by choice). Not
+    here: the zero-geometry-shader rectangle path (`RectMode::ExpandTriangles`, `expand_rect_draw`), scoped
+    indirect barriers (`clamp_after`, `indirect_epoch`, `rect_indirect_cache`) and `meshcounts`. They are
+    translator and barrier changes that vodka v0.6.3 also has; this tree has its own rectangle strip
+    (`CMAC_RECT_STRIP`, vodka 513dffb). A candidate for a translator round with a picture check, not taken
+    here.
+
+### What the docs say about low-memory cards and frame rate
+
+- vodka README: `CMAC_KEEP_GRAPHICS_PIPELINES` (here), `CMAC_IN_WORLD_PIPELINE_WORKERS` (here),
+  `CMAC_HITCH_MS` (here), `CMAC_THIN_PRIORITY` (here), the background E-core placement (here as
+  `CMAC_CORES_BG`, off); not here: `LARP_LAZY_PIPELINES` (skip the full pipeline list's replay, which vodka
+  itself says makes a first visit less smooth) and `LARP_PIPELINE_BANNER` (the progress line only at the
+  start), neither a frame-rate or memory item. `LARP_RR_PREWARM_SR` and `LARP_DLSS_KEEP_SR` (keep DLSS Super Resolution beside
+  Ray Reconstruction, prewarm it on cards of 10 GiB and up): this tree has no Ray Reconstruction, so neither
+  applies. Its PC Setup checks (page file, NVIDIA shader cache profile, the GPU on two-GPU PCs, GPU
+  scheduling, driver, overlays, RAM and disk): the launcher's PC checks (`launcher/pcchecks.rs`, the page
+  file in `launcher/cmac.rs`) cover the page file, GPU scheduling and NVIDIA's shader cache size; the engine
+  has the shader cache profile tool (`nv-profile`, `advisor.rs`).
+- vodka CHANGELOG, low-memory fixes: Streamline's out-of-VRAM warning accepted for frame generation on 8 GB
+  cards (here), high residency priority for the alias pool on cards under 10 GiB
+  (`CMAC_RESIDENCY_ALIAS_POOL`, here), GPU detiling with a bounded scratch pool (here), the kept-mips budget
+  (`CMAC_KEPT_MIPS_MB`, here), the DXCache trimmer (here, `CMAC_DRIVER_CACHE_TRIM`). Lacking: none found that
+  does not lower budgets by card size.
+- MiniXS README, FAQ and troubleshooting: for 6 to 10 GB cards they advise the Series S profile, a lower
+  stream budget (`--stream-budget 2000` to `2500`), Texture Detail one step down, the NVIDIA shader cache
+  profile at 1024 MiB on 8 GB cards, an SSD page file of 16 to 32 GB, Resizable BAR and GPU scheduling. This
+  tree has `--stream-budget` and the profile tool, and the launcher checks the page file and GPU scheduling;
+  it does not lower anything by card size on its own (the rule here), so those stay the player's choice. The
+  FAQ's engine points (tiled resources, pooled placed textures, pipelines released to disk) are all here.
+
+### For the coordinator: `docs/parity-classes.txt`
+
+The five new switches have no twin in Mudskipper; `docs/parity-classes.txt` (not edited here) needs a line
+each, or the xtask parity test fails. Suggested:
+
+```
+CMAC_ZLIB_CUT_TRAILER engine-specific: the CMAC Engine accepts a zlib storage block whose checksum trailer is cut short and always writes what a failed decode decoded, on unless 0 (cmac-hle dstorage.rs and dstorage/inflate_cache.rs, vodka PR #856, round 8, 2026-12-12); Mudskipper's storage reads have no decoded zlib working set
+CMAC_WINDOW_GONE_SUSPEND engine-specific: the CMAC Engine ends the title through its suspend when its window is lost or the fallback window is closed, on unless 0 (cmac-gpu host.rs, cmac-hle lifecycle.rs, vodka PR #385, round 8, 2026-12-12); cmac only, as CMAC_EXIT_ON_LOST_WINDOW
+CMAC_PIPELINE_CATCH_PANIC engine-specific: the CMAC Engine keeps a pipeline whose make panics as not made instead of hanging the compile, on unless 0 (cmac-gpu pipeline/make.rs, vodka PR #857, round 8, 2026-12-12); cmac only
+CMAC_COMPILE_RAM_CRITICAL engine-specific: with CMAC_COMPILE_RAM_GUARD, the CMAC Engine's second pipeline worker also waits under 1 GiB of free memory or commit until 2 GiB, on unless 0 (cmac-gpu pipeline/make.rs, vodka PR #402, round 8, 2026-12-12); cmac only
+CMAC_FEED_WAIT_WAKE engine-specific: with CMAC_FEED_WAIT_SLEEP, the CMAC Engine's fed heap blocks on its writers' count and is woken by the last writer instead of sleeping 1 ms, on unless 0 (cmac-gpu heapfeed.rs, vodka PR #804, round 8, 2026-12-12); cmac only
+```
+
+### Checks
+
+In `nvidia/cmac` with `CARGO_TARGET_DIR=D:\mudskipper-wt\target-vodka7`, `CARGO_BUILD_JOBS=2`, after the last
+code change: `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` finished with exit 0
+and no warnings; `cargo test --offline --locked --workspace --no-fail-fast` exited 0 with no failures
+(cmac-gpu 1131 passed, 51 ignored; cmac-hle 663 passed, 8 ignored; cmac 176 passed, 1 ignored; cmac-shader
+389 passed, 7 ignored; every other suite passed). No shader or translator file changed, so the root
+`rt::replace` test was not needed. `crates/cmac-formats/src/bcpack-tables.bin` (ignored by Git) was copied in from the round-7 worktree
+so the workspace builds; it is not to be added.
+
+## 2026-12-12: round 8, LarpCity main aad142541..234903960
+
+LarpCity's main (larpcity/larp, GPL-3.0-or-later) from our round-7 sync aad142541 to forge/main 234903960, 95
+commits, merged into the CMAC Engine (`nvidia/cmac`) by the three-way method of earlier rounds: each taken
+commit's parent and the commit itself exported, renamed with `cargo xtask engine-names`, then `git merge-file` of
+this tree's file against them (LF copies), every conflict read and resolved by hand keeping both sides. Every code
+change carries a comment with the pull request, its author, the source commit and the date. Worktree
+`D:\mudskipper-wt\up8`, detached at a61c24a, nothing committed. New files are marked with `git add -N`.
+
+### Taken
+
+Shader translator and shader replacements (the translator's sources are part of the shader cache's key, so every
+player's programs are translated once more on the first start after this round):
+
+- #6235 (ExzoTikStyle), 2fac2bf25: runs of float atomic min/max on one address are lowered as one compare-exchange
+  loop instead of one loop each, so the program has fewer blocks and fewer loop trips on the card
+  (`emit/lower.rs` `float_atomic_run`, `emit/bitcode.rs`, its hardware test in `emit/buffer_tests.rs`). The
+  `bitcode.rs` conflict was resolved by adding its `blocks_and_phis` test helper to this tree's own test block.
+- #6234 (ExzoTikStyle), e180dc90c: three shadow ray-query replacements
+  (`shaders/replace/1250dc0656b3c091`, `fb515ca95d694c18`, `ffd9788ba9fec033`) share one inline ray-query walk
+  instead of one per query, with the query lists they are checked against (`apps/cmac/tests/shadow_queries/*.txt`,
+  new) and the test in `apps/cmac/tests/shader_sources.rs`. Its third test (`shadow_replacements_keep_wave32_on_both_host_profiles`)
+  is left out: it reads a replacement list and heap-limit folders LarpCity's build script makes and ours does not;
+  the build compiles the three with dxc and fails on an error (they compiled). The procedural-primitive skip flag is
+  kept on all seven ray queries. Not one of Darner's files; the picture is the same, the work per shadow ray is less.
+- #6012 (vanya890), 7dad045c8: the `v_mbcnt_lo` hardware check runs one lane, so it holds on every card (test
+  only, `emit/buffer_tests.rs`).
+- #1586 (mihalij, with ExzoTikStyle and vanya890), cf0996a2b: a translator panic no longer kills a pipeline
+  worker or leaves a waiter asleep for good. `pipeline.rs` `catch_translation` takes a panicking translation as a
+  failed one (kept as failed, asked once); `pipeline/make.rs` `catch_make` marks the pipeline unavailable and
+  wakes its waiters; the translator's thread-local mode flags are restored on unwind through the new
+  `cmac-shader/src/scope.rs` (`emit/lower.rs`, `ir.rs`, `structure.rs`), with tests. This tree has no forced
+  32-lane mode (that came with #5982, not taken), so that one line of LarpCity's test is left out.
+
+Card memory, streaming and submission (`crates/cmac-gpu`):
+
+- #6271 (aptenstudio, with yahiake, mihalij and others; issues #5320 and #6070), 3f516a155, two parts:
+  - The heap of an alias pool layout the title replaced (an in-game upscaler change) stayed on the card for the
+    rest of the session. Now the view slots that still show a resource placed there are found and made again at a
+    submission, and the heap leaves with its last resource (`poolheap.rs` `Replaced`, `replaced_due`,
+    `replaced_looked`; `descriptor.rs` and `descriptor/host.rs` `slots_placed_in`, `remake_placed_in`, `Again`;
+    `host.rs` `let_replaced_pools_go`; `resource.rs` `written_is`; `shadow.rs` `copies`). Pool sharing is on for
+    cards under a 10 GB budget, so this is memory an 8 to 10 GB card gets back. New switch
+    `CMAC_POOL_LET_GO`, on as in LarpCity; `0` drops the layout as before. Adapted to this tree's kept slots
+    (`KeptSlots`: the lock-free bit, then a copy under the stripe), its `RwLock` texture copies (`try_read`) and
+    vodka's lock-free draw look in `make_from` (taken only for a plain making).
+  - Pooled textures the title discards for its shaders to read or write are given zeros first (a clear of a
+    render target, or copies of zeros), which ends the green and red fringes on the water on cards where the pool
+    is shared (`barriers.rs` `taken`, `zero_textures`, `zeroed_batch`, `copied_batch` and the rest, with tests and
+    hardware tests). It changes what the picture shows, so it sits behind the new switch `CMAC_DISCARD_ZEROS`, off
+    (the picture rule); LarpCity has it on. Recorded through this tree's `Rec::list7` (counted as work).
+- #6200 (ExzoTikStyle, after MrHumanRebel's #5695), 7b84ad193: the fed graphics heap's copies are sent early once
+  512 KiB are queued and the readers before them have retired (`heapfeed.rs` `QUEUED_BYTES`, `try_early`;
+  `host.rs` `heap_early`, `try_feed_early`; `shadow.rs` `test_fed`). This tree's heap feed is sharded (LarpCity
+  #3859 with vodka 45c0aaf), so the queued count is also kept by the shard path; behind the new switch
+  `CMAC_HEAP_FEED_EARLY`, off (adapted, and only a game run can show it helps).
+- #6195 (ExzoTikStyle, supersedes #2886), fbb66d80a: the release reaper's admission is bounded (4,096 entries,
+  64 MiB) and resources it cannot size are retired at once; releases go as one entry per batch (`host.rs`
+  `ReleaseEntry`, `ReaperBatch`, `bury`). Inside the existing `CMAC_OPT_RELEASE_HELD` path; no new switch.
+- #6291 (ExzoTikStyle), 389ef4206: the idle-window sweep retires the windows it lets go in batches of up to
+  16 MiB (one reaper entry a batch, not one a window), makes its memory queries outside the table's lock, and
+  prunes dead card entries even when nothing is let go (`shadow.rs` `let_go_idle_from`, `idle_window_test`,
+  `retire_idle`, `batch_shadow_chunks`, with three tests; `host.rs` `retire_release_many` opened to it). This
+  tree's waits are kept in the sweep's test: the shortest wait after the host refused memory (open pull request
+  #5124, `CMAC_OOM_RETRY`) and under the commit valve's floor.
+- #6276 (Yahia Kemari), 134918fa5: GPU memory is let go after the locks that guard it, not under them: a slab heap
+  let go is handed back and dropped after the slab lock (`ownedslab.rs` `Placing`), and a mip read's memory is
+  made and zeroed before the mip table's lock (`mips.rs`). Fewer threads held up behind a driver release.
+- #6124 (Logan), 559c45bc4: a buffer several bottom levels share is counted once in the live ray-tracing parts
+  (`rt.rs` `live_parts`, deduplicated with a fast set instead of a sort). Vodka's read-lock fast path and this
+  tree's `upload_live_tables` kept.
+- #3438 (BeegSchmooze, issue #3237), 0d8cd4eca: a kept view the title asks for again gets a second chance before
+  it is dropped at the cap, so a view still in use is not read as no view (low mips) when driving back into an
+  area (`descriptor.rs` `entry_kept`, `asked_again`, with tests).
+- #2416 (Artemiy, with vanya890), 62cdad99f: a pipeline bind keeps its pipeline and root signature under one lock
+  (`host.rs` `keep_pipeline`, `bound_pipelines`), a submission's set of objects sent is kept per thread
+  (`SentObjects`), and mesh draws, the budget zeroing and region resolves use the list7 cast once instead of a
+  cast each call (`draw.rs`, `host.rs`, `list.rs`); `draw.rs` also skips building an empty view list. Through
+  this tree's `Rec::list7`, so those calls count as work for the empty-list skip.
+- #6286 (ExzoTikStyle, with vanya890, TankTopGorilla and mihalij; carries #6031 forward), c9d026b06: at a present
+  only the presenting queue passes its unmet waits; other queues keep theirs, so a consumer is not run before its
+  producer publishes (`queue.rs`, `fence.rs`, `host.rs`, `dlssfg.rs`, `list.rs` `ValueWait::for_test`, tests in
+  `queue.rs` and `list/wait_tests.rs`). New switch `CMAC_PRESENT_RELEASE_SCOPED`, on as in LarpCity; `0`
+  forces every queue at a present as before.
+- #3285 (Rudra), 512cfb7a6 and d063ce6aa: committed render targets placed in heaps of their own, an opt-in test
+  (`placedrt.rs`, new; `resource.rs`; `poolheap.rs` `castable_info` opened to it; `host.rs` `placedrt::second`).
+  Behind the new switch `CMAC_COMMITTED_RT_PLACED_TEST`, off as in LarpCity.
+- #6192 (mihalij), 47cffcc37: `CMAC_ALIAS_SHARE` keeps the warm pipeline manifest (it picks memory, not a
+  pipeline's description). Listed with this round's new switches in `pipeline/manifest.rs` `RUNTIME_ONLY_UP8`,
+  with the keep test.
+
+Loader and system calls:
+
+- #4383 (s3lverd), b20145818: the loader's `layout()` reads are bounded by the image's size
+  (`cmac-loader/src/relocate.rs`).
+- #6248 (mihalij), 342140d27: the zero-format 1D tiling probe the title makes is answered
+  (`cmac-hle/src/modules/xg.rs`).
+- #6267 (Yahia Kemari), 3771517c8: a storage file's length is asked once and kept, not before every read
+  (`cmac-hle/src/modules/dstorage.rs`, `File::len`). Vodka's per-open generation kept.
+
+### New switches
+
+| Switch | Default | What it does |
+| --- | --- | --- |
+| `CMAC_POOL_LET_GO` | on (as LarpCity) | A replaced alias pool layout's heaps leave the card once no slot shows them (#6271). |
+| `CMAC_DISCARD_ZEROS` | off (LarpCity: on) | Zeros for pooled textures the title discards for its shaders (water fringes, #6271). |
+| `CMAC_PRESENT_RELEASE_SCOPED` | on (as LarpCity) | A present forces only its own queue past unmet waits (#6286). |
+| `CMAC_HEAP_FEED_EARLY` | off (LarpCity: on) | Fed heap copies sent early from 512 KiB queued (#6200), adapted to the shards. |
+| `CMAC_COMMITTED_RT_PLACED_TEST` | off (as LarpCity) | Committed render targets placed in heaps of their own (#3285). |
+
+All five and `CMAC_ALIAS_SHARE` are runtime-only in the warm manifest. None has an AMD twin: they need lines in
+`docs/parity-classes.txt` (coordinator's file) before `cargo xtask switches --parity` and the xtask test.
+
+### LarpCity defaults this tree overrides
+
+- `CMAC_DISCARD_ZEROS` off here, on in LarpCity: it changes what the picture shows (the picture rule).
+- `CMAC_HEAP_FEED_EARLY` off here, on in LarpCity: adapted to this tree's sharded heap feed and unproven here.
+- #6004 79a3a4670 (record priority): already here as `CMAC_OPT_RECORD_PRIORITY` from the round-7 pull request
+  port; ours kept.
+
+### Left out
+
+- #5963 (Yahia Kemari, rebuild of #3746), 4b2816246: this tree already has the scoped wake signals and the refusal
+  backoff (vodka's version, more refined). The rest (a refused map's rollback wakes its waiters, the streak kept
+  across that wake, test observability) saves under 1 ms of a streaming thread's park and would need rewriting
+  for vodka's reserve-first hand-out (19 conflicts).
+- #4114 (Xyzstk and others), ba0bd057b: compute EXECZ scalar joins and group barriers. It changes how many compute
+  programs are lowered and refuses some it translated before (their dispatches would drop); only a game run can
+  show the picture is unharmed, and it conflicts with this tree's translator.
+- #5982 960492f8d (3,351-line translator change, 11 conflicts) and #5978 36b33a353 (opt-in loop-invariant motion,
+  not on by default, 9 conflicts): too large for this round.
+- #5928 63302cab9: the warm manifest keyed by an explicit source list; risky with this tree's many extra sources,
+  start-up only.
+- #6236 73487896b: menu input during warm-up (interface; conflicts with this tree's preparation flow).
+- #6164 eab552ed5: our program eae3498e6553afa8 is vodka's native 32-lane replacement; the bug was in the
+  translation under Proton, and its uint change would desync from our float4 read.
+- #6288 97935c848: texture dimension and mip limits checked earlier. Validation only; it could refuse a texture
+  the host makes today, with no speed or memory gain.
+- #5858 e9975a116 and #5852 d2713d0ab: how a few switches' values are read (numbers past their width, off-words in
+  any case). Nothing changes at default settings; #5858 also touches a translator source.
+- #5590 9e562c072: lowering of two dot-product instructions no known program here needs.
+- #2027 7553af899: library-loading hardening; not speed or stability, and it touches how the upscaler's libraries
+  load.
+- #6282 f0a37eae0: integrated graphics only; discrete cards unchanged by its own tests.
+- #6203 db0d228ac: an experimental record-set guard for one title build.
+- #2960 18f73e6b9: a test of code that differs here.
+- #3784 9791c96c0: needs the `fast-bcpack` crate, not in the offline cargo cache.
+- #6198 a6fb249f1: `cmac-hle` settings files (coordinator's uncommitted work) and diagnostics.
+- #3890 16c3f3c7e: an input feature. #4255 (sgd5): a shader survey scanner. #1844 ee38f8817 and #4955 49c242ad2:
+  diagnostics only. #6190 1ecdb2e36: Wine only. #3624 13c765778: FSR frame generation proxy (NVIDIA keeps DLSS
+  frame generation).
+- CI, documentation, tools, Linux and launcher commits: #6100, #6277, #4959, #6245, #6253, #6042, #5073, #6108,
+  #5446, #6027, #5593, #1589 and the measurement tools.
+
+### Clippy fixes in ported code (no behaviour change)
+
+- `host.rs` `drain_ready_in_place` (#6195): `append` for `extend(drain(..))`.
+- `shadow.rs` `let_go_idle_from` (#6291): `BTreeMap::extract_if` is newer than the workspace's minimum Rust (1.88);
+  the keys are collected and removed under the same lock instead.
+- `heapfeed.rs` test (#6200): the constant assertions are `const` blocks.
+- `pipeline.rs` test (#1586): `Some(x.ok()?)` written `x.ok()`.
+
+### Checks run (2026-12-12)
+
+- `nvidia/cmac`, target `D:\mudskipper-wt\target-up7`, `CARGO_BUILD_JOBS=2`:
+  `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`: clean.
+  `cargo test --offline --locked --workspace --no-fail-fast`: 46 test binaries, 2,908 passed, 0 failed, 86 ignored.
+- Worktree root, target `D:\mudskipper-wt\target-up7-root`, `MUD_D3D12_ADAPTER=__ci_no_hardware__`:
+  `cargo test --offline --locked -p mudskipper-gpu --lib rt::replace`: 9 passed, 0 failed.
+- The game and the built executables were not run.
+- `crates/cmac-formats/src/bcpack-tables.bin` (git-ignored, needed to build) was copied from this worktree's own
+  AMD copy, the same bytes (SHA-256 checked); it is not added.

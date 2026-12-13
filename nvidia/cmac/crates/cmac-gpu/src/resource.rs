@@ -1307,6 +1307,10 @@ pub(crate) struct HostTexture {
     /// in, which holds the views' reads and the copies out of it). None
     /// for a title texture's host copy.
     rest: Option<u32>,
+    // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155 (aptenstudio and others): whether it shares the alias pool's
+    // memory, for CMAC_DISCARD_ZEROS (2026-12-12, round 8).
+    /// It lies in the alias pool's heap (`crate::poolheap::pooled`).
+    pooled: bool,
 }
 
 /// The layouts of a host texture's subresources ([`HostTexture::layouts`]):
@@ -1704,6 +1708,26 @@ pub(crate) fn cast_at(
         Some((copy, _)) if copy.casts().contains(&format) => Some(Ok((written, copy))),
         _ => Some(Err(Left::NotCastable)),
     }
+}
+
+// From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155 (aptenstudio and others): for a replaced alias pool's slots
+// (2026-12-12, round 8).
+/// Whether `texture` is the host copy of the title texture the host writes
+/// at `address`. Makes none, and waits for none being made, which is then
+/// taken for `texture`.
+pub(crate) fn written_is(address: u64, texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) -> bool {
+    // Under the table's lock to the end: a texture leaves it before it is
+    // freed.
+    let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(&at) = targets.get(&address) else { return false };
+    // (Not waited for: the lock is held over a copy's making, which takes
+    // the table's.) (A read of this tree's `RwLock`, 2026-12-12.)
+    let made = match resource(at as This).host.made.try_read() {
+        Ok(made) => made,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return true,
+    };
+    made.as_ref().is_some_and(|(copy, _)| copy.texture == *texture)
 }
 
 /// Whether `this` is a texture [`texture_at`] made for views placed in
@@ -2153,6 +2177,7 @@ impl HostTexture {
         HostTexture {
             layouts: std::sync::Mutex::new(Layouts::new(layout)),
             shape: shape_of(&texture, &desc),
+            pooled: crate::poolheap::pooled(&texture),
             texture,
             bytes,
             flags: desc.Flags.0 as u32,
@@ -2190,6 +2215,12 @@ impl HostTexture {
     /// ([`HostTexture::rest`]).
     pub(crate) fn rest(&self) -> Option<u32> {
         self.rest
+    }
+
+    /// Whether it lies in the alias pool's heap, where its memory may be
+    /// other members' too.
+    pub(crate) fn pooled(&self) -> bool {
+        self.pooled
     }
 
     /// The layout each of its subresources has after the lists submitted
@@ -2529,6 +2560,10 @@ fn host_texture(
         SamplerFeedbackMipRegion: D3D12_MIP_REGION::default(),
     };
     let pooled = std::cell::Cell::new(false);
+    // One placed in a heap of its own instead of committed
+    // (`crate::placedrt`): that heap. (From LarpCity #3285 512cfb7a6, Rudra;
+    // `CMAC_COMMITTED_RT_PLACED_TEST`, off; 2026-12-12, round 8.)
+    let own_heap: std::cell::Cell<Option<ID3D12Heap>> = std::cell::Cell::new(None);
     let in_pool = if at != 0 { crate::poolheap::texture(at, &plain) } else { None };
     let make = |casts: &[u32]| {
         let formats: Vec<windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT> =
@@ -2569,6 +2604,16 @@ fn host_texture(
                 }
             }
         }
+        if crate::placedrt::enabled() && crate::placedrt::eligible(&plain) {
+            let _zone = cmac_tracy::zone!("host texture: placed in a heap of its own");
+            let clear = clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast());
+            if let Some(p) =
+                crate::placedrt::make(host, device, &plain, &desc1, state, clear, casts)
+            {
+                own_heap.set(Some(p.heap));
+                return Ok(Some(p.texture));
+            }
+        }
         let _zone = cmac_tracy::zone!("host texture: CreateCommittedResource3");
         // SAFETY: a description of the host's layout, a clear value of the
         // same (format, then color or depth and stencil), the formats as
@@ -2607,9 +2652,18 @@ fn host_texture(
         Ok(Some(t)) => {
             // (One placed in the alias pool's heap is counted with the heap.)
             if !pooled.get() {
-                crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &t);
+                // (One placed in a heap of its own: the heap is its memory,
+                // freed with it, and takes its residency priority.)
+                let own_heap = own_heap.take();
+                match &own_heap {
+                    Some(h) => crate::hostmem::heap(crate::hostmem::Pool::Textures, h),
+                    None => crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &t),
+                }
                 if let Some(priority) = crate::residency::for_texture_flags(d.flags) {
-                    crate::residency::set_resource(&host.device, &t, priority);
+                    match &own_heap {
+                        Some(h) => crate::residency::set_heap(&host.device, h, priority),
+                        None => crate::residency::set_resource(&host.device, &t, priority),
+                    }
                 }
             }
             name(&t, !casts.is_empty());
@@ -3365,6 +3419,87 @@ const PLACED_PRESSURE_CAP: usize = 4096;
 const PLACED_PRESSURE_IDLE_FRAMES: u64 = 60;
 const PLACED_RETIRE_GRACE_MS: u64 = 1000;
 
+// From Kelvaroq (iamdarshg/kelvaroq, GPL-3.0) 88fe656 (its patch 0085, "let a host texture copy
+// go cold on a clock that is not frames"), adapted (2026-12-12, round 8). Kelvaroq measured frames
+// of 1.4 to 1.9 seconds with nothing ever let go: an age counted in frames stops being a clock
+// exactly when letting go matters ("a 2-second frame made the interval four minutes"), so the
+// copies stayed and the run died of the memory the eviction was there to relieve. Here the same
+// frame-only ages decide when a placed texture is let go (`sweep_placed_at`): 300 frames is 5 s at
+// 60 fps and 150 s at 2 fps, while the card is fullest. With `CMAC_PLACED_AGE_IN_TIME` (off by
+// default) an age is also met by the wall time it has at [`PLACED_NOMINAL_FRAME_MS`] a frame,
+// either alone being enough, as Kelvaroq's `cold_enough`. The guards that make a release safe
+// (pins, slots and references, the retire grace) are untouched. Off by default: adapted (the
+// nominal frame is the user's 40 fps target, not Kelvaroq's 60, so nothing changes at 40 fps or
+// above) and unproven without a game run.
+
+/// The time an age in frames is taken to be in [`placed_cold_enough`]: 25 ms
+/// a frame, 40 a second, the rendered frame rate the user asks for. At 40
+/// fps or above the frame count is reached first and nothing changes; below
+/// it an age is held at what it is at 40 fps (300 frames: 7.5 s) instead of
+/// stretching with the frames (2026-12-12, round 8; Kelvaroq's is 17 ms).
+const PLACED_NOMINAL_FRAME_MS: u64 = 25;
+
+/// How many (frame, ms) samples [`PLACED_CLOCK`] keeps: one a sweep, a
+/// second apart, so about two minutes, far over the longest age in time
+/// (7.5 s). Older uses count from the oldest sample, which only says less
+/// time has passed than has (2026-12-12, round 8).
+const PLACED_CLOCK_SAMPLES: usize = 128;
+
+/// The frame and the time at each sweep of placed textures, oldest first,
+/// with `CMAC_PLACED_AGE_IN_TIME`: from it a texture's last frame of use is
+/// given an idle time ([`placed_idle_ms`]) with nothing added where a draw
+/// notes a use (`touch_placed`, on every read). 2026-12-12, round 8.
+static PLACED_CLOCK: std::sync::Mutex<std::collections::VecDeque<(u64, u64)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Whether placed textures' idle ages are also met in wall time
+/// (`CMAC_PLACED_AGE_IN_TIME`: on unless `0`, `off`, `false` or `no` since
+/// 2026-12-12 evening, the user's word; read once, and said once whichever way). From Kelvaroq 88fe656, adapted
+/// (2026-12-12, round 8).
+fn placed_age_in_time() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = placed_age_in_time_asked(std::env::var("CMAC_PLACED_AGE_IN_TIME").ok().as_deref());
+        tracing::info!(
+            on,
+            nominal_frame_ms = PLACED_NOMINAL_FRAME_MS,
+            "placed textures: idle ages also met in wall time (CMAC_PLACED_AGE_IN_TIME; Kelvaroq)"
+        );
+        on
+    })
+}
+
+/// What a `CMAC_PLACED_AGE_IN_TIME` value asks (2026-12-12, round 8): on
+/// unless `0`, `off`, `false` or `no` (since 2026-12-12 evening, the user: "if they will increase fps turn them on"; it was off unless asked).
+fn placed_age_in_time_asked(value: Option<&str>) -> bool {
+    value.is_none_or(|v| {
+        let v = v.trim();
+        !(v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no"))
+    })
+}
+
+/// How long ago, at least, a placed texture last used in frame `last_used`
+/// was used, by `clock` (oldest first): from the first sample taken once the
+/// frame count had passed `last_used`, as the use came before it; 0 when no
+/// sample has (the frame may still be running). Says less time than has
+/// passed, never more (2026-12-12, round 8).
+fn placed_idle_ms(clock: &std::collections::VecDeque<(u64, u64)>, last_used: u64, now_ms: u64) -> u64 {
+    let after = clock.partition_point(|&(frame, _)| frame <= last_used);
+    clock.get(after).map_or(0, |&(_, at)| now_ms.saturating_sub(at))
+}
+
+/// Whether a placed texture idle `frame_age` frames and at least `idle_ms`
+/// is past `limit` frames: by the frames, or, with `in_time`, by the time
+/// `limit` frames take at [`PLACED_NOMINAL_FRAME_MS`], either alone being
+/// enough (Kelvaroq 88fe656's `cold_enough`, adapted; 2026-12-12, round 8).
+/// A zero limit is never met, as Kelvaroq's.
+fn placed_cold_enough(frame_age: u64, idle_ms: u64, limit: u64, in_time: bool) -> bool {
+    if limit == 0 {
+        return false;
+    }
+    frame_age >= limit || (in_time && idle_ms >= limit.saturating_mul(PLACED_NOMINAL_FRAME_MS))
+}
+
 static PLACED_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static PLACED_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static PLACED_MIN_ADDR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
@@ -3492,6 +3627,19 @@ fn sweep_placed_at(frame: u64, now_ms: u64, finished: u64) {
     if frame == 0 || PLACED_COUNT.load(Ordering::Acquire) == 0 {
         return;
     }
+    // Kelvaroq 88fe656, adapted (2026-12-12, round 8): with `CMAC_PLACED_AGE_IN_TIME` this
+    // sweep's frame and time are noted, and each texture's idle time is read from them below.
+    let in_time = placed_age_in_time();
+    let clock = in_time.then(|| {
+        let mut clock = PLACED_CLOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if clock.back().is_none_or(|&(f, at)| frame > f && now_ms >= at) {
+            if clock.len() == PLACED_CLOCK_SAMPLES {
+                clock.pop_front();
+            }
+            clock.push_back((frame, now_ms));
+        }
+        clock.clone()
+    });
     let mut to_retire = Vec::new();
     let mut evicted_ptrs = Vec::new();
     {
@@ -3516,7 +3664,13 @@ fn sweep_placed_at(frame: u64, now_ms: u64, finished: u64) {
             } else {
                 normal_idle
             };
-            if frame <= last_used || frame - last_used < idle_limit {
+            // (Kelvaroq 88fe656, adapted, 2026-12-12, round 8: the age is also met in wall time
+            // with `CMAC_PLACED_AGE_IN_TIME`; off, this is the frame test as it was.)
+            if frame <= last_used {
+                continue;
+            }
+            let idle_ms = clock.as_ref().map_or(0, |c| placed_idle_ms(c, last_used, now_ms));
+            if !placed_cold_enough(frame - last_used, idle_ms, idle_limit, in_time) {
                 continue;
             }
             if r.host.stage_pins.load(Ordering::Acquire) != 0 || addressed.contains_key(&address) {
@@ -4112,6 +4266,56 @@ static RESOURCE_FUNCTIONS: Table<32> = {
     f[14] = heap_properties as *const (); // 0x70
     Table(f)
 };
+
+// Kelvaroq 88fe656 (patch 0085), adapted: its test's halves, in this tree's units
+// (2026-12-12, round 8).
+#[cfg(test)]
+mod placed_age_in_time_tests {
+    use super::*;
+
+    #[test]
+    // (On unless turned off since 2026-12-12 evening, the user's word.)
+    fn the_age_in_time_is_on_unless_turned_off() {
+        for (value, on) in [(None, true), (Some("0"), false), (Some(" off "), false), (Some("1"), true), (Some(" On "), true)] {
+            assert_eq!(placed_age_in_time_asked(value), on, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn a_collapsed_frame_clock_still_lets_a_placed_texture_go() {
+        let limit = PLACED_IDLE_FRAMES;
+        let line = limit * PLACED_NOMINAL_FRAME_MS;
+        // The frame path, as it was, with or without time.
+        for in_time in [false, true] {
+            assert!(placed_cold_enough(limit, 0, limit, in_time));
+            assert!(!placed_cold_enough(limit - 1, 0, limit, in_time));
+        }
+        // Off: time never counts, however long.
+        assert!(!placed_cold_enough(3, u64::MAX, limit, false));
+        // On: three frames of seconds each go cold, three quick ones do not.
+        assert!(placed_cold_enough(3, line, limit, true));
+        assert!(!placed_cold_enough(3, line - 1, limit, true));
+        assert!(!placed_cold_enough(3, 1_000, limit, true));
+        // At 40 fps or above the frames are reached no later than the time.
+        assert!(limit * 1000 / 40 <= line);
+        // A zero limit is never met.
+        assert!(!placed_cold_enough(u64::MAX, u64::MAX, 0, true));
+    }
+
+    #[test]
+    fn an_idle_time_counts_from_the_first_sample_past_the_frame() {
+        let clock: std::collections::VecDeque<(u64, u64)> = [(100, 1_000), (110, 2_000), (111, 3_000)].into();
+        // Used in frame 105: frame 110 at 2 s came after it.
+        assert_eq!(placed_idle_ms(&clock, 105, 9_000), 7_000);
+        // Used in frame 110, which may have run past its sample: from 3 s.
+        assert_eq!(placed_idle_ms(&clock, 110, 9_000), 6_000);
+        // Used before every sample: from the oldest.
+        assert_eq!(placed_idle_ms(&clock, 50, 9_000), 8_000);
+        // Used in the newest sample's frame or later: no time known.
+        assert_eq!(placed_idle_ms(&clock, 111, 9_000), 0);
+        assert_eq!(placed_idle_ms(&std::collections::VecDeque::new(), 1, 9_000), 0);
+    }
+}
 
 #[cfg(test)]
 mod texture_at_cache_tests {

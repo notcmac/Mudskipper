@@ -1358,8 +1358,8 @@ pub(crate) fn discard_recording(list: This) {
 }
 
 /// The title submits `lists`, in this order, on the thread that presents:
-/// on the card's queue now, or held by their queue and run by the next
-/// present at the latest (`crate::queue::release_held`).
+/// on the card's queue now, or held by their queue until its waits are met
+/// or that queue presents.
 pub(crate) fn submitted(lists: &[This]) {
     if !PENDING_ANY.load(Relaxed) {
         return;
@@ -1787,6 +1787,10 @@ struct Presenting {
     sent: u64,
     lists: Vec<OwnList>,
     pictures: Option<Arc<Pictures>>,
+    /// Copies of the title's planes no plane uses now, by width, height and
+    /// format, kept for when one of that kind is laid over the picture again
+    /// ([`Presenting::pictures_for`]; 2026-12-12 late evening).
+    spare_over: Vec<((u64, u32, i32), ID3D12Resource)>,
     feature: Option<Arc<Feature>>,
     /// What a feature that could not be made was asked for: not asked again.
     refused: Option<Made>,
@@ -1990,6 +1994,7 @@ impl Presenting {
             sent: 0,
             lists: Vec::new(),
             pictures: None,
+            spare_over: Vec::new(),
             feature: None,
             refused: None,
             retiring: Vec::new(),
@@ -2205,35 +2210,64 @@ impl Presenting {
     fn pictures_for(&mut self, size: [u32; 2], format: DXGI_FORMAT, count: usize, over: &[Over]) -> Option<Arc<Pictures>> {
         let key = (size[0], size[1], format.0);
         let (over_descs, over_for): (Vec<_>, Vec<_>) = over.iter().map(|plane| describe(&plane.0.texture)).unzip();
-        if let Some(p) =
-            self.pictures.as_ref().filter(|p| p.made_for == key && p.generated.len() == count && p.over_for == over_for)
-        {
+        let same_frame = self.pictures.as_ref().filter(|p| p.made_for == key && p.generated.len() == count);
+        if let Some(p) = same_frame.filter(|p| p.over_for == over_for) {
             return Some(p.clone());
         }
-        let desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-            Width: u64::from(size[0]),
-            Height: size[1],
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            Format: format,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-            ..Default::default()
+        // Only the planes over the picture changed (the title's interface
+        // shown or gone: a vehicle spawned, the mod menu used): the frame's
+        // own pictures are kept, and a plane's copy is one made before for a
+        // plane of its width, height and format where there is one
+        // (2026-12-12 late evening, the user: "see if there are any
+        // improvemnts to hitches or fps we can add from the log". Every
+        // change of the planes made all of them again before: the kept
+        // frame and each generated one at the window's size, 2560x1440 HDR
+        // there, a 40-57 ms frame (the hitch line's `dlssfg_ms`) at each
+        // spawn and each turn of the menu's switches in that run.) Each
+        // picture is used by one frame after another on our queue, as it is
+        // while nothing changes, so one kept on is used as before.
+        let (kept, generated) = match same_frame {
+            Some(p) => (p.kept.clone(), p.generated.clone()),
+            None => {
+                let desc = D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                    Width: u64::from(size[0]),
+                    Height: size[1],
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    Format: format,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                    ..Default::default()
+                };
+                (texture(&desc, PICTURE_REST)?, (0..count).map(|_| texture(&desc, PICTURE_REST)).collect::<Option<Vec<_>>>()?)
+            }
         };
-        let kept = texture(&desc, PICTURE_REST)?;
-        let generated = (0..count).map(|_| texture(&desc, PICTURE_REST)).collect::<Option<Vec<_>>>()?;
+        // The planes' copies there are: the ones laid over until now, and the
+        // spare ones.
+        let mut spare = std::mem::take(&mut self.spare_over);
+        if let Some(p) = &self.pictures {
+            spare.extend(p.over_for.iter().zip(&p.over).map(|(kind, (copy, _))| (*kind, copy.clone())));
+        }
         // As the title's, less what only its own use needs: a copy is
         // written by copies and read by the draw.
         let over = over_descs
             .into_iter()
             .zip(over)
-            .map(|(mut desc, plane)| {
+            .zip(&over_for)
+            .map(|((mut desc, plane), kind)| {
+                if let Some(at) = spare.iter().position(|(was, _)| was == kind) {
+                    return Some((spare.swap_remove(at).1, plane.1));
+                }
                 desc.Alignment = 0;
                 desc.Flags = D3D12_RESOURCE_FLAG_NONE;
                 Some((texture(&desc, OVER_REST)?, plane.1))
             })
             .collect::<Option<Vec<_>>>()?;
+        // A few kept for when their planes come back; the rest let go with
+        // the pictures they were in (`retire`).
+        spare.truncate(4);
+        self.spare_over = spare;
         let made = Arc::new(Pictures { kept, generated, over, made_for: key, over_for });
         if let Some(old) = self.pictures.replace(made.clone()) {
             self.retire(Box::new(old));

@@ -138,11 +138,20 @@ fn count(hit: bool, size: usize, memory: bool) {
 /// handle. A new open always receives a fresh generation, even at the same
 /// path and object address. Memory sources can be overwritten between reads.
 /// `None`: not a request the cache serves (decoded as before).
-pub(super) fn serve(request: &Request) -> Option<Result<Arc<Vec<u8>>, HRESULT>> {
+///
+/// A failure comes with the bytes that were decoded before it, for the
+/// caller to leave in the destination; it is not remembered. (From vodka
+/// (skuza-oss/vodka, GPL-3.0-or-later) PR #856, 2b7b4d6 by kstaff123, vodka
+/// issue #827: the title faulted on a destination left unwritten;
+/// 2026-12-12, round 8.)
+pub(super) fn serve(request: &Request) -> Option<Result<Arc<Vec<u8>>, (HRESULT, Vec<u8>)>> {
     serve_with_limit(request, budget())
 }
 
-fn serve_with_limit(request: &Request, limit: usize) -> Option<Result<Arc<Vec<u8>>, HRESULT>> {
+fn serve_with_limit(
+    request: &Request,
+    limit: usize,
+) -> Option<Result<Arc<Vec<u8>>, (HRESULT, Vec<u8>)>> {
     if request.options != ZLIB && request.options != (ZLIB | MEMORY_SOURCE) {
         return None;
     }
@@ -175,9 +184,17 @@ fn serve_with_limit(request: &Request, limit: usize) -> Option<Result<Arc<Vec<u8
     // No lock held during I/O, decoding or copying to the title. Cache only
     // successful results, and never remember uninitialised destination tails.
     Some((|| {
-        let compressed = super::unpacked_source(request, 0)?;
+        let compressed = super::unpacked_source(request, 0).map_err(|hr| (hr, Vec::new()))?;
         let mut data = vec![0; size as usize];
-        let n = super::inflate(&compressed, &mut data).map_err(|hr| super::fail(request, hr, "zlib"))?;
+        // (vodka PR #856: a failure keeps what was decoded, for the
+        // destination; 2026-12-12, round 8.)
+        let n = match super::inflate_or_partial(&compressed, &mut data) {
+            Ok(n) => n,
+            Err((hr, n)) => {
+                data.truncate(n);
+                return Err((super::fail(request, hr, "zlib"), data));
+            }
+        };
         data.truncate(n);
 
         let decoded = Arc::new(data);
@@ -256,6 +273,61 @@ mod tests {
         assert_eq!(changed.as_slice(), &[0x42; 4096]);
         req.options |= super::super::BCPACK;
         assert!(serve_with_limit(&req, MIB).is_none());
+    }
+
+    // vodka PR #856's tests (2b7b4d6, kstaff123, vodka issue #827;
+    // 2026-12-12, round 8).
+    fn memory_request(source: &[u8], destination_size: u32) -> Request {
+        Request {
+            options: ZLIB | MEMORY_SOURCE,
+            source: source.as_ptr().cast(),
+            offset: 0,
+            source_size: source.len() as u32,
+            destination_size,
+            intermediate_size: 0,
+            destination: std::ptr::null_mut(),
+            _page_offset: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        }
+    }
+
+    #[test]
+    fn a_block_cut_inside_its_checksum_trailer_is_served_whole_and_reused() {
+        use super::super::inflate_tests::{payload, zlib_stream};
+        let data = payload();
+        let stream = zlib_stream(&data);
+        for cut in 1..=4 {
+            let source = &stream[..stream.len() - cut];
+            let req = memory_request(source, data.len() as u32);
+            let first = serve_with_limit(&req, MIB).unwrap().unwrap();
+            assert!(first.as_slice() == data, "cut={cut}");
+            let again = serve_with_limit(&req, MIB).unwrap().unwrap();
+            assert!(Arc::ptr_eq(&first, &again), "cut={cut}");
+        }
+    }
+
+    #[test]
+    fn a_failed_block_comes_with_what_was_decoded_and_is_not_remembered() {
+        use super::super::inflate_tests::{payload, zlib_stream};
+        let data = payload();
+        let stream = zlib_stream(&data);
+        // The deflate data itself ends early: half the stream.
+        let source = &stream[..stream.len() / 2];
+        let req = memory_request(source, data.len() as u32);
+        for _ in 0..2 {
+            let (hr, decoded) = serve_with_limit(&req, MIB).unwrap().unwrap_err();
+            assert_eq!(hr, super::super::INVALID_DATA);
+            assert!(!decoded.is_empty() && decoded.len() < data.len());
+            assert!(decoded == data[..decoded.len()]);
+        }
+        // A whole trailer that does not match: every byte decoded, refused.
+        let mut wrong = stream.clone();
+        *wrong.last_mut().unwrap() ^= 1;
+        let req = memory_request(&wrong, data.len() as u32);
+        let (hr, decoded) = serve_with_limit(&req, MIB).unwrap().unwrap_err();
+        assert_eq!(hr, super::super::INVALID_DATA);
+        assert!(decoded == data);
     }
 
     #[test]

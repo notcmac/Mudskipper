@@ -3852,6 +3852,8 @@ pub(crate) mod tests {
     /// The HUD and every tab of the menu are built without a panic.
     #[test]
     fn every_tab_builds() {
+        // (The menu is the shared one by default: its state is global.)
+        let _serial = super::super::shared_menu::MENU_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let ctx = egui::Context::default();
         apply_style(&ctx);
         let stats = sample_stats();
@@ -3927,7 +3929,7 @@ pub(crate) mod tests {
         assert_eq!(small, "no frame generation · 45.0 ms");
         s.generation = Some(Generation { presented_fps: 44.0, real_fps: 22.0, measured: true, share: 1.0, hudless: 1.0 });
         assert_eq!(counter_lines(&s, None), ("44 FPS".to_owned(), "22 real · FSR frame generation · 45.0 ms".to_owned()));
-        assert_eq!(counter_lines(&s, Some("game vectors (new)")).1, "22 real · game vectors (new) · 45.0 ms");
+        assert_eq!(counter_lines(&s, Some("GDFG")).1, "22 real · GDFG · 45.0 ms");
         assert_eq!(counter_lines(&s, Some("window · picture search")).1, "22 real · window · picture search · 45.0 ms");
     }
 

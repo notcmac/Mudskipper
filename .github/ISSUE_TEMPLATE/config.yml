@@ -1,0 +1,10 @@
+# Issue choices (2026-12-12, the public launch): the two forms, plus where
+# questions and security problems go instead of a public issue.
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and help
+    url: https://discord.com/invite/UjhwgXUuue
+    about: Setting things up, settings for your card, or just to chat. The Discord is the quickest place.
+  - name: Report a security problem
+    url: https://github.com/notcmac/Mudskipper/security/advisories/new
+    about: Please report security problems privately, never in a public issue.

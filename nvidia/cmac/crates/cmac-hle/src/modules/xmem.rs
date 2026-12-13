@@ -1806,7 +1806,25 @@ fn commit(base: usize, len: usize, slice: &Slice) -> bool {
         }
         return true;
     }
-    let error = std::io::Error::last_os_error();
+    let mut error = std::io::Error::last_os_error();
+    // From Kelvaroq (iamdarshg/kelvaroq, GPL-3.0) 8a9b17f and 3ae1677 (its patch 0083, "serve a
+    // pool slab in smaller pieces when the host will not take it whole"), adapted (2026-12-12,
+    // round 8): with `CMAC_COMMIT_PIECES` (off by default), a run the host will not commit whole
+    // for want of commit is committed in pieces, largest first, before the mapping is refused.
+    if error.raw_os_error() == Some(ERROR_COMMITMENT_LIMIT as i32) && commit_pieces_on() {
+        match commit_in_pieces(base, slice.index, len, committed) {
+            Ok(pieces) => {
+                tracing::info!(
+                    len,
+                    pieces,
+                    "physical pages: committed in smaller pieces, the host would not take the run whole \
+                     (CMAC_COMMIT_PIECES; Kelvaroq)"
+                );
+                return true;
+            }
+            Err(e) => error = e,
+        }
+    }
     if error.raw_os_error() == Some(ERROR_COMMITMENT_LIMIT as i32) {
         let mut info = PERFORMANCE_INFORMATION {
             cb: size_of::<PERFORMANCE_INFORMATION>() as u32,
@@ -1843,6 +1861,100 @@ fn commit_limit_message(
         "Close other applications or increase the Windows paging file size, then retry.\n",
     );
     message
+}
+
+// From Kelvaroq (iamdarshg/kelvaroq, GPL-3.0) 8a9b17f and 3ae1677 (its patch 0083) and its
+// FINDINGS ("a commit total is not a commit budget"), adapted (2026-12-12, round 8). Kelvaroq
+// measured a mapping refused whole: 389.8 MB asked in 64 MiB pieces with 27 MB of commit left,
+// and on another run 10,445 MB of commit left while one 64 MiB commit failed with "the paging
+// file is too small" (a page file that starts small and grows on demand loses the race to one
+// large request). The title was given null for every page, carried a sentinel, and a reader that
+// tests only for zero faulted on it. Kelvaroq's fix offers each piece largest first and halves
+// it down to 1 MiB. Here the section is reserved and a view's pages are committed when mapped
+// (`commit`), the whole run in one call (hundreds of megabytes at once for a large mapping); the
+// same halving is put on that call. Pages committed in finer pieces are the same pages.
+
+/// Whether a run the host will not commit whole for want of commit is
+/// committed in smaller pieces before the mapping is refused
+/// (`CMAC_COMMIT_PIECES`: on unless `0`, `off`, `false` or `no` since 2026-12-12
+/// evening, the user's word; read once, and said once whichever way; 2026-12-12, round 8).
+fn commit_pieces_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = commit_pieces_asked(std::env::var("CMAC_COMMIT_PIECES").ok().as_deref());
+        tracing::info!(
+            on,
+            "physical pages: a run the host will not commit whole is committed in smaller pieces \
+             (CMAC_COMMIT_PIECES; Kelvaroq)"
+        );
+        on
+    })
+}
+
+/// What a `CMAC_COMMIT_PIECES` value asks (2026-12-12, round 8): on unless
+/// `0`, `off`, `false` or `no` (since 2026-12-12 evening, the user: "if they will increase fps turn them on"; it was off unless asked).
+fn commit_pieces_asked(value: Option<&str>) -> bool {
+    value.is_none_or(|v| {
+        let v = v.trim();
+        !(v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no"))
+    })
+}
+
+/// The most pages a piece is first offered at: 64 MiB, Kelvaroq's slab
+/// (2026-12-12, round 8).
+const PIECE_PAGES_MOST: usize = 64 * MIB / PAGE;
+
+/// The fewest pages a piece is offered at after halving: 1 MiB, Kelvaroq's
+/// `MIN_SLAB_PAGES`. A piece already at or under it is offered once
+/// (2026-12-12, round 8).
+const PIECE_PAGES_LEAST: usize = MIB / PAGE;
+
+/// The sizes, in pages, a piece of `want` pages is offered at: `want`, then
+/// halves of it while they stay at least [`PIECE_PAGES_LEAST`]: seven tries
+/// for 64 MiB, so a host truly out of commit is not asked a hundred times
+/// (Kelvaroq's `slab_attempts`; 2026-12-12, round 8).
+fn piece_attempts(want: usize) -> impl Iterator<Item = usize> {
+    let mut next = Some(want);
+    std::iter::from_fn(move || {
+        let now = next?;
+        next = (now >= PIECE_PAGES_LEAST * 2).then_some(now / 2);
+        Some(now)
+    })
+}
+
+/// Commits the `len` bytes of a view at `base`, whose first page is the
+/// section's page `first`, in pieces of at most [`PIECE_PAGES_MOST`] pages,
+/// each offered at [`piece_attempts`]' sizes, and notes each piece's pages
+/// committed in `committed` as it goes. The pieces it took, or the host's
+/// refusal of the last size a piece was offered at (pieces committed before
+/// it stay committed in the section, and noted). 2026-12-12, round 8.
+fn commit_in_pieces(
+    base: usize,
+    first: usize,
+    len: usize,
+    committed: &[std::sync::atomic::AtomicU64],
+) -> std::io::Result<usize> {
+    use std::sync::atomic::Ordering::Release;
+    let pages = len.div_ceil(PAGE);
+    let (mut done, mut pieces) = (0, 0);
+    while done < pages {
+        let want = PIECE_PAGES_MOST.min(pages - done);
+        let at = base + done * PAGE;
+        let taken = piece_attempts(want).find(|&n| {
+            let bytes = (n * PAGE).min(len - done * PAGE);
+            // SAFETY: a part of the view `[base, base + len)` of a reserved section.
+            !unsafe { VirtualAlloc(at as *const c_void, bytes, MEM_COMMIT, PAGE_READWRITE) }.is_null()
+        });
+        let Some(n) = taken else {
+            return Err(std::io::Error::last_os_error());
+        };
+        for i in first + done..first + done + n {
+            committed[i / 64].fetch_or(1 << (i % 64), Release);
+        }
+        done += n;
+        pieces += 1;
+    }
+    Ok(pieces)
 }
 
 /// Start and end of the bytes whose mapping `unmap(physical, base, len)`
@@ -2078,6 +2190,65 @@ mod tests {
 
     fn heap_bytes_guard() -> MutexGuard<'static, ()> {
         HEAP_BYTES_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // Kelvaroq 8a9b17f / 3ae1677 (patch 0083), adapted (2026-12-12, round 8): a 64 MiB piece is
+    // offered at 64, 32, 16, 8, 4, 2 and 1 MiB, seven tries; a piece at or under 1 MiB once.
+    #[test]
+    fn a_piece_is_offered_halving_down_to_a_mebibyte() {
+        let mib = |pages: usize| pages * PAGE / MIB;
+        let sizes: Vec<usize> = piece_attempts(PIECE_PAGES_MOST).map(mib).collect();
+        assert_eq!(sizes, [64, 32, 16, 8, 4, 2, 1]);
+        assert_eq!(piece_attempts(PIECE_PAGES_LEAST).collect::<Vec<_>>(), [PIECE_PAGES_LEAST]);
+        assert_eq!(piece_attempts(3).collect::<Vec<_>>(), [3]);
+        // An odd count halves down and stops before going under a mebibyte.
+        let odd: Vec<usize> = piece_attempts(PIECE_PAGES_LEAST * 3).collect();
+        assert_eq!(odd, [PIECE_PAGES_LEAST * 3, PIECE_PAGES_LEAST * 3 / 2]);
+        assert!(piece_attempts(PIECE_PAGES_MOST).all(|n| n >= PIECE_PAGES_LEAST));
+    }
+
+    #[test]
+    // (On unless turned off since 2026-12-12 evening, the user's word.)
+    fn commit_pieces_is_on_unless_turned_off() {
+        for (value, on) in [
+            (None, true),
+            (Some("0"), false),
+            (Some("no"), false),
+            (Some(" Off "), false),
+            (Some("1"), true),
+            (Some(" on "), true),
+            (Some("TRUE"), true),
+        ] {
+            assert_eq!(commit_pieces_asked(value), on, "{value:?}");
+        }
+    }
+
+    /// Committing in pieces commits the whole run, notes each page in the
+    /// bitmap (at the section's page `first` on) and leaves the memory
+    /// usable (2026-12-12, round 8; a plain reservation stands in for a
+    /// section's view, which commits the same way).
+    #[test]
+    fn committing_in_pieces_commits_and_notes_every_page() {
+        let len = 66 * MIB + 3 * PAGE;
+        // SAFETY: a fresh reservation, released below.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE, PAGE_NOACCESS) } as usize;
+        assert_ne!(base, 0);
+        let first = 5;
+        let bitmap: Vec<std::sync::atomic::AtomicU64> =
+            (0..(first + len / PAGE).div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
+        let pieces = commit_in_pieces(base, first, len, &bitmap).expect("a reservation commits");
+        assert_eq!(pieces, 2);
+        let noted = |i: usize| bitmap[i / 64].load(Ordering::Relaxed) >> (i % 64) & 1 != 0;
+        assert!((first..first + len / PAGE).all(noted));
+        assert!(!(0..first).any(noted));
+        // SAFETY: committed above, read and written as plain memory.
+        unsafe {
+            (base as *mut u8).write(1);
+            ((base + len - 1) as *mut u8).write(2);
+            assert_eq!(((base + len - 1) as *const u8).read(), 2);
+        }
+        // SAFETY: the reservation made above, released whole.
+        assert_ne!(unsafe { VirtualFree(base as *mut c_void, 0, MEM_RELEASE) }, 0);
     }
 
     #[test]

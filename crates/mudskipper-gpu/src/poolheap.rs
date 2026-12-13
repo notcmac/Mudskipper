@@ -46,6 +46,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
+/// Plain 2D targets mapped page by page as the title maps them
+/// (`MUD_ALIAS_TITLE_PAGES`).
+mod title_pages;
+
 const PAGE: usize = 64 << 10;
 
 /// Whether the pool's targets are packed (`MUD_ALIAS_SHARE=1`, any card;
@@ -235,11 +239,12 @@ fn relayout(range: (usize, usize), generation: u64) {
 /// and those left as they were (`MUD_ALIAS_RELAYOUT_S`).
 pub(crate) fn relayout_line() -> String {
     format!(
-        "alias pool laid out again (MUD_ALIAS_RELAYOUT_S {}): {} ({:.0} MB given up), {} left as they were",
+        "alias pool laid out again (MUD_ALIAS_RELAYOUT_S {}): {} ({:.0} MB given up), {} left as they were{}",
         relayout_s().map_or_else(|| "off".to_owned(), |s| format!("{s} s")),
         RELAID[0].load(Relaxed),
         RELAID[1].load(Relaxed) as f64 / (1 << 20) as f64,
         RELAID[2].load(Relaxed),
+        title_pages::line(),
     )
 }
 
@@ -316,6 +321,10 @@ pub(crate) fn gone(object: usize) {
         return;
     }
     let was = pooled().as_mut().is_some_and(|p| p.remove(&object));
+    // (`MUD_ALIAS_TITLE_PAGES`: its own tiles rest, then go to others.)
+    if was {
+        title_pages::gone(object);
+    }
     // (`MUD_POOL_KEEP`: its pages are no one's: a texture made later at its
     // address is not taken for it.)
     if was && let Some(owners) = OWNERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -335,6 +344,19 @@ pub(crate) fn texture(
 ) -> Option<ID3D12Resource> {
     if !ANY.load(Relaxed) {
         return None;
+    }
+    // (`MUD_ALIAS_TITLE_PAGES`: a plain 2D target, a reserved texture whose
+    // tiles show the physical pages the title maps under it; the packed
+    // layout leaves such members out, and one refused here gets memory of
+    // its own.)
+    if title_pages::on() && title_pages::eligible(desc) {
+        if !in_reservation(address) {
+            return None;
+        }
+        let texture = title_pages::texture(object, address, desc, state, clear)?;
+        COUNT[PLACED].fetch_add(1, Relaxed);
+        pooled().get_or_insert_with(HashSet::new).insert(object);
+        return Some(texture);
     }
     let (heap, offset) = place(address, desc)?;
     let host = crate::host::host()?;
@@ -760,6 +782,10 @@ fn lay_out_of(range: (usize, usize), generation: u64, keep: Option<&HashSet<usiz
     // The same, with the bytes of the page each member holds.
     let mut by_bytes: HashMap<(usize, u64), Vec<(usize, usize, usize)>> = HashMap::new();
     for m in &members {
+        // (`MUD_ALIAS_TITLE_PAGES`: mapped as the title maps it, not here.)
+        if title_pages::on() && title_pages::eligible(&m.desc) {
+            continue;
+        }
         let mut under_it: Vec<(usize, u64)> = under(m.address, m.end).collect();
         // One the title gave no pages has no memory of the pool's.
         if under_it.is_empty() {
@@ -919,8 +945,18 @@ static SIZES: Mutex<Option<HashMap<usize, u64>>> = Mutex::new(None);
 
 /// Since the start: takings looked at for [`pool_keep`] (their place known),
 /// those whose pages no other member was taken over since (the bytes kept
-/// with the switch on), and those kept.
-static KEEPS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// with the switch on), and those kept; then by kind (2026-12-12, R2 of the
+/// full sweep): plain 2D members mapped as the title maps them
+/// (`title_pages`) looked at and kept, the other members (levels, slices,
+/// 3D, castable: the packed layout) looked at, whose pages were their own,
+/// and kept ([`pool_keep`]), and pool members whose place was not known.
+static KEEPS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+const TITLE_LOOKED: usize = 3;
+const TITLE_KEPT: usize = 4;
+const PACKED_LOOKED: usize = 5;
+const PACKED_OWN: usize = 6;
+const PACKED_KEPT: usize = 7;
+const PLACE_UNKNOWN: usize = 8;
 
 /// Title object `object`, at title `address`, with pool copy `copy`, is
 /// taken into use: whether its pages were last taken by it (and this copy),
@@ -972,14 +1008,22 @@ fn keep_line() {
     if now.saturating_sub(was) < 10_000 || LINE.compare_exchange(was, now, Relaxed, Relaxed).is_err() {
         return;
     }
-    let [looked, own, kept] = KEEPS.each_ref().map(|n| n.load(Relaxed));
+    let [looked, own, kept, title_looked, title_kept, packed_looked, packed_own, packed_kept, place_unknown] =
+        KEEPS.each_ref().map(|n| n.load(Relaxed));
     tracing::info!(
         looked,
         own_pages = own,
         kept,
         discarded = COUNT[DISCARDED].load(Relaxed),
+        title_pages_looked = title_looked,
+        title_pages_kept = title_kept,
+        other_members_looked = packed_looked,
+        other_members_own_pages = packed_own,
+        other_members_kept = packed_kept,
+        other_members_keep = if pool_keep() { "on" } else { "off" },
+        place_unknown,
         "pool textures taken from the undefined layout, since the start: looked at, those whose pages no other member was taken \
-         over since their last use, those that kept their bytes (MUD_POOL_KEEP), and discards"
+         over since their last use, those that kept their bytes (MUD_POOL_KEEP), and discards; by kind: plain 2D members mapped as          the title maps them (MUD_ALIAS_TITLE_PAGES: kept where their tiles were their own), the other members (levels, slices, 3D,          castable: kept where their pages were their own only with MUD_POOL_KEEP)"
     );
 }
 
@@ -1028,20 +1072,38 @@ pub(crate) fn fresh(list: &crate::host::HostList, items: &[crate::list::groups::
         // SAFETY: an open list and a live texture.
         unsafe { list.list.barriers(&[barrier]) };
         // (`MUD_POOL_KEEP`: its pages last taken by it: its bytes are kept,
-        // no discard, no zeroing. Who took them is noted either way.)
-        if let Some(address) = crate::resource::address_of(t.resource)
+        // no discard, no zeroing. Who took them is noted either way.
+        // `MUD_ALIAS_TITLE_PAGES`: a member mapped tile by tile keeps its
+        // bytes where its tiles were last taken by it, as on the console,
+        // whatever `MUD_POOL_KEEP` says: `title_pages::taken_over`.)
+        if let Some(own) = title_pages::taken_over(&copy) {
+            KEEPS[0].fetch_add(1, Relaxed);
+            KEEPS[1].fetch_add(u64::from(own), Relaxed);
+            KEEPS[2].fetch_add(u64::from(own), Relaxed);
+            KEEPS[TITLE_LOOKED].fetch_add(1, Relaxed);
+            KEEPS[TITLE_KEPT].fetch_add(u64::from(own), Relaxed);
+            keep_line();
+            if own {
+                continue;
+            }
+        } else if let Some(address) = crate::resource::address_of(t.resource)
             && let Some(own) = taken_over(t.resource as usize, address, &copy)
         {
             KEEPS[0].fetch_add(1, Relaxed);
             KEEPS[1].fetch_add(u64::from(own), Relaxed);
+            KEEPS[PACKED_LOOKED].fetch_add(1, Relaxed);
+            KEEPS[PACKED_OWN].fetch_add(u64::from(own), Relaxed);
             let keep = own && pool_keep();
             if keep {
                 KEEPS[2].fetch_add(1, Relaxed);
+                KEEPS[PACKED_KEPT].fetch_add(1, Relaxed);
             }
             keep_line();
             if keep {
                 continue;
             }
+        } else {
+            KEEPS[PLACE_UNKNOWN].fetch_add(1, Relaxed);
         }
         // SAFETY: a plain query of a live texture.
         let desc = unsafe { copy.GetDesc() };

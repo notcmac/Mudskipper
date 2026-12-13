@@ -161,6 +161,8 @@ pub(super) fn drain() {
     let target = s.given;
     let began = std::time::Instant::now();
     let _waiting = crate::timeline::span("waiting for the send stage");
+    // (`MUD_LINE_WAITS`: the line's thread waiting for its helpers.)
+    let _helpers = crate::linewaits::helpers();
     // (A job held for the next one, `MUD_JOIN_SUBMITS`, goes now: none
     // comes while this thread waits here.)
     DRAINING.fetch_add(1, Ordering::AcqRel);

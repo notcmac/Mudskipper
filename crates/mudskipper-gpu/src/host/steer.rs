@@ -22,8 +22,10 @@ use crate::steer::{COLUMNS, ROW_AT, ROWS, SAMPLES};
 /// Readback buffers in turn: the card may run a present's list up to a few
 /// frames after it is recorded.
 const RING: usize = 4;
-/// The samples' bytes.
-const BYTES: u64 = (SAMPLES * 4) as u64;
+/// The samples' bytes, and a word after them: the sequence number of a
+/// pass on a list of the game's ([`record_on`]), written last, which tells
+/// the readback holds it (no fence value is known for such a list).
+const BYTES: u64 = ((SAMPLES + 1) * 4) as u64;
 
 /// The pass's source: one group of [`COLUMNS`] by [`ROWS`] threads, each
 /// loading one point at its row's height ([`ROW_AT`]) and its column's
@@ -33,7 +35,7 @@ fn source() -> String {
     format!(
         r#"
 #define RS "RootConstants(num32BitConstants=4, b0), DescriptorTable(SRV(t0), UAV(u0))"
-cbuffer Size : register(b0) {{ uint width; uint height; uint unused0; uint unused1; }};
+cbuffer Size : register(b0) {{ uint width; uint height; uint sequence; uint unused1; }};
 Texture2D<float> depth : register(t0);
 RWByteAddressBuffer samples : register(u0);
 static const float ROW_AT[{ROWS}] = {{ {} }};
@@ -44,6 +46,8 @@ void cs(uint3 id : SV_GroupThreadID) {{
     uint y = min((uint)(ROW_AT[id.y] * (float)height), height - 1);
     float d = depth.Load(int3(x, y, 0));
     samples.Store((id.y * {COLUMNS} + id.x) * 4, asuint(d));
+    DeviceMemoryBarrierWithGroupSync();
+    if (id.x == 0 && id.y == 0) samples.Store({COLUMNS} * {ROWS} * 4, sequence);
 }}
 "#,
         rows.join(", ")
@@ -56,6 +60,9 @@ struct Pending {
     value: Option<u64>,
     size: (u32, u32),
     format: i32,
+    /// Recorded on a list of the game's ([`record_on`]): the sequence
+    /// number the readback holds once it has run.
+    marker: Option<u32>,
 }
 
 struct Pass {
@@ -70,6 +77,8 @@ struct Pass {
     next: usize,
     /// The slot recorded last, until [`sent`] gives its value.
     last: Option<usize>,
+    /// The sequence numbers of [`record_on`]'s passes.
+    sequence: u32,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the mapped pointers are of the
@@ -145,6 +154,7 @@ fn make(host: &Host) -> windows::core::Result<Pass> {
             pending: Default::default(),
             next: 0,
             last: None,
+            sequence: 0,
         })
     }
 }
@@ -169,7 +179,13 @@ impl Pass {
         let done = unsafe { host.fence.GetCompletedValue() };
         for i in 0..RING {
             let k = (self.next + i) % RING;
-            let ready = matches!(&self.pending[k], Some(Pending { value: Some(v), .. }) if *v <= done);
+            let ready = match &self.pending[k] {
+                // SAFETY: the mapped readback buffer of this slot, BYTES long:
+                // its last word, which the card writes after the samples.
+                Some(Pending { marker: Some(m), .. }) => unsafe { self.backs[k].1.add(SAMPLES).cast::<u32>().read_volatile() == *m },
+                Some(Pending { value: Some(v), .. }) => *v <= done,
+                _ => false,
+            };
             if !ready {
                 continue;
             }
@@ -300,8 +316,108 @@ pub(super) fn record(host: &Host, copy: &HostList, picture: (u32, u32)) {
         list.ResourceBarrier(&[transition(&p.out, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
     }
     p.out_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    p.pending[k] = Some(Pending { value: None, size, format: desc.Format.0 });
+    p.pending[k] = Some(Pending { value: None, size, format: desc.Format.0, marker: None });
     p.last = Some(k);
+    p.next = (k + 1) % RING;
+}
+
+/// With frame generation on (the presents on a queue of their own, where the
+/// game's depth target may be in use by its next frame), on the game's own
+/// `list` at frame generation's prepare pass: its depth `depth` (in `state`
+/// there, and left in it) sampled for the steering. Its readback is told
+/// ready by the sequence number it ends with, not a fence value.
+pub(crate) fn record_on(host: &Host, list: &HostList, depth: &ID3D12Resource, state: D3D12_RESOURCE_STATES) {
+    if !crate::steer::on() {
+        return;
+    }
+    let mut pass = PASS.lock().unwrap_or_else(|e| e.into_inner());
+    if pass.is_none() {
+        *pass = Some(make(host).map_err(|e| tracing::warn!(error = %e, "auto-steer (MUD_AUTO_STEER): its pass was not made; no steering")));
+    }
+    let Some(Ok(p)) = pass.as_mut() else {
+        return;
+    };
+    p.harvest(host);
+    // SAFETY: a plain query of a live resource.
+    let desc = unsafe { depth.GetDesc() };
+    let Some(format) = readable(desc.Format) else {
+        return;
+    };
+    let k = p.next;
+    if p.pending[k].is_some() {
+        crate::steer::no_room();
+        return;
+    }
+    p.sequence = p.sequence.wrapping_add(1).max(1);
+    let sequence = p.sequence;
+    let size = (desc.Width as u32, desc.Height);
+    let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    let l = &list.list;
+    list.keep(depth);
+    // SAFETY: an open list of the game's at its prepare pass; our heap,
+    // buffers and pipeline; the depth target in `state` there, left in it.
+    unsafe {
+        let cpu = p.heap.GetCPUDescriptorHandleForHeapStart();
+        let gpu = p.heap.GetGPUDescriptorHandleForHeapStart();
+        let at = |i: usize| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + i * p.step as usize };
+        host.device.CreateShaderResourceView(
+            depth,
+            Some(&D3D12_SHADER_RESOURCE_VIEW_DESC {
+                Format: format,
+                ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                    Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, PlaneSlice: 0, ResourceMinLODClamp: 0.0 },
+                },
+            }),
+            at(k * 2),
+        );
+        host.device.CreateUnorderedAccessView(
+            &p.out,
+            None,
+            Some(&D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: DXGI_FORMAT_R32_TYPELESS,
+                ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                    Buffer: D3D12_BUFFER_UAV {
+                        FirstElement: 0,
+                        NumElements: SAMPLES as u32 + 1,
+                        StructureByteStride: 0,
+                        CounterOffsetInBytes: 0,
+                        Flags: D3D12_BUFFER_UAV_FLAG_RAW,
+                    },
+                },
+            }),
+            at(k * 2 + 1),
+        );
+        let mut before = Vec::with_capacity(2);
+        let moved = state & read != read;
+        if moved {
+            before.push(transition(depth, state, read));
+        }
+        if p.out_state != D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
+            before.push(transition(&p.out, p.out_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+        }
+        if !before.is_empty() {
+            l.ResourceBarrier(&before);
+        }
+        l.SetDescriptorHeaps(&[Some(p.heap.clone())]);
+        l.SetComputeRootSignature(&p.root);
+        l.SetPipelineState(&p.pipe);
+        let constants = [size.0, size.1, sequence, 0];
+        l.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
+        l.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + (k * 2) as u64 * u64::from(p.step) });
+        l.Dispatch(1, 1, 1);
+        let mut after = vec![transition(&p.out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)];
+        if moved {
+            after.push(transition(depth, read, state));
+        }
+        l.ResourceBarrier(&after);
+        l.CopyBufferRegion(&p.backs[k].0, 0, &p.out, 0, BYTES);
+        l.ResourceBarrier(&[transition(&p.out, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+    }
+    p.out_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    p.pending[k] = Some(Pending { value: None, size, format: desc.Format.0, marker: Some(sequence) });
     p.next = (k + 1) % RING;
 }
 
