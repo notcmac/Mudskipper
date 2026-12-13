@@ -1274,6 +1274,15 @@ unsafe fn alloc_map_in(st: &mut State, t: &dyn Pool, map: *mut u8) -> bool {
     for i in 0..count {
         let s = size(i);
         let gpu = i >= virtuals;
+        // (2026-12-13: the memory handed out to a new map, for the late finds
+        // of textures picked by index: what lies there is the last owner's
+        // until it is written. Atomics alone.)
+        #[cfg(windows)]
+        {
+            // SAFETY: as above.
+            let at = unsafe { chunk(map, i).add(1).read_unaligned() } as usize;
+            mudskipper_gpu::texclean::note(mudskipper_gpu::texclean::Writer::Pager, at, s.max(1) as usize);
+        }
         if s >= BIG {
             t.set_used(t.used().wrapping_add(round64k(s)));
             add(if gpu { BLOCKS_GPU } else { BLOCKS_CPU }, 1);
@@ -1512,6 +1521,14 @@ static LOCK_WAIT_MOST_NS: AtomicU64 = AtomicU64::new(0);
 
 fn add(i: usize, n: u64) {
     COUNT[i].fetch_add(n, Relaxed);
+    // (The F2 recording's frame lines take the commits, decommits and the
+    // time in them frame by frame: `mudskipper_gpu::threadcpu`, 2026-12-13.)
+    match i {
+        COMMITS => mudskipper_gpu::threadcpu::pager_changed(0, n),
+        DECOMMITS => mudskipper_gpu::threadcpu::pager_changed(1, n),
+        SYSTEM_NS => mudskipper_gpu::threadcpu::pager_changed(2, n),
+        _ => {}
+    }
 }
 
 /// The process's open handles now (2026-12-12, the HLE sweep's F6: no line

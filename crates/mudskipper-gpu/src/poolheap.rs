@@ -870,6 +870,8 @@ fn lay_out_of(range: (usize, usize), generation: u64, keep: Option<&HashSet<usiz
             return Err(Why::NoHeap);
         };
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
+        // (`MUD_HEAP_PRIORITY`: the frame's targets, high; 2026-12-13.)
+        crate::heap_priority::set(&host.device, &heap, crate::heap_priority::Kind::AliasPool, desc.SizeInBytes);
         // (`MUD_VRAM_LEDGER`: the card's memory by owner, `crate::vram`.)
         static SLOT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         crate::ledger::note(&heap, crate::ledger::slot_in(&SLOT, "the alias pool's heaps", true), desc.SizeInBytes, || {

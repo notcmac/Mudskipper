@@ -368,9 +368,40 @@ fn take_kept(size: usize) -> Option<*mut u8> {
     Some(at as *mut u8)
 }
 
+/// Over the process's RAM aim (`MUD_RAM_AIM_MB`, `crate::commit::aim`,
+/// 2026-12-13): no big block is kept, each is given back at once.
+static HELD_BACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`HELD_BACK`] set or cleared (the sweep's thread, once a second).
+pub(crate) fn hold_back(on: bool) {
+    HELD_BACK.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Gives every kept big block back to the system (over the RAM aim,
+/// `crate::commit::aim`); the bytes given back. Taken out under the lock
+/// (which never allocates), given back after it.
+pub(crate) fn let_go_kept() -> u64 {
+    let taken = {
+        let mut kept = kept();
+        if kept.bytes == 0 {
+            return 0;
+        }
+        kept.bytes = 0;
+        std::mem::replace(&mut kept.blocks, [(0, 0); KEPT_PLACES])
+    };
+    let mut bytes = 0u64;
+    for (at, size) in taken.into_iter().filter(|&(at, _)| at != 0) {
+        system_free(at as *mut u8);
+        HELD.fetch_sub(size as u64, std::sync::atomic::Ordering::Relaxed);
+        KEPT_COUNTS[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        bytes += size as u64;
+    }
+    bytes
+}
+
 /// Keeps the block at `at` of `size` bytes if there is room; whether it did.
 fn keep(at: *mut u8, size: usize) -> bool {
-    if size > KEPT_LARGEST {
+    if size > KEPT_LARGEST || HELD_BACK.load(std::sync::atomic::Ordering::Relaxed) {
         return false;
     }
     let mut kept = kept();
@@ -601,6 +632,33 @@ mod tests {
             let again = alloc(Layout::from_size_align(3 * BIG + 50, 16).unwrap(), true);
             assert!((0..3 * BIG + 50).step_by(4093).all(|i| *again.add(i) == 0), "zeroed");
             dealloc(again, Layout::from_size_align(3 * BIG + 50, 16).unwrap());
+        }
+    }
+
+    /// Over the RAM aim (2026-12-13): the kept blocks are given back and
+    /// counted out of those held, and none is kept while held back.
+    #[test]
+    fn kept_blocks_go_back_over_the_ram_aim() {
+        if !keeping() {
+            return;
+        }
+        // SAFETY: layouts of non-zero sizes; each block released with its own.
+        unsafe {
+            let layout = Layout::from_size_align(5 * BIG + 3, 16).unwrap();
+            let at = alloc(layout, false);
+            assert!(!at.is_null());
+            dealloc(at, layout);
+            assert!(held()[1] >= class(layout.size()) as u64, "kept");
+            // (Held back first, so that no other test's block is kept
+            // between the giving back and the looks.)
+            hold_back(true);
+            let gone = let_go_kept();
+            assert!(gone >= class(layout.size()) as u64, "{gone}");
+            assert_eq!(held()[1], 0);
+            let again = alloc(layout, false);
+            dealloc(again, layout);
+            assert_eq!(held()[1], 0, "none kept while held back");
+            hold_back(false);
         }
     }
 

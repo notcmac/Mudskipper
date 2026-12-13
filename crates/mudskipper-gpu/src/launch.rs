@@ -57,6 +57,13 @@ pub fn title_entry() {
     first(&ENTRY);
 }
 
+/// The title's main thread was started (the runner, `thread`: its handle,
+/// open while the call lasts): tracked as the game's main thread for the
+/// F2 recording's frame lines (`crate::threadcpu`, 2026-12-13).
+pub fn title_main_thread(thread: usize) {
+    crate::threadcpu::main_thread(thread);
+}
+
 /// DirectStorage was asked for a read (`mudskipper_hle`'s dstorage): one
 /// load once in the world.
 pub fn read_asked() {

@@ -82,6 +82,10 @@ impl Task {
     fn run(self, canceled: bool) {
         // SAFETY: built from a `Callback` in `new`.
         let callback: Callback = unsafe { std::mem::transmute(self.callback) };
+        // (`MUD_DENORMALS`, on by default since 2026-12-13: the title's
+        // work and callbacks run with denormals flushed, on our threads
+        // too; a load when off; 2026-12-13.)
+        mudskipper_core::float_mode::title_code_thread();
         callback(self.context as *mut c_void, canceled);
     }
 

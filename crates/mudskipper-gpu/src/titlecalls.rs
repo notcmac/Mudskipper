@@ -198,10 +198,21 @@ pub enum Part {
     /// What the title's CPU wrote in the twinned graphics heap sent up
     /// (`MUD_PORT_TWIN`, `crate::port::twin::title_submits`).
     ExTwin,
+    /// DirectStorage, in the submits (2026-12-13, the fast drive's class D
+    /// stutter: the title's thread 6-25 ms a quarter second in our submit,
+    /// only 0.6 ms of it waiting for the lock): sorting a batch's reads
+    /// costliest first, under the queues' lock.
+    DsSort,
+    /// Putting a batch's commands in the workers' lists (numbering the reads
+    /// and status entries; what its queue held handed over first), under the
+    /// queues' lock, its sort apart.
+    DsMove,
+    /// Waking our readers for the reads added, after the lock.
+    DsWake,
 }
 
 /// How many [`Part`]s there are.
-pub const PARTS: usize = 12;
+pub const PARTS: usize = 15;
 
 /// What they are called in the recording, in [`Part`]'s order.
 pub const PART_NAMES: [&str; PARTS] = [
@@ -217,6 +228,9 @@ pub const PART_NAMES: [&str; PARTS] = [
     "put into the line",
     "waiting for room in the line",
     "the graphics heap's twin sent up",
+    "sorting a batch's reads",
+    "putting a batch in the workers' lists",
+    "waking our readers",
 ];
 
 /// Since the start, by [`Part`]: how many, nanoseconds.
@@ -611,7 +625,7 @@ pub(crate) fn text(d: &[u64; SO_FAR], least_ms: f64) -> Option<String> {
     use Part::*;
     let storage = Call::DStorage as usize;
     if ms(d[2 * storage + 1]) >= 1.0
-        && let Some(parts) = parts_text(d, "DirectStorage", &[DsOpen, DsEnqueue, DsStatus, DsSubmit, DsClose], &[DsRoom, DsLock])
+        && let Some(parts) = parts_text(d, "DirectStorage", &[DsOpen, DsEnqueue, DsStatus, DsSubmit, DsClose], &[DsRoom, DsLock, DsSort, DsMove, DsWake])
     {
         said.push_str(&format!("; {parts}"));
     }
@@ -764,6 +778,30 @@ mod tests {
         );
         assert!(
             text.contains("; of ExecuteCommandLists: in them lists handed to translation 3.0 ms (38), put into the line 1.0 ms (38)"),
+            "{text}"
+        );
+    }
+
+    /// The submit's parts (2026-12-13): its sort, its move into the
+    /// workers' lists and its wake are said in them, the costliest first.
+    #[test]
+    fn directstorage_submits_say_their_sort_move_and_wake() {
+        let mut d = [0u64; SO_FAR];
+        let storage = Call::DStorage as usize;
+        (d[2 * storage], d[2 * storage + 1]) = (22, 17_000_000);
+        let base = 2 * CALLS + FAULT_COUNTS + 2 * MAP_PARTS;
+        let mut part = |p: Part, n: u64, ns: u64| (d[base + 2 * p as usize], d[base + 2 * p as usize + 1]) = (n, ns);
+        part(Part::DsSubmit, 2, 16_000_000);
+        part(Part::DsLock, 22, 600_000);
+        part(Part::DsSort, 2, 200_000);
+        part(Part::DsMove, 2, 1_100_000);
+        part(Part::DsWake, 2, 14_000_000);
+        let text = text(&d, 1.0).unwrap();
+        assert!(
+            text.contains(
+                "; in them waking our readers 14.0 ms (2), putting a batch in the workers' lists 1.1 ms (2), \
+                 waiting for the queues' lock 0.6 ms (22), sorting a batch's reads 0.2 ms (2)"
+            ),
             "{text}"
         );
     }

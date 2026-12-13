@@ -221,6 +221,12 @@ pub(crate) extern "system" fn wait(
     token: *mut u64,
 ) -> HRESULT {
     let origin = kind == ORIGIN;
+    // (The game's thread that waits for the frame's origin, for the F2
+    // recording's frame lines: `crate::threadcpu`, 2026-12-13.)
+    #[cfg(windows)]
+    if origin {
+        crate::threadcpu::waits_here();
+    }
     // A change of the title's settings the overlay's menu asked for may be
     // taken here, on the title's thread (one load while none waits).
     #[cfg(windows)]
@@ -264,12 +270,14 @@ pub(crate) extern "system" fn wait(
     if !origin {
         crate::lowlag::title_waited(wait.min(limit).as_micros() as u64);
     }
+    // (On a high-resolution timer with a spin at its end with
+    // `MUD_FRAME_TIMER=1`, [`pace_sleep`]; 2026-12-13.)
     let hr = if wait > limit {
-        std::thread::sleep(limit);
+        pace_sleep(limit);
         TIMEOUT
     } else {
         if !wait.is_zero() {
-            std::thread::sleep(wait);
+            pace_sleep(wait);
         }
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
@@ -328,6 +336,167 @@ pub(crate) extern "system" fn wait(
         "frame wait"
     );
     hr
+}
+
+// The frame wait on a high-resolution waitable timer with a short spin at
+// its end (2026-12-13; ported from the CMAC Engine's frame clock,
+// nvidia/cmac/crates/cmac-gpu/src/frame.rs `pace_sleep`, `CMAC_FRAME_TIMER`
+// and `CMAC_FRAME_SPIN_US`, itself from larpcity/larp 6f93247b and vodka
+// f57e5a4). The system's wake from a sleep comes 0.5-1.5 ms late now and
+// then, which shows as uneven frame starts; the spin ends the wait on
+// time. Here off by default (`MUD_FRAME_TIMER=1` on) until an A/B, and the
+// spin 500 us by default (`MUD_FRAME_SPIN_US`; cmac's is 1.5 ms): the
+// spin costs a core for its length at every paced wait.
+
+/// `MUD_FRAME_SPIN_US` by default (2026-12-13).
+#[cfg_attr(not(windows), allow(dead_code))]
+const SPIN_DEFAULT_US: u64 = 500;
+
+/// `MUD_FRAME_SPIN_US`'s spin from its value: 0 to 5000 us (unset or not a
+/// number: [`SPIN_DEFAULT_US`]). Pure.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn spin_for(value: Option<&str>) -> Duration {
+    let us = value.and_then(|v| v.trim().parse::<u64>().ok()).map_or(SPIN_DEFAULT_US, |us| us.min(5000));
+    Duration::from_micros(us)
+}
+
+/// The spin, read once ([`spin_for`]).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn spin() -> Duration {
+    static SPIN: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *SPIN.get_or_init(|| spin_for(std::env::var("MUD_FRAME_SPIN_US").ok().as_deref()))
+}
+
+/// A wait of `wait` from `now` with a spin of `spin` at its end: the
+/// timer's part (none when the spin covers it all) and the moment the wait
+/// ends. Pure.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn split_wait(now: Instant, wait: Duration, spin: Duration) -> Option<(Option<Duration>, Instant)> {
+    let target = now.checked_add(wait)?;
+    let timer = wait.checked_sub(spin).filter(|d| !d.is_zero());
+    Some((timer, target))
+}
+
+/// Whether the frame wait takes the timer and the spin (`MUD_FRAME_TIMER=1`,
+/// off by default; `MUD_AB` can name it), said once.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn timer_on() -> bool {
+    #[cfg(windows)]
+    let on = crate::chosen!("MUD_FRAME_TIMER");
+    #[cfg(not(windows))]
+    let on = false;
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::info!(
+            on,
+            spin_us = spin().as_micros() as u64,
+            "frame waits: a high-resolution timer and a spin at the end (MUD_FRAME_TIMER=1; MUD_FRAME_SPIN_US sets the spin)"
+        );
+    });
+    on
+}
+
+#[cfg(windows)]
+mod timer {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE, SetWaitableTimer, TIMER_ALL_ACCESS,
+        WaitForSingleObject,
+    };
+
+    /// A high-resolution waitable timer of one thread's.
+    struct Timer(HANDLE);
+
+    impl Drop for Timer {
+        fn drop(&mut self) {
+            // SAFETY: our own handle.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    impl Timer {
+        fn new() -> Option<Timer> {
+            // SAFETY: an unnamed timer of default security.
+            let handle = unsafe {
+                CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)
+            };
+            (!handle.is_null()).then_some(Timer(handle))
+        }
+
+        #[cfg(test)]
+        fn raw(&self) -> usize {
+            self.0 as usize
+        }
+
+        /// Waits `d`; false if the timer could not be armed or waited on.
+        fn wait(&self, d: Duration) -> bool {
+            let due = -((d.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64);
+            // SAFETY: our timer; a relative due time in 100 ns units.
+            if unsafe { SetWaitableTimer(self.0, &due, 0, None, std::ptr::null(), 0) } == 0 {
+                return false;
+            }
+            // SAFETY: our timer, armed above.
+            unsafe { WaitForSingleObject(self.0, INFINITE) == WAIT_OBJECT_0 }
+        }
+    }
+
+    thread_local! {
+        /// The thread's timer (`None` inside: the system refused one).
+        static TIMER: RefCell<Option<Option<Timer>>> = const { RefCell::new(None) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn handle() -> Option<usize> {
+        TIMER.with(|t| t.borrow().as_ref().and_then(|t| t.as_ref().map(Timer::raw)))
+    }
+
+    /// Waits `wait`: the timer for all but the spin, then the spin; a plain
+    /// sleep for what is left if the timer fails.
+    pub(super) fn sleep_then_spin(wait: Duration, spin: Duration) {
+        let Some((timer, target)) = super::split_wait(Instant::now(), wait, spin) else {
+            std::thread::sleep(wait);
+            return;
+        };
+        let done = TIMER
+            .try_with(|t| {
+                let mut t = t.borrow_mut();
+                let Some(timer_of_thread) = t.get_or_insert_with(Timer::new).as_ref() else {
+                    return false;
+                };
+                if let Some(d) = timer
+                    && !timer_of_thread.wait(d)
+                {
+                    return false;
+                }
+                while Instant::now() < target {
+                    std::hint::spin_loop();
+                }
+                true
+            })
+            .unwrap_or(false);
+        if !done {
+            let left = target.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                std::thread::sleep(left);
+            }
+        }
+    }
+}
+
+/// The frame wait's sleep: as before (`std::thread::sleep`), or with
+/// `MUD_FRAME_TIMER=1` the timer then the spin ([`timer`]).
+fn pace_sleep(wait: Duration) {
+    #[cfg(windows)]
+    if timer_on() {
+        if !wait.is_zero() {
+            timer::sleep_then_spin(wait, spin());
+        }
+        return;
+    }
+    std::thread::sleep(wait);
 }
 
 /// The time between frame beginnings lately, smoothed, for whoever paces
@@ -472,6 +641,49 @@ pub(crate) extern "system" fn statistics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `MUD_FRAME_SPIN_US` (2026-12-13; cmac's `CMAC_FRAME_SPIN_US` test's port).
+    #[test]
+    fn the_spin_is_500_us_unless_set() {
+        let us = Duration::from_micros;
+        assert_eq!(spin_for(None), us(500));
+        assert_eq!(spin_for(Some("")), us(500));
+        assert_eq!(spin_for(Some("fast")), us(500));
+        assert_eq!(spin_for(Some(" 1500 ")), us(1500));
+        assert_eq!(spin_for(Some("0")), Duration::ZERO);
+        assert_eq!(spin_for(Some("90000")), us(5000));
+    }
+
+    /// The timer's part leaves the spin at the end (cmac's
+    /// `split_wait_reserves_the_spin_finish`, ported 2026-12-13).
+    #[test]
+    fn the_wait_leaves_the_spin_at_its_end() {
+        let now = Instant::now();
+        let spin = Duration::from_micros(500);
+        let (timer, target) = split_wait(now, Duration::from_micros(16_667), spin).unwrap();
+        assert_eq!(timer, Some(Duration::from_micros(16_167)));
+        assert_eq!(target.duration_since(now), Duration::from_micros(16_667));
+        // A wait shorter than the spin is all spin.
+        let (timer, target) = split_wait(now, Duration::from_micros(300), spin).unwrap();
+        assert_eq!(timer, None);
+        assert_eq!(target.duration_since(now), Duration::from_micros(300));
+    }
+
+    /// The timer and spin wait at least as asked and keep one timer a
+    /// thread (2026-12-13).
+    #[cfg(windows)]
+    #[test]
+    fn the_timer_waits_long_enough_and_is_kept() {
+        let began = Instant::now();
+        timer::sleep_then_spin(Duration::from_millis(2), Duration::from_micros(500));
+        assert!(began.elapsed() >= Duration::from_millis(2));
+        let first = timer::handle();
+        assert!(first.is_some());
+        let began = Instant::now();
+        timer::sleep_then_spin(Duration::from_millis(3), Duration::from_micros(500));
+        assert!(began.elapsed() >= Duration::from_millis(3));
+        assert_eq!(timer::handle(), first);
+    }
 
     #[test]
     fn the_switch_reads_milliseconds() {

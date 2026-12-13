@@ -436,6 +436,11 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
     static AS_SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let as_set = *AS_SET.get_or_init(|| std::env::var_os("MUD_TITLE_PRIORITIES").is_some_and(|v| v == "0"));
     let priority = if as_set { priority } else { title_priority(priority) };
+    // (A thread of the title's, for the F2 recording's frame lines, also
+    // when its `CreateThread` is not hooked, `MUD_DENORMALS=0`:
+    // `mudskipper_gpu::threadcpu`; 2026-12-13.)
+    #[cfg(windows)]
+    mudskipper_gpu::threadcpu::title_thread_of(thread);
     // SAFETY: the title passes a thread handle.
     unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) }
 }

@@ -4,7 +4,8 @@
 //! size: before the upscaling and before the game's UI) is copied where the
 //! upscaler is recorded, read back once its list has run on the card, made
 //! 8-bit RGB and kept in memory: one upscaling in `MUD_REC_PICTURES_EVERY`
-//! (1), the last `MUD_REC_PICTURES_GB` (4) of them, fewer if the PC's memory
+//! (1), the last `MUD_REC_PICTURES_GB` (1 since 2026-12-13, 4 before) of
+//! them, fewer if the PC's memory
 //! runs short. Nothing is compressed or written until F2 stops, so the frame
 //! times move little. Then they go beside the recording, into a folder of
 //! its name ending `-pictures`: a PNG each, named by its frame's line in the
@@ -65,7 +66,7 @@ static KEPT: AtomicUsize = AtomicUsize::new(0);
 static KEPT_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 /// Bytes of the pictures kept in memory now, until F2 stops and they are
-/// saved: up to `MUD_REC_PICTURES_GB` (4) of the process's memory (Rust's big
+/// saved: up to `MUD_REC_PICTURES_GB` (1) of the process's memory (Rust's big
 /// blocks), which the RAM line (`crate::ram`) tells apart, as a tool's and
 /// not the game's.
 pub(crate) fn kept_bytes() -> u64 {
@@ -111,11 +112,18 @@ fn every() -> u64 {
     *N.get_or_init(|| number("MUD_REC_PICTURES_EVERY", 1))
 }
 
-/// The memory the pictures are kept in, GB (`MUD_REC_PICTURES_GB`, 4).
+/// The memory the pictures are kept in, GB (`MUD_REC_PICTURES_GB`,
+/// [`GB_DEFAULT`]).
 fn gb() -> u64 {
     static N: OnceLock<u64> = OnceLock::new();
-    *N.get_or_init(|| number("MUD_REC_PICTURES_GB", 4))
+    *N.get_or_init(|| number("MUD_REC_PICTURES_GB", GB_DEFAULT))
 }
+
+/// [`gb`] unset: 1 GB, 4 before; 1 by default since 2026-12-13 (the user's
+/// fast drive with the memory set: no collapse; the user: make what we have
+/// right now default); `MUD_REC_PICTURES_GB=4` keeps the old 4 GB (about 11 s
+/// at 60 frames a second, against about 3 s).
+const GB_DEFAULT: u64 = 1;
 
 /// `MUD_REC_PICTURES_EXPOSURE`: stops more (fewer, below 0) than measured;
 /// and whether each picture is measured on itself (`each`).
@@ -191,6 +199,40 @@ pub(crate) fn save() {
     if !tell(Told::Save(log)) {
         SAVING.store(false, Relaxed);
     }
+}
+
+/// The folder of the pictures saved at mark `n` (F4) of the recording into
+/// `log`: beside the one the stop saves into.
+fn mark_folder_of(log: &Path, n: u64) -> PathBuf {
+    let folder = folder_of(log);
+    let name = folder.file_name().map_or_else(|| "pictures".into(), |s| s.to_string_lossy());
+    folder.with_file_name(format!("{name}-mark{n}"))
+}
+
+/// F4 (2026-12-13): mark `n` in the recording. With pictures being taken,
+/// those kept so far are saved at once into a folder of their own (the
+/// recording's `-pictures-mark<n>`), as F2's stop saves them, and the
+/// recording goes on taking more; the stop saves those after the mark. Not
+/// while a saving runs. The line for the recording, if saved.
+pub(crate) fn save_at_mark(n: u64) -> Option<String> {
+    if !TAKING.load(Relaxed) || !crate::live::REC_PICTURES.get() || SAVING.load(Relaxed) || KEPT.load(Relaxed) == 0 {
+        return None;
+    }
+    let log = lock(&LOG).clone()?;
+    let folder = mark_folder_of(&log, n);
+    let kept = KEPT.load(Relaxed);
+    SAVED.store(0, Relaxed);
+    TO_SAVE.store(0, Relaxed);
+    SAVING.store(true, Relaxed);
+    if !tell(Told::SaveAt(log, folder.clone())) {
+        SAVING.store(false, Relaxed);
+        return None;
+    }
+    tracing::info!(mark = n, kept, folder = %folder.display(), "F2 pictures: saving those kept so far at the mark (F4)");
+    Some(format!(
+        "PICTURES the {kept} kept so far are being saved at this mark to {} (taking goes on; the stop saves those after it)",
+        folder.display()
+    ))
 }
 
 /// For the corner: the pictures kept while F2 records with the switch on,
@@ -448,6 +490,9 @@ enum Told {
     Shown(Box<Job>),
     /// The recording into this file stopped.
     Save(PathBuf),
+    /// A mark (F4) in the recording into this file, which goes on: the
+    /// pictures kept so far go into this folder.
+    SaveAt(PathBuf, PathBuf),
 }
 
 fn tell(what: Told) -> bool {
@@ -497,7 +542,16 @@ fn keep(from: &mpsc::Receiver<Told>) {
                 look = Look::new(stops, each);
                 let saving = std::mem::take(&mut kept);
                 // (Counted until saved: they are let go as each is written.)
-                WHOLE.store(save_all(saving, &log), Relaxed);
+                WHOLE.store(save_all(saving, &log, &folder_of(&log)), Relaxed);
+                KEPT_BYTES.store(0, Relaxed);
+                DONE.store(crate::host::now_ms(), Relaxed);
+                SAVING.store(false, Relaxed);
+            }
+            // (The recording goes on: the same exposure and spare copies.)
+            Told::SaveAt(log, folder) => {
+                let saving = std::mem::take(&mut kept);
+                KEPT.store(0, Relaxed);
+                WHOLE.store(save_all(saving, &log, &folder), Relaxed);
                 KEPT_BYTES.store(0, Relaxed);
                 DONE.store(crate::host::now_ms(), Relaxed);
                 SAVING.store(false, Relaxed);
@@ -890,13 +944,12 @@ show(0);
 
 /// Writes the pictures kept of the recording `log` to their folder; whether
 /// all of them went.
-fn save_all(kept: VecDeque<Picture>, log: &Path) -> bool {
+fn save_all(kept: VecDeque<Picture>, log: &Path, folder: &Path) -> bool {
     if kept.is_empty() {
         tracing::warn!(missed = MISSED.load(Relaxed), "F2 pictures: none was kept");
         return false;
     }
-    let folder = folder_of(log);
-    if let Err(e) = std::fs::create_dir_all(&folder) {
+    if let Err(e) = std::fs::create_dir_all(folder) {
         tracing::warn!(error = %e, folder = %folder.display(), "F2 pictures: no folder to save them in");
         return false;
     }
@@ -948,6 +1001,22 @@ fn save_all(kept: VecDeque<Picture>, log: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `MUD_REC_PICTURES_GB` unset: 1 GB since 2026-12-13 (the user's fast
+    /// drive with the memory set: no collapse; the user: make what we have
+    /// right now default); 4 before, which `MUD_REC_PICTURES_GB=4` keeps.
+    #[test]
+    fn pictures_keep_one_gb_by_default() {
+        assert_eq!(GB_DEFAULT, 1);
+    }
+
+    /// The pictures saved at a mark (F4) go beside the stop's folder.
+    #[test]
+    fn a_marks_pictures_go_beside_the_stops() {
+        let log = Path::new("C:/rec/rec-1.txt");
+        assert_eq!(folder_of(log), Path::new("C:/rec/rec-1-pictures"));
+        assert_eq!(mark_folder_of(log, 3), Path::new("C:/rec/rec-1-pictures-mark3"));
+    }
 
     fn picture(frame: u64, bytes: usize) -> Picture {
         let clock = [2026, 12, 3, 2, 53, 19, 695 + frame as u16];

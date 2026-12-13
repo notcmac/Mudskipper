@@ -397,6 +397,9 @@ impl LoadedImage {
             .name("title-main".into())
             .stack_size(stack)
             .spawn(move || {
+                // (`MUD_DENORMALS`, on by default since 2026-12-13:
+                // denormals flushed before any title code runs here.)
+                mudskipper_core::float_mode::title_code_thread();
                 for (name, dll) in &dlls {
                     // SAFETY: forwarded from the caller of `spawn_main`.
                     unsafe { dll.attach() }.with_context(|| format!("attaching {name}"))?;

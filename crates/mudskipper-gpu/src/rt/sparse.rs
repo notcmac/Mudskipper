@@ -81,7 +81,9 @@ pub(crate) const BLOCK_CHUNK: u64 = TILE;
 /// is in use lies low, and a chunk of several tiles is mapped in one go.
 pub(crate) const POOL_CHUNK: u64 = 1 << 20;
 
-/// `MUD_RT_HELD_TRIM=1` (off by default, A/B-able with `MUD_AB`; 2026-12-12):
+/// `MUD_RT_HELD_TRIM` (on by default since 2026-12-13 (the user's fast drive
+/// with the memory set: no collapse; the user: make what we have right now
+/// default); `0` or `off` turns it off; A/B-able with `MUD_AB`; 2026-12-12):
 /// host ray tracing's structure memory no level holds is cut where it is
 /// slack (drive C, 2026-12-11: 1.1 GB of 1.65 GB): the positions' pool is
 /// mapped in chunks of one tile instead of [`POOL_CHUNK`] ([`pool_chunk`]:
@@ -108,12 +110,18 @@ pub(crate) fn held_trim() -> bool {
 fn held_trim_at_start() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch::on("MUD_RT_HELD_TRIM") || crate::ab::bit("MUD_RT_HELD_TRIM").is_some();
+        // (on by default since 2026-12-13 (the user's fast drive with the memory set: no collapse; the user: make what we have right now default); `0` or `off` turns it off.)
+        let on = held_trim_of(std::env::var("MUD_RT_HELD_TRIM").ok().as_deref()) || crate::ab::bit("MUD_RT_HELD_TRIM").is_some();
         if on {
             tracing::info!("host ray tracing: structure memory slack trimmed (MUD_RT_HELD_TRIM)");
         }
         on
     })
+}
+
+/// [`held_trim`] for the variable's text: on unless `0` or `off`. Pure.
+fn held_trim_of(value: Option<&str>) -> bool {
+    crate::switch::on_unless_off(value)
 }
 
 /// The positions' pool's chunk: one tile with [`held_trim`] at the start,
@@ -1301,6 +1309,15 @@ pub(crate) fn positions_take(len: u64) -> Option<Range> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `MUD_RT_HELD_TRIM`: on by default since 2026-12-13 (the user's fast
+    /// drive with the memory set: no collapse; the user: make what we have
+    /// right now default); `0` or `off` turns it off.
+    #[test]
+    fn held_trim_is_on_unless_zero_or_off() {
+        assert!(held_trim_of(None) && held_trim_of(Some("1")));
+        assert!(!held_trim_of(Some("0")) && !held_trim_of(Some(" off ")));
+    }
 
     #[test]
     fn slabs_are_counted_by_how_full_they_are() {

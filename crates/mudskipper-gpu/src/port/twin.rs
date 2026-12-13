@@ -317,6 +317,8 @@ pub(super) fn make(device: &ID3D12Device, start: usize, bytes: usize) -> Result<
     // SAFETY: plain creation.
     unsafe { device.CreateHeap(&desc, &mut heap) }.map_err(|e| format!("no heap of {} MB in the card's memory: {e}", bytes >> 20))?;
     let heap = heap.ok_or("no heap")?;
+    // (`MUD_HEAP_PRIORITY`: card memory the CPU maps, elevated; 2026-12-13.)
+    crate::heap_priority::set(device, &heap, crate::heap_priority::Kind::CardMapped, bytes as u64);
     // (`MUD_VRAM_LEDGER`: the card's memory by owner, `crate::vram`.)
     static SLOT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     crate::ledger::note(&heap, crate::ledger::slot_in(&SLOT, "the 32-bit graphics heap's twin", true), bytes as u64, || {

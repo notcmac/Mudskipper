@@ -15,6 +15,14 @@ pub(crate) fn on(name: &str) -> bool {
     value_is_on(std::env::var_os(name).as_deref())
 }
 
+/// Whether a switch that is on by default is on, for its variable's text:
+/// unset (or empty) on; `0` or `off` (spaces around them ignored) off; any
+/// other value on. Pure. The memory set made default on 2026-12-13 reads
+/// its on/off switches through this.
+pub(crate) fn on_unless_off(value: Option<&str>) -> bool {
+    value.is_none_or(|v| !matches!(v.trim(), "0" | "off"))
+}
+
 /// A switch that is on unless its variable is `0`, read once; with
 /// `MUD_AB` naming it (`crate::ab`; in release builds too since
 /// 2026-12-10), on and off while the title runs.
@@ -54,8 +62,15 @@ macro_rules! toggled {
 
 #[cfg(test)]
 mod tests {
-    use super::value_is_on;
+    use super::{on_unless_off, value_is_on};
     use std::ffi::OsStr;
+
+    #[test]
+    fn on_by_default_unless_zero_or_off() {
+        assert!(on_unless_off(None), "unset: on");
+        assert!(on_unless_off(Some("")) && on_unless_off(Some("1")) && on_unless_off(Some(" 2 ")));
+        assert!(!on_unless_off(Some("0")) && !on_unless_off(Some(" 0 ")) && !on_unless_off(Some("off")) && !on_unless_off(Some(" off ")));
+    }
 
     #[test]
     fn unset_is_off() {

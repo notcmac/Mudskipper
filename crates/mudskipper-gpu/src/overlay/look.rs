@@ -393,7 +393,11 @@ fn perf_panel(f: &Frames, s: &Stats) -> Panel {
     if s.card_ms > 0.0 || s.card_busy > 0.0 {
         rows.push(line("GPU", format!("{:.0}%", s.card_busy), Tone::Value));
     }
-    rows.push(line("Commit", format!("{:.1} GB", gb(s.commit)), Tone::Value));
+    // (Larp's "Commit" here was the process's commit, which on this driver
+    // holds the card's own memory too, 29-39 GB in play: 2026-12-13, the RAM
+    // as Task Manager counts it and without the card's memory instead.)
+    rows.push(line("RAM", format!("{:.1} GB", gb(s.ram_working)), Tone::Value));
+    rows.push(line(t("perf.ram_less_card"), format!("{:.1} GB", gb(s.ram_less_card)), Tone::Value));
     if let Some((used, budget)) = s.vram_local {
         let colour = if used > budget { Tone::Fixed } else { Tone::Value };
         rows.push(line("VRAM", format!("{:.1} / {:.1} GB", gb(used), gb(budget)), colour));
@@ -1540,7 +1544,9 @@ mod tests {
     fn the_full_panel_is_larps() {
         let p = perf_panel(&frames(400), &stats()).fit(COLUMNS);
         let labels: Vec<&str> = p.rows.iter().filter(|r| r.band == Band::Plain).map(|r| r.spans[0].text.as_str()).collect();
-        assert_eq!(labels[1..4], ["GPU", "Commit", "VRAM"]);
+        // (2026-12-13: the RAM and the RAM without the card's memory where
+        // larp's commit was.)
+        assert_eq!(labels[1..5], ["GPU", "RAM", t("perf.ram_less_card"), "VRAM"]);
         assert_eq!(p.rows[0].band, Band::Title);
         assert_eq!(p.rows[1].band, Band::Head);
         assert!(matches!(p.rows[2].band, Band::Bars(_)));
