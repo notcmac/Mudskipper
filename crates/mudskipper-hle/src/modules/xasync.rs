@@ -84,6 +84,19 @@ impl Task {
         let callback: Callback = unsafe { std::mem::transmute(self.callback) };
         callback(self.context as *mut c_void, canceled);
     }
+
+    /// A task of ours (for the pool, `MUD_XASYNC_TIMER`): `work` runs once,
+    /// whether canceled or not. Never put on a title's queue, whose
+    /// termination could run it twice.
+    fn boxed(work: Box<dyn FnOnce() + Send>) -> Task {
+        type Work = Box<dyn FnOnce() + Send>;
+        extern "system" fn run(context: *mut c_void, _canceled: bool) {
+            // SAFETY: boxed in `boxed`; the pool runs a task once.
+            let work = unsafe { Box::from_raw(context.cast::<Work>()) };
+            work();
+        }
+        Task::new(Box::into_raw(Box::new(work)).cast(), run)
+    }
 }
 
 struct Port {
@@ -103,6 +116,7 @@ impl Port {
             // The worker ends once it holds the last reference (every queue
             // using the port is closed) and nothing is left to run.
             let worker = port.clone();
+            started(Started::Serialized);
             std::thread::spawn(move || {
                 loop {
                     match worker.take(1000, || false) {
@@ -166,6 +180,7 @@ impl Pool {
         let mut state = lock(&self.state);
         state.0.push_back(task);
         if state.0.len() > state.1 {
+            started(Started::PoolWorker);
             std::thread::spawn(move || self.work());
         } else {
             self.ready.notify_one();
@@ -234,6 +249,11 @@ impl Queue {
             delayed.insert(id, task);
         }
         let queue = self.clone();
+        if timer_wanted() {
+            TIMER.add(delay_ms, id, queue, port);
+            return S_OK;
+        }
+        started(Started::Delayed);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(delay_ms.into()));
             // Gone if the queue was terminated meanwhile, which canceled it.
@@ -243,6 +263,15 @@ impl Queue {
             }
         });
         S_OK
+    }
+
+    /// The delayed callback `id` is due: delivered to `port`, unless the
+    /// queue was terminated meanwhile (which canceled it).
+    fn due(self: &Arc<Self>, port: u32, id: u64) {
+        let task = lock(&self.delayed).remove(&id);
+        if let Some(task) = task {
+            self.deliver(port, task);
+        }
     }
 
     fn deliver(self: &Arc<Self>, port: u32, task: Task) {
@@ -259,6 +288,121 @@ impl Queue {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether delayed callbacks wait on one timer thread (a heap of due times)
+/// and pending operations' work runs on the pool's reused workers, in place
+/// of an OS thread started for each (`MUD_XASYNC_TIMER=1`; off by default;
+/// read once). 2026-12-12, the HLE sweep's F4.
+fn timer_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("MUD_XASYNC_TIMER").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!(
+                "XAsync (MUD_XASYNC_TIMER): delayed callbacks wait on one timer thread and pending operations run on \
+                 the pool's workers, not on a thread started for each"
+            );
+        }
+        on
+    })
+}
+
+/// The threads XAsync starts, by what for (and the delayed callbacks the
+/// timer thread handed on, which started none).
+#[derive(Clone, Copy)]
+enum Started {
+    Delayed,
+    Pending,
+    PoolWorker,
+    Serialized,
+    TimerFired,
+}
+
+static STARTED: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// Counts a thread started (or a timer's callback handed on); a line every
+/// ten seconds while any are, a second's worth of each since the last.
+fn started(what: Started) {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    STARTED[what as usize].fetch_add(1, Ordering::Relaxed);
+    static START: OnceLock<Instant> = OnceLock::new();
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let ms = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    let last = LAST.load(Ordering::Relaxed);
+    if ms < last + 10_000 || LAST.compare_exchange(last, ms, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    let secs = ((ms - last) as f64 / 1000.0).max(0.001);
+    let c: [f64; 5] = std::array::from_fn(|i| STARTED[i].swap(0, Ordering::Relaxed) as f64 / secs);
+    tracing::info!(
+        "XASYNC threads started a second: {:.2} for delayed callbacks, {:.2} for pending operations, {:.2} pool \
+         workers, {:.2} serialized ports' workers; {:.2} delayed callbacks handed on by the timer thread \
+         (MUD_XASYNC_TIMER {})",
+        c[0],
+        c[1],
+        c[2],
+        c[3],
+        c[4],
+        if timer_wanted() { "on" } else { "off" },
+    );
+}
+
+/// The timer thread's heap (`MUD_XASYNC_TIMER=1`): delayed callbacks by due
+/// time and submission, with their queue and port.
+struct Timer {
+    due: Mutex<BTreeMap<(std::time::Instant, u64), (Arc<Queue>, u32)>>,
+    woken: Condvar,
+    running: std::sync::Once,
+}
+
+static TIMER: Timer = Timer {
+    due: Mutex::new(BTreeMap::new()),
+    woken: Condvar::new(),
+    running: std::sync::Once::new(),
+};
+
+impl Timer {
+    fn add(&'static self, delay_ms: u32, id: u64, queue: Arc<Queue>, port: u32) {
+        self.running.call_once(|| {
+            std::thread::Builder::new()
+                .name("xasync timer".into())
+                .spawn(move || self.run())
+                .expect("the XAsync timer thread starts");
+        });
+        let at = std::time::Instant::now() + Duration::from_millis(delay_ms.into());
+        let mut due = lock(&self.due);
+        let first = due.keys().next().is_none_or(|&(t, _)| at < t);
+        due.insert((at, id), (queue, port));
+        if first {
+            self.woken.notify_one();
+        }
+    }
+
+    /// Waits for the earliest due time and hands each callback due on to
+    /// the pool, which runs it as its own thread did (delivered to its port:
+    /// an immediate port's callback and the monitors on a worker, never on
+    /// this thread, so one that blocks holds up no other).
+    fn run(&self) {
+        let mut due = lock(&self.due);
+        loop {
+            let now = std::time::Instant::now();
+            match due.first_key_value() {
+                None => due = self.woken.wait(due).unwrap_or_else(|e| e.into_inner()),
+                Some((&(at, _), _)) if at > now => {
+                    due = self.woken.wait_timeout(due, at - now).unwrap_or_else(|e| e.into_inner()).0;
+                }
+                Some(_) => {
+                    let ((_, id), (queue, port)) = due.pop_first().expect("looked at above");
+                    drop(due);
+                    started(Started::TimerFired);
+                    POOL.submit(Task::boxed(Box::new(move || queue.due(port, id))));
+                    due = lock(&self.due);
+                }
+            }
+        }
+    }
 }
 
 /// The process queue: `None` until first used (then a thread-pool queue),
@@ -853,7 +997,7 @@ pub fn pending_with(
                 // SAFETY: as above; cleanup waits for completion.
                 let work = unsafe { &*state }.lock().unwrap_or_else(|e| e.into_inner()).0.take();
                 let (block, state) = (data.block as usize, state as usize);
-                std::thread::spawn(move || {
+                let pending = move || {
                     let result = work.map_or(Err(E_ABORT), |work| work());
                     let (hr, len) = match &result {
                         Ok(bytes) => (S_OK, bytes.len()),
@@ -865,7 +1009,15 @@ pub fn pending_with(
                         state.lock().unwrap_or_else(|e| e.into_inner()).1 = bytes;
                     }
                     XAsyncComplete(block as *mut AsyncBlock, hr, len);
-                });
+                };
+                if timer_wanted() {
+                    // On a reused worker of the pool (a new one starts if
+                    // none is idle, so work that blocks starves nothing).
+                    POOL.submit(Task::boxed(Box::new(pending)));
+                } else {
+                    started(Started::Pending);
+                    std::thread::spawn(pending);
+                }
             }
             // SAFETY: as above; the runtime checked the buffer's size.
             OP_GET_RESULT => unsafe {
@@ -1663,5 +1815,42 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(*lock(&EVENTS), ["canceled", "terminated"]);
         XTaskQueueCloseHandle(q);
+    }
+
+    /// `MUD_XASYNC_TIMER`: the timer thread hands delayed callbacks on by
+    /// due time, not by submission, and one canceled meanwhile never comes.
+    #[test]
+    fn the_timer_thread_hands_on_delayed_callbacks_by_due_time() {
+        static ORDER: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+        extern "system" fn note(context: *mut c_void, canceled: bool) {
+            lock(&ORDER).push(if canceled { 100 } else { context as usize });
+        }
+        let mut q = std::ptr::null();
+        assert_eq!(XTaskQueueCreate(0, 0, &mut q), S_OK);
+        let queue = queue(q).unwrap();
+        for (id, delay, context) in [(u64::MAX - 1, 120, 2usize), (u64::MAX - 2, 10, 1)] {
+            lock(&queue.delayed).insert(id, Task::new(context as *mut c_void, note));
+            TIMER.add(delay, id, queue.clone(), WORK);
+        }
+        // A manual port: dispatched here as they come.
+        assert!(XTaskQueueDispatch(q, WORK, 5000));
+        assert!(XTaskQueueDispatch(q, WORK, 5000));
+        assert_eq!(*lock(&ORDER), [1, 2]);
+        // Taken back before its time (a termination's way): never delivered.
+        lock(&queue.delayed).insert(u64::MAX - 3, Task::new(3 as *mut c_void, note));
+        TIMER.add(60, u64::MAX - 3, queue.clone(), WORK);
+        assert!(lock(&queue.delayed).remove(&(u64::MAX - 3)).is_some());
+        assert!(!XTaskQueueDispatch(q, WORK, 150));
+        assert_eq!(*lock(&ORDER), [1, 2]);
+        drop(queue);
+        XTaskQueueCloseHandle(q);
+    }
+
+    /// A task of ours runs its work once on the pool.
+    #[test]
+    fn a_boxed_task_runs_its_work_on_the_pool() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        POOL.submit(Task::boxed(Box::new(move || tx.send(7).unwrap())));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(7));
     }
 }

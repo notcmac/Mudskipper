@@ -4,7 +4,7 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -12,6 +12,19 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::Interface;
 
 use super::work::{Rec, SizeSlot};
+
+/// Held by each test on the card while it runs ([`Card`] holds it), and by
+/// tests that look at the builds' shared state (live size slots): those on
+/// the card make and drop such state on the shared device, so tests running
+/// beside them would see it (2026-12-12: `with_the_switch_unset_nothing_is_made`
+/// failed in a full run, passing alone).
+pub(crate) static CARD_TESTS: Mutex<()> = Mutex::new(());
+
+/// [`CARD_TESTS`], taken (a test that panicked while holding it left
+/// nothing to undo).
+pub(crate) fn card_tests() -> MutexGuard<'static, ()> {
+    CARD_TESTS.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The host device with a queue, list and fence of the test's own.
 pub(crate) struct Card {
@@ -22,6 +35,8 @@ pub(crate) struct Card {
     fence: ID3D12Fence,
     event: HANDLE,
     signalled: std::cell::Cell<u64>,
+    /// [`CARD_TESTS`], for as long as the test has the card.
+    _serial: MutexGuard<'static, ()>,
 }
 
 impl Card {
@@ -36,6 +51,7 @@ impl Card {
             eprintln!("the card has no DXR tier 1.1: not run");
             return None;
         }
+        let serial = card_tests();
         let device = host.device.clone();
         // SAFETY: plain object creation on the host device.
         unsafe {
@@ -47,7 +63,7 @@ impl Card {
             let list = list.cast::<ID3D12GraphicsCommandList4>().ok()?;
             let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
             let event = CreateEventW(None, false, false, None).ok()?;
-            Some(Card { device, queue, allocator, list, fence, event, signalled: 0.into() })
+            Some(Card { device, queue, allocator, list, fence, event, signalled: 0.into(), _serial: serial })
         }
     }
 

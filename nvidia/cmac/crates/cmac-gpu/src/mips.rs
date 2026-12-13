@@ -732,7 +732,12 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
     }
     add(READS, 1);
     add(READ_BYTES, len);
-    with_mips(|m| {
+    // From LarpCity (larpcity/larp, GPL-3.0) #6276 134918fa5 (Yahia Kemari): the read's memory made before the mip table's lock,
+    // so no thread waits on megabytes being zeroed under it (2026-12-12, round 8).
+    // Made (and zeroed) before the lock: every way through below keeps it,
+    // and zeroing megabytes under `MIPS` held up the other threads.
+    let memory = Memory::zeroed(len as usize);
+    with_mips(move |m| {
         let mut check = None;
         let change = match mip_record(m, handle) {
             Err(kind) => {
@@ -783,7 +788,6 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
                 }
             }
         };
-        let memory = Memory::zeroed(len as usize);
         let at = memory.at;
         m.buffers.insert(
             at as usize,

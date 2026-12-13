@@ -41,7 +41,10 @@ fn switch(value: Option<&str>) -> bool {
 }
 
 /// The most copies in their own textures at once.
-const SLOTS: usize = 4;
+// (8 since 2026-12-12: with the in-between frames on their own lane and
+// the presents on their own queue all four were busy at times, and the frame
+// had no HUD-less picture.)
+const SLOTS: usize = 8;
 /// A copy recorded this many copies ago whose list was never submitted is
 /// let go.
 const STALE: u64 = 16;
@@ -60,6 +63,12 @@ struct Ring {
     /// The slot the last present took.
     held: Option<usize>,
     copies: u64,
+    /// With `keep_back` (`crate::interp::last_hudless_on`, MUD_FG_LAST_HUDLESS:
+    /// our frame generation reads the last frame, and the one before it,
+    /// where this keeps them): the slots the two presents before the last
+    /// took, held as long.
+    keep_back: bool,
+    back: [Option<usize>; 2],
 }
 
 impl Ring {
@@ -71,7 +80,10 @@ impl Ring {
         let copy = self.copies;
         self.pending.retain(|&(l, _, n)| l != list && copy - n < STALE);
         let busy = |s: usize| {
-            self.held == Some(s) || self.submitted.iter().any(|&(t, _)| t == s) || self.pending.iter().any(|p| p.1 == s)
+            self.held == Some(s)
+                || self.back.contains(&Some(s))
+                || self.submitted.iter().any(|&(t, _)| t == s)
+                || self.pending.iter().any(|p| p.1 == s)
         };
         let (slot, new) = match (0..self.made).find(|&s| !busy(s)) {
             Some(s) => (s, false),
@@ -106,6 +118,9 @@ impl Ring {
         let newest = self.submitted.iter().map(|&(_, p)| p).max();
         let first = newest.and_then(|n| self.submitted.iter().find(|&&(_, p)| p == n)).map(|&(s, _)| s);
         self.submitted.clear();
+        if self.keep_back {
+            self.back = [self.held, self.back[0]];
+        }
         self.held = first;
         first
     }
@@ -116,7 +131,24 @@ struct Copies {
     textures: Vec<ID3D12Resource>,
     size: (u32, u32),
     format: DXGI_FORMAT,
+    /// Per slot: the copy of the title's UI layer taken beside its HUD-less
+    /// picture (`crate::framegen::ui_layer_on`), its size and format, and
+    /// whether it is of the slot's present copy.
+    ui: Vec<Option<UiCopy>>,
 }
+
+/// A copy of the title's UI layer, its size and format, and whether it was
+/// taken with its slot's present HUD-less copy.
+struct UiCopy {
+    texture: ID3D12Resource,
+    size: (u32, u32),
+    format: DXGI_FORMAT,
+    fresh: bool,
+}
+
+/// The UI layer copy the last present took, with its HUD-less picture
+/// ([`presented`]).
+static PRESENTED_UI: Mutex<Option<(ID3D12Resource, (u32, u32), DXGI_FORMAT)>> = Mutex::new(None);
 
 static COPIES: Mutex<Option<Copies>> = Mutex::new(None);
 
@@ -136,7 +168,8 @@ pub(crate) fn texture_for(
     let mut guard = copies();
     if guard.as_ref().is_none_or(|c| (c.size, c.format) != (size, format)) {
         // (Lists and presents hold the old textures they use.)
-        *guard = Some(Copies { ring: Ring::default(), textures: Vec::new(), size, format });
+        let ring = Ring { keep_back: crate::interp::last_hudless_on(), ..Ring::default() };
+        *guard = Some(Copies { ring, textures: Vec::new(), size, format, ui: Vec::new() });
     }
     let c = guard.as_mut()?;
     let Some((slot, new)) = c.ring.take(list) else {
@@ -152,7 +185,42 @@ pub(crate) fn texture_for(
             }
         }
     }
+    // (Its UI layer copy, if any, is of an earlier copy now.)
+    if let Some(Some(ui)) = c.ui.get_mut(slot) {
+        ui.fresh = false;
+    }
     c.textures.get(slot).cloned()
+}
+
+/// The texture the UI layer copy recorded on `list` goes to, beside the
+/// HUD-less copy [`texture_for`] just gave it a slot for (`size`, `format`
+/// of the title's UI texture; in the common state between uses); `make`
+/// makes a new one. None: no slot for `list`, or none could be made.
+pub(crate) fn ui_texture_for(
+    list: usize,
+    size: (u32, u32),
+    format: DXGI_FORMAT,
+    make: impl FnOnce() -> Option<ID3D12Resource>,
+) -> Option<ID3D12Resource> {
+    let mut guard = copies();
+    let c = guard.as_mut()?;
+    let slot = c.ring.pending.iter().rev().find(|p| p.0 == list)?.1;
+    if c.ui.len() <= slot {
+        c.ui.resize_with(slot + 1, || None);
+    }
+    let entry = &mut c.ui[slot];
+    if entry.as_ref().is_none_or(|u| (u.size, u.format) != (size, format)) {
+        *entry = Some(UiCopy { texture: make()?, size, format, fresh: false });
+    }
+    let ui = entry.as_mut()?;
+    ui.fresh = true;
+    Some(ui.texture.clone())
+}
+
+/// The UI layer copy taken with the HUD-less picture the last present took
+/// ([`presented`]), its size and format; none if none was taken with it.
+pub(crate) fn presented_ui() -> Option<(ID3D12Resource, (u32, u32), DXGI_FORMAT)> {
+    PRESENTED_UI.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// A list with a copy is being submitted (the presenting thread's order).
@@ -166,7 +234,14 @@ pub(crate) fn submitted(list: usize) {
 pub(crate) fn presented() -> Option<(ID3D12Resource, (u32, u32), DXGI_FORMAT)> {
     let mut guard = copies();
     let c = guard.as_mut()?;
-    let slot = c.ring.presented()?;
+    let slot = c.ring.presented();
+    let ui = slot
+        .and_then(|s| c.ui.get(s))
+        .and_then(Option::as_ref)
+        .filter(|u| u.fresh)
+        .map(|u| (u.texture.clone(), u.size, u.format));
+    *PRESENTED_UI.lock().unwrap_or_else(|e| e.into_inner()) = ui;
+    let slot = slot?;
     Some((c.textures.get(slot)?.clone(), c.size, c.format))
 }
 
@@ -276,6 +351,35 @@ mod tests {
         r.unmade(7);
         assert_eq!((r.made, r.pending.len()), (0, 0));
         assert_eq!(r.take(8), Some((0, true)));
+    }
+
+    /// MUD_FG_LAST_HUDLESS: the slots the two presents before the last took
+    /// stay untouched (frame generation reads its last frame, and the one
+    /// before it, there); the third back is free again. Without it, only the
+    /// last present's.
+    #[test]
+    fn with_the_last_frames_read_where_kept_two_presents_back_are_held() {
+        let frame = |r: &mut Ring, list: usize, presents: u64| {
+            let (s, _) = r.take(list).unwrap();
+            r.submitted(list, presents);
+            assert_eq!(r.presented(), Some(s));
+            s
+        };
+        let mut r = Ring { keep_back: true, ..Ring::default() };
+        let a = frame(&mut r, 1, 1);
+        let b = frame(&mut r, 2, 2);
+        let c = frame(&mut r, 3, 3);
+        assert!(a != b && b != c && a != c, "each its own slot while held");
+        assert_eq!(r.back, [Some(b), Some(a)]);
+        let d = frame(&mut r, 4, 4);
+        assert!(d != a && d != b && d != c, "three presents' slots held: a fourth");
+        // `a` let go now: the next copy takes it.
+        assert_eq!(r.take(5), Some((a, false)));
+        let mut plain = Ring::default();
+        let a = frame(&mut plain, 1, 1);
+        let b = frame(&mut plain, 2, 2);
+        assert_eq!(plain.take(3), Some((a, false)), "only the last present's held");
+        assert!(a != b && plain.back == [None, None]);
     }
 
     #[test]

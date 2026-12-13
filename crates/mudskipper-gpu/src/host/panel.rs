@@ -512,6 +512,8 @@ impl Panel {
             && self.startup.is_none()
             && rec_mark().is_none()
         {
+            // (`MUD_REC_AUTO=1` still waits for the world on these frames.)
+            overlay::record::frame_unseen();
             self.frames = 0;
             return;
         }

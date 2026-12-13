@@ -1,5 +1,5 @@
 //! The card's memory in use by every program, beside this process's own
-//! (`MUD_VRAM_OTHERS`, on; `0`: not looked at).
+//! (`MUD_VRAM_OTHERS=1`; off by default since 2026-12-12).
 //!
 //! Windows gives the process a budget of the card's memory and changes it
 //! while the title runs (`crate::vram`). Session play-20261128-105108-fast-softpages
@@ -28,8 +28,13 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, OnceLock};
 
 /// Whether the other programs' use of the card is looked at
-/// (`MUD_VRAM_OTHERS`, on; `0`: not).
+/// (`MUD_VRAM_OTHERS=1`; off by default since 2026-12-12: the system's GPU
+/// memory counters walk every process's allocations in the kernel, a known
+/// source of hitches, every 5 s and at each budget change, for a log line
+/// and the F1 panel only; the launcher's own look, `card_users`, is apart).
 pub(crate) fn on() -> bool {
+    // (On again by default since 2026-12-12 evening: its turning off was not
+    // tested by the user; `0` off.)
     crate::toggled!("MUD_VRAM_OTHERS")
 }
 

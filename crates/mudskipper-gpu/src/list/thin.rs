@@ -1990,6 +1990,9 @@ fn translate(
             let call = *unsafe { Box::from_raw(w[0] as *mut HostCall) };
             if !skip {
                 let slow = profile.then(SlowCall::start);
+                // (`MUD_LOCK_HOLDS`: a call of 20 ms or more said, with what
+                // the system found this thread doing.)
+                let _watched = crate::lockholds::call(op_name(op as usize));
                 call(list);
                 if let Some(slow) = slow {
                     slow.end(op);
@@ -2026,7 +2029,9 @@ fn translate(
             super::split::compare(&real, &light.title, calls);
         }
         let began = profile.then(SlowCall::start);
+        let watched = crate::lockholds::call(op_name(op as usize));
         closed |= run_one(op, list, w);
+        drop(watched);
         if let Some(light) = light.as_deref_mut()
             && is_state_op(op)
         {

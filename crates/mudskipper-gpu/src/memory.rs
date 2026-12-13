@@ -1011,6 +1011,64 @@ impl Memory {
     }
 }
 
+/// For a lost device's faulting address taken as the title's
+/// (`crate::host::loss`): whether the structure walks have a copy of its
+/// page (what a walk reads there). The lock is only tried: the thread that
+/// found the loss may hold it.
+pub(crate) fn page_at_loss(address: u64) -> String {
+    let guard = match MEMORY.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return ", the structure walks' pages: their lock was held".into(),
+    };
+    let Some(m) = guard.as_ref() else { return ", no structure walks' pages made".into() };
+    let page = address / PAGE;
+    match m.copy_of(page) {
+        Some(copy) if m.pages.contains_key(&page) => format!(", the structure walks' page copy in arena copy {copy}"),
+        Some(copy) => format!(", the structure walks' page copy in title buffer copy {copy}"),
+        None => ", no structure walks' copy of its page (a walk reads zeros there)".into(),
+    }
+}
+
+/// The title addresses in a dispatch's root constants as [`ready`] takes
+/// them for a program that reads: a pair, the low dword at least 0x1_0000,
+/// then bits 32 to 39 of 1 to 0x1F (`MUD_RT_WALKER_ROOTS`).
+pub(crate) fn constant_addresses(constants: &[u32]) -> Vec<u64> {
+    constants
+        .windows(2)
+        .filter(|p| p[0] >= 0x1_0000 && (1..=0x1F).contains(&p[1]))
+        .map(|p| u64::from(p[0]) | u64::from(p[1]) << 32)
+        .collect()
+}
+
+/// The first bytes a structure walk reads at each of `addresses`
+/// (`MUD_RT_WALKER_ROOTS`): `None` where its page has no copy (the walk
+/// reads zeros), else the bytes of the copy as the CPU last took them (an
+/// arena's page) or title memory (a title buffer's), up to the page's end.
+pub(crate) fn walk_reads(addresses: &[u64]) -> Vec<(u64, Option<Vec<u8>>)> {
+    const BYTES: u64 = 128;
+    let guard = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(m) = guard.as_ref() else { return addresses.iter().map(|&a| (a, None)).collect() };
+    addresses
+        .iter()
+        .map(|&at| {
+            let page = at / PAGE;
+            let Some(_) = m.copy_of(page) else { return (at, None) };
+            let len = BYTES.min(PAGE - at % PAGE) as usize;
+            let mut bytes = vec![0u8; len];
+            match m.pages.get(&page) {
+                // SAFETY: a page of an arena of ours, under the mutex.
+                Some(held) => bytes.copy_from_slice(unsafe {
+                    std::slice::from_raw_parts((held.at + (at % PAGE) as usize) as *const u8, len)
+                }),
+                // (Pages that are not there read as zeros.)
+                None => crate::host::copy_mapped(bytes.as_mut_ptr(), at as *const u8, len, false),
+            }
+            (at, Some(bytes))
+        })
+        .collect()
+}
+
 /// A list with this key ([`HostList::used`]) asks the builder for sizes.
 const SIZES: usize = usize::MAX - (9 << 33);
 
@@ -1522,5 +1580,23 @@ mod tests {
         assert_eq!(packed_len(header(0x8102_0007, 5)), None);
         assert_eq!(packed_len(header(0x8102_0006, 0)), None);
         assert_eq!(packed_len(header(0x8102_0006, 1 << 21)), None);
+    }
+
+    /// Root constants that name a title address: a low dword of at least
+    /// 0x1_0000, then 1 to 0x1F; every pair, overlapping, as `ready` takes them.
+    #[test]
+    fn title_addresses_are_found_in_root_constants() {
+        assert_eq!(constant_addresses(&[0xfad0_0000, 0x2, 7, 0]), vec![0x2_fad0_0000]);
+        assert_eq!(constant_addresses(&[0x8000, 0x2]), Vec::<u64>::new());
+        assert_eq!(constant_addresses(&[0x1_0000, 0x20]), Vec::<u64>::new());
+        assert_eq!(constant_addresses(&[0x1_0000, 0x1_0000, 0x3]), vec![0x3_0001_0000]);
+        assert!(constant_addresses(&[]).is_empty());
+    }
+
+    /// With no structure walks' pages made, every address reads zeros.
+    #[test]
+    fn a_walk_without_pages_reads_zeros() {
+        assert_eq!(walk_reads(&[0x2_fad0_0000]), vec![(0x2_fad0_0000, None)]);
+        assert!(page_at_loss(0x2_fad0_0000).contains("no structure walks"));
     }
 }

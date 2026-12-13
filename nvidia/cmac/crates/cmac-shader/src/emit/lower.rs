@@ -274,6 +274,8 @@ enum Val {
 pub(crate) struct Lowered {
     pub dxil: Vec<u8>,
     #[cfg(all(test, windows))]
+    pub(super) blocks_and_phis: (usize, usize),
+    #[cfg(all(test, windows))]
     pub(super) typed_buffer_accesses: Vec<(String, [i64; 2], Option<i64>)>,
     /// For tests: each user-data `cbufferLoadLegacy` of the lowered IR, before clean-up, as
     /// (constant row, the value added to it if any; see `bitcode::Module::cbuffer_rows`).
@@ -5438,11 +5440,10 @@ thread_local! {
 /// reads of values made of scalars alone given as what the scalars make ([`super::made`]):
 /// no wave operation and no exchange between the two host waves for those. Exact; asked for
 /// per program (`super::by_hash`), so that every other program's translation stays as it is.
+// (LarpCity #1586 cf0996a2b: these `with_` modes restore their flag on unwind too, through `crate::scope`,
+// 2026-12-12, round 8.)
 pub(super) fn with_made<R>(f: impl FnOnce() -> R) -> R {
-    let was = MADE.replace(true);
-    let r = f();
-    MADE.set(was);
-    r
+    crate::scope::with_cell(&MADE, true, f)
 }
 
 /// Whether [`with_made`] holds on this thread.
@@ -5456,10 +5457,7 @@ pub(super) fn made_on() -> bool {
 /// depend on the other half. Those rules are only on here, so every other program is lowered
 /// as before.
 pub(super) fn with_console_branches<R>(f: impl FnOnce() -> R) -> R {
-    let was = CONSOLE_BRANCHES.replace(true);
-    let r = f();
-    CONSOLE_BRANCHES.set(was);
-    r
+    crate::scope::with_cell(&CONSOLE_BRANCHES, true, f)
 }
 
 /// As [`with_local_waves`], with every other use of a lane mask as a number
@@ -5470,10 +5468,7 @@ pub(super) fn with_console_branches<R>(f: impl FnOnce() -> R) -> R {
 /// thread group gets per-half results. The last resort for programs that
 /// do not translate otherwise.
 pub(super) fn with_local_waves_any<R>(f: impl FnOnce() -> R) -> R {
-    let was = LOCAL_ANY.replace(true);
-    let r = with_local_waves(f);
-    LOCAL_ANY.set(was);
-    r
+    crate::scope::with_cell(&LOCAL_ANY, true, || with_local_waves(f))
 }
 
 /// Runs `f` with (`on`) the LDS reads of lanes outside EXEC kept inside the group's memory:
@@ -5482,10 +5477,7 @@ pub(super) fn with_local_waves_any<R>(f: impl FnOnce() -> R) -> R {
 /// [`super::by_hash::idle_lds_reads`] names, so that every other program is lowered as
 /// before.
 pub(super) fn with_idle_lds_reads<R>(on: bool, f: impl FnOnce() -> R) -> R {
-    let was = IDLE_LDS_READS.replace(on);
-    let r = f();
-    IDLE_LDS_READS.set(was);
-    r
+    crate::scope::with_cell(&IDLE_LDS_READS, on, f)
 }
 
 /// Runs `f` with console wave64 programs on 32-lane hosts lowered with each
@@ -5505,10 +5497,7 @@ pub(super) fn with_idle_lds_reads<R>(on: bool, f: impl FnOnce() -> R) -> R {
 /// say, with one wave per thread group) gets its half's result. It is used
 /// only for programs that do not translate otherwise.
 pub(super) fn with_local_waves<R>(f: impl FnOnce() -> R) -> R {
-    let was = LOCAL_WAVES.replace(true);
-    let r = f();
-    LOCAL_WAVES.set(was);
-    r
+    crate::scope::with_cell(&LOCAL_WAVES, true, f)
 }
 
 /// The refusal of a descriptor load that no instruction uses.
@@ -5525,10 +5514,7 @@ thread_local! {
 /// harmless where nothing needs its dwords, and those programs must keep translating as
 /// they did.
 pub(super) fn with_measured_descriptors<R>(f: impl FnOnce() -> R) -> R {
-    let was = MEASURED.replace(true);
-    let r = f();
-    MEASURED.set(was);
-    r
+    crate::scope::with_cell(&MEASURED, true, f)
 }
 
 thread_local! {
@@ -5545,10 +5531,7 @@ thread_local! {
 /// depth-tested before it runs (a killed pixel must not write depth or
 /// stencil). Every other translation is as before.
 pub(super) fn with_quad_mask<R>(f: impl FnOnce() -> R) -> R {
-    let was = QUAD_MASK.replace(true);
-    let r = f();
-    QUAD_MASK.set(was);
-    r
+    crate::scope::with_cell(&QUAD_MASK, true, f)
 }
 
 /// Runs `f` with console wave64 compute programs lowered as for a host of 64-lane waves and
@@ -5557,10 +5540,7 @@ pub(super) fn with_quad_mask<R>(f: impl FnOnce() -> R) -> R {
 /// For the program as the console runs it (every branch on a lane mask taken by the wave,
 /// [`crate::structure::structure_wide`]); other programs are refused by the rewrite.
 pub(super) fn with_lane_pairs<R>(f: impl FnOnce() -> R) -> R {
-    let was = LANE_PAIRS.replace(true);
-    let r = f();
-    LANE_PAIRS.set(was);
-    r
+    crate::scope::with_cell(&LANE_PAIRS, true, f)
 }
 
 /// Whether [`with_lane_pairs`] runs now on this thread (a first-lane heap
@@ -7104,7 +7084,10 @@ impl<'a> Lower<'a> {
                     self.emit_mesh_alloc(&plan)
                         .map_err(|w| unsupported(offset, w))?;
                 }
-                self.inst(b, i)?;
+                let run = self.float_atomic_run(b, i);
+                self.inst(b, i, run)?;
+                // Grouped atomics have no register writes or mode changes.
+                i += run - 1;
                 self.float_mode = self.float_mode.after(&p.blocks[b].insts[i]);
                 if let Some(end) = self.sections.get(&b).and_then(|s| s.get(&i)).map(|s| s.end) {
                     self.close_span();
@@ -7176,11 +7159,15 @@ impl<'a> Lower<'a> {
             .collect();
         #[cfg(test)]
         let user_rows = self.user_data.map_or_else(Vec::new, |h| self.s.m.cbuffer_rows(h));
+        #[cfg(all(test, windows))]
+        let blocks_and_phis = self.s.m.blocks_and_phis();
         let dxil = {
             let _zone = cmac_tracy::zone!("shader: write DXIL");
             self.s.finish()
         };
         Ok(Lowered {
+            #[cfg(all(test, windows))]
+            blocks_and_phis,
             #[cfg(all(test, windows))]
             typed_buffer_accesses,
             #[cfg(test)]
@@ -7899,6 +7886,145 @@ impl<'a> Lower<'a> {
         })
     }
 
+    // From LarpCity (larpcity/larp, GPL-3.0) #6235 2fac2bf25 (ExzoTikStyle): three to six global float
+    // atomic min/max in a row share one directory lookup and one compare-and-swap loop, a shorter program for
+    // the same stores (2026-12-12, round 8).
+    /// Small runs of independent, non-returning operations can share a
+    /// directory lookup and CAS body. Never cross an instruction, EXEC
+    /// change or a per-instruction fence. Bound the operand select chains.
+    fn float_atomic_run(&self, b: usize, i: usize) -> usize {
+        let insts = &self.x.p.blocks[b].insts;
+        if !matches!(insts[i].name(), "global_atomic_fmin" | "global_atomic_fmax")
+            || self.x.native.stage != HwStage::Cs
+            || (crate::spill::is_spilled(self.x.native) && bvh_fences_enabled())
+        {
+            return 1;
+        }
+        let mut n = 0;
+        for inst in insts[i..].iter().take(6) {
+            let Fields::Flat {
+                dst: None,
+                addr: Some(Operand::Vector { .. }),
+                data: Some(Operand::Vector { .. }),
+                saddr: None | Some(Operand::Scalar { code: NULL, .. }),
+                lds: false,
+                cache,
+                ..
+            } = &inst.fields else { break };
+            let site = (b, i + n);
+            if cache.glc || !inst.writes.is_empty()
+                || !matches!(inst.name(), "global_atomic_fmin" | "global_atomic_fmax")
+                || self.x.st.guards[b][i + n] != self.x.st.guards[b][i]
+                || !self.scalar.get(&site).is_some_and(|a| a.param == MEMORY)
+                || self.made_of.evals.contains(&site)
+                || self.sections.get(&b).is_some_and(|s| s.contains_key(&(i + n)))
+            {
+                break;
+            }
+            n += 1;
+        }
+        if n >= 3 { n } else { 1 }
+    }
+
+    fn float_atomic_batch(&mut self, b: usize, i: usize, n: usize) -> Result<(), Why> {
+        let mut args = Vec::with_capacity(n);
+        for inst in &self.x.p.blocks[b].insts[i..i + n] {
+            let Fields::Flat { addr: Some(addr), data: Some(data), offset, .. } = &inst.fields else {
+                unreachable!()
+            };
+            let base = self.vgprs(inst, addr, 2)?;
+            let (lo, hi) = self.address_plus(base[0], base[1], i32::from(*offset));
+            let value = self.vgprs(inst, data, 1)?[0];
+            args.push([lo, hi, value, self.s.m.bool(inst.name() == "global_atomic_fmin")]);
+        }
+        let guard = self.guard(b, i)?;
+        let at = self.begin_guarded(guard);
+        let pre = self.cur;
+        let head = self.s.m.new_block();
+        self.s.m.terminate(pre, Term::Br(head));
+        self.cur = head;
+        let index = self.s.m.phi(head, self.s.t.i32);
+        let mut selected = args[0];
+        for (j, arg) in args.iter().enumerate().skip(1) {
+            let slot = self.s.m.i32(j as u32);
+            let take = self.s.m.cmp(head, pred::EQ, index, slot);
+            for (dst, &src) in selected.iter_mut().zip(arg) {
+                *dst = self.s.m.select(head, take, src, *dst);
+            }
+        }
+        // Recompute the page and fault report on every iteration, even
+        // when neighbouring addresses happen to share the same page.
+        let [lo, hi, value, minimum] = selected;
+        let (h, byte) = self.memory(lo, hi, None);
+        self.float_atomic_cas(h, byte, value, minimum);
+        let tail = self.cur;
+        let zero = self.s.m.i32(0);
+        let one = self.s.m.i32(1);
+        let count = self.s.m.i32(n as u32);
+        let next = self.s.m.bin(tail, Bin::Add, index, one);
+        self.s.m.set_phi(index, vec![(zero, pre), (next, tail)]);
+        let more = self.s.m.cmp(tail, pred::IULT, next, count);
+        self.cur = self.s.m.new_block();
+        self.s.m.terminate(tail, Term::CondBr(more, head, self.cur));
+        self.end_guarded(at, &[]);
+        Ok(())
+    }
+
+    fn float_atomic_cas(&mut self, h: V, byte: V, v: V, minimum: V) -> V {
+        // A float minimum or maximum has no atomic operation on
+        // the host: the dword is exchanged for the smaller (larger)
+        // of itself and the value until no other thread got in
+        // between. Each failed pass means another one's succeeded;
+        // the limit only keeps a broken card from hanging.
+        let i32t = self.s.t.i32;
+        let iu = self.s.m.undef(i32t);
+        let head = self.cur;
+        let first = self.s.raw_buffer_load_i32(head, h, byte, 1, 4, false);
+        let first = self.s.m.extract(head, first, 0);
+        let (pass, done) = (self.s.m.new_block(), self.s.m.new_block());
+        self.s.m.terminate(head, Term::Br(pass));
+        self.cur = pass;
+        let seen = self.s.m.phi(pass, i32t);
+        let n = self.s.m.phi(pass, i32t);
+        let (f32t, fv) = (self.s.t.f32, self.as_float(v));
+        let fseen = self.as_float(seen);
+        // `dx.op.binary`: FMax 35, FMin 36.
+        let fixed = self.s.m.int_value(minimum);
+        let mut pick = |opcode| {
+            let f = self.s.op(pass, "binary.f32", Attr::ReadNone, f32t, opcode, &[fseen, fv]);
+            self.as_int(f)
+        };
+        let wanted = match fixed {
+            Some(0) => pick(35),
+            Some(_) => pick(36),
+            None => {
+                let min = pick(36);
+                let max = pick(35);
+                self.s.m.select(pass, minimum, min, max)
+            }
+        };
+        let found = self.s.op(
+            pass,
+            "atomicCompareExchange.i32",
+            Attr::NoUnwind,
+            i32t,
+            79,
+            &[h, byte, iu, iu, seen, wanted],
+        );
+        let one = self.s.m.i32(1);
+        let n1 = self.s.m.bin(pass, Bin::Add, n, one);
+        let lost = self.s.m.cmp(pass, pred::NE, found, seen);
+        let limit = self.s.m.i32(1 << 16);
+        let more = self.s.m.cmp(pass, pred::IULT, n1, limit);
+        let again = self.s.m.bin(pass, Bin::And, lost, more);
+        self.s.m.terminate(pass, Term::CondBr(again, pass, done));
+        let zero = self.s.m.i32(0);
+        self.s.m.set_phi(seen, vec![(first, head), (found, pass)]);
+        self.s.m.set_phi(n, vec![(zero, head), (n1, pass)]);
+        self.cur = done;
+        found
+    }
+
     /// `global_load_*`, `global_store_*` and `global_atomic_*` on title
     /// memory by address (`resource::MEMORY`): the address is the VGPR
     /// pair, each lane its own.
@@ -8017,47 +8143,8 @@ impl<'a> Lower<'a> {
                 )
             }
             None => {
-                // A float minimum or maximum has no atomic operation on
-                // the host: the dword is exchanged for the smaller (larger)
-                // of itself and the value until no other thread got in
-                // between. Each failed pass means another one's succeeded;
-                // the limit only keeps a broken card from hanging.
-                let head = self.cur;
-                let first = self.s.raw_buffer_load_i32(head, h, byte, 1, 4, false);
-                let first = self.s.m.extract(head, first, 0);
-                let (pass, done) = (self.s.m.new_block(), self.s.m.new_block());
-                self.s.m.terminate(head, Term::Br(pass));
-                self.cur = pass;
-                let seen = self.s.m.phi(pass, i32t);
-                let n = self.s.m.phi(pass, i32t);
-                let (f32t, fv) = (self.s.t.f32, self.as_float(v));
-                let fseen = self.as_float(seen);
-                // `dx.op.binary`: FMax 35, FMin 36.
-                let pick = if op == "fmin" { 36 } else { 35 };
-                let wanted = self
-                    .s
-                    .op(pass, "binary.f32", Attr::ReadNone, f32t, pick, &[fseen, fv]);
-                let wanted = self.as_int(wanted);
-                let found = self.s.op(
-                    pass,
-                    "atomicCompareExchange.i32",
-                    Attr::NoUnwind,
-                    i32t,
-                    79,
-                    &[h, byte, iu, iu, seen, wanted],
-                );
-                let one = self.s.m.i32(1);
-                let n1 = self.s.m.bin(pass, Bin::Add, n, one);
-                let lost = self.s.m.cmp(pass, pred::NE, found, seen);
-                let limit = self.s.m.i32(1 << 16);
-                let more = self.s.m.cmp(pass, pred::IULT, n1, limit);
-                let again = self.s.m.bin(pass, Bin::And, lost, more);
-                self.s.m.terminate(pass, Term::CondBr(again, pass, done));
-                let zero = self.s.m.i32(0);
-                self.s.m.set_phi(seen, vec![(first, head), (found, pass)]);
-                self.s.m.set_phi(n, vec![(zero, head), (n1, pass)]);
-                self.cur = done;
-                found
+                let minimum = self.s.m.bool(op == "fmin");
+                self.float_atomic_cas(h, byte, v, minimum)
             }
         };
         let was = self.end_guarded(at, &[(was, old)])[0];
@@ -11709,7 +11796,7 @@ impl<'a> Lower<'a> {
     // ---- instructions ----
     // ---- instructions ----
 
-    fn inst(&mut self, b: usize, i: usize) -> Result<(), Stop> {
+    fn inst(&mut self, b: usize, i: usize, run: usize) -> Result<(), Stop> {
         let inst: &'a Inst = &self.x.p.blocks[b].insts[i];
         let offset = inst.machine.offset;
         self.cur_inst = i;
@@ -11862,6 +11949,7 @@ impl<'a> Lower<'a> {
             Fields::Buffer { .. } => self.buffer(inst, b, i),
             Fields::Exp { .. } => self.export(b, i),
             Fields::Ds { .. } => self.ds(inst, b, i),
+            Fields::Flat { .. } if run > 1 => self.float_atomic_batch(b, i, run),
             Fields::Flat { .. } if name.starts_with("global_") => self.flat(inst, b, i),
             Fields::Flat { .. } => Err("flat memory"),
         };
@@ -22288,6 +22376,58 @@ mod walked_tests {
         // no condition: new once, then every walk from that join is old
         assert!(walked.first(Value(1), &[]));
         assert!(!walked.first(Value(1), &[(0, false)]));
+    }
+}
+
+// From LarpCity (larpcity/larp, GPL-3.0) #1586 cf0996a2b (mihalij, ExzoTikStyle, vanya890): each lowering mode's
+// thread-local flag is restored after a panic, so the next program on that worker is lowered as normal
+// (2026-12-12, round 8).
+#[cfg(test)]
+mod panic_restore_tests {
+    use super::*;
+
+    fn unwinds(f: impl FnOnce()) {
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err());
+    }
+
+    #[test]
+    fn lowering_modes_restore_their_thread_local_flags_after_unwind() {
+        unwinds(|| with_made(|| panic!("made")));
+        assert!(!MADE.get());
+
+        unwinds(|| with_console_branches(|| panic!("console branches")));
+        assert!(!CONSOLE_BRANCHES.get());
+
+        unwinds(|| with_local_waves_any(|| panic!("local waves any")));
+        assert!(!LOCAL_ANY.get());
+        assert!(!LOCAL_WAVES.get());
+
+        unwinds(|| with_idle_lds_reads(true, || panic!("idle LDS reads")));
+        assert!(!IDLE_LDS_READS.get());
+
+        unwinds(|| with_local_waves(|| panic!("local waves")));
+        assert!(!LOCAL_WAVES.get());
+
+        unwinds(|| with_measured_descriptors(|| panic!("measured descriptors")));
+        assert!(!MEASURED.get());
+
+        unwinds(|| with_quad_mask(|| panic!("quad mask")));
+        assert!(!QUAD_MASK.get());
+
+        unwinds(|| with_lane_pairs(|| panic!("lane pairs")));
+        assert!(!LANE_PAIRS.get());
+
+        // (No forced 32-lane mode in this tree: LarpCity #5982 is not ported, 2026-12-12.)
+    }
+
+    #[test]
+    fn nested_lowering_modes_restore_the_previous_value_after_unwind() {
+        with_made(|| {
+            assert!(made_on());
+            unwinds(|| with_made(|| panic!("nested made")));
+            assert!(made_on());
+        });
+        assert!(!made_on());
     }
 }
 

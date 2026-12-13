@@ -19,6 +19,9 @@ extern "system" fn create_device(
 ) -> HRESULT {
     cmac_gpu::resource::use_allocator(super::xmem::XMemAlloc, super::xmem::XMemFree);
     cmac_gpu::on_failure(host_gpu_failed);
+    // A lost or closed window ends the title as a close does, not by `std::process::exit` (vodka
+    // (skuza-oss/vodka, GPL-3.0-or-later) PR #385, issue #267; 2026-12-12, round 8).
+    cmac_gpu::on_window_gone(super::lifecycle::window_gone);
     device::create(adapter, parameters, iid, out)
 }
 

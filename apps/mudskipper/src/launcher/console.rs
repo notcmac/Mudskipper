@@ -9,9 +9,10 @@
 //! `super::one`, `super::cmac`):
 //! - a translate or warm job's two pipes, line by line as they are read
 //!   ([`line`]);
-//! - the game's run on either engine, whose output goes straight to
-//!   `logs\launcher-output.txt` and through no pipe: the file is followed as
-//!   it grows ([`follow`]) until the run ends;
+//! - the game's run on either engine, whose output goes straight to the
+//!   run's own `logs\run-<date>_<time>-play.txt` (since 2026-12-12; also
+//!   named `launcher-output.txt`, `super::start_output`) and through no pipe:
+//!   the file is followed as it grows ([`follow`]) until the run ends;
 //! - cmac's preload passes, whose output goes to its `preload.log`: followed
 //!   the same way;
 //! - the launcher's own line at each job's start and end ([`note`]).

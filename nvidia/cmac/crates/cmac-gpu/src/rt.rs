@@ -1196,6 +1196,7 @@ fn gone(m: &mut BTreeMap<u64, Structure>, at: u64) -> Option<Structure> {
 fn live_parts<'a, I, B, L, S, R>(
     items: I,
     count: usize,
+    buffer_key: impl Fn(&B) -> usize,
 ) -> (Vec<u64>, Vec<u32>, Vec<B>, Vec<L>, Vec<S>, Vec<R>)
 where
     I: IntoIterator<
@@ -1217,7 +1218,8 @@ where
 {
     let mut table = Vec::with_capacity(count * 2);
     let mut offsets = Vec::with_capacity(count);
-    let mut buffers = Vec::with_capacity(count);
+    let mut buffers = Vec::new();
+    let mut held_buffers = crate::host::FastSet::with_capacity_and_hasher(count, Default::default());
     let mut leases = Vec::with_capacity(count);
     let mut spans = Vec::with_capacity(count);
     let mut ranges = Vec::with_capacity(count);
@@ -1227,7 +1229,11 @@ where
         }
         table.extend_from_slice(&[address, gpu]);
         offsets.push(offset);
-        buffers.push(buffer.clone());
+        // Hold a buffer shared by several BLASes (a slab, or the arena's block) once,
+        // without AddRef/Release for each BLAS in it.
+        if held_buffers.insert(buffer_key(buffer)) {
+            buffers.push(buffer.clone());
+        }
         if let Some(lease) = lease {
             leases.push(lease.clone());
         }
@@ -1493,7 +1499,7 @@ fn live() -> Arc<Live> {
         return live.clone();
     }
     let mut kept = LIVE.write().unwrap_or_else(|e| e.into_inner());
-    let (at, table, offsets, mut buffers, leases, spans, ranges) = {
+    let (at, table, offsets, buffers, leases, spans, ranges) = {
         let m = map_read();
         let at = BOTTOMS.load(Ordering::Acquire);
         if let Some((made_at, live)) = kept.as_ref()
@@ -1501,9 +1507,7 @@ fn live() -> Arc<Live> {
         {
             return live.clone();
         }
-        // Build the persistent arrays directly from the map. The old
-        // intermediate tuple Vec cloned every resource and Arc, then
-        // cloned the Arcs again into the arrays below.
+        // Build the persistent arrays directly, in the order of title addresses.
         let count = m.as_ref().map_or(0, |m| m.values().filter(|s| !s.top).count());
         let items = m
             .as_ref()
@@ -1521,12 +1525,13 @@ fn live() -> Arc<Live> {
                     s.range.as_ref(),
                 )
             });
-        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, count);
+        let (table, offsets, buffers, leases, spans, ranges) =
+            live_parts(items, count, |r| r.as_raw() as usize);
         (at, table, offsets, buffers, leases, spans, ranges)
     };
-    // (in the order of the title addresses: the map's)
-    buffers.sort_unstable_by_key(|r| r.as_raw() as usize);
-    buffers.dedup_by_key(|r| r.as_raw() as usize);
+    // From LarpCity (larpcity/larp, GPL-3.0) #6124 559c45bc4 (Logan): [`live_parts`] holds a buffer several
+    // bottom levels share (a slab, the arena's block) once as it goes, so the sort and dedup that cloned
+    // (AddRef) every bottom level's buffer and released the copies are gone (2026-12-12, round 8).
     // The two arrays in a slab the card reads, once for this snapshot ([`upload_live_tables`],
     // vodka c446437, 2026-12-10); with them there the vectors are needed by diagnostics only.
     let entries = (table.len() / 2) as u32;
@@ -6506,13 +6511,28 @@ mod live_parts_tests {
                 Some(&ranges[1]),
             ),
         ];
-        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, 3);
+        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, 3, |r| usize::from(*r));
         assert_eq!(table, [0x10, 0x110, 0x20, 0x220, 0x30, 0x330]);
         assert_eq!(offsets, [1, 2, 3]);
         assert_eq!(buffers, [2, 3, 4]);
         assert_eq!(leases, [10]);
         assert_eq!(spans, [20]);
         assert_eq!(ranges, [30, 40]);
+    }
+
+    #[test]
+    fn live_parts_holds_shared_slab_once_without_dropping_ranges() {
+        let slab = 7u8;
+        let ranges = [10u8, 20];
+        let items = [
+            (false, 0x10, 0x110, 1, &slab, None::<&u8>, None::<&u8>, Some(&ranges[0])),
+            (false, 0x20, 0x220, 2, &slab, None, None, Some(&ranges[1])),
+        ];
+        let (table, offsets, buffers, _, _, ranges) = live_parts(items, 2, |r| usize::from(*r));
+        assert_eq!(table, [0x10, 0x110, 0x20, 0x220]);
+        assert_eq!(offsets, [1, 2]);
+        assert_eq!(buffers, [7]);
+        assert_eq!(ranges, [10, 20]);
     }
 
     #[test]

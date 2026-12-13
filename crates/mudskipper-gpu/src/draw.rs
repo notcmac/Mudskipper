@@ -2824,6 +2824,21 @@ fn heap_prewarm() -> bool {
 /// A real heap pass ran ([`State::heap_buffers_found`]): no more prewarming.
 static HEAP_PASSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// When the first real heap pass ran (ms; 0: not yet): the world's first
+/// frame, the title's loading screens behind it ([`world_begun`]).
+static WORLD_AT: AtomicU64 = AtomicU64::new(0);
+
+/// When the world began (`crate::host::now_ms`), if it has: the first list
+/// that picked buffers from the title's largest view heap (its first real
+/// heap pass; the loading screens pick none). For what is made ready while
+/// the title loads (`crate::shadow`'s `MUD_WORLD_READY_MB`).
+pub(crate) fn world_begun() -> Option<u64> {
+    match WORLD_AT.load(Ordering::Relaxed) {
+        0 => None,
+        at => Some(at),
+    }
+}
+
 /// A prewarming pass is under way ([`heap_prewarm_tick`]).
 static PREWARMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -3568,6 +3583,29 @@ impl State {
         crate::memory::ready(list, heap, &addresses, &written, &constants, use_, t.threads)
     }
 
+    /// `MUD_RT_WALKER_ROOTS` (`crate::rt::bind::probe_roots`): what a
+    /// walker named `program` reads first, from the root constants and view
+    /// addresses [`Self::memory_ready`] makes ready for a program that reads.
+    fn probe_walker_roots(&self, t: &crate::pipeline::Translated, compute: bool, program: &str) {
+        let constants: Vec<u32> = self
+            .roots_ref(compute)
+            .iter()
+            .filter_map(|root| match root {
+                Root::Constants(values) => Some(values.iter().copied()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let addresses: Vec<u64> = t
+            .host
+            .user_data
+            .iter()
+            .filter(|u| u.root == RootType::Other(mudskipper_shader::emit::USER_VIEW_ADDRESS))
+            .map(|u| self.view_address(compute, u.slot, u.dword))
+            .collect();
+        crate::rt::bind::probe_roots(program, &constants, &addresses);
+    }
+
     /// The bound heap holding `handle`.
     fn heap_of(&self, handle: u64) -> Option<&'static crate::descriptor::Heap> {
         self.heaps
@@ -3739,6 +3777,8 @@ impl State {
 
     /// As [`State::prepare_with`], resolving the bound pipeline first.
     fn prepare_with(&mut self, list: &HostList, p: &HostPipeline, indexed: bool, mesh: bool) -> bool {
+        // (`MUD_FG_TARGET_PROBE`: the draws into the picture, in order.)
+        crate::framegen::target_probe(p, self.targets.first().copied().unwrap_or(0));
         if p.compute || p.mesh != mesh {
             once!(mesh, "a draw or mesh dispatch with another kind of pipeline");
             return false;
@@ -3877,6 +3917,15 @@ impl State {
         // (`MUD_FG_SHADOW_MASK`: whether the views made next are the sun
         // shadow mask's writer's; nothing without the switch.)
         crate::fgshadow::binding(p);
+        // (`MUD_FRAMEGEN_UI_LAYER`: whether it is the title's UI composite,
+        // whose texture read next is its UI layer.)
+        crate::framegen::ui_binding(p);
+        // (`MUD_FG_PROGRAM_PROBE`: the textures a named program uses.)
+        crate::framegen::probe_binding(p);
+        // (`MUD_FRAMEGEN_STENCIL_LOG`: which stencil bits it writes.)
+        if p.stencil_writes != 0 && crate::framegen::stencil_log_on() {
+            crate::framegen::stencil_noted(p, self.stencil);
+        }
         // A pass of ours since the last draw (a depth plane drawn for a
         // copy's use): the title's targets, viewports and the rest again.
         if list.take_title_state_lost() {
@@ -4049,11 +4098,15 @@ impl State {
                 // memory by address walks structure memory that holds the
                 // host's structures, not the console's (named once; dropped
                 // with `MUD_RT_SKIP_WALKERS`).
+                // (`MUD_RT_WALKER_ROOTS`: what its walk reads first, probed
+                // once its pages are made ready below.)
+                let mut probe_roots = false;
                 if crate::rt::host() && !stage.rt.as_ref().is_some_and(|plan| plan.replaced) {
                     crate::rt::bind::walker(&stage.shader.hash, &stage.shader.program_name());
                     if crate::rt::bind::skip_walkers() {
                         return false;
                     }
+                    probe_roots = crate::rt::bind::walker_roots_on();
                 }
                 // Only through a store by address: what it stores through
                 // views is declared with them.
@@ -4066,6 +4119,9 @@ impl State {
                     once!("a shader that reads title memory by address without a view heap to hold its views: the draw is dropped");
                     return false;
                 };
+                if probe_roots {
+                    self.probe_walker_roots(t, compute, &format!("{} {}", stage.shader.hash, stage.shader.program_name()));
+                }
                 Some(ready)
             } else {
                 None
@@ -4554,6 +4610,8 @@ impl State {
         }
         // (No prewarming from now on: [`heap_prewarm`].)
         HEAP_PASSED.store(true, Ordering::Release);
+        // (The world's first frame: [`world_begun`].)
+        let _ = WORLD_AT.compare_exchange(0, crate::host::now_ms().max(1), Ordering::Relaxed, Ordering::Relaxed);
         let started = std::time::Instant::now();
         let mut stage = crate::timeline::span("the heap pass: begun, or done here");
         if crate::host::aside::on() {
@@ -7408,32 +7466,21 @@ impl State {
     }
 
     fn entry_readable(&mut self, list: &HostList, kind: ResourceType, handle: u64, words: [u32; 3], view: &View) {
-        let tested = TESTED_DEPTH.get();
-        let key = (words, kind, STORES.get(), tested.0);
-        let now = MemoStamp::now(list);
-        if memo_on()
-            && let Some(&(stamp, depth, _)) = self.entries_ready.get(&key)
-            && stamp == now
-        {
-            if depth {
-                TESTED_DEPTH.set((tested.0, true));
-            }
-            memo_count(Memo::Entry, true);
-            return;
-        }
-        TESTED_DEPTH.set((tested.0, false));
-        readable(list, kind, view);
-        let depth = TESTED_DEPTH.get().1;
-        TESTED_DEPTH.set((tested.0, tested.1 || depth));
-        // SAFETY: as in `table_entry`.
-        let after = unsafe { (handle as *const [u32; 3]).read_unaligned() };
-        // A record the title rewrote meanwhile may not be the one the view
-        // came from: not kept.
-        if after == words {
-            let texture = crate::descriptor::host::is_texture_view(view);
-            self.entries_ready.note(key, (MemoStamp { epoch: list.epoch(), ..now }, depth, texture));
-        }
-        memo_count(Memo::Entry, false);
+        let found = self.entry_readable_memo(list, kind, handle, words, view);
+        memo_count(Memo::Entry, found);
+    }
+
+    /// [`State::entry_readable`] uncounted: whether the memo found it done.
+    fn entry_readable_memo(&mut self, list: &HostList, kind: ResourceType, handle: u64, words: [u32; 3], view: &View) -> bool {
+        entry_readable_in(&mut self.entries_ready, list, kind, handle, words, view)
+    }
+
+    /// What a draw reads of the entry at `handle` of a table made afresh or
+    /// found made in its list, made readable ([`table_readable_in`] with this
+    /// list's memo; `MUD_TABLE_READ_MEMO`). `words`: the record `view` was
+    /// taken from ([`crate::descriptor::view_of_record`]).
+    fn table_readable(&mut self, list: &HostList, kind: ResourceType, handle: u64, words: [u32; 3], view: &View) {
+        table_readable_in(&mut self.entries_ready, list, kind, handle, words, view);
     }
 
     /// [`root_view`], unless this list brought the same root view up to date
@@ -7678,10 +7725,14 @@ impl State {
                 }
                 let depth_before = TESTED_DEPTH.get();
                 TESTED_DEPTH.set((depth_before.0, false));
+                // (`MUD_TABLE_READ_MEMO`: through the list's memo of entries;
+                // the record read once, for its key and its view.)
                 for u in entries.iter().filter(|u| u.kind != ResourceType::Cbv) {
                     let handle = table + u64::from(u.table_offset_dwords) * 4;
-                    if let Some(view) = crate::descriptor::view(handle) {
-                        readable(list, u.kind, &view);
+                    if let Some(words) = crate::descriptor::record_at(handle)
+                        && let Some(view) = crate::descriptor::view_of_record(words)
+                    {
+                        self.table_readable(list, u.kind, handle, words, &view);
                     }
                 }
                 for k in selected {
@@ -7689,10 +7740,11 @@ impl State {
                         continue;
                     }
                     let handle = table + u64::from(k) * 32;
-                    if let Some(view) = crate::descriptor::view(handle)
+                    if let Some(words) = crate::descriptor::record_at(handle)
+                        && let Some(view) = crate::descriptor::view_of_record(words)
                         && let Some(kind) = view_kind(&view)
                     {
-                        readable(list, kind, &view);
+                        self.table_readable(list, kind, handle, words, &view);
                     }
                 }
                 let depth = TESTED_DEPTH.get().1;
@@ -7779,7 +7831,7 @@ impl State {
                 for (k, place) in (0..n).zip(template.places.iter()) {
                     let Place::Listed(words) = *place else { continue };
                     match crate::descriptor::host::listed_known(recording, words) {
-                        Some(listed) => listed_ready(list, host, group, &selected, title_first, table, recording, k, words, listed),
+                        Some(listed) => listed_ready(list, host, group, &selected, title_first, table, recording, k, words, listed, &mut self.entries_ready),
                         // (Not there: brought up to date as a table found made.)
                         None => {
                             let kind = group.entry(k).map(|u| u.kind);
@@ -7825,14 +7877,17 @@ impl State {
                     && let Some(words) = crate::descriptor::record_at(table + u64::from(k) * 32)
                     && let Some(listed) = host.make_listed(recording, words, index, holds.then_some(&mut self.held))
                 {
-                    listed_ready(list, host, group, &selected, title_first, table, recording, k, words, listed);
+                    listed_ready(list, host, group, &selected, title_first, table, recording, k, words, listed, &mut self.entries_ready);
                     if whole {
                         places.push(Place::Listed(words));
                     }
                     continue;
                 }
                 let used = group.entry(k);
-                match crate::descriptor::view(table + u64::from(k) * 32) {
+                // (The record read once: `crate::descriptor::view` of it, and
+                // the memo's key with `MUD_TABLE_READ_MEMO`.)
+                let words = crate::descriptor::record_at(table + u64::from(k) * 32);
+                match words.and_then(crate::descriptor::view_of_record) {
                     Some(View::Constant(address, size)) => {
                         fresh_constant(list, heap, host, index, address, size, holds.then_some(&mut self.held));
                         if whole {
@@ -7849,8 +7904,10 @@ impl State {
                         if made != crate::descriptor::host::SlotMade::Made && crate::descriptor::host::is_texture_view(&view) {
                             crate::port_cbv::fresh_not_made(made, &view, kind.is_some());
                         }
-                        if let Some(kind) = kind {
-                            readable(list, kind, &view);
+                        if let Some(kind) = kind
+                            && let Some(words) = words
+                        {
+                            self.table_readable(list, kind, table + u64::from(k) * 32, words, &view);
                         }
                         // The title's slot is a table's: out of the queue
                         // of textures picked by index if the draw read it
@@ -8016,6 +8073,15 @@ impl State {
                             && let Some(v) = self.viewports.first()
                         {
                             crate::nv::fg_camera::draw(p, *table, [v.Width, v.Height]);
+                        }
+                        // GDFG: the same camera for our own in-between frames
+                        // (`crate::fgcamera`, `MUD_FRAMEGEN_CAMERA`).
+                        if crate::live::FRAMEGEN.get()
+                            && crate::fgcamera::on()
+                            && let Some(Root::Table(table)) = self.graphics.get(1)
+                            && let Some(v) = self.viewports.first()
+                        {
+                            crate::fgcamera::draw(p, *table, [v.Width, v.Height]);
                         }
                     }
                     if crate::reads::looking() {
@@ -9262,7 +9328,7 @@ pub(crate) fn memo_line(frames: f64) -> String {
         .collect();
     *MEMO_SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = shown;
     let tables = TABLE_COUNTS.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
-    format!(
+    let mut line = format!(
         "{}{}; tables made afresh {:.0}, found made in their list {:.0}, from a template {:.0}, title slots copied from the mirror cache {:.0} (MUD_MIRROR_CACHE), with constant buffers kept direct at the title's slots {:.0} ({}) (none: no shape/none yet/not fitting/slot not keepable/records changed/refused {}; list views full {}) (MUD_TABLE_TEMPLATES: {}; lists holding what they show, MUD_LIST_HOLDS: {}; their slots made null and let go in {:.2} ms)",
         parts.join(", "),
         if memo_on() { "" } else { " (off: all done again)" },
@@ -9283,6 +9349,108 @@ pub(crate) fn memo_line(frames: f64) -> String {
         if crate::descriptor::host::table_templates() { "on" } else { "off" },
         if crate::descriptor::host::list_holds() { "on" } else { "off" },
         LET_GO_MICROS.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames
+    );
+    line.push_str(&table_read_line(frames));
+    line
+}
+
+/// `MUD_TABLE_READ_MEMO=1` (off by default; A/B-able with `MUD_AB`,
+/// `crate::ab`): what a draw reads of the entries of a table made afresh for
+/// it, or found made in its list and gone through again, is made readable
+/// through the list's memo of entries ([`State::entry_readable`]), as the
+/// entries read straight from the title's slots are: [`readable`] is not
+/// done again for a record this list made readable for the same reader with
+/// nothing changed since ([`MemoStamp`]), and its slots are made as before.
+/// Off: every such entry is made readable each time (the CPU sweep's C7,
+/// 2026-12-12: those tables, 4,000-4,500 a frame, took 6-25 µs each).
+/// `check`: as off, and counts where the memo would have left out a making
+/// readable that changed the list ([`State::table_readable`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadMemo {
+    Off,
+    On,
+    Check,
+}
+
+/// [`ReadMemo`] from `MUD_TABLE_READ_MEMO`'s value: `check`, else on as any
+/// switch is (set, not `0`).
+fn read_memo_mode(value: Option<&str>) -> ReadMemo {
+    match value.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("check") => ReadMemo::Check,
+        Some(v) if v != "0" => ReadMemo::On,
+        _ => ReadMemo::Off,
+    }
+}
+
+fn table_read_mode() -> ReadMemo {
+    static MODE: std::sync::OnceLock<Result<ReadMemo, u32>> = std::sync::OnceLock::new();
+    match MODE.get_or_init(|| match crate::ab::bit("MUD_TABLE_READ_MEMO") {
+        Some(bit) => Err(bit),
+        None => Ok(read_memo_mode(std::env::var("MUD_TABLE_READ_MEMO").ok().as_deref())),
+    }) {
+        Ok(mode) => *mode,
+        Err(bit) if crate::ab::on(*bit) => ReadMemo::On,
+        Err(_) => ReadMemo::Off,
+    }
+}
+
+/// Since the last line: with [`ReadMemo::On`], entries of tables made afresh
+/// or found made that the memo found done, and all it was asked; with
+/// [`ReadMemo::Check`], those it would have found done, and of them those
+/// whose making readable changed the list.
+static TABLE_READS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+thread_local! {
+    /// [`TABLE_READS`] of this thread not added yet (added every 1,024).
+    static TABLE_READS_HERE: std::cell::Cell<[u32; 4]> = const { std::cell::Cell::new([0; 4]) };
+}
+
+/// Counts `[a, b]` into [`TABLE_READS`] at `at` and `at + 1`.
+fn table_read_add(at: usize, [a, b]: [bool; 2]) {
+    TABLE_READS_HERE.with(|here| {
+        let mut n = here.get();
+        n[at] += u32::from(a);
+        n[at + 1] += u32::from(b);
+        if n[1] + n[2] >= 1024 {
+            for (total, n) in TABLE_READS.iter().zip(n) {
+                total.fetch_add(u64::from(n), Ordering::Relaxed);
+            }
+            n = [0; 4];
+        }
+        here.set(n);
+    });
+}
+
+fn table_read_count(found: bool) {
+    table_read_add(0, [found, true]);
+}
+
+fn table_read_checked(changed: bool) {
+    table_read_add(2, [true, changed]);
+}
+
+/// The end of [`memo_line`]: per frame, [`table_read_mode`]'s counts, and
+/// the changes to the tables host copies are found in
+/// ([`crate::shadow::copies_changed`]; each makes every list's memos stale).
+fn table_read_line(frames: f64) -> String {
+    static COPIES_BEFORE: AtomicU64 = AtomicU64::new(0);
+    let copies = crate::shadow::copies_changed();
+    let before = COPIES_BEFORE.swap(copies, Ordering::Relaxed);
+    let changed = if before == 0 { 0 } else { copies.wrapping_sub(before) };
+    let [found, all, would, differed] = TABLE_READS.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    let mode = table_read_mode();
+    let counts = match mode {
+        ReadMemo::Check => format!("would have found done {:.0}, of them changing the list when made readable {differed} (since the last line)", would as f64 / frames),
+        _ => format!("found done {:.0} of {:.0}", found as f64 / frames, all as f64 / frames),
+    };
+    format!(
+        "; entries of tables made afresh or found made, through the memo (MUD_TABLE_READ_MEMO: {}): {counts}; copies' tables changed {:.1}",
+        match mode {
+            ReadMemo::Off => "off",
+            ReadMemo::On => "on",
+            ReadMemo::Check => "check",
+        },
+        changed as f64 / frames
     )
 }
 
@@ -9376,6 +9544,64 @@ fn fresh_constant(
     host.constant_at(index, &buffer, gpu, size, held);
 }
 
+/// [`State::entry_readable`] with the list's memo `ready`, uncounted: whether
+/// the memo found the entry at `handle` (record `words`, its view `view`)
+/// made readable for this reader with nothing changed since.
+fn entry_readable_in(ready: &mut EntriesReady, list: &HostList, kind: ResourceType, handle: u64, words: [u32; 3], view: &View) -> bool {
+    let tested = TESTED_DEPTH.get();
+    let key = (words, kind, STORES.get(), tested.0);
+    let now = MemoStamp::now(list);
+    if memo_on()
+        && let Some(&(stamp, depth, _)) = ready.get(&key)
+        && stamp == now
+    {
+        if depth {
+            TESTED_DEPTH.set((tested.0, true));
+        }
+        return true;
+    }
+    TESTED_DEPTH.set((tested.0, false));
+    readable(list, kind, view);
+    let depth = TESTED_DEPTH.get().1;
+    TESTED_DEPTH.set((tested.0, tested.1 || depth));
+    // SAFETY: as in `table_entry`.
+    let after = unsafe { (handle as *const [u32; 3]).read_unaligned() };
+    // A record the title rewrote meanwhile may not be the one the view
+    // came from: not kept.
+    if after == words {
+        let texture = crate::descriptor::host::is_texture_view(view);
+        ready.note(key, (MemoStamp { epoch: list.epoch(), ..now }, depth, texture));
+    }
+    false
+}
+
+/// What a draw reads of the entry at `handle` of a table made afresh or
+/// found made in its list, made readable ([`State::table_readable`]): with
+/// [`ReadMemo::On`] through the list's memo `ready` ([`entry_readable_in`],
+/// as the direct entries are), else [`readable`] every time, as before.
+/// [`ReadMemo::Check`]: as off, and where the memo would have found the
+/// entry done, whether making it readable changed the list all the same
+/// ([`HostList::epoch`] moved): a difference the memo would have made.
+fn table_readable_in(ready: &mut EntriesReady, list: &HostList, kind: ResourceType, handle: u64, words: [u32; 3], view: &View) {
+    match table_read_mode() {
+        ReadMemo::On if memo_on() => {
+            let found = entry_readable_in(ready, list, kind, handle, words, view);
+            table_read_count(found);
+        }
+        ReadMemo::Check if memo_on() => {
+            let key = (words, kind, STORES.get(), TESTED_DEPTH.get().0);
+            let now = MemoStamp::now(list);
+            let would = ready.get(&key).is_some_and(|&(stamp, ..)| stamp == now);
+            let before = list.epoch();
+            readable(list, kind, view);
+            if would {
+                table_read_checked(list.epoch() != before);
+            }
+        }
+        _ => readable(list, kind, view),
+    }
+}
+
 /// What the draw reads of slot `k` of a table made in dynamic slots, whose
 /// record `words` names a view this list keeps (`listed`,
 /// [`crate::descriptor::host::HostHeap::make_listed`]), brought up to date,
@@ -9393,6 +9619,7 @@ fn listed_ready(
     k: u32,
     words: [u32; 3],
     mut listed: crate::descriptor::host::Listed,
+    ready: &mut EntriesReady,
 ) {
     let kind = group
         .entry(k)
@@ -9407,7 +9634,8 @@ fn listed_ready(
             }
         } else if let Some(view) = crate::descriptor::host::listed_view(recording, words) {
             TESTED_DEPTH.set((tested.0, false));
-            readable(list, kind, &view);
+            // (`MUD_TABLE_READ_MEMO`: through the list's memo of entries.)
+            table_readable_in(ready, list, kind, table + u64::from(k) * 32, words, &view);
             let depth = TESTED_DEPTH.get().1;
             TESTED_DEPTH.set((tested.0, tested.1 || depth));
             if kind == ResourceType::Srv {
@@ -9549,6 +9777,9 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
     });
     match (view, kind) {
         (View::Shader(resource, _), ResourceType::Srv) => {
+            // (`MUD_FRAMEGEN_UI_LAYER`: the UI composite's UI layer.)
+            crate::framegen::ui_read(*resource as This);
+            crate::framegen::probe_view(*resource as This, false);
             // (Diagnostics, `MUD_DUMP_TARGETS`: who reads it;
             // `MUD_POOL_READ_FIRST`: a pool texture read before a write.)
             #[cfg(feature = "diagnostics")]
@@ -9628,6 +9859,7 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
             // (`MUD_FG_SHADOW_MASK`: the sun shadow mask, found as its
             // writer binds it; nothing without the switch.)
             crate::fgshadow::uav_texture(*resource as This);
+            crate::framegen::probe_view(*resource as This, true);
             // Some compute-written textures are also read by the title CPU.
             list.texture_written(*resource as This);
             // Unordered access to a depth texture is its colour twin's.
@@ -10291,7 +10523,9 @@ fn cbv_kept_said() {
 /// takes first those that show the gray stand-in after a texture, the title's
 /// rewrites of a slot that showed one (a white flash there until it is made),
 /// then the others (pop-in), each in the order they had
-/// (`MUD_REWRITES_FIRST=1`; off by default; A/B-able): the same bytes and time
+/// (`MUD_REWRITES_FIRST`, on by default since 2026-12-12, `0` off;
+/// A/B-able: the texture sweep found it never tried while gray stand-ins
+/// after a texture ran about 160 a second driving): the same bytes and time
 /// a frame, only their order. In the user's drive of 2026-12-10 11:00 (Test
 /// 16b) 132,787 written slots fell back to the stand-in as the frame's bytes
 /// or time were spent, and while driving 12.4 slots a frame went gray where a
@@ -10302,12 +10536,17 @@ pub(crate) fn rewrites_first() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // (off by default again since 2026-12-12 evening (the user: only what they tested and approved stays on); `1` on.)
     *ON.get_or_init(|| crate::switch::on("MUD_REWRITES_FIRST"))
 }
 
 /// The time the piece over the slots just written has of its own, counted
-/// from its start, in milliseconds (`MUD_WRITTEN_SPAN_MS`; 0 or unset: off,
-/// it shares [`stage_ms`] counted from the pass's first piece, as before;
+/// from its start, in milliseconds (`MUD_WRITTEN_SPAN_MS`; unset 3 since
+/// 2026-12-12: "the frame's bytes or time spent" was the largest reason
+/// written slots missed their submission, 80,368 of 167,859 in
+/// play-1797088305, gray where a texture was; its A/B showed no fps cost,
+/// 46.7-47.6 in all four combinations; 0: off, it shares [`stage_ms`]
+/// counted from the pass's first piece, as before;
 /// with `MUD_AB` naming it in diagnostics builds, 3 ms in its phase). Pieces
 /// of the pass before it spent the 4 ms, and a burst's written slots found
 /// none left. The frame's bytes ([`stage_mb`]) bound it as before.
@@ -10317,7 +10556,13 @@ fn written_span_ms() -> u64 {
         return if on { 3 } else { 0 };
     }
     static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *MS.get_or_init(|| std::env::var("MUD_WRITTEN_SPAN_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
+    *MS.get_or_init(|| written_span_of(std::env::var("MUD_WRITTEN_SPAN_MS").ok().as_deref()))
+}
+
+/// [`written_span_ms`] for the variable's text: unset or not a number 0
+/// (off by default again since 2026-12-12 evening (the user: only what they tested and approved stays on); a number of ms on), else the number. Pure.
+fn written_span_of(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse().ok()).unwrap_or(0)
 }
 
 /// Whether a piece of the pass that is not over slots just written yields
@@ -10648,7 +10893,17 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{staging_budget_per_frame, zero_sample};
+    use super::{staging_budget_per_frame, written_span_of, zero_sample};
+
+    /// The written piece's own time (`MUD_WRITTEN_SPAN_MS`): off unless set
+    /// (2026-12-12 evening).
+    #[test]
+    fn the_written_piece_has_no_time_of_its_own_unless_set() {
+        assert_eq!(written_span_of(None), 0);
+        assert_eq!(written_span_of(Some("x")), 0);
+        assert_eq!(written_span_of(Some(" 0 ")), 0);
+        assert_eq!(written_span_of(Some("5")), 5);
+    }
 
     /// The written piece's order (`MUD_WRITTEN_SMALL_FIRST`): slots of no
     /// placed texture first, then by bytes, a texture's slots together, the
@@ -11068,6 +11323,37 @@ mod memo_tests {
             .join()
             .expect("thread");
         assert_eq!(other, Some(first as *const _ as usize));
+    }
+
+    /// `MUD_TABLE_READ_MEMO`: off unless set, `check` its own mode, on for
+    /// any other value but `0`.
+    #[test]
+    fn the_table_read_memo_is_off_unless_set() {
+        use super::{ReadMemo, read_memo_mode};
+        assert_eq!(read_memo_mode(None), ReadMemo::Off);
+        assert_eq!(read_memo_mode(Some("0")), ReadMemo::Off);
+        assert_eq!(read_memo_mode(Some(" 0 ")), ReadMemo::Off);
+        assert_eq!(read_memo_mode(Some("1")), ReadMemo::On);
+        assert_eq!(read_memo_mode(Some("check")), ReadMemo::Check);
+        assert_eq!(read_memo_mode(Some("Check")), ReadMemo::Check);
+    }
+
+    /// Its counts reach the frame line once a thread has 1,024 of a kind.
+    #[test]
+    fn table_read_counts_are_added_now_and_then() {
+        use super::{TABLE_READS, table_read_checked, table_read_count};
+        use std::sync::atomic::Ordering::Relaxed;
+        let before = TABLE_READS.each_ref().map(|c| c.load(Relaxed));
+        std::thread::spawn(|| {
+            (0..1024).for_each(|n| table_read_count(n % 4 == 0));
+            (0..1024).for_each(|n| table_read_checked(n == 0));
+        })
+        .join()
+        .expect("counted");
+        let after = TABLE_READS.each_ref().map(|c| c.load(Relaxed));
+        // (The frame line may take them meanwhile: at least, or nothing.)
+        assert!(after[1] >= before[1] + 1024 || after[1] < before[1], "{before:?} {after:?}");
+        assert!(after[2] >= before[2] + 1024 || after[2] < before[2], "{before:?} {after:?}");
     }
 }
 

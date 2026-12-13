@@ -97,6 +97,12 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
                     "+display_mode",
                     "resolution",
                     "frame_rate",
+                    // A frame-rate cap typed as a number, under the cap's own
+                    // choices, on both engines (2026-12-12, the to-do list: "fps
+                    // cap, allow user input in f1 settings under frame rate cap
+                    // in display"): cmac's `look::Item::TypedCap`, Mudskipper's
+                    // `shared_menu` row of the same key.
+                    "*frame_cap_typed",
                     // cmac's VSync row, after the frame-rate cap (vodka 9ce1d88's
                     // explicit VSync, skuza-oss/vodka, GPL-3.0-or-later; added
                     // 2026-12-10). A row the engine does not have is passed over.

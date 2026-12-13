@@ -43,6 +43,8 @@ fn with_the_switch_unset_nothing_is_made() {
         eprintln!("MUD_RT_HOST is set in this environment: not checked");
         return;
     }
+    // No test on the card beside it: those make size slots.
+    let _serial = crate::rt::testing::card_tests();
     assert!(!taken());
     assert!(ready().is_none());
     assert!(empty_gpu().is_none());
@@ -317,7 +319,15 @@ fn a_build_larger_than_its_range_is_refused_on_the_card() {
     let copy = card.upload(&plain[off..][..256]);
     let geometry = [Raw { vertex_format: 6, index_format: 57, indices: 3, vertices: 3, ib: plain_at + 64, vb: plain_at, stride: 12, ..Default::default() }];
     let inputs_ = RawInputs { kind: 1, flags: 0, count: 1, layout: 0, descs: geometry.as_ptr() as u64 };
-    let size = builder.sizes(&raw const inputs_ as u64).expect("sizes").ResultDataMaxSizeInBytes.next_multiple_of(256);
+    // Sized as it is built (2026-12-12, a test fix with no change to the
+    // builder: this test failed on the development PC's NVIDIA card since
+    // `MUD_RT_HOST_COMPACT` came on by default on 2026-12-11, and passed with
+    // it set to 0). With it on, a bottom level the title builds with no flags
+    // is built with compaction allowed (`Builder::job`), which that card's
+    // driver sizes larger than the plain prebuild ([`Builder::sizes`]), so
+    // "a range of its size" was too small for the build and refused.
+    let as_built = RawInputs { flags: if host_compact_on() { inputs::ALLOW_COMPACTION } else { 0 }, ..inputs_ };
+    let size = builder.sizes(&raw const as_built as u64).expect("sizes").ResultDataMaxSizeInBytes.next_multiple_of(256);
     let (_memory, name) = title_memory(4096);
     let before = COUNTS.refused_all[Refusal::Range.index()].load(Relaxed);
     let small = Ask { room: Room { on: true, range: Some(size - 256) }, ..ask(name, &inputs_, &[]) };
@@ -593,4 +603,11 @@ fn a_rehydrated_levels_inputs_are_sampled_at_start_middle_and_end() {
     assert_eq!(super::sample_starts(0x1000, 100), vec![0x1000]);
     assert_eq!(super::sample_starts(0x1000, super::SAMPLE), vec![0x1000]);
     assert_eq!(super::sample_starts(0, 3 * super::SAMPLE), vec![0, super::SAMPLE, 2 * super::SAMPLE]);
+}
+
+/// The loss report's span of card addresses an event covers.
+#[test]
+fn an_event_says_the_span_it_covers() {
+    assert_eq!(super::event_span([(0x2000, 0x100), (0x1000, 0x10), (0x3000, 0x40)].into_iter()), "0x1000..0x3040 (3 ranges)");
+    assert_eq!(super::event_span(std::iter::empty()), "nothing");
 }

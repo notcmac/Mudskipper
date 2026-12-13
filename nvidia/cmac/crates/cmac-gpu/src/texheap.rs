@@ -58,6 +58,9 @@ unsafe extern "C" {
         block: u64,
         segregated: i32,
         tight: i32,
+        // (`CMAC_RESIDENCY_PLACED_HEAPS`, `crate::residency::placed_heaps`; LarpCity #3288, 2026-12-12,
+        // round 8.)
+        target_priority: i32,
         heaps: *mut *mut c_void,
     ) -> HRESULT;
     fn cmac_d3d12ma_tight(heaps: *mut c_void) -> i32;
@@ -74,6 +77,21 @@ unsafe extern "C" {
     ) -> HRESULT;
     fn cmac_d3d12ma_bytes(heaps: *mut c_void, all: *mut u64, taken: *mut u64);
     fn cmac_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
+    // (`CMAC_TLSF_FAST_FAIL`, [`tlsf_fast_fail`]; LarpCity #3700, 2026-12-12, round 8.)
+    fn cmac_d3d12ma_set_tlsf_fast_fail(on: i32);
+}
+
+/// `CMAC_TLSF_FAST_FAIL` (default on; `0` or `off`: the allocator's search as released): a heap with
+/// no free piece large enough for a texture refuses it at once, where the allocator walked every free
+/// piece of the heap first, each too small, and a texture is asked of every heap of its pool, fullest
+/// first. With fragmented pools that walk was 12-64 ms inside most long frames in the source's
+/// profile; it is VulkanMemoryAllocator's own fix to the same function (59734bb, its issue #343).
+/// Every request is placed at the same heap and offset as before (the tests below). From LarpCity
+/// (larpcity/larp, GPL-3.0) #3700 1b7272e6, by popgirl993, approved on the forge (2026-12-12, round
+/// 8). The switch is ours; the source has none.
+fn tlsf_fast_fail() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "CMAC_TLSF_FAST_FAIL", "texture heaps with no room refuse without a walk")
 }
 
 /// The size of a heap of the pools' on a card of 10 GiB or more: textures of
@@ -175,7 +193,7 @@ fn streaming_blocks_on() -> bool {
 /// (`crate::cardmem`); [`BLOCK`] before the first texture. (vodka ed07de8,
 /// 2026-12-10: the size is chosen at the first texture now.)
 pub(crate) fn block() -> u64 {
-    ALLOCATOR.get().and_then(Option::as_ref).map_or(BLOCK, |a| a.block)
+    ALLOCATOR.get().map_or(BLOCK, |a| a.block)
 }
 
 /// The allocator and its pools (the shim's `Heaps`), kept for the run, and
@@ -190,11 +208,116 @@ unsafe impl Send for Allocator {}
 // SAFETY: as above.
 unsafe impl Sync for Allocator {}
 
-static ALLOCATOR: OnceLock<Option<Allocator>> = OnceLock::new();
+/// How long a failed allocator make rests before another is tried: placements come by the thousand a
+/// second, and a make is a factory, adapter and allocator creation, not a per-texture retry. From
+/// LarpCity (larpcity/larp, GPL-3.0) #4950 5e618172, by saurabhbhoir456 (2026-12-12, round 8).
+const RETRY_AFTER_MS: u64 = 1000;
+
+/// Whether a make may be tried at `now_ms`, the last failure at `last_fail_ms` (0: never failed)
+/// (LarpCity #4950, 2026-12-12, round 8).
+fn retry_due(last_fail_ms: u64, now_ms: u64) -> bool {
+    last_fail_ms == 0 || now_ms.saturating_sub(last_fail_ms) >= RETRY_AFTER_MS
+}
+
+/// Milliseconds since the first ask of the cell (the retry clock's epoch) (LarpCity #4950,
+/// 2026-12-12, round 8).
+fn now_ms() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+/// `CMAC_TEXHEAP_RETRY` (default on; `0` or `off`: a failed make is final for the run, as before):
+/// a failed allocator make is tried again after [`RETRY_AFTER_MS`]. Before, one failure (a factory,
+/// adapter or allocator creation refused, e.g. at a moment of memory pressure) was kept for the run,
+/// and no streamed texture was placed in a heap again: each was a committed resource of its own, the
+/// slow path the heaps are there to spare. From LarpCity (larpcity/larp, GPL-3.0) #4950 5e618172, by
+/// saurabhbhoir456 (its #4513 item 10), with its last review's fix: the failure's time is read after
+/// the failed make, not before it, so a slow failure still rests a whole second (2026-12-12, round
+/// 8). The switch is ours.
+fn texheap_retry() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "CMAC_TEXHEAP_RETRY", "a failed texture-heap allocator make is tried again")
+}
+
+/// The allocator cell: a made allocator published for the run, or nothing while every make has
+/// failed. The `OnceLock<Option<_>>` it replaces kept a failed make's `None` for the run. The made
+/// allocator is leaked into the cell, never freed, as the `OnceLock` static's was. From LarpCity
+/// (larpcity/larp, GPL-3.0) #4950 5e618172 (2026-12-12, round 8).
+struct AllocatorCell {
+    ptr: std::sync::atomic::AtomicPtr<Allocator>,
+    making: std::sync::Mutex<()>,
+    last_fail_ms: std::sync::atomic::AtomicU64,
+}
+
+impl AllocatorCell {
+    const fn new() -> Self {
+        Self {
+            ptr: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+            making: std::sync::Mutex::new(()),
+            last_fail_ms: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    fn get(&self) -> Option<&'static Allocator> {
+        let ptr = self.ptr.load(std::sync::atomic::Ordering::Acquire);
+        // SAFETY: published by `get_or_make`'s Release store after its making completed, and never
+        // freed or rewritten.
+        (!ptr.is_null()).then(|| unsafe { &*ptr })
+    }
+
+    /// Whether a make may be tried at `now_ms`: never failed, or (with `retry`) the last failure has
+    /// rested [`RETRY_AFTER_MS`]. Without `retry` a failure is final, as with the `OnceLock`.
+    fn may_make(&self, retry: bool, now_ms: u64) -> bool {
+        let last = self.last_fail_ms.load(std::sync::atomic::Ordering::Relaxed);
+        if retry { retry_due(last, now_ms) } else { last == 0 }
+    }
+
+    /// The allocator, made where [`Self::may_make`] allows; `now` is the retry clock, read before the
+    /// make to decide and again after a failed one to date it.
+    fn get_or_make(
+        &self,
+        retry: bool,
+        now: impl Fn() -> u64,
+        make: impl FnOnce() -> Option<Allocator>,
+    ) -> Option<&'static Allocator> {
+        if let Some(a) = self.get() {
+            return Some(a);
+        }
+        let _guard = self.making.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(a) = self.get() {
+            return Some(a);
+        }
+        if !self.may_make(retry, now()) {
+            return None;
+        }
+        match make() {
+            Some(a) => {
+                let raw = Box::into_raw(Box::new(a));
+                self.ptr.store(raw, std::sync::atomic::Ordering::Release);
+                // SAFETY: just published, never freed.
+                Some(unsafe { &*raw })
+            }
+            None => {
+                // Dated when the make returned (its last review on the forge), at least 1 so that
+                // `retry_due`'s never-failed 0 stays apart.
+                self.last_fail_ms.store(now().max(1), std::sync::atomic::Ordering::Relaxed);
+                None
+            }
+        }
+    }
+}
+
+static ALLOCATOR: AllocatorCell = AllocatorCell::new();
 
 fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     if let Some(a) = ALLOCATOR.get() {
-        return a.as_ref();
+        return Some(a);
+    }
+    // While a failed make rests, nothing below is asked again for each texture (LarpCity #4950,
+    // 2026-12-12, round 8).
+    let retry = texheap_retry();
+    if !ALLOCATOR.may_make(retry, now_ms()) {
+        return None;
     }
     // The heap size and the card's budget are asked before the allocator is
     // made, not inside its making: the budget's look asks this module for
@@ -207,64 +330,74 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     let roomy = streaming_blocks_on() && streaming_room(crate::cardmem::figures());
     // (MiniXS f3e870a, 2026-12-10.)
     let tight_alignment = tight_alignment_asked(std::env::var("CMAC_TIGHT_ALIGNMENT").ok().as_deref());
-    ALLOCATOR
-        .get_or_init(|| {
-            // SAFETY: plain queries and object creation; the allocator
-            // holds the device and the adapter it is given.
-            let made = unsafe {
-                (|| -> windows::core::Result<Allocator> {
-                    let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
-                        .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
-                    // The card's own memory (upstream LarpCity #5690), with vodka's
-                    // budget test and size override ([`block_size`], merged
-                    // 2026-12-10).
-                    let dedicated = adapter.GetDesc().map_or(0, |d| d.DedicatedVideoMemory as u64);
-                    // (`roomy`: vodka 88d765f's larger heaps, 2026-12-11.)
-                    let block = block_size(asked_mb.as_deref(), segregated, tight, dedicated, roomy);
-                    let mut allocator = std::ptr::null_mut();
-                    cmac_d3d12ma_create(
-                        host.device.as_raw(),
-                        adapter.as_raw(),
-                        block,
-                        segregated.into(),
-                        tight_alignment.into(),
-                        &mut allocator,
-                    )
-                    .ok()?;
-                    // Asked for: whether the device has it is said either way (MiniXS f3e870a, 2026-12-10).
-                    if tight_alignment {
-                        if cmac_d3d12ma_tight(allocator) != 0 {
-                            tracing::info!(
-                                "placed textures: tight alignment in use (CMAC_TIGHT_ALIGNMENT=1): textures that are no \
-                                 targets take the size the device answers for it, not a multiple of 64 KiB"
-                            );
-                        } else {
-                            tracing::info!(
-                                "placed textures: tight alignment asked for (CMAC_TIGHT_ALIGNMENT=1) and not there on \
-                                 this driver or runtime: textures are placed as before"
-                            );
-                        }
+    // Set before the allocator is made, so every search of its heaps sees it (LarpCity #3700,
+    // 2026-12-12, round 8). SAFETY: a store to one atomic of the shim's.
+    unsafe { cmac_d3d12ma_set_tlsf_fast_fail(tlsf_fast_fail().into()) };
+    // (A failed make is tried again after a rest: LarpCity #4950, 2026-12-12, round 8.)
+    ALLOCATOR.get_or_make(retry, now_ms, || {
+        // SAFETY: plain queries and object creation; the allocator
+        // holds the device and the adapter it is given.
+        let made = unsafe {
+            (|| -> windows::core::Result<Allocator> {
+                let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
+                    .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
+                // The card's own memory (upstream LarpCity #5690), with vodka's
+                // budget test and size override ([`block_size`], merged
+                // 2026-12-10).
+                let dedicated = adapter.GetDesc().map_or(0, |d| d.DedicatedVideoMemory as u64);
+                // (`roomy`: vodka 88d765f's larger heaps, 2026-12-11.)
+                let block = block_size(asked_mb.as_deref(), segregated, tight, dedicated, roomy);
+                let mut allocator = std::ptr::null_mut();
+                cmac_d3d12ma_create(
+                    host.device.as_raw(),
+                    adapter.as_raw(),
+                    block,
+                    segregated.into(),
+                    tight_alignment.into(),
+                    // The targets' heaps at the committed targets' priority, where asked for (LarpCity
+                    // #3288, 2026-12-12, round 8).
+                    crate::residency::placed_heaps().into(),
+                    &mut allocator,
+                )
+                .ok()?;
+                // Asked for: whether the device has it is said either way (MiniXS f3e870a, 2026-12-10).
+                if tight_alignment {
+                    if cmac_d3d12ma_tight(allocator) != 0 {
+                        tracing::info!(
+                            "placed textures: tight alignment in use (CMAC_TIGHT_ALIGNMENT=1): textures that are no \
+                             targets take the size the device answers for it, not a multiple of 64 KiB"
+                        );
+                    } else {
+                        tracing::info!(
+                            "placed textures: tight alignment asked for (CMAC_TIGHT_ALIGNMENT=1) and not there on \
+                             this driver or runtime: textures are placed as before"
+                        );
                     }
-                    Ok(Allocator { raw: allocator, block })
-                })()
-            };
-            match made {
-                Ok(allocator) => {
-                    tracing::info!(
-                        "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB at most in \
-                         the layer's pools{}, a heap made while the card's budget allows",
-                        allocator.block >> 20,
-                        if segregated { ", by size (CMAC_TEX_POOLS)" } else { "" }
-                    );
-                    Some(allocator)
                 }
-                Err(e) => {
-                    tracing::error!(error = %e, "placed textures: no allocator for their host textures: none is made");
-                    None
-                }
+                Ok(Allocator { raw: allocator, block })
+            })()
+        };
+        match made {
+            Ok(allocator) => {
+                tracing::info!(
+                    "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB at most in \
+                     the layer's pools{}, a heap made while the card's budget allows",
+                    allocator.block >> 20,
+                    if segregated { ", by size (CMAC_TEX_POOLS)" } else { "" }
+                );
+                Some(allocator)
             }
-        })
-        .as_ref()
+            Err(e) => {
+                // (Said at most once a second while it fails: LarpCity #4950, 2026-12-12, round 8.)
+                tracing::error!(
+                    error = %e,
+                    "placed textures: no allocator for their host textures: none is made{}",
+                    if retry { "; tried again after a second (CMAC_TEXHEAP_RETRY)" } else { "" }
+                );
+                None
+            }
+        }
+    })
 }
 
 /// A host texture of `desc` (the host's layout) in `state`, placed in a
@@ -330,7 +463,7 @@ pub(crate) fn texture(
 /// textures go lowers the second figure and, as a rule, not the card's
 /// memory in use.
 pub(crate) fn bytes() -> Option<[u64; 2]> {
-    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let allocator = ALLOCATOR.get()?;
     let (mut heaps, mut taken) = (0u64, 0u64);
     // SAFETY: the allocator is live for the run; the out pointers are ours.
     unsafe { cmac_d3d12ma_bytes(allocator.raw, &mut heaps, &mut taken) };
@@ -341,7 +474,7 @@ pub(crate) fn bytes() -> Option<[u64; 2]> {
 /// allocator's heaps (the rest are heaps of one texture); `None` before
 /// the first texture. A pass over the heaps: for a line, not a frame.
 pub(crate) fn blocks() -> Option<[u64; 3]> {
-    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let allocator = ALLOCATOR.get()?;
     let (mut count, mut pooled, mut all, mut taken) = (0u64, 0u64, 0u64, 0u64);
     // SAFETY: the allocator is live for the run; the out pointers are ours.
     unsafe {
@@ -410,6 +543,71 @@ mod tests {
         const { assert!(BLOCK_STREAMING > BLOCK && BLOCK_STREAMING.is_multiple_of(1 << 16)) };
     }
 
+    /// From LarpCity (larpcity/larp, GPL-3.0) #4950 5e618172 (2026-12-12, round 8).
+    #[test]
+    fn a_failed_make_rests_before_the_next_try() {
+        assert!(retry_due(0, 0));
+        assert!(!retry_due(100, 1099));
+        assert!(retry_due(100, 1100));
+    }
+
+    /// From LarpCity #4950 5e618172, on the cell's clock function (2026-12-12, round 8).
+    #[test]
+    fn a_failed_make_is_retried_after_the_rest_and_a_made_one_is_kept() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cell = AllocatorCell::new();
+        let tries = AtomicUsize::new(0);
+        let fail = || {
+            tries.fetch_add(1, Ordering::Relaxed);
+            None
+        };
+        assert!(cell.get_or_make(true, || 10, fail).is_none());
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+        // Still resting: no new try is made.
+        assert!(cell.get_or_make(true, || 500, fail).is_none());
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+        // Rested: tried again, and this make succeeds and is kept.
+        let made = || {
+            tries.fetch_add(1, Ordering::Relaxed);
+            Some(Allocator { raw: std::ptr::null_mut(), block: BLOCK })
+        };
+        assert!(cell.get_or_make(true, || 1010, made).is_some());
+        assert_eq!(tries.load(Ordering::Relaxed), 2);
+        assert!(cell.get_or_make(true, || 2000, fail).is_some());
+        assert_eq!(tries.load(Ordering::Relaxed), 2);
+        assert!(cell.get().is_some());
+    }
+
+    /// The forge's last review of #4950: a make that fails slowly is dated when it returns, so the
+    /// next try still waits a whole rest after it (a clock that moves on during the make; ours,
+    /// 2026-12-12, round 8).
+    #[test]
+    fn a_slow_failed_make_is_dated_when_it_returns() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let cell = AllocatorCell::new();
+        let clock = AtomicU64::new(10);
+        let slow_fail = || {
+            clock.store(1500, Ordering::Relaxed);
+            None
+        };
+        assert!(cell.get_or_make(true, || clock.load(Ordering::Relaxed), slow_fail).is_none());
+        assert!(!cell.may_make(true, 2499), "rests from 1500, not from 10");
+        assert!(cell.may_make(true, 2500));
+    }
+
+    /// `CMAC_TEXHEAP_RETRY=0`: a failed make is final for the run, as the `OnceLock` had it
+    /// (2026-12-12, round 8).
+    #[test]
+    fn without_retry_a_failed_make_is_final() {
+        let cell = AllocatorCell::new();
+        assert!(cell.may_make(false, 0));
+        assert!(cell.get_or_make(false, || 10, || None).is_none());
+        assert!(!cell.may_make(false, 1_000_000));
+        let made = || Some(Allocator { raw: std::ptr::null_mut(), block: BLOCK });
+        assert!(cell.get_or_make(false, || 1_000_000, made).is_none());
+        assert!(cell.get().is_none());
+    }
+
     /// `CMAC_TIGHT_ALIGNMENT` is off unless asked for (MiniXS f3e870a, where
     /// it is on unless `0`; 2026-12-10).
     #[test]
@@ -454,7 +652,7 @@ mod tests {
         let make = |tight: bool| {
             let mut heaps = std::ptr::null_mut();
             // SAFETY: live device and adapter; the out pointer is ours.
-            unsafe { cmac_d3d12ma_create(device.as_raw(), adapter.as_raw(), BLOCK, 1, tight.into(), &mut heaps) }.ok().unwrap();
+            unsafe { cmac_d3d12ma_create(device.as_raw(), adapter.as_raw(), BLOCK, 1, tight.into(), 0, &mut heaps) }.ok().unwrap();
             heaps
         };
         let (plain, tight) = (make(false), make(true));
@@ -519,5 +717,143 @@ mod tests {
         if has {
             assert!(less > 0, "the device has tight alignment and no texture took less");
         }
+    }
+}
+
+/// The allocator's search of one heap (`BlockMetadata_TLSF::CreateAllocationRequest`), on virtual
+/// blocks: no device. From LarpCity (larpcity/larp, GPL-3.0) #3700 1b7272e6, by popgirl993
+/// (2026-12-12, round 8), with `CMAC_TLSF_FAST_FAIL` off checked against on where the answers must
+/// be the same.
+#[cfg(test)]
+mod search_tests {
+    use std::ffi::c_void;
+    use std::sync::{Mutex, MutexGuard};
+    use std::time::{Duration, Instant};
+
+    unsafe extern "C" {
+        fn cmac_d3d12ma_test_heap(pieces: u32, piece: u64) -> *mut c_void;
+        fn cmac_d3d12ma_test_ask(heap: *mut c_void, bytes: u64, align: u64, rounds: u32) -> u32;
+        fn cmac_d3d12ma_test_heap_of(sizes: *const u64, count: u32, holes: u32) -> *mut c_void;
+        fn cmac_d3d12ma_test_place(heap: *mut c_void, bytes: u64, align: u64, flags: u32) -> u64;
+        fn cmac_d3d12ma_test_heap_free(heap: *mut c_void);
+    }
+
+    /// `ALLOCATION_FLAG_STRATEGY_MIN_MEMORY` and `_MIN_TIME`.
+    const MIN_MEMORY: u32 = 0x0001_0000;
+    const MIN_TIME: u32 = 0x0002_0000;
+
+    const PIECE: u64 = 64 << 10;
+
+    /// The switch is one atomic of the shim's for the process: the tests that set it, and the
+    /// timing test that needs it on, take turns (ours, 2026-12-12).
+    static SWITCH: Mutex<()> = Mutex::new(());
+
+    /// The switch held at `on` until the guard goes; on again after.
+    struct FastFail {
+        _turn: MutexGuard<'static, ()>,
+    }
+
+    impl FastFail {
+        fn set(on: bool) -> Self {
+            let guard = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // SAFETY: a store to one atomic of the shim's.
+            unsafe { super::cmac_d3d12ma_set_tlsf_fast_fail(on.into()) };
+            Self { _turn: guard }
+        }
+    }
+
+    impl Drop for FastFail {
+        fn drop(&mut self) {
+            // SAFETY: as in `set`.
+            unsafe { super::cmac_d3d12ma_set_tlsf_fast_fail(1) };
+        }
+    }
+
+    /// A heap of `pieces` 64 KiB pieces with every other one free.
+    struct Fragmented(*mut c_void);
+
+    impl Fragmented {
+        fn new(pieces: u32) -> Self {
+            // SAFETY: a plain function of the shim's; no device is used.
+            let heap = unsafe { cmac_d3d12ma_test_heap(pieces, PIECE) };
+            assert!(!heap.is_null());
+            Self(heap)
+        }
+
+        /// How many of `rounds` requests for `bytes` the heap refuses.
+        fn refused(&self, bytes: u64, rounds: u32) -> u32 {
+            // SAFETY: the heap is live until drop.
+            unsafe { cmac_d3d12ma_test_ask(self.0, bytes, PIECE, rounds) }
+        }
+
+        /// What one refusal of two pieces' bytes takes: the least of
+        /// several timed runs.
+        fn refusal(&self, rounds: u32) -> Duration {
+            let run = || {
+                let from = Instant::now();
+                assert_eq!(self.refused(2 * PIECE, rounds), rounds);
+                from.elapsed() / rounds
+            };
+            (0..7).map(|_| run()).min().unwrap()
+        }
+    }
+
+    impl Drop for Fragmented {
+        fn drop(&mut self) {
+            // SAFETY: made by `new`, freed once.
+            unsafe { cmac_d3d12ma_test_heap_free(self.0) }
+        }
+    }
+
+    #[test]
+    fn a_fragmented_heap_places_what_fits_and_refuses_what_does_not() {
+        for on in [true, false] {
+            let _switch = FastFail::set(on);
+            let heap = Fragmented::new(1024);
+            assert_eq!(heap.refused(PIECE / 4, 64), 0, "fast fail {on}");
+            assert_eq!(heap.refused(PIECE, 64), 0, "fast fail {on}");
+            assert_eq!(heap.refused(PIECE + 1, 64), 64, "fast fail {on}");
+            assert_eq!(heap.refused(2 * PIECE, 64), 64, "fast fail {on}");
+            assert_eq!(heap.refused(PIECE, 64), 0, "a refusal leaves the heap as it was (fast fail {on})");
+        }
+    }
+
+    /// The search still goes on to the lists of larger pieces when the
+    /// first one it finds does not fit: a 96 KiB hole at 64 KiB cannot
+    /// hold 64 KiB on 256 KiB, the 128 KiB hole at 256 KiB can, and it is
+    /// in a later list. The same answers with the switch off (ours).
+    #[test]
+    fn a_piece_in_a_later_list_is_found_when_the_first_fails_alignment() {
+        const K: u64 = 1 << 10;
+        let sizes = [64 * K, 96 * K, 96 * K, 128 * K, 128 * K];
+        for on in [true, false] {
+            let _switch = FastFail::set(on);
+            // SAFETY: plain functions of the shim's; no device is used.
+            let heap = Fragmented(unsafe { cmac_d3d12ma_test_heap_of(sizes.as_ptr(), 5, 0b01010) });
+            assert!(!heap.0.is_null());
+            // SAFETY: the heap is live until drop.
+            let place = |bytes, align, flags| unsafe { cmac_d3d12ma_test_place(heap.0, bytes, align, flags) };
+            assert_eq!(place(96 * K, 1, MIN_MEMORY), 64 * K, "the first hole is where the test means it to be");
+            assert_eq!(place(128 * K, 1, MIN_MEMORY), 256 * K, "and the second");
+            for (flags, name) in [(0, "default"), (MIN_TIME, "MIN_TIME"), (MIN_MEMORY, "MIN_MEMORY")] {
+                assert_eq!(place(64 * K, 256 * K, flags), 256 * K, "{name}, fast fail {on}");
+            }
+            assert_eq!(place(64 * K, 512 * K, 0), u64::MAX, "no hole starts on 512 KiB (fast fail {on})");
+        }
+    }
+
+    /// The search gives the same answers as the released file's, so
+    /// only its cost can be told apart: it must not walk every free
+    /// piece of a heap to refuse. The assertion is on the ratio of two
+    /// times measured here, each the least of seven runs: about 1 with the
+    /// switch on, about 300 with the released search (113 us against
+    /// 0.36 us in the source's run).
+    #[test]
+    fn a_refusal_does_not_walk_the_free_pieces() {
+        let _switch = FastFail::set(true);
+        let (few, many) = (Fragmented::new(16), Fragmented::new(64 << 10));
+        let (few, many) = (few.refusal(20_000), many.refusal(200));
+        println!("a refusal by a heap of 8 free pieces {few:?}, of 32,768 free pieces {many:?}");
+        assert!(many < few * 32, "8 free pieces {few:?}, 32,768 free pieces {many:?}");
     }
 }

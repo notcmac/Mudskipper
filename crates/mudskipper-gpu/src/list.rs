@@ -411,14 +411,69 @@ static REUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 /// kept for [`fresh_list`].
 #[cfg(windows)]
 pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
+    recycle_as(lists, ran, false);
+}
+
+/// `MUD_LAND_EARLY=1` (off by default; read once): the host lists of a
+/// landed flight are reset and kept for reuse (or let go past the idle
+/// pool's cap) [`EARLY_FLIGHTS`] flights after it landed, not after the bury
+/// lag (64 flights: `crate::host`'s `bury_lag`), and the descriptor slots
+/// and upload memory their commands named wait out that lag as anything let
+/// go does (`crate::host::retire`).
+///
+/// Why: with the allocators and the scratch memory given back at the landing
+/// (`MUD_ALLOCATOR_POOL`, `MUD_SCRATCH_AT_LANDING`) the lists waiting out the
+/// lag hold no command memory of their own, but each is a host list alive (a
+/// D3D12 list, its prelude's place, its budgets and stamps): in drive C of
+/// 2026-12-11 (play-1797030984) 1,637 to 1,797 of 2,888 to 3,017 host lists
+/// alive waited so, and new ones were made for the title's next lists
+/// meanwhile. What the card ran is done when its flight lands; what the
+/// lists' commands named keeps the lag.
+#[cfg(windows)]
+pub(crate) fn land_early() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("MUD_LAND_EARLY").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!(
+                "host lists of landed flights reset and kept for reuse two flights after their landing, what their commands named                  kept for the bury lag (MUD_LAND_EARLY)"
+            );
+        }
+        on
+    })
+}
+
+/// How many flights after its landing a flight's host lists are reset with
+/// [`land_early`].
+#[cfg(windows)]
+pub(crate) const EARLY_FLIGHTS: usize = 2;
+
+/// [`recycle`] of lists that landed [`EARLY_FLIGHTS`] flights ago
+/// ([`land_early`]): what their commands named waits out the bury lag.
+#[cfg(windows)]
+pub(crate) fn recycle_early(lists: Vec<Detached>, ran: &[usize]) {
+    recycle_as(lists, ran, true);
+}
+
+/// [`recycle`]; `early`: the descriptor slots and upload memory the lists'
+/// commands named are retired (`crate::host::retire`), not dropped now.
+#[cfg(windows)]
+fn recycle_as(lists: Vec<Detached>, ran: &[usize], early: bool) {
     if !pools() {
+        if early {
+            crate::host::retire(lists);
+        }
         return;
     }
     for (i, Detached(taken)) in lists.into_iter().enumerate() {
         let Taken { host, _uploads, _state } = *taken;
         // The descriptor slots and the upload memory its commands named.
-        drop(_state);
-        drop(_uploads);
+        if early {
+            crate::host::retire((_state, _uploads));
+        } else {
+            drop(_state);
+            drop(_uploads);
+        }
         let pool = idle_of(host.kind());
         if !ran.contains(&i) || pool.lock().unwrap_or_else(|e| e.into_inner()).0.len() >= IDLE_MOST.0 {
             continue;
@@ -1155,7 +1210,17 @@ fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
                 // (the host gives the depth texture none): the barrier is
                 // on the texture shaders write.
                 match crate::resource::twin_resource(b.first) {
-                    Some(twin) => twin.as_raw().cast_const().cast(),
+                    // (Held by the list: `MUD_LAZY_TWINS` lets an unused
+                    // twin go once nothing holds it.)
+                    Some(twin) => {
+                        list.keep(twin);
+                        twin.as_raw().cast_const().cast()
+                    }
+                    // (`MUD_LAZY_TWINS`: a depth texture with no twin yet,
+                    // whose views may be made at the submission: on every
+                    // resource, as the host's depth texture has no
+                    // unordered access to name.)
+                    None if crate::resource::depth_and_unordered(b.first) => std::ptr::null(),
                     None => host(b.first)?,
                 }
             },
@@ -1978,13 +2043,17 @@ extern "system" fn clear_dsv(
         if crate::resource::depth_and_unordered(record.resource) {
             crate::resource::DEPTH_UNORDERED[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let dsv = host.dsv(texture, record.depth_desc().as_ref());
+        let view = record.depth_desc();
+        let dsv = host.dsv(texture, view.as_ref());
         list.note_between(crate::host::costs::BETWEEN_CLEARS);
         // SAFETY: an open list, a fresh view of a live texture.
         unsafe {
             list.list
                 .ClearDepthStencilView(dsv, D3D12_CLEAR_FLAGS(flags as i32 & 3), depth, stencil, rects)
         };
+        // Its twins and the clear (R4: counted; `MUD_PLANE_TWIN_CLEAR`: the
+        // depth plane's twin cleared too).
+        list.depth_cleared(record.resource, flags, depth, view.as_ref(), rects.unwrap_or(&[]));
     }
     #[cfg(not(windows))]
     let _ = (this, handle, flags, depth, stencil, count, rects);

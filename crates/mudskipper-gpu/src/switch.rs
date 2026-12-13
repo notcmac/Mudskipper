@@ -18,6 +18,24 @@ pub(crate) fn on(name: &str) -> bool {
 /// A switch that is on unless its variable is `0`, read once; with
 /// `MUD_AB` naming it (`crate::ab`; in release builds too since
 /// 2026-12-10), on and off while the title runs.
+/// A switch that is off unless its variable is `1` (or on), read once; with
+/// `MUD_AB` naming it, on and off while the title runs.
+#[cfg(windows)]
+#[macro_export]
+#[doc(hidden)]
+macro_rules! chosen {
+    ($name:literal) => {{
+        static BIT: std::sync::OnceLock<Result<bool, u32>> = std::sync::OnceLock::new();
+        match BIT.get_or_init(|| match $crate::ab::bit($name) {
+            Some(bit) => Err(bit),
+            None => Ok($crate::switch::on($name)),
+        }) {
+            Ok(on) => *on,
+            Err(bit) => $crate::ab::on(*bit),
+        }
+    }};
+}
+
 #[cfg(windows)]
 #[macro_export]
 #[doc(hidden)]

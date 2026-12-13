@@ -25,6 +25,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed, O
 /// The pager's page.
 const PAGE: usize = 64 << 10;
 
+/// The RAM copies of streamed pages let go (`MUD_TEX_RAM_RELEASE`).
+pub mod release;
+
 /// The arena's start and length (0: none).
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static LEN: AtomicUsize = AtomicUsize::new(0);
@@ -135,6 +138,12 @@ pub fn set(at: usize, len: usize, committed: bool) {
             bits[word].fetch_and(!bit, Relaxed);
         }
     }
+    // The title's page map, the arena being its page windows
+    // (`MUD_TEX_FOLLOW_TITLE`; one load without it).
+    crate::resource::follow::pages_copied(at as u64, len as u64, committed);
+    // No page of it is let go any more (`MUD_TEX_RAM_RELEASE`; one load
+    // without it).
+    release::committed_changed(at, len);
 }
 
 /// How many bytes of `[at, at + len)` lie on committed pages, if the range

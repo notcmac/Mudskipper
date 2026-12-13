@@ -166,6 +166,29 @@ impl Pending {
     /// ([`start`]): an ask before the choice is seen by it, and one after
     /// finds the pipeline not queued.
     fn make(&self) {
+        self.catch_make(|| self.make_inner());
+    }
+
+    // From LarpCity (larpcity/larp, GPL-3.0) #1586 cf0996a2b (mihalij, ExzoTikStyle, vanya890): a making that panics
+    // marks its pipeline unavailable and wakes its waiters; the worker goes on (2026-12-12, round 8).
+    /// A translator panic must not kill a worker or leave WAITING permanently elevated.
+    /// The caller still accounts for this pipeline after this returns.
+    fn catch_make(&self, make: impl FnOnce()) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).is_ok() {
+            return;
+        }
+        let (lock, done) = &DONE;
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let unavailable = if self.made.get().is_some() {
+            matches!(self.made.get(), Some(None))
+        } else {
+            self.made.set(None).is_ok()
+        };
+        done.notify_all();
+        tracing::error!(pipeline = %self.key, unavailable, "pipeline: making panicked");
+    }
+
+    fn make_inner(&self) {
         if self.made.get().is_some() {
             return;
         }
@@ -353,6 +376,66 @@ impl Pending {
                 "pipeline: made after draws or dispatches with it were dropped while it was being made"
             );
         }
+    }
+
+    /// [`Self::make`], with a panic in it taken as the pipeline not being
+    /// made. The threads that make pipelines count each one as they finish
+    /// it ([`finished`]); a panic that unwound past them (the shader
+    /// translator's, in one report on every worker) ended the worker with
+    /// its pipeline still counted as waiting, and what waits for the count
+    /// to reach zero ([`wait_until_all_made`], the startup hold and its
+    /// progress line) then waited for good. From vodka (skuza-oss/vodka,
+    /// GPL-3.0-or-later) PR #857, 22c4902 by kstaff123 (2026-12-12, round 8).
+    /// `CMAC_PIPELINE_CATCH_PANIC=0` lets the panic end the thread as before.
+    fn make_caught(&self) {
+        if catch_make_panics() {
+            self.make_with(Self::make);
+        } else {
+            self.make();
+        }
+    }
+
+    /// [`Self::make_caught`] with the making given (for the tests). (vodka
+    /// PR #857, 22c4902, kstaff123; 2026-12-12, round 8.)
+    fn make_with(&self, make: impl FnOnce(&Self)) {
+        // `AssertUnwindSafe`: what a panic in `make` can leave behind is put
+        // right in `failed_by_panic` (this thread's notes for the blobs and
+        // the manifest, and `made`, which is then never read half-written:
+        // a `OnceLock` is set or not). The locks taken while a pipeline is
+        // made (the queue's, the blobs', the manifest's, the samplers') are
+        // each held for one whole update of what they guard and not across
+        // the translation or the driver's compile, and every one of them is
+        // taken with `into_inner` on poison; a shader's translation is a
+        // `OnceLock` too, left unset by a panic in its initialiser.
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(self))) {
+            self.failed_by_panic(panic.as_ref());
+        }
+    }
+
+    /// Leaves the pipeline as [`Self::make`] leaves one that cannot be made
+    /// (`None` kept as the answer, so it is not queued or made again: a draw
+    /// with it is dropped as for any refused pipeline), after a panic in its
+    /// making. Said once per pipeline: it is made once. (vodka PR #857,
+    /// 22c4902, kstaff123; 2026-12-12, round 8.)
+    fn failed_by_panic(&self, panic: &(dyn std::any::Any + Send)) {
+        let message = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&'static str>().copied())
+            .unwrap_or("not a string");
+        tracing::error!(
+            key = %self.key,
+            shaders = ?self.shaders,
+            panic = message,
+            "host pipeline: making it panicked, it is kept as not made"
+        );
+        // What the unwound making left on this thread: whether it makes only
+        // for a blob (`super::blobs::unless_on_disk` resets that as it
+        // returns, which it did not), and the last description's notes.
+        let _ = super::blobs::unless_on_disk(false, || ());
+        forget_described();
+        let _ = self.made.set(None);
+        notify_done();
     }
 
     /// Leaves a disk-warmed pipeline available to be queued by its first
@@ -678,6 +761,23 @@ fn passed_over_counted(skip: bool, released: bool) -> (bool, bool) {
 fn forget_described() {
     let _ = super::blobs::take_last_name();
     let _ = super::samplers::take_run_own();
+}
+
+/// Whether a panic while a pipeline is made is caught and the pipeline kept
+/// as not made ([`Pending::make_caught`]; `CMAC_PIPELINE_CATCH_PANIC`, on
+/// unless `0`, `off`, `false` or `no`; vodka has it with no switch). Read
+/// once. From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #857, 22c4902 by
+/// kstaff123 (2026-12-12, round 8).
+fn catch_make_panics() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| on_unless_off(std::env::var("CMAC_PIPELINE_CATCH_PANIC").ok().as_deref()))
+}
+
+/// A switch's value read as on unless `0`, `off`, `false` or `no` (2026-12-12, round 8).
+fn on_unless_off(value: Option<&str>) -> bool {
+    !value.map(str::trim).is_some_and(|v| {
+        v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no")
+    })
 }
 
 /// Whether a quad mask variant is kept resident once made: yes, unless the
@@ -1124,6 +1224,96 @@ fn workers_past_two_wait_for_free_physical_memory_with_the_guard() {
     assert!(!waits_for_phys(5, None, true), "not read, or the guard off");
 }
 
+/// The free physical memory (or commit headroom) under which the second pipeline worker waits too during
+/// the bulk compile, and over which it goes on ([`waits_critical`]). From vodka (skuza-oss/vodka,
+/// GPL-3.0-or-later) PR #402, f918bed by rinsrevenge, its issue #244 (2026-12-12, round 8).
+const BULK_PHYS_CRITICAL: u64 = 1 << 30;
+const BULK_PHYS_CRITICAL_RESUME: u64 = 2 << 30;
+
+/// Whether `worker` waits in the critical band: only the second (the first never waits, so the queue always
+/// drains; those past it wait under [`BULK_PHYS_LOW`] already), with `free` bytes of physical memory free
+/// (or `headroom` bytes of Windows' commit left, as this tree reads it) under [`BULK_PHYS_CRITICAL`], or
+/// while `waiting` under [`BULK_PHYS_CRITICAL_RESUME`]: vodka stops it under 1 GiB of either until both are
+/// back over 2 GiB (PR #402, 2026-12-12, round 8). Either not read: that one is not minded.
+fn waits_critical(worker: usize, free: Option<u64>, headroom: Option<u64>, waiting: bool) -> bool {
+    let line = if waiting { BULK_PHYS_CRITICAL_RESUME } else { BULK_PHYS_CRITICAL };
+    worker == 1 && (free.is_some_and(|free| free < line) || headroom.is_some_and(|left| left < line))
+}
+
+/// `CMAC_COMPILE_RAM_CRITICAL` (on unless `0`, `off`, `false` or `no`; vodka has it with no switch): with
+/// the compile RAM guard on, the critical band ([`waits_critical`]) and the free memory read before every
+/// pipeline during the bulk compile. Read once. From vodka PR #402 (f918bed, rinsrevenge; issue #244),
+/// 2026-12-12, round 8.
+fn compile_ram_critical() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| on_unless_off(std::env::var("CMAC_COMPILE_RAM_CRITICAL").ok().as_deref()))
+}
+
+/// The second worker's wait in the critical band ([`waits_critical`]), a tenth of a second at a time, while
+/// the bulk is made; said once. The free memory is read before every pipeline it takes; the commit, which
+/// costs more to read (`K32GetPerformanceInfo`), every [`BULK_COMMIT_STRIDE`]th, and at every look while it
+/// waits. From vodka PR #402 (f918bed, rinsrevenge; issue #244), 2026-12-12, round 8.
+fn wait_for_critical_memory() {
+    static TURNS: AtomicU64 = AtomicU64::new(0);
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let headroom = || SystemCommit::sample().map(|commit| commit.headroom());
+    let mut free = avail_phys_bytes();
+    let mut left = if TURNS.fetch_add(1, Ordering::Relaxed).is_multiple_of(BULK_COMMIT_STRIDE) {
+        headroom()
+    } else {
+        None
+    };
+    if !waits_critical(1, free, left, false) {
+        return;
+    }
+    if !SAID.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            free_phys_mib = ?free.map(|f| f >> 20),
+            headroom_mib = ?left.map(|h| h >> 20),
+            "host pipeline workers: free memory or commit headroom is critically low; only the first worker \
+             takes pipelines until {} MB of each are back (CMAC_COMPILE_RAM_CRITICAL; said once)",
+            BULK_PHYS_CRITICAL_RESUME >> 20
+        );
+    }
+    loop {
+        // (Both read at every look while it waits, so it goes on only once both are back.)
+        left = headroom();
+        if !(waits_critical(1, free, left, true) && bulk_building()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        free = avail_phys_bytes();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_second_worker_waits_only_when_free_memory_is_critical() {
+    // vodka PR #402's throttle bands (f918bed, issue #244), with this tree's lines; 2026-12-12, round 8.
+    const GIB: u64 = 1 << 30;
+    assert!(!waits_critical(0, Some(0), Some(0), true), "the first never waits");
+    assert!(!waits_critical(2, Some(0), Some(0), true), "those past it wait under the guard's own lines");
+    assert!(waits_critical(1, Some(GIB - 1), None, false));
+    assert!(!waits_critical(1, Some(GIB), None, false));
+    assert!(waits_critical(1, Some(2 * GIB - 1), None, true), "a waiting worker waits until 2 GiB");
+    assert!(!waits_critical(1, Some(2 * GIB), None, true));
+    assert!(!waits_critical(1, None, None, true), "not read");
+    // The commit headroom alike, and either one low is enough (vodka: until both are back over 2 GiB).
+    assert!(waits_critical(1, Some(8 * GIB), Some(GIB - 1), false));
+    assert!(!waits_critical(1, Some(8 * GIB), Some(GIB), false));
+    assert!(waits_critical(1, Some(8 * GIB), Some(2 * GIB - 1), true));
+    assert!(!waits_critical(1, Some(2 * GIB), Some(2 * GIB), true));
+    // Under 1 GiB one worker takes pipelines, under 2 GiB two, as vodka's bands.
+    let taking = |free: u64| {
+        (0..8)
+            .filter(|&w| !waits_critical(w, Some(free), None, false) && !waits_for_phys(w, Some(free), false))
+            .count()
+    };
+    assert_eq!(taking(8 * GIB), 8);
+    assert_eq!(taking(2 * GIB - 1), 2);
+    assert_eq!(taking(GIB - 1), 1);
+}
+
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 5120b1b, its issue #129
 /// (2026-12-10): while the bulk of the pipelines is made, each driver compile
 /// takes hundreds of MB of commit, and on a PC of many cores the workers took
@@ -1138,17 +1328,35 @@ fn wait_for_commit_headroom(worker: usize) {
     static TURNS: AtomicU64 = AtomicU64::new(0);
     static LOW: AtomicBool = AtomicBool::new(false);
     static SAID: AtomicBool = AtomicBool::new(false);
-    if worker < 2 || !commit_wait_on() {
+    if worker == 0 || !commit_wait_on() {
+        return;
+    }
+    // 2026-12-11: with the compile RAM guard on, the free physical memory is minded as well as the commit
+    // (vodka 901ec6c, its issue #239).
+    let guard = compile_ram_guard();
+    // From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #402, f918bed by rinsrevenge, its issue #244
+    // (2026-12-12, round 8): on a 32 GiB PC the guard throttled to two workers with 842 MB free
+    // and the driver's compiler still ran the PC out of memory and froze it. With the guard and
+    // `CMAC_COMPILE_RAM_CRITICAL` (on), the second worker waits too while the free physical memory
+    // or the commit headroom is under 1 GiB, until 2 GiB ([`waits_critical`]; the first never
+    // waits), and every worker past it reads the free memory before each pipeline it takes
+    // (`GlobalMemoryStatusEx`, under a microsecond), not every sixteenth. The commit is still read
+    // every sixteenth turn (`K32GetPerformanceInfo` costs more). Only during the bulk compile.
+    let critical = guard && compile_ram_critical();
+    if worker == 1 {
+        if critical {
+            wait_for_critical_memory();
+        }
         return;
     }
     let low = LOW.load(Ordering::Relaxed);
     if !low && !TURNS.fetch_add(1, Ordering::Relaxed).is_multiple_of(BULK_COMMIT_STRIDE) {
-        return;
+        // (vodka PR #402: the free memory at every turn, 2026-12-12, round 8.)
+        if !(critical && waits_for_phys(worker, avail_phys_bytes(), false)) {
+            return;
+        }
     }
     let Some(mut commit) = SystemCommit::sample() else { return };
-    // 2026-12-11: with the compile RAM guard on, the free physical memory is minded as well as the commit
-    // (vodka 901ec6c, its issue #239).
-    let guard = compile_ram_guard();
     let phys = || if guard { avail_phys_bytes() } else { None };
     let mut free = phys();
     if !waits_for_commit(worker, commit.headroom(), low) && !waits_for_phys(worker, free, low) {
@@ -2106,7 +2314,9 @@ fn claim(p: &Pending) -> bool {
 fn make_here(p: &Pending) {
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
     let began = Instant::now();
-    super::blobs::in_play(|| p.make());
+    // (A panic in it kept as not made, not unwound into the title's call:
+    // vodka PR #857, 22c4902, kstaff123; 2026-12-12, round 8.)
+    super::blobs::in_play(|| p.make_caught());
     let took = began.elapsed();
     if took >= Duration::from_millis(100) {
         static SAID: AtomicU64 = AtomicU64::new(0);
@@ -3541,7 +3751,8 @@ fn start(p: &Arc<Pending>, priority: u8, listed: bool) {
     }
     if !workers() {
         if p.queue_state.swap(MAKING, Ordering::Relaxed) == NOT_QUEUED {
-            p.make();
+            // (vodka PR #857, 22c4902, kstaff123; 2026-12-12, round 8.)
+            p.make_caught();
         }
         return;
     }
@@ -4458,7 +4669,10 @@ fn spawn_worker(i: usize, steady: usize) -> std::io::Result<()> {
                     // Cleared however `make` ends: no stale maker for a
                     // waiter to raise.
                     let _making = Making::new(&p.maker, worker_id(i));
-                    p.make();
+                    // A panic in it is the pipeline not made, not the end of
+                    // this worker with its pipeline still counted as waiting
+                    // (vodka PR #857, 22c4902, kstaff123; 2026-12-12, round 8).
+                    p.make_caught();
                 }
                 making(i, None);
                 // (The pace of `CMAC_PLAY_COMPILE`, S2.3, 2026-12-07.)
@@ -5525,6 +5739,42 @@ mod tests {
         }
     }
 
+    // From LarpCity (larpcity/larp, GPL-3.0) #1586 cf0996a2b (mihalij, ExzoTikStyle, vanya890): its test (2026-12-12, round 8).
+    #[test]
+    fn a_panicked_make_wakes_a_waiter_and_the_worker_processes_the_next_job() {
+        let p = pending("compute", "panicked");
+        let next = pending("compute", "next");
+        let next_made = Arc::new(AtomicBool::new(false));
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+        let waiter = {
+            let p = p.clone();
+            std::thread::spawn(move || {
+                let (lock, done) = &DONE;
+                let held = lock.lock().unwrap_or_else(|e| e.into_inner());
+                waiting_tx.send(()).unwrap();
+                let held = done
+                    .wait_while(held, |_| p.made.get().is_none())
+                    .unwrap_or_else(|e| e.into_inner());
+                drop(held);
+                p.made.get().is_some()
+            })
+        };
+        waiting_rx.recv().unwrap();
+        let worker = {
+            let p = p.clone();
+            let next = next.clone();
+            let next_made = next_made.clone();
+            std::thread::spawn(move || {
+                p.catch_make(|| std::panic::resume_unwind(Box::new("simulated pipeline panic")));
+                next.catch_make(|| next_made.store(true, Ordering::Relaxed));
+            })
+        };
+        assert!(waiter.join().unwrap(), "panic result was not published to the waiter");
+        worker.join().unwrap();
+        assert!(matches!(p.made.get(), Some(None)));
+        assert!(next_made.load(Ordering::Relaxed), "worker did not process its next job");
+    }
+
     #[test]
     fn preload_runs_only_when_asked_for() {
         assert!(!preload_asked(None));
@@ -5672,6 +5922,29 @@ mod tests {
 
     fn drained(queue: &mut Queue) -> Vec<String> {
         std::iter::from_fn(|| queue.pop(0, true)).map(|p| p.shaders[0].hash.clone()).collect()
+    }
+
+    /// vodka PR #857's case (22c4902, kstaff123), on `make_with` alone (the
+    /// worker loop here is not factored as vodka's; its counts are lowered by
+    /// the code after `make_caught`, which now always runs): a panic in the
+    /// making is caught, the pipeline kept as not made (as a refused one), and
+    /// a panic after the answer is kept leaves it (2026-12-12, round 8).
+    #[test]
+    fn a_make_that_panics_is_kept_as_a_pipeline_not_made() {
+        assert!(on_unless_off(None));
+        assert!(!on_unless_off(Some(" off")));
+        assert!(!on_unless_off(Some("0")));
+        let panicking = pending("compute", "panics");
+        panicking.make_with(|_| panic!("index out of bounds in a translation"));
+        assert!(matches!(panicking.made.get(), Some(None)));
+        let kept = pending("compute", "kept");
+        kept.make_with(|p| {
+            let _ = p.made.set(None);
+            panic!("after the answer");
+        });
+        assert!(matches!(kept.made.get(), Some(None)));
+        // Nothing of the unwound making is left on this thread for the next.
+        assert!(!super::super::blobs::passed_over());
     }
 
     #[test]

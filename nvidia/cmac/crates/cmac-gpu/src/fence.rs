@@ -253,7 +253,8 @@ pub(crate) fn set(this: This, value: u64) {
 pub(crate) extern "system" fn signal(this: This, value: u64) -> HRESULT {
     set(this, value);
     // A queue may have waited for it: what it held runs now.
-    crate::queue::release_held(false, crate::queue::Releaser::Fence);
+    // (From LarpCity (larpcity/larp, GPL-3.0) #6286 c9d026b06, 2026-12-12, round 8: no `all` any more.)
+    crate::queue::release_held(crate::queue::Releaser::Fence);
     S_OK
 }
 

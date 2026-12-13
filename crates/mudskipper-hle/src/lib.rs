@@ -17,6 +17,9 @@ mod image_watch;
 mod title_pump;
 #[cfg(windows)]
 mod title_stream;
+/// Which console the title's ray-tracing caps believe in (`MUD_RT_CAPS_LOG`).
+#[cfg(windows)]
+mod rt_caps;
 /// What the title's texture level pump and its job list maker call first
 /// (`mudskipper_loader::stream_pump`), by the switches.
 #[cfg(windows)]
@@ -31,6 +34,11 @@ mod title_cheats;
 /// settings update condition.
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod mod_cheats;
+/// The vehicles' own names for the F11 mod menu, from the game's text
+/// (2026-12-12, the to-do list: "their names should be there instead of car 1
+/// helicopter 1 etc"; the CMAC Engine's module to the letter).
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod vehicle_names;
 /// What the title's settings update calls first when the overlay's menu may
 /// change its quality levels (`mudskipper_loader::settings_hook`).
 #[cfg(windows)]
@@ -71,6 +79,24 @@ pub use mudskipper_gpu::slotfree;
 /// (`MUD_TEXTURE_DISTANCE`), for the front end's replacement.
 #[cfg(windows)]
 pub use mudskipper_gpu::texdistance;
+/// The title's GPU fence wait as a sleep (`MUD_FENCE_WAIT`), for the front
+/// end's call stubs (`mudskipper_loader::fence_wait`).
+#[cfg(windows)]
+pub use mudskipper_gpu::fence::wait as fence_wait;
+/// What the title's texture level mover calls first
+/// (`mudskipper_loader::level_move`, `MUD_LEVEL_MOVE_KEEP`): the move told
+/// to the GPU side before the texture's slot is written. Does not unwind.
+#[cfg(windows)]
+pub use mudskipper_gpu::level_move_entered;
+/// The constant ring's writes as the title's allocator names them
+/// (`MUD_RING_FROM_TITLE`), for the front end's hooks
+/// (`mudskipper_loader::ring_writes`).
+#[cfg(windows)]
+pub use mudskipper_gpu::ringwrites;
+/// `MUD_AB`'s word and a switch's bit in it, for the front end's code placed
+/// at load (`mudskipper_loader::at_load`).
+#[cfg(windows)]
+pub use mudskipper_gpu::ab_bit_word;
 
 pub mod bink;
 pub mod bvh_probe;
@@ -99,6 +125,12 @@ pub use mudskipper_gpu::replay;
 
 #[cfg(windows)]
 pub use mudskipper_gpu::pipeline::known as known_pipelines;
+/// The launch's times in one line, and the pipelines' records opened ahead
+/// (the loading review, 2026-12-12), for the app's runner.
+#[cfg(windows)]
+pub use mudskipper_gpu::launch;
+#[cfg(windows)]
+pub use mudskipper_gpu::pipeline::preload as preload_pipelines;
 /// The known pipelines compiled in play (`MUD_PLAY_COMPILE`, the master
 /// plan's S2.3, 2026-12-06), for the app's `warm::in_play`.
 #[cfg(windows)]

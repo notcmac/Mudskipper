@@ -720,6 +720,10 @@ fn lists_settle() {
 pub(crate) fn follow_plan() {
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     static WAS: AtomicU32 = AtomicU32::new(u32::MAX);
+    // (`MUD_KEEP_BOOST`, `MUD_TITLE_ANY_MASK`.)
+    follow_title();
+    // (`MUD_TITLE_SLOW_LATE`: the title's threads go to the slow cores once the world began.)
+    follow_world();
     if ["MUD_CORE_PLAN", "MUD_LIST_PRIORITY", "MUD_LIST_OTHER"].iter().all(|s| crate::ab::bit(s).is_none()) {
         return;
     }
@@ -845,11 +849,15 @@ fn urgent_sets() -> &'static (Vec<u32>, Vec<(u32, u8, u8)>) {
 }
 
 /// A thread of the title's that it gave a set of processors: its id, a handle
-/// of ours and the set the title named.
+/// of ours, the set the title named, and whether it ran at "time critical"
+/// when it named it ([`console_named`]), and its priority then (Windows'
+/// numbers, for [`audio_console_set`]).
 struct TitleThread {
     id: u32,
     handle: usize,
     named: windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY,
+    critical: bool,
+    priority: i32,
 }
 
 static TITLE: std::sync::Mutex<Vec<TitleThread>> = std::sync::Mutex::new(Vec::new());
@@ -938,6 +946,53 @@ fn title_slow() -> u32 {
         }
         asked
     })
+}
+
+/// `MUD_TITLE_SLOW_LATE` (on unless `0` or `off`; 2026-12-12): with [`title_slow`], the
+/// title's threads stay on the processors they named until the world begins (the start
+/// screen and the load on every core), and go to the slow cores then ([`follow_world`]).
+/// In the world they run as without it. Five launches (release, the loading A/B of
+/// 2026-12-12): process to world 39.0 and 39.5 s with the title's threads off the slow
+/// cores against 43.7 and 44.3 on them (the load 8.1-8.5 s against 9.4, the start screen
+/// ready about 4 s sooner).
+fn title_slow_late() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| slow_late_of(std::env::var("MUD_TITLE_SLOW_LATE").ok().as_deref()))
+}
+
+/// [`title_slow_late`] of its variable's value. Pure.
+fn slow_late_of(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0" | "off"))
+}
+
+/// [`title_slow`] as the title's threads are placed now: none before the world with
+/// [`title_slow_late`].
+fn title_slow_now() -> u32 {
+    if title_slow_late() && !crate::launch::in_world() { 0 } else { title_slow() }
+}
+
+/// With [`title_slow_late`] and [`title_slow`]: once the world began, the title's threads are
+/// placed again, on the slow cores as [`title_slow`] says. Asked at each present
+/// ([`follow_plan`]); once.
+fn follow_world() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static MOVED: AtomicBool = AtomicBool::new(false);
+    if MOVED.load(Relaxed) || !crate::launch::in_world() || !title_slow_late() || title_slow() == 0 {
+        return;
+    }
+    if MOVED.swap(true, Relaxed) {
+        return;
+    }
+    let (all, free) = (process_set(), title_free());
+    let title = TITLE.lock().unwrap_or_else(|e| e.into_inner());
+    for (n, t) in title.iter().enumerate() {
+        title_place_as(t, n, all, free, true);
+    }
+    tracing::info!(
+        threads = title.len(),
+        mode = title_slow(),
+        "the world began: the title's threads go to the slow cores now, the load having run on every core (MUD_TITLE_SLOW_LATE)"
+    );
 }
 
 /// The logical processors of group 0 and their efficiency class.
@@ -1060,6 +1115,121 @@ fn audio_thread_mask(named: usize, group: u16, all: usize) -> Option<usize> {
     (group == 0 && named.count_ones() == 1 && named >> CONSOLE_PROCESSORS == 0 && all != 0).then_some(all)
 }
 
+/// Whether the title's audio threads keep the fast cores (`MUD_AUDIO_FAST=1`;
+/// off unless set; `MUD_AB` can pick it; 2026-12-12, the crackling sound).
+///
+/// Why: with `MUD_TITLE_SLOW_CORES=2` (the default on an Intel processor with
+/// two kinds of cores) every thread of the title's that names fewer than the
+/// console's fourteen processors runs on the slow cores, its audio threads
+/// among them: the job worker at "time critical" that runs the mix (it names
+/// console processor 13 alone, title+0x2240da0; the mix job title+0x537f810
+/// runs title+0x6d8da0, where our Opus, convolution and coprocessor calls come
+/// from), the two "time critical" audio helpers (8-13, title+0x43adb20 and
+/// title+0x43adbc0) and the audio frame ticker ("audioFrameTimer", above
+/// normal, 8-13, title+0x5cb1740). There they share six slow cores with five
+/// job workers at "highest" and the five command-recording threads. In
+/// play-1797033689 every one of the mixer's calls into ours came from a slow
+/// core, its Opus packets taking 58 to 127 us, against 35 to 45 us with the
+/// worker mostly on fast cores (play-1797011524, `MUD_AUDIO_THREAD_FREE`), and
+/// the mix ran behind. `MUD_TITLE_ANY_MASK` sends the "time critical" threads
+/// that name no processor (the "Fake Audio Mixer", a watchdog) to the same
+/// 8-13 and so, with the slow-core rule, to the slow cores too.
+///
+/// With it, on a processor with slow cores, those threads ([`audio_console_set`])
+/// run on the fast processors standing for the console's they name (the k-th
+/// fast one for console processor k: logical 8-13 of an i9-14900KF, as with the
+/// slow-core rule off), the worker with `MUD_AUDIO_THREAD_FREE` on every fast
+/// one; with or without `MUD_TITLE_ANY_MASK`. Nothing changes on a processor of
+/// one kind.
+fn audio_fast() -> bool {
+    static BIT: std::sync::OnceLock<Result<bool, u32>> = std::sync::OnceLock::new();
+    match BIT.get_or_init(|| match crate::ab::bit("MUD_AUDIO_FAST") {
+        Some(bit) => Err(bit),
+        None => {
+            // (on by default since 2026-12-12 (the user's drive F: the crackle gone); `0` turns it off.)
+            let on = std::env::var_os("MUD_AUDIO_FAST").is_none_or(|v| v != "0");
+            if on {
+                tracing::info!("the title's audio threads stay on the fast cores (MUD_AUDIO_FAST)");
+            }
+            Ok(on)
+        }
+    }) {
+        Ok(on) => *on,
+        Err(bit) => crate::ab::on(*bit),
+    }
+}
+
+/// The console processor the title's mixing job worker names alone.
+const AUDIO_WORKER: usize = 1 << 13;
+
+/// The console's set an audio thread of the title's stands for
+/// ([`audio_fast`]), `None` for any other thread: one at "time critical" that
+/// named console processor 13 alone (the job worker that mixes); one at "time
+/// critical" or "above normal" that named 8-13 (the audio helpers, the audio
+/// frame ticker); one at "time critical" that named none (8-13, as
+/// `MUD_TITLE_ANY_MASK` has it). Group 0 only. (`named`: as the title named it;
+/// `priority`: Windows' numbers.)
+fn audio_console_set(named: usize, group: u16, priority: i32) -> Option<usize> {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_TIME_CRITICAL};
+    let critical = priority == THREAD_PRIORITY_TIME_CRITICAL;
+    match (group, named) {
+        (0, AUDIO_WORKER) if critical => Some(AUDIO_WORKER),
+        (0, CONSOLE_SECOND) if critical || priority == THREAD_PRIORITY_ABOVE_NORMAL => Some(CONSOLE_SECOND),
+        (0, 0) if critical => Some(CONSOLE_SECOND),
+        _ => None,
+    }
+}
+
+/// The processors of an audio thread with [`audio_fast`]: the process's
+/// (`all`) fast ones, those not in `slow`, standing for the console's `set`
+/// (the k-th fast one for console processor k), or all of them with `free`
+/// (`MUD_AUDIO_THREAD_FREE`, the mixing worker). `None` where there are no
+/// slow processors (nothing to keep it from) or no fast ones of the process.
+fn audio_mask(set: usize, all: usize, slow: &[u32], free: bool) -> Option<usize> {
+    let slow_bits = slow.iter().filter(|&&p| p < usize::BITS).fold(0usize, |m, &p| m | 1 << p);
+    let fast = all & !slow_bits;
+    if slow_bits == 0 || fast == 0 {
+        return None;
+    }
+    if free {
+        return Some(fast);
+    }
+    let of: Vec<u32> = (0..usize::BITS).filter(|&p| fast >> p & 1 != 0).collect();
+    Some(on_slow(set, &of))
+}
+
+/// Keeps the calling thread, one of ours, off the slow cores: on the
+/// process's fast processors, where the processor has two kinds (our audio
+/// workers, `mudskipper_hle`'s Opus decoding threads and XMA decoder,
+/// 2026-12-12). Whether it was moved.
+pub fn keep_off_slow_cores() -> bool {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
+    let slow = slow_mask();
+    let fast = process_set() & !slow;
+    if slow == 0 || fast == 0 {
+        return false;
+    }
+    // SAFETY: the calling thread's own pseudo handle; processors of the process.
+    unsafe { SetThreadAffinityMask(GetCurrentThread(), fast) != 0 }
+}
+
+/// Places the calling thread, one of our audio workers (`mudskipper_hle`'s
+/// convolution workers, `MUD_DSP_ASYNC`), with the title's audio: with
+/// [`audio_fast`] on the fast processors standing for the console's 8-13,
+/// where its audio helpers run; without it, or where it does not apply, off
+/// the slow cores ([`keep_off_slow_cores`]). Read when the thread starts.
+/// Whether it was moved.
+pub fn keep_with_title_audio() -> bool {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
+    if audio_fast()
+        && let Some(mask) = audio_mask(CONSOLE_SECOND, process_set(), slow_processors(), false)
+    {
+        // SAFETY: the calling thread's own pseudo handle; processors of the process.
+        return unsafe { SetThreadAffinityMask(GetCurrentThread(), mask) != 0 };
+    }
+    keep_off_slow_cores()
+}
+
 /// Whether the calling thread runs on a slow processor now ([`on_slow_core`]),
 /// for the audio timing line (`mudskipper_hle`'s `audio::timing`).
 pub fn thread_on_slow_core() -> bool {
@@ -1068,18 +1238,48 @@ pub fn thread_on_slow_core() -> bool {
 
 /// Puts `t` on the processors it is to run on now. Whether the system did.
 fn title_place(t: &TitleThread, n: usize, all: usize, free: bool) -> bool {
+    title_place_as(t, n, all, free, false)
+}
+
+/// [`title_place`]; `again`: told again after it was placed ([`title_settle`]),
+/// where a thread that named no processor, [`title_any_mask`] off, is given
+/// every processor of the process by name (the system takes an empty set as
+/// every processor of the group, as it did the first time).
+fn title_place_as(t: &TitleThread, n: usize, all: usize, free: bool, again: bool) -> bool {
     use windows_sys::Win32::System::Threading::{SetThreadGroupAffinity, SetThreadIdealProcessor};
-    let mode = title_slow();
+    let mode = title_slow_now();
     let slow = if mode == 0 { &[][..] } else { slow_processors() };
+    let named = console_named(t.named.Mask, t.named.Group, t.critical, title_any_mask());
     let mut set = t.named;
-    set.Mask = title_mask(t.named.Mask, t.named.Group, all, free, mode, slow);
+    set.Mask = title_mask(named, t.named.Group, all, free, mode, slow);
     // `MUD_AUDIO_THREAD_FREE=1`: the audio thread on any processor.
     if audio_thread_free()
-        && let Some(mask) = audio_thread_mask(t.named.Mask, t.named.Group, all)
+        && let Some(mask) = audio_thread_mask(named, t.named.Group, all)
     {
         set.Mask = mask;
     }
-    let moved = set.Mask != title_set(t.named.Mask, t.named.Group, all, free);
+    // `MUD_AUDIO_FAST=1`: the title's audio threads on the fast cores, never
+    // the slow ones (whatever `MUD_TITLE_SLOW_CORES`, `MUD_TITLE_ANY_MASK`
+    // and `MUD_AUDIO_THREAD_FREE` say).
+    if audio_fast()
+        && let Some(console) = audio_console_set(t.named.Mask, t.named.Group, t.priority)
+        && let Some(mask) = audio_mask(console, all, slow_processors(), audio_thread_free() && console == AUDIO_WORKER)
+    {
+        set.Mask = mask;
+        if !again {
+            tracing::info!(
+                thread = t.id,
+                priority = t.priority,
+                named = format_args!("{:#x}", t.named.Mask),
+                runs_on = format_args!("{mask:#x}"),
+                "a thread of the title's audio kept on the fast cores (MUD_AUDIO_FAST)"
+            );
+        }
+    }
+    if again && set.Mask == 0 && t.named.Group == 0 && all != 0 {
+        set.Mask = all;
+    }
+    let moved = set.Mask != title_set(named, t.named.Group, all, free);
     // SAFETY: a handle kept open; plain data.
     let done = unsafe { SetThreadGroupAffinity(t.handle as _, &set, std::ptr::null_mut()) } != 0;
     if done
@@ -1131,7 +1331,24 @@ pub fn title_names_processors(
             }
             !over && t.id != id
         });
-        let t = TitleThread { id, handle: handle as usize, named };
+        // (The title sets a thread's priority before its processors:
+        // title+0x1ad0fd0.)
+        let priority = windows_sys::Win32::System::Threading::GetThreadPriority(handle);
+        let critical = priority == windows_sys::Win32::System::Threading::THREAD_PRIORITY_TIME_CRITICAL;
+        let t = TitleThread { id, handle: handle as usize, named, critical, priority };
+        // (`MUD_KEEP_BOOST`: the title's own threads without the boost, as
+        // it asked for the process.)
+        boost_title_thread(t.handle);
+        if named.Mask == 0 && named.Group == 0 && title_any_mask() {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                tracing::info!(
+                    critical,
+                    "a thread of the title's names no processor (its \"any\", 0 where the PC has 32 logical processors): \
+                     given the console's 0-13, or 8-13 at \"time critical\", as its other threads (MUD_TITLE_ANY_MASK)"
+                );
+            });
+        }
         static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (all, free) = (process_set(), title_free());
@@ -1170,22 +1387,247 @@ pub fn title_named_processors(
     title.iter().find(|t| id != 0 && t.id == id).map(|t| t.named)
 }
 
-/// The title's threads placed as [`title_free`] says now (it may have
-/// changed: `MUD_AB`).
+/// The title's threads placed as [`title_free`] and [`title_any_mask`] say
+/// now (they may have changed: `MUD_AB`).
 fn title_settle() {
-    static WAS: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
-    let free = title_free();
-    if WAS.lock().unwrap_or_else(|e| e.into_inner()).replace(free) == Some(free) {
+    static WAS: std::sync::Mutex<Option<(bool, bool, bool)>> = std::sync::Mutex::new(None);
+    let (free, any, audio) = (title_free(), title_any_mask(), audio_fast());
+    if WAS.lock().unwrap_or_else(|e| e.into_inner()).replace((free, any, audio)) == Some((free, any, audio)) {
         return;
     }
     let all = process_set();
     for (n, t) in TITLE.lock().unwrap_or_else(|e| e.into_inner()).iter().enumerate() {
-        title_place(t, n, all, free);
+        title_place_as(t, n, all, free, true);
     }
+}
+
+/// The console's processors 0 to 13: the set its main, render and submission
+/// threads name, and what the title means by "any processor" there.
+const CONSOLE_ALL: usize = (1 << CONSOLE_PROCESSORS) - 1;
+
+/// The console's second core complex, processors 8 to 13: where the title's
+/// own audio helpers ("time critical") run.
+const CONSOLE_SECOND: usize = 0x3f00;
+
+/// Whether a thread of the title's that names no processor runs on the
+/// console's processors as its other threads do (`MUD_TITLE_ANY_MASK=1`;
+/// off by default; `MUD_AB` can pick it; the decompile plan's R1.11, made for
+/// a processor with two kinds of cores, 2026-12-12).
+///
+/// Why: the title makes its "any processor" mask once
+/// (title+0x1ad0ef0) from the logical processors Windows reports:
+/// `~(-1 << (n & 31))`, 32 bits. The console's 14 give 0x3fff; a PC with 32
+/// logical processors (an i9-14900KF) gives 0. The system takes an empty set
+/// as every processor of the group (`SetThreadGroupAffinity` succeeds and
+/// the thread runs on all 32: checked on this PC, 2026-12-12), so those
+/// threads (its submission thread title+0x2481e90, the "Fake Audio Mixer" and
+/// a watchdog at "time critical", aiNav, network, telemetry and others) run
+/// on any of the 32: on the fast core our submitting thread is given
+/// (`MUD_LANE_CORE`) and among its helpers, the mixer above them all.
+///
+/// With it such a thread stands for the console's 0 to 13
+/// ([`CONSOLE_ALL`]), so the rules for the title's other threads place it
+/// (`MUD_TITLE_SLOW_CORES=2` keeps that set on the fast cores the title names,
+/// 0 to 13), and one at "time critical" for the console's 8 to 13
+/// ([`CONSOLE_SECOND`], its audio helpers' set: with `MUD_TITLE_SLOW_CORES`
+/// the slow cores, else logical 8 to 13, never the last fast core; with
+/// `MUD_AUDIO_FAST` the fast ones standing for 8 to 13 in either case).
+fn title_any_mask() -> bool {
+    static BIT: std::sync::OnceLock<Result<bool, u32>> = std::sync::OnceLock::new();
+    match BIT.get_or_init(|| match crate::ab::bit("MUD_TITLE_ANY_MASK") {
+        Some(bit) => Err(bit),
+        None => Ok(crate::switch::on("MUD_TITLE_ANY_MASK")),
+    }) {
+        Ok(on) => *on,
+        Err(bit) => crate::ab::on(*bit),
+    }
+}
+
+/// The console's processors a thread of the title's that named `named` (in
+/// group `group`) stands for: what it named; with `any` ([`title_any_mask`])
+/// and nothing named in group 0, [`CONSOLE_ALL`], or [`CONSOLE_SECOND`] for
+/// one at "time critical" (`critical`).
+fn console_named(named: usize, group: u16, critical: bool, any: bool) -> usize {
+    match (any && named == 0 && group == 0, critical) {
+        (false, _) => named,
+        (true, false) => CONSOLE_ALL,
+        (true, true) => CONSOLE_SECOND,
+    }
+}
+
+/// Whether our threads keep the system's priority boost when the title turns
+/// it off for the process (`MUD_KEEP_BOOST=1`; off by default; `MUD_AB` can
+/// pick it; the decompile plan's R1.13, chapter 6 P7, 2026-12-12).
+///
+/// Why: at its start the title calls `SetProcessPriorityBoost(itself, TRUE)`
+/// (title+0x21b5ce0), and that is every thread of the process: our
+/// submitting thread, its helpers and the list translators lose the boost a
+/// thread is given when what it waited for is done. Our line's thread works
+/// in pieces it shares with helpers and waits for (the user's drive C,
+/// play-1797030984: it ran on the processor 54-61 % of its 23-27 ms of work a
+/// frame, the card idle 7-9 ms a frame behind it), and those helpers run at
+/// "above normal" beside the title's main threads at the same priority on
+/// the same cores: woken without the boost, one waits for the other's turn
+/// to end. With it the process keeps the boost and the title's own threads
+/// (those that named processors, and the one that asked) are each told to go
+/// without it, as it asked: on the console nothing boosts them. Off: the
+/// title's call goes to the system as before.
+fn keep_boost() -> bool {
+    static BIT: std::sync::OnceLock<Result<bool, u32>> = std::sync::OnceLock::new();
+    match BIT.get_or_init(|| match crate::ab::bit("MUD_KEEP_BOOST") {
+        Some(bit) => Err(bit),
+        None => Ok(crate::switch::on("MUD_KEEP_BOOST")),
+    }) {
+        Ok(on) => *on,
+        Err(bit) => crate::ab::on(*bit),
+    }
+}
+
+/// What the title asked of the process's boost: 0 nothing (yet), 1 off, 2 on.
+static TITLE_BOOST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The thread of the title's that asked ([`title_sets_process_boost`], its
+/// main thread), a handle of ours (0: none).
+static BOOST_ASKER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The title's `SetProcessPriorityBoost` ([`keep_boost`]): for another
+/// process, or with the switch off, the system's; else noted, and the boost
+/// given as [`boost_settle`] says. Whether it was done.
+// (`process` is a handle the system checks, not memory read here.)
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn title_sets_process_boost(process: *mut std::ffi::c_void, disable: i32) -> i32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcessId, GetCurrentThreadId, GetProcessId, OpenThread, SetProcessPriorityBoost,
+        THREAD_QUERY_INFORMATION, THREAD_SET_INFORMATION,
+    };
+    // SAFETY: the title's handle, which the system checks; our own id.
+    if unsafe { GetProcessId(process) != GetCurrentProcessId() } {
+        // SAFETY: as above.
+        return unsafe { SetProcessPriorityBoost(process, disable) };
+    }
+    TITLE_BOOST.store(if disable != 0 { 1 } else { 2 }, Relaxed);
+    if BOOST_ASKER.load(Relaxed) == 0 {
+        // SAFETY: the calling thread, the title's; the handle stays open.
+        let thread = unsafe { OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, 0, GetCurrentThreadId()) };
+        if !thread.is_null() && BOOST_ASKER.compare_exchange(0, thread as usize, Relaxed, Relaxed).is_err() {
+            // SAFETY: the handle just opened.
+            unsafe { CloseHandle(thread) };
+        }
+    }
+    i32::from(boost_settle())
+}
+
+/// A thread of the title's that just named its processors (before it runs:
+/// title+0x1ad0fd0 resumes it after): without the boost, where
+/// [`keep_boost`] left it to the process's (which keeps it) and the title
+/// turned the boost off.
+fn boost_title_thread(handle: usize) {
+    use windows_sys::Win32::System::Threading::SetThreadPriorityBoost;
+    if TITLE_BOOST.load(std::sync::atomic::Ordering::Relaxed) == 1 && keep_boost() {
+        // SAFETY: a handle of ours with the right to set it.
+        unsafe { SetThreadPriorityBoost(handle as _, 1) };
+    }
+}
+
+/// What the threads' boost is to be, from what the title asked (`asked`:
+/// [`TITLE_BOOST`]) and [`keep_boost`] (`keep`): whether the process's and
+/// ours are without it, whether the title's are (`None`: nothing asked).
+fn boost_plan(asked: u8, keep: bool) -> Option<(bool, bool)> {
+    let off = match asked {
+        1 => true,
+        2 => false,
+        _ => return None,
+    };
+    Some((off && !keep, off))
+}
+
+/// The boost given as [`boost_plan`] says now: the process's (which the
+/// system gives every thread of it, and each one made later), then each of
+/// ours that asked for processors and each list translator, then each of the
+/// title's. Whether the system took the process's.
+fn boost_settle() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessPriorityBoost, SetProcessPriorityBoost, SetThreadPriorityBoost,
+    };
+    let Some((ours_off, theirs_off)) = boost_plan(TITLE_BOOST.load(Relaxed), keep_boost()) else {
+        return true;
+    };
+    // SAFETY: our own process.
+    let done = unsafe { SetProcessPriorityBoost(GetCurrentProcess(), i32::from(ours_off)) } != 0;
+    let mut ours = 0usize;
+    let mut theirs = 0usize;
+    for a in ASKED.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        // SAFETY: a handle kept open, with the right to set it.
+        ours += usize::from(unsafe { SetThreadPriorityBoost(a.thread as _, i32::from(ours_off)) } != 0);
+    }
+    for &thread in LISTS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        // SAFETY: as above.
+        ours += usize::from(unsafe { SetThreadPriorityBoost(thread as _, i32::from(ours_off)) } != 0);
+    }
+    for t in TITLE.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        // SAFETY: as above.
+        theirs += usize::from(unsafe { SetThreadPriorityBoost(t.handle as _, i32::from(theirs_off)) } != 0);
+    }
+    let asker = BOOST_ASKER.load(Relaxed);
+    if asker != 0 {
+        // SAFETY: as above.
+        theirs += usize::from(unsafe { SetThreadPriorityBoost(asker as _, i32::from(theirs_off)) } != 0);
+    }
+    let mut process_off = 0;
+    // SAFETY: our own process; a word to fill in.
+    unsafe { GetProcessPriorityBoost(GetCurrentProcess(), &mut process_off) };
+    tracing::info!(
+        keep = !ours_off && theirs_off,
+        process_off = process_off != 0,
+        ours,
+        theirs,
+        theirs_off,
+        "the system's priority boost: the process's and ours, then the title's threads, each told (MUD_KEEP_BOOST; off: as the \
+         title asked for the process)"
+    );
+    done
+}
+
+/// Where `MUD_AB` changes [`keep_boost`], [`title_any_mask`] or
+/// [`audio_fast`]: the threads told again when the phase has changed any of
+/// them since the last call. Asked at each present ([`follow_plan`]).
+fn follow_title() {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static WAS: AtomicU32 = AtomicU32::new(u32::MAX);
+    if ["MUD_KEEP_BOOST", "MUD_TITLE_ANY_MASK", "MUD_AUDIO_FAST"].iter().all(|s| crate::ab::bit(s).is_none()) {
+        return;
+    }
+    let now = u32::from(keep_boost()) | u32::from(title_any_mask()) << 1 | u32::from(audio_fast()) << 2;
+    let was = WAS.swap(now, Relaxed);
+    if was == now {
+        return;
+    }
+    if was == u32::MAX || (was ^ now) & 1 != 0 {
+        boost_settle();
+    }
+    title_settle();
+}
+
+/// The slow logical processors as a mask ([`slow_of`]; 0 on a processor of
+/// one kind), for a thread of ours that is to stay off the fast ones
+/// (`crate::queue::behind`'s sampler of the line's thread).
+pub(crate) fn slow_mask() -> usize {
+    slow_processors().iter().filter(|&&p| p < usize::BITS).fold(0, |m, &p| m | 1 << p)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_title_goes_to_the_slow_cores_late_unless_asked_not_to() {
+        assert!(super::slow_late_of(None));
+        assert!(super::slow_late_of(Some("1")));
+        assert!(!super::slow_late_of(Some("0")));
+        assert!(!super::slow_late_of(Some(" off ")));
+    }
+
     use super::*;
 
     #[test]
@@ -1355,6 +1797,163 @@ mod tests {
         go.send(()).unwrap();
         thread.join().unwrap();
         assert!(title_names_processors(handle, set(1)).is_none() || title_named_processors(handle).is_some());
+    }
+
+    /// `MUD_TITLE_ANY_MASK`: a thread that names no processor stands for
+    /// the console's 0-13, at "time critical" for 8-13; then the title's other
+    /// rules place it.
+    #[test]
+    fn a_thread_that_names_no_processor_stands_for_the_consoles() {
+        assert_eq!(CONSOLE_ALL, 0x3fff);
+        // Off: as named (an empty set, which the system takes as all).
+        assert_eq!(console_named(0, 0, false, false), 0);
+        assert_eq!(console_named(0, 0, true, false), 0);
+        // On: the console's sets; one that named some, or another group, as named.
+        assert_eq!(console_named(0, 0, false, true), 0x3fff);
+        assert_eq!(console_named(0, 0, true, true), 0x3f00);
+        assert_eq!(console_named(0xff, 0, true, true), 0xff);
+        assert_eq!(console_named(0, 1, false, true), 0);
+        // An i9-14900KF with `MUD_TITLE_SLOW_CORES=2`: "any" stays with the
+        // main threads on fast logical 0-13, the time-critical one goes to the
+        // slow cores with the title's audio helpers, never fast 14-15.
+        let slow: Vec<u32> = (16..32).collect();
+        let all = u32::MAX as usize;
+        assert_eq!(title_mask(console_named(0, 0, false, true), 0, all, false, 2, &slow), 0x3fff);
+        let critical = title_mask(console_named(0, 0, true, true), 0, all, false, 2, &slow);
+        assert_eq!(critical, 0x3f00 << 16);
+        // Without the slow-core rule: the console's 8-13 as logical 8-13.
+        assert_eq!(title_mask(console_named(0, 0, true, true), 0, all, false, 0, &slow), 0x3f00);
+        assert_eq!(critical & 0xc000, 0);
+    }
+
+    /// `MUD_AUDIO_FAST`: the title's audio threads, and only they, stand for
+    /// the console's sets they name on the fast processors, never the slow
+    /// ones, whatever the slow-core rule and "any" made of them.
+    #[test]
+    fn the_titles_audio_threads_stay_on_the_fast_cores() {
+        use windows_sys::Win32::System::Threading::{
+            THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_TIME_CRITICAL,
+        };
+        let (critical, above) = (THREAD_PRIORITY_TIME_CRITICAL, THREAD_PRIORITY_ABOVE_NORMAL);
+        // The mixing worker, the helpers, the frame ticker, "any" at time critical.
+        assert_eq!(audio_console_set(0x2000, 0, critical), Some(0x2000));
+        assert_eq!(audio_console_set(0x3f00, 0, critical), Some(0x3f00));
+        assert_eq!(audio_console_set(0x3f00, 0, above), Some(0x3f00));
+        assert_eq!(audio_console_set(0, 0, critical), Some(0x3f00));
+        // Not audio: job workers (8-12 or 8-13 at "highest"), the recording
+        // threads, "any" below time critical, one processor below it, another group.
+        assert_eq!(audio_console_set(0x1f00, 0, THREAD_PRIORITY_HIGHEST), None);
+        assert_eq!(audio_console_set(0x3f00, 0, THREAD_PRIORITY_HIGHEST), None);
+        assert_eq!(audio_console_set(0x1f00, 0, THREAD_PRIORITY_NORMAL), None);
+        assert_eq!(audio_console_set(0, 0, THREAD_PRIORITY_NORMAL), None);
+        assert_eq!(audio_console_set(0x2000, 0, THREAD_PRIORITY_NORMAL), None);
+        assert_eq!(audio_console_set(0x2000, 1, critical), None);
+        // An i9-14900KF: fast logical 0-15, slow 16-31.
+        let slow: Vec<u32> = (16..32).collect();
+        let all = u32::MAX as usize;
+        assert_eq!(audio_mask(0x3f00, all, &slow, false), Some(0x3f00));
+        assert_eq!(audio_mask(0x2000, all, &slow, false), Some(0x2000));
+        assert_eq!(audio_mask(0x2000, all, &slow, true), Some(0xffff), "free: every fast one");
+        // What the slow-core rule and "any" made of them before, for contrast.
+        assert_eq!(title_mask(0x3f00, 0, all, false, 2, &slow), 0x3f00 << 16);
+        assert_eq!(title_mask(console_named(0, 0, true, true), 0, all, false, 2, &slow), 0x3f00 << 16);
+        // Six fast processors (0-5) and slow 6-15: the console's 8-13 as the
+        // fast 2-5, 0 and 1; never a slow one.
+        let slow: Vec<u32> = (6..16).collect();
+        let mask = audio_mask(0x3f00, 0xffff, &slow, false).unwrap();
+        assert_eq!(mask, 0b11_1111);
+        assert_eq!(mask & 0xffc0, 0);
+        // A processor of one kind, or a process with no fast processor: as before.
+        assert_eq!(audio_mask(0x3f00, all, &[], false), None);
+        assert_eq!(audio_mask(0x3f00, 0xffc0, &slow, false), None);
+    }
+
+    /// A thread of the title's that named no processor, the switch off: on
+    /// every processor, as the system takes an empty set (checked on this
+    /// PC), the first time and when told again (a `MUD_AB` phase that had
+    /// placed it ends).
+    #[test]
+    fn a_thread_that_named_none_runs_on_all() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY;
+        use windows_sys::Win32::System::Threading::GetThreadGroupAffinity;
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _ = wait.recv();
+        });
+        let handle = thread.as_raw_handle();
+        let all = process_set();
+        let none = GROUP_AFFINITY { Mask: 0, Group: 0, Reserved: [0; 3] };
+        let runs_on = || {
+            let mut now = none;
+            // SAFETY: a live thread and a record to fill in.
+            assert_ne!(unsafe { GetThreadGroupAffinity(handle, &mut now) }, 0);
+            now.Mask
+        };
+        let want = if title_any_mask() { 0x3fff & all } else { all };
+        assert!(title_names_processors(handle, none).is_some(), "the system takes an empty set");
+        assert_eq!(runs_on(), want);
+        // SAFETY: a live thread of the test.
+        let id = unsafe { windows_sys::Win32::System::Threading::GetThreadId(handle) };
+        let title = TITLE.lock().unwrap();
+        let t = title.iter().find(|t| t.named.Mask == 0 && t.id == id).expect("noted");
+        assert!(title_place_as(t, 0, all, false, true));
+        assert_eq!(runs_on(), want);
+        drop(title);
+        go.send(()).unwrap();
+        thread.join().unwrap();
+    }
+
+    /// `MUD_KEEP_BOOST`: what each thread is told, and the system's calls as
+    /// they are used.
+    #[test]
+    fn the_title_turns_the_boost_off_and_ours_keep_it_only_with_the_switch() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, GetProcessPriorityBoost, GetThreadPriorityBoost, SetThreadPriorityBoost,
+        };
+        // (ours off, the title's off)
+        assert_eq!(boost_plan(0, true), None, "nothing asked: nothing told");
+        assert_eq!(boost_plan(1, false), Some((true, true)), "off: as the title asked, every thread");
+        assert_eq!(boost_plan(1, true), Some((false, true)), "on: ours keep it");
+        assert_eq!(boost_plan(2, true), Some((false, false)));
+        assert_eq!(boost_plan(2, false), Some((false, false)));
+        // Another process's handle (none here) goes to the system, which
+        // refuses it, and nothing is noted.
+        assert_eq!(title_sets_process_boost(std::ptr::null_mut(), 1), 0);
+        assert_eq!(TITLE_BOOST.load(std::sync::atomic::Ordering::Relaxed), 0);
+        // A thread told without it reads so, and with it again.
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _ = wait.recv();
+        });
+        let handle = thread.as_raw_handle();
+        let mut off = 0;
+        // SAFETY: a live thread of the test; words to fill in.
+        unsafe {
+            assert_ne!(SetThreadPriorityBoost(handle, 1), 0);
+            assert_ne!(GetThreadPriorityBoost(handle, &mut off), 0);
+            assert_eq!(off, 1);
+            assert_ne!(SetThreadPriorityBoost(handle, 0), 0);
+            assert_ne!(GetThreadPriorityBoost(handle, &mut off), 0);
+            assert_eq!(off, 0);
+        }
+        go.send(()).unwrap();
+        thread.join().unwrap();
+        // The process: told as the title asks while the switch is off (as
+        // before), then given back.
+        if !keep_boost() {
+            // SAFETY: our own process's pseudo handle.
+            let process = unsafe { GetCurrentProcess() };
+            assert_eq!(title_sets_process_boost(process, 1), 1);
+            // SAFETY: our own process; a word to fill in.
+            unsafe { GetProcessPriorityBoost(process, &mut off) };
+            assert_eq!(off, 1);
+            assert_eq!(title_sets_process_boost(process, 0), 1);
+            // SAFETY: as above.
+            unsafe { GetProcessPriorityBoost(process, &mut off) };
+            assert_eq!(off, 0);
+        }
     }
 
     #[test]

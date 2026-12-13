@@ -139,6 +139,7 @@ fn made(device: &ID3D12Device) -> Option<&'static Cq> {
         };
         match made {
             Ok(cq) => {
+                super::loss::watch("the compute queue (its done fence)", &cq.done);
                 tracing::info!(stage = stage(), "the title's compute lists go to a compute queue of the card's (MUD_COMPUTE_QUEUE)");
                 Some(cq)
             }
@@ -880,6 +881,8 @@ pub(super) fn joint_types(lists: &[Option<ID3D12CommandList>], cuts: &[usize]) -
 /// # Safety
 /// As `Signal`'s.
 pub(super) unsafe fn signal(host: &Host, value: u64) -> windows::core::Result<()> {
+    // (For a lost device's report: the host fence's last value signalled.)
+    super::loss::signalled(&host.fence, value);
     let Some(Some(cq)) = CQ.get().filter(|_| stage() >= 2) else {
         // (A compare held for it: on its own queue, which signals the
         // fence, `MUD_COMPARE_QUEUE`.)

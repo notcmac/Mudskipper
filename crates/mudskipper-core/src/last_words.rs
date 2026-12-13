@@ -206,6 +206,8 @@ mod imp {
     }
 
     pub(super) fn note(args: std::fmt::Arguments<'_>) {
+        // (The log file's queued lines first, so the end comes after them.)
+        crate::logging::drain(std::time::Duration::from_millis(200));
         let mut line = Line::new();
         // SAFETY: plain data, filled in next.
         let mut t = unsafe { std::mem::zeroed() };

@@ -790,3 +790,115 @@ fn legacy_scrub_is_on_unless_told_off() {
     assert!(!legacy_scrub_of(Some("0")));
     assert!(!legacy_scrub_of(Some(" off ")));
 }
+
+/// `MUD_LOOP_LIMITS` (2026-12-12): a loop that ends by its data (a scalar count up to a
+/// root constant) counts its passes against the stage's limit as before (`stage`), against
+/// 2^20 with `wide` (the same counter, another limit), and not at all with `console`, as
+/// the console runs it. `MUD_LOOP_PROBE` notes a lane that reaches the limit.
+#[test]
+fn loop_limits_count_the_passes_only_where_asked() {
+    use super::super::{LoopLimits, TEST_LOOP_LIMITS, census};
+    let words = [
+        0xBE81_0380, // s_mov_b32 s1, 0
+        0x8001_8101, // s_add_u32 s1, s1, 1
+        0xBF0A_0001, // s_cmp_lt_u32 s1, s0
+        0xBF85_FFFD, // s_cbranch_scc1 -3 (to the add)
+        S_ENDPGM,
+    ];
+    let counted = |limits: LoopLimits, probe: bool| {
+        TEST_LOOP_LIMITS.set(Some(limits));
+        super::super::TEST_LOOP_PROBE.set(Some(probe));
+        let lowered = census::counting(|| {
+            super::super::with_loop_probe(b"a program", || lower_with(&words, vec![root(RootType::Constants, 0, 0)], vec![]))
+        });
+        TEST_LOOP_LIMITS.set(None);
+        super::super::TEST_LOOP_PROBE.set(None);
+        let dxil = lowered.expect("lower").dxil;
+        let census = census::take(&dxil).expect("counted");
+        let at = |kind: &str| census.counts[census::KINDS.iter().position(|k| *k == kind).expect("kind")];
+        (at("loop_counter"), at("buffer_store"), dxil)
+    };
+    let (stage, stores, stage_dxil) = counted(LoopLimits::Stage, false);
+    assert!(stage > 0, "the data's loop counts its passes");
+    let (wide, _, wide_dxil) = counted(LoopLimits::Wide, false);
+    assert_eq!(wide, stage, "the same counter");
+    assert_ne!(wide_dxil, stage_dxil, "another limit");
+    let (console, _, _) = counted(LoopLimits::Console, false);
+    assert_eq!(console, 0, "no count at all");
+    let (_, probed_stores, _) = counted(LoopLimits::Stage, true);
+    assert!(probed_stores > stores, "a lane at the limit notes its program");
+}
+
+/// `MUD_LOOP_PROBE` in a counted compute program (the lanes past the dispatch's count return
+/// at once, through a block of their own the program's handles do not reach): the probe's
+/// note is written where the program ends, not where those lanes leave. 2026-12-12: 19 of
+/// the title's BVH builder programs did not translate ("forward reference outside a phi").
+#[test]
+fn the_loop_probe_leaves_the_lanes_past_the_dispatch_out() {
+    use super::super::{TEST_LOOP_LIMITS, census};
+    let words = [
+        0xBE81_0380, // s_mov_b32 s1, 0
+        0x8001_8101, // s_add_u32 s1, s1, 1
+        0xBF0A_0001, // s_cmp_lt_u32 s1, s0
+        0xBF85_FFFD, // s_cbranch_scc1 -3 (to the add)
+        S_ENDPGM,
+    ];
+    let layout = vec![root(RootType::Constants, 0, 0)];
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let native = NativeProgram {
+        stage: HwStage::Cs,
+        wave64: false,
+        vgprs: 256,
+        layout,
+        used: vec![],
+        io: StageIo::Cs(ComputeIo { rsrc2: 1 << 15 | 2 << 1, threads: [64, 1, 1] }),
+        code,
+    };
+    let p = ir::build(&native.code, false, 256).unwrap();
+    let st = structure::structure(&p).unwrap();
+    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+    let io = io::raise(&p, &native).unwrap();
+    let parts = Parts {
+        native: &native,
+        p: &p,
+        st: &st,
+        io: &io,
+        res: &res,
+        inputs: vec![],
+        outputs: vec![],
+        prims: vec![],
+        mesh_stride: 0,
+    };
+    TEST_LOOP_LIMITS.set(None);
+    super::super::TEST_LOOP_PROBE.set(Some(true));
+    let lowered = census::counting(|| super::super::with_loop_probe(b"a program", || super::lower_counted(&parts, true)));
+    super::super::TEST_LOOP_PROBE.set(None);
+    let dxil = lowered.expect("a counted compute program with the probe lowers").dxil;
+    let census = census::take(&dxil).expect("counted");
+    let stores = census.counts[census::KINDS.iter().position(|k| *k == "buffer_store").expect("kind")];
+    assert!(stores > 0, "the probe's note is written");
+}
+
+/// `MUD_UNIFORM_BRANCHES` (2026-12-12): a branch on SCC alone (the loop's `s_cbranch_scc1`)
+/// reads its condition for the wave; without the switch nothing changes.
+#[test]
+fn uniform_branches_read_their_condition_for_the_wave() {
+    use super::super::{TEST_UNIFORM_BRANCHES, census};
+    let words = [
+        0xBE81_0380, // s_mov_b32 s1, 0
+        0x8001_8101, // s_add_u32 s1, s1, 1
+        0xBF0A_0001, // s_cmp_lt_u32 s1, s0
+        0xBF85_FFFD, // s_cbranch_scc1 -3 (to the add)
+        S_ENDPGM,
+    ];
+    let reads = |on: bool| {
+        TEST_UNIFORM_BRANCHES.set(Some(on));
+        let lowered = census::counting(|| lower_with(&words, vec![root(RootType::Constants, 0, 0)], vec![]));
+        TEST_UNIFORM_BRANCHES.set(None);
+        let dxil = lowered.expect("lower").dxil;
+        let census = census::take(&dxil).expect("counted");
+        census.counts[census::KINDS.iter().position(|k| *k == "wave_read_lane").expect("kind")]
+    };
+    let (off, on) = (reads(false), reads(true));
+    assert!(on > off, "{off} lane reads without, {on} with");
+}

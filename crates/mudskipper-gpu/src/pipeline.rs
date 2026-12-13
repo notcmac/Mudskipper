@@ -842,7 +842,10 @@ pub(crate) fn bound(this: This) {
         let name = shader.program_name();
         #[cfg(not(windows))]
         let name = "";
-        tracing::info!(pipeline = ?this, frame, stage = shader.stage, size = shader.container.len(), hash = %shader.hash, name = %name, "first bind");
+        // (Debug since 2026-12-12: bursts of them on the list threads as a
+        // scene loads; `MUD_LOG=info,mudskipper_gpu::pipeline=debug` lists
+        // them again.)
+        tracing::debug!(pipeline = ?this, frame, stage = shader.stage, size = shader.container.len(), hash = %shader.hash, name = %name, "first bind");
     }
 }
 
@@ -1040,6 +1043,10 @@ fn copy(stage: &'static str, code: &Bytecode) -> Option<Arc<Shader>> {
     if code.code.is_null() || code.size == 0 {
         return None;
     }
+    // (`MUD_PRECOMPILED_LOG`: the container's address, for the pipeline
+    // made next on this thread.)
+    #[cfg(windows)]
+    precompiled::note_address(code.code);
     // SAFETY: the title passes `size` bytes of shader code.
     Some(shader(stage, unsafe {
         std::slice::from_raw_parts(code.code, code.size)
@@ -1057,6 +1064,8 @@ fn hand_out(
     let host = Arc::new(make::Pending::new(shaders.clone(), graphics));
     #[cfg(windows)]
     known::note(host.key(), &shaders, host.graphics.as_deref());
+    #[cfg(windows)]
+    precompiled::created(host.key(), &shaders);
     #[cfg(windows)]
     let builder = of_builder(&shaders);
     // (The title's builder programs are not made ahead with host ray
@@ -1272,6 +1281,10 @@ mod fresh;
 mod library;
 #[cfg(windows)]
 mod make;
+/// The title's own list of cached pipelines, logged and matched against the
+/// pipelines it makes (`MUD_PRECOMPILED_LOG`; device methods 0x1c8, 0x218).
+#[cfg(windows)]
+pub(crate) mod precompiled;
 
 /// Lets the pipeline library's mapped file go from memory when no pipeline
 /// has loaded for a while (`library::trim`); called by the host's sweep.
@@ -1304,6 +1317,44 @@ pub(crate) fn library_removal_note() -> String {
 #[cfg(windows)]
 pub fn use_pipeline_cache(dir: std::path::PathBuf) {
     library::use_pipeline_cache(dir);
+}
+
+/// `MUD_PIPELINE_PRELOAD` (on unset, `0`: off; the loading review,
+/// 2026-12-12): the pipeline book (`known`, 94,089 pipelines and 19,177
+/// shaders on disk), the list of pipelines to start early and the host
+/// pipeline library opened on a thread of their own as the run starts,
+/// instead of on the title's thread at its first pipeline (where the book
+/// alone walks two files of 56 and 199 MB, play-1797035828: it was ready at
+/// 11.18 s). The same files read the same way, earlier: a pipeline asked for
+/// meanwhile waits for them as before. The library waits for the host
+/// device (made by the run's start), at most 20 s.
+#[cfg(windows)]
+pub fn preload() {
+    if std::env::var_os("MUD_PIPELINE_PRELOAD").is_some_and(|v| v == "0") {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("mudskipper-pipeline-preload".into()).spawn(|| {
+        let began = std::time::Instant::now();
+        known::preload();
+        library::preload_early();
+        let mut device = false;
+        for _ in 0..2000 {
+            if crate::host::made_host().is_some() {
+                library::preload_library();
+                device = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        tracing::info!(
+            ms = began.elapsed().as_millis() as u64,
+            library = device,
+            "the pipeline book, the early list and the host pipeline library opened ahead of the title's first pipeline (MUD_PIPELINE_PRELOAD)"
+        );
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(%e, "MUD_PIPELINE_PRELOAD: no thread; opened at the title's first pipeline as before");
+    }
 }
 
 /// The folder the pipeline library is kept in (NVIDIA's list of static

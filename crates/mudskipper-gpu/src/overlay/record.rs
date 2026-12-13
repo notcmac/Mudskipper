@@ -1066,42 +1066,111 @@ pub(crate) fn note(text: &str) {
     let _ = r.out.flush();
 }
 
-/// `MUD_REC_AUTO=1`: a recording starts by itself at the first frame shown
-/// and runs till the game ends (or F2 stops it), for a tester who cannot
-/// press F2 (a game that stands at its loading screen). Unset: nothing.
+/// A frame of the world, for [`auto_start`]: this many draws or more (as
+/// the scripted runs, `claude-tools\test-run.ps1`, and `crate::ab` tell the
+/// world from loading screens)...
+const WORLD_DRAWS: u64 = 2_000;
+/// ...in this many frames in a row.
+const WORLD_FRAMES: u32 = 8;
+
+/// The frames in a row of the world after one of `draws` draws, `run`
+/// before it ([`WORLD_DRAWS`]). Pure.
+fn world_run(run: u32, draws: u64) -> u32 {
+    if draws >= WORLD_DRAWS { run.saturating_add(1) } else { 0 }
+}
+
+/// `MUD_REC_AUTO=1`: a recording starts by itself at the first frames of
+/// the world ([`WORLD_FRAMES`] in a row of [`WORLD_DRAWS`] draws or more)
+/// and runs till the game ends (or F2 stops it), for a tester or a scripted
+/// run that cannot press F2. Unset: nothing.
+///
+/// Looked at on every frame shown, whether the overlay draws anything or
+/// not ([`frame_unseen`]). Before 2026-12-12 it was looked at only on the
+/// frames the overlay drew (`crate::host::panel` takes frame times only
+/// while a panel, the menu, the startup card or a recording's mark shows),
+/// so with nothing shown no recording started until a panel was opened
+/// (F3/F9), or until the stop file's frame, which started one and stopped it
+/// at once (play-1797029550).
+///
+/// A stop file ([`stop_file`]) found before the recording starts ends the
+/// wait: nothing runs to stop, and none starts after it. One older than the
+/// first frame shown (left by an earlier run) is only removed.
 fn auto_start() {
     static DONE: AtomicBool = AtomicBool::new(false);
+    static SINCE: std::sync::OnceLock<std::time::SystemTime> = std::sync::OnceLock::new();
+    // The draws so far at the frame before (none yet: `u64::MAX`), and the
+    // world's frames in a row.
+    static DRAWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    static RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     if DONE.load(Relaxed) {
         return;
     }
-    DONE.store(true, Relaxed);
-    if std::env::var("MUD_REC_AUTO").is_ok_and(|v| v.trim() == "1") {
-        start();
+    // (One started by F2 meanwhile is the one it would have started: its
+    // stop file is `frame`'s.)
+    if !auto_on() || recording() {
+        DONE.store(true, Relaxed);
+        return;
     }
+    let since = *SINCE.get_or_init(std::time::SystemTime::now);
+    if let Some(made) = stop_file() {
+        if made < since {
+            tracing::info!("recording: a stop file left by an earlier run was removed (MUD_REC_AUTO=1 still waits for the world)");
+        } else {
+            DONE.store(true, Relaxed);
+            tracing::info!(
+                "recording: the stop file was found with no recording running: nothing to stop, and none starts \
+                 after it (MUD_REC_AUTO=1, the world not shown yet)"
+            );
+            return;
+        }
+    }
+    let drawn = crate::draw::drawn();
+    let before = DRAWN.swap(drawn, Relaxed);
+    if before == u64::MAX {
+        return;
+    }
+    let run = world_run(RUN.load(Relaxed), drawn.saturating_sub(before));
+    RUN.store(run, Relaxed);
+    if run < WORLD_FRAMES || DONE.swap(true, Relaxed) {
+        return;
+    }
+    tracing::info!(draws = drawn.saturating_sub(before), "recording: the world is shown, MUD_REC_AUTO=1 starts one");
+    start();
+}
+
+/// `MUD_REC_AUTO=1` (read once).
+fn auto_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MUD_REC_AUTO").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// The file that stops the recording as F2 would (`rec-stop` beside the
 /// recordings' folder, `%LOCALAPPDATA%\mudskipper\rec-stop`), looked for
-/// once a second while recording, then removed: so a scripted run
+/// once a second while recording (and while `MUD_REC_AUTO=1` waits for the
+/// world, [`auto_start`]), then removed: so a scripted run
 /// (`claude-tools\test-run.ps1`), which closes the game by force, still
 /// gets its pictures (they are written only when a recording stops) and
-/// its summary.
-fn stop_file_asked() -> bool {
+/// its summary. Found: when it was written (now if that cannot be read).
+fn stop_file() -> Option<std::time::SystemTime> {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     {
-        let Ok(mut last) = LAST.try_lock() else { return false };
+        let Ok(mut last) = LAST.try_lock() else { return None };
         if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
-            return false;
+            return None;
         }
         *last = Some(Instant::now());
     }
-    let Some(file) = mudskipper_core::config::user_dir().map(|d| d.join("rec-stop")) else { return false };
-    if !file.exists() {
-        return false;
-    }
+    let file = mudskipper_core::config::user_dir()?.join("rec-stop");
+    let made = std::fs::metadata(&file).ok()?.modified().unwrap_or_else(|_| std::time::SystemTime::now());
     let _ = std::fs::remove_file(&file);
-    tracing::info!(path = %file.display(), "recording: the stop file was found");
-    true
+    Some(made)
+}
+
+/// A frame was shown that the overlay drew nothing on (no panel, menu,
+/// startup card or recording mark: `crate::host::panel` takes no frame
+/// times then), for [`auto_start`] alone.
+pub(crate) fn frame_unseen() {
+    auto_start();
 }
 
 /// A frame was shown, `ms` after the one before.
@@ -1110,7 +1179,8 @@ pub(crate) fn frame(ms: f32) {
     if !recording() || !ms.is_finite() {
         return;
     }
-    if stop_file_asked() {
+    if stop_file().is_some() {
+        tracing::info!("recording: the stop file was found");
         stop();
         return;
     }
@@ -1399,12 +1469,38 @@ pub(crate) fn status() -> String {
 }
 
 /// What the second lines hold, at the head of the file.
-const LEGEND: &str = "frame N: every frame shown, its time | the graphics card's time in it (the frame less the card's idle), our submitting thread's, the draws run and skipped, and the dispatches of the game's ray-tracing structure builder left out with host ray tracing off (on purpose: the game's rays then all miss and the stand-in lighting stands in; with it on the host builds the structures) | game's present +: how long after its last present the game asked to present this frame; shown after: how long after it asked we began to show it (its turn in our line); Present: the swap chain's Present call; game held: how long the game's threads waited at presents for room in our line during this frame | line worked: our line's thread preparing and sending the game's submissions during this frame; chose and joined: it choosing the next entry and taking others along (a wait for a value met there in); stood at: what it waited at with nothing it could send (lists being translated, a fence, a value in memory the card writes, something else, nothing); game drained: the game's threads waiting for the line to empty (a read-back) | waited for: what our submitting thread waited for during this frame, the submission lock (another thread of ours held it) or the card, by why (our compare results full, a synchronous submission or present, a memory value, title memory read or changed under shader writes, lists in the air, ...), title memory read with what read it; no waits: none | preparing (ms): the submitting thread's preparing by part (card steps planned, heaps' records and sweep, write-watch asking, title bytes under flights, lists' steps and of them refreshes, snapshots, copies in the card's memory, waiting for the heaps' records, lists sent) | what happened while it was made: shaders made (and compiled anew, how long), textures uploaded, the memory sweep's full wait, the memory sweep (its time on our submitting thread, and its parts wherever they ran: what memory pressure let go, the look at the card's memory, empty blocks let go, the pipeline library), why draws were skipped (shaders being made, shaders refused, what they read not bound, other), new textures that met the runtime remapping memory (those read once it held still, F1 Textures: New textures wait for remaps, and how long that waited; those filled with holes, zeros where pages were away), slots that waited for a new texture to be shown and what they showed meanwhile (the same texture moved, told by its bytes; the stand-in where the bytes were another texture's, F1 Textures: Check kept textures; another texture's unchecked, with that off; one of another size, unchecked where the levels both have could not be compared or with F1 Textures: Check kept textures of another size off; the same texture in another size, told by the bytes of those levels; the stand-in where they were another texture's), the game's storage requests that went wrong (failed; short: the data ended before its destination was full; decode errors; unsupported; source left over: a compressed stream ended before its source did), each a model or texture left holding old or zero bytes; slots blanked: those given the gray stand-in where they had shown a texture (by why: written with a view whose texture waits, its upload on its way, for lists sent before, what it showed went, kept no more), those given a null view (it reads as zeros: black), those that stopped showing another texture for want of room in the card's memory, and those given the gray stand-in where they had shown nothing (the game's null view, or a view written before its texture had memory; counted as where a texture was until 2026-12-09); written slots (MUD_WRITTEN_LAND_US): slots the game wrote whose textures were not made yet, by what they showed when the next submission went (shown in time: their texture; fell back: the stand-in or a null view, as without it, by why: their memory not mapped, the pass waiting for all their levels, mapped in part, no room on the card, handed to a list as its copy holds their bytes, as a list used the texture already, or as the copy queue turned it down, their upload on its way, held for lists sent before, not reached by the pass's piece, the frame's bytes or the pass's time spent before it got to them, not due in the queue, the wait over before the pass went over them, other; written again meanwhile), and how long our submitting thread waited for them in the frame; gray when sent (while recording): the slots showing the gray stand-in as each submission went to the card (their game record a texture's view, no table's), on average a submission, and of them those that had shown a texture, with the submissions looked at; textures cost: our submitting thread's time bringing the textures lists upload up to date at submission (reading and detiling them), the system's MakeResident on new memory by the kind of thread that waited (list threads, the submitting one and its helpers, others: time and calls), and the bytes of texture uploads recorded into lists (the graphics queue) and sent on the copy queue ahead of them, and with MUD_TEXTURE_TIERS the bytes background work staged and its slots put off to later frames for its cap (also in HITCH lines, over the quarter second around it); textures read early (MUD_REFRESH_EARLY): list uploads read and detiled by threads of ours when the list recorded them, of those asked (their time and the MB of title memory read), at submission taken as read or read again (a write of ours to their memory since), and those not read early (picked for one upload, the card still reading their buffer, the queue full; also in HITCH lines); the title in our calls (2 ms or more; in HITCH lines over the quarter second around it, from 0.1 ms): its threads' time in calls into the layer, the costliest three families (file reads, and of them ours before the system's read; file opens; DirectStorage; memory allocations; physical pages and mappings; waits for async work; ExecuteCommandLists; fences; the present) with how many calls, its waits for frame events apart (the frame's pace, not counted in it), MakeResident on its own threads apart (a part of its other calls), with a millisecond or more of mappings what in them took it (by call: XMemMapPhysicalPages, scatter, pages allocated and freed; then the five parts that took the most: waiting for page-mapping copies, for the mapping lock, for our reads in place, the table of streamed pages told, the system's unmaps, cuts, maps and commits, our notices; and the calls left as they were: in the private heap, the same pages, nothing to unmap with MUD_MAP_QUICK), and the faults of our guards over title memory taken by its code and by other code, with their time in our handler (from a millisecond of them: other code's on threads of ours, those of 1 ms or more, by how they were handled: a page of the runtime's table of streamed pages mapped, the store done beside the guard, the block opened, and what they waited for in the handler: blocks' claims, the guards' lock, the runtime's notices of a page it mapped); refreshes' threads (10 ms or more of them; in HITCH lines from 0.1 ms): the submissions' refreshes on all their threads, by kind (textures, title buffers' copies, windows outside buffers: how many, ms, MB read), then inside them the time in VirtualProtect (calls), in guarding a block's other views (its VirtualProtect in both), waiting for blocks' claims, and in faults of our guards (and of them those mapping streamed pages), the largest single refresh (kind, MB, ms) and texture refreshes made beside, not for a submission; lists folded (MUD_FOLD_BARRIER_LISTS): lists of the game's with nothing but barriers not sent, their barriers recorded in a state list of ours at their place, and the state lists made only for them; waited longer for textures: submissions that waited longer for uploads on their way because a data texture's slot was null (MUD_DATA_LAND_US) or a slot that showed a texture was gray (MUD_STANDIN_LAND_US), and how long; HITCH if it was one; with MUD_AB, the phase the frame was shown in (A/B and what the phase says of each switch).\nEach second: frame rate over the whole second (with frame generation, the game's own in brackets) · its mean frame time and longest frame · 1% low over the last 10 s · then the last quarter second's: graphics card busy and its time a frame · the game's commands on the card (draws, mesh, compute) · our submitting thread · the slowest command list · draws and those skipped (and the builder's dispatches left out with RT off) ·shaders being made · textures due · memory sweep's full waits · video memory (and of it the title's memory outside buffers, the windows, in the card's memory the CPU writes through the bus (MUD_WINDOWS_BAR_MB) and as copies there, and title memory by address there, with the most the copies and title memory by address may take: MUD_CARD_WINDOWS_MB; the render targets' share of video memory; then the windows left in the PC's memory since the start, which every draw that uses them reads across the bus, in all and by why: at the room line (80 % of the card's budget, MUD_WINDOWS_ROOM_PERCENT), at the limit (MUD_CARD_WINDOWS_MB, MUD_WINDOWS_BAR_MB), other (the card not ready, placements off, no buffer made); each such window is also a log line, the first 64 then every 32nd) · system memory · CPU · over the whole second: the argument clamp passes a frame, by why the batch before ended (a new list, shaders that store, a copy, a wait, full: the table, a copy the pass does not read, other), those without the full wait, the dispatches a batch was kept open past (with the F1 switch Fewer argument clamp passes on) · the commit left (valve engaged: memory pressure lets caches go) · the bake draws translated in order (F1 switch Bakes in order) and how long the game waited for the lists before them · the draws of the further bake shaders (more bake shaders), and with the F1 switch More bake shaders on those with a texture pass ahead and what the passes took · the game's shading-rate calls a frame by the rate asked (counted, not applied: every draw is shaded at the full rate) and those asking for a rate from the primitives or an image · the game's lists a frame, those left out with nothing but settings in them (F1 switch Leave out empty lists), our state lists ahead of them, and the textures a list moved at its end for the list after it (F1 switch Fold state lists) · the reads through another host copy of what a flight's copy put that were done on the card (F1 switch Reads elsewhere on the card), their KB a frame, and the submissions that waited for such reads instead · with MUD_CARD_SPANS=1, the card's work a frame by the game's queue its submissions came from (drawing, compute, copy, parts of several joined in one submission), of it on lists of ours, and the card idle between submissions · with MUD_COMPUTE_QUEUE, the stretches of the game's compute lists sent to our compute queue a frame, and their lists, then in the second: the game's compute lists kept off it for good after their trial because they touched a depth texture, compute lists cut where they touched one (what follows runs on the drawing queue), and depth work left out of a compute list (should be 0); with MUD_COMPUTE_QUEUE=2 also how often a frame the drawing queue waited for the compute queue, by why (a list behind compute lists in the same submission, and of those at one of our state lists, at a game list, at our compare after the lists, or another list of ours; a texture both use, our copies in the card's memory both use, one of the game's waits met by work still on the card, what our card steps read that compute work still on the card may write, everything before it: a submission without a plan, one of the game's compute queue that has a drawing list, or a switch that counts on one order; a fetch of what shaders wrote), and how often a stretch of drawing lists went beside compute lists without a wait · with MUD_AB (release builds too), the phase (A/B and what it says of each switch; \"phase began\": the second holds frames of two phases), and when a phase began a line A/B so far: all phases of each combination, their frames' mean, median and nine tenths (the first second of each phase left out, and since 2026-12-10 the seconds under 2,000 draws a frame: loading screens, not the world). Every window of the card's costs (two seconds) while the card is measured, FAMILIES: the card's time by family of the game's passes; PROGRAMS: the costliest programs per frame, as the F1 card-cost panel shows them (ms, how many of their commands, kind), the split mesh programs, and the commands not timed; MIX: what the costliest of them are made of on the console, their instructions counted over the whole program (all stages, not one thread's path) by class: vector, and of it 16-bit math, packed 16-bit math, cross-lane reads, sub-dword selects, register-indexed moves, transcendentals and legacy products (the kinds the translation makes dearest), then LDS, image, buffer, scalar memory and scalar (counted once per pipeline, from the first window that asks: of the pipelines summed under the program's name, the one that took the most time in it, named with how many there were and its share of the time where more than one); OURS: our own work on the card per frame by what it is (in the game's lists: argument clamps, stand-in lighting and reflections, our indirect light (F1 Our indirect light: beside the game's, or in its place), the FidelityFX upscaler and frame generation, our closing work at each list's end; in lists of ours: the present, texture uploads and copies ahead of a list, the card copies' changed bytes sent up, hashed and compared), then ours and the game's commands in all; the card's time a frame less those two is barriers, the game's copies and clears, and the card waiting with work queued. BETWEEN: of that, the time between timed commands inside a list, by what the list recorded there (copies, clears, the game's barriers, state changes of ours, nothing), and apart, by the same, the time at a list's end from its last timed command to our closing work; then the card's time between lists (from one list's end to the next one's start, in the order they ran; gaps of 5 ms or more left out) and how many gaps and lists, and of it what came before the game's lists, before our state lists ahead of them, before our memory system's lists (the changed bytes sent up, the hashing, the compare after the lists), before our other lists, and before a list's very end (from our closing work to past the copy of the list's timestamps, which only measuring does); in brackets, of the gaps before our changed bytes sent up, the time before their submission's call went to the queue (nothing of it there yet) and after; then the host lists of the game's that ran, with timed work (draws, dispatches, ours) and without it by what was recorded in them (nothing, copies, clears, the game's barriers, state changes of ours), and how many began behind a wait for a memory value (the game's list cut there). STATES: our state changes of the game's textures per frame, by the kinds of state they go from and to, the most first. COLD: the game's commands by how they started (warm: right after another of its commands; first in a list; after an argument clamp pass, other work of ours, the game's barriers, state changes of ours, copies or clears: those drain the card first, so the command's time holds its whole start), how many a frame and their ms; what those not started warm took above their programs' warm means, and the ms of those whose programs had too few warm commands to compare; then of those started after the game's barriers, by what our barriers made of them (nothing recorded; precise: an unordered access barrier on the textures, a global barrier; without precise barriers: unordered access barriers on textures, transitions, aliasing, a wait for all shader writes for a buffer; a full drain in a compute list, with precise barriers off, or for why the barriers could not be made precise), how many a frame, their ms, their ms above their programs' warm means, and the gaps before them, how many and their ms; then of those started after state changes of ours, by the last change (the kinds of state it went from and to), the same; then the same per costliest program. GLOBALS: of the game's commands started after our global barriers, per frame by the barrier (its sync stages and accesses before and after, as the game asked them and, where more, as we waited: we add the work we do in the game's stead), how many, their ms, their ms above their programs' warm means, and the gaps before them; the costliest first. SPREAD: per costliest program, a command's time in µs (a tenth of its commands took up to, the middle, nine tenths, the longest; in quarter octaves). CHANGES: per family of pass (scene geometry, shadows, lighting and rays, other draws, other dispatches), the game's commands a frame and the pipelines, root signatures, descriptor heaps and render targets our host lists set for them. GROUPS (F1 switch Read back what indirect commands ran): per costliest program, its indirect commands a frame and those that ran empty, its direct ones, and the work of a command (groups, or vertex instances of a draw) on average with its spread. DXIL: per costliest program, what our translation of it holds (of the pipelines summed under its name, the one that took the most time in the window, with how many there were and its share of the time where more than one, as in MIX; counted once per pipeline, from the first window that asks): guarded selects, legacy-product zero tests left (in brackets, for what each is kept: what may make the factor not tested an infinity or no number, by the first thing that may in the values it is made of), constant loads one dword at a time, constant rows and buffer loads and of them those whose address may differ between a wave's lanes (per lane: read lane by lane, not once for the wave; an estimate), texture reads, wave operations, loops, mesh outputs declared against lanes, a vertex or mesh program's outputs a vertex in dwords (a value a dword here) and of them the 16-bit values the console packs two to a dword, with what those take there, and the wave size given. WORK SPLIT (MUD_DRAW_STATS=1): per costliest drawing program, its work a frame (vertex, mesh and amplification shader lanes; primitives the rasterizer was given; pixels shaded) and its ms a frame split by a least-squares fit of each command's time into a fixed part a command and parts per unit of each kind of work, none below 0 (with the ns of each); commands overlap on the card, so the parts are estimates, and the queries that count the work may lengthen the times. READS (F1 switch Who reads what): over two frames every two seconds, per lighting or ray pass of the game's, each view it uses (t: read through a table, u: unordered access, a render target, the depth target; where its shaders find it, format and size, and a mark #nnnn, the same for the same memory in every line whatever the view's format; written: the pass stores to that kind of view, buffer or texture), with which other programs write it, read it in the same frame, and read what the pass wrote the next frame.\nBUILDER (with ray tracing on, MUD_BVH_BUILDER): every five seconds, the game's calls of its structure builder per frame: batches, bottom and top levels built and refitted, geometries, triangles (and of them refitted, the largest level), boxes, instances, the builds' flags, sizes asked, copies and rehydrations; the builder's and the traces' card time are in the PROGRAMS line. MEMORY (with ray tracing on): every ten seconds or so, title memory by address: its pages and copies, and per frame the dispatches that read it and build in it, the pages a ray reached that had no copy (those reads found 0: black where a ray should have hit; of them, while the card is measured, those inside a packed structure the title named and those within 1 MiB of a page we hold; and those below 4 GiB, those from 128 GiB on, and those that read our zeros already), pages turned down (not the title's memory), and the pages taken from those faults, at most 2,048 (MUD_FAULTS_RENEW: counted again from 0 every so many frames), and the pages that read a page of zeros of ours without a note once those are taken (MUD_FAULTS_QUIET), held and new since the line before; then the structure builder: its programs, whether it runs (off: not all have a host pipeline), the times it was made to rest (a stage could not be bound: it and the next frame without it) and the frames it sat out (rested or off: the stand-in lighting runs there) since the line before.\nSTORE (MUD_DSTORAGE_STORE=1): every ten seconds, the store of decoded textures kept across runs: requests served from it and their MB, not found, bad entries (dropped and decoded again), asked before it was read; stored and their MB, not stored (the writer's queue full, over MUD_DSTORAGE_STORE_GB); what it holds. PIPELINES (MUD_WATCHDOG_FEED, MUD_PIPELINE_NO_DROP, MUD_PIPELINE_MAKE_HERE): when a batch of 10 or more pipelines is all made, those the rush workers made, the waits without a budget and the longest, and how often the title's watchdog was fed. FINALS (MUD_FINALS=1 or MUD_STREAMED_FINAL=1): every ten seconds, since the start, the ranges made final (the write-combined heap's when a write lock on them closed, streamed resources' physical chunks when the streaming pager placed them: copied to the card once, then passed over until something ends them) and their MB, of them the streamed chunks and their MB, the MB copied once and passed over, how many were ended and by what (an event over them, our copy-backs, our other writes, a write lock, a release, an allocation, a chunk's release, a release in a map), the buffers the card has alone (sent up whole when made and at each write lock's close, never watched) and their MB, and how often they were sent up. HEAPFEED (MUD_HEAP_FEED=1 or 2, the game's heap hooks all in): every ten seconds, per frame, the ranges of its graphics heap the game said it wrote that went into the heap's twin, by what said it (write-backs, flips, transient pages released, kicked or retired, material constants, the record pool, views' instance lists, writes of ours) with their MB, then the MB passed over as the card's own (frame heaps 4 and 5) and announcements no twin holds (on a card with the heap in place, all of them). HOME census (MUD_HOME_CENSUS=1): every ten seconds, per frame, what shader writes landed in the game's memory (pieces of 64 KiB; MB fetched from the card, MB in 4 KiB pages with a new byte, MB stored), the ranges compared on the card after the lists (ranges, pieces) and the pieces hashed again after a send, each by the memory it lies in (the render-target pool, the write-combined heap, coherent heaps, below 4 GiB: the 32-bit graphics heap, other write-combined memory, other) and by what the game created the buffer there as (readback objects, ring members, unordered access, copy destinations, other binds, no creation seen), with the part where MUD_HOME_GPU's rule holds; then the eight copies that took the most (address+bytes, buffer or window, memory, what it was made as with its bind and flags, whether the rule holds and it was taken); then the CPU sides in the PC's memory of copies only the card uses (the render-target pool's, the buffers the card has alone) and the hash buffers those would take. HOME gpu (MUD_HOME_GPU=1 or 2, or named by MUD_AB): every ten seconds, whether shader writes in the buffers it claims (those the game makes for its card to write) are left on the card now (and whether MUD_HOME_GPU_WIDE claims unordered-access buffers outside the write-combined heap too), the buffers claimed now and their MB (by memory, and of them by the wide rule), claimed and ended since the line before, and per frame the shader-write ranges left undeclared (their MB and pieces: not hashed, compared, fetched or landed), the MB of the game's own writes refreshed into claimed copies and in how many refreshes, the eight copies refreshed most (address+bytes, bind and flags, MB a frame); then the buffers the card has alone (readback objects, MUD_FINALS'), taken and given back, their whole sends, and the read locks the game took on them since the start (must be 0). HOME readprobe (MUD_HOME_READPROBE=1 with MUD_HOME_GPU): every ten seconds, since the line before, the pages of claimed buffers made no-access now (and waiting, and opened), the claimed buffers probed and those holding no whole page; the faults on them by the game's code, by other code on the game's threads, by other code on our threads and by our code, reads and writes apart; pages opened for the kernel's writes and made no-access again; read locks the game took on claimed buffers; the ten buffers read most by the game (address+bytes, bind and flags, the game's reads and writes, ours) and the ten code sites (image+offset, whose); the claims ended as read by the game (MUD_HOME_GPU_EXEMPT_READ=1) and the kinds (bind, flags, bytes) not claimed since. The first faults are each a log line. VRAM by owner (MUD_VRAM_LEDGER): every ten seconds, the card's memory the system counts in use for us and the budget, then by owner: texture blocks (how many and their size, the textures in them, pieces given back and resting, empty blocks kept, holes and those in blocks under half full), tiles for levels on demand, textures the game fills with memory of their own, render targets and depth with memory of their own, the alias pool's heaps (and textures placed there), textures shaders write, copies in the card's memory (title buffers' card sides, windows' card sides, title memory by address, the rest), the compare's hash buffers, windows the CPU writes through the bus, the 32-bit graphics heap's twin, other buffers the CPU writes on the card, descriptor heaps, ray tracing structures, other objects of ours (the largest makers), the swap chain and upscaler as measured around their making, and the unknown rest (the driver, pipelines, command memory); then the PC's memory shared with the card, the system's count and what is noted by kind; then the windows let go unused (MUD_WINDOWS_IDLE_S) since the start and of them made again; then the textures let go by the aim (MUD_VRAM_AIM_MB; with MUD_VRAM_AIM_BLOCKS only what gives memory back: blocks emptied, memory of their own, what the game let go of; with MUD_VRAM_AIM_WINDOWS idle windows go without their pause while over it): its sweeps, textures and MB since the start; then the repacking (MUD_POOL_REPACK, MUD_POOL_REPACK_BLOCKS a half second): copies and MB moved and blocks emptied since the start, and at its last look the blocks under half full, those it could empty whole and those it could not by why (a copy not placed in game memory, made tile by tile, written by the host, being filled, live bytes no copy it looks at holds). TEXTURES by kind (MUD_VRAM_LEDGER): every ten seconds, a look over every title texture (how many, how long it took): the host copies and their MB by what they are (the game fills them, placed in its memory or with memory of their own, and of those the host copied into; the host writes them: targets, depth, unordered access; depth twins; made tile by tile), by format (block-compressed or not, the game's block-compressed ones kept otherwise, the eight largest formats by number), held by a list or a slot, unused for 30 s and 60 frames and held by nothing (could go and come back at their next use) or held, made from a later level than the game's first, copies of the same game memory beyond the largest one, the host's bytes over the game's own for the same levels, and the copies of 64 KiB or less. RAM by owner: every ten seconds, the process's private commit and the shared commit of the sections it made (together the system's commit for us), its working set and the private part of it, the PC's commit and its limit and the physical memory free; then (a walk of the address space, MUD_RAM_WALK) the game's memory by the kind it asked for (its GPU reaches write-combined, its GPU reaches otherwise, its CPU's alone): committed private, views of its physical pages, reserved and not committed; images; the rest, private and mapped; then (MUD_RAM_HEAPS=1) the process heap and the other heaps (the game's own, the driver's), Rust's big blocks (and those kept for reuse), our D3D12 buffers in the PC's memory (upload, the copies' CPU sides and windows, other shared, read-back) and the kind of memory they lie in, the game's physical pages (sections and their MB), shader containers, translations and the pipeline library's file; and the private rest none of those explains (unknown); of the private commit, the card's own memory in use (it counts against the commit on this driver, and is never in the working set), the PC's memory the card uses and the rest; how much of each place is out of the working set (one page in each 256 KiB looked at: never touched, or trimmed); the command memory (allocators: of the host lists, preludes of their own, pooled for preludes; at least 1 MB each), the lists' scratch chunks and other upload buffers; the staging blocks of textures (MUD_STAGE_BLOCK_MB, MUD_STAGE_READY, MUD_STAGE_CAP_FRAMES) and the staging buffers textures keep for their next refresh.
-HITCH frame N: a frame of at least 50 ms and 1.6 times the typical, with what the runtime did in the quarter second around it (written at the end of that quarter second, stamped with the frame's own time). MARK: F4, or a step of the timed test (]): what it changed from the settings as at the test's start, and for how long; the summary's parts are named by them. AUTO: the timed test's start, its first step and its end. SETTING: changed in the menu (and the card-cost panel's Measure). MISSING: list methods the game called that we lack, written again each time it calls another. PICTURES (F1 Pictures with F2): at the head, where the pictures go; at the end, how many were taken and missed. A picture is what the upscaler was given for a frame (render size, before the upscaling and the game's UI), named by that frame's line: its clock and number; while frame generation makes frames, the frames shown instead (MUD_REC_PICTURES_BETWEEN): each in-between frame, with a cyan square bottom right and a name ending _between, and the real frame after it (_real), at half the output size each way, named by the last frame line before them and their number among frame generation's calls.";
+const LEGEND: &str = "frame N: every frame shown, its time | the graphics card's time in it (the frame less the card's idle), our submitting thread's, the draws run and skipped, and the dispatches of the game's ray-tracing structure builder left out with host ray tracing off (on purpose: the game's rays then all miss and the stand-in lighting stands in; with it on the host builds the structures) | game's present +: how long after its last present the game asked to present this frame; shown after: how long after it asked we began to show it (its turn in our line); Present: the swap chain's Present call; game held: how long the game's threads waited at presents for room in our line during this frame | line worked: our line's thread preparing and sending the game's submissions during this frame; chose and joined: it choosing the next entry and taking others along (a wait for a value met there in); stood at: what it waited at with nothing it could send (lists being translated, a fence, a value in memory the card writes, something else, nothing); game drained: the game's threads waiting for the line to empty (a read-back) | waited for: what our submitting thread waited for during this frame, the submission lock (another thread of ours held it) or the card, by why (our compare results full, a synchronous submission or present, a memory value, title memory read or changed under shader writes, lists in the air, ...), title memory read with what read it; no waits: none | preparing (ms): the submitting thread's preparing by part (card steps planned, heaps' records and sweep, write-watch asking, title bytes under flights, lists' steps and of them refreshes, snapshots, copies in the card's memory, waiting for the heaps' records, lists sent) | what happened while it was made: shaders made (and compiled anew, how long), textures uploaded, the memory sweep's full wait, the memory sweep (its time on our submitting thread, and its parts wherever they ran: what memory pressure let go, the look at the card's memory, empty blocks let go, the pipeline library), why draws were skipped (shaders being made, shaders refused, what they read not bound, other), new textures that met the runtime remapping memory (those read once it held still, F1 Textures: New textures wait for remaps, and how long that waited; those filled with holes, zeros where pages were away), slots that waited for a new texture to be shown and what they showed meanwhile (the same texture moved, told by its bytes; the stand-in where the bytes were another texture's, F1 Textures: Check kept textures; another texture's unchecked, with that off; one of another size, unchecked where the levels both have could not be compared or with F1 Textures: Check kept textures of another size off; the same texture in another size, told by the bytes of those levels; the stand-in where they were another texture's), the game's storage requests that went wrong (failed; short: the data ended before its destination was full; decode errors; unsupported; source left over: a compressed stream ended before its source did), each a model or texture left holding old or zero bytes; slots blanked: those given the gray stand-in where they had shown a texture (by why: written with a view whose texture waits, its upload on its way, for lists sent before, what it showed went, kept no more), those given a null view (it reads as zeros: black), those that stopped showing another texture for want of room in the card's memory, and those given the gray stand-in where they had shown nothing (the game's null view, or a view written before its texture had memory; counted as where a texture was until 2026-12-09); written slots (MUD_WRITTEN_LAND_US): slots the game wrote whose textures were not made yet, by what they showed when the next submission went (shown in time: their texture; fell back: the stand-in or a null view, as without it, by why: their memory not mapped, the pass waiting for all their levels, mapped in part, no room on the card, handed to a list as its copy holds their bytes, as a list used the texture already, or as the copy queue turned it down, their upload on its way, held for lists sent before, not reached by the pass's piece, the frame's bytes or the pass's time spent before it got to them, not due in the queue, the wait over before the pass went over them, other; written again meanwhile), and how long our submitting thread waited for them in the frame; gray when sent (while recording): the slots showing the gray stand-in as each submission went to the card (their game record a texture's view, no table's), on average a submission, and of them those that had shown a texture, with the submissions looked at; textures cost: our submitting thread's time bringing the textures lists upload up to date at submission (reading and detiling them), the system's MakeResident on new memory by the kind of thread that waited (list threads, the submitting one and its helpers, others: time and calls), and the bytes of texture uploads recorded into lists (the graphics queue) and sent on the copy queue ahead of them, and with MUD_TEXTURE_TIERS the bytes background work staged and its slots put off to later frames for its cap (also in HITCH lines, over the quarter second around it); textures read early (MUD_REFRESH_EARLY): list uploads read and detiled by threads of ours when the list recorded them, of those asked (their time and the MB of title memory read), at submission taken as read or read again (a write of ours to their memory since), and those not read early (picked for one upload, the card still reading their buffer, the queue full; also in HITCH lines); the title in our calls (2 ms or more; in HITCH lines over the quarter second around it, from 0.1 ms): its threads' time in calls into the layer, the costliest three families (file reads, and of them ours before the system's read; file opens; DirectStorage; memory allocations; physical pages and mappings; waits for async work; ExecuteCommandLists; fences; the present) with how many calls, its waits for frame events apart (the frame's pace, not counted in it), MakeResident on its own threads apart (a part of its other calls), with a millisecond or more of mappings what in them took it (by call: XMemMapPhysicalPages, scatter, pages allocated and freed; then the five parts that took the most: waiting for page-mapping copies, for the mapping lock, for our reads in place, the table of streamed pages told, the system's unmaps, cuts, maps and commits, our notices; and the calls left as they were: in the private heap, the same pages, nothing to unmap with MUD_MAP_QUICK), and the faults of our guards over title memory taken by its code and by other code, with their time in our handler (from a millisecond of them: other code's on threads of ours, those of 1 ms or more, by how they were handled: a page of the runtime's table of streamed pages mapped, the store done beside the guard, the block opened, and what they waited for in the handler: blocks' claims, the guards' lock, the runtime's notices of a page it mapped); refreshes' threads (10 ms or more of them; in HITCH lines from 0.1 ms): the submissions' refreshes on all their threads, by kind (textures, title buffers' copies, windows outside buffers: how many, ms, MB read), then inside them the time in VirtualProtect (calls), in guarding a block's other views (its VirtualProtect in both), waiting for blocks' claims, and in faults of our guards (and of them those mapping streamed pages), the largest single refresh (kind, MB, ms) and texture refreshes made beside, not for a submission; lists folded (MUD_FOLD_BARRIER_LISTS): lists of the game's with nothing but barriers not sent, their barriers recorded in a state list of ours at their place, and the state lists made only for them; waited longer for textures: submissions that waited longer for uploads on their way because a data texture's slot was null (MUD_DATA_LAND_US) or a slot that showed a texture was gray (MUD_STANDIN_LAND_US), and how long; HITCH if it was one; with MUD_AB, the phase the frame was shown in (A/B and what the phase says of each switch).\nEach second: frame rate over the whole second (with frame generation, the game's own in brackets) · its mean frame time and longest frame · 1% low over the last 10 s · then the last quarter second's: graphics card busy and its time a frame · the game's commands on the card (draws, mesh, compute) · our submitting thread · the slowest command list · draws and those skipped (and the builder's dispatches left out with RT off) ·shaders being made · textures due · memory sweep's full waits · video memory (and of it the title's memory outside buffers, the windows, in the card's memory the CPU writes through the bus (MUD_WINDOWS_BAR_MB) and as copies there, and title memory by address there, with the most the copies and title memory by address may take: MUD_CARD_WINDOWS_MB; the render targets' share of video memory; then the windows left in the PC's memory since the start, which every draw that uses them reads across the bus, in all and by why: at the room line (80 % of the card's budget, MUD_WINDOWS_ROOM_PERCENT), at the limit (MUD_CARD_WINDOWS_MB, MUD_WINDOWS_BAR_MB), other (the card not ready, placements off, no buffer made); each such window is also a log line, the first 64 then every 32nd) · system memory · CPU · over the whole second: the argument clamp passes a frame, by why the batch before ended (a new list, shaders that store, a copy, a wait, full: the table, a copy the pass does not read, other), those without the full wait, the dispatches a batch was kept open past (with the F1 switch Fewer argument clamp passes on) · the commit left (valve engaged: memory pressure lets caches go) · the bake draws translated in order (F1 switch Bakes in order) and how long the game waited for the lists before them · the draws of the further bake shaders (more bake shaders), and with the F1 switch More bake shaders on those with a texture pass ahead and what the passes took · the game's shading-rate calls a frame by the rate asked (counted, not applied: every draw is shaded at the full rate) and those asking for a rate from the primitives or an image · the game's lists a frame, those left out with nothing but settings in them (F1 switch Leave out empty lists), our state lists ahead of them, and the textures a list moved at its end for the list after it (F1 switch Fold state lists) · the reads through another host copy of what a flight's copy put that were done on the card (F1 switch Reads elsewhere on the card), their KB a frame, and the submissions that waited for such reads instead · with MUD_CARD_SPANS=1, the card's work a frame by the game's queue its submissions came from (drawing, compute, copy, parts of several joined in one submission), of it on lists of ours, and the card idle between submissions · with MUD_COMPUTE_QUEUE, the stretches of the game's compute lists sent to our compute queue a frame, and their lists, then in the second: the game's compute lists kept off it for good after their trial because they touched a depth texture, compute lists cut where they touched one (what follows runs on the drawing queue), and depth work left out of a compute list (should be 0); with MUD_COMPUTE_QUEUE=2 also how often a frame the drawing queue waited for the compute queue, by why (a list behind compute lists in the same submission, and of those at one of our state lists, at a game list, at our compare after the lists, or another list of ours; a texture both use, our copies in the card's memory both use, one of the game's waits met by work still on the card, what our card steps read that compute work still on the card may write, everything before it: a submission without a plan, one of the game's compute queue that has a drawing list, or a switch that counts on one order; a fetch of what shaders wrote), and how often a stretch of drawing lists went beside compute lists without a wait · with MUD_AB (release builds too), the phase (A/B and what it says of each switch; \"phase began\": the second holds frames of two phases), and when a phase began a line A/B so far: all phases of each combination, their frames' mean, median and nine tenths (the first second of each phase left out, and since 2026-12-10 the seconds under 2,000 draws a frame: loading screens, not the world). Every window of the card's costs (two seconds) while the card is measured, FAMILIES: the card's time by family of the game's passes; PROGRAMS: the costliest programs per frame, as the F1 card-cost panel shows them (ms, how many of their commands, kind), the split mesh programs, and the commands not timed; MIX: what the costliest of them are made of on the console, their instructions counted over the whole program (all stages, not one thread's path) by class: vector, and of it 16-bit math, packed 16-bit math, cross-lane reads, sub-dword selects, register-indexed moves, transcendentals and legacy products (the kinds the translation makes dearest), then LDS, image, buffer, scalar memory and scalar (counted once per pipeline, from the first window that asks: of the pipelines summed under the program's name, the one that took the most time in it, named with how many there were and its share of the time where more than one); OURS: our own work on the card per frame by what it is (in the game's lists: argument clamps, stand-in lighting and reflections, our indirect light (F1 Our indirect light: beside the game's, or in its place), the FidelityFX upscaler, frame generation's prepare pass, our closing work at each list's end; in lists of ours: the present, texture uploads and copies ahead of a list, the card copies' changed bytes sent up, hashed and compared), then ours and the game's commands in all; the card's time a frame less those two is barriers, the game's copies and clears, and the card waiting with work queued. BETWEEN: of that, the time between timed commands inside a list, by what the list recorded there (copies, clears, the game's barriers, state changes of ours, nothing), and apart, by the same, the time at a list's end from its last timed command to our closing work; then the card's time between lists (from one list's end to the next one's start, in the order they ran; gaps of 5 ms or more left out) and how many gaps and lists, and of it what came before the game's lists, before our state lists ahead of them, before our memory system's lists (the changed bytes sent up, the hashing, the compare after the lists), before our other lists, and before a list's very end (from our closing work to past the copy of the list's timestamps, which only measuring does); in brackets, of the gaps before our changed bytes sent up, the time before their submission's call went to the queue (nothing of it there yet) and after; then the host lists of the game's that ran, with timed work (draws, dispatches, ours) and without it by what was recorded in them (nothing, copies, clears, the game's barriers, state changes of ours), and how many began behind a wait for a memory value (the game's list cut there). STATES: our state changes of the game's textures per frame, by the kinds of state they go from and to, the most first. COLD: the game's commands by how they started (warm: right after another of its commands; first in a list; after an argument clamp pass, other work of ours, the game's barriers, state changes of ours, copies or clears: those drain the card first, so the command's time holds its whole start), how many a frame and their ms; what those not started warm took above their programs' warm means, and the ms of those whose programs had too few warm commands to compare; then of those started after the game's barriers, by what our barriers made of them (nothing recorded; precise: an unordered access barrier on the textures, a global barrier; without precise barriers: unordered access barriers on textures, transitions, aliasing, a wait for all shader writes for a buffer; a full drain in a compute list, with precise barriers off, or for why the barriers could not be made precise), how many a frame, their ms, their ms above their programs' warm means, and the gaps before them, how many and their ms; then of those started after state changes of ours, by the last change (the kinds of state it went from and to), the same; then the same per costliest program. GLOBALS: of the game's commands started after our global barriers, per frame by the barrier (its sync stages and accesses before and after, as the game asked them and, where more, as we waited: we add the work we do in the game's stead), how many, their ms, their ms above their programs' warm means, and the gaps before them; the costliest first. SPREAD: per costliest program, a command's time in µs (a tenth of its commands took up to, the middle, nine tenths, the longest; in quarter octaves). CHANGES: per family of pass (scene geometry, shadows, lighting and rays, other draws, other dispatches), the game's commands a frame and the pipelines, root signatures, descriptor heaps and render targets our host lists set for them. GROUPS (F1 switch Read back what indirect commands ran): per costliest program, its indirect commands a frame and those that ran empty, its direct ones, and the work of a command (groups, or vertex instances of a draw) on average with its spread. DXIL: per costliest program, what our translation of it holds (of the pipelines summed under its name, the one that took the most time in the window, with how many there were and its share of the time where more than one, as in MIX; counted once per pipeline, from the first window that asks): guarded selects, legacy-product zero tests left (in brackets, for what each is kept: what may make the factor not tested an infinity or no number, by the first thing that may in the values it is made of), constant loads one dword at a time, constant rows and buffer loads and of them those whose address may differ between a wave's lanes (per lane: read lane by lane, not once for the wave; an estimate), texture reads, wave operations, loops, mesh outputs declared against lanes, a vertex or mesh program's outputs a vertex in dwords (a value a dword here) and of them the 16-bit values the console packs two to a dword, with what those take there, and the wave size given. WORK SPLIT (MUD_DRAW_STATS=1): per costliest drawing program, its work a frame (vertex, mesh and amplification shader lanes; primitives the rasterizer was given; pixels shaded) and its ms a frame split by a least-squares fit of each command's time into a fixed part a command and parts per unit of each kind of work, none below 0 (with the ns of each); commands overlap on the card, so the parts are estimates, and the queries that count the work may lengthen the times. READS (F1 switch Who reads what): over two frames every two seconds, per lighting or ray pass of the game's, each view it uses (t: read through a table, u: unordered access, a render target, the depth target; where its shaders find it, format and size, and a mark #nnnn, the same for the same memory in every line whatever the view's format; written: the pass stores to that kind of view, buffer or texture), with which other programs write it, read it in the same frame, and read what the pass wrote the next frame.\nBUILDER (with ray tracing on, MUD_BVH_BUILDER): every five seconds, the game's calls of its structure builder per frame: batches, bottom and top levels built and refitted, geometries, triangles (and of them refitted, the largest level), boxes, instances, the builds' flags, sizes asked, copies and rehydrations; the builder's and the traces' card time are in the PROGRAMS line. MEMORY (with ray tracing on): every ten seconds or so, title memory by address: its pages and copies, and per frame the dispatches that read it and build in it, the pages a ray reached that had no copy (those reads found 0: black where a ray should have hit; of them, while the card is measured, those inside a packed structure the title named and those within 1 MiB of a page we hold; and those below 4 GiB, those from 128 GiB on, and those that read our zeros already), pages turned down (not the title's memory), and the pages taken from those faults, at most 2,048 (MUD_FAULTS_RENEW: counted again from 0 every so many frames), and the pages that read a page of zeros of ours without a note once those are taken (MUD_FAULTS_QUIET), held and new since the line before; then the structure builder: its programs, whether it runs (off: not all have a host pipeline), the times it was made to rest (a stage could not be bound: it and the next frame without it) and the frames it sat out (rested or off: the stand-in lighting runs there) since the line before.\nSTORE (MUD_DSTORAGE_STORE=1): every ten seconds, the store of decoded textures kept across runs: requests served from it and their MB, not found, bad entries (dropped and decoded again), asked before it was read; stored and their MB, not stored (the writer's queue full, over MUD_DSTORAGE_STORE_GB); what it holds. PIPELINES (MUD_WATCHDOG_FEED, MUD_PIPELINE_NO_DROP, MUD_PIPELINE_MAKE_HERE): when a batch of 10 or more pipelines is all made, those the rush workers made, the waits without a budget and the longest, and how often the title's watchdog was fed. FINALS (MUD_FINALS=1 or MUD_STREAMED_FINAL=1): every ten seconds, since the start, the ranges made final (the write-combined heap's when a write lock on them closed, streamed resources' physical chunks when the streaming pager placed them: copied to the card once, then passed over until something ends them) and their MB, of them the streamed chunks and their MB, the MB copied once and passed over, how many were ended and by what (an event over them, our copy-backs, our other writes, a write lock, a release, an allocation, a chunk's release, a release in a map), the buffers the card has alone (sent up whole when made and at each write lock's close, never watched) and their MB, and how often they were sent up. HEAPFEED (MUD_HEAP_FEED=1 or 2, the game's heap hooks all in): every ten seconds, per frame, the ranges of its graphics heap the game said it wrote that went into the heap's twin, by what said it (write-backs, flips, transient pages released, kicked or retired, material constants, the record pool, views' instance lists, writes of ours) with their MB, then the MB passed over as the card's own (frame heaps 4 and 5) and announcements no twin holds (on a card with the heap in place, all of them). HOME census (MUD_HOME_CENSUS=1): every ten seconds, per frame, what shader writes landed in the game's memory (pieces of 64 KiB; MB fetched from the card, MB in 4 KiB pages with a new byte, MB stored), the ranges compared on the card after the lists (ranges, pieces) and the pieces hashed again after a send, each by the memory it lies in (the render-target pool, the write-combined heap, coherent heaps, below 4 GiB: the 32-bit graphics heap, other write-combined memory, other) and by what the game created the buffer there as (readback objects, ring members, unordered access, copy destinations, other binds, no creation seen), with the part where MUD_HOME_GPU's rule holds; then the eight copies that took the most (address+bytes, buffer or window, memory, what it was made as with its bind and flags, whether the rule holds and it was taken); then the CPU sides in the PC's memory of copies only the card uses (the render-target pool's, the buffers the card has alone) and the hash buffers those would take. HOME gpu (MUD_HOME_GPU=1 or 2, or named by MUD_AB): every ten seconds, whether shader writes in the buffers it claims (those the game makes for its card to write) are left on the card now (and whether MUD_HOME_GPU_WIDE claims unordered-access buffers outside the write-combined heap too), the buffers claimed now and their MB (by memory, and of them by the wide rule), claimed and ended since the line before, and per frame the shader-write ranges left undeclared (their MB and pieces: not hashed, compared, fetched or landed), the MB of the game's own writes refreshed into claimed copies and in how many refreshes, the eight copies refreshed most (address+bytes, bind and flags, MB a frame); then the buffers the card has alone (readback objects, MUD_FINALS'), taken and given back, their whole sends, and the read locks the game took on them since the start (must be 0). HOME readprobe (MUD_HOME_READPROBE=1 with MUD_HOME_GPU): every ten seconds, since the line before, the pages of claimed buffers made no-access now (and waiting, and opened), the claimed buffers probed and those holding no whole page; the faults on them by the game's code, by other code on the game's threads, by other code on our threads and by our code, reads and writes apart; pages opened for the kernel's writes and made no-access again; read locks the game took on claimed buffers; the ten buffers read most by the game (address+bytes, bind and flags, the game's reads and writes, ours) and the ten code sites (image+offset, whose); the claims ended as read by the game (MUD_HOME_GPU_EXEMPT_READ=1) and the kinds (bind, flags, bytes) not claimed since. The first faults are each a log line. VRAM by owner (MUD_VRAM_LEDGER): every ten seconds, the card's memory the system counts in use for us and the budget, then by owner: texture blocks (how many and their size, the textures in them, pieces given back and resting, empty blocks kept, holes and those in blocks under half full), tiles for levels on demand, textures the game fills with memory of their own, render targets and depth with memory of their own, the alias pool's heaps (and textures placed there), textures shaders write, copies in the card's memory (title buffers' card sides, windows' card sides, title memory by address, the rest), the compare's hash buffers, windows the CPU writes through the bus, the 32-bit graphics heap's twin, other buffers the CPU writes on the card, descriptor heaps, ray tracing structures, other objects of ours (the largest makers), the swap chain and upscaler as measured around their making, and the unknown rest (the driver, pipelines, command memory); then the PC's memory shared with the card, the system's count and what is noted by kind; then the windows let go unused (MUD_WINDOWS_IDLE_S) since the start and of them made again; then the textures let go by the aim (MUD_VRAM_AIM_MB; with MUD_VRAM_AIM_BLOCKS only what gives memory back: blocks emptied, memory of their own, what the game let go of; with MUD_VRAM_AIM_WINDOWS idle windows go without their pause while over it): its sweeps, textures and MB since the start; then the repacking (MUD_POOL_REPACK, MUD_POOL_REPACK_BLOCKS a half second): copies and MB moved and blocks emptied since the start, and at its last look the blocks under half full, those it could empty whole and those it could not by why (a copy not placed in game memory, made tile by tile, written by the host, being filled, live bytes no copy it looks at holds). TEXTURES by kind (MUD_VRAM_LEDGER): every ten seconds, a look over every title texture (how many, how long it took): the host copies and their MB by what they are (the game fills them, placed in its memory or with memory of their own, and of those the host copied into; the host writes them: targets, depth, unordered access; depth twins; made tile by tile), by format (block-compressed or not, the game's block-compressed ones kept otherwise, the eight largest formats by number), held by a list or a slot, unused for 30 s and 60 frames and held by nothing (could go and come back at their next use) or held, made from a later level than the game's first, copies of the same game memory beyond the largest one, the host's bytes over the game's own for the same levels, and the copies of 64 KiB or less. RAM by owner: every ten seconds, the process's private commit and the shared commit of the sections it made (together the system's commit for us), its working set and the private part of it, the PC's commit and its limit and the physical memory free; then (a walk of the address space, MUD_RAM_WALK) the game's memory by the kind it asked for (its GPU reaches write-combined, its GPU reaches otherwise, its CPU's alone): committed private, views of its physical pages, reserved and not committed; images; the rest, private and mapped; then (MUD_RAM_HEAPS=1) the process heap and the other heaps (the game's own, the driver's), Rust's big blocks (and those kept for reuse), our D3D12 buffers in the PC's memory (upload, the copies' CPU sides and windows, other shared, read-back) and the kind of memory they lie in, the game's physical pages (sections and their MB), shader containers, translations and the pipeline library's file; and the private rest none of those explains (unknown); of the private commit, the card's own memory in use (it counts against the commit on this driver, and is never in the working set), the PC's memory the card uses and the rest; how much of each place is out of the working set (one page in each 256 KiB looked at: never touched, or trimmed); the command memory (allocators: of the host lists, preludes of their own, pooled for preludes; at least 1 MB each), the lists' scratch chunks and other upload buffers; the staging blocks of textures (MUD_STAGE_BLOCK_MB, MUD_STAGE_READY, MUD_STAGE_CAP_FRAMES) and the staging buffers textures keep for their next refresh.
+HITCH frame N: a frame of at least 50 ms and 1.6 times the typical, with what the runtime did in the quarter second around it (written at the end of that quarter second, stamped with the frame's own time). MARK: F4, or a step of the timed test (]): what it changed from the settings as at the test's start, and for how long; the summary's parts are named by them. AUTO: the timed test's start, its first step and its end. SETTING: changed in the menu (and the card-cost panel's Measure). MISSING: list methods the game called that we lack, written again each time it calls another. PICTURES (F1 Pictures with F2): at the head, where the pictures go; at the end, how many were taken and missed. A picture is what the upscaler was given for a frame (render size, before the upscaling and the game's UI), named by that frame's line: its clock and number.";
 
 /// The switches that change the frame rate, named in each recording's head
 /// with the value they were given at launch (not given: the code's default).
-const SWITCHES: [&str; 438] = [
+const SWITCHES: [&str; 535] = [
+    // (The loading review's B1 and B2, 2026-12-12: Translate's scan passed
+    // over while nothing it depends on changed, `apps/mudskipper`'s
+    // `translate::scan_skip`; a pipeline made counted by its own programs'
+    // translations, `crate::pipeline::known::own`; B3: the title's
+    // DirectStorage enqueues held by their queue until its submit,
+    // `mudskipper_hle`'s `dstorage::batched`; the screens before the world held
+    // to the loading rate too, `crate::loading_cap`'s `boot`; Warm (used)
+    // run in the Translate process, FidelityFX loaded beside the image; the
+    // pipelines' records opened ahead,
+    // `crate::pipeline::preload`.)
+    "MUD_SCAN_SKIP",
+    "MUD_WARM_OWN",
+    "MUD_DSTORAGE_BATCH",
+    "MUD_LOADING_FPS_BOOT",
+    "MUD_WARM_FOLD",
+    "MUD_FSR_LOAD_ASIDE",
+    "MUD_PIPELINE_PRELOAD",
+    // (The translator review, 2026-12-12: a compile a title thread waits for
+    // raised, `crate::pipeline::make`; every compute program in the book,
+    // `crate::pipeline::known::compute`; the loops' limits and their probe,
+    // `mudskipper_shader::emit::loop_limits`.)
+    "MUD_PIPELINE_WAITED_RAISE",
+    "MUD_WARM_ALL_COMPUTE",
+    "MUD_LOOP_LIMITS",
+    "MUD_LOOP_PROBE",
+    "MUD_UNIFORM_BRANCHES",
     "MUD_NO_AUTO_CENTER",
     "MUD_MAP_MOUSE",
     "MUD_MOUSE_RAW",
@@ -1416,16 +1512,22 @@ const SWITCHES: [&str; 438] = [
     "MUD_PIPELINE_NO_DROP",
     "MUD_PIPELINE_MAKE_HERE",
     "MUD_PIPELINE_BLOBS",
-    "MUD_FG_SKIP_PREPARE",
-    "MUD_FG_OWN_PACER",
+    "MUD_FG_GAP_FILL",
+    "MUD_FG_GAP_LATE",
     "MUD_FRAMEGEN_EVEN_PACE",
     "MUD_FRAMEGEN_ASYNC",
     "MUD_FIRST_PERSON", "MUD_ALT_ENTER",
     "MUD_RAIN_FOG_FIX",
     "MUD_XMA_CARRY",
     "MUD_XMA_SCHEDULE",
+    "MUD_XASYNC_TIMER",
     "MUD_AUDIO_THREAD_FREE",
     "MUD_APU_ASYNC",
+    "MUD_AUDIO_FAST",
+    "MUD_AUDIO_PRIORITY",
+    "MUD_AUDIO_STALLS",
+    "MUD_DSP_IR_CACHE",
+    "MUD_DSP_ASYNC",
     "MUD_DARK_TITLE",
     "MUD_LETTERBOX_WINDOW",
     "MUD_HEAP_FEED",
@@ -1587,13 +1689,49 @@ const SWITCHES: [&str; 438] = [
     "MUD_PRESENT_PACE",
     "MUD_AUTO_STEER",
     "MUD_AUTO_STEER_NEAR",
+    "MUD_AUTO_STEER_DRIVE",
+    "MUD_SPAWN_VEHICLE",
     "MUD_LATENCY",
     "MUD_ANTILAG_FG_MARKS",
     "MUD_INPUT_LATE",
+    "MUD_INPUT_SLACK",
+    "MUD_INPUT_SLACK_DELTA",
+    "MUD_PRESENT_QUEUE",
     "MUD_FRAME_LATENCY",
     "MUD_PRESENT_CAP",
     "MUD_FG_PACE_ROOM",
+    "MUD_FG_STEP_FAST",
+    // (Frame generation's cost, the speed list's FG1-FG8, 2026-12-12:
+    // `crate::interp`'s cost switches, `crate::host::multi`'s `later`.)
+    "MUD_FG_LEAN_VECTORS",
+    "MUD_FG_SWAP_LAST",
+    "MUD_FG_LAST_HUDLESS",
+    "MUD_FG_FOLD_KEEP",
+    "MUD_FG_BATCH_BARRIERS",
+    "MUD_FG_RECORD_THREAD",
+    "MUD_FG_PASS_TIMES",
+    "MUD_INPUT_FRESH",
+    "MUD_DPI_AWARE",
     "MUD_HAND_LAZY",
+    "MUD_FLIP_ON_CARD",
+    "MUD_FLIP_ON_CARD_MS",
+    "MUD_FENCE_WAIT",
+    "MUD_FENCE_WAIT_MS",
+    "MUD_FENCE_SPIN_US",
+    // (The decompile plan's CPU side, 2026-12-12: our threads keep the boost
+    // the title turns off, its "any processor" mask of 0, and where the
+    // line's thread is while off the processor: `crate::cores`,
+    // `crate::linewaits`.)
+    "MUD_KEEP_BOOST",
+    "MUD_TITLE_ANY_MASK",
+    "MUD_LINE_WAITS",
+    "MUD_RING_FROM_TITLE",
+    "MUD_LOCK_HOLDS",
+    "MUD_SETTLE_UNLOCKED",
+    "MUD_TITLE_SLOW_LATE",
+    "MUD_PATCH_AT_LOAD",
+    "MUD_CLZERO_FAST",
+    "MUD_CLWB_SKIP",
     "MUD_FILL_TITLE",
     "MUD_TEXTURE_NO_WAIT",
     "MUD_TEXTURE_SPLIT",
@@ -1610,6 +1748,7 @@ const SWITCHES: [&str; 438] = [
     "MUD_SKIP_EMPTY_LISTS",
     "MUD_PRELUDE_FOLD",
     "MUD_COMPARE_QUEUE",
+    "MUD_COMPARE_SKIP_RING",
     "MUD_JOIN_BORROW",
     "MUD_JOIN_QUEUES",
     "MUD_CARD_REFRESH",
@@ -1657,14 +1796,20 @@ const SWITCHES: [&str; 438] = [
     "MUD_FRAMEGEN_DEPTH_LOG",
     "MUD_FRAMEGEN_PERSPECTIVE",
     "MUD_FRAMEGEN_THREE",
+    "MUD_FRAMEGEN_UI_LAYER",
+    "MUD_FRAMEGEN_STENCIL_LOG",
+    "MUD_FRAMEGEN_CAMERA",
+    "MUD_FRAMEGEN_STATIC",
+    "MUD_FG_PROGRAM_PROBE",
+    "MUD_FG_TARGET_PROBE",
     "MUD_FRAMEGEN_CUT_DETECT",
     "MUD_REC_PICTURES",
-    "MUD_REC_PICTURES_BETWEEN",
     "MUD_REC_PICTURES_EVERY",
     "MUD_REC_PICTURES_GB",
     "MUD_REC_PICTURES_EXPOSURE",
     "MUD_PAGER",
     "MUD_PAGER_CARD_CACHE",
+    "MUD_PAGER_KEEP_MB",
     "MUD_TEXTURE_READBACK",
     "MUD_RT_HOST",
     "MUD_RT_HOST_COMPACT",
@@ -1686,6 +1831,7 @@ const SWITCHES: [&str; 438] = [
     "MUD_RT_COPY_ONE",
     "MUD_RT_GROUP_BASE_ONLY",
     "MUD_RT_WORK_TRIM",
+    "MUD_RT_WORK_REUSE",
     "MUD_RT_UPDATE_COMPACTED",
     "MUD_RT_SLOT_KINDS",
     "MUD_RT_FAST_TRACE",
@@ -1723,6 +1869,7 @@ const SWITCHES: [&str; 438] = [
     "MUD_RT_TOP_LOG",
     "MUD_RT_HEAP_FRESH",
     "MUD_RT_SKIP_WALKERS",
+    "MUD_RT_WALKER_ROOTS",
     "MUD_RT_INSTANCES_RECHECK",
     "MUD_DUMP_WRITERS",
     "MUD_DUMP_PNG",
@@ -1764,6 +1911,9 @@ const SWITCHES: [&str; 438] = [
     "MUD_WINDOWS_READY",
     "MUD_CPU_SIDES_LATER",
     "MUD_DEDUPE_STALE",
+    // (Depth twins made at the first unordered access view, let go unused:
+    // `crate::resource::lazy_twins`, 2026-12-12.)
+    "MUD_LAZY_TWINS",
     "MUD_RAM_WALK",
     "MUD_VRAM_AIM_BLOCKS",
     "MUD_VRAM_AIM_WINDOWS",
@@ -1836,6 +1986,27 @@ const SWITCHES: [&str; 438] = [
     "MUD_CUBE_GATE_PROBE",
     "MUD_CUBE_GATE_KEEP",
     "MUD_CUBE_GATE_PHASE",
+    // (The title's GI presets' view gate and its RT caps, 2026-12-11:
+    // `mudskipper_loader::rt_gi_gate`, `mudskipper_hle`'s `rt_caps`.)
+    "MUD_RT_GI_GATE",
+    "MUD_RT_CAPS_LOG",
+    // (The RT instances' order, 2026-12-12: `mudskipper_loader::rt_order`.)
+    "MUD_RT_ORDER_PROBE",
+    "MUD_RT_STABLE_ORDER",
+    // (The unknown VRAM's steps, 2026-12-12: `crate::vram_steps`.)
+    "MUD_VRAM_STEPS",
+    // (The loading screen's rate, 2026-12-12: `crate::loading_cap`.)
+    "MUD_LOADING_FPS",
+    // (Host ray tracing's structure memory slack, 2026-12-12: `crate::rt::sparse::held_trim`.)
+    "MUD_RT_HELD_TRIM",
+    // (The title's lighting inputs and its cached pipeline list, 2026-12-12:
+    // `mudskipper_loader::cube_gate::inputs`, `crate::pipeline::precompiled`.)
+    "MUD_LIGHT_INPUTS_PROBE",
+    "MUD_PRECOMPILED_LOG",
+    // (The console's presets dumped, the title's own stand-ins, 2026-12-12:
+    // `mudskipper_hle`'s `title_settings`, `crate::descriptor::host::standin_title`.)
+    "MUD_TITLE_PRESET",
+    "MUD_STANDIN_TITLE",
     // (Heap indices records name: `crate::slotwatch`.)
     "MUD_SLOT_WATCH",
     "MUD_RECORD_INDICES",
@@ -1849,6 +2020,63 @@ const SWITCHES: [&str; 438] = [
     "MUD_INDEX_PROBE_STAGES",
     // (Which heap slots show a watched address: `crate::slotwatch`.)
     "MUD_SLOT_FIND",
+    // (Texture copies follow the title's page map: `crate::resource::follow`.)
+    "MUD_TEX_FOLLOW_TITLE",
+    // (The card's memory by the title's call site: `crate::reservations::sites`.)
+    "MUD_VRAM_BY_SITE",
+    // (Windows over the texture pool follow its page map: `crate::shadow::follow`.)
+    "MUD_WINDOWS_FOLLOW_TITLE",
+    // (The alias pool mapped as the title maps it: `crate::poolheap::title_pages`.)
+    "MUD_ALIAS_TITLE_PAGES",
+    // (Landed lists reset two flights after: `crate::list::land_early`.)
+    "MUD_LAND_EARLY",
+    // (The compare's hash buffers as slots: `crate::host::hash_pool`.)
+    "MUD_HASH_POOL",
+    // (Streamed pages' RAM copies let go: `crate::arena::release`.)
+    "MUD_TEX_RAM_RELEASE",
+    // (Windows made ahead for the world's first frame: `crate::shadow`.)
+    "MUD_WORLD_READY_MB",
+    // (Stale copies looked for more often: `crate::resource::census`.)
+    "MUD_DEDUPE_EVERY_MS",
+    // (Block textures' linear and sRGB views on one typeless copy:
+    // `crate::resource::family_share`.)
+    "MUD_TEX_FAMILY_SHARE",
+    // (Copies follow the title's page map level by level:
+    // `crate::resource::follow`.)
+    "MUD_TEX_FOLLOW_LEVELS",
+    // (Slot rewrites by cause, the defaults named, level changes on the same
+    // copy, batches held for the card: `crate::descriptor::host`'s
+    // `slot_causes`, `default_slots`, `level_swap`, `swap_hold`.)
+    "MUD_SLOT_CAUSES",
+    "MUD_DEFAULT_SLOTS",
+    "MUD_LEVEL_VIEW_SWAP",
+    "MUD_LEVEL_SWAP_HOLD",
+    "MUD_LEVEL_SWAP_HOLD_MS",
+    // (Moves the title's level mover tells of: `mudskipper_loader::level_move`,
+    // `crate::descriptor::host`'s `level_move`.)
+    "MUD_LEVEL_MOVE_KEEP",
+    // (Free-list links are not views: `crate::descriptor::host`'s
+    // `slot_freelist`.)
+    "MUD_SLOT_FREELIST",
+    // (The reaction near or over the card's budget: `crate::squeeze`.)
+    "MUD_VRAM_SQUEEZE",
+    // (The CPU and streaming sweeps' C1, C4, S5: `crate::queue::behind`'s
+    // `present_early_us`, `crate::pool`'s `resident_ahead` and
+    // `stage_shelf_ms`.)
+    "MUD_PRESENT_EARLY",
+    "MUD_RESIDENT_AHEAD",
+    "MUD_STAGE_SHELF",
+    // (The CPU sweep's C7: `crate::draw`'s `table_read_mode`.)
+    "MUD_TABLE_READ_MEMO",
+    // (Work nobody uses, left out: `crate::readbacks`'s `at_lock`, the texture
+    // census's `lean`.)
+    "MUD_READBACK_AT_LOCK",
+    "MUD_CENSUS_LEAN",
+    "MUD_CLAMP_OTHER",
+    // (Copies made again soon after a let-go kept longer: crate::resource::keep_recent.)
+    "MUD_SWEEP_KEEP_RECENT",
+    // (A depth clear clears the depth plane's twin too: crate::host::twinclear.)
+    "MUD_PLANE_TWIN_CLEAR",
 ];
 
 /// The head's lines on what the run uses: the frame cap (whether our frame
@@ -2810,6 +3038,23 @@ fn since_text(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `MUD_REC_AUTO=1` starts at the world: frames of 2,000 draws or more
+    /// in a row; a loading screen's frame between starts the count again.
+    #[test]
+    fn the_world_is_frames_of_many_draws_in_a_row() {
+        let mut run = 0;
+        for draws in [40, 2_500, 3_000, 150, 6_000] {
+            run = world_run(run, draws);
+        }
+        assert_eq!(run, 1);
+        for _ in 1..WORLD_FRAMES {
+            run = world_run(run, WORLD_DRAWS);
+        }
+        assert_eq!(run, WORLD_FRAMES);
+        assert_eq!(world_run(run, WORLD_DRAWS - 1), 0);
+        assert_eq!(world_run(u32::MAX, 9_000), u32::MAX);
+    }
 
     #[test]
     fn the_stamps_read_as_clock_and_time_since_the_start() {

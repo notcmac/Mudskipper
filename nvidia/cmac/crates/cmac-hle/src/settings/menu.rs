@@ -559,6 +559,9 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     };
     let now = Instant::now();
     s.menu.last_pad_buttons = pad_buttons;
+    // The keys pressed since the last poll, for a typed value (2026-12-12,
+    // the typed frame-rate cap, `look::type_key`).
+    let fresh: Vec<u8> = raw_vks.iter().copied().filter(|vk| !s.menu.last_vks.contains(vk)).collect();
     s.menu.last_vks.clear();
     s.menu.last_vks.extend_from_slice(raw_vks);
     // The settings import's file dialog ran on a thread of its own: take its
@@ -769,6 +772,18 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
         return block;
     }
+    // A number being typed (the typed frame-rate cap, 2026-12-12): the digits
+    // and Backspace go to it; Enter and Esc come as the menu's own presses
+    // below (`look::act_on` takes or drops what was typed).
+    if super::look::typing(s) && !s.menu.panel.open && s.menu.review.is_none() {
+        let mut typed = false;
+        for vk in &fresh {
+            typed |= super::look::type_key(s, *vk);
+        }
+        if typed {
+            show(s);
+        }
+    }
     let mut act = pressed;
     match s.menu.repeat {
         _ if pressed & DIRECTIONS != 0 => {
@@ -803,6 +818,8 @@ pub(super) fn close(s: &mut State) {
     s.menu.open = false;
     s.menu.review = None;
     s.menu.look.choosing = None;
+    // (What was being typed is dropped: 2026-12-12, the typed frame-rate cap.)
+    s.menu.look.typing = None;
     super::set_menu_open(false);
     s.menu.edit = None;
     s.menu.rebind = None;
@@ -1148,6 +1165,54 @@ fn act_on_controls(s: &mut State, act: u32) {
 
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
+/// The menu's own file's key of the typed frame-rate cap (2026-12-12, the
+/// to-do list: "fps cap, allow user input in f1 settings under frame rate cap
+/// in display").
+pub(super) const TYPED_CAP_KEY: &str = "frame_cap_typed";
+/// The caps that can be typed, in frames a second: from the lowest of the
+/// cap's choices (20, vodka 968eb93) to 500, under the title's own "no limit"
+/// of 1000 or more.
+pub(super) const TYPED_CAPS: std::ops::RangeInclusive<u32> = 20..=500;
+
+/// A typed cap's text as a cap, if it is one ([`TYPED_CAPS`]).
+pub(super) fn typed_cap_of(text: &str) -> Option<u32> {
+    text.trim().parse::<u32>().ok().filter(|cap| TYPED_CAPS.contains(cap))
+}
+
+/// The frame-rate cap typed in the menu (`None`: off, the cap's choice
+/// applies), kept in the menu's own file and given to the title as a change
+/// of the cap's would be: at once where the settings manager's update is
+/// hooked (2026-12-12, [`TYPED_CAP_KEY`]). Refused while `CMAC_FRAME_RATE`
+/// fixes the cap.
+pub(super) fn set_typed_cap(s: &mut State, cap: Option<u32>) {
+    let Some(o) = s.opts.iter().position(|o| o.def.key == "frame_rate") else { return };
+    if let Some(var) = s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
+        s.menu.note = Some(cmac_core::i18n::format("menu.note.fixed_by_env", &[&var]));
+        return;
+    }
+    let to = cap.filter(|c| TYPED_CAPS.contains(c));
+    if s.opts[o].typed == to.map(f64::from) {
+        return;
+    }
+    s.opts[o].typed = to.map(f64::from);
+    set_value(s, TYPED_CAP_KEY, to.map(|c| c.to_string()).as_deref());
+    let opt = &mut s.opts[o];
+    let when = match opt.when(s.live) {
+        When::Now | When::Reset => {
+            // The same choice again: the apply writes [`super::Opt::written`],
+            // the typed cap over it.
+            opt.queued = Some(opt.wanted);
+            QUEUED.store(true, std::sync::atomic::Ordering::Release);
+            "at once".to_owned()
+        }
+        When::Start(why) => format!("at the next start ({why})"),
+    };
+    println!(
+        "settings       menu: frame_rate typed cap -> {}, {when}",
+        to.map_or_else(|| "off (the cap's choice)".to_owned(), |c| format!("{c} frames a second"))
+    );
+}
+
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
     if opt.wanted == to {

@@ -409,3 +409,19 @@ fn the_views_to_miss_are_read_by_program() {
     let named = parse_miss_views("a1b20bc47e3c9597:1, 17829AC71AAB4E8D:01;bad:1,e8c962358d862e3f:");
     assert_eq!(named, vec![("a1b20bc47e3c9597".to_owned(), 0b10), ("17829ac71aab4e8d".to_owned(), 0b11)]);
 }
+
+/// `MUD_RT_WALKER_ROOTS`: an address with no copy of its page reads zeros,
+/// one with a copy of zeros too; only bytes not all zeros are a walk.
+#[test]
+fn walker_roots_count_copies_and_bytes_not_zero() {
+    let mut c = RootCounts::default();
+    let reads = vec![(0x10, None), (0x20, Some(vec![0u8; 128])), (0x30, Some(vec![0, 0, 7, 0]))];
+    assert_eq!(RootCounts::count(&mut c.named, &reads), vec![0x30]);
+    assert_eq!(c.named, [3, 2, 1]);
+    assert!(RootCounts::count(&mut c.tops, &[]).is_empty());
+    c.dispatches = 1;
+    assert_eq!(
+        c.text(),
+        "1 dispatches; addresses in its constants and views 3 (a copy 2, not zeros 1); top levels' addresses 0 (a copy 0, not zeros 0)"
+    );
+}

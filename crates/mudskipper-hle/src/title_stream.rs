@@ -391,6 +391,9 @@ fn run(base: usize) {
                 if let Some(pump) = crate::title_pump::line() {
                     tracing::info!("title pump (MUD_TITLE_PUMP_POLL, MUD_TITLE_PUMP_WHY): {pump}");
                 }
+                // The pool's use against the card's copies of its textures
+                // (`MUD_TEX_FOLLOW_TITLE`, said on or off).
+                tracing::info!("{}", mudskipper_gpu::resource::follow::title_pool_line(now.used, now.limit));
             }
             start = now;
             began = Instant::now();

@@ -17,6 +17,81 @@ static PLAN_NS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 /// (`MUD_COMPARE_QUEUE`, [`compare_queue`]).
 static COMPARES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
+/// Since the start, with [`skip_ring_on`]: ranges left out of the compare
+/// for lying in the title's constant ring, their pieces of 64 KiB, the
+/// compares not made for it (nothing else left to compare), and the plans
+/// that had such ranges.
+static RING_SKIPS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// `MUD_COMPARE_SKIP_RING=1` (off by default; `MUD_AB` can pick it): ranges
+/// this submission's shaders may write that lie wholly in the title's
+/// per-frame constant ring ([`constant_ring`]) are left out of the compare
+/// after the lists, and a submission left with nothing to compare gets no
+/// compare list. The title's CPU copies each draw's constants (and the
+/// draws' descriptor tables) into the ring as it records, and a page is
+/// taken again only once the queue's fence has passed its last user: from
+/// a list's close until the page's reuse its bytes are final, and no
+/// program of the title's writes them (the decompile plan, ch. 8 §3:
+/// 0x1400378c0, 0x14005c280 -> 0x144dad000 -> 0x144dad040). So a compare of
+/// them finds nothing, and the card stands idle 0.1-0.25 ms before each
+/// compare (the change into our first list after the title's last,
+/// `MUD_CARD_PROBES=3`, recording 092151; 4-5 compares a frame, 1.1-1.2 ms
+/// in the traffic drive of 2026-12-11, recording 151055).
+pub(super) fn skip_ring_on() -> bool {
+    #[cfg(windows)]
+    if let Some(on) = crate::ab::pick("MUD_COMPARE_SKIP_RING") {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_COMPARE_SKIP_RING"))
+}
+
+/// The title's constant ring's globals (the title's executable 1.0.2.1,
+/// image offsets; `mudskipper_loader::constant_ring`, the decompile's
+/// 0x14247ac20 and 0x1400378c0): the base the views name (GPU), the base
+/// the CPU writes at, and the ring's bytes (pages times page size).
+const RING_GPU_BASE: usize = 0x75d_f138;
+const RING_CPU_BASE: usize = 0x75d_f1b8;
+const RING_BYTES: usize = 0x75d_f1d0;
+
+/// The title's constant ring as `[gpu, cpu]` address ranges, once the title
+/// made it (read from its globals; `None` before, or if they do not look
+/// like a ring: another build of the title).
+pub(super) fn constant_ring() -> Option<[(usize, usize); 2]> {
+    static RING: std::sync::OnceLock<[(usize, usize); 2]> = std::sync::OnceLock::new();
+    if let Some(ring) = RING.get() {
+        return Some(*ring);
+    }
+    let base = crate::titlecalls::image_base()?;
+    let read = |at: usize| {
+        let mut bytes = [0u8; 8];
+        (read_there((base + at) as *const u8, &mut bytes) == 8).then(|| u64::from_le_bytes(bytes) as usize)
+    };
+    let ring = ring_of(read(RING_GPU_BASE)?, read(RING_CPU_BASE)?, read(RING_BYTES)?)?;
+    if RING.set(ring).is_ok() {
+        tracing::info!(
+            gpu = format_args!("{:#x}..{:#x}", ring[0].0, ring[0].1),
+            cpu = format_args!("{:#x}..{:#x}", ring[1].0, ring[1].1),
+            "the title's constant ring, for MUD_COMPARE_SKIP_RING"
+        );
+    }
+    RING.get().copied()
+}
+
+/// The ring's ranges from its globals, if they look like one: bases on
+/// 64 KiB, from 1 MiB to 1 GiB of bytes (32 pages of 256 KiB by default,
+/// `MUD_TITLE_RING_PAGES` up to 256). Pure.
+fn ring_of(gpu: usize, cpu: usize, bytes: usize) -> Option<[(usize, usize); 2]> {
+    let aligned = |at: usize| at != 0 && at.is_multiple_of(0x1_0000);
+    (aligned(gpu) && aligned(cpu) && (1 << 20..=1 << 30).contains(&bytes))
+        .then(|| [(gpu, gpu.saturating_add(bytes)), (cpu, cpu.saturating_add(bytes))])
+}
+
+/// Whether `from..to` lies wholly in one of the ring's ranges. Pure.
+fn in_ring(ring: &[(usize, usize); 2], from: usize, to: usize) -> bool {
+    from < to && ring.iter().any(|&(start, end)| start <= from && to <= end)
+}
+
 /// Adds the time from its making to its drop to [`PLAN_NS`]`[.1]`.
 struct Timed(std::time::Instant, usize);
 
@@ -45,6 +120,23 @@ pub(super) fn plan_line(frames: f64) {
     let d: [f64; 12] = std::array::from_fn(|i| now[i].saturating_sub(LAST[i].swap(now[i], Ordering::Relaxed)) as f64 / frames.max(1e-9));
     if d[4] == 0.0 {
         return;
+    }
+    // (`MUD_COMPARE_SKIP_RING`: what it left out, when it left any.)
+    static RING_LAST: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    let ring: [f64; 4] = std::array::from_fn(|i| {
+        let now = RING_SKIPS[i].load(Ordering::Relaxed);
+        now.saturating_sub(RING_LAST[i].swap(now, Ordering::Relaxed)) as f64 / frames.max(1e-9)
+    });
+    if ring.iter().any(|&n| n > 0.0) {
+        tracing::info!(
+            "the compare after the lists, per frame: {:.1} ranges in the title's constant ring left out ({:.0} pieces of 64 KiB), \
+             {:.1} compares not made as nothing else was left to compare, of {:.1} plans that had such ranges \
+             (MUD_COMPARE_SKIP_RING)",
+            ring[0],
+            ring[1],
+            ring[2],
+            ring[3],
+        );
     }
     tracing::info!(
         "the line's copies in the card's memory per frame: {:.2} ms planning them in {:.1} plans; of it what changed {:.2} ms \
@@ -128,10 +220,14 @@ impl Host {
         // its bytes from before, whole.
         let mut whole: Vec<Arc<crate::shadow::Shadow>> = Vec::new();
         for shadow in declared.iter().map(|d| &d.0).chain(looked.iter().map(|l| &l.0)) {
+            // (`MUD_HASH_POOL`: a slot of a shared buffer, `hash_pool`.)
             if shadow.card_make_before(|size| {
-                let before = self.uav_buffer(crate::shadow::card_hash_bytes(size))?;
-                name(&before, || "title buffer on the card, hashes of its pieces".into());
-                Some(before)
+                hash_pool::take(crate::shadow::card_hash_bytes(size), |bytes| {
+                    // (`MUD_RESIDENT_AHEAD`: placed in a block made ahead.)
+                    let before = crate::pool::hash_buffer(&self.device, bytes).or_else(|| self.uav_buffer(bytes))?;
+                    name(&before, || "title buffer on the card, hashes of its pieces".into());
+                    Some(before)
+                })
             }) {
                 whole.push(shadow.clone());
                 if !dirty.iter().any(|(s, _)| Arc::ptr_eq(s, shadow)) {
@@ -289,7 +385,7 @@ impl Host {
                         // compare after the lists hashes the declared
                         // pieces and flags those whose hash is another.
                         list.SetComputeRootShaderResourceView(1, shadow.buffer.GetGPUVirtualAddress());
-                        list.SetComputeRootUnorderedAccessView(2, before.GetGPUVirtualAddress());
+                        list.SetComputeRootUnorderedAccessView(2, before);
                         let joins = rehash_runs() || own.is_some();
                         let is_whole = whole.iter().any(|s| Arc::ptr_eq(s, shadow));
                         let runs: Vec<crate::shadow::CardSpan> = if is_whole {
@@ -387,6 +483,9 @@ impl Host {
         // results go behind those of plans still in the air (in the half
         // taken now, `ResultsArea`).
         let mut at = work.area.start();
+        // (`MUD_COMPARE_SKIP_RING`: the ring's ranges, and what was left out.)
+        let ring = if skip_ring_on() { constant_ring() } else { None };
+        let mut ring_left = [0u64; 2];
         for (shadow, ranges) in &declared {
             let mut sorted = ranges.clone();
             sorted.sort_unstable();
@@ -404,6 +503,11 @@ impl Host {
                 let Some(span) = shadow.card_span(from, to) else {
                     continue;
                 };
+                if ring.as_ref().is_some_and(|ring| in_ring(ring, from, to)) {
+                    ring_left[0] += 1;
+                    ring_left[1] += u64::from(span.pieces);
+                    continue;
+                }
                 if lazy {
                     // Only what it picks; the rest is left pending.
                     let start = shadow.span().0 as usize;
@@ -476,6 +580,10 @@ impl Host {
             }
         }
         for (shadow, from, len) in looked {
+            if ring.as_ref().is_some_and(|ring| in_ring(ring, *from, from + len)) {
+                ring_left[0] += 1;
+                continue;
+            }
             let twin = shadow.card_sides().is_some_and(|(_, before, _)| before.is_some());
             if let Some(span) = shadow.card_span(*from, from + len)
                 && twin
@@ -491,6 +599,14 @@ impl Host {
                     lazy: false,
                 });
                 at += span.pieces;
+            }
+        }
+        if ring_left[0] > 0 {
+            RING_SKIPS[0].fetch_add(ring_left[0], Ordering::Relaxed);
+            RING_SKIPS[1].fetch_add(ring_left[1], Ordering::Relaxed);
+            RING_SKIPS[3].fetch_add(1, Ordering::Relaxed);
+            if !plan.ranges.iter().any(|r| r.compared) {
+                RING_SKIPS[2].fetch_add(1, Ordering::Relaxed);
             }
         }
         // (Counted out from here: `Host::card_done` gives it back.)
@@ -530,7 +646,7 @@ impl Host {
                             continue;
                         };
                         list.SetComputeRootShaderResourceView(1, r.shadow.buffer.GetGPUVirtualAddress());
-                        list.SetComputeRootUnorderedAccessView(2, before.GetGPUVirtualAddress());
+                        list.SetComputeRootUnorderedAccessView(2, before);
                         // (What is only looked at keeps its hashes: what
                         // changed there is the next declared range's to land.)
                         // (`lazy`'s keep what they find: a piece left out
@@ -568,5 +684,35 @@ impl Host {
             }
         }
         Some(plan)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ring's globals make its two ranges only when they look like a
+    /// ring (`MUD_COMPARE_SKIP_RING`).
+    #[test]
+    fn the_constant_ring_is_taken_from_its_globals_only_when_they_look_like_one() {
+        let (gpu, cpu) = (0x7_0000_0000, 0x7_0000_0000);
+        assert_eq!(ring_of(gpu, cpu, 32 << 18), Some([(gpu, gpu + (8 << 20)), (cpu, cpu + (8 << 20))]));
+        // Not made yet, not on 64 KiB, too small or too big.
+        assert_eq!(ring_of(0, cpu, 8 << 20), None);
+        assert_eq!(ring_of(gpu + 0x100, cpu, 8 << 20), None);
+        assert_eq!(ring_of(gpu, cpu, 64 << 10), None);
+        assert_eq!(ring_of(gpu, cpu, 2 << 30), None);
+    }
+
+    /// Only a range wholly in one of the ring's ranges is left out.
+    #[test]
+    fn only_ranges_wholly_in_the_ring_are_left_out_of_the_compare() {
+        let ring = [(0x1000_0000, 0x1080_0000), (0x2000_0000, 0x2080_0000)];
+        assert!(in_ring(&ring, 0x1000_0000, 0x1080_0000));
+        assert!(in_ring(&ring, 0x2040_0000, 0x2040_0100));
+        // Across its end, before it, empty.
+        assert!(!in_ring(&ring, 0x107f_ff00, 0x1080_0100));
+        assert!(!in_ring(&ring, 0x0fff_0000, 0x1000_0100));
+        assert!(!in_ring(&ring, 0x1000_0000, 0x1000_0000));
     }
 }

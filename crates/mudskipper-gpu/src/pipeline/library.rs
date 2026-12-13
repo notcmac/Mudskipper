@@ -592,6 +592,18 @@ const EARLY_FILE: &str = "early-pipelines.txt";
 /// Title pipelines listed for an early start, at most.
 const EARLY_MAX: usize = 100_000;
 
+/// Opens the early list now (`super::preload`, `MUD_PIPELINE_PRELOAD`), as
+/// the title's first pipeline would.
+pub(super) fn preload_early() {
+    drop(used());
+}
+
+/// Opens the host pipeline library now, the host device made
+/// (`super::preload`), as the title's first pipeline would.
+pub(super) fn preload_library() {
+    let _ = library();
+}
+
 fn library() -> Option<&'static Library> {
     static LIBRARY: OnceLock<Option<Library>> = OnceLock::new();
     if super::blobs::on() {

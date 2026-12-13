@@ -433,6 +433,10 @@ pub(crate) struct HostPipeline {
     /// false for compute): a draw whose pipeline does not only tests it
     /// (`MUD_DEPTH_READ_BOTH`, `crate::draw`).
     pub(crate) writes_depth: bool,
+    /// The stencil bits its draws write (0: none): the depth state's write
+    /// mask where stencil is on and an operation other than keep may store
+    /// (`crate::framegen::stencil_noted`, frame generation's classes).
+    pub(crate) stencil_writes: u8,
     pub(crate) is_bake: bool,
     /// Has one of the further bake programs (`crate::draw::BAKE_MORE_SHADERS`).
     pub(crate) is_bake_more: bool,
@@ -483,6 +487,16 @@ pub(crate) fn changes_depth(d: &D3D12_DEPTH_STENCIL_DESC) -> bool {
     let stencil =
         d.StencilEnable.as_bool() && d.StencilWriteMask != 0 && (changes(&d.FrontFace) || changes(&d.BackFace));
     depth || stencil
+}
+
+/// The stencil bits draws with the depth state `d` may write: its write
+/// mask where stencil is on and either face has an operation other than keep;
+/// 0 otherwise. Pure.
+pub(crate) fn stencil_writes(d: &D3D12_DEPTH_STENCIL_DESC) -> u8 {
+    let changes = |f: &D3D12_DEPTH_STENCILOP_DESC| {
+        [f.StencilFailOp, f.StencilDepthFailOp, f.StencilPassOp].iter().any(|&op| op != D3D12_STENCIL_OP_KEEP)
+    };
+    if d.StencilEnable.as_bool() && (changes(&d.FrontFace) || changes(&d.BackFace)) { d.StencilWriteMask } else { 0 }
 }
 
 /// Logs a pipeline that gets no host pipeline, once per reason.
@@ -892,6 +906,7 @@ impl HostPipeline {
                 rects: false,
                 any_stores,
                 writes_depth: false,
+                stencil_writes: 0,
                 is_bake,
                 is_bake_more,
                 has_probe,
@@ -969,6 +984,7 @@ impl HostPipeline {
                 rects: false,
                 any_stores,
                 writes_depth: changes_depth(&g.depth),
+                stencil_writes: stencil_writes(&g.depth),
                 is_bake,
                 is_bake_more,
                 has_probe,
@@ -1132,6 +1148,7 @@ impl HostPipeline {
             rects: rect_gs.is_some(),
             any_stores,
             writes_depth: changes_depth(&g.depth),
+            stencil_writes: stencil_writes(&g.depth),
             is_bake,
             is_bake_more,
             has_probe,

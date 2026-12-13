@@ -318,12 +318,12 @@ pub fn god_mode() -> bool {
 /// choice; off by default), or a cheat asked for by a switch is under way
 /// ([`set_hour_tick`]: `MUD_SET_HOUR` works with the tab off).
 pub fn cheats_enabled() -> bool {
-    crate::live::CHEATS.get() || SCRIPTED.load(Relaxed)
+    crate::live::CHEATS.get() || SCRIPTED.load(Relaxed) > 0
 }
 
 /// Whether a cheat a switch asked for ([`set_hour_tick`]) is under way: the
 /// Cheats tab counts as on until the game took it or refused it.
-static SCRIPTED: AtomicBool = AtomicBool::new(false);
+static SCRIPTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// `MUD_SET_HOUR=<0-23>[,<seconds>]` (off unless set): the hour, and the
 /// seconds after the first second of the world (2,000 draws a frame and
@@ -360,18 +360,52 @@ const SET_HOUR_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 const SET_HOUR_TRIES: u32 = 12;
 const SET_HOUR_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Once a frame (`crate::frame`): `MUD_SET_HOUR` sets the game's time of
-/// day through the Cheats tab's own request (the game's functions on its
-/// update, `mudskipper_hle::title_cheats`), once it is in the world: the
-/// first second of 2,000 draws a frame or more, and the seconds asked after
-/// it. The tab need not be on: it counts as on for that request alone
-/// ([`SCRIPTED`]). A refusal (the game's code not checked yet, its threads
-/// busy) is asked again five seconds later, twelve times at most. Each
-/// outcome is logged. For scripted test runs that need one light.
+/// `MUD_SPAWN_VEHICLE=<1-8>[,<seconds>]` (off unless set; 2026-12-12, for
+/// driving test runs): one of the game's cheat vehicles ([`CHEAT_VEHICLES`],
+/// counted from 1) spawned in front of the player, the seconds after the first
+/// second of the world (8 by default), as the Cheats tab spawns it.
+fn spawn_vehicle_asked() -> Option<(u8, u64)> {
+    static ASKED: std::sync::OnceLock<Option<(u8, u64)>> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let value = std::env::var("MUD_SPAWN_VEHICLE").ok()?;
+        let mut parts = value.split(',');
+        let n: u8 = parts.next()?.trim().parse().ok().filter(|&n: &u8| (1..=CHEAT_VEHICLES.len() as u8).contains(&n))?;
+        let delay = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(8);
+        Some((n - 1, delay))
+    })
+}
+
+static SPAWN_VEHICLE: Mutex<SetHour> = Mutex::new(SetHour { look: None, world: None, asked: None, tries: 0, done: false });
+
+/// Once a frame (`crate::frame`): the cheats switches ask for, through the
+/// Cheats tab's own request (the game's functions on its update,
+/// `mudskipper_hle::title_cheats`), once in the world: `MUD_SET_HOUR` (the
+/// time of day) and `MUD_SPAWN_VEHICLE` (a cheat vehicle). The world is the
+/// first second of 2,000 draws a frame or more; each is asked for the seconds
+/// asked after it. The tab need not be on: it counts as on while such a
+/// request waits ([`SCRIPTED`]). A refusal (the game's code not checked yet,
+/// its threads busy) is asked again five seconds later, twelve times at
+/// most. Each outcome is logged. For scripted test runs.
 #[cfg(windows)]
 pub fn set_hour_tick() {
-    let Some((hour, delay)) = set_hour_asked() else { return };
-    let mut s = SET_HOUR.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((hour, delay)) = set_hour_asked() {
+        scripted_tick(&SET_HOUR, |_| Cheat::SetHour(hour), delay, "MUD_SET_HOUR");
+    }
+    // (A vehicle the game has no model registered for now is refused: the
+    // next of the list is asked each time.)
+    if let Some((index, delay)) = spawn_vehicle_asked() {
+        let n = CHEAT_VEHICLES.len() as u32;
+        scripted_tick(&SPAWN_VEHICLE, |tries| Cheat::SpawnVehicle(((u32::from(index) + tries) % n) as u8), delay, "MUD_SPAWN_VEHICLE");
+    }
+}
+
+/// [`set_hour_tick`]'s one cheat `cheat` asked by `switch`, `delay` seconds
+/// into the world, its progress in `state`.
+#[cfg(windows)]
+fn scripted_tick(state: &Mutex<SetHour>, cheat_for: impl Fn(u32) -> Cheat, delay: u64, switch: &str) {
+    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+    // (The cheat of this try: the tries so far count from 0.)
+    let cheat = cheat_for(s.tries.saturating_sub(1));
     if s.done {
         return;
     }
@@ -383,7 +417,7 @@ pub fn set_hour_tick() {
                 let frames = frame.saturating_sub(was_frame);
                 if frames > 0 && drawn.saturating_sub(was_drawn) / frames >= 2_000 {
                     s.world = Some(now);
-                    tracing::info!(hour, delay, frame, "MUD_SET_HOUR: in the world; the time of day is asked for after the delay");
+                    tracing::info!(cheat = cheat.label(), delay, frame, "{switch}: in the world; the cheat is asked for after the delay");
                 }
                 s.look = Some((now, drawn, frame));
             }
@@ -396,10 +430,13 @@ pub fn set_hour_tick() {
         return;
     }
     let ask = |s: &mut SetHour| {
+        if s.asked.is_none() {
+            SCRIPTED.fetch_add(1, Relaxed);
+        }
+        let next = cheat_for(s.tries);
         s.tries += 1;
         s.asked = Some(now);
-        SCRIPTED.store(true, Relaxed);
-        request_cheat(Cheat::SetHour(hour));
+        request_cheat(next);
     };
     let Some(asked) = s.asked else {
         ask(&mut s);
@@ -407,24 +444,24 @@ pub fn set_hour_tick() {
     };
     let finish = |s: &mut SetHour| {
         s.done = true;
-        SCRIPTED.store(false, Relaxed);
+        SCRIPTED.fetch_sub(1, Relaxed);
     };
-    match last_cheat_outcome(Cheat::SetHour(0)) {
+    match last_cheat_outcome(cheat.kind()) {
         Some((Outcome::Applied, text)) => {
-            tracing::info!(tries = s.tries, "time of day set by MUD_SET_HOUR: {hour}, outcome=applied ({text})");
+            tracing::info!(tries = s.tries, "{switch}: {}, outcome=applied ({text})", cheat.label());
             finish(&mut s);
         }
         Some((Outcome::Refused, text)) if now.duration_since(asked) >= SET_HOUR_RETRY => {
             if s.tries >= SET_HOUR_TRIES {
-                tracing::warn!(tries = s.tries, "time of day set by MUD_SET_HOUR: {hour}, outcome=refused, given up ({text})");
+                tracing::warn!(tries = s.tries, "{switch}: {}, outcome=refused, given up ({text})", cheat.label());
                 finish(&mut s);
             } else {
-                tracing::info!(tries = s.tries, "time of day set by MUD_SET_HOUR: {hour}, outcome=refused, asked again ({text})");
+                tracing::info!(tries = s.tries, "{switch}: {}, outcome=refused, asked again ({text})", cheat.label());
                 ask(&mut s);
             }
         }
         Some((Outcome::Waiting, _)) | None if now.duration_since(asked) >= SET_HOUR_WAIT => {
-            tracing::info!(tries = s.tries, "time of day set by MUD_SET_HOUR: {hour}, outcome=not taken yet, asked again");
+            tracing::info!(tries = s.tries, "{switch}: {}, outcome=not taken yet, asked again", cheat.label());
             if s.tries >= SET_HOUR_TRIES {
                 finish(&mut s);
             } else {

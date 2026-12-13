@@ -935,6 +935,11 @@ extern "system" fn drop_ready(texinfo: u64, levels: u64) -> u64 {
 /// old one for its release (the title rounded an old in-place address down
 /// to 64 KiB; a range's start is kept as it is). The view as the title's.
 extern "system" fn swap_in(texinfo: u64, entry: u64) -> u64 {
+    // (`MUD_LEVEL_MOVE_KEEP`: the move told to the GPU side before the
+    // slot is written, as the loader's hook at the title's own function
+    // tells it without the pager; a load when off.)
+    #[cfg(windows)]
+    mudskipper_hle::level_move_entered(texinfo, entry);
     swap_levels(at(), texinfo as usize, Entry(entry as usize));
     0
 }

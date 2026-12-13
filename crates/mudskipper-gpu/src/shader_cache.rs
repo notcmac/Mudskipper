@@ -326,6 +326,89 @@ pub fn translation_hex() -> String {
     blake3::Hash::from(build()).to_hex().to_string()
 }
 
+/// What the outcome of `mudskipper shaders` depends on besides the
+/// containers it finds (the scan passed over when nothing changed, B1,
+/// 2026-12-12, `MUD_SCAN_SKIP`): the key its translations are kept by, the
+/// probe's key and which programs it takes (`MUD_INDEX_PROBE`), and the
+/// build of the translator, as [`precompile`] translates again the entries
+/// an earlier build made. The host is opened first, as [`precompile`] does.
+pub fn scan_key() -> String {
+    let _ = crate::host::host();
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"mudskipper shaders scan key 1\0");
+    hash.update(&build());
+    hash.update(&probed(build()));
+    hash.update(format!("{:?}", mudskipper_shader::emit::index_probe_stages()).as_bytes());
+    hash.update(SOURCE.as_bytes());
+    hash.finalize().to_hex().to_string()
+}
+
+/// [`precompile`], with the cache's entry the translation is kept in
+/// (`None` without a cache): the scan's record lists them (B1,
+/// `MUD_SCAN_SKIP`), and a scan is passed over only while they are all there.
+pub fn precompile_at(container: &[u8]) -> Result<(bool, Option<PathBuf>), String> {
+    ENTRY.with(|e| e.borrow_mut().take());
+    let was_there = precompile(container)?;
+    Ok((was_there, ENTRY.with(|e| e.borrow_mut().take())))
+}
+
+/// Where the cache keeps the translation a run is served for `container`
+/// under the current key (the probe's where `MUD_INDEX_PROBE` takes it), as
+/// [`host_shader`] looks it up; `None` without a cache, or for a program
+/// translated anew each run (`MUD_ZERO_MIP_LOADS`). Nothing is translated:
+/// the entry may not be there. (B2, 2026-12-12: each known pipeline's own
+/// fingerprint, `crate::pipeline::known::own`.)
+pub(crate) fn served_path(container: &[u8]) -> Option<PathBuf> {
+    let cache = CACHE.get()?;
+    if zero_mip_named(container) {
+        return None;
+    }
+    let build = if mudskipper_shader::emit::index_probe_wanted(container) { probed(build()) } else { build() };
+    Some(entry_path(cache, &build, container))
+}
+
+/// The entry [`cached`] keeps `container`'s translation under `build` in.
+fn entry_path(cache: &Cache, build: &[u8; 32], container: &[u8]) -> PathBuf {
+    let input = [&build[..], container].concat();
+    let converter = Translate {
+        translate: |_: &[u8]| Err::<HostShader, String>(String::new()),
+        source: SOURCE,
+        ran: AtomicBool::new(false),
+    };
+    cache.path_for(&mudskipper_pipeline::CacheKey::new(&converter, &input))
+}
+
+/// What a host pipeline made from the cache entry `bytes` depends on: the
+/// BLAKE3 of the translation, after the build of the translator that made
+/// it (a rebuild that translates the same keeps it). `None` where the entry
+/// does not read (a run translates it again).
+pub(crate) fn served_output(bytes: &[u8]) -> Option<[u8; 32]> {
+    decode(bytes)?;
+    let made_by = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    Some(*blake3::hash(bytes.get(8 + made_by..)?).as_bytes())
+}
+
+/// What tells [`served_path`]'s places under one key from those under
+/// another: the key, the probe's, which programs the probe takes, and the
+/// programs translated anew each run.
+pub(crate) fn served_keyset() -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"served keyset 1\0");
+    hash.update(&build());
+    hash.update(&probed(build()));
+    hash.update(format!("{:?}", mudskipper_shader::emit::index_probe_stages()).as_bytes());
+    hash.update(std::env::var("MUD_ZERO_MIP_LOADS").unwrap_or_default().as_bytes());
+    *hash.finalize().as_bytes()
+}
+
+/// Whether `MUD_ZERO_MIP_LOADS` names `container`'s program (translated
+/// anew each run, not cached).
+fn zero_mip_named(container: &[u8]) -> bool {
+    let Ok(names) = std::env::var("MUD_ZERO_MIP_LOADS") else { return false };
+    let hash = &blake3::hash(container).to_hex()[..16];
+    names.split(',').any(|n| n.trim().eq_ignore_ascii_case(hash))
+}
+
 /// Puts the translation of `container` into the cache before any title asks
 /// for it (`mudskipper shaders`): whether it was there already, or why it does
 /// not translate. The host is opened first, as a run does: what the card
@@ -360,12 +443,10 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     // read zeros from every level they load (the title's culling programs:
     // nothing in front of anything in their depth pyramid). Translated
     // anew each run, not cached.
-    if let Ok(names) = std::env::var("MUD_ZERO_MIP_LOADS") {
+    if zero_mip_named(container) {
         let hash = &blake3::hash(container).to_hex()[..16];
-        if names.split(',').any(|n| n.trim().eq_ignore_ascii_case(hash)) {
-            tracing::warn!(hash, "MUD_ZERO_MIP_LOADS: this program's level reads give zeros");
-            return mudskipper_shader::emit::with_zero_mip_loads(|| translate(container));
-        }
+        tracing::warn!(hash, "MUD_ZERO_MIP_LOADS: this program's level reads give zeros");
+        return mudskipper_shader::emit::with_zero_mip_loads(|| translate(container));
     }
     // `MUD_INDEX_PROBE` (diagnostics): the programs it picks are translated
     // with its store and kept under a key of their own; the rest are served
@@ -801,6 +882,31 @@ mod tests {
             }
         }
         files
+    }
+
+    /// B2 (2026-12-12): the place [`entry_path`] names is the entry
+    /// [`cached`] wrote, and [`served_output`] tells translations apart by
+    /// what they hold, not by the build of the translator that made them.
+    #[test]
+    fn the_served_entry_is_found_without_translating_and_its_output_ignores_the_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        let build = [5u8; 32];
+        let container = b"a container for the warm".as_slice();
+        let path = entry_path(&cache, &build, container);
+        assert!(!path.exists());
+        assert_eq!(cached(&cache, &build, container, |_| Ok(shader()), false), Ok(shader()));
+        assert!(path.is_file(), "the entry cached wrote");
+        assert_ne!(entry_path(&cache, &[6; 32], container), path, "another key, another place");
+        let output = served_output(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(served_output(&encode(&shader(), "another build")), Some(output));
+        let mut other = shader();
+        other.dxil.push(0);
+        assert_ne!(served_output(&encode(&other, SOURCE)), Some(output));
+        other = shader();
+        other.root_srvs.clear();
+        assert_ne!(served_output(&encode(&other, SOURCE)), Some(output), "the root views are in it too");
+        assert_eq!(served_output(b"VSH2 broken"), None);
     }
 
     #[test]

@@ -628,10 +628,13 @@ pub(super) fn log(frames: f64) {
         if some.is_empty() { "none".to_owned() } else { some.join("; ") }
     };
     tracing::info!(
-        "read too early per frame (MUD_EARLY_READS={}): {}; of memory shaders write in place: {}",
+        "read too early per frame (MUD_EARLY_READS={}): {}; of memory shaders write in place: {} (counted as recorded; with \
+         MUD_PLACED_OTHERS, {} now, the submission that reads them waits for those flights or has the card copy the bytes first: \
+         the steps-done-on-the-card line)",
         stage(),
         line(&t[0]),
-        line(&t[1])
+        line(&t[1]),
+        place::others()
     );
 }
 

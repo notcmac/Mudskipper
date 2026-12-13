@@ -10,15 +10,22 @@ fn main() {
     println!("cargo:rerun-if-changed=d3d12ma/D3D12MemAlloc.h");
     println!("cargo:rerun-if-changed=d3d12ma/shim.cpp");
     println!("cargo:rerun-if-changed=d3d12ma/seh_guard.c");
+    // The tests' virtual heaps (LarpCity #3700, 2026-12-12, round 8).
+    println!("cargo:rerun-if-changed=d3d12ma/test_shim.cpp");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // `test_shim.cpp`: the helpers of `texheap`'s allocator tests, on virtual blocks (no device). From
+    // LarpCity (larpcity/larp, GPL-3.0) #3700 1b7272e6 (2026-12-12, round 8), which compiles it only
+    // under a test-only feature of the crate; here it is always compiled, as an object of its own in
+    // the static library, which a linker takes only where a symbol of it is named: by the tests alone.
     cc::Build::new()
         .cpp(true)
         .std("c++17")
         .include("d3d12ma")
         .file("d3d12ma/D3D12MemAlloc.cpp")
         .file("d3d12ma/shim.cpp")
+        .file("d3d12ma/test_shim.cpp")
         .warnings(false)
         .compile("cmac_d3d12ma");
     // The guard around the driver's compiler (`src/pipeline/seh.rs`, `CMAC_COMPILER_SEH`): plain

@@ -456,7 +456,15 @@ impl Store {
         if top {
             self.tops.write().unwrap_or_else(|e| e.into_inner()).insert(name, s.clone());
         }
+        // (`MUD_RT_STRUCT_USAGE`: the memory of the one there before, unless
+        // the new one keeps it, noted as gone from the store: `held`.)
+        let kept = usage_on().then(|| s.mem.clone());
         let old = self.map.insert(name, s);
+        if let (Some(kept), Some(o)) = (&kept, &old)
+            && !Arc::ptr_eq(kept, &o.mem)
+        {
+            held::ended(&o.mem);
+        }
         if !top && old.as_ref().is_some_and(|o| o.top) {
             self.tops.write().unwrap_or_else(|e| e.into_inner()).remove(&name);
         }
@@ -468,6 +476,7 @@ impl Store {
     fn remove(&mut self, name: u64) {
         self.made_at.remove(&name);
         if let Some(old) = self.map.remove(&name) {
+            held::ended(&old.mem);
             if old.top {
                 self.tops.write().unwrap_or_else(|e| e.into_inner()).remove(&name);
             } else {
@@ -682,7 +691,8 @@ fn tick(b: &Builder) {
         String::new()
     };
     top_log_flush();
-    let usage = if usage_on() { usage_text(b, mb) } else { String::new() };
+    work::release_due();
+    let usage = if usage_on() { usage_text(b, mb) } else { String::new() } + &work::after_run_text();
     let text = format!("{text}{}{}{usage}", contributions_text(), churn_text());
     let text = format!("{text}{}", recheck_text());
     let text = format!("{text}{streamed}{}{}{}{}{}{}", census_text(), inputs::geometry_kinds_text(), moves_text(), card_ms(), super::spent::text(), memory_text());
@@ -694,6 +704,18 @@ fn tick(b: &Builder) {
 
 /// Builds and updates since the last line by level and flags ([`kind_key`]).
 static BUILT_KINDS: Mutex<BTreeMap<u32, u64>> = Mutex::new(BTreeMap::new());
+
+/// The card addresses `ranges` (address, bytes) cover, as one span, for an
+/// event of the loss report (`crate::host::loss::rt_event`).
+pub(super) fn event_span(ranges: impl Iterator<Item = (u64, u64)>) -> String {
+    let (mut lo, mut hi, mut n) = (u64::MAX, 0u64, 0usize);
+    for (at, len) in ranges {
+        lo = lo.min(at);
+        hi = hi.max(at.saturating_add(len));
+        n += 1;
+    }
+    if n == 0 { "nothing".to_owned() } else { format!("{lo:#x}..{hi:#x} ({n} ranges)") }
+}
 
 /// A level and its build flags as one key: the flags (`D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS`
 /// but the update's), a top level's with 1 << 8.
@@ -747,7 +769,7 @@ fn memory_text() -> String {
         "; memory: heaps {:.1} MB (given {:.1}), title blocks {} ({:.1} MB reserved, {} chunks mapped, {:.1} MB held), \
          prebuilt {leases} in {slabs} slabs ({:.1} of {:.1} MB; shared ones by fill: under a quarter {quarter}, a half {half}, \
          three quarters {three}, more {more}), positions pool {:.1} of {:.1} MB (most {:.1}), work \
-         {} buffers {:.1} MB",
+         {} buffers {:.1} MB (most {:.1}){}",
         mb(t.heaps),
         mb(t.heaps_given),
         blocks.reserved_buffers,
@@ -761,7 +783,20 @@ fn memory_text() -> String {
         mb(pool_most),
         work.whole_buffers,
         mb(work.whole_bytes),
+        mb(work.whole_most),
+        reuse_text(),
     )
+}
+
+/// `MUD_RT_WORK_REUSE`'s words for the memory part of the builds' line:
+/// work buffers taken again on their list since the start and the MB the
+/// pool would have made for them (empty with it off).
+fn reuse_text() -> String {
+    if !work::reuse_on() || work::chunks_on() {
+        return String::new();
+    }
+    let (n, bytes) = work::reused();
+    format!(", reused on their list (MUD_RT_WORK_REUSE) {n} so far, {:.1} MB not made", bytes as f64 / (1 << 20) as f64)
 }
 
 // ---- the builder ----
@@ -1009,6 +1044,10 @@ impl Builder {
     /// names end), the others decoded, built (bottom levels first) and
     /// their post-build information written.
     fn record(&self, rec: &dyn Rec, asks: &[Ask], rehydrate: bool) {
+        // (`MUD_VRAM_STEPS`: the builder calls counted, the first told.)
+        crate::vram_steps::builder_call(if rehydrate { crate::vram_steps::Builder::Rehydrate } else { crate::vram_steps::Builder::Build });
+        // (`MUD_RT_HELD_TRIM`: what lists held for their run, let go once due.)
+        work::release_due();
         let mut jobs = Vec::new();
         for &ask in asks {
             match self.job(rec, ask, rehydrate) {
@@ -1278,6 +1317,19 @@ impl Builder {
             }
             rec.timed(timing);
         }
+        // (For a lost device's report: what was built where, `crate::host::loss`.)
+        crate::host::loss::rt_event(|| {
+            let ranges = jobs.iter().map(|j| (j.mem.gpu(), j.mem.len()));
+            let tops = jobs.iter().filter(|j| j.top).count();
+            format!(
+                "{} {} bottom levels and {tops} top levels ({} updates) into {}; scratch from {scratch_gpu:#x}, {:#x} bytes",
+                if rehydrate { "rehydrated" } else { "built" },
+                jobs.len() - tops,
+                jobs.iter().filter(|j| j.from.is_some()).count(),
+                event_span(ranges),
+                scratch_at - scratch_gpu,
+            )
+        });
         work::uav_barrier(list);
 
         // Post-build information: compacted sizes written by the card into
@@ -1338,6 +1390,14 @@ impl Builder {
         }
         work::barrier(list, &[scratch.resource()], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
         work::uav_barrier(list);
+        // (`MUD_RT_WORK_REUSE`: every use of the two is recorded and they are
+        // back in the common state: a later builder call on this list may
+        // take them, its transitions out of the common state ordered after
+        // these.)
+        if let Some(out) = &out {
+            work::done_with(rec, out);
+        }
+        work::done_with(rec, &scratch);
 
         // Named: the bottom levels with their compacted sizes, the top
         // levels with the table they could name.
@@ -1373,7 +1433,8 @@ impl Builder {
         held.push(Box::new(out));
         held.push(Box::new(scratch));
         held.push(Box::new(pages.into_iter().map(Keep).collect::<Vec<_>>()));
-        rec.hold(Box::new(held));
+        // (`MUD_RT_HELD_TRIM`: let go once the list has run, not at its reset.)
+        rec.hold_until_run(Box::new(held));
     }
 
     /// The passes for one batch: packed indices, quantised positions, then
@@ -1621,6 +1682,8 @@ impl Builder {
     /// `mode` (0 clone, 1 compact); `room`, the title's range at `dest`
     /// (`MUD_RT_RANGES`, asked at the hook).
     fn copy(&self, rec: &dyn Rec, dest: u64, source: u64, mode: u32, room: Room) {
+        crate::vram_steps::builder_call(crate::vram_steps::Builder::Copy);
+        work::release_due();
         let Some(from) = self.structure(source).filter(|_| mode <= 1) else {
             refused(Refusal::NoSource, dest);
             self.store().remove(dest);
@@ -1661,6 +1724,16 @@ impl Builder {
         rec.timed(timing);
         work::uav_barrier(list);
         COUNTS.copies[usize::from(compact)].fetch_add(1, Relaxed);
+        // (For a lost device's report, `crate::host::loss`.)
+        crate::host::loss::rt_event(|| {
+            format!(
+                "the title's {} copy {source:#x} -> {dest:#x}: {:#x}+{:#x} -> {:#x}+{len:#x}",
+                if compact { "compacting" } else { "cloning" },
+                from.gpu(),
+                from.mem.len(),
+                mem.gpu()
+            )
+        });
         // The copy of positions and the instance array are the source's,
         // shared: a rebuild of either writes another copy.
         from.shared.store(true, Relaxed);
@@ -1680,7 +1753,7 @@ impl Builder {
         });
         let top = structure.top;
         self.store().insert(structure.clone());
-        rec.hold(Box::new((structure, from)));
+        rec.hold_until_run(Box::new((structure, from)));
         if top {
             note_on_list(rec, dest);
         }
@@ -1709,6 +1782,13 @@ static MOVED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 const MOVE_BELOW: u64 = sparse::SLAB / 2;
 /// Slabs emptied at once, at most.
 const MOVE_SLABS: usize = 4;
+
+/// [`MOVE_BELOW`] and [`MOVE_SLABS`] now: with `MUD_RT_HELD_TRIM`
+/// (`sparse::held_trim`) slabs under three quarters full, eight at once,
+/// the slabs packed harder.
+fn move_limits() -> (u64, usize) {
+    if sparse::held_trim() { (sparse::SLAB / 4 * 3, 2 * MOVE_SLABS) } else { (MOVE_BELOW, MOVE_SLABS) }
+}
 /// Bytes copied a round, at most, and the rounds' spacing.
 const MOVE_BYTES: u64 = 8 << 20;
 const MOVE_EVERY_MS: u64 = 250;
@@ -1746,7 +1826,8 @@ impl Builder {
         if !sparse::moves_on() {
             return;
         }
-        let victims: Vec<u64> = sparse::sparse_slabs(MOVE_BELOW, MOVE_SLABS).into_iter().map(|(id, _)| id).collect();
+        let (below, most) = move_limits();
+        let victims: Vec<u64> = sparse::sparse_slabs(below, most).into_iter().map(|(id, _)| id).collect();
         if victims.is_empty() {
             return;
         }
@@ -1815,6 +1896,8 @@ impl Builder {
         let mut budget = MOVE_BYTES;
         let mut copied = 0u64;
         let mut timing = None;
+        // (The copies' sources and targets, for the loss report.)
+        let (mut sources, mut targets) = (Vec::new(), Vec::new());
         for from in candidates {
             // (Compacting: into its compacted size.)
             let len = match (compact, &from.compacted) {
@@ -1847,6 +1930,8 @@ impl Builder {
             };
             let ran = Arc::new(AtomicBool::new(false));
             rec.after_run(ran.clone());
+            sources.push((from.gpu(), from.mem.len()));
+            targets.push((to.gpu(), len));
             MOVES.lock().unwrap_or_else(|e| e.into_inner()).push(Move { from, to, ran, compact });
             budget -= len;
             copied += 1;
@@ -1855,6 +1940,15 @@ impl Builder {
             rec.timed(timing);
             work::uav_barrier(list);
             MOVED[3].fetch_add(copied, Relaxed);
+            // (For a lost device's report, `crate::host::loss`.)
+            crate::host::loss::rt_event(|| {
+                format!(
+                    "{} {copied} structures from {} into {}",
+                    if compact { "compacted" } else { "moved" },
+                    event_span(sources.into_iter()),
+                    event_span(targets.into_iter())
+                )
+            });
         }
         copied
     }
@@ -2421,8 +2515,11 @@ fn usage_text(b: &Builder, mb: impl Fn(u64) -> f64) -> String {
     let mut held = 0u64;
     // (Unused levels rehydrated here: their names and sizes.)
     let mut unused: Vec<(u64, u64)> = Vec::new();
+    // (Who holds the memory no level holds: `held`.)
+    let holders;
     {
         let s = b.store.lock().unwrap_or_else(|e| e.into_inner());
+        holders = held::text(&s, &mb);
         for st in s.map.values() {
             held += st.mem.len();
             if st.top {
@@ -2477,7 +2574,7 @@ fn usage_text(b: &Builder, mb: impl Fn(u64) -> f64) -> String {
         checked,
         same.0,
         mb(same.1)
-    )
+    ) + &holders
 }
 
 fn note_churn(title: u64, count: u32, table: &Table) {
@@ -3629,6 +3726,17 @@ pub(crate) fn shown_all(names: &[u64]) -> Option<Vec<(u64, Option<Arc<Structure>
     Some(ready()?.shown_all(names))
 }
 
+/// The title addresses of the top levels alive, at most `most`, lowest
+/// first (`MUD_RT_WALKER_ROOTS`: where a walk of the title's own begins).
+/// Empty with the builds not answering.
+pub(crate) fn top_names(most: usize) -> Vec<u64> {
+    let Some(b) = ready() else { return Vec::new() };
+    let mut names: Vec<u64> = b.tops.read().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+    names.sort_unstable();
+    names.truncate(most);
+    names
+}
+
 impl Builder {
     /// [`shown_all`] for a builder.
     pub(crate) fn shown_all(&self, names: &[u64]) -> Vec<(u64, Option<Arc<Structure>>)> {
@@ -3653,6 +3761,9 @@ impl Builder {
 pub(crate) fn empty_gpu() -> Option<u64> {
     ready().map(Builder::empty_gpu)
 }
+
+/// Who holds the structure memory no level holds (`MUD_RT_STRUCT_USAGE`).
+mod held;
 
 #[cfg(test)]
 pub(crate) mod tests;

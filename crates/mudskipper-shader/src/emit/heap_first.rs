@@ -46,7 +46,12 @@ pub fn heap_first_lane() -> bool {
     if let Some(on) = TEST_ON.get() {
         return on;
     }
-    switch(std::env::var("MUD_HEAP_FIRST_LANE").ok().as_deref()).unwrap_or_else(|| HOST_WANTS.load(Relaxed))
+    // The switch read once (called at each heap index a translation makes);
+    // the host's word stays live (`set_host_no_byte_views`).
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    ASKED
+        .get_or_init(|| switch(std::env::var("MUD_HEAP_FIRST_LANE").ok().as_deref()))
+        .unwrap_or_else(|| HOST_WANTS.load(Relaxed))
 }
 
 #[cfg(test)]
@@ -114,8 +119,19 @@ const RDNA2_NONUNIFORM: &[u64] = &[0x3e28_ebd6_128b_d351];
 
 /// [`RDNA2_NONUNIFORM`] as `MUD_HEAP_NONUNIFORM` and the host make it.
 pub fn heap_nonuniform_programs() -> Vec<u64> {
-    let host = if HOST_WANTS.load(Relaxed) { RDNA2_NONUNIFORM.to_vec() } else { Vec::new() };
-    parse_nonuniform(&std::env::var("MUD_HEAP_NONUNIFORM").unwrap_or_default(), host, RDNA2_NONUNIFORM)
+    nonuniform_programs().to_vec()
+}
+
+/// [`heap_nonuniform_programs`] without a copy: the switch read once, a list
+/// for each word of the host's (which stays live), as [`nonuniform_here`]
+/// asks at each heap index a translation makes.
+fn nonuniform_programs() -> &'static [u64] {
+    static LISTS: [std::sync::OnceLock<Vec<u64>>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    let wants = HOST_WANTS.load(Relaxed);
+    LISTS[usize::from(wants)].get_or_init(|| {
+        let host = if wants { RDNA2_NONUNIFORM.to_vec() } else { Vec::new() };
+        parse_nonuniform(&std::env::var("MUD_HEAP_NONUNIFORM").unwrap_or_default(), host, RDNA2_NONUNIFORM)
+    })
 }
 
 /// [`heap_nonuniform_programs`] of `value`, with `host` the host's default
@@ -177,7 +193,7 @@ pub(super) fn translating<T>(container: &[u8], f: impl FnOnce() -> T) -> T {
 /// Whether the program being translated is one of [`heap_nonuniform_programs`].
 pub(super) fn nonuniform_here() -> bool {
     let hash = CURRENT.get();
-    hash != 0 && heap_nonuniform_programs().contains(&hash)
+    hash != 0 && nonuniform_programs().contains(&hash)
 }
 
 #[cfg(test)]

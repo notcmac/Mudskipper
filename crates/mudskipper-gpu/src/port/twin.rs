@@ -814,6 +814,8 @@ fn settle_to(handed: u64) {
         return;
     }
     let began = std::time::Instant::now();
+    // (`MUD_LINE_WAITS`: the line's thread waiting for its helpers.)
+    let _helpers = crate::linewaits::helpers();
     let mut lock = DONE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     while DONE.load(Ordering::Acquire) < handed {
         let (again, timed) = DONE_COME.wait_timeout(lock, std::time::Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner());
@@ -1667,9 +1669,15 @@ impl Twin {
         // (`MUD_TWIN_COLD`: the kernel asked only about the blocks written
         // lately; off, the cold ones opened again first.)
         let after = cold_after();
+        // (`MUD_RING_FROM_TITLE=1`: the title's constant ring, if this
+        // region holds it, is not walked by the kernel nor made cold; what
+        // its allocations named goes up instead, below.)
+        let ring = crate::ringwrites::ring_in(self.start, self.end);
         let cold = self.cold.as_ref().filter(|c| after > 0 || c.count.load(Ordering::Relaxed) > 0);
-        let answer = match cold.map(|c| c.plan(after)) {
-            Some(runs) if after > 0 => crate::watch::writes_in(self.start, self.end, &runs).or_else(|| crate::watch::writes(self.start, self.end, true)),
+        let answer = match cold.map(|c| c.plan(after, ring)) {
+            Some(runs) if after > 0 => crate::watch::writes_in(self.start, self.end, &without(&runs, ring)).or_else(|| crate::watch::writes(self.start, self.end, true)),
+            _ if ring.is_some() => crate::watch::writes_in(self.start, self.end, &without(&[(self.start, self.end)], ring))
+                .or_else(|| crate::watch::writes(self.start, self.end, true)),
             _ => crate::watch::writes(self.start, self.end, true),
         };
         let Some((now, pages)) = answer else {
@@ -1684,7 +1692,16 @@ impl Twin {
             cold.after(due.iter().map(|&(page, _)| page));
         }
         let parts = crate::watch::parts_written(&due);
-        let runs = runs_of(due.iter().map(|&(page, _)| page).zip(parts), self.start, self.end);
+        let mut runs = runs_of(due.iter().map(|&(page, _)| page).zip(parts), self.start, self.end);
+        // (`MUD_RING_FROM_TITLE=check`: the constant ring's pages the kernel
+        // named, matched with those its allocator named.)
+        crate::ringwrites::kernel_saw(self.start, self.end, &runs);
+        // (`MUD_RING_FROM_TITLE=1`: the ring's bytes its contexts allocated
+        // since, each final at its list's close, go up; ring pages others'
+        // askings noted in the journal go as well, above.)
+        if let Some(ring) = ring {
+            runs.extend(crate::ringwrites::take_runs(ring));
+        }
         sent.after = now;
         STATS[17].fetch_add(asking.elapsed().as_micros() as u64, Ordering::Relaxed);
         Some((generation, runs, due.len()))
@@ -1910,6 +1927,24 @@ impl Back {
     }
 }
 
+/// `spans` (title memory, from and to) without `cut` (`None`: as they are),
+/// empty pieces left out.
+fn without(spans: &[(usize, usize)], cut: Option<(usize, usize)>) -> Vec<(usize, usize)> {
+    let Some((cut_from, cut_to)) = cut else {
+        return spans.to_vec();
+    };
+    let mut out = Vec::with_capacity(spans.len() + 1);
+    for &(from, to) in spans {
+        if from < cut_from.min(to) {
+            out.push((from, cut_from.min(to)));
+        }
+        if cut_to.max(from) < to {
+            out.push((cut_to.max(from), to));
+        }
+    }
+    out
+}
+
 /// The 4 KiB parts written of 64 KiB blocks (block number, bit `k` for part
 /// `k`), as runs of title memory (address, bytes) within `[start, end)`.
 fn runs_of(written: impl IntoIterator<Item = (usize, u16)>, start: usize, end: usize) -> Vec<(usize, usize)> {
@@ -2113,8 +2148,10 @@ impl Cold {
     /// call; with `after` 0, every cold block opened again. The ranges to ask
     /// the kernel about: every block that was not cold, those made cold now
     /// among them (what came before their protection is in this asking), runs
-    /// closer than [`COLD_GAP`] joined.
-    fn plan(&self, after: u32) -> Vec<(usize, usize)> {
+    /// closer than [`COLD_GAP`] joined. The blocks of `keep` (title memory,
+    /// `MUD_RING_FROM_TITLE=1`'s ring, which the kernel is not asked about)
+    /// are never made cold: a write there would fault every time.
+    fn plan(&self, after: u32, keep: Option<(usize, usize)>) -> Vec<(usize, usize)> {
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let n = self.blocks.len();
         if after == 0 {
@@ -2126,10 +2163,16 @@ impl Cold {
         // what is made cold here, once the lock is let go.)
         let first = self.start / COLD_BLOCK;
         let busy = crate::watch::kernel_left_alone_in(first, first + n);
+        let kept = |i: usize| {
+            let (at, end) = self.span(i, i + 1);
+            keep.is_some_and(|(from, to)| at < to && from < end)
+        };
         let mut cooled = 0;
         let mut i = 0;
         while i < n {
-            let ready = |i: usize| hot[i] && self.blocks[i].load(Ordering::Acquire) >= after && !busy.iter().any(|&(a, b)| (a..b).contains(&(first + i)));
+            let ready = |i: usize| {
+                hot[i] && !kept(i) && self.blocks[i].load(Ordering::Acquire) >= after && !busy.iter().any(|&(a, b)| (a..b).contains(&(first + i)))
+            };
             if !ready(i) {
                 i += 1;
                 continue;
@@ -2592,7 +2635,7 @@ mod tests {
         // the last, with their parts.
         let mut since = crate::watch::writes(start, end, true).expect("watched").0;
         let mut sync = |after: u32| {
-            let runs = cold.plan(after);
+            let runs = cold.plan(after, None);
             let (now, pages) = crate::watch::writes_in(start, end, &runs).expect("asked");
             let due: Vec<(usize, u64)> = pages.into_iter().filter(|&(_, asked)| asked > since).map(|(page, _)| (page, since)).collect();
             cold.after(due.iter().map(|&(page, _)| page));
@@ -2641,6 +2684,49 @@ mod tests {
         unsafe { VirtualFree(start as *mut _, 0, MEM_RELEASE) };
     }
 
+    /// `MUD_RING_FROM_TITLE=1`: the ring's blocks, kept out of the kernel's
+    /// asking, never go cold however quiet the kernel finds them; the asking
+    /// is the region without them.
+    #[test]
+    fn the_rings_blocks_never_go_cold() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        const MEM_WRITE_WATCH: u32 = 0x20_0000;
+        let _one = crate::watch::one_test_at_a_time();
+        crate::watch::install();
+        const BLOCKS: usize = 32;
+        // SAFETY: a fresh write-watched allocation, freed at the end.
+        let start = unsafe { VirtualAlloc(std::ptr::null(), BLOCKS * COLD_BLOCK, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) } as usize;
+        assert_ne!(start, 0);
+        let end = start + BLOCKS * COLD_BLOCK;
+        let cold = Arc::new(Cold::new(start, end));
+        COLDS.write().unwrap().push(cold.clone());
+        // The ring: blocks 8 to 15 (a part of block 16 too).
+        let ring = (start + 8 * COLD_BLOCK, start + 16 * COLD_BLOCK + 100);
+        for _ in 0..4 {
+            let runs = cold.plan(1, Some(ring));
+            cold.after(std::iter::empty());
+            let asked = without(&runs, Some(ring));
+            assert!(asked.iter().all(|&(a, b)| b <= ring.0 || a >= ring.1), "{asked:?}");
+        }
+        assert_eq!(cold.count.load(Ordering::Relaxed), BLOCKS - 9, "all but the ring's 9 blocks cold");
+        assert!((8..=16).all(|b| cold.blocks[b].load(Ordering::Relaxed) < COLD));
+        assert!(cold.blocks[7].load(Ordering::Relaxed) >= COLD && cold.blocks[17].load(Ordering::Relaxed) >= COLD);
+        cold.plan(0, Some(ring));
+        COLDS.write().unwrap().retain(|c| !Arc::ptr_eq(c, &cold));
+        // SAFETY: our allocation.
+        unsafe { VirtualFree(start as *mut _, 0, MEM_RELEASE) };
+    }
+
+    #[test]
+    fn spans_without_a_cut() {
+        let spans = [(0, 10), (20, 30), (40, 50)];
+        assert_eq!(without(&spans, None), spans);
+        assert_eq!(without(&spans, Some((25, 45))), [(0, 10), (20, 25), (45, 50)]);
+        assert_eq!(without(&spans, Some((0, 50))), []);
+        assert_eq!(without(&spans, Some((10, 20))), spans, "a cut between them");
+        assert_eq!(without(&[(0, 100)], Some((30, 60))), [(0, 30), (60, 100)]);
+    }
+
     /// `MUD_TWIN_COLD` with a thread writing as syncs go on: a few blocks
     /// often, others now and then (cold by then, most of them). No 4 KiB page
     /// written is left unnamed by the syncs.
@@ -2686,7 +2772,7 @@ mod tests {
         };
         let mut found = vec![0u16; BLOCKS];
         let mut sync = |after: u32| {
-            let runs = cold.plan(after);
+            let runs = cold.plan(after, None);
             let (now, pages) = crate::watch::writes_in(start, end, &runs).expect("asked");
             let due: Vec<(usize, u64)> = pages.into_iter().filter(|&(_, asked)| asked > since).map(|(page, _)| (page, since)).collect();
             cold.after(due.iter().map(|&(page, _)| page));

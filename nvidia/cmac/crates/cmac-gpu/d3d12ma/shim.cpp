@@ -1,5 +1,7 @@
 // The layer's use of D3D12 Memory Allocator (D3D12MemAlloc.h, D3D12MemAlloc.cpp: AMD's, v3.3.0, as
-// released; LICENSE.txt, NOTICES.txt), as C functions for `cmac_gpu::texheap`.
+// released but for one change, marked `cmac:`, in `BlockMetadata_TLSF::CreateAllocationRequest`
+// (LarpCity #3700, 2026-12-12, round 8); LICENSE.txt, NOTICES.txt), as C functions for
+// `cmac_gpu::texheap`.
 //
 // A texture is placed in a piece of a heap of one of three pools of the allocator's: by what the heap
 // may hold (textures that are targets, and those that are not: as the lowest heap tier wants them),
@@ -80,6 +82,9 @@ struct Heaps {
     int segregated;
     // Tight alignment asked for (`CMAC_TIGHT_ALIGNMENT=1`) and there (MiniXS f3e870a, 2026-12-10).
     int tight;
+    // The targets' heaps at `D3D12_RESIDENCY_PRIORITY_HIGH` (`CMAC_RESIDENCY_PLACED_HEAPS=1`; LarpCity
+    // #3288 cfd3e7c4, 2026-12-12, round 8).
+    int target_priority;
 };
 
 // The bounds of the segregated pools [0], [3] and [4] (vodka ed07de8, 2026-12-10).
@@ -89,14 +94,45 @@ static const UINT64 XLARGE_MOST = 16ULL << 20;
 // Heaps of this or less: vodka's compact size, where a texture up to the heap's size stays pooled.
 static const UINT64 COMPACT_BLOCK = 32ULL << 20;
 
+// `CMAC_TLSF_FAST_FAIL` (default on): a heap with no piece large enough refuses at once instead of
+// walking every free piece (D3D12MemAlloc.cpp, `cmac:`). Set by `cmac_gpu::texheap` before the
+// allocator is made, and by its tests. From LarpCity (larpcity/larp, GPL-3.0) #3700 1b7272e6
+// (2026-12-12, round 8); the switch is ours.
+namespace D3D12MA { extern std::atomic<int> g_CmacTlsfFastFail; }
+extern "C" void cmac_d3d12ma_set_tlsf_fast_fail(int on) {
+    D3D12MA::g_CmacTlsfFastFail.store(on ? 1 : 0, std::memory_order_relaxed);
+}
+
+// Sets `heap` (null: nothing) at `D3D12_RESIDENCY_PRIORITY_HIGH` where the device has
+// `ID3D12Device1` (LarpCity #3288 cfd3e7c4, 2026-12-12, round 8).
+static void set_target_priority(ID3D12Device* device, ID3D12Heap* heap) {
+    if (!heap) return;
+#ifdef __ID3D12Device1_INTERFACE_DEFINED__
+    ID3D12Device1* device1 = nullptr;
+    if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&device1)))) {
+        ID3D12Pageable* pageable = heap;
+        const D3D12_RESIDENCY_PRIORITY priority = D3D12_RESIDENCY_PRIORITY_HIGH;
+        device1->SetResidencyPriority(1, &pageable, &priority);
+        device1->Release();
+    }
+#else
+    (void)device;
+#endif
+}
+
 static D3D12_HEAP_FLAGS holds(int target) {
     return target ? D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES : D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
 }
 
 // The allocator and its pools of heaps of `block` bytes (`segregated`: of the sizes above;
-// `tight`: tight alignment where the device has it, MiniXS f3e870a, 2026-12-10).
+// `tight`: tight alignment where the device has it, MiniXS f3e870a, 2026-12-10). With
+// `target_priority` the targets' pool ([1]) and a target's heap of its own are made at
+// `D3D12_RESIDENCY_PRIORITY_HIGH`, as the committed render targets are, and the pools of textures
+// that are no targets stay at the default, so the system moves streamed textures out before the
+// targets a frame draws into (`CMAC_RESIDENCY_PLACED_HEAPS=1`, off by default; from LarpCity
+// (larpcity/larp, GPL-3.0) #3288 cfd3e7c4, by AndyRCC, 2026-12-12, round 8).
 extern "C" HRESULT cmac_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block, int segregated,
-                                       int tight, Heaps** heaps) {
+                                       int tight, int target_priority, Heaps** heaps) {
     *heaps = nullptr;
     D3D12MA::ALLOCATOR_DESC desc = {};
     desc.pDevice = device;
@@ -107,6 +143,7 @@ extern "C" HRESULT cmac_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
     made.block = block;
     made.segregated = segregated;
     made.tight = tight && tight_alignment_supported(device);
+    made.target_priority = target_priority;
     // (vodka ed07de8, 2026-12-10: the smaller pools' heaps are a quarter and a half of the largest,
     // where that is 16 MiB or more.)
     const UINT64 tiny = block >= (16ULL << 20) ? block / 4 : block;
@@ -120,6 +157,8 @@ extern "C" HRESULT cmac_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
         pool.HeapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
         pool.HeapFlags = holds(i == 1) | D3D12MA_RECOMMENDED_HEAP_FLAGS;
         pool.BlockSize = segregated ? sizes[i] : block;
+        // (LarpCity #3288, 2026-12-12, round 8: the targets' pool at the targets' priority.)
+        if (target_priority && i == 1) pool.ResidencyPriority = D3D12_RESIDENCY_PRIORITY_HIGH;
         hr = made.allocator->CreatePool(&pool, &made.pools[i]);
     }
     if (FAILED(hr)) {
@@ -217,6 +256,11 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
         own.ExtraHeapFlags = holds(target);
         own.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED;
         hr = heaps->allocator->AllocateMemory(&own, info, &piece);
+        // A target's heap of its own at the targets' priority: the allocator sets none for an
+        // allocation of its default pools (LarpCity #3288 cfd3e7c4, 2026-12-12, round 8). Its
+        // `AllocateMemory` makes a heap here (`GetHeap`), not a resource; a failure only leaves the
+        // default priority.
+        if (SUCCEEDED(hr) && piece && target && heaps->target_priority) set_target_priority(device, piece->GetHeap());
         *how = 2;
     } else {
         int pool = on_small ? 2 : target;

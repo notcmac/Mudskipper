@@ -220,6 +220,53 @@ pub(crate) fn staging_over_cap() -> bool {
 /// Bytes of the staging blocks, as last seen.
 static STAGE_BYTES: AtomicU64 = AtomicU64::new(0);
 
+/// `MUD_STAGE_SHELF` (off by default; S5 of the texture streaming sweep,
+/// 2026-12-12): the empty staging blocks the pool lets go (over
+/// `MUD_STAGE_CAP_FRAMES`, past those kept) stay made, resident and mapped
+/// on a shelf, outside the blocks counted, and a block wanted next (by a
+/// taker or the stage ripener) comes from the shelf before a new one is made
+/// (`CreateCommittedResource` and `MakeResident`: 146 made for 18 alive in
+/// the sweep's drive, up to 40 ms each, 8 ms on average): a heap made resident
+/// once, used again. A block is let go from the shelf after this long there
+/// (`1`: 30 s; another number: that many seconds, 2 to 300), and the shelf
+/// holds at most [`STAGE_SHELF_BYTES`]; under the commit lines it is
+/// emptied. It costs the PC's memory of the blocks on it. In milliseconds;
+/// 0: off.
+fn stage_shelf_ms() -> u64 {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        let ms = stage_shelf_of(std::env::var("MUD_STAGE_SHELF").ok().as_deref());
+        if ms > 0 {
+            tracing::info!(seconds = ms / 1000, mb = STAGE_SHELF_BYTES >> 20, "empty staging blocks kept made a while before they go (MUD_STAGE_SHELF)");
+        }
+        ms
+    })
+}
+
+/// [`stage_shelf_ms`] for the variable's text.
+fn stage_shelf_of(value: Option<&str>) -> u64 {
+    match value.map(|v| v.trim().parse::<u64>()) {
+        Some(Ok(0)) | None | Some(Err(_)) => 0,
+        Some(Ok(1)) => 30_000,
+        Some(Ok(s)) => s.clamp(2, 300) * 1000,
+    }
+}
+
+/// The most bytes of staging blocks on the shelf ([`stage_shelf_ms`]).
+const STAGE_SHELF_BYTES: u64 = 128 << 20;
+
+/// The staging pool's shelf as the switch and the commit say
+/// ([`stage_shelf_ms`]).
+fn shelf_staging(pool: &mut Pool<Upload>) {
+    let ms = if crate::commit::low() { 0 } else { stage_shelf_ms() };
+    pool.shelf_ms = ms;
+    pool.shelf_most = if ms > 0 { (STAGE_SHELF_BYTES / pool.size.max(1)).max(1) as usize } else { 0 };
+    // (Those past their time go; all of them off or under the commit lines.)
+    if !pool.shelf.is_empty() {
+        pool.shelve(Vec::new(), now());
+    }
+}
+
 /// Since the start: blocks of staging buffers a taker made itself (on its
 /// own thread), the microseconds that took; and those [`stage_ripener`]
 /// made.
@@ -264,9 +311,14 @@ fn stage_ripener() {
         }
         loop {
             let size = {
-                let pool = lock(&STAGING);
+                let mut pool = lock(&STAGING);
                 if pool.empty_blocks() >= stage_ready() || now() < pool.retry_growth_at || crate::commit::low() {
                     break;
+                }
+                // (`MUD_STAGE_SHELF`: one kept made, before a new one.)
+                if pool.unshelve(0).is_some() {
+                    STAGE_BYTES.store(pool.blocks() as u64 * pool.size, Ordering::Relaxed);
+                    continue;
                 }
                 pool.size
             };
@@ -293,18 +345,30 @@ fn stage_ripener() {
 /// many, their size, bytes of live pieces, of resting ones, empty blocks),
 /// the switches and what made blocks since the start.
 pub(crate) fn staging_line() -> String {
-    let (blocks, size, live, resting, empty) = {
+    let (blocks, size, live, resting, empty, shelf, shelved) = {
         let pool = lock(&STAGING);
         let live: u64 = pool.blocks.iter().flatten().map(|b| b.held).sum();
         let resting: u64 = pool.resting.iter().map(|r| r.1.len).sum();
-        (pool.blocks(), pool.size, live, resting, pool.empty_blocks())
+        (pool.blocks(), pool.size, live, resting, pool.empty_blocks(), pool.shelf.len() as u64, pool.shelf_counts)
     };
     let mb = |b: u64| b as f64 / (1 << 20) as f64;
     let rested = RESTED.each_ref().map(|n| n.load(Ordering::Relaxed));
+    let shelf = match stage_shelf_ms() {
+        0 => "off".to_owned(),
+        ms => format!(
+            "{} s: {shelf} blocks ({:.0} MB) on it now; since the start {} put on it, {} taken again (each a block not made), {} \
+             let go after their time",
+            ms / 1000,
+            mb(shelf * size),
+            shelved[0],
+            shelved[1],
+            shelved[2]
+        ),
+    };
     format!(
         "staging blocks of textures {:.0} MB ({blocks} of {:.0} MB, MUD_STAGE_BLOCK_MB: pieces held {:.0} MB, of them resting \
-         {:.0} MB, {empty} empty; ready MUD_STAGE_READY {}; cap MUD_STAGE_CAP_FRAMES {}{}); made since the start by takers {} \
-         ({:.0} ms), by the stage ripener {}; pieces given back to every pool (textures', staging, card sides', windows') that \
+         {:.0} MB, {empty} empty; ready MUD_STAGE_READY {}; cap MUD_STAGE_CAP_FRAMES {}{}; empty blocks kept made MUD_STAGE_SHELF \
+         {shelf}); made since the start by takers {} ({:.0} ms), by the stage ripener {}; pieces given back to every pool (textures', staging, card sides', windows') that \
          came free once the card was done with them (MUD_POOL_REST_FENCED {}) {} ({:.0} MB), after {} ms {} ({:.0} MB) since the start",
         mb(blocks as u64 * size),
         mb(size),
@@ -355,6 +419,8 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
     // empty one is kept but the ready ones; and those topped up
     // (`MUD_STAGE_READY`).
     if let Ok(mut pool) = STAGING.try_lock() {
+        // (`MUD_STAGE_SHELF`.)
+        shelf_staging(&mut pool);
         if staging_over_cap() {
             pool.reclaim(now(), 0, true);
         }
@@ -393,6 +459,8 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
         if let Ok(mut pool) = STAGING.try_lock() {
             // (No ready staging blocks either, `MUD_STAGE_READY`.)
             pool.floor = 0;
+            // (`MUD_STAGE_SHELF`: emptied, none kept.)
+            shelf_staging(&mut pool);
             pool.reclaim(tick, usize::from(!pressed), true);
         }
         return;
@@ -862,6 +930,16 @@ struct Pool<B> {
     /// blocks, [`stage_ready`]; 0 for the textures', which their callers
     /// keep with [`ready_blocks`]).
     floor: usize,
+    /// Empty blocks it let go, kept made (resident, mapped) and when each was
+    /// put there (ms): taken again before a block is made, let go once
+    /// `shelf_ms` passed or past `shelf_most` (the staging pool's,
+    /// `MUD_STAGE_SHELF`, [`stage_shelf_ms`]; `shelf_ms` 0: none kept).
+    shelf: Vec<(B, u64)>,
+    shelf_ms: u64,
+    shelf_most: usize,
+    /// Since the start: blocks put on the shelf, taken from it, let go from
+    /// it.
+    shelf_counts: [u64; 3],
 }
 
 impl<B: Clone> Pool<B> {
@@ -882,6 +960,10 @@ impl<B: Clone> Pool<B> {
             fullest: false,
             released: 0,
             floor: 0,
+            shelf: Vec::new(),
+            shelf_ms: 0,
+            shelf_most: 0,
+            shelf_counts: [0; 3],
         }
     }
 
@@ -948,8 +1030,13 @@ impl<B: Clone> Pool<B> {
         let (i, start) = match found {
             Some(found) => found,
             None => {
-                let memory = self.grow(now, &mut make)?;
-                let i = self.add(memory, ripe.started);
+                let i = match self.unshelve(ripe.started) {
+                    Some(i) => i,
+                    None => {
+                        let memory = self.grow(now, &mut make)?;
+                        self.add(memory, ripe.started)
+                    }
+                };
                 (i, self.cut(i, len, align)?)
             }
         };
@@ -965,7 +1052,9 @@ impl<B: Clone> Pool<B> {
                 if self.grow_aside {
                     // Made beside, with no lock held ([`ripener`]).
                     self.wants_ahead = true;
-                } else if let Some(memory) = self.grow(now, &mut make) {
+                } else if self.unshelve(ripe.started).is_none()
+                    && let Some(memory) = self.grow(now, &mut make)
+                {
                     self.add(memory, ripe.started);
                 }
             }
@@ -1013,6 +1102,34 @@ impl<B: Clone> Pool<B> {
             self.retry_growth_at = now.saturating_add(500);
         }
         block
+    }
+
+    /// The block put on the shelf last, back among the blocks: its place.
+    /// What it holds is what its last pieces left: the whole block counts as
+    /// used before (a piece cut from it is cleared, `again`).
+    fn unshelve(&mut self, made: u64) -> Option<usize> {
+        let (memory, _) = self.shelf.pop()?;
+        self.shelf_counts[1] += 1;
+        let i = self.add(memory, made);
+        if let Some(block) = self.blocks[i].as_mut() {
+            block.used_to = self.size;
+        }
+        Some(i)
+    }
+
+    /// Blocks let go at `now`: on the shelf while it is on and has room,
+    /// else gone; and those on it past their time let go.
+    fn shelve(&mut self, gone: Vec<B>, now: u64) {
+        for memory in gone {
+            if self.shelf_ms > 0 && self.shelf.len() < self.shelf_most {
+                self.shelf.push((memory, now));
+                self.shelf_counts[0] += 1;
+            }
+        }
+        let before = self.shelf.len();
+        let ms = self.shelf_ms;
+        self.shelf.retain(|&(_, at)| ms > 0 && now < at.saturating_add(ms));
+        self.shelf_counts[2] += (before - self.shelf.len()) as u64;
     }
 
     fn add(&mut self, memory: B, made: u64) -> usize {
@@ -1104,15 +1221,24 @@ impl<B: Clone> Pool<B> {
         if sweep || any || most < self.spare {
             self.spare = most;
             let mut spare = 0;
+            // (`MUD_STAGE_SHELF`: those let go, for the shelf.)
+            let mut gone = Vec::new();
             for block in &mut self.blocks {
                 if block.as_ref().is_some_and(|b| b.free.whole(self.size)) {
                     spare += 1;
                     if spare > most {
-                        *block = None;
+                        if let Some(b) = block.take() {
+                            gone.push(b.memory);
+                        }
                         self.released += 1;
                     }
                 }
             }
+            if self.shelf_ms > 0 || !self.shelf.is_empty() {
+                self.shelve(gone, now);
+            }
+        } else if !self.shelf.is_empty() {
+            self.shelve(Vec::new(), now);
         }
     }
 
@@ -1284,6 +1410,9 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
     pool.floor = ready;
     pool.most = staging_kept().max(ready);
     pool.grow_aside = ready > 0;
+    if stage_shelf_ms() > 0 {
+        shelf_staging(&mut pool);
+    }
     let ripe = if ready > 0 { Ripe { started: 0, finished: 0, ahead: ready } } else { Ripe::ALL };
     let size = pool.size;
     let taken = pool.take_ripe(bytes, 512, now(), ripe, || {
@@ -1444,6 +1573,21 @@ pub(crate) static SMALL_PLACED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3
 /// 64 KiB multiple: such a texture is read past its piece. False, and the
 /// texture is placed at 64 KiB, whenever it cannot be told (another card, a
 /// typeless format, no descriptor).
+/// A typed format of typeless `format`'s family that a shader can read
+/// (DXGI numbers: the one after it, but where that is a depth format), for
+/// [`read_where_placed`]'s view. `None` for one it does not know. Pure.
+fn typed_of(format: i32) -> Option<i32> {
+    match format {
+        // R32G8X24, R32 and R24G8: the depth format follows; the readable
+        // one after it.
+        19 => Some(21),
+        39 => Some(41),
+        44 => Some(46),
+        1 | 5 | 9 | 15 | 23 | 27 | 33 | 48 | 53 | 60 | 70 | 73 | 76 | 79 | 82 | 90 | 92 | 94 | 97 => Some(format + 1),
+        _ => None,
+    }
+}
+
 fn read_where_placed(device: &ID3D12Device, texture: &ID3D12Resource, start: u64) -> bool {
     struct Slot(#[allow(dead_code)] ID3D12DescriptorHeap, usize);
     // SAFETY: a descriptor heap, used under the lock.
@@ -1455,9 +1599,50 @@ fn read_where_placed(device: &ID3D12Device, texture: &ID3D12Resource, start: u64
     }
     // SAFETY: a live resource.
     let desc = unsafe { texture.GetDesc() };
-    if TYPELESS.contains(&desc.Format.0) || desc.Flags.0 & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE.0 != 0 {
+    if desc.Flags.0 & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE.0 != 0 {
         return false;
     }
+    // A typeless texture (`MUD_TEX_FAMILY_SHARE`'s block-compressed ones) is
+    // told by a view of a typed format of its family: where the card reads
+    // it does not depend on the view's format. Without this, every small
+    // typeless texture went back to 64 KiB (drive E, 2026-12-12: 291,781
+    // placed again against 99,562 kept at 4 KiB; the copies of 64 KiB or
+    // less 1,752 MB for 632 MB of the title's bytes).
+    let view = if TYPELESS.contains(&desc.Format.0) {
+        let Some(typed) = typed_of(desc.Format.0) else { return false };
+        let mut v = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(typed),
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            ..Default::default()
+        };
+        let levels = u32::from(desc.MipLevels.max(1));
+        match desc.Dimension {
+            D3D12_RESOURCE_DIMENSION_TEXTURE2D if desc.DepthOrArraySize <= 1 => {
+                v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                v.Anonymous.Texture2D =
+                    D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: levels, PlaneSlice: 0, ResourceMinLODClamp: 0.0 };
+            }
+            D3D12_RESOURCE_DIMENSION_TEXTURE2D => {
+                v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+                v.Anonymous.Texture2DArray = D3D12_TEX2D_ARRAY_SRV {
+                    MostDetailedMip: 0,
+                    MipLevels: levels,
+                    FirstArraySlice: 0,
+                    ArraySize: u32::from(desc.DepthOrArraySize),
+                    PlaneSlice: 0,
+                    ResourceMinLODClamp: 0.0,
+                };
+            }
+            D3D12_RESOURCE_DIMENSION_TEXTURE3D => {
+                v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+                v.Anonymous.Texture3D = D3D12_TEX3D_SRV { MostDetailedMip: 0, MipLevels: levels, ResourceMinLODClamp: 0.0 };
+            }
+            _ => return false,
+        }
+        Some(v)
+    } else {
+        None
+    };
     let mut slot = lock(&SLOT);
     if slot.is_none() {
         // SAFETY: plain heap creation.
@@ -1477,8 +1662,9 @@ fn read_where_placed(device: &ID3D12Device, texture: &ID3D12Resource, start: u64
     let Some(at) = slot.as_ref().map(|s| s.1) else { return false };
     let mut words = [0u8; 32];
     // SAFETY: a slot of ours, a live texture with a typed format (its own
-    // view, no description); the handle is the descriptor's memory.
-    unsafe { device.CreateShaderResourceView(texture, None, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: at }) };
+    // view, no description) or a typed view of a typeless one's family; the
+    // handle is the descriptor's memory.
+    unsafe { device.CreateShaderResourceView(texture, view.as_ref().map(std::ptr::from_ref), D3D12_CPU_DESCRIPTOR_HANDLE { ptr: at }) };
     if !crate::host::read_into(at as *const u8, &mut words) {
         return false;
     }
@@ -1965,6 +2151,48 @@ pub(crate) fn card_buffer(device: &ID3D12Device, size: u64) -> Option<ID3D12Reso
     CARD_SIDES.place(device, &buffer_desc(size, true), true)
 }
 
+/// `MUD_RESIDENT_AHEAD=1` (off by default; C4 of the CPU sweep, 2026-12-12):
+/// less new memory made resident on the frame's threads. The ready blocks of
+/// textures (`MUD_POOL_READY_BLOCKS`, 4) are kept beside the spares' cap as
+/// with `MUD_READY_BEYOND_SPARES` (with the cap at one block, 1 was ready,
+/// and takers made 29 blocks on their own threads in the sweep's drive, up
+/// to 20 ms each); and the compare's hash buffers (`crate::host`'s
+/// `card_plan`: buffers of their own, 1,112 made resident on the submitting
+/// line in that drive, 202 ms) are placed in the card sides' blocks the ripener
+/// makes ahead ([`hash_buffer`]). Costs the card's memory of 3 more ready
+/// blocks (96 MB).
+pub(crate) fn resident_ahead() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("MUD_RESIDENT_AHEAD").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("texture blocks kept ready beside the spares' cap, hash buffers placed in blocks (MUD_RESIDENT_AHEAD)");
+        }
+        on
+    })
+}
+
+/// Since the start: hash buffers placed in blocks ([`hash_buffer`]), and
+/// those that were not (too large, the blocks off or refused: made as
+/// before).
+static HASHES_PLACED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// A hash buffer of the compare of `size` bytes (unordered access, in the
+/// common state) placed in a card sides' block ([`resident_ahead`]); `None`:
+/// not on, or not placed (the caller makes one of its own). What it holds
+/// at first is what the block's last piece there left, not zeros: the
+/// compare's first send of a copy writes its every hash before any is read
+/// (a copy's hash buffer is made with its first declared writes, which send
+/// the copy whole), as with `MUD_HASH_POOL`'s slots.
+pub(crate) fn hash_buffer(device: &ID3D12Device, size: u64) -> Option<ID3D12Resource> {
+    if !resident_ahead() {
+        return None;
+    }
+    let placed = card_buffer(device, size);
+    HASHES_PLACED[usize::from(placed.is_none())].fetch_add(1, Ordering::Relaxed);
+    placed
+}
+
 /// A window's buffer of `size` bytes in card memory the CPU maps (unordered
 /// access, in the common state), placed in a block of that memory
 /// ([`window_blocks`]), and its mapping; `None`: not on, too large for a
@@ -2108,7 +2336,8 @@ pub(crate) fn ready_blocks() -> usize {
             None => n,
         }
     };
-    n.map_or(0, |n| if ready_beyond_spares() { n.min(READY_MOST) } else { n.min(spare_cap(block())) })
+    // (`MUD_RESIDENT_AHEAD` keeps them beside the cap too.)
+    n.map_or(0, |n| if ready_beyond_spares() || resident_ahead() { n.min(READY_MOST) } else { n.min(spare_cap(block())) })
 }
 
 /// The most ready blocks kept beside the spares' cap ([`ready_beyond_spares`]).
@@ -2151,7 +2380,7 @@ pub(crate) fn ready_line() -> String {
         "ready blocks of textures (MUD_POOL_READY_BLOCKS) {}, empty blocks now {empty}; since the start made by the ripener {}, \
          by takers on their own thread {} ({:.0} ms); small textures at 4 KiB (MUD_POOL_SMALL {}) since the start: {} placed \
          off a 64 KiB multiple and read where placed, {} on a 64 KiB multiple anyway, {} placed again at 64 KiB (the card \
-         would not read them where placed, or it could not be told)",
+         would not read them where placed, or it could not be told); MUD_RESIDENT_AHEAD {}",
         match ready_blocks() {
             0 => "off".to_owned(),
             n => n.to_string(),
@@ -2163,6 +2392,16 @@ pub(crate) fn ready_line() -> String {
         SMALL_PLACED[0].load(Ordering::Relaxed),
         SMALL_PLACED[1].load(Ordering::Relaxed),
         SMALL_PLACED[2].load(Ordering::Relaxed),
+        if resident_ahead() {
+            format!(
+                "on: the ready blocks beside the spares' cap; the compare's hash buffers placed in card sides' blocks since the \
+                 start {}, made of their own as before {}",
+                HASHES_PLACED[0].load(Ordering::Relaxed),
+                HASHES_PLACED[1].load(Ordering::Relaxed)
+            )
+        } else {
+            "off".to_owned()
+        },
     )
 }
 
@@ -2335,6 +2574,25 @@ pub(crate) unsafe fn texture(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_typeless_format_is_told_by_a_readable_one_of_its_family() {
+        // Block-compressed (`MUD_TEX_FAMILY_SHARE`): BC1, BC2, BC3, BC4, BC5,
+        // BC6H, BC7 to their first typed format.
+        for (typeless, typed) in [(70, 71), (73, 74), (76, 77), (79, 80), (82, 83), (94, 95), (97, 98)] {
+            assert_eq!(typed_of(typeless), Some(typed));
+        }
+        // Colour formats: the next one; where that is a depth format, the
+        // readable one after it.
+        assert_eq!(typed_of(27), Some(28));
+        assert_eq!(typed_of(90), Some(91));
+        assert_eq!(typed_of(39), Some(41), "R32: not D32_FLOAT");
+        assert_eq!(typed_of(44), Some(46), "R24G8: not D24_UNORM_S8_UINT");
+        assert_eq!(typed_of(19), Some(21), "R32G8X24: not D32_FLOAT_S8X24_UINT");
+        // A typed format, or one not known: none.
+        assert_eq!(typed_of(71), None);
+        assert_eq!(typed_of(0), None);
+    }
+
     /// Staging blocks: their size from `MUD_STAGE_BLOCK_MB`, the texture
     /// pass's budget a frame the cap goes by, and the ready blocks a
     /// staging pool keeps empty when told to let go of the rest.
@@ -2378,6 +2636,48 @@ mod tests {
         assert!(taken.is_some_and(|t| t.0.len == 1 << 20));
         assert!(std::mem::take(&mut pool.wants_ahead), "the ripener is asked for the next");
         assert!(pool.take_ripe(1 << 20, 512, 0, Ripe::ALL, || Some(7)).is_none(), "half a block at most without");
+    }
+
+    /// `MUD_STAGE_SHELF`: blocks let go stay on the shelf (as many as it
+    /// holds), come back before a block is made, with every piece cut from
+    /// them cleared, and go once their time passed; off, nothing is kept.
+    #[test]
+    fn a_shelf_keeps_blocks_let_go_for_the_next_taker() {
+        assert_eq!(stage_shelf_of(None), 0);
+        assert_eq!(stage_shelf_of(Some("0")), 0);
+        assert_eq!(stage_shelf_of(Some("on")), 0);
+        assert_eq!(stage_shelf_of(Some("1")), 30_000);
+        assert_eq!(stage_shelf_of(Some(" 60 ")), 60_000);
+        assert_eq!(stage_shelf_of(Some("9999")), 300_000);
+        let mut pool: Pool<u32> = Pool::sized(8, 1 << 20);
+        pool.shelf_ms = 1000;
+        pool.shelf_most = 2;
+        for i in 0..3 {
+            pool.add(i, 0);
+        }
+        pool.reclaim_at(100, 0, 0, true);
+        assert_eq!(pool.blocks(), 0);
+        assert_eq!((pool.shelf.len(), pool.shelf_counts), (2, [2, 0, 0]), "one past the shelf's room went");
+        // A taker finds no room: a block from the shelf, not a new one.
+        let mut made = 0;
+        let taken = pool.take_ripe(4096, 512, 200, Ripe::ALL, || {
+            made += 1;
+            Some(9)
+        });
+        let (piece, memory, again) = taken.expect("a piece");
+        assert_eq!((made, memory, again), (0, 1, true), "the last one put there; cleared as used before");
+        assert_eq!((pool.shelf.len(), pool.shelf_counts[1]), (1, 1));
+        // Its time passes: let go at the next look.
+        pool.give_resting(piece, Rest::timed(0));
+        pool.reclaim_at(1099, 0, 8, false);
+        assert_eq!(pool.shelf.len(), 1, "not yet");
+        pool.reclaim_at(1100, 0, 8, false);
+        assert_eq!((pool.shelf.len(), pool.shelf_counts[2]), (0, 1));
+        // Off: nothing kept.
+        let mut off: Pool<u32> = Pool::sized(8, 1 << 20);
+        off.add(1, 0);
+        off.reclaim_at(0, 0, 0, true);
+        assert_eq!((off.blocks(), off.shelf.len()), (0, 0));
     }
 
     /// Outside a burst a window takes only a hole of a block in use

@@ -31,6 +31,9 @@ use windows::core::PCSTR;
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
+pub mod own;
+/// The title's compute programs added to the book (`MUD_WARM_ALL_COMPUTE`).
+pub mod compute;
 mod writer;
 
 const SHADERS: &str = "known-shaders.bin";
@@ -90,6 +93,12 @@ fn book() -> Option<&'static Recorder> {
         })
     })
     .as_ref()
+}
+
+/// Opens the book now (`super::preload`, `MUD_PIPELINE_PRELOAD`), as the
+/// title's first pipeline would.
+pub(super) fn preload() {
+    let _ = book();
 }
 
 /// The title created a pipeline.
@@ -320,7 +329,8 @@ pub fn keys(dir: &Path) -> Vec<String> {
 }
 
 /// What a driver's cached pipelines depend on besides the title's: the
-/// translator with its settings, and the driver.
+/// translator with its settings, and the driver. (Each pipeline's own,
+/// by its programs' translations, is [`own`]'s: B2, `MUD_WARM_OWN`.)
 pub fn fingerprint() -> String {
     let mut h = blake3::Hasher::new();
     h.update(&crate::shader_cache::translation());

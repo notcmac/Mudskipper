@@ -384,6 +384,8 @@ pub(crate) fn stage(
     if builds::empty_gpu().is_none() {
         return refuse(Skip::NoBuilds);
     }
+    // (`MUD_VRAM_STEPS`: the first bind of each replacement told.)
+    crate::vram_steps::replaced_bound(hash);
     if !layout_fits(super::replace::wide() && !plan.lifted, mudskipper_shader::emit::raw_views()) {
         return refuse(Skip::Layout);
     }
@@ -611,10 +613,138 @@ fn walkers_text() -> String {
 /// flicker of shadows and reflections with host ray tracing on): the
 /// dispatches of programs not replaced that read title memory by address
 /// ([`walker`]) are dropped. With `MUD_AB` naming it, in its phases alone.
+///
+/// Also the A/B of the device-removed crash (2026-12-12, play-1797080240):
+/// with the default `MUD_RT_PARTS` these are the title's own programs of
+/// the parts not traced on the host, which walk the structure memory with
+/// their translation (R3 of the render sweep: the irradiance cache's shadow
+/// rays and gather, the primary gather, the screen probes, the see-through
+/// volume's light, the laser lights' shadows, the particles' collisions).
+/// For crash isolation only: their probes and light are not drawn, so they
+/// may go stale or black (warned once, when it first drops one).
 pub(crate) fn skip_walkers() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     let on = *ON.get_or_init(|| crate::switch::on("MUD_RT_SKIP_WALKERS"));
-    crate::ab::pick("MUD_RT_SKIP_WALKERS").unwrap_or(on)
+    let skip = crate::ab::pick("MUD_RT_SKIP_WALKERS").unwrap_or(on);
+    if skip {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::warn!(
+                "MUD_RT_SKIP_WALKERS: a crash-isolation test only: the title's own ray-tracing programs that walk structure memory under host ray tracing are skipped (irradiance cache, primary gather, screen probes, see-through light, laser shadows, particle collision); their probes and light may go stale or black"
+            );
+        });
+    }
+    skip
+}
+
+/// `MUD_RT_WALKER_ROOTS=1` (a probe, off by default, 2026-12-12, R3 of the
+/// render sweep): at each dispatch of a program [`walker`] names, what its
+/// walk would read first is read on the CPU, after the dispatch's pages
+/// were made ready (`crate::memory::walk_reads`): at the title addresses
+/// in its root constants and view addresses, and at every top level's
+/// title address (where a walk of the title's begins). The assumption is a
+/// root of zeros (no copy of the page, or zero bytes in it): every ray a
+/// miss. A non-zero root means the walk reads structure memory, console
+/// structures the title streamed or wrote, and light that may change from
+/// frame to frame. Said per program every 5 s, and each non-zero root once
+/// with its first bytes. Changes nothing the card does.
+pub(crate) fn walker_roots_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("MUD_RT_WALKER_ROOTS");
+        if on {
+            tracing::info!("host ray tracing: the roots the title's own walkers read are probed (MUD_RT_WALKER_ROOTS)");
+        }
+        on
+    })
+}
+
+/// Per program since the last line: dispatches; of the addresses in its
+/// constants and views, and of the top levels' addresses: looked at, with a
+/// copy of their page, of those not all zeros.
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+struct RootCounts {
+    dispatches: u64,
+    named: [u64; 3],
+    tops: [u64; 3],
+}
+
+impl RootCounts {
+    /// Counts `reads` (as `crate::memory::walk_reads` gives them) into
+    /// `into` (`named` or `tops`); the addresses read not all zeros.
+    fn count(into: &mut [u64; 3], reads: &[(u64, Option<Vec<u8>>)]) -> Vec<u64> {
+        let mut nonzero = Vec::new();
+        for (at, bytes) in reads {
+            into[0] += 1;
+            if let Some(bytes) = bytes {
+                into[1] += 1;
+                if bytes.iter().any(|&b| b != 0) {
+                    into[2] += 1;
+                    nonzero.push(*at);
+                }
+            }
+        }
+        nonzero
+    }
+
+    fn text(&self) -> String {
+        format!(
+            "{} dispatches; addresses in its constants and views {} (a copy {}, not zeros {}); top levels' addresses {} (a copy {}, not zeros {})",
+            self.dispatches, self.named[0], self.named[1], self.named[2], self.tops[0], self.tops[1], self.tops[2]
+        )
+    }
+}
+
+struct Roots {
+    since: std::time::Instant,
+    programs: std::collections::BTreeMap<String, RootCounts>,
+    /// Addresses said not to read zeros.
+    said: std::collections::HashSet<u64>,
+}
+
+static ROOTS: Mutex<Option<Roots>> = Mutex::new(None);
+
+/// The top levels looked at, at most, a dispatch.
+const ROOT_TOPS: usize = 64;
+
+/// [`walker_roots_on`] for a dispatch of `program`: `constants` its root
+/// constants, `addresses` the title addresses of its views.
+pub(crate) fn probe_roots(program: &str, constants: &[u32], addresses: &[u64]) {
+    let mut named = crate::memory::constant_addresses(constants);
+    named.extend(addresses.iter().copied().filter(|&a| a >= 1 << 32));
+    named.sort_unstable();
+    named.dedup();
+    let named = crate::memory::walk_reads(&named);
+    let tops = crate::memory::walk_reads(&builds::top_names(ROOT_TOPS));
+    let mut all = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+    let r = all.get_or_insert_with(|| Roots {
+        since: std::time::Instant::now(),
+        programs: Default::default(),
+        said: Default::default(),
+    });
+    let c = r.programs.entry(program.to_owned()).or_default();
+    c.dispatches += 1;
+    let mut first = Vec::new();
+    for (kind, reads, nonzero) in [
+        ("an address in its constants or views", &named, RootCounts::count(&mut c.named, &named)),
+        ("a top level's address", &tops, RootCounts::count(&mut c.tops, &tops)),
+    ] {
+        for at in nonzero {
+            if r.said.len() < 4096 && r.said.insert(at) {
+                let bytes = reads.iter().find(|(a, _)| *a == at).and_then(|(_, b)| b.as_ref());
+                let hex: String = bytes.map_or(String::new(), |b| b.iter().take(32).map(|x| format!("{x:02x}")).collect());
+                first.push(format!("{kind} {at:#x}: {hex}"));
+            }
+        }
+    }
+    for line in first {
+        tracing::warn!(program, "host ray tracing: a walker's root is not zeros (MUD_RT_WALKER_ROOTS): {line}");
+    }
+    if r.since.elapsed() >= std::time::Duration::from_secs(5) {
+        r.since = std::time::Instant::now();
+        let lines: Vec<String> = std::mem::take(&mut r.programs).into_iter().map(|(p, c)| format!("{p}: {}", c.text())).collect();
+        tracing::info!("host ray tracing: the walkers' roots, last 5 s (MUD_RT_WALKER_ROOTS): {}", lines.join("; "));
+    }
 }
 
 std::thread_local! {

@@ -245,7 +245,8 @@ pub fn observe(what: &str) -> Result<()> {
 
 /// The report for the last run in the logs folder `logs` (for `zip-logs`).
 pub fn of_last_run(logs: &Path) -> Option<String> {
-    let log = std::fs::read(logs.join("launcher-output.txt")).ok()?;
+    // The newest run's own output (2026-12-12, `crate::launcher::latest_output`).
+    let log = std::fs::read(crate::launcher::latest_output(logs)).ok()?;
     let observations = std::fs::read_to_string(logs.join(OBSERVATIONS_FILE)).unwrap_or_default();
     Some(report(&String::from_utf8_lossy(&log), &observations))
 }

@@ -43,6 +43,20 @@
 //!   seven-byte `nop`), so the byte stays clear.
 //! - `MUD_CUBE_GATE_PHASE=1`: +0x798f20 answers 1 (`mov al, 1 ; ret`), so
 //!   phase 0x12 is always the full environment phase.
+//! - `MUD_LIGHT_INPUTS_PROBE=1` (the decompile plan's R0.8, 2026-12-12):
+//!   once a second, the lighting inputs the title binds in place of its zero
+//!   defaults when it has them ([`inputs`]): the gate of the ambient
+//!   volumes' dictionary, the latch set once they are taken, the four
+//!   textures, the dictionary's stream handle and state, and the environment
+//!   cube array. No hook and no write: title memory read through the kernel.
+//!
+//! The decompile's finding (2026-12-12): [`FLAG`] set is the console's own
+//! state too. The setter stores it on every apply whatever the level, and
+//! +0x5338ef0 and +0xf32df0 have branches of their own for it set; so the
+//! environment cube array (+0x855a300, made by +0x5707ba0 only with it
+//! clear) is missing on the console as well, and its zero 12-face fallback
+//! is what the console binds. KEEP and PHASE force a path the console does
+//! not run (KEEP crashes the title).
 //!
 //! Each site's bytes are compared before anything is written (the probe's
 //! hooks compare their whole window); another build is left alone and said
@@ -120,6 +134,218 @@ pub const KEEP_SITE: Site = Site {
 };
 /// A seven-byte `nop` (`nop dword [rax+0]`).
 pub const KEEP_CODE: [u8; 7] = [0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00];
+
+/// The lighting inputs the title binds in place of its zero defaults when it
+/// has them (`MUD_LIGHT_INPUTS_PROBE`). What the title does (1.0.2.1, image
+/// offsets):
+///
+/// - +0x79ed20 binds four textures to the shader variables whose handles
+///   are at [`VOLUME_VARIABLES`] (from the hashes 0x89725666, 0x97bcf2fb,
+///   0x4e50e024, 0x17c3730a, +0x56fe250): [`VOLUMES`], each or else a zero
+///   default (the first two the 1x1x1 zero volume at [`ZERO_VOLUME`], slot
+///   41; the third the zero 2D).
+/// - +0xaf53f0, run every frame from +0x3d95e60 until [`VOLUMES_TAKEN`] is
+///   set, asks for their dictionary ([`VOLUME_DICTIONARY`], four names at
+///   +0x6ade8d0) only once [`VOLUME_GATE`] is 1, then takes the four when
+///   the dictionary's stream state is not 4 and it is resident.
+/// - [`VOLUME_GATE`] is set by +0x1acd760 alone: the handler of data files
+///   of type 0x1eb (+0x1acd720, in the table at +0x6186958), which reads a
+///   texture database file (`.ttpf`) and sets the byte when it succeeds.
+/// - The ask (+0x2eaeb0) stores 0x80000000 when it found no such dictionary
+///   (asked again the next frame); otherwise its priority in bits 29..30
+///   and the stream entry's index + 1 below.
+pub mod inputs {
+    /// Set to 1 once a texture database file was read: the volumes'
+    /// dictionary is asked for only after it.
+    pub const VOLUME_GATE: usize = 0x98cc2a5;
+    /// Set once the four volumes were taken from their dictionary.
+    pub const VOLUMES_TAKEN: usize = 0x8562624;
+    /// The four textures (0: not taken; the title binds its zero defaults).
+    pub const VOLUMES: [usize; 4] = [0x8406220, 0x8406228, 0x8406230, 0x8406238];
+    /// The dictionary's stream handle (32 bits).
+    pub const VOLUME_DICTIONARY: usize = 0x8406240;
+    /// The four shader variables' handles (16 bits each; 0: no program has
+    /// the variable, nothing is bound).
+    pub const VOLUME_VARIABLES: [usize; 4] = [0x8406204, 0x8406206, 0x8406208, 0x840620a];
+    /// The 1x1x1 zero volume (slot 41), the first two's fallback.
+    pub const ZERO_VOLUME: usize = 0x8406210;
+    /// The stream entries (16 bytes each; the state in bits 4..6 of +0xd).
+    pub const STREAM_ENTRIES: usize = 0x98cc2c8;
+    /// The environment cube array's texture (made by +0x5707ba0 only with
+    /// the cube flag clear; else the zero 12-face array, as on the console).
+    pub const ENV_CUBE_ARRAY: usize = 0x855a300;
+    /// The view heap's GPU start, for a view's slot index.
+    pub const HEAP_GPU_START: usize = 0xa943aa8;
+
+    /// A texture object's view (+0x28), the view's slot address (+0x18) and
+    /// the texture's header (+0x38: width, height, depth or array, type,
+    /// format).
+    const VIEW: usize = 0x28;
+    const SLOT: usize = 0x18;
+    const HEADER: usize = 0x38;
+
+    /// What the dictionary's handle says.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Dictionary {
+        /// 0: not asked yet (the gate shut, or the function not reached).
+        NotAsked,
+        /// 0x80000000: the last ask found no such dictionary.
+        NoneFound,
+        /// An entry: its index (from 1), the ask's priority and its stream
+        /// state (`None`: the entries not readable; 4: none).
+        Entry { index: u32, priority: u8, state: Option<u8> },
+        /// Some other value.
+        Other(u32),
+    }
+
+    /// The handle `handle`, with the state byte (+0xd) of its entry if read.
+    pub fn dictionary(handle: u32, state_byte: Option<u8>) -> Dictionary {
+        let index = handle & 0x1fff_ffff;
+        match (handle, index) {
+            (0, _) => Dictionary::NotAsked,
+            (0x8000_0000, _) => Dictionary::NoneFound,
+            (_, 0) => Dictionary::Other(handle),
+            _ => Dictionary::Entry { index, priority: (handle >> 29 & 3) as u8, state: state_byte.map(|b| b >> 4 & 7) },
+        }
+    }
+
+    /// Where the state byte of entry `index` (from 1) lies, for the entries
+    /// at `entries`.
+    pub fn state_at(entries: usize, index: u32) -> usize {
+        entries + 0xd + (index as usize - 1) * 0x10
+    }
+
+    /// A view's slot index in the heap starting at `gpu_start`.
+    pub fn slot_index(slot: u64, gpu_start: u64) -> Option<u64> {
+        (gpu_start != 0 && slot >= gpu_start).then(|| (slot - gpu_start) >> 5)
+    }
+
+    /// A texture header's first 8 bytes, said.
+    pub fn header(bytes: [u8; 8]) -> String {
+        let word = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
+        let kind = match bytes[6] {
+            0 => "1D",
+            1 => "2D",
+            2 => "cube",
+            3 => "3D",
+            _ => "?",
+        };
+        format!("{}x{}x{} {kind} format {}", word(0), word(2), word(4), bytes[7])
+    }
+
+    /// One look: every value, read by `read` (an address, bytes to fill;
+    /// false where nothing is there) from the image at `base`.
+    pub fn look(base: usize, read: &dyn Fn(usize, &mut [u8]) -> bool) -> Look {
+        let u8_at = |at: usize| {
+            let mut b = [0u8; 1];
+            read(at, &mut b).then_some(b[0])
+        };
+        let u16_at = |at: usize| {
+            let mut b = [0u8; 2];
+            read(at, &mut b).then(|| u16::from_le_bytes(b))
+        };
+        let u32_at = |at: usize| {
+            let mut b = [0u8; 4];
+            read(at, &mut b).then(|| u32::from_le_bytes(b))
+        };
+        let u64_at = |at: usize| {
+            let mut b = [0u8; 8];
+            read(at, &mut b).then(|| u64::from_le_bytes(b))
+        };
+        let gpu_start = u64_at(base + HEAP_GPU_START).unwrap_or(0);
+        let texture = |object: Option<u64>| -> String {
+            match object {
+                None => "not readable".to_owned(),
+                Some(0) => "none".to_owned(),
+                Some(t) => {
+                    let t = t as usize;
+                    let mut h = [0u8; 8];
+                    let header = if read(t + HEADER, &mut h) { header(h) } else { "header not readable".to_owned() };
+                    let slot = u64_at(t + VIEW).filter(|&v| v != 0).and_then(|v| u64_at(v as usize + SLOT));
+                    let slot = match slot.and_then(|s| slot_index(s, gpu_start)) {
+                        Some(i) => format!("slot {i}"),
+                        None => format!("slot address {slot:#x?}"),
+                    };
+                    format!("{t:#x} {header} {slot}")
+                }
+            }
+        };
+        let handle = u32_at(base + VOLUME_DICTIONARY).unwrap_or(0);
+        let entries = u64_at(base + STREAM_ENTRIES).unwrap_or(0) as usize;
+        let index = handle & 0x1fff_ffff;
+        let state_byte = (entries != 0 && index != 0).then(|| u8_at(state_at(entries, index))).flatten();
+        Look {
+            gate: u8_at(base + VOLUME_GATE),
+            taken: u8_at(base + VOLUMES_TAKEN),
+            volumes: VOLUMES.map(|at| texture(u64_at(base + at))),
+            variables: VOLUME_VARIABLES.map(|at| u16_at(base + at)),
+            zero_volume: texture(u64_at(base + ZERO_VOLUME)),
+            handle,
+            dictionary: dictionary(handle, state_byte),
+            env_cubes: texture(u64_at(base + ENV_CUBE_ARRAY)),
+            cube_flag: u8_at(base + super::FLAG),
+        }
+    }
+
+    /// What [`look`] read.
+    #[derive(Debug)]
+    pub struct Look {
+        pub gate: Option<u8>,
+        pub taken: Option<u8>,
+        pub volumes: [String; 4],
+        pub variables: [Option<u16>; 4],
+        pub zero_volume: String,
+        pub handle: u32,
+        pub dictionary: Dictionary,
+        pub env_cubes: String,
+        pub cube_flag: Option<u8>,
+    }
+
+    /// Reads title memory through the kernel (nothing faults on an address
+    /// not mapped).
+    #[cfg(windows)]
+    pub fn read_kernel(at: usize, out: &mut [u8]) -> bool {
+        use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        if at == 0 {
+            return false;
+        }
+        let mut got = 0usize;
+        // SAFETY: the kernel checks the source; `out` is ours, `out.len()`
+        // bytes.
+        let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, out.as_mut_ptr().cast(), out.len(), &mut got) };
+        ok != 0 && got == out.len()
+    }
+
+    /// Once a second, [`look`] logged (`MUD_LIGHT_INPUTS_PROBE`).
+    #[cfg(windows)]
+    pub fn watch(base: usize) {
+        let spawned = std::thread::Builder::new().name("mudskipper-light-inputs".into()).spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let l = look(base, &read_kernel);
+                tracing::info!(
+                    gate = ?l.gate,
+                    taken = ?l.taken,
+                    dictionary_handle = format_args!("{:#x}", l.handle),
+                    dictionary = ?l.dictionary,
+                    volume_0 = %l.volumes[0],
+                    volume_1 = %l.volumes[1],
+                    volume_2 = %l.volumes[2],
+                    volume_3 = %l.volumes[3],
+                    variables = ?l.variables,
+                    zero_volume = %l.zero_volume,
+                    env_cube_array = %l.env_cubes,
+                    cube_flag = ?l.cube_flag,
+                    "light inputs: the ambient volumes' gate (title+0x98cc2a5, 1 once a texture database was read), the latch set when they are taken (title+0x8562624), the four (title+0x8406220.., none: the zero defaults bound), their dictionary's handle and stream state (0x80000000: none found; state 4: none), the environment cube array (none while the cube flag is set, as on the console) (MUD_LIGHT_INPUTS_PROBE)"
+                );
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(%e, "light inputs: the once-a-second line has no thread (MUD_LIGHT_INPUTS_PROBE)");
+        }
+    }
+}
 
 /// Whether switch `name` is on (`1`, `on` or `true`).
 pub fn asked(name: &str) -> bool {
@@ -348,6 +574,11 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
         }
         probe::watch();
     }
+    if asked("MUD_LIGHT_INPUTS_PROBE") {
+        inputs::watch(base);
+        tracing::info!("light inputs: logged once a second (MUD_LIGHT_INPUTS_PROBE)");
+        println!("light inputs (MUD_LIGHT_INPUTS_PROBE): logged once a second");
+    }
     if asked("MUD_CUBE_GATE_KEEP") {
         // SAFETY: the caller's promise.
         let done = unsafe { write(base, size, &KEEP_SITE, &KEEP_CODE) };
@@ -400,6 +631,77 @@ mod tests {
         assert_eq!(KEEP_SITE.bytes[6], 1);
         // The test reads +0x8a0 of its second argument.
         assert_eq!(&PHASE_SITE.bytes[5..11], &[0x8a, 0x82, 0xa0, 0x08, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn the_dictionary_handle_is_read_as_the_ask_writes_it() {
+        use inputs::{Dictionary, dictionary, state_at};
+        assert_eq!(dictionary(0, None), Dictionary::NotAsked);
+        assert_eq!(dictionary(0x8000_0000, Some(0x40)), Dictionary::NoneFound);
+        // Priority 2 (bits 29..30), entry 0x1234; state in bits 4..6.
+        assert_eq!(
+            dictionary(2 << 29 | 0x1234, Some(0x4d)),
+            Dictionary::Entry { index: 0x1234, priority: 2, state: Some(4) }
+        );
+        assert_eq!(dictionary(0x1234, Some(0x8f)), Dictionary::Entry { index: 0x1234, priority: 0, state: Some(0) });
+        assert_eq!(dictionary(5, None), Dictionary::Entry { index: 5, priority: 0, state: None });
+        assert_eq!(dictionary(0x2000_0000, None), Dictionary::Other(0x2000_0000));
+        // The title's +0xd of entry (index - 1) * 16.
+        assert_eq!(state_at(0x1000, 1), 0x100d);
+        assert_eq!(state_at(0x1000, 3), 0x102d);
+    }
+
+    #[test]
+    fn a_look_reads_the_inputs_where_the_title_keeps_them() {
+        use inputs::*;
+        use std::collections::HashMap;
+        // Fake memory: bytes at addresses.
+        let mut mem: HashMap<usize, u8> = HashMap::new();
+        let mut put = |at: usize, bytes: &[u8]| {
+            for (i, &b) in bytes.iter().enumerate() {
+                mem.insert(at + i, b);
+            }
+        };
+        let base = 0x1_4000_0000usize;
+        let (texture, view, entries) = (0x2000_0000usize, 0x3000_0000usize, 0x4000_0000usize);
+        put(base + VOLUME_GATE, &[1]);
+        put(base + VOLUMES_TAKEN, &[0]);
+        for (i, &at) in VOLUMES.iter().enumerate() {
+            put(at + base, &(if i == 1 { texture as u64 } else { 0 }).to_le_bytes());
+        }
+        for &at in &VOLUME_VARIABLES {
+            put(at + base, &0x0124u16.to_le_bytes());
+        }
+        put(base + ZERO_VOLUME, &0u64.to_le_bytes());
+        put(base + ENV_CUBE_ARRAY, &0u64.to_le_bytes());
+        put(base + FLAG, &[1]);
+        put(base + HEAP_GPU_START, &0x5000_0000u64.to_le_bytes());
+        put(base + VOLUME_DICTIONARY, &(1u32 << 29 | 2).to_le_bytes());
+        put(base + STREAM_ENTRIES, &(entries as u64).to_le_bytes());
+        put(state_at(entries, 2), &[0x30]);
+        // The texture: 32x16x8 3D, format 28; its view's slot 41.
+        put(texture + 0x38, &[32, 0, 16, 0, 8, 0, 3, 28]);
+        put(texture + 0x28, &(view as u64).to_le_bytes());
+        put(view + 0x18, &(0x5000_0000u64 + 41 * 32).to_le_bytes());
+        let read = |at: usize, out: &mut [u8]| {
+            for (i, b) in out.iter_mut().enumerate() {
+                match mem.get(&(at + i)) {
+                    Some(&v) => *b = v,
+                    None => return false,
+                }
+            }
+            true
+        };
+        let l = look(base, &read);
+        assert_eq!((l.gate, l.taken, l.cube_flag), (Some(1), Some(0), Some(1)));
+        assert_eq!(l.volumes[0], "none");
+        assert_eq!(l.volumes[1], format!("{texture:#x} 32x16x8 3D format 28 slot 41"));
+        assert_eq!(l.variables, [Some(0x124); 4]);
+        assert_eq!(l.zero_volume, "none");
+        assert_eq!(l.env_cubes, "none");
+        assert_eq!(l.dictionary, Dictionary::Entry { index: 2, priority: 1, state: Some(3) });
+        assert_eq!(slot_index(0x10, 0), None);
+        assert_eq!(slot_index(0x4fff_ffff, 0x5000_0000), None);
     }
 
     #[test]

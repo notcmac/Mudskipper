@@ -4842,6 +4842,12 @@ void BlockMetadata_TLSF::GetAllocationInfo(AllocHandle allocHandle, VIRTUAL_ALLO
     outInfo.pPrivateData = block->PrivateData();
 }
 
+// cmac: `CMAC_TLSF_FAST_FAIL` (default on; `cmac_d3d12ma_set_tlsf_fast_fail` in shim.cpp sets it
+// before the allocator is made): whether CreateAllocationRequest below starts its last, full search
+// past the lists FindFreeBlock found empty. From LarpCity (larpcity/larp, GPL-3.0) #3700 1b7272e6
+// (2026-12-12, round 8); the switch is ours.
+std::atomic<int> g_CmacTlsfFastFail{1};
+
 bool BlockMetadata_TLSF::CreateAllocationRequest(
     UINT64 allocSize,
     UINT64 allocAlignment,
@@ -4875,8 +4881,16 @@ bool BlockMetadata_TLSF::CreateAllocationRequest(
     else
         sizeForNextList += smallSizeStep;
 
-    UINT32 nextListIndex = 0;
-    UINT32 prevListIndex = 0;
+    // cmac: m_ListsCount, not 0 as released, with `CMAC_TLSF_FAST_FAIL` on (the default;
+    // g_CmacTlsfFastFail above): VulkanMemoryAllocator's fix 59734bb (its issue #343) for the same
+    // function. FindFreeBlock leaves the index alone when no list of a larger size class holds a
+    // block, and from 0 the full search at the end then walked every free block of the heap, each of
+    // them too small for the request (12-64 ms inside long frames with fragmented pools). Results are
+    // the same; a heap with no room says so at once. From LarpCity (larpcity/larp, GPL-3.0) #3700
+    // 1b7272e6, by popgirl993 (2026-12-12, round 8).
+    const UINT32 cmacFirstList = g_CmacTlsfFastFail.load(std::memory_order_relaxed) ? m_ListsCount : 0;
+    UINT32 nextListIndex = cmacFirstList;
+    UINT32 prevListIndex = cmacFirstList;
     Block* nextListBlock = NULL;
     Block* prevListBlock = NULL;
 

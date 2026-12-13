@@ -458,6 +458,13 @@ pub extern "system" fn SetThreadGroupAffinity(
     1
 }
 
+/// The title turns the system's priority boost off for the process at its
+/// start (title+0x21b5ce0): as it asks, or with `MUD_KEEP_BOOST=1` for its
+/// own threads alone, so that ours keep it (`mudskipper_gpu`).
+pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i32) -> i32 {
+    mudskipper_gpu::title_sets_process_boost(process, disable)
+}
+
 /// What the title named, if it did ([`SetThreadGroupAffinity`]); else the
 /// system's answer.
 pub extern "system" fn GetThreadGroupAffinity(thread: *mut c_void, affinity: *mut GROUP_AFFINITY) -> i32 {
@@ -510,6 +517,7 @@ pub(crate) fn module() -> HleModule {
             hle_export!(SetThreadPriority),
             hle_export!(SetThreadGroupAffinity),
             hle_export!(GetThreadGroupAffinity),
+            hle_export!(SetProcessPriorityBoost),
         ],
     }
 }
@@ -740,6 +748,13 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// Another process's boost (no handle here) goes to the system, which
+    /// refuses it; nothing of ours is told.
+    #[test]
+    fn another_processs_boost_goes_to_the_system() {
+        assert_eq!(SetProcessPriorityBoost(std::ptr::null_mut(), 1), 0);
     }
 
     #[test]

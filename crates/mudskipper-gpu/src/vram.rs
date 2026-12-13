@@ -333,10 +333,13 @@ pub(crate) fn drain_idle_ms() -> Option<u64> {
         }
         ms
     });
-    if let Some(on) = crate::ab::pick("MUD_DRAIN_IDLE_S") {
-        return on.then_some(ms.unwrap_or(DRAIN_IDLE_DEFAULT_S * 1000));
-    }
-    ms
+    let ms = match crate::ab::pick("MUD_DRAIN_IDLE_S") {
+        Some(on) => on.then_some(ms.unwrap_or(DRAIN_IDLE_DEFAULT_S * 1000)),
+        None => ms,
+    };
+    // (`MUD_VRAM_SQUEEZE`: near or over the budget, lowered to 5 or 2 s,
+    // `crate::squeeze::idle_floor_ms`.)
+    ms.map(|ms| crate::squeeze::idle_floor_ms().map_or(ms, |floor| ms.min(floor)))
 }
 
 /// [`drain_idle_ms`]'s seconds by default, and when `MUD_AB` names it
@@ -738,9 +741,12 @@ pub(crate) fn aim_over_line() -> bool {
 
 /// Whether the card was over the aim's line within the last ten seconds,
 /// with the aim set and [`aim_windows`] on.
+///
+/// (`MUD_VRAM_SQUEEZE`: and while ours is near or over the budget,
+/// `crate::squeeze`, whatever the aim.)
 pub(crate) fn over_aim_for_windows(now: u64) -> bool {
     let at = OVER_AIM_AT.load(Relaxed);
-    aim_windows() && aim_mb().is_some() && at != 0 && now < at + 10_000
+    aim_windows() && ((aim_mb().is_some() && at != 0 && now < at + 10_000) || crate::squeeze::active())
 }
 
 /// [`plan`] with [`aim_mb`]: when the real budget's plan does not drain and
@@ -1061,6 +1067,8 @@ fn again_text() -> String {
     }
     let now = [LET_GO[0].load(Relaxed), LET_GO[1].load(Relaxed), n, bytes];
     s.push_str(&churn_text(crate::host::now_ms(), now));
+    // (By the walk that let them go, and `MUD_SWEEP_KEEP_RECENT`'s keeps.)
+    s.push_str(&crate::resource::keep_recent::line());
     s
 }
 
@@ -1096,6 +1104,12 @@ fn churn_of(then: u64, was: [u64; 4], now_ms: u64, now: [u64; 4]) -> String {
         mb(d[3]),
         mb(d[3]) / s,
     )
+}
+
+/// Since the start: textures the sweep let go of and their bytes
+/// (`crate::squeeze`'s lines).
+pub(crate) fn let_go_counts() -> [u64; 2] {
+    [LET_GO[0].load(Relaxed), LET_GO[1].load(Relaxed)]
 }
 
 /// The sweep of textures let go of `n` textures of `bytes`; `drain`: over
@@ -1135,10 +1149,16 @@ pub(crate) fn trim_idle() -> bool {
 pub(crate) const TRIM_AFTER_MS: u64 = 10_000;
 
 /// Of `things` (bytes, and how long each has been unused in ms), those to
-/// let go: unused for [`TRIM_AFTER_MS`] or longer, the biggest first, until
-/// all that is left comes to `keep` bytes or less.
+/// let go: unused for [`TRIM_AFTER_MS`] or longer (2 s while ours is near or
+/// over the budget, `MUD_VRAM_SQUEEZE`), the biggest first, until all that
+/// is left comes to `keep` bytes or less.
 pub(crate) fn idle_beyond(things: &[(u64, u64)], keep: u64) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..things.len()).filter(|&i| things[i].1 >= TRIM_AFTER_MS).collect();
+    idle_beyond_after(things, keep, crate::squeeze::trim_after_ms(TRIM_AFTER_MS))
+}
+
+/// [`idle_beyond`] for things unused for `after` ms or longer.
+fn idle_beyond_after(things: &[(u64, u64)], keep: u64, after: u64) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..things.len()).filter(|&i| things[i].1 >= after).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(things[i].0));
     let mut left: u64 = things.iter().map(|t| t.0).sum();
     let mut go = Vec::new();
@@ -1263,6 +1283,8 @@ pub(crate) fn watch(adapter: &IDXGIAdapter3) {
         if let Ok(desc) = unsafe { adapter.GetDesc1() } {
             crate::others::start((desc.AdapterLuid.HighPart, desc.AdapterLuid.LowPart), desc.DedicatedVideoMemory as u64);
         }
+        // (The process's stalls watched from here on: `crate::gaps`.)
+        crate::gaps::start();
         // SAFETY: a plain unnamed auto-reset event, kept for the process's
         // life, and handed to a live adapter.
         unsafe {
@@ -1539,7 +1561,11 @@ fn owners_tick(memory: Option<[u64; 4]>) {
     // The host pipelines (`MUD_PSO_SIZES`: their cached blobs), for what of
     // the unknown they may hold.
     let psos = format!("; {}; {}", crate::pipeline::host::psos_line(), crate::poolheap::relayout_line());
-    let text = text + &windows + &aim + &cuts + &resident + &psos;
+    // The copies of title memory by the console's slots their memory comes
+    // from (`MUD_VRAM_BY_SITE`; nothing without it).
+    let sites = crate::reservations::sites::owner_line();
+    // (`MUD_HASH_POOL`: the compare's hash buffers as slots of shared ones.)
+    let text = text + &windows + &aim + &cuts + &resident + &psos + &sites + &crate::host::hash_pool::line() + &crate::vram_steps::line();
     tracing::info!("{text}");
     crate::overlay::recording_line(&text);
 }
@@ -1678,6 +1704,8 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
     // Every ten seconds: the card's memory by owner; the process's memory
     // by owner (`crate::ram`, a thread of its own, started here once).
     owners_tick(memory);
+    // (`MUD_VRAM_STEPS`: the unknown's steps, once a second.)
+    crate::vram_steps::tick(memory);
     crate::ram::start();
     if !on() {
         return;
@@ -2126,6 +2154,8 @@ mod tests {
         assert_eq!(idle_beyond(&things, 540 * MB), [0]);
         assert_eq!(idle_beyond(&things, 752 * MB), Vec::<usize>::new());
         assert_eq!(idle_beyond(&[], 0), Vec::<usize>::new());
+        // (`MUD_VRAM_SQUEEZE`: near the budget, after 2 s.)
+        assert_eq!(idle_beyond_after(&things, 0, 2_000), [3, 0, 1]);
     }
 
     #[test]

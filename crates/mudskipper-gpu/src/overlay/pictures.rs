@@ -21,19 +21,6 @@
 //! curve, so that the pictures compare with each other; it is not the game's
 //! own tone curve. A texel that is no number or infinite is drawn magenta,
 //! and counted.
-//!
-//! While frame generation makes frames (`MUD_REC_PICTURES_BETWEEN`, on; `0`
-//! or `off`: the upscaler's pictures as without frame generation), the
-//! pictures are instead the frames shown, in the order they are shown: each
-//! in-between frame and the real frame after it, as presented (the output
-//! size, with the game's UI), copied on the list FFX hands frame generation's
-//! callback (`crate::framegen`), at half the size each way (2 x 2 texels
-//! averaged; the memory holds four times as many). An in-between frame has a
-//! cyan square edged black in its bottom-right corner, and its name ends
-//! `_between` (`_real` the real frame's); FSR's own in-between frames (frames
-//! without the game's motion) are not taken. FFX's list runs on its own
-//! queue, with no fence of ours: a copy is read back once frame generation
-//! has been called [`SHOWN_RUN`] times more.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
@@ -49,16 +36,6 @@ use crate::object::This;
 
 /// Copies taken and not yet read back or let go, at most; one more is missed.
 const OUT_AT_MOST: u64 = 12;
-/// The same for the frames shown, which wait [`SHOWN_RUN`] calls (two copies
-/// a call, or more).
-const OUT_SHOWN_AT_MOST: u64 = 20;
-/// Frame generation's calls after a copy on FFX's list by which that list
-/// has surely run (FFX's swap chain takes no more presents than it has
-/// buffers before the earlier ones have gone).
-const SHOWN_RUN: u64 = 6;
-/// For a few more seconds than this after frame generation's last call, the
-/// frames shown are taken, not the upscaler's pictures.
-const GENERATING_MS: u64 = 1000;
 /// Read-back buffers kept, at most, for use again.
 const FREE_AT_MOST: usize = 24;
 /// Lists holding a copy not yet sent to the card, at most (past it the
@@ -103,20 +80,6 @@ static DONE: AtomicU64 = AtomicU64::new(0);
 static WHOLE: AtomicBool = AtomicBool::new(false);
 /// Some list holds a copy not yet sent.
 static PENDING: AtomicBool = AtomicBool::new(false);
-/// Frame generation's calls, ever, and when the last was (`now_ms`).
-static GENERATED: AtomicU64 = AtomicU64::new(0);
-static GENERATED_AT: AtomicU64 = AtomicU64::new(0);
-/// Of the recording: frame generation's calls while taking (for one in every
-/// so many, and the pictures' numbers).
-static SHOWN_CALLS: AtomicU64 = AtomicU64::new(0);
-/// The recording's last frame line: its frame, clock, seconds since the
-/// start and when it came (the frames shown are named by it); and the
-/// seconds since the start of the last call the frames shown were taken of.
-static LAST_LINE: Mutex<Option<(u64, [u16; 7], f64, Instant)>> = Mutex::new(None);
-static LAST_CALL: Mutex<f64> = Mutex::new(0.0);
-/// Read-back buffers of copies on FFX's list given up on before it surely
-/// ran: kept till the next recording begins.
-static GRAVE: Mutex<Vec<Taken>> = Mutex::new(Vec::new());
 
 /// A picture's copy on its way back: a read-back buffer and where in it.
 struct Taken {
@@ -148,19 +111,6 @@ fn every() -> u64 {
     *N.get_or_init(|| number("MUD_REC_PICTURES_EVERY", 1))
 }
 
-/// While frame generation makes frames, the frames shown are taken
-/// (`MUD_REC_PICTURES_BETWEEN`; on, `0` or `off`: the upscaler's pictures).
-fn between_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("MUD_REC_PICTURES_BETWEEN").map_or(true, |v| !matches!(v.trim(), "0" | "off")))
-}
-
-/// Whether frame generation was called lately (its frames are taken then).
-fn generating() -> bool {
-    let at = GENERATED_AT.load(Relaxed);
-    at != 0 && crate::host::now_ms().saturating_sub(at) < GENERATING_MS
-}
-
 /// The memory the pictures are kept in, GB (`MUD_REC_PICTURES_GB`, 4).
 fn gb() -> u64 {
     static N: OnceLock<u64> = OnceLock::new();
@@ -190,10 +140,6 @@ pub(crate) fn begin(log: &Path) -> Option<String> {
     // (Copies of a recording before, still on lists, are not this one's.)
     clear();
     CALLS.store(0, Relaxed);
-    SHOWN_CALLS.store(0, Relaxed);
-    *lock(&LAST_LINE) = None;
-    *lock(&LAST_CALL) = 0.0;
-    lock(&GRAVE).clear();
     TAKEN.store(0, Relaxed);
     MISSED.store(0, Relaxed);
     KEPT.store(0, Relaxed);
@@ -201,12 +147,7 @@ pub(crate) fn begin(log: &Path) -> Option<String> {
     TAKING.store(true, Relaxed);
     crate::live::REC_PICTURES.get().then(|| {
         format!(
-            "PICTURES on (F1 Pictures with F2): the picture the upscaler is given{}, one upscaling in {}, the last {} GB kept in memory, saved when F2 stops into {}: a PNG each named by its frame's line (clock, frame), pictures.csv and flipbook.html",
-            if between_on() {
-                "; while frame generation makes frames, the frames shown instead (each in-between frame, with a cyan square bottom right, and the real frame after it; at half the size each way; MUD_REC_PICTURES_BETWEEN)"
-            } else {
-                ""
-            },
+            "PICTURES on (F1 Pictures with F2): the picture the upscaler is given, one upscaling in {}, the last {} GB kept in memory, saved when F2 stops into {}: a PNG each named by its frame's line (clock, frame), pictures.csv and flipbook.html",
             every(),
             gb(),
             folder_of(log).display()
@@ -239,6 +180,9 @@ pub(crate) fn end() -> Option<String> {
 pub(crate) fn save() {
     let Some(log) = lock(&LOG).take() else { return };
     if TAKEN.load(Relaxed) == 0 {
+        // (Said, so that a scripted run waiting for the pictures,
+        // `claude-tools\test-run.ps1`, does not wait for nothing.)
+        tracing::info!("F2 pictures: none was taken in this recording, nothing to save");
         return;
     }
     SAVED.store(0, Relaxed);
@@ -397,7 +341,7 @@ fn put<T>(on_list: &mut Vec<(usize, T)>, id: usize, copy: T, most: usize) -> Opt
 /// upscaler, a copy of the title texture `resource` (the colour the upscaler
 /// is given, in host state `state`), of its `render` size from the corner.
 pub(crate) fn take(list: &crate::host::HostList, resource: This, state: u32, render: [u32; 2]) {
-    if !TAKING.load(Relaxed) || !crate::live::REC_PICTURES.get() || (between_on() && generating()) {
+    if !TAKING.load(Relaxed) || !crate::live::REC_PICTURES.get() {
         return;
     }
     if !CALLS.fetch_add(1, Relaxed).is_multiple_of(every()) {
@@ -475,9 +419,6 @@ pub(crate) fn submitted(list: usize) {
 /// `since` seconds after the start: the picture sent last before it is its
 /// (those sent before that one, of frames not shown, are missed).
 pub(crate) fn shown(frame: u64, clock: [u16; 7], since: f64) {
-    if TAKING.load(Relaxed) {
-        *lock(&LAST_LINE) = Some((frame, clock, since, Instant::now()));
-    }
     let mut sent = std::mem::take(&mut *lock(&SENT));
     let Some(taken) = sent.pop() else { return };
     gone(sent.len(), true);
@@ -488,30 +429,10 @@ pub(crate) fn shown(frame: u64, clock: [u16; 7], since: f64) {
     }
     // (Its submission has begun, or is about to: the loop that said so runs
     // before it is counted.)
-    let ready = Ready::Submitted(crate::host::submissions().0 + 1);
-    if !tell(Told::Shown(Box::new(Job { taken, frame, clock, since, ready, kind: Kind::Given }))) {
+    let ready = crate::host::submissions().0 + 1;
+    if !tell(Told::Shown(Box::new(Job { taken, frame, clock, since, ready }))) {
         gone(1, true);
     }
-}
-
-/// What a picture is of.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind {
-    /// What the upscaler was given.
-    Given,
-    /// A real frame as shown (its number among frame generation's calls).
-    Real(u64),
-    /// An in-between frame, of a call, the first or a later one.
-    Between(u64, usize),
-}
-
-/// When a copy has run.
-#[derive(Clone, Copy, Debug)]
-enum Ready {
-    /// Once the submissions up to this one have finished.
-    Submitted(u64),
-    /// Once frame generation has been called so many times.
-    Generated(u64),
 }
 
 struct Job {
@@ -519,125 +440,8 @@ struct Job {
     frame: u64,
     clock: [u16; 7],
     since: f64,
-    ready: Ready,
-    kind: Kind,
-}
-
-/// The frames shown of one frame generation call: their copies, on FFX's
-/// list, sent to be read back in the order they are shown ([`Shown::send`]).
-pub(crate) struct Shown {
-    call: u64,
-    /// Its number among the recording's calls.
-    number: u64,
-    /// The frame line's frame and clock, and when the in-between and the
-    /// real frame were shown (seconds since the start; the real frame half
-    /// the time to the last call later).
-    line: (u64, [u16; 7]),
-    since: [f64; 2],
-    real: Option<Job>,
-    between: Vec<Job>,
-}
-
-impl Shown {
-    /// Frame generation was called (each call, for the copies' readiness):
-    /// the frames shown are taken of this call if F2 records with the
-    /// switch on (one call in [`every`]), after the recording's first line.
-    pub(crate) fn begin() -> Option<Shown> {
-        let generated = GENERATED.fetch_add(1, Relaxed) + 1;
-        GENERATED_AT.store(crate::host::now_ms(), Relaxed);
-        if !TAKING.load(Relaxed) || !crate::live::REC_PICTURES.get() || !between_on() {
-            return None;
-        }
-        let (frame, clock, since, at) = (*lock(&LAST_LINE))?;
-        let number = SHOWN_CALLS.fetch_add(1, Relaxed);
-        if !number.is_multiple_of(every()) {
-            return None;
-        }
-        let now = since + at.elapsed().as_secs_f64();
-        let last = std::mem::replace(&mut *lock(&LAST_CALL), now);
-        let real = now + ((now - last) / 2.0).clamp(0.0, 0.05);
-        Some(Shown { call: generated, number: number + 1, line: (frame, clock), since: [now, real], real: None, between: Vec::new() })
-    }
-
-    /// On FFX's `list`, a copy of `texture` (in `state`, which it is left
-    /// in): the real frame (`between` none: before the in-between frames are
-    /// made of it) or the in-between frame `between` (once made).
-    pub(crate) fn take(&mut self, list: &ID3D12GraphicsCommandList, texture: &ID3D12Resource, state: D3D12_RESOURCE_STATES, between: Option<usize>) {
-        if OUT.load(Relaxed) >= OUT_SHOWN_AT_MOST {
-            MISSED.fetch_add(1, Relaxed);
-            return;
-        }
-        let Some(host) = crate::host::host() else { return };
-        // SAFETY: a live texture.
-        let desc = unsafe { texture.GetDesc() };
-        let size = [u32::try_from(desc.Width).unwrap_or(0), desc.Height];
-        if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
-            || desc.SampleDesc.Count != 1
-            || pixel(desc.Format.0).is_none()
-            || size.iter().any(|&n| n < 2)
-        {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| {
-                tracing::warn!(format = desc.Format.0, ?size, "F2 pictures: a frame shown is of a kind they do not know; none taken");
-            });
-            return;
-        }
-        let Some(taken) = free_one(size, desc.Format.0).or_else(|| made(&host.device, &desc, size)) else {
-            return;
-        };
-        let to = D3D12_TEXTURE_COPY_LOCATION {
-            // SAFETY: a borrowed pointer the location never releases.
-            pResource: unsafe { std::mem::transmute_copy(&taken.buffer) },
-            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: taken.footprint },
-        };
-        let from = D3D12_TEXTURE_COPY_LOCATION {
-            // SAFETY: as above.
-            pResource: unsafe { std::mem::transmute_copy(texture) },
-            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
-        };
-        let moved = (state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0) == 0;
-        // SAFETY: FFX's open list, live resources; the texture moved to the
-        // copy source state and back, the read-back buffer in the copy
-        // destination's for good.
-        unsafe {
-            if moved {
-                list.ResourceBarrier(&[crate::host::transition(texture, state, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
-            }
-            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
-            if moved {
-                list.ResourceBarrier(&[crate::host::transition(texture, D3D12_RESOURCE_STATE_COPY_SOURCE, state)]);
-            }
-        }
-        OUT.fetch_add(1, Relaxed);
-        TAKEN.fetch_add(1, Relaxed);
-        let (frame, clock) = self.line;
-        let since = self.since[usize::from(between.is_none())];
-        let n = self.number;
-        let job = Job {
-            taken,
-            frame,
-            clock,
-            since,
-            ready: Ready::Generated(self.call + SHOWN_RUN),
-            kind: between.map_or(Kind::Real(n), |b| Kind::Between(n, b)),
-        };
-        match between {
-            Some(_) => self.between.push(job),
-            None => self.real = Some(job),
-        }
-    }
-
-    /// Sends the copies to be read back: the in-between frames, then the
-    /// real one (as they are shown).
-    pub(crate) fn send(self) {
-        for job in self.between.into_iter().chain(self.real) {
-            if !tell(Told::Shown(Box::new(job))) {
-                gone(1, true);
-            }
-        }
-    }
+    /// Its copy has run once the submissions up to this one have finished.
+    ready: u64,
 }
 
 enum Told {
@@ -668,7 +472,6 @@ struct Picture {
     exposure: f32,
     /// Texels that are no number or infinite.
     odd: u32,
-    kind: Kind,
     /// Its file's name.
     name: String,
 }
@@ -726,17 +529,9 @@ fn make_room(kept: &mut VecDeque<Picture>, room: usize, short: bool) {
 
 fn read(job: Job, look: &mut Look) -> Option<Picture> {
     let began = Instant::now();
-    let ran = || match job.ready {
-        Ready::Submitted(n) => crate::host::submissions().1 >= n,
-        Ready::Generated(n) => GENERATED.load(Relaxed) >= n,
-    };
-    while !ran() {
+    while crate::host::submissions().1 < job.ready {
         if began.elapsed() > RUN_AT_MOST {
-            // (Its list holds the buffer till it has run; FFX's list does
-            // not hold ours.)
-            if matches!(job.ready, Ready::Generated(_)) {
-                lock(&GRAVE).push(job.taken);
-            }
+            // (Its list holds the buffer till it has run.)
             return None;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -744,7 +539,6 @@ fn read(job: Job, look: &mut Look) -> Option<Picture> {
     let f = job.taken.footprint.Footprint;
     let (width, height, pitch) = (f.Width as usize, f.Height as usize, f.RowPitch as usize);
     let pixel = pixel(f.Format.0)?;
-    let half = job.kind != Kind::Given;
     let mut data = std::ptr::null_mut();
     // SAFETY: the copy has run; the mapping spans the footprint's rows (the
     // last one without its padding).
@@ -752,36 +546,13 @@ fn read(job: Job, look: &mut Look) -> Option<Picture> {
         job.taken.buffer.Map(0, None, Some(&mut data)).ok()?;
         let at = data.cast::<u8>().add(job.taken.footprint.Offset as usize);
         let rows = std::slice::from_raw_parts(at, pitch * (height - 1) + width * pixel.bytes());
-        let made = look.picture(rows, [width, height, pitch], pixel, half);
+        let made = look.picture(rows, [width, height, pitch], pixel);
         job.taken.buffer.Unmap(0, None);
         made
     };
     freed(job.taken);
-    let (width, height) = if half { (f.Width / 2, f.Height / 2) } else { (f.Width, f.Height) };
-    let mut rgb = rgb;
-    if matches!(job.kind, Kind::Between(..)) {
-        mark(&mut rgb, width as usize, height as usize);
-    }
-    let name = file_name(job.clock, job.frame, job.kind);
-    Some(Picture { frame: job.frame, clock: job.clock, since: job.since, width, height, rgb, exposure, odd, kind: job.kind, name })
-}
-
-/// The in-between frames' mark: a cyan square edged black in the
-/// bottom-right corner of an RGB picture of `width` x `height`.
-fn mark(rgb: &mut [u8], width: usize, height: usize) {
-    let side = (height / 14).max(6).min(width).min(height);
-    let inset = (height / 60).min(width - side).min(height - side);
-    let edge = (side / 7).max(2);
-    let (x0, y0) = (width - inset - side, height - inset - side);
-    for y in y0..y0 + side {
-        for x in x0..x0 + side {
-            let rim = x < x0 + edge || x >= x0 + side - edge || y < y0 + edge || y >= y0 + side - edge;
-            let at = (y * width + x) * 3;
-            if let Some(p) = rgb.get_mut(at..at + 3) {
-                p.copy_from_slice(if rim { &[0, 0, 0] } else { &[0, 255, 255] });
-            }
-        }
-    }
+    let name = file_name(job.clock, job.frame);
+    Some(Picture { frame: job.frame, clock: job.clock, since: job.since, width: f.Width, height: f.Height, rgb, exposure, odd, name })
 }
 
 /// How float pictures are made 8-bit.
@@ -804,9 +575,7 @@ impl Look {
     /// A picture's 8-bit RGB from `rows` of `[width, height, pitch]`, the
     /// exposure it was made with (0: not floats), and how many of its texels
     /// are no number or infinite.
-    /// With `half`: at half the size each way, each texel the mean of 2 x 2
-    /// (magenta if one of them is no number or infinite).
-    fn picture(&mut self, rows: &[u8], [width, height, pitch]: [usize; 3], pixel: Pixel, half: bool) -> (Vec<u8>, f32, u32) {
+    fn picture(&mut self, rows: &[u8], [width, height, pitch]: [usize; 3], pixel: Pixel) -> (Vec<u8>, f32, u32) {
         let bytes = pixel.bytes();
         let line = move |y: usize| &rows[y * pitch..][..width * bytes];
         let exposure = if pixel.float() {
@@ -829,39 +598,13 @@ impl Look {
             (!h.iter().any(|h| h & 0x7c00 == 0x7c00)).then(|| h.map(|h| table[usize::from(h)]))
         };
         let mut odd = 0;
-        if !half {
-            let mut rgb = Vec::with_capacity(width * height * 3);
-            for y in 0..height {
-                for p in line(y).chunks_exact(bytes) {
-                    rgb.extend(texel(p).unwrap_or_else(|| {
-                        odd += 1;
-                        ODD
-                    }));
-                }
-            }
-            return (rgb, exposure, odd);
-        }
-        let (w, h) = (width / 2, height / 2);
-        let mut rgb = Vec::with_capacity(w * h * 3);
-        for y in 0..h {
-            let (a, b) = (line(2 * y), line(2 * y + 1));
-            for (pa, pb) in a.chunks_exact(2 * bytes).zip(b.chunks_exact(2 * bytes)) {
-                let mut sum = [0u16; 3];
-                let mut bad = false;
-                for p in [&pa[..bytes], &pa[bytes..], &pb[..bytes], &pb[bytes..]] {
-                    match texel(p) {
-                        Some(t) => {
-                            for (s, t) in sum.iter_mut().zip(t) {
-                                *s += u16::from(t);
-                            }
-                        }
-                        None => {
-                            odd += 1;
-                            bad = true;
-                        }
-                    }
-                }
-                rgb.extend(if bad { ODD } else { sum.map(|s| ((s + 2) / 4) as u8) });
+        let mut rgb = Vec::with_capacity(width * height * 3);
+        for y in 0..height {
+            for p in line(y).chunks_exact(bytes) {
+                rgb.extend(texel(p).unwrap_or_else(|| {
+                    odd += 1;
+                    ODD
+                }));
             }
         }
         (rgb, exposure, odd)
@@ -1005,42 +748,26 @@ fn clock_text(c: [u16; 7]) -> String {
     format!("{:02}:{:02}:{:02}.{:03}", c[3], c[4], c[5], c[6])
 }
 
-/// `02-53-19.695_f000123.png`: its frame's line's clock, and the frame; of a
-/// frame shown, then its number among frame generation's calls and whether
-/// real or in-between (`_s000457_between.png`, a later one of the call
-/// `_between2`; `_s000457_real.png`: by name, as they are shown).
-fn file_name(clock: [u16; 7], frame: u64, kind: Kind) -> String {
-    let stem = format!("{:02}-{:02}-{:02}.{:03}_f{frame:06}", clock[3], clock[4], clock[5], clock[6]);
-    match kind {
-        Kind::Given => format!("{stem}.png"),
-        Kind::Real(n) => format!("{stem}_s{n:06}_real.png"),
-        Kind::Between(n, 0) => format!("{stem}_s{n:06}_between.png"),
-        Kind::Between(n, b) => format!("{stem}_s{n:06}_between{}.png", b + 1),
-    }
+/// `02-53-19.695_f000123.png`: its frame's line's clock, and the frame.
+fn file_name(clock: [u16; 7], frame: u64) -> String {
+    format!("{:02}-{:02}-{:02}.{:03}_f{frame:06}.png", clock[3], clock[4], clock[5], clock[6])
 }
 
-/// What the list calls a picture's kind.
-fn kind_text(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Given => "given the upscaler",
-        Kind::Real(_) => "real frame shown",
-        Kind::Between(..) => "in-between frame shown",
-    }
-}
-
+/// `pictures.csv`: each picture's file, frame, clock, time, exposure and odd
+/// texels (its kind is always what the upscaler was given; the column is
+/// kept for the tools that read it).
 fn listed(kept: &VecDeque<Picture>) -> String {
     let mut out = String::from("file,frame,clock,seconds since the start,exposure,texels no number or infinite,kind\n");
     for p in kept {
         let exposure = if p.exposure > 0.0 { format!("{}", p.exposure) } else { String::new() };
         let _ = writeln!(
             out,
-            "{},{},{},{:.3},{exposure},{},{}",
+            "{},{},{},{:.3},{exposure},{},given the upscaler",
             p.name,
             p.frame,
             clock_text(p.clock),
             p.since,
-            p.odd,
-            kind_text(p.kind)
+            p.odd
         );
     }
     out
@@ -1227,8 +954,7 @@ mod tests {
         Picture {
             frame,
             clock,
-            kind: Kind::Given,
-            name: file_name(clock, frame, Kind::Given),
+            name: file_name(clock, frame),
             since: frame as f64 / 60.0,
             width: 1,
             height: 1,
@@ -1240,15 +966,8 @@ mod tests {
 
     #[test]
     fn a_picture_is_named_by_its_frames_line() {
-        assert_eq!(file_name([2026, 12, 3, 2, 53, 19, 695], 123, Kind::Given), "02-53-19.695_f000123.png");
-        assert_eq!(file_name([2026, 12, 3, 23, 5, 9, 7], 1_234_567, Kind::Given), "23-05-09.007_f1234567.png");
-        // The frames shown: by name in the order they are shown.
-        let c = [2026, 12, 3, 2, 53, 19, 695];
-        let names = [Kind::Between(457, 0), Kind::Between(457, 1), Kind::Real(457), Kind::Between(458, 0)].map(|k| file_name(c, 123, k));
-        assert_eq!(names[0], "02-53-19.695_f000123_s000457_between.png");
-        assert_eq!(names[1], "02-53-19.695_f000123_s000457_between2.png");
-        assert_eq!(names[2], "02-53-19.695_f000123_s000457_real.png");
-        assert!(names.is_sorted(), "{names:?}");
+        assert_eq!(file_name([2026, 12, 3, 2, 53, 19, 695], 123), "02-53-19.695_f000123.png");
+        assert_eq!(file_name([2026, 12, 3, 23, 5, 9, 7], 1_234_567), "23-05-09.007_f1234567.png");
         assert_eq!(clock_text([2026, 12, 3, 2, 53, 19, 5]), "02:53:19.005");
         let log = Path::new(r"C:\x\recordings\recording-2026-12-03-025316.txt");
         assert_eq!(folder_of(log), Path::new(r"C:\x\recordings\recording-2026-12-03-025316-pictures"));
@@ -1340,17 +1059,17 @@ mod tests {
         assert_eq!(measured(&rows(w, h, 0.0), [w, h, w * 8], Pixel::F16), None);
         // Fixed from the first picture not black, whatever comes after.
         let mut look = Look::new(1.0, false);
-        let (_, black, _) = look.picture(&rows(w, h, 0.0), [w, h, w * 8], Pixel::F16, false);
+        let (_, black, _) = look.picture(&rows(w, h, 0.0), [w, h, w * 8], Pixel::F16);
         assert_eq!(black, 2.0);
-        let (rgb, first, odd) = look.picture(&bright, [w, h, w * 8], Pixel::F16, false);
+        let (rgb, first, odd) = look.picture(&bright, [w, h, w * 8], Pixel::F16);
         assert!((first - 2.0 * MID_GREY / 4.0).abs() < 1e-3, "{first}");
         assert_eq!((rgb.len(), odd), (w * h * 3, 0));
-        let (_, later, _) = look.picture(&rows(w, h, 0.25), [w, h, w * 8], Pixel::F16, false);
+        let (_, later, _) = look.picture(&rows(w, h, 0.25), [w, h, w * 8], Pixel::F16);
         assert_eq!(later, first);
         // Each on itself.
         let mut each = Look::new(0.0, true);
-        let (_, a, _) = each.picture(&bright, [w, h, w * 8], Pixel::F16, false);
-        let (_, b, _) = each.picture(&rows(w, h, 0.25), [w, h, w * 8], Pixel::F16, false);
+        let (_, a, _) = each.picture(&bright, [w, h, w * 8], Pixel::F16);
+        let (_, b, _) = each.picture(&rows(w, h, 0.25), [w, h, w * 8], Pixel::F16);
         assert!((a * 16.0 - b).abs() < 1e-2 * b, "{a} {b}");
     }
 
@@ -1360,54 +1079,11 @@ mod tests {
         let mut bytes = rows(w, h, 0.5);
         bytes[8..10].copy_from_slice(&0x7e00u16.to_le_bytes());
         bytes[16 + 2..16 + 4].copy_from_slice(&0x7c00u16.to_le_bytes());
-        let (rgb, _, odd) = Look::new(0.0, false).picture(&bytes, [w, h, w * 8], Pixel::F16, false);
+        let (rgb, _, odd) = Look::new(0.0, false).picture(&bytes, [w, h, w * 8], Pixel::F16);
         assert_eq!(odd, 2);
         assert_eq!(rgb[3..6], ODD);
         assert_eq!(rgb[6..9], ODD);
         assert_ne!(rgb[0..3], ODD);
-    }
-
-    /// Halved, each texel the mean of 2 x 2; one of no number makes its
-    /// texel magenta.
-    #[test]
-    fn a_half_picture_averages_four_texels() {
-        let (w, h) = (4, 2);
-        // RGBA8: the left pair black and white, the right pair grey.
-        let mut bytes = Vec::new();
-        for _ in 0..h {
-            bytes.extend([0, 0, 0, 255, 255, 255, 255, 255, 100, 100, 100, 255, 100, 100, 100, 255]);
-        }
-        let (rgb, exposure, odd) = Look::new(0.0, false).picture(&bytes, [w, h, w * 4], Pixel::Rgba8, true);
-        assert_eq!((rgb, exposure, odd), (vec![128, 128, 128, 100, 100, 100], 0.0, 0));
-        let mut floats = rows(w, h, 0.5);
-        floats[8..10].copy_from_slice(&0x7e00u16.to_le_bytes());
-        let (rgb, _, odd) = Look::new(0.0, false).picture(&floats, [w, h, w * 8], Pixel::F16, true);
-        assert_eq!(odd, 1);
-        assert_eq!(rgb[..3], ODD);
-        assert_ne!(rgb[3..6], ODD);
-    }
-
-    /// The in-between frames' mark: cyan edged black in the bottom-right
-    /// corner, nothing else touched.
-    #[test]
-    fn the_mark_is_in_the_bottom_right_corner() {
-        let (w, h) = (192, 108);
-        let mut rgb = vec![7u8; w * h * 3];
-        mark(&mut rgb, w, h);
-        let at = |x: usize, y: usize| [rgb[(y * w + x) * 3], rgb[(y * w + x) * 3 + 1], rgb[(y * w + x) * 3 + 2]];
-        let (side, inset) = (h / 14, h / 60);
-        let (x0, y0) = (w - inset - side, h - inset - side);
-        assert_eq!(at(x0, y0), [0, 0, 0]);
-        assert_eq!(at(x0 + side / 2, y0 + side / 2), [0, 255, 255]);
-        assert_eq!(at(w - 1, h - 1), [7, 7, 7]);
-        assert_eq!(at(0, 0), [7, 7, 7]);
-        assert_eq!(at(x0 - 1, y0 + side / 2), [7, 7, 7]);
-        let touched = rgb.chunks_exact(3).filter(|p| *p != [7, 7, 7]).count();
-        assert_eq!(touched, side * side);
-        // A picture too small for the mark's inset still takes it whole.
-        let mut tiny = vec![7u8; 6 * 6 * 3];
-        mark(&mut tiny, 6, 6);
-        assert!(tiny.chunks_exact(3).any(|p| p == [0, 255, 255]));
     }
 
     #[test]

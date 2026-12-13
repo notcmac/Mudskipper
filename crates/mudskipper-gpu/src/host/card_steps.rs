@@ -981,7 +981,7 @@ impl Taken {
     pub(super) fn landed(self) {
         // The host copies its steps held go; its commands stay until the
         // next use resets it.
-        drop(std::mem::take(&mut *self.own.list.deferred()));
+        self.own.list.clear_deferred();
         POOL.lock().unwrap_or_else(|e| e.into_inner()).push(self.own);
     }
 }

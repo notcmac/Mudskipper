@@ -341,11 +341,21 @@ pub(crate) fn paced(frame: u64) {
     with(by_present(frame), |r| r.taken = Some(now));
 }
 
-/// What our `Present`s hand the system, oldest first: per present of ours,
-/// its frame, FFX's generated frames shown before it (counted as frame
-/// generation asks for them, [`generating`]), and whether it is our pacer's
-/// in-between frame.
-static EXPECTED: Mutex<VecDeque<(u64, u32, bool)>> = Mutex::new(VecDeque::new());
+thread_local! {
+    /// Our `Present` under way on this thread, for the swap chain's own
+    /// present made inside it: its frame, whether it is our pacer's
+    /// in-between frame, and whether the system's present was seen yet.
+    ///
+    /// (Until 2026-12-12 our presents waited in a queue, oldest first, for
+    /// the system's presents to take them in turn. Presents of ours the hook
+    /// did not see (83 at drive E's hitch at 10:22:13) left it 16 entries
+    /// behind for good, its cap: every frame then took the system's present
+    /// of the frame 8 later as its own, and "card done → real frame handed
+    /// over" read 185-300 ms from then on. The swap chain's present is made
+    /// inside ours, on our thread: it is ours by the thread, and one not seen
+    /// is said and costs nothing after it.)
+    static OURS_HERE: Cell<Option<(u64, bool, bool)>> = const { Cell::new(None) };
+}
 
 /// Our presents so far, and whether the hook on DXGI's presents turned out
 /// to see none of them (then frames count as shown at our return).
@@ -357,24 +367,12 @@ fn hooked() -> bool {
     os::installed() && !BLIND.load(Relaxed)
 }
 
-/// Frame generation asks for `frames` generated frames, shown before the
-/// real one of the present being made (FFX does this inside our `Present`,
-/// before it shows any of them: `crate::framegen`'s callback).
-pub(crate) fn generating(frames: u32) {
-    if !os::installed() {
-        return;
-    }
-    if let Some((_, generated, _)) = EXPECTED.lock().unwrap_or_else(PoisonError::into_inner).back_mut() {
-        *generated += frames.max(1);
-    }
-}
-
 /// Our `Present` is called for the title's present numbered `frame`: on our
-/// pacer's thread its in-between frame or its real one, else on our line;
-/// `generated`: FFX generates a frame before it.
-pub(crate) fn presenting(generated: bool, frame: u64) {
+/// pacer's thread its in-between frame (or a gap frame, shown before the
+/// late real one) or its real one, else on our line.
+pub(crate) fn presenting(frame: u64) {
     let pacer = crate::host::multi::pacing();
-    let between = pacer && crate::host::multi::showing_between().is_some();
+    let between = pacer && crate::host::multi::shown() != crate::framegen::Shown::Real;
     if !pacer {
         // (Anti-Lag 2's mark of the frame's end, `MUD_ANTILAG_FG_MARKS`.)
         crate::antilag::end_of_rendering();
@@ -388,17 +386,11 @@ pub(crate) fn presenting(generated: bool, frame: u64) {
                 r.first_line.get_or_insert(now);
             } else {
                 r.line = Some(now);
-                r.generated |= generated;
             }
         });
     }
     if hooked() {
-        let mut expected = EXPECTED.lock().unwrap_or_else(PoisonError::into_inner);
-        expected.push_back((id, 0, between));
-        while expected.len() > 16 {
-            expected.pop_front();
-            COUNTS[UNMATCHED].fetch_add(1, Relaxed);
-        }
+        OURS_HERE.set(Some((id, between, false)));
     }
 }
 
@@ -406,13 +398,19 @@ pub(crate) fn presenting(generated: bool, frame: u64) {
 /// the card has run the present's copy (none: not known).
 pub(crate) fn presented(ok: bool, fence: Option<(&ID3D12Fence, u64)>) {
     let (id, between) = PRESENTING.replace((0, false));
+    // The system's present of this one of ours not seen: said; nothing
+    // after it is taken for it.
+    if let Some((_, _, false)) = OURS_HERE.take()
+        && hooked()
+    {
+        COUNTS[UNMATCHED].fetch_add(1, Relaxed);
+    }
     if !wanted() {
         return;
     }
     let now = Instant::now();
     if OURS.fetch_add(1, Relaxed) == 300 && os::installed() && OS_EVER.load(Relaxed) == 0 {
         BLIND.store(true, Relaxed);
-        EXPECTED.lock().unwrap_or_else(PoisonError::into_inner).clear();
         tracing::warn!(
             "latency (MUD_LATENCY): the hook on DXGI's presents saw none of 300; frames count as shown when our Present returns"
         );
@@ -491,8 +489,7 @@ fn os_before(flags: u32) -> Option<bool> {
     if flags & DXGI_PRESENT_TEST != 0 {
         return None;
     }
-    let expected = EXPECTED.lock().unwrap_or_else(PoisonError::into_inner);
-    expected.front().map(|&(_, generated, between)| generated > 0 || between)
+    OURS_HERE.get().map(|(_, between, _)| between)
 }
 
 /// The swap chain's own presents ever seen.
@@ -501,9 +498,9 @@ static OS_EVER: AtomicU64 = AtomicU64::new(0);
 /// `DXGI_PRESENT_TEST`: a present that shows nothing.
 const DXGI_PRESENT_TEST: u32 = 1;
 
-/// The swap chain's own `Present` returned (`sync`, `flags`), called at
-/// `called`.
-fn os_after(sync: u32, flags: u32, called: Instant) {
+/// The swap chain's own `Present` returned `hr` (`sync`, `flags`), called
+/// at `called`.
+fn os_after(sync: u32, flags: u32, called: Instant, hr: i32) {
     if flags & DXGI_PRESENT_TEST != 0 {
         return;
     }
@@ -517,7 +514,9 @@ fn os_after(sync: u32, flags: u32, called: Instant) {
     if MODE.swap(mode, Relaxed) != mode {
         tracing::info!(sync, flags = format_args!("{flags:#x}"), "the swap chain's own presents (DXGI_PRESENT_ALLOW_TEARING is 0x200)");
     }
-    let shown = next_shown(&mut EXPECTED.lock().unwrap_or_else(PoisonError::into_inner));
+    let mut here = OURS_HERE.get();
+    let shown = shown_here(&mut here, hr >= 0);
+    OURS_HERE.set(here);
     match shown {
         Shown::Between(id) => {
             COUNTS[OS_GENERATED].fetch_add(1, Relaxed);
@@ -537,6 +536,7 @@ fn os_after(sync: u32, flags: u32, called: Instant) {
         Shown::Unexpected => {
             COUNTS[UNEXPECTED].fetch_add(1, Relaxed);
         }
+        Shown::Failed => {}
     }
 }
 
@@ -548,24 +548,26 @@ enum Shown {
     Between(u64),
     /// The real frame of the frame with this number.
     Real(u64),
-    /// Nothing of ours was waiting.
+    /// No present of ours under way on this thread, or one whose system
+    /// present was seen already.
     Unexpected,
+    /// The system's present failed (a refused flag, retried): nothing shown.
+    Failed,
 }
 
-/// The swap chain showed a frame: which, by what our presents await
-/// (`expected`, [`EXPECTED`]), now taken off it.
-fn next_shown(expected: &mut VecDeque<(u64, u32, bool)>) -> Shown {
-    match expected.front_mut() {
-        Some((id, generated, _)) if *generated > 0 => {
-            *generated -= 1;
-            Shown::Between(*id)
+/// The swap chain's own present returned (`ok`: it succeeded) inside our
+/// present under way on this thread (`here`, [`OURS_HERE`], marked seen):
+/// what it showed.
+fn shown_here(here: &mut Option<(u64, bool, bool)>, ok: bool) -> Shown {
+    match here {
+        Some((id, between, seen @ false)) => {
+            if !ok {
+                return Shown::Failed;
+            }
+            *seen = true;
+            if *between { Shown::Between(*id) } else { Shown::Real(*id) }
         }
-        Some(_) => match expected.pop_front() {
-            Some((id, _, true)) => Shown::Between(id),
-            Some((id, _, false)) => Shown::Real(id),
-            None => Shown::Unexpected,
-        },
-        None => Shown::Unexpected,
+        _ => Shown::Unexpected,
     }
 }
 
@@ -745,7 +747,7 @@ fn say(s: &mut Sums) {
         counts[HELD],
         counts[HELD_US] as f64 / 1000.0 / counts[HELD].max(1) as f64,
         held_most as f64 / 1000.0,
-        if crate::antilag::fg_marks() { "on (MUD_ANTILAG_FG_MARKS)" } else { "off" },
+        crate::antilag::marks_said(),
         if hooked() { "the swap chain's own Present (hooked)" } else { "our Present's return (no hook)" },
     );
 }
@@ -754,7 +756,7 @@ fn say(s: &mut Sums) {
 /// swap chain presents, where the latency is measured or Anti-Lag 2's frame
 /// types are sent (`crate::antilag::fg_marks`).
 pub(crate) fn before_swap_chain(factory: &IDXGIFactory2, queue: &ID3D12CommandQueue) {
-    if !(wanted() || crate::antilag::fg_marks()) || os::installed() {
+    if !(wanted() || crate::antilag::fg_marks_armed()) || os::installed() {
         return;
     }
     match os::install(factory, queue) {
@@ -806,7 +808,7 @@ mod os {
         let called = Instant::now();
         // SAFETY: the caller's own call, passed on.
         let hr = unsafe { original(this, sync, flags) };
-        os_after(sync, flags, called);
+        os_after(sync, flags, called, hr);
         hr
     }
 
@@ -818,7 +820,7 @@ mod os {
         let called = Instant::now();
         // SAFETY: the caller's own call, passed on.
         let hr = unsafe { original(this, sync, flags, parameters) };
-        os_after(sync, flags, called);
+        os_after(sync, flags, called, hr);
         hr
     }
 
@@ -927,27 +929,39 @@ mod tests {
         assert!(stretches(&before)[1].is_some_and(|v| (v - 69.0).abs() < 0.01));
     }
 
+    /// The system's presents are ours by the thread: a present of ours
+    /// whose system present was never seen (drive E's hitch) leaves no
+    /// offset behind it, and a refused one retried counts once.
     #[test]
-    fn the_systems_presents_are_matched_to_ours_in_between_frames_first() {
-        // Present 7 had one FFX frame before it, 8 none, 9 two; 10 is our
-        // pacer's in-between frame, then its real one.
-        let mut expected: VecDeque<(u64, u32, bool)> =
-            [(7, 1, false), (8, 0, false), (9, 2, false), (10, 0, true), (10, 0, false)].into_iter().collect();
-        let shown: Vec<Shown> = (0..8).map(|_| next_shown(&mut expected)).collect();
+    fn the_systems_presents_are_matched_to_ours_by_the_thread() {
+        let mut shown = Vec::new();
+        // Our pacer's in-between frame of 10, then its real one.
+        for (id, between) in [(10, true), (10, false)] {
+            let mut here = Some((id, between, false));
+            shown.push(shown_here(&mut here, true));
+            // A second system present inside the same one of ours.
+            shown.push(shown_here(&mut here, true));
+        }
+        // Ours of 11 to 30 never seen there; then 31, whose first try was
+        // refused (tearing) and retried.
+        let mut here = Some((31, false, false));
+        shown.push(shown_here(&mut here, false));
+        shown.push(shown_here(&mut here, true));
+        // None of ours under way on this thread.
+        shown.push(shown_here(&mut None, true));
         assert_eq!(
             shown,
             [
-                Shown::Between(7),
-                Shown::Real(7),
-                Shown::Real(8),
-                Shown::Between(9),
-                Shown::Between(9),
-                Shown::Real(9),
                 Shown::Between(10),
+                Shown::Unexpected,
                 Shown::Real(10),
+                Shown::Unexpected,
+                Shown::Failed,
+                Shown::Real(31),
+                Shown::Unexpected,
             ]
         );
-        assert_eq!(next_shown(&mut expected), Shown::Unexpected);
+        assert_eq!(here, Some((31, false, true)));
     }
 
     #[test]

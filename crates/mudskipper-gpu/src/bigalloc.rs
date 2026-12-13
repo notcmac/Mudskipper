@@ -41,6 +41,9 @@ fn state() -> u8 {
             decided |= 4;
         }
     }
+    if switched_one("MUD_RAM_HEAPS") {
+        decided |= 8;
+    }
     // The first reader decides; every later call sees that.
     let _ = ON.compare_exchange(0, decided, Relaxed, Relaxed);
     ON.load(Relaxed)
@@ -84,6 +87,57 @@ fn switched_off(name: &str) -> bool {
 #[cfg(not(windows))]
 fn switched_off(_: &str) -> bool {
     true
+}
+
+/// `name=1` in the environment, read without allocating.
+#[cfg(windows)]
+fn switched_one(name: &str) -> bool {
+    use windows_sys::Win32::System::Environment::GetEnvironmentVariableW;
+    let mut wide = [0u16; 64];
+    for (to, from) in wide.iter_mut().take(63).zip(name.encode_utf16()) {
+        *to = from;
+    }
+    let mut value = [0u16; 8];
+    // SAFETY: a terminated name and a buffer of the size given.
+    let n = unsafe { GetEnvironmentVariableW(wide.as_ptr(), value.as_mut_ptr(), value.len() as u32) };
+    n == 1 && value[0] == u16::from(b'1')
+}
+
+#[cfg(not(windows))]
+fn switched_one(_: &str) -> bool {
+    false
+}
+
+/// With `MUD_RAM_HEAPS=1` (the line of RAM by owner sums the heaps,
+/// `crate::ram`): the bytes alive of our blocks under [`BIG`] (Rust's
+/// allocations in the process heap, the title's `XMemAlloc` among them), and
+/// of them the title's `XMemAlloc` ([`title_heap_bytes`]); two atomic
+/// additions an allocation, none without the switch.
+static SMALL_LIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static TITLE_LIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn counting() -> bool {
+    state() & 8 != 0
+}
+
+fn small(delta: i64) {
+    if counting() {
+        SMALL_LIVE.fetch_add(delta, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The title's `XMemAlloc` (`mudskipper_hle`'s xmem) made (`delta` > 0) or
+/// let go of a block of that many bytes: counted with `MUD_RAM_HEAPS=1`.
+pub fn title_heap_bytes(delta: i64) {
+    if counting() {
+        TITLE_LIVE.fetch_add(delta, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// [`SMALL_LIVE`] and [`TITLE_LIVE`] (bytes; 0 without `MUD_RAM_HEAPS=1`).
+pub(crate) fn small_live() -> [u64; 2] {
+    use std::sync::atomic::Ordering::Relaxed;
+    [SMALL_LIVE.load(Relaxed).max(0) as u64, TITLE_LIVE.load(Relaxed).max(0) as u64]
 }
 
 /// The size a block of `size` bytes (at least [`BIG`]) is made at: rounded
@@ -208,7 +262,11 @@ pub(crate) unsafe fn alloc(layout: Layout, zeroed: bool) -> *mut u8 {
         return make(layout.size(), zeroed);
     }
     // SAFETY: the caller's contract, passed on.
-    unsafe { if zeroed { System.alloc_zeroed(layout) } else { System.alloc(layout) } }
+    let at = unsafe { if zeroed { System.alloc_zeroed(layout) } else { System.alloc(layout) } };
+    if !at.is_null() {
+        small(layout.size() as i64);
+    }
+    at
 }
 
 /// [`GlobalAlloc::dealloc`].
@@ -220,6 +278,7 @@ pub(crate) unsafe fn dealloc(at: *mut u8, layout: Layout) {
         let_go(at, layout.size());
         return;
     }
+    small(-(layout.size() as i64));
     // SAFETY: the caller's contract, passed on.
     unsafe { System.dealloc(at, layout) }
 }
@@ -234,7 +293,11 @@ pub(crate) unsafe fn realloc(at: *mut u8, layout: Layout, size: usize) -> *mut u
     };
     if !direct(&layout) && !direct(&new) {
         // SAFETY: the caller's contract, passed on.
-        return unsafe { System.realloc(at, layout, size) };
+        let moved = unsafe { System.realloc(at, layout, size) };
+        if !moved.is_null() {
+            small(size as i64 - layout.size() as i64);
+        }
+        return moved;
     }
     // Made at its class's size: one of the same class fits as it is.
     if keeping() && direct(&layout) && direct(&new) && class(layout.size()) == class(size) {

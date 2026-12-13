@@ -183,6 +183,9 @@ pub extern "system" fn update_hook(manager: *mut u8) {
     }
     // The Cheats tab's waiting clicks: this is the game's update thread.
     crate::title_cheats::update_point();
+    // `MUD_TITLE_PRESET=dump`: the console's own presets against the live
+    // settings, once.
+    preset_dump_point(manager);
     if !mudskipper_gpu::overlay::feed::title_settings_pending() {
         return;
     }
@@ -382,9 +385,354 @@ fn request(base: usize, manager: *mut u8, changes: &[(&'static str, u32)]) -> Re
     Ok((said.join(", "), changed))
 }
 
+/// The console's own presets (`MUD_TITLE_PRESET=dump`, off unless set; the
+/// decompile plan's R0.11, chapter 11 P2, 2026-12-12). Read-only.
+///
+/// What the title does (1.0.2.1, image offsets):
+///
+/// - The manager's init (vtable slot +0x08, +0x5b563a0) loads its presets
+///   file into a map at +0x2470 (count) / +0x2478 (buckets of 0x110 bytes,
+///   16 entries each: the 32-bit key at +0x10 + 16i, the parsed node at
+///   +0x18 + 16i).
+/// - At first start +0x5b56bc0 fills the default settings wrapper from
+///   preset 0xbeefbabe on Series X (0xdeadbeef on Series S) through slot
+///   +0xe8 ([`FILL_AT`]: `fill(manager, key, wrapper)`, the parser loading
+///   the preset's node into the wrapper as its structure, the wrapper's
+///   vtable +8, says), and keeps the key at +0x6f0 of the wrapper.
+/// - The wrapper owns one thing, a string at +0x668 (16 bytes; inline when
+///   byte +0xf has its top bit, with the length in the low bits; else a
+///   pointer at +0): the copy (+0x1d70750) copies it by value.
+///
+/// The dump: on the title's settings update ([`update_hook`], its own
+/// thread), once the presets are loaded, five seconds after the update's
+/// first call and with no change of settings waiting, the current wrapper
+/// is copied twice, each copy's string made an empty inline one (so a load
+/// into it never frees the live one's), each filled from one preset, and
+/// every field of the table (`title_quality::KNOBS`) that the preset sets
+/// otherwise than the live settings is logged by name, with the other bytes
+/// of the collection that differ. The copies are never handed to the title
+/// again (and kept: whatever the load made in them stays as made).
+const FILL_SLOT: usize = 0xe8;
+const FILL_AT: usize = 0x1d7_04f0;
+const PRESET_COUNT: usize = 0x2470;
+const WRAPPER_STRING: usize = 0x668;
+const WRAPPER_PRESET: usize = 0x6f0;
+/// The presets: Series X, Series S.
+const PRESETS: [(u32, &str); 2] = [(0xbeef_babe, "Series X"), (0xdead_beef, "Series S")];
+
+/// What `MUD_TITLE_PRESET` asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PresetAsk {
+    Off,
+    /// `dump`: read-only.
+    Dump,
+    /// `seriesx` (2026-12-12): the dump, then the Series X preset's values
+    /// asked of the title's own settings request where the live ones
+    /// differ, and held there (`MUD_TITLE_QUALITY`'s levels follow them).
+    SeriesX,
+}
+
+/// [`PresetAsk`] of the switch's value. Pure.
+fn preset_ask_of(value: Option<&str>) -> PresetAsk {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("dump") => PresetAsk::Dump,
+        Some("seriesx" | "xbx" | "series x") => PresetAsk::SeriesX,
+        _ => PresetAsk::Off,
+    }
+}
+
+fn preset_ask() -> PresetAsk {
+    static ASKED: std::sync::OnceLock<PresetAsk> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let value = std::env::var("MUD_TITLE_PRESET").ok();
+        let ask = preset_ask_of(value.as_deref());
+        if ask == PresetAsk::Off && let Some(v) = value {
+            tracing::warn!(value = %v, "MUD_TITLE_PRESET: `dump` or `seriesx` taken; nothing done");
+        }
+        ask
+    })
+}
+
+fn preset_dump_asked() -> bool {
+    preset_ask() != PresetAsk::Off
+}
+
+/// The update's look for the dump ([`preset_dump_point`]): when the update
+/// was first seen, and whether the dump is done.
+static PRESET_FIRST_MS: AtomicU64 = AtomicU64::new(0);
+static PRESET_DONE: AtomicBool = AtomicBool::new(false);
+
+/// On the title's settings update: the dump once it is due.
+fn preset_dump_point(manager: *mut u8) {
+    if !preset_dump_asked() || PRESET_DONE.load(Relaxed) || manager.is_null() {
+        return;
+    }
+    let now = now_ms();
+    let first = match PRESET_FIRST_MS.load(Relaxed) {
+        0 => {
+            PRESET_FIRST_MS.store(now, Relaxed);
+            now
+        }
+        f => f,
+    };
+    // SAFETY: the manager the title's update runs with, on its thread.
+    let (count, waiting) = unsafe {
+        (
+            manager.add(PRESET_COUNT).cast::<u32>().read_unaligned(),
+            manager.add(settings_hook::APPLY_FLAG).read() != 0 || manager.add(settings_hook::DEFERRED_FLAG).read() != 0,
+        )
+    };
+    if now < first + 5000 || count == 0 || waiting {
+        return;
+    }
+    PRESET_DONE.store(true, Relaxed);
+    let Some(base) = crate::runtime::main_image() else { return };
+    let done = std::panic::catch_unwind(|| dump_presets(base, manager)).unwrap_or_else(|_| Err("a panic in our code".to_owned()));
+    match done {
+        Ok(lines) => {
+            // SAFETY: as above.
+            let live_preset = unsafe { manager.add(settings_hook::CURRENT + WRAPPER_PRESET).cast::<u32>().read_unaligned() };
+            let mut series_x = Vec::new();
+            for (name, key, loaded, differs, changes) in lines {
+                tracing::warn!(
+                    preset = name,
+                    key = format_args!("{key:#x}"),
+                    loaded,
+                    live_settings_preset = format_args!("{live_preset:#x}"),
+                    presets_loaded = count,
+                    differs = %if differs.is_empty() { "nothing".to_owned() } else { differs.join(", ") },
+                    "title preset: the console's own preset against the live settings, field by field (live -> preset; MUD_TITLE_PRESET=dump)"
+                );
+                if key == PRESETS[0].0 {
+                    series_x = changes;
+                }
+            }
+            if preset_ask() == PresetAsk::SeriesX {
+                apply_preset(base, manager, &series_x);
+            }
+        }
+        Err(why) => tracing::warn!(why, "title preset: not dumped (MUD_TITLE_PRESET=dump)"),
+    }
+}
+
+/// `MUD_TITLE_PRESET=seriesx`: the Series X preset's values where the live
+/// settings differ (`changes`), asked of the title's own settings request
+/// (as the menu asks: a copy of the current settings with them, on the
+/// title's settings thread; its update applies it right after and its
+/// listeners remake what depends on them), and held there where
+/// `MUD_TITLE_QUALITY` holds levels (the launcher's Medium and Low graphics
+/// hold ten of them lower), so its apply does not put them back.
+fn apply_preset(base: usize, manager: *mut u8, changes: &[(&'static str, u32)]) {
+    if changes.is_empty() {
+        tracing::warn!("title preset: the live settings are the Series X preset's already (MUD_TITLE_PRESET=seriesx)");
+        return;
+    }
+    let done = std::panic::catch_unwind(|| request(base, manager, changes)).unwrap_or_else(|_| Err("a panic in our code".to_owned()));
+    match done {
+        Ok((what, changed)) => {
+            let held: Vec<&str> =
+                changes.iter().filter(|&&(name, value)| mudskipper_loader::title_quality::set_held(name, value)).map(|c| c.0).collect();
+            if changed {
+                *EXPECTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), changes.to_vec()));
+            }
+            tracing::warn!(
+                asked = %what,
+                taken = changed,
+                held_over_mud_title_quality = %if held.is_empty() { "none (not holding)".to_owned() } else { held.join(", ") },
+                "title preset: the Series X preset's values asked of the title's settings request, applied by its update next; \
+                 read back by the settings probe (MUD_TITLE_PRESET=seriesx)"
+            );
+        }
+        Err(why) => tracing::warn!(why, "title preset: the Series X preset's values not asked (MUD_TITLE_PRESET=seriesx)"),
+    }
+}
+
+/// What [`dump_presets`] gives of each preset: its name, key, what the fill
+/// answered, the differences said, and the table's fields it sets
+/// otherwise (name, the preset's value).
+type PresetFound = (&'static str, u32, u32, Vec<String>, Vec<(&'static str, u32)>);
+
+/// Each preset filled into a copy of the current wrapper of `manager` and
+/// compared ([`PresetFound`]).
+fn dump_presets(base: usize, manager: *mut u8) -> Result<Vec<PresetFound>, String> {
+    let vtable = peek(manager as usize, 8).ok_or("the manager cannot be read")? as usize;
+    if vtable != base + settings_hook::VTABLE_AT || peek(vtable + FILL_SLOT, 8) != Some((base + FILL_AT) as u64) {
+        return Err("the settings manager is not the one expected (its vtable or slot +0xe8)".to_owned());
+    }
+    type Fill = unsafe extern "system" fn(*mut u8, u64, *mut u8) -> u32;
+    // SAFETY: the title's function its vtable holds (compared just now).
+    let fill: Fill = unsafe { std::mem::transmute::<usize, Fill>(base + FILL_AT) };
+    let mut out = Vec::new();
+    for (key, name) in PRESETS {
+        let copy = Box::leak(Box::new(Wrapper([0; settings_hook::WRAPPER_LEN.next_multiple_of(16)])));
+        // SAFETY: the current wrapper, on the title's thread inside its own
+        // settings update; our copy is as long. Its one owned member, the
+        // string, is made an empty inline one in the copy (16 bytes inside
+        // it). The fill is the title's own, as it runs it at first start:
+        // the manager, a preset's key and a wrapper.
+        let loaded = unsafe {
+            std::ptr::copy_nonoverlapping(manager.add(settings_hook::CURRENT), copy.0.as_mut_ptr(), settings_hook::WRAPPER_LEN);
+            empty_string(&mut copy.0[WRAPPER_STRING..WRAPPER_STRING + 16]);
+            fill(manager, u64::from(key), copy.0.as_mut_ptr())
+        };
+        // SAFETY: as above: the live wrapper read on the title's thread.
+        let live = unsafe { std::slice::from_raw_parts(manager.add(settings_hook::CURRENT), settings_hook::WRAPPER_LEN) };
+        let preset = &copy.0[..settings_hook::WRAPPER_LEN];
+        out.push((name, key, loaded, differences(live, preset), changed_fields(live, preset)));
+    }
+    Ok(out)
+}
+
+/// A field of the table as a wrapper holds it (its bits).
+fn field_bits(w: &[u8], k: &mudskipper_loader::title_quality::Knob) -> Option<u32> {
+    let o = settings_hook::COLLECTION + k.offset;
+    let b = w.get(o..o + k.width())?;
+    Some(if k.width() == 1 { u32::from(b[0]) } else { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) })
+}
+
+/// The fields of the table `preset` sets otherwise than `live`: name and
+/// the preset's bits. Pure.
+fn changed_fields(live: &[u8], preset: &[u8]) -> Vec<(&'static str, u32)> {
+    KNOBS
+        .iter()
+        .filter_map(|k| {
+            let (l, p) = (field_bits(live, k)?, field_bits(preset, k)?);
+            (l != p).then_some((k.name, p))
+        })
+        .collect()
+}
+
+/// An SSO string's 16 bytes made the empty inline one.
+fn empty_string(bytes: &mut [u8]) {
+    bytes.fill(0);
+    bytes[15] = 0x80;
+}
+
+/// The fields of the table that differ between two wrappers (`live ->
+/// preset`, by name), then the collection's other bytes that differ (by
+/// offset in the collection, at most 32 said).
+fn differences(live: &[u8], preset: &[u8]) -> Vec<String> {
+    let at = settings_hook::COLLECTION;
+    let bits = |w: &[u8], k: &mudskipper_loader::title_quality::Knob| -> u32 {
+        let o = at + k.offset;
+        if k.width() == 1 { u32::from(w[o]) } else { u32::from_le_bytes([w[o], w[o + 1], w[o + 2], w[o + 3]]) }
+    };
+    let mut said: Vec<String> = KNOBS
+        .iter()
+        .filter(|k| at + k.offset + k.width() <= live.len().min(preset.len()))
+        .filter(|k| bits(live, k) != bits(preset, k))
+        .map(|k| format!("{} {} -> {}", k.name, k.text(bits(live, k)), k.text(bits(preset, k))))
+        .collect();
+    let known = |o: usize| KNOBS.iter().any(|k| (k.offset..k.offset + k.width()).contains(&o));
+    let others: Vec<usize> = (at..live.len().min(preset.len()).min(WRAPPER_STRING))
+        .filter(|&o| live[o] != preset[o] && !known(o - at))
+        .map(|o| o - at)
+        .collect();
+    if !others.is_empty() {
+        let shown: Vec<String> = others.iter().take(32).map(|o| format!("+{o:#x}")).collect();
+        said.push(format!("{} other bytes of the collection ({})", others.len(), shown.join(" ")));
+    }
+    said
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presets_are_compared_field_by_field() {
+        let lod = KNOBS.iter().find(|k| k.name == "lodScale").unwrap();
+        let mut live = vec![0u8; settings_hook::WRAPPER_LEN];
+        let at = settings_hook::COLLECTION + lod.offset;
+        live[at..at + 4].copy_from_slice(&1.0f32.to_bits().to_le_bytes());
+        let mut preset = live.clone();
+        assert!(differences(&live, &preset).is_empty());
+        preset[at..at + 4].copy_from_slice(&0.75f32.to_bits().to_le_bytes());
+        assert_eq!(differences(&live, &preset), vec!["lodScale 1 -> 0.75".to_owned()]);
+        // A byte no field of the table covers.
+        let spare = (0..0x200).find(|&o| !KNOBS.iter().any(|k| (k.offset..k.offset + k.width()).contains(&o))).unwrap();
+        preset[settings_hook::COLLECTION + spare] ^= 1;
+        let said = differences(&live, &preset);
+        assert_eq!(said.len(), 2);
+        assert_eq!(said[1], format!("1 other bytes of the collection (+{spare:#x})"));
+    }
+
+    #[test]
+    fn the_preset_switch_is_read() {
+        assert_eq!(preset_ask_of(None), PresetAsk::Off);
+        assert_eq!(preset_ask_of(Some("dump")), PresetAsk::Dump);
+        assert_eq!(preset_ask_of(Some(" SeriesX ")), PresetAsk::SeriesX);
+        assert_eq!(preset_ask_of(Some("xbx")), PresetAsk::SeriesX);
+        assert_eq!(preset_ask_of(Some("seriess")), PresetAsk::Off, "never a lower preset by this switch");
+    }
+
+    #[test]
+    fn the_fields_a_preset_sets_otherwise_are_named_with_its_values() {
+        let vol = KNOBS.iter().find(|k| k.name == "volumetricsQuality").unwrap();
+        let lod = KNOBS.iter().find(|k| k.name == "lodScale").unwrap();
+        let mut live = vec![0u8; settings_hook::WRAPPER_LEN];
+        let at = |k: &mudskipper_loader::title_quality::Knob| settings_hook::COLLECTION + k.offset;
+        live[at(vol)..at(vol) + 4].copy_from_slice(&1u32.to_le_bytes());
+        live[at(lod)..at(lod) + 4].copy_from_slice(&1.0f32.to_bits().to_le_bytes());
+        let mut preset = live.clone();
+        assert!(changed_fields(&live, &preset).is_empty());
+        preset[at(vol)..at(vol) + 4].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(changed_fields(&live, &preset), vec![("volumetricsQuality", 4)]);
+    }
+
+    #[test]
+    fn the_copys_string_is_an_empty_inline_one() {
+        let mut s = [0xaau8; 16];
+        empty_string(&mut s);
+        assert_eq!(s[..15], [0; 15]);
+        assert_eq!(s[15], 0x80);
+    }
+
+    /// The dump fills copies through the manager's slot +0xe8 with each
+    /// preset's key and leaves the live wrapper as it was. On a fake image:
+    /// a "fill" at its place that sets lodScale 0.75 for the Series X key.
+    #[test]
+    fn the_dump_fills_copies_through_the_titles_slot() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        let lod = KNOBS.iter().find(|k| k.name == "lodScale").unwrap();
+        let at = (settings_hook::COLLECTION + lod.offset) as u32;
+        // cmp edx, 0beefbabeh ; jne +11 ; mov dword [r8+at], 0.75 ; mov eax, 1 ; ret
+        let mut code = vec![0x81, 0xfa];
+        code.extend(0xbeef_babeu32.to_le_bytes());
+        code.extend([0x75, 0x0b, 0x41, 0xc7, 0x80]);
+        code.extend(at.to_le_bytes());
+        code.extend(0.75f32.to_bits().to_le_bytes());
+        code.extend([0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3]);
+        // SAFETY: memory of our own: reserved, the pages used committed,
+        // written and run inside it.
+        unsafe {
+            let size = settings_hook::VTABLE_AT + 0x1000;
+            let base = VirtualAlloc(std::ptr::null(), size, MEM_RESERVE, PAGE_READWRITE) as usize;
+            assert_ne!(base, 0);
+            let fill_page = (base + FILL_AT) & !0xfff;
+            assert_ne!(VirtualAlloc(fill_page as *const _, 0x2000, MEM_COMMIT, PAGE_EXECUTE_READWRITE), std::ptr::null_mut());
+            std::ptr::copy_nonoverlapping(code.as_ptr(), (base + FILL_AT) as *mut u8, code.len());
+            let vtable = base + settings_hook::VTABLE_AT;
+            assert_ne!(VirtualAlloc(vtable as *const _, 0x1000, MEM_COMMIT, PAGE_READWRITE), std::ptr::null_mut());
+            ((vtable + FILL_SLOT) as *mut usize).write(base + FILL_AT);
+            let mut manager = vec![0u8; 0x3000];
+            let m = manager.as_mut_ptr();
+            (m as *mut usize).write(vtable);
+            let live = m.add(settings_hook::CURRENT);
+            live.add(at as usize).cast::<f32>().write_unaligned(1.0);
+            let said = dump_presets(base, m).unwrap();
+            assert_eq!(said.len(), 2);
+            assert_eq!((said[0].0, said[0].1, said[0].2), ("Series X", 0xbeef_babe, 1));
+            assert_eq!(said[0].3, vec!["lodScale 1 -> 0.75".to_owned()]);
+            assert_eq!((said[1].0, said[1].3.len()), ("Series S", 0));
+            // The live wrapper as it was.
+            assert_eq!(live.add(at as usize).cast::<f32>().read_unaligned(), 1.0);
+            // Another vtable slot: refused, nothing called.
+            ((vtable + FILL_SLOT) as *mut usize).write(base + FILL_AT + 1);
+            assert!(dump_presets(base, m).is_err());
+            VirtualFree(base as *mut _, 0, MEM_RELEASE);
+        }
+    }
 
     #[test]
     fn levels_are_described_by_name() {

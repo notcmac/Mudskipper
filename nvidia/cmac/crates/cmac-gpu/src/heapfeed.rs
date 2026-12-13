@@ -200,6 +200,11 @@ pub(crate) struct Queued {
     pieces: u32,
 }
 
+#[cfg(test)]
+pub(crate) fn test_upload(buffer: ID3D12Resource, len: u64) -> Queued {
+    Queued { seq: next_seq(), buffer, offset: 0, arena: None, at: 0, len, pieces: 1 }
+}
+
 /// The card buffer and what it is of.
 struct Heap {
     /// Title memory `[start, end)`: the heap's title buffer.
@@ -687,6 +692,35 @@ static RANGE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// Whether copies are queued (asked at every submission).
 static QUEUED: AtomicBool = AtomicBool::new(false);
 
+/// The bytes of the copies queued since they last went to the copy queue.
+static QUEUED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn queued_bytes() -> u64 {
+    QUEUED_BYTES.load(Ordering::Relaxed)
+}
+
+/// Queued bytes from which an announcement sends them to the copy queue
+/// at once, ahead of the next submission (`crate::host::heap_early`). The
+/// card's link to the PC moves some 6 GB/s at best (PCIe 3.0 x8 on a
+/// laptop card), and a frame announces some 22-25 MB: sent only with the
+/// next submission, a frame's last batch made the graphics queue wait for
+/// it, about 5 ms a frame of a 6 GB card's 44. Sent as they come, the copy
+/// queue moves them while the title still records and the graphics queue
+/// still runs the frame before.
+pub(crate) const EARLY_BYTES: u64 = 512 << 10;
+
+/// Whether the queued copies are [`EARLY_BYTES`] or more.
+fn early_due(queued: u64) -> bool {
+    queued >= EARLY_BYTES
+}
+
+pub(crate) fn try_early(bytes: u64, send: impl FnOnce()) {
+    if early_due(bytes) {
+        send();
+    }
+}
+
 /// Since the last frame line: per [`Event`], copies queued and their bytes;
 /// then ranges refused (in the card's own memory) and their bytes; ranges
 /// dropped before the card buffer was made and their bytes; reads of title
@@ -890,6 +924,8 @@ impl Feed {
     /// come from the same staging arena and touch contiguously in both upload
     /// offset and card-buffer destination.
     fn push_queued(&mut self, buffer: ID3D12Resource, offset: u64, arena: Option<usize>, at: u64, len: u64) {
+        // (Counted for the early send, LarpCity #6200, 2026-12-12, round 8.)
+        QUEUED_BYTES.fetch_add(len, Ordering::Relaxed);
         let seq = next_seq();
         let merged = merge_if_next(&mut self.queued, seq, |q| last_seq(q.seq, q.pieces), |prev| {
             if prev.buffer == buffer
@@ -1643,6 +1679,9 @@ fn written_sharded(address: usize, end: usize, event: Event) -> bool {
                         let generation = GENERATION.load(Ordering::Relaxed) & 1;
                         writing[generation].fetch_add(1, Ordering::AcqRel);
                         let (at, len) = ((a - start) as u64, byte_len as u64);
+                        // Counted toward an early send as the feed's own queue counts them (LarpCity
+                        // #6200, adapted to this tree's shards, 2026-12-12, round 8).
+                        QUEUED_BYTES.fetch_add(len, Ordering::Relaxed);
                         // Merged into this shard's last copy as `Feed::push_queued` merges (see
                         // `merge_if_next`). A copy still in this queue was queued in this
                         // generation (a submission takes the queue and moves the generation with
@@ -1699,6 +1738,9 @@ fn written_sharded(address: usize, end: usize, event: Event) -> bool {
             }
         }
     }
+    // As the feed's own way does at its end (LarpCity #6200, adapted to the shards, 2026-12-12, round 8): the
+    // copies queued since the last send go to the copy queue now once they reach [`EARLY_BYTES`].
+    try_early(QUEUED_BYTES.load(Ordering::Relaxed), crate::host::heap_early);
     true
 }
 
@@ -1769,8 +1811,66 @@ impl Pending {
     /// counted for it let go.
     fn take(self) {
         take(self.src, self.dst, self.len);
-        self.writer.fetch_sub(1, Ordering::Release);
+        // From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #804, c616294 by Altroo (2026-12-12, round 8): the
+        // last writer of a count wakes a submission blocked on it ([`WriterWaiters`]); none blocked, the count
+        // is let go as before (a `SeqCst` subtract, on x86 the same locked instruction as `Release`).
+        WRITER_WAITERS.finish(self.writer, crate::fence::wake_address);
     }
+}
+
+/// The submissions blocked in [`writers_done`] on a writers' count (`WaitOnAddress`), past its spins and
+/// yields: only they register here, so the last writer of a count wakes them at once instead of their
+/// sleeping out 1 ms (often a whole timer tick of up to 15.6 ms where nothing raised Windows' timer
+/// resolution). From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #804, c616294 by Altroo ("wake heap
+/// submissions when the last writer finishes"), ported 2026-12-12, round 8 (`CMAC_FEED_WAIT_WAKE`).
+struct WriterWaiters(std::sync::atomic::AtomicUsize);
+
+static WRITER_WAITERS: WriterWaiters = WriterWaiters(std::sync::atomic::AtomicUsize::new(0));
+
+impl WriterWaiters {
+    /// A writer of `writing` done: the last one wakes the registered submissions (vodka PR #804).
+    fn finish(&self, writing: &std::sync::atomic::AtomicUsize, wake: impl FnOnce(*const std::ffi::c_void)) {
+        // Pairs with the registration and recheck in [`Self::wait`]: either the last writer sees a waiter, or
+        // the waiter sees the finished copy before it sleeps.
+        if writing.fetch_sub(1, Ordering::SeqCst) == 1 && self.0.load(Ordering::SeqCst) != 0 {
+            wake(writing.as_ptr().cast());
+        }
+    }
+
+    /// Blocks until `writing` is none, a millisecond at most at a time (the old sleep's length, so a wake
+    /// that is missed costs no more than before; without address waits the helper sleeps that millisecond)
+    /// (vodka PR #804).
+    fn wait(&self, writing: &std::sync::atomic::AtomicUsize) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        loop {
+            let count = writing.load(Ordering::SeqCst);
+            if count == 0 {
+                break;
+            }
+            // SAFETY: both values are live, aligned and of the same width for the call.
+            unsafe {
+                crate::fence::wait_on_address(
+                    writing.as_ptr().cast(),
+                    std::ptr::from_ref(&count).cast(),
+                    size_of::<usize>(),
+                    1,
+                );
+            }
+        }
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// `CMAC_FEED_WAIT_WAKE` (on unless `0`, `off`, `false` or `no`; vodka has it with no switch): with
+/// `CMAC_FEED_WAIT_SLEEP`, [`writers_done`] blocks on the busy writers' count until its last writer wakes
+/// it ([`WriterWaiters`]) instead of sleeping 1 ms at a time. Read once. From vodka PR #804 (c616294,
+/// Altroo), 2026-12-12, round 8.
+fn feed_wait_wake() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let value = std::env::var("CMAC_FEED_WAIT_WAKE").ok().map(|v| v.trim().to_ascii_lowercase());
+        !matches!(value.as_deref(), Some("0" | "off" | "false" | "no"))
+    })
 }
 
 /// Whether the bytes of an announcement are taken with the lock let go
@@ -1828,7 +1928,19 @@ fn writers_done(generation: usize) {
             // higher priority cannot starve a title thread of lower priority that is finishing its copy
             // (`SwitchToThread` gives way only to threads of the same priority). `CMAC_FEED_WAIT_SLEEP`.
             since.get_or_insert_with(std::time::Instant::now);
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            // From vodka (skuza-oss/vodka, GPL-3.0-or-later) PR #804, c616294 by Altroo (2026-12-12, round
+            // 8): blocked on the first busy count until its last writer wakes us (a millisecond at most), then
+            // every count looked at again, instead of a whole 1 ms sleep (`CMAC_FEED_WAIT_WAKE`).
+            if feed_wait_wake() {
+                if let Some(writing) = std::iter::once(&WRITING[generation])
+                    .chain(SHARD_WRITING.iter().map(|w| &w.0[generation]))
+                    .find(|w| w.load(Ordering::Acquire) != 0)
+                {
+                    WRITER_WAITERS.wait(writing);
+                }
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
     }
     if let Some(since) = since {
@@ -2163,7 +2275,10 @@ pub fn written(address: usize, len: usize, event: Event) {
         }
         // Made for a range that came out otherwise: dropped unlocked.
         drop(made.take());
-        let Some((want, a)) = wanted else { return };
+        let Some((want, a)) = wanted else {
+            try_early(QUEUED_BYTES.load(Ordering::Relaxed), crate::host::heap_early);
+            return;
+        };
         match want.make() {
             Some(m) => made = Some(m),
             None => {
@@ -3354,6 +3469,8 @@ fn drain_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
         }
         break (guard, held);
     };
+    // (LarpCity #6200: the bytes counted toward an early send start again.)
+    QUEUED_BYTES.store(0, Ordering::Relaxed);
     // Before the shards' queues are taken with their locks: a shard that
     // queues after this sets it again under its lock.
     QUEUED.store(!guard.pending_small.is_empty(), Ordering::Release);
@@ -3815,6 +3932,18 @@ mod tests {
             out.push((at, to));
         }
         out
+    }
+
+    #[test]
+    fn queued_copies_go_early_from_the_threshold_on_and_not_before() {
+        // Small batches wait for the next submission; a frame's 22-25 MB
+        // goes in many early sends.
+        assert!(!early_due(0));
+        assert!(!early_due(EARLY_BYTES - 1));
+        assert!(early_due(EARLY_BYTES));
+        // (Checked when compiled, as clippy asks of constant assertions; 2026-12-12, round 8.)
+        const { assert!(EARLY_BYTES >= 64 << 10 && EARLY_BYTES <= 4 << 20) };
+        const { assert!(25_000_000 / EARLY_BYTES >= 8) };
     }
 
     #[test]
@@ -4299,6 +4428,59 @@ mod tests {
             let last = copies.iter().filter(|c| (c.at..c.at + c.len).contains(&byte)).max_by_key(|c| c.seq);
             assert_eq!(got, last.map_or(0, |c| c.value), "byte {byte}");
         }
+    }
+
+    /// Only the last writer of a count wakes, and only when a submission is registered. From vodka
+    /// (skuza-oss/vodka, GPL-3.0-or-later) PR #804, c616294 by Altroo; 2026-12-12, round 8.
+    #[test]
+    fn only_the_last_writer_signals_a_registered_waiter() {
+        use std::sync::atomic::AtomicUsize;
+        let waiters = WriterWaiters(AtomicUsize::new(1));
+        let writing = AtomicUsize::new(2);
+        waiters.finish(&writing, |_| panic!("another copy is pending"));
+        let mut signal = None;
+        waiters.finish(&writing, |address| signal = Some(address));
+        assert_eq!(signal, Some(writing.as_ptr().cast_const().cast()));
+
+        waiters.0.store(0, Ordering::Relaxed);
+        writing.store(1, Ordering::Relaxed);
+        waiters.finish(&writing, |_| panic!("no submitter is waiting"));
+    }
+
+    /// Blocked submissions go on only once the last writer is done, whatever woke them before. From vodka
+    /// PR #804 (c616294, Altroo); 2026-12-12, round 8.
+    #[test]
+    fn waiting_submitters_need_the_last_writer_even_after_an_early_wake() {
+        use std::sync::atomic::AtomicUsize;
+        let waiters = WriterWaiters(AtomicUsize::new(0));
+        let writing = AtomicUsize::new(2);
+        let copied = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let submit = || {
+                waiters.wait(&writing);
+                copied.load(Ordering::Relaxed)
+            };
+            let first = scope.spawn(submit);
+            let second = scope.spawn(submit);
+            let start = std::time::Instant::now();
+            while waiters.0.load(Ordering::Acquire) != 2 && start.elapsed().as_secs() < 5 {
+                std::thread::yield_now();
+            }
+            let registered = waiters.0.load(Ordering::Acquire);
+            copied.store(1, Ordering::Relaxed);
+            waiters.finish(&writing, crate::fence::wake_address);
+            crate::fence::wake_address(writing.as_ptr().cast());
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            let remaining = waiters.0.load(Ordering::Acquire);
+            copied.store(2, Ordering::Relaxed);
+            waiters.finish(&writing, crate::fence::wake_address);
+            assert_eq!((registered, remaining), (2, 2));
+            assert_eq!(first.join().unwrap(), 2);
+            assert_eq!(second.join().unwrap(), 2);
+        });
+        // The last writer can also finish before the registration.
+        waiters.wait(&writing);
+        assert_eq!(waiters.0.load(Ordering::Relaxed), 0);
     }
 
     /// `written_sharded`'s protocol run by threads against a submitter, with plain memory where the

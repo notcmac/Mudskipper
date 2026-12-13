@@ -20,7 +20,6 @@ CMAC (the engine NVIDIA cards play; AMD cards play Mudskipper's own) has its own
 | Page | What it covers |
 |---|---|
 | [Architecture](architecture.md) | The parts of Mudskipper and how they fit |
-| [The AMD engine](amd-engine/design.md) | Its design, with the interface and build specs beside it in [`amd-engine/`](amd-engine/) |
 | [Shader translation status](shader-status.md) | What the translator handles |
 | [Streaming paths](streaming-paths.md) | How the game's streamed memory reaches the card |
 | [Ray tracing in this project](fork-ray-tracing.md) and [what it costs](ray-tracing-cost.md) | What the title does and what has been built |
@@ -42,8 +41,8 @@ CMAC (the engine NVIDIA cards play; AMD cards play Mudskipper's own) has its own
 
 These pages are the project's working history: plans, measurements and reviews from the time they are dated. They are kept because they explain why things are the way they are. Where one disagrees with the code, the code is right.
 
-- **Measurements:** [where the card's time goes](card-time.md), [what was learned on the RX 7900 XTX](findings.md), [NVIDIA run log](nvidia-port-runlog.md), [a friend's cmac run](cmac-friend-log-learnings.md)
-- **Plans:** [GPU plan](gpu-plan.md), [performance plan](perf-plan.md), [rendering cost plan](render-cost-plan.md), [NVIDIA lighting port plan](nvidia-lighting-port-plan.md), [low detail always there](detail-in-place.md), [plan status ledger](plan-status.md), [round 2, stage A report](round2-stage-a-report.md)
-- **Ports and reviews:** [AMD build to NVIDIA tree inventory](amd-to-nvidia-port-inventory.md), [AMD benefit register](amd-benefit-register.md), [merge guide of 2026-12-06](merge-guide-2026-12-06.md), [other ports compared](foxhound-comparison.md), [intake notes](intake/), [sources for the best-settings list](best-settings-sources.md)
+- **Measurements:** [where the card's time goes](card-time.md), [what was learned on the RX 7900 XTX](findings.md), [NVIDIA run log](nvidia-port-runlog.md)
+- **Plans:** [GPU plan](gpu-plan.md), [performance plan](perf-plan.md), [rendering cost plan](render-cost-plan.md), [NVIDIA lighting port plan](nvidia-lighting-port-plan.md), [low detail always there](detail-in-place.md)
+- **Ports and reviews:** [AMD build to NVIDIA tree inventory](amd-to-nvidia-port-inventory.md), [AMD benefit register](amd-benefit-register.md), [sources for the best-settings list](best-settings-sources.md)
 - **The title:** [its menus and developer flags](title-menus.md), [patch candidates](title-patch-candidates.md)
 - **Where this line started:** [the original fork's README](README-fxceless.md)

@@ -22,6 +22,18 @@ mod census;
 /// Old host copies only descriptor slots keep (`MUD_UNPIN_OLD_COPIES`).
 #[cfg(windows)]
 pub(crate) mod unpin;
+/// Card copies of textures follow the title's own page map
+/// (`MUD_TEX_FOLLOW_TITLE`).
+#[cfg(windows)]
+pub mod follow;
+/// Placed block textures viewed both linear and sRGB share one typeless host
+/// copy (`MUD_TEX_FAMILY_SHARE`).
+#[cfg(windows)]
+pub(crate) mod family_share;
+/// Copies made again soon after a let-go kept longer while the card has
+/// room (`MUD_SWEEP_KEEP_RECENT`).
+#[cfg(windows)]
+pub(crate) mod keep_recent;
 
 /// The interfaces every device child also answers for.
 pub(crate) const PAGEABLE_IIDS: [Iid; 3] = [
@@ -383,12 +395,274 @@ pub(crate) struct Twin {
     /// the bits of a 24-bit depth plane, so the two are not copied: a pass
     /// draws the twin into the plane.
     pub(crate) plane: Option<std::sync::Arc<HostTexture>>,
+    /// When an unordered access view of it was last made or a list last
+    /// used it as unordered access (`crate::host::moment`), for letting an
+    /// unused one go ([`lazy_twins`]).
+    pub(crate) used: std::sync::atomic::AtomicU64,
+    /// Made after its depth texture ([`lazy_twins`]) and not yet named by
+    /// any list: the first list that uses it as unordered access copies the
+    /// depth texture into it there (`HostList::twin_use`), so that it holds
+    /// what that list wrote of the depth texture before.
+    pub(crate) fresh: std::sync::atomic::AtomicBool,
+    /// Since the last depth clear of its texture: whether its twins were
+    /// given it (`crate::host::twinclear`, counted only).
+    pub(crate) cleared: std::sync::atomic::AtomicU8,
+    /// The bytes the host gives its textures (colour and depth plane).
+    bytes: u64,
 }
 
 #[cfg(windows)]
 impl Drop for Twin {
     fn drop(&mut self) {
         TWINS[0].fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        LAZY_TWINS[ALIVE_BYTES].fetch_sub(self.bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// `MUD_LAZY_TWINS` (on by default since 2026-12-12; `0`: off, every twin
+/// made with its depth texture's host copy and kept while the title keeps
+/// the texture, as before; `MUD_AB` can pick it). A depth texture the title
+/// also asks unordered access for gets its colour twin ([`Twin`]) when the
+/// title first makes an unordered access view of it (the only way a shader
+/// writes it), not with its host copy; and a twin no list and no slot holds,
+/// that holds nothing the depth texture lacks, and that nothing used as
+/// unordered access for [`TWIN_IDLE_MS`] and [`TWIN_IDLE_FRAMES`], goes
+/// again ([`twins_idle_pass`]), to be made again at the next view, filled
+/// from the depth texture (whose bytes are then the twin's: nothing is
+/// lost). Why: the lights' shadow maps (depth with unordered access,
+/// R16, `0x80300006`) all had twins, while lists used 1 to 3 twins a frame
+/// (drive E, play-1797070856: 162 made, 1 freed, toward the ~300 shadow maps
+/// the title keeps, about half of 700 MB the twins'; play-1797088780: 109
+/// twins alive, 3 copies into depth textures and 1 into twins a frame).
+#[cfg(windows)]
+pub(crate) fn lazy_twins() -> bool {
+    // (off by default again since 2026-12-12 evening (the user: only what they tested and approved stays on); `1` on.)
+    crate::chosen!("MUD_LAZY_TWINS")
+}
+
+/// How long a twin goes unused as unordered access before it may go
+/// ([`lazy_twins`]): both.
+#[cfg(windows)]
+const TWIN_IDLE_MS: u64 = 10_000;
+#[cfg(windows)]
+const TWIN_IDLE_FRAMES: u64 = 120;
+
+/// [`LAZY_TWINS`]' entries: twins made since the start and their bytes, of
+/// them made at a view after their depth texture's host copy; twins let go
+/// unused and their bytes; the bytes of the twins alive; host copies of
+/// depth textures with unordered access made without a twin (waiting for a
+/// view); and depth textures with unordered access the title made over
+/// another live texture the host writes (at the same address: the title
+/// giving that memory to another texture).
+#[cfg(windows)]
+const MADE: usize = 0;
+#[cfg(windows)]
+const MADE_BYTES: usize = 1;
+#[cfg(windows)]
+const MADE_LATE: usize = 2;
+#[cfg(windows)]
+const LET_GO: usize = 3;
+#[cfg(windows)]
+const LET_GO_BYTES: usize = 4;
+#[cfg(windows)]
+const ALIVE_BYTES: usize = 5;
+#[cfg(windows)]
+const WAITING: usize = 6;
+#[cfg(windows)]
+const OVER_ANOTHER: usize = 7;
+
+/// The twins' counts ([`MADE`] and the rest), for the census line
+/// (`census`).
+#[cfg(windows)]
+pub(crate) static LAZY_TWINS: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+/// The title textures (by address) whose twins were made at a view
+/// ([`lazy_twins`]), for [`twins_idle_pass`]. A texture leaves it first
+/// when it is freed (`Drop for Resource`), under its lock, as the pass reads
+/// the textures in it under that lock.
+#[cfg(windows)]
+static TWINNED: std::sync::Mutex<std::collections::BTreeSet<usize>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether [`TWINNED`] ever held a texture (a freed texture looks there only
+/// then).
+#[cfg(windows)]
+static TWINNED_ANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The census line's words on the twins ([`lazy_twins`]).
+#[cfg(windows)]
+pub(crate) fn lazy_twins_text() -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    let n = |i: usize| LAZY_TWINS[i].load(Relaxed);
+    let mb = |b: u64| b as f64 / (1 << 20) as f64;
+    format!(
+        "MUD_LAZY_TWINS {}: made {} ({:.0} MB) since the start, {} of them at a view after their depth texture, let go unused {} \
+         ({:.0} MB), alive {} ({:.0} MB); depth textures with unordered access given no twin with their copy {}, made where \
+         another live texture the host writes lies {}",
+        if lazy_twins() { "on" } else { "off" },
+        n(MADE),
+        mb(n(MADE_BYTES)),
+        n(MADE_LATE),
+        n(LET_GO),
+        mb(n(LET_GO_BYTES)),
+        TWINS[0].load(Relaxed),
+        mb(n(ALIVE_BYTES)),
+        n(WAITING),
+        n(OVER_ANOTHER),
+    )
+}
+
+/// How the title's depth texture with unordered access is twinned
+/// (`MUD_DEPTH_TWINS`): every one (unset), none (`0`), only those with a
+/// stencil plane (`stencil`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TwinMode {
+    All,
+    Off,
+    StencilOnly,
+}
+
+/// What a texture gets for its unordered access as a depth texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TwinPlan {
+    /// Not a depth texture with unordered access, or twins are off for it.
+    NotAsked,
+    /// Asked, but the host cannot copy between it and a colour texture
+    /// (multisampled, or a format with no colour family): left without one.
+    Unable,
+    /// A twin is made: of a format with a stencil plane or not.
+    Make { stencil: bool },
+}
+
+/// [`TwinPlan`] for a texture of `dimension`, `flags`, typeless family
+/// `typeless` and `samples` per texel.
+fn twin_plan(dimension: u32, flags: u32, typeless: u32, samples: u32, mode: TwinMode) -> TwinPlan {
+    const DEPTH_AND_UNORDERED: u32 = 6;
+    // R32 and R16 typeless: the families of the depth formats of one plane.
+    const ONE_PLANE: [u32; 2] = [39, 53];
+    // R32G8X24 and R24G8 typeless: depth with a stencil plane.
+    const WITH_STENCIL: [u32; 2] = [19, 44];
+    if dimension == BUFFER || flags & DEPTH_AND_UNORDERED != DEPTH_AND_UNORDERED || mode == TwinMode::Off {
+        return TwinPlan::NotAsked;
+    }
+    let stencil = WITH_STENCIL.contains(&typeless);
+    if !stencil && mode == TwinMode::StencilOnly {
+        return TwinPlan::NotAsked;
+    }
+    if !(stencil || ONE_PLANE.contains(&typeless)) || samples > 1 {
+        return TwinPlan::Unable;
+    }
+    TwinPlan::Make { stencil }
+}
+
+/// Whether a twin is made now: with its depth texture's host copy
+/// (`at_view` false) only without [`lazy_twins`], at an unordered access
+/// view always.
+fn twin_now(plan: TwinPlan, lazy: bool, at_view: bool) -> bool {
+    matches!(plan, TwinPlan::Make { .. }) && (at_view || !lazy)
+}
+
+/// Whether a twin made at a view may go ([`twins_idle_pass`]): `held`, a
+/// list, a slot or anyone else but its texture holds it or its textures;
+/// `behind`, [`Twin::behind`]; `unused`, nothing used it as unordered
+/// access for long. Not if the depth texture lacks what the twin was written
+/// (bit 0 of `behind`): that would be lost.
+fn twin_may_go(lazy: bool, held: bool, behind: u32, unused: bool) -> bool {
+    lazy && !held && behind & 1 == 0 && unused
+}
+
+/// [`TwinMode`] as `MUD_DEPTH_TWINS` asks.
+#[cfg(windows)]
+fn twin_mode() -> TwinMode {
+    static MODE: std::sync::OnceLock<TwinMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var_os("MUD_DEPTH_TWINS") {
+        Some(v) if v == "0" => TwinMode::Off,
+        Some(v) if v == "stencil" => TwinMode::StencilOnly,
+        _ => TwinMode::All,
+    })
+}
+
+/// [`twin_plan`] for a title texture's description.
+#[cfg(windows)]
+fn twin_plan_of(desc: &ResourceDesc) -> TwinPlan {
+    twin_plan(desc.dimension, desc.flags, family(pc_format(desc.format)), desc.sample_count, twin_mode())
+}
+
+/// The colour twin of title texture `this` for an unordered access view of
+/// it: made now if it has none and is to have one ([`lazy_twins`]), with
+/// its host copy if that is not made either. Noted as used.
+#[cfg(windows)]
+pub(crate) fn twin_for_view(this: This) -> Option<std::sync::Arc<Twin>> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if this.is_null() || !depth_and_unordered(this) {
+        return None;
+    }
+    let r = resource(this);
+    let plan = twin_plan_of(&r.desc);
+    // (Its host copy first, as the view's texture is.)
+    hosted_with(this, true, |_| ())?;
+    let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+    let (host, twin) = made.as_mut()?;
+    if twin.is_none() && twin_now(plan, lazy_twins(), true) {
+        *twin = twin_texture(&r.desc, &host.texture, true);
+        if twin.is_some() {
+            LAZY_TWINS[MADE_LATE].fetch_add(1, Relaxed);
+            TWINNED_ANY.store(true, std::sync::atomic::Ordering::SeqCst);
+            TWINNED.lock().unwrap_or_else(|e| e.into_inner()).insert(this as usize);
+        }
+    }
+    let twin = twin.clone()?;
+    drop(made);
+    twin.used.store(crate::host::moment(), Relaxed);
+    Some(twin)
+}
+
+/// Twins made at a view ([`lazy_twins`]) that may go ([`twin_may_go`]) go,
+/// from the sweep (`let_go_idle`); each made again at its next view.
+#[cfg(windows)]
+fn twins_idle_pass() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !lazy_twins() || !TWINNED_ANY.load(Relaxed) {
+        return;
+    }
+    let mut gone = Vec::new();
+    let mut twinned = TWINNED.lock().unwrap_or_else(|e| e.into_inner());
+    twinned.retain(|&at| {
+        // SAFETY: a texture leaves the set before it is freed, under the
+        // lock held here (`Drop for Resource`).
+        let r = unsafe { &*(at as *const Resource) };
+        // (Not waited for: looked at again at the next sweep.)
+        let Ok(mut made) = r.host.made.try_lock() else {
+            return true;
+        };
+        // (Its copy or its twin went another way: forgotten here.)
+        let Some((_, slot)) = made.as_mut() else {
+            return false;
+        };
+        let Some(twin) = slot.as_ref() else {
+            return false;
+        };
+        let alone = |t: &std::sync::Arc<HostTexture>| {
+            std::sync::Arc::strong_count(t) == 1 && crate::host::references(&t.texture) == 1
+        };
+        let held = std::sync::Arc::strong_count(twin) > 1
+            || !alone(&twin.colour)
+            || twin.plane.as_ref().is_some_and(|p| !alone(p))
+            || twin.through.as_ref().is_some_and(|b| crate::host::references(b) > 1);
+        let unused = crate::host::long_ago(twin.used.load(Relaxed), TWIN_IDLE_MS, TWIN_IDLE_FRAMES);
+        if twin_may_go(true, held, twin.behind.load(Relaxed), unused) {
+            gone.extend(slot.take());
+            false
+        } else {
+            true
+        }
+    });
+    drop(twinned);
+    for twin in gone {
+        LAZY_TWINS[LET_GO].fetch_add(1, Relaxed);
+        LAZY_TWINS[LET_GO_BYTES].fetch_add(twin.bytes, Relaxed);
+        crate::host::retire(twin);
     }
 }
 
@@ -428,25 +702,11 @@ pub(crate) fn twin_resource<'a>(
         return None;
     }
     // SAFETY: as in `host_resource`: the twin lives as long as the host
-    // copy, which a depth texture keeps until the title releases it.
+    // copy, which a depth texture keeps until the title releases it, or
+    // (`MUD_LAZY_TWINS`) until nothing holds it and nothing used it for
+    // seconds, and then goes by `crate::host::retire`, submissions later; the
+    // caller has the list keep it.
     hosted_with(this, true, |(_, twin)| twin.as_ref().map(|t| unsafe { &*std::ptr::from_ref(&t.colour.texture) })).flatten()
-}
-
-/// The texture of the twin of the depth plane of `this`, a depth texture
-/// with a stencil plane, for the unordered access views of that plane.
-#[cfg(windows)]
-pub(crate) fn twin_plane_resource<'a>(
-    this: This,
-) -> Option<&'a windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
-    if this.is_null() {
-        return None;
-    }
-    let (_, twin) = hosted(this, true)?;
-    let twin = twin?;
-    // SAFETY: as in `twin_resource`.
-    twin.plane
-        .as_ref()
-        .map(|p| unsafe { &*std::ptr::from_ref(&p.texture) })
 }
 
 /// The colour twin for a texture described by `desc` whose host copy is
@@ -459,42 +719,26 @@ pub(crate) fn twin_plane_resource<'a>(
 /// otherwise. `MUD_DEPTH_TWINS=0` makes none (such views stay null),
 /// `MUD_DEPTH_TWINS=stencil` only those of formats with a stencil
 /// plane, `MUD_DEPTH_TWINS=nodepth` none for the depth planes of such
-/// formats.
+/// formats. `late`: made after the depth texture's host copy, at a view
+/// ([`lazy_twins`]): it lacks what the depth texture holds ([`Twin::behind`],
+/// [`Twin::fresh`]). Left without one ([`TwinPlan::Unable`]) is counted by
+/// the caller.
 #[cfg(windows)]
 fn twin_texture(
     desc: &ResourceDesc,
     depth: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    late: bool,
 ) -> Option<std::sync::Arc<Twin>> {
     use std::sync::atomic::Ordering::Relaxed;
     use windows::Win32::Graphics::Direct3D12::*;
-    const DEPTH_AND_UNORDERED: u32 = 6;
     const UNORDERED: u32 = 4;
     const UNORDERED_ACCESS: u32 = 0x8;
-    // R32 and R16 typeless: the families of the depth formats of one plane.
-    const ONE_PLANE: [u32; 2] = [39, 53];
-    if desc.dimension == BUFFER || desc.flags & DEPTH_AND_UNORDERED != DEPTH_AND_UNORDERED {
-        return None;
-    }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("MUD_DEPTH_TWINS").is_none_or(|v| v != "0")) {
-        return None;
-    }
-    // R32G8X24 and R24G8 typeless: depth with a stencil plane, whose twin
-    // is R8 typeless.
-    const WITH_STENCIL: [u32; 2] = [19, 44];
+    // R8 typeless: the twin of a stencil plane.
     const R8_TYPELESS: u32 = 60;
+    let TwinPlan::Make { stencil } = twin_plan_of(desc) else {
+        return None;
+    };
     let typeless = family(pc_format(desc.format));
-    let stencil = WITH_STENCIL.contains(&typeless);
-    static STENCIL_ONLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let stencil_only = *STENCIL_ONLY
-        .get_or_init(|| std::env::var_os("MUD_DEPTH_TWINS").is_some_and(|v| v == "stencil"));
-    if !stencil && stencil_only {
-        return None;
-    }
-    if !(stencil || ONE_PLANE.contains(&typeless)) || desc.sample_count > 1 {
-        TWINS[1].fetch_add(1, Relaxed);
-        return None;
-    }
     let host = crate::host::host()?;
     let mut d = *desc;
     d.layout = 0;
@@ -606,12 +850,24 @@ fn twin_texture(
     } else {
         None
     };
+    let colour = std::sync::Arc::new(HostTexture::new(texture, UNORDERED_ACCESS));
+    let bytes = colour.bytes + plane.as_ref().map_or(0, |p| p.bytes);
     TWINS[0].fetch_add(1, Relaxed);
+    LAZY_TWINS[MADE].fetch_add(1, Relaxed);
+    LAZY_TWINS[MADE_BYTES].fetch_add(bytes, Relaxed);
+    LAZY_TWINS[ALIVE_BYTES].fetch_add(bytes, Relaxed);
     Some(std::sync::Arc::new(Twin {
-        colour: std::sync::Arc::new(HostTexture::new(texture, UNORDERED_ACCESS)),
-        behind: std::sync::atomic::AtomicU32::new(0),
+        colour,
+        // (Made late, the twin lacks what the depth texture holds: lists
+        // submitted later that use it as unordered access as they find it
+        // copy the depth texture into it first, `HostList::prelude`.)
+        behind: std::sync::atomic::AtomicU32::new(if late { 2 } else { 0 }),
         through,
         plane,
+        used: std::sync::atomic::AtomicU64::new(crate::host::moment()),
+        fresh: std::sync::atomic::AtomicBool::new(late),
+        cleared: std::sync::atomic::AtomicU8::new(0),
+        bytes,
     }))
 }
 
@@ -1730,9 +1986,18 @@ pub(crate) fn there_now(address: u64, desc: &[u32; 14], first: u32) -> There {
     let read_at = if whole { host.read_at.load(SeqCst) } else { 0 };
     let ran = host.after.load(SeqCst) <= crate::host::submissions().1;
     let bytes = held.and_then(|from| placed_bytes_from(&r.desc.words(), from));
+    // (Why not, if not: counted by reason, `crate::soft::unproven_counted`.)
+    let mut why = crate::soft::Unproven::Proven;
     let found = there(covers, read_at, ran, |asked| {
-        bytes.is_some_and(|bytes| crate::soft::unchanged_since(address as usize, bytes as usize, asked))
+        why = match bytes {
+            Some(bytes) => crate::soft::unchanged_why(address as usize, bytes as usize, asked),
+            None => crate::soft::Unproven::NoBytes,
+        };
+        why == crate::soft::Unproven::Proven
     });
+    if found == There::Changed {
+        crate::soft::unproven_note(why);
+    }
     if found == There::Yes && (crate::texture::host_wrote(this as usize) || alias_of(this).is_some()) {
         return There::NoCopy;
     }
@@ -2823,15 +3088,40 @@ fn hosted_with<T>(this: This, make: bool, f: impl FnOnce(&Made) -> T) -> Option<
             r.host.refused.store(true, Relaxed);
             return None;
         };
-        let twin = twin_texture(&r.desc, &texture);
+        // (`MUD_LAZY_TWINS`: the twin waits for the first unordered access
+        // view, `twin_for_view`.)
+        let plan = twin_plan_of(&r.desc);
+        let twin = if twin_now(plan, lazy_twins(), false) {
+            twin_texture(&r.desc, &texture, false)
+        } else {
+            match plan {
+                TwinPlan::Unable => {
+                    TWINS[1].fetch_add(1, Relaxed);
+                }
+                TwinPlan::Make { .. } => {
+                    LAZY_TWINS[WAITING].fetch_add(1, Relaxed);
+                }
+                TwinPlan::NotAsked => {}
+            }
+            None
+        };
         // One line per depth texture with unordered access: its address is
         // the one target dumps and the captured frame's list of commands
-        // name.
+        // name. With where its memory is (the title's own, a heap's, or an
+        // address it mapped; in the alias pool's reservation or not): the
+        // lights' shadow maps only grew (drive E).
         if r.desc.flags & 6 == 6 {
             tracing::info!(
                 resource = ?this,
                 desc = ?r.desc,
                 twin = twin.is_some(),
+                address = format_args!("{:#x}", r.data() as u64),
+                memory = match r.backing {
+                    Backing::Committed(_) => "its own",
+                    Backing::Placed { .. } => "placed in a heap",
+                    Backing::Address(_) => "an address the title mapped",
+                },
+                alias_pool = crate::poolheap::in_reservation(r.data() as usize),
                 "depth texture with unordered access"
             );
         }
@@ -2870,6 +3160,11 @@ fn hosted_with<T>(this: This, make: bool, f: impl FnOnce(&Made) -> T) -> Option<
             // (`MUD_TEXTURES_FOLLOW_PAGER`: made again after it followed the
             // title's memory away, and how long after.)
             followed_made_again(this as usize, host.bytes);
+            // (`MUD_TEX_FOLLOW_TITLE`: the same after an unmap.)
+            follow::made_again(this as usize, host.bytes);
+            // (By the sweep or the stale-copy look, and how soon after:
+            // `MUD_SWEEP_KEEP_RECENT` marks it.)
+            keep_recent::made_again(this as usize, host.bytes);
         }
         KINDS[6].fetch_add(1, Relaxed);
         *made = Some((std::sync::Arc::new(host), twin));
@@ -3199,6 +3494,8 @@ pub(crate) fn room_lately() -> bool {
 /// `desc`, if there is one ([`texture_at`] makes it; this does not).
 #[cfg(windows)]
 pub(crate) fn placed_known(address: u64, desc: &[u32; 14]) -> Option<This> {
+    // (`MUD_TEX_FAMILY_SHARE`: as `texture_at` keys it.)
+    let desc = &family_share::keyed(desc);
     // Without the filler words and with them: whichever `texture_at` keeps.
     let mut key = *desc;
     key[1] = 0;
@@ -4349,6 +4646,8 @@ pub(crate) fn let_go_idle() {
     const IDLE_FRAMES: u64 = 4;
     // The card cache's turn (`MUD_PAGER_CARD_CACHE`; one load without it).
     crate::cardcache::sweep();
+    // Depth twins unused (`MUD_LAZY_TWINS`).
+    twins_idle_pass();
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ON.get_or_init(|| std::env::var_os("MUD_TEXTURE_SWEEP").is_none_or(|v| v != "0")) {
         return;
@@ -4372,6 +4671,10 @@ pub(crate) fn let_go_idle() {
     dedupe_stale();
     // Old copies only slots keep (`MUD_UNPIN_OLD_COPIES`).
     unpin::pass();
+    // Copies of memory the title unmapped (`MUD_TEX_FOLLOW_TITLE`).
+    follow::pass();
+    // (`MUD_TEX_FAMILY_SHARE`: its line.)
+    family_share::tick();
     // The alias pool laid out again from what is placed (`MUD_ALIAS_RELAYOUT_S`).
     crate::poolheap::relayout_tick();
     let memory = crate::host::host().and_then(|h| h.video_memory());
@@ -4380,6 +4683,11 @@ pub(crate) fn let_go_idle() {
         .get_or_init(|| !matches!(std::env::var("MUD_TEXTURE_KEEP").as_deref(), Ok("0") | Ok("1")));
     // Whether this sweep drains by `MUD_VRAM_AIM_MB` (counted apart).
     let mut aim_driven = false;
+    // (`MUD_VRAM_SQUEEZE`: near or over the budget, the drain's order and
+    // its copies whose blocks stay, `crate::squeeze::look`.)
+    let mut squeeze = None;
+    // (`MUD_SWEEP_KEEP_RECENT`: no texture waits for room, `keep_recent`.)
+    let mut room_free = false;
     // (`MUD_VRAM_POLICY`: by the line under the budget as it is now,
     // `crate::vram::plan`; over it in `crate::vram::drain_order`.)
     // (`MUD_POOL_EVACUATE=1`: under the line, sparse blocks emptied of
@@ -4388,6 +4696,8 @@ pub(crate) fn let_go_idle() {
     // blocks are no room, only what gives memory back goes.)
     let (idle_ms, most, drain, empties_only, gives_back, holes_kept, for_windows) = match memory {
         Some([budget, used, ..]) if keep && crate::vram::on() => {
+            // (First: the drain's idle time below goes by its level.)
+            squeeze = crate::squeeze::look(budget, used, crate::host::now_ms());
             let pool = crate::pool::usage();
             let kept = crate::shadow::card_room_kept() + targets_room_kept();
             let percent = crate::vram::target_percent();
@@ -4422,6 +4732,7 @@ pub(crate) fn let_go_idle() {
                 plan = crate::vram::urgent(plan, windows_want);
             }
             let for_windows = windows_want > 0 && !plan.empties_only;
+            room_free = wanted == 0 && windows_want == 0;
             let gives_back = plan.drain
                 && !plan.empties_only
                 && crate::vram::drain_gives_back()
@@ -4469,6 +4780,10 @@ pub(crate) fn let_go_idle() {
     if title && !empties_only {
         shrink_held(most);
         follow_held(most);
+    } else if follow::shrink_due() {
+        // (`MUD_TEX_FOLLOW_TITLE`: the levels the title let go of are cut
+        // under the line too.)
+        shrink_held(follow::SHRINK_MOST);
     }
     let mut by_age: Vec<(usize, Option<u64>)> = Vec::new();
     let mut as_backed: std::collections::HashMap<usize, crate::vram::Backing> = std::collections::HashMap::new();
@@ -4484,6 +4799,9 @@ pub(crate) fn let_go_idle() {
             if used != 0 && fills(&r.desc) && crate::host::long_ago(used, idle_ms, IDLE_FRAMES) {
                 let (block, bytes, backing) = if drain {
                     match r.host.made.try_lock().ok().as_deref().and_then(Option::as_ref) {
+                        // (`MUD_TEX_FOLLOW_TITLE`: one the title has mapped
+                        // goes by no age, `follow::keeps`.)
+                        Some((host, _)) if follow::keeps(r, host) => return true,
                         // (Evacuating, one a slot or a list holds is no
                         // candidate: its block would not empty.)
                         Some((host, _))
@@ -4537,7 +4855,9 @@ pub(crate) fn let_go_idle() {
             as_backed = idle.iter().filter(|_| title).map(|c| (c.at, c.backing)).collect();
             // (A sweep the aim drives: only what gives memory back,
             // `MUD_VRAM_AIM_BLOCKS`.)
-            let order = if aim_driven && !empties_only && crate::vram::aim_blocks() {
+            let order = if let Some(reaction) = squeeze.filter(|_| !empties_only) {
+                crate::squeeze::order(&idle, &live, crate::pool::block_bytes(), title, reaction.holes_most)
+            } else if aim_driven && !empties_only && crate::vram::aim_blocks() {
                 crate::vram::aim_order(&idle, &live, crate::pool::block_bytes(), title, crate::vram::aim_sparse())
             } else if gives_back {
                 crate::vram::GAVE_BACK.fetch_add(1, Relaxed);
@@ -4576,6 +4896,15 @@ pub(crate) fn let_go_idle() {
     let from = if part == PART { FROM.load(Relaxed) } else { 0 };
     let mut looked = 0;
     let began = std::time::Instant::now();
+    // (`MUD_SWEEP_KEEP_RECENT`: copies made again soon after a let-go are
+    // passed over while nothing presses (not over the real line, no texture
+    // waiting for room); a drain with a limit takes them after all if it
+    // found too little without them, `keep_recent`.)
+    let keep_now = std::cell::Cell::new(
+        keep_recent::on() && room_free && !keep_recent::pressed() && (!drain || aim_driven || empties_only),
+    );
+    let passed_over: std::cell::RefCell<Vec<(usize, Option<u64>)>> = std::cell::RefCell::default();
+    let giving_back = std::cell::Cell::new(false);
     let mut look = |at: usize, gives: Option<u64>| {
         if given >= most {
             return false;
@@ -4592,12 +4921,18 @@ pub(crate) fn let_go_idle() {
         if used == 0 || !fills(&r.desc) || !crate::host::long_ago(used, idle_ms, IDLE_FRAMES) || crate::texture::host_wrote(at) {
             return true;
         }
+        if keep_now.get() && keep_recent::keeps(at, used) {
+            passed_over.borrow_mut().push((at, gives));
+            return true;
+        }
         let gone = {
             let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
             let idle = made.as_ref().is_some_and(|(host, _)| {
                 crate::host::long_ago(r.host.used.load(Relaxed), idle_ms, IDLE_FRAMES)
                     && std::sync::Arc::strong_count(host) == 1
                     && crate::host::references(&host.texture) == 1
+                    // (`MUD_TEX_FOLLOW_TITLE`: not while the title has it mapped.)
+                    && !follow::keeps(r, host)
             });
             if idle {
                 // Under the lock: the next use must not find the staging
@@ -4613,6 +4948,7 @@ pub(crate) fn let_go_idle() {
             r.host.gone.store(true, Relaxed);
             #[cfg(feature = "diagnostics")]
             crate::late::let_go(at, host.base);
+            keep_recent::let_go(at, host.bytes, keep_recent::Walk::Sweep, giving_back.get());
             KINDS[2].fetch_add(1, Relaxed);
             KINDS[3].fetch_add(host.bytes, Relaxed);
             if let Some(&backing) = as_backed.get(&at) {
@@ -4633,6 +4969,15 @@ pub(crate) fn let_go_idle() {
         in_parts(&TEXTURES, &TEXTURES_WANTED, parts, from, part, |at| look(at, None));
     }
     in_parts_of(&TEXTURES, &TEXTURES_WANTED, parts, &by_age, |c| c.0, |&(at, gives)| look(at, gives));
+    // (`MUD_SWEEP_KEEP_RECENT`: a drain with a limit that found too little
+    // without the copies it passed over takes them, in its order; `look`
+    // stops at once if it found enough.)
+    let passed_over = passed_over.take();
+    if most != u64::MAX && !passed_over.is_empty() {
+        keep_now.set(false);
+        giving_back.set(true);
+        in_parts_of(&TEXTURES, &TEXTURES_WANTED, parts, &passed_over, |c| c.0, |&(at, gives)| look(at, gives));
+    }
     SWEPT_US[0].fetch_add(1, Relaxed);
     SWEPT_US[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     SWEPT_US[2].fetch_max(began.elapsed().as_micros() as u64, Relaxed);
@@ -4727,12 +5072,18 @@ fn dedupe_stale() {
     if stale.is_empty() {
         return;
     }
+    // (`MUD_SWEEP_KEEP_RECENT`: copies made again soon after a let-go stay
+    // while nothing presses, `keep_recent`.)
+    let keep = keep_recent::on() && !keep_recent::pressed();
     in_parts_of(&TEXTURES, &TEXTURES_WANTED, table_parts(), &stale, |&at| at, |&at| {
         // SAFETY: in the table, under its lock (a texture leaves it before
         // it is freed).
         let r = unsafe { &*(at as *const Resource) };
         let idle = |r: &Resource| crate::host::long_ago(r.host.used.load(Relaxed), 2_000, 4);
         if !fills(&r.desc) || crate::texture::host_wrote(at) || !idle(r) {
+            return true;
+        }
+        if keep && keep_recent::keeps(at, r.host.used.load(Relaxed)) {
             return true;
         }
         let gone = {
@@ -4751,6 +5102,7 @@ fn dedupe_stale() {
         };
         if let Some((host, _)) = gone {
             r.host.gone.store(true, Relaxed);
+            keep_recent::let_go(at, host.bytes, keep_recent::Walk::Stale, false);
             KINDS[2].fetch_add(1, Relaxed);
             KINDS[3].fetch_add(host.bytes, Relaxed);
             DEDUPED[0].fetch_add(1, Relaxed);
@@ -5506,6 +5858,18 @@ pub(crate) fn texture_memory(this: This) -> Option<(*const u8, ResourceDesc)> {
     (r.desc.dimension != BUFFER).then(|| (r.data().cast_const(), r.desc))
 }
 
+/// The bytes of title memory texture `this` lies over (its footprint as the
+/// title lays it out); `None` for buffers (`crate::poolheap`'s
+/// `MUD_ALIAS_TITLE_PAGES`).
+#[cfg(windows)]
+pub(crate) fn title_bytes(this: This) -> Option<u64> {
+    let r = resource(this);
+    if r.desc.dimension == BUFFER {
+        return None;
+    }
+    footprint(&r.desc).map(|f| f.size)
+}
+
 /// The format and the shader view dimension (`D3D12_SRV_DIMENSION`
 /// numbering) of a view with no description of texture `this`: the whole
 /// resource. `None` for a buffer.
@@ -5620,10 +5984,16 @@ fn hand_out_resource(
         // (`MUD_ALIAS_WRITTEN`: not a placed view's texture, which would
         // take the place of the texture the host writes there.)
         if !fills(&desc) && !MAKING_PLACED.get() {
-            TARGETS_AT
+            let before = TARGETS_AT
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(resource.data() as u64, at);
+            // (`MUD_LAZY_TWINS`' line: a depth texture with unordered access
+            // made where another the host writes is alive, one a texture
+            // leaves before it is freed: the title giving that memory to it.)
+            if before.is_some_and(|b| b != at) && desc.flags & 6 == 6 {
+                LAZY_TWINS[OVER_ANOTHER].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         if !lazy() {
             let _ = hosted(at as This, true);
@@ -5653,6 +6023,10 @@ impl Drop for Resource {
         // in it, under its lock.
         if self.desc.dimension != BUFFER {
             let address = std::ptr::from_ref::<Resource>(self) as usize;
+            // (`MUD_LAZY_TWINS`: out of the twins' set too, under its lock.)
+            if TWINNED_ANY.load(std::sync::atomic::Ordering::SeqCst) {
+                TWINNED.lock().unwrap_or_else(|e| e.into_inner()).remove(&address);
+            }
             crate::texback::released(address);
             crate::host::texread::forget(address);
             crate::texlate::gone(address);
@@ -6020,6 +6394,8 @@ pub(crate) fn placed_bytes(desc: &[u32; 14]) -> Option<u64> {
 /// texture's lock before a slot's without making anything).
 #[cfg(windows)]
 pub(crate) fn texture_at_made(address: u64, desc: &[u32; 14]) -> Option<This> {
+    // (`MUD_TEX_FAMILY_SHARE`: as `texture_at` keys it.)
+    let desc = &family_share::keyed(desc);
     let mut key = *desc;
     key[1] = 0;
     key[13] = 0;
@@ -6045,12 +6421,18 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
     // and the one of the filler's (`MUD_PLACED_QUICK`, on; `0`: always
     // through them): 2 % of their time in a profile while driving, most of
     // it waiting for each other.
-    type Asked = Option<(u64, [u32; 14], usize)>;
+    // (Each entry with whether it was asked shared, `MUD_TEX_FAMILY_SHARE`:
+    // an A/B phase without it finds its own.)
+    type Asked = Option<(u64, [u32; 14], usize, bool)>;
     thread_local! {
         static ASKED: std::cell::RefCell<Vec<Asked>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     const ASKED_MOST: usize = 512;
     let quick = crate::toggled!("MUD_PLACED_QUICK");
+    // (`MUD_TEX_FAMILY_SHARE`: a block texture's linear and sRGB
+    // descriptions are one texture's, keyed in its typeless format.)
+    let keyed = family_share::keyed(desc);
+    let shared = keyed[8] != desc[8];
     let at = {
         let mut h = address.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         for w in desc {
@@ -6059,18 +6441,22 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
         (h >> 32) as usize % ASKED_MOST
     };
     if quick
-        && let Some(found) = ASKED.with(|a| a.borrow().get(at).copied().flatten().filter(|e| e.0 == address && e.1 == *desc))
+        && let Some(found) =
+            ASKED.with(|a| a.borrow().get(at).copied().flatten().filter(|e| e.0 == address && e.1 == *desc && e.3 == shared))
     {
         return Some(found.2 as This);
     }
-    let found = texture_at_locked(address, desc)?;
+    let found = texture_at_locked(address, &keyed)?;
+    if shared {
+        family_share::asked(found as usize, desc);
+    }
     if quick {
         ASKED.with(|a| {
             let mut a = a.borrow_mut();
             if a.is_empty() {
                 a.resize(ASKED_MOST, None);
             }
-            a[at] = Some((address, *desc, found as usize));
+            a[at] = Some((address, *desc, found as usize, shared));
         });
     }
     Some(found)
@@ -6144,6 +6530,8 @@ fn texture_at_locked(address: u64, desc: &[u32; 14]) -> Option<This> {
         return None;
     }
     map.insert((address, *desc), out as usize);
+    // (`MUD_TEX_FOLLOW_TITLE`: the count of its page's placed textures.)
+    follow::placed(address);
     crate::texture::placed_in_host_written(address, desc);
     resource(out)
         .host
@@ -6374,6 +6762,107 @@ pub(crate) fn test_buffer(width: u64) -> This {
 mod tests {
     use super::*;
     use crate::object::slot;
+
+    /// The twin of `depth` as an unordered access view of it makes it
+    /// (`MUD_LAZY_TWINS`), left as one made with its depth texture: nothing
+    /// behind (these tests write the sides by hand, not through lists).
+    #[cfg(windows)]
+    fn made_twin(depth: This) -> Option<std::sync::Arc<Twin>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let twin = twin_for_view(depth)?;
+        twin.fresh.store(false, Relaxed);
+        twin.behind.store(0, Relaxed);
+        Some(twin)
+    }
+
+    /// `MUD_LAZY_TWINS`: which depth textures are twinned, as before: only
+    /// textures with both depth and unordered access, of a format the host
+    /// copies to a colour format, one sample a texel; none with
+    /// `MUD_DEPTH_TWINS=0`, those with a stencil plane alone with `stencil`.
+    #[test]
+    fn twins_are_planned_for_depth_textures_with_unordered_access() {
+        const TEX2D: u32 = 3;
+        // The lights' shadow maps: R16 (53), depth and unordered access.
+        let shadow = |mode| twin_plan(TEX2D, 0x8030_0006, 53, 1, mode);
+        assert_eq!(shadow(TwinMode::All), TwinPlan::Make { stencil: false });
+        assert_eq!(twin_plan(TEX2D, 6, 39, 1, TwinMode::All), TwinPlan::Make { stencil: false });
+        assert_eq!(twin_plan(TEX2D, 6, 44, 1, TwinMode::All), TwinPlan::Make { stencil: true });
+        assert_eq!(twin_plan(TEX2D, 6, 19, 1, TwinMode::StencilOnly), TwinPlan::Make { stencil: true });
+        assert_eq!(shadow(TwinMode::StencilOnly), TwinPlan::NotAsked);
+        assert_eq!(shadow(TwinMode::Off), TwinPlan::NotAsked);
+        // Depth alone, unordered access alone, a buffer: not asked.
+        assert_eq!(twin_plan(TEX2D, 2, 53, 1, TwinMode::All), TwinPlan::NotAsked);
+        assert_eq!(twin_plan(TEX2D, 4, 53, 1, TwinMode::All), TwinPlan::NotAsked);
+        assert_eq!(twin_plan(BUFFER, 6, 53, 1, TwinMode::All), TwinPlan::NotAsked);
+        // Multisampled, or no colour family: left without one.
+        assert_eq!(twin_plan(TEX2D, 6, 53, 4, TwinMode::All), TwinPlan::Unable);
+        assert_eq!(twin_plan(TEX2D, 6, 27, 1, TwinMode::All), TwinPlan::Unable);
+    }
+
+    /// `MUD_LAZY_TWINS`: with it a twin is made at the first unordered access
+    /// view, not with the depth texture's host copy; without it with the copy,
+    /// as before; never for a texture not to be twinned.
+    #[test]
+    fn twins_wait_for_a_view_when_lazy() {
+        let make = TwinPlan::Make { stencil: false };
+        assert!(!twin_now(make, true, false));
+        assert!(twin_now(make, true, true));
+        assert!(twin_now(make, false, false));
+        assert!(twin_now(TwinPlan::Make { stencil: true }, true, true));
+        for plan in [TwinPlan::NotAsked, TwinPlan::Unable] {
+            for (lazy, view) in [(false, false), (true, false), (true, true), (false, true)] {
+                assert!(!twin_now(plan, lazy, view), "{plan:?} lazy {lazy} view {view}");
+            }
+        }
+    }
+
+    /// `MUD_LAZY_TWINS`: a twin goes only when nothing holds it, nothing used
+    /// it for long, and the depth texture lacks nothing it was written (bit 0
+    /// of `Twin::behind`); the twin lacking what the depth texture holds (bit
+    /// 1) is no matter: the next one is filled from the depth texture.
+    #[test]
+    fn a_twin_goes_only_unused_unheld_and_given_back() {
+        assert!(twin_may_go(true, false, 0, true));
+        assert!(twin_may_go(true, false, 2, true));
+        assert!(!twin_may_go(false, false, 0, true), "off");
+        assert!(!twin_may_go(true, true, 0, true), "a list or a slot holds it");
+        assert!(!twin_may_go(true, false, 1, true), "the depth texture lacks its writes");
+        assert!(!twin_may_go(true, false, 3, true), "the depth texture lacks its writes");
+        assert!(!twin_may_go(true, false, 0, false), "used lately");
+    }
+
+    /// `MUD_LAZY_TWINS`: a depth texture with unordered access has no twin
+    /// with its host copy; the first unordered access view makes it, as one
+    /// that lacks what the depth texture holds; the next view gets the same.
+    #[cfg(windows)]
+    #[test]
+    fn a_twin_is_made_at_the_first_view() {
+        use std::sync::atomic::Ordering::Relaxed;
+        if crate::host::host().is_none() || !lazy_twins() || twin_mode() == TwinMode::Off {
+            return; // no host GPU here, or twins made with their copy
+        }
+        let null = std::ptr::null();
+        const DEPTH_WRITE: u32 = 0x10;
+        let desc = ResourceDesc {
+            flags: 6,
+            ..texture(4, 4, 55, 1)
+        };
+        let mut depth = null;
+        assert_eq!(
+            create_committed(null, &PROPERTIES, 0, &desc, DEPTH_WRITE, null.cast(), &RESOURCE_IIDS[0], &mut depth),
+            S_OK
+        );
+        assert!(host_resource(depth).is_some());
+        assert!(twin(depth).is_none());
+        let made = twin_for_view(depth).expect("a twin at the view");
+        assert!(made.fresh.load(Relaxed));
+        assert_eq!(made.behind.load(Relaxed), 2);
+        let again = twin_for_view(depth).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&made, &again));
+        assert!(std::sync::Arc::ptr_eq(&made, &twin(depth).unwrap()));
+        drop((made, again));
+        resource_release(depth);
+    }
 
     /// `MUD_DEDUPE_STALE`: on unless `0`.
     #[test]
@@ -7427,7 +7916,8 @@ mod tests {
             S_OK
         );
         let host_depth = host_resource(depth).unwrap();
-        let Some(twin) = twin_resource(depth) else {
+        let made = made_twin(depth);
+        let Some(twin) = made.as_ref().map(|t| &t.colour.texture) else {
             return; // twins are turned off
         };
         // SAFETY: live resources.
@@ -7596,7 +8086,8 @@ mod tests {
             S_OK
         );
         let host_depth = host_resource(depth).unwrap();
-        let Some(twin) = twin_resource(depth) else {
+        let made = made_twin(depth);
+        let Some(twin) = made.as_ref().map(|t| &t.colour.texture) else {
             return; // twins are turned off
         };
         // SAFETY: live resources.
@@ -7788,7 +8279,8 @@ mod tests {
             S_OK
         );
         let host_depth = host_resource(depth).unwrap();
-        let Some(plane) = twin_plane_resource(depth) else {
+        let made = made_twin(depth);
+        let Some(plane) = made.as_ref().and_then(|t| t.plane.as_ref()).map(|p| &p.texture) else {
             return; // these twins are turned off
         };
         // SAFETY: live resources.

@@ -17,6 +17,8 @@ pub fn set_main_image(base: usize) {
     #[cfg(windows)]
     crate::title_stream::start(base);
     #[cfg(windows)]
+    crate::rt_caps::start(base);
+    #[cfg(windows)]
     crate::title_settings::start(base);
     #[cfg(all(windows, target_arch = "x86_64"))]
     crate::title_cheats::start(base);
@@ -236,6 +238,46 @@ pub fn title() -> Title {
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .unwrap_or_default()
+}
+
+/// `MUD_DPI_AWARE=1` (off by default; for the whole run, so not `MUD_AB`'s;
+/// the latency review, 2026-12-12): the process is made aware of each
+/// screen's scale (per monitor, v2) before any window of it is made.
+///
+/// Without it the process is not aware of the desktop's scale: at 150% the
+/// title's window over a 3840x2160 screen is 2560x1440 to it, and Windows
+/// scales the window up itself. The picture (made 3840x2160 with the 4K
+/// upscaler, its buffers that size) then always goes through the desktop's
+/// composition: never scanned out directly (independent flip), so tearing
+/// is not allowed in fact, and the frames show on the composition's
+/// refresh (every log so far: "composed by the desktop"). With it the window
+/// is the screen's 3840x2160, its buffers the same: direct where Windows
+/// allows. The picture is placed in the window and the mouse turns the view
+/// in the scaled units as before (`mudskipper_gpu::window_mode::unscale`);
+/// `MUD_WINDOW_MAX` is then in the screen's pixels.
+#[cfg(windows)]
+pub fn dpi_aware_if_asked() {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+        fn GetDpiForSystem() -> u32;
+    }
+    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
+    const PER_MONITOR_V2: isize = -4;
+    if !std::env::var_os("MUD_DPI_AWARE").is_some_and(|v| v == "1") {
+        return;
+    }
+    // SAFETY: a plain process setting, before any window of the process.
+    let set = unsafe { SetProcessDpiAwarenessContext(PER_MONITOR_V2) } != 0;
+    let error = if set { 0 } else { std::io::Error::last_os_error().raw_os_error().unwrap_or(0) };
+    // SAFETY: a plain query.
+    let dpi = unsafe { GetDpiForSystem() };
+    tracing::info!(
+        set,
+        error,
+        scale_percent = dpi * 100 / 96,
+        "the process is aware of each screen's scale (MUD_DPI_AWARE): its windows in the screen's own pixels"
+    );
 }
 
 /// Gives the process the console's millisecond timers. Titles pace

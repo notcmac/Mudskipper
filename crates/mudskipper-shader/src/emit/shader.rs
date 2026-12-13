@@ -163,7 +163,11 @@ pub(super) fn probe_slots() -> Vec<u32> {
 /// container's hash (the first 8 hex digits of the name a run's log gives
 /// it), never 0; 1 outside [`with_index_probe`].
 pub(super) fn probe_id() -> u32 {
-    PROBING.get().max(1)
+    // (Or `MUD_LOOP_PROBE`'s: the same first 32 bits of the container's hash.)
+    match PROBING.get() {
+        0 => super::loop_probe_id().max(1),
+        id => id,
+    }
 }
 
 thread_local! {
