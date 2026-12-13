@@ -362,8 +362,14 @@ pub(crate) fn reuse_on() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    // (off by default again since 2026-12-12 evening (the user: only what they tested and approved stays on); `1` on.)
-    *ON.get_or_init(|| crate::switch::on("MUD_RT_WORK_REUSE"))
+    // (off by default again since 2026-12-12 evening (the user: only what they tested and approved stays on);
+    // on by default since 2026-12-13 (the user's fast drive with the memory set: no collapse; the user: make what we have right now default); `0` or `off` turns it off.)
+    *ON.get_or_init(|| reuse_of(std::env::var("MUD_RT_WORK_REUSE").ok().as_deref()))
+}
+
+/// [`reuse_on`] for the variable's text: on unless `0` or `off`. Pure.
+fn reuse_of(value: Option<&str>) -> bool {
+    crate::switch::on_unless_off(value)
 }
 
 /// Which of the free buffers of `sizes` bytes a use of `len` bytes takes
@@ -682,6 +688,15 @@ pub(crate) fn slots_alive() -> u64 {
 mod tests {
     use super::*;
     use crate::rt::testing::{Card, TestRec};
+
+    /// `MUD_RT_WORK_REUSE`: on by default since 2026-12-13 (the user's fast
+    /// drive with the memory set: no collapse; the user: make what we have
+    /// right now default); `0` or `off` turns it off.
+    #[test]
+    fn work_reuse_is_on_unless_zero_or_off() {
+        assert!(reuse_of(None) && reuse_of(Some("1")));
+        assert!(!reuse_of(Some("0")) && !reuse_of(Some(" off ")));
+    }
 
     /// A test's record that says it is on a host list (`key`), as a title
     /// list's record does.

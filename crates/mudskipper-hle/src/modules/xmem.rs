@@ -1444,6 +1444,10 @@ fn tell_written(shown: Vec<(usize, usize)>) {
     for (at, bytes) in shown {
         #[cfg(all(windows, feature = "diagnostics"))]
         mudskipper_gpu::title_memory_landed(at, bytes);
+        // (2026-12-13: DirectStorage wrote there, for the late finds of
+        // textures picked by index; with `MUD_TEX_CLEANER` they are marked.)
+        #[cfg(windows)]
+        mudskipper_gpu::texclean::wrote(mudskipper_gpu::texclean::Writer::Ds, at, bytes);
         if stream_notice() {
             mudskipper_gpu::kernel_will_write(at, bytes);
         } else {

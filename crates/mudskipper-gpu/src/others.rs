@@ -1,5 +1,5 @@
 //! The card's memory in use by every program, beside this process's own
-//! (`MUD_VRAM_OTHERS=1`; off by default since 2026-12-12).
+//! (`MUD_VRAM_OTHERS=1`; off by default since 2026-12-13).
 //!
 //! Windows gives the process a budget of the card's memory and changes it
 //! while the title runs (`crate::vram`). Session play-20261128-105108-fast-softpages
@@ -28,14 +28,16 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, OnceLock};
 
 /// Whether the other programs' use of the card is looked at
-/// (`MUD_VRAM_OTHERS=1`; off by default since 2026-12-12: the system's GPU
+/// (`MUD_VRAM_OTHERS=1`; off by default since 2026-12-13: the system's GPU
 /// memory counters walk every process's allocations in the kernel, a known
 /// source of hitches, every 5 s and at each budget change, for a log line
 /// and the F1 panel only; the launcher's own look, `card_users`, is apart).
 pub(crate) fn on() -> bool {
-    // (On again by default since 2026-12-12 evening: its turning off was not
-    // tested by the user; `0` off.)
-    crate::toggled!("MUD_VRAM_OTHERS")
+    // (Off by default since 2026-12-13: a micro hitch every 5 s in the
+    // user's drive (+4.6 ms on the frame of each sample); only a log line and
+    // the F1 panel use it, and the panel then shows no other programs' line.
+    // `1` turns it on. It had been on again since 2026-12-12 evening.)
+    crate::chosen!("MUD_VRAM_OTHERS")
 }
 
 /// What the last sample found.
@@ -420,6 +422,15 @@ mod tests {
     use super::*;
 
     const MB: u64 = 1 << 20;
+
+    /// Off by default since 2026-12-13 (a micro hitch every 5 s in the user's
+    /// drive): unset, the sampler never starts.
+    #[test]
+    fn off_by_default() {
+        if std::env::var_os("MUD_VRAM_OTHERS").is_none() && crate::ab::bit("MUD_VRAM_OTHERS").is_none() {
+            assert!(!on());
+        }
+    }
 
     #[test]
     fn instances_of_our_adapter_name_their_process() {

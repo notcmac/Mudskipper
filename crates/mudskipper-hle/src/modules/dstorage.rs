@@ -22,6 +22,8 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 mod destinations;
+/// Decoded zlib reads kept in RAM (`MUD_INFLATE_CACHE_MB`).
+mod inflate_cache;
 /// The RAM copies of streamed pages let go (`MUD_TEX_RAM_RELEASE`).
 mod release;
 mod store;
@@ -160,7 +162,9 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     store::start();
     let id = store::FileId::of(&kept, &file);
     let files = Files::new(file, Io::chosen());
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { files, id, kept: OnceLock::new() });
+    let generation = inflate_cache::next_generation();
+    let file =
+        Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { files, id, kept: OnceLock::new(), generation });
     if stream_log::on() {
         stream_log::line(format_args!("F\t{:x}\t{kept}", file as usize));
     }
@@ -304,6 +308,9 @@ struct File {
     /// A handle of our own on it, for reads after the title let go of it
     /// (`release`, `MUD_TEX_RAM_RELEASE`): made at its first use there.
     kept: OnceLock<Option<std::sync::Arc<std::fs::File>>>,
+    /// This open's number, new at every open (`MUD_INFLATE_CACHE_MB`,
+    /// [`inflate_cache`]: a file's decoded reads are known by it).
+    generation: u64,
 }
 
 /// How files are read (`MUD_DSTORAGE_IO`).
@@ -704,8 +711,28 @@ fn unindex(commands: &[Command]) {
 
 /// Hands what queue `id` holds to its lane, in order, before anything
 /// enqueued after (the queues' lock held); dropped where the lane is closed.
-fn hand_over(lanes: &mut Lanes, id: u64, held: &mut Vec<Command>) {
+/// `light` ([`light_submit`]): `held` keeps its room for the next batch.
+fn hand_over(lanes: &mut Lanes, id: u64, held: &mut Vec<Command>, light: bool) {
     if held.is_empty() {
+        return;
+    }
+    if light && held.capacity() <= KEEP_COMMANDS {
+        let Lanes { lanes: queues, destinations, .. } = lanes;
+        let Some(lane) = queues.get_mut(&id).filter(|l| !l.closed) else {
+            unindex(held);
+            held.clear();
+            return;
+        };
+        if super::xmem::pager::live() {
+            for command in held.iter() {
+                if let Command::Read(r) = command {
+                    destinations.add(r.request.address_destination());
+                }
+            }
+        }
+        unindex(held);
+        lane.unsubmitted.append(held);
+        lane.publish();
         return;
     }
     let commands = std::mem::take(held);
@@ -1227,8 +1254,120 @@ fn wake_one() -> bool {
     })
 }
 
-/// Wakes workers for `reads` reads just added ([`wake_one`]).
+/// `MUD_DSTORAGE_LIGHT_SUBMIT` (`MUD_AB` can name it; 2026-12-13; on by
+/// default since 2026-12-13 (the user's stutter drive: 'yea i tested and its
+/// really good'; the user: make them default), `0` or `off` turns it off; on
+/// only for `1` before): the title's submit does the least it can. In the fast drive
+/// of 2026-12-13 the title's thread spent 6-25 ms a quarter second in our
+/// submit, only about 0.6 ms of it waiting for the queues' lock, and 22
+/// frames over 33 ms came from it (one of 52.6 ms with 17 ms in submits).
+/// With it on:
+/// - one wake from the title's thread, after the lock: a single
+///   `notify_one`, the other wakes owed ([`WAKE_OWED`]) done by the woken
+///   workers as each starts a read ([`cascade`]), two at a time, so neither
+///   the wake calls nor the woken workers taking a processor at once land
+///   on the title's thread: one worker a read added, at most the idle ones,
+///   whatever `MUD_DSTORAGE_WAKE` says. (That drive ran on the streaming
+///   path of 11:55, `MUD_SOFT_PAGES` unset, where `MUD_DSTORAGE_WAKE` is
+///   `all`: every submit woke every idle worker of 32, most to find nothing
+///   and sleep again, all wanting a processor at once beside the title's
+///   thread; and where the reads are not sorted, `MUD_DSTORAGE_ORDER`
+///   `fair`);
+/// - no allocation on the title's thread for a batch: the lists the
+///   commands pass through keep their room for the next batch (up to
+///   [`KEEP_COMMANDS`]), and a batch's sort ([`order_oldest`]) is an
+///   unstable sort by (cost, number), the same order as the stable sort by
+///   cost (the numbers rise within a batch) without its buffer.
+///
+/// The commands, their numbers, the order reads start in and when status
+/// entries are written are the same either way (tested). Off: as before.
+fn light_submit() -> bool {
+    #[cfg(test)]
+    if FORCE_LIGHT.load(Ordering::Relaxed) {
+        return true;
+    }
+    #[cfg(windows)]
+    if let Some(on) = mudskipper_gpu::switched("MUD_DSTORAGE_LIGHT_SUBMIT") {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = light_of(std::env::var("MUD_DSTORAGE_LIGHT_SUBMIT").ok().as_deref());
+        if on {
+            tracing::info!(
+                "dstorage: the title's submit wakes one worker, the workers the others; no allocation for a batch (MUD_DSTORAGE_LIGHT_SUBMIT)"
+            );
+        }
+        on
+    })
+}
+
+/// [`light_submit`] for the variable's text: unset (or empty) on, `0` or
+/// `off` (spaces around them ignored) off, any other value on (on by
+/// default since 2026-12-13, as `mudskipper_gpu`'s `switch::on_unless_off`).
+/// Pure.
+fn light_of(value: Option<&str>) -> bool {
+    value.is_none_or(|v| !matches!(v.trim(), "0" | "off"))
+}
+
+/// Tests: [`light_submit`] on whatever the switch says (never turned off
+/// again: the other tests then run that way too, as they may).
+#[cfg(test)]
+static FORCE_LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// [`light_submit`]: the most commands a queue's lists keep room for
+/// between batches (about 150 KB a list); past it they let it go as before.
+const KEEP_COMMANDS: usize = 1024;
+
+thread_local! {
+    /// Nanoseconds the last [`Lanes::submit_as`] on this thread spent
+    /// sorting (for the recording's parts of the title's submit).
+    static SORT_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// [`light_submit`]: wakes the title's submits asked for and left to the
+/// workers ([`cascade`]). Changed under the queues' lock but for the add in
+/// [`wake`]; 0 with the switch off, so the workers then do as before.
+static WAKE_OWED: AtomicUsize = AtomicUsize::new(0);
+
+/// How many idle workers a worker that just started a read wakes, the
+/// queues' lock held (the wakes after it is let go): of the wakes owed
+/// ([`WAKE_OWED`]), at most two and the idle ones, while reads wait. The
+/// debt is dropped when no read waits or no worker is idle (a worker goes
+/// idle only with no read it may start; a staging wait wakes all as before).
+fn cascade(lanes: &Lanes) -> usize {
+    cascade_of(&WAKE_OWED, || IDLE_WORKERS.load(Ordering::Relaxed), lanes)
+}
+
+/// [`cascade`] with the debt in `debt` and the idle workers by `idle`.
+fn cascade_of(debt: &AtomicUsize, idle: impl FnOnce() -> usize, lanes: &Lanes) -> usize {
+    let owed = debt.load(Ordering::Relaxed);
+    if owed == 0 {
+        return 0;
+    }
+    let idle = idle();
+    if idle == 0 || !lanes.lanes.values().any(|l| !l.reads.is_empty()) {
+        debt.store(0, Ordering::Relaxed);
+        return 0;
+    }
+    let wakes = owed.min(idle).min(2);
+    // (Only this, under the lock, takes from it: no underflow.)
+    debt.fetch_sub(wakes, Ordering::Relaxed);
+    wakes
+}
+
+/// Wakes workers for `reads` reads just added ([`wake_one`];
+/// [`light_submit`]: one, the rest owed).
 fn wake(scheduler: &Scheduler, reads: usize) {
+    if light_submit() {
+        let idle = IDLE_WORKERS.load(Ordering::Relaxed);
+        let wanted = reads.min(idle);
+        if wanted > 0 {
+            WAKE_OWED.fetch_add(wanted - 1, Ordering::Relaxed);
+            scheduler.work.notify_one();
+        }
+        return;
+    }
     if !wake_one() {
         scheduler.work.notify_all();
         return;
@@ -1299,7 +1438,13 @@ fn work(scheduler: &'static Scheduler) {
             IDLE_WORKERS.fetch_sub(1, Ordering::Relaxed);
             continue;
         };
+        // (`MUD_DSTORAGE_LIGHT_SUBMIT`: the wakes a submit left to us; none
+        // with it off.)
+        let wakes = cascade(&lanes);
         drop(lanes);
+        for _ in 0..wakes {
+            scheduler.work.notify_one();
+        }
         let started = std::time::Instant::now();
         let traced = Traced::start(&job);
         let reading = mudskipper_gpu::timeline::span("streaming: a request");
@@ -1499,6 +1644,14 @@ impl Lanes {
     /// grouped by batch, batches in order, so its first read is still of its
     /// oldest batch and numbered below that batch's status entry.
     fn submit(&mut self, id: u64, early: bool) -> usize {
+        self.submit_as(id, early, light_submit())
+    }
+
+    /// [`Lanes::submit`]; `light`: [`light_submit`]'s way (the same
+    /// commands, numbers and order, without allocating). The time its sorts
+    /// took is left in [`SORT_NS`].
+    fn submit_as(&mut self, id: u64, early: bool, light: bool) -> usize {
+        SORT_NS.set(0);
         self.tick();
         let Some(class) = self.lanes.get(&id).map(|l| l.class) else {
             return 0;
@@ -1525,11 +1678,21 @@ impl Lanes {
         let mut batch = before;
         let costliest_first = |reads: &mut VecDeque<(u64, Read)>, from: usize| {
             if oldest && reads.len() - from > 1 {
+                let sorting = std::time::Instant::now();
                 reads.make_contiguous();
-                reads.as_mut_slices().0[from..].sort_by_key(|(_, r)| std::cmp::Reverse(cost(&r.request)));
+                let batch = &mut reads.as_mut_slices().0[from..];
+                if light {
+                    // (The numbers rise within a batch: the stable sort's
+                    // order, with no buffer made.)
+                    batch.sort_unstable_by_key(|(seq, r)| (std::cmp::Reverse(cost(&r.request)), *seq));
+                } else {
+                    batch.sort_by_key(|(_, r)| std::cmp::Reverse(cost(&r.request)));
+                }
+                SORT_NS.set(SORT_NS.get() + sorting.elapsed().as_nanos() as u64);
             }
         };
-        for command in std::mem::take(&mut lane.unsubmitted) {
+        let mut commands = std::mem::take(&mut lane.unsubmitted);
+        for command in commands.drain(..) {
             let seq = self.next_seq;
             self.next_seq += 1;
             match command {
@@ -1545,6 +1708,10 @@ impl Lanes {
             }
         }
         costliest_first(&mut lane.reads, batch);
+        // (`light`: the list keeps its room for the next batch's enqueues.)
+        if light && commands.capacity() <= KEEP_COMMANDS && lane.unsubmitted.capacity() == 0 {
+            lane.unsubmitted = commands;
+        }
         let added = lane.reads.len() - before;
         lane.flush();
         lane.publish();
@@ -2208,7 +2375,7 @@ fn queue(this: QueueRef, command: Command) {
     }
     let mut lanes = locked(scheduler);
     // What the queue held goes first, in order.
-    hand_over(&mut lanes, id, &mut held);
+    hand_over(&mut lanes, id, &mut held, light_submit());
     drop(held);
     // (For the recording: since when the title's thread waits for room.)
     let mut waiting: Option<std::time::Instant> = None;
@@ -2283,15 +2450,26 @@ extern "system" fn submit(this: QueueRef) {
     };
     // (`MUD_DSTORAGE_BATCH`: what the queue held goes in now, under this
     // one take of the queues' lock; with the switch off it holds nothing.)
+    let light = light_submit();
     let mut held = state.inbox.lock();
     let mut lanes = locked(scheduler);
-    hand_over(&mut lanes, id, &mut held);
+    // (For the recording, 2026-12-13: the submit's parts under the lock, its
+    // sort and the rest, and its wake after.)
+    use mudskipper_gpu::titlecalls::{Part, part};
+    let moving = std::time::Instant::now();
+    hand_over(&mut lanes, id, &mut held, light);
     drop(held);
     let pending = lanes.lanes.get(&id).map_or(0, |l| l.unsubmitted.len());
     tracing::debug!(commands = pending, "dstorage: submit");
-    let added = lanes.submit(id, false);
+    let added = lanes.submit_as(id, false, light);
     drop(lanes);
+    let moved = moving.elapsed();
+    let sorted = std::time::Duration::from_nanos(SORT_NS.get());
+    part(Part::DsSort, sorted);
+    part(Part::DsMove, moved.saturating_sub(sorted));
+    let waking = std::time::Instant::now();
     wake(scheduler, added);
+    part(Part::DsWake, waking.elapsed());
     if state.inbox.batched() {
         say_held();
     }
@@ -2376,6 +2554,29 @@ fn execute_request(request: &Request) -> Result<(), HRESULT> {
         .map_err(|hr| fail(hr, "writing a stored result"))?;
         return Ok(());
     }
+    // (`MUD_INFLATE_CACHE_MB`, 2026-12-13: a plain zlib read decoded before
+    // is written from RAM, on either streaming path; nothing with it off.)
+    let mut miss = None;
+    if bc == 0 {
+        match inflate_cache::find(request) {
+            Some(inflate_cache::Found::Hit(bytes)) => {
+                let n = bytes.len().min(size);
+                into_destination(request, size, |out| {
+                    out[..n].copy_from_slice(&bytes[..n]);
+                    // (Counted for the recorder as a decode short of its
+                    // destination is.)
+                    if n < out.len() {
+                        mudskipper_gpu::overlay::STORAGE_FAULTS[1].fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(n)
+                })
+                .map_err(|hr| fail(hr, "writing a kept inflate"))?;
+                return Ok(());
+            }
+            Some(inflate_cache::Found::Miss(m)) => miss = Some(m),
+            None => {}
+        }
+    }
     if super::xmem::streaming_1155() {
         // As at 11:55: the source and the inflated bytes in buffers made for
         // the request (`read_source_1155`).
@@ -2393,8 +2594,17 @@ fn execute_request(request: &Request) -> Result<(), HRESULT> {
             Some(tables) => bcpack::decode(bc, &source, out, tables)
                 .map(|()| out.len())
                 .map_err(|e| fail(INVALID_DATA, &e.to_string())),
-            None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
+            None => {
+                let n = inflate(&source, out).map_err(|hr| fail(hr, "zlib"))?;
+                if let Some(miss) = miss.as_mut() {
+                    miss.keep(&out[..n]);
+                }
+                Ok(n)
+            }
         })?;
+        if let Some(miss) = miss {
+            miss.done();
+        }
         tracing::trace!(
             options = format_args!("{options:#x}"),
             offset = request.offset,
@@ -2426,6 +2636,9 @@ fn execute_request(request: &Request) -> Result<(), HRESULT> {
                 {
                     kept = wanted.keep(&out[..n]);
                 }
+                if let Some(miss) = miss.as_mut() {
+                    miss.keep(&out[..n]);
+                }
                 Ok(n)
             })
         };
@@ -2440,6 +2653,9 @@ fn execute_request(request: &Request) -> Result<(), HRESULT> {
     })?;
     if let (Some(wanted), Some(kept)) = (wanted, kept) {
         wanted.put(kept);
+    }
+    if let Some(miss) = miss {
+        miss.done();
     }
     tracing::trace!(
         options = format_args!("{options:#x}"),
@@ -2809,7 +3025,7 @@ fn into_destination(
         if let Some(behind) = super::xmem::pages_behind(request.destination as usize, len) {
             match behind.write(&mut fill) {
                 Some(filled) if filled.is_err() || behind.still() => {
-                    mudskipper_gpu::title_memory_read_into(request.destination as usize, len);
+                    mudskipper_gpu::title_memory_ds_read_into(request.destination as usize, len);
                     // (`MUD_LEVEL_SWAP_HOLD`: the textures there waited for.)
                     mudskipper_gpu::stream_landed(request.destination as usize, len);
                     return filled;
@@ -2828,8 +3044,9 @@ fn into_destination(
         let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
         let filled = fill(out).map(drop);
         drop(writing);
-        // (For the GPU side's looks at stale textures, diagnostics builds.)
-        mudskipper_gpu::title_memory_read_into(request.destination as usize, len);
+        // (For the GPU side's looks at stale textures; with `MUD_TEX_CLEANER`
+        // the textures picked by index there marked.)
+        mudskipper_gpu::title_memory_ds_read_into(request.destination as usize, len);
         #[cfg(feature = "diagnostics")]
         mudskipper_gpu::title_memory_landed(request.destination as usize, len);
         // Again now that the bytes are there: a texture looked at in between
@@ -3673,6 +3890,105 @@ mod tests {
         assert_eq!(results(), (INVALID_DATA, S_OK));
     }
 
+    /// `MUD_DSTORAGE_LIGHT_SUBMIT` (2026-12-13): the same numbers, the same
+    /// start order (ties of cost in the queue's order) and the same status
+    /// entries, failures and all, as without it; its lane's list keeps its
+    /// room for the next batch, and without it lets it go as before.
+    #[test]
+    fn a_light_submit_numbers_orders_and_signals_as_before() {
+        let run = |light: bool| {
+            let mut l = lanes(1 << 40);
+            l.oldest = true;
+            l.lanes.insert(0, Lane::new(2, 4096));
+            let array = status_array(4).cast::<Instance<StatusArray>>();
+            // Ties of cost (the same kind and size) between kinds that sort.
+            let kinds = [(ZLIB, 64 << 10), (0, 16 << 10), (ZLIB, 64 << 10), (7 << 1, 1 << 20), (0, 16 << 10), (ZLIB, 64 << 10), (1 << 1, 256 << 10)];
+            for batch in 0..4u32 {
+                for (i, &(options, size)) in kinds.iter().enumerate() {
+                    if !(i as u32 + batch).is_multiple_of(3) {
+                        read(&mut l, 0, options, size);
+                    }
+                }
+                status_in(&mut l, 0, array, batch);
+            }
+            let added = l.submit_as(0, false, light);
+            let jobs: Vec<Job> = std::iter::from_fn(|| l.start()).collect();
+            assert_eq!(jobs.len(), added);
+            // Finished last to first, some failing: each entry says the first
+            // failure of its batch in the queue's order.
+            let mut seen = Vec::new();
+            for job in jobs.iter().rev() {
+                l.finish(job, if matches!(job.seq, 1 | 13 | 15) { Err(INVALID_DATA) } else { Ok(()) });
+                seen.push((0..4).map(|i| result(array.cast(), i)).collect::<Vec<_>>());
+            }
+            let seqs: Vec<u64> = jobs.iter().map(|j| j.seq).collect();
+            (seqs, seen, l.lanes[&0].unsubmitted.capacity())
+        };
+        let (before, light) = (run(false), run(true));
+        assert_eq!(before.0, light.0, "start order");
+        assert_eq!(before.1, light.1, "status entries as the reads finish");
+        assert!(before.1.last().unwrap().contains(&INVALID_DATA) && before.1.last().unwrap().contains(&S_OK));
+        assert_eq!(before.2, 0);
+        assert!(light.2 > 0, "the list kept its room");
+        // A batch's reads sorted costliest first, ties in the queue's order.
+        assert_eq!(&before.0[..9], &[1, 3, 0, 2, 7, 9, 5, 6, 8]);
+    }
+
+    /// `MUD_DSTORAGE_LIGHT_SUBMIT`: what a queue held is handed over in
+    /// order, the queue's list keeping its room; a closed lane drops it.
+    #[test]
+    fn a_light_hand_over_keeps_order_and_room() {
+        let mut l = lanes(STAGING);
+        l.lanes.insert(0, Lane::new(1, 4096));
+        let command = |size: u32| {
+            let mut r = request(PAGE_DESTINATION | ZLIB, std::ptr::null_mut(), 0, std::ptr::null(), 0, 0);
+            r.destination_size = size;
+            Command::Read(Read { request: r, note: Note::default() })
+        };
+        let mut held = Vec::with_capacity(8);
+        held.extend([command(1), command(2), command(3)]);
+        hand_over(&mut l, 0, &mut held, true);
+        assert!(held.is_empty() && held.capacity() >= 8);
+        let sizes: Vec<u32> = l.lanes[&0]
+            .unsubmitted
+            .iter()
+            .map(|c| match c {
+                Command::Read(r) => r.request.destination_size,
+                Command::Status(_) => 0,
+            })
+            .collect();
+        assert_eq!(sizes, [1, 2, 3]);
+        assert_eq!(l.lanes[&0].published.load(Ordering::Acquire) >> 1, 3);
+        l.lanes.get_mut(&0).unwrap().closed = true;
+        held.push(command(4));
+        hand_over(&mut l, 0, &mut held, true);
+        assert!(held.is_empty());
+        assert_eq!(l.lanes[&0].unsubmitted.len(), 3);
+    }
+
+    /// `MUD_DSTORAGE_LIGHT_SUBMIT`'s wakes owed: a worker starting a read
+    /// takes at most two, at most the idle ones, and the debt goes once no
+    /// read waits; with nothing owed (the switch off) it wakes none.
+    #[test]
+    fn the_wakes_owed_cascade_and_end() {
+        let mut l = lanes(STAGING);
+        l.lanes.insert(0, Lane::new(1, 4096));
+        let debt = AtomicUsize::new(0);
+        assert_eq!(cascade_of(&debt, || 8, &l), 0, "nothing owed");
+        debt.store(5, Ordering::Relaxed);
+        assert_eq!(cascade_of(&debt, || 8, &l), 0, "no read waits: the debt goes");
+        assert_eq!(debt.load(Ordering::Relaxed), 0);
+        read(&mut l, 0, 0, 4096);
+        l.submit_as(0, false, true);
+        debt.store(3, Ordering::Relaxed);
+        assert_eq!(cascade_of(&debt, || 8, &l), 2);
+        assert_eq!(cascade_of(&debt, || 1, &l), 1, "at most the idle ones");
+        assert_eq!(cascade_of(&debt, || 8, &l), 0);
+        debt.store(3, Ordering::Relaxed);
+        assert_eq!(cascade_of(&debt, || 0, &l), 0, "none idle: the debt goes");
+        assert_eq!(debt.load(Ordering::Relaxed), 0);
+    }
+
     /// Reads put to the workers by many queues from many threads at once,
     /// with the workers woken one per read: every status entry is written.
     #[test]
@@ -3687,6 +4003,48 @@ mod tests {
                     let len = source.len();
                     for b in 0..BATCHES {
                         let n = 1 + (b * 7 + t) % 9;
+                        let mut out = vec![0u8; len * n];
+                        for i in 0..n {
+                            let at = out[i * len..].as_mut_ptr().cast();
+                            enqueue(queue, &request(MEMORY_SOURCE, at, len, source.as_ptr().cast(), 0, len));
+                        }
+                        enqueue_status(queue, array, 0);
+                        void(queue, 0x30);
+                        assert_eq!(wait(array, 0), S_OK, "thread {t} batch {b}");
+                        assert!(out.chunks(len).all(|c| c == source));
+                    }
+                    void(queue, 0x40);
+                });
+            }
+        });
+    }
+
+    /// `MUD_DSTORAGE_LIGHT_SUBMIT`: on by default since 2026-12-13; `0` or
+    /// `off` turns it off.
+    #[test]
+    fn light_submit_is_on_by_default_unless_zero_or_off() {
+        assert!(light_of(None), "unset: on");
+        assert!(light_of(Some("1")) && light_of(Some("")) && light_of(Some(" 2 ")));
+        assert!(!light_of(Some("0")) && !light_of(Some(" 0 ")) && !light_of(Some("off")));
+    }
+
+    /// `MUD_DSTORAGE_LIGHT_SUBMIT` (2026-12-13): one wake a submit, the
+    /// workers waking the rest; queues held until their submit and not,
+    /// from many threads: every read lands and every status entry is written.
+    #[test]
+    fn light_submits_from_many_threads_all_complete() {
+        FORCE_LIGHT.store(true, Ordering::Relaxed);
+        const THREADS: usize = 8;
+        const BATCHES: usize = 40;
+        std::thread::scope(|s| {
+            for t in 0..THREADS {
+                s.spawn(move || {
+                    let (queue, array) = (new_queue(0), status_array(1));
+                    force_batch(queue, t % 2 == 0);
+                    let source = pattern(4096 + t);
+                    let len = source.len();
+                    for b in 0..BATCHES {
+                        let n = 1 + (b * 13 + t) % 40;
                         let mut out = vec![0u8; len * n];
                         for i in 0..n {
                             let at = out[i * len..].as_mut_ptr().cast();

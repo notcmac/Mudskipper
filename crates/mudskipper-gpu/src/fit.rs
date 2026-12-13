@@ -201,8 +201,38 @@ pub(crate) fn retried<T>(make: impl Fn() -> windows::core::Result<T>) -> windows
 /// feature and the tier system, looks like it might starve game and ruin
 /// textures" (a friend's RTX 3060 Ti of 8 GB on larp, whose same cap left
 /// every texture flat), on both engines as the parity rule has it.
+///
+/// `MUD_VRAM_BUDGET_CAP_MB=<mb>` (unset or `0`: off; added 2026-12-13, a
+/// test tool for the memory plan's step B2): the budget is at most that
+/// many MB, as if other programs held the rest, so a collapse and the
+/// tiers' reaction to it (`MUD_VRAM_TIERS`) can be made standing still.
+/// Everything that goes by the budget sees the capped one.
 pub(crate) fn card_budget(budget: u64) -> u64 {
-    budget
+    match budget_cap() {
+        Some(cap) => budget.min(cap),
+        None => budget,
+    }
+}
+
+/// [`card_budget`]'s cap in bytes, read once.
+fn budget_cap() -> Option<u64> {
+    static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        let cap = budget_cap_of(std::env::var("MUD_VRAM_BUDGET_CAP_MB").ok().as_deref());
+        if let Some(cap) = cap {
+            tracing::info!(mb = cap >> 20, "the card's budget is capped for a test (MUD_VRAM_BUDGET_CAP_MB)");
+        }
+        cap
+    })
+}
+
+/// [`budget_cap`] for the variable's text: unset, `0` or not a number none;
+/// else that many MB (at least 1,024).
+fn budget_cap_of(value: Option<&str>) -> Option<u64> {
+    match value.and_then(|v| v.trim().parse::<u64>().ok()) {
+        None | Some(0) => None,
+        Some(mb) => Some(mb.max(1_024) << 20),
+    }
 }
 
 /// The memory of the card a run draws on (`crate::maker::pc`: the first in
@@ -254,6 +284,18 @@ pub(crate) fn said() {
 #[cfg(test)]
 mod tests {
     use super::{FULL_CARD, FULL_RAM, GIB, SET_CARD, SET_RAM, copies_fitted, fitted, ram_fitted};
+
+    /// `MUD_VRAM_BUDGET_CAP_MB`: off unset, `0` or not a number; else MB,
+    /// at least 1,024.
+    #[test]
+    fn the_test_cap_of_the_budget_reads_as_it_says() {
+        use super::budget_cap_of;
+        assert_eq!(budget_cap_of(None), None);
+        assert_eq!(budget_cap_of(Some("0")), None);
+        assert_eq!(budget_cap_of(Some("x")), None);
+        assert_eq!(budget_cap_of(Some(" 12000 ")), Some(12_000 << 20));
+        assert_eq!(budget_cap_of(Some("10")), Some(1_024 << 20));
+    }
 
     /// `MUD_FIT_CARD_AMOUNTS=budget`: a 16 GB and a 20 GB card keep the
     /// copies' 8000 MiB, as a 24 GB card always did; a 12 GB card too; an

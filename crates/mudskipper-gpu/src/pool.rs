@@ -29,6 +29,51 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::{GUID, HRESULT, IUnknown, Interface};
 
+/// Empty blocks given back to the system on a thread of their own
+/// (2026-12-13).
+pub(crate) mod release;
+
+/// Empty blocks a pool gives back to the system at most this many every
+/// [`PACE_MS`] (2026-12-13; the live pools, [`Pool::paced`]): in the user's
+/// fast drive of 2026-12-13 every give-back of 10 blocks or more at once
+/// hitched (42 at once made a 135 ms frame) and none of 0 to 8 did. The rest
+/// stay empty a moment longer and go at the pool's next looks.
+const RELEASE_PACE: usize = 2;
+/// [`RELEASE_PACE`]'s window (ms).
+const PACE_MS: u64 = 100;
+
+/// How many empty blocks a pool may still give back now ([`RELEASE_PACE`]
+/// every [`PACE_MS`]; `most` 0: any number, as before).
+#[derive(Clone, Copy, Debug)]
+struct Pace {
+    most: usize,
+    /// When the window began (ms), and the blocks given back in it.
+    since: u64,
+    given: usize,
+}
+
+impl Pace {
+    const fn new(most: usize) -> Pace {
+        Pace { most, since: 0, given: 0 }
+    }
+
+    /// The blocks that may go at `now`.
+    fn room(&mut self, now: u64) -> usize {
+        if self.most == 0 {
+            return usize::MAX;
+        }
+        if now >= self.since.saturating_add(PACE_MS) || now < self.since {
+            (self.since, self.given) = (now, 0);
+        }
+        self.most.saturating_sub(self.given)
+    }
+
+    /// `n` blocks went (within [`Pace::room`]).
+    fn gave(&mut self, n: usize) {
+        self.given = self.given.saturating_add(n);
+    }
+}
+
 /// Bytes of a block; pieces of more than half of one are not pooled (with
 /// blocks made ahead, [`ahead`]: of more than one). Blocks of staging
 /// buffers are always this; blocks of textures [`block`].
@@ -217,6 +262,25 @@ pub(crate) fn staging_over_cap() -> bool {
     stage_cap().is_some_and(|cap| STAGE_BYTES.load(Ordering::Relaxed) > cap)
 }
 
+/// Over the process's RAM aim (`MUD_RAM_AIM_MB`, `crate::commit::aim`,
+/// 2026-12-13) [`stage_cap`] is hard: over it no empty block is kept, not
+/// even the ready ones (`MUD_STAGE_READY`), none is made ahead, the shelf
+/// (`MUD_STAGE_SHELF`) is emptied, and the staging kept for refreshes goes
+/// after [`stage_cap_idle_ms`]. An upload is still never refused (a texture
+/// a draw needs would show a stand-in): the staging blocks peaked at 800 MB
+/// against the cap of 288 in the fast drive of 2026-12-13 with pieces held
+/// for refreshes, which now go within seconds.
+pub(crate) fn staging_held() -> bool {
+    crate::commit::over_aim() && staging_over_cap()
+}
+
+/// How long a staging buffer nothing used stays while the blocks are over
+/// [`stage_cap`] (ms): [`STAGE_CAP_IDLE_MS`], 2 s over the RAM aim
+/// ([`staging_held`]).
+pub(crate) fn stage_cap_idle_ms() -> u64 {
+    if crate::commit::over_aim() { 2_000 } else { STAGE_CAP_IDLE_MS }
+}
+
 /// Bytes of the staging blocks, as last seen.
 static STAGE_BYTES: AtomicU64 = AtomicU64::new(0);
 
@@ -258,14 +322,93 @@ const STAGE_SHELF_BYTES: u64 = 128 << 20;
 /// The staging pool's shelf as the switch and the commit say
 /// ([`stage_shelf_ms`]).
 fn shelf_staging(pool: &mut Pool<Upload>) {
-    let ms = if crate::commit::low() { 0 } else { stage_shelf_ms() };
+    // (Over the RAM aim with the blocks over their cap too, [`staging_held`].)
+    let ms = if crate::commit::low() || staging_held() { 0 } else { stage_shelf_ms() };
     pool.shelf_ms = ms;
     pool.shelf_most = if ms > 0 { (STAGE_SHELF_BYTES / pool.size.max(1)).max(1) as usize } else { 0 };
     // (Those past their time go; all of them off or under the commit lines.)
     if !pool.shelf.is_empty() {
-        pool.shelve(Vec::new(), now());
+        let gone = pool.shelve(Vec::new(), now());
+        pool.let_go(gone);
     }
 }
+
+/// `MUD_STAGE_BURST` (2026-12-13, stutter round 2; `0` or `off`: off): a
+/// burst of texture uploads never makes a staging block on a list's thread
+/// under the staging pool's lock. On by default since 2026-12-13 (the user's
+/// drive 20:43: staging made by takers 1 block in 3 ms vs 94 ms; the user:
+/// make them defaults); off unless `1` before.
+///
+/// Why: in the user's drive of 2026-12-13 20:02 (play-1797192136, recording
+/// 200246) five frames of 70-128 ms came in a row at 20:05:23.8-24.6 in a
+/// burst of about 1,400 textures. The process was over its RAM aim
+/// (`MUD_RAM_AIM_MB`, 17,000 MB; for 106 s) and the staging blocks over
+/// their cap (496 MB against 288), so [`staging_held`]: no ready block was
+/// kept and the stage ripener made none (226 since the start, none in that
+/// minute), and takers made 12 blocks themselves (94 ms). Each is made
+/// (`CreateCommittedResource` and `MakeResident`, `pool.rs:343` in that
+/// build) while the taker holds the staging pool's lock: one took 47.3 ms
+/// on a list's thread ("MakeResident 47.3 ms on list threads (1)"), and the
+/// line stood 45.8 ms at lists being translated in the same frame, every
+/// other thread that wanted staging or gave a piece back waiting on the lock
+/// meanwhile.
+///
+/// With it on: (1) while the staging is held, [`STAGE_BURST_READY`] empty
+/// blocks are still kept made, resident and mapped by the stage ripener (2
+/// of 16 MB: 32 MB of the PC's memory; under the commit lines none, as
+/// before), so a burst's first uploads take made blocks; (2) a taker that
+/// must make a block makes it with the pool's lock let go, and puts it in
+/// under the lock after (the ripener's way), so other threads take and give
+/// back meanwhile. Two takers at once may each make one (an empty block
+/// more, let go as any other). What is uploaded is the same: a new block is
+/// all zeros either way. The RAM line's staging part says what it did.
+fn stage_burst() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = stage_burst_of(std::env::var("MUD_STAGE_BURST").ok().as_deref());
+        if on {
+            tracing::info!(
+                ready = STAGE_BURST_READY,
+                "staging blocks kept ready while held, and made with the pool's lock let go (MUD_STAGE_BURST)"
+            );
+        }
+        on
+    })
+}
+
+/// [`stage_burst`] for the variable's text: unset (or empty) on, `0` or
+/// `off` off ([`crate::switch::on_unless_off`]). On by default since
+/// 2026-12-13 (the user's drive 20:43: staging made by takers 1 block in 3
+/// ms vs 94 ms; the user: make them defaults).
+fn stage_burst_of(value: Option<&str>) -> bool {
+    crate::switch::on_unless_off(value)
+}
+
+/// Empty staging blocks kept ready while the staging is held, with
+/// [`stage_burst`].
+const STAGE_BURST_READY: usize = 2;
+
+/// The staging blocks kept ready now: none under the commit lines; while
+/// held ([`staging_held`]) none, or [`STAGE_BURST_READY`] (at most
+/// [`stage_ready`]) with [`stage_burst`]; else [`stage_ready`].
+fn stage_ready_now() -> usize {
+    stage_ready_for(crate::commit::low(), staging_held(), stage_burst(), stage_ready())
+}
+
+/// [`stage_ready_now`] from its parts. Pure.
+fn stage_ready_for(low: bool, held: bool, burst: bool, ready: usize) -> usize {
+    match (low, held) {
+        (true, _) => 0,
+        (false, true) if burst => STAGE_BURST_READY.min(ready),
+        (false, true) => 0,
+        (false, false) => ready,
+    }
+}
+
+/// Since the start (`MUD_STAGE_BURST`): blocks takers made with the pool's
+/// lock let go, and those of them a take found no room in after all (made
+/// by two at once).
+static STAGE_ASIDE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 /// Since the start: blocks of staging buffers a taker made itself (on its
 /// own thread), the microseconds that took; and those [`stage_ripener`]
@@ -312,7 +455,8 @@ fn stage_ripener() {
         loop {
             let size = {
                 let mut pool = lock(&STAGING);
-                if pool.empty_blocks() >= stage_ready() || now() < pool.retry_growth_at || crate::commit::low() {
+                // (Under the commit lines, or held, none: [`stage_ready_now`].)
+                if pool.empty_blocks() >= stage_ready_now() || now() < pool.retry_growth_at {
                     break;
                 }
                 // (`MUD_STAGE_SHELF`: one kept made, before a new one.)
@@ -365,10 +509,21 @@ pub(crate) fn staging_line() -> String {
             shelved[2]
         ),
     };
+    // (`MUD_STAGE_BURST`, 2026-12-13.)
+    let burst = if stage_burst() {
+        format!(
+            "on: {} kept ready while held, {} made by takers with the pool's lock let go, {} takes that made a second",
+            STAGE_BURST_READY,
+            STAGE_ASIDE[0].load(Ordering::Relaxed),
+            STAGE_ASIDE[1].load(Ordering::Relaxed)
+        )
+    } else {
+        "off".to_owned()
+    };
     format!(
         "staging blocks of textures {:.0} MB ({blocks} of {:.0} MB, MUD_STAGE_BLOCK_MB: pieces held {:.0} MB, of them resting \
          {:.0} MB, {empty} empty; ready MUD_STAGE_READY {}; cap MUD_STAGE_CAP_FRAMES {}{}; empty blocks kept made MUD_STAGE_SHELF \
-         {shelf}); made since the start by takers {} ({:.0} ms), by the stage ripener {}; pieces given back to every pool (textures', staging, card sides', windows') that \
+         {shelf}; MUD_STAGE_BURST {burst}); made since the start by takers {} ({:.0} ms), by the stage ripener {}; pieces given back to every pool (textures', staging, card sides', windows') that \
          came free once the card was done with them (MUD_POOL_REST_FENCED {}) {} ({:.0} MB), after {} ms {} ({:.0} MB) since the start",
         mb(blocks as u64 * size),
         mb(size),
@@ -404,6 +559,8 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
     // kept ahead go ([`BufferBlocks::trim`]).
     CARD_SIDES.trim();
     WINDOWS.trim();
+    // (`MUD_HEAP_PRIORITY`: its line, once; 2026-12-13.)
+    crate::heap_priority::tick();
     // (`MUD_HOST_TEXTURES_AHEAD`: which of those made ahead are used.)
     crate::resource::ahead_tick();
     // (Which targets and depth get memory of their own.)
@@ -422,10 +579,16 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
         // (`MUD_STAGE_SHELF`.)
         shelf_staging(&mut pool);
         if staging_over_cap() {
+            // (Over the RAM aim not the ready ones either, [`staging_held`];
+            // with `MUD_STAGE_BURST` a few, [`stage_ready_now`].)
+            if staging_held() {
+                pool.floor = stage_ready_now();
+            }
             pool.reclaim(now(), 0, true);
         }
         STAGE_BYTES.store(pool.blocks() as u64 * pool.size, Ordering::Relaxed);
-        let short = stage_ready() > 0 && !crate::commit::low() && pool.blocks() > 0 && pool.empty_blocks() < stage_ready();
+        let ready = stage_ready_now();
+        let short = ready > 0 && pool.blocks() > 0 && pool.empty_blocks() < ready;
         drop(pool);
         if short {
             stage_ripen();
@@ -851,6 +1014,9 @@ struct Block<B> {
     /// Whether its pieces are small ones ([`SMALL`]), set by the first piece
     /// taken from it empty ([`Pool::fullest`]).
     small: Option<bool>,
+    /// When the first piece was taken from it empty (ms): its pieces' cohort
+    /// ([`Pool::cohort`], `MUD_POOL_HOLES`).
+    born: u64,
 }
 
 /// Pieces of this many bytes and less are small: with [`Pool::fullest`]
@@ -940,11 +1106,50 @@ struct Pool<B> {
     /// Since the start: blocks put on the shelf, taken from it, let go from
     /// it.
     shelf_counts: [u64; 3],
+    /// With [`Pool::fullest`]: of the blocks that hold pieces, those whose
+    /// first piece was taken latest come first, by the second
+    /// ([`COHORT_MS`]), the fullest first within one (`MUD_POOL_HOLES`,
+    /// [`holes_on`]): copies made close in time lie together and go together.
+    cohort: bool,
+    /// The time (ms) of the take under way, for [`Block::born`].
+    taking_at: u64,
+    /// A block the take under way would make is not made here, under the
+    /// lock: [`Pool::grow`] marks `growth_wanted` and gives none, and the
+    /// taker makes it with the lock let go (`MUD_STAGE_BURST`,
+    /// [`stage_burst`]; 2026-12-13).
+    make_aside: bool,
+    growth_wanted: bool,
+    /// Pieces only from blocks at least half full: never a block under half
+    /// full, an empty one or a new one (`MUD_POOL_HOLES`, the copies the
+    /// repacking moves, [`placing_moved`]; 2026-12-13). Before, such a copy
+    /// was placed fullest first, and one that landed in a block under half
+    /// full or an empty block let go was dropped after its piece was cut and
+    /// its texture made (170 of 4,498 in the standing run play-1797181394).
+    dense: bool,
+    /// How many empty blocks it gives back to the system at a time
+    /// ([`RELEASE_PACE`], [`Pool::paced`]; 2026-12-13); `owed`: empty blocks
+    /// past those kept wait for it, and are looked at again at the next
+    /// reclaim even if no piece came free.
+    pace: Pace,
+    owed: bool,
+    /// Blocks it gives back are let go on the releaser thread
+    /// ([`release::later`], [`Pool::paced`]; 2026-12-13), not under its lock
+    /// on the thread that gave them back.
+    aside: bool,
 }
 
-impl<B: Clone> Pool<B> {
+impl<B: Clone + Send + 'static> Pool<B> {
     const fn new(most: usize) -> Pool<B> {
         Pool::sized(most, BLOCK)
+    }
+
+    /// The pool's empty blocks given back to the system at most
+    /// [`RELEASE_PACE`] every [`PACE_MS`], and let go on the releaser thread
+    /// (2026-12-13: the live pools; the tests' are as before unless they ask).
+    const fn paced(mut self) -> Pool<B> {
+        self.pace = Pace::new(RELEASE_PACE);
+        self.aside = true;
+        self
     }
 
     const fn sized(most: usize, size: u64) -> Pool<B> {
@@ -964,6 +1169,14 @@ impl<B: Clone> Pool<B> {
             shelf_ms: 0,
             shelf_most: 0,
             shelf_counts: [0; 3],
+            cohort: false,
+            taking_at: 0,
+            make_aside: false,
+            growth_wanted: false,
+            dense: false,
+            pace: Pace::new(0),
+            owed: false,
+            aside: false,
         }
     }
 
@@ -996,22 +1209,46 @@ impl<B: Clone> Pool<B> {
         if len == 0 || len > if ripe.ahead > 0 { self.size } else { self.size / 2 } {
             return None;
         }
+        // (`MUD_POOL_HOLES`, 2026-12-13: a copy the repacking moves only into
+        // a block at least half full, [`Pool::dense`].)
+        if self.dense {
+            return self.take_in(len, align, now, ripe, self.size / 2);
+        }
         self.rested(now);
+        self.taking_at = now;
         let mut found = if self.fullest {
             // The fullest first: sparse blocks drain, and go once empty;
             // small pieces to blocks of small ones first, empty blocks last.
+            // (`MUD_POOL_HOLES`: of those holding pieces, the latest cohort
+            // first, [`Pool::cohort`]; 0 for all without it.)
             let small = len <= SMALL;
-            let mut order: Vec<(bool, bool, std::cmp::Reverse<u64>, usize)> = self
+            let cohort = self.cohort;
+            type Key = (bool, bool, std::cmp::Reverse<u64>, std::cmp::Reverse<u64>, usize);
+            let mut order: Vec<Key> = self
                 .blocks
                 .iter()
                 .enumerate()
                 .filter_map(|(i, b)| {
                     let b = b.as_ref()?;
-                    (ripe.is(b) && b.hint >= len).then_some((b.held == 0, b.small != Some(small), std::cmp::Reverse(b.held), i))
+                    let second = if cohort && b.held > 0 { b.born / COHORT_MS } else { 0 };
+                    (ripe.is(b) && b.hint >= len).then_some((
+                        b.held == 0,
+                        b.small != Some(small),
+                        std::cmp::Reverse(second),
+                        std::cmp::Reverse(b.held),
+                        i,
+                    ))
                 })
                 .collect();
             order.sort_unstable();
-            order.into_iter().find_map(|(.., i)| Some((i, self.cut(i, len, align)?)))
+            let found = order.into_iter().find_map(|(.., i)| Some((i, self.cut(i, len, align)?)));
+            if cohort && let Some((i, _)) = found {
+                COHORT[0].fetch_add(1, Ordering::Relaxed);
+                if self.blocks[i].as_ref().is_some_and(|b| b.born / COHORT_MS == now / COHORT_MS) {
+                    COHORT[1].fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            found
         } else {
             (0..self.blocks.len()).find_map(|i| {
                 if !self.blocks[i].as_ref().is_some_and(|b| ripe.is(b)) {
@@ -1069,17 +1306,25 @@ impl<B: Clone> Pool<B> {
     /// (the fullest first): no empty block is taken from and none made, so
     /// the pool holds no more memory than it did. `None`: no such hole.
     fn take_used(&mut self, len: u64, align: u64, now: u64, ripe: Ripe) -> Option<(Piece, B, bool)> {
+        self.take_in(len, align, now, ripe, 1)
+    }
+
+    /// [`Pool::take_used`] in a block that holds at least `least` bytes
+    /// (resting ones among them).
+    fn take_in(&mut self, len: u64, align: u64, now: u64, ripe: Ripe, least: u64) -> Option<(Piece, B, bool)> {
         if len == 0 || len > self.size / 2 {
             return None;
         }
         self.rested(now);
+        self.taking_at = now;
+        let least = least.max(1);
         let mut order: Vec<(std::cmp::Reverse<u64>, usize)> = self
             .blocks
             .iter()
             .enumerate()
             .filter_map(|(i, b)| {
                 let b = b.as_ref()?;
-                (b.held > 0 && ripe.is(b) && b.hint >= len).then_some((std::cmp::Reverse(b.held), i))
+                (b.held >= least && ripe.is(b) && b.hint >= len).then_some((std::cmp::Reverse(b.held), i))
             })
             .collect();
         order.sort_unstable();
@@ -1095,6 +1340,12 @@ impl<B: Clone> Pool<B> {
     /// again for each small texture; the blocks there are still used).
     fn grow(&mut self, now: u64, make: &mut impl FnMut() -> Option<B>) -> Option<B> {
         if now < self.retry_growth_at {
+            return None;
+        }
+        // (`MUD_STAGE_BURST`: made by the taker with the lock let go,
+        // [`Pool::make_aside`].)
+        if self.make_aside {
+            self.growth_wanted = true;
             return None;
         }
         let block = make();
@@ -1118,18 +1369,38 @@ impl<B: Clone> Pool<B> {
     }
 
     /// Blocks let go at `now`: on the shelf while it is on and has room,
-    /// else gone; and those on it past their time let go.
-    fn shelve(&mut self, gone: Vec<B>, now: u64) {
+    /// else gone; and those on it past their time let go. Those gone, for
+    /// [`Pool::let_go`] (2026-12-13: not dropped here, under the lock).
+    #[must_use]
+    fn shelve(&mut self, gone: Vec<B>, now: u64) -> Vec<B> {
+        let mut out = Vec::new();
         for memory in gone {
             if self.shelf_ms > 0 && self.shelf.len() < self.shelf_most {
                 self.shelf.push((memory, now));
                 self.shelf_counts[0] += 1;
+            } else {
+                out.push(memory);
             }
         }
-        let before = self.shelf.len();
         let ms = self.shelf_ms;
-        self.shelf.retain(|&(_, at)| ms > 0 && now < at.saturating_add(ms));
-        self.shelf_counts[2] += (before - self.shelf.len()) as u64;
+        let stays = |at: u64| ms > 0 && now < at.saturating_add(ms);
+        if self.shelf.iter().any(|&(_, at)| !stays(at)) {
+            let (kept, old): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shelf).into_iter().partition(|&(_, at)| stays(at));
+            self.shelf = kept;
+            self.shelf_counts[2] += old.len() as u64;
+            out.extend(old.into_iter().map(|(memory, _)| memory));
+        }
+        out
+    }
+
+    /// Lets `gone` (blocks given back) go: on the releaser thread for a
+    /// paced pool ([`Pool::paced`], 2026-12-13), else here.
+    fn let_go(&self, gone: Vec<B>) {
+        if self.aside {
+            release::later(gone);
+        } else {
+            drop(gone);
+        }
     }
 
     fn add(&mut self, memory: B, made: u64) -> usize {
@@ -1149,6 +1420,7 @@ impl<B: Clone> Pool<B> {
             held: 0,
             hint: self.size,
             small: None,
+            born: 0,
         });
         i
     }
@@ -1163,6 +1435,7 @@ impl<B: Clone> Pool<B> {
             Some(start) => {
                 if block.held == 0 {
                     block.small = Some(len <= SMALL);
+                    block.born = self.taking_at;
                 }
                 block.held += len;
                 Some(start)
@@ -1218,27 +1491,42 @@ impl<B: Clone> Pool<B> {
         }
         // (Without a piece given back too, once there is less room.)
         let most = limit.min(self.most).max(self.floor);
-        if sweep || any || most < self.spare {
+        // (2026-12-13: also while blocks past those kept wait for the pace.)
+        if sweep || any || most < self.spare || self.owed {
             self.spare = most;
             let mut spare = 0;
+            // (2026-12-13: at most [`RELEASE_PACE`] every [`PACE_MS`] for a
+            // paced pool; the others wait, `owed`.)
+            let mut room = self.pace.room(now);
+            self.owed = false;
             // (`MUD_STAGE_SHELF`: those let go, for the shelf.)
             let mut gone = Vec::new();
             for block in &mut self.blocks {
                 if block.as_ref().is_some_and(|b| b.free.whole(self.size)) {
                     spare += 1;
                     if spare > most {
+                        if room == 0 {
+                            self.owed = true;
+                            break;
+                        }
                         if let Some(b) = block.take() {
                             gone.push(b.memory);
                         }
                         self.released += 1;
+                        room -= 1;
                     }
                 }
             }
+            self.pace.gave(gone.len());
             if self.shelf_ms > 0 || !self.shelf.is_empty() {
-                self.shelve(gone, now);
+                gone = self.shelve(gone, now);
             }
+            // (2026-12-13: on the releaser thread for a paced pool, never
+            // here under the pool's lock: about 3 ms a block of textures.)
+            self.let_go(gone);
         } else if !self.shelf.is_empty() {
-            self.shelve(Vec::new(), now);
+            let gone = self.shelve(Vec::new(), now);
+            self.let_go(gone);
         }
     }
 
@@ -1306,8 +1594,9 @@ struct Upload(ID3D12Resource, *mut u8);
 // SAFETY: the mapping is written by the owners of its pieces, each its own.
 unsafe impl Send for Upload {}
 
-static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SPARE_KEPT));
-static STAGING: Mutex<Pool<Upload>> = Mutex::new(Pool::new(STAGING_KEPT));
+// (Paced and let go on the releaser thread, 2026-12-13: [`Pool::paced`].)
+static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SPARE_KEPT).paced());
+static STAGING: Mutex<Pool<Upload>> = Mutex::new(Pool::new(STAGING_KEPT).paced());
 
 fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -1380,6 +1669,218 @@ fn fullest_first() -> bool {
     crate::toggled!("MUD_POOL_FULLEST")
 }
 
+/// `MUD_POOL_HOLES` (on by default since 2026-12-13, `0` or `off` turns it
+/// off; 2026-12-13, B3 of the memory plan;
+/// `MUD_AB` can pick it): the holes copies let go leave in blocks of textures
+/// given back for real, without any visual change:
+///
+/// - **Placed by cohort.** Of the blocks that hold pieces, a texture's piece
+///   is cut from the one whose first piece was taken latest (by the second,
+///   [`COHORT_MS`]), the fullest first within one second; small pieces to
+///   blocks of small ones first and empty blocks last, as before
+///   ([`Pool::cohort`]). Streamed copies made close in time lie together, and
+///   the sweeps that let go by age (idle time, replacement, the stale look)
+///   empty whole blocks; old blocks' holes are taken only when every younger
+///   block is full, still before a new block. Copies the repacking moves
+///   (long-lived: a slot holds them) are placed fullest first, as before
+///   ([`placing_moved`]), not among the streamed ones.
+/// - **The repacking by pressure** ([`repack_pace`]): with the holes at
+///   [`HOLES_LARGE`] or more, or a sixth of the blocks, or ours at 90 % of the
+///   budget, it moves up to 8 blocks' bytes every 250 ms (512 MB/s of copies
+///   at most, under 0.1 % of the card's memory bandwidth; one batch on the
+///   card at a time), and large holes start it under 80 % of the budget too.
+/// - **Releases that empty whole blocks first.** Over the line with the holes
+///   at [`HOLES_LARGE`] or more, a sweep lets go only of what gives memory
+///   back and of copies in blocks under half full (`MUD_DRAIN_HOLES_MB`'s
+///   rule at 1,024 MB, unless that switch says otherwise).
+///
+/// Why not smaller blocks for streamed textures: every take sorts all the
+/// blocks under the pool's lock and every block is an allocation of about
+/// 310 microseconds and a residency call, so 16 MB blocks double both for
+/// the same bytes, and textures of 16 to 32 MB would have memory of their own;
+/// `MUD_POOL_BLOCK_MB=16` stays for that trial. The cohort keeps the block
+/// size and the pool's order (the `small` class works the same way). In the
+/// fast drive of 2026-12-13 (play-1797176300) the blocks held 2.4 GB of holes
+/// at 15:41:15, 1.9 GB of them in blocks at least half full (the repacking
+/// looks only at those under half full), and 3.6 GB ten seconds later while
+/// the repacking moved under 40 MB a second.
+pub(crate) fn holes_on() -> bool {
+    if let Some(on) = crate::ab::pick(HOLES_NAME) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = holes_of(std::env::var(HOLES_NAME).ok().as_deref());
+        if on {
+            tracing::info!(
+                "texture blocks by cohort, the repacking by pressure, releases that empty whole blocks first (MUD_POOL_HOLES)"
+            );
+        }
+        on
+    })
+}
+
+/// [`holes_on`]'s switch.
+const HOLES_NAME: &str = "MUD_POOL_HOLES";
+
+/// [`holes_on`] for the variable's text: on unless `0` or `off` (on by
+/// default since 2026-12-13 (the user's fast drive with the memory set: no
+/// collapse; the user: make what we have right now default); on only for `1`
+/// before).
+fn holes_of(value: Option<&str>) -> bool {
+    crate::switch::on_unless_off(value)
+}
+
+/// A cohort of blocks of textures ([`Pool::cohort`]): pieces first taken in
+/// the same second.
+const COHORT_MS: u64 = 1000;
+
+/// Holes this large ([`holes_on`]) make the repacking hurry and the drain
+/// keep to what gives memory back.
+pub(crate) const HOLES_LARGE: u64 = 1 << 30;
+
+/// Since the start ([`holes_on`]): pieces placed by cohort, and of them in a
+/// block whose first piece was taken the same second.
+static COHORT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+thread_local! {
+    /// This thread places a copy the repacking moves ([`placing_moved`]).
+    static MOVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f` placing the copies of textures the repacking moves: fullest first, not
+/// by cohort ([`holes_on`]): a slot holds them, they outlive the streamed
+/// ones.
+pub(crate) fn placing_moved<T>(f: impl FnOnce() -> T) -> T {
+    MOVING.set(true);
+    let out = f();
+    MOVING.set(false);
+    out
+}
+
+/// How the repacking goes (`resource::repack_sparse`): every how many ms, how
+/// many blocks' bytes at most, and whether pressed. `base`: its blocks
+/// without pressure (`MUD_POOL_REPACK_BLOCKS`); `holes` and `blocks` the
+/// pool's holes and all its blocks' bytes; `budget` and `used` the card's.
+/// With [`holes_on`] (`on`) and holes of [`HOLES_LARGE`] or a sixth of the
+/// blocks, or ours at 90 % of the budget: 8 every 250 ms; else `base` every
+/// 500 ms, as before. Pure.
+pub(crate) fn repack_pace(on: bool, budget: u64, used: u64, holes: u64, blocks: u64, base: u64) -> (u64, u64, bool) {
+    let pressed = on
+        && (holes >= HOLES_LARGE
+            || (blocks > 0 && holes.saturating_mul(6) >= blocks)
+            || (budget > 0 && u128::from(used) * 100 >= u128::from(budget) * 90));
+    if pressed { (250, base.max(8), true) } else { (500, base, false) }
+}
+
+/// The holes at which a sweep over the line keeps to what gives memory back
+/// (`crate::vram::drain_holes`' rule): with [`holes_on`], [`HOLES_LARGE`].
+pub(crate) fn holes_drain_line() -> Option<u64> {
+    holes_on().then_some(HOLES_LARGE)
+}
+
+/// Since the start ([`holes_on`]): sweeps over the line kept to what gives
+/// memory back by [`holes_drain_line`]; repacking looks pressed.
+pub(crate) static HOLES_DONE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// The holes' line ([`holes_on`]), once a second from the sweep: `usage` the
+/// pool now, `pace` the repacking's ([`repack_pace`]), `repacked` its counts
+/// since the start (copies, bytes, blocks whose copies it moved or sent all
+/// of); `kept` the moved copies the sweep kept for their old copy's slots
+/// since the start and their bytes (`crate::resource::unpin::waits_for_slots`);
+/// `old` the old copies only slots keep in blocks under half full now and
+/// their bytes (`MUD_UNPIN_OLD_COPIES`).
+pub(crate) fn holes_tick(usage: &Usage, pace: (u64, u64, bool), repacked: [u64; 3], kept: [u64; 2], old: [u64; 2]) {
+    if !holes_on() {
+        return;
+    }
+    static LAST: Mutex<(u64, [u64; HOLES_COUNTS])> = Mutex::new((0, [0; HOLES_COUNTS]));
+    let now = now();
+    let counts = [
+        repacked[0],
+        repacked[1],
+        repacked[2],
+        usage.released,
+        COHORT[0].load(Ordering::Relaxed),
+        COHORT[1].load(Ordering::Relaxed),
+        HOLES_DONE[0].load(Ordering::Relaxed),
+        HOLES_DONE[1].load(Ordering::Relaxed),
+        kept[0],
+        kept[1],
+    ];
+    let (ms, before) = {
+        let mut last = lock(&LAST);
+        if now < last.0 + 1000 {
+            return;
+        }
+        let was = *last;
+        *last = (now, counts);
+        (now.saturating_sub(was.0), was.1)
+    };
+    let text = holes_line(usage, pace, &counts, &before, ms, old);
+    tracing::info!("{text}");
+    crate::overlay::recording_line(&text);
+}
+
+/// How many counts [`holes_tick`] keeps.
+const HOLES_COUNTS: usize = 10;
+
+/// [`holes_tick`]'s text. Pure.
+///
+/// (2026-12-13: "blocks emptied by it" counted the blocks the repacking's
+/// order chose, whether or not it moved anything: 3 to 8 a second while it
+/// moved 0 MB in the standing run play-1797181394. It now counts those whose
+/// copies it moved or sent all of, and the line says what keeps blocks under
+/// half full: the old copies only slots keep, which go once their slots
+/// show the texture's current copy.)
+fn holes_line(
+    usage: &Usage,
+    pace: (u64, u64, bool),
+    counts: &[u64; HOLES_COUNTS],
+    before: &[u64; HOLES_COUNTS],
+    ms: u64,
+    old: [u64; 2],
+) -> String {
+    let mb = |b: u64| b as f64 / (1 << 20) as f64;
+    let d = |i: usize| counts[i].saturating_sub(before[i]);
+    format!(
+        "texture blocks' holes (MUD_POOL_HOLES): {} blocks {:.0} MB, live {:.0} MB, holes {:.0} MB ({} %; {:.0} MB of them in \
+         blocks under half full), resting {:.0} MB, empty {}; repacking {} blocks every {} ms ({}); in the last {:.1} s: \
+         repacked {} copies {:.0} MB, {} blocks whose copies it moved or sent all of, {} blocks given back to the system, \
+         {} moved copies the sweep kept while their old copy's slots wait ({:.0} MB), {} pieces placed by cohort \
+         ({} in a block of their second), {} sweeps over the line kept to what gives memory back, {} repacking looks pressed; \
+         what keeps blocks under half full now: {} old copies only slots keep ({:.0} MB; such a block goes back once those \
+         slots show the current copy, MUD_UNPIN_OLD_COPIES); since the start {} blocks given back, {} copies {:.0} MB repacked",
+        usage.blocks,
+        mb(usage.bytes()),
+        mb(usage.live),
+        mb(usage.holes),
+        usage.fragmentation(),
+        mb(usage.sparse_holes),
+        mb(usage.resting),
+        usage.empty,
+        pace.1,
+        pace.0,
+        if pace.2 { "pressed: large holes or the card near its budget" } else { "as before" },
+        ms as f64 / 1e3,
+        d(0),
+        mb(d(1)),
+        d(2),
+        d(3),
+        d(8),
+        mb(d(9)),
+        d(4),
+        d(5),
+        d(6),
+        d(7),
+        old[0],
+        mb(old[1]),
+        counts[3],
+        counts[0],
+        mb(counts[1]),
+    )
+}
+
 /// Part of a block of mapped upload memory, back in the pool when dropped.
 pub(crate) struct StagingPiece(Piece);
 
@@ -1387,6 +1888,14 @@ impl Drop for StagingPiece {
     fn drop(&mut self) {
         lock(&STAGING).give(self.0, now());
     }
+}
+
+/// Whether the staging pool may make a block for this taker: not for a
+/// texture picked by index while commit is short with `MUD_RESIDENCY=1`
+/// (those a draw samples now still get one).
+fn staging_may_grow() -> bool {
+    let speculative = crate::texture::PICKING.get().is_some() && !crate::texture::BAKING.get();
+    !speculative || crate::residency::allow_staging_growth(false)
 }
 
 /// `bytes` of upload memory, all zeros: the buffer it lies in, where in
@@ -1398,6 +1907,12 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
     let _taken = crate::list::thin::timed(crate::list::thin::Cost::Staging);
     // Copies from a buffer begin at multiples of 512.
     let bytes = bytes.next_multiple_of(512);
+    // A block made by this taker (`MUD_STAGE_BURST`): one with the lock let
+    // go, its size; and how many it made so.
+    let burst = stage_burst();
+    let mut made: Option<(Upload, u64)> = None;
+    let mut made_aside = 0;
+    let (taken, wake, stale) = loop {
     let mut pool = lock(&STAGING);
     // (`MUD_STAGE_BLOCK_MB`: the size, set while the pool has no block.)
     if pool.blocks() == 0 && pool.size != stage_block() {
@@ -1405,8 +1920,9 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
     }
     pool.fullest = fullest_first();
     // (`MUD_STAGE_READY`: that many empty blocks kept made by a thread of
-    // their own; a piece may then take a whole block.)
-    let ready = if crate::commit::low() { 0 } else { stage_ready() };
+    // their own; a piece may then take a whole block. Held, none, or a few
+    // with `MUD_STAGE_BURST`: [`stage_ready_now`].)
+    let ready = stage_ready_now();
     pool.floor = ready;
     pool.most = staging_kept().max(ready);
     pool.grow_aside = ready > 0;
@@ -1415,11 +1931,21 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
     }
     let ripe = if ready > 0 { Ripe { started: 0, finished: 0, ahead: ready } } else { Ripe::ALL };
     let size = pool.size;
+    // (`MUD_STAGE_BURST`: the block this taker made with the lock let go,
+    // in now; one of a size gone stale goes once the lock is let go.)
+    let mut stale = None;
+    if let Some((block, of)) = made.take() {
+        if of == size {
+            pool.add(block, ripe.started);
+        } else {
+            stale = Some(block);
+        }
+    }
+    // (Twice at most with the lock let go; a third under it, as before.)
+    pool.make_aside = burst && made_aside < 2;
+    pool.growth_wanted = false;
     let taken = pool.take_ripe(bytes, 512, now(), ripe, || {
-        // (`MUD_RESIDENCY=1`: no new block for a texture picked by index
-        // while commit is short; those a draw samples now still get one.)
-        let speculative = crate::texture::PICKING.get().is_some() && !crate::texture::BAKING.get();
-        if speculative && !crate::residency::allow_staging_growth(false) {
+        if !staging_may_grow() {
             return None;
         }
         let began = std::time::Instant::now();
@@ -1428,9 +1954,40 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
         STAGE_TAKER[1].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
         block
     });
+    pool.make_aside = false;
+    let wanted = std::mem::take(&mut pool.growth_wanted);
+    if taken.is_none() && wanted {
+        // (`MUD_STAGE_BURST`: made with the lock let go, then put in.)
+        drop(pool);
+        drop(stale);
+        made_aside += 1;
+        STAGE_ASIDE[usize::from(made_aside > 1)].fetch_add(1, Ordering::Relaxed);
+        let block = staging_may_grow().then(|| {
+            let began = std::time::Instant::now();
+            let block = staging_block(host, size);
+            STAGE_TAKER[0].fetch_add(1, Ordering::Relaxed);
+            STAGE_TAKER[1].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+            block
+        });
+        match block.flatten() {
+            Some(block) => {
+                made = Some((block, size));
+                continue;
+            }
+            None => {
+                // (Refused: not asked again for 500 ms, as [`Pool::grow`].)
+                let mut pool = lock(&STAGING);
+                pool.retry_growth_at = now().saturating_add(500);
+                break (None, false, None);
+            }
+        }
+    }
     let wake = std::mem::take(&mut pool.wants_ahead);
     STAGE_BYTES.store(pool.blocks() as u64 * pool.size, Ordering::Relaxed);
     drop(pool);
+    break (taken, wake, stale);
+    };
+    drop(stale);
     if wake {
         stage_ripen();
     }
@@ -1950,7 +2507,8 @@ fn ripe_buffers() -> Ripe {
 impl BufferBlocks {
     const fn new(heap: D3D12_HEAP_TYPE, names: (&'static str, &'static str), on: fn() -> bool) -> BufferBlocks {
         BufferBlocks {
-            pool: Mutex::new(Pool::new(SPARE_KEPT)),
+            // (Paced, 2026-12-13: [`Pool::paced`].)
+            pool: Mutex::new(Pool::new(SPARE_KEPT).paced()),
             heap,
             names,
             slot: std::sync::OnceLock::new(),
@@ -2016,6 +2574,14 @@ impl BufferBlocks {
         }
         if let Some(h) = &heap {
             crate::ledger::note(h, crate::ledger::slot_in(&self.slot, self.names.0, true), block(), || self.names.1.into());
+            // (`MUD_HEAP_PRIORITY`, 2026-12-13: card sides high, windows
+            // elevated.)
+            let kind = if self.heap == D3D12_HEAP_TYPE_DEFAULT {
+                crate::heap_priority::Kind::CardSides
+            } else {
+                crate::heap_priority::Kind::Windows
+            };
+            crate::heap_priority::set(device, h, kind, block());
         }
         heap
     }
@@ -2495,6 +3061,11 @@ pub(crate) unsafe fn texture(
         }
         pool.grow_aside = ripener_on();
         pool.fullest = fullest_first();
+        // (`MUD_POOL_HOLES`: by cohort, but for the copies the repacking
+        // moves, [`placing_moved`].)
+        pool.cohort = holes_on() && !MOVING.get();
+        // (And those only into blocks at least half full, [`Pool::dense`].)
+        pool.dense = holes_on() && MOVING.get();
         // (A block made here is made on the taker's thread, under the pool's
         // lock, its `MakeResident` waited for: counted, [`ready_line`].)
         let taken = pool.take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), || {
@@ -2638,6 +3209,51 @@ mod tests {
         assert!(pool.take_ripe(1 << 20, 512, 0, Ripe::ALL, || Some(7)).is_none(), "half a block at most without");
     }
 
+    /// `MUD_STAGE_BURST`: on by default since 2026-12-13 (the user's drive
+    /// 20:43: staging made by takers 1 block in 3 ms vs 94 ms; the user: make
+    /// them defaults); `0` or `off` turns it off.
+    #[test]
+    fn the_stage_burst_is_on_unless_off() {
+        assert!(stage_burst_of(None), "on by default");
+        assert!(stage_burst_of(Some("")) && stage_burst_of(Some(" ")));
+        assert!(!stage_burst_of(Some("0")) && !stage_burst_of(Some(" off ")));
+        assert!(stage_burst_of(Some(" 1 ")) && stage_burst_of(Some("on")));
+    }
+
+    /// `MUD_STAGE_BURST` (2026-12-13): held, a few ready blocks are still
+    /// kept with it (none without; none under the commit lines either way),
+    /// and a take that would make a block under the lock makes none there:
+    /// it says so, is not put off for 500 ms, and takes from the block made
+    /// beside and put in.
+    #[test]
+    fn a_burst_keeps_ready_blocks_while_held_and_makes_them_with_the_lock_let_go() {
+        assert_eq!(stage_ready_for(false, false, false, 8), 8);
+        assert_eq!(stage_ready_for(false, false, true, 8), 8, "not held: as before");
+        assert_eq!(stage_ready_for(false, true, false, 8), 0, "held: none, as before");
+        assert_eq!(stage_ready_for(false, true, true, 8), STAGE_BURST_READY);
+        assert_eq!(stage_ready_for(false, true, true, 1), 1, "never more than MUD_STAGE_READY");
+        assert_eq!(stage_ready_for(true, true, true, 8), 0, "under the commit lines none");
+        assert_eq!(stage_ready_for(true, false, false, 8), 0);
+        let mut pool: Pool<u32> = Pool::sized(8, 1 << 20);
+        pool.make_aside = true;
+        let taken = pool.take_ripe(4096, 512, 10, Ripe::ALL, || panic!("no block is made under the lock"));
+        assert!(taken.is_none());
+        assert!(std::mem::take(&mut pool.growth_wanted), "the taker is told to make one");
+        assert_eq!(pool.retry_growth_at, 0, "and growth is not put off");
+        // Made beside, put in under the lock: the take finds it.
+        pool.make_aside = false;
+        pool.add(3, 0);
+        let (piece, block, again) = pool.take_ripe(4096, 512, 10, Ripe::ALL, || panic!("room now")).unwrap();
+        assert_eq!((piece.len, block, again), (4096, 3, false), "a new block: zeros, nothing to clear");
+        assert!(!pool.growth_wanted);
+        // Refused growth stays refused for 500 ms, whatever the mode.
+        pool.retry_growth_at = 600;
+        pool.make_aside = true;
+        assert!(pool.take_ripe(1 << 19, 512, 100, Ripe::ALL, || panic!("room still")).is_some());
+        assert!(pool.take_ripe(1 << 19, 512, 100, Ripe::ALL, || panic!("put off")).is_none());
+        assert!(!pool.growth_wanted, "nothing to make while growth is put off");
+    }
+
     /// `MUD_STAGE_SHELF`: blocks let go stay on the shelf (as many as it
     /// holds), come back before a block is made, with every piece cut from
     /// them cleared, and go once their time passed; off, nothing is kept.
@@ -2706,6 +3322,123 @@ mod tests {
         while pool.take_used(4 * MB, 512, REST + 1, ripe).is_some() {}
         assert!(pool.take_used(4 * MB, 512, REST + 1, ripe).is_none());
         assert_eq!(pool.blocks(), 2, "no block made outside a burst");
+    }
+
+    /// `MUD_POOL_HOLES` (2026-12-13): of the blocks that hold pieces, the
+    /// latest cohort first, then the fullest; empty blocks still last.
+    #[test]
+    fn pieces_go_to_the_latest_cohort_first_with_the_holes_switch() {
+        const MB: u64 = 1 << 20;
+        let place = |cohort: bool| {
+            let mut pool: Pool<u32> = Pool::sized(8, 32 * MB);
+            pool.fullest = true;
+            pool.cohort = cohort;
+            let ripe = Ripe::ALL;
+            // Block 0 filled at 0 s; block 1 begun at 5 s.
+            let old: Vec<Piece> = (0..8).map(|_| pool.take_ripe(4 * MB, 512, 0, ripe, || Some(1)).expect("a piece").0).collect();
+            assert!(old.iter().all(|p| p.block == 0));
+            for _ in 0..2 {
+                let (p, ..) = pool.take_ripe(4 * MB, 512, 5_000, ripe, || Some(2)).expect("a piece");
+                assert_eq!(p.block, 1, "a new block once the first is full");
+            }
+            // Two of the old ones go: block 0 holds 24 MB, block 1 8 MB; an
+            // empty block beside them.
+            pool.give(old[0], 5_000);
+            pool.give(old[1], 5_000);
+            pool.add(3, 0);
+            let (p, ..) = pool.take_ripe(4 * MB, 512, 10_000, ripe, || Some(4)).expect("a piece");
+            assert_eq!(pool.blocks(), 3, "no block made: the holes are taken");
+            p.block
+        };
+        assert_eq!(place(false), 0, "without it: the fullest first");
+        assert_eq!(place(true), 1, "with it: the block of the latest cohort, though emptier");
+        // A block's cohort is its first piece's second, once it held nothing.
+        let mut pool: Pool<u32> = Pool::sized(8, 32 * MB);
+        pool.fullest = true;
+        pool.cohort = true;
+        let (p, ..) = pool.take_ripe(4 * MB, 512, 7_300, Ripe::ALL, || Some(1)).expect("a piece");
+        assert_eq!(pool.blocks[p.block].as_ref().map(|b| b.born), Some(7_300));
+        pool.take_ripe(4 * MB, 512, 9_000, Ripe::ALL, || Some(1)).expect("another");
+        assert_eq!(pool.blocks[p.block].as_ref().map(|b| b.born), Some(7_300), "kept while it holds pieces");
+    }
+
+    /// `MUD_POOL_HOLES`: the repacking's pace by pressure, and the switch.
+    #[test]
+    fn the_repacking_hurries_with_large_holes_or_a_full_card() {
+        const GB: u64 = 1 << 30;
+        assert_eq!(repack_pace(false, 20 * GB, 19 * GB, 4 * GB, 8 * GB, 4), (500, 4, false), "off: as before");
+        assert_eq!(repack_pace(true, 20 * GB, 10 * GB, GB / 2, 8 * GB, 4), (500, 4, false), "no pressure: as before");
+        assert_eq!(repack_pace(true, 20 * GB, 10 * GB, GB, 8 * GB, 4), (250, 8, true), "holes of 1 GB");
+        assert_eq!(repack_pace(true, 20 * GB, 10 * GB, GB / 2, 3 * GB, 4), (250, 8, true), "holes a sixth of the blocks");
+        assert_eq!(repack_pace(true, 20 * GB, 18 * GB, 0, 8 * GB, 4), (250, 8, true), "the card at 90 %");
+        assert_eq!(repack_pace(true, 0, 0, 0, 0, 1), (500, 1, false), "nothing known");
+        // On by default since 2026-12-13 (the user's fast drive with the
+        // memory set: no collapse; the user: make what we have right now
+        // default); `0` or `off` turns it off.
+        assert!(holes_of(None) && holes_of(Some("1")) && holes_of(Some("on")));
+        assert!(!holes_of(Some("0")) && !holes_of(Some(" off ")));
+    }
+
+    #[test]
+    fn the_holes_line_says_what_the_last_second_did() {
+        const MB: u64 = 1 << 20;
+        let usage = Usage {
+            blocks: 10,
+            empty: 1,
+            live: 200 * MB,
+            resting: 8 * MB,
+            holes: 80 * MB,
+            sparse_holes: 40 * MB,
+            block: 32 * MB,
+            ..Usage::default()
+        };
+        let mut counts = [0u64; HOLES_COUNTS];
+        counts[0] = 30;
+        counts[1] = 96 * MB;
+        counts[2] = 5;
+        counts[3] = 7;
+        counts[8] = 12;
+        counts[9] = 3 * MB;
+        let text = holes_line(&usage, (250, 8, true), &counts, &[0; HOLES_COUNTS], 1000, [1720, 28 * MB]);
+        assert!(text.contains("10 blocks 320 MB, live 200 MB, holes 80 MB"), "{text}");
+        assert!(text.contains("repacking 8 blocks every 250 ms (pressed"), "{text}");
+        assert!(
+            text.contains("repacked 30 copies 96 MB, 5 blocks whose copies it moved or sent all of, 7 blocks given back"),
+            "{text}"
+        );
+        assert!(text.contains("12 moved copies the sweep kept while their old copy's slots wait (3 MB)"), "{text}");
+        assert!(text.contains("1720 old copies only slots keep (28 MB;"), "{text}");
+    }
+
+    /// `MUD_POOL_HOLES` (2026-12-13): a copy the repacking moves is cut only
+    /// from a block at least half full ([`Pool::dense`]): never from one
+    /// under half full (the block it came from, or one like it), an empty
+    /// one or a new one; without a hole there, none, and nothing made.
+    #[test]
+    fn a_moved_copy_goes_only_into_a_block_at_least_half_full() {
+        const MB: u64 = 1 << 20;
+        let ripe = Ripe::ALL;
+        let mut pool: Pool<u32> = Pool::sized(8, 32 * MB);
+        pool.fullest = true;
+        // Block 0 full, block 1 at 4 MB, block 2 empty.
+        for _ in 0..8 {
+            assert_eq!(pool.take_ripe(4 * MB, 512, 0, ripe, || Some(1)).expect("a piece").0.block, 0);
+        }
+        pool.add(2, 0);
+        pool.add(3, 0);
+        assert!(pool.cut(1, 4 * MB, 512).is_some());
+        let blocks = pool.blocks();
+        pool.dense = true;
+        assert!(pool.take_ripe(4 * MB, 512, REST, ripe, || Some(9)).is_none(), "only blocks under half full or empty have room");
+        assert_eq!(pool.blocks(), blocks, "no block made for it");
+        // Block 1 at half: a moved copy may go there.
+        for _ in 0..3 {
+            pool.cut(1, 4 * MB, 512).expect("room");
+        }
+        let (m, ..) = pool.take_ripe(4 * MB, 512, REST, ripe, || Some(9)).expect("a hole of a block at least half full");
+        assert_eq!(m.block, 1);
+        pool.dense = false;
+        assert!(pool.take_ripe(4 * MB, 512, REST, ripe, || Some(9)).is_some(), "streamed copies as before");
     }
 
     #[test]
@@ -3367,5 +4100,74 @@ mod tests {
             // SAFETY: plain query.
             assert!(host.device.GetDeviceRemovedReason().is_ok());
         }
+    }
+
+    /// 2026-12-13: at most [`RELEASE_PACE`] blocks every [`PACE_MS`]; a
+    /// pace of 0 any number.
+    #[test]
+    fn the_pace_gives_two_blocks_back_every_100_ms() {
+        let mut pace = Pace::new(RELEASE_PACE);
+        assert_eq!(pace.room(1_000), 2);
+        pace.gave(2);
+        assert_eq!(pace.room(1_050), 0, "within the window");
+        assert_eq!(pace.room(1_099), 0);
+        assert_eq!(pace.room(1_100), 2, "a new window");
+        pace.gave(1);
+        assert_eq!(pace.room(1_150), 1);
+        // (A clock that went back begins a new window.)
+        assert_eq!(pace.room(10), 2);
+        let mut any = Pace::new(0);
+        any.gave(1_000);
+        assert_eq!(any.room(0), usize::MAX);
+    }
+
+    /// Says on which thread it was dropped.
+    struct Dropped(std::sync::mpsc::Sender<Option<String>>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            let _ = self.0.send(std::thread::current().name().map(str::to_owned));
+        }
+    }
+
+    /// 2026-12-13: a paced pool gives 42 empty blocks back two at a time,
+    /// every 100 ms, looking again without a piece coming free (`owed`), and
+    /// lets each go on the releaser thread, not in the caller.
+    #[test]
+    fn a_paced_pool_gives_blocks_back_two_at_a_time_on_the_releaser() {
+        let (to, from) = std::sync::mpsc::channel();
+        let mut pool: Pool<std::sync::Arc<Dropped>> = Pool::sized(64, 32 << 20).paced();
+        for _ in 0..42 {
+            pool.add(std::sync::Arc::new(Dropped(to.clone())), 0);
+        }
+        drop(to);
+        pool.reclaim_at(1_000, 0, 0, true);
+        assert_eq!(pool.blocks(), 40, "two at once");
+        assert!(pool.owed);
+        pool.reclaim_at(1_050, 0, 0, false);
+        assert_eq!(pool.blocks(), 40, "none more within 100 ms");
+        let mut now = 1_100;
+        while pool.blocks() > 0 {
+            pool.reclaim_at(now, 0, 0, false);
+            now += 100;
+            assert!(now < 1_000 + 100 * 30, "all given back within 2.1 s");
+        }
+        assert!(!pool.owed);
+        assert_eq!(pool.released, 42);
+        let here = std::thread::current().name().map(str::to_owned);
+        for _ in 0..42 {
+            let at = from.recv_timeout(std::time::Duration::from_secs(10)).expect("let go within 10 s");
+            assert_eq!(at.as_deref(), Some("mudskipper-releaser"));
+            assert_ne!(at, here);
+        }
+        // An unpaced pool (the tests', and as before) gives them all at once, here.
+        let (to, from) = std::sync::mpsc::channel();
+        let mut unpaced: Pool<std::sync::Arc<Dropped>> = Pool::sized(64, 32 << 20);
+        for _ in 0..10 {
+            unpaced.add(std::sync::Arc::new(Dropped(to.clone())), 0);
+        }
+        unpaced.reclaim_at(1_000, 0, 0, true);
+        assert_eq!(unpaced.blocks(), 0);
+        assert_eq!(from.try_iter().count(), 10, "dropped in the call");
     }
 }

@@ -1187,6 +1187,10 @@ extern "system" fn present(
     // (`MUD_RT_LATE_PROBE`: what the replaced RT stages' tables name, again.)
     #[cfg(windows)]
     crate::rt::bind::late_writes_present();
+    // (The game's render thread, for the F2 recording's frame lines:
+    // `crate::threadcpu`, 2026-12-13; an id compare.)
+    #[cfg(windows)]
+    crate::threadcpu::presents_here();
     #[cfg(windows)]
     crate::overlay::record::game_present(frame, asked);
     if frame.is_power_of_two() {

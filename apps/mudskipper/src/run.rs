@@ -679,6 +679,13 @@ pub fn run(
     }
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls)? };
+    // (The game's main thread, for the F2 recording's frame lines:
+    // `mudskipper_gpu::threadcpu`, 2026-12-13.)
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle as _;
+        mudskipper_hle::launch::title_main_thread(main.as_raw_handle() as usize);
+    }
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;

@@ -1,5 +1,7 @@
 //! Card copies of textures follow the title's own page map
-//! (`MUD_TEX_FOLLOW_TITLE=1`; off by default; `MUD_AB` can pick it). The
+//! (`MUD_TEX_FOLLOW_TITLE`; on by default since 2026-12-13 (the user's fast
+//! drive with the memory set: no collapse; the user: make what we have right
+//! now default); `0` or `off` turns it off; `MUD_AB` can pick it). The
 //! decompile plan's R2.1 (chapter 9, P1), 2026-12-11.
 //!
 //! The title owns its textures' residency. Its texture level pool (6,236 MB on
@@ -107,7 +109,8 @@ pub(super) fn shrink_due() -> bool {
     now >= last + SHRINK_EVERY_MS && LAST.compare_exchange(last, now, Relaxed, Relaxed).is_ok()
 }
 
-/// Whether the switch is on now: `MUD_AB`'s phase, else `MUD_TEX_FOLLOW_TITLE=1`.
+/// Whether the switch is on now: `MUD_AB`'s phase, else `MUD_TEX_FOLLOW_TITLE`
+/// as set ([`default_on`]: on unless `0` or `off`).
 pub(crate) fn on() -> bool {
     if let Some(on) = crate::ab::pick(NAME) {
         return on;
@@ -125,18 +128,14 @@ pub(crate) fn on() -> bool {
     })
 }
 
-/// The windows' switch ([`WINDOWS_NAME`]) as set: on only for `1`.
-fn set_on(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v.trim() == "1")
-}
-
-/// [`on`] and [`levels_on`] as set: off unless set to something other than
-/// `0` or `off` (`1` turns it on). Mud's merge (a5094fe) made both on by
-/// default; off by default again since 2026-12-12 at the user's word ("set
-/// those for default values for those switches on amd side":
-/// `MUD_TEX_FOLLOW_TITLE=0; MUD_TEX_FOLLOW_LEVELS=0`).
-fn default_on(value: Option<&str>) -> bool {
-    value.map(str::trim).is_some_and(|v| !matches!(v, "" | "0" | "off"))
+/// [`on`], [`levels_on`] and the windows' switch ([`WINDOWS_NAME`],
+/// `crate::shadow::follow::on`) as set: on unless `0` or `off`. Mud's merge
+/// (a5094fe) made the first two on by default; off by default again on
+/// 2026-12-12 at the user's word; all three on by default since 2026-12-13
+/// (the user's fast drive with the memory set: no collapse; the user: make
+/// what we have right now default).
+pub(crate) fn default_on(value: Option<&str>) -> bool {
+    crate::switch::on_unless_off(value)
 }
 
 /// The switch of the windows' half (`crate::shadow`'s `follow`), which
@@ -150,7 +149,7 @@ pub fn tracking() -> bool {
     static KEPT: OnceLock<bool> = OnceLock::new();
     *KEPT.get_or_init(|| {
         default_on(std::env::var(NAME).ok().as_deref())
-            || set_on(std::env::var(WINDOWS_NAME).ok().as_deref())
+            || default_on(std::env::var(WINDOWS_NAME).ok().as_deref())
             || [NAME, WINDOWS_NAME].iter().any(|&name| crate::ab::bit(name).is_some())
     })
 }
@@ -395,7 +394,9 @@ fn all_mapped(at: usize, len: usize) -> bool {
     window_of(at).is_some_and(|w| w.all_mapped(at, len))
 }
 
-/// `MUD_TEX_FOLLOW_LEVELS=1` (off by default; `MUD_AB` can pick it; with
+/// `MUD_TEX_FOLLOW_LEVELS` (on by default since 2026-12-13 (the user's fast
+/// drive with the memory set: no collapse; the user: make what we have right
+/// now default); `0` or `off` turns it off; `MUD_AB` can pick it; with
 /// `MUD_TEX_FOLLOW_TITLE` on): copies follow the page map level by level,
 /// not by any page.
 ///
@@ -942,12 +943,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn on_only_for_one() {
-        assert!(!set_on(None) && !set_on(Some("0")) && !set_on(Some("2")) && set_on(Some(" 1 ")));
-        // The page map and its levels: off unless set (2026-12-12, the
-        // user's word after Mud's merge had them on by default).
-        assert!(!default_on(None) && default_on(Some("1")) && default_on(Some(" 2 ")));
-        assert!(!default_on(Some("0")) && !default_on(Some(" off ")) && !default_on(Some(" ")));
+    fn on_unless_zero_or_off() {
+        // The page map, its levels and the windows' half
+        // (MUD_TEX_FOLLOW_TITLE, MUD_TEX_FOLLOW_LEVELS,
+        // MUD_WINDOWS_FOLLOW_TITLE): on by default since 2026-12-13 (the
+        // user's fast drive with the memory set: no collapse; the user: make
+        // what we have right now default).
+        assert!(default_on(None) && default_on(Some("1")) && default_on(Some(" 2 ")) && default_on(Some(" ")));
+        assert!(!default_on(Some("0")) && !default_on(Some(" off ")));
     }
 
     #[test]

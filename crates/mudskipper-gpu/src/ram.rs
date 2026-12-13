@@ -140,6 +140,19 @@ fn counted() -> Option<Counted> {
     })
 }
 
+/// The process's private commit and private working set (bytes; the latter
+/// is Task Manager's "memory"), for the F1 panel (`crate::host::panel`,
+/// 2026-12-13): one query of the process's counters, no walk.
+pub(crate) fn private_and_working() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut c = PROCESS_MEMORY_COUNTERS_EX2 { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32, ..Default::default() };
+    // SAFETY: our own process and a sized structure (the larger form, as its
+    // size says).
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut c).cast::<PROCESS_MEMORY_COUNTERS>(), c.cb) } != 0;
+    ok.then_some((c.PrivateUsage as u64, c.PrivateWorkingSetSize as u64))
+}
+
 /// `MUD_HEAP_OPTIMIZE=<seconds>` (off by default; release builds too):
 /// every so many seconds (on the census's ten-second beat) the system is
 /// asked to give back what the process's heaps hold free
@@ -965,7 +978,8 @@ fn text(f: &Found) -> String {
         );
         // The RAM measure (the user's: the private commit less the card's
         // own memory), and the same less F2's pictures: a tool's memory, up
-        // to 4 GB of Rust's big blocks while pictures are taken.
+        // to 1 GB (`MUD_REC_PICTURES_GB`, 4 before 2026-12-13) of Rust's big
+        // blocks while pictures are taken.
         let measure = c.private.saturating_sub(own);
         let _ = write!(
             s,
