@@ -54,6 +54,17 @@ Two engines, not one engine stretched over both: each is tuned for its own hardw
 - **Mods.** `.dll` and `.asi` mods in a `mods` folder load as the game starts, just as on the NVIDIA side.
 - **The same menus as NVIDIA.** F1 settings, the F3 performance panel and the F11 mod menu look and work the same on both engines.
 
+### The first start on AMD: translate, then warm
+
+The console's GPU programs can't run on a PC graphics card as they are. Before your first game, Mudskipper turns them into DirectX 12 code for your Radeon, and AMD's driver builds the game's pipelines from that code. The first time you press **Play**, choose **Compile now** (or turn on **Always compile pipelines before playing**). The bar goes through two steps:
+
+1. **Translating shaders.** Mudskipper's own translator converts each of the game's GPU programs and keeps the result in its shader cache. This takes a few minutes. If you stop it, it carries on from where it was the next time.
+2. **Warming every known pipeline.** AMD's driver compiles about 88,000 pipelines from those shaders and keeps them in its own shader cache. This is about 13 minutes on a 16-thread processor such as a Ryzen 7 9800X3D. A processor with half the threads takes about twice as long.
+
+Plan on 10 to 20 minutes in all; then the game starts, free of shader stutter. **PLAY NOW** on the bar starts the game at any point. With **Always compile pipelines before playing** on, the game's start screen then waits until the pipelines are made, and pressing X or A there tells you why.
+
+It happens once. It runs again after a new graphics driver (which empties the driver's cache), if you clear the shader cache in AMD Software, or after a Mudskipper update that changes the translator. The release notes say when that is.
+
 ---
 
 ## NVIDIA side: the CMAC Engine
@@ -84,7 +95,7 @@ The launcher is where Mudskipper starts, and it does the setup for you.
 
 - **It tells you what's wrong before you play.** A row of checks along the bottom turns green when you're ready. Click any amber or red one and it opens the page that fixes it.
 - **PC Checks** looks at your graphics driver, page file, shader cache and Windows settings, and offers to fix each one in a click. On a lower-end PC it can apply recommended settings for your card.
-- **No shader stutter.** It compiles the game's pipelines before you play, with a progress bar and an honest time left.
+- **No shader stutter.** It compiles the game's pipelines before you play, with a progress bar and an honest time left. If **Always compile pipelines before playing** is off, Play asks you to turn it on first. With it on, the game's start screen waits until every pipeline is made: pressing X or A there shows why, instead of starting.
 - **Settings for everything**: upscaler, frame generation, frame cap, Reflex or Anti-Lag, ray tracing, field of view, screen effects and controls. Each engine shows only the settings it uses.
 - **Your saves are safe.** Before every Play it backs up your saves (the newest 10 are kept). It can also start a fresh game or import a save.
 - **A Console and bug reports.** You can watch the game's live output. One button makes a bug report zip, with your Windows user and computer names taken out.
@@ -104,7 +115,7 @@ The launcher is where Mudskipper starts, and it does the setup for you.
 1. Download `mudskipper.exe` from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest). That one file is all you need.
 2. Put it in the game's folder: the one with `MicrosoftGame.config` in it.
 3. Double-click it. If Windows says it protected your PC, click **More info**, then **Run anyway**. The launcher opens, finds the game and your card, and shows its checks.
-4. Press **Play**. The first time, choose **Compile now** and let it finish (see [the first start](#the-first-start-on-nvidia-10-to-15-minutes-once)).
+4. Press **Play**. The first time, choose **Compile now** and let it finish (see the first start on [AMD](#the-first-start-on-amd-translate-then-warm) or [NVIDIA](#the-first-start-on-nvidia-10-to-15-minutes-once)).
 5. In the game, press **F1** for the settings menu.
 
 Your saves, settings and logs are kept in `%LOCALAPPDATA%\mudskipper`. The best settings for every RTX 20 to 50 and Radeon RX 6000 to 9000 card are in `BEST-SETTINGS.txt` on each release, and in [docs/best-settings-by-card.md](docs/best-settings-by-card.md).
