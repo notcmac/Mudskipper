@@ -21,7 +21,9 @@ cmac-pipeline.workspace = true
 cmac-shader.workspace = true
 # (`Win32_System_Diagnostics_ToolHelp`: the driver compiler threads' priority,
 # `CMAC_THROTTLE_NV_COMPILER`, `pipeline/make.rs`; from vodka abd2817, 2026-12-10.)
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+# (`Win32_Storage_FileSystem`: the free space a page file can grow into, the
+# commit valve's `commit.rs`, 2026-12-13.)
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 windows = { workspace = true, features = [
     "Win32_Devices_Display",
     "Win32_Graphics_Direct3D",
