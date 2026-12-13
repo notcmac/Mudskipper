@@ -2345,8 +2345,10 @@ fn idle_window_test() -> impl Fn(&Shadow) -> bool {
     let idle_ms = idle_wait_ms(crate::host::relieving(), || {
         crate::host::ram_idle_ms(crate::host::available_physical_ram())
     });
-    // Under the commit valve's floor: after 2 s (`crate::commit`).
-    let idle_ms = if crate::commit::pressed() { idle_ms.min(2_000) } else { idle_ms };
+    // Under the commit valve's floor: after 2 s (`crate::commit`), at the
+    // sweeps the valve lets go at (2026-12-13: paced, as a let-go that gives
+    // back little was made every second, each refilled on the next frame).
+    let idle_ms = if crate::commit::letting_go() { idle_ms.min(2_000) } else { idle_ms };
     // With the card's memory at its target, a window whose copy is in
     // it goes after the shortest wait, whatever the PC's memory says.
     let vram_tight = crate::cardmem::figures().is_some_and(|f| f.used + f.reserve() >= f.target());

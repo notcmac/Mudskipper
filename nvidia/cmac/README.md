@@ -1,6 +1,6 @@
 # cmac (Community Enhanced Fork)
 
-A modified version of [VIctory](https://github.com/Marvisak/VIctory), a
+A modified version of VIctory, a
 compatibility layer that runs an Xbox Series title natively on Windows from
 files the user supplies.
 
@@ -124,7 +124,7 @@ cargo build --release -p cmac
 
 ## Credits & License
 
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (`GPL-3.0-or-later`).
+- **VIctory** by Marvisak and contributors (`GPL-3.0-or-later`).
 - **[Darner](https://github.com/tyr0nsur/Darner)** and contributors (`GPL-3.0-or-later`) for DualSense HID, button prompts, `nv-profile`, HDR10, exposure, AMD `amdxc64` fixes, and Z-ROX controller hold.
 - **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`) as behavioral reference.
 

@@ -133,7 +133,9 @@ const REFUSED: usize = 6;
 const FRESH: usize = 7;
 const DISCARDED: usize = 8;
 const NOT_DISCARDED: usize = 9;
-static COUNT: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+/// Textures only shaders write kept whole (`MUD_POOL_KEEP_UAV`).
+const KEPT_UAV: usize = 10;
+static COUNT: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
 
 /// The addresses of the members placed since the last layout
 /// ([`relayout_s`]).
@@ -934,6 +936,40 @@ pub(crate) fn pool_keep() -> bool {
     *ON.get_or_init(|| crate::switch::on("MUD_POOL_KEEP"))
 }
 
+/// Whether a pool texture only shaders write (unordered access, no render
+/// target or depth use) that the title takes from the undefined layout
+/// keeps its bytes whoever took its pages since (`MUD_POOL_KEEP_UAV=1`; off
+/// by default; with `MUD_AB` naming it, on and off phase by phase;
+/// 2026-12-13, the RT shadows' "pixelated" look): the aliasing barrier is
+/// made, the discard (and `MUD_ALIAS_ZERO`'s zeroing) left out.
+///
+/// The ray-traced sun shadows trace one pixel in four or sixteen a frame
+/// (`CS_RTDistantShadowTrace*TemporalUpsample4X32_Tiled`, the checkerboard
+/// shadow masks) and take the rest from the frame before: the mask they
+/// wrote then and the depth they compare with, read through `GatherRed` at
+/// the reprojected place. Wiped by a discard, every 2x2 or 4x4 block shows
+/// its one traced value, which is the pixelation. `MUD_POOL_KEEP` and
+/// `MUD_ALIAS_TITLE_PAGES` keep a member only where no other member was
+/// taken over its pages since; this keeps every one shaders alone write, as
+/// the console's card does (it never discards). D3D12 asks a texture
+/// without render target or depth use for nothing but the aliasing barrier
+/// when it takes the memory (its contents are then what the memory holds),
+/// so leaving out the discard is within the rules for these.
+pub(crate) fn keep_uav() -> bool {
+    if let Some(on) = crate::ab::pick("MUD_POOL_KEEP_UAV") {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("MUD_POOL_KEEP_UAV"))
+}
+
+/// [`keep_uav`]'s choice for a texture of these uses: kept only with the
+/// switch on, and only one shaders write that is neither a render target
+/// nor depth (those need their compression metadata begun anew). Pure.
+fn keeps_unordered(target: bool, depth: bool, unordered: bool, on: bool) -> bool {
+    on && unordered && !target && !depth
+}
+
 /// The pool's 64 KiB blocks (a heap, by its address, and the block's
 /// number) and who was taken into use over each last: the title object and
 /// its host copy (both: a copy made again is another resource in the same
@@ -1022,8 +1058,11 @@ fn keep_line() {
         other_members_kept = packed_kept,
         other_members_keep = if pool_keep() { "on" } else { "off" },
         place_unknown,
+        shader_written_kept = COUNT[KEPT_UAV].load(Relaxed),
+        shader_written_keep = if keep_uav() { "on" } else { "off" },
         "pool textures taken from the undefined layout, since the start: looked at, those whose pages no other member was taken \
-         over since their last use, those that kept their bytes (MUD_POOL_KEEP), and discards; by kind: plain 2D members mapped as          the title maps them (MUD_ALIAS_TITLE_PAGES: kept where their tiles were their own), the other members (levels, slices, 3D,          castable: kept where their pages were their own only with MUD_POOL_KEEP)"
+         over since their last use, those that kept their bytes (MUD_POOL_KEEP), and discards; by kind: plain 2D members mapped as          the title maps them (MUD_ALIAS_TITLE_PAGES: kept where their tiles were their own), the other members (levels, slices, 3D,          castable: kept where their pages were their own only with MUD_POOL_KEEP); then those only shaders write kept whoever \
+         took their pages (MUD_POOL_KEEP_UAV)"
     );
 }
 
@@ -1114,6 +1153,14 @@ pub(crate) fn fresh(list: &crate::host::HostList, items: &[crate::list::groups::
         let target = (flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET).0 != 0;
         let depth = (flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL).0 != 0;
         let unordered = (flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS).0 != 0;
+        // (`MUD_POOL_KEEP_UAV`: a texture only shaders write keeps its
+        // bytes, whoever took its pages last; the aliasing barrier above is
+        // all D3D12 asks for one without target or depth use.)
+        if keeps_unordered(target, depth, unordered, keep_uav()) {
+            COUNT[KEPT_UAV].fetch_add(1, Relaxed);
+            keep_line();
+            continue;
+        }
         let mips = u32::from(desc.MipLevels.max(1));
         let slices = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(desc.DepthOrArraySize.max(1)) };
         // Shaders may write it: its named subresources zeroed (`MUD_ALIAS_ZERO`).
@@ -1326,6 +1373,19 @@ fn discards(r: [u32; 6], mips: u32, slices: u32) -> Vec<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_textures_shaders_alone_write_keep_their_bytes_with_the_switch() {
+        // On: a texture only shaders write keeps its bytes.
+        assert!(keeps_unordered(false, false, true, true));
+        // Render targets and depth begin their compression metadata anew;
+        // one shaders cannot write is not discarded anyway.
+        for (target, depth, unordered) in [(true, false, true), (false, true, true), (true, false, false), (false, true, false), (false, false, false)] {
+            assert!(!keeps_unordered(target, depth, unordered, true), "{target} {depth} {unordered}");
+        }
+        // Off: discarded as before.
+        assert!(!keeps_unordered(false, false, true, false));
+    }
 
     #[test]
     fn only_textures_that_share_a_page_overlap() {

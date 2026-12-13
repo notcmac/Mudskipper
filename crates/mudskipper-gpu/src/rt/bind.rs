@@ -168,15 +168,39 @@ fn miss_only(hash: &str) -> bool {
 /// a bit each; 0 for none.
 fn miss_views(hash: &str) -> u32 {
     static NAMED: OnceLock<Vec<(String, u32)>> = OnceLock::new();
-    let named = NAMED.get_or_init(|| {
-        let named = parse_miss_views(&std::env::var("MUD_RT_MISS_VIEWS").unwrap_or_default());
+    views_named(&NAMED, "MUD_RT_MISS_VIEWS", hash)
+}
+
+/// `MUD_RT_MISS_VIEWS_B=<hash>:<views>[,...]` (a split test, 2026-12-13,
+/// the black shade and the flicker with `MUD_RT_PARTS=all`): a second list
+/// read as [`miss_views`]'s, which `MUD_AB` switches on its own, so that one
+/// launch splits two sets of views (with `MUD_RT_MISS_ONLY`, three sets of
+/// the light's programs) phase by phase. The views made to miss are those
+/// of both lists in force ([`views_missing`]).
+fn miss_views_b(hash: &str) -> u32 {
+    static NAMED: OnceLock<Vec<(String, u32)>> = OnceLock::new();
+    views_named(&NAMED, "MUD_RT_MISS_VIEWS_B", hash)
+}
+
+/// The views of program `hash` that variable `var` names (read once into
+/// `cell`, said once); 0 for none.
+fn views_named(cell: &OnceLock<Vec<(String, u32)>>, var: &str, hash: &str) -> u32 {
+    let named = cell.get_or_init(|| {
+        let named = parse_miss_views(&std::env::var(var).unwrap_or_default());
         if !named.is_empty() {
             let said: Vec<String> = named.iter().map(|(h, v)| format!("{h}:{v:#b}")).collect();
-            tracing::warn!(views = %said.join(","), "host ray tracing: these structure views trace the empty top level, every ray a miss (MUD_RT_MISS_VIEWS)");
+            tracing::warn!(views = %said.join(","), switch = var, "host ray tracing: these structure views trace the empty top level, every ray a miss");
         }
         named
     });
     named.iter().filter(|(h, _)| h.eq_ignore_ascii_case(hash)).fold(0, |m, (_, v)| m | v)
+}
+
+/// The views made to miss from lists of views, each with whether it is in
+/// force now (its `MUD_AB` phase, or always where `MUD_AB` does not name
+/// it). Pure.
+fn views_missing(lists: &[(bool, u32)]) -> u32 {
+    lists.iter().filter(|(on, _)| *on).fold(0, |m, (_, v)| m | v)
 }
 
 /// The entries of `MUD_RT_MISS_VIEWS`' `text`: each program name (16 hex
@@ -421,9 +445,12 @@ pub(crate) fn stage(
     // (Each list from its variable; with `MUD_AB` naming it, on in its
     // phases alone.)
     let missing = miss_only(hash) && crate::ab::pick("MUD_RT_MISS_ONLY").unwrap_or(true);
-    let only = if crate::ab::pick("MUD_RT_MISS_VIEWS").unwrap_or(true) { miss_views(hash) } else { 0 };
-    // Views made to miss (`MUD_RT_MISS_ONLY`, `MUD_RT_MISS_VIEWS`) whose own
-    // top level is built.
+    let only = views_missing(&[
+        (crate::ab::pick("MUD_RT_MISS_VIEWS").unwrap_or(true), miss_views(hash)),
+        (crate::ab::pick("MUD_RT_MISS_VIEWS_B").unwrap_or(true), miss_views_b(hash)),
+    ]);
+    // Views made to miss (`MUD_RT_MISS_ONLY`, `MUD_RT_MISS_VIEWS`,
+    // `MUD_RT_MISS_VIEWS_B`) whose own top level is built.
     let mut built = 0u64;
     let Some(out) = root_views(plan, [lists, shifts, counts, pool], view, |k, name| {
         if builds::top_log_on() {

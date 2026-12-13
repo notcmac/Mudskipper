@@ -3473,6 +3473,50 @@ pub(crate) fn play_compile(ctx: &egui::Context, text: &str) {
         });
 }
 
+/// The "compile all" notice (2026-12-13, the user: a press of X or A while
+/// the pipelines are still being made gives "a popup mudskipper style saying
+/// you enabled complied all so we need to wait for it to finish to remove
+/// stutters and hitching"; `crate::pipeline::hold_notice`): Mudskipper's name
+/// in rose and `made` / `of` on its title row, what is on, why the game
+/// waits, what to do once it is done, and the rose bar, at the top in the
+/// middle over the startup card. The CMAC Engine's says the same in the same
+/// order (`cmac-gpu` `pipeline::make::notice_panel`).
+pub(crate) fn compile_all_notice(ctx: &egui::Context, made: u64, of: u64) {
+    egui::Area::new(egui::Id::new("mudskipper compile all notice"))
+        .anchor(spot(Spot::TopMiddle).0, spot(Spot::TopMiddle).1)
+        .interactable(false)
+        .order(egui::Order::Tooltip)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(HUD_BG)
+                .stroke(Stroke::new(1.0f32, BORDER_CRISP))
+                .corner_radius(5.0)
+                .inner_margin(Margin::symmetric(14, 11))
+                .show(ui, |ui| {
+                    ui.set_width(440.0);
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("MUDSKIPPER").size(12.0).strong().color(ROSE_BRIGHT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let count = format!("{} / {}", fmt_thousands(made), fmt_thousands(of));
+                            ui.label(RichText::new(count).size(11.5).strong().color(TEXT));
+                        });
+                    });
+                    ui.label(RichText::new(t("overlay.compile_all_title")).size(13.0).strong().color(TEXT));
+                    ui.label(RichText::new(t("overlay.compile_all_text")).size(11.5).color(TEXT));
+                    ui.label(RichText::new(t("overlay.compile_all_then")).size(11.0).color(DIM));
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(rect, 2.0, white_alpha(26));
+                    let done = if of == 0 { 1.0 } else { made as f32 / of as f32 };
+                    let fill = Rect::from_min_size(rect.min, vec2(rect.width() * done.clamp(0.0, 1.0), rect.height()));
+                    if fill.width() >= 1.0 {
+                        gradient(p, fill, ROSE_BRIGHT, ORANGE);
+                    }
+                });
+        });
+}
+
 /// The startup card, small, at the top in the middle, where larp shows its
 /// pipelines' progress (top right until 2026-12-07; plan UI-8b).
 pub(crate) fn startup_card(ctx: &egui::Context, s: &Startup) {

@@ -85,7 +85,9 @@ pub(super) fn items(tab: Tab, c: &Choices, cmac: bool) -> Vec<Item> {
     match (tab, cmac) {
         (Tab::Graphics, false) => {
             all.push(Heading("launcher.heading.upscaling"));
-            all.extend([What::Fsr, What::FsrVersion, What::Framegen, What::FramegenTimes, What::FramegenTarget, What::Sharpen].map(Row));
+            // (No sharpening: removed from Mudskipper's engine at the user's
+            // word, 2026-12-13; cmac's row stays.)
+            all.extend([What::Fsr, What::FsrVersion, What::Framegen, What::FramegenTimes, What::FramegenTarget].map(Row));
             if amd {
                 all.push(Row(What::AntiLag));
             }
@@ -550,11 +552,17 @@ mod tests {
         assert!(!g.contains(&What::Reflex) && !g.contains(&What::FramegenLevel));
         let g = rows(Tab::Graphics, &other);
         assert!(!g.contains(&What::Reflex) && !g.contains(&What::AntiLag), "neither maker's own on another card");
+        // Sharpening where cmac plays alone (Mudskipper's engine has none
+        // since 2026-12-13, the user's word).
+        assert!(!rows(Tab::Graphics, &amd).contains(&What::Sharpen));
+        for c in [&nvidia, &other] {
+            assert!(rows(Tab::Graphics, c).contains(&What::Sharpen), "{:?}", c.maker);
+        }
         // The same eleven things to set on every one: only who upscales,
         // generates frames and shortens the delay differs.
         for c in [&nvidia, &amd, &other] {
             let g = rows(Tab::Graphics, c);
-            for what in [What::Fsr, What::FsrVersion, What::Sharpen, What::Cap, What::Output, What::Console, What::Borderless, What::RayTracing, What::MediumGraphics] {
+            for what in [What::Fsr, What::FsrVersion, What::Cap, What::Output, What::Console, What::Borderless, What::RayTracing, What::MediumGraphics] {
                 assert!(g.contains(&what), "{:?}: {what:?}", c.maker);
             }
         }

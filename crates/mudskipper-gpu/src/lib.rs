@@ -148,8 +148,6 @@ mod gapframe;
 mod hudfirst;
 #[cfg(windows)]
 mod interp;
-#[cfg(windows)]
-mod nis;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod book;
 /// HDR10 presentation (`MUD_HDR=1`).

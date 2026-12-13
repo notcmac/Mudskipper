@@ -12,23 +12,27 @@ THESE ARE STARTING POINTS, NOT MEASUREMENTS. They come from the rules behind Lar
 Nobody has measured every card listed here. Start here, then check in the game (see CHECK IT).
 
 
-THREE THINGS TO KNOW FIRST
---------------------------
+FOUR THINGS TO KNOW FIRST
+-------------------------
 
 1. The processor sets the frame rate. Players report about 20 to 30 frames a second on nearly
    every card, from an RTX 2070 to an RTX 4090. Upscaler mode and output size change the picture
    and the card's memory far more than the frame rate. Frame generation is what raises the number
    on screen, where your card has it.
 
-2. NVIDIA cards play with the CMAC engine, our own build of CMAC. AMD Radeon cards play with
-   Mudskipper's own engine unless Home's "Engine" row is set to CMAC (see AMD WITH THE CMAC+
-   ENGINE).
+2. NVIDIA cards play with the CMAC Engine. AMD Radeon cards play with Mudskipper's own engine.
 
 3. Keep the game's own quality levels: "Game graphics" at "Console (Series X)". On NVIDIA (CMAC)
    the launcher starts there since 2026-12-10, and moves a Medium it saved before to it once. On
    an AMD card Mudskipper's engine starts at "Medium", which lowers shadows, mirrors, water and
    more (textures stay). "Console (Series X)" changes nothing: the game uses its own levels for
    the console profile you run. This sheet only changes the options it names.
+
+4. Give it a few games. Let the launcher compile the pipelines before your first game (Play, then
+   Compile now). Your first few games can still meet new ones (a place, a mission or an effect
+   you haven't seen yet), and each stutters once. Each is kept, so play a few sessions, or for a
+   while, and the stutter goes away for good. Judge your settings after that, not in the first
+   game.
 
 
 FIND YOUR CARD
@@ -266,8 +270,6 @@ EVERY AMD CARD, BOTH GOALS
                             (on this engine it about halves the frame rate; still being tested)
     Game graphics ......... Console (Series X), unless your group says otherwise
     Frame cap ............. Uncapped         [overlay.txt frame_interval_ms]
-    Sharpening ............ Off at Quality; 0.2 to 0.5 at Balanced or Performance [overlay.txt
-                            MUD_SHARPEN]
   Launcher, PERFORMANCE:
     Fast renderer, Larger streaming limits, Software page table ... On (marked Recommended;
     RESTORE DEFAULTS sets them). If something goes wrong, SAFE SETTINGS turns them off.
@@ -277,7 +279,7 @@ EVERY AMD CARD, BOTH GOALS
   3x, 120 with 4x each hold the game at 30. It adds about one frame of delay and about 0.65 GB of
   card memory (measured with FSR Quality).
   In the game (since 1.4, the same menu as CMAC): F1 > Upscaling has the FSR profile, "FSR
-  version", sharpening and FSR frame generation with its frames per game frame. F1 > Display
+  version" and FSR frame generation with its frames per game frame. F1 > Display
   has the frame cap and, for the next start, the output resolution.
 
   Small print: Output resolution [launcher.txt output]  Upscaler [overlay.txt fsr_profile]
@@ -347,27 +349,6 @@ AMD 20 GB+: RX 7900 XT (20 GB), 7900 XTX (24 GB)
     Extra GPU optimizations  On [launcher.txt gpu_opt] (needs Translate and warm, GAME & TOOLS)
 
 
-AMD WITH THE CMAC+ ENGINE (new in 1.3)
---------------------------------------
-Only if you set Home's "Engine" row to CMAC (still being tested on AMD). Since 1.3.1 CMAC on
-an AMD card is LarpCity's own AMD release (v1.3.1-amd-rc.4), engine unchanged, with our F1, F3 and
-F11 menus and keys added; frame caps 30, 40, 60, 120 or 240, and FSR frame generation 3.1 on
-RX 9000 cards, as LarpCity's AMD notes advise. The NVIDIA rules apply, with FSR in place of DLSS:
-  - Console: Xbox Series S on 12 GB or less; Xbox Series X on 16 GB or more.
-  - Upscaler: FSR Balanced on 8 GB; FSR Quality on 12 GB or more. Upscaled by: FSR 4 on RX 9000,
-    FSR 3.1 on others.
-  - Output: 1920 x 1080 on 8 GB; 2560 x 1440 on 12 GB or more with a 16:9 screen of 1440p or more.
-  - Frame generation: 2x on 12 GB or more (FSR makes one in-between frame); Off on 8 GB for Max
-    quality.
-  - AMD Anti-Lag 2: On (the default; the same row drives Mudskipper's engine). It stands aside
-    while frame generation runs.
-  - RX 9000: if F1 > Graphics > Global illumination quality is Ultra, set it to High (Ultra shows
-    triangle artifacts on cars) [settings.ini global_illumination_quality].
-  - If the pause menu, map or phone close by themselves (12 GB or more): VRAM limit Default and
-    Streaming budget 3000 MB.
-  - Do not add OptiScaler or other third-party frame generation: Radeon players report
-    device-removed crashes with them.
-
 
 ====================================================================================================
 CHECK IT IN THE GAME
@@ -405,8 +386,10 @@ Try in this order:
   6. Last: Texture detail 1 level down (the launcher's own advice).
 Never set the Streaming budget below Default.
 
-16 GB of system memory or less: let Windows manage the page file, on an SSD, and close browsers and
-overlays. Players with 16 GB report crashes every 1 to 2 hours otherwise.
+Every PC: a fixed page file of 32 GB (32768 MB) or more, on an SSD; 40 GB (40960 MB) with 16 GB of
+system memory. PC Checks sets it for you and says how to do it by hand. One Windows sizes grows while
+the game plays, and that stutters. With 16 GB or less, also close browsers and overlays: players with
+16 GB report crashes every 1 to 2 hours otherwise.
 8 processor threads or fewer: expect 15 to 25 fps whatever the graphics settings.
 
 

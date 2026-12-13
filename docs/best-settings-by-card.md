@@ -12,7 +12,7 @@ two goals:
 > and from the launcher's own memory check. Nobody has measured every card in this list. Start
 > here, then check with the in-game figures ([Check it in the game](#check-it-in-the-game)).
 
-## Three things to know first
+## Four things to know first
 
 1. **The processor sets the frame rate.** Upstream's reports put the game at about **20 to 30
    frames a second on nearly every card**, from an RTX 2070 to an RTX 4090. The upscaler mode and
@@ -27,6 +27,11 @@ two goals:
    mirrors, water and more (textures stay). *Console (Series X)* sets nothing: the game uses its
    own levels for the console profile you run. This sheet only changes the options it names, each
    for a stated reason.
+4. **Give it a few games.** Let the launcher compile the pipelines before your first game (**Play**,
+   then **Compile now**). Your first few games can still meet new ones (a place, a mission or an
+   effect you haven't seen yet), and each stutters once. Each is kept, so play a few sessions, or
+   for a while, and the stutter goes away for good. Judge your settings after that, not in the
+   first game.
 
 ## Find your card
 
@@ -241,7 +246,6 @@ a first guess.
 | Launcher, GRAPHICS | **Ray tracing** <sub>launcher.txt `ray_tracing`</sub> | **Off** | On this engine it about halves the frame rate (to about 15), and it is still being tested |
 | Launcher, GRAPHICS | **Game graphics** <sub>launcher.txt `graphics`</sub> | **Console (Series X)**, except where your section says | The game's own levels |
 | Launcher, GRAPHICS | **Frame cap** <sub>overlay.txt `frame_interval_ms`</sub> | **Uncapped** | Use Target frame rate with frame generation |
-| Launcher, GRAPHICS | **Sharpening** <sub>overlay.txt `MUD_SHARPEN`</sub> | **Off** at Quality; **0.2 to 0.5** at Balanced or Performance | The launcher's own guidance |
 | Launcher, PERFORMANCE | **Fast renderer**, **Larger streaming limits**, **Software page table** <sub>launcher.txt `fast`, `stream`, `soft`</sub> | **On** (RESTORE DEFAULTS sets them) | Marked Recommended. If something goes wrong, SAFE SETTINGS turns them off |
 
 **Frame generation on this engine:** **Frame generation** On, then **Frames per game frame** 2x, 3x
@@ -351,8 +355,12 @@ Never set the **Streaming budget** below Default.
 
 **Other PCs:**
 
-- **16 GB of system memory or less:** let Windows manage the page file, on an SSD, and close browsers
-  and overlays. Players with 16 GB report crashes every 1 to 2 hours otherwise.
+- **Every PC:** a fixed page file of 32 GB (32768 MB) or more, on an SSD; 40 GB (40960 MB) with 16 GB
+  of system memory. **PC Checks** sets it for you and says how to do it by hand. One that Windows sizes
+  grows while the game plays, and that stutters (2026-12-13: a 1% low of 11.9 fps on a managed page
+  file, 29.1 once set to 28 GB).
+- **16 GB of system memory or less:** also close browsers and overlays. Players with 16 GB report
+  crashes every 1 to 2 hours otherwise.
 - **8 processor threads or fewer:** expect 15 to 25 frames a second whatever the graphics settings.
 
 ## Never use

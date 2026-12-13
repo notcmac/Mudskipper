@@ -303,6 +303,29 @@ fn a_list_that_built_a_top_level_is_noted_until_it_is_reset() {
     assert!(!built_on(77, name));
 }
 
+/// On the card: a bottom level the title asks with no flags is sized as it
+/// is built (2026-12-13): with `MUD_RT_HOST_COMPACT` on it is built with
+/// compaction allowed, so its sizes are those of that build; without it,
+/// the plain ones. The rule is `host_compacts`, one for both.
+#[test]
+fn a_bottom_level_is_sized_with_the_flags_it_is_built_with() {
+    let Some(card) = Card::new() else { return };
+    let builder = Builder::new(&card.device).expect("the builder is set up");
+    let (_plain, plain_at) = title_memory(256);
+    let geometry = [Raw { vertex_format: 6, index_format: 57, indices: 3, vertices: 3, ib: plain_at + 64, vb: plain_at, stride: 12, ..Default::default() }];
+    let asked = RawInputs { kind: 1, flags: 0, count: 1, layout: 0, descs: geometry.as_ptr() as u64 };
+    let compactable = RawInputs { flags: inputs::ALLOW_COMPACTION, ..asked };
+    let told = builder.sizes(&raw const asked as u64).expect("sizes");
+    let built = builder.sizes(&raw const compactable as u64).expect("sizes");
+    assert!(host_compacts(false, 0) == host_compact_on());
+    assert!(!host_compacts(true, 0), "a top level is never compacted on the host");
+    assert!(!host_compacts(false, inputs::ALLOW_UPDATE), "nor one the title updates");
+    if host_compact_on() {
+        assert_eq!(told.ResultDataMaxSizeInBytes, built.ResultDataMaxSizeInBytes, "told the size of the build");
+        assert_eq!(told.ScratchDataSizeInBytes, built.ScratchDataSizeInBytes);
+    }
+}
+
 /// On the card: a bottom level larger than its range is refused with
 /// `MUD_RT_RANGES` on (no host structure, counted), and built with the range
 /// it needs.
@@ -319,15 +342,12 @@ fn a_build_larger_than_its_range_is_refused_on_the_card() {
     let copy = card.upload(&plain[off..][..256]);
     let geometry = [Raw { vertex_format: 6, index_format: 57, indices: 3, vertices: 3, ib: plain_at + 64, vb: plain_at, stride: 12, ..Default::default() }];
     let inputs_ = RawInputs { kind: 1, flags: 0, count: 1, layout: 0, descs: geometry.as_ptr() as u64 };
-    // Sized as it is built (2026-12-12, a test fix with no change to the
-    // builder: this test failed on the development PC's NVIDIA card since
-    // `MUD_RT_HOST_COMPACT` came on by default on 2026-12-11, and passed with
-    // it set to 0). With it on, a bottom level the title builds with no flags
-    // is built with compaction allowed (`Builder::job`), which that card's
-    // driver sizes larger than the plain prebuild ([`Builder::sizes`]), so
-    // "a range of its size" was too small for the build and refused.
-    let as_built = RawInputs { flags: if host_compact_on() { inputs::ALLOW_COMPACTION } else { 0 }, ..inputs_ };
-    let size = builder.sizes(&raw const as_built as u64).expect("sizes").ResultDataMaxSizeInBytes.next_multiple_of(256);
+    // (The title's own inputs, with no flags: since 2026-12-13 the builder
+    // sizes them with the flags they are built with (`host_compacts`), so "a
+    // range of its size" holds the build on every driver. On 2026-12-12 only
+    // this test was made to size them with compaction allowed, after it
+    // failed on an NVIDIA card whose driver sizes such a build larger.)
+    let size = builder.sizes(&raw const inputs_ as u64).expect("sizes").ResultDataMaxSizeInBytes.next_multiple_of(256);
     let (_memory, name) = title_memory(4096);
     let before = COUNTS.refused_all[Refusal::Range.index()].load(Relaxed);
     let small = Ask { room: Room { on: true, range: Some(size - 256) }, ..ask(name, &inputs_, &[]) };
