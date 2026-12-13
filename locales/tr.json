@@ -1521,8 +1521,6 @@
     "row.mud_reflect_standin_most.label": "Yansıma sınırı",
     "row.mud_reflect_water.about": "Örtülü sudaki (köprü altları, iskeleler, kapalı havuzlar) gökyüzü yansımalarını, opak yansımalarla aynı tahmin ve gökyüzü aydınlatması testiyle sınırlar. 0, oyununkini korur.",
     "row.mud_reflect_water.label": "Su yansımaları",
-    "row.mud_sharpen.about": "Ölçeklenen görüntüyü FSR'ın kendi keskinleştirmesiyle (RCAS) keskinleştirir: 0 kapalı (oyun hiç istemez), 1 en güçlü; yaklaşık 0.2 ile 0.5 arası, Performans ve Dengeli modlarda ayrıntıyı geri getirir. FSR her kartta çalışır; DLSS ile görüntüsünü NVIDIA Image Scaling keskinleştirir. Canlı uygulanır.",
-    "row.mud_sharpen.label": "Keskinleştirme",
     "row.mud_skip_empty_lists.about": "Oyunun içine ayarlar dışında hiçbir şey kaydedilmemiş listeleri (çizim, dağıtım, kopyalama, temizleme veya bariyer yok) ekran kartına gönderilmez: böyle bir liste orada hiçbir şey yapmaz ve bir listeye geçmek kartın yaklaşık 7 µs'sini alır. Bir karede oyunun 225 kadar listesi vardı, bunların yaklaşık 138'inde çizim yoktu. Varsayılan olarak açık; kapalı: önceki gibi gönderilir. Kaydın saniyelik satırları listeleri ve atlananları sayar. Canlı uygulanır.",
     "row.mud_skip_empty_lists.label": "Boş listeleri atla",
     "row.mud_startup_card.about": "Sağ üstte, başlatmanın ne yaptığını (gölgelendiriciler, ardışık düzenler, oyunun yüklenmesi) söyleyen küçük kart. Sonraki çalıştırmalar için hatırlanır.",

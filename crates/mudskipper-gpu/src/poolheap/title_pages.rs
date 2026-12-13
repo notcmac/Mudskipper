@@ -60,7 +60,8 @@ pub(crate) fn on() -> bool {
     // Mud's merge (a5094fe) made it on by default; off by default again since
     // 2026-12-12 at the user's word ("set those for default values for those
     // switches on amd side": `MUD_ALIAS_TITLE_PAGES=0`).
-    if !*ASKED.get_or_init(|| std::env::var("MUD_ALIAS_TITLE_PAGES").is_ok_and(|v| !matches!(v.trim(), "" | "0" | "off"))) {
+    // (On by default again since 2026-12-13 at the user's word ("ok make those default"): with it off the RT shadows' history was wiped every frame; `0` or `off` turns it off.)
+    if !*ASKED.get_or_init(|| std::env::var("MUD_ALIAS_TITLE_PAGES").map_or(true, |v| !matches!(v.trim(), "0" | "off"))) {
         return false;
     }
     if let Some(&able) = ABLE.get() {

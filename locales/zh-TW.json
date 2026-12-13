@@ -1521,8 +1521,6 @@
     "row.mud_reflect_standin_most.label": "反射上限",
     "row.mud_reflect_water.about": "使用與不透明反射相同的估計值與天空照明測試，限制有遮蔽的水面（橋下、碼頭、室內泳池）中的天空反射。0 保留遊戲本身的值。",
     "row.mud_reflect_water.label": "水面反射",
-    "row.mud_sharpen.about": "以 FSR 內建銳化（RCAS）銳化超解析度後的畫面：0 為關（遊戲不要求銳化）到 1 為最強；約 0.2 到 0.5 可在「效能」與「平衡」模式下找回細節。任何顯示卡皆可使用 FSR；使用 DLSS 時，由 NVIDIA Image Scaling 銳化其畫面。即時生效。",
-    "row.mud_sharpen.label": "銳化",
     "row.mud_skip_empty_lists.about": "遊戲中只記錄了設定（沒有繪製、分派、複製、清除或屏障）的清單不會送到顯示卡：這類清單在顯示卡上不做任何事，而切換到一個清單要花費顯示卡約 7 µs。一幀約有 225 個遊戲清單，其中約 138 個沒有繪製。預設開啟；關：與先前相同送出。錄製的第二行會計算清單數與被略過的數量。即時生效。",
     "row.mud_skip_empty_lists.label": "略過空清單",
     "row.mud_startup_card.about": "右上角的小卡片，說明啟動目前在做什麼（著色器、管線、遊戲載入）。會保留到之後的執行。",

@@ -1474,7 +1474,7 @@ HITCH frame N: a frame of at least 50 ms and 1.6 times the typical, with what th
 
 /// The switches that change the frame rate, named in each recording's head
 /// with the value they were given at launch (not given: the code's default).
-const SWITCHES: [&str; 535] = [
+const SWITCHES: [&str; 536] = [
     // (The loading review's B1 and B2, 2026-12-12: Translate's scan passed
     // over while nothing it depends on changed, `apps/mudskipper`'s
     // `translate::scan_skip`; a pipeline made counted by its own programs'
@@ -1538,7 +1538,6 @@ const SWITCHES: [&str; 535] = [
     "MUD_WC_DEMAND",
     "MUD_ALIAS_RESERVE",
     "MUD_RECORD_THREADS",
-    "MUD_SHARPEN",
     "MUD_LIVE_UPSCALER",
     "MUD_EXPOSURE",
     "MUD_BORDERLESS",
@@ -1660,6 +1659,7 @@ const SWITCHES: [&str; 535] = [
     "MUD_SLOT_STALE",
     "MUD_POOL_READ_FIRST",
     "MUD_POOL_KEEP",
+    "MUD_POOL_KEEP_UAV",
     "MUD_SHOWN_FIND",
     "MUD_INTEGER_NULLS",
     "MUD_READBACK_LOG",
@@ -1842,6 +1842,7 @@ const SWITCHES: [&str; 535] = [
     "MUD_SHOW_KNOWN_TABLES",
     "MUD_RT_MISS_ONLY",
     "MUD_RT_MISS_VIEWS",
+    "MUD_RT_MISS_VIEWS_B",
     "MUD_RT_COUNTERS",
     "MUD_RT_FLIP_WINDING",
     "MUD_RT_CULL_ALL",

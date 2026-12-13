@@ -25,7 +25,7 @@
 //!
 //! Every row drives one of this engine's own settings ([`MudRows`]): the live
 //! switches (`crate::live`), the upscaler (FSR 4 on an RX 9000, FSR 3.1
-//! otherwise) and its profile, sharpening, FSR frame generation and its
+//! otherwise) and its profile, FSR frame generation and its
 //! frames per game frame, the frame cap, the window mode, the game's quality
 //! levels (asked of the game at once), and for the next start the output
 //! resolution, the graphics preset, ray tracing and its parts
@@ -217,7 +217,6 @@ const LARP_ROWS: &[(&str, &str)] = &[
     ("MUD_PIPELINE_WAIT_MS", "+pipeline_wait"),
     ("MUD_REC_PICTURES", "+rec_pictures"),
     ("*fsr_profile", "upscaler"),
-    ("MUD_SHARPEN", "upscaler_sharpening"),
     ("*fsr_version", "+fsr_version"),
     ("MUD_FSR_FRAMEGEN", "frame_generation"),
     ("*antilag", "antilag2"),
@@ -280,7 +279,6 @@ fn larp_words(name: &str) -> Option<(&'static str, Option<&'static str>)> {
         "MUD_FPS_COUNTER" => ("look.start.fps_counter.label", Some("look.start.fps_counter.about")),
         "MUD_PIPELINE_WAIT_MS" => ("look.start.pipeline_wait.label", Some("look.start.pipeline_wait.about")),
         "MUD_REC_PICTURES" => ("look.start.rec_pictures.label", Some("look.start.rec_pictures.about")),
-        "MUD_SHARPEN" => ("setting.upscaler_sharpening.label", None),
         "MUD_FSR_FRAMEGEN" => ("setting.frame_generation.label", None),
         _ => return None,
     })

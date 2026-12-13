@@ -1521,8 +1521,6 @@
     "row.mud_reflect_standin_most.label": "Límite de reflejos",
     "row.mud_reflect_water.about": "Limita los reflejos del cielo en agua cubierta (bajo puentes, muelles, piscinas interiores) con la misma estimación y prueba de luz del cielo que los reflejos opacos. 0 mantiene los del juego.",
     "row.mud_reflect_water.label": "Reflejos en el agua",
-    "row.mud_sharpen.about": "Da nitidez a la imagen escalada con la nitidez propia de FSR (RCAS): de 0, no (el juego no pide ninguna), a 1, la más fuerte; de 0,2 a 0,5 aproximadamente recupera detalle en Rendimiento y Equilibrado. FSR en cualquier tarjeta; con DLSS, NVIDIA Image Scaling da nitidez a su imagen. Se aplica al momento.",
-    "row.mud_sharpen.label": "Nitidez",
     "row.mud_skip_empty_lists.about": "Las listas del juego en las que solo se grabaron ajustes (ningún dibujado, despacho, copia, borrado ni barrera) no se envían a la tarjeta gráfica: una lista así no hace nada allí, y pasar a una lista le cuesta a la tarjeta unos 7 µs. Un fotograma tenía unas 225 listas del juego, unas 138 de ellas sin dibujado. Activado por defecto; No: se envían como antes. Las segundas líneas de la grabación cuentan las listas y las omitidas. Se aplica al momento.",
     "row.mud_skip_empty_lists.label": "Omitir listas vacías",
     "row.mud_startup_card.about": "La pequeña tarjeta arriba a la derecha que dice qué está haciendo el inicio (shaders, pipelines, carga del juego). Se recuerda para las próximas sesiones.",

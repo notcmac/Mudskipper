@@ -314,12 +314,6 @@ pub fn set_upscaler(line: String) {
     *UPSCALER.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
 }
 
-/// The sharpening asked for the upscaled picture, 0 (none) to 1
-/// (`MUD_SHARPEN`, F1 Graphics: Sharpening).
-pub fn sharpening() -> f32 {
-    crate::live::SHARPEN.get().clamp(0.0, 1.0)
-}
-
 /// Writes `text` into the recording (F2) while one is being made; nothing
 /// otherwise. For lines other crates count (the structure builder's calls,
 /// `mudskipper_hle::bvh_probe`).
