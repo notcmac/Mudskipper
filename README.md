@@ -198,7 +198,8 @@ Mudskipper is open source under the GPL, and it is meant to be built on.
 Mudskipper is made by **Mud** and **Cmac**, on top of a great deal of other people's work:
 
 - **[larp](https://git.larpcity.xyz/larpcity/larp)** by larpcity and its contributors (GPL-3.0-or-later): the open-source engine the CMAC Engine starts from.
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its contributors, and **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**: the open-source line the Mudskipper engine grew from.
+- **VIctory** by Marvisak and its contributors, and **fxceless/victory-fork**: the open-source line the Mudskipper engine grew from. Neither repository is online any more; the credit and their licence (GPL-3.0-or-later) stay.
+  <!-- 2026-12-13, the public launch: both links answered 451 (taken down), so the names stay as plain text. -->
 - **[vodka](https://github.com/skuza-oss/vodka)**, **[MiniXS](https://github.com/Androtim/MiniXS)**, **[larp-amd](https://github.com/iceboerg00/larp-amd)**, **[Darner](https://github.com/tyr0nsur/Darner)** and **[Kelvaroq](https://github.com/iamdarshg/kelvaroq)**: projects whose speed, memory, picture and AMD work we carry.
 - GIMZZY, DropItLikeItsHot, OceanDrive, VI-Ultrawide, DexNom, Belobug, FQY55kai, myokex and many more.
 - The launcher's opening tune is by **m3dw1g**.

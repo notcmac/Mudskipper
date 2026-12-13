@@ -13,8 +13,8 @@ If something of yours is here and is credited wrongly, or not at all, please ope
 | Project | Licence | What it is here |
 |---|---|---|
 | **larp** by larpcity and its contributors (its own forge: [git.larpcity.xyz/larpcity/larp](https://git.larpcity.xyz/larpcity/larp); mirror: [github.com/larpcity/larp](https://github.com/larpcity/larp); earlier at gamingwithhomie/larp) | GPL-3.0-or-later | The engine NVIDIA cards (and every card but AMD's) play. `nvidia/cmac` is our copy of it, kept in step with its main branch, its release lines for NVIDIA and AMD, and selected pull requests from its forge. We call our build the **CMAC Engine**. In 1.3.1 AMD cards could also play its AMD release line (`release/amd-v1.3.1`) as it ships, copied into this tree with our menus added and packed with the files of its official Windows AMD package; that went before 1.4, and AMD cards play Mudskipper's own engine. |
-| **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its contributors | GPL-3.0-or-later | Where Mudskipper's own engine for AMD cards comes from: the loader, the runtime services, the Direct3D 12 back end and the shader recompiler. |
-| **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)** and the people whose pull requests it carries | GPL-3.0-or-later | The fork this line of work started from. |
+| **VIctory** by Marvisak and its contributors | GPL-3.0-or-later | Where Mudskipper's own engine for AMD cards comes from: the loader, the runtime services, the Direct3D 12 back end and the shader recompiler. |
+| **fxceless/victory-fork** and the people whose pull requests it carries | GPL-3.0-or-later | The fork this line of work started from. Neither it nor VIctory is online any more; their credit and licence stay here. |
 
 ## Forks and projects we carry work from
 
