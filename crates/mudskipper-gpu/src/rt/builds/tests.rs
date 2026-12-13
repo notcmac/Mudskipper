@@ -529,6 +529,87 @@ fn fast_traces_keep_what_may_be_updated_or_compacted() {
     assert_eq!(traced_flags_as(0x18, true), 0x18);
 }
 
+/// `MUD_RT_FAST_TRACE` (2026-12-13, `top` from vodka's `fast_trace_flags`):
+/// unset or `0` none, `top` the top levels alone, `1` every level.
+#[test]
+fn fast_trace_top_leaves_bottom_levels_as_asked() {
+    assert_eq!(FastTrace::from_value(None), FastTrace::Top, "top levels by default since 2026-12-13");
+    assert_eq!(FastTrace::from_value(Some("0")), FastTrace::Off);
+    assert_eq!(FastTrace::from_value(Some("off")), FastTrace::Off);
+    assert_eq!(FastTrace::from_value(Some("top")), FastTrace::Top);
+    assert_eq!(FastTrace::from_value(Some(" TOP ")), FastTrace::Top);
+    assert_eq!(FastTrace::from_value(Some("1")), FastTrace::All);
+    assert_eq!(FastTrace::from_value(Some("all")), FastTrace::All);
+    for (mode, top, bottom) in [(FastTrace::Off, false, false), (FastTrace::Top, true, false), (FastTrace::All, true, true)] {
+        assert_eq!((mode.applies(true), mode.applies(false)), (top, bottom), "{mode:?}");
+    }
+    // A top level asked for a fast build (and updates): fast trace with `top`;
+    // a bottom level's the title's.
+    assert_eq!(traced_flags_as(0x9, FastTrace::Top.applies(true)), 0x5);
+    assert_eq!(traced_flags_as(0x9, FastTrace::Top.applies(false)), 0x9);
+}
+
+/// `MUD_RT_UPDATE_CHECK` (2026-12-13, vodka's `update_compatible` and
+/// `geom_signature`, larp #5464): an update fits only a structure of its
+/// level, built with updates allowed and its flags, and of its shape: the
+/// instance count of a top level; the geometries' formats, counts and
+/// transforms of a bottom level.
+#[test]
+fn an_update_fits_only_a_structure_of_its_shape() {
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32B32_FLOAT};
+    let triangles = |vertices: u32, indices: u32| D3D12_RAYTRACING_GEOMETRY_DESC {
+        Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+        Flags: D3D12_RAYTRACING_GEOMETRY_FLAGS(1),
+        Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+            Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                Transform3x4: 0,
+                IndexFormat: DXGI_FORMAT_R16_UINT,
+                VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+                IndexCount: indices,
+                VertexCount: vertices,
+                IndexBuffer: 0x1000,
+                VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: 0x2000, StrideInBytes: 12 },
+            },
+        },
+    };
+    let none = || std::iter::empty::<usize>();
+    let base = shape_of(false, 1, &[triangles(30, 60)], none());
+    // Addresses do not count; kinds, flags, formats, counts and transforms do.
+    let mut moved = triangles(30, 60);
+    moved.Anonymous.Triangles.VertexBuffer.StartAddress = 0x9000;
+    moved.Anonymous.Triangles.IndexBuffer = 0x7000;
+    assert_eq!(shape_of(false, 1, &[moved], none()), base);
+    assert_ne!(shape_of(false, 1, &[triangles(31, 60)], none()), base);
+    assert_ne!(shape_of(false, 1, &[triangles(30, 63)], none()), base);
+    assert_ne!(shape_of(false, 1, &[triangles(30, 60)], std::iter::once(0)), base);
+    assert_ne!(shape_of(false, 2, &[triangles(30, 60), triangles(30, 60)], none()), base);
+    let mut wide = triangles(30, 60);
+    wide.Anonymous.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
+    assert_ne!(shape_of(false, 1, &[wide], none()), base);
+    let mut opaque = triangles(30, 60);
+    opaque.Flags = D3D12_RAYTRACING_GEOMETRY_FLAGS(0);
+    assert_ne!(shape_of(false, 1, &[opaque], none()), base);
+    // A top level: its instance count.
+    let top = shape_of(true, 40, &[], none());
+    assert_eq!(top, shape_of(true, 40, &[], none()));
+    assert_ne!(top, shape_of(true, 41, &[], none()));
+    // Flags: ALLOW_UPDATE 1, ALLOW_COMPACTION 2, PREFER_FAST_TRACE 4,
+    // PREFER_FAST_BUILD 8, PERFORM_UPDATE 0x20.
+    assert!(update_fits(false, 0x5, base, false, 0x25, base));
+    assert!(update_fits(false, 0x7, base, false, 0x25, base), "compaction aside, as vodka's mask");
+    assert!(update_fits(true, 0x1, top, true, 0x21, top));
+    assert!(!update_fits(false, 0x5, base, true, 0x25, base), "another level");
+    assert!(!update_fits(false, 0x4, base, false, 0x24, base), "built without updates");
+    assert!(!update_fits(false, 0x5, base, false, 0x29, base), "other flags");
+    assert!(!update_fits(false, 0x5, base, false, 0x25, top), "another shape");
+    assert!(!update_fits(true, 0x1, top, true, 0x21, shape_of(true, 41, &[], none())), "another instance count");
+    // A full build over a smaller structure: refused only in a title block.
+    assert!(full_over_smaller(Some(0x1000), 0x2000, true));
+    assert!(!full_over_smaller(Some(0x1000), 0x2000, false), "a lease: a new range");
+    assert!(!full_over_smaller(Some(0x2000), 0x2000, true), "room enough");
+    assert!(!full_over_smaller(None, 0x2000, true), "nothing there");
+}
+
 #[test]
 fn the_line_tells_levels_by_their_flags() {
     let mut built = BTreeMap::new();
@@ -584,6 +665,7 @@ fn a_bottom_level_moved_out_of_its_slab_takes_its_new_range_once_its_copy_ran() 
         array: None,
         ran: Arc::new(AtomicBool::new(true)),
         shared: AtomicBool::new(false),
+        shape: after.shape,
     });
     builder.store().insert(changed.clone());
     rec.land();

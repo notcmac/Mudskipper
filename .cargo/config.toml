@@ -1,2 +1,12 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+# The release and diagnostics builds of Mudskipper for x86-64-v3 (AVX2, FMA,
+# BMI1/2; 2026-12-13, as vodka builds its releases, GPL-3.0): `cargo
+# build-release` and `cargo build-diag`. The CPU level is given here, on the
+# command an alias makes, and not as `build.rustflags`: cargo reads this file
+# also when it builds in a folder below this one, so flags set here would
+# reach the NVIDIA engine's workspace (`nvidia/cmac`) too. A program built so
+# does not start on a CPU without AVX2. A plain `cargo build --release` stays
+# x86-64 (and builds everything again after one of these: other flags).
+build-release = ["build", "--locked", "--release", "-p", "mudskipper", "--config", "build.rustflags=['-C', 'target-cpu=x86-64-v3']"]
+build-diag = ["build", "--locked", "--profile", "diag", "-p", "mudskipper", "--features", "diagnostics", "--config", "build.rustflags=['-C', 'target-cpu=x86-64-v3']"]

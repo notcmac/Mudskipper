@@ -46,6 +46,18 @@
 //!
 //! `MUD_MENU=old` still brings back the egui menu (`super::ui`), unchanged.
 //!
+//! 2026-12-13, the user's request: the Graphics page shows by default only
+//! three graphics presets (Low, Medium, Console) and an Advanced switch, "so
+//! people dont have graphical issues and it just works". The presets and the
+//! switch stand at the top of the page, outside its groups; while Advanced is
+//! off (its default, kept as `graphics_advanced`) the per-quality groups
+//! (Quality, Shadows, Textures, Water, Lighting) are hidden and ray tracing's
+//! two rows stand under their own heading instead; with it on, every group is
+//! as before. A preset button does what the graphics preset row does (the
+//! game's own quality levels for the next start, the launcher's `graphics`);
+//! it leaves ray tracing alone. The rule is the shared table's
+//! (`mudskipper_menu::rows::shown_in_view`), for both engines' F1.
+//!
 //! 2026-12-11 (later), the user's request after testing the build: "the f1
 //! and f5 arent 1 to 1 like nvidia they look slithgly different make it look
 //! 1 to 1 same for all menus, 1 to 1 means that all options for nvidia are
@@ -472,17 +484,52 @@ impl Backend for MudRows {
 struct Table {
     rows: Vec<Row>,
     avail: Vec<Availability>,
+    /// The Graphics page's Advanced switch as this frame read it (2026-12-13,
+    /// the simple view: `mudskipper_menu::rows::shown_in_view`).
+    advanced: bool,
 }
 
 impl Table {
     fn read() -> Table {
+        Table::with(extra::advanced())
+    }
+
+    /// The rows with the Advanced switch at `advanced` (2026-12-13): with it
+    /// off, the Graphics page's per-quality rows are hidden here, in the view
+    /// only (their kept values still apply). The tests read a table of each.
+    fn with(advanced: bool) -> Table {
         let rows = MudRows.rows();
-        let avail = rows.iter().map(|r| MudRows.availability(&r.key)).collect();
-        Table { rows, avail }
+        let avail = rows
+            .iter()
+            .map(|r| {
+                if mudskipper_menu::rows::shown_in_view(r.tab, &r.key, advanced) {
+                    MudRows.availability(&r.key)
+                } else {
+                    Availability::Hidden
+                }
+            })
+            .collect();
+        Table { rows, avail, advanced }
     }
 
     fn shown(&self, i: usize) -> bool {
         self.avail[i] != Availability::Hidden
+    }
+
+    /// The section row `i` is shown under at the top of the Graphics page,
+    /// outside its groups, if it is (2026-12-13, the simple view): the preset
+    /// buttons and the Advanced switch always; ray tracing's rows while
+    /// Advanced is off (their Quality group is hidden then).
+    fn head_section(&self, i: usize) -> Option<&'static str> {
+        use mudskipper_menu::rows::{ADVANCED_TABS, PRESET_SECTION, RAY_TRACING_SECTION, SIMPLE_KEEP};
+        let r = &self.rows[i];
+        if r.section == PRESET_SECTION {
+            Some(PRESET_SECTION)
+        } else if !self.advanced && ADVANCED_TABS.contains(&r.tab) && SIMPLE_KEEP.contains(&r.key.as_str()) {
+            Some(RAY_TRACING_SECTION)
+        } else {
+            None
+        }
     }
 }
 
@@ -525,10 +572,11 @@ enum Slot {
     Row(usize),
 }
 
-/// The rows of `tab` shown, by section, in the order the sections first come.
+/// The rows of `tab` shown, by section, in the order the sections first come;
+/// not those at the top of the Graphics page ([`head`], 2026-12-13).
 fn sections(table: &Table, tab: Tab) -> Vec<(&'static str, Vec<usize>)> {
     let mut out: Vec<(&'static str, Vec<usize>)> = Vec::new();
-    for (i, r) in table.rows.iter().enumerate().filter(|(i, r)| r.tab == tab && table.shown(*i)) {
+    for (i, r) in table.rows.iter().enumerate().filter(|(i, r)| r.tab == tab && table.shown(*i) && table.head_section(*i).is_none()) {
         match out.iter_mut().find(|(s, _)| *s == r.section) {
             Some((_, items)) => items.push(i),
             None => out.push((r.section, vec![i])),
@@ -544,10 +592,39 @@ fn pages(table: &Table) -> Vec<usize> {
         .collect()
 }
 
+/// The lines at the top of a page of groups, before its groups (2026-12-13,
+/// the user's request for three presets and an Advanced switch "so people
+/// dont have graphical issues and it just works"): the preset buttons and the
+/// Advanced switch, then, while Advanced is off, ray tracing's rows; each
+/// section with its heading. None on a page without groups.
+fn head(table: &Table, page: usize) -> Vec<(&'static str, Vec<usize>)> {
+    use mudskipper_menu::rows::{PRESET_SECTION, RAY_TRACING_SECTION};
+    let def = &PAGES[page];
+    if !def.groups {
+        return Vec::new();
+    }
+    [PRESET_SECTION, RAY_TRACING_SECTION]
+        .into_iter()
+        .map(|title| {
+            let items = (0..table.rows.len())
+                .filter(|&i| def.tabs.contains(&table.rows[i].tab) && table.shown(i) && table.head_section(i) == Some(title))
+                .collect::<Vec<_>>();
+            (title, items)
+        })
+        .filter(|(_, items)| !items.is_empty())
+        .collect()
+}
+
 /// Page `page`'s lines with group `open` open.
 fn slots(table: &Table, page: usize, open: Option<Tab>) -> Vec<Slot> {
     let def = &PAGES[page];
     let mut out = Vec::new();
+    // The presets and the Advanced switch first, outside the groups
+    // (2026-12-13, [`head`]).
+    for (title, items) in head(table, page) {
+        out.push(Slot::Heading(title));
+        out.extend(items.into_iter().map(Slot::Row));
+    }
     for &tab in def.tabs {
         let secs = sections(table, tab);
         if secs.is_empty() {
@@ -1444,9 +1521,12 @@ mod tests {
     #[test]
     fn the_graphics_groups_open_one_at_a_time() {
         extra::take_stats(&crate::overlay::ui::Stats::default());
-        let table = Table::read();
+        // (With Advanced on, every group is there: 2026-12-13.)
+        let table = Table::with(true);
         let graphics = page_of(&table, "look.page.graphics");
-        let closed = slots(&table, graphics, None);
+        // (After the presets and the Advanced switch at the top: 2026-12-13.)
+        let head_lines = head(&table, graphics).iter().map(|(_, items)| 1 + items.len()).sum::<usize>();
+        let closed = slots(&table, graphics, None).split_off(head_lines);
         assert!(closed.iter().all(|s| matches!(s, Slot::Group(_))), "{closed:?}");
         assert!(closed.contains(&Slot::Group(Tab::Lighting)) && closed.contains(&Slot::Group(Tab::Performance)));
         let open = slots(&table, graphics, Some(Tab::Performance));
@@ -1461,7 +1541,8 @@ mod tests {
     /// group (2026-12-11).
     #[test]
     fn the_keys_go_in_and_back_as_larps() {
-        let table = Table::read();
+        // (With Advanced on, the groups are there: 2026-12-13.)
+        let table = Table::with(true);
         let mut m = Menu::default();
         assert!(m.in_pages);
         assert!(act_on(&mut m, &table, DOWN));
@@ -1472,9 +1553,11 @@ mod tests {
         assert_eq!(m.page, pages(&table)[2]);
         assert!(act_on(&mut m, &table, BACK));
         assert!(m.in_pages);
-        // The Graphics page: Enter on its first group opens it.
+        // The Graphics page: Enter on its first group opens it (the group
+        // after the presets and the Advanced switch since 2026-12-13).
         m.page = page_of(&table, "look.page.graphics");
         assert!(act_on(&mut m, &table, CONFIRM));
+        m.row[m.page] = entries(&table, m.page, None).iter().position(|s| matches!(s, Slot::Group(_))).expect("a group");
         assert!(act_on(&mut m, &table, CONFIRM));
         assert_eq!(m.open, Some(Tab::Quality));
         assert!(act_on(&mut m, &table, LEFT));
@@ -1492,6 +1575,8 @@ mod tests {
     /// marked while their change waits (2026-12-11).
     #[test]
     fn the_next_start_rows_keep_the_launchers_names() {
+        // (The preset buttons' test sets the same kept preset: 2026-12-13.)
+        let _one = MENU_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let table = Table::read();
         let rt_parts = table.rows.iter().find(|r| r.key == "*rt_parts").unwrap();
         assert!(matches!(&rt_parts.kind, Kind::Choice(v) if v.len() == 4));
@@ -1507,6 +1592,84 @@ mod tests {
         assert_eq!(extra::chosen("output").as_deref(), Some("2560x1440"));
         press("*antilag");
         assert!(extra::chosen("amd_antilag").is_some_and(|v| v == "on" || v == "off"));
+    }
+
+    /// The keys of the rows on page `page`'s lines (none for a group or a
+    /// heading).
+    fn row_keys(table: &Table, lines: &[Slot]) -> Vec<Option<String>> {
+        lines
+            .iter()
+            .map(|s| match s {
+                Slot::Row(i) => Some(table.rows[*i].key.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The Graphics page's simple view (2026-12-13, the user's request: three
+    /// presets, Low, Medium and Console, and an Advanced switch "so people
+    /// dont have graphical issues and it just works"). With Advanced off: the
+    /// presets and the switch, ray tracing's two rows, and the Performance
+    /// group, nothing else; with it on, every group as before, ray tracing in
+    /// its Quality group, the presets and the switch still at the top.
+    #[test]
+    fn the_graphics_page_shows_presets_until_advanced() {
+        use mudskipper_menu::rows::{ADVANCED, PRESET_SECTION, PRESETS, RAY_TRACING_SECTION};
+        let _one = MENU_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        extra::take_stats(&crate::overlay::ui::Stats::default());
+        let simple = Table::with(false);
+        let graphics = page_of(&simple, "look.page.graphics");
+        let lines = slots(&simple, graphics, None);
+        let keys = row_keys(&simple, &lines);
+        let own = |k: &str| Some(k.to_owned());
+        assert_eq!(lines[0], Slot::Heading(PRESET_SECTION));
+        assert_eq!(keys[1..5], [own(PRESETS[0].key), own(PRESETS[1].key), own(PRESETS[2].key), own(ADVANCED)]);
+        assert_eq!(lines[5], Slot::Heading(RAY_TRACING_SECTION));
+        assert_eq!(keys[6..8], [own("*ray_tracing"), own("*rt_parts")]);
+        assert_eq!(lines[8..], [Slot::Group(Tab::Performance)], "{lines:?}");
+        // No quality row on the page, the group open or not; the High preset
+        // and the full preset row only with Advanced on.
+        for tab in mudskipper_menu::rows::ADVANCED_TABS {
+            assert!(!slots(&simple, graphics, Some(tab)).contains(&Slot::Group(tab)));
+        }
+        assert!(simple.rows.iter().enumerate().all(|(i, r)| r.key != "*preset" || !simple.shown(i)));
+
+        let full = Table::with(true);
+        let lines = slots(&full, graphics, None);
+        let keys = row_keys(&full, &lines);
+        assert_eq!(lines[0], Slot::Heading(PRESET_SECTION));
+        assert_eq!(keys[4], own(ADVANCED));
+        assert!(!lines.contains(&Slot::Heading(RAY_TRACING_SECTION)));
+        for tab in [Tab::Quality, Tab::Lighting, Tab::Performance] {
+            assert!(lines.contains(&Slot::Group(tab)), "{tab:?}");
+        }
+        let quality = row_keys(&full, &slots(&full, graphics, Some(Tab::Quality)));
+        for key in ["*preset", "*ray_tracing", "*rt_parts"] {
+            assert!(quality.contains(&own(key)), "{key}");
+        }
+        assert_eq!(quality.iter().filter(|k| *k == &own(ADVANCED)).count(), 1, "the switch is not in the group as well");
+
+        // A preset button keeps the launcher's preset for the next start and
+        // says so; the others say "Choose". Ray tracing is left alone.
+        let rt_before = extra::chosen("ray_tracing");
+        press(PRESETS[0].key);
+        assert_eq!(extra::chosen("graphics").as_deref(), Some("low"));
+        assert_eq!(extra::shown(PRESETS[0].key).map(|s| s.0).as_deref(), Some(t("look.preset.chosen")));
+        assert_eq!(extra::shown(PRESETS[1].key).map(|s| s.0).as_deref(), Some(t("look.preset.choose")));
+        press(PRESETS[2].key);
+        assert_eq!(extra::chosen("graphics").as_deref(), Some("console"));
+        assert_eq!(extra::chosen("ray_tracing"), rt_before);
+        assert!(extra::is_action(PRESETS[1].key));
+        // The switch: off unless chosen, Enter switches it, Space puts it off.
+        assert!(!extra::advanced());
+        press(ADVANCED);
+        assert!(extra::advanced() && Table::read().advanced);
+        assert_eq!(extra::chosen(mudskipper_menu::rows::ADVANCED_SAVED).as_deref(), Some("on"));
+        reset_row(ADVANCED, true);
+        assert!(extra::advanced(), "the page's reset leaves the view");
+        reset_row(ADVANCED, false);
+        assert!(!extra::advanced());
+        reset_row("*preset", false);
     }
 
     /// The mod menu's key and pad chord, by larp's names (2026-12-11).
@@ -1643,7 +1806,8 @@ mod tests {
     #[ignore = "writes a picture; run with MUD_MENU_SHOT"]
     fn menu_picture() {
         let Some(path) = std::env::var_os("MUD_MENU_SHOT") else { return };
-        let table = Table::read();
+        // (Advanced on, for the Lighting group: 2026-12-13.)
+        let table = Table::with(true);
         let mut m = Menu { page: page_of(&table, "look.page.graphics"), in_pages: false, open: Some(Tab::Lighting), ..Menu::default() };
         let v = view(&mut m, &table);
         let (w, h, px, hits) = paint_side(&v, 1920, 1080).unwrap();
@@ -1961,6 +2125,44 @@ mod extra {
         let i = i.min(n.values.len() - 1);
         choose_value(n.saved, n.values[i].0);
         tracing::info!("menu: {} = {} for the next start ({})", n.saved, n.values[i].0, n.var);
+    }
+
+    // ------------------------------------------------ the simple view's presets (2026-12-13)
+
+    /// The graphics preset row's place in [`NEXT`].
+    const PRESET_NEXT: usize = 1;
+
+    /// The simple view's preset button `key`: its place among
+    /// `mudskipper_menu::rows::PRESETS` and its value's place in the graphics
+    /// preset row (2026-12-13).
+    fn preset_button(key: &str) -> Option<(usize, usize)> {
+        let at = mudskipper_menu::rows::PRESETS.iter().position(|p| p.key == key)?;
+        let saved = mudskipper_menu::rows::PRESETS[at].saved;
+        let value = NEXT[PRESET_NEXT].values.iter().position(|(v, _)| *v == saved)?;
+        Some((at, value))
+    }
+
+    /// A preset button pressed (2026-12-13): the same as choosing its value
+    /// on the graphics preset row, so the game's own quality levels of that
+    /// preset are kept for the next start under the launcher's `graphics`
+    /// key, one choice with the launcher's game graphics. Ray tracing and its
+    /// parts are left as they are.
+    fn choose_preset(key: &str) {
+        if let Some((_, value)) = preset_button(key) {
+            next_set(&NEXT[PRESET_NEXT], value);
+        }
+    }
+
+    /// Whether the Graphics page shows every individual setting (the Advanced
+    /// switch, kept as `graphics_advanced`; off unless kept on: 2026-12-13).
+    pub(super) fn advanced() -> bool {
+        chosen(mudskipper_menu::rows::ADVANCED_SAVED).is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
+    }
+
+    /// The Advanced switch set and kept (2026-12-13).
+    pub(super) fn set_advanced(on: bool) {
+        choose_value(mudskipper_menu::rows::ADVANCED_SAVED, if on { "on" } else { "off" });
+        tracing::info!(on, "menu: the Graphics page's advanced settings shown");
     }
 
     // ------------------------------------------------ the frame cap (2026-12-11)
@@ -2352,6 +2554,15 @@ mod extra {
             row("*ray_tracing", Tab::Quality, Tab::Quality.key(), t("look.start.ray_tracing.label"), t("look.start.ray_tracing.about"), Kind::Switch, Effect::NextStart),
             row("*rt_parts", Tab::Quality, Tab::Quality.key(), t("look.mud.rt_parts.label"), t("look.mud.rt_parts.about"), Kind::Choice(next_words(&NEXT[3])), Effect::NextStart),
         ];
+        // The simple view's three preset buttons and its Advanced switch, at
+        // the top of the Graphics page (2026-12-13, the user: three presets,
+        // Low, Medium and Console, and an Advanced switch "so people dont have
+        // graphical issues and it just works").
+        let presets = mudskipper_menu::rows::PRESET_SECTION;
+        for p in mudskipper_menu::rows::PRESETS {
+            out.push(row(p.key, Tab::Quality, presets, t(p.label), t(p.about), Kind::Choice(vec![preset_word(p.key)]), Effect::NextStart));
+        }
+        out.push(row(mudskipper_menu::rows::ADVANCED, Tab::Quality, presets, t("look.advanced.label"), t("look.advanced.about"), Kind::Switch, Effect::Now));
         out.extend(knob_rows());
         let player = "look.section.player";
         out.push(row(
@@ -2429,10 +2640,17 @@ mod extra {
         key.starts_with('*')
     }
 
-    /// Whether the row runs something (a cheat, a tool) rather than holding
-    /// a value: Enter runs it, no list opens.
+    /// Whether the row runs something (a cheat, a tool, a preset button since
+    /// 2026-12-13) rather than holding a value: Enter runs it, no list opens.
     pub(super) fn is_action(key: &str) -> bool {
-        key.starts_with("*cheat.") || key.starts_with("*tool.")
+        key.starts_with("*cheat.") || key.starts_with("*tool.") || preset_button(key).is_some()
+    }
+
+    /// A preset button's word (2026-12-13): "Chosen" on the preset the next
+    /// start takes, else "Choose".
+    fn preset_word(key: &str) -> String {
+        let chosen = preset_button(key).is_some_and(|(_, value)| next_now(&NEXT[PRESET_NEXT]) == value);
+        t(if chosen { "look.preset.chosen" } else { "look.preset.choose" }).to_owned()
     }
 
     /// A value and its list.
@@ -2458,6 +2676,13 @@ mod extra {
             let now = knob_now(&k);
             let values = choices.iter().map(|&v| ui::knob_value(k.name, v)).collect();
             return Some((ui::knob_value(k.name, now), values, Control::Choice));
+        }
+        // The simple view's buttons and switch (2026-12-13).
+        if preset_button(key).is_some() {
+            return Some(single(preset_word(key)));
+        }
+        if key == mudskipper_menu::rows::ADVANCED {
+            return Some((String::new(), Vec::new(), Control::Switch(advanced())));
         }
         Some(match key {
             "*frame_cap" => (cap_text(), cap_words(), Control::Choice),
@@ -2563,6 +2788,9 @@ mod extra {
         let held_by = match key {
             // (The typed cap is the same frame clock: 2026-12-12.)
             "*frame_cap" | TYPED_CAP_ROW => Some(CAP_MS),
+            // The preset buttons are the graphics preset row's values, held
+            // by the same variable (2026-12-13).
+            k if preset_button(k).is_some() => Some(NEXT[PRESET_NEXT].var),
             k => next(k).map(|n| n.var),
         };
         if let Some(var) = held_by.filter(|v| super::set_by_hand(v)) {
@@ -2584,6 +2812,12 @@ mod extra {
         }
         if key == "*fsr_profile" {
             return changed("fsr_profile");
+        }
+        // The preset button chosen while its preset waits for the next start
+        // (2026-12-13).
+        if let Some((_, value)) = preset_button(key) {
+            let n = &NEXT[PRESET_NEXT];
+            return changed(n.saved) && next_now(n) == value && next_now(n) != next_at_start(n);
         }
         knob(key).is_some_and(|(k, _)| knob_now(&k) != k.value)
     }
@@ -2648,6 +2882,9 @@ mod extra {
     pub(super) fn step(key: &str, right: bool) {
         if key == "*cheat.god" {
             select(key);
+        } else if key == mudskipper_menu::rows::ADVANCED {
+            // (Left, right and Enter switch it, as any switch: 2026-12-13.)
+            set_advanced(!advanced());
         } else if let Some((now, n)) = place(key) {
             set_place(key, next_of(now, n, right));
         } else if let Some(n) = next(key) {
@@ -2701,6 +2938,9 @@ mod extra {
             "*text" if !all => set_place(key, 0),
             "*language" if !all => crate::live::LANGUAGE.set(None),
             "*mod_key" | "*mod_pad" if !all => set_place(key, 0),
+            // The Advanced switch back to off by Space alone; the page's
+            // reset leaves the view as it is (2026-12-13).
+            mudskipper_menu::rows::ADVANCED if !all && advanced() => set_advanced(false),
             "*cheat.god" if !all && feed::god_mode() => select(key),
             _ => {}
         }
@@ -2710,6 +2950,11 @@ mod extra {
     /// vehicle picked taken, god mode switched.
     pub(super) fn select(key: &str) {
         if !matches!(availability(key), Availability::Shown) {
+            return;
+        }
+        // A preset button (2026-12-13).
+        if preset_button(key).is_some() {
+            choose_preset(key);
             return;
         }
         match key {

@@ -1474,7 +1474,7 @@ HITCH frame N: a frame of at least 50 ms and 1.6 times the typical, with what th
 
 /// The switches that change the frame rate, named in each recording's head
 /// with the value they were given at launch (not given: the code's default).
-const SWITCHES: [&str; 536] = [
+const SWITCHES: [&str; 542] = [
     // (The loading review's B1 and B2, 2026-12-12: Translate's scan passed
     // over while nothing it depends on changed, `apps/mudskipper`'s
     // `translate::scan_skip`; a pipeline made counted by its own programs'
@@ -2078,6 +2078,19 @@ const SWITCHES: [&str; 536] = [
     "MUD_SWEEP_KEEP_RECENT",
     // (A depth clear clears the depth plane's twin too: crate::host::twinclear.)
     "MUD_PLANE_TWIN_CLEAR",
+    // (Host ray tracing's update check and position guard, ported from
+    // vodka, 2026-12-13: crate::rt::builds::update_check, crate::rt::passes::pos_guard.)
+    "MUD_RT_UPDATE_CHECK",
+    "MUD_RT_POS_GUARD",
+    // (Saves written on a save worker, ported from vodka, 2026-12-13:
+    // mudskipper-hle xgamesave.rs submit_with, xgamesave/order.rs.)
+    "MUD_SAVE_WORKER",
+    // (mimalloc for Rust's blocks and its tuning, crate::bigalloc; libdeflate
+    // for DirectStorage's zlib streams, mudskipper-hle dstorage.rs
+    // libdeflate_on: ported from vodka, 2026-12-13.)
+    "MUD_MIMALLOC",
+    "MUD_MIMALLOC_TUNE",
+    "MUD_LIBDEFLATE",
 ];
 
 /// The head's lines on what the run uses: the frame cap (whether our frame

@@ -282,6 +282,11 @@ pub(super) struct Choices {
     /// tracing choice ([`Choices::ray_tracing`] is whether it is above Off).
     /// 2026-12-06.
     pub rt_level: usize,
+    /// Where Mudskipper plays (an AMD card), the sort of ray tracing with it
+    /// on: the F1 menu's kept `rt_parts` value as it is (one of
+    /// [`RT_PARTS`]'s, or another F1 or a hand left there, shown as its
+    /// nearest). 2026-12-13.
+    pub rt_parts: String,
     pub fast: bool,
     pub stream: bool,
     pub soft: bool,
@@ -484,6 +489,10 @@ pub(super) fn shown(name: &'static str) -> &'static str {
         "Low" => t("launcher.graphics.low"),
         "Medium" => t("launcher.graphics.medium"),
         "Console (Series X)" => t("launcher.graphics.console"),
+        // The sorts of ray tracing (2026-12-13, [`RT_PARTS`]).
+        "Ray-traced reflections" => t("launcher.rt_parts.reflect"),
+        "Ray-traced shadows and reflections" => t("launcher.rt_parts.default"),
+        "Full ray tracing" => t("launcher.rt_parts.all"),
         "High" => t("launcher.graphics.high"),
         "Off" => t("launcher.value.off"),
         "Game default" => t("launcher.output.default"),
@@ -506,6 +515,45 @@ pub(super) fn shown(name: &'static str) -> &'static str {
 /// settings by them (`cmac::rt_settings`); Mudskipper (an AMD card) has
 /// ray tracing on or off, any level above Off being on, as before.
 pub(super) const RT_LEVELS: [(&str, &str); 4] = [("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
+
+/// What sort of ray tracing Mudskipper's engine (an AMD card) does with
+/// Ray tracing on (2026-12-13, the user: "when the Ray tracing toggle is on,
+/// show 3 more options ... Ray-traced reflections; Ray-traced shadows and
+/// reflections; Full ray tracing"): the value kept, then the shown name.
+/// The value is the F1 menu's `rt_parts` (its Ray-traced effects row,
+/// `MUD_RT_PARTS` at the next start), kept in the menu's file, so the
+/// launcher and F1 hold one choice. F1 has a fourth, shadows alone, which
+/// the launcher shows as its nearest ([`Choices::rt_parts_shown`]) and keeps
+/// as it is until another is picked here. Where cmac plays there is no such
+/// choice: its game settings set only the shadows' levels (Ray tracing's
+/// Low, Medium, High), none turns the reflections or the traced light on
+/// or off by themselves, and cmac traces every family.
+pub(super) const RT_PARTS: [(&str, &str); 3] =
+    [("reflect", "Ray-traced reflections"), ("reflect,shadow", "Ray-traced shadows and reflections"), ("all", "Full ray tracing")];
+/// The one of [`RT_PARTS`] with nothing kept: the engine's own default
+/// (`MUD_RT_PARTS` unset), reflections and shadows.
+pub(super) const RT_PARTS_DEFAULT: usize = 1;
+
+/// The one of [`RT_PARTS`] nearest to the `MUD_RT_PARTS` value `kept`
+/// (2026-12-13; read as `mudskipper_gpu::rt::parts` reads it: words parted
+/// by commas, spaces, semicolons or `+`). The traced light (`light`, or
+/// `all`) is Full ray tracing; else shadows are Shadows and reflections
+/// (F1's shadows alone among them); else Reflections (with `none`).
+/// Empty: the engine's default.
+pub(super) fn rt_parts_nearest(kept: &str) -> usize {
+    let words: Vec<String> = kept.split([',', ' ', ';', '+']).map(|w| w.trim().to_ascii_lowercase()).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return RT_PARTS_DEFAULT;
+    }
+    let has = |names: &[&str]| words.iter().any(|w| names.contains(&w.as_str()));
+    if has(&["all", "1", "on", "light", "gi"]) {
+        2
+    } else if has(&["shadow", "shadows"]) {
+        1
+    } else {
+        0
+    }
+}
 
 pub(super) const OUTPUTS: [(&str, &str); 4] = [
     ("", "Game default"),
@@ -575,6 +623,8 @@ impl Default for Choices {
             borderless: false,
             ray_tracing: false,
             rt_level: 0,
+            // Reflections and shadows, the engine's default (2026-12-13).
+            rt_parts: RT_PARTS[RT_PARTS_DEFAULT].0.into(),
             fast: true,
             stream: true,
             soft: true,
@@ -864,6 +914,11 @@ impl Choices {
             if let Some(v) = menu.get("ray_tracing") {
                 c.ray_tracing = v.trim() == "1";
             }
+            // The sort of ray tracing (2026-12-13): F1's own value, kept as
+            // it is (shadows alone too), so saving here leaves it alone.
+            if let Some(v) = menu.get("rt_parts").map(|v| v.trim()).filter(|v| !v.is_empty()) {
+                c.rt_parts = v.to_owned();
+            }
             if let Some(v) = menu.get("amd_antilag") {
                 c.antilag = v.trim() == ANTILAG[1].0;
             }
@@ -986,10 +1041,22 @@ impl Choices {
             text = with_line(&text, "output", OUTPUTS[self.output.min(OUTPUTS.len() - 1)].0);
             text = with_line(&text, "graphics", GRAPHICS[self.graphics.min(GRAPHICS.len() - 1)].0);
             text = with_line(&text, "ray_tracing", bit(self.ray_tracing));
+            // The sort of ray tracing under F1's own name (2026-12-13): the
+            // run takes it as `MUD_RT_PARTS` from this file
+            // (`mudskipper_gpu::overlay::export_start_rows`), as it takes
+            // F1's choice. Written with ray tracing off too, so it waits.
+            text = with_line(&text, "rt_parts", &self.rt_parts);
             text = with_line(&text, "amd_antilag", ANTILAG[usize::from(self.antilag)].0);
             text = with_line(&text, "framegen_times", &self.framegen_times.clamp(2, 4).to_string());
         }
         with_line(&text, "frame_interval_ms", &self.cap)
+    }
+
+    /// The one of [`RT_PARTS`] the launcher's row shows for the kept
+    /// [`Choices::rt_parts`] (2026-12-13; F1's shadows alone as Shadows and
+    /// reflections, [`rt_parts_nearest`]).
+    pub(super) fn rt_parts_shown(&self) -> usize {
+        rt_parts_nearest(&self.rt_parts)
     }
 
     /// Whether DLSS is chosen and the card has it.
@@ -1678,6 +1745,8 @@ mod tests {
             borderless: true,
             ray_tracing: true,
             rt_level: 3,
+            // Full ray tracing, kept in the menu's file (2026-12-13).
+            rt_parts: "all".into(),
             fast: false,
             stream: false,
             soft: false,
@@ -1737,6 +1806,65 @@ mod tests {
         let read = Choices::read(&c.own(), &f1);
         assert_eq!((read.output, read.graphics, read.ray_tracing, read.antilag, read.framegen_times), (3, 0, false, true, 4));
         assert_eq!(read.rt_level, 0);
+    }
+
+    /// The sort of ray tracing (2026-12-13, the user: Ray-traced
+    /// reflections, Ray-traced shadows and reflections, Full ray tracing):
+    /// the F1 menu's `rt_parts` values, one value kept in the menu's file
+    /// that both read and write; with nothing kept, the engine's default.
+    #[test]
+    fn the_sort_of_ray_tracing_is_the_menus_rt_parts() {
+        // The three, by F1's (and `MUD_RT_PARTS`'s) values.
+        assert_eq!(RT_PARTS.map(|(v, _)| v), ["reflect", "reflect,shadow", "all"]);
+        assert_eq!(RT_PARTS[RT_PARTS_DEFAULT].0, "reflect,shadow");
+        // Nothing kept: shadows and reflections, today's default.
+        let c = Choices::read("", "");
+        assert_eq!((c.rt_parts.as_str(), c.rt_parts_shown()), ("reflect,shadow", 1));
+        assert_eq!(Choices::default().rt_parts_shown(), RT_PARTS_DEFAULT);
+        // Each written under F1's name and read back as it was; with ray
+        // tracing off too, so it waits for it.
+        for (at, (value, _)) in RT_PARTS.iter().enumerate() {
+            for ray_tracing in [true, false] {
+                let rt_level = if ray_tracing { RT_LEVELS.len() - 1 } else { 0 };
+                let c = Choices { ray_tracing, rt_level, rt_parts: (*value).into(), ..Choices::default() };
+                let menu = c.menu("cheats=1\n");
+                assert!(menu.contains(&format!("\nrt_parts={value}\n")), "{menu}");
+                let read = Choices::read(&c.own(), &menu);
+                assert_eq!(read, c);
+                assert_eq!(read.rt_parts_shown(), at);
+            }
+        }
+        // F1 chose one since: it goes before the launcher's own.
+        let c = Choices { ray_tracing: true, ..Choices::default() };
+        let f1 = with_line(&c.menu(""), "rt_parts", "all");
+        assert_eq!(Choices::read(&c.own(), &f1).rt_parts_shown(), 2);
+        // F1's fourth, shadows alone: shown as the nearest of the three and
+        // kept as it is when the launcher saves (not overwritten silently).
+        let read = Choices::read(&c.own(), "rt_parts=shadow\n");
+        assert_eq!(read.rt_parts_shown(), 1);
+        assert!(read.menu("rt_parts=shadow\n").contains("rt_parts=shadow\n"));
+        // The nearest of other values as the engine reads them.
+        for (kept, at) in [
+            ("reflect", 0),
+            ("Reflections", 0),
+            ("none", 0),
+            ("shadow,reflect", 1),
+            ("shadows", 1),
+            ("reflect+shadow+other", 1),
+            ("all", 2),
+            ("reflect,light", 2),
+            ("gi", 2),
+            ("  ", 1),
+        ] {
+            assert_eq!(rt_parts_nearest(kept), at, "{kept}");
+        }
+        // Where cmac plays the menu's file is left alone (cmac has no such
+        // choice; its own ray tracing levels stand).
+        let nv = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
+        assert!(!nv.menu("").contains("rt_parts="));
+        // No switch of its own: the run takes it from the menu's file, as
+        // F1's choice (so the launcher's settings name none).
+        assert!(!Choices { ray_tracing: true, rt_parts: "all".into(), ..Choices::default() }.settings(false).contains_key("MUD_RT_PARTS"));
     }
 
     /// An AMD card plays Mudskipper's engine alone since 2026-12-11 (CMAC for

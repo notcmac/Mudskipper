@@ -61,6 +61,14 @@ lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", 
 memchr = "2.8.3"
 # SIMD-accelerated pure-Rust zlib/deflate (Zlib license, runtime AVX2/SSE4.2 dispatch).
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
+# libdeflate's zlib decompression for DirectStorage (`MUD_LIBDEFLATE`, from vodka's larp-deflate,
+# 2026-12-13); `cc` builds its C sources (and mimalloc's).
+mudskipper-deflate = { path = "crates/mudskipper-deflate" }
+cc = "1.2"
+# The process's allocator for Rust's blocks (MIT; Microsoft's mimalloc v3, built from its C source by
+# libmimalloc-sys, no malloc override): `mudskipper-gpu`'s `mimalloc` feature and `MUD_MIMALLOC`
+# (from vodka and our NVIDIA tree, 2026-12-13).
+mimalloc = { version = "0.1.52", default-features = false }
 walkdir = "2.5.1"
 # x86-64 decoding for moving the title's static data (`mudskipper-loader` relocate, replay; MIT).
 iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
@@ -99,7 +107,13 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
-lto = "thin"
+# Whole-program fat LTO across the crates (2026-12-13, as vodka builds its
+# releases, GPL-3.0: its 0.3.0 notes measured fat LTO with one codegen unit
+# against thin LTO at +4.1 fps median and -0.5 ms CPU preparation, with PGO,
+# which is not used here). The CPU level (x86-64-v3) is not set here but by
+# `cargo build-release` (`.cargo/config.toml`), so the NVIDIA engine's own
+# workspace below, which reads that file too, is built as before.
+lto = "fat"
 codegen-units = 1
 
 # The packing in `apps/mudskipper/build.rs` (2026-12-08): build scripts are

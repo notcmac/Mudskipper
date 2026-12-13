@@ -444,7 +444,10 @@ pub(crate) fn geometry_kinds_text() -> String {
 pub(crate) fn swap_invert() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("MUD_RT_SWAP_INVERT").is_none_or(|v| v != "0");
+        // (Off by default since 2026-12-13: larp's, vodka's and the NVIDIA
+        // engine's reading, which the user tested with the other ports and
+        // approved; `1` turns the inverted reading back on.)
+        let on = std::env::var_os("MUD_RT_SWAP_INVERT").is_some_and(|v| v == "1");
         if !on {
             tracing::warn!(
                 "host ray tracing: the packed index format's corners swapped where the stride's bit 15 is set, larp's reading (MUD_RT_SWAP_INVERT=0)"
@@ -833,7 +836,7 @@ pub(crate) mod tests {
         assert!(packed_swap(true, false));
         assert!(!packed_swap(false, false));
         if std::env::var_os("MUD_RT_SWAP_INVERT").is_none() {
-            assert!(swap_invert(), "on by default");
+            assert!(!swap_invert(), "off by default since 2026-12-13");
         }
     }
 
