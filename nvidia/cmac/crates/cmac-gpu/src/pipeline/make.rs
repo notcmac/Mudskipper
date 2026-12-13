@@ -3024,6 +3024,50 @@ pub fn input_given_at() -> Option<Instant> {
     INPUT_GIVEN.get().copied()
 }
 
+// The "compile all" notice (2026-12-13, the user: "the complie all should not allow you to click x for
+// player on ps5 or a on xbox until they are all complied / if the user does click it it will give a
+// popup mudskipper style saying you enabled complied all so we need to wait for it to finish to remove
+// stutters and hitching"). With Always compile pipelines on, the launcher keeps the menu's input held
+// for the whole startup compile (`CMAC_STARTUP_INPUT=0`, so [`holding_input`] holds while `HOLD` does).
+// A press of start then (A or Menu on a pad, Cross or Options on a PlayStation one, Enter or Space) is
+// told by `cmac-hle`'s input ([`start_pressed_while_held`]), and the top panel becomes the notice
+// ([`notice_panel`]) for [`NOTICE_FOR`] after the last such press. The twin of the Mudskipper engine's
+// (`mudskipper-gpu` `pipeline::make`): the same words, in the same order.
+
+/// How long the notice stays after a press (2026-12-13).
+const NOTICE_FOR: Duration = Duration::from_secs(8);
+/// When start was last pressed while the input was held, milliseconds after [`NOTICE_EPOCH`] (0: never).
+static NOTICE_PRESSED_MS: AtomicU64 = AtomicU64::new(0);
+static NOTICE_EPOCH: OnceLock<Instant> = OnceLock::new();
+/// The notice was said in the log (once a run).
+static NOTICE_SAID: AtomicBool = AtomicBool::new(false);
+
+/// Milliseconds after [`NOTICE_EPOCH`], from 1.
+fn notice_now_ms() -> u64 {
+    u64::try_from(NOTICE_EPOCH.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX - 1) + 1
+}
+
+/// A press of start while the menu's input is held ([`holding_input`]): the notice shows (2026-12-13).
+pub fn start_pressed_while_held() {
+    if !holding_input() {
+        return;
+    }
+    NOTICE_PRESSED_MS.store(notice_now_ms(), Ordering::Relaxed);
+    if !NOTICE_SAID.swap(true, Ordering::Relaxed) {
+        tracing::info!("pipelines: start pressed while the menu waits for them (Always compile pipelines): the notice shows");
+    }
+}
+
+/// Whether the notice shows now: the menu's input still held and start pressed in the last [`NOTICE_FOR`].
+fn notice_shown() -> bool {
+    notice_due(holding_input(), NOTICE_PRESSED_MS.load(Ordering::Relaxed), notice_now_ms())
+}
+
+/// [`notice_shown`] for the input held or not, the last press (0: none) and now, in milliseconds.
+fn notice_due(held: bool, pressed_ms: u64, now_ms: u64) -> bool {
+    held && pressed_ms != 0 && now_ms.saturating_sub(pressed_ms) < NOTICE_FOR.as_millis() as u64
+}
+
 /// The title's render phases are built ([`wait_until_all_made`] returned):
 /// its creations from then are in play.
 static PHASES_DONE: AtomicBool = AtomicBool::new(false);
@@ -3204,7 +3248,8 @@ fn progress() {
         // The count, and the line of the compile in play where there is one
         // (`CMAC_PLAY_COMPILE`, S2.3, 2026-12-07). (2026-12-11, round 5 upstream
         // sync: with LarpCity #6016's cache counts in place of the loading flag.)
-        let mut shown: Option<(u64, u64, CacheCounts, Option<String>)> = None;
+        // (With whether the "compile all" notice shows, 2026-12-13.)
+        let mut shown: Option<(u64, u64, CacheCounts, Option<String>, bool)> = None;
         // (2026-12-11, round 3 upstream sync: upstream #2993, KelboLive,
         // 77482fb1, the warm-start line's clock.)
         let started = Instant::now();
@@ -3333,15 +3378,24 @@ fn progress() {
                 empty_since = None;
             }
             let line = (!hold && super::play_compile::on()).then(|| super::play_compile::text(made, of));
-            let now = (made, of, counts, line);
+            // The "compile all" notice after a press of start while held (2026-12-13, [`notice_shown`]):
+            // shown whatever `CMAC_HIDE_PIPELINE_BANNER` says, as it answers the player's press.
+            let notice = notice_shown();
+            let now = (made, of, counts, line, notice);
             // 2026-12-11: `CMAC_HIDE_PIPELINE_BANNER=1` keeps the banner off the screen; the hold at the menu
             // and the making go on as before (vodka 8c65543, its issue #223). Off by default.
-            if !hide_pipeline_banner() && (hold || of >= SHOWN_FROM) && shown.as_ref() != Some(&now) {
+            let banner = notice || (!hide_pipeline_banner() && (hold || of >= SHOWN_FROM));
+            if banner && shown.as_ref() != Some(&now) {
                 crate::overlay::show_at_top(match &now.3 {
+                    _ if notice => notice_panel(made, of),
                     Some(line) => play_panel(line, made, of),
                     None => progress_panel(made, of, counts),
                 });
                 shown = Some(now);
+            } else if !banner && shown.as_ref().is_some_and(|s| s.4) {
+                // The notice's time is up with the banner hidden: nothing else takes its place (2026-12-13).
+                crate::overlay::hide_top();
+                shown = None;
             }
         }
     });
@@ -3474,6 +3528,69 @@ fn play_panel(line: &str, made: u64, of: u64) -> crate::overlay::Panel {
             Row { band: Band::Meter { parts: vec![(filled, MUD_BAR)], mark: None, thick: 4 }, spans: Vec::new() },
         ],
     }
+}
+
+/// The "compile all" notice's columns of text (2026-12-13).
+const NOTICE_COLUMNS: u16 = 56;
+
+/// The "compile all" notice (2026-12-13, [`notice_shown`]): in the progress panel's Mudskipper look, the
+/// name in rose and the count on the title band, what is on ("Compile all is on"), why the game waits,
+/// what to do once it is done, and the rose bar. The Mudskipper engine's says the same in the same order
+/// (`mudskipper-gpu` `overlay::ui::compile_all_notice`).
+fn notice_panel(made: u64, of: u64) -> crate::overlay::Panel {
+    use crate::overlay::{Band, Panel, Row, Span, Tone};
+    use cmac_core::i18n::{display_width, text};
+    let count = format!("{} / {}", super::play_compile::thousands(made), super::play_compile::thousands(of));
+    let count_w = display_width(&count) as u16;
+    let columns = NOTICE_COLUMNS.max(10 + 2 + count_w);
+    let plain = |line: String, tone: Tone| Row { band: Band::Plain, spans: vec![Span { column: 0, text: line, tone }] };
+    let mut rows = vec![
+        Row {
+            band: Band::Title,
+            spans: vec![
+                Span { column: 0, text: "MUDSKIPPER".into(), tone: Tone::Value },
+                Span { column: columns.saturating_sub(count_w), text: count, tone: Tone::Heading },
+            ],
+        },
+        plain(text("overlay.compile_all_title").to_owned(), Tone::Heading),
+    ];
+    rows.extend(wrap_columns(text("overlay.compile_all_text"), columns).into_iter().map(|l| plain(l, Tone::Text)));
+    rows.extend(wrap_columns(text("overlay.compile_all_then"), columns).into_iter().map(|l| plain(l, Tone::Dim)));
+    let filled = made.saturating_mul(u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |f| f.min(u64::from(u16::MAX)) as u16);
+    rows.push(Row { band: Band::Meter { parts: vec![(filled, MUD_BAR)], mark: None, thick: 4 }, spans: Vec::new() });
+    Panel { columns, rows }.fit(columns)
+}
+
+/// `text` in lines of at most `columns` columns, broken at spaces; a word wider than a line (text
+/// written without spaces) is broken between its characters (2026-12-13, [`notice_panel`]).
+fn wrap_columns(text: &str, columns: u16) -> Vec<String> {
+    use cmac_core::i18n::display_width;
+    let width = usize::from(columns.max(8));
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split(' ').filter(|w| !w.is_empty()) {
+        let joined = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+        if display_width(&joined) <= width {
+            line = joined;
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        for c in word.chars() {
+            let mut next = line.clone();
+            next.push(c);
+            if display_width(&next) > width && !line.is_empty() {
+                lines.push(std::mem::replace(&mut line, c.to_string()));
+            } else {
+                line = next;
+            }
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
 }
 
 /// Title pipelines created (with shaders): graphics and mesh, compute.
@@ -5562,6 +5679,35 @@ mod tests {
         assert!(!world_load_hold(true, true));
         assert!(!world_load_hold(false, false));
         assert!(!world_load_hold(false, true));
+    }
+
+    /// The "compile all" notice (2026-12-13): shown for 8 s after a press of start while the input is
+    /// held, gone at once when the hold ends, never without a press; its text broken into lines that fit
+    /// the panel, spaces or none (Chinese).
+    #[test]
+    fn the_compile_all_notice_follows_the_press_and_the_hold() {
+        assert!(!notice_due(true, 0, 5_000), "no press, no notice");
+        assert!(notice_due(true, 1_000, 1_000));
+        assert!(notice_due(true, 1_000, 8_999));
+        assert!(!notice_due(true, 1_000, 9_000), "8 s after the press it goes");
+        assert!(!notice_due(false, 1_000, 1_500), "the hold over, it goes");
+        // Not held, a press does nothing. Only looked at where nothing holds:
+        // other tests of the same run can leave the startup hold on, and the
+        // statics are the process's (as the Mudskipper engine's test).
+        if !holding_input() {
+            start_pressed_while_held();
+            assert_eq!(NOTICE_PRESSED_MS.load(Ordering::Relaxed), 0);
+        }
+        let lines = wrap_columns("You turned on Always compile pipelines before playing, so the game waits here.", 20);
+        assert!(lines.iter().all(|l| cmac_core::i18n::display_width(l) <= 20), "{lines:?}");
+        assert_eq!(lines.join(" "), "You turned on Always compile pipelines before playing, so the game waits here.");
+        let chinese = wrap_columns("你开启了“开始游戏前始终编译管线”，所以游戏会在这里等待，直到所有管线都生成完毕。", 20);
+        assert!(chinese.len() > 1 && chinese.iter().all(|l| cmac_core::i18n::display_width(l) <= 20), "{chinese:?}");
+        let panel = notice_panel(1_234, 60_000);
+        assert!(panel.rows.len() >= 5, "title, heading, text, then, bar");
+        assert_eq!(panel.rows[0].spans[0].text, "MUDSKIPPER");
+        assert_eq!(panel.rows[0].spans[1].text, "1,234 / 60,000");
+        assert!(matches!(panel.rows.last().map(|r| &r.band), Some(crate::overlay::Band::Meter { .. })));
     }
 
     /// vodka pull request #905 (2026-12-12): the threads that make pipelines have an 8 MiB stack unless

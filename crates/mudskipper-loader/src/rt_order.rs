@@ -369,7 +369,8 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
     // `off` (`1` turns it on). Mud's merge (a5094fe) made it on by default;
     // off by default again since 2026-12-12 at the user's word ("set those for
     // default values for those switches on amd side": `MUD_RT_STABLE_ORDER=0`).
-    let sort = std::env::var("MUD_RT_STABLE_ORDER").is_ok_and(|v| !matches!(v.trim(), "" | "0" | "off"));
+    // (On by default again since 2026-12-13 at the user's word ("ok make those default"): with it off the RT shadows flickered and went dark; `0` or `off` turns it off.)
+    let sort = std::env::var("MUD_RT_STABLE_ORDER").map_or(true, |v| !matches!(v.trim(), "0" | "off"));
     let probe = asked("MUD_RT_ORDER_PROBE");
     if !probe && !sort {
         return;

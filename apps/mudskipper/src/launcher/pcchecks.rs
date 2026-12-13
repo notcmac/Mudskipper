@@ -111,7 +111,8 @@ impl Page {
 /// What a check's button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Fix {
-    /// The page file sized by Windows (administrator, then a restart).
+    /// The page file set to a fixed size, [`page_target_mb`] (administrator,
+    /// then a restart; since 2026-12-13, sized by Windows before).
     PageFile,
     /// Hardware-accelerated GPU scheduling on (administrator, then a restart).
     Scheduling,
@@ -201,7 +202,11 @@ impl Fix {
     /// What it changes, in a line of the question asked first.
     fn does(self) -> String {
         match self {
-            Fix::PageFile => t("launcher.checks.does.page_file").to_owned(),
+            // Its drive and size named (2026-12-13: a fixed size now).
+            Fix::PageFile => {
+                let (drive, mb) = page_wanted_now();
+                tf("launcher.checks.does.page_file", &[&drive, &mb])
+            }
             Fix::Scheduling => t("launcher.checks.does.hags").to_owned(),
             Fix::ShaderHeap => tf("launcher.checks.does.heap", &[&heap_wanted()]),
             Fix::GpuChoice => t("launcher.checks.does.gpu").to_owned(),
@@ -484,6 +489,9 @@ struct Facts {
     ram: Option<u64>,
     /// `PagingFiles` (entries NUL-separated); `None`: not readable.
     paging: Option<String>,
+    /// The page files' size now, in bytes ([`memory_now`]; 2026-12-13, for
+    /// one Windows sizes).
+    page_now: Option<u64>,
     system_drive: char,
     /// Free bytes of the drives looked at.
     free: Vec<(char, u64)>,
@@ -554,7 +562,7 @@ fn all(f: &Facts) -> Vec<Check> {
             Maker::Other => None,
         });
     }
-    out.extend(page_file(f.paging.as_deref(), f.ram.unwrap_or(0), f.system_drive, &f.free));
+    out.extend(page_file(f.paging.as_deref(), f.ram.unwrap_or(0), f.page_now, f.system_drive, &f.free));
     if nvidia && f.cmac {
         out.extend(shader_heap(f.heap));
     }
@@ -707,8 +715,65 @@ enum Paging {
     None,
     /// Sized by Windows, on these drives (`?`: where Windows chooses).
     Managed(Vec<char>),
-    /// Sizes set by hand: their largest sizes together, in MB.
-    Custom(u64),
+    /// Sizes set by hand: their first (initial) sizes together and their
+    /// largest sizes together, in MB. (The first size since 2026-12-13: a
+    /// page file set to start small is grown by Windows while the game
+    /// plays, as one Windows sizes.)
+    Custom(u64, u64),
+}
+
+/// The least page file the check is content with, in MB, on both engines
+/// (2026-12-13, the user, after a friend's RTX 5080 benchmarks with Windows
+/// sizing it, a 1% low of 11.9 fps against 29.1 once set to 28 GB by hand:
+/// "can you add a check in launcher so that the page file is set to 28000mb
+/// or hiher could be 50gb what you think is best").
+pub(super) const PAGE_FLOOR_MB: u64 = 28_000;
+
+/// The page file the fix sets and the how-to asks for, in MB (2026-12-13,
+/// as [`PAGE_FLOOR_MB`]): 32 GB, more on a PC of under 24 GB of memory so the
+/// two make 56 GB. The friend's PC committed about 47 GB in play, the game
+/// about 25 and the programs beside it about 22, and cmac's commit valve
+/// wants 4 GB left above that. A fixed size: one Windows sizes, or one set
+/// to start small, is grown while the game plays (the friend's hitch).
+pub(super) fn page_target_mb(ram: u64) -> u64 {
+    let ram_gb = (ram + GB / 2) / GB;
+    32.max(56u64.saturating_sub(ram_gb)) * 1024
+}
+
+/// The drive the fix puts the page file on (2026-12-13): the one drive it is
+/// on now where it names one, else the system drive.
+fn page_drive(setting: &str, system: char) -> char {
+    let drives: Vec<char> =
+        setting.split(['\0', '\n']).map(str::trim).filter_map(|e| e.chars().next()).map(|d| d.to_ascii_uppercase()).collect();
+    match drives.as_slice() {
+        [d] if d.is_ascii_alphabetic() => *d,
+        _ => system,
+    }
+}
+
+/// The system drive's letter (`SystemDrive`, else C).
+fn system_drive() -> char {
+    std::env::var("SystemDrive").ok().and_then(|d| d.chars().next()).unwrap_or('C').to_ascii_uppercase()
+}
+
+/// The PC's memory and its page files' size now, in bytes (the commit limit
+/// less the memory): what Windows has made so far of a page file it sizes
+/// (2026-12-13).
+fn memory_now() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: a plain structure of numbers, its length set as the call asks.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: `m` is ours and of the stated length.
+    (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then(|| (m.ullTotalPhys, m.ullTotalPageFile.saturating_sub(m.ullTotalPhys)))
+}
+
+/// The page file's drive and size for this PC now (2026-12-13): what the
+/// question before the fix names and what the fix writes.
+fn page_wanted_now() -> (char, u64) {
+    let setting = super::cmac::paging_files().unwrap_or_default();
+    let ram = memory_now().map_or(0, |(ram, _)| ram);
+    (page_drive(&setting, system_drive()), page_target_mb(ram))
 }
 
 /// `PagingFiles` read (vodka's `parse_pagefile`; entries NUL-separated
@@ -718,27 +783,43 @@ fn paging(setting: &str) -> Paging {
     if entries.is_empty() {
         return Paging::None;
     }
-    let (mut managed, mut set) = (Vec::new(), 0u64);
+    let (mut managed, mut first, mut most) = (Vec::new(), 0u64, 0u64);
     for entry in entries {
         let sizes: Vec<u64> = entry.split_whitespace().skip(1).filter_map(|p| p.parse().ok()).collect();
         if entry.starts_with('?') || sizes.is_empty() || sizes.iter().all(|&s| s == 0) {
             managed.push(entry.chars().next().unwrap_or('?').to_ascii_uppercase());
         } else {
-            set += sizes.last().copied().unwrap_or(0);
+            first += sizes.first().copied().unwrap_or(0);
+            most += sizes.last().copied().unwrap_or(0);
         }
     }
-    if managed.is_empty() { Paging::Custom(set) } else { Paging::Managed(managed) }
+    if managed.is_empty() { Paging::Custom(first, most) } else { Paging::Managed(managed) }
 }
 
-/// The page file: sized by Windows with room to grow (vodka 570d8d6: 20 GB
-/// free on its drive), or set large enough: with the memory 64 GB (this
-/// launcher's own `doctor` rule), and a problem under 36 GB (vodka's).
-fn page_file(setting: Option<&str>, ram: u64, system: char, free: &[(char, u64)]) -> Option<Check> {
+/// The page file, on both engines. Since 2026-12-13 (the user's 28000 MB,
+/// [`PAGE_FLOOR_MB`]) it is good only at a set size of that or more, from
+/// the start: one Windows sizes is good only once it has grown that large
+/// (`now`, its size now in bytes), and one set to start smaller is grown
+/// while the game plays. Below that the fix sets a fixed
+/// [`page_target_mb`] (administrator, restart) where its drive has room for
+/// it and the caches' 16 GB, and the row says how to set it by hand. Before:
+/// Windows sizing it was good with 20 GB free on its drive (vodka 570d8d6),
+/// a size set by hand with the memory 64 GB, and a problem under 36 GB
+/// (vodka's), which stays.
+fn page_file(setting: Option<&str>, ram: u64, now: Option<u64>, system: char, free: &[(char, u64)]) -> Option<Check> {
     const NAME: &str = "launcher.checks.name.page_file";
+    let setting = setting?;
     let free_on = |drive: char| free.iter().find(|(d, _)| *d == drive).map(|&(_, bytes)| bytes);
-    // Windows sizing it needs room on the system drive: no fix offered without.
-    let fix = free_on(system).is_none_or(|bytes| bytes >= 24 * GB).then_some(Fix::PageFile);
-    Some(match paging(setting?) {
+    let now = now.unwrap_or(0);
+    let (drive, want) = (page_drive(setting, system), page_target_mb(ram));
+    let need = (want << 20).saturating_sub(now) + 16 * GB;
+    let fix = free_on(drive).is_none_or(|bytes| bytes >= need).then_some(Fix::PageFile);
+    // Short of the floor: what is wrong, then how to set it by hand.
+    let short = |level: Level, found: String| {
+        let how = tf("launcher.checks.page_file.how", &[&drive, &want]);
+        check(Id::PageFile, NAME, level, format!("{found} {how}"), fix)
+    };
+    Some(match paging(setting) {
         Paging::Managed(drives) => {
             let on = |d: &char| if *d == '?' { system } else { *d };
             let room = drives.iter().filter_map(|d| Some((on(d), free_on(on(d))?))).max_by_key(|&(_, bytes)| bytes);
@@ -747,20 +828,25 @@ fn page_file(setting: Option<&str>, ram: u64, system: char, free: &[(char, u64)]
                     let found = tf("launcher.checks.page_file.managed_low", &[&drive, &(bytes / GB)]);
                     check(Id::PageFile, NAME, Level::Recommended, found, None)
                 }
-                _ => check(Id::PageFile, NAME, Level::Good, t("launcher.checks.page_file.managed").to_owned(), None),
+                _ if now >= PAGE_FLOOR_MB << 20 => {
+                    check(Id::PageFile, NAME, Level::Good, tf("launcher.checks.page_file.managed", &[&(now >> 20)]), None)
+                }
+                _ => short(Level::Recommended, tf("launcher.checks.page_file.managed_small", &[&(now >> 20)])),
             }
         }
-        Paging::Custom(mb) => {
-            let (set, all) = (mb >> 10, (ram + (mb << 20)) / GB);
-            if all >= 64 {
-                check(Id::PageFile, NAME, Level::Good, tf("launcher.checks.page_file.custom_ok", &[&set]), None)
+        Paging::Custom(first, most) => {
+            let all = (ram + (most << 20)) / GB;
+            if first >= PAGE_FLOOR_MB && most >= PAGE_FLOOR_MB {
+                check(Id::PageFile, NAME, Level::Good, tf("launcher.checks.page_file.custom_ok", &[&most]), None)
+            } else if most >= PAGE_FLOOR_MB {
+                short(Level::Recommended, tf("launcher.checks.page_file.custom_grows", &[&first, &most]))
             } else if all >= 36 {
-                check(Id::PageFile, NAME, Level::Recommended, tf("launcher.checks.page_file.custom_tight", &[&set, &all]), fix)
+                short(Level::Recommended, tf("launcher.checks.page_file.custom_tight", &[&most, &all]))
             } else {
-                check(Id::PageFile, NAME, Level::Problem, tf("launcher.checks.page_file.custom_small", &[&set, &all]), fix)
+                short(Level::Problem, tf("launcher.checks.page_file.custom_small", &[&most, &all]))
             }
         }
-        Paging::None => check(Id::PageFile, NAME, Level::Problem, t("launcher.checks.page_file.none").to_owned(), fix),
+        Paging::None => short(Level::Problem, t("launcher.checks.page_file.none").to_owned()),
     })
 }
 
@@ -972,7 +1058,7 @@ fn facts(c: &Choices, wait: bool) -> Facts {
     let card = pc.card.as_ref().map(|(vendor, name, memory)| (*vendor, name.as_str(), *memory));
     // (Whether the card can run the game is no longer read here: it was
     // the card check's alone, taken out 2026-12-11; Play still asks it.)
-    let system_drive = std::env::var("SystemDrive").ok().and_then(|d| d.chars().next()).unwrap_or('C').to_ascii_uppercase();
+    let system_drive = system_drive();
     let cache_drive = super::home().ok().and_then(|h| h.to_string_lossy().chars().next()).map(|d| d.to_ascii_uppercase());
     let paging_setting = super::cmac::paging_files();
     let mut drives = vec![system_drive];
@@ -980,6 +1066,8 @@ fn facts(c: &Choices, wait: bool) -> Facts {
     if let Some(Paging::Managed(on)) = paging_setting.as_deref().map(paging) {
         drives.extend(on.into_iter().filter(|d| *d != '?'));
     }
+    // The drive the page file fix would use, for its room (2026-12-13).
+    drives.extend(paging_setting.as_deref().map(|s| page_drive(s, system_drive)));
     drives.sort_unstable();
     drives.dedup();
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -1011,6 +1099,7 @@ fn facts(c: &Choices, wait: bool) -> Facts {
         amd_software: amd.as_ref().map(|(version, _)| version.clone()),
         ram: pc.ram,
         paging: paging_setting,
+        page_now: memory_now().map(|(_, page)| page),
         system_drive,
         free: drives.into_iter().filter_map(|d| Some((d, free_bytes(d)?))).collect(),
         cache_drive,
@@ -1426,13 +1515,18 @@ fn running() -> Vec<String> {
 
 /// The `reg.exe add` arguments of each of `fixes` that is a setting of the
 /// whole PC (vodka's PowerShell, made here with Windows' own reg.exe): the
-/// page file left to Windows (`?:\pagefile.sys`, Windows' own default), GPU
-/// scheduling asked for.
-fn reg_adds(fixes: &[Fix]) -> Vec<String> {
+/// page file set to a fixed size on a drive (`page`: its letter and MB, the
+/// first and largest size alike; since 2026-12-13, the user's 28000 MB
+/// floor; before, left to Windows with `?:\pagefile.sys`), GPU scheduling
+/// asked for.
+fn reg_adds(fixes: &[Fix], page: (char, u64)) -> Vec<String> {
+    let (drive, mb) = page;
     fixes
         .iter()
         .filter_map(|fix| match fix {
-            Fix::PageFile => Some(format!("add \"HKLM\\{MEMORY_MANAGEMENT}\" /v PagingFiles /t REG_MULTI_SZ /d \"?:\\pagefile.sys\" /f")),
+            Fix::PageFile => {
+                Some(format!("add \"HKLM\\{MEMORY_MANAGEMENT}\" /v PagingFiles /t REG_MULTI_SZ /d \"{drive}:\\pagefile.sys {mb} {mb}\" /f"))
+            }
             Fix::Scheduling => Some(format!("add \"HKLM\\{GRAPHICS_DRIVERS}\" /v HwSchMode /t REG_DWORD /d 2 /f")),
             _ => None,
         })
@@ -1472,7 +1566,7 @@ fn make(fixes: &[Fix], c: &Choices, window: HWND) -> Option<String> {
     }
     // One administrator prompt for the PC's settings: reg.exe itself for
     // one, Windows' command processor running both for two.
-    let adds = reg_adds(fixes);
+    let adds = reg_adds(fixes, page_wanted_now());
     let reg = system.join("reg.exe");
     let ran = match adds.as_slice() {
         [] => Ok(0),
@@ -1524,7 +1618,10 @@ mod samples {
             ],
             amd_software: None,
             ram: Some(32 * GB),
-            paging: Some("?:\\pagefile.sys".into()),
+            // The page file the check asks for since 2026-12-13: a fixed
+            // 32 GB (Windows sizing it before).
+            paging: Some("C:\\pagefile.sys 32768 32768".into()),
+            page_now: Some(32 * GB),
             system_drive: 'C',
             free: vec![('C', 200 * GB)],
             cache_drive: Some('C'),
@@ -1579,7 +1676,8 @@ mod samples {
     /// what has no button is still there.
     fn nvidia_pc_fixed() -> Facts {
         Facts {
-            paging: Some("?:\\pagefile.sys".into()),
+            // (The fix's fixed size for 16 GB of memory since 2026-12-13.)
+            paging: Some("C:\\pagefile.sys 40960 40960".into()),
             heap: Some(Some(2048)),
             gpu_choice: vec![Some("GpuPreference=2;".into())],
             hags_setting: Some(2),
@@ -1597,6 +1695,8 @@ mod samples {
             game_mode_off: true,
             power: Some(Power { saver: true, plan: Some("Power saver".into()), ..Power::default() }),
             ram_speed: Some((4800, 6000)),
+            // Windows sizing the page file with no room to grow it.
+            paging: Some("?:\\pagefile.sys".into()),
             free: vec![('C', 12 * GB)],
             running: vec!["ds4windows.exe".into()],
             game: Some(false),
@@ -1693,24 +1793,54 @@ mod tests {
         assert_eq!(paging("?:\\pagefile.sys"), Paging::Managed(vec!['?']));
         assert_eq!(paging("d:\\pagefile.sys 0 0"), Paging::Managed(vec!['D']));
         assert_eq!(paging("C:\\pagefile.sys"), Paging::Managed(vec!['C']));
-        assert_eq!(paging("C:\\pagefile.sys 4096 8192\0D:\\pagefile.sys 16384 32768\0"), Paging::Custom(40960));
+        assert_eq!(paging("C:\\pagefile.sys 4096 8192\0D:\\pagefile.sys 16384 32768\0"), Paging::Custom(20480, 40960));
         let ram = 32 * GB;
-        let told = |s: &str, free: u64| page_file(Some(s), ram, 'C', &[('C', free * GB)]).unwrap();
-        assert_eq!(told("?:\\pagefile.sys", 100).level, Level::Good);
+        // (Its size now: 4 GB, as Windows starts one it sizes on such a PC.)
+        let told = |s: &str, free: u64| page_file(Some(s), ram, Some(4 * GB), 'C', &[('C', free * GB)]).unwrap();
+        // The size the fix sets (2026-12-13): 32 GB, so the two make 56 GB on
+        // a PC of under 24 GB.
+        assert_eq!([8, 16, 24, 32, 64].map(|gb| page_target_mb(gb * GB)), [49152, 40960, 32768, 32768, 32768]);
+        assert_eq!(page_target_mb(31_900 << 20), 32768, "the memory Windows reports of 32 GB");
+        // Its drive: the one drive it is on, else the system drive.
+        assert_eq!([page_drive("d:\\pagefile.sys 0 0", 'C'), page_drive("?:\\pagefile.sys", 'C'), page_drive("", 'C')], ['D', 'C', 'C']);
+        assert_eq!(page_drive("C:\\pagefile.sys 1 2\0D:\\pagefile.sys 1 2\0", 'C'), 'C');
+        // Windows sizing it (since 2026-12-13): good only once it has grown
+        // to the user's 28000 MB; smaller, the fix and the how-to.
+        let grown = page_file(Some("?:\\pagefile.sys"), ram, Some(30 * GB), 'C', &[('C', 100 * GB)]).unwrap();
+        assert_eq!((grown.level, grown.fix), (Level::Good, None));
+        assert!(grown.found.contains("30720 MB"), "{}", grown.found);
+        let managed = told("?:\\pagefile.sys", 100);
+        assert_eq!((managed.level, managed.fix), (Level::Recommended, Some(Fix::PageFile)));
+        assert!(managed.found.contains("4096 MB") && managed.found.contains("sysdm.cpl") && managed.found.contains("32768"), "{}", managed.found);
         let low = told("?:\\pagefile.sys", 10);
         assert_eq!((low.level, low.fix), (Level::Recommended, None), "too little room to grow it (vodka 570d8d6)");
-        // Windows sizing it on another drive with room: good, whatever C: has.
-        assert_eq!(page_file(Some("D:\\pagefile.sys 0 0"), ram, 'C', &[('C', 5 * GB), ('D', 300 * GB)]).unwrap().level, Level::Good);
-        // Set by hand: enough from 64 GB with the memory, a problem under 36.
+        // Windows sizing it on another drive with room: the fix sets it there.
+        let on_d = page_file(Some("D:\\pagefile.sys 0 0"), ram, Some(4 * GB), 'C', &[('C', 5 * GB), ('D', 300 * GB)]).unwrap();
+        assert_eq!((on_d.level, on_d.fix), (Level::Recommended, Some(Fix::PageFile)));
+        assert!(on_d.found.contains("D:"), "{}", on_d.found);
+        // Set by hand: good from 28000 MB from the start; one that starts
+        // smaller grows while the game plays; under it, tight from 36 GB
+        // with the memory and a problem below.
+        let set = told("C:\\pagefile.sys 28000 28000", 100);
+        assert_eq!((set.level, set.fix), (Level::Good, None));
+        assert!(set.found.contains("28000 MB") && !set.found.contains("sysdm.cpl"), "{}", set.found);
         assert_eq!(told("C:\\pagefile.sys 32768 32768", 100).level, Level::Good);
+        let grows = told("C:\\pagefile.sys 4096 32768", 100);
+        assert_eq!((grows.level, grows.fix), (Level::Recommended, Some(Fix::PageFile)));
+        assert!(grows.found.contains("4096 MB") && grows.found.contains("32768 MB"), "{}", grows.found);
         let tight = told("C:\\pagefile.sys 4096 8192", 100);
         assert_eq!((tight.level, tight.fix), (Level::Recommended, Some(Fix::PageFile)));
-        let small = page_file(Some("C:\\pagefile.sys 4096 8192"), 16 * GB, 'C', &[('C', 100 * GB)]).unwrap();
+        let small = page_file(Some("C:\\pagefile.sys 4096 8192"), 16 * GB, Some(4 * GB), 'C', &[('C', 100 * GB)]).unwrap();
         assert_eq!((small.level, small.fix), (Level::Problem, Some(Fix::PageFile)));
-        assert!(small.found.contains("8 GB") && small.found.contains("24 GB"), "{}", small.found);
+        assert!(small.found.contains("8192 MB") && small.found.contains("24 GB") && small.found.contains("40960"), "{}", small.found);
+        // No room on its drive for the fixed size and the caches: no fix,
+        // only how to set it by hand.
+        let cramped = told("C:\\pagefile.sys 4096 8192", 40);
+        assert_eq!((cramped.level, cramped.fix), (Level::Recommended, None));
+        assert!(cramped.found.contains("sysdm.cpl"), "{}", cramped.found);
         assert_eq!(told("", 100).level, Level::Problem);
-        assert_eq!(told("", 10).fix, None, "no room for Windows to make one");
-        assert!(page_file(None, ram, 'C', &[]).is_none(), "not readable: left out");
+        assert_eq!(told("", 10).fix, None, "no room to make one");
+        assert!(page_file(None, ram, None, 'C', &[]).is_none(), "not readable: left out");
     }
 
     #[test]
@@ -1850,10 +1980,12 @@ mod tests {
         assert!(asked.contains("administrator") && asked.contains("restart") && asked.matches('\u{2022}').count() == 2, "{asked}");
         let plain = question(&[Fix::GpuChoice]).unwrap();
         assert!(!plain.contains("administrator") && !plain.contains("restart"), "{plain}");
-        // One administrator prompt's work: each setting of the PC once.
-        let adds = reg_adds(&[Fix::GpuChoice, Fix::PageFile, Fix::Scheduling, Fix::ShaderHeap]);
+        // One administrator prompt's work: each setting of the PC once. The
+        // page file at a fixed size, its first and largest alike (2026-12-13).
+        let adds = reg_adds(&[Fix::GpuChoice, Fix::PageFile, Fix::Scheduling, Fix::ShaderHeap], ('C', 32768));
         assert_eq!(adds.len(), 2);
-        assert!(adds[0].contains("PagingFiles") && adds[0].contains("?:\\pagefile.sys") && adds[1].contains("HwSchMode"), "{adds:?}");
+        assert!(adds[0].contains("PagingFiles") && adds[0].contains("/d \"C:\\pagefile.sys 32768 32768\"") && adds[1].contains("HwSchMode"), "{adds:?}");
+        assert!(matches!(paging("C:\\pagefile.sys 32768 32768"), Paging::Custom(first, _) if first >= PAGE_FLOOR_MB), "what it writes is good");
         assert!(said(2, 0, true, None).ok && !said(2, 1, true, None).ok && !said(1, 1, false, Some("x".into())).ok);
     }
 

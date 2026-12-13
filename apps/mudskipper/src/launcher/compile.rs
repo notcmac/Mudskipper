@@ -134,16 +134,18 @@ impl Question {
         // ("Always do this" names its switch's place as the launcher has it
         // since 2026-12-10, the launcher rework: Settings > Game & tools.)
         match self.engine {
+            // (PLAY NOW opens the game with its start screen waiting for the
+            // rest, on both engines since 2026-12-13.)
             Engine::Mudskipper => [
                 "Compile now: the shaders are translated and the pipelines compiled first, with a bar. CANCEL stops; \
-                 PLAY NOW starts the game at any time.",
+                 PLAY NOW opens the game at any time, its start screen waiting for the rest.",
                 "Play now: the game starts at once and compiles them as it goes, so there may be hitches until it has \
                  them all.",
                 "Always do this: every start compiles first without asking (Settings > Game & tools turns it off).",
             ],
             Engine::Cmac => [
                 "Compile now: they are compiled in passes before the game opens, with a bar. CANCEL stops; PLAY NOW \
-                 starts the game at any time.",
+                 opens the game at any time, its start screen waiting for the rest.",
                 "Play now: the game opens at once and compiles them at its menu, the count at the top; the world starts \
                  when they are made.",
                 "Always do this: every start compiles first without asking (Settings > Game & tools turns it off).",
@@ -156,17 +158,20 @@ impl Question {
     /// (2026-12-12, the user: "when using nvidia engine change it so when you
     /// click play if always compile pipelines is off that it prompts you if
     /// you want it on or not, nice simple prompt in same style and format as
-    /// launcher itself"): its heading.
+    /// launcher itself"): its heading. On both engines since 2026-12-13 (the
+    /// user: "change laucnher so when complie all pipelines isnt turned on it
+    /// will prompt you to enable complile all before playing").
     pub(super) fn offer_heading(&self) -> &'static str {
         "Turn on Always compile pipelines?"
     }
 
-    /// The offer's text under its heading (2026-12-12).
+    /// The offer's text under its heading (2026-12-12). (With the start
+    /// screen's wait since 2026-12-13: on, X or A there waits for any left.)
     pub(super) fn offer_text(&self) -> String {
         format!(
             "{} of the game's pipelines are still to be made (about {} on this PC{}). With Always compile pipelines \
-             on, Play makes them all before the game opens, so it plays without stutters. Off, the game opens now \
-             and makes them as it goes.",
+             on, Play makes them all before the game opens and the start screen waits for any left, so it plays \
+             without stutters or hitching. Off, the game opens now and makes them as it goes.",
             super::fmt_num(self.missing as usize),
             duration(self.minutes),
             if self.measured { "" } else { ", an estimate until it has compiled once" }

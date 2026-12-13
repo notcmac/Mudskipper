@@ -740,6 +740,8 @@ fn hold() {
         let mut empty_since: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_millis(250));
+            // The most queued at once, the whole the "compile all" notice counts against (2026-12-13).
+            HOLD_PEAK.fetch_max(WAITING.load(Ordering::Relaxed), Ordering::Relaxed);
             let empty = WAITING.load(Ordering::Relaxed) == 0;
             let since = if empty { *empty_since.get_or_insert_with(Instant::now) } else {
                 empty_since = None;
@@ -765,6 +767,59 @@ fn hold() {
             HOLD.store(false, Ordering::Relaxed);
         }
     }
+}
+
+// The "compile all" notice (2026-12-13, the user: "the complie all should not allow you to click x for
+// player on ps5 or a on xbox until they are all complied / if the user does click it it will give a
+// popup mudskipper style saying you enabled complied all so we need to wait for it to finish to remove
+// stutters and hitching"). With Always compile pipelines on, the launcher asks for the hold
+// (`MUD_PRELOAD_ALL=1`, [`preload_all`]); a press of start while it holds (A or Menu on a pad, Cross or
+// Options on a PlayStation one, Enter or Space) is told by `mudskipper-hle`'s input
+// ([`start_pressed_while_held`]), and the overlay shows the notice ([`hold_notice`],
+// `overlay::ui::compile_all_notice`) for [`NOTICE_FOR`] after the last such press. The twin of the CMAC
+// Engine's (`cmac-gpu` `pipeline::make`): the same words, in the same order.
+
+/// How long the notice stays after a press (2026-12-13).
+const NOTICE_FOR: Duration = Duration::from_secs(8);
+/// When start was last pressed while the input was held, milliseconds after [`NOTICE_EPOCH`] (0: never).
+static NOTICE_PRESSED_MS: AtomicU64 = AtomicU64::new(0);
+static NOTICE_EPOCH: OnceLock<Instant> = OnceLock::new();
+/// The notice was said in the log (once a run).
+static NOTICE_SAID: AtomicBool = AtomicBool::new(false);
+/// The most pipelines queued at once during the hold ([`hold`]): the whole the notice counts against.
+static HOLD_PEAK: AtomicU64 = AtomicU64::new(0);
+
+/// Milliseconds after [`NOTICE_EPOCH`], from 1.
+fn notice_now_ms() -> u64 {
+    u64::try_from(NOTICE_EPOCH.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX - 1) + 1
+}
+
+/// A press of start while the title's input is held ([`holding_input`]): the notice shows (2026-12-13).
+pub fn start_pressed_while_held() {
+    if !holding_input() {
+        return;
+    }
+    NOTICE_PRESSED_MS.store(notice_now_ms(), Ordering::Relaxed);
+    if !NOTICE_SAID.swap(true, Ordering::Relaxed) {
+        tracing::info!("pipelines: start pressed while the title waits for them (Always compile pipelines): the notice shows");
+    }
+}
+
+/// [`hold_notice`]'s time: the input held and start pressed in the last [`NOTICE_FOR`] (milliseconds; a
+/// press of 0 is none).
+fn notice_due(held: bool, pressed_ms: u64, now_ms: u64) -> bool {
+    held && pressed_ms != 0 && now_ms.saturating_sub(pressed_ms) < NOTICE_FOR.as_millis() as u64
+}
+
+/// The notice to show now (2026-12-13): the pipelines made of those the hold waits for, `(made, of)`,
+/// while it shows; `None` otherwise.
+pub(crate) fn hold_notice() -> Option<(u64, u64)> {
+    if !notice_due(holding_input(), NOTICE_PRESSED_MS.load(Ordering::Relaxed), notice_now_ms()) {
+        return None;
+    }
+    let waiting = WAITING.load(Ordering::Relaxed);
+    let of = HOLD_PEAK.fetch_max(waiting, Ordering::Relaxed).max(waiting);
+    Some((of - waiting, of))
 }
 
 /// Whether the frame's budget is one for all threads together: a thread
@@ -1374,6 +1429,23 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The "compile all" notice (2026-12-13), as the CMAC Engine's: 8 s after a press of start while
+    /// the input is held, gone at once when the hold ends, never without a press; a press with the input
+    /// not held does nothing.
+    #[test]
+    fn the_compile_all_notice_follows_the_press_and_the_hold() {
+        assert!(!notice_due(true, 0, 5_000));
+        assert!(notice_due(true, 1_000, 1_000));
+        assert!(notice_due(true, 1_000, 8_999));
+        assert!(!notice_due(true, 1_000, 9_000));
+        assert!(!notice_due(false, 1_000, 1_500));
+        if !holding_input() {
+            start_pressed_while_held();
+            assert_eq!(NOTICE_PRESSED_MS.load(Ordering::Relaxed), 0);
+            assert_eq!(hold_notice(), None);
+        }
+    }
 
     // 2026-12-07 (Round 5, R5-1.5): the bound of a wait without a budget,
     // from the switch's text; none unless a whole number of seconds above 0.

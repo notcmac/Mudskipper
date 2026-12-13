@@ -1381,6 +1381,22 @@ pub fn holding_input() -> bool {
     make::holding_input()
 }
 
+/// Start pressed while [`holding_input`] holds (A or Menu, Enter or Space; `mudskipper-hle`'s input
+/// tells it): the "compile all" notice shows (`make::start_pressed_while_held`; 2026-12-13, the user: a
+/// press there gives "a popup mudskipper style saying you enabled complied all so we need to wait for it
+/// to finish to remove stutters and hitching"). The CMAC Engine's twin is `cmac_gpu::pipeline`'s.
+#[cfg(windows)]
+pub fn start_pressed_while_held() {
+    make::start_pressed_while_held();
+}
+
+/// The "compile all" notice to draw now, `(made, of)` of the pipelines the hold waits for
+/// (`make::hold_notice`, 2026-12-13); `None` while it does not show.
+#[cfg(windows)]
+pub(crate) fn hold_notice() -> Option<(u64, u64)> {
+    make::hold_notice()
+}
+
 pub fn save_pipeline_cache() {
     library::save(true);
     known::flush();

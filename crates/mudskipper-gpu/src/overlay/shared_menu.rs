@@ -25,7 +25,7 @@
 //!
 //! Every row drives one of this engine's own settings ([`MudRows`]): the live
 //! switches (`crate::live`), the upscaler (FSR 4 on an RX 9000, FSR 3.1
-//! otherwise) and its profile, sharpening, FSR frame generation and its
+//! otherwise) and its profile, FSR frame generation and its
 //! frames per game frame, the frame cap, the window mode, the game's quality
 //! levels (asked of the game at once), and for the next start the output
 //! resolution, the graphics preset, ray tracing and its parts
@@ -217,7 +217,6 @@ const LARP_ROWS: &[(&str, &str)] = &[
     ("MUD_PIPELINE_WAIT_MS", "+pipeline_wait"),
     ("MUD_REC_PICTURES", "+rec_pictures"),
     ("*fsr_profile", "upscaler"),
-    ("MUD_SHARPEN", "upscaler_sharpening"),
     ("*fsr_version", "+fsr_version"),
     ("MUD_FSR_FRAMEGEN", "frame_generation"),
     ("*antilag", "antilag2"),
@@ -280,7 +279,6 @@ fn larp_words(name: &str) -> Option<(&'static str, Option<&'static str>)> {
         "MUD_FPS_COUNTER" => ("look.start.fps_counter.label", Some("look.start.fps_counter.about")),
         "MUD_PIPELINE_WAIT_MS" => ("look.start.pipeline_wait.label", Some("look.start.pipeline_wait.about")),
         "MUD_REC_PICTURES" => ("look.start.rec_pictures.label", Some("look.start.rec_pictures.about")),
-        "MUD_SHARPEN" => ("setting.upscaler_sharpening.label", None),
         "MUD_FSR_FRAMEGEN" => ("setting.frame_generation.label", None),
         _ => return None,
     })
@@ -417,6 +415,14 @@ impl Backend for MudRows {
         if self.fixed_by(key).is_some() {
             return false;
         }
+        // The cap counts frames shown (60 with 2x holds the game at 30), so a
+        // change of frame generation or of its frames keeps the cap in frames
+        // shown and moves the game's interval to it (2026-12-13, the user: "in
+        // amd, if they turn on frame gen in launcher they cant turn it off in
+        // the f1 menu fix"): F1's switch left the launcher's interval as it
+        // was, so with it off the game stayed held at half the cap (a quarter
+        // with 4x; 15 fps under the 30 fps cap) and the cap row said 30.
+        let shown_cap = matches!(key, "MUD_FSR_FRAMEGEN" | "MUD_FRAMEGEN_TIMES").then(extra::cap_ms).flatten();
         match e.kind {
             live::Kind::Bool(b) => b.set(matches!(value.trim(), "on" | "1" | "true")),
             live::Kind::Number { value: v, min, max, .. } => {
@@ -432,6 +438,10 @@ impl Backend for MudRows {
         // F1's choice is the next start's too.
         if key == "MUD_FRAMEGEN_TIMES" {
             extra::choose_value("framegen_times", &format!("{:.0}", live::FRAMEGEN_TIMES.get()));
+        }
+        // (Uncapped stays uncapped: no interval to move.)
+        if let Some(shown) = shown_cap.filter(|ms| *ms > 0.0) {
+            extra::set_cap_ms(shown);
         }
         true
     }
@@ -1318,6 +1328,19 @@ mod tests {
         assert!(!choose(Some(" EGUI ")));
     }
 
+    /// The cap counts frames shown, so frame generation switched in F1 moves
+    /// the game's interval, not the cap (2026-12-13, the user: "in amd, if
+    /// they turn on frame gen in launcher they cant turn it off in the f1 menu
+    /// fix"): 60 fps with 2x holds the game at 30; off, at 60, not at 30.
+    #[test]
+    fn frame_generation_switched_in_f1_keeps_the_cap_in_frames_shown() {
+        let sixty = 1000.0 / 60.0;
+        assert!((extra::game_interval_ms(sixty, 2.0) - 2.0 * sixty).abs() < 1e-3, "2x at 60: the game at 30");
+        assert!((extra::game_interval_ms(sixty, 1.0) - sixty).abs() < 1e-3, "off at 60: the game at 60");
+        assert!((extra::game_interval_ms(1000.0 / 30.0, 4.0) - 1000.0 / 7.5).abs() < 1e-2, "4x at 30");
+        assert_eq!(extra::game_interval_ms(400.0, 4.0), 1000.0, "at most a second");
+    }
+
     #[test]
     fn the_launchers_settings_are_read_by_name() {
         assert_eq!(launcher_set(Some("MUD_HDR, mud_ambient,,")), ["MUD_HDR", "MUD_AMBIENT"]);
@@ -1967,8 +1990,9 @@ mod extra {
     }
 
     /// The frame clock's interval in frames shown (ms), `None` for the
-    /// game's own (no interval of ours).
-    fn cap_ms() -> Option<f32> {
+    /// game's own (no interval of ours). (Also read by `MudRows::set` before
+    /// frame generation changes, 2026-12-13.)
+    pub(super) fn cap_ms() -> Option<f32> {
         crate::live::FRAME_INTERVAL_SET.get().then(|| crate::live::FRAME_INTERVAL_MS.get() / shown_per_frame())
     }
 
@@ -1997,13 +2021,21 @@ mod extra {
     }
 
     /// [`set_cap`] for an interval of `shown` ms a frame shown (2026-12-12:
-    /// also the typed cap's, [`TYPED_CAP_ROW`]).
-    fn set_cap_ms(shown: f32) {
-        let ms = (shown * shown_per_frame()).min(1000.0);
+    /// also the typed cap's, [`TYPED_CAP_ROW`]; and `MudRows::set`'s after
+    /// frame generation changes, 2026-12-13).
+    pub(super) fn set_cap_ms(shown: f32) {
+        let ms = game_interval_ms(shown, shown_per_frame());
         let set = MudRows.set(CAP_MS, &ms.to_string());
         if set && MudRows.set(CAP_SET, "on") {
             choose_value("frame_interval_ms", &format!("{shown:.3}"));
         }
+    }
+
+    /// The game's interval (ms) for a cap of `shown` ms a frame shown with
+    /// `per_frame` frames shown for each of the game's (2026-12-13, pulled out
+    /// of [`set_cap_ms`] for its test): at most a second.
+    pub(super) fn game_interval_ms(shown: f32, per_frame: f32) -> f32 {
+        (shown * per_frame).min(1000.0)
     }
 
     // ------------------------------------------------ the typed frame cap (2026-12-12)

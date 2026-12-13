@@ -1348,6 +1348,10 @@ pub fn note_exit_held() {
 ///
 /// # Safety
 /// `base` is the mapped title image and none of its code runs yet ([`install`]).
+// Not called since 2026-12-13: the seat belt is off the menu while it is bugged
+// (the user: "remove seatbelt from ... mod menu its bugged"), so its hook is not
+// put in; kept, with what it calls, for the fix. The same on the CMAC Engine.
+#[allow(dead_code)]
 unsafe fn install_seat_belt(base: usize) {
     if same_code(base + LEAVE_SEAT, &bytes(LEAVE_SEAT_HEX)).is_err() {
         tracing::info!("mod menu: the game's way out of a seat is not the code expected; no seat belt");
@@ -2170,11 +2174,11 @@ static BACKEND: Backend = Backend;
 /// `base` is the mapped title image and none of its code runs yet.
 pub unsafe fn install(base: usize, needs_update: Option<(usize, &'static [u8])>) {
     mudskipper_gpu::overlay::modmenu::set_cheats(&BACKEND);
-    // The seat belt's detour on the game's way out of a seat, while none of
-    // the title's code runs yet; it lets every leave go until the belt is on
-    // (2026-12-12 evening, the user: "seatbelt and motorbike grip no fall off").
-    // SAFETY: the caller's promise (the mapped image, no title code running).
-    unsafe { install_seat_belt(base) };
+    // The seat belt's detour (`install_seat_belt`, since 2026-12-12 evening)
+    // is no longer put in on the game's way out of a seat: the seat belt is
+    // off the menu while it is bugged (2026-12-13, the user: "remove seatbelt
+    // from ... mod menu its bugged"), so that function runs as it is. The same
+    // on the CMAC Engine.
     let state = match needs_update {
         None => Err("no call-in is known for this build of the game".to_owned()),
         // SAFETY: the caller's promise; `hook_entry` compares the bytes first.

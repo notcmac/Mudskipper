@@ -892,7 +892,17 @@ impl Builder {
             return Err(Refusal::TooLarge);
         }
         let geometries = inputs::described(&h, 256)?;
-        let host = inputs::host_inputs(h.top, traced_flags(h.flags) & !inputs::PERFORM_UPDATE, h.count, &geometries, 0);
+        // (Sized with the flags it is built with: with `MUD_RT_HOST_COMPACT`
+        // a bottom level asked with no flags is built with compaction allowed
+        // ([`host_compacts`]), which a driver may size larger; sized without
+        // it, the title's range could be too small for the build, refused
+        // as `Refusal::Range`. 2026-12-13: before, only the test was made to
+        // size it so.)
+        let mut flags = traced_flags(h.flags) & !inputs::PERFORM_UPDATE;
+        if host_compacts(h.top, flags) {
+            flags |= inputs::ALLOW_COMPACTION;
+        }
+        let host = inputs::host_inputs(h.top, flags, h.count, &geometries, 0);
         let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
         // SAFETY: the inputs and the descriptions they point at live through the call.
         unsafe { self.device.GetRaytracingAccelerationStructurePrebuildInfo(&host, &mut info) };
@@ -932,9 +942,7 @@ impl Builder {
         // (`MUD_RT_HOST_COMPACT`: a bottom level the title builds once, with
         // neither updates nor compaction allowed, is built with compaction
         // allowed, to be compacted on the host.)
-        let host_compact = host_compact_on()
-            && !h.top
-            && flags & (inputs::ALLOW_UPDATE | inputs::ALLOW_COMPACTION | inputs::PERFORM_UPDATE) == 0;
+        let host_compact = host_compacts(h.top, flags);
         if host_compact {
             flags |= inputs::ALLOW_COMPACTION;
         }
@@ -2034,6 +2042,15 @@ fn moves_text() -> String {
 /// structure memory 814.6 MB before, 523.9 MB after, the ledger's 790-834 MB
 /// of structures 516-537 MB. `0`: built and kept as the title asks, as
 /// before.
+/// Whether a level of `top` asked with `flags` (as traced) is built with
+/// compaction allowed on the host: a bottom level with neither updates nor
+/// compaction asked ([`host_compact_on`]). One rule for the build
+/// (`Builder::job`) and its sizes (`Builder::sizes`), so the size the title
+/// is told is the size built.
+fn host_compacts(top: bool, flags: u32) -> bool {
+    host_compact_on() && !top && flags & (inputs::ALLOW_UPDATE | inputs::ALLOW_COMPACTION | inputs::PERFORM_UPDATE) == 0
+}
+
 pub(crate) fn host_compact_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {

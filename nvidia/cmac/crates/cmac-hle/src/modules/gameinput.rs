@@ -725,6 +725,47 @@ fn map_marks(pads: &[Option<PadState>; PADS]) {
     }
 }
 
+/// Start held at the last poll ([`start_presses`], 2026-12-13).
+static START_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Start newly pressed while the pipelines hold the title's input (`held`):
+/// the "compile all" notice shows (`cmac_gpu::pipeline::start_pressed_while_held`;
+/// 2026-12-13, the user: "the complie all should not allow you to click x for
+/// player on ps5 or a on xbox until they are all complied / if the user does
+/// click it it will give a popup mudskipper style"). Followed every poll, so a
+/// press held from before the hold counts once it is let go and pressed again.
+fn start_presses(pads: &[Option<PadState>; PADS], keys: &[KeyState], held: bool) {
+    let down = start_down(pads, keys);
+    let was = START_HELD.swap(down, Ordering::Relaxed);
+    if held && down && !was {
+        cmac_gpu::pipeline::start_pressed_while_held();
+    }
+}
+
+/// Whether start is held: A or Menu on a pad (Cross or Options on a
+/// PlayStation one), Enter or Space on the keyboard (2026-12-13).
+fn start_down(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
+    keys.iter().any(|k| matches!(k.virtual_key, 0x0D | 0x20)) || pads.iter().flatten().any(|p| p.buttons & (A | MENU) != 0)
+}
+
+#[cfg(test)]
+#[test]
+fn start_is_a_or_menu_on_a_pad_enter_or_space_on_the_keyboard() {
+    // (The "compile all" notice's press, 2026-12-13.)
+    let pad = |buttons| {
+        let mut pads: [Option<PadState>; PADS] = [None; PADS];
+        pads[1] = Some(PadState { buttons, ..Default::default() });
+        pads
+    };
+    let key = |vk| KeyState { virtual_key: vk, ..Default::default() };
+    assert!(start_down(&pad(A), &[]));
+    assert!(start_down(&pad(MENU), &[]));
+    assert!(!start_down(&pad(B | X | Y | VIEW), &[]));
+    assert!(start_down(&[None; PADS], &[key(0x0D)]));
+    assert!(start_down(&[None; PADS], &[key(0x20)]));
+    assert!(!start_down(&[None; PADS], &[key(0x1B), key(0x46)]));
+}
+
 /// Whether the button that gets the player out of a vehicle is held: Y on a
 /// pad (Triangle on a PlayStation one), F or Enter on the keyboard (the seat
 /// belt's, 2026-12-12 evening).
@@ -1203,7 +1244,13 @@ impl Hub {
         let keys = timed_test_key(keys);
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
-        let blocked = menu_input(&pads, &keys) || cmac_gpu::pipeline::holding_input();
+        // (Both asked each poll since 2026-12-13: a press of start while only
+        // the pipelines hold the input shows the "compile all" notice,
+        // [`start_presses`].)
+        let menu = menu_input(&pads, &keys);
+        let pipelines = cmac_gpu::pipeline::holding_input();
+        start_presses(&pads, &keys, pipelines && !menu);
+        let blocked = menu || pipelines;
         // Noclip's controls, read while it is on (the mod menu, 2026-12-09).
         if crate::title_cheats::noclip() {
             crate::title_cheats::set_fly_controls(if blocked { 0 } else { fly_controls(&pads, &keys) });
