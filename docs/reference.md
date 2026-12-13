@@ -5,7 +5,7 @@
 > launcher setting, script option, switch and tool. Some measurements in it are older than
 > the README's.
 
-A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer that
+A fork of VIctory, a compatibility layer that
 runs an Xbox Series title natively on Windows from files you supply yourself. This
 fork targets AMD RDNA 4 (Radeon RX 9070 XT) and aims for a **steady 30 fps** first,
 then for higher frame rates and a correct picture.
@@ -1016,9 +1016,9 @@ offline, DirectStorage, audio) and translates its graphics:
 This is a tree of other people's work with more on top. The history is kept, and
 commits taken from elsewhere name the commit and its author.
 
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its contributors:
+- **VIctory** by Marvisak and its contributors:
   the loader, the runtime services, the Direct3D 12 back end and the shader recompiler.
-- **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**: the fork this
+- **fxceless/victory-fork**: the fork this
   line started from, and the people whose pull requests it carries.
 - **VIctory on an RX 7900 XTX**: the porting approach, renderer patches and much of the
   submit pipeline this fork builds on.
