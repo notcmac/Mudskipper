@@ -19,7 +19,7 @@
   <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.4.2/launcher-settings.png" alt="Settings: upscaler, frame generation, frame cap and more" width="49%">
 </p>
 
-**[Download the latest release](https://github.com/notcmac/Mudskipper/releases/latest)** &nbsp;|&nbsp; **[Join the Discord](https://discord.com/invite/UjhwgXUuue)** &nbsp;|&nbsp; [What's new in 1.4.2](docs/release-notes/v1.4.2.md)
+**[Download the latest release](https://github.com/notcmac/Mudskipper/releases/latest)** &nbsp;|&nbsp; **[Join the Discord](https://discord.com/invite/UjhwgXUuue)** &nbsp;|&nbsp; [What's new in 1.5](docs/release-notes/v1.5.0.md)
 
 ## One file, everything inside
 
@@ -65,6 +65,8 @@ Plan on 10 to 20 minutes in all; then the game starts, free of shader stutter. *
 
 It happens once. It runs again after a new graphics driver (which empties the driver's cache), if you clear the shader cache in AMD Software, or after a Mudskipper update that changes the translator. The release notes say when that is.
 
+> **Give it a few games.** The compile covers every pipeline the launcher knows of, but your first few games can still meet new ones: a place, a mission or an effect you haven't seen yet. Each new one is kept, so it stutters only that once. Play a few sessions, or for a while, and the stutter goes away for good.
+
 ---
 
 ## NVIDIA side: the CMAC Engine
@@ -72,10 +74,22 @@ It happens once. It runs again after a new graphics driver (which empties the dr
 **The CMAC Engine is not a copy of one port.** It starts from LarpCity's open-source engine and brings together the core work of the major open-source projects for this title: vodka, MiniXS, larp-amd, Darner, Kelvaroq, VI-Ultrawide and many single fixes from their contributors. Each is credited by name in [CREDITS.md](CREDITS.md), down to the change ([port notes](nvidia/cmac-port-notes.md)). On top of that sits a large body of our own work:
 
 - **DLSS, DLSS frame generation and Reflex**, NVIDIA's own, packed in. Since 1.4.2, frame generation no longer rebuilds its frames when the HUD changes (a vehicle spawned, a menu switched), which caused a hitch of 40 to 57 ms.
-- **The speed pack, on by default.** Faster shader maths, a lighter render-context clear on Intel processors, tighter texture memory, buffers moved back to the card when there is room, cached lookups while command lists are translated, and the game's own anti-aliasing left out while DLSS does that job. Any one can be turned off (see [Extra settings](#extra-settings)).
+- **The speed pack, on by default.** Faster shader maths, a lighter render-context clear on Intel processors, tighter texture memory, buffers moved back to the card when there is room, and cached lookups while command lists are translated. Any one can be turned off (see [Extra settings](#extra-settings)). The game's own anti-aliasing stays on since 1.5: leaving it out changed the picture, and benchmarks showed the pack is faster without it.
 - **Memory work for every card size**: card copies that ask only whether the card has room, memory committed in pieces, idle textures aged out on time as well as frames.
 - **Mudskipper's menus.** The F1 settings menu, the F3 performance panel and the F11 mod menu, the same as on AMD.
 - **A faster first start** (below), and **ray tracing**, with Darner's lighting stand-in where ray tracing is off. Ultrawide output is an option.
+
+### Against LarpCity and vodka
+
+One tester's RTX 5080 ran the same route, at the same settings, through each NVIDIA build (RTSS, about 85 seconds each):
+
+| Build | Average | 1% low | 0.1% low |
+|---|---|---|---|
+| **Mudskipper 1.5 (CMAC Engine)** | **49.9 fps** | **29.1** | **24.2** |
+| vodka | 46.1 fps | 23.8 | 19.7 |
+| LarpCity's main build | 41.3 fps | 14.4 | 4.0 |
+
+The 1% and 0.1% lows are the stutter figures: the higher, the smoother. LarpCity and vodka were run the evening before, before that PC's page file was set to a fixed size, so their lows may be a little better on a fixed page file. Yours will differ with your processor.
 
 ### The first start on NVIDIA: 10 to 15 minutes, once
 
@@ -86,6 +100,8 @@ The first time you press **Play**, choose **Compile now**. The launcher prepares
 3. **The rest over the next few minutes.**
 
 Plan on 10 to 15 minutes in all. It happens once. It runs again only after a new graphics driver, or an update that changes the engine's shaders, and the release notes say when that is.
+
+> **Give it a few games.** The compile covers every pipeline the launcher knows of, but your first few games can still meet new ones: a place, a mission or an effect you haven't seen yet. Each new one is kept, so it stutters only that once. Play a few sessions, or for a while, and the stutter goes away for good.
 
 ---
 
@@ -148,7 +164,7 @@ Engine switches go in the text box at the bottom of **Settings > Performance**, 
 |---|---|
 | The launcher's bottom row is not all green | Click the amber or red check: it opens the page that fixes it. |
 | Windows Defender blocks or deletes `mudskipper.exe` | A false alarm: the file is not signed and carries other programs inside it. Restore it and add the game's folder to Defender's exclusions, or [build it yourself](#build-it-yourself). |
-| Stutters | Let the launcher compile the pipelines (Play, then **Compile now**). After a new graphics driver this runs again. |
+| Stutters | Let the launcher compile the pipelines (Play, then **Compile now**). After a new graphics driver this runs again. The first few games can still find new pipelines; each is kept, so play a few sessions and it settles. Check that the page file is a fixed size (**PC Checks**). |
 | The game won't start or crashes | The launcher says the likely cause when the game closes. If that does not help: **Settings**, **Performance**, **Safe settings**, then try again. |
 | "Device Removed" on NVIDIA | Open **PC Checks**: it raises the driver's shader memory for you. More: [On an NVIDIA RTX card](docs/reference.md#on-an-nvidia-rtx-card). |
 | Low frame rate | Pick a faster upscaler setting (DLSS Balanced, or FSR Balanced) or lower ray tracing under **Settings**, **Graphics**. Your card's best settings are in `BEST-SETTINGS.txt`. |

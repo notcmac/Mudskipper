@@ -12,7 +12,7 @@ two goals:
 > and from the launcher's own memory check. Nobody has measured every card in this list. Start
 > here, then check with the in-game figures ([Check it in the game](#check-it-in-the-game)).
 
-## Three things to know first
+## Four things to know first
 
 1. **The processor sets the frame rate.** Upstream's reports put the game at about **20 to 30
    frames a second on nearly every card**, from an RTX 2070 to an RTX 4090. The upscaler mode and
@@ -27,6 +27,11 @@ two goals:
    mirrors, water and more (textures stay). *Console (Series X)* sets nothing: the game uses its
    own levels for the console profile you run. This sheet only changes the options it names, each
    for a stated reason.
+4. **Give it a few games.** Let the launcher compile the pipelines before your first game (**Play**,
+   then **Compile now**). Your first few games can still meet new ones (a place, a mission or an
+   effect you haven't seen yet), and each stutters once. Each is kept, so play a few sessions, or
+   for a while, and the stutter goes away for good. Judge your settings after that, not in the
+   first game.
 
 ## Find your card
 
