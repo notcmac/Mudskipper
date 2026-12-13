@@ -32,6 +32,12 @@ fn main() {
         for arg in ["/EXPORT:D3D12SDKVersion,DATA", "/EXPORT:D3D12SDKPath,DATA", "/DELAYLOAD:d3d12.dll", "delayimp.lib"] {
             println!("cargo:rustc-link-arg-bins={arg}");
         }
+        // An 8 MB stack for the main thread (2026-12-13), not Windows' 1 MB
+        // default: the debug build with every feature (CI's diagnostics tests)
+        // overflowed it in `main` before a command ran (`tests/census.rs`).
+        // Only reserved address space: the stack's pages are committed as it
+        // grows, so the RAM in use stays the same.
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
