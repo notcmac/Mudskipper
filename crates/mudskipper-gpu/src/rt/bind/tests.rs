@@ -410,6 +410,17 @@ fn the_views_to_miss_are_read_by_program() {
     assert_eq!(named, vec![("a1b20bc47e3c9597".to_owned(), 0b10), ("17829ac71aab4e8d".to_owned(), 0b11)]);
 }
 
+/// `MUD_RT_MISS_VIEWS` and `MUD_RT_MISS_VIEWS_B`: each list counts in the
+/// phases it is in force alone; both, their views together.
+#[test]
+fn the_views_to_miss_join_the_lists_in_force() {
+    assert_eq!(views_missing(&[(false, 0b100), (false, 0b011)]), 0);
+    assert_eq!(views_missing(&[(true, 0b100), (false, 0b011)]), 0b100);
+    assert_eq!(views_missing(&[(false, 0b100), (true, 0b011)]), 0b011);
+    assert_eq!(views_missing(&[(true, 0b100), (true, 0b011)]), 0b111);
+    assert_eq!(views_missing(&[]), 0);
+}
+
 /// `MUD_RT_WALKER_ROOTS`: an address with no copy of its page reads zeros,
 /// one with a copy of zeros too; only bytes not all zeros are a walk.
 #[test]

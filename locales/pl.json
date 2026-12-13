@@ -1521,8 +1521,6 @@
     "row.mud_reflect_standin_most.label": "Limit odbić",
     "row.mud_reflect_water.about": "Ogranicza odbicia nieba w zakrytej wodzie (pod mostami i pomostami, w krytych basenach) tym samym oszacowaniem i testem oświetlenia niebem co odbicia nieprzezroczyste. 0 zachowuje wynik gry.",
     "row.mud_reflect_water.label": "Odbicia na wodzie",
-    "row.mud_sharpen.about": "Wyostrza przeskalowany obraz własnym wyostrzaniem FSR (RCAS): od 0 wył. (gra nie prosi o żadne) do 1 najsilniej; około 0,2 do 0,5 przywraca szczegóły w trybach Wydajność i Zrównoważony. FSR na każdej karcie; przy DLSS jego obraz wyostrza NVIDIA Image Scaling. Na żywo.",
-    "row.mud_sharpen.label": "Wyostrzanie",
     "row.mud_skip_empty_lists.about": "Listy gry, w których nie zapisano nic poza ustawieniami (bez rysowania, dispatchu, kopiowania, czyszczenia ani bariery), nie są wysyłane do karty graficznej: taka lista nic tam nie robi, a przejście do listy zajmuje karcie około 7 µs. Klatka miała około 225 list gry, z czego około 138 bez rysowania. Domyślnie wł.; wył.: wysyłane jak wcześniej. Drugie wiersze nagrania liczą listy i te pominięte. Na żywo.",
     "row.mud_skip_empty_lists.label": "Pomijaj puste listy",
     "row.mud_startup_card.about": "Mały panel w prawym górnym rogu, który mówi, co robi start (shadery, potoki, wczytywanie gry). Zapamiętywane na kolejne uruchomienia.",

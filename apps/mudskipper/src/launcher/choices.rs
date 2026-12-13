@@ -201,9 +201,12 @@ fn graphics_moved_once(c: &Choices, saved: Option<&str>, defaults: Option<&str>)
     let since = if c.plays_mudskipper() { "2026-12-12" } else { "2026-12-10" };
     saved == Some(GRAPHICS[1].0) && defaults.is_none_or(|d| d < since)
 }
-/// Sharpening of the upscaled picture (`MUD_SHARPEN`, kept in the menu's
-/// file; the NVIDIA engine's `upscaler_sharpening`): the value, then its
-/// name. Off by default, as the game.
+/// Sharpening of the upscaled picture where the NVIDIA engine (cmac) plays
+/// (its `upscaler_sharpening`, kept in the launcher's own file as
+/// `nv_sharpen`): the value, then its name. Off by default, as the game.
+/// (Mudskipper's own engine has none: `MUD_SHARPEN` was removed at the
+/// user's word, 2026-12-13; a line of it an earlier launcher left in the
+/// menu's file is ignored.)
 pub(super) const SHARPEN: [(&str, &str); 11] = [
     ("0", "Off"),
     ("0.1", "0.1"),
@@ -265,8 +268,8 @@ pub(super) struct Choices {
     pub target_fps: String,
     /// An index of [`OUTPUTS`]: the game's output size.
     pub output: usize,
-    /// An index of [`SHARPEN`]: the upscaled picture's sharpening, shared
-    /// with the in-game menu (F1 Graphics: Sharpening).
+    /// An index of [`SHARPEN`]: the upscaled picture's sharpening where cmac
+    /// plays, handed to its F1 menu (Picture: Upscaler sharpening).
     pub sharpen: usize,
     /// Milliseconds, as `MUD_FRAME_INTERVAL_MS` takes them.
     pub cap: String,
@@ -825,6 +828,9 @@ impl Choices {
         // Reflex and the performance panel at the start where cmac plays
         // (2026-12-08); unsaved, their defaults.
         c.reflex = own.get("nv_reflex").and_then(|v| REFLEX.iter().position(|(k, _)| k == v)).unwrap_or(c.reflex);
+        // Cmac's sharpening (2026-12-13: in the menu's file before, as the
+        // AMD engine's, which has none since).
+        c.sharpen = own.get("nv_sharpen").and_then(|v| SHARPEN.iter().position(|(k, _)| k == v)).unwrap_or(c.sharpen);
         c.antilag = own.get("amd_antilag").map_or(c.antilag, |v| v.trim() == ANTILAG[1].0);
         c.perf_overlay = own.get("nv_perf_overlay").and_then(|v| PERF_OVERLAY.iter().position(|(k, ..)| k == v)).unwrap_or(c.perf_overlay);
         if let Some(profile) = menu.get("fsr_profile") {
@@ -838,10 +844,6 @@ impl Choices {
         }
         c.fsr4 = menu.get("fsr_version").map_or(c.fsr4, |v| v == "4");
         c.framegen = menu.get("fsr_framegen").map_or(c.framegen, |v| v == "1");
-        // (The menu keeps any number from 0 to 1: the nearest tenth.)
-        if let Some(v) = menu.get("MUD_SHARPEN").and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()) {
-            c.sharpen = ((v.clamp(0.0, 1.0) * 10.0).round() as usize).min(SHARPEN.len() - 1);
-        }
         // (`MUD_HDR` is no longer read: R5-5, 2026-12-07.)
         if let Some(cap) = menu.get("frame_interval_ms").filter(|v| v.parse::<f64>().is_ok()) {
             c.cap = cap.clone();
@@ -949,6 +951,8 @@ impl Choices {
             // Reflex and the performance panel at the start where cmac
             // plays (2026-12-08).
             ("nv_reflex", REFLEX[self.reflex.min(REFLEX.len() - 1)].0),
+            // Cmac's sharpening (2026-12-13).
+            ("nv_sharpen", SHARPEN[self.sharpen.min(SHARPEN.len() - 1)].0),
             // AMD Anti-Lag 2 where cmac plays on an AMD card (2026-12-10).
             ("amd_antilag", ANTILAG[usize::from(self.antilag)].0),
             ("nv_perf_overlay", PERF_OVERLAY[self.perf_overlay.min(PERF_OVERLAY.len() - 1)].0),
@@ -964,7 +968,6 @@ impl Choices {
         let mut text = with_line(old, "fsr_profile", PROFILES[self.fsr].0);
         text = with_line(&text, "fsr_version", if self.fsr4 { "4" } else { "3" });
         text = with_line(&text, "fsr_framegen", if self.framegen { "1" } else { "0" });
-        text = with_line(&text, "MUD_SHARPEN", SHARPEN[self.sharpen.min(SHARPEN.len() - 1)].0);
         // HDR removed as an option (Round 5 R5-5, 2026-12-07): the lines an
         // earlier launcher or F1 kept are dropped, so the next start is SDR.
         for gone in HDR_KEYS {

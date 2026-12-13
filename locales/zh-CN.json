@@ -1521,8 +1521,6 @@
     "row.mud_reflect_standin_most.label": "反射上限",
     "row.mud_reflect_water.about": "使用与不透明反射相同的估算值和天空照明测试，限制有遮盖的水面中的天空反射（桥下、码头下、室内泳池）。0 保留游戏的设置。",
     "row.mud_reflect_water.label": "水面反射",
-    "row.mud_sharpen.about": "用 FSR 自带的锐化（RCAS）锐化超分后的画面：0 为关闭（游戏不要求锐化），1 最强；约 0.2 到 0.5 可在性能和平衡模式下找回细节。任何显卡均可使用 FSR；使用 DLSS 时由 NVIDIA Image Scaling 锐化其画面。实时生效。",
-    "row.mud_sharpen.label": "锐化",
     "row.mud_skip_empty_lists.about": "游戏的列表中如果只记录了设置（没有绘制、调度、拷贝、清除或屏障），就不发送到显卡：这样的列表在显卡上什么也不做，而切换到一个列表会耗费显卡约 7 µs。一帧中游戏约有 225 个列表，其中约 138 个没有绘制。默认开启；关闭：与之前一样发送。记录的每秒行会统计列表数和被省略的列表数。实时生效。",
     "row.mud_skip_empty_lists.label": "省略空列表",
     "row.mud_startup_card.about": "右上角的小卡片，说明启动正在做什么（着色器、管线、游戏加载）。会保存到之后的运行。",
