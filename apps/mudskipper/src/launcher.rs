@@ -1039,6 +1039,19 @@ fn ended(job: Job, how: &Result<u32>, by_play_now: bool) -> (console::Level, Str
 fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND, then_warm: bool) -> Result<u32> {
     let game = Path::new(&c.exe);
     let dir = game.parent().filter(|p| p.is_dir()).context("The game's executable was not found.")?;
+    // A PC game's folder is refused with words that say so (2026-12-13: a
+    // Windows game the Xbox app installed, started in the game's place, was
+    // told as an antivirus stopping it; the user: "fixed make sure it doesnt
+    // happen again"). The launcher no longer finds one by itself
+    // ([`executable_in`]); this is for one chosen by hand.
+    if std::fs::read(dir.join("MicrosoftGame.config")).is_ok_and(|bytes| for_pc_only(&manifest_text(&bytes))) {
+        anyhow::bail!(
+            "This is a PC game, not the console game Mudskipper plays: the MicrosoftGame.config in {} names a \
+             Windows executable. Choose the game's executable in the folder the whole game was extracted to (on \
+             Home, or Settings > Game & tools), or put mudskipper.exe in that folder and start it from there.",
+            dir.display()
+        );
+    }
     // Refused only when the executable is plainly alone: no manifest and no
     // DLL beside it (2026-12-06: refusing every folder whose manifest did
     // not name it stopped games that would have run; a folder that is the
@@ -1497,34 +1510,78 @@ fn manifest_text(bytes: &[u8]) -> String {
     }
 }
 
-/// The `Name` of the first `<Executable Ã¢â‚¬Â¦>` element in a manifest's text, as
-/// a file name.
+/// The `Name` of the first `<Executable Ã¢â‚¬Â¦>` element in a manifest's text that
+/// is not a PC game's ([`for_pc`]), as a file name.
+///
+/// Since 2026-12-13 an element whose `TargetDeviceFamily` is `PC` is passed
+/// over: an RTX 5070 Ti's fresh launcher, started outside the game's folder,
+/// took a PC game the Xbox app installed (`C:\XboxGames\<title>\Content`,
+/// whose manifest names a `TargetDeviceFamily="PC"` placeholder) for the
+/// game, since drive C: is looked at before the game's drive; the run then
+/// stopped with "Access is denied" and was told as an antivirus (the user:
+/// "fixed make sure it doesnt happen again"). A console package names
+/// `Scarlett` or `XboxOne`; an element without the attribute is taken, as
+/// before.
 fn executable_in(manifest: &str) -> Option<String> {
+    let tag = executable_tags(manifest).find(|tag| !attribute(tag, "TargetDeviceFamily").is_some_and(for_pc))?;
+    let value = attribute(tag, "Name")?;
+    let name = value.rsplit(['\\', '/']).next()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// The attributes of each `<Executable Ã¢â‚¬Â¦>` element in a manifest's text, in
+/// order. (Split out of [`executable_in`] on 2026-12-13, so that
+/// [`for_pc_only`] reads the same elements.)
+fn executable_tags(manifest: &str) -> impl Iterator<Item = &str> {
     let mut rest = manifest;
-    let tag = loop {
-        let at = rest.find("<Executable")?;
-        let after = &rest[at + "<Executable".len()..];
-        // `<ExecutableList>` is the list around it, not the element.
-        if after.starts_with(|ch: char| ch.is_whitespace()) {
-            break &after[..after.find('>')?];
+    std::iter::from_fn(move || {
+        loop {
+            let at = rest.find("<Executable")?;
+            let after = &rest[at + "<Executable".len()..];
+            rest = after;
+            // `<ExecutableList>` is the list around it, not the element.
+            if after.starts_with(|ch: char| ch.is_whitespace()) {
+                return Some(&after[..after.find('>')?]);
+            }
         }
-        rest = after;
-    };
+    })
+}
+
+/// The value of the attribute `key` in an element's attributes, single or
+/// double quoted; a longer name ending in it (`OverrideDisplayName` for
+/// `Name`) is not it. (Split out of [`executable_in`] on 2026-12-13, for
+/// `TargetDeviceFamily` as well as `Name`.)
+fn attribute<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
     let mut attrs = tag;
-    let value = loop {
-        let at = attrs.find("Name")?;
+    loop {
+        let at = attrs.find(key)?;
         let before = attrs[..at].chars().next_back();
-        let after = attrs[at + 4..].trim_start();
+        let after = attrs[at + key.len()..].trim_start();
         if before.is_some_and(char::is_whitespace) && after.starts_with('=') {
             let after = after[1..].trim_start();
             let quote = after.chars().next().filter(|q| *q == '"' || *q == '\'')?;
             let inner = &after[1..];
-            break &inner[..inner.find(quote)?];
+            return Some(&inner[..inner.find(quote)?]);
         }
-        attrs = &attrs[at + 4..];
-    };
-    let name = value.rsplit(['\\', '/']).next()?.trim();
-    (!name.is_empty()).then(|| name.to_owned())
+        attrs = &attrs[at + key.len()..];
+    }
+}
+
+/// Whether a `TargetDeviceFamily` is a PC's (`PC` in a GDK package,
+/// `Windows.Desktop` in an older one): a Windows game, never one Mudskipper
+/// plays (2026-12-13, [`executable_in`]).
+fn for_pc(family: &str) -> bool {
+    let family = family.trim();
+    family.eq_ignore_ascii_case("PC") || family.eq_ignore_ascii_case("Windows.Desktop")
+}
+
+/// Whether a manifest is a PC game's: it names executables, every one of them
+/// for a PC. Such a folder is refused before a run with words that say so
+/// (2026-12-13: a PC game chosen by hand was started and told as an
+/// antivirus).
+fn for_pc_only(manifest: &str) -> bool {
+    let mut tags = executable_tags(manifest).peekable();
+    tags.peek().is_some() && tags.all(|tag| attribute(tag, "TargetDeviceFamily").is_some_and(for_pc))
 }
 
 /// A whole game near `here` (where this program is): in a folder under it,
@@ -1868,6 +1925,44 @@ mod tests {
         assert_eq!(executable_in(text).as_deref(), Some("Play.exe"));
         assert_eq!(executable_in("<Game><ExecutableList/></Game>"), None);
         assert_eq!(executable_in(""), None);
+    }
+
+    /// 2026-12-13: a PC game the Xbox app installed (`TargetDeviceFamily="PC"`)
+    /// is never the game; a console package's executable is, and one listed
+    /// after a PC one too.
+    #[test]
+    fn a_pc_games_package_is_never_the_game() {
+        let pc = "<Game configVersion=\"0\"><ExecutableList><Executable Name=\"Stub.exe\" Id=\"Game\" \
+                  TargetDeviceFamily=\"PC\" IsDevOnly=\"false\" /></ExecutableList></Game>";
+        assert_eq!(executable_in(pc), None);
+        assert!(for_pc_only(pc));
+        let desktop = "<ExecutableList><Executable Name='a.exe' TargetDeviceFamily='Windows.Desktop'/></ExecutableList>";
+        assert_eq!(executable_in(desktop), None);
+        let console = "<ExecutableList><Executable Name=\"game.exe\" Id=\"G\" TargetDeviceFamily=\"Scarlett\" \
+                       OverrideDisplayName=\"x\" /></ExecutableList>";
+        assert_eq!(executable_in(console).as_deref(), Some("game.exe"));
+        assert!(!for_pc_only(console));
+        let both = "<ExecutableList><Executable Name=\"pc.exe\" TargetDeviceFamily=\"PC\"/>\
+                    <Executable Name=\"one.exe\" TargetDeviceFamily=\"XboxOne\"/></ExecutableList>";
+        assert_eq!(executable_in(both).as_deref(), Some("one.exe"));
+        assert!(!for_pc_only(both));
+        // No family named: taken, as before; and no manifest at all is not a PC game's.
+        assert!(!for_pc_only(&manifest("game.exe")));
+        assert!(!for_pc_only(""));
+        // A PC game chosen before (the launcher's own pick until 2026-12-13) gives way to the whole game.
+        let pc_dir = tempfile::tempdir().unwrap();
+        std::fs::write(pc_dir.path().join("Stub.exe"), b"MZ").unwrap();
+        std::fs::write(pc_dir.path().join("MicrosoftGame.config"), pc).unwrap();
+        let stub = pc_dir.path().join("Stub.exe");
+        assert!(!whole(&stub));
+        let root = tempfile::tempdir().unwrap();
+        let here = root.path().join("launcher");
+        let game = here.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("game.exe"), b"MZ").unwrap();
+        std::fs::write(game.join("MicrosoftGame.config"), console).unwrap();
+        assert_eq!(game_to_play(&stub.to_string_lossy(), &here), Some(game.join("game.exe")));
+        assert_eq!(game_in(pc_dir.path()), None);
     }
 
     #[test]
