@@ -528,7 +528,17 @@ pub(crate) struct Stats {
     pub(crate) vram_other: Option<u64>,
     /// Other processes on the same adapter: `(estimated_total_bytes, top_processes)`.
     pub(crate) vram_others: Option<(u64, Vec<(String, u64)>)>,
+    /// The process's private commit: on this driver the card's own memory
+    /// counts in it (29-39 GB in play), so it is not the RAM used.
     pub(crate) commit: u64,
+    /// The process's RAM (2026-12-13, B5 of the memory plan): its private
+    /// working set (Task Manager's number), and its private commit less the
+    /// card's own memory in use (the census's measure, `crate::ram`).
+    pub(crate) ram_working: u64,
+    pub(crate) ram_less_card: u64,
+    /// The VRAM tier of the 12 GB control, when it is on (`MUD_VRAM_TIERS`;
+    /// `crate::host::panel`'s `vram_tier`).
+    pub(crate) vram_tier: Option<String>,
     pub(crate) ram_used: u64,
     pub(crate) ram_total: u64,
     pub(crate) commit_used: u64,
@@ -1836,6 +1846,14 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                 let ram_share = s.ram_used as f64 / s.ram_total.max(1) as f64;
                 kv(ui, t("menu.perf.system_ram"), format!("{:.1} / {:.1} GiB", gib(s.ram_used), gib(s.ram_total)), TEXT);
                 bar(ui, ram_share, if ram_share >= 0.9 { AMBER } else { BLUE_ACCENT });
+                // (2026-12-13: the game's RAM as Task Manager counts it, and
+                // without the card's memory the driver charges to its
+                // commit; the commit itself stays below, dim.)
+                kv(ui, t("perfpage.process_ram"), format!("{:.1} GiB", gib(s.ram_working)), TEXT);
+                kv(ui, t("perfpage.ram_less_card"), format!("{:.1} GiB", gib(s.ram_less_card)), TEXT);
+                if let Some(tier) = &s.vram_tier {
+                    kv(ui, t("perfpage.vram_tier"), tier.clone(), TEXT);
+                }
                 kv(ui, t("menu.perf.process_commit"), format!("{:.1} GiB", gib(s.commit)), DIM);
                 kv(ui, t("menu.perf.system_commit"), format!("{:.1} / {:.1} GiB", gib(s.commit_used), gib(s.commit_total)), DIM);
             });

@@ -194,6 +194,59 @@ pub(crate) fn pass() {
     }
 }
 
+/// How long a texture's current copy is kept from the sweep for an old copy
+/// of it that slots still keep ([`waits_for_slots`]): this pass's longest
+/// way round (5 s noted, then a sixteenth of the heap a second) with room.
+pub(crate) const SUCCESSOR_KEPT_MS: u64 = 30_000;
+
+/// Since the start: copies the sweep kept by [`waits_for_slots`], and their
+/// bytes.
+pub(crate) static SUCCESSORS_KEPT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Whether `copy`, a texture's old copy that is alive still, waits for this
+/// pass to make its slots show the texture's current copy (noted less than
+/// [`SUCCESSOR_KEPT_MS`] ago): the sweep keeps that current copy until then
+/// (`crate::resource::let_go_idle`, 2026-12-13).
+///
+/// Why: a copy the repacking moved on the card (`MUD_REPACK_COPY`) is put in
+/// use with no slot naming it yet, while the old one's slots keep that one
+/// alive. The texture was unused for 2 s at least (the moves take only
+/// such), so the sweep found the new copy idle and held by nothing, and let
+/// it go at once (in the emergency tier of `MUD_VRAM_TIERS`, 2 s idle); with
+/// no current copy left this pass could only make the old one's slots due
+/// for the texture pass, which never reaches a slot nothing draws through:
+/// the old copy kept its block under half full for good. In the standing run
+/// play-1797181394 (`MUD_POOL_HOLES=1`) 4,334 moves were put in use, 2,163
+/// slots were made to show a current copy, and 1,720 old copies (28 MB) lay
+/// in blocks under half full for the last minute, made due about a thousand
+/// times a second: 51 of 54 such blocks could not be emptied for "bytes no
+/// copy it looks at holds", 37 of them held no copy the sweep sees, 1.2 GB of
+/// holes, and no block was given back.
+pub(crate) fn waits_for_slots(copy: &ID3D12Resource) -> bool {
+    if !on() {
+        return false;
+    }
+    let noted = old().get(&(copy.as_raw() as usize)).map(|o| o.at);
+    waits_of(noted, crate::host::now_ms())
+}
+
+/// [`waits_for_slots`] for an old copy noted at `noted` (ms; `None`: not
+/// noted), at `now`. Pure.
+fn waits_of(noted: Option<u64>, now: u64) -> bool {
+    noted.is_some_and(|at| now < at.saturating_add(SUCCESSOR_KEPT_MS))
+}
+
+/// The old copies noted now that lie in blocks of textures under half full,
+/// and their bytes (the holes' line, `crate::pool::holes_tick`).
+pub(crate) fn in_sparse_blocks() -> [u64; 2] {
+    if !on() {
+        return [0; 2];
+    }
+    let sparse = sparse_blocks();
+    let [_, _, n, bytes] = held_now(&old(), sparse);
+    [n, bytes]
+}
+
 /// For the line of the card's memory by owner (`crate::vram`).
 pub(crate) fn line() -> String {
     let c: [u64; 6] = std::array::from_fn(|i| COUNTS[i].load(Relaxed));
@@ -309,5 +362,16 @@ mod tests {
         assert_eq!(at_five.get(&2), Some(&RELEASED));
         assert_eq!(at_five.get(&3), Some(&REPLACED));
         assert_eq!(held_now(&old, sparse), [3, 9 << 20, 1, 3 << 20]);
+    }
+
+    /// 2026-12-13: a texture's current copy is kept from the sweep while an
+    /// old copy of it noted here waits for its slots, for at most
+    /// [`SUCCESSOR_KEPT_MS`]; one not noted keeps nothing.
+    #[test]
+    fn a_new_copy_waits_for_its_old_ones_slots_a_while() {
+        assert!(!waits_of(None, 1_000), "not noted: the sweep goes by its own rules");
+        assert!(waits_of(Some(1_000), 1_000));
+        assert!(waits_of(Some(1_000), 1_000 + SUCCESSOR_KEPT_MS - 1));
+        assert!(!waits_of(Some(1_000), 1_000 + SUCCESSOR_KEPT_MS), "not for good: a slot kept on purpose holds it");
     }
 }

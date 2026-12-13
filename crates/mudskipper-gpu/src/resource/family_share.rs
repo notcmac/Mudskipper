@@ -1,4 +1,6 @@
-//! `MUD_TEX_FAMILY_SHARE=1` (off unless set; A/B-able with `MUD_AB` naming
+//! `MUD_TEX_FAMILY_SHARE` (on by default since 2026-12-13 (the user's fast
+//! drive with the memory set: no collapse; the user: make what we have right
+//! now default); `0` or `off` turns it off; A/B-able with `MUD_AB` naming
 //! it): one host copy for a placed block texture the title views both in its
 //! linear format and in its sRGB one.
 //!
@@ -70,15 +72,20 @@ pub(crate) fn on() -> bool {
         return on;
     }
     static BIT: OnceLock<Result<bool, u32>> = OnceLock::new();
-    // Off unless set to something other than `0` or `off` (`1` turns it on).
-    // Mud's merge (a5094fe) made it on by default; off by default again since
-    // 2026-12-12 at the user's word ("set those for default values for those
-    // switches on amd side": `MUD_TEX_FAMILY_SHARE=0`).
-    let set = || std::env::var(NAME).is_ok_and(|v| !matches!(v.trim(), "" | "0" | "off"));
+    let set = || on_of(std::env::var(NAME).ok().as_deref());
     match BIT.get_or_init(|| crate::ab::bit(NAME).map_or_else(|| Ok(set()), Err)) {
         Ok(on) => *on,
         Err(bit) => crate::ab::on(*bit),
     }
+}
+
+/// [`on`] for the variable's text: on unless `0` or `off`. Mud's merge
+/// (a5094fe) made it on by default; off by default again on 2026-12-12 at
+/// the user's word; on by default since 2026-12-13 (the user's fast drive
+/// with the memory set: no collapse; the user: make what we have right now
+/// default).
+fn on_of(value: Option<&str>) -> bool {
+    crate::switch::on_unless_off(value)
 }
 
 /// The family of a placed texture of the description `desc` (as words) if
@@ -184,6 +191,13 @@ mod tests {
 
     /// A 256x256 BC7 texture of nine levels, as the title describes one.
     const BC7: [u32; 14] = [3, 0, 0, 0, 256, 0, 256, 0x9_0001, 98, 1, 0, 0x105, 0, 0];
+
+    #[test]
+    fn on_by_default_unless_zero_or_off() {
+        // (on by default since 2026-12-13 (the user's fast drive with the memory set: no collapse; the user: make what we have right now default).)
+        assert!(on_of(None) && on_of(Some("1")) && on_of(Some("")));
+        assert!(!on_of(Some("0")) && !on_of(Some(" off ")));
+    }
 
     #[test]
     fn linear_and_srgb_block_views_are_keyed_alike() {

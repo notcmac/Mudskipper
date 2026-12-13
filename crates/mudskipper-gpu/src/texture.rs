@@ -910,7 +910,7 @@ pub(crate) fn let_go_idle() {
     let idle_ms = crate::host::ram_idle_ms(crate::host::available_ram());
     // (Over the staging blocks' cap, `MUD_STAGE_CAP_FRAMES`: as with less
     // memory free.)
-    let idle_ms = if crate::pool::staging_over_cap() { idle_ms.min(crate::pool::STAGE_CAP_IDLE_MS) } else { idle_ms };
+    let idle_ms = if crate::pool::staging_over_cap() { idle_ms.min(crate::pool::stage_cap_idle_ms()) } else { idle_ms };
     // A list that recorded an upload or a check holds the staging until it
     // is reset: one only the table holds is named by no list, recorded or
     // running.

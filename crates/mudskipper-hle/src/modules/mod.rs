@@ -51,6 +51,10 @@ pub mod xuser;
 // The title's Sleep by its place (MUD_FRAME_WAITS; R2-B1, 2026-12-06).
 #[cfg(windows)]
 mod waits;
+// The title's CreateThread, its threads' denormals flushed (MUD_DENORMALS;
+// 2026-12-13).
+#[cfg(windows)]
+mod title_threads;
 
 use crate::HleModule;
 
@@ -91,6 +95,14 @@ pub(crate) fn all() -> Vec<HleModule> {
     #[cfg(windows)]
     if mudskipper_gpu::framewaits::on() {
         all.push(waits::module());
+    }
+    // Only with `MUD_DENORMALS` on (2026-12-13; on by default since
+    // 2026-12-13 (the user's stutter drive: 'yea i tested and its really
+    // good'; the user: make them default), so registered unless it is `0` or
+    // `off`): otherwise the title's `CreateThread` goes to the host as before.
+    #[cfg(windows)]
+    if mudskipper_core::float_mode::on() {
+        all.push(title_threads::module());
     }
     all
 }

@@ -28,6 +28,10 @@ use crate::pipeline::host::HostPipeline;
 /// The title-visible part of [`State`] (fps survey B1, `crate::list::split`).
 pub(crate) mod title;
 
+/// Late finds of the looks at textures picked by index, and the ring of
+/// slots kept on being looked at (2026-12-13).
+mod late_find;
+
 /// Shader interface metadata shared by every pipeline variant and draw.
 pub(crate) struct TablePlan {
     groups: Vec<TableGroup>,
@@ -1317,6 +1321,16 @@ pub(crate) fn title_written_by(by: TitleWrite, at: usize, len: usize) {
     if !matches!(by, TitleWrite::Notice | TitleWrite::KernelRead) {
         crate::landref::wrote(at as u64, len as u64);
     }
+    // (2026-12-13: what wrote it, for the late finds, always; with
+    // `MUD_TEX_CLEANER` our copies and backs mark the textures there. Reads
+    // are told by `title_memory_read_into` and its kin. Atomics alone without
+    // the switch.)
+    match by {
+        TitleWrite::Copy | TitleWrite::CopyBack => crate::texclean::wrote(crate::texclean::Writer::Copy, at, len),
+        TitleWrite::ReadBack | TitleWrite::TextureBack => crate::texclean::wrote(crate::texclean::Writer::Back, at, len),
+        TitleWrite::Notice => crate::texclean::note(crate::texclean::Writer::Notice, at, len),
+        TitleWrite::KernelRead => {}
+    }
     #[cfg(feature = "diagnostics")]
     {
         if len == 0 {
@@ -1349,6 +1363,18 @@ pub fn title_memory_read_into(at: usize, len: usize) {
     title_written_by(TitleWrite::KernelRead, at, len);
     // (`MUD_LAND_REFRESH`: the textures there right at once.)
     crate::landref::landed(at, len);
+    // (A file read: told as it begins; its bytes are there at
+    // `title_memory_read_done`. `crate::texclean`.)
+    crate::texclean::note(crate::texclean::Writer::File, at, len);
+}
+
+/// As [`title_memory_read_into`], of a DirectStorage read whose bytes are
+/// there: with `MUD_TEX_CLEANER` the textures picked by index there are
+/// marked (2026-12-13, `crate::texclean`).
+pub fn title_memory_ds_read_into(at: usize, len: usize) {
+    title_written_by(TitleWrite::KernelRead, at, len);
+    crate::landref::landed(at, len);
+    crate::texclean::wrote(crate::texclean::Writer::Ds, at, len);
 }
 
 /// The latest frame each [`TitleWrite`] wrote `[at, at + len)` (0: none known).
@@ -1461,6 +1487,8 @@ pub(crate) fn notice_reach() -> bool {
 /// there are told so (the notice before the read came before its bytes, and
 /// a pass that took it in between uploaded what was there then).
 pub fn title_memory_read_done(at: usize, len: usize) {
+    // (`MUD_TEX_CLEANER`: the textures picked by index there marked.)
+    crate::texclean::wrote(crate::texclean::Writer::File, at, len);
     if len != 0 && notice_reach() {
         crate::descriptor::host::remapped(at, len);
     }
@@ -1476,7 +1504,19 @@ static UPLOAD_ASKED: std::sync::LazyLock<std::sync::Mutex<std::collections::Hash
 /// Slot `index` of `host` was uploaded whole after the asking `asked`
 /// (diagnostics: [`UPLOAD_ASKED`]); with [`notice_reach`] it is put in the
 /// spans notices reach (`HostHeap::texture_slot_span`).
-fn uploaded_whole(heap: &crate::descriptor::Heap, host: &crate::descriptor::host::HostHeap, index: u32, asked: u64) {
+fn uploaded_whole(
+    heap: &crate::descriptor::Heap,
+    host: &crate::descriptor::host::HostHeap,
+    index: u32,
+    asked: u64,
+    (at, len, print, frame): (u64, u64, u64, u64),
+) {
+    // (`MUD_TEX_CLEANER`: known to the cleaner, from `[at, at + len)` with
+    // fingerprint `print` in `frame`, as the record the slot holds now.)
+    if crate::texclean::on() {
+        let record = crate::descriptor::host::HostHeap::texture_slot_record(heap, index);
+        crate::texclean::uploaded(std::ptr::from_ref(host) as usize, index, record, at, len, print, frame);
+    }
     #[cfg(feature = "diagnostics")]
     {
         let mut map = UPLOAD_ASKED.lock().unwrap_or_else(|e| e.into_inner());
@@ -1633,8 +1673,10 @@ const PICKED_WHOLE_PRINT: u64 = 48 << 10;
 ///   again), or the same;
 /// - 14: askings of the kernel;
 /// - 15: textures the journal could not answer for (memory it does not
-///   watch): never found written by it.
-pub(crate) static PICKED_FOUND: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+///   watch): never found written by it;
+/// - 16: bytes of the memory of those due again by the journal (0), what
+///   the pass reads and uploads again for it (2026-12-13, for its cost).
+pub(crate) static PICKED_FOUND: [AtomicU64; 17] = [const { AtomicU64::new(0) }; 17];
 
 /// A texture picked by index was found changed `frames` after its upload,
 /// by a look at its bytes or by the journal.
@@ -1798,6 +1840,7 @@ fn picked_journal_look(heap: &crate::descriptor::Heap, host: &crate::descriptor:
     for &(index, p) in &changed {
         host.texture_slot_changed(index, frame);
         picked_found(false, frame.saturating_sub(p.uploaded));
+        PICKED_FOUND[16].fetch_add(p.len, Ordering::Relaxed);
     }
     if !same.is_empty() || !changed.is_empty() {
         let mut hot = PICKED_HOT.lock().unwrap_or_else(|e| e.into_inner());
@@ -1849,8 +1892,22 @@ fn picked_journal_look(heap: &crate::descriptor::Heap, host: &crate::descriptor:
 /// For the frame-rate line: what [`picked_journal`] found and cost since the
 /// line before, against the looks at the textures' bytes.
 pub(crate) fn picked_log(frames: f64) {
-    const N: usize = 16;
+    const N: usize = 17;
+    // (2026-12-13: the slots kept past the schedule and the late finds, every
+    // ten seconds at most.)
+    late_find::ten_second_line();
+    // (And what wrote the late ones' memory; the cleaner's work,
+    // `MUD_TEX_CLEANER`.)
+    crate::texclean::ten_second_line();
     static BEFORE: std::sync::Mutex<[u64; N]> = std::sync::Mutex::new([0; N]);
+    // (The seconds since the line before, for the journal's cost a second.)
+    static AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let seconds = AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(std::time::Instant::now())
+        .map_or(1.0, |at| at.elapsed().as_secs_f64())
+        .max(1e-3);
     let now = PICKED_FOUND.each_ref().map(|n| n.load(Ordering::Relaxed));
     let was = std::mem::replace(&mut *BEFORE.lock().unwrap_or_else(|e| e.into_inner()), now);
     let d: [u64; N] = std::array::from_fn(|i| now[i].saturating_sub(was[i]));
@@ -1895,7 +1952,9 @@ pub(crate) fn picked_log(frames: f64) {
          journal {} due again ({:.1} frames after the upload in the mean; since the start the most {}), of them {} uploaded with other \
          bytes and {} found the same bytes by the pass; {} more written with the same bytes by their whole fingerprint (no upload); by a \
          look at their bytes {} ({:.1}; the most {}); the journal asked about {:.0} textures a frame ({:.0} by the bound of their newest \
-         note alone, {:.0} it could not answer for), {:.1} askings of the kernel, {:.0} µs a frame, {:.0} of them asking the kernel",
+         note alone, {:.0} it could not answer for), {:.1} askings of the kernel, {:.0} µs a frame, {:.0} of them asking the kernel; \
+         MUD_PICKED_JOURNAL cost: {:.0} µs a frame ({:.2} ms a second) asking, {:.1} textures made due again a second ({:.1} a second \
+         uploaded again), {:.2} MB/s of their memory read again",
         u8::from(picked_journal()),
         picked_every(),
         picked_most(),
@@ -1915,6 +1974,11 @@ pub(crate) fn picked_log(frames: f64) {
         d[14] as f64 / frames,
         d[8] as f64 / frames,
         d[9] as f64 / frames,
+        d[8] as f64 / frames,
+        d[8] as f64 / 1000.0 / seconds,
+        d[0] as f64 / seconds,
+        d[12] as f64 / seconds,
+        d[16] as f64 / 1e6 / seconds,
     );
 }
 
@@ -1926,15 +1990,20 @@ pub(crate) fn picked_log(frames: f64) {
 /// minutes (play-20261127-125754), the textures were found changed 4 to
 /// 600 frames after their upload: one the title fills again later than the
 /// schedule looks showed what its memory held at the last look for good.
-static UNSTEADY: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<(usize, u32)>>> =
-    std::sync::LazyLock::new(Default::default);
+/// Once full, the least recently changed slot makes room for a new one
+/// (`MUD_UNSTEADY_RING`, on since 2026-12-13; `0`: a new one refused, as
+/// before: every drive filled it, so slots found changed later were never
+/// kept), [`late_find::Unsteady`].
+static UNSTEADY: std::sync::LazyLock<std::sync::Mutex<late_find::Unsteady>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(late_find::Unsteady::new(UNSTEADY_MOST, late_find::unsteady_ring())));
 
 /// The most slots kept in [`UNSTEADY`]: each look reads 48 KiB, so at
 /// most some 0.5 MB a frame.
 const UNSTEADY_MOST: usize = 4096;
 
-/// Since the start: slots kept in [`UNSTEADY`], looks past the schedule,
-/// and those of them that found the texture changed.
+/// Since the start: slots kept in [`UNSTEADY`] (since 2026-12-13 those kept
+/// now: with the ring they come and go), looks past the schedule, and
+/// those of them that found the texture changed.
 pub(crate) static UNSTEADY_LOOKS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 fn recheck_always() -> bool {
@@ -2016,7 +2085,7 @@ const FULL_SMALL_A_PASS: u64 = 64 << 20;
 fn small_on_full_card(view: &View, memory: Option<[u64; 4]>, spent: u64) -> Option<u64> {
     let most = full_small_bytes();
     let [budget, used, ..] = memory?;
-    if most == 0 || used >= budget || spent >= FULL_SMALL_A_PASS {
+    if most == 0 || spent >= FULL_SMALL_A_PASS {
         return None;
     }
     let bytes = match view {
@@ -2028,7 +2097,19 @@ fn small_on_full_card(view: &View, memory: Option<[u64; 4]>, spent: u64) -> Opti
         }
         _ => return None,
     };
-    (bytes > 0 && bytes <= most).then_some(bytes)
+    if bytes == 0 || bytes > most {
+        return None;
+    }
+    // (Over the budget none, as before; `MUD_VRAM_TIERS`, 2026-12-13: but
+    // where the holes of the blocks take it, no new memory, rather than a
+    // slot held back with nothing to show.)
+    if used >= budget {
+        if crate::vram_tiers::holes_free() < bytes {
+            return None;
+        }
+        crate::vram_tiers::small_in_holes();
+    }
+    Some(bytes)
 }
 
 #[cfg(test)]
@@ -2111,10 +2192,15 @@ fn note_small(at: u64, len: u64) {
 /// one is uploaded (`resource::want_level`).
 fn regrow_small(memory: Option<[u64; 4]>) {
     let Some([budget, used, ..]) = memory else { return };
+    // (`MUD_VRAM_TIERS`, 2026-12-13: at a pace by tier, 256/128/64 MB/s,
+    // 32 in emergency, the latest made first, `crate::vram_tiers::regrow_fit`;
+    // in the fast drive of 2026-12-13 33,807 textures made small regrew in
+    // about 5 s as soon as holes appeared, and ours went over the budget
+    // again. Into the holes too where the room line has none left.)
     let due: Vec<(u64, u64)> = if regrow_by_room() {
-        let room = crate::resource::room_left(memory);
+        let room = crate::resource::room_left(memory).max(crate::vram_tiers::holes_free());
         let mut made = SMALL_MADE.lock().unwrap_or_else(|e| e.into_inner());
-        let n = regrow_count(&made, room);
+        let n = crate::vram_tiers::regrow_fit(&made, regrow_count(&made, room));
         let keep = made.len() - n;
         made.split_off(keep)
     } else {
@@ -2123,7 +2209,8 @@ fn regrow_small(memory: Option<[u64; 4]>) {
             return;
         }
         let mut made = SMALL_MADE.lock().unwrap_or_else(|e| e.into_inner());
-        let keep = made.len().saturating_sub(256);
+        let n = crate::vram_tiers::regrow_fit(&made, made.len().min(256));
+        let keep = made.len() - n;
         made.split_off(keep)
     };
     HEAP_TEXTURES_SMALL[2].fetch_add(due.len() as u64, Ordering::Relaxed);
@@ -4989,6 +5076,11 @@ impl State {
             // Slots whose texture's memory the runtime mapped, unmapped or
             // wrote since the last pass are due again.
             host.texture_slots_remapped(frame);
+            // And those whose memory a write or the cleaner's hashing found
+            // changed (`MUD_TEX_CLEANER`, 2026-12-13): their look due now.
+            if crate::texclean::on() {
+                host.texture_slots_cleaned(heap, frame, (RECHECK_FRAMES.len() - 1) as u8);
+            }
             // And those whose memory the title wrote since their upload, as
             // the write journal tells (`MUD_PICKED_JOURNAL`).
             if picked_journal() {
@@ -5333,16 +5425,34 @@ impl State {
                 }
                 // (`MUD_ZERO_UPLOADS`: of those uploaded from zeros.)
                 zero_changed(key);
-                if recheck_always() {
+                let kept = recheck_always() && {
                     let mut set = UNSTEADY.lock().unwrap_or_else(|e| e.into_inner());
-                    if set.len() < UNSTEADY_MOST && set.insert(key) {
-                        UNSTEADY_LOOKS[0].fetch_add(1, Ordering::Relaxed);
-                    }
-                }
+                    let kept = set.changed(key);
+                    UNSTEADY_LOOKS[0].store(set.len() as u64, Ordering::Relaxed);
+                    kept
+                };
                 if recheck_soon() {
                     again_in = 1;
                 }
                 picked_found(true, frame.saturating_sub(uploaded));
+                // (`MUD_TEX_CLEANER`: an offence for the cleaner's order, and
+                // whether one of its marks made this look.)
+                let found_by = crate::texclean::found_changed(key, frame);
+                // (2026-12-13: each one found 56 or more frames after its
+                // upload, or past the schedule, with its texture's shape:
+                // a placed texture's, or a texture object's.)
+                // (A look a mark of the cleaner made: said apart, `MARKED FIND`.)
+                if found_by.is_some() || late_find::late(looks, frame.saturating_sub(uploaded)).is_some() {
+                    let (view, object) = match heap.handle(index).and_then(crate::descriptor::view) {
+                        Some(View::Placed(false, resource, _)) => (Some(resource), None),
+                        Some(View::Shader(object, _)) => {
+                            (None, crate::resource::texture_memory(object as This).map(|(_, d)| d.shape()))
+                        }
+                        _ => (None, None),
+                    };
+                    let what = late_find::What { view, object, kept, found_by };
+                    late_find::found_changed(index, at, len, looks, frame.saturating_sub(uploaded), &what);
+                }
                 // What wrote its memory since the upload, of what is noted
                 // (diagnostics builds).
                 #[cfg(feature = "diagnostics")]
@@ -5430,6 +5540,9 @@ impl State {
                     crate::descriptor::host::target_overlap_at("away", address, len, (resource[8], resource[4], resource[6]));
                     // Streamed out: what the slot showed is let go.
                     host.texture_slot_gone(index);
+                    // (`MUD_TEX_CLEANER`: nothing to hash; known again once
+                    // uploaded whole.)
+                    crate::texclean::forget_slot(own, index);
                     host.texture_slot_later(index, write, frame, most);
                     continue;
                 }
@@ -5736,9 +5849,13 @@ impl State {
                         if journal {
                             picked_watch(heap, host, index, (at, len), asked_before, print, frame);
                         }
-                        uploaded_whole(heap, host, index, asked_before);
+                        uploaded_whole(heap, host, index, asked_before, (at, len, print, frame));
                     }
-                    None => host.texture_slot_done(index, write, again),
+                    None => {
+                        host.texture_slot_done(index, write, again);
+                        // (`MUD_TEX_CLEANER`: not whole, not the cleaner's.)
+                        crate::texclean::forget_slot(own, index);
+                    }
                 }
                 continue;
             }
@@ -5973,9 +6090,13 @@ impl State {
                     if journal {
                         picked_watch(heap, host, index, (at, len), asked_before, print, frame);
                     }
-                    uploaded_whole(heap, host, index, asked_before);
+                    uploaded_whole(heap, host, index, asked_before, (at, len, print, frame));
                 }
-                None => host.texture_slot_done(index, write, again),
+                None => {
+                    host.texture_slot_done(index, write, again);
+                    // (`MUD_TEX_CLEANER`: not whole, not the cleaner's.)
+                    crate::texclean::forget_slot(own, index);
+                }
             }
         }
         if baking && served && !of_a_bake && !of_written {

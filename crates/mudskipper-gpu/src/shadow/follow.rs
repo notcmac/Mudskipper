@@ -1,5 +1,7 @@
 //! Windows over the title's texture pool follow its page map
-//! (`MUD_WINDOWS_FOLLOW_TITLE=1`; off by default; `MUD_AB` can pick it): the
+//! (`MUD_WINDOWS_FOLLOW_TITLE`; on by default since 2026-12-13 (the user's
+//! fast drive with the memory set: no collapse; the user: make what we have
+//! right now default); `0` or `off` turns it off; `MUD_AB` can pick it): the
 //! windows' half of `MUD_TEX_FOLLOW_TITLE` (`crate::resource::follow`, whose
 //! page map this reads), 2026-12-12.
 //!
@@ -42,7 +44,8 @@ const GONE_IDLE_MS: u64 = 250;
 const PARTLY_IDLE_MS: u64 = 5_000;
 
 /// Whether the switch is on now: `MUD_AB`'s phase, else
-/// `MUD_WINDOWS_FOLLOW_TITLE=1`.
+/// `MUD_WINDOWS_FOLLOW_TITLE` as set (on unless `0` or `off`, as
+/// `crate::resource::follow::tracking` reads it).
 pub(crate) fn on() -> bool {
     use crate::resource::follow::WINDOWS_NAME;
     if let Some(on) = crate::ab::pick(WINDOWS_NAME) {
@@ -50,7 +53,8 @@ pub(crate) fn on() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var(WINDOWS_NAME).is_ok_and(|v| v.trim() == "1");
+        // (on by default since 2026-12-13 (the user's fast drive with the memory set: no collapse; the user: make what we have right now default); `0` or `off` turns it off.)
+        let on = crate::resource::follow::default_on(std::env::var(WINDOWS_NAME).ok().as_deref());
         if on {
             tracing::info!(
                 "windows over the title's texture pool follow its page map: one over pages it unmapped goes once no list and no slot \

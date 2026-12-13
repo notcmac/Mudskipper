@@ -79,7 +79,8 @@ pub(crate) fn on() -> bool {
 /// Whether something presses whatever the sweep's plan: ours near or over
 /// the budget (`MUD_VRAM_SQUEEZE`), or the commit low.
 pub(crate) fn pressed() -> bool {
-    crate::squeeze::active() || crate::commit::low()
+    // (`MUD_VRAM_TIERS`: and past green, 2026-12-13.)
+    crate::squeeze::active() || crate::vram_tiers::active() || crate::commit::low()
 }
 
 /// A marked copy: its bytes, when it was marked or last kept (ms), the use

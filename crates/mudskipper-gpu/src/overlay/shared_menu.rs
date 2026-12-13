@@ -2476,12 +2476,23 @@ mod extra {
             (HARDWARE, "CPU".to_owned(), s.cpu_name.clone(), false),
             (HARDWARE, t("perfpage.gpu").to_owned(), s.gpu_name.clone(), false),
             (MEMORY, "VRAM".to_owned(), s.vram_local.map_or_else(|| "\u{2014}".to_owned(), |(u, b)| format!("{:.1} / {:.1} GiB", gib(u), gib(b))), false),
-            (MEMORY, t("perfpage.process_ram").to_owned(), format!("{:.1} GiB", gib(s.commit)), false),
+            // (2026-12-13: the game's RAM as Task Manager counts it, and
+            // without the card's memory, which the driver charges to the
+            // process's commit: the commit shown before was 29-39 GB in play.)
+            (MEMORY, t("perfpage.process_ram").to_owned(), format!("{:.1} GiB", gib(s.ram_working)), false),
+            (MEMORY, t("perfpage.ram_less_card").to_owned(), format!("{:.1} GiB", gib(s.ram_less_card)), false),
             (MEMORY, t("perfpage.system_ram").to_owned(), format!("{:.1} / {:.1} GiB", gib(s.ram_used), gib(s.ram_total)), false),
             (PIPELINES, t("perfpage.pipelines").to_owned(), format!("{made} / {loaded}"), false),
             (PIPELINES, t("menu.perf.compiling_now").to_owned(), s.pipelines_making.to_string(), false),
             (PIPELINES, t("perfpage.shader_cache").to_owned(), format!("{} / {}", s.shader_cache.0, s.shader_cache.1), false),
         ]);
+        // (The VRAM tier under the VRAM row, while the 12 GB control's tiers
+        // are on, `MUD_VRAM_TIERS`.)
+        if let Some(tier) = &s.vram_tier
+            && let Some(at) = out.iter().position(|row| row.0 == MEMORY)
+        {
+            out.insert(at + 1, (MEMORY, t("perfpage.vram_tier").to_owned(), tier.clone(), false));
+        }
         *FIGURES.lock().unwrap_or_else(|e| e.into_inner()) = out;
         *POINTS.lock().unwrap_or_else(|e| e.into_inner()) = points;
     }

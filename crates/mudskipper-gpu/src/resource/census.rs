@@ -423,7 +423,8 @@ fn lean_look(began: std::time::Instant) {
     crate::overlay::recording_line(&text);
 }
 
-/// `MUD_DEDUPE_EVERY_MS=<ms>` (off by default; 250 at least; with
+/// `MUD_DEDUPE_EVERY_MS=<ms>` (2000 by default since 2026-12-13; `0` off;
+/// 250 at least; with
 /// `MUD_DEDUPE_STALE`, on): the stale copies of title memory another texture
 /// holds now are looked for this often, on a thread of their own
 /// ([`stale_look`]), not only at the census's look every ten seconds; the
@@ -446,15 +447,23 @@ fn dedupe_every_ms() -> Option<u64> {
     })
 }
 
-/// [`dedupe_every_ms`] for the variable's text: unset off; 0 or not a
-/// number off; at least 250 (`2000` is Mud's every 2 s). Mud's merge
-/// (a5094fe) made unset 2000; off by default again since 2026-12-12 at the
-/// user's word ("set those for default values for those switches on amd
-/// side": `MUD_DEDUPE_EVERY_MS=0`).
+/// [`dedupe_every_ms`] for the variable's text: unset (or empty)
+/// [`DEDUPE_EVERY_DEFAULT_MS`]; `0` or not a number (`off`) off, the
+/// census's look alone as before; at least 250. Mud's merge (a5094fe) made
+/// unset 2000; off by default again on 2026-12-12 at the user's word; unset
+/// 2000 again: on by default since 2026-12-13 (the user's fast drive with
+/// the memory set: no collapse; the user: make what we have right now
+/// default).
 fn dedupe_every_of(value: Option<&str>) -> Option<u64> {
-    let value = value?;
-    value.trim().parse::<u64>().ok().filter(|&ms| ms > 0).map(|ms| ms.max(250))
+    let ms = match value.map(str::trim).filter(|v| !v.is_empty()) {
+        None => DEDUPE_EVERY_DEFAULT_MS,
+        Some(v) => v.parse::<u64>().ok()?,
+    };
+    (ms > 0).then_some(ms.max(250))
 }
+
+/// [`dedupe_every_of`] with the variable unset: every 2 s.
+const DEDUPE_EVERY_DEFAULT_MS: u64 = 2_000;
 
 /// Since the start ([`dedupe_every_ms`]): looks, their milliseconds, stale
 /// copies found.
@@ -537,9 +546,13 @@ mod tests {
         );
         stale.sort_unstable();
         assert_eq!(stale, vec![2], "2 s behind and held by nothing; a held one and one under 2 s stay; one alone stays");
-        // Off unless set (2026-12-12, the user's word after Mud's merge).
-        assert_eq!(dedupe_every_of(None), None, "off unless set");
+        // Every 2 s unless set: on by default since 2026-12-13 (the user's
+        // fast drive with the memory set: no collapse; the user: make what
+        // we have right now default); `0` (or `off`) keeps the old behaviour.
+        assert_eq!(dedupe_every_of(None), Some(2000), "every 2 s unless set");
+        assert_eq!(dedupe_every_of(Some(" ")), Some(2000));
         assert_eq!(dedupe_every_of(Some("0")), None);
+        assert_eq!(dedupe_every_of(Some("off")), None);
         assert_eq!(dedupe_every_of(Some("100")), Some(250));
         assert_eq!(dedupe_every_of(Some(" 2000 ")), Some(2000));
     }

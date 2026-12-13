@@ -214,6 +214,8 @@ impl Tiles {
             let heap = made.ok().and(heap)?;
             let n = self.heaps.len();
             crate::host::name(&heap, || format!("the alias pool's tiles as the title maps them, heap {n}"));
+            // (`MUD_HEAP_PRIORITY`: the frame's targets, high; 2026-12-13.)
+            crate::heap_priority::set(&host.device, &heap, crate::heap_priority::Kind::TitlePages, desc.SizeInBytes);
             static SLOT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
             crate::ledger::note(&heap, crate::ledger::slot_in(&SLOT, "the alias pool's heaps", true), desc.SizeInBytes, || {
                 format!("the alias pool's tiles, heap {n}")

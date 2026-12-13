@@ -9066,6 +9066,9 @@ pub(crate) mod level_pre;
 mod slot_freelist;
 /// The title's own stand-ins by channels (`MUD_STANDIN_TITLE`).
 mod standin_title;
+/// The texture cleaner's marks (`MUD_TEX_CLEANER`).
+#[cfg(windows)]
+mod tex_clean;
 
 /// Diagnostics: the program [`reading_program`] named last on this thread, as
 /// a number (its hash's first 16 digits; 0: none), for `crate::volwrite`.

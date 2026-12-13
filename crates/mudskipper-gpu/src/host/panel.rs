@@ -34,6 +34,14 @@ fn process_private_bytes() -> u64 {
     c.PagefileUsage as u64
 }
 
+/// The VRAM tier of the 12 GB control (step B2 of the memory plan,
+/// `MUD_VRAM_TIERS`, `crate::vram_tiers`) to show beside the RAM, while its
+/// tiers are on (2026-12-13): "Green", "Warn", "Reclaim" or "Emergency", the
+/// plan's names.
+fn vram_tier() -> Option<String> {
+    crate::vram_tiers::on().then(|| format!("{:?}", crate::vram_tiers::tier()))
+}
+
 /// CPU brand name from CPUID (`0x80000002..=0x80000004`), trimmed.
 fn cpu_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
@@ -636,7 +644,19 @@ impl Panel {
             let top: Vec<(String, u64)> = sample.largest.into_iter().filter(|&(_, b)| b >= (16 << 20)).take(3).collect();
             Some((total, top))
         });
-        s.commit = process_private_bytes();
+        // (2026-12-13, B5 of the memory plan: the commit holds the card's own
+        // memory on this driver; the RAM shown is the private working set,
+        // Task Manager's number, and the commit less the card's own memory in
+        // use, the census's measure.)
+        match crate::ram::private_and_working() {
+            Some((private, working)) => {
+                s.commit = private;
+                s.ram_working = working;
+            }
+            None => s.commit = process_private_bytes(),
+        }
+        s.ram_less_card = s.commit.saturating_sub(local.map_or(0, |v| v.CurrentUsage));
+        s.vram_tier = vram_tier();
         (s.ram_used, s.ram_total, s.commit_used, s.commit_total) = (ram_used, ram_total, commit_used, commit_total);
         s.texture_queue = crate::draw::HEAP_TEXTURES_QUEUE.each_ref().map(load);
         s.texture_uploads = (load(&crate::draw::HEAP_TEXTURES), load(&crate::draw::HEAP_TEXTURE_BYTES));
@@ -927,7 +947,7 @@ impl Panel {
                 tracing::info!(
                     "menu: counters now: {:.1} fps, {:.1} ms a frame (p90 {:.1}, worst {:.0}); card busy {:.0}% ({:.1} ms), submit thread {:.1} ms, \
                      copies {:.1} ms, textures {:.1} ms; translators {:.0} calls in {:.1} ms, {:.1} lists late by {:.1} ms (latest {:.1}); \
-                     video memory {:?} (used, budget), our commit {:.1} GiB, RAM {:.1}/{:.1} GiB; texture queue {:?}; pipelines being made {}, \
+                     video memory {:?} (used, budget), our commit {:.1} GiB (our RAM {:.1} GiB, without the card's memory {:.1} GiB), the PC's RAM {:.1}/{:.1} GiB; texture queue {:?}; pipelines being made {}, \
                      made/loaded/early {:?}, shader cache hits/misses {:?}",
                     s.fps,
                     s.frame_ms,
@@ -945,6 +965,8 @@ impl Panel {
                     t.latest_ms,
                     s.vram_local,
                     ui::gib(s.commit),
+                    ui::gib(s.ram_working),
+                    ui::gib(s.ram_less_card),
                     ui::gib(s.ram_used),
                     ui::gib(s.ram_total),
                     s.texture_queue,

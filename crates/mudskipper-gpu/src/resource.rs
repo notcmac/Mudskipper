@@ -34,6 +34,10 @@ pub(crate) mod family_share;
 /// room (`MUD_SWEEP_KEEP_RECENT`).
 #[cfg(windows)]
 pub(crate) mod keep_recent;
+/// Copies of placed textures whose memory another texture was given let go
+/// about four frames after their last use (`MUD_TEX_FREE_REPLACED`).
+#[cfg(windows)]
+pub(crate) mod replaced;
 
 /// The interfaces every device child also answers for.
 pub(crate) const PAGEABLE_IIDS: [Iid; 3] = [
@@ -419,7 +423,8 @@ impl Drop for Twin {
     }
 }
 
-/// `MUD_LAZY_TWINS` (on by default since 2026-12-12; `0`: off, every twin
+/// `MUD_LAZY_TWINS` (on by default since 2026-12-13, after a day off by
+/// default; `0` or `off`: off, every twin
 /// made with its depth texture's host copy and kept while the title keeps
 /// the texture, as before; `MUD_AB` can pick it). A depth texture the title
 /// also asks unordered access for gets its colour twin ([`Twin`]) when the
@@ -436,8 +441,22 @@ impl Drop for Twin {
 /// twins alive, 3 copies into depth textures and 1 into twins a frame).
 #[cfg(windows)]
 pub(crate) fn lazy_twins() -> bool {
-    // (off by default again since 2026-12-12 evening (the user: only what they tested and approved stays on); `1` on.)
-    crate::chosen!("MUD_LAZY_TWINS")
+    // (off by default again since 2026-12-12 evening (the user: only what they tested and approved stays on);
+    // on by default since 2026-12-13 (the user's fast drive with the memory set: no collapse; the user: make what we have right now default); `0` or `off` turns it off.)
+    static BIT: std::sync::OnceLock<Result<bool, u32>> = std::sync::OnceLock::new();
+    match BIT.get_or_init(|| match crate::ab::bit("MUD_LAZY_TWINS") {
+        Some(bit) => Err(bit),
+        None => Ok(lazy_twins_of(std::env::var("MUD_LAZY_TWINS").ok().as_deref())),
+    }) {
+        Ok(on) => *on,
+        Err(bit) => crate::ab::on(*bit),
+    }
+}
+
+/// [`lazy_twins`] for the variable's text: on unless `0` or `off`. Pure.
+#[cfg(windows)]
+fn lazy_twins_of(value: Option<&str>) -> bool {
+    crate::switch::on_unless_off(value)
 }
 
 /// How long a twin goes unused as unordered access before it may go
@@ -2978,6 +2997,8 @@ fn hosted_with<T>(this: This, make: bool, f: impl FnOnce(&Made) -> T) -> Option<
         return None;
     }
     let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+    // A copy of a placed texture the title fills made here.
+    let mut fresh = false;
     if made.is_none() {
         if !make || r.host.refused.load(Relaxed) {
             return None;
@@ -3165,7 +3186,12 @@ fn hosted_with<T>(this: This, make: bool, f: impl FnOnce(&Made) -> T) -> Option<
             // (By the sweep or the stale-copy look, and how soon after:
             // `MUD_SWEEP_KEEP_RECENT` marks it.)
             keep_recent::made_again(this as usize, host.bytes);
+            // (`MUD_TEX_FREE_REPLACED`: let go as replaced, and how soon after.)
+            replaced::made_again(this as usize, host.bytes);
         }
+        // (`MUD_TEX_FREE_REPLACED`: the other placed textures at its address
+        // with a copy are queued, once the lock is let go below.)
+        fresh = host.filled && r.host.placed.load(Relaxed);
         KINDS[6].fetch_add(1, Relaxed);
         *made = Some((std::sync::Arc::new(host), twin));
         // Slots the title wrote with views of it while it had no host copy
@@ -3176,7 +3202,12 @@ fn hosted_with<T>(this: This, make: bool, f: impl FnOnce(&Made) -> T) -> Option<
     if r.host.used.load(Relaxed) != now {
         r.host.used.store(now, Relaxed);
     }
-    made.as_ref().map(f)
+    let out = made.as_ref().map(f);
+    drop(made);
+    if fresh {
+        replaced::copy_made(this as usize, r.data() as u64);
+    }
+    out
 }
 
 /// The card cache's key of a copy of a texture of `desc` whose level 0 is the
@@ -3302,7 +3333,11 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
         // drains, `crate::vram`.)
         // (`MUD_ROOM_HOLES`: and the holes of sparse blocks while the
         // card is under 95 % of its budget, [`policy_free`].)
-        Some([budget, used, ..]) => used < room_to(budget, used, true),
+        // (`MUD_VRAM_TIERS`, 2026-12-13: never a refusal of the tiers'; where
+        // the rules here have no room the holes take new textures all the
+        // same, `crate::vram_tiers::room_in_holes`: in a run capped at 10 GB
+        // 26,118 textures waited with 1,757 MB of holes free.)
+        Some([budget, used, ..]) => used < room_to(budget, used, true) || crate::vram_tiers::room_in_holes(),
         None => filled < WITHOUT_BUDGET,
     }
 }
@@ -3818,23 +3853,34 @@ fn block_census() {
 /// was filled from) and shows it once that has run. Copies the slots of a
 /// draw read through a table are made anew by that draw's list.
 #[cfg(windows)]
-fn repack_sparse(budget: u64, used: u64, sparse_holes: u64, block: u64) {
+fn repack_sparse(budget: u64, used: u64, sparse_holes: u64, block: u64, pace: (u64, u64, bool), holes: u64) {
     use std::sync::atomic::Ordering::Relaxed;
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     // (`MUD_REPACK_COPY`: the moves on the card that have run, put in use.)
     if crate::vram::repack_copy() {
         publish_moves();
     }
+    // (`MUD_POOL_HOLES`, 2026-12-13: pressed, every 250 ms and 8 blocks,
+    // `crate::pool::repack_pace`; large holes start it under 80 % of the
+    // budget too, told to the order as at 80 %. The sweep's own cadence
+    // bounds how often it looks: a look after two of its periods or more
+    // moves two periods' worth.)
+    let (every_ms, blocks, pressed) = pace;
+    let used = if pressed && holes >= crate::pool::HOLES_LARGE { used.max(budget / 100 * 80) } else { used };
     let now = crate::host::now_ms();
     let last = LAST.load(Relaxed);
     if !crate::vram::repack_on()
         || block == 0
-        || now < last + 500
+        || now < last + every_ms
         || u128::from(used) * 100 < u128::from(budget) * 80
         || sparse_holes < 4 * block
         || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err()
     {
         return;
+    }
+    let periods = if pressed { (now.saturating_sub(last) / every_ms.max(1)).clamp(1, 2) } else { 1 };
+    if pressed {
+        crate::pool::HOLES_DONE[1].fetch_add(1, Relaxed);
     }
     let live = crate::pool::live_by_block();
     let mut copies: Vec<crate::vram::Movable> = Vec::new();
@@ -3892,9 +3938,13 @@ fn repack_sparse(budget: u64, used: u64, sparse_holes: u64, block: u64) {
     crate::vram::REPACK_LOOK[7].store(waiting, std::sync::atomic::Ordering::Relaxed);
     // (`MUD_WINDOWS_FIRST`: twice as many while windows wait for room.)
     let pace = if crate::shadow::windows_first() && crate::vram::windows_waiting() { 2 } else { 1 };
-    let most = block * crate::vram::repack_blocks() * pace;
-    let (chosen, emptied) = crate::vram::repack_order(&copies, &live, block, budget, used, sparse_holes, most);
+    let most = block * blocks * pace * periods;
+    let (chosen, _) = crate::vram::repack_order(&copies, &live, block, budget, used, sparse_holes, most);
     let mut moved = 0u64;
+    // (The copies of `chosen` moved here or sent to be moved on the card:
+    // the blocks counted emptied are those all of whose chosen copies are,
+    // [`blocks_evacuated`].)
+    let mut acted: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut due: Vec<(u64, u64)> = Vec::new();
     // (`MUD_REPACK_COPY`: those nothing used lately, moved on the card.)
     let copy_on = crate::vram::repack_copy() && unpin::on();
@@ -3927,16 +3977,37 @@ fn repack_sparse(budget: u64, used: u64, sparse_holes: u64, block: u64) {
         drop(made);
         due.push((r.data() as u64, footprint(&r.desc).map_or(1, |f| f.size)));
         crate::vram::REPACKED[0].fetch_add(1, Relaxed);
+        acted.insert(at);
         true
     });
     crate::vram::REPACKED[1].fetch_add(moved, Relaxed);
-    crate::vram::REPACKED[2].fetch_add(emptied, Relaxed);
     for (at, len) in due {
         crate::descriptor::host::remapped(at as usize, len as usize);
     }
     if !to_copy.is_empty() {
-        send_moves(to_copy);
+        acted.extend(send_moves(to_copy));
     }
+    crate::vram::REPACKED[2].fetch_add(blocks_evacuated(&copies, &chosen, &acted), Relaxed);
+}
+
+/// Of the blocks whose copies [`repack_sparse`] chose (`chosen`, of
+/// `copies`), those all of whose chosen copies it moved or sent (`acted`).
+/// (2026-12-13: it counted every block the order chose, also when the copies
+/// were passed over, a batch was on its way already or the move found no
+/// fuller block: 3 to 8 blocks "emptied" a second while it moved 0 MB in
+/// play-1797181394.) Pure.
+#[cfg(windows)]
+fn blocks_evacuated(
+    copies: &[crate::vram::Movable],
+    chosen: &[usize],
+    acted: &std::collections::HashSet<usize>,
+) -> u64 {
+    let chosen: std::collections::HashSet<usize> = chosen.iter().copied().collect();
+    let mut all: std::collections::HashMap<usize, bool> = std::collections::HashMap::new();
+    for c in copies.iter().filter(|c| chosen.contains(&c.at)) {
+        *all.entry(c.block).or_insert(true) &= acted.contains(&c.at);
+    }
+    all.values().filter(|&&done| done).count() as u64
 }
 
 /// A copy being moved on the card ([`send_moves`]): its title texture, the
@@ -3976,21 +4047,23 @@ fn move_barriers(state: u32) -> (bool, bool) {
 /// [`repack_sparse`]'s moves on the card (`MUD_REPACK_COPY`) of the copies
 /// `chosen` (title texture, its copy, its last use): each gets a new copy
 /// of the same description placed by the pool (fullest block first; one
-/// that lands in a block under half full itself is dropped), and one list of
+/// that lands in a block under half full itself is dropped; with
+/// `MUD_POOL_HOLES` only blocks at least half full are looked at,
+/// `crate::pool::placing_moved`), and one list of
 /// ours copies them all (each old one from the state it rests in, both left
 /// in it), sent now on the drawing queue, in its order: the submitting
 /// thread's sweep runs between submissions. [`publish_moves`] puts them in
-/// use once it has run. One batch at a time.
+/// use once it has run. One batch at a time. The title textures sent.
 #[cfg(windows)]
-fn send_moves(chosen: Vec<(usize, std::sync::Arc<HostTexture>, u64)>) {
+fn send_moves(chosen: Vec<(usize, std::sync::Arc<HostTexture>, u64)>) -> Vec<usize> {
     use std::sync::atomic::Ordering::Relaxed;
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATES,
     };
-    let Some(host) = crate::host::host() else { return };
+    let Some(host) = crate::host::host() else { return Vec::new() };
     let mut pending = MOVES.lock().unwrap_or_else(|e| e.into_inner());
     if !pending.is_empty() {
-        return;
+        return Vec::new();
     }
     let live = crate::pool::live_by_block();
     let block = crate::pool::block_bytes();
@@ -3998,8 +4071,11 @@ fn send_moves(chosen: Vec<(usize, std::sync::Arc<HostTexture>, u64)>) {
     for (at, old, used) in chosen {
         // SAFETY: a live texture.
         let desc = unsafe { old.texture.GetDesc() };
-        // SAFETY: the old copy's own description, in the host's layout.
-        let new = unsafe { crate::pool::texture(&host.device, &raw const desc, D3D12_RESOURCE_STATE_COPY_DEST) };
+        // (`MUD_POOL_HOLES`: fullest first, not among the streamed copies.)
+        let new = crate::pool::placing_moved(|| {
+            // SAFETY: the old copy's own description, in the host's layout.
+            unsafe { crate::pool::texture(&host.device, &raw const desc, D3D12_RESOURCE_STATE_COPY_DEST) }
+        });
         let Some(new) = new.filter(|n| {
             crate::pool::block_of(n).is_some_and(|b| live.get(b).is_none_or(|&l| l >= block / 2))
         }) else {
@@ -4011,7 +4087,7 @@ fn send_moves(chosen: Vec<(usize, std::sync::Arc<HostTexture>, u64)>) {
         moves.push(Move { at, old, new, used, state, value: 0 });
     }
     if moves.is_empty() {
-        return;
+        return Vec::new();
     }
     let sent = host.send_ours(|list| {
         let state = |s: u32| D3D12_RESOURCE_STATES(s as i32);
@@ -4042,13 +4118,15 @@ fn send_moves(chosen: Vec<(usize, std::sync::Arc<HostTexture>, u64)>) {
     });
     let Some(value) = sent else {
         crate::vram::COPY_MOVED[3].fetch_add(moves.len() as u64, Relaxed);
-        return;
+        return Vec::new();
     };
     for m in &mut moves {
         m.value = value;
     }
     crate::vram::COPY_MOVED[0].fetch_add(moves.len() as u64, Relaxed);
+    let sent: Vec<usize> = moves.iter().map(|m| m.at).collect();
     *pending = moves;
+    sent
 }
 
 /// The moves of [`send_moves`] whose copy has run are put in use: a
@@ -4617,6 +4695,35 @@ fn title_census() {
     );
 }
 
+/// Whether [`let_go_idle`] lets a texture's copy go: `idle` unused long
+/// enough, `lists` the copy's holders (1: the texture's own), `references`
+/// the resource's (1: the copy's own; more: slots view it), `title_has_it`
+/// the title has its memory mapped (`MUD_TEX_FOLLOW_TITLE`), `old_waits` an
+/// old copy of the texture waits for its slots to show this one
+/// ([`unpin::waits_for_slots`], 2026-12-13: letting this one go would leave
+/// the old one in its slots, and in its block, for good). Pure.
+#[cfg(windows)]
+fn sweep_lets_go(idle: bool, lists: usize, references: u32, title_has_it: bool, old_waits: bool) -> bool {
+    idle && lists == 1 && references == 1 && !title_has_it && !old_waits
+}
+
+/// Whether texture `r`'s old copy (moved on the card or made again,
+/// `Hosted::replaced`) is alive still and waits for its slots to show
+/// the current copy ([`unpin::waits_for_slots`]). The old copy asked about
+/// goes by [`crate::host::retire`], never here: this may hold its last
+/// reference.
+#[cfg(windows)]
+fn old_copy_waits(r: &Resource) -> bool {
+    if !unpin::on() {
+        return false;
+    }
+    let old = r.host.replaced.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade);
+    let Some(old) = old else { return false };
+    let waits = unpin::waits_for_slots(&old.texture);
+    crate::host::retire(old);
+    waits
+}
+
 /// Lets go of the host copies of textures the title fills that nothing
 /// names any more: placed textures were never released (one host texture
 /// per address and description ever viewed: 18,639 of them, 2.5 GB, after
@@ -4669,6 +4776,9 @@ pub(crate) fn let_go_idle() {
     // Stale copies of title memory that holds another texture now
     // (`MUD_DEDUPE_STALE`).
     dedupe_stale();
+    // Copies whose title memory another texture was given, about four
+    // frames after their last use (`MUD_TEX_FREE_REPLACED`).
+    replaced::pass();
     // Old copies only slots keep (`MUD_UNPIN_OLD_COPIES`).
     unpin::pass();
     // Copies of memory the title unmapped (`MUD_TEX_FOLLOW_TITLE`).
@@ -4686,6 +4796,8 @@ pub(crate) fn let_go_idle() {
     // (`MUD_VRAM_SQUEEZE`: near or over the budget, the drain's order and
     // its copies whose blocks stay, `crate::squeeze::look`.)
     let mut squeeze = None;
+    // (`MUD_VRAM_TIERS`: past green, the tier's drain, `crate::vram_tiers::look`.)
+    let mut tier: Option<crate::vram_tiers::Sweep> = None;
     // (`MUD_SWEEP_KEEP_RECENT`: no texture waits for room, `keep_recent`.)
     let mut room_free = false;
     // (`MUD_VRAM_POLICY`: by the line under the budget as it is now,
@@ -4698,6 +4810,7 @@ pub(crate) fn let_go_idle() {
         Some([budget, used, ..]) if keep && crate::vram::on() => {
             // (First: the drain's idle time below goes by its level.)
             squeeze = crate::squeeze::look(budget, used, crate::host::now_ms());
+            tier = crate::vram_tiers::look(budget, used, crate::host::now_ms());
             let pool = crate::pool::usage();
             let kept = crate::shadow::card_room_kept() + targets_room_kept();
             let percent = crate::vram::target_percent();
@@ -4715,7 +4828,23 @@ pub(crate) fn let_go_idle() {
             }
             // (`MUD_POOL_REPACK`: the copies of sparse blocks that a slot
             // or a list holds are moved into fuller ones, `repack_sparse`.)
-            repack_sparse(repack_budget, used, pool.sparse_holes, pool.block);
+            // (`MUD_POOL_HOLES`: its pace by pressure, and the holes' line.)
+            let pace = crate::pool::repack_pace(
+                crate::pool::holes_on(),
+                budget,
+                used,
+                pool.holes,
+                pool.bytes(),
+                crate::vram::repack_blocks(),
+            );
+            repack_sparse(repack_budget, used, pool.sparse_holes, pool.block, pace, pool.holes);
+            crate::pool::holes_tick(
+                &pool,
+                pace,
+                std::array::from_fn(|i| crate::vram::REPACKED[i].load(Relaxed)),
+                std::array::from_fn(|i| unpin::SUCCESSORS_KEPT[i].load(Relaxed)),
+                if crate::pool::holes_on() { unpin::in_sparse_blocks() } else { [0; 2] },
+            );
             // (`MUD_EVICT_FOR_ROOM`: and what textures held back for want
             // of room asked for, `crate::vram::urgent`.)
             let wanted = crate::vram::take_wanted();
@@ -4731,6 +4860,10 @@ pub(crate) fn let_go_idle() {
                 crate::vram::WINDOWS_ROOM[2].fetch_add(1, Relaxed);
                 plan = crate::vram::urgent(plan, windows_want);
             }
+            // (`MUD_VRAM_TIERS`: past green the tier's drain, whatever the rest.)
+            if let Some(sweep) = tier {
+                plan = crate::vram_tiers::plan(sweep);
+            }
             let for_windows = windows_want > 0 && !plan.empties_only;
             room_free = wanted == 0 && windows_want == 0;
             let gives_back = plan.drain
@@ -4740,10 +4873,17 @@ pub(crate) fn let_go_idle() {
             // (`MUD_DRAIN_HOLES_MB`: over the line, not for textures held
             // back, with holes enough already: only what gives memory back,
             // and copies in blocks under half full.)
+            // (`MUD_POOL_HOLES`: at 1,024 MB unless `MUD_DRAIN_HOLES_MB` says
+            // otherwise, `crate::pool::holes_drain_line`.)
             let holes_kept = plan.drain
                 && !plan.empties_only
                 && wanted == 0
-                && crate::vram::drain_holes().is_some_and(|enough| pool.holes >= enough);
+                && crate::vram::drain_holes()
+                    .or_else(crate::pool::holes_drain_line)
+                    .is_some_and(|enough| pool.holes >= enough);
+            if holes_kept && crate::vram::drain_holes().is_none() {
+                crate::pool::HOLES_DONE[0].fetch_add(1, Relaxed);
+            }
             (plan.idle_ms, plan.most, plan.drain, plan.empties_only, gives_back, holes_kept, for_windows)
         }
         Some([budget, used, ..]) if keep => {
@@ -4812,6 +4952,17 @@ pub(crate) fn let_go_idle() {
                         {
                             return true;
                         }
+                        // (`MUD_VRAM_TIERS`: what a list or a slot holds is
+                        // no candidate, `crate::vram_tiers::unheld`.)
+                        Some((host, _)) if tier.is_some() => {
+                            if !crate::vram_tiers::unheld(std::sync::Arc::strong_count(host), crate::host::references(&host.texture)) {
+                                return true;
+                            }
+                            if title {
+                                ask_of.push((idle.len(), at));
+                            }
+                            (crate::pool::block_of(&host.texture), host.bytes, crate::vram::Backing::Held)
+                        }
                         // (One a slot or a list holds is not let go: not
                         // asked about. It stays a candidate, as before.)
                         Some((host, _)) => {
@@ -4855,7 +5006,10 @@ pub(crate) fn let_go_idle() {
             as_backed = idle.iter().filter(|_| title).map(|c| (c.at, c.backing)).collect();
             // (A sweep the aim drives: only what gives memory back,
             // `MUD_VRAM_AIM_BLOCKS`.)
-            let order = if let Some(reaction) = squeeze.filter(|_| !empties_only) {
+            // (`MUD_VRAM_TIERS`: the tier's order first, `crate::vram_tiers::order`.)
+            let order = if let Some(sweep) = tier {
+                crate::vram_tiers::order(&idle, sweep)
+            } else if let Some(reaction) = squeeze.filter(|_| !empties_only) {
                 crate::squeeze::order(&idle, &live, crate::pool::block_bytes(), title, reaction.holes_most)
             } else if aim_driven && !empties_only && crate::vram::aim_blocks() {
                 crate::vram::aim_order(&idle, &live, crate::pool::block_bytes(), title, crate::vram::aim_sparse())
@@ -4925,14 +5079,30 @@ pub(crate) fn let_go_idle() {
             passed_over.borrow_mut().push((at, gives));
             return true;
         }
+        // (`MUD_UNPIN_OLD_COPIES`, 2026-12-13: not while an old copy of it
+        // waits for its slots to show this one, `unpin::waits_for_slots`.
+        // Asked before the copy's lock, as `repack_sparse` asks.)
+        let old_waits = old_copy_waits(r);
         let gone = {
             let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
             let idle = made.as_ref().is_some_and(|(host, _)| {
-                crate::host::long_ago(r.host.used.load(Relaxed), idle_ms, IDLE_FRAMES)
-                    && std::sync::Arc::strong_count(host) == 1
-                    && crate::host::references(&host.texture) == 1
-                    // (`MUD_TEX_FOLLOW_TITLE`: not while the title has it mapped.)
-                    && !follow::keeps(r, host)
+                let lets_go = |old_waits: bool| {
+                    sweep_lets_go(
+                        crate::host::long_ago(r.host.used.load(Relaxed), idle_ms, IDLE_FRAMES),
+                        std::sync::Arc::strong_count(host),
+                        crate::host::references(&host.texture),
+                        // (`MUD_TEX_FOLLOW_TITLE`: not while the title has it mapped.)
+                        follow::keeps(r, host),
+                        old_waits,
+                    )
+                };
+                let goes = lets_go(old_waits);
+                // (Counted: those it would have let go without the rule.)
+                if !goes && old_waits && lets_go(false) {
+                    unpin::SUCCESSORS_KEPT[0].fetch_add(1, Relaxed);
+                    unpin::SUCCESSORS_KEPT[1].fetch_add(host.bytes, Relaxed);
+                }
+                goes
             });
             if idle {
                 // Under the lock: the next use must not find the staging
@@ -6763,6 +6933,44 @@ mod tests {
     use super::*;
     use crate::object::slot;
 
+    /// 2026-12-13 (standing run play-1797181394): a copy the repacking moved
+    /// on the card was put in use with no slot naming it, unused for 2 s
+    /// and more, so the sweep let it go at once while the old copy's slots
+    /// kept that one, and its block under half full, for good. Kept while an
+    /// old copy waits for its slots ([`unpin::waits_for_slots`]); otherwise
+    /// the sweep's rules as before.
+    #[cfg(windows)]
+    #[test]
+    fn the_sweep_keeps_a_moved_copy_while_its_old_ones_slots_wait() {
+        // The moved copy: idle, held by nothing but its texture.
+        assert!(sweep_lets_go(true, 1, 1, false, false), "as before: idle and held by nothing");
+        assert!(!sweep_lets_go(true, 1, 1, false, true), "its old copy's slots wait to show it");
+        // The rest as before.
+        assert!(!sweep_lets_go(false, 1, 1, false, false), "used lately");
+        assert!(!sweep_lets_go(true, 2, 1, false, false), "a list holds it");
+        // (2026-12-13: never a copy a slot views, whatever the tier of
+        // `MUD_VRAM_TIERS`: its emergency took such copies and slots went gray.)
+        assert!(!sweep_lets_go(true, 1, 3, false, false), "a slot views it");
+        assert!(!sweep_lets_go(true, 1, 1, true, false), "the title has its memory mapped");
+    }
+
+    /// 2026-12-13: a block counts as emptied by the repacking only when all
+    /// of its chosen copies were moved or sent, not whenever the order chose
+    /// it.
+    #[cfg(windows)]
+    #[test]
+    fn a_block_counts_emptied_only_when_all_its_chosen_copies_went() {
+        let copy = |at: usize, block: usize| crate::vram::Movable { at, block, bytes: 1 << 20, movable: true };
+        let copies = [copy(1, 4), copy(2, 4), copy(3, 5), copy(4, 6)];
+        let chosen = [1, 2, 3];
+        let none = std::collections::HashSet::new();
+        assert_eq!(blocks_evacuated(&copies, &chosen, &none), 0, "chosen, nothing moved: none emptied");
+        let some: std::collections::HashSet<usize> = [1, 3].into();
+        assert_eq!(blocks_evacuated(&copies, &chosen, &some), 1, "block 5 whole; block 4 half");
+        let all: std::collections::HashSet<usize> = [1, 2, 3, 4].into();
+        assert_eq!(blocks_evacuated(&copies, &chosen, &all), 2, "block 6 was not chosen");
+    }
+
     /// The twin of `depth` as an unordered access view of it makes it
     /// (`MUD_LAZY_TWINS`), left as one made with its depth texture: nothing
     /// behind (these tests write the sides by hand, not through lists).
@@ -6814,6 +7022,16 @@ mod tests {
                 assert!(!twin_now(plan, lazy, view), "{plan:?} lazy {lazy} view {view}");
             }
         }
+    }
+
+    /// `MUD_LAZY_TWINS`: on by default since 2026-12-13 (the user's fast
+    /// drive with the memory set: no collapse; the user: make what we have
+    /// right now default); `0` or `off` turns it off.
+    #[cfg(windows)]
+    #[test]
+    fn lazy_twins_are_on_unless_zero_or_off() {
+        assert!(lazy_twins_of(None) && lazy_twins_of(Some("1")));
+        assert!(!lazy_twins_of(Some("0")) && !lazy_twins_of(Some(" off ")));
     }
 
     /// `MUD_LAZY_TWINS`: a twin goes only when nothing holds it, nothing used

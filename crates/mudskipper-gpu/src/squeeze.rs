@@ -42,7 +42,8 @@ use std::sync::Mutex;
 /// (`MUD_VRAM_SQUEEZE`, on; `0`: off).
 pub(crate) fn on() -> bool {
     // (off by default again since 2026-12-12 evening (the user: only what they tested and approved stays on); `1` on.)
-    crate::chosen!("MUD_VRAM_SQUEEZE")
+    // (2026-12-13: `MUD_VRAM_TIERS` takes its place when on, `crate::vram_tiers`.)
+    crate::chosen!("MUD_VRAM_SQUEEZE") && !crate::vram_tiers::on()
 }
 
 /// How near the budget ours is.
