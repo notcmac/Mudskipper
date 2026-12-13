@@ -414,6 +414,9 @@ pub(super) struct Panel {
     /// Larp+'s panels as painted pictures (`overlay::look`, 2026-12-11, the
     /// user: the panels "arent 1 to 1 like nvidia").
     look: overlay::look::Shown,
+    /// The "compile all" notice drawn, `(made, of)` (2026-12-13,
+    /// `crate::pipeline::hold_notice`).
+    notice: Option<(u64, u64)>,
 }
 
 /// What the frame recording's mark says now (diagnostics builds).
@@ -449,7 +452,15 @@ impl Panel {
             self.play_line = play_line;
             self.fresh = true;
         }
-        let shown = overlay::menu_open()
+        // The "compile all" notice after a press of start while the title's
+        // input is held, drawn again as its count moves (2026-12-13).
+        let notice = crate::pipeline::hold_notice();
+        if notice != self.notice {
+            self.notice = notice;
+            self.fresh = true;
+        }
+        let shown = self.notice.is_some()
+            || overlay::menu_open()
             || overlay::hud_shown()
             || overlay::counter_shown()
             || overlay::specs_shown()
@@ -489,6 +500,7 @@ impl Panel {
             mark: None,
             play_line: None,
             look: overlay::look::Shown::default(),
+            notice: None,
         }
     }
 
@@ -739,6 +751,7 @@ impl Panel {
         let actions = &mut self.actions;
         let mark = self.mark.as_deref();
         let play_line = self.play_line.as_deref();
+        let notice = self.notice;
         let ambient_on = crate::ambient::standing_in();
         let look = &mut self.look;
         let mut closed = false;
@@ -771,6 +784,10 @@ impl Panel {
             // (S2.3's line, top middle, 2026-12-06.)
             if let Some(text) = play_line {
                 ui::play_compile(ctx, text);
+            }
+            // (The "compile all" notice, over the startup card, 2026-12-13.)
+            if let Some((made, of)) = notice {
+                ui::compile_all_notice(ctx, made, of);
             }
             // (F2's recording is on Larp+'s card above; the diagnostics
             // builds' frame recorder, Shift+F11, keeps its own mark, as does

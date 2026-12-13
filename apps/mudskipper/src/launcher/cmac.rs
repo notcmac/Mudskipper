@@ -1298,9 +1298,27 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
     // paused over 85% of the memory commit (2026-12-07, the user's word: X
     // did nothing at the start screen until every pipeline was made). A
     // `CMAC_PLAY_COMPILE` in Extra still wins.
-    if (MADE_IN_GAME.swap(false, std::sync::atomic::Ordering::AcqRel) || !c.compile_first) && !env.contains_key("CMAC_PLAY_COMPILE") {
-        env.insert("CMAC_PLAY_COMPILE".to_owned(), "1".to_owned());
-        writeln!(out, "play compile   CMAC_PLAY_COMPILE=1: the rest is made beside the game, its controls not held")?;
+    // Since 2026-12-13 (the user: "the complie all should not allow you to
+    // click x for player on ps5 or a on xbox until they are all complied"):
+    // with "Always compile pipelines before playing" on, the rest is never
+    // made beside the game, PLAY NOW or not, and the start screen's input is
+    // held until every pipeline is made (`CMAC_STARTUP_INPUT=0`: the hold of
+    // before vodka b419376); a press there shows the engine's "compile all"
+    // notice (`cmac_gpu::pipeline::start_pressed_while_held`). Off, as before.
+    // Either one in Extra still wins.
+    let made_in_game = MADE_IN_GAME.swap(false, std::sync::atomic::Ordering::AcqRel);
+    let (name, value) = compile_switch(c.compile_first);
+    if !env.contains_key(name) {
+        env.insert(name.to_owned(), value.to_owned());
+        if c.compile_first {
+            writeln!(
+                out,
+                "compile all    {name}={value}: the start screen waits until every pipeline is made (a press says why){}",
+                if made_in_game { "; the rest is made at the game's menu (PLAY NOW)" } else { "" }
+            )?;
+        } else {
+            writeln!(out, "play compile   {name}={value}: the rest is made beside the game, its controls not held")?;
+        }
     }
     super::window::status(window, "The game ...");
     let mut cmd = command(cmac, c, game, &own, &env);
@@ -1500,8 +1518,22 @@ const PRELOAD_ROOM: u64 = 14 << 30;
 /// `MUD_CMAC_PRELOAD=0` leaves it out. The launcher's status line says the
 /// pass; its Cancel ends the pass and the run (false).
 #[allow(clippy::too_many_arguments)]
+/// The switch the game's start gets for "Always compile pipelines before
+/// playing" ([`play`]): off, the rest is made beside the game, its controls
+/// not held (`CMAC_PLAY_COMPILE=1`, 2026-12-07); on, the start screen's input
+/// is held until every pipeline is made (`CMAC_STARTUP_INPUT=0`) and a press
+/// there shows the engine's "compile all" notice (2026-12-13, the user: "the
+/// complie all should not allow you to click x for player on ps5 or a on xbox
+/// until they are all complied"). The Mudskipper engine's are
+/// `super::compile_switch`'s, the same on both engines.
+pub(super) fn compile_switch(compile_first: bool) -> (&'static str, &'static str) {
+    if compile_first { ("CMAC_STARTUP_INPUT", "0") } else { ("CMAC_PLAY_COMPILE", "1") }
+}
+
 /// Set where [`preload`] leaves the rest to the game (no passes, or PLAY
-/// NOW): the run then plays while compiling (2026-12-07).
+/// NOW): the run then plays while compiling (2026-12-07). (Since 2026-12-13
+/// only with "Always compile pipelines before playing" off; on, it only names
+/// PLAY NOW in the run's line, [`compile_switch`].)
 static MADE_IN_GAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn preload(

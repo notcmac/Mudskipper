@@ -586,6 +586,46 @@ fn fly_controls(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> u32 {
     held
 }
 
+/// Start held at the last poll ([`start_presses`], 2026-12-13).
+#[cfg(windows)]
+static START_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Start newly pressed while the pipelines hold the title's input (`held`):
+/// the "compile all" notice shows
+/// (`mudskipper_gpu::pipeline::start_pressed_while_held`; 2026-12-13, the
+/// user: "the complie all should not allow you to click x for player on ps5
+/// or a on xbox until they are all complied / if the user does click it it
+/// will give a popup mudskipper style"; as the CMAC Engine's). `buttons`:
+/// every pad's together. Followed every poll, so a press held from before the
+/// hold counts once it is let go and pressed again.
+#[cfg(windows)]
+fn start_presses(buttons: u32, keys: &[KeyState], held: bool) {
+    let down = start_down(buttons, keys);
+    let was = START_HELD.swap(down, Ordering::Relaxed);
+    if held && down && !was {
+        mudskipper_gpu::pipeline::start_pressed_while_held();
+    }
+}
+
+/// Whether start is held: A or Menu on a pad (Cross or Options on a
+/// PlayStation one), Enter or Space on the keyboard (2026-12-13).
+fn start_down(buttons: u32, keys: &[KeyState]) -> bool {
+    buttons & (A | MENU) != 0 || keys.iter().any(|k| matches!(k.virtual_key, 0x0D | 0x20))
+}
+
+#[cfg(test)]
+#[test]
+fn start_is_a_or_menu_on_a_pad_enter_or_space_on_the_keyboard() {
+    // (The "compile all" notice's press, 2026-12-13, as the CMAC Engine's.)
+    let key = |vk| KeyState { virtual_key: vk, ..Default::default() };
+    assert!(start_down(A, &[]));
+    assert!(start_down(MENU, &[]));
+    assert!(!start_down(X | 0x8 | 0x20 | 0x2, &[]), "B, X, Y and View are not start");
+    assert!(start_down(0, &[key(0x0D)]));
+    assert!(start_down(0, &[key(0x20)]));
+    assert!(!start_down(0, &[key(0x1B), key(0x46)]));
+}
+
 /// Whether the button that gets the player out of a vehicle is held: Y on a
 /// pad (Triangle on a PlayStation one), F or Enter on the keyboard (the seat
 /// belt's, 2026-12-12 evening, as the CMAC Engine's).
@@ -2138,7 +2178,18 @@ impl Hub {
             mudskipper_gpu::overlay::input::pad(read.iter().flatten().fold(0, |b, p| b | p.buttons));
             // (Also while the pipelines of earlier runs are made before play:
             // `MUD_PRELOAD_ALL`.)
-            let captured = overlay_captured() || pipelines_held();
+            let menu = overlay_captured();
+            let pipelines = pipelines_held();
+            let captured = menu || pipelines;
+            // A press of start while only the pipelines hold the input shows
+            // the "compile all" notice (2026-12-13, [`start_presses`]): the
+            // keys are read for it then, as the title gets none.
+            #[cfg(windows)]
+            {
+                let held = pipelines && !menu;
+                let keys_now = if held { source.keys() } else { Vec::new() };
+                start_presses(read.iter().flatten().fold(0, |b, p| b | p.buttons), &keys_now, held);
+            }
             let pads = read.map(|p| p.map(|pad| if captured { PadState::default() } else { pad }));
             let keys = if captured { Vec::new() } else { source.keys() };
             let stand_in_active = self.one_pad || pads.iter().all(Option::is_none);

@@ -2871,18 +2871,20 @@ fn act(window: HWND, what: What) {
         // you if you want it on or not, nice simply promt in same style and
         // format as launcher itself"): Turn it on keeps the switch on and
         // compiles first; Not now plays as the switch off always did (below,
-        // in `answer`). Mudskipper's engine (AMD) plays without asking, as
-        // before. Not while a job runs (Play is CANCEL then).
-        if question.engine == compile::Engine::Cmac && !BUSY.load(Ordering::Acquire) {
+        // in `answer`). Not while a job runs (Play is CANCEL then).
+        // Both engines since 2026-12-13 (the user: "change laucnher so when
+        // complie all pipelines isnt turned on it will prompt you to enable
+        // complile all before playing"): Mudskipper's engine (AMD) asks too,
+        // its Turn it on the shaders and every known pipeline first. (The
+        // Play now that followed for cmac went with it: it was only reached
+        // while a job ran, where it was never set.)
+        if !BUSY.load(Ordering::Acquire) {
             with(|s| {
                 s.compile.explain = false;
                 s.compile.asking = Some(Asking { question, choices: c, jobs, offer: true });
             });
             again(window);
             return;
-        }
-        if question.engine == compile::Engine::Cmac && question.no_play_now.is_none() && !BUSY.load(Ordering::Acquire) {
-            PLAY_NOW.store(true, Ordering::Release);
         }
     }
     start(window, jobs, c);
@@ -2926,7 +2928,9 @@ fn answer(window: HWND, n: usize) {
             show(window, c.clone());
             compile_first(window, question.engine, jobs, c);
         } else {
-            if question.no_play_now.is_none() && !BUSY.load(Ordering::Acquire) {
+            // (Cmac's passes left out, as Play did with the switch off; the
+            // Mudskipper engine's run starts as it always did, 2026-12-13.)
+            if question.engine == compile::Engine::Cmac && question.no_play_now.is_none() && !BUSY.load(Ordering::Acquire) {
                 PLAY_NOW.store(true, Ordering::Release);
             }
             start(window, jobs, choices);

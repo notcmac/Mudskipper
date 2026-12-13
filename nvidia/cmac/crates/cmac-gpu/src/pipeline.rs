@@ -1562,6 +1562,14 @@ pub fn holding_input() -> bool {
     make::holding_input()
 }
 
+/// Start pressed while [`holding_input`] holds (A or Menu, Enter or Space; `cmac-hle`'s input tells it):
+/// the "compile all" notice shows at the top (`make::start_pressed_while_held`; 2026-12-13, the user: a
+/// press there gives "a popup mudskipper style saying you enabled complied all so we need to wait for it
+/// to finish to remove stutters and hitching").
+pub fn start_pressed_while_held() {
+    make::start_pressed_while_held();
+}
+
 /// Whether the startup compile is under way, whatever the input gate lets through
 /// (`make::startup_active`; vodka b419376, 2026-12-12).
 pub(crate) fn startup_active() -> bool {

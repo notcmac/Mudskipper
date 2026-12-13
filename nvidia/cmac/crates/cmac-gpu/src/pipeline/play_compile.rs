@@ -177,8 +177,9 @@ pub(crate) fn text(made: u64, of: u64) -> String {
     }
 }
 
-/// `n` with a comma every three digits (12,345).
-fn thousands(n: u64) -> String {
+/// `n` with a comma every three digits (12,345). (The "compile all" notice's count too since
+/// 2026-12-13: `super::make::notice_panel`.)
+pub(crate) fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {

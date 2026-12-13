@@ -620,10 +620,27 @@ fn job_env(job: Job, c: &Choices, dir: &Path, home: &Path, here: &Path, stamp: u
     // (`launcher::cmac::play`), the controls answering from the start
     // (2026-12-07, the user's word: Play plays, and AMD and NVIDIA the same).
     // One in Extra still wins.
-    if job == Job::Play && !c.compile_first && !env.contains_key("MUD_PLAY_COMPILE") {
-        env.insert("MUD_PLAY_COMPILE".to_owned(), ("MUD_PLAY_COMPILE".to_owned(), "1".to_owned()));
+    // On, since 2026-12-13, the title's input waits until the pipelines of
+    // earlier runs are made instead ([`compile_switch`]).
+    if job == Job::Play {
+        let (name, value) = compile_switch(c.compile_first);
+        if !env.contains_key(name) {
+            env.insert(name.to_owned(), (name.to_owned(), value.to_owned()));
+        }
     }
     Ok(env)
+}
+
+/// The switch a play start gets for "Always compile pipelines before
+/// playing": off, the pipelines left are made beside the game
+/// (`MUD_PLAY_COMPILE=1`, 2026-12-07); on, the title's input waits until the
+/// pipelines of earlier runs are made (`MUD_PRELOAD_ALL=1`) and a press of X
+/// or A there shows the engine's "compile all" notice (2026-12-13, the user:
+/// "the complie all should not allow you to click x for player on ps5 or a on
+/// xbox until they are all complied"). The CMAC Engine's are
+/// [`cmac::compile_switch`]'s, the same on both engines.
+fn compile_switch(compile_first: bool) -> (&'static str, &'static str) {
+    if compile_first { ("MUD_PRELOAD_ALL", "1") } else { ("MUD_PLAY_COMPILE", "1") }
 }
 
 /// Quotes one Windows command-line argument per `CommandLineToArgvW` rules.
@@ -1956,6 +1973,18 @@ mod tests {
         launch_env(&mut env);
         assert_eq!(env["MUD_LAUNCH_AT_MS"].1, "1797035781000");
         assert_eq!(env["MUD_LAUNCH_STEPS"].1, "shaders 1.2 s, warm 1.0 s");
+    }
+
+    /// "Always compile pipelines before playing" (2026-12-13): off, both
+    /// engines make what is left beside the game, the controls answering; on,
+    /// both hold the start screen's input until the pipelines are made (the
+    /// "compile all" notice answers a press). The same on AMD and NVIDIA.
+    #[test]
+    fn always_compile_holds_the_start_screen_on_both_engines() {
+        assert_eq!(compile_switch(false), ("MUD_PLAY_COMPILE", "1"));
+        assert_eq!(cmac::compile_switch(false), ("CMAC_PLAY_COMPILE", "1"));
+        assert_eq!(compile_switch(true), ("MUD_PRELOAD_ALL", "1"));
+        assert_eq!(cmac::compile_switch(true), ("CMAC_STARTUP_INPUT", "0"));
     }
 
     /// `MUD_WARM_FOLD`: Translate followed by Warm (used) is one process,
