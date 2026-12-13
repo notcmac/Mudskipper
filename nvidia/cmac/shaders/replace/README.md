@@ -32,6 +32,17 @@ built DXIL with a synthetic binding interface for NVIDIA/max 32 and AMD/max 64, 
 heap layouts. This exercises offline selection only. AMD pipeline creation, rendering and
 timing still require hardware.
 
+## Out-of-line query walks and AMD cards
+
+The same three programs keep each distinct query walk once, as a `[noinline]` function with `out`
+arguments (LarpCity #6234, ported 2026-12-12). The DXIL then holds real calls that pass pointers.
+NVIDIA's compiler accepts them. AMD's does not: on an RX 7900 XTX with ray tracing on, every start
+ended as the driver made `fb515ca95d694c18`'s pipeline ("Unknown pointer operation encountered during
+ParseAddress", then the device removed with 0x887A0020; 2026-12-13). The Mudskipper engine, which
+compiles these sources for AMD cards' host ray tracing, therefore builds them from copies with every
+`[noinline]` left out (`crates/mudskipper-gpu/build.rs`, `inlined`), so dxc inlines the walks as
+before the port. Keep that step when a sync brings more out-of-line functions.
+
 ## Descriptor heap layouts
 
 Include `view_heap_layout.hlsli` for the null slot, title view limit and shared heap view slot. The build
