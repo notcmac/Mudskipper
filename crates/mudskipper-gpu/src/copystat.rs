@@ -439,11 +439,11 @@ fn big_blocks() -> String {
     if text.is_empty() { "none".into() } else { text.join(", ") }
 }
 
-/// The system's allocator with every block counted in [`OWN`] (two atomic
+/// The process's allocator (`crate::bigalloc`: mimalloc or the system's) with every block counted in [`OWN`] (two atomic
 /// additions per allocation and per release: diagnostics builds only).
 struct Counting;
 
-// SAFETY: every call goes to the system's allocator unchanged, or for a big
+// SAFETY: every call goes to `crate::bigalloc`'s allocator unchanged, or for a big
 // block to its virtual memory (`crate::bigalloc`, by layout); only counters
 // are kept beside it.
 unsafe impl std::alloc::GlobalAlloc for Counting {

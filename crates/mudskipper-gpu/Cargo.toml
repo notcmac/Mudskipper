@@ -19,6 +19,9 @@ mudskipper-formats.workspace = true
 mudskipper-pipeline.workspace = true
 mudskipper-shader = { workspace = true, features = ["host"] }
 egui.workspace = true
+# Rust's global allocator (`bigalloc.rs`; the `mimalloc` feature below and
+# `MUD_MIMALLOC`; from vodka and our NVIDIA tree, 2026-12-13).
+mimalloc = { workspace = true, optional = true }
 
 [build-dependencies]
 blake3.workspace = true
@@ -27,6 +30,12 @@ blake3.workspace = true
 tempfile.workspace = true
 
 [features]
+default = ["mimalloc"]
+# mimalloc as the allocator of Rust's blocks under 1 MiB (`bigalloc.rs`):
+# built in by default, used unless `MUD_MIMALLOC=0` (read once, at the
+# process's first allocation); without this feature the system heap as
+# before, whatever the switch says (2026-12-13).
+mimalloc = ["dep:mimalloc"]
 # Debugging switches (frame capture, the host debug layer, per-draw data).
 diagnostics = []
 # NVIDIA's Aftermath (`aftermath.rs`, `MUD_AFTERMATH`; larp's twin, U8,

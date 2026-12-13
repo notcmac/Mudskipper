@@ -40,7 +40,7 @@ use mudskipper_core::i18n::{format as tf, text as t};
 // (`AMD_ENGINES` went with CMAC for AMD, 2026-12-11.)
 use super::choices::{
     ANTILAG, CAPS, CONSOLE_GRAPHICS, Choices, GRAPHICS, Maker, NV_LADDER, OUTPUTS, PERF_OVERLAY, PROFILES, REFLEX, RT_LEVELS,
-    SHARPEN, fsr_label, profiles_for, screen, shown,
+    RT_PARTS, SHARPEN, fsr_label, profiles_for, screen, shown,
 };
 use super::{
     BUSY, CANCELLED_CODE, CacheHealth, Job, PLAY_NOW, Progress, TITLE, cancel, compile, compile_question,
@@ -340,6 +340,11 @@ enum What {
     Console,
     Borderless,
     RayTracing,
+    /// The sort of ray tracing, where Mudskipper plays with Ray tracing on
+    /// (2026-12-13): Ray-traced reflections, Ray-traced shadows and
+    /// reflections, or Full ray tracing (`choices::RT_PARTS`, F1's
+    /// `rt_parts`).
+    RtParts,
     MediumGraphics,
     // Settings: Performance
     Fast,
@@ -916,6 +921,9 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
         // Levels where cmac plays, Off / On on an AMD card (2026-12-06).
         What::RayTracing if c.plays_mudskipper() => fixed(&["Off", "On"], usize::from(c.ray_tracing)),
         What::RayTracing => fixed(&RT_LEVELS.map(|(_, name)| name), c.rt_level.min(RT_LEVELS.len() - 1)),
+        // The sort of ray tracing (2026-12-13): a value of F1's the three do
+        // not name shows as its nearest.
+        What::RtParts => fixed(&RT_PARTS.map(|(_, name)| name), c.rt_parts_shown()),
         What::Sharpen => fixed(&SHARPEN.map(|(_, name)| name), c.sharpen.min(SHARPEN.len() - 1)),
         What::Console => fixed(&["Xbox Series X", "Xbox Series S"], usize::from(c.series_s)),
         What::Cap => {
@@ -969,6 +977,9 @@ fn choose(what: What, at: usize, c: &mut Choices) {
             c.rt_level = at.min(RT_LEVELS.len() - 1);
             c.ray_tracing = c.rt_level > 0;
         }
+        // (Only a pick changes the kept value: F1's shadows alone stays
+        // until another is picked here, 2026-12-13.)
+        What::RtParts => c.rt_parts = RT_PARTS[at.min(RT_PARTS.len() - 1)].0.to_owned(),
         What::Sharpen => c.sharpen = at.min(SHARPEN.len() - 1),
         What::Console => c.series_s = at == 1,
         What::Cap => {
@@ -1478,6 +1489,8 @@ fn advanced(what: What, cmac: bool) -> Option<&'static str> {
         What::Output => Some("MUD_OUTPUT"),
         What::Borderless => Some("MUD_BORDERLESS"),
         What::RayTracing => Some("MUD_RT_HOST, MUD_BVH_BUILDER"),
+        // (Taken from the menu's file at the start, 2026-12-13.)
+        What::RtParts => Some("MUD_RT_PARTS"),
         What::MediumGraphics => Some("MUD_TITLE_QUALITY"),
         What::SlowCores => Some("MUD_TITLE_SLOW_CORES"),
         // (AMD Anti-Lag 2 on Mudskipper's own engine, 2026-12-10.)
@@ -3825,6 +3838,34 @@ mod tests {
         // One of the menu's own is shown, and left by the next press.
         c.cap = "20.000".into();
         assert_eq!(values(What::Cap, &c).0.last().unwrap(), "50 fps");
+    }
+
+    /// The sort of ray tracing's row (2026-12-13): the user's three, in
+    /// their order, each picked kept as F1's value; F1's shadows alone shown
+    /// as Shadows and reflections and kept until another is picked.
+    #[test]
+    fn the_sort_of_ray_tracing_steps_through_the_three() {
+        let mut c = Choices { ray_tracing: true, ..Choices::default() };
+        let (names, at) = values(What::RtParts, &c);
+        assert_eq!(names, ["Ray-traced reflections", "Ray-traced shadows and reflections", "Full ray tracing"]);
+        assert_eq!(at, 1, "shadows and reflections with nothing kept");
+        for (at, value) in [(0, "reflect"), (1, "reflect,shadow"), (2, "all")] {
+            choose(What::RtParts, at, &mut c);
+            assert_eq!((c.rt_parts.as_str(), values(What::RtParts, &c).1), (value, at));
+        }
+        // Ray tracing itself is not changed by it.
+        assert!(c.ray_tracing);
+        // F1's shadows alone: the nearest, and left as it is by looking.
+        c.rt_parts = "shadow".into();
+        assert_eq!(values(What::RtParts, &c).1, 1);
+        assert_eq!(c.rt_parts, "shadow");
+        choose(What::RtParts, 2, &mut c);
+        assert_eq!(c.rt_parts, "all");
+        // Turning ray tracing off keeps the sort for when it is on again.
+        choose(What::RayTracing, 0, &mut c);
+        choose(What::RayTracing, 1, &mut c);
+        assert_eq!(c.rt_parts, "all");
+        assert_eq!(advanced(What::RtParts, false), Some("MUD_RT_PARTS"));
     }
 
     #[test]

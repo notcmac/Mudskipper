@@ -1,0 +1,24 @@
+# From vodka (GPL-3.0-or-later) `crates/larp-deflate`, ported 2026-12-13: libdeflate 1.27
+# (MIT) built with the host C compiler for the DirectStorage emulation's zlib streams
+# (`mudskipper-hle` dstorage.rs, `MUD_LIBDEFLATE`). Its C sources are not copied into our tree (the asset
+# policy takes no `.c`/`.h` files of ours): `build.rs` builds the copy this repository already carries at
+# `nvidia/cmac/third-party/libdeflate-1.27/` (read only), or a folder `MUDSKIPPER_DEFLATE_SRC` names.
+[package]
+name = "mudskipper-deflate"
+description = "libdeflate's whole-buffer zlib decompression (MIT), built from its source folder, for the DirectStorage emulation (MUD_LIBDEFLATE)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+links = "mudskipper_deflate"
+
+[build-dependencies]
+cc.workspace = true
+
+[dev-dependencies]
+zlib-rs.workspace = true
+
+[lints]
+workspace = true
