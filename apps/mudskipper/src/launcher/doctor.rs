@@ -161,9 +161,16 @@ pub(super) fn before_play(c: &Choices, card: Card) -> (Vec<Finding>, Choices) {
 pub(super) fn system(ram: u64, paging: Option<&str>, free: &[(char, u64)]) -> Vec<Finding> {
     const GB: u64 = 1 << 30;
     let mut found = Vec::new();
-    let page_fix = "Let Windows manage the page file size, or set it to 64 GB or more: Settings > System > About > \
-                    Advanced system settings > Performance Settings > Advanced > Virtual memory."
-        .to_owned();
+    // A fixed size since 2026-12-13 (the PC Checks page's rule, the user's
+    // 28000 MB: `pcchecks::PAGE_FLOOR_MB`); before, "let Windows manage it,
+    // or set it to 64 GB or more".
+    let want = super::pcchecks::page_target_mb(ram);
+    let page_fix = format!(
+        "Set the page file to a fixed {want} MB: the PC Checks page's Windows page file row does it, or by hand press \
+         Win+R, type sysdm.cpl, then Advanced > Performance Settings > Advanced > Virtual memory Change, untick \
+         \"Automatically manage paging file size for all drives\", choose the system drive, Custom size, {want} for both \
+         Initial size and Maximum size, Set, OK, and restart the PC."
+    );
     // (Drives whose page file Windows grows, which needs room there.)
     let mut grows = Vec::new();
     if let Some(paging) = paging {
@@ -187,7 +194,9 @@ pub(super) fn system(ram: u64, paging: Option<&str>, free: &[(char, u64)]) -> Ve
                     .to_owned(),
                 fix: page_fix.clone(),
             });
-        } else if grows.is_empty() && ram + (set_mb << 20) < 64 * GB {
+        // (Under the user's 28000 MB since 2026-12-13, as the PC Checks page;
+        // under 64 GB with the memory before.)
+        } else if grows.is_empty() && set_mb < super::pcchecks::PAGE_FLOOR_MB {
             found.push(Finding {
                 key: "page_file",
                 issue: format!(
@@ -704,6 +713,11 @@ mod tests {
         let small = system(16 * GB, Some("C:\\pagefile.sys 4096 16384"), &[]);
         assert_eq!(keys(small.clone()), ["page_file"]);
         assert!(small[0].issue.contains("at most 16 GB, with 16 GB of memory: 32 GB in all"), "{}", small[0].issue);
+        // A fixed size since 2026-12-13: 40960 MB with 16 GB of memory, and
+        // the user's 28000 MB is enough whatever the memory.
+        assert!(small[0].fix.contains("fixed 40960 MB") && small[0].fix.contains("sysdm.cpl"), "{}", small[0].fix);
+        assert!(system(32 * GB, Some("C:\\pagefile.sys 28000 28000"), &[('C', 400 * GB)]).is_empty());
+        assert_eq!(keys(system(32 * GB, Some("C:\\pagefile.sys 16384 27000"), &[])), ["page_file"]);
         // Unreadable: nothing said of it.
         assert!(system(16 * GB, None, &[]).is_empty());
         // The disk: 16 GB for the caches, 24 where Windows grows its page file.
