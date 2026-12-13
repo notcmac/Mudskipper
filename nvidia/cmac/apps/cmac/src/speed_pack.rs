@@ -53,20 +53,19 @@ const SPEED_PACK: &[(&str, &str)] = &[
     // 60-150 ms waits for translated lists ("thin_wait" in its hitch lines).
     // It forgets everything at each new list, stage and frame.
     ("CMAC_COPY_MEMO", "1"),
-    // (Both below since 2026-12-12 late evening, the user's second review:
-    // "check all switchs make sure were hapopy that the ones that increase
-    // fps are turned on", after a run with the card at 98-100 %.)
-    // The title's own temporal anti-aliasing left out while DLSS or FSR
-    // upscales (unless the menu or `options.ini` sets it): the upscaler
-    // filters over time itself, so the picture is no longer filtered twice
-    // and the card is spared the title's pass. LarpCity's default (the user's
-    // rule: never slower than LarpCity).
-    ("CMAC_SKIP_GAME_TAA", "1"),
-    // Upstream LarpCity's per-thread cache of texture lookups while lists are
-    // translated: fewer waits on the placed textures' lock, under the waits
-    // for translated lists in the hitch lines. Upstream saw no steady gain
-    // where the card was the limit; about 1 MiB a recording thread.
-    ("CMAC_TEXTURE_AT_CACHE", "1"),
+    // Out again since 2026-12-13 (the user, after a friend's RTX 5080
+    // benchmarks: "check there that was the best version of mudskipper from a
+    // benchmark persepctive for fps ... port over all new chanegs we did,
+    // without effecting graphical fidelity or fps at all"): the second
+    // review's two (2026-12-12 late evening, `CMAC_SKIP_GAME_TAA`, the title's
+    // own TAA left out under DLSS or FSR, and `CMAC_TEXTURE_AT_CACHE`, a
+    // per-thread cache of texture lookups) were the only runtime change
+    // between that night's 22:38 build, the friend's best, and v1.4.2. On the
+    // same route, settings and page file: 49.9 fps average, 1% low 29.1, 0.1%
+    // low 24.2 without them; 47.0 to 48.5, 25.8 to 27.1 and 17.2 to 17.9 with
+    // them (three runs). The card was 91-94 % busy either way, where upstream
+    // saw no gain from the cache, and the TAA pass's absence changed the
+    // picture. Each stays a switch of its own (`=1` turns it on).
 ];
 
 /// Whether `value` is an on word (`1`, `on`, `true`, `yes`, in any case), as
@@ -155,7 +154,8 @@ mod tests {
         }
         // The two the user's late-evening review added (2026-12-12).
         assert!(SPEED_PACK.contains(&("CMAC_LEGACY_MUL", "data")) && SPEED_PACK.contains(&("CMAC_COPY_MEMO", "1")));
-        // And the second review's two (the same night).
-        assert!(SPEED_PACK.contains(&("CMAC_SKIP_GAME_TAA", "1")) && SPEED_PACK.contains(&("CMAC_TEXTURE_AT_CACHE", "1")));
+        // The second review's two (the same night) are out again since
+        // 2026-12-13: the 22:38 build without them benchmarked best.
+        assert!(!SPEED_PACK.iter().any(|(n, _)| matches!(*n, "CMAC_SKIP_GAME_TAA" | "CMAC_TEXTURE_AT_CACHE")));
     }
 }
