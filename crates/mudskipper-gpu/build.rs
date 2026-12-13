@@ -390,6 +390,28 @@ fn write_if_changed(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
+/// The attribute that keeps a function out of line in the DXIL.
+const NOINLINE: &str = "[noinline]";
+
+/// `text` with every `[noinline]` left out (a comment in its place, so the
+/// lines stay where they were), and how many there were. 2026-12-13, an
+/// RX 7900 XTX that crashed at the start of every run with ray tracing on:
+/// LarpCity #6234 (ported in round 8, v1.4.2) puts the shadow traces' and
+/// one more program's query walks out of line, `[noinline]` functions with
+/// `out` arguments, so the DXIL keeps them as calls that pass pointers. NVIDIA's
+/// compiler takes that; AMD's does not ("Unknown pointer operation encountered
+/// during ParseAddress") and the driver removes the device (0x887A0020) as it
+/// makes the pipeline. Without the attribute dxc inlines them, as in v1.4.1,
+/// which played on that card: the same results, a larger program. The CMAC
+/// Engine (NVIDIA cards only) keeps the sources as they are.
+fn inlined(text: &str) -> (String, usize) {
+    let n = text.matches(NOINLINE).count();
+    if n == 0 {
+        return (text.to_owned(), 0);
+    }
+    (text.replace(NOINLINE, "/* [noinline] left out: AMD's compiler takes no out-of-line calls (build.rs) */"), n)
+}
+
 /// The loop cap of the capped builds.
 const LOOP_CAP: &str = "256u";
 
@@ -727,8 +749,27 @@ fn replacements(root: &Path) {
         wanted.push(format!("{name}.dxc-errors.txt"));
         let fresh = |to: &Path| modified(to).is_some_and(|made| Some(made) >= from && Some(made) >= include);
         let to = out.join(format!("{name}.dxil"));
-        if !fresh(&to) {
-            work.push(Job { from: path.clone(), to, errors: out.join(format!("{name}.dxc-errors.txt")), profile, extra: Vec::new() });
+        // A source with `[noinline]` is compiled from a copy without it, as
+        // the other builds are ([`inlined`], 2026-12-13); the copy is written
+        // only when what it holds changes, and the program is built again
+        // when it is newer.
+        let (from_file, extra) = match (&copies, std::fs::read_to_string(path)) {
+            (Some(copies), Ok(text)) if text.contains(NOINLINE) => {
+                let here = copies.join("base");
+                let copy = here.join(format!("{name}.hlsl"));
+                match std::fs::create_dir_all(&here).and_then(|()| write_if_changed(&copy, &inlined(&text).0)) {
+                    Ok(()) => (copy, vec!["-I".to_owned(), sources.display().to_string()]),
+                    Err(e) => {
+                        warnings.push(format!("{}: {e}; {name} is compiled as it is", copy.display()));
+                        (path.clone(), Vec::new())
+                    }
+                }
+            }
+            _ => (path.clone(), Vec::new()),
+        };
+        let copy_newer = from_file != *path && modified(&from_file) > modified(&to);
+        if !fresh(&to) || copy_newer {
+            work.push(Job { from: from_file, to, errors: out.join(format!("{name}.dxc-errors.txt")), profile, extra });
         }
         // The other builds, for a program with structure views.
         if !sources.join(format!("{name}.views")).is_file() {
@@ -753,6 +794,8 @@ fn replacements(root: &Path) {
                 warnings.push(format!("{}: unreadable; no {folder} build of it", path.display()));
                 continue;
             };
+            // No out-of-line calls on AMD's compiler (2026-12-13, [`inlined`]).
+            let text = inlined(&text).0;
             let text = if cap { capped(&text).0 } else { text };
             let text = if kinds { by_kind(&text, &include_names[v]) } else { text };
             let text = match tmin {
