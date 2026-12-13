@@ -570,14 +570,17 @@ fn all_lines(sub: Sub, p: &Panel) -> Vec<Line> {
             Line::Cheat(ModCheat::WantedUp),
             Line::Cheat(ModCheat::WantedDown),
         ],
-        // The seat belt last, as on the CMAC Engine (2026-12-12 evening).
+        // No seat belt since 2026-12-13 (the user: "remove seatbelt from ... mod
+        // menu its bugged"; it was last here since 2026-12-12 evening). Its code
+        // stays in `mudskipper_hle::mod_cheats` for a fix, its hook no longer put
+        // in, so the game's way out of a seat runs as it is. The same on the
+        // CMAC Engine's menu.
         Sub::Vehicle => vec![
             Line::Kind,
             Line::Cheat(ModCheat::SpawnVehicle(p.vehicle)),
             Line::Cheat(ModCheat::RepairVehicle),
             // Menyoo's auto-fix (2026-12-12 evening).
             Line::Cheat(ModCheat::AutoRepair(false)),
-            Line::Cheat(ModCheat::SeatBelt(false)),
         ],
         Sub::World => vec![Line::Cheat(ModCheat::SetHour(p.hour)), Line::Cheat(ModCheat::NextWeather)],
         Sub::Teleport => vec![
@@ -998,8 +1001,15 @@ mod tests {
                 _ => None,
             }));
         }
+        // All but the seat belt, taken off the menu while it is bugged
+        // (2026-12-13, the user: "remove seatbelt from ... mod menu its bugged").
         for cheat in ModCheat::ALL {
-            assert!(kinds.contains(&cheat.kind()), "{cheat:?} is not on the panel");
+            let on_panel = kinds.contains(&cheat.kind());
+            if matches!(cheat, ModCheat::SeatBelt(_)) {
+                assert!(!on_panel, "the seat belt is off the menu while it is bugged");
+            } else {
+                assert!(on_panel, "{cheat:?} is not on the panel");
+            }
         }
     }
 

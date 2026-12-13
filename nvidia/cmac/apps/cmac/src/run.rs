@@ -333,10 +333,11 @@ pub fn run(
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
-    // The mod menu's seat belt, on the game's way out of a seat; it lets every
-    // leave go until the belt is turned on (2026-12-12 evening, the user:
-    // "seatbelt and motorbike grip no fall off").
-    cmac_hle::title_cheats::install_seat_belt(image.base());
+    // The mod menu's seat belt hook (`title_cheats::install_seat_belt`, since
+    // 2026-12-12 evening) is no longer put in on the game's way out of a seat:
+    // the seat belt is off the menu while it is bugged (2026-12-13, the user:
+    // "remove seatbelt from ... mod menu its bugged"), so that function runs
+    // as it is. The same on the Mudskipper engine.
     dlss(&hash, &image)?;
     if cmac_hle::modules::d3d12x::virtual_hud()
         && let Some(mode) = cmac_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)
