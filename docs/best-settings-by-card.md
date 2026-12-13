@@ -351,8 +351,12 @@ Never set the **Streaming budget** below Default.
 
 **Other PCs:**
 
-- **16 GB of system memory or less:** let Windows manage the page file, on an SSD, and close browsers
-  and overlays. Players with 16 GB report crashes every 1 to 2 hours otherwise.
+- **Every PC:** a fixed page file of 32 GB (32768 MB) or more, on an SSD; 40 GB (40960 MB) with 16 GB
+  of system memory. **PC Checks** sets it for you and says how to do it by hand. One that Windows sizes
+  grows while the game plays, and that stutters (2026-12-13: a 1% low of 11.9 fps on a managed page
+  file, 29.1 once set to 28 GB).
+- **16 GB of system memory or less:** also close browsers and overlays. Players with 16 GB report
+  crashes every 1 to 2 hours otherwise.
 - **8 processor threads or fewer:** expect 15 to 25 frames a second whatever the graphics settings.
 
 ## Never use
