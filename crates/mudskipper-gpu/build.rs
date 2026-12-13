@@ -13,7 +13,9 @@
 //! when its output is missing or older than it or than any include
 //! (`*.hlsli`, `*.h`) of the folder. Outputs whose source is gone are taken
 //! out. The script passes paths to the compiler and copies files; it reads
-//! what a source holds only to write the loop-capped copy below.
+//! what a source holds only to write the loop-capped copy below and the
+//! mended copies (`[noinline]` left out; a slot reservation's second ballot
+//! taken from the first, `build/ballot.rs`, larp#3958, 2026-12-13).
 //!
 //! Each program with structure views (a `.views` file) is also compiled in
 //! four other builds, each in a folder of its own in `shader-replace`
@@ -52,6 +54,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
+// The reservations' second ballots (2026-12-13, larp#3958; `tests/ballot_rewrite.rs`).
+#[path = "build/ballot.rs"]
+mod ballot;
+
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -89,6 +95,7 @@ fn main() {
         hash.update(&bytes);
     }
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build/ballot.rs");
     println!("cargo:rustc-env=MUD_TRANSLATOR={}", hash.finalize().to_hex());
     replacements(&root);
 }
@@ -410,6 +417,29 @@ fn inlined(text: &str) -> (String, usize) {
         return (text.to_owned(), 0);
     }
     (text.replace(NOINLINE, "/* [noinline] left out: AMD's compiler takes no out-of-line calls (build.rs) */"), n)
+}
+
+/// `text` of the program `name` with each second ballot of its slot
+/// reservations taken from the first (`build/ballot.rs`, 2026-12-13: the
+/// 32-lane ballot of larpcity/larp #3958, as vodka fixed it in four shadow
+/// programs whose shared sources carry it already; dxc -O3 may move the
+/// second ballot into both arms of the first lane's add, and the lanes
+/// then count past each other: overlapping records, the last one never
+/// written), and how many there were. Only the programs `ballot::SITES`
+/// names are changed, and each must have its count: a source that changed
+/// stops the build here rather than keep the bug unnoticed. For another
+/// program `text` stays, with the count the rewrite would make.
+fn ballots(text: &str, name: &str) -> (String, usize) {
+    let (reused, n) = ballot::ballot_reused(text);
+    match ballot::expected(name) {
+        Some(want) if want == n => (reused, n),
+        Some(want) => panic!(
+            "host ray tracing: {name}: {n} second ballots of a reservation found to take from the first, not the \
+             {want} build/ballot.rs (SITES) expects: the source changed; look at its reservations (larp#3958) and \
+             set the count again"
+        ),
+        None => (text.to_owned(), n),
+    }
 }
 
 /// The loop cap of the capped builds.
@@ -749,15 +779,27 @@ fn replacements(root: &Path) {
         wanted.push(format!("{name}.dxc-errors.txt"));
         let fresh = |to: &Path| modified(to).is_some_and(|made| Some(made) >= from && Some(made) >= include);
         let to = out.join(format!("{name}.dxil"));
-        // A source with `[noinline]` is compiled from a copy without it, as
-        // the other builds are ([`inlined`], 2026-12-13); the copy is written
-        // only when what it holds changes, and the program is built again
-        // when it is newer.
-        let (from_file, extra) = match (&copies, std::fs::read_to_string(path)) {
-            (Some(copies), Ok(text)) if text.contains(NOINLINE) => {
+        // A source with `[noinline]`, or with a reservation's second ballot
+        // to take from the first ([`ballots`]), is compiled from a copy
+        // without it, as the other builds are ([`inlined`], 2026-12-13); the
+        // copy is written only when what it holds changes, and the program
+        // is built again when it is newer.
+        let base = std::fs::read_to_string(path).ok().and_then(|text| {
+            let (reused, n) = ballots(&text, name);
+            if n > 0 && ballot::expected(name).is_none() {
+                warnings.push(format!(
+                    "{name}: {n} second ballots of a reservation after its add (larp#3958), not taken from the \
+                     first: name the program in build/ballot.rs (SITES) if they are to be"
+                ));
+            }
+            let fixed = inlined(&reused).0;
+            (fixed != text).then_some(fixed)
+        });
+        let (from_file, extra) = match (&copies, base) {
+            (Some(copies), Some(fixed)) => {
                 let here = copies.join("base");
                 let copy = here.join(format!("{name}.hlsl"));
-                match std::fs::create_dir_all(&here).and_then(|()| write_if_changed(&copy, &inlined(&text).0)) {
+                match std::fs::create_dir_all(&here).and_then(|()| write_if_changed(&copy, &fixed)) {
                     Ok(()) => (copy, vec!["-I".to_owned(), sources.display().to_string()]),
                     Err(e) => {
                         warnings.push(format!("{}: {e}; {name} is compiled as it is", copy.display()));
@@ -794,8 +836,9 @@ fn replacements(root: &Path) {
                 warnings.push(format!("{}: unreadable; no {folder} build of it", path.display()));
                 continue;
             };
-            // No out-of-line calls on AMD's compiler (2026-12-13, [`inlined`]).
-            let text = inlined(&text).0;
+            // No out-of-line calls on AMD's compiler (2026-12-13, [`inlined`]);
+            // a reservation's second ballot is the first's ([`ballots`]).
+            let text = inlined(&ballots(&text, name).0).0;
             let text = if cap { capped(&text).0 } else { text };
             let text = if kinds { by_kind(&text, &include_names[v]) } else { text };
             let text = match tmin {

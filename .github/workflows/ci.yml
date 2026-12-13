@@ -45,7 +45,9 @@ jobs:
           # Saved from main only (2026-12-07): pull requests reuse main's.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build Mudskipper
-        run: cargo build --locked --release -p mudskipper
+        # `cargo build --locked --release -p mudskipper` for x86-64-v3 (AVX2;
+        # the alias in .cargo/config.toml, 2026-12-13).
+        run: cargo build-release
       - name: Name executable with commit SHA
         run: Copy-Item target\release\mudskipper.exe "target\release\mudskipper-${{ github.sha }}.exe"
       - name: Upload executable

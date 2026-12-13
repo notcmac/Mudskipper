@@ -571,6 +571,9 @@ pub fn wait_for_previous() {
 }
 
 fn end() {
+    // Saves still on the save worker (MUD_SAVE_WORKER) commit first; the
+    // suspend routines may just have submitted one.
+    super::xgamesave::shutdown();
     // Compiled host pipelines kept for the next run.
     #[cfg(windows)]
     mudskipper_gpu::pipeline::save_pipeline_cache();
