@@ -172,6 +172,8 @@ impl Host {
                 crate::ledger::note(&heap, crate::ledger::slot_at("shared buffers, placed together", caller, false), HEAP, || {
                     "a heap of shared buffers of 4 MiB".into()
                 });
+                // (`MUD_HEAP_PRIORITY`: the PC's memory, low; 2026-12-13.)
+                crate::heap_priority::set(&self.device, &heap, crate::heap_priority::Kind::Staging, HEAP);
                 Some(heap)
             }
             (Err(e), _) => {

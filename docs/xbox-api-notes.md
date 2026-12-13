@@ -610,7 +610,7 @@ system's "GPU Adapter Memory" counter). The fit is a budget of the card less
 a reserve less what other programs hold, applied once our demand makes the
 system share the card. Our memory in the PC's shared with the card does not
 enter it: that went from 7.3 to 14.1 GB and back to 11.6 GB while the budget
-stayed within 300 MB. `MUD_VRAM_OTHERS` (on) reads the counters on a
+stayed within 300 MB. `MUD_VRAM_OTHERS` (off by default since 2026-12-13, `=1` on) reads the counters on a
 thread of its own and says, every five seconds and right after a budget
 change, the card's memory in use by every program, ours, the others', and
 the four other programs that hold the most. Closing or turning off hardware

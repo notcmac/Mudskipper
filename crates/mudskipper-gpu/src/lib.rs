@@ -119,6 +119,9 @@ mod fgcamera;
 mod gaps;
 mod fgshadow;
 pub mod titlecalls;
+// The game's threads' time on the processor and the pager's changes, per
+// frame of the F2 recording (2026-12-13).
+pub mod threadcpu;
 mod refreshcost;
 #[cfg(windows)]
 pub mod antilag;
@@ -172,6 +175,10 @@ mod land;
 /// Textures right as file and DirectStorage reads land (`MUD_LAND_REFRESH`).
 #[cfg(windows)]
 mod landref;
+/// What wrote the memory of textures picked by index found changed late,
+/// and the texture cleaner (`MUD_TEX_CLEANER`, 2026-12-13).
+#[cfg(windows)]
+pub mod texclean;
 /// A DirectStorage read was taken that will write title memory there
 /// (`MUD_LAND_REFRESH`).
 #[cfg(windows)]
@@ -282,12 +289,18 @@ pub mod maker;
 mod nv;
 #[cfg(windows)]
 mod vram;
+// Residency priorities by tier on our heaps (`MUD_HEAP_PRIORITY`, 2026-12-13).
+#[cfg(windows)]
+mod heap_priority;
 /// The engine's reaction near or over the card's budget (`MUD_VRAM_SQUEEZE`).
 #[cfg(windows)]
 mod squeeze;
 /// What the card's unknown memory steps up with (`MUD_VRAM_STEPS`).
 #[cfg(windows)]
 mod vram_steps;
+/// A hard line for the card's memory with tiers (`MUD_VRAM_TIERS`).
+#[cfg(windows)]
+mod vram_tiers;
 /// The loading screen held to a frame rate (`MUD_LOADING_FPS`).
 #[cfg(windows)]
 mod loading_cap;
@@ -381,6 +394,14 @@ pub fn nv_ngx_upscale(list: &windows::Win32::Graphics::Direct3D12::ID3D12Graphic
     nv::ngx::upscale(list, u)
 }
 
+/// The RAM aim's level now (`MUD_RAM_AIM_MB`, `commit`): 0 under the aim
+/// (or with it off), 1 over it, 2 more than 1 GiB over, 3 more than 2 GiB
+/// over. An atomic load (for `MUD_INFLATE_CACHE_MB`, 2026-12-13).
+#[cfg(windows)]
+pub fn ram_aim_level() -> u8 {
+    commit::aim_level_now()
+}
+
 /// Whether `switch` is on now, if it is one of those `MUD_AB` turns on and
 /// off while the title runs (`ab`; in release builds too since 2026-12-10).
 #[cfg(windows)]
@@ -463,6 +484,10 @@ pub use texback::waiting_now as texback_waiting;
 /// pass's looks: what wrote a stale texture; nothing without diagnostics).
 #[cfg(windows)]
 pub use draw::title_memory_read_into;
+/// A DirectStorage read landed in title memory, its bytes there
+/// (`MUD_TEX_CLEANER`: the textures picked by index there marked).
+#[cfg(windows)]
+pub use draw::title_memory_ds_read_into;
 /// A file read done within its call: its bytes are in title memory
 /// (`MUD_NOTICE_REACH`: the texture pass is told again).
 #[cfg(windows)]

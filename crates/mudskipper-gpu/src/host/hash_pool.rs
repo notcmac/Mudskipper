@@ -1,5 +1,7 @@
 //! The compare's hash buffers cut from shared buffers
-//! (`MUD_HASH_POOL=1`; off by default; read once, since a copy keeps the
+//! (`MUD_HASH_POOL`; on by default since 2026-12-13 (the user's fast drive
+//! with the memory set: no collapse; the user: make what we have right now
+//! default); `0` or `off` turns it off; read once, since a copy keeps the
 //! buffer it was given), 2026-12-12.
 //!
 //! A title buffer's copy in the card's memory whose shader writes are
@@ -37,12 +39,18 @@ const LARGEST: u64 = 64 << 10;
 pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("MUD_HASH_POOL").is_ok_and(|v| v.trim() == "1");
+        // (on by default since 2026-12-13 (the user's fast drive with the memory set: no collapse; the user: make what we have right now default); `0` or `off` turns it off.)
+        let on = on_of(std::env::var("MUD_HASH_POOL").ok().as_deref());
         if on {
             tracing::info!("the compare's hash buffers are slots of shared buffers of 1 MiB (MUD_HASH_POOL)");
         }
         on
     })
+}
+
+/// [`on`] for the variable's text: on unless `0` or `off`. Pure.
+fn on_of(value: Option<&str>) -> bool {
+    crate::switch::on_unless_off(value)
 }
 
 /// A copy's hash buffer: a buffer of its own, or a slot of a shared one.
@@ -153,6 +161,15 @@ pub(crate) fn line() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `MUD_HASH_POOL`: on by default since 2026-12-13 (the user's fast
+    /// drive with the memory set: no collapse; the user: make what we have
+    /// right now default); `0` or `off` turns it off.
+    #[test]
+    fn on_unless_zero_or_off() {
+        assert!(on_of(None) && on_of(Some("1")));
+        assert!(!on_of(Some("0")) && !on_of(Some(" off ")));
+    }
 
     #[test]
     fn slots_go_by_powers_of_two_from_256_bytes() {

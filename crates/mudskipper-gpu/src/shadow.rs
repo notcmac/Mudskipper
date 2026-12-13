@@ -1114,6 +1114,11 @@ fn window_refused(size: u64) {
     if at == 0 && windows_first() {
         crate::vram::want_room_for_windows(size);
     }
+    // (`MUD_WINDOWS_PC_READY`: buffers there made ahead for a while;
+    // 2026-12-13.)
+    if at == 0 {
+        pc_windows_wanted();
+    }
     let n = WINDOW_REFUSED[at].fetch_add(1, Ordering::Relaxed) + 1;
     WINDOW_REFUSED[at + 1].fetch_add(size, Ordering::Relaxed);
     let all = WINDOW_REFUSED[0].load(Ordering::Relaxed) + WINDOW_REFUSED[2].load(Ordering::Relaxed) + WINDOW_REFUSED[4].load(Ordering::Relaxed);
@@ -1282,7 +1287,128 @@ pub(crate) static CPU_SIDES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 fn cpu_side(size: u64, copied_only: bool) -> Option<(ID3D12Resource, *mut u8)> {
     let host = host()?;
     CPU_SIDES[usize::from(!copied_only)].fetch_add(1, Ordering::Relaxed);
+    // (`MUD_WINDOWS_PC_READY`: one made ahead, if there is one; 2026-12-13.)
+    if !copied_only && let Some(ready) = pc_ready_window(size) {
+        return Some(ready);
+    }
     if copied_only { host.later_shared_buffer(size) } else { host.shared_buffer(size) }
+}
+
+/// `MUD_WINDOWS_PC_READY=<n>` (off by default; `1`: 4; 2026-12-13, stutter
+/// round 2): while windows of title memory stay in the PC's memory for want
+/// of room on the card, the thread of [`windows_ready`] keeps `n` buffers of
+/// a window's size ([`window`]) there made, resident and mapped ahead, and
+/// such a window takes one instead of its asking thread making it and
+/// waiting for its `MakeResident` and its mapping (`Host::shared_buffer`).
+///
+/// Why: in the burst of the drive of 2026-12-13 20:05:24 (play-1797192136)
+/// the card's memory passed the windows' line (18,804 MB in use, windows go
+/// there up to 18,718 MB): 64 windows stayed in the PC's memory within a
+/// third of a second, each made on the thread that asked; the place
+/// `shadow.rs:1285` (in that build) made 84 such buffers in those ten
+/// seconds (124 ms of `MakeResident`, the longest 9.3 ms), most of the
+/// "MakeResident 61.8 ms on others (36)" and "70.4 on others (52)" of the
+/// HITCH lines there. Made only while windows were turned down at the line
+/// in the last [`PC_READY_WANTED_MS`], and those left unused for [`PC_READY_IDLE_MS`]
+/// let go; none under the commit lines. Costs the PC's memory of `n`
+/// windows (16 MB at 4 of 4 MiB). What a window holds is the same: a new
+/// buffer is all zeros either way, and the window's first refresh copies it
+/// whole.
+fn pc_windows_ready() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        let n = pc_windows_ready_of(std::env::var("MUD_WINDOWS_PC_READY").ok().as_deref());
+        if n > 0 {
+            tracing::info!(n, "windows' buffers in the PC's memory kept made ahead while windows stay there (MUD_WINDOWS_PC_READY)");
+        }
+        n
+    })
+}
+
+/// [`pc_windows_ready`] for the variable's text: unset, `0` or not a number
+/// none; `1` 4; another number that many, at most 16.
+fn pc_windows_ready_of(value: Option<&str>) -> usize {
+    match value.map(|v| v.trim().parse::<usize>()) {
+        Some(Ok(1)) => 4,
+        Some(Ok(n)) => n.min(16),
+        _ => 0,
+    }
+}
+
+/// [`pc_windows_ready`]: made only this long after a window stayed in the
+/// PC's memory at the line (ms).
+const PC_READY_WANTED_MS: u64 = 5_000;
+/// [`pc_windows_ready`]: those made ahead go after this long unused (ms).
+const PC_READY_IDLE_MS: u64 = 30_000;
+
+/// The windows' buffers in the PC's memory made ahead
+/// ([`pc_windows_ready`]).
+static PC_READY: Mutex<Vec<Ready>> = Mutex::new(Vec::new());
+/// When (ms) a window last stayed in the PC's memory at the line, and when
+/// one made ahead was last taken.
+static PC_WANTED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// Since the start: made ahead, taken, let go unused.
+static PC_COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// A buffer in the PC's memory made ahead for a copy of `size` bytes that
+/// shaders read, if one is ready ([`pc_windows_ready`]); the thread is asked
+/// to make the next.
+fn pc_ready_window(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+    if pc_windows_ready() == 0 || size != window() {
+        return None;
+    }
+    let taken = PC_READY.lock().unwrap_or_else(|e| e.into_inner()).pop();
+    let Ready(buffer, data) = taken?;
+    PC_COUNTS[1].fetch_add(1, Ordering::Relaxed);
+    PC_WANTED[1].store(crate::host::now_ms(), Ordering::Relaxed);
+    wake_ready();
+    Some((buffer, data))
+}
+
+/// A window stayed in the PC's memory at the line: buffers there are made
+/// ahead from now on for a while ([`pc_windows_ready`]).
+fn pc_windows_wanted() {
+    if pc_windows_ready() > 0 {
+        PC_WANTED[0].store(crate::host::now_ms(), Ordering::Relaxed);
+        wake_ready();
+    }
+}
+
+/// How many buffers in the PC's memory to keep made ahead at `now` (ms):
+/// `n` while a window stayed there at the line within [`PC_READY_WANTED_MS`]
+/// (`wanted`), else none; none under the commit lines (`low`). Pure.
+fn pc_ready_target(n: usize, now: u64, wanted: u64, low: bool) -> usize {
+    if low || wanted == 0 || now.saturating_sub(wanted) > PC_READY_WANTED_MS { 0 } else { n }
+}
+
+/// Whether those made ahead are to go at `now` (ms): unused for
+/// [`PC_READY_IDLE_MS`] since a window last stayed there and last took one, or
+/// under the commit lines (`low`). Pure.
+fn pc_ready_idle(now: u64, wanted: u64, taken: u64, low: bool) -> bool {
+    low || now.saturating_sub(wanted.max(taken)) > PC_READY_IDLE_MS
+}
+
+/// The thread of [`windows_ready`]'s part for [`pc_windows_ready`]: made
+/// until as many are ready as [`pc_ready_target`] says, or let go once idle.
+fn make_pc_ready(host: &crate::host::Host) {
+    let n = pc_windows_ready();
+    if n == 0 {
+        return;
+    }
+    let now = crate::host::now_ms();
+    let (wanted, taken) = (PC_WANTED[0].load(Ordering::Relaxed), PC_WANTED[1].load(Ordering::Relaxed));
+    let low = crate::commit::low();
+    if pc_ready_idle(now, wanted, taken, low) {
+        let gone = std::mem::take(&mut *PC_READY.lock().unwrap_or_else(|e| e.into_inner()));
+        PC_COUNTS[2].fetch_add(gone.len() as u64, Ordering::Relaxed);
+        drop(gone);
+    }
+    let target = pc_ready_target(n, now, wanted, low);
+    while PC_READY.lock().unwrap_or_else(|e| e.into_inner()).len() < target {
+        let Some((buffer, data)) = host.shared_buffer(window()) else { break };
+        PC_COUNTS[0].fetch_add(1, Ordering::Relaxed);
+        PC_READY.lock().unwrap_or_else(|e| e.into_inner()).push(Ready(buffer, data));
+    }
 }
 
 /// The CPU's side of a copy about to be made of title memory `[start,
@@ -1566,6 +1692,10 @@ fn make_ready() {
             READY_COUNTS[0].fetch_add(1, Ordering::Relaxed);
             READY.lock().unwrap_or_else(|e| e.into_inner()).push(Ready(buffer, data));
         }
+        // (`MUD_WINDOWS_PC_READY`: those in the PC's memory; 2026-12-13.)
+        if let Some(host) = host() {
+            make_pc_ready(host);
+        }
     }
 }
 
@@ -1574,14 +1704,25 @@ fn make_ready() {
 /// and windows made on their asking thread for want of one.
 pub(crate) fn ready_windows_line() -> String {
     let n = windows_ready();
+    // (`MUD_WINDOWS_PC_READY`, 2026-12-13.)
+    let pc = match pc_windows_ready() {
+        0 => "; in the PC's memory (MUD_WINDOWS_PC_READY) off".to_owned(),
+        n => format!(
+            "; in the PC's memory (MUD_WINDOWS_PC_READY {n}): {} ready now; since the start made {}, taken {}, let go unused {}",
+            PC_READY.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            PC_COUNTS[0].load(Ordering::Relaxed),
+            PC_COUNTS[1].load(Ordering::Relaxed),
+            PC_COUNTS[2].load(Ordering::Relaxed)
+        ),
+    };
     if n == 0 {
-        return "windows' buffers made ahead (MUD_WINDOWS_READY) off".into();
+        return format!("windows' buffers made ahead (MUD_WINDOWS_READY) off{pc}");
     }
     let world: [u64; 3] = std::array::from_fn(|i| WORLD_READY[i].load(Ordering::Relaxed));
     format!(
         "windows' buffers made ahead (MUD_WINDOWS_READY {n}): {} ready now; since the start made {}, taken by windows {}, \
          windows made on their asking thread for want of one {}; for the world's first frame (MUD_WORLD_READY_MB {}): {} ready \
-         when it began, {} taken in its first 30 s, {} left then and let go",
+         when it began, {} taken in its first 30 s, {} left then and let go{pc}",
         READY.lock().unwrap_or_else(|e| e.into_inner()).len(),
         READY_COUNTS[0].load(Ordering::Relaxed),
         READY_COUNTS[1].load(Ordering::Relaxed),
@@ -5147,6 +5288,35 @@ fn window_victims(entries: &[(u64, u64, usize)], keep: u64) -> Vec<usize> {
     out
 }
 
+/// Over the RAM aim (`MUD_RAM_AIM_MB`, 2026-12-13): the windows to let go,
+/// as indices into the eligible ones (oldest first): `victims` (those over
+/// the budget) and those `past_rule` (unused past `MUD_WINDOWS_IDLE_S`),
+/// the oldest first, until their bytes (`len`) reach `most` (one at least).
+fn aim_victims(victims: Vec<usize>, past_rule: &[bool], len: impl Fn(usize) -> u64, most: u64) -> Vec<usize> {
+    let mut chosen = vec![false; past_rule.len()];
+    for i in victims {
+        if let Some(c) = chosen.get_mut(i) {
+            *c = true;
+        }
+    }
+    let mut out = Vec::new();
+    let mut bytes = 0u64;
+    for i in (0..past_rule.len()).filter(|&i| chosen[i] || past_rule[i]) {
+        if !out.is_empty() && bytes.saturating_add(len(i)) > most {
+            break;
+        }
+        bytes = bytes.saturating_add(len(i));
+        out.push(i);
+    }
+    out
+}
+
+/// Bytes of the windows let go since the start (by the sweep, the windows'
+/// rule and their caps): for the RAM aim's lines (`crate::commit::aim`).
+pub(crate) fn windows_let_go_bytes() -> u64 {
+    LET_GO[1].load(Ordering::Relaxed)
+}
+
 /// Kept between sweeps so one sample near a watermark does not toggle the
 /// policy on the next submission.
 static WINDOW_BAND: std::sync::Mutex<crate::host::RamBand> =
@@ -5215,6 +5385,14 @@ pub(crate) fn let_go_idle() {
             }
         }
     }
+    // (`MUD_RAM_AIM_MB`, 2026-12-13: over the process's RAM aim the idle
+    // windows are kept to their budget, `MUD_WINDOW_BUDGET_MB` or else 1 GB,
+    // less the further over, `crate::commit::aim`; the idle limit comes
+    // with `ram_idle_ms` above.)
+    let aimed = crate::commit::aim_windows(budget);
+    if let Some(aim_keep) = aimed {
+        keep = keep.min(aim_keep);
+    }
     let by_ram = idle_ms;
     let mut idle_ms = {
         let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
@@ -5261,7 +5439,7 @@ pub(crate) fn let_go_idle() {
         if ruled {
             eligible.truncate(if over_aim { WINDOWS_A_TURN_OVER_AIM } else { WINDOWS_A_TURN });
         }
-        let victims = if keep == u64::MAX {
+        let mut victims = if keep == u64::MAX {
             (0..eligible.len()).collect()
         } else {
             let entries: Vec<(u64, u64, usize)> = eligible
@@ -5270,6 +5448,17 @@ pub(crate) fn let_go_idle() {
                 .collect();
             window_victims(&entries, keep)
         };
+        // (Over the RAM aim: those past the windows' rule go too, as they
+        // would under it; and at most `AIM_WINDOWS_A_SWEEP` a sweep, the
+        // oldest first, since each is made again where it is next asked for.)
+        if aimed.is_some() {
+            let rule_ms = windows_idle_s().map(|s| s.saturating_mul(1000));
+            let past_rule: Vec<bool> = eligible
+                .iter()
+                .map(|&(used, ..)| rule_ms.is_some_and(|ms| crate::host::long_ago(used, ms, IDLE_FRAMES)))
+                .collect();
+            victims = aim_victims(victims, &past_rule, |i| eligible[i].3, crate::commit::AIM_WINDOWS_A_SWEEP);
+        }
         if !victims.is_empty() {
             LOOSE_CHANGED.fetch_add(1, Ordering::SeqCst);
             LOOSE_GONE.fetch_add(1, Ordering::SeqCst);
@@ -5548,7 +5737,10 @@ fn in_pc(shadow: &Shadow) -> bool {
 /// The windows in the PC's memory over [`windows_pc_cap`]: the least lately
 /// used that may go, go, until those left fit.
 fn cap_pc_windows() {
-    let cap = windows_pc_cap();
+    // (`MUD_RAM_AIM_MB`, 2026-12-13: over the process's RAM aim the cap is
+    // 1.5 GB, 1 GB far over, and at most `AIM_WINDOWS_A_SWEEP` go a sweep.)
+    let aimed = crate::commit::aim_pc_windows();
+    let cap = windows_pc_cap().min(aimed);
     if cap == u64::MAX {
         return;
     }
@@ -5561,6 +5753,9 @@ fn cap_pc_windows() {
     let gone: Vec<Arc<Shadow>> = {
         let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
         let mut over = pc_bytes(&map).saturating_sub(cap);
+        if aimed != u64::MAX {
+            over = over.min(crate::commit::AIM_WINDOWS_A_SWEEP);
+        }
         let mut eligible: Vec<(u64, (u64, u64))> = map
             .iter()
             .filter(|(key, s)| {
@@ -10216,6 +10411,29 @@ mod window_tests {
         assert_eq!(windows_ready_of(Some("0"), 1 << 20), None);
     }
 
+    /// `MUD_WINDOWS_PC_READY` (2026-12-13): off unless asked (`1` is 4, at
+    /// most 16); made only within 5 s of a window that stayed in the PC's
+    /// memory at the line, never under the commit lines; let go 30 s after
+    /// the last such window or take.
+    #[test]
+    fn windows_in_the_pc_s_memory_are_made_ahead_only_while_wanted() {
+        use super::{PC_READY_IDLE_MS, PC_READY_WANTED_MS, pc_ready_idle, pc_ready_target, pc_windows_ready_of};
+        assert_eq!(pc_windows_ready_of(None), 0);
+        assert_eq!(pc_windows_ready_of(Some("0")), 0);
+        assert_eq!(pc_windows_ready_of(Some("on")), 0);
+        assert_eq!(pc_windows_ready_of(Some("1")), 4);
+        assert_eq!(pc_windows_ready_of(Some(" 6 ")), 6);
+        assert_eq!(pc_windows_ready_of(Some("99")), 16);
+        assert_eq!(pc_ready_target(4, 10_000, 0, false), 0, "no window stayed there yet");
+        assert_eq!(pc_ready_target(4, 10_000, 9_000, false), 4);
+        assert_eq!(pc_ready_target(4, 10_000 + PC_READY_WANTED_MS, 10_000, false), 4);
+        assert_eq!(pc_ready_target(4, 10_001 + PC_READY_WANTED_MS, 10_000, false), 0);
+        assert_eq!(pc_ready_target(4, 10_000, 9_000, true), 0, "under the commit lines none");
+        assert!(!pc_ready_idle(40_000, 10_000, 20_000, false), "taken lately");
+        assert!(pc_ready_idle(20_001 + PC_READY_IDLE_MS, 10_000, 20_000, false));
+        assert!(pc_ready_idle(1_000, 1_000, 1_000, true), "under the commit lines they go");
+    }
+
     /// `MUD_WORLD_READY_MB`: `1` is 1,600 MB, a number that many MB, the rest
     /// off.
     #[test]
@@ -10271,6 +10489,24 @@ mod window_tests {
         // Without dedupe both would be picked to reach a 40 MiB cap.
         let entries = [(1u64, 30 * M, 7usize), (2, 30 * M, 7), (3, 20 * M, 8)];
         assert_eq!(window_victims(&entries, 40 * M), vec![0]);
+    }
+
+    /// Over the RAM aim (2026-12-13): those over the budget and those past
+    /// the windows' rule go, the oldest first, up to the bytes of a sweep
+    /// (one at least).
+    #[test]
+    fn ram_aim_windows_go_by_budget_and_rule_a_sweeps_worth_at_a_time() {
+        use super::aim_victims;
+        const M: u64 = 1 << 20;
+        let lens = [100 * M, 100 * M, 100 * M, 100 * M];
+        let len = |i: usize| lens[i];
+        // Over the budget: 0 and 2; past the rule: 1.
+        assert_eq!(aim_victims(vec![0, 2], &[false, true, false, false], len, 1024 * M), vec![0, 1, 2]);
+        // At most 256 MB a sweep: the two oldest.
+        assert_eq!(aim_victims(vec![0, 2], &[false, true, false, false], len, 256 * M), vec![0, 1]);
+        // One at least, however large.
+        assert_eq!(aim_victims(vec![3], &[false; 4], |_| 900 * M, 256 * M), vec![3]);
+        assert!(aim_victims(Vec::new(), &[false; 4], len, 256 * M).is_empty());
     }
 
     #[test]

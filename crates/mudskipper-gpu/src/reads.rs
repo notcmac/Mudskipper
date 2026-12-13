@@ -140,7 +140,7 @@ fn shape_text(dimension: u32, [w, h, d, mips]: [u64; 4], format: u32) -> String 
 }
 
 /// A DXGI format's name, the common ones; else its number.
-fn format_name(format: u32) -> String {
+pub(crate) fn format_name(format: u32) -> String {
     let name = match format {
         2 => "R32G32B32A32_FLOAT",
         3 => "R32G32B32A32_UINT",

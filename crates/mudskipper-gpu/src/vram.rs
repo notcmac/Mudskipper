@@ -338,7 +338,8 @@ pub(crate) fn drain_idle_ms() -> Option<u64> {
         None => ms,
     };
     // (`MUD_VRAM_SQUEEZE`: near or over the budget, lowered to 5 or 2 s,
-    // `crate::squeeze::idle_floor_ms`.)
+    // `crate::squeeze::idle_floor_ms`. `MUD_VRAM_TIERS` lowers it never:
+    // its own floor, `SAFE_IDLE_MS` in `vram_tiers.rs`, 2026-12-13.)
     ms.map(|ms| crate::squeeze::idle_floor_ms().map_or(ms, |floor| ms.min(floor)))
 }
 
@@ -1836,7 +1837,7 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
         let c = crate::resource::BLOCK_CENSUS.each_ref().map(|c| c.load(Relaxed));
         let [local, shared_noted] = crate::ledger::totals();
         tracing::info!(
-            "blocks of textures under half full (MUD_VRAM_LEDGER): {} of {} MiB, their textures {} MB held by a slot or a list or copied into (the sweep never lets those go), {} MB used within a second, {} MB idle; {} of those blocks hold nothing held ({} MB of holes the sweep could give back by letting their textures go), the census walked {} ms; emptied under the line (MUD_POOL_EVACUATE=1, {}): {} textures {} MB since the start; of the card's memory in use, {} MB is not noted by the ledger (the driver, pipelines, descriptor heaps, swap chain, what the layer makes elsewhere), and of the PC's memory shared with the card {} MB (the command allocators of the host lists among it: what each list's longest recording took, kept while the list lives)",
+            "blocks of textures under half full (MUD_VRAM_LEDGER): {} of {} MiB, their textures {} MB held by a slot or a list or copied into (the sweep never lets those go), {} MB used within a second, {} MB idle; {} of those blocks hold nothing held ({} MB of holes: the sweep gives them back by letting go of the copies it sees there, or, where the bytes are old copies only slots keep, the unpinning once those slots show the current copy, MUD_UNPIN_OLD_COPIES), the census walked {} ms; emptied under the line (MUD_POOL_EVACUATE=1, {}): {} textures {} MB since the start; of the card's memory in use, {} MB is not noted by the ledger (the driver, pipelines, descriptor heaps, swap chain, what the layer makes elsewhere), and of the PC's memory shared with the card {} MB (the command allocators of the host lists among it: what each list's longest recording took, kept while the list lives)",
             c[0],
             u.block >> 20,
             mb(c[1]),

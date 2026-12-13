@@ -651,6 +651,9 @@ pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
         return ram_idle_for(Some(0), false);
     }
     let ms = ram_idle_for(effective, keep_freed() && !crate::residency::limited_host_ram());
+    // (`MUD_RAM_AIM_MB`, 2026-12-13: over the process's RAM aim 10 s, down
+    // to 2 s the further over, whatever the PC has free; `crate::commit::aim`.)
+    let ms = crate::commit::aim_idle_ms().map_or(ms, |aim| ms.min(aim));
     ram_idle_cap_ms().map_or(ms, |cap| ms.min(cap))
 }
 
@@ -882,6 +885,9 @@ pub(crate) fn sweep_waits() -> (usize, f32, f32) {
 fn sweep() -> bool {
     // The in-place probe and census, if asked for (`MUD_INPLACE_PROBE`).
     crate::inplace::tick();
+    // (`MUD_TEX_FREE_REPLACED`, 2026-12-13: copies whose title memory another
+    // texture was given, every 100 ms, not only at the sweep below.)
+    crate::resource::replaced::tick();
     static ON: OnceLock<bool> = OnceLock::new();
     if !*ON.get_or_init(|| std::env::var_os("MUD_SWEEP").is_none_or(|v| v != "0")) {
         return false;
@@ -893,6 +899,7 @@ fn sweep() -> bool {
     // system says it changed the card's budget, `crate::vram::watch`.)
     // (`MUD_VRAM_SQUEEZE`: every half or quarter second while ours is near
     // or over the budget, `crate::squeeze::every_ms`.)
+    // (`MUD_VRAM_TIERS` keeps this cadence as it is: 2026-12-13.)
     let due = now >= last + 1000
         || (now >= last + 100 && crate::vram::budget_changed())
         || crate::squeeze::every_ms().is_some_and(|every| now >= last + every);
@@ -953,6 +960,12 @@ fn sweep() -> bool {
         crate::pipeline::trim_library();
         let us = |d: std::time::Duration| d.as_micros() as u64;
         note_sweep_parts(us((t1 - t0) + (t3 - t2)), us(t2 - t1), us(t3.elapsed()));
+        // (`MUD_RAM_AIM_MB`, 2026-12-13: the process's RAM against its aim,
+        // and over it the kept big blocks and mimalloc's free pages given
+        // back, rate-limited; counted with the part let go under pressure.)
+        let aiming = std::time::Instant::now();
+        crate::commit::aim(memory);
+        SWEEP_SO_FAR[5].fetch_add(aiming.elapsed().as_micros() as u64, Ordering::Relaxed);
     };
     if crate::toggled!("MUD_SWEEP_LATER") {
         if !LOOKING.swap(true, Ordering::AcqRel) {
@@ -978,6 +991,9 @@ fn sweep() -> bool {
         trim_unneeded();
         // (`MUD_VRAM_SQUEEZE`: near or over the budget, the spare batch
         // buffers go now; a list that batches makes one again.)
+        // (Never for `MUD_VRAM_TIERS`, 2026-12-13: with its tiers letting
+        // them go every quarter second, standing runs flashed black and
+        // white frame by frame, `crate::vram_tiers`.)
         if crate::squeeze::active() {
             crate::squeeze::batch_let_go(trim_batch_buffers());
         }
@@ -1869,8 +1885,9 @@ fn scratch_at_landing() -> bool {
 /// (`MUD_ALLOCATOR_TRIM_S`, 30 s by default, 5 to 3600). A reset keeps an
 /// allocator's high-water memory; a new one starts small. SmokinDoinkV1's
 /// allocator trim (plan C12, 2026-12-07), the twin of larp's
-/// `LARP_ALLOCATOR_TRIM`; off by default until an A/B on an AMD and an
-/// NVIDIA card.
+/// `LARP_ALLOCATOR_TRIM`; off by default until on by default since
+/// 2026-12-13 (the user's fast drive with the memory set: no collapse; the
+/// user: make what we have right now default); `0` or `off` turns it off.
 pub(crate) fn allocator_trim() -> Option<u64> {
     static AGE: OnceLock<Option<u64>> = OnceLock::new();
     *AGE.get_or_init(|| {
@@ -1882,8 +1899,10 @@ pub(crate) fn allocator_trim() -> Option<u64> {
     })
 }
 
+/// [`allocator_trim`] for the variables' text: on unless `0` or `off` (on by
+/// default since 2026-12-13, as above), then the age.
 fn trim_age(on: Option<&str>, seconds: Option<&str>) -> Option<u64> {
-    on.is_some_and(|v| v.trim() == "1").then(|| seconds.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(30).clamp(5, 3600))
+    crate::switch::on_unless_off(on).then(|| seconds.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(30).clamp(5, 3600))
 }
 
 /// A host list's allocator: kept for good, or with [`allocator_trim`] made
@@ -2984,7 +3003,8 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
 /// the commit's low line (`crate::commit`) or with little RAM, the fewer;
 /// never more than [`scratch_spare_cap`].
 fn spare_limit() -> u64 {
-    let keep = keep_freed() && !crate::residency::limited_host_ram() && !crate::commit::low();
+    // (Over the RAM aim, `MUD_RAM_AIM_MB`, 2026-12-13: the fewer too.)
+    let keep = keep_freed() && !crate::residency::limited_host_ram() && !crate::commit::low() && !crate::commit::over_aim();
     let limit = if keep { crate::fit::in_ram(SPARE_KEPT) } else { SPARE_MOST };
     limit.min(scratch_spare_cap())
 }
@@ -11886,6 +11906,8 @@ impl Host {
         if made.is_ok()
             && let Some(b) = &buffer
         {
+            // (`MUD_HEAP_PRIORITY`: the PC's memory, low; 2026-12-13.)
+            crate::heap_priority::set(&self.device, b, crate::heap_priority::Kind::Staging, size);
             crate::ledger::note(b, crate::ledger::slot_at("read-back buffers", caller, false), crate::ledger::buffer_bytes(size), || {
                 format!("a read-back buffer of {} MB", size >> 20)
             });
@@ -11951,6 +11973,9 @@ impl Host {
         if made.is_ok()
             && let Some(b) = &buffer
         {
+            // (`MUD_HEAP_PRIORITY`: the PC's memory we stage through, low;
+            // 2026-12-13.)
+            crate::heap_priority::set(&self.device, b, crate::heap_priority::Kind::Staging, size);
             crate::ledger::note(b, crate::ledger::slot_at("upload buffers", caller, false), crate::ledger::buffer_bytes(size), || {
                 format!("an upload buffer of {} MB", size >> 20)
             });
@@ -12018,6 +12043,9 @@ impl Host {
         match made {
             Ok(()) => {
                 let b = buffer?;
+                // (`MUD_HEAP_PRIORITY`: card memory the CPU maps, elevated;
+                // 2026-12-13.)
+                crate::heap_priority::set(&self.device, &b, crate::heap_priority::Kind::CardMapped, size);
                 crate::ledger::note(&b, crate::ledger::slot_at("buffers the CPU writes in the card's memory", caller, false), crate::ledger::buffer_bytes(size), || {
                     format!("a buffer the CPU writes in the card's memory of {} MB", size >> 20)
                 });
@@ -12213,6 +12241,8 @@ impl Meter {
             let [cpu, gpu] = [0, 1].map(|i| {
                 SUBMISSION_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames
             });
+            // (`MUD_VRAM_TIERS`: the card's frame time for the recovery rule.)
+            crate::vram_tiers::card_frame_ms(gpu);
             let [copy_ms, copy_mb, texture_ms, texture_mb] = [0, 1, 2, 3].map(|i| {
                 let scale = if i % 2 == 0 { 1e3 } else { 1e6 };
                 PREPARING[i].swap(0, Ordering::Relaxed) as f64 / scale / frames
@@ -13287,6 +13317,8 @@ impl Host {
         // and make the swap chain once, at the start.)
         static LAST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
         let now = [own.Budget, own.CurrentUsage, shared.CurrentUsage];
+        // (`MUD_VRAM_TIERS`: every budget seen, for the line's low-water mark.)
+        crate::vram_tiers::note_budget(own.Budget);
         let last = [0, 1, 2].map(|i| LAST[i].swap(now[i], Ordering::Relaxed));
         if last[0] != 0 && last[0].abs_diff(own.Budget) >= (256u64 << 20) {
             tracing::info!(
@@ -13429,6 +13461,8 @@ impl Host {
         if made.is_ok()
             && let Some(b) = &buffer
         {
+            // (`MUD_HEAP_PRIORITY`: the PC's memory, low; 2026-12-13.)
+            crate::heap_priority::set(&self.device, b, crate::heap_priority::Kind::Staging, size);
             crate::ledger::note(b, crate::ledger::slot_at("shared buffers", caller, false), crate::ledger::buffer_bytes(size), || {
                 format!("a shared buffer of {} MB", size >> 20)
             });
@@ -13528,6 +13562,9 @@ impl Host {
         if made.is_ok()
             && let Some(b) = &buffer
         {
+            // (`MUD_HEAP_PRIORITY`: card memory the CPU maps, elevated;
+            // 2026-12-13.)
+            crate::heap_priority::set(&self.device, b, crate::heap_priority::Kind::CardMapped, size);
             crate::ledger::note(b, crate::ledger::slot_at("mapped card buffers", caller, true), crate::ledger::buffer_bytes(size), || {
                 format!("a mapped card buffer of {} MB", size >> 20)
             });
@@ -13610,6 +13647,9 @@ impl Host {
         if made.is_ok()
             && let Some(b) = &buffer
         {
+            // (`MUD_HEAP_PRIORITY`: card memory shaders write, elevated;
+            // 2026-12-13.)
+            crate::heap_priority::set(&self.device, b, crate::heap_priority::Kind::CardWritten, size);
             crate::ledger::note(b, crate::ledger::slot_at("card buffers", caller, true), crate::ledger::buffer_bytes(size), || {
                 format!("a card buffer of {} MB", size >> 20)
             });
@@ -13989,12 +14029,16 @@ pub(crate) fn title_queue_kind(kind: u32) {
 
 #[cfg(test)]
 mod allocator_trim_tests {
-    /// `MUD_ALLOCATOR_TRIM=1` alone gives 30 s; the age is kept to 5..3600;
-    /// anything else is off (2026-12-07, plan C12).
+    /// `MUD_ALLOCATOR_TRIM` unset or `1` gives 30 s; the age is kept to
+    /// 5..3600; `0` or `off` is off (2026-12-07, plan C12; on by default
+    /// since 2026-12-13 (the user's fast drive with the memory set: no
+    /// collapse; the user: make what we have right now default)).
     #[test]
     fn the_trim_is_asked_for() {
-        assert_eq!(super::trim_age(None, None), None);
+        assert_eq!(super::trim_age(None, None), Some(30), "on by default");
+        assert_eq!(super::trim_age(None, Some("60")), Some(60));
         assert_eq!(super::trim_age(Some("0"), Some("10")), None);
+        assert_eq!(super::trim_age(Some(" off "), None), None);
         assert_eq!(super::trim_age(Some("1"), None), Some(30));
         assert_eq!(super::trim_age(Some(" 1 "), Some("2")), Some(5));
         assert_eq!(super::trim_age(Some("1"), Some("99999")), Some(3600));

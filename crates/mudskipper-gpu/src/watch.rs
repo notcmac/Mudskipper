@@ -6726,12 +6726,14 @@ pub(crate) fn install() {
         // read-only for being quiet (`MUD_TWIN_COLD`): open again, the write
         // made again (ours too: our copies go on).
         if crate::port::twin::cold_fault(at) {
+            crate::texclean::guard_hit(at);
             crate::titlecalls::fault(r.ExceptionAddress as usize, looked, crate::titlecalls::FaultPath::Opened, our_thread);
             return EXCEPTION_CONTINUE_EXECUTION;
         }
         // A2: a block of the rest of title memory made read-only for being
         // quiet (`MUD_ASK_COLD`), the same way.
         if cold::fault(at) {
+            crate::texclean::guard_hit(at);
             crate::titlecalls::fault(r.ExceptionAddress as usize, looked, crate::titlecalls::FaultPath::Opened, our_thread);
             return EXCEPTION_CONTINUE_EXECUTION;
         }
@@ -6742,6 +6744,7 @@ pub(crate) fn install() {
             && crate::titlewrite::store(unsafe { &mut *context }, at)
         {
             crate::titlecalls::fault(r.ExceptionAddress as usize, looked, crate::titlecalls::FaultPath::Stored, our_thread);
+            crate::texclean::guard_hit(at);
             return EXCEPTION_CONTINUE_EXECUTION;
         }
         // Another thread may have opened the block since this one faulted
@@ -6769,6 +6772,10 @@ pub(crate) fn install() {
                 crate::port_descriptors::faulted(at, r.ExceptionAddress as usize);
                 // For the pager's line (`MUD_PAGER`; one load without it).
                 crate::arena::faulted(at);
+                // What wrote it, for the late finds of textures picked by
+                // index; with `MUD_TEX_CLEANER` their textures marked
+                // (`crate::texclean`; atomics alone).
+                crate::texclean::guard_hit(at);
                 #[cfg(feature = "diagnostics")]
                 {
                     crate::copystat::add(crate::copystat::C::GuardFaults, 1);

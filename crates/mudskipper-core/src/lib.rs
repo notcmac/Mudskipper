@@ -9,6 +9,8 @@
 //! * [`names`]: the settings' old `VICTORY_*` names, still taken.
 
 pub mod config;
+// Denormal floats flushed on the title's threads (`MUD_DENORMALS`, 2026-12-13).
+pub mod float_mode;
 pub mod i18n;
 pub mod last_words;
 pub mod logging;
