@@ -50,7 +50,7 @@ MUD_MENU_LAUNCHER_FREE engine-specific: the shared menu's rows the Mudskipper la
 MUD_LAUNCHER_SET engine-specific: the Mudskipper launcher's list of the settings it chose, read by Mudskipper's F1 menu; cmac's menu needs none (2026-12-07)
 MUD_PIPELINE_CRASHED_NO_WAIT counterpart: cmac's `make` (cmac-gpu pipeline/make.rs) tests the crashed-or-hung list first and is run on the title's thread when no worker has the pipeline, so a listed one is left out at once there by default (Round 5 R5-1.5, 2026-12-07)
 MUD_TITLE_PUMP_PRISTINE engine-specific: the stream pump's check of what its calls of ours call sees past Mudskipper's own pager jump (mudskipper-loader stream_pump.rs); cmac patches no level pump (its stream_limits.rs only caps the ring and pool) (Round 5 R5-1.1, 2026-12-07)
-CMAC_SKIP_GAME_TAA hardware-only: sets a field of the title's settings that only cmac writes; Mudskipper gets the title's fields in the plan's UI-6 (LarpCity upstream b76c36ced, 2026-12-07) On by default since 2026-12-12 late evening through CMAC_SPEED_PACK (=0 off), the user's switch review.
+CMAC_SKIP_GAME_TAA hardware-only: sets a field of the title's settings that only cmac writes; Mudskipper gets the title's fields in the plan's UI-6 (LarpCity upstream b76c36ced, 2026-12-07) Off by default again since 2026-12-13 (in CMAC_SPEED_PACK from 2026-12-12 late evening; the build without it benchmarked best).
 CMAC_KEPT_MIPS_MB hardware-only: cmac's own store of unused mip levels (cmac-gpu mips.rs); Mudskipper keeps none, so there is nothing to bound (LarpCity upstream #1256, 2026-12-07)
 CMAC_KEPT_MIPS_CEILING hardware-only: cmac's own store of unused mip levels (cmac-gpu mips.rs); Mudskipper keeps none (LarpCity upstream #1256, 2026-12-07)
 MUD_DRIVER_CACHE_CHECK counterpart: the same switch, read by the launcher for cmac (launcher/cmac.rs Mark::blobs_lost; S1.3b)
@@ -1279,7 +1279,7 @@ CMAC_SWITCH_TEST_EXPECT diagnostic
 CMAC_TEST diagnostic
 CMAC_TEST_663_UPSCALER_SCALE diagnostic
 CMAC_TEST_GBV diagnostic
-CMAC_TEXTURE_AT_CACHE engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card On by default since 2026-12-12 late evening through CMAC_SPEED_PACK (=0 off), the user's switch review.
+CMAC_TEXTURE_AT_CACHE engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card Off by default again since 2026-12-13 (in CMAC_SPEED_PACK from 2026-12-12 late evening; the build without it benchmarked best).
 CMAC_TITLE_MEMORY engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
 CMAC_TITLE_WATCHDOG engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
 CMAC_WAIT_SPIN_US engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card
