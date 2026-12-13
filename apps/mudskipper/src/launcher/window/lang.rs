@@ -36,6 +36,8 @@ fn stem(what: What) -> &'static str {
         What::Console => "launcher.console",
         What::Borderless => "launcher.borderless",
         What::RayTracing => "launcher.ray_tracing",
+        // The sort of ray tracing (2026-12-13).
+        What::RtParts => "launcher.rt_parts",
         What::MediumGraphics => "launcher.graphics",
         What::Fast => "launcher.fast",
         What::Stream => "launcher.stream",
@@ -124,9 +126,11 @@ mod tests {
     #[test]
     fn every_row_has_its_name_its_short_explanation_and_its_help() {
         for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
-            // (One pass per card since CMAC for AMD went, 2026-12-11.)
-            {
-                let c = Choices { maker, ..Choices::default() };
+            // (One pass per card since CMAC for AMD went, 2026-12-11; with
+            // ray tracing off and on since 2026-12-13, for the sort of ray
+            // tracing's row, shown only while it is on.)
+            for ray_tracing in [false, true] {
+                let c = Choices { maker, ray_tracing, ..Choices::default() };
                 let cmac = super::super::super::cmac::chosen(&c);
                 for tab in Tab::ALL {
                     for item in settings::items(tab, &c, cmac) {

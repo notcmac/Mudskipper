@@ -92,7 +92,16 @@ pub(super) fn items(tab: Tab, c: &Choices, cmac: bool) -> Vec<Item> {
                 all.push(Row(What::AntiLag));
             }
             all.push(Heading("launcher.heading.display"));
-            all.extend([What::Output, What::Cap, What::Console, What::Borderless, What::RayTracing, What::MediumGraphics].map(Row));
+            all.extend([What::Output, What::Cap, What::Console, What::Borderless, What::RayTracing].map(Row));
+            // The sort of ray tracing under Ray tracing, shown only while it
+            // is on (2026-12-13, the user: "when the Ray tracing toggle is
+            // on, show 3 more options"). Mudskipper's engine alone: cmac's
+            // game settings have no such choice (`choices::RT_PARTS`), its
+            // Ray tracing row has levels of its own.
+            if c.ray_tracing {
+                all.push(Row(What::RtParts));
+            }
+            all.push(Row(What::MediumGraphics));
         }
         (Tab::Graphics, true) => {
             all.push(Heading("launcher.heading.upscaling"));
@@ -567,6 +576,20 @@ mod tests {
             }
         }
 
+        // The sort of ray tracing (2026-12-13): where Mudskipper plays, just
+        // under Ray tracing and only while it is on; never where cmac plays.
+        assert!(!rows(Tab::Graphics, &amd).contains(&What::RtParts), "hidden with ray tracing off");
+        let amd_rt = Choices { ray_tracing: true, ..amd.clone() };
+        let g = rows(Tab::Graphics, &amd_rt);
+        let at = g.iter().position(|w| *w == What::RayTracing).unwrap();
+        assert_eq!(g.get(at + 1), Some(&What::RtParts));
+        for c in [&nvidia, &other] {
+            for (ray_tracing, rt_level) in [(true, 3), (false, 0)] {
+                let c = Choices { ray_tracing, rt_level, ..(*c).clone() };
+                assert!(!rows(Tab::Graphics, &c).contains(&What::RtParts), "{:?}", c.maker);
+            }
+        }
+
         let p = rows(Tab::Performance, &amd);
         assert!(p.contains(&What::Fast) && p.contains(&What::Safe) && p.contains(&What::Log) && !p.contains(&What::PerfOverlay));
         for c in [&nvidia, &other] {
@@ -596,9 +619,11 @@ mod tests {
     #[test]
     fn every_row_stands_once_and_has_a_kind() {
         for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
-            // (One pass per card since CMAC for AMD went, 2026-12-11.)
-            {
-                let c = Choices { maker, ..Choices::default() };
+            // (One pass per card since CMAC for AMD went, 2026-12-11; with
+            // ray tracing off and on since 2026-12-13, for the rows shown
+            // only while it is on.)
+            for ray_tracing in [false, true] {
+                let c = Choices { maker, ray_tracing, ..Choices::default() };
                 let mut seen = Vec::new();
                 for tab in Tab::ALL {
                     for what in rows(tab, &c) {

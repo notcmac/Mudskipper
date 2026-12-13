@@ -138,9 +138,15 @@ pub(crate) fn clamped_bytes(triangles: u32, size: u32) -> u64 {
 /// 15:0 << 8 | d0 bits 7:0, c = d1 bits 31:16, as unsigned integers; p =
 /// (a, b, c) * scale + offset per component. The mode orders p's components
 /// as x, y, z: 0 (p2, p1, p0), 1 (p1, p2, p0), any other (p0, p1, p2).
+///
+/// `guard` not 0 ([`pos_guard`], `MUD_RT_POS_GUARD`, 2026-12-13; ported
+/// from vodka's `POSITIONS` in crates/larp-gpu/src/rt.rs, LarpCity #2004,
+/// GPL-3.0): a vertex any of whose coordinates is no number, infinite or
+/// past 1e10 (0x501502F9) in size is written as three quiet NaNs, which
+/// D3D12 takes as an inactive triangle.
 pub(crate) const POSITIONS: &str = r#"
 #define RS "RootConstants(num32BitConstants=4, b0), SRV(t0), UAV(u0)"
-cbuffer C : register(b0) { uint vertices; uint stride; uint bias; uint unused; };
+cbuffer C : register(b0) { uint vertices; uint stride; uint bias; uint guard; };
 ByteAddressBuffer vb : register(t0);
 RWByteAddressBuffer outb : register(u0);
 [RootSignature(RS)]
@@ -155,9 +161,34 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 q = float3(float(d.x >> 8), float(((d.y & 0xFFFFu) << 8) | (d.x & 0xFFu)), float(d.y >> 16));
     float3 p = q * scale + offset;
     float3 o = head.w == 0u ? p.zyx : (head.w == 1u ? p.yzx : p);
-    outb.Store3(12u * v, asuint(o));
+    uint3 u = asuint(o);
+    uint3 m = u & 0x7FFFFFFFu;
+    if (guard != 0u && (m.x > 0x501502F9u || m.y > 0x501502F9u || m.z > 0x501502F9u)) {
+        u = uint3(0x7FC00000u, 0x7FC00000u, 0x7FC00000u);
+    }
+    outb.Store3(12u * v, u);
 }
 "#;
+
+/// `MUD_RT_POS_GUARD=1` (a test, off by default, 2026-12-13; ported from
+/// vodka's `POSITIONS` pass, crates/larp-gpu/src/rt.rs, LarpCity #2004,
+/// GPL-3.0): the console's quantised positions (format 16) are decoded with
+/// [`POSITIONS`]' guard: a vertex any of whose coordinates is no number,
+/// infinite or past 1e10 in size is written as three quiet NaNs, an inactive
+/// triangle no ray hits. Without it such a vertex (a header or a scale read
+/// from bytes that are not the title's) makes a triangle that can reach
+/// across the world. Read once, said once when on.
+pub(crate) fn pos_guard() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        // (on by default since 2026-12-13 (the user tested them together and said: make those defaults); `0` or `off` turns it off.)
+        let on = std::env::var("MUD_RT_POS_GUARD").map_or(true, |v| !matches!(v.trim(), "0" | "off"));
+        if on {
+            tracing::warn!("host ray tracing: quantised positions that are no number, infinite or past 1e10 make inactive triangles (MUD_RT_POS_GUARD)");
+        }
+        on
+    })
+}
 
 /// The title's instance descriptions (64 bytes, the bottom level's title
 /// address at +56) with that address replaced by its host structure's,
@@ -617,6 +648,15 @@ pub(crate) fn positions_cpu(header: &[u32; 8], d0: u32, d1: u32) -> [f32; 3] {
 }
 
 #[cfg(test)]
+/// [`POSITIONS`]' guard on the CPU (`MUD_RT_POS_GUARD`, 2026-12-13): the
+/// bits written for a decoded vertex `p`, three quiet NaNs where a
+/// coordinate is no number, infinite or past 1e10 in size.
+pub(crate) fn position_guarded_cpu(p: [f32; 3]) -> [u32; 3] {
+    let u = p.map(f32::to_bits);
+    if u.iter().any(|&b| b & 0x7FFF_FFFF > 0x5015_02F9) { [0x7FC0_0000; 3] } else { u }
+}
+
+#[cfg(test)]
 /// [`INSTANCES`] on the CPU: the instances as the pass writes them, from
 /// the title's and the table of (name, card address) sorted by name, how
 /// many named a structure the table does not have, and the instance array
@@ -731,6 +771,20 @@ mod tests {
         assert_eq!(positions_cpu(&header, d0, d1), [p[2], p[1], p[0]]);
         header[3] = 1;
         assert_eq!(positions_cpu(&header, d0, d1), [p[1], p[2], p[0]]);
+    }
+
+    /// `MUD_RT_POS_GUARD` (2026-12-13, vodka's `POSITIONS`): what is no
+    /// number, infinite or past 1e10 makes the vertex three quiet NaNs; 1e10
+    /// itself and anything nearer stay.
+    #[test]
+    fn the_cpu_position_guard_drops_what_is_far_or_no_number() {
+        assert_eq!(position_guarded_cpu([1.0, -2.0, 1.0e10]), [1.0f32, -2.0, 1.0e10].map(f32::to_bits));
+        assert_eq!(position_guarded_cpu([-1.0e10, 0.0, -0.0]), [-1.0e10f32, 0.0, -0.0].map(f32::to_bits));
+        for bad in [f32::NAN, f32::INFINITY, -f32::INFINITY, 1.1e10, -2.0e12, f32::MAX] {
+            assert_eq!(position_guarded_cpu([0.0, bad, 0.0]), [0x7FC0_0000; 3], "{bad}");
+        }
+        // The quiet NaN is what D3D12 takes as an inactive triangle's.
+        assert!(f32::from_bits(0x7FC0_0000).is_nan());
     }
 
     /// The passes on the card against their CPU twins, on synthetic data.
@@ -864,6 +918,48 @@ mod tests {
             for k in 0..3 {
                 let tolerance = want[k].abs().max(1.0) * 1e-6;
                 assert!((got[k] - want[k]).abs() <= tolerance, "vertex {v}: {got:?} against {want:?}");
+            }
+        }
+        // Guarded (`MUD_RT_POS_GUARD`, 2026-12-13): a scale that takes every
+        // other vertex past 1e10 makes those three quiet NaNs, the others
+        // stay as unguarded.
+        header[4] = 1.0e3f32.to_bits();
+        let mut bytes: Vec<u8> = vec![0; 8];
+        bytes.extend(header.iter().flat_map(|d| d.to_le_bytes()));
+        let mut want = Vec::new();
+        for v in 0..vertices {
+            // (a = d0 bits 31:8: 0xFFFFFF times 1e3 is past 1e10; 0x10 not.)
+            let (d0, d1) = (if v % 2 == 0 { 0xFFFF_FF00 } else { 0x0000_1000 }, next());
+            want.push(position_guarded_cpu(positions_cpu(&header, d0, d1)));
+            let mut b = vec![0u8; stride as usize];
+            b[..4].copy_from_slice(&d0.to_le_bytes());
+            b[4..8].copy_from_slice(&d1.to_le_bytes());
+            bytes.extend(b);
+        }
+        let source = card.upload(&bytes);
+        let out = card.uav(positions_bytes(vertices));
+        assert!(card.run(|list| {
+            passes.positions.bind(list);
+            // SAFETY: an open list, live buffers.
+            unsafe {
+                let c = [vertices, stride, 8, 1];
+                list.SetComputeRoot32BitConstants(0, 4, c.as_ptr().cast(), 0);
+                list.SetComputeRootShaderResourceView(1, source.GetGPUVirtualAddress());
+                list.SetComputeRootUnorderedAccessView(2, out.GetGPUVirtualAddress());
+                list.Dispatch(vertices.div_ceil(64), 1, 1);
+            }
+        }));
+        let back = readback_bytes(&card, &out, u64::from(vertices) * 12);
+        for (v, (got, want)) in back.chunks_exact(12).zip(&want).enumerate() {
+            let got: [u32; 3] = std::array::from_fn(|k| u32::from_le_bytes(got[4 * k..4 * k + 4].try_into().unwrap()));
+            if v % 2 == 0 {
+                assert_eq!(got, [0x7FC0_0000; 3], "vertex {v} guarded on the card");
+                assert_eq!(*want, [0x7FC0_0000; 3], "vertex {v} guarded on the CPU");
+            } else {
+                for k in 0..3 {
+                    let (g, w) = (f32::from_bits(got[k]), f32::from_bits(want[k]));
+                    assert!((g - w).abs() <= w.abs().max(1.0) * 1e-6, "vertex {v}: {got:?} against {want:?}");
+                }
             }
         }
 

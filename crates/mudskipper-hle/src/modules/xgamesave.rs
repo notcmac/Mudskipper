@@ -17,12 +17,19 @@
 //! shortened) plus a hash of the exact name, so names differing only in
 //! case get different folders. Offline there is no cloud copy, so nothing
 //! ever needs a sync.
+//!
+//! Every operation takes its turn in one FIFO ([`order`]). With
+//! `MUD_SAVE_WORKER=1` (off by default; 2026-12-13, ported from vodka,
+//! GPL-3.0, CHANGELOG 0.7.0) a submit is written by a save worker: the
+//! title's call stays pending and the title keeps running, the commits go
+//! in submit order, and each call's result is published only after its
+//! version is committed (or has failed) on disk.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{CString, c_char, c_void};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use super::xasync::{self, AsyncBlock, E_INVALIDARG};
 use super::xgameruntime::{
@@ -68,11 +75,47 @@ const MANIFEST: &str = "manifest";
 /// Readable part of a container's folder name, at most.
 const READABLE: usize = 100;
 
-/// Every save operation, so none sees another's half-made version.
-static SAVES: Mutex<()> = Mutex::new(());
+mod order;
+#[cfg(test)]
+mod async_tests;
 
-fn saves_lock() -> std::sync::MutexGuard<'static, ()> {
-    SAVES.lock().unwrap_or_else(|e| e.into_inner())
+/// Every save operation in one FIFO, so none sees another's half-made
+/// version and a read after a pending submit sees its files. (A mutex
+/// before 2026-12-13; the FIFO is vodka's, GPL-3.0.)
+static SAVES: LazyLock<Arc<order::Order>> = LazyLock::new(Arc::default);
+
+fn saves_lock() -> order::Turn<'static> {
+    SAVES.enter()
+}
+
+/// Whether submits are written on the save worker (`MUD_SAVE_WORKER=1`;
+/// off by default; read once). 2026-12-13, ported from vodka (GPL-3.0),
+/// crates/larp-hle/src/modules/xgamesave.rs `submit_async` and
+/// xgamesave/order.rs.
+fn worker_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        // (on by default since 2026-12-13 (the user tested them together and said: make those defaults); `0`, `off` or `false` turns it off.)
+        let on = std::env::var("MUD_SAVE_WORKER")
+            .map_or(true, |v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"));
+        if on {
+            tracing::info!(
+                "game save (MUD_SAVE_WORKER): updates are written on a save worker, in submit order; the title \
+                 keeps running during disk writes and each submit reports its result after its files are committed"
+            );
+        }
+        on
+    })
+}
+
+/// The title is ending: no more submits go to the worker (they are written
+/// synchronously), and those it accepted get a shared grace period to
+/// commit. A commit cut short leaves the previous version, never a mix.
+pub(crate) fn shutdown() {
+    const GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+    if !SAVES.shutdown(GRACE) {
+        tracing::warn!("game save: the save worker did not finish in time; the last pending update may be lost");
+    }
 }
 
 /// `name` as a file name: letters, digits, `-` and `_` stay, every other
@@ -375,6 +418,7 @@ struct Container {
     name: String,
     dir: PathBuf,
 }
+#[derive(Clone)]
 struct Update {
     name: String,
     dir: PathBuf,
@@ -459,9 +503,14 @@ fn io_error(dir: &Path, e: &std::io::Error) -> HRESULT {
 }
 
 impl Update {
-    /// Applies the update as one new version of the container.
+    /// Applies the update as one new version of the container, in the next
+    /// turn of the FIFO.
     fn submit(&self) -> HRESULT {
-        let _saves = saves_lock();
+        self.apply(saves_lock())
+    }
+
+    /// Applies the update as one new version of the container, in `_turn`.
+    fn apply(&self, _turn: order::Turn<'_>) -> HRESULT {
         let current = match current(&self.dir) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -874,28 +923,29 @@ extern "system" fn create_update(
     _: This,
     container: *const Container,
     display: *const c_char,
-    out: *mut *mut Update,
+    out: *mut *mut Arc<Update>,
 ) -> HRESULT {
     let Some(c) = get(container) else {
         return E_INVALIDARG;
     };
+    // Shared with a pending submit's snapshot; changed later, it is copied.
     put(
         out,
-        give(Update {
+        give(Arc::new(Update {
             name: c.name.clone(),
             dir: c.dir.clone(),
             display: text(display),
             changes: Vec::new(),
-        }),
+        })),
     )
 }
-extern "system" fn close_update(_: This, update: *mut Update) {
+extern "system" fn close_update(_: This, update: *mut Arc<Update>) {
     take(update);
 }
 
 extern "system" fn write_blob(
     _: This,
-    update: *mut Update,
+    update: *mut Arc<Update>,
     name: *const c_char,
     data: *const u8,
     size: usize,
@@ -916,24 +966,162 @@ extern "system" fn write_blob(
         // SAFETY: the title passes `size` bytes.
         unsafe { std::slice::from_raw_parts(data, size) }.to_vec()
     };
-    update.changes.push((name, Some(data)));
+    Arc::make_mut(update).changes.push((name, Some(data)));
     S_OK
 }
 
-extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char) -> HRESULT {
+extern "system" fn delete_blob(_: This, update: *mut Arc<Update>, name: *const c_char) -> HRESULT {
     // SAFETY: as in `write_blob`.
     match (unsafe { update.as_mut() }, text(name)) {
         (Some(update), Some(name)) if !name.is_empty() => {
-            update.changes.push((name, None));
+            Arc::make_mut(update).changes.push((name, None));
             S_OK
         }
         _ => E_INVALIDARG,
     }
 }
 
-extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
-    let hr = get(update).map_or(E_INVALIDARG, Update::submit);
-    xasync::finished(block, (&raw const SUBMIT).cast(), hr)
+extern "system" fn submit_async(_: This, update: *const Arc<Update>, block: *mut AsyncBlock) -> HRESULT {
+    submit_with(update, block, worker_wanted())
+}
+
+/// A submit: on the save worker if `worker`, else written before it returns.
+fn submit_with(update: *const Arc<Update>, block: *mut AsyncBlock, worker: bool) -> HRESULT {
+    let identity = (&raw const SUBMIT).cast();
+    let Some(update) = get(update) else {
+        return xasync::finished(block, identity, E_INVALIDARG);
+    };
+    if worker && !block.is_null() {
+        // The changes so far: later writes to the handle copy them first.
+        let snapshot = Arc::clone(update);
+        let pending = Arc::new(Pending::default());
+        let registered = pending.clone();
+        let accepted = std::time::Instant::now();
+        let address = block as usize;
+        let scheduled = SAVES.schedule(
+            || begin_pending(block, registered),
+            move |turn| {
+                let queued_ms = accepted.elapsed().as_millis() as u64;
+                let apply = std::panic::AssertUnwindSafe(|| snapshot.apply(turn));
+                let hr = std::panic::catch_unwind(apply).unwrap_or(NO_ACCESS);
+                tracing::info!(
+                    container = %snapshot.name,
+                    hresult = format_args!("0x{:08X}", hr as u32),
+                    queued_ms,
+                    total_ms = accepted.elapsed().as_millis() as u64,
+                    "game save worker: update committed"
+                );
+                publish(address, &pending, hr)
+            },
+        );
+        match scheduled {
+            order::Scheduled::Queued => return S_OK,
+            order::Scheduled::Refused(hr) => return hr,
+            // The title is ending: written here instead.
+            order::Scheduled::Sealed => {}
+        }
+    }
+    xasync::finished(block, identity, update.submit())
+}
+
+/// A submit pending on the worker, as its call's provider and the worker
+/// share it: whoever claims it first ends the call (a cancellation with
+/// `E_ABORT`, else the worker with the commit's result), and the other
+/// leaves the block alone, which the title may already use again.
+#[derive(Default)]
+struct Pending {
+    claimed: Mutex<bool>,
+}
+
+// The public API's provider operations (XAsyncOp).
+const OP_CANCEL: u32 = 3;
+const OP_CLEANUP: u32 = 4;
+
+/// Begins the title's call on `block`, pending until [`publish`].
+fn begin_pending(block: *mut AsyncBlock, pending: Arc<Pending>) -> HRESULT {
+    extern "system" fn provider(op: u32, data: *const xasync::ProviderData) -> HRESULT {
+        // SAFETY: the runtime passes valid provider data; the context is the
+        // boxed `Arc` until cleanup frees it.
+        let data = unsafe { &*data };
+        let pending = data.context.cast::<Arc<Pending>>();
+        match op {
+            // Waits while the worker publishes, so the two never both end it.
+            // SAFETY: as above.
+            OP_CANCEL => *unsafe { &*pending }.claimed.lock().unwrap_or_else(|e| e.into_inner()) = true,
+            // SAFETY: boxed below; nothing runs after cleanup, and the
+            // worker holds an `Arc` of its own.
+            OP_CLEANUP => drop(unsafe { Box::from_raw(pending) }),
+            _ => {}
+        }
+        S_OK
+    }
+    let context = Box::into_raw(Box::new(pending));
+    let hr = xasync::XAsyncBegin(
+        block,
+        context.cast(),
+        (&raw const SUBMIT).cast(),
+        std::ptr::null(),
+        Some(provider),
+    );
+    if hr < 0 {
+        // SAFETY: refused before the call existed; still ours.
+        drop(unsafe { Box::from_raw(context) });
+    }
+    hr
+}
+
+/// On the worker, after the commit: ends the title's call with `hr` unless
+/// a cancellation ended it first. The status is published here, in submit
+/// order; the completion routine is returned to run elsewhere (through the
+/// block's completion port, as XAsync would), since it may wait for a later
+/// save that this worker must write.
+fn publish(block: usize, pending: &Pending, hr: HRESULT) -> Option<order::Deliver> {
+    type Routine = extern "system" fn(*mut AsyncBlock);
+    let block = block as *mut AsyncBlock;
+    let mut claimed = pending.claimed.lock().unwrap_or_else(|e| e.into_inner());
+    if std::mem::replace(&mut *claimed, true) {
+        return None;
+    }
+    // SAFETY: the call is still pending (nobody claimed it), so the title
+    // keeps its block. Its routine is held back from the completion, which
+    // would run it right here on an immediate port, and put back before it
+    // runs: the title keeps a block with a routine until the routine ran.
+    let routine: Option<Routine> = unsafe { std::ptr::addr_of!((*block).callback).read_volatile() };
+    let mut queue = std::ptr::null();
+    if routine.is_some() {
+        // SAFETY: as above.
+        let handle = unsafe { std::ptr::addr_of!((*block).queue).read_volatile() };
+        if xasync::XTaskQueueDuplicateHandle(handle, &mut queue) < 0 {
+            queue = std::ptr::null();
+        }
+        // SAFETY: as above.
+        unsafe { std::ptr::addr_of_mut!((*block).callback).write_volatile(None) };
+    }
+    xasync::XAsyncComplete(block, hr, 0);
+    if routine.is_some() {
+        // SAFETY: as above.
+        unsafe { std::ptr::addr_of_mut!((*block).callback).write_volatile(routine) };
+    }
+    drop(claimed);
+    let routine = routine?;
+    let (block, queue) = (block as usize, queue as usize);
+    Some(Box::new(move || {
+        type Context = (Routine, usize);
+        extern "system" fn run(context: *mut c_void, _canceled: bool) {
+            // SAFETY: boxed below; a queued callback runs once.
+            let (routine, block) = *unsafe { Box::from_raw(context.cast::<Context>()) };
+            routine(block as *mut AsyncBlock);
+        }
+        let context = Box::into_raw(Box::new((routine, block))).cast::<c_void>();
+        let queue = queue as *const xasync::Queue;
+        let queued = !queue.is_null()
+            && xasync::XTaskQueueSubmitDelayedCallback(queue, 1, 0, context, Some(run)) == S_OK;
+        xasync::XTaskQueueCloseHandle(queue);
+        if !queued {
+            // No queue takes it (none, or terminated): run here, as XAsync does.
+            run(context, true);
+        }
+    }))
 }
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {
     let none = std::ptr::null_mut();
@@ -1262,13 +1450,13 @@ mod tests {
         );
         let mut update = std::ptr::null_mut();
         type Update_ =
-            extern "system" fn(This, *const Container, *const c_char, *mut *mut Update) -> HRESULT;
+            extern "system" fn(This, *const Container, *const c_char, *mut *mut Arc<Update>) -> HRESULT;
         assert_eq!(
             method::<Update_>(&OBJECT, 0xb8)(this, container, c"Chapter 1".as_ptr(), &mut update),
             S_OK
         );
         type Write =
-            extern "system" fn(This, *mut Update, *const c_char, *const u8, usize) -> HRESULT;
+            extern "system" fn(This, *mut Arc<Update>, *const c_char, *const u8, usize) -> HRESULT;
         let write = method::<Write>(&OBJECT, 0xc8);
         assert_eq!(
             write(this, update, c"world".as_ptr(), b"hello".as_ptr(), 5),
@@ -1282,9 +1470,9 @@ mod tests {
             write(this, update, c"gone".as_ptr(), b"z".as_ptr(), 1),
             S_OK
         );
-        type Delete = extern "system" fn(This, *mut Update, *const c_char) -> HRESULT;
+        type Delete = extern "system" fn(This, *mut Arc<Update>, *const c_char) -> HRESULT;
         assert_eq!(method::<Delete>(&OBJECT, 0xd0)(this, update, c"gone".as_ptr()), S_OK);
-        type Submit = extern "system" fn(This, *const Update, *mut AsyncBlock) -> HRESULT;
+        type Submit = extern "system" fn(This, *const Arc<Update>, *mut AsyncBlock) -> HRESULT;
         let mut b = block();
         assert_eq!(method::<Submit>(&OBJECT, 0xe0)(this, update, &mut b), S_OK);
         assert_eq!(xasync::XAsyncGetStatus(&mut b, true), S_OK);

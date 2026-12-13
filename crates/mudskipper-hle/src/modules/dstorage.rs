@@ -2484,8 +2484,92 @@ fn decoded_copy(request: &Request, bc: u8, tables: Option<&Tables>) -> Option<Ve
 
 /// Inflates a zlib stream into `out`, returning the bytes written. A stream
 /// that ends short of `out` passes: the title's chunks fill it exactly, and
-/// nothing says that is required.
+/// nothing says that is required. With [`libdeflate_on`], libdeflate first.
 fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    inflate_using(libdeflate_on(), source, out)
+}
+
+/// `MUD_LIBDEFLATE=1` (off unset; `MUD_AB` can name it; from vodka's
+/// `dstorage.rs` and `larp-deflate`, GPL-3.0-or-later,
+/// ported 2026-12-13): zlib streams are inflated by libdeflate 1.27
+/// (MIT; `mudskipper_deflate`), whole buffer at once, which vodka
+/// and our NVIDIA tree measured about three times as fast as zlib-rs. A
+/// stream libdeflate refuses goes to zlib-rs as before, whose verdict
+/// stands ([`LIBDEFLATE_FALLBACKS`]). Without libdeflate built in (its
+/// sources were not found at build time) zlib-rs alone, said once.
+fn libdeflate_on() -> bool {
+    #[cfg(windows)]
+    if let Some(on) = mudskipper_gpu::switched("MUD_LIBDEFLATE") {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        // (on by default since 2026-12-13 (the user tested them together and said: make those defaults); `0` or `off` turns it off.)
+        let asked = std::env::var("MUD_LIBDEFLATE").map_or(true, |v| !matches!(v.trim(), "0" | "off"));
+        if asked && !mudskipper_deflate::BUILT {
+            tracing::warn!("dstorage: MUD_LIBDEFLATE=1, but this build has no libdeflate: zlib streams inflated with zlib-rs");
+        } else if asked {
+            tracing::info!("dstorage: zlib streams inflated with libdeflate 1.27, zlib-rs for any it refuses (MUD_LIBDEFLATE)");
+        }
+        asked
+    })
+}
+
+/// Since the start: streams libdeflate refused (or had no decompressor for),
+/// inflated by zlib-rs instead ([`libdeflate_on`]).
+static LIBDEFLATE_FALLBACKS: AtomicU64 = AtomicU64::new(0);
+
+/// [`inflate`], by libdeflate first or by zlib-rs alone.
+fn inflate_using(libdeflate: bool, source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    if libdeflate {
+        if let Some(written) = inflate_libdeflate(source, out) {
+            return Ok(written);
+        }
+        if LIBDEFLATE_FALLBACKS.fetch_add(1, Ordering::Relaxed) == 0 {
+            tracing::debug!("dstorage: a zlib stream libdeflate refused goes to zlib-rs (MUD_LIBDEFLATE; counted, said once)");
+        }
+    }
+    inflate_zlib_rs(source, out)
+}
+
+/// libdeflate's inflate of a whole zlib stream into `out` (as vodka's
+/// `inflate_libdeflate`): the bytes written, or `None` if it refused the
+/// stream (bad data, no room) or has no decompressor.
+fn inflate_libdeflate(source: &[u8], out: &mut [u8]) -> Option<usize> {
+    thread_local! {
+        static DECOMPRESSOR: std::cell::RefCell<Option<mudskipper_deflate::Decompressor>> =
+            std::cell::RefCell::new(mudskipper_deflate::Decompressor::new());
+    }
+    DECOMPRESSOR.with_borrow_mut(|slot| {
+        let d = slot.as_mut()?;
+        // As for zlib-rs below: a byte of room for an empty destination, and
+        // nothing written past the destination passes.
+        let out_len = out.len();
+        let mut scratch = [0u8; 1];
+        let dest = if out_len == 0 { &mut scratch[..] } else { out };
+        match d.zlib(source, dest) {
+            Ok((used, written)) if written <= out_len => {
+                // Counted for the recorder as zlib-rs's are.
+                let faults = &mudskipper_gpu::overlay::STORAGE_FAULTS;
+                if written < out_len {
+                    faults[1].fetch_add(1, Ordering::Relaxed);
+                }
+                if used < source.len() {
+                    faults[4].fetch_add(1, Ordering::Relaxed);
+                }
+                Some(written)
+            }
+            other => {
+                tracing::debug!(?other, "dstorage: libdeflate zlib stream");
+                None
+            }
+        }
+    })
+}
+
+/// zlib-rs's inflate of a zlib stream into `out` (the only one before
+/// `MUD_LIBDEFLATE`).
+fn inflate_zlib_rs(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     thread_local! {
         static INFLATE: std::cell::RefCell<zlib_rs::Inflate> =
             std::cell::RefCell::new(zlib_rs::Inflate::new(true, 15));
@@ -3973,59 +4057,126 @@ mod tests {
 
     #[test]
     fn zlib_inflate_handles_short_exact_empty_and_bad_streams() {
-        let plain = pattern(65_537);
-        let packed = compress_zlib(&plain);
+        // zlib-rs alone, then libdeflate first (`MUD_LIBDEFLATE`, 2026-12-13).
+        for lib in [false, true] {
+            let plain = pattern(65_537);
+            let packed = compress_zlib(&plain);
 
-        // Exact fit.
-        let mut exact = vec![0u8; plain.len()];
-        assert_eq!(inflate(&packed, &mut exact), Ok(plain.len()));
-        assert_eq!(exact, plain);
+            // Exact fit.
+            let mut exact = vec![0u8; plain.len()];
+            assert_eq!(inflate_using(lib, &packed, &mut exact), Ok(plain.len()));
+            assert_eq!(exact, plain);
 
-        // Short stream into a larger buffer passes and returns bytes written;
-        // guard bytes outside the slice passed to `inflate` stay untouched.
-        let mut larger = vec![0xAA; plain.len() + 64];
-        assert_eq!(
-            inflate(&packed, &mut larger[..plain.len() + 32]),
-            Ok(plain.len())
-        );
-        assert_eq!(&larger[..plain.len()], &plain[..]);
-        assert!(larger[plain.len() + 32..].iter().all(|&b| b == 0xAA));
+            // Short stream into a larger buffer passes and returns bytes written;
+            // guard bytes outside the slice passed to `inflate` stay untouched.
+            let mut larger = vec![0xAA; plain.len() + 64];
+            assert_eq!(
+                inflate_using(lib, &packed, &mut larger[..plain.len() + 32]),
+                Ok(plain.len())
+            );
+            assert_eq!(&larger[..plain.len()], &plain[..]);
+            assert!(larger[plain.len() + 32..].iter().all(|&b| b == 0xAA));
 
-        // Empty valid stream passes for empty or non-empty destinations.
-        let empty = compress_zlib(&[]);
-        assert_eq!(inflate(&empty, &mut []), Ok(0));
-        let mut scratch = [0x55u8; 4];
-        assert_eq!(inflate(&empty, &mut scratch), Ok(0));
+            // Empty valid stream passes for empty or non-empty destinations.
+            let empty = compress_zlib(&[]);
+            assert_eq!(inflate_using(lib, &empty, &mut []), Ok(0));
+            let mut scratch = [0x55u8; 4];
+            assert_eq!(inflate_using(lib, &empty, &mut scratch), Ok(0));
 
-        // Oversized stream (destination too small, including empty) fails.
-        let mut small = vec![0u8; plain.len() - 1];
-        assert_eq!(inflate(&packed, &mut small), Err(INVALID_DATA));
-        assert_eq!(inflate(&packed, &mut []), Err(INVALID_DATA));
+            // Oversized stream (destination too small, including empty) fails.
+            let mut small = vec![0u8; plain.len() - 1];
+            assert_eq!(inflate_using(lib, &packed, &mut small), Err(INVALID_DATA));
+            assert_eq!(inflate_using(lib, &packed, &mut []), Err(INVALID_DATA));
 
-        // Truncated stream (missing trailer or payload bytes) fails.
-        let mut out = vec![0u8; plain.len()];
-        assert_eq!(
-            inflate(&packed[..packed.len() - 1], &mut out),
-            Err(INVALID_DATA)
-        );
-        assert_eq!(
-            inflate(&packed[..packed.len() / 2], &mut out),
-            Err(INVALID_DATA)
-        );
-        assert_eq!(inflate(&[], &mut out), Err(INVALID_DATA));
+            // Truncated stream (missing trailer or payload bytes) fails.
+            let mut out = vec![0u8; plain.len()];
+            assert_eq!(
+                inflate_using(lib, &packed[..packed.len() - 1], &mut out),
+                Err(INVALID_DATA)
+            );
+            assert_eq!(
+                inflate_using(lib, &packed[..packed.len() / 2], &mut out),
+                Err(INVALID_DATA)
+            );
+            assert_eq!(inflate_using(lib, &[], &mut out), Err(INVALID_DATA));
 
-        // Corrupt Adler-32 trailer fails.
-        let mut bad_adler = packed.clone();
-        *bad_adler.last_mut().unwrap() ^= 1;
-        assert_eq!(inflate(&bad_adler, &mut out), Err(INVALID_DATA));
+            // Corrupt Adler-32 trailer fails.
+            let mut bad_adler = packed.clone();
+            *bad_adler.last_mut().unwrap() ^= 1;
+            assert_eq!(inflate_using(lib, &bad_adler, &mut out), Err(INVALID_DATA));
 
-        // Corrupt header/payload fails, and subsequent valid inflate on the
-        // same thread still succeeds (verifies thread-local state reset).
-        let mut bad_body = packed.clone();
-        bad_body[2] ^= 0xFF;
-        assert_eq!(inflate(&bad_body, &mut out), Err(INVALID_DATA));
-        assert_eq!(inflate(&packed, &mut out), Ok(plain.len()));
-        assert_eq!(out, plain);
+            // Corrupt header/payload fails, and subsequent valid inflate on the
+            // same thread still succeeds (verifies thread-local state reset).
+            let mut bad_body = packed.clone();
+            bad_body[2] ^= 0xFF;
+            assert_eq!(inflate_using(lib, &bad_body, &mut out), Err(INVALID_DATA));
+            assert_eq!(inflate_using(lib, &packed, &mut out), Ok(plain.len()));
+            assert_eq!(out, plain);
+        }
+    }
+
+    /// `MUD_LIBDEFLATE` (2026-12-13): on sample data of every kind (runs,
+    /// a pattern, text, noise that does not compress, a mix, empty) packed
+    /// at zlib levels 0 (stored), 1, 6 and 9, libdeflate and zlib-rs decode
+    /// the same bytes and the same count, into exact and larger
+    /// destinations, and refuse the same broken streams.
+    #[test]
+    fn libdeflate_and_zlib_rs_give_the_same_bytes() {
+        assert!(mudskipper_deflate::Decompressor::new().is_some(), "libdeflate's sources (nvidia/cmac/third-party/libdeflate-1.27) were not found at build time");
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut noise = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u8
+        };
+        let samples: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            vec![7],
+            vec![0; 1 << 20],
+            pattern(300_001),
+            b"DirectStorage zlib sample, the same words again and again; ".iter().copied().cycle().take(200_003).collect(),
+            (0..131_072).map(|_| noise()).collect(),
+            (0..250_000).map(|i| if i % 4096 < 1500 { noise() } else { (i / 3 % 17) as u8 }).collect(),
+        ];
+        for (n, plain) in samples.iter().enumerate() {
+            for level in [0, 1, 6, 9] {
+                let mut buf = vec![0u8; zlib_rs::compress_bound(plain.len())];
+                let (packed, rc) = zlib_rs::compress_slice(&mut buf, plain, zlib_rs::DeflateConfig::new(level));
+                assert_eq!(rc, zlib_rs::ReturnCode::Ok);
+                for room in [0, 1, 4096] {
+                    let mut by_zlib_rs = vec![0x11u8; plain.len() + room];
+                    let mut by_libdeflate = vec![0x11u8; plain.len() + room];
+                    let a = inflate_zlib_rs(packed, &mut by_zlib_rs);
+                    let b = inflate_libdeflate(packed, &mut by_libdeflate);
+                    assert_eq!(a, Ok(plain.len()), "sample {n}, level {level}, room {room}");
+                    assert_eq!(b, Some(plain.len()), "sample {n}, level {level}, room {room}");
+                    let len = plain.len();
+                    assert!(by_libdeflate[..len] == by_zlib_rs[..len], "sample {n}, level {level}, room {room}: different bytes");
+                    // Past the stream's end libdeflate leaves the destination as it was;
+                    // zlib-rs's fast path may write there (a byte past the end of the
+                    // megabyte of zeros at level 1, found 2026-12-13).
+                    assert!(by_libdeflate[len..].iter().all(|&b| b == 0x11), "sample {n}, level {level}, room {room}: written past the end");
+                    assert_eq!(by_libdeflate[..plain.len()], plain[..], "sample {n}, level {level}");
+                }
+                // Both refuse a stream cut short, a wrong checksum, too little room.
+                if !packed.is_empty() {
+                    let mut out = vec![0u8; plain.len() + 16];
+                    let cut = &packed[..packed.len() - 1];
+                    assert_eq!(inflate_zlib_rs(cut, &mut out), Err(INVALID_DATA), "sample {n}, level {level}");
+                    assert_eq!(inflate_libdeflate(cut, &mut out), None, "sample {n}, level {level}");
+                    let mut wrong = packed.to_vec();
+                    *wrong.last_mut().unwrap() ^= 0x40;
+                    assert_eq!(inflate_zlib_rs(&wrong, &mut out), Err(INVALID_DATA), "sample {n}, level {level}");
+                    assert_eq!(inflate_libdeflate(&wrong, &mut out), None, "sample {n}, level {level}");
+                }
+                if !plain.is_empty() {
+                    let mut short = vec![0u8; plain.len() - 1];
+                    assert_eq!(inflate_zlib_rs(packed, &mut short), Err(INVALID_DATA), "sample {n}, level {level}");
+                    assert_eq!(inflate_libdeflate(packed, &mut short), None, "sample {n}, level {level}");
+                }
+            }
+        }
     }
 
     /// `MUD_DSTORAGE_IDLE_FREE`: an idle worker's kept scratch goes, and is

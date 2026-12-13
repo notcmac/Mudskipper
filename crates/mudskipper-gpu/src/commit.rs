@@ -186,6 +186,9 @@ fn compact_heap() {
     // SAFETY: the process heap, which lives as long as the process; the
     // call only walks it under its own lock.
     unsafe { HeapCompact(GetProcessHeap(), 0) };
+    // Our small blocks are mimalloc's since 2026-12-13 (`crate::bigalloc`,
+    // `MUD_MIMALLOC`): its freed pages given back now, not after its delay.
+    crate::bigalloc::mimalloc_collect();
 }
 
 /// Each sweep while [`pressed`]: `release` lets go of the caches the

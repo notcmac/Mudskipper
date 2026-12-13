@@ -16,6 +16,22 @@
 //! Whether a block is one of these follows from its layout alone (size and
 //! alignment), which its release and its reallocation are given again; the
 //! switch is read once, at the first allocation, without allocating.
+//!
+//! The smaller blocks (and the big ones with `MUD_BIG_DIRECT=0`) go to
+//! mimalloc v3 (Microsoft, MIT; the `mimalloc` crate) since 2026-12-13, as in
+//! vodka (`apps/larp/src/main.rs`, GPL-3.0-or-later) and our
+//! NVIDIA tree: its per-thread heaps take no process-wide lock, where the
+//! system heap made every allocating thread wait for its one lock (the 4-5 %
+//! above were waits for that lock by blocks of every size). With vodka's tuning
+//! (from MiniXS 179d80e, its #553): freed pages given back
+//! after 200 ms (mimalloc's default 1000) and a page's memory committed as it
+//! is first used (`MUD_MIMALLOC_TUNE=0`: mimalloc's own defaults; a
+//! `MIMALLOC_*` variable still wins). `MUD_MIMALLOC=0` keeps the system heap;
+//! a build without the `mimalloc` feature has only the system heap. Read with
+//! the other switches at the first allocation, before any block is made, so
+//! every block goes back to the allocator it came from. Only Rust's blocks
+//! (ours and the title's `XMemAlloc`, which takes them) change allocator: the
+//! C and C++ runtimes' `malloc`, D3D12 and the driver keep the system heaps.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 
@@ -25,8 +41,12 @@ pub(crate) const BIG: usize = 1 << 20;
 const GRANULE: usize = 64 << 10;
 
 /// Bit 0: decided; bit 1: blocks asked directly; bit 2: kept for reuse
-/// ([`kept`]). Decided once, at the first allocation that asks.
+/// ([`kept`]); bit 3: counted (`MUD_RAM_HEAPS=1`); bit 4: the other blocks
+/// from mimalloc ([`MIMALLOC`]). Decided once, at the first allocation.
 static ON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// [`ON`]'s bit for mimalloc.
+const MIMALLOC: u8 = 16;
 
 fn state() -> u8 {
     use std::sync::atomic::Ordering::Relaxed;
@@ -44,6 +64,14 @@ fn state() -> u8 {
     if switched_one("MUD_RAM_HEAPS") {
         decided |= 8;
     }
+    if cfg!(feature = "mimalloc") && !switched_off("MUD_MIMALLOC") {
+        decided |= MIMALLOC;
+        // Before this thread's (or any thread's) first block from it: every
+        // thread that decides tunes before it publishes its decision.
+        if !switched_off("MUD_MIMALLOC_TUNE") {
+            tune_mimalloc();
+        }
+    }
     // The first reader decides; every later call sees that.
     let _ = ON.compare_exchange(0, decided, Relaxed, Relaxed);
     ON.load(Relaxed)
@@ -51,6 +79,146 @@ fn state() -> u8 {
 
 fn on() -> bool {
     state() & 2 != 0
+}
+
+/// Whether Rust's blocks under [`BIG`] come from mimalloc (`MUD_MIMALLOC`,
+/// on in builds with the `mimalloc` feature; `0`: the system heap).
+pub(crate) fn mimalloc_on() -> bool {
+    state() & MIMALLOC != 0
+}
+
+/// mimalloc's functions the `mimalloc` crate does not re-export without its
+/// `extended` feature (all in the library it links).
+#[cfg(feature = "mimalloc")]
+mod mi {
+    /// `mi_subproc_id_t`.
+    #[repr(C)]
+    pub(super) struct Subproc(*mut std::ffi::c_void);
+
+    /// `mi_stats_t` of `mimalloc-stats.h` (`MI_STAT_VERSION` 5, mimalloc v3
+    /// as libmimalloc-sys 0.1.49 bundles it): its size and version, then 173
+    /// counts of three `int64_t` (total, peak, current) and 25 counters of
+    /// one, as `i64`s. `mi_subproc_stats_get_exclusive` copies nothing
+    /// unless both match (`tests::mimalloc_stats_are_read`).
+    #[repr(C)]
+    pub(super) struct Stats {
+        pub(super) size: usize,
+        pub(super) version: usize,
+        pub(super) fields: [i64; 173 * 3 + 25],
+    }
+    pub(super) const STAT_VERSION: usize = 5;
+    /// `reserved.current` and `committed.current` among [`Stats::fields`]
+    /// (after `pages`, then `reserved`, then `committed`, three each).
+    pub(super) const RESERVED: usize = 3 + 2;
+    pub(super) const COMMITTED: usize = 6 + 2;
+    /// `mi_option_e` of mimalloc v3 (libmimalloc-sys 0.1.49, checked
+    /// against its `mimalloc.h`; v2 has no `page_commit_on_demand`):
+    /// recheck both when bumping it.
+    pub(super) const OPTION_PURGE_DELAY: i32 = 15;
+    pub(super) const OPTION_PAGE_COMMIT_ON_DEMAND: i32 = 40;
+
+    unsafe extern "C" {
+        pub(super) fn mi_option_set_default(option: i32, value: std::ffi::c_long);
+        pub(super) fn mi_subproc_main() -> Subproc;
+        pub(super) fn mi_subproc_stats_get_exclusive(subproc: Subproc, stats: *mut Stats) -> bool;
+        pub(super) fn mi_collect(force: bool);
+    }
+}
+
+/// vodka's mimalloc tuning (`tune_allocator`, from MiniXS 179d80e, its #553;
+/// MiniXS measured 635 to 950 MB less private commit in
+/// play on an 8 GB card): freed pages purged after 200 ms instead of 1000,
+/// page memory committed on demand. Defaults only, so a `MIMALLOC_*`
+/// variable still wins. Allocates nothing.
+fn tune_mimalloc() {
+    #[cfg(feature = "mimalloc")]
+    // SAFETY: mimalloc's own call for an option's default, with valid v3
+    // option ids; it writes its option table and nothing else.
+    unsafe {
+        mi::mi_option_set_default(mi::OPTION_PURGE_DELAY, 200);
+        mi::mi_option_set_default(mi::OPTION_PAGE_COMMIT_ON_DEMAND, 1);
+    }
+}
+
+/// mimalloc's memory now: committed and reserved bytes (its own count of
+/// what it asked the system for; Rust's blocks under [`BIG`], the title's
+/// `XMemAlloc` among them, and mimalloc's free pages not yet purged).
+/// `None` without mimalloc ([`mimalloc_on`]). Takes no lock: a copy of its
+/// process-wide counters, which it updates atomically.
+pub(crate) fn mimalloc_memory() -> Option<[u64; 2]> {
+    if !mimalloc_on() {
+        return None;
+    }
+    #[cfg(feature = "mimalloc")]
+    {
+        let mut stats = mi::Stats { size: size_of::<mi::Stats>(), version: mi::STAT_VERSION, fields: [0; 173 * 3 + 25] };
+        // SAFETY: a sized structure of the header's form, with its size and
+        // version set as `mi_stats_init` does.
+        let ok = unsafe { mi::mi_subproc_stats_get_exclusive(mi::mi_subproc_main(), &mut stats) };
+        let at = |i: usize| stats.fields[i].max(0) as u64;
+        ok.then(|| [at(mi::COMMITTED), at(mi::RESERVED)])
+    }
+    #[cfg(not(feature = "mimalloc"))]
+    None
+}
+
+/// Asks mimalloc to give back what it holds free now (`mi_collect(true)`:
+/// this thread's heap collected and the freed pages purged at once, not
+/// after their delay), for the commit valve (`crate::commit`) beside the
+/// process heap's `HeapCompact`. Nothing without mimalloc.
+pub(crate) fn mimalloc_collect() {
+    if !mimalloc_on() {
+        return;
+    }
+    #[cfg(feature = "mimalloc")]
+    // SAFETY: a plain call into the allocator, from a thread of ours.
+    unsafe {
+        mi::mi_collect(true);
+    }
+}
+
+/// A block under [`BIG`] (or any, with `MUD_BIG_DIRECT=0`) from mimalloc or
+/// the system heap ([`mimalloc_on`]).
+///
+/// # Safety
+/// As for [`GlobalAlloc::alloc`].
+unsafe fn heap_alloc(layout: Layout, zeroed: bool) -> *mut u8 {
+    #[cfg(feature = "mimalloc")]
+    if mimalloc_on() {
+        // SAFETY: the caller's contract, passed on.
+        return unsafe { if zeroed { mimalloc::MiMalloc.alloc_zeroed(layout) } else { mimalloc::MiMalloc.alloc(layout) } };
+    }
+    // SAFETY: the caller's contract, passed on.
+    unsafe { if zeroed { System.alloc_zeroed(layout) } else { System.alloc(layout) } }
+}
+
+/// [`GlobalAlloc::dealloc`] of a block [`heap_alloc`] made.
+///
+/// # Safety
+/// As for [`GlobalAlloc::dealloc`].
+unsafe fn heap_dealloc(at: *mut u8, layout: Layout) {
+    #[cfg(feature = "mimalloc")]
+    if mimalloc_on() {
+        // SAFETY: the caller's contract, passed on (made by mimalloc: the
+        // choice never changes once made).
+        return unsafe { mimalloc::MiMalloc.dealloc(at, layout) };
+    }
+    // SAFETY: the caller's contract, passed on.
+    unsafe { System.dealloc(at, layout) }
+}
+
+/// [`GlobalAlloc::realloc`] of a block [`heap_alloc`] made, staying there.
+///
+/// # Safety
+/// As for [`GlobalAlloc::realloc`].
+unsafe fn heap_realloc(at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+    #[cfg(feature = "mimalloc")]
+    if mimalloc_on() {
+        // SAFETY: the caller's contract, passed on.
+        return unsafe { mimalloc::MiMalloc.realloc(at, layout, size) };
+    }
+    // SAFETY: the caller's contract, passed on.
+    unsafe { System.realloc(at, layout, size) }
 }
 
 /// Whether big blocks let go are kept for the next of their size class
@@ -110,7 +278,8 @@ fn switched_one(_: &str) -> bool {
 
 /// With `MUD_RAM_HEAPS=1` (the line of RAM by owner sums the heaps,
 /// `crate::ram`): the bytes alive of our blocks under [`BIG`] (Rust's
-/// allocations in the process heap, the title's `XMemAlloc` among them), and
+/// allocations in mimalloc, [`mimalloc_on`], or else in the process heap;
+/// the title's `XMemAlloc` among them), and
 /// of them the title's `XMemAlloc` ([`title_heap_bytes`]); two atomic
 /// additions an allocation, none without the switch.
 static SMALL_LIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
@@ -262,7 +431,7 @@ pub(crate) unsafe fn alloc(layout: Layout, zeroed: bool) -> *mut u8 {
         return make(layout.size(), zeroed);
     }
     // SAFETY: the caller's contract, passed on.
-    let at = unsafe { if zeroed { System.alloc_zeroed(layout) } else { System.alloc(layout) } };
+    let at = unsafe { heap_alloc(layout, zeroed) };
     if !at.is_null() {
         small(layout.size() as i64);
     }
@@ -280,7 +449,7 @@ pub(crate) unsafe fn dealloc(at: *mut u8, layout: Layout) {
     }
     small(-(layout.size() as i64));
     // SAFETY: the caller's contract, passed on.
-    unsafe { System.dealloc(at, layout) }
+    unsafe { heap_dealloc(at, layout) }
 }
 
 /// [`GlobalAlloc::realloc`].
@@ -293,7 +462,7 @@ pub(crate) unsafe fn realloc(at: *mut u8, layout: Layout, size: usize) -> *mut u
     };
     if !direct(&layout) && !direct(&new) {
         // SAFETY: the caller's contract, passed on.
-        let moved = unsafe { System.realloc(at, layout, size) };
+        let moved = unsafe { heap_realloc(at, layout, size) };
         if !moved.is_null() {
             small(size as i64 - layout.size() as i64);
         }
@@ -338,13 +507,15 @@ fn system_alloc(_: usize) -> *mut u8 {
 fn system_free(_: *mut u8) {}
 
 /// The process's allocator in builds without the counting one
-/// (`crate::copystat`, diagnostics builds): the system's, with the big
-/// blocks asked for directly.
+/// (`crate::copystat`, diagnostics builds): mimalloc's or the system's
+/// ([`mimalloc_on`]), with the big blocks asked for directly.
 #[cfg(not(feature = "diagnostics"))]
 struct Direct;
 
-// SAFETY: blocks go to the system's allocator or to its virtual memory, and
-// each comes back to the one it came from (decided by its layout).
+// SAFETY: blocks go to mimalloc or the system's allocator (one of them for
+// the whole process, chosen before the first block) or to the system's
+// virtual memory, and each comes back to the one it came from (decided by
+// its layout).
 #[cfg(not(feature = "diagnostics"))]
 unsafe impl GlobalAlloc for Direct {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -375,6 +546,29 @@ static HEAP: Direct = Direct;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With mimalloc in use (the test process's allocator too): its counters
+    /// are read (the header's size and version match the library's, or it
+    /// copies nothing), they count blocks made through it, and a collect
+    /// runs.
+    #[test]
+    fn mimalloc_stats_are_read() {
+        if cfg!(all(windows, feature = "mimalloc")) && std::env::var_os("MUD_MIMALLOC").is_none() {
+            assert!(mimalloc_on(), "on by default in builds with the feature");
+        }
+        if !mimalloc_on() {
+            assert!(mimalloc_memory().is_none());
+            return;
+        }
+        let [committed, reserved] = mimalloc_memory().expect("mimalloc's statistics (MI_STAT_VERSION and size)");
+        assert!(committed > 0 && reserved >= committed, "{committed} {reserved}");
+        let blocks: Vec<Vec<u8>> = (0..64).map(|i| vec![i as u8; 256 << 10]).collect();
+        let [after, _] = mimalloc_memory().unwrap();
+        assert!(after >= 8 << 20, "64 blocks of 256 KiB alive, {after} committed");
+        assert!(blocks.iter().enumerate().all(|(i, b)| b[1000] == i as u8));
+        drop(blocks);
+        mimalloc_collect();
+    }
 
     /// Classes: a quarter of each power of two, never less than asked.
     #[test]

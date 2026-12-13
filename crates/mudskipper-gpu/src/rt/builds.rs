@@ -401,6 +401,11 @@ pub(crate) struct Structure {
     /// Its copy of positions is shared with a copy of the structure: a
     /// rebuild writes another.
     shared: AtomicBool,
+    /// What an update of it must match ([`shape_of`], `MUD_RT_UPDATE_CHECK`,
+    /// 2026-12-13): its level, instance or geometry count and each
+    /// geometry's kind, flags, formats, counts and whether it has a
+    /// transform, as it was built (a copy's is its source's).
+    shape: u64,
 }
 
 impl Structure {
@@ -694,7 +699,7 @@ fn tick(b: &Builder) {
     work::release_due();
     let usage = if usage_on() { usage_text(b, mb) } else { String::new() } + &work::after_run_text();
     let text = format!("{text}{}{}{usage}", contributions_text(), churn_text());
-    let text = format!("{text}{}", recheck_text());
+    let text = format!("{text}{}{}", recheck_text(), update_check_text());
     let text = format!("{text}{streamed}{}{}{}{}{}{}", census_text(), inputs::geometry_kinds_text(), moves_text(), card_ms(), super::spent::text(), memory_text());
     if recording {
         crate::overlay::recording_line(&format!("RT {text}"));
@@ -853,6 +858,8 @@ struct Job {
     /// Built with compaction allowed by us, to be compacted on the host
     /// once its compacted size is known ([`host_compact_on`]).
     host_compact: bool,
+    /// What an update of it must match ([`shape_of`]; 2026-12-13).
+    shape: u64,
 }
 
 impl Builder {
@@ -898,7 +905,7 @@ impl Builder {
         // it, the title's range could be too small for the build, refused
         // as `Refusal::Range`. 2026-12-13: before, only the test was made to
         // size it so.)
-        let mut flags = traced_flags(h.flags) & !inputs::PERFORM_UPDATE;
+        let mut flags = traced_flags(h.top, h.flags) & !inputs::PERFORM_UPDATE;
         if host_compacts(h.top, flags) {
             flags |= inputs::ALLOW_COMPACTION;
         }
@@ -935,7 +942,7 @@ impl Builder {
         use super::spent::{Part, time};
         let reading = time(Part::Inputs);
         let h: Header = inputs::header(ask.inputs)?;
-        let mut flags = traced_flags(h.flags);
+        let mut flags = traced_flags(h.top, h.flags);
         if rehydrate {
             flags &= !inputs::PERFORM_UPDATE;
         }
@@ -947,13 +954,17 @@ impl Builder {
             flags |= inputs::ALLOW_COMPACTION;
         }
         let update = flags & inputs::PERFORM_UPDATE != 0;
+        // (`MUD_RT_UPDATE_CHECK`, 2026-12-13: an update with no structure to
+        // update is a full build, not refused; whether one there matches is
+        // told below, once the geometries are read.)
+        let checked = update_check();
         let mut from = if update {
             let source = if ask.source == 0 { ask.dest } else { ask.source };
-            let s = self.structure(source).ok_or(Refusal::NoSource)?;
-            if s.top != h.top || s.flags & inputs::ALLOW_UPDATE == 0 {
-                return Err(Refusal::NoSource);
+            match self.structure(source) {
+                Some(s) if s.top == h.top && s.flags & inputs::ALLOW_UPDATE != 0 => Some(s),
+                _ if checked => None,
+                _ => return Err(Refusal::NoSource),
             }
-            Some(s)
         } else {
             None
         };
@@ -993,6 +1004,22 @@ impl Builder {
                 note_recipe(ask.dest, via.ranges);
             }
         }
+        // (`MUD_RT_UPDATE_CHECK`, 2026-12-13; ported from vodka's
+        // `update_compatible` and `geom_signature`, crates/larp-gpu/src/rt.rs,
+        // larp #5464, GPL-3.0: D3D12 asks an update to have its source's
+        // level and build flags, updates allowed, and the same instance count
+        // or geometries of the same kinds, flags, formats, counts and
+        // transforms; one that has not leaves a structure the card may walk
+        // wrong. Such an update, and one with no source, is built in full.)
+        let shape = shape_of(h.top, h.count, &geometries, transforms.iter().map(|t| t.0));
+        if update && checked {
+            let fits = from.as_ref().is_some_and(|s| update_fits(s.top, s.flags, s.shape, h.top, flags, shape));
+            if !fits {
+                UPDATE_CHECKED[usize::from(from.is_some())].fetch_add(1, Relaxed);
+                from = None;
+                flags &= !inputs::PERFORM_UPDATE;
+            }
+        }
         // The sizes, with a stand-in where a pass or the upload memory sets
         // an address later (the driver looks only at whether it is null).
         let mut sized = geometries.clone();
@@ -1016,6 +1043,14 @@ impl Builder {
             return Err(Refusal::TooLarge);
         }
         let len = info.ResultDataMaxSizeInBytes.next_multiple_of(256);
+        // (`MUD_RT_UPDATE_CHECK`, 2026-12-13, as vodka refuses it: an update
+        // made a full build where the structure there has fewer bytes than a
+        // build's, a compacted one, in a block of the title's, is refused: a
+        // build there would write past those bytes into the title's next.)
+        if update && checked && from.is_none() && full_over_smaller(self.structure(ask.dest).map(|s| s.mem.len()), len, sparse::block_at(ask.dest).is_some()) {
+            UPDATE_CHECKED[2].fetch_add(1, Relaxed);
+            return Err(Refusal::Room);
+        }
         // (`MUD_RT_RANGES`: an update in place writes where its structure
         // stands, in that structure's bytes; anything else the host's size,
         // which the title was told at the prebuild.)
@@ -1045,7 +1080,7 @@ impl Builder {
             flags &= !inputs::PERFORM_UPDATE;
         }
         let asked_update = !rehydrate && h.flags & inputs::PERFORM_UPDATE != 0;
-        Ok(Job { ask, top: h.top, flags, geometries, decodes, positions, transforms, instances, from, info, mem, asked_update, host_compact })
+        Ok(Job { ask, top: h.top, flags, geometries, decodes, positions, transforms, instances, from, info, mem, asked_update, host_compact, shape })
     }
 
     /// Records the structures `asks` on `rec`: refused ones counted (their
@@ -1215,6 +1250,7 @@ impl Builder {
                     array: arrays[k].clone(),
                     ran: ran[k].clone(),
                     shared: AtomicBool::new(false),
+                    shape: j.shape,
                 })
             })
             .collect();
@@ -1422,6 +1458,7 @@ impl Builder {
                 array: m.array.clone(),
                 ran: m.ran.clone(),
                 shared: AtomicBool::new(false),
+                shape: m.shape,
             });
             s.insert(structure.clone());
             held.push(Box::new(structure));
@@ -1491,8 +1528,11 @@ impl Builder {
         }
         if !positioned.is_empty() {
             self.passes.positions.bind(list);
+            // (`MUD_RT_POS_GUARD`, 2026-12-13: what is no number, infinite
+            // or past 1e10 an inactive triangle's, `super::passes::POSITIONS`.)
+            let guard = u32::from(super::passes::pos_guard());
             for &(_, _, q, at) in positioned {
-                constants([q.vertices, q.stride, q.source.1, 0]);
+                constants([q.vertices, q.stride, q.source.1, guard]);
                 // SAFETY: as above.
                 unsafe {
                     list.SetComputeRootShaderResourceView(1, q.source.0);
@@ -1758,6 +1798,7 @@ impl Builder {
             array: from.array.clone(),
             ran,
             shared: AtomicBool::new(true),
+            shape: from.shape,
         });
         let top = structure.top;
         self.store().insert(structure.clone());
@@ -1998,6 +2039,7 @@ impl Builder {
                 array: from.array.clone(),
                 ran: Arc::new(AtomicBool::new(true)),
                 shared: AtomicBool::new(from.shared.load(Relaxed)),
+                shape: from.shape,
             }));
         }
     }
@@ -2229,6 +2271,99 @@ fn recheck_text() -> String {
         "; instance lists read again at submission (MUD_RT_INSTANCES_RECHECK): {} builds, {} changed since the build call ({} instances, the most in one {}), {} unreadable",
         n[0], n[1], n[2], n[3], n[4]
     )
+}
+
+/// `MUD_RT_UPDATE_CHECK=1` (a test, off by default, 2026-12-13; ported from
+/// vodka's `update_compatible` and `geom_signature` in
+/// crates/larp-gpu/src/rt.rs, larp #5464, GPL-3.0): an update (flag 0x20)
+/// is made one only where the structure it updates matches it as D3D12
+/// asks: the same level, built with updates allowed and with the same flags
+/// (but the update's own and compaction's), the same instance count, or
+/// geometries of the same kinds, flags, formats, vertex and index counts and
+/// transforms ([`update_fits`], [`shape_of`]). Otherwise, and where there is
+/// no structure to update, it is built in full; such a full build over a
+/// structure of fewer bytes (a compacted one) in a block of the title's is
+/// refused, as there ([`full_over_smaller`]). Off: an update is made of any
+/// structure of its level that allows them, and one with no source is
+/// refused (its structure ends, its instances masked until the next full
+/// build). The counts are on the builds' line ([`update_check_text`]).
+pub(crate) fn update_check() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        // (on by default since 2026-12-13 (the user tested them together and said: make those defaults); `0` or `off` turns it off.)
+        let on = std::env::var("MUD_RT_UPDATE_CHECK").map_or(true, |v| !matches!(v.trim(), "0" | "off"));
+        if on {
+            tracing::warn!("host ray tracing: updates only of structures they match, else built in full (MUD_RT_UPDATE_CHECK)");
+        }
+        on
+    })
+}
+
+/// Since the last builds' line ([`update_check`]): updates built in full for
+/// want of a structure to update, for want of one that matches, and those
+/// refused as larger than the compacted structure there.
+static UPDATE_CHECKED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// [`UPDATE_CHECKED`] for the builds' line, taken; empty with the switch off.
+fn update_check_text() -> String {
+    if !update_check() {
+        return String::new();
+    }
+    let n = UPDATE_CHECKED.each_ref().map(|a| a.swap(0, Relaxed));
+    format!(
+        "; updates built in full (MUD_RT_UPDATE_CHECK): no structure {}, not matching {}; refused over a compacted one {}",
+        n[0], n[1], n[2]
+    )
+}
+
+/// What an update of a structure must match ([`update_check`]): a hash of
+/// its level and count (instances of a top level, geometries of a bottom
+/// level) and, for a bottom level, each geometry's kind, flags, vertex
+/// format and count, index format and count and whether it has a transform
+/// (`transforms`, the indices of those that do: the descriptions' own field
+/// is set later). As vodka's `geom_signature` (larp #5464). Pure.
+pub(crate) fn shape_of(top: bool, count: u32, geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC], transforms: impl Iterator<Item = usize>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    top.hash(&mut h);
+    count.hash(&mut h);
+    if top {
+        return h.finish();
+    }
+    let transformed: Vec<usize> = transforms.collect();
+    geometries.len().hash(&mut h);
+    for (k, d) in geometries.iter().enumerate() {
+        d.Type.0.hash(&mut h);
+        d.Flags.0.hash(&mut h);
+        // SAFETY: triangle descriptions (`inputs::geometry` makes only those).
+        let t = unsafe { d.Anonymous.Triangles };
+        t.VertexFormat.0.hash(&mut h);
+        t.VertexCount.hash(&mut h);
+        t.IndexFormat.0.hash(&mut h);
+        t.IndexCount.hash(&mut h);
+        transformed.contains(&k).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Whether an update of `top` with the build flags `flags` and shape
+/// `shape` ([`shape_of`]) may update a structure of `was_top` built with
+/// `was_flags` and `was_shape`: the same level, updates allowed, the same
+/// flags but the update's own and compaction's (vodka's mask: an update
+/// there is made without compaction allowed), the same shape. As vodka's
+/// `update_compatible` (larp #5464). Pure.
+pub(crate) fn update_fits(was_top: bool, was_flags: u32, was_shape: u64, top: bool, flags: u32, shape: u64) -> bool {
+    let mask = !(inputs::PERFORM_UPDATE | inputs::ALLOW_COMPACTION);
+    was_top == top && was_flags & inputs::ALLOW_UPDATE != 0 && was_flags & mask == flags & mask && was_shape == shape
+}
+
+/// Whether an update made a full build ([`update_check`]) is refused: the
+/// structure there (`there`, its bytes) has fewer than the build's `len`
+/// and lies in a block of the title's (`in_block`), where a build would
+/// write past its bytes; elsewhere it is given a new range. As vodka
+/// refuses it as larger than its span. Pure.
+pub(crate) fn full_over_smaller(there: Option<u64>, len: u64, in_block: bool) -> bool {
+    in_block && there.is_some_and(|n| n < len)
 }
 
 /// `MUD_RT_TOP_LOG=1` (diagnostic, off by default, 2026-12-10: the back of
@@ -2828,16 +2963,64 @@ pub(crate) fn flip_winding() -> bool {
     })
 }
 
-/// `MUD_RT_FAST_TRACE=1` (off by default, 2026-12-10): the structures are
-/// built for fast traces ([`traced_flags`]) whatever build speed the title
-/// asks; off: with the title's flags, as before.
-pub(crate) fn fast_trace() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("MUD_RT_FAST_TRACE"))
+/// Which structures `MUD_RT_FAST_TRACE` builds for fast traces
+/// ([`fast_trace`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FastTrace {
+    /// None: the title's flags (unset or `0`, the default).
+    Off,
+    /// Top levels only (`top`, 2026-12-13).
+    Top,
+    /// Every level (`1`, any other value: as since 2026-12-10).
+    All,
+}
+
+impl FastTrace {
+    /// The mode for the switch's value `v` (`None`: unset). Pure.
+    pub(crate) fn from_value(v: Option<&str>) -> FastTrace {
+        match v.map(str::trim) {
+            // (Unset: top levels, on by default since 2026-12-13 (the user tested them together and said: make those defaults).)
+            None => FastTrace::Top,
+            Some("0" | "off" | "") => FastTrace::Off,
+            Some(v) if v.eq_ignore_ascii_case("top") || v.eq_ignore_ascii_case("tlas") => FastTrace::Top,
+            Some(_) => FastTrace::All,
+        }
+    }
+
+    /// Whether a structure of `top` is built for fast traces. Pure.
+    pub(crate) fn applies(self, top: bool) -> bool {
+        match self {
+            FastTrace::Off => false,
+            FastTrace::Top => top,
+            FastTrace::All => true,
+        }
+    }
+}
+
+/// `MUD_RT_FAST_TRACE` (off by default): the structures are built for fast
+/// traces ([`traced_flags`]) whatever build speed the title asks.
+/// `1` (2026-12-10): every level. `top` (2026-12-13; ported from vodka's
+/// `fast_trace_flags` in crates/larp-gpu/src/rt.rs, GPL-3.0, where it is
+/// the default): top levels only, rebuilt each frame and crossed by every
+/// ray, while the bottom levels keep the title's flags: on NVIDIA, bottom
+/// levels built for fast traces grew 1.47 times and no longer fit the
+/// title's fixed slots for their copies (vodka issue #66). Unset or `0`:
+/// the title's flags, as before. Said once when on.
+pub(crate) fn fast_trace() -> FastTrace {
+    static MODE: OnceLock<FastTrace> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = FastTrace::from_value(std::env::var("MUD_RT_FAST_TRACE").ok().as_deref());
+        match mode {
+            FastTrace::Off => {}
+            FastTrace::Top => tracing::info!("host ray tracing: top levels built for fast traces, bottom levels as the title asks (MUD_RT_FAST_TRACE=top)"),
+            FastTrace::All => tracing::info!("host ray tracing: every structure built for fast traces (MUD_RT_FAST_TRACE)"),
+        }
+        mode
+    })
 }
 
 /// The flags a structure is built and updated with for the title's `flags`:
-/// with [`fast_trace`], fast trace (0x4) in place of fast build (0x8) or of
+/// with `fast` (the level's, [`fast_trace`]), fast trace (0x4) in place of fast build (0x8) or of
 /// neither, where the title does not ask for the least memory (0x10): the
 /// replaced programs' rays cross the structures each frame, the builds of
 /// a frame cost 0.4 ms (run RT1). The same for a build and its updates (an
@@ -2853,9 +3036,10 @@ pub(crate) fn traced_flags_as(flags: u32, fast: bool) -> u32 {
     (flags | FAST_TRACE) & !FAST_BUILD
 }
 
-/// [`traced_flags_as`] as the run asks ([`fast_trace`]).
-fn traced_flags(flags: u32) -> u32 {
-    traced_flags_as(flags, fast_trace())
+/// [`traced_flags_as`] for a structure of `top` as the run asks
+/// ([`fast_trace`]).
+fn traced_flags(top: bool, flags: u32) -> u32 {
+    traced_flags_as(flags, fast_trace().applies(top))
 }
 
 /// `MUD_RT_UPDATE_COMPACTED` (on unless `0`, 2026-12-10): the title's update

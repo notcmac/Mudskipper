@@ -14,8 +14,12 @@
 //!   views of physical pages, and what is reserved there and not committed;
 //!   images; the rest, private or mapped;
 //! - of the rest, what the layer knows: the heaps (`HeapSummary`: the
-//!   process heap, where Rust's blocks under 1 MiB go, and every other heap:
-//!   the title's own, the driver's), Rust's big blocks (`crate::bigalloc`:
+//!   process heap, where Rust's blocks under 1 MiB went before mimalloc and
+//!   go with `MUD_MIMALLOC=0`, and every other heap: the title's own, the
+//!   driver's), mimalloc's committed memory (`crate::bigalloc`, since
+//!   2026-12-13: Rust's blocks under 1 MiB, the title's `XMemAlloc` among
+//!   them; its own count, read without a lock, so in every line), Rust's big
+//!   blocks (`crate::bigalloc`:
 //!   DirectStorage's read buffers, the translating threads' maps), the PC's
 //!   memory our D3D12 buffers take (`crate::ledger`'s makers: upload,
 //!   shared: the copies' CPU sides and windows, read-back), which kind of
@@ -881,10 +885,13 @@ struct Found {
     card_mapped: [u64; 4],
     /// [`heap_identity`] (with [`heaps_on`], once a minute).
     heap_identity: Option<(u64, u64, u64, Vec<(String, u64)>, String)>,
-    /// With [`heaps_on`]: our blocks under 1 MiB alive (the process heap's
-    /// Rust allocations) and of them the title's `XMemAlloc`
-    /// (`crate::bigalloc::small_live`).
+    /// With [`heaps_on`]: our blocks under 1 MiB alive (Rust's allocations,
+    /// in mimalloc or else the process heap) and of them the title's
+    /// `XMemAlloc` (`crate::bigalloc::small_live`).
     small: [u64; 2],
+    /// mimalloc's committed and reserved bytes (`crate::bigalloc::mimalloc_memory`);
+    /// `None` with Rust's blocks in the process heap.
+    mimalloc: Option<[u64; 2]>,
 }
 
 /// The line.
@@ -920,6 +927,7 @@ fn line() -> String {
         card_mapped: card_mapped_now().0,
         heap_identity: if heaps_on() { heap_identity() } else { None },
         small: crate::bigalloc::small_live(),
+        mimalloc: crate::bigalloc::mimalloc_memory(),
     })
 }
 
@@ -982,7 +990,10 @@ fn text(f: &Found) -> String {
     // Our D3D12 buffers count as private where an upload buffer lies in
     // private memory.
     let d3d12_private = f.kinds.is_some_and(|k| k[0] == MEM_PRIVATE);
-    let explained = heap + others + f.big[0] + if d3d12_private { d3d12 } else { 0 };
+    // mimalloc's committed memory lies in the private rest as the heaps'
+    // does (Rust's blocks under 1 MiB, in the process heap before it).
+    let mimalloc_committed = f.mimalloc.map_or(0, |m| m[0]);
+    let explained = heap + others + mimalloc_committed + f.big[0] + if d3d12_private { d3d12 } else { 0 };
     if let Some(w) = &f.walk {
         let _ = write!(
             s,
@@ -1021,20 +1032,43 @@ fn text(f: &Found) -> String {
          our D3D12 buffers in the PC's memory {:.0} MB (upload {:.0}, the copies' CPU sides and windows {:.0}, other shared {:.0}, read-back {:.0}; \
          their memory {}); the title's physical pages: {} sections of {:.0} MB (their committed pages are the shared commit), {} whole views of ours; \
          shader containers {} ({:.0} MB), translations {} ({:.0} MB), the pipeline library's file {:.0} MB (in the heap and the big blocks).",
-        if f.heaps.is_some() {
-            format!(
-                "the process heap {:.0} MB committed ({:.0} MB allocated: our blocks under 1 MiB {:.0} MB, of them the title's XMemAlloc {:.0} MB; the rest, about {:.0} MB, the C and C++ runtimes' of the driver, D3D12 and the other libraries); {other_heaps} other heaps (the title's own, the driver's) {:.0} MB ({:.0} MB), the largest of them {}",
-                mb(heap),
-                mb(heap_allocated),
-                mb(f.small[0]),
-                mb(f.small[1]),
-                mb(heap_allocated.saturating_sub(f.small[0])),
-                mb(others),
-                mb(others_allocated),
-                f.largest_heaps.iter().map(|&[c, a]| format!("{:.0} MB ({:.0})", mb(c), mb(a))).collect::<Vec<_>>().join(", "),
-            )
-        } else {
-            "the heaps not summed (MUD_RAM_HEAPS=1)".to_owned()
+        {
+            let largest = f.largest_heaps.iter().map(|&[c, a]| format!("{:.0} MB ({:.0})", mb(c), mb(a))).collect::<Vec<_>>().join(", ");
+            let heaps = match (f.heaps.is_some(), f.mimalloc.is_some()) {
+                (true, false) => format!(
+                    "the process heap {:.0} MB committed ({:.0} MB allocated: our blocks under 1 MiB {:.0} MB, of them the title's XMemAlloc {:.0} MB; the rest, about {:.0} MB, the C and C++ runtimes' of the driver, D3D12 and the other libraries); {other_heaps} other heaps (the title's own, the driver's) {:.0} MB ({:.0} MB), the largest of them {largest}",
+                    mb(heap),
+                    mb(heap_allocated),
+                    mb(f.small[0]),
+                    mb(f.small[1]),
+                    mb(heap_allocated.saturating_sub(f.small[0])),
+                    mb(others),
+                    mb(others_allocated),
+                ),
+                // Our blocks are mimalloc's: the process heap holds the
+                // runtimes' alone.
+                (true, true) => format!(
+                    "the process heap {:.0} MB committed ({:.0} MB allocated: the C and C++ runtimes' of the driver, D3D12 and the other libraries; our blocks are mimalloc's); {other_heaps} other heaps (the title's own, the driver's) {:.0} MB ({:.0} MB), the largest of them {largest}",
+                    mb(heap),
+                    mb(heap_allocated),
+                    mb(others),
+                    mb(others_allocated),
+                ),
+                (false, _) => "the heaps not summed (MUD_RAM_HEAPS=1)".to_owned(),
+            };
+            match f.mimalloc {
+                Some([committed, reserved]) => format!(
+                    "{heaps}; Rust's blocks under 1 MiB in mimalloc (MUD_MIMALLOC) {:.0} MB committed (with its free pages not yet given back) of {:.0} MB reserved{}",
+                    mb(committed),
+                    mb(reserved),
+                    if f.heaps.is_some() {
+                        format!(", {:.0} MB of blocks alive, of them the title's XMemAlloc {:.0} MB", mb(f.small[0]), mb(f.small[1]))
+                    } else {
+                        String::new()
+                    },
+                ),
+                None => heaps,
+            }
         },
         mb(f.big[0]),
         mb(f.big[1]),
@@ -1075,7 +1109,11 @@ fn text(f: &Found) -> String {
             s,
             " Unknown: {:.0} MB of the private rest ({}the driver's own, other runtimes', thread stacks).",
             mb(unknown),
-            if f.heaps.is_some() { "" } else { "the heaps: our small allocations, the title's XMemAlloc and its own heaps; " },
+            match (f.heaps.is_some(), f.mimalloc.is_some()) {
+                (true, _) => "",
+                (false, false) => "the heaps: our small allocations, the title's XMemAlloc and its own heaps; ",
+                (false, true) => "the heaps: the title's own, the runtimes' and the driver's; ",
+            },
         );
         // Of what: the regions by size and protection, and the card's own
         // memory, which this driver gives the address space too.
@@ -1531,6 +1569,7 @@ mod tests {
                 "made 3 of the process's 9 heaps".to_owned(),
             )),
             small: [600 << 20, 200 << 20],
+            mimalloc: None,
         }
     }
 
@@ -1570,6 +1609,7 @@ mod tests {
             card_mapped: [0; 4],
             heap_identity: None,
             small: [0; 2],
+            mimalloc: None,
         };
         let text = text(&found);
         assert!(text.contains("the card's own memory in use 2048 MB (it counts against the commit, never in the working set), the PC's memory the card uses 1024 MB, the rest 2048 MB"), "{text}");
@@ -1587,5 +1627,30 @@ mod tests {
         assert!(text.contains("the private rest 3072 of 4096 MB;"), "{text}");
         let text = super::text(&Found { kinds: Some([MEM_MAPPED, MEM_MAPPED]), walk: None, ..found });
         assert!(!text.contains("Unknown"), "{text}");
+    }
+
+    /// With Rust's blocks in mimalloc (2026-12-13): its committed memory is
+    /// told and explained, our blocks are not taken out of the process
+    /// heap's allocated bytes, and without the heaps summed the unknown says
+    /// what it holds.
+    #[test]
+    fn the_line_tells_mimalloc() {
+        let walk = || Walk { private: 4 << 30, regions: 5, ms: 7, ..Default::default() };
+        let found = Found { mimalloc: Some([256 << 20, 512 << 20]), ..findings(walk()) };
+        let text = text(&found);
+        assert!(
+            text.contains("the process heap 1024 MB committed (512 MB allocated: the C and C++ runtimes' of the driver, D3D12 and the other libraries; our blocks are mimalloc's)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Rust's blocks under 1 MiB in mimalloc (MUD_MIMALLOC) 256 MB committed (with its free pages not yet given back) of 512 MB reserved, 600 MB of blocks alive, of them the title's XMemAlloc 200 MB;"),
+            "{text}"
+        );
+        // 4,096 - 1,024 (the process heap) - 512 (others) - 256 (mimalloc) - 512 (big) - 1,024 (D3D12).
+        assert!(text.contains("Unknown: 768 MB of the private rest (the driver's own"), "{text}");
+        let text = super::text(&Found { heaps: None, mimalloc: Some([256 << 20, 512 << 20]), ..findings(walk()) });
+        assert!(text.contains("the heaps not summed (MUD_RAM_HEAPS=1); Rust's blocks under 1 MiB in mimalloc (MUD_MIMALLOC) 256 MB committed (with its free pages not yet given back) of 512 MB reserved;"), "{text}");
+        // 4,096 - 256 (mimalloc) - 512 (big) - 1,024 (D3D12).
+        assert!(text.contains("Unknown: 2304 MB of the private rest (the heaps: the title's own, the runtimes' and the driver's; "), "{text}");
     }
 }

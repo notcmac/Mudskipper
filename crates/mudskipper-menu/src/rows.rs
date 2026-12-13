@@ -220,6 +220,78 @@ pub const HIDDEN: &[&str] = &[
     "graphics_quality_preset",
     "sharpen_intensity",
 ];
+// ------------------------------------------------ the Graphics page's simple view (2026-12-13)
+//
+// 2026-12-13, the user's request: the F1 menu's Graphics page shows by
+// default only three graphics presets (Low, Medium, Console) and an
+// "Advanced" switch, "so people dont have graphical issues and it just
+// works"; only with Advanced on are the individual graphics settings shown.
+// Both engines' F1 reads these, so the simple view is one choice for both:
+// the preset buttons and the switch stand at the top of the Graphics page
+// (their own section, not a group), the per-quality rows (the Quality,
+// Shadows, Textures, Water and Lighting groups) are hidden while Advanced is
+// off. Ray tracing on or off and which of its effects stay shown, as they are
+// no quality level of the game's. Nothing hidden here loses its kept value: it
+// still applies, as for [`HIDDEN`].
+
+/// The section of the Graphics page's preset buttons and its Advanced switch,
+/// shown at the top of the page, outside its groups (2026-12-13).
+pub const PRESET_SECTION: &str = "look.section.preset";
+/// The section the rows [`SIMPLE_KEEP`] names stand in while Advanced is off
+/// (shown outside the groups too, as their group is hidden; 2026-12-13).
+pub const RAY_TRACING_SECTION: &str = "look.section.ray_tracing";
+
+/// One of the simple view's preset buttons (2026-12-13): its row key, the
+/// value it keeps under the launcher's `graphics` key (the launcher's preset,
+/// the game's own quality levels the next start begins with), and its label's
+/// and help's message keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Preset {
+    pub key: &'static str,
+    pub saved: &'static str,
+    pub label: &'static str,
+    pub about: &'static str,
+}
+
+/// The three presets of the simple view, lightest first (2026-12-13). The
+/// launcher's fourth, High, stays reachable with Advanced on, as the full
+/// graphics preset row; it is left out here as it can fill the game's fixed
+/// memory for its shadows and textures on some cards.
+pub const PRESETS: [Preset; 3] = [
+    Preset { key: "*preset.low", saved: "low", label: "menu.choice.low", about: "look.preset.low.about" },
+    Preset { key: "*preset.medium", saved: "medium", label: "menu.choice.medium", about: "look.preset.medium.about" },
+    Preset { key: "*preset.console", saved: "console", label: "menu.choice.console", about: "look.preset.console.about" },
+];
+
+/// The Advanced switch's row key (2026-12-13).
+pub const ADVANCED: &str = "*graphics_advanced";
+/// The key the Advanced switch is kept under (`on` or `off`; off unless kept
+/// on), beside the menu's other kept values (2026-12-13).
+pub const ADVANCED_SAVED: &str = "graphics_advanced";
+
+/// The Graphics page's tabs that hold per-quality settings: shown only with
+/// Advanced on (2026-12-13). The Performance group's figures are not
+/// settings, so it stays shown.
+pub const ADVANCED_TABS: [Tab; 5] = [Tab::Quality, Tab::Shadows, Tab::Textures, Tab::Water, Tab::Lighting];
+
+/// Rows of [`ADVANCED_TABS`] still shown with Advanced off, as they are no
+/// quality level (2026-12-13): ray tracing on or off (Mudskipper's
+/// `*ray_tracing`, cmac's start row `+ray_tracing`) and which of its effects
+/// are traced (Mudskipper's `*rt_parts`). The presets leave them as they are.
+pub const SIMPLE_KEEP: &[&str] = &["*ray_tracing", "+ray_tracing", "*rt_parts"];
+
+/// Whether row `key` of tab `tab` is shown while the Advanced switch is
+/// `advanced` (2026-12-13): every row with it on; with it off, rows outside
+/// [`ADVANCED_TABS`], the preset buttons, the switch itself and
+/// [`SIMPLE_KEEP`].
+pub fn shown_in_view(tab: Tab, key: &str, advanced: bool) -> bool {
+    advanced
+        || !ADVANCED_TABS.contains(&tab)
+        || key == ADVANCED
+        || PRESETS.iter().any(|p| p.key == key)
+        || SIMPLE_KEEP.contains(&key)
+}
+
 /// The section of a row whose effect on this host is not known yet.
 pub const UNTESTED: &str = "look.section.untested";
 /// The section of a tested row the layout does not name (in the first tab).
@@ -357,5 +429,29 @@ mod tests {
             assert_eq!(place(k), None, "{k}");
         }
         assert_eq!(place("nothing"), None);
+    }
+
+    /// The Graphics page's simple view (2026-12-13): with Advanced off only
+    /// the presets, the switch and ray tracing of the graphics tabs; every
+    /// row with it on; other pages as they are either way.
+    #[test]
+    fn the_simple_view_hides_the_quality_rows_until_advanced() {
+        let saved: Vec<&str> = PRESETS.iter().map(|p| p.saved).collect();
+        assert_eq!(saved, ["low", "medium", "console"]);
+        for p in PRESETS {
+            assert!(shown_in_view(Tab::Quality, p.key, false));
+            assert_eq!(place(p.key), None, "the presets are no row of the shared layout");
+        }
+        assert!(shown_in_view(Tab::Quality, ADVANCED, false));
+        for key in SIMPLE_KEEP {
+            assert!(shown_in_view(Tab::Quality, key, false), "{key}");
+        }
+        for (tab, key) in [(Tab::Quality, "graphics_preset"), (Tab::Quality, "taa"), (Tab::Shadows, "rt_local_shadows"), (Tab::Water, "water_quality"), (Tab::Lighting, "MUD_AMBIENT")] {
+            assert!(!shown_in_view(tab, key, false), "{key}");
+            assert!(shown_in_view(tab, key, true), "{key}");
+        }
+        for (tab, key) in [(Tab::Performance, "*perf.0"), (Tab::Display, "resolution"), (Tab::Upscaling, "frame_generation")] {
+            assert!(shown_in_view(tab, key, false), "{key}");
+        }
     }
 }

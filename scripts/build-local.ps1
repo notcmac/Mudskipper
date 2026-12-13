@@ -10,7 +10,8 @@ if (-not $targetPath.StartsWith($repoRoot, [System.StringComparison]::OrdinalIgn
 
 Push-Location $repoRoot
 try {
-    cargo build --locked --release -p mudskipper
+    # `cargo build --locked --release -p mudskipper` for x86-64-v3 (AVX2; the alias in .cargo/config.toml, 2026-12-13).
+    cargo build-release
     if ($LASTEXITCODE -ne 0) {
         throw "Cargo build failed with exit code $LASTEXITCODE; cleanup was skipped."
     }

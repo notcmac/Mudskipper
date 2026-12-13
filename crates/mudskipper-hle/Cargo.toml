@@ -15,6 +15,8 @@ mudskipper-pe.workspace = true
 mudskipper-formats.workspace = true
 opus-pure.workspace = true
 zlib-rs.workspace = true
+# libdeflate for DirectStorage's zlib streams, zlib-rs behind it (`MUD_LIBDEFLATE`, 2026-12-13).
+mudskipper-deflate.workspace = true
 # The decoded-result store's identity (`modules/dstorage/store.rs`).
 blake3.workspace = true
 tracing.workspace = true
