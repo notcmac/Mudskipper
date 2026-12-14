@@ -203,6 +203,47 @@ fn pool_px(o: &Options) -> Option<u64> {
     (render > 3840 * 2160 || ui > 6450 * 2700).then_some(render.max(ui))
 }
 
+/// The two `mov`s that size the back buffers' and UI plane's pool (`+0x247ad45`: `mov eax` Series S, `mov ecx`
+/// Series X) for an output of `(rx, ry)` with a UI plane of `(uw, uh)`, given `pool` (the output's two buffers, 4
+/// bytes a pixel, + 2 MB) and the bytes there now (`cur`): the bytes to expect, then the bytes to write.
+///
+/// Series S (eax) keeps its UI plane's two buffers there too (UI size; 5120x2160 at 2560x1080 failed in 82 MB).
+/// Targets are padded (a 3440x1440 one takes 3456x1536): 8 bytes/px ran out at 3440x1440, so 12.
+///
+/// A fork may have sized these already (Darner's Series X 1440 output: 94 MB): its `mov eax/ecx` are the expected
+/// bytes, and neither pool shrinks. A Series X pool past the stock 64 MB holds the UI plane's two buffers as
+/// Series S's does (2560x1080 with its 5120x2160 UI: int3 at +0x56a2afd in 94 MB), so it is sized by the same rule.
+///
+/// (2026-12-13, a player's RTX 4070 Ti: Series X, 2560x1440, Ultrawide on, every start stopped at that int3 in
+/// the pool's allocator, `+0x56a2afd` from `+0x247aeb6`. Upstream the edits only ever met a Series X pool a fork
+/// had grown for a custom output (LarpCity's and Darner's UI pool hook runs before any mod), so the rule above
+/// only grew a pool already past 64 MB. The CMAC Engine leaves that hook out while these edits run
+/// (`apps/cmac` `run.rs`), so the pool stayed at the stock 64 MB, short of the ~94 MB two 1440p buffers and the
+/// 3840x2160 UI plane take: Ultrawide never started on Series X at a custom output. Any output but the stock
+/// 3840x2160, where that hook would have grown it, now grows Series X's pool by the same rule.)
+fn ui_pools((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool: u32, cur: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut pool_s = (((rx as u64 * ry as u64 + uw as u64 * uh as u64) * 12 + 0x200000 + 0xffff) & !0xffff).max(0x5200000) as u32;
+    let mut pool_x = if pool > 0x4000000 { pool.max(0x5200000) } else { 0x4000000 };
+    // The stock output, where the UI hook upstream leaves the pool as it is: as before.
+    let custom_output = (rx, ry) != (3840, 2160);
+    let expected = if cur.len() == 10 && cur[0] == 0xb8 && cur[5] == 0xb9 {
+        let cur_x = u32::from_le_bytes(cur[6..10].try_into().unwrap());
+        pool_s = pool_s.max(u32::from_le_bytes(cur[1..5].try_into().unwrap()));
+        pool_x = pool_x.max(cur_x);
+        if cur_x > 0x4000000 || custom_output {
+            pool_x = pool_x.max(pool_s);
+        }
+        cur.to_vec()
+    } else {
+        if custom_output {
+            pool_x = pool_x.max(pool_s);
+        }
+        hex("b800002005b900000004")
+    };
+    let new = [&[0xb8], &pool_s.to_le_bytes()[..], &[0xb9], &pool_x.to_le_bytes()[..]].concat();
+    (expected, new)
+}
+
 /// Resolution and aspect: preset table, pool assert, UI composite projection, default viewport, in-game screen
 /// rectangle, camera aspect (3D and cutscenes), FOV aspect factor.
 fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, read: Read) -> Option<Vec<Patch>> {
@@ -267,26 +308,8 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     // UI_SIZE is the output size, except on Series S (flag +0xa9438f4) where +0x1de411f takes a fixed 3840x2160 and the
     // HUD came out 1.5x at 2560x1080. Always take the output size (Series X's branch).
     p.push((0x1de411f, hex("490f44c7490f44f6"), hex("4c89f8904c89f690")));
-    // Series S (eax) also keeps its UI plane's two buffers there (UI size; 5120x2160 at 2560x1080 failed in 82 MB).
-    // Targets are padded (a 3440x1440 one takes 3456x1536): 8 bytes/px ran out at 3440x1440, so 12.
-    let mut pool_s = (((rx as u64 * ry as u64 + uw as u64 * uh as u64) * 12 + 0x200000 + 0xffff) & !0xffff).max(0x5200000) as u32;
-    let mut pool_x = if pool > 0x4000000 { pool.max(0x5200000) } else { 0x4000000 };
-    // A fork may have sized these already (Darner's Series X 1440 output: 94 MB): take its `mov eax/ecx` as the
-    // expected bytes and never shrink either pool. A grown Series X pool also holds the UI plane's two buffers, as
-    // Series S's does (2560x1080 with its 5120x2160 UI: int3 at +0x56a2afd in 94 MB), so size it by the same rule.
     let cur_pool = read(0x247ad45, 10)?;
-    let expected_pool = if cur_pool[0] == 0xb8 && cur_pool[5] == 0xb9 {
-        let cur_x = u32::from_le_bytes(cur_pool[6..10].try_into().unwrap());
-        pool_s = pool_s.max(u32::from_le_bytes(cur_pool[1..5].try_into().unwrap()));
-        pool_x = pool_x.max(cur_x);
-        if cur_x > 0x4000000 {
-            pool_x = pool_x.max(pool_s);
-        }
-        cur_pool
-    } else {
-        hex("b800002005b900000004")
-    };
-    let new_pool = [&[0xb8], &pool_s.to_le_bytes()[..], &[0xb9], &pool_x.to_le_bytes()[..]].concat();
+    let (expected_pool, new_pool) = ui_pools((rx, ry), (uw, uh), pool, &cur_pool);
     if new_pool != expected_pool {
         p.push((0x247ad45, expected_pool, new_pool));
     }
@@ -926,6 +949,48 @@ mod tests {
         assert_eq!(hud_k(&options((3440, 1440), None, false)), Some(1.5));
         assert_eq!(hud_k(&options((1440, 1080), None, false)), Some(3840.0 / 1440.0), "4:3: 3840 wide, not 2160 high");
         assert_eq!(hud_k(&options((3840, 2160), None, false)), None, "4K: the UI as it is");
+    }
+
+    /// Series X's pool of the stock bytes as planned for an output and its UI plane, and the bytes it expects.
+    fn pool_x(res: (u32, u32), ui: (u32, u32), cur: &[u8]) -> (u32, Vec<u8>) {
+        let pool = ((res.0 as u64 * res.1 as u64 * 8 + 0x200000 + 0xffff) & !0xffff) as u32;
+        let (expected, new) = ui_pools(res, ui, pool, cur);
+        (u32::from_le_bytes(new[6..10].try_into().unwrap()), expected)
+    }
+
+    /// Two 64 KiB-tiled RGBA8 buffers of the output and two of the UI plane (128x128 pixels a tile).
+    fn two_and_two(res: (u32, u32), ui: (u32, u32)) -> u32 {
+        let tiled = |(w, h): (u32, u32)| w.div_ceil(128) * h.div_ceil(128) * 65_536;
+        2 * tiled(res) + 2 * tiled(ui)
+    }
+
+    #[test]
+    fn series_x_pool_holds_the_ui_plane_at_any_custom_output() {
+        let stock = hex("b800002005b900000004");
+        // 2026-12-13, RTX 4070 Ti, Series X, 2560x1440 with its 3840x2160 UI: 64 MB kept, int3 at +0x56a2afd. It
+        // needs Darner's 94 MB at least.
+        let (x, expected) = pool_x((2560, 1440), (3840, 2160), &stock);
+        assert_eq!(expected, stock, "the stock bytes are expected");
+        assert!(x >= two_and_two((2560, 1440), (3840, 2160)) && x >= 0x5e0_0000, "{x:#x}");
+        // An ultrawide screen on stock bytes too.
+        let (x, _) = pool_x((3440, 1440), (5160, 2160), &stock);
+        assert!(x >= two_and_two((3440, 1440), (5160, 2160)), "{x:#x}");
+        let (x, _) = pool_x((2560, 1080), (5120, 2160), &stock);
+        assert!(x >= two_and_two((2560, 1080), (5120, 2160)), "{x:#x}");
+        // The stock 4K output, UI as it is: as before (two 4K buffers + 2 MB, at least Series S's 82 MB).
+        assert_eq!(pool_x((3840, 2160), (3840, 2160), &stock).0, 0x520_0000);
+        // A fork's 94 MB Series X pool: expected as found, grown by the same rule as before.
+        let darner = hex("b800002005b900000e05");
+        let (x, expected) = pool_x((2560, 1080), (5120, 2160), &darner);
+        assert_eq!(expected, darner);
+        assert!(x >= two_and_two((2560, 1080), (5120, 2160)), "{x:#x}");
+        // Never shrunk: a larger pool a fork wrote stays.
+        let big = hex("b800002005b900000020");
+        assert_eq!(pool_x((2560, 1440), (3840, 2160), &big).0, 0x2000_0000);
+        // Series S's own pool is as before in every case.
+        let s = |res: (u32, u32), ui: (u32, u32)| u32::from_le_bytes(ui_pools(res, ui, 0, &stock).1[1..5].try_into().unwrap());
+        assert_eq!(s((3840, 2160), (3840, 2160)), ((((3840 * 2160 * 2) as u64 * 12 + 0x200000 + 0xffff) & !0xffff) as u32));
+        assert_eq!(s((1920, 1080), (3840, 2160)).max(0x520_0000), s((1920, 1080), (3840, 2160)));
     }
 
     #[test]

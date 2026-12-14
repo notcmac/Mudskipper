@@ -134,3 +134,22 @@ fn warm_bad_fingerprint_override_again_and_help() {
         [k_fp_bad.as_str(), k_fresh.as_str(), k_other.as_str()]
     );
 }
+
+/// A new PC's first start (2026-12-14, an AMD player's bug report): the game
+/// has never run, so there is no pipelines folder yet. The warm Compile first
+/// runs before Play must end well with nothing to make (it stopped with
+/// "os error 3" and the launcher never started the game), and make the folder
+/// for the runs after it, in both the launcher's forms (`warm` for Warm all,
+/// `warm --used` for Warm).
+#[test]
+fn warm_on_a_new_pc_without_the_pipelines_folder_ends_well() {
+    for args in [&[][..], &["--used"][..]] {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        assert!(!cache.join("pipelines").exists());
+        let out = run_warm(root.path(), &cache, &[], args);
+        assert!(out.contains("0 pipelines known, 0 made before ("), "{out}");
+        assert!(out.contains("; 0 to make"), "{out}");
+        assert!(cache.join("pipelines").is_dir(), "the folder is made for the runs after it");
+    }
+}

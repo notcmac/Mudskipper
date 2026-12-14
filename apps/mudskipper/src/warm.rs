@@ -72,9 +72,21 @@ fn processes_and_threads(jobs: usize, others: usize, asked: Option<usize>) -> Op
 /// `known::make`).
 const REFUSED_EXIT: i32 = 3;
 
+/// The pipelines' folder beside the shader cache, made where it is not there
+/// yet.
+///
+/// (2026-12-14, an AMD player's bug report, RX 9060 XT: a new PC with
+/// "Compile first" on runs Translate, Warm all, then Play. The game had
+/// never run, so nothing had made this folder; the warm's first file
+/// (`warm-done.txt`) could not be opened ("The system cannot find the path
+/// specified. (os error 3)"), the launcher stopped the queue, and Play never
+/// came, on every try. Every warm, the check and the in-play compile ask
+/// for the folder here, so it is made here once for all of them.)
 fn folder() -> Result<PathBuf> {
     let cfg = mudskipper_core::Config::load()?;
-    Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
+    let dir = cfg.cache_subdir("shaders")?.with_file_name("pipelines");
+    std::fs::create_dir_all(&dir).with_context(|| format!("making the pipelines folder {}", dir.display()))?;
+    Ok(dir)
 }
 
 /// `bad` with the pipelines only ray tracing uses that earlier warms found
