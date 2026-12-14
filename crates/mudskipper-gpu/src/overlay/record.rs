@@ -1496,7 +1496,7 @@ HITCH frame N: a frame of at least 50 ms and 1.6 times the typical, with what th
 
 /// The switches that change the frame rate, named in each recording's head
 /// with the value they were given at launch (not given: the code's default).
-const SWITCHES: [&str; 570] = [
+const SWITCHES: [&str; 572] = [
     // (The stutter review's ports from the CMAC Engine, 2026-12-13:
     // residency priorities by tier on our heaps, `crate::heap_priority`;
     // the frame wait on a high-resolution timer with a spin,
@@ -1807,6 +1807,7 @@ const SWITCHES: [&str; 570] = [
     "MUD_MESH_LDS_WHOLE",
     "MUD_MESH_COUNTS_SHARED",
     "MUD_MESH_COUNTS_AT_END",
+    "MUD_MESH_CULL_PAST",
     "MUD_LDS_FIRST_INIT",
     "MUD_THIN_BAKE",
     "MUD_BAKE_MORE",
@@ -2029,6 +2030,10 @@ const SWITCHES: [&str; 570] = [
     // (The RT instances' order, 2026-12-12: `mudskipper_loader::rt_order`.)
     "MUD_RT_ORDER_PROBE",
     "MUD_RT_STABLE_ORDER",
+    // (The title's ray-traced shadows of moving things off while host ray
+    // tracing does not trace the shadows, 2026-12-14:
+    // `mudskipper_loader::untraced_shadows`.)
+    "MUD_RT_UNTRACED_SHADOWS",
     // (The unknown VRAM's steps, 2026-12-12: `crate::vram_steps`.)
     "MUD_VRAM_STEPS",
     // (The loading screen's rate, 2026-12-12: `crate::loading_cap`.)

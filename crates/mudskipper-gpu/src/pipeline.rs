@@ -82,6 +82,16 @@ pub(crate) struct Shader {
     /// program of the lifting's table whose replacement was refused.
     #[cfg(windows)]
     lifted: OnceLock<Option<Translated>>,
+    /// A mesh program's translation with its over-cap outputs split over host
+    /// groups (`MUD_MESH_SPLIT`), made on first ask: only where the run
+    /// translates them unsplit (an AMD card) and a pipeline of its unsplit
+    /// translation was refused ([`split_after_refusal`]).
+    #[cfg(windows)]
+    split: OnceLock<Option<Translated>>,
+    /// Its pipelines are made from [`Self::split`] from now on: its unsplit
+    /// form was refused and the split one differs.
+    #[cfg(windows)]
+    split_used: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for Shader {
@@ -159,6 +169,10 @@ fn made(stage: &'static str, bytes: &[u8], full: &blake3::Hash) -> Shader {
         translated: OnceLock::new(),
         #[cfg(windows)]
         lifted: OnceLock::new(),
+        #[cfg(windows)]
+        split: OnceLock::new(),
+        #[cfg(windows)]
+        split_used: std::sync::atomic::AtomicBool::new(false),
     }
 }
 
@@ -342,7 +356,7 @@ pub(crate) fn let_code_go() {
     }
     let shaders: Vec<Arc<Shader>> = SHADERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|m| m.values().cloned().collect()).unwrap_or_default();
     for shader in shaders {
-        if let Some(Some(t)) = shader.translated.get() {
+        for t in [shader.translated.get(), shader.split.get()].into_iter().flatten().flatten() {
             let bytes = t.let_code_go(now, secs);
             if bytes > 0 {
                 CODE[0].fetch_add(1, Relaxed);
@@ -378,58 +392,80 @@ impl Shader {
     /// The translation, made on first use; a shader that does not
     /// translate is logged once.
     pub(crate) fn translated(&self) -> Option<&Translated> {
-        self.translated
-            .get_or_init(|| {
-                let (done, entry) = {
-                    let _translation = crate::timeline::span("pipeline: translate a shader");
-                    match translate(&self.container) {
-                        Ok((t, entry)) => (Ok(t), entry),
-                        Err(e) => (Err(e), None),
-                    }
-                };
-                // `MUD_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
-                // translated (`.dxil`), by the hash crash reports name it with
-                if let Some(dir) = std::env::var_os("MUD_SHADER_SAVE") {
-                    let dir = std::path::PathBuf::from(dir);
-                    let _ = std::fs::create_dir_all(&dir);
-                    let stem = format!("{}.{}", self.hash, self.stage);
-                    let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
-                    if let Ok(t) = &done {
-                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
-                    }
-                }
-                // Host ray tracing (`MUD_RT_HOST=1`): a replacement's code in
-                // place of the translation's, after the save, which keeps the
-                // translator's own (`crate::rt::contract`; nothing without a
-                // replacement for this program).
-                let done = crate::rt::contract::apply(&self.hash, self.stage, &self.container, done);
-                // (`MUD_SHADER_LET_GO`: its code held apart, to be let go.)
-                let done = done.map(|mut t| {
-                    t.hold_code(entry);
-                    t
-                });
-                if let Ok(t) = &done {
-                    KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
-                }
-                match &done {
-                    Ok(t) => tracing::info!(
-                        stage = self.stage,
-                        hash = %self.hash,
-                        user_data = t.host.user_data.len(),
-                        samplers = t.host.samplers.len(),
-                        "shader translated"
-                    ),
-                    Err(e) => tracing::warn!(
-                        stage = self.stage,
-                        hash = %self.hash,
-                        error = %e,
-                        "shader does not translate; its pipelines' draws are dropped"
-                    ),
-                }
-                done.ok()
-            })
-            .as_ref()
+        self.translated.get_or_init(|| self.translation(false)).as_ref()
+    }
+
+    /// Its translation with over-cap mesh outputs split (`MUD_MESH_SPLIT`),
+    /// made on first ask ([`split_after_refusal`]); `None` where it does not
+    /// translate.
+    pub(crate) fn split_translated(&self) -> Option<&Translated> {
+        self.split.get_or_init(|| self.translation(true)).as_ref()
+    }
+
+    /// The split translation if it was made (nothing is translated).
+    pub(crate) fn split_made(&self) -> Option<&Translated> {
+        self.split.get().and_then(Option::as_ref)
+    }
+
+    /// A translation of the container: the run's own, or (`split`) the one
+    /// with over-cap mesh outputs split; a shader that does not translate
+    /// is logged once.
+    fn translation(&self, split: bool) -> Option<Translated> {
+        let (done, entry) = {
+            let _translation = crate::timeline::span("pipeline: translate a shader");
+            match translate(&self.container, split) {
+                Ok((t, entry)) => (Ok(t), entry),
+                Err(e) => (Err(e), None),
+            }
+        };
+        // `MUD_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
+        // translated (`.dxil`), by the hash crash reports name it with
+        if let Some(dir) = std::env::var_os("MUD_SHADER_SAVE") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let stem = format!("{}.{}{}", self.hash, self.stage, if split { ".split" } else { "" });
+            let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
+            if let Ok(t) = &done {
+                let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
+            }
+        }
+        // Host ray tracing (`MUD_RT_HOST=1`): a replacement's code in
+        // place of the translation's, after the save, which keeps the
+        // translator's own (`crate::rt::contract`; nothing without a
+        // replacement for this program).
+        let done = crate::rt::contract::apply(&self.hash, self.stage, &self.container, done);
+        // (`MUD_SHADER_LET_GO`: its code held apart, to be let go.)
+        let done = done.map(|mut t| {
+            t.hold_code(entry);
+            t
+        });
+        if let Ok(t) = &done {
+            KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        match &done {
+            Ok(t) => tracing::info!(
+                stage = self.stage,
+                hash = %self.hash,
+                split,
+                user_data = t.host.user_data.len(),
+                samplers = t.host.samplers.len(),
+                "shader translated"
+            ),
+            Err(e) if split => tracing::warn!(
+                stage = self.stage,
+                hash = %self.hash,
+                error = %e,
+                "shader does not translate with its mesh outputs split (MUD_MESH_SPLIT's fallback)"
+            ),
+            Err(e) => tracing::warn!(
+                stage = self.stage,
+                hash = %self.hash,
+                error = %e,
+                "shader does not translate; its pipelines' draws are dropped"
+            ),
+        }
+        done.ok()
     }
 }
 
@@ -477,6 +513,46 @@ pub(crate) fn program_name(container: &[u8]) -> String {
     "unnamed".to_owned()
 }
 
+/// `MUD_MESH_SPLIT` (2026-12-14): whether an over-cap mesh program's
+/// pipeline is made split, by the card's maker, the switch and whether its
+/// unsplit pipeline was refused (the split translation differing, as an
+/// over-cap program's does).
+#[cfg(test)]
+#[test]
+fn over_cap_mesh_programs_split_by_maker_switch_and_refusal() {
+    let split = |amd: bool, switch: Option<&str>, refused: bool| {
+        let run = mudskipper_shader::emit::mesh_split_choice(switch, amd);
+        run || split_after_refusal(run, refused, true)
+    };
+    // (amd, switch, refused) -> split
+    let table: &[(bool, Option<&str>, bool, bool)] = &[
+        // An AMD card: unsplit, split once refused.
+        (true, None, false, false),
+        (true, None, true, true),
+        // Another maker's: split, as before.
+        (false, None, false, true),
+        (false, None, true, true),
+        // `1`: split everywhere.
+        (true, Some("1"), false, true),
+        (true, Some("1"), true, true),
+        (false, Some("1"), false, true),
+        (false, Some("1"), true, true),
+        // `0`: unsplit everywhere, the fallback still on.
+        (true, Some("0"), false, false),
+        (true, Some("0"), true, true),
+        (false, Some("0"), false, false),
+        (false, Some("0"), true, true),
+    ];
+    for &(amd, switch, refused, want) in table {
+        assert_eq!(split(amd, switch, refused), want, "amd {amd}, MUD_MESH_SPLIT {switch:?}, refused {refused}");
+    }
+    // A run that splits already has nothing to fall back to, and a program
+    // whose split translation is the same (under the cap) is not made again.
+    assert!(!split_after_refusal(true, true, true));
+    assert!(!split_after_refusal(false, true, false));
+    assert!(!split_after_refusal(false, false, true));
+}
+
 #[cfg(test)]
 #[test]
 fn program_names_come_from_the_container() {
@@ -496,8 +572,73 @@ impl Shader {
     }
 }
 
+/// Since the start: mesh programs whose unsplit pipeline (or translation)
+/// was refused and which are made split from then on, and pipelines made
+/// again so ([`split_after_refusal`]).
+pub(crate) static SPLIT_FALLBACKS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Whether a mesh program's pipelines are made from its split translation
+/// after a refusal (`MUD_MESH_SPLIT`, 2026-12-14): only where the run
+/// translates over-cap programs unsplit (`run_split` false: an AMD card, or
+/// `MUD_MESH_SPLIT=0`), its unsplit pipeline or translation was `refused`,
+/// and the split translation is another one (`split_differs`: the program's
+/// outputs pass the cap; one under it is the same either way, and would be
+/// refused again). A run that splits already has nothing to fall back to.
+pub(crate) fn split_after_refusal(run_split: bool, refused: bool, split_differs: bool) -> bool {
+    !run_split && refused && split_differs
+}
+
 #[cfg(windows)]
-fn translate(container: &[u8]) -> Result<(Translated, Option<std::path::PathBuf>), String> {
+impl Shader {
+    /// A pipeline made from its unsplit translation (or that translation)
+    /// was refused: from now on its pipelines are made from its split one,
+    /// where [`split_after_refusal`] says so. Whether that changed now (the
+    /// pipeline is then made again). Said once per program, counted.
+    pub(crate) fn unsplit_refused(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.stage != "mesh" || self.split_used.load(Relaxed) {
+            return false;
+        }
+        let run_split = mudskipper_shader::emit::mesh_split_default();
+        if run_split {
+            return false;
+        }
+        // (Translated split, or served from the cache under the split key,
+        // only for a refused program.)
+        let differs = self.split_translated().is_some_and(|t| {
+            t.host
+                .user_data
+                .iter()
+                .any(|u| u.root == mudskipper_shader::RootType::Other(mudskipper_shader::emit::USER_MESH_SPLIT))
+        });
+        if !split_after_refusal(run_split, true, differs) {
+            tracing::warn!(
+                hash = %self.hash,
+                "a mesh program's pipeline was refused; its split translation is the same or does not translate, so nothing to fall back to (MUD_MESH_SPLIT)"
+            );
+            return false;
+        }
+        if self.split_used.swap(true, Relaxed) {
+            return false;
+        }
+        let n = SPLIT_FALLBACKS[0].fetch_add(1, Relaxed) + 1;
+        tracing::warn!(
+            hash = %self.hash,
+            programs = n,
+            "a mesh program's unsplit pipeline was refused by the driver: its pipelines are made split from now on (MUD_MESH_SPLIT's fallback; logged once per program)"
+        );
+        true
+    }
+
+    /// Whether its pipelines are made from its split translation
+    /// ([`Self::unsplit_refused`]).
+    pub(crate) fn split_used(&self) -> bool {
+        self.split_used.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+#[cfg(windows)]
+fn translate(container: &[u8], split: bool) -> Result<(Translated, Option<std::path::PathBuf>), String> {
     use mudskipper_shader::{Container, FourCC};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
@@ -508,7 +649,8 @@ fn translate(container: &[u8]) -> Result<(Translated, Option<std::path::PathBuf>
     };
     // (With the cache's entry it came from: `MUD_SHADER_LET_GO` reads its
     // code back from there.)
-    let (host, entry) = crate::shader_cache::host_shader_at(container)?;
+    let (host, entry) =
+        if split { crate::shader_cache::host_shader_split_at(container)? } else { crate::shader_cache::host_shader_at(container)? };
     Ok((translated_from(programs, host), entry))
 }
 
