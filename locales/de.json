@@ -606,7 +606,7 @@
     "launcher.sharpen.label": "Schärfung",
     "launcher.sharpen.short": "Holt Details zurück, die die Hochskalierung weichzeichnet. Aus lässt das Bild des Spiels, wie es ist.",
     "launcher.side.pc": "Dein PC",
-    "launcher.slow_cores.help": "Intel-CPUs mit P-cores und E-cores: die Worker-Threads des Spiels laufen auf den E-cores und lassen die P-cores dem Renderer. Standardmäßig an; keine Änderung bei CPUs mit nur einer Kernart. Auf AMD-CPUs immer aus.",
+    "launcher.slow_cores.help": "Intel-CPUs mit P-cores und E-cores: die Worker-Threads des Spiels laufen auf den E-cores und lassen die P-cores dem Renderer. Seit v1.5.3 standardmäßig aus (weniger Ruckler); keine Änderung bei CPUs mit nur einer Kernart. Auf AMD-CPUs immer aus.",
     "launcher.slow_cores.label": "Spiel-Threads auf E-cores",
     "launcher.slow_cores.short": "Intel-Prozessoren: lässt die Arbeits-Threads des Spiels auf den E-Kernen laufen.",
     "launcher.soft.help": "Streamt über eine eigene Seitentabelle: keine Hänger beim Fahren. Empfohlen.",

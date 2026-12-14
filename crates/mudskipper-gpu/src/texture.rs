@@ -1429,13 +1429,37 @@ impl PreludeUpload {
         None
     }
 
+    /// Whether the upload may be recorded in a list of its own ahead of its
+    /// list's part (`MUD_STATE_FOLD`, 2026-12-14): every level comes from
+    /// the staging buffer (none kept on the card for [`PreludeUpload::card`]
+    /// to take) and none waits for memory on demand.
+    pub(crate) fn hoistable(&self) -> bool {
+        self.on_demand.is_none() && !matches!(*self.staging.card.lock().unwrap_or_else(|e| e.into_inner()), Card::Kept(_))
+    }
+
+    /// The staging buffer's bytes: the buffer, where they begin in it and
+    /// how many (the footprints count from there; `MUD_UP_COPY_QUEUE`).
+    pub(crate) fn staging_span(&self) -> (&ID3D12Resource, u64, u64) {
+        (&self.staging.buffer, self.staging.base, self.staging.bytes)
+    }
+
     /// Records `CopyTextureRegion` (and any `texstore` prefill) onto `cmd_list`
     /// (the prelude command list). `self.copy.texture` must already be in
     /// `D3D12_RESOURCE_STATE_COPY_DEST`; with `card` ([`PreludeUpload::card`]),
     /// the old copy in `D3D12_RESOURCE_STATE_COPY_SOURCE`, and the list holds
-    /// it until it has run.
-    pub(crate) fn record(&self, host_list: &HostList, cmd_list: &ID3D12GraphicsCommandList, card: Option<&CardCopy>) {
+    /// it until it has run. With `bounce` (2026-12-14, `MUD_UP_COPY_QUEUE`:
+    /// a buffer and the offset where [`PreludeUpload::staging_span`]'s bytes
+    /// are put, 512-aligned, by the time the list runs) the levels from title
+    /// memory are read from there instead of the staging buffer.
+    pub(crate) fn record_from(
+        &self,
+        host_list: &HostList,
+        cmd_list: &ID3D12GraphicsCommandList,
+        card: Option<&CardCopy>,
+        bounce: Option<(&ID3D12Resource, u64)>,
+    ) {
         use std::sync::atomic::Ordering::Relaxed;
+        let (source, base) = bounce.unwrap_or((&self.staging.buffer, self.staging.base));
         let texture = &self.copy.texture;
         let (mut on_card, mut uploaded) = (0u64, 0u64);
         // A host copy made whole from the store (`crate::texstore`): its larger
@@ -1475,11 +1499,11 @@ impl PreludeUpload {
             uploaded += 1;
             let from = D3D12_TEXTURE_COPY_LOCATION {
                 // SAFETY: as above.
-                pResource: unsafe { std::mem::transmute_copy(&self.staging.buffer) },
+                pResource: unsafe { std::mem::transmute_copy(source) },
                 Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
                     PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                        Offset: self.staging.base + footprint.Offset,
+                        Offset: base + footprint.Offset,
                         ..*footprint
                     },
                 },

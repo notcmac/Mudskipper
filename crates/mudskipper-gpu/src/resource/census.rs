@@ -322,6 +322,8 @@ pub(crate) fn start() {
     }
     ONCE.call_once(|| {
         let spawned = std::thread::Builder::new().name("mudskipper-texture-census".into()).spawn(|| {
+            // (`MUD_CORE_RULES`: work ahead of need, on the slow cores.)
+            crate::cores::ahead_of_need("mudskipper-texture-census");
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(10));
                 let began = std::time::Instant::now();

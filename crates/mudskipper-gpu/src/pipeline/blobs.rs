@@ -93,7 +93,12 @@ fn writer() -> Option<&'static Mutex<SyncSender<Job>>> {
             let (send, receive) = sync_channel::<Job>(4096);
             std::thread::Builder::new()
                 .name("mudskipper-pipeline-blobs".into())
-                .spawn(move || write_all(receive))
+                .spawn(move || {
+                    // (`MUD_CORE_RULES`: work ahead of need, on the slow cores.)
+                    #[cfg(windows)]
+                    crate::cores::ahead_of_need("mudskipper-pipeline-blobs");
+                    write_all(receive)
+                })
                 .map_err(|e| tracing::warn!(error = %e, "pipeline files: no writer thread; none are kept"))
                 .ok()
                 .map(|_| Mutex::new(send))

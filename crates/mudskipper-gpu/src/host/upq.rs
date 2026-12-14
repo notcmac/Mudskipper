@@ -31,9 +31,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
-/// Whether it is on now (`MUD_UP_QUEUE=1`, or its phase of `MUD_AB`).
+/// Whether it is on now (`MUD_UP_QUEUE=1`, or its phase of `MUD_AB`: in
+/// every build since 2026-12-14, diagnostics builds alone before; the
+/// launcher's Fast set says `0`, which `MUD_AB` and Extra both override).
 pub(super) fn on() -> bool {
-    #[cfg(feature = "diagnostics")]
     if let Some(on) = crate::ab::pick("MUD_UP_QUEUE") {
         return on;
     }

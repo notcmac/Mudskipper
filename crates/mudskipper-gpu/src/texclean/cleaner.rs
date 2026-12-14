@@ -124,7 +124,17 @@ fn run(rx: &std::sync::mpsc::Receiver<super::Msg>) {
         take_messages(&mut reg, rx, idle.then(|| std::time::Duration::from_millis(20)));
         let frame = crate::frame::current();
         super::drain_guards(&mut reg, frame);
-        super::publish(&mut reg);
+        // (2026-12-14: a phase of `MUD_AB` with the cleaner off: it keeps its
+        // registry from the messages, hashes nothing and drops its marks.)
+        let serving = super::serving();
+        super::publish(&mut reg, serving);
+        if !serving {
+            idle = true;
+            let cpu = cpu_us();
+            super::CLEANER[2].fetch_add(cpu.saturating_sub(cpu_was), Relaxed);
+            cpu_was = cpu;
+            continue;
+        }
         let now_ms = crate::host::now_ms();
         let have = [reg.offenders() > 0, reg.recent() > 0, reg.len() > 0];
         let Some(tier) = plan.pick(now_ms, have) else {

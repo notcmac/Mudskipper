@@ -394,6 +394,9 @@ pub fn span(call: Call) -> Span {
     if INSIDE.replace(true) {
         return Span(None);
     }
+    // (The busiest thread's waits in the F2 recording, `crate::titlewaits`;
+    // 2026-12-14: one load with F2 off.)
+    crate::titlewaits::call_began(call);
     Span(Some((call, Instant::now())))
 }
 
@@ -401,7 +404,9 @@ impl Drop for Span {
     fn drop(&mut self) {
         let Some((call, since)) = self.0 else { return };
         INSIDE.set(false);
-        add(call, since.elapsed());
+        let took = since.elapsed();
+        add(call, took);
+        crate::titlewaits::call_ended(call, took);
     }
 }
 
