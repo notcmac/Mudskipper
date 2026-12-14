@@ -59,6 +59,9 @@ pub extern "system" fn CreateThread(
         // (Its time on the processor in the F2 recording's frame lines,
         // `mudskipper_gpu::threadcpu`; 2026-12-13.)
         mudskipper_gpu::threadcpu::title_thread_of(thread);
+        // (Where it started, for the frame line's busiest thread, and its
+        // handle a thread's, `mudskipper_gpu::titlewaits`; 2026-12-14.)
+        mudskipper_gpu::titlewaits::thread_made(thread, start as usize);
     }
     thread
 }

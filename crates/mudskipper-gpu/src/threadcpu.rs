@@ -295,7 +295,21 @@ pub(crate) fn frame_text() -> Option<String> {
     // even for a frame that says nothing.)
     let title = sample_titles();
     let pager: [u64; 3] = std::array::from_fn(|i| PAGER[i].load(Relaxed));
-    let before = lock(&BEFORE).replace(Before { at, cycles, pager })?;
+    let before = lock(&BEFORE).replace(Before { at, cycles, pager });
+    // (What the busiest of the title's threads waited on, `crate::titlewaits`;
+    // 2026-12-14: read every frame, so the next one begins, even one that
+    // says nothing.)
+    // (Not after a gap: a recording's first frame says nothing.)
+    let wall_ms = before.as_ref().map_or(f64::INFINITY, |b| at.duration_since(b.at).as_secs_f64() * 1e3);
+    let busiest = hz.filter(|_| wall_ms <= 1e3).and_then(|hz| title.busiest().map(|(id, c)| (id, ms_of(c, hz))));
+    let roles = busiest.and_then(|(id, _)| roles_of(id));
+    let waits = crate::titlewaits::frame(busiest.map(|(id, on_ms)| crate::titlewaits::Busiest {
+        id,
+        on_ms,
+        off_ms: (wall_ms - on_ms).max(0.0),
+        role: roles.as_deref(),
+    }));
+    let before = before?;
     let wall = at.duration_since(before.at);
     if wall.as_secs_f64() > 1.0 {
         return None;
@@ -306,7 +320,11 @@ pub(crate) fn frame_text() -> Option<String> {
     let wall_ms = wall.as_secs_f64() * 1e3;
     let title = (title.registered > 0).then(|| {
         let on: Vec<f64> = title.cycles.iter().map(|&c| ms_of(c, hz)).collect();
-        titles_text(&titles_of(&on, wall_ms), title.registered, title.read, title.read_ms)
+        let text = titles_text(&titles_of(&on, wall_ms), title.registered, title.read, title.read_ms);
+        match waits {
+            Some(waits) => format!("{text} | {waits}"),
+            None => text,
+        }
     });
     Some(text_of(wall_ms, &parts, title.as_deref(), changed))
 }
@@ -419,6 +437,9 @@ fn let_ended_go(title: &mut Vec<TitleThread>) {
 /// tracked, how many were read, and how long the reading took.
 struct TitleSample {
     cycles: Vec<u64>,
+    /// The thread of each of [`Self::cycles`] (2026-12-14: the busiest's
+    /// waits, `crate::titlewaits`).
+    ids: Vec<u32>,
     registered: usize,
     read: usize,
     read_ms: f64,
@@ -435,6 +456,7 @@ fn sample_titles() -> TitleSample {
         let_ended_go(&mut title);
     }
     let mut out = Vec::with_capacity(title.len());
+    let mut ids = Vec::with_capacity(title.len());
     let mut read = 0;
     for (i, t) in title.iter_mut().enumerate() {
         if !due(t.idle, i as u64, frame) {
@@ -450,12 +472,26 @@ fn sample_titles() -> TitleSample {
             let ran = now.saturating_sub(was);
             t.idle = if ran == 0 { t.idle.saturating_add(1) } else { 0 };
             out.push(ran);
+            ids.push(t.id);
         }
         t.last = Some(now);
     }
     let registered = title.len();
     drop(title);
-    TitleSample { cycles: out, registered, read, read_ms: began.elapsed().as_secs_f64() * 1e3 }
+    TitleSample { cycles: out, ids, registered, read, read_ms: began.elapsed().as_secs_f64() * 1e3 }
+}
+
+impl TitleSample {
+    /// The thread that ran longest, and its cycles.
+    fn busiest(&self) -> Option<(u32, u64)> {
+        self.cycles.iter().zip(&self.ids).max_by_key(|(c, _)| **c).map(|(&c, &id)| (id, c))
+    }
+}
+
+/// The roles of thread `id` among the tracked ones, joined (`None`: none).
+fn roles_of(id: u32) -> Option<String> {
+    let roles: Vec<&str> = (0..N_ROLES).filter(|&r| IDS[r].load(Relaxed) == u64::from(id)).map(|r| ROLES[r]).collect();
+    (!roles.is_empty()).then(|| roles.join("+"))
 }
 
 /// Whether a title thread `idle` readings without a change, `i`th in the
@@ -592,6 +628,16 @@ mod tests {
         assert!(titles_text(&none, 0, 0, 0.0).contains("the busiest none"));
         let one = titles_of(&[25.0], 20.0);
         assert!(titles_text(&one, 1, 1, 0.0).contains("the busiest 25.0 on, 0.0 off;"), "{}", titles_text(&one, 1, 1, 0.0));
+    }
+
+    /// The busiest thread of a frame's reading is named by its id
+    /// (2026-12-14, `crate::titlewaits`).
+    #[test]
+    fn the_busiest_is_named_by_its_id() {
+        let sample = TitleSample { cycles: vec![5, 90, 30], ids: vec![11, 12, 13], registered: 3, read: 3, read_ms: 0.0 };
+        assert_eq!(sample.busiest(), Some((12, 90)));
+        let none = TitleSample { cycles: vec![], ids: vec![], registered: 0, read: 0, read_ms: 0.0 };
+        assert_eq!(none.busiest(), None);
     }
 
     /// Idle title threads are read every fourth frame, a share each frame;

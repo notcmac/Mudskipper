@@ -5295,6 +5295,8 @@ pub(crate) fn steer_at_prepare(list: &HostList, depth: &ID3D12Resource, state: D
 }
 mod send_stage;
 mod sync_job;
+mod statefold;
+mod upcopy;
 mod upq;
 pub(crate) use send::{goes_as_words, own as send_own, words_under};
 pub(crate) mod spans;
@@ -5311,6 +5313,8 @@ pub(crate) mod mix;
 pub(crate) mod multi;
 /// The presents on a queue of their own (`MUD_PRESENT_QUEUE`).
 mod present_queue;
+/// The present's work off the line (`MUD_PRESENT_OFF_LINE`).
+pub(crate) mod present_off;
 #[cfg(feature = "diagnostics")]
 mod stamps;
 #[cfg(feature = "diagnostics")]
@@ -7461,9 +7465,11 @@ impl Host {
             let folded = !own_barriers.is_empty();
             let last_of_part = run + 1 >= runs.len() || parts.contains(&(run + 1));
             let mut fold = lean::Fold { before: std::mem::take(&mut carried), after: own_barriers, last_of_part };
+            statefold::run(this_submission, run, &parts);
             let prelude = lean::counted(list.prelude(&uploads, this_submission, &mut fold));
             carried = fold.carried();
             shape.run(list, &uploads, prelude.as_ref());
+            statefold::keep(uploads);
             let preluded = preluding.elapsed().as_nanos() as u64;
             PHASES_SO_FAR[17].fetch_add(preluded, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
@@ -7490,6 +7496,14 @@ impl Host {
         }
         // (Each part's last list hosts what is folded: nothing is left.)
         debug_assert!(carried.is_empty(), "folded barriers left past the last list");
+        // (`MUD_STATE_FOLD`: the uploads taken out, at their parts' fronts.)
+        let _fronts = statefold::fronts(this_submission, runs, &parts, &mut lists, &mut firsts);
+        #[cfg(feature = "diagnostics")]
+        for &at in &_fronts {
+            marks.iter_mut().filter(|m| m.0 >= at).for_each(|m| m.0 += 1);
+            marks.push((at, crate::copystat::Timed::Prelude));
+            marks.sort_by_key(|m| m.0);
+        }
         lean::one_at_least(&mut lists, runs);
         let last_began = std::time::Instant::now();
         batch.fill();
@@ -7526,6 +7540,9 @@ impl Host {
         crate::watchdraw::submitted(runs);
         split.part(3);
         stage.next("submit: copies in the card's memory");
+        // (`MUD_UP_COPY_QUEUE`: the preludes' texture uploads go up on the
+        // copy queue, the drawing queue waiting for them.)
+        upcopy::send(self, &self.queue, this_submission);
         // Copies in the card's memory: what changed on their CPU side goes
         // up ahead of the lists, and a compare of what the shaders may
         // write follows them in the same submission.
@@ -8961,7 +8978,13 @@ impl HostList {
                 }
             }
         }
-        for (upload, first_upload) in uploads {
+        // (`MUD_STATE_FOLD`: uploads taken out to a list ahead of the part,
+        // `statefold`; the others here as before.)
+        let busy: Vec<usize> =
+            syncs.iter().flat_map(|(d, t, _)| [std::sync::Arc::as_ptr(d) as usize, std::sync::Arc::as_ptr(&t.colour) as usize]).collect();
+        let ahead = statefold::take(uploads, states.keys().copied(), &busy);
+        let uploads: Vec<_> = uploads.iter().zip(&ahead).filter(|(_, a)| !**a).map(|(u, _)| u).collect();
+        for (upload, first_upload) in &uploads {
             let copy = &upload.copy;
             let key = std::sync::Arc::as_ptr(copy) as usize;
             // A texture cut from a block may lie where another did: what the card
@@ -9014,6 +9037,7 @@ impl HostList {
         for card in cards.iter().flatten() {
             let old = &card.old;
             let key = std::sync::Arc::as_ptr(old) as usize;
+            statefold::named(key);
             if copying.get(&key) == Some(&COPY_SOURCE) {
                 continue;
             }
@@ -9044,6 +9068,9 @@ impl HostList {
         // `lean::Fold`.)
         let own_work = !(barriers.is_empty() && syncs.is_empty() && uploads.is_empty());
         if !own_work && !fold.needs_list() {
+            if ahead.contains(&true) {
+                statefold::not_made();
+            }
             return None;
         }
         // (Why it is made, for the recording's lines: `lean::made_for`.)
@@ -9113,11 +9140,9 @@ impl HostList {
                 for (depth, twin, colour) in &syncs {
                     record_twin_copy(list, &depth.texture, twin, *colour);
                 }
-                for ((upload, _), card) in uploads.iter().zip(&cards) {
-                    upload.record(self, list, card.as_ref());
-                }
-                // (For the recording's lines: uploads on the graphics queue.)
-                crate::draw::note_upload_bytes(true, uploads.iter().map(|(upload, _)| upload.memory().1 as u64).sum());
+                // (From the copy queue's buffer with `MUD_UP_COPY_QUEUE`;
+                // counted by queue for the recording's lines.)
+                upcopy::record_uploads(self, list, uploads.iter().zip(&cards).map(|((u, _), c)| (u, c.as_ref())), submission);
                 if !barriers.is_empty() {
                     list.ResourceBarrier(&barriers);
                 }
@@ -12270,6 +12295,8 @@ impl Meter {
             crate::queue::behind_line(frames);
             card_clock_line(frames, ms);
             upq::line(frames);
+            upcopy::line(frames);
+            statefold::line(frames);
             rec::line(frames);
             joints::line(frames);
             spans::line(frames);

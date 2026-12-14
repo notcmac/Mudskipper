@@ -210,10 +210,32 @@ unsafe impl Send for Card {}
 
 static FLIPS: Flips<Card> = Flips::new();
 
+/// Whether presents are noted: [`armed`], or `MUD_PRESENT_EARLY` is (its
+/// guard asks [`card_ran`]; 2026-12-14). (A load or two when off.)
+pub(crate) fn noting() -> bool {
+    armed() || crate::queue::present_early_armed()
+}
+
+/// `MUD_PRESENT_EARLY`'s guard (2026-12-14): whether our card has run our
+/// present of the title's present `present`, or of a later one (the card
+/// runs them in order), without waiting; `None`: not known (nothing noted,
+/// or our present of it not noted).
+pub(crate) fn card_ran(present: u64) -> Option<bool> {
+    if !noting() {
+        return None;
+    }
+    let reaches = FLIPS.book().shown(present)?;
+    Some(match reaches {
+        None => true,
+        // SAFETY: a live fence (u64::MAX: the device is lost; nothing to wait for).
+        Some(Card(fence, value)) => (unsafe { fence.GetCompletedValue() }) >= value,
+    })
+}
+
 /// The title presents frame number `present` (`crate::queue`), carrying
 /// `token` (its first plane's; `None`: it has no plane).
 pub(crate) fn title_presents(token: Option<u64>, present: u64) {
-    if !armed() {
+    if !noting() {
         return;
     }
     let begun = super::current();
@@ -236,7 +258,7 @@ pub(crate) fn title_presents(token: Option<u64>, present: u64) {
 /// has run its copy once `card`'s fence reaches its value (`None`: it has
 /// run). Our in-between frames are left out.
 pub(crate) fn line_showed(present: u64, card: Option<(&ID3D12Fence, u64)>) {
-    if !armed() || crate::host::multi::showing_between().is_some() {
+    if !noting() || crate::host::multi::showing_between().is_some() {
         return;
     }
     FLIPS.line_showed(present, card.map(|(fence, value)| Card(fence.clone(), value)));
@@ -481,9 +503,13 @@ mod tests {
     fn off_by_default() {
         if std::env::var_os("MUD_FLIP_ON_CARD").is_none() && std::env::var_os("MUD_AB").is_none() {
             assert!(!armed());
-            // Nothing noted, nothing waited for.
+            // Nothing waited for; presents noted only for `MUD_PRESENT_EARLY`'s
+            // guard (`auto` on by default since 2026-12-14), else nothing noted.
             title_presents(Some(1), 1);
-            assert!(FLIPS.book().titles.is_empty());
+            assert_eq!(!FLIPS.book().titles.is_empty(), noting());
+            if std::env::var_os("MUD_PRESENT_EARLY").is_none() {
+                assert!(noting(), "noted for the early release's guard by default");
+            }
             let token = 1u64;
             let began = Instant::now();
             before_flip(&token, u32::MAX);

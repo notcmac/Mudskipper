@@ -40,6 +40,9 @@
 use crate::object::This;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+/// Depth writes before made precise (`MUD_DEPTH_PRECISE`, 2026-12-14).
+pub(crate) mod depth;
+
 /// Whether the title's groups become precise host barriers.
 pub(crate) fn on() -> bool {
     #[cfg(all(windows, feature = "diagnostics"))]
@@ -894,10 +897,11 @@ pub(crate) fn line(frames: f64) {
         .collect::<Vec<_>>()
         .join(", ");
     tracing::info!(
-        "barrier groups per frame (MUD_PRECISE_BARRIERS={}): {:.0} precise ({nothing:.0} needing no barrier, {global:.0} in global barriers, {uav:.0} in unordered access barriers; {targets_global:.0} of them with target writes before, MUD_TARGET_BARRIERS={}), {fell:.0} drained ({reasons}); {drains:.0} full drains made",
+        "barrier groups per frame (MUD_PRECISE_BARRIERS={}): {:.0} precise ({nothing:.0} needing no barrier, {global:.0} in global barriers, {uav:.0} in unordered access barriers; {targets_global:.0} of them with target writes before, MUD_TARGET_BARRIERS={}), {fell:.0} drained ({reasons}); {drains:.0} full drains made{}",
         u8::from(on()),
         nothing + global + uav,
         u8::from(targets()),
+        depth::line(frames).unwrap_or_default(),
     );
 }
 

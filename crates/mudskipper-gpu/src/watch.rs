@@ -151,8 +151,9 @@ fn newest_fine_in(first: usize, last: usize) -> Option<u64> {
 }
 
 /// Whether "nothing new" in a refresh is said with less looking
-/// (`MUD_QUICK_TAKES=1`; off by default; with `MUD_AB` naming it, on and off
-/// while the title runs): the quick bound by the page ([`NEWEST_FINE`]), and,
+/// (`MUD_QUICK_TAKES`; on by default since 2026-12-14 (the user's drive 01:13 with the fps plan's switches: heavy traffic 36 → 43 fps, 1% low 10 → 21; the user: it felt really good);
+/// `0` or `off` turns it off; with `MUD_AB` naming it, on and off while
+/// the title runs): the quick bound by the page ([`NEWEST_FINE`]), and,
 /// before the walk of a copy's pages and their notes, the bound held against
 /// the oldest asking any of those pages was taken at ([`nothing_new`]). Only
 /// a "nothing new" the walk would give too is given so.
@@ -168,11 +169,22 @@ fn quick_takes() -> bool {
     if QUICK_TAKES_IN_TEST.get() {
         return true;
     }
-    if let Some(on) = crate::ab::pick("MUD_QUICK_TAKES") {
-        return on;
+    // (The switch's bit in `MUD_AB` found once, not at each of some 10,000
+    // refreshes a frame; 2026-12-14.)
+    static BIT: std::sync::OnceLock<Result<bool, u32>> = std::sync::OnceLock::new();
+    match BIT.get_or_init(|| match crate::ab::bit("MUD_QUICK_TAKES") {
+        Some(bit) => Err(bit),
+        None => Ok(quick_takes_wanted(std::env::var("MUD_QUICK_TAKES").ok().as_deref())),
+    }) {
+        Ok(on) => *on,
+        Err(bit) => crate::ab::on(*bit),
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("MUD_QUICK_TAKES"))
+}
+
+/// `MUD_QUICK_TAKES`'s text: on unset, off for `0` or `off`
+/// ([`crate::switch::on_unless_off`]; on by default since 2026-12-14 (the user's drive 01:13 with the fps plan's switches: heavy traffic 36 → 43 fps, 1% low 10 → 21; the user: it felt really good)). Pure.
+fn quick_takes_wanted(value: Option<&str>) -> bool {
+    crate::switch::on_unless_off(value)
 }
 
 #[cfg(test)]
@@ -243,11 +255,16 @@ pub(crate) fn quick_counts() -> (u64, u64) {
     let [quick, walked] = QUICK.take();
     // (Of the quick ones, those [`newest_under`] said: a line of its own,
     // as the copies' line counts them with the rest.)
-    let [taken] = QUICK_TAKEN.take();
-    if quick_takes() {
+    let [taken, bytes] = QUICK_TAKEN.take();
+    // (Said in the phases off too while `MUD_AB` names it, so both halves of
+    // an A/B have the line; and what was skipped, in bytes; 2026-12-14.)
+    let named = crate::ab::bit("MUD_QUICK_TAKES").is_some();
+    if quick_takes() || named {
         tracing::info!(
-            "refreshes found to copy nothing by the bound of their pages' newest notes against their own takings (MUD_QUICK_TAKES): \
-             {taken} of the {quick} said at once since the last line, {walked} walked"
+            "refreshes found to copy nothing by the bound of their pages' newest notes against their own takings (MUD_QUICK_TAKES {}): \
+             {taken} of the {quick} said at once since the last line ({:.1} MB of ranges not walked), {walked} walked",
+            if quick_takes() { "on" } else { "off" },
+            bytes as f64 / (1u64 << 20) as f64
         );
     }
     (quick, walked)
@@ -2922,6 +2939,7 @@ pub(crate) fn nothing_new(start: usize, end: usize, base: usize, copied: &[u64],
     if quick_takes() && newest_under(first, last, taken, ranged) {
         QUICK.add(0, 1);
         QUICK_TAKEN.add(0, 1);
+        QUICK_TAKEN.add(1, (end - start) as u64);
         return true;
     }
     QUICK.add(1, 1);
@@ -2930,8 +2948,8 @@ pub(crate) fn nothing_new(start: usize, end: usize, base: usize, copied: &[u64],
 }
 
 /// Since the last line: refreshes [`nothing_new`] said had nothing new by
-/// [`newest_under`] ([`quick_takes`]).
-static QUICK_TAKEN: Counts<1> = Counts::new();
+/// [`newest_under`] ([`quick_takes`]), and the bytes of their ranges.
+static QUICK_TAKEN: Counts<2> = Counts::new();
 
 /// Whether no page of `[first, last)` was noted written after the asking its
 /// copy took it at (`taken`, a number a page from `first`; `ranged`: a range

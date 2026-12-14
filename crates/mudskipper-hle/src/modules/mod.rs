@@ -55,6 +55,10 @@ mod waits;
 // 2026-12-13).
 #[cfg(windows)]
 mod title_threads;
+// The title's waits timed while F2 records (MUD_REC_TITLE_WAITS; on unless 0
+// or off; 2026-12-14).
+#[cfg(windows)]
+mod title_waits;
 
 use crate::HleModule;
 
@@ -88,6 +92,13 @@ pub(crate) fn all() -> Vec<HleModule> {
     #[cfg(windows)]
     if fidelityfx::serving() {
         all.push(fidelityfx::module());
+    }
+    // The title's waits timed while F2 records (`MUD_REC_TITLE_WAITS`, on
+    // unless `0` or `off`; 2026-12-14): ahead of `waits`, so its `Sleep`
+    // serves (and makes `MUD_FRAME_WAITS`' count of the sleeps too).
+    #[cfg(windows)]
+    if mudskipper_gpu::titlewaits::hooked() {
+        all.push(title_waits::module());
     }
     // Only when the frame's waits are measured (`MUD_FRAME_WAITS=1`, off by
     // default; R2-B1, 2026-12-06): otherwise the title's `Sleep` goes to

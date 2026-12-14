@@ -606,7 +606,7 @@
     "launcher.sharpen.label": "Nitidez",
     "launcher.sharpen.short": "Recupera el detalle que el escalado suaviza. Desactivado deja la imagen propia del juego.",
     "launcher.side.pc": "Tu PC",
-    "launcher.slow_cores.help": "CPU Intel con P-cores y E-cores: los hilos de trabajo del juego se ejecutan en los E-cores y dejan los P-cores al renderizador. Activado por defecto; no cambia nada en CPU con un solo tipo de núcleo. Siempre desactivado en CPU AMD.",
+    "launcher.slow_cores.help": "CPU Intel con P-cores y E-cores: los hilos de trabajo del juego se ejecutan en los E-cores y dejan los P-cores al renderizador. Desactivado por defecto desde v1.5.3 (menos tirones); no cambia nada en CPU con un solo tipo de núcleo. Siempre desactivado en CPU AMD.",
     "launcher.slow_cores.label": "Hilos del juego en E-cores",
     "launcher.slow_cores.short": "Procesadores Intel: ejecuta los hilos de trabajo del juego en los núcleos E.",
     "launcher.soft.help": "Hace el streaming con una tabla de páginas propia: sin congelaciones al conducir. Recomendado.",

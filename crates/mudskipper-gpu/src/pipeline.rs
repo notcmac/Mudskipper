@@ -1334,6 +1334,9 @@ pub fn preload() {
         return;
     }
     let spawned = std::thread::Builder::new().name("mudskipper-pipeline-preload".into()).spawn(|| {
+        // (`MUD_CORE_RULES`: work ahead of need, on the slow cores.)
+        #[cfg(windows)]
+        crate::cores::ahead_of_need("mudskipper-pipeline-preload");
         let began = std::time::Instant::now();
         known::preload();
         library::preload_early();

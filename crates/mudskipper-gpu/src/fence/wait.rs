@@ -128,12 +128,14 @@ static ASLEEP: AtomicU32 = AtomicU32::new(0);
 /// waited for, `context` and `test` the wait's (`r14`, `r12`). Must not
 /// unwind.
 pub extern "system" fn title_wait_spin(word: *const u64, wanted: u64, context: usize, test: usize) {
-    wait(word, wanted, context, test, 0);
+    // (Timed as a GPU fence wait for the F2 recording, `crate::titlewaits`;
+    // 2026-12-14.)
+    crate::titlewaits::timed(crate::titlewaits::Kind::Fence, word as usize, || wait(word, wanted, context, test, 0));
 }
 
 /// In place of the title's `Sleep(1)` in the other form (title+0x4fb0d8e).
 pub extern "system" fn title_wait_poll(word: *const u64, wanted: u64, context: usize, test: usize) {
-    wait(word, wanted, context, test, 1);
+    crate::titlewaits::timed(crate::titlewaits::Kind::Fence, word as usize, || wait(word, wanted, context, test, 1));
 }
 
 /// Waits a little for the fence's `word` to move towards `wanted`, and

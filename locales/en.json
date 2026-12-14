@@ -606,7 +606,7 @@
     "launcher.sharpen.label": "Sharpening",
     "launcher.sharpen.short": "Brings back detail the upscaler softens. Off keeps the game's own picture.",
     "launcher.side.pc": "Your PC",
-    "launcher.slow_cores.help": "Intel CPUs with P- and E-cores: the game's worker threads run on the E-cores, leaving the P-cores to the renderer. On by default; no change on CPUs with one kind of core. Always off on AMD CPUs.",
+    "launcher.slow_cores.help": "Intel CPUs with P- and E-cores: the game's worker threads run on the E-cores, leaving the P-cores to the renderer. Off by default since v1.5.3 (fewer hitches with the game's threads where it puts them); no change on CPUs with one kind of core. Always off on AMD CPUs.",
     "launcher.slow_cores.label": "Game threads on E-cores",
     "launcher.slow_cores.short": "Intel processors: runs the game's worker threads on the E-cores.",
     "launcher.soft.help": "Streams through a page table of ours: no freezes while driving. Recommended.",

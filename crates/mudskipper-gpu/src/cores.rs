@@ -431,6 +431,189 @@ fn planned_part(what: &str) -> Part {
     }
 }
 
+/// Placement rules for a processor with fast and slow cores
+/// (`MUD_CORE_RULES`; `turn` on by default since 2026-12-14 (the user's drive 01:13 with the fps plan's switches: heavy traffic 36 → 43 fps, 1% low 10 → 21; the user: it felt really good);
+/// `0` or `off` turns it off; fps plan 2.3, 2026-12-14; `MUD_AB` can
+/// pick it in every build). What the submitting thread waits for at its turn
+/// runs on the fast cores at or below its priority; only work ahead of need
+/// goes to the slow cores; nothing of ours above the submitting thread.
+///
+/// - `turn` (in every mode): the threads that copy the heaps' records and the
+///   ones a submission's askings and the title's bytes under flights' writes
+///   are spread over (`mudskipper-records`, `mudskipper-under`; until now
+///   anywhere at "normal", since they ask from stage 3), on the fast cores at
+///   the helpers' priority; a list translator, while the list it translates
+///   has been submitted (the line waits for it), on the fast cores, one step
+///   above its own priority and never above the line's.
+/// - `ahead` (`1`, `all`): also a translator of a list not submitted yet on
+///   the slow cores, and the threads whose work is ahead of need
+///   ([`ahead_of_need`]: DirectStorage's workers, the pipeline preload and
+///   its cache writer, the censuses) on the slow cores at their own priority.
+/// - `keep-lists`: as `1` but the translators of lists not submitted yet stay
+///   where they were (anywhere), for an A/B of that part alone.
+///
+/// What lost before, and is not done here: core plans 1 and 2 moved the
+/// line's helpers, or every translator, to the slow cores (the line stood at
+/// lists being translated 6.0 against 1.7 ms, and 12.2 against 3.3); this
+/// moves the helpers the other way, and a translator only while nothing
+/// waits for its list. `MUD_URGENT_FAST` (urgent translators to the fast
+/// cores at "highest", above the line's helpers) gave nothing; here they stay
+/// at most at the line's priority. `MUD_LANE_CORE` and `MUD_KEEP_BOOST` are
+/// left as they are.
+///
+/// Nothing where the processor has cores of one kind or is AMD's, nor with a
+/// core plan ([`plan_here`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rules {
+    Off,
+    /// The turn's helpers and urgent translators on the fast cores.
+    Turn,
+    /// [`Rules::Turn`], and the threads of [`ahead_of_need`] on the slow
+    /// cores; translators of lists not submitted yet left alone.
+    KeepLists,
+    /// Everything: [`Rules::KeepLists`] and translators of lists not
+    /// submitted yet on the slow cores.
+    All,
+}
+
+impl Rules {
+    fn turn(self) -> bool {
+        self != Rules::Off
+    }
+
+    fn ahead(self) -> bool {
+        matches!(self, Rules::KeepLists | Rules::All)
+    }
+
+    fn lists_ahead(self) -> bool {
+        self == Rules::All
+    }
+}
+
+/// `MUD_CORE_RULES` as set: unset, empty or another word, `turn` (on by default since 2026-12-14 (the user's drive 01:13 with the fps plan's switches: heavy traffic 36 → 43 fps, 1% low 10 → 21; the user: it felt really good));
+/// `0` or `off` off. Pure.
+fn rules_of(value: Option<&str>) -> Rules {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "off") => Rules::Off,
+        Some("1" | "on" | "all") => Rules::All,
+        Some("keep-lists" | "keep_lists") => Rules::KeepLists,
+        _ => Rules::Turn,
+    }
+}
+
+/// [`Rules`] as set (`MUD_CORE_RULES`), else `MUD_AB`'s phase (on: the value
+/// set, `turn`, the default, when it is `0` or `off`; off: off), on this
+/// processor.
+fn rules() -> Rules {
+    static ASKED: std::sync::OnceLock<Rules> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        let rules = rules_of(std::env::var("MUD_CORE_RULES").ok().as_deref());
+        if rules != Rules::Off || crate::ab::bit("MUD_CORE_RULES").is_some() {
+            tracing::info!(?rules, "our threads' processors by rules (MUD_CORE_RULES; turn: the line's helpers and urgent translators on the fast cores; all: work ahead of need on the slow cores too)");
+        }
+        rules
+    });
+    // (Asked before each stretch a translator takes: the bit found once.)
+    static BIT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let now = match BIT.get_or_init(|| crate::ab::bit("MUD_CORE_RULES")).map(crate::ab::on) {
+        Some(false) => Rules::Off,
+        Some(true) if asked == Rules::Off => Rules::Turn,
+        _ => asked,
+    };
+    if now != Rules::Off && hybrid_here() && plan_here() == 0 { now } else { Rules::Off }
+}
+
+/// Whether [`rules`] is asked for at all (here or by `MUD_AB`) on a
+/// processor where it may do something (two kinds of cores, not AMD's:
+/// since the rules are on by default, nothing more is done elsewhere than
+/// before them).
+fn rules_wanted() -> bool {
+    (rules_of(std::env::var("MUD_CORE_RULES").ok().as_deref()) != Rules::Off || crate::ab::bit("MUD_CORE_RULES").is_some())
+        && hybrid_here()
+}
+
+/// Whether the processor has two kinds of cores and may use its slow ones
+/// (not AMD's): read once.
+fn hybrid_here() -> bool {
+    static HYBRID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HYBRID.get_or_init(|| {
+        let (cpu, _) = crate::maker::this_cpu();
+        !fast_by_class(&cpu_sets()).is_empty() && cpu.may_use_e_cores()
+    })
+}
+
+/// Where [`rules`] put a thread that asked (`None`: as [`placed`] says): one
+/// the line waits for at its turn but that asked from a later stage
+/// (`mudskipper-records`, `mudskipper-under`) on the fast `helpers` at the
+/// helpers' priority, never above the line's.
+fn ruled<'a>(a: &Asker, rules: Rules, plan: u32, helpers: &'a [u32], raised: bool) -> Option<(&'a [u32], Option<i32>)> {
+    if !rules.turn() || plan != 0 || helpers.is_empty() || a.part == Part::Lane {
+        return None;
+    }
+    (a.planned == Part::Helper && a.from > 2).then(|| {
+        (helpers, Some(priority_of(Part::Helper, raised).min(priority_of(Part::Lane, raised))))
+    })
+}
+
+/// Threads whose work is ahead of need ([`ahead_of_need`]), a handle of each.
+static AHEAD: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// The calling thread's work is ahead of need (DirectStorage's reads, the
+/// pipeline preload, a census): with [`rules`] `ahead` it runs on the slow
+/// cores at its own priority, now and as `MUD_AB` changes it; else anywhere,
+/// as before. Nothing where the processor has cores of one kind or is AMD's.
+pub fn ahead_of_need(what: &str) {
+    use windows_sys::Win32::System::Threading::{GetCurrentThreadId, OpenThread, THREAD_SET_LIMITED_INFORMATION};
+    if !rules_wanted() {
+        return;
+    }
+    // SAFETY: our own thread; the handle stays open.
+    let thread = unsafe { OpenThread(THREAD_SET_LIMITED_INFORMATION, 0, GetCurrentThreadId()) };
+    if thread.is_null() {
+        return;
+    }
+    AHEAD.lock().unwrap_or_else(|e| e.into_inner()).push(thread as usize);
+    ahead_settle_one(thread as usize, rules());
+    tracing::debug!(what, "a thread whose work is ahead of need (MUD_CORE_RULES)");
+}
+
+/// The sets a thread ahead of need is told under `rules` (none: any).
+fn ahead_sets(rules: Rules, sets: &[(u32, u8, u8)]) -> Vec<u32> {
+    if !rules.ahead() {
+        return Vec::new();
+    }
+    let fast = fast_by_class(sets);
+    sets.iter().map(|s| s.0).filter(|id| !fast.is_empty() && !fast.contains(id)).collect()
+}
+
+fn ahead_settle_one(thread: usize, rules: Rules) {
+    use windows_sys::Win32::System::Threading::SetThreadSelectedCpuSets;
+    let own = ahead_sets(rules, &urgent_sets().1);
+    // SAFETY: a handle kept open, and the system's own set ids (none: all).
+    unsafe { SetThreadSelectedCpuSets(thread as _, if own.is_empty() { std::ptr::null() } else { own.as_ptr() }, own.len() as u32) };
+}
+
+/// What the threads ahead of need are told now.
+fn ahead_settle() {
+    let rules = rules();
+    for &thread in AHEAD.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        ahead_settle_one(thread, rules);
+    }
+}
+
+/// The processor sets a list translator takes for its next stretch under
+/// [`rules`] (`None`: its own, as without them): the fast ones while the list
+/// was submitted, the slow ones while not with `all`. Pure.
+fn translator_ruled_sets(rules: Rules, submitted: bool, fast: &[u32], all: &[(u32, u8, u8)]) -> Option<Vec<u32>> {
+    if fast.is_empty() {
+        return None;
+    }
+    if submitted && rules.turn() {
+        return Some(fast.to_vec());
+    }
+    (!submitted && rules.lists_ahead()).then(|| all.iter().map(|s| s.0).filter(|id| !fast.contains(id)).collect())
+}
+
 /// Where a thread that asked runs and at what priority (`None`: as it is),
 /// with [`stage`] `stage` and plan `plan` ([`plan_here`]): `lane`, the
 /// submitting thread's core of its own if it has one; `helpers`, the fast sets
@@ -500,9 +683,13 @@ pub(crate) fn settle() {
     let slow: Vec<u32> = sets.iter().map(|s| s.0).filter(|id| !fast.contains(id)).collect();
     let raised = lane_priority();
     let (stage, lane) = (stage(), one.as_ref().map(|o| &o.0[..]));
+    // (`MUD_CORE_RULES`: the turn's helpers that asked late on the fast cores.)
+    let rules = rules();
+    ahead_settle();
     for a in ASKED.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         // (A thread beside the frame keeps the priority it has: `None`.)
-        let (sets, priority) = placed(a, stage, plan, lane, &helpers, &slow, raised);
+        let (sets, priority) =
+            ruled(a, rules, plan, &helpers, raised).unwrap_or_else(|| placed(a, stage, plan, lane, &helpers, &slow, raised));
         let at = if sets.is_empty() { std::ptr::null() } else { sets.as_ptr() };
         // SAFETY: a handle kept open, and the system's own set ids (none: all).
         unsafe { SetThreadSelectedCpuSets(a.thread as _, at, sets.len() as u32) };
@@ -562,7 +749,8 @@ fn ask(what: &str, from: u32) {
     // (Noted for `MUD_CORE_PLAN` even when this stage asks nothing of it:
     // `placed` leaves it as if it had not asked while the plan is 0.)
     let asks = stage() >= from;
-    if !asks && !plan_wanted() {
+    // (And for `MUD_CORE_RULES`, which places the turn's late askers.)
+    if !asks && !plan_wanted() && !rules_wanted() {
         return;
     }
     static FAST: std::sync::OnceLock<(Vec<u32>, usize)> = std::sync::OnceLock::new();
@@ -724,10 +912,12 @@ pub(crate) fn follow_plan() {
     follow_title();
     // (`MUD_TITLE_SLOW_LATE`: the title's threads go to the slow cores once the world began.)
     follow_world();
-    if ["MUD_CORE_PLAN", "MUD_LIST_PRIORITY", "MUD_LIST_OTHER"].iter().all(|s| crate::ab::bit(s).is_none()) {
+    if ["MUD_CORE_PLAN", "MUD_LIST_PRIORITY", "MUD_LIST_OTHER", "MUD_CORE_RULES"].iter().all(|s| crate::ab::bit(s).is_none()) {
         return;
     }
-    let now = plan() | u32::from(list_priority()) << 8 | u32::from(list_other()) << 9;
+    // (`MUD_CORE_RULES`: the translators follow at their next stretch, by
+    // `LISTS_SETTLED`, which `settle` moves.)
+    let now = plan() | u32::from(list_priority()) << 8 | u32::from(list_other()) << 9 | (rules() as u32) << 10;
     if WAS.swap(now, Relaxed) != now {
         settle();
     }
@@ -783,16 +973,37 @@ pub(crate) fn translating(submitted: bool) {
         /// ([`urgent_fast`]), and [`LISTS_SETTLED`] then.
         static RAISED: std::cell::Cell<(bool, bool, u64)> = const { std::cell::Cell::new((false, false, 0)) };
     }
+    thread_local! {
+        /// [`rules`] as this thread last placed itself by them, and whether
+        /// for a submitted list (`MUD_CORE_RULES`).
+        static RULED: std::cell::Cell<(Rules, bool)> = const { std::cell::Cell::new((Rules::Off, false)) };
+    }
+    // (`MUD_CORE_RULES`: on the fast cores while the line waits for the list,
+    // with `all` on the slow ones while not; never above the line.)
+    let rules = rules();
+    let (was_rules, was_submitted) = RULED.get();
+    let rules_moved = rules != was_rules || (rules != Rules::Off && submitted != was_submitted);
+    if rules_moved {
+        RULED.set((rules, submitted));
+    }
     let fast = submitted && urgent_fast() && !urgent_sets().0.is_empty();
-    let raise = submitted && (plan_here() >= 2 || urgent_raise() || fast);
+    let raise = submitted && (plan_here() >= 2 || urgent_raise() || fast || rules.turn());
     let settled = LISTS_SETTLED.load(Relaxed);
     let (was, was_fast, at) = RAISED.get();
-    if raise == was && fast == was_fast && (!raise || at == settled) {
+    if raise == was && fast == was_fast && (!raise || at == settled) && !rules_moved {
         return;
     }
     RAISED.set((raise, fast, settled));
-    // ([`urgent_fast`]: to the fast cores and back to the translators' own.)
-    if fast || was_fast {
+    // ([`urgent_fast`]: to the fast cores and back to the translators' own;
+    // `MUD_CORE_RULES` by `translator_ruled_sets`.)
+    if rules_moved || rules != Rules::Off {
+        let (fast_sets, all) = urgent_sets();
+        let own = translator_ruled_sets(rules, submitted, fast_sets, all)
+            .unwrap_or_else(|| list_sets(all, &fast_of(all), list_other() || plan_here() != 0, stage()));
+        // SAFETY: the calling thread's own pseudo handle, and the system's own
+        // set ids (none: all).
+        unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), if own.is_empty() { std::ptr::null() } else { own.as_ptr() }, own.len() as u32) };
+    } else if fast || was_fast {
         let own = if fast {
             urgent_sets().0.clone()
         } else {
@@ -804,6 +1015,8 @@ pub(crate) fn translating(submitted: bool) {
         unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), if own.is_empty() { std::ptr::null() } else { own.as_ptr() }, own.len() as u32) };
     }
     let priority = if fast { URGENT_FAST_PRIORITY } else { translator_priority(list_priority(), raise) };
+    // (`MUD_CORE_RULES`: nothing of ours above the submitting thread.)
+    let priority = if rules.turn() { priority.min(priority_of(Part::Lane, lane_priority())) } else { priority };
     // SAFETY: the calling thread's own pseudo handle.
     unsafe { SetThreadPriority(GetCurrentThread(), priority) };
 }
@@ -2253,6 +2466,97 @@ mod tests {
             assert_eq!((plan(), plan_here(), plan_wanted()), (0, 0, false));
             translating(true);
         }
+    }
+
+    /// `MUD_CORE_RULES` (2026-12-14): what the line waits for at its turn on
+    /// the fast cores at or below its priority; only work ahead of need on the
+    /// slow ones; never what lost before (the line's helpers to the slow cores).
+    #[test]
+    fn the_core_rules_keep_the_turns_work_on_the_fast_cores() {
+        assert_eq!(rules_of(Some("0")), Rules::Off);
+        assert_eq!(rules_of(Some("off")), Rules::Off);
+        assert_eq!(rules_of(Some(" 1 ")), Rules::All);
+        assert_eq!(rules_of(Some("ALL")), Rules::All);
+        assert_eq!(rules_of(Some("turn")), Rules::Turn);
+        assert_eq!(rules_of(Some("keep-lists")), Rules::KeepLists);
+        assert!(Rules::Turn.turn() && !Rules::Turn.ahead() && !Rules::Turn.lists_ahead());
+        assert!(Rules::KeepLists.turn() && Rules::KeepLists.ahead() && !Rules::KeepLists.lists_ahead());
+        assert!(Rules::All.turn() && Rules::All.ahead() && Rules::All.lists_ahead());
+        assert!(!Rules::Off.turn() && !Rules::Off.ahead());
+        // An i9-14900KF: 0 to 15 fast, 16 to 31 slow.
+        let sets: Vec<(u32, u8, u8)> =
+            (0..16).map(|n| (n, 1, n as u8 / 2 * 2)).chain((16..32).map(|n| (n, 0, n as u8))).collect();
+        let fast = fast_by_class(&sets);
+        let slow: Vec<u32> = (16..32).collect();
+        let asker = |what: &str, from: u32| Asker { thread: 0, part: part_of(what), from, planned: planned_part(what) };
+        let at = |a: &Asker, rules: Rules, plan: u32, raised: bool| ruled(a, rules, plan, &fast, raised).map(|(s, p)| (s.to_vec(), p));
+        let (records, under) = (asker("mudskipper-records", 3), asker("mudskipper-under", 3));
+        let (views, land, lane) = (asker("mudskipper-views", 3), asker("mudskipper-land", 2), asker("mudskipper-submit", 1));
+        for rules in [Rules::Turn, Rules::KeepLists, Rules::All] {
+            // The turn's late askers on the fast cores at the helpers' priority,
+            // below the line's ("highest" with `MUD_LANE_PRIORITY`, else "above normal").
+            assert_eq!(at(&records, rules, 0, true), Some((fast.clone(), Some(1))));
+            assert_eq!(at(&under, rules, 0, true), Some((fast.clone(), Some(1))));
+            assert_eq!(at(&under, rules, 0, false), Some((fast.clone(), Some(0))));
+            // Never on the slow cores, and nothing else changed.
+            assert!(at(&records, rules, 0, true).is_some_and(|(s, _)| s.iter().all(|id| !slow.contains(id))));
+            assert_eq!(at(&views, rules, 0, true), None, "the views for lists stay as they were");
+            assert_eq!(at(&land, rules, 0, true), None, "the landing helpers are on the fast cores already");
+            assert_eq!(at(&lane, rules, 0, true), None, "the line as it is");
+            // A core plan decides alone.
+            assert_eq!(at(&records, rules, 2, true), None);
+        }
+        assert_eq!(at(&records, Rules::Off, 0, true), None);
+        // (2026-12-14) A phase of `MUD_AB` with the rules off: `settle` puts
+        // the turn's late askers back where they were before the rules,
+        // anywhere at "normal", as `placed` says for plan 0 at stage 2.
+        for a in [&records, &under] {
+            let (sets, priority) = ruled(a, Rules::Off, 0, &fast, true).unwrap_or_else(|| placed(a, 2, 0, None, &fast, &slow, true));
+            assert!(sets.is_empty(), "anywhere");
+            assert_eq!(priority, Some(0));
+        }
+        // No helper above the line, whatever it is.
+        for raised in [false, true] {
+            assert!(priority_of(Part::Helper, raised) <= priority_of(Part::Lane, raised));
+        }
+        // Translators: on the fast cores while the line waits for the list;
+        // with `all` on the slow ones while not; else their own.
+        let all = &sets;
+        assert_eq!(translator_ruled_sets(Rules::Turn, true, &fast, all), Some(fast.clone()));
+        assert_eq!(translator_ruled_sets(Rules::Turn, false, &fast, all), None);
+        assert_eq!(translator_ruled_sets(Rules::KeepLists, false, &fast, all), None);
+        assert_eq!(translator_ruled_sets(Rules::All, false, &fast, all), Some(slow.clone()));
+        assert_eq!(translator_ruled_sets(Rules::All, true, &fast, all), Some(fast.clone()));
+        assert_eq!(translator_ruled_sets(Rules::Off, true, &fast, all), None);
+        assert_eq!(translator_ruled_sets(Rules::All, true, &[], all), None, "cores of one kind: nothing");
+        // Work ahead of need: the slow cores with `ahead`; anywhere otherwise
+        // or where all cores are alike.
+        assert_eq!(ahead_sets(Rules::All, &sets), slow);
+        assert_eq!(ahead_sets(Rules::KeepLists, &sets), slow);
+        assert!(ahead_sets(Rules::Turn, &sets).is_empty());
+        assert!(ahead_sets(Rules::Off, &sets).is_empty());
+        let alike: Vec<(u32, u8, u8)> = (0..16).map(|n| (n, 0, n as u8)).collect();
+        assert!(ahead_sets(Rules::All, &alike).is_empty());
+        // Unset: `turn` where the processor has two kinds of cores (not
+        // AMD's) and no core plan; off elsewhere.
+        if std::env::var_os("MUD_CORE_RULES").is_none() && std::env::var_os("MUD_AB").is_none() {
+            let here = hybrid_here() && plan_here() == 0;
+            assert_eq!(rules(), if here { Rules::Turn } else { Rules::Off });
+            assert_eq!(rules_wanted(), hybrid_here());
+        }
+    }
+
+    /// `MUD_CORE_RULES` on by default since 2026-12-14 (the user's drive 01:13 with the fps plan's switches: heavy traffic 36 → 43 fps, 1% low 10 → 21; the user: it felt really good): `turn`
+    /// unset; `0` or `off` off; the other values as before.
+    #[test]
+    fn the_core_rules_are_turn_by_default() {
+        assert_eq!(rules_of(None), Rules::Turn, "unset: turn");
+        assert_eq!(rules_of(Some("")), Rules::Turn);
+        assert_eq!(rules_of(Some(" TURN ")), Rules::Turn);
+        assert_eq!(rules_of(Some("0")), Rules::Off);
+        assert_eq!(rules_of(Some(" off ")), Rules::Off);
+        assert_eq!(rules_of(Some("1")), Rules::All);
+        assert_eq!(rules_of(Some("keep_lists")), Rules::KeepLists);
     }
 
     #[test]

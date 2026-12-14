@@ -414,6 +414,29 @@ Waiting on the user: my picture walk of the reflections + stand-in default (aske
 5. **Black cars, alias pool test:** one drive with `MUD_ALIAS_SHARE=0` near traffic (+600 MB VRAM, test only). If the black cars disappear, the cause is pool memory discarded on reuse (the hitch agent then builds the exact fix).
 6. If driving feels worse than before: `MUD_SUBMIT_FRAMES=1` brings back the old behaviour.
 
+## Results 2026-12-14 (the fps plan's switches, now on by default)
+
+**The two drives (heavy traffic, release, every new switch on but `MUD_CORE_RULES` in the first):**
+- **00:28** (round 1, play-1797208072, recording 002821): `MUD_AB` flipped `MUD_PRESENT_EARLY=auto` alone, 15 phases each way: 39.8 → 41.4 fps (mean 25.15 → 24.15 ms, p90 33.2 → 31.4). Round 1's `auto` took the lead-in as the time to the title's first submission after its release, which came at once (a small one) in 83-94 % of frames, so the budget stayed at 2 ms while our line stood 6.6-7.6 ms a frame at nothing.
+- **01:13** (round 2, play-1797210788, recording 011335, 0 errors): `MUD_AB` flipped `MUD_CORE_RULES=turn` and `MUD_PRESENT_EARLY=auto` (4-5 phases of each combination): neither 39.1 fps, core rules alone 40.5, early release alone 39.8, both 39.1 (median 24.84 → 23.71 ms, the best of the four). Heavy traffic with early release + core rules: **36.3 → 42.7 fps, 1% low 10.2 → 21.0**. The user: "it felt really good"; all nine made default.
+
+**What each switch did (01:13 unless said):**
+- `MUD_PRESENT_EARLY=auto` (default `auto`): round 2's lead-in (until our line, having stood at nothing, gets its next work) read about 10.5 ms, so the budget went to its 8 ms top; the title let go 5.7 ms sooner on average (the longest 10.3 ms), once a frame; releases held for the flip rule 0-0.5 a frame, none let go unchecked.
+- `MUD_CORE_RULES=turn` (default `turn`; nothing on AMD processors, with one core kind or with `MUD_CORE_PLAN`): the line's late helpers and urgent translators on the fast cores; +1.4 fps alone in the A/B.
+- `MUD_UNFOLD_EARLY`: 6.9 submissions a frame unfolded by the translating thread (1.3-1.4 ms taken off the line), 1.1 by the line at their turn.
+- `MUD_PRESENT_OFF_LINE`: the line's part of a present 0.19-0.21 ms (00:28: 0.46) against 1.8-2.2 ms before; the present thread 0.38-0.45 ms each; no waits, no failures.
+- `MUD_QUICK_TAKES`: about 4,500-5,000 refreshes a line said "nothing new" from the bound (7.9-8.8 GB of ranges not walked); still about 45,000 walked.
+- `MUD_DEPTH_PRECISE`: 28 calls a frame, 22 depth textures moved, 27 full drains of the card avoided (1 left).
+- `MUD_UP_COPY_QUEUE`: 4-8 uploads a frame, 0.7-2.1 MB, through the copy queue; none refused for room.
+- `MUD_STATE_FOLD`: 1-6 uploads a frame in 1-2 front lists; 0-1 state lists not made.
+- `MUD_RT_COMPACT_LONG`: 6,588 short-lived bottom levels built as asked (no compaction paid) by the end.
+
+**Findings:**
+- In heavy traffic the frame follows the title's busiest thread (correlation 0.83-0.87 per frame) more than our line: what is left is mostly the title's own work, so further line cuts give less.
+- The write-watch benchmark (`crates/mudskipper-gpu/tests/ask_split_bench.rs`): the askings do not scale across threads (split over threads they are no faster); the cost is resetting pages while other threads run, not the asking.
+- The lazy close of lists (`CLOSE_LAZY`): not built (unsafe), so no switch reads it.
+- `MUD_BAKE_HURRY`: never ran (00:28: 0 moved ahead, 0 translated by the waiting thread a frame); stays off. `MUD_UP_QUEUE`, `MUD_RT_FAST_TRACE=1`, `MUD_RT_COPY_ONE` stay as they were (untested).
+
 ## ✅ Done (on by default)
 | Item | Result |
 |---|---|
@@ -429,6 +452,7 @@ Waiting on the user: my picture walk of the reflections + stand-in default (aske
 | Memory: rest-fenced, drain idle floor (`REST_FENCED`, `DRAIN_IDLE_S=10`) | texture churn 10× less |
 | Auto-steer for my walks (`MUD_AUTO_STEER`, off by default) | built, re-tuned |
 | Intro skipped (user's request) | — |
+| The fps plan's nine (2026-12-14): `PRESENT_EARLY=auto`, `CORE_RULES=turn`, `UNFOLD_EARLY`, `QUICK_TAKES`, `PRESENT_OFF_LINE`, `DEPTH_PRECISE`, `UP_COPY_QUEUE`, `STATE_FOLD`, `RT_COMPACT_LONG` | the user's drive 01:13: heavy traffic 36.3 → 42.7 fps, 1% low 10.2 → 21.0; "it felt really good" |
 | `SUBMIT_FRAMES=0` (04:45, two walk pairs) | +3 to +5% fps, line −0.7 to −1.0 ms, better 1% lows, −2.6 ms latency |
 | RAM: P1, staging cap 3, shader let-go, DirectStorage idle free | −0.7 to −1.2 GB; walks now peak at 15.0-15.3 GB |
 | Uncapped presents (the user's request) | +29% fps with frame generation on a 60-72 Hz desktop, −31 ms |

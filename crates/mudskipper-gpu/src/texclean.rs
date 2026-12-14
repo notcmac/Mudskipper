@@ -62,7 +62,10 @@ pub(crate) use registry::{Key, Mark, SOURCES, Source};
 /// [`on`] once read: 0 not yet, 1 off, 2 on.
 static ON: AtomicU8 = AtomicU8::new(0);
 
-/// Whether the cleaner is on (`MUD_TEX_CLEANER=1`; off by default).
+/// Whether the cleaner is armed (`MUD_TEX_CLEANER`; on by default), or
+/// `MUD_AB` names it: the writers and the pass tell its thread what they
+/// know, and the thread keeps its registry. Whether it hashes and its marks
+/// are served is [`serving`].
 pub(crate) fn on() -> bool {
     match ON.load(Relaxed) {
         2 => true,
@@ -70,12 +73,37 @@ pub(crate) fn on() -> bool {
         _ => {
             // On by default since 2026-12-13 (the user's drive 22:55 with the tuned
             // cleaner: no stale textures seen, the pass 3-4 ms a second; the user:
-            // "make it default"); `0` or `off` turns it off.
-            let on = crate::switch::on_unless_off(std::env::var("MUD_TEX_CLEANER").ok().as_deref());
+            // "make it default"); `0` or `off` turns it off. (2026-12-14: armed
+            // too where `MUD_AB` names it, which then decides, as for its other
+            // switches.)
+            let on = crate::switch::on_unless_off(std::env::var("MUD_TEX_CLEANER").ok().as_deref()) || ab_bit().is_some();
             ON.store(if on { 2 } else { 1 }, Relaxed);
             on
         }
     }
+}
+
+/// The cleaner's bit in `MUD_AB` (`None`: it does not name it), read once.
+fn ab_bit() -> Option<u32> {
+    static BIT: OnceLock<Option<u32>> = OnceLock::new();
+    *BIT.get_or_init(|| crate::ab::bit("MUD_TEX_CLEANER"))
+}
+
+/// Whether the cleaner works now (2026-12-14, `MUD_AB=<s>,MUD_TEX_CLEANER`
+/// in every build): armed ([`on`]) and, where `MUD_AB` names it, in a phase
+/// with it on. In a phase with it off its thread hashes nothing and drops
+/// the marks it makes, and the passes serve none (those carried are let
+/// go); the rest goes on as when it works (the writers' and the pass's
+/// messages, its registry, the late finds' attribution), so a phase with it
+/// on begins where the registry stands.
+pub(crate) fn serving() -> bool {
+    serving_of(on(), ab_bit(), crate::ab::bits())
+}
+
+/// [`serving`] for `armed`, the bit `bit` and the switches on now `bits`.
+/// Pure.
+fn serving_of(armed: bool, bit: Option<u32>, bits: u32) -> bool {
+    armed && bit.is_none_or(|b| bits >> b & 1 != 0)
 }
 
 /// [`on`] for the guards' fault handler: one load, never the environment
@@ -300,8 +328,9 @@ fn take(reg: &mut registry::Registry, msg: Msg) {
 }
 
 /// The cleaner's thread: what it knows told to the others (the writers'
-/// bounds, the line's counts), and its marks handed to the passes.
-fn publish(reg: &mut registry::Registry) {
+/// bounds, the line's counts), and its marks handed to the passes; while it
+/// is not [`serving`], its marks and those waiting for a pass let go.
+fn publish(reg: &mut registry::Registry, serving: bool) {
     if reg.bounds != (0, 0) {
         BOUNDS[0].store(reg.bounds.0, Relaxed);
         BOUNDS[1].store(reg.bounds.1, Relaxed);
@@ -310,6 +339,10 @@ fn publish(reg: &mut registry::Registry) {
     KNOWN[1].store(reg.offenders() as u64, Relaxed);
     KNOWN[2].store(reg.recent() as u64, Relaxed);
     let marks = reg.drain_marks();
+    if !serving {
+        PENDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        return;
+    }
     if !marks.is_empty() {
         let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         pending.extend(marks);
@@ -401,7 +434,12 @@ static SPREADS: Mutex<Option<HashMap<usize, pace::Spread>>> = Mutex::new(None);
 /// first; the rest wait for the next frame. Returns how many looks were
 /// made due.
 pub(crate) fn serve_marks(host: usize, frame: u64, mut apply: impl FnMut(&Mark) -> Applied) -> usize {
-    if !on() {
+    if !serving() {
+        // (A phase of `MUD_AB` with the cleaner off: the marks this heap
+        // carried are let go, as the thread drops those it makes.)
+        if on() && let Some(spreads) = SPREADS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            spreads.remove(&host);
+        }
         return 0;
     }
     let began = std::time::Instant::now();
@@ -559,8 +597,14 @@ pub(crate) fn ten_second_line() {
     };
     let mut found_names = registry::SOURCE_NAMES.to_vec();
     found_names.push("schedule");
+    // (`MUD_AB`, 2026-12-14: the phase now; the line spans both.)
+    let phase = match ab_bit() {
+        Some(_) if serving() => ", MUD_AB: working now",
+        Some(_) => ", MUD_AB: idle now",
+        None => "",
+    };
     tracing::info!(
-        "texture cleaner (MUD_TEX_CLEANER=1) since the line before ({seconds:.0} s): dirty marks by source {}; the pass took \
+        "texture cleaner (MUD_TEX_CLEANER=1{phase}) since the line before ({seconds:.0} s): dirty marks by source {}; the pass took \
          {} (looks made sooner {}, slots put back in its queue {}, slots holding another record forgotten {}, due already {}; \
          at most {} looks of {} MB a frame: {capped} frames had marks left for the next, the most made due in one frame \
          {frame_most_made}; {busy} passes found the marks' lock taken), {waiting} waiting for a pass, {carried} carried; looks \
@@ -670,5 +714,17 @@ mod tests {
         assert_eq!(super::number_of(Some("0"), 400, 100_000), 400);
         assert_eq!(super::number_of(Some("x"), 4, 1_000), 4);
         assert_eq!(super::number_of(Some("999999"), 400, 100_000), 100_000);
+    }
+
+    /// `MUD_AB` (2026-12-14): armed and not named, it works; named, it works
+    /// in the phases with its bit on alone; not armed, never.
+    #[test]
+    fn the_cleaner_works_in_its_on_phases() {
+        assert!(super::serving_of(true, None, 0));
+        assert!(!super::serving_of(false, None, u32::MAX));
+        assert!(super::serving_of(true, Some(1), 0b10));
+        assert!(!super::serving_of(true, Some(1), 0b01));
+        assert!(!super::serving_of(true, Some(0), 0b10));
+        assert!(!super::serving_of(false, Some(0), 0b01));
     }
 }

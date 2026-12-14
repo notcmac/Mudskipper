@@ -563,6 +563,28 @@ pub(crate) fn line_so_far() -> [u64; 8] {
     behind::so_far()
 }
 
+/// Whether `MUD_PRESENT_EARLY` is on or `MUD_AB` may turn it on
+/// ([`behind`]; 2026-12-14): the presents' card values are noted for its
+/// guard (`crate::frame::flip::noting`).
+#[cfg(windows)]
+pub(crate) fn present_early_armed() -> bool {
+    behind::present_early_armed()
+}
+
+/// For a frame's line of the F2 recording (`crate::overlay::record`): what
+/// `MUD_PRESENT_EARLY` did in the frame; none while it is not armed.
+#[cfg(windows)]
+pub(crate) fn present_early_frame_text() -> Option<String> {
+    behind::present_early_frame_text()
+}
+
+/// Does `work` as a thread the line waits for does: no drain of the line
+/// inside it (`MUD_BAKE_HURRY`: a title thread translating lists).
+#[cfg(windows)]
+pub(crate) fn no_drain_while<R>(work: impl FnOnce() -> R) -> R {
+    behind::no_drain_while(work)
+}
+
 /// For the frame-rate line.
 #[cfg(windows)]
 pub(crate) fn behind_line(frames: f64) {
@@ -1169,9 +1191,10 @@ extern "system" fn present(
     }
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     // The frame token the present carries, its first plane's
-    // (`MUD_FLIP_ON_CARD`, `crate::frame::flip`; one load when off).
+    // (`MUD_FLIP_ON_CARD`, `crate::frame::flip`; one load when off; and
+    // `MUD_PRESENT_EARLY`'s guard, 2026-12-14).
     #[cfg(windows)]
-    if crate::frame::flip::armed() {
+    if crate::frame::flip::noting() {
         let token = if planes > 0 {
             // SAFETY: the title passes `planes` plane descriptions.
             unsafe { plane_parameters.as_ref() }.map(|p| p.token)
@@ -1409,7 +1432,13 @@ fn show_planes(
     // (MUD_REFLEX, U8, 2026-12-07; one load when off).
     let reflex = crate::reflex::present_begin();
     crate::latency::line_shows(what.latency);
-    let shown = host.present_planes(texture, state, overlay, what.frame);
+    // (`MUD_PRESENT_OFF_LINE`, 2026-12-14: the copy, overlay and Present on a
+    // thread of their own, the order mark sent here; else as before, after
+    // what that thread holds.)
+    let shown = match crate::host::present_off::show(host, texture, state, overlay.is_some(), what.frame) {
+        Some(shown) => shown,
+        None => host.present_planes(texture, state, overlay, what.frame),
+    };
     crate::reflex::present_end(reflex);
     #[cfg(feature = "diagnostics")]
     blinks(what.frame, what.resource as This, state, shown);

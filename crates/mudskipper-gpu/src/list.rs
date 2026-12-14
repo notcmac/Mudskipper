@@ -3100,6 +3100,26 @@ fn precise(list: &crate::host::HostList, count: u32, groups: *const groups::Grou
     // (`thin::rebuild`), or null.
     let items = unsafe { groups::items(count, groups) };
     let targets_on = groups::targets() && enhanced();
+    // (`MUD_DEPTH_PRECISE`, 2026-12-14: depth writes before become moves of
+    // the depth textures' host copies, `groups::depth`; the rest is planned
+    // as before. `depth`: the moves, and whether the call drained without.)
+    let (items, depth) = match items {
+        Some(all) if groups::depth::on() => {
+            let (moves, rest) = groups::depth::split(&all, texture_kind);
+            if rest.len() == all.len() {
+                (Some(all), None)
+            } else {
+                let drained = matches!(groups::plan_with(&all, enhanced(), targets_on, texture_kind), groups::Plan::Drain(_));
+                (Some(rest), Some((moves, drained)))
+            }
+        }
+        other => (other, None),
+    };
+    if let Some((moves, _)) = &depth {
+        for &(resource, state) in moves {
+            ensure_state(list, resource, state);
+        }
+    }
     let plan = match &items {
         Some(items) if targets_on => {
             let plan = groups::plan_with(items, true, true, texture_kind);
@@ -3175,6 +3195,9 @@ fn precise(list: &crate::host::HostList, count: u32, groups: *const groups::Grou
     });
     if target_writes && matches!(plan, groups::Plan::Global(_)) {
         groups::targets_made_global(count);
+    }
+    if let Some((moves, drained)) = &depth {
+        groups::depth::note(moves.len(), *drained && !matches!(plan, groups::Plan::Drain(_)));
     }
     !matches!(plan, groups::Plan::Drain(_))
 }
