@@ -33,6 +33,9 @@ pub(crate) mod work;
 pub mod builds;
 // Which families of the title's rays it traces (`MUD_RT_PARTS`).
 pub(crate) mod parts;
+// For the title's patch made at load while the shadows are not traced
+// (`MUD_RT_UNTRACED_SHADOWS`, 2026-12-14).
+pub use parts::{host_asked, shadows_traced_asked};
 // Binding the structures to the replacements and turning them on (phase 6).
 pub(crate) mod bind;
 // Their time on the CPU, by part (the "host built" line).

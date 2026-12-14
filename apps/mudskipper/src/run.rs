@@ -627,6 +627,19 @@ pub fn run(
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { mudskipper_loader::rt_gi_gate::apply_asked(image.base(), size) };
     }
+    // The title's ray-traced shadows of moving things off while host ray
+    // tracing does not trace the shadows (MUD_RT_UNTRACED_SHADOWS; on by
+    // default since 2026-12-14, `0` off): its local lights' checkerboard trace, whose
+    // rays all miss then, flickered their shadows' edges frame by frame.
+    // After the menu's start rows (MUD_RT_PARTS may come from there).
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        let host = mudskipper_hle::rt_host_asked();
+        let shadows = mudskipper_hle::rt_shadows_traced_asked();
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { mudskipper_loader::untraced_shadows::apply_asked(image.base(), size, host, shadows) };
+    }
     // The order of the title's RT instances told (MUD_RT_ORDER_PROBE) and
     // made stable (MUD_RT_STABLE_ORDER); each off without it.
     #[cfg(windows)]

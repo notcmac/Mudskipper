@@ -437,6 +437,13 @@ Waiting on the user: my picture walk of the reflections + stand-in default (aske
 - The lazy close of lists (`CLOSE_LAZY`): not built (unsafe), so no switch reads it.
 - `MUD_BAKE_HURRY`: never ran (00:28: 0 moved ahead, 0 translated by the waiting thread a frame); stays off. `MUD_UP_QUEUE`, `MUD_RT_FAST_TRACE=1`, `MUD_RT_COPY_ONE` stay as they were (untested).
 
+## Results 2026-12-14 14:53 (two visual fixes, now on by default)
+
+**The drive** (release, play-1797259953, recording 145300; Extra `MUD_RT_HOST=1; MUD_RT_UNTRACED_SHADOWS=1; MUD_MESH_SPLIT=0`): 0 errors, 0 pipelines dropped, no speed lost. The user: "shadow flicker is gone and the car problem is fixed"; both made default (the user: yes).
+- **Car paint and mesh by screen position = the mesh split.** The parked cars drawn white, without paint, with a spike behind a wheel, depending on where they stood on the screen, came from the split of over-cap mesh programs into four host groups. Now `MUD_MESH_SPLIT` translates them unsplit by default on AMD cards (other makers' cards keep the split; `1` splits everywhere, `0` nowhere). A program whose unsplit pipeline the driver refuses is translated split and made so from then on (once per program in the log, counted). The form is in the shader cache key: the unsplit translations keep the key `MUD_MESH_SPLIT=0` gave, the split ones the old default key: settings already run with `MUD_MESH_SPLIT=0` (the 14:53 drive's) are served at once; any other settings translate every shader once on the first AMD run after the change.
+- **Flicker = the untraced RT dynamic shadows.** With host RT tracing reflections only, the title's local-light shadow trace still ran with every ray missing, its traced half "lit" each frame (30 Hz flicker on light-pool and shadow edges). `MUD_RT_UNTRACED_SHADOWS` (now on by default, `0` off) turns the title's ray-traced moving shadows off in memory for the run, only with `MUD_RT_HOST=1` and `MUD_RT_PARTS` without shadows; saved settings untouched. 👀 Untested: with RT fully off the same chain probably runs with every ray missing and may flicker too (not changed).
+- **Pictures exposure fix** (`MUD_REC_PICTURES`): the recording's exposure is measured again once 90 pictures in a row lie more than 2 stops from it; a dim fade-in first picture had washed out (and tinted green) a whole recording while the screen was right. Recording tool only, no effect on the game's picture.
+
 ## ✅ Done (on by default)
 | Item | Result |
 |---|---|
@@ -453,6 +460,8 @@ Waiting on the user: my picture walk of the reflections + stand-in default (aske
 | Auto-steer for my walks (`MUD_AUTO_STEER`, off by default) | built, re-tuned |
 | Intro skipped (user's request) | — |
 | The fps plan's nine (2026-12-14): `PRESENT_EARLY=auto`, `CORE_RULES=turn`, `UNFOLD_EARLY`, `QUICK_TAKES`, `PRESENT_OFF_LINE`, `DEPTH_PRECISE`, `UP_COPY_QUEUE`, `STATE_FOLD`, `RT_COMPACT_LONG` | the user's drive 01:13: heavy traffic 36.3 → 42.7 fps, 1% low 10.2 → 21.0; "it felt really good" |
+| Mesh programs unsplit on AMD cards (`MESH_SPLIT`, 2026-12-14, with a split fallback per refused program) | the user's drive 14:53: the parked cars' paint by screen position fixed, no speed lost |
+| Untraced RT moving shadows off (`RT_UNTRACED_SHADOWS`, 2026-12-14, with `RT_HOST=1` and reflections only) | the user's drive 14:53: the 30 Hz shadow flicker gone |
 | `SUBMIT_FRAMES=0` (04:45, two walk pairs) | +3 to +5% fps, line −0.7 to −1.0 ms, better 1% lows, −2.6 ms latency |
 | RAM: P1, staging cap 3, shader let-go, DirectStorage idle free | −0.7 to −1.2 GB; walks now peak at 15.0-15.3 GB |
 | Uncapped presents (the user's request) | +29% fps with frame generation on a 60-72 Hz desktop, −31 ms |

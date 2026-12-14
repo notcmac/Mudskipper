@@ -1609,6 +1609,11 @@ fn create() -> windows::core::Result<Host> {
             // (RDNA has waves of 32 and 64, the vendor's older cards of 64 alone.)
             let amd = crate::indirect::amd(&device);
             mudskipper_shader::emit::set_host_rdna(amd && o1.WaveLaneCountMin == 32 && o1.WaveLaneCountMax == 64);
+            // An AMD card's driver takes mesh outputs past D3D12's 32 KiB:
+            // over-cap mesh programs unsplit there (`MUD_MESH_SPLIT`, since
+            // 2026-12-14), split again where a pipeline is refused
+            // (`crate::pipeline::split_after_refusal`).
+            mudskipper_shader::emit::set_host_mesh_unsplit(amd);
             // AMD RDNA 2 under Windows, by what its driver lacks: byte-offset
             // views (D3D12_OPTIONS22's second field). Its driver can make a
             // wrong address from a heap index loaded per lane
