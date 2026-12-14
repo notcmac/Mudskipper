@@ -606,7 +606,7 @@
     "launcher.sharpen.label": "銳化",
     "launcher.sharpen.short": "找回超解析度柔化掉的細節。關閉則維持遊戲原本的畫面。",
     "launcher.side.pc": "你的電腦",
-    "launcher.slow_cores.help": "具有 P-cores 與 E-cores 的 Intel CPU：遊戲的工作執行緒在 E-cores 上執行，將 P-cores 留給算圖器。預設開啟；只有一種核心的 CPU 不受影響。AMD CPU 上一律關閉。",
+    "launcher.slow_cores.help": "具有 P-cores 與 E-cores 的 Intel CPU：遊戲的工作執行緒在 E-cores 上執行，將 P-cores 留給算圖器。自 v1.5.3 起預設關閉（卡頓更少）；只有一種核心的 CPU 不受影響。AMD CPU 上一律關閉。",
     "launcher.slow_cores.label": "遊戲執行緒使用 E-cores",
     "launcher.slow_cores.short": "Intel 處理器：讓遊戲的工作執行緒在效率核心上執行。",
     "launcher.soft.help": "透過我們自己的分頁表進行串流：駕駛時不會卡頓。建議開啟。",

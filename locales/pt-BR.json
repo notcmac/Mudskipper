@@ -606,7 +606,7 @@
     "launcher.sharpen.label": "Nitidez",
     "launcher.sharpen.short": "Recupera o detalhe que o upscaling suaviza. Desligado mantém a imagem própria do jogo.",
     "launcher.side.pc": "Seu PC",
-    "launcher.slow_cores.help": "CPUs Intel com P-cores e E-cores: as threads de trabalho do jogo rodam nos E-cores, deixando os P-cores para o renderizador. Ativado por padrão; nenhuma mudança em CPUs com um só tipo de núcleo. Sempre desativado em CPUs AMD.",
+    "launcher.slow_cores.help": "CPUs Intel com P-cores e E-cores: as threads de trabalho do jogo rodam nos E-cores, deixando os P-cores para o renderizador. Desativado por padrão desde a v1.5.3 (menos travadas); nenhuma mudança em CPUs com um só tipo de núcleo. Sempre desativado em CPUs AMD.",
     "launcher.slow_cores.label": "Threads do jogo nos E-cores",
     "launcher.slow_cores.short": "Processadores Intel: roda as threads de trabalho do jogo nos núcleos E.",
     "launcher.soft.help": "Faz o streaming por uma tabela de páginas própria: sem travamentos ao dirigir. Recomendado.",

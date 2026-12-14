@@ -97,6 +97,9 @@ extern "system" fn completed_called(this: This) -> u64 {
     value
 }
 extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c_void) -> HRESULT {
+    // (The title's waits for the event are GPU fence waits in the F2
+    // recording, `crate::titlewaits`; 2026-12-14.)
+    crate::titlewaits::tag(event as usize, crate::titlewaits::Kind::Fence);
     let fence = fence(this);
     let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
     if fence.value.load(Ordering::Acquire) >= value {

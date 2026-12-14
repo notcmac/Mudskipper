@@ -606,7 +606,7 @@
     "launcher.sharpen.label": "Keskinleştirme",
     "launcher.sharpen.short": "Ölçeklemenin yumuşattığı ayrıntıyı geri getirir. Kapalıyken oyunun kendi görüntüsü kalır.",
     "launcher.side.pc": "PC'n",
-    "launcher.slow_cores.help": "P-cores ve E-cores bulunan Intel CPU'lar: oyunun işçi iş parçacıkları E-cores üzerinde çalışır, P-cores işleyiciye kalır. Varsayılan olarak açık; tek tür çekirdeği olan CPU'larda bir şey değiştirmez. AMD CPU'larda her zaman kapalı.",
+    "launcher.slow_cores.help": "P-cores ve E-cores bulunan Intel CPU'lar: oyunun işçi iş parçacıkları E-cores üzerinde çalışır, P-cores işleyiciye kalır. v1.5.3'ten beri varsayılan olarak kapalı (daha az takılma); tek tür çekirdeği olan CPU'larda bir şey değiştirmez. AMD CPU'larda her zaman kapalı.",
     "launcher.slow_cores.label": "Oyun iş parçacıkları E-cores üzerinde",
     "launcher.slow_cores.short": "Intel işlemciler: oyunun işçi iş parçacıklarını E çekirdeklerinde çalıştırır.",
     "launcher.soft.help": "Kendi sayfa tablomuz üzerinden akış yapar: sürerken donma olmaz. Önerilir.",

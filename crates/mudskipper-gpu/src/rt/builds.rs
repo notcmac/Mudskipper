@@ -905,14 +905,25 @@ impl Builder {
         // it, the title's range could be too small for the build, refused
         // as `Refusal::Range`. 2026-12-13: before, only the test was made to
         // size it so.)
-        let mut flags = traced_flags(h.top, h.flags) & !inputs::PERFORM_UPDATE;
-        if host_compacts(h.top, flags) {
-            flags |= inputs::ALLOW_COMPACTION;
-        }
-        let host = inputs::host_inputs(h.top, flags, h.count, &geometries, 0);
+        // (2026-12-14: with `MUD_AB` naming `MUD_RT_FAST_TRACE`, or
+        // `MUD_RT_COMPACT_LONG`, the largest of the ways it may be built,
+        // `options::size_flags`; otherwise the one way, as before.)
+        let ways = options::size_flags(
+            options::fast_trace_changes(),
+            !h.top && options::compact_long_may(),
+            |all| traced_flags_as(h.flags, if all { true } else { fast_trace_env().applies(h.top) }),
+            |flags| host_compacts(h.top, flags),
+        );
         let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
-        // SAFETY: the inputs and the descriptions they point at live through the call.
-        unsafe { self.device.GetRaytracingAccelerationStructurePrebuildInfo(&host, &mut info) };
+        for flags in ways {
+            let host = inputs::host_inputs(h.top, flags, h.count, &geometries, 0);
+            let mut way = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
+            // SAFETY: the inputs and the descriptions they point at live through the call.
+            unsafe { self.device.GetRaytracingAccelerationStructurePrebuildInfo(&host, &mut way) };
+            info.ResultDataMaxSizeInBytes = info.ResultDataMaxSizeInBytes.max(way.ResultDataMaxSizeInBytes);
+            info.ScratchDataSizeInBytes = info.ScratchDataSizeInBytes.max(way.ScratchDataSizeInBytes);
+            info.UpdateScratchDataSizeInBytes = info.UpdateScratchDataSizeInBytes.max(way.UpdateScratchDataSizeInBytes);
+        }
         Ok(info)
     }
 
@@ -949,7 +960,17 @@ impl Builder {
         // (`MUD_RT_HOST_COMPACT`: a bottom level the title builds once, with
         // neither updates nor compaction allowed, is built with compaction
         // allowed, to be compacted on the host.)
-        let host_compact = host_compacts(h.top, flags);
+        // (`MUD_RT_COMPACT_LONG`, 2026-12-14: not for a level built again
+        // where one stood less than `MOVE_STILL_MS`, `options::long_lived`.)
+        let host_compact = host_compacts(h.top, flags)
+            && (!options::compact_long() || {
+                let last = self.store().made_at.get(&ask.dest).copied();
+                let long = options::long_lived(last, crate::host::now_ms(), MOVE_STILL_MS);
+                if !long {
+                    options::SHORT_LIVED.fetch_add(1, Relaxed);
+                }
+                long
+            });
         if host_compact {
             flags |= inputs::ALLOW_COMPACTION;
         }
@@ -968,6 +989,13 @@ impl Builder {
         } else {
             None
         };
+        // (2026-12-14, `MUD_AB` naming `MUD_RT_FAST_TRACE`: an update keeps
+        // the build speed its source was built with, in either phase.)
+        if options::fast_trace_changes()
+            && let Some(source) = &from
+        {
+            flags = options::update_flags(flags, source.flags);
+        }
         let (mut geometries, mut decodes, mut positions, mut transforms) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut instances = None;
         if h.top {
@@ -2051,10 +2079,14 @@ fn moves_text() -> String {
     let compacted = if host_compact_on() {
         let c = COMPACTED.each_ref().map(|a| a.load(Relaxed));
         format!(
-            "; host compaction (MUD_RT_HOST_COMPACT): {} bottom levels so far, {:.1} MB into {:.1} MB",
+            "; host compaction (MUD_RT_HOST_COMPACT): {} bottom levels so far, {:.1} MB into {:.1} MB{}",
             c[0],
             c[1] as f64 / (1 << 20) as f64,
-            c[2] as f64 / (1 << 20) as f64
+            c[2] as f64 / (1 << 20) as f64,
+            match options::SHORT_LIVED.load(Relaxed) {
+                0 => String::new(),
+                n => format!(", {n} short-lived levels built as asked (MUD_RT_COMPACT_LONG)"),
+            }
         )
     } else {
         String::new()
@@ -3005,8 +3037,18 @@ impl FastTrace {
 /// ray, while the bottom levels keep the title's flags: on NVIDIA, bottom
 /// levels built for fast traces grew 1.47 times and no longer fit the
 /// title's fixed slots for their copies (vodka issue #66). Unset or `0`:
-/// the title's flags, as before. Said once when on.
+/// the title's flags, as before. Said once when on. With `MUD_AB` naming
+/// it (2026-12-14, [`options`]): every level in its phases on, the
+/// variable's mode in the others.
 pub(crate) fn fast_trace() -> FastTrace {
+    if options::fast_trace_phase() == Some(true) {
+        return FastTrace::All;
+    }
+    fast_trace_env()
+}
+
+/// `MUD_RT_FAST_TRACE`'s mode as the variable says ([`fast_trace`]).
+fn fast_trace_env() -> FastTrace {
     static MODE: OnceLock<FastTrace> = OnceLock::new();
     *MODE.get_or_init(|| {
         let mode = FastTrace::from_value(std::env::var("MUD_RT_FAST_TRACE").ok().as_deref());
@@ -3061,6 +3103,11 @@ pub(crate) fn update_compacted() -> bool {
 /// lie close enough together ([`one_table`]). The same bytes. Off: one a
 /// geometry, as before.
 pub(crate) fn copy_one() -> bool {
+    // (A/B-able in every build, 2026-12-14: `MUD_AB=<s>,MUD_RT_COPY_ONE`;
+    // the same bytes either way, decided per bottom level's copy.)
+    if let Some(on) = options::copy_one_phase() {
+        return on;
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::switch::on("MUD_RT_COPY_ONE"))
 }
@@ -3965,6 +4012,9 @@ pub(crate) fn empty_gpu() -> Option<u64> {
 
 /// Who holds the structure memory no level holds (`MUD_RT_STRUCT_USAGE`).
 mod held;
+
+/// Build options that change while the title runs (2026-12-14).
+mod options;
 
 #[cfg(test)]
 pub(crate) mod tests;

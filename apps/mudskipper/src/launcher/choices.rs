@@ -291,8 +291,13 @@ pub(super) struct Choices {
     pub stream: bool,
     pub soft: bool,
     pub gpu_opt: bool,
-    /// The game's threads on the E-cores ([`SLOW_CORES`]); on by default (it
-    /// changes nothing where all cores are of one kind).
+    /// The game's threads on the E-cores ([`SLOW_CORES`]); off by default since
+    /// 2026-12-14 (two drives, the same heavy route: left where the game puts
+    /// them, 50 ms frames 39 -> 12, 1% lows 17.8 -> 18.7, the game's processor
+    /// time 206 -> 161 ms a frame, the same mean fps; the user: "what do you
+    /// think", the recommendation taken). It changes nothing where all cores
+    /// are of one kind. Saved as `title_e_cores` since then, so a saved
+    /// `slow_cores=1` of before falls back to the new default once.
     pub slow_cores: bool,
     /// The game's graphics levels: an index of [`GRAPHICS`] (the console's
     /// own by default; Mudskipper(1)'s medium for every PC is not taken
@@ -629,7 +634,7 @@ impl Default for Choices {
             stream: true,
             soft: true,
             gpu_opt: false,
-            slow_cores: true,
+            slow_cores: false,
             // The game's own levels, the Series X ones (the user,
             // 2026-12-12: "make series x setting default"); medium until then.
             graphics: CONSOLE_GRAPHICS,
@@ -855,7 +860,8 @@ impl Choices {
         c.stream = on("stream", c.stream);
         c.soft = on("soft", c.soft);
         c.gpu_opt = on("gpu_opt", c.gpu_opt);
-        c.slow_cores = on("slow_cores", c.slow_cores);
+        // (`slow_cores` before 2026-12-14, read no more: see [`Choices::slow_cores`].)
+        c.slow_cores = on("title_e_cores", c.slow_cores);
         // (Saved by name; before the presets, medium on or off.)
         c.graphics = match own.get("graphics").and_then(|g| GRAPHICS.iter().position(|(k, ..)| k == g)) {
             Some(at) => at,
@@ -985,7 +991,7 @@ impl Choices {
             ("stream", bit(self.stream)),
             ("soft", bit(self.soft)),
             ("gpu_opt", bit(self.gpu_opt)),
-            ("slow_cores", bit(self.slow_cores)),
+            ("title_e_cores", bit(self.slow_cores)),
             ("graphics", GRAPHICS[self.graphics.min(GRAPHICS.len() - 1)].0),
             ("log", bit(self.log)),
             ("prepare", bit(self.prepare)),
@@ -1925,23 +1931,29 @@ mod tests {
         assert!(!slow.contains_key("MUD_JOIN_BARRIERS_MORE"));
         assert!(!slow.contains_key("MUD_MESH_REAL_COUNTS"));
         assert!(!s.contains_key(DRED));
-        // The game's threads on the E-cores by default; off when turned off.
-        assert_eq!(s["MUD_TITLE_SLOW_CORES"], "2");
+        // The game's threads left where it puts them by default since
+        // 2026-12-14; on the E-cores when turned on.
+        assert!(!s.contains_key("MUD_TITLE_SLOW_CORES"));
         // The lighting stand-in's estimate with its floor by default; the box
         // turns it off or sets another share.
         assert_eq!((s["MUD_AMBIENT"].as_str(), s["MUD_AMBIENT_FLOOR"].as_str()), ("1.0", "0.2"));
         let dark = Choices { extra: "MUD_AMBIENT=0".into(), ..Choices::default() }.settings(false);
         assert_eq!(dark["MUD_AMBIENT"], "0");
-        let all_cores = Choices { slow_cores: false, ..Choices::default() }.settings(false);
-        assert!(!all_cores.contains_key("MUD_TITLE_SLOW_CORES"));
+        let e_cores = Choices { slow_cores: true, ..Choices::default() }.settings(false);
+        assert_eq!(e_cores["MUD_TITLE_SLOW_CORES"], "2");
         // Never on an AMD processor, even turned on; on an Intel one as chosen.
-        let amd = Choices { cpu: CpuMaker::Amd, ..Choices::default() };
+        let amd = Choices { cpu: CpuMaker::Amd, slow_cores: true, ..Choices::default() };
         assert!(amd.slow_cores && !amd.e_cores_in_effect());
         assert!(!amd.settings(false).contains_key("MUD_TITLE_SLOW_CORES"));
-        let intel = Choices { cpu: CpuMaker::Intel, ..Choices::default() };
+        let intel = Choices { cpu: CpuMaker::Intel, slow_cores: true, ..Choices::default() };
         assert_eq!(intel.settings(false)["MUD_TITLE_SLOW_CORES"], "2");
+        assert!(!Choices { cpu: CpuMaker::Intel, ..Choices::default() }.settings(false).contains_key("MUD_TITLE_SLOW_CORES"));
         // The upload queue off with the fast renderer.
         assert_eq!(s["MUD_UP_QUEUE"], "0");
+        // Typed in Extra it wins over the Fast set (for its A/B in the world,
+        // 2026-12-14).
+        let up = Choices { extra: "MUD_UP_QUEUE=1".into(), ..Choices::default() }.settings(false);
+        assert_eq!(up["MUD_UP_QUEUE"], "1");
         // The game's own levels (Series X) by default since 2026-12-12 (medium
         // until then), so no levels held; uncapped, as in Mudskipper(1) (the
         // user's word, 2026-12-07).

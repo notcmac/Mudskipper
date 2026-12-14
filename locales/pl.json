@@ -606,7 +606,7 @@
     "launcher.sharpen.label": "Wyostrzanie",
     "launcher.sharpen.short": "Przywraca szczegóły zmiękczone przez skalowanie. Wyłączone zostawia obraz gry bez zmian.",
     "launcher.side.pc": "Twój komputer",
-    "launcher.slow_cores.help": "Procesory Intel z P-cores i E-cores: wątki robocze gry działają na E-cores, a P-cores zostają dla renderera. Domyślnie wł.; bez zmian na procesorach z jednym rodzajem rdzeni. Na procesorach AMD zawsze wył.",
+    "launcher.slow_cores.help": "Procesory Intel z P-cores i E-cores: wątki robocze gry działają na E-cores, a P-cores zostają dla renderera. Od v1.5.3 domyślnie wył. (mniej przycięć); bez zmian na procesorach z jednym rodzajem rdzeni. Na procesorach AMD zawsze wył.",
     "launcher.slow_cores.label": "Wątki gry na E-cores",
     "launcher.slow_cores.short": "Procesory Intel: uruchamia wątki robocze gry na rdzeniach E.",
     "launcher.soft.help": "Strumieniuje przez naszą własną tablicę stron: bez zacięć podczas jazdy. Zalecane.",

@@ -191,15 +191,36 @@ impl Front {
         // (`MUD_THIN_SPLIT`: no more segments after a bake's bind; those
         // before it are what was written of this list before.)
         self.light = None;
+        // (`MUD_BAKE_HURRY`: what is waited for goes ahead of what is not,
+        // and what no thread of ours has begun is translated here.)
+        let hurry = bake_hurry();
+        if hurry {
+            hurry_bake(self.earlier.iter());
+        }
         for earlier in &self.earlier {
+            if hurry {
+                help_bake(earlier);
+            }
             earlier.caught_up();
         }
         let began = std::time::Instant::now();
         if in_order() >= 2 {
             let live: Vec<Arc<Recording>> = held(&LIVE).iter().filter_map(std::sync::Weak::upgrade).collect();
-            for other in live.iter().filter(|r| !Arc::ptr_eq(r, &recording)) {
+            let others: Vec<&Arc<Recording>> = live.iter().filter(|r| !Arc::ptr_eq(r, &recording)).collect();
+            if hurry {
+                hurry_bake(others.iter().copied().chain([&recording]));
+            }
+            for other in others {
+                if hurry {
+                    help_bake(other);
+                }
                 other.caught_up();
             }
+        } else if hurry {
+            hurry_bake([&recording].into_iter());
+        }
+        if hurry {
+            help_bake(&recording);
         }
         recording.caught_up();
         BAKE_HERE[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
@@ -415,6 +436,141 @@ fn hurry(recording: &Arc<Recording>) {
 
 /// Recordings moved ahead since the last line ([`hurry`]).
 static HURRIED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the recordings a bake's bind waits for ([`in_order`]) are hurried
+/// (`MUD_BAKE_HURRY=1`; off by default; with `MUD_AB` naming it, on and off
+/// while the title runs; the fps plan's 1.2, 2026-12-14): those that wait
+/// for a thread of ours go ahead of every recording not submitted
+/// ([`hurry_bake`]: behind the submitted ones, which the line stands at),
+/// and the title's thread translates itself each it comes to that no thread
+/// has begun ([`help_bake`]), up to what was handed over when it came: the
+/// same calls in the same order, on its thread instead of one of ours, as
+/// the bake's own calls already are. In heavy traffic (the drives of
+/// 2026-12-13) the title stood 49-56 ms a second at these binds (94-189 ms in
+/// the heaviest seconds), the most of its lead-in to its first submission.
+fn bake_hurry() -> bool {
+    match bake_hurry_bit() {
+        Ok(on) => *on,
+        Err(bit) => crate::ab::on(*bit),
+    }
+}
+
+/// Whether [`bake_hurry`] is on or `MUD_AB` may turn it on.
+fn bake_hurry_armed() -> bool {
+    !matches!(bake_hurry_bit(), Ok(false))
+}
+
+fn bake_hurry_bit() -> &'static Result<bool, u32> {
+    static BIT: OnceLock<Result<bool, u32>> = OnceLock::new();
+    BIT.get_or_init(|| {
+        let bit = match crate::ab::bit("MUD_BAKE_HURRY") {
+            Some(bit) => Err(bit),
+            None => Ok(crate::switch::on("MUD_BAKE_HURRY")),
+        };
+        if bit != Ok(false) {
+            tracing::info!(
+                ab = bit.is_err(),
+                "the lists a bake's bind waits for are hurried, and those no thread has begun are translated by the waiting thread (MUD_BAKE_HURRY)"
+            );
+        }
+        bit
+    })
+}
+
+/// Since the last line ([`bake_hurry`]): recordings moved ahead, those the
+/// title's thread translated itself, and the microseconds that took.
+static BAKE_HELP: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// [`bake_hurry`]: of `waited`, those waiting among [`READY`] go to the end
+/// of [`URGENT`], in this order.
+fn hurry_bake<'a>(waited: impl Iterator<Item = &'a Arc<Recording>>) {
+    let wanted: std::collections::HashSet<usize> = waited.map(|r| Arc::as_ptr(r) as usize).collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let mut ready = held(&READY);
+    if ready.is_empty() {
+        return;
+    }
+    let moved = move_ahead(&mut ready, &mut held(&URGENT), &wanted);
+    BAKE_HELP[0].fetch_add(moved, Relaxed);
+}
+
+/// [`hurry_bake`]'s move: of `ready`, those `wanted` names (by address) go to
+/// the end of `urgent`, in their order; how many.
+fn move_ahead(ready: &mut VecDeque<Arc<Recording>>, urgent: &mut VecDeque<Arc<Recording>>, wanted: &std::collections::HashSet<usize>) -> u64 {
+    let mut moved = 0;
+    ready.retain(|r| {
+        if wanted.contains(&(Arc::as_ptr(r) as usize)) {
+            urgent.push_back(r.clone());
+            moved += 1;
+            false
+        } else {
+            true
+        }
+    });
+    moved
+}
+
+/// Takes `recording` out of the recordings that wait for a thread of ours
+/// ([`URGENT`], [`READY`]): whether it was there (then nobody translates it
+/// but the caller, until it gives it back).
+fn take_waiting(recording: &Arc<Recording>) -> bool {
+    let mut ready = held(&READY);
+    let mut urgent = held(&URGENT);
+    if let Some(at) = urgent.iter().position(|r| Arc::ptr_eq(r, recording)) {
+        urgent.remove(at);
+        return true;
+    }
+    drop(urgent);
+    if let Some(at) = ready.iter().position(|r| Arc::ptr_eq(r, recording)) {
+        ready.remove(at);
+        return true;
+    }
+    false
+}
+
+/// [`bake_hurry`]: if no thread of ours has begun `recording`, the calling
+/// thread translates what was handed over of it by now; what comes after
+/// goes back to our threads ([`Recording::run_until`]).
+fn help_bake(recording: &Arc<Recording>) {
+    let target = held(&recording.inner).handed;
+    if !take_waiting(recording) {
+        return;
+    }
+    recording.picked();
+    let began = std::time::Instant::now();
+    // (As on our threads: the line is not drained inside, it may stand at
+    // this list; a panic ends the run rather than unwind into the title.)
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::queue::no_drain_while(|| recording.run_until(target));
+    }));
+    if ran.is_err() {
+        crate::host::fail(format_args!("a title thread translating lists for a bake (MUD_BAKE_HURRY) panicked"));
+    }
+    BAKE_HELP[1].fetch_add(1, Relaxed);
+    BAKE_HELP[2].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+}
+
+/// A recording given back to our threads ([`Recording::run_until`]): among
+/// [`URGENT`] if submitted (and `MUD_THIN_URGENT` on), else [`READY`].
+fn give_to_threads(recording: &Arc<Recording>) {
+    // (A test that keeps its words keeps this too.)
+    #[cfg(test)]
+    if tests::KEEP_HERE.get() {
+        tests::GIVEN.with(|g| g.borrow_mut().push(recording.clone()));
+        return;
+    }
+    recording.queued_at.store(micros_now(), Relaxed);
+    let mut ready = held(&READY);
+    if recording.submitted_at.load(Relaxed) != 0 && urgent_on() {
+        held(&URGENT).push_back(recording.clone());
+    } else {
+        ready.push_back(recording.clone());
+    }
+    drop(ready);
+    WORK.notify_one();
+}
 
 std::thread_local! {
     /// This thread translates lists (one of [`start`]'s).
@@ -984,6 +1140,37 @@ impl Recording {
         }
     }
 
+    /// [`Recording::run`] on a thread not ours, taken out of those waiting for
+    /// ours ([`help_bake`]): until `target` streams handed over are
+    /// translated; what is handed over beyond goes back to our threads
+    /// ([`give_to_threads`]), as the list may still be being recorded. The
+    /// thread's own priority and cores are left as they are.
+    fn run_until(self: &Arc<Self>, target: u64) {
+        loop {
+            let (chunk, back) = {
+                let mut inner = held(&self.inner);
+                if inner.translated >= target && !inner.chunks.is_empty() {
+                    // (Still scheduled: nobody else gives it to them.)
+                    drop(inner);
+                    give_to_threads(self);
+                    return;
+                }
+                let Some(chunk) = inner.chunks.pop_front() else {
+                    inner.scheduled = false;
+                    if inner.waiting_for_back {
+                        self.moved.notify_all();
+                    }
+                    return;
+                };
+                if inner.back == 0 {
+                    inner.back = back_list(self.kind, self.title) as usize;
+                }
+                (chunk, inner.back as This)
+            };
+            self.translate_on(back, chunk, true);
+        }
+    }
+
     /// Waits until all that was handed over of it by now is translated.
     fn caught_up(&self) {
         let mut inner = held(&self.inner);
@@ -1301,6 +1488,20 @@ pub(crate) fn line(frames: f64) {
         crate::bigalloc::KEPT_COUNTS[2].load(Relaxed),
         crate::bigalloc::KEPT_COUNTS[3].load(Relaxed)
     );
+    if bake_hurry_armed() {
+        let h = BAKE_HELP.each_ref().map(|a| a.swap(0, Relaxed));
+        let bakes = bakes_so_far();
+        tracing::info!(
+            "the lists bakes' binds waited for (MUD_BAKE_HURRY {}), per frame: {:.1} moved ahead, {:.1} translated by the waiting \
+             thread in {:.2} ms; since the start {} bake draws translated at the call, the title waited {:.1} ms at their binds",
+            if bake_hurry() { "on" } else { "off" },
+            h[0] as f64 / frames,
+            h[1] as f64 / frames,
+            h[2] as f64 / 1000.0 / frames,
+            bakes[0],
+            bakes[1] as f64 / 1000.0,
+        );
+    }
 }
 
 /// The log's words for what `MUD_THIN_PROFILE=1` timed ([`Detail::calls`],
@@ -2822,6 +3023,55 @@ mod tests {
         /// Words handed over stay with their recordings, for the test to
         /// look at ([`Front::hand_over`]).
         pub(super) static KEEP_HERE: Cell<bool> = const { Cell::new(false) };
+        /// Recordings given back to our threads ([`give_to_threads`]) while
+        /// [`KEEP_HERE`] is on.
+        pub(super) static GIVEN: std::cell::RefCell<Vec<Arc<Recording>>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// `MUD_BAKE_HURRY`: what a bake's bind waits for goes ahead of the
+    /// rest, in its order; one taken out of the waiting is the taker's
+    /// alone; it is translated up to what was handed over when the bind came,
+    /// and what came after goes back to our threads.
+    #[test]
+    fn a_bake_hurries_what_it_waits_for_and_translates_what_no_thread_began() {
+        let recordings: Vec<Arc<Recording>> = (0..4).map(|_| Arc::new(Recording::new(0))).collect();
+        let mut ready: VecDeque<Arc<Recording>> = recordings.iter().cloned().collect();
+        let mut urgent: VecDeque<Arc<Recording>> = VecDeque::new();
+        let wanted: std::collections::HashSet<usize> = [3, 1].iter().map(|&i| Arc::as_ptr(&recordings[i]) as usize).collect();
+        assert_eq!(move_ahead(&mut ready, &mut urgent, &wanted), 2);
+        let at = |q: &VecDeque<Arc<Recording>>| q.iter().map(|r| recordings.iter().position(|x| Arc::ptr_eq(x, r)).unwrap()).collect::<Vec<_>>();
+        assert_eq!(at(&urgent), [1, 3], "in their order");
+        assert_eq!(at(&ready), [0, 2]);
+        // (Not among `READY`, which another test's thread takes from.)
+        KEEP_HERE.set(true);
+        let r = Arc::new(Recording::new(0));
+        {
+            let mut inner = held(&r.inner);
+            // A call that is neither a close nor what the other tests log,
+            // twice; then the close (a list of ours left open is closed when
+            // it goes).
+            for words in [vec![0x7777], vec![0x7777], vec![CLOSE]] {
+                inner.chunks.push_back(words);
+                inner.handed += 1;
+            }
+            inner.scheduled = true;
+        }
+        held(&URGENT).push_back(r.clone());
+        assert!(take_waiting(&r));
+        assert!(!take_waiting(&r), "taken once");
+        r.run_until(2);
+        assert_eq!(held(&r.inner).translated, 2);
+        let given = GIVEN.take();
+        assert_eq!(given.len(), 1, "the rest goes back to our threads");
+        assert!(Arc::ptr_eq(&given[0], &r));
+        assert!(held(&r.inner).scheduled, "still theirs to run");
+        r.run_until(3);
+        let inner = held(&r.inner);
+        assert_eq!((inner.translated, inner.chunks.len(), inner.scheduled), (3, 0, false));
+        drop(inner);
+        assert!(r.done());
+        assert!(GIVEN.take().is_empty());
+        KEEP_HERE.set(false);
     }
 
     /// [`super::translate`] in the tests: no list is made, the calls are

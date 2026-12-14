@@ -1408,6 +1408,9 @@ fn cost(request: &Request) -> u64 {
 }
 
 fn work(scheduler: &'static Scheduler) {
+    // (`MUD_CORE_RULES`: reads ahead of need, on the slow cores; 2026-12-14.)
+    #[cfg(windows)]
+    mudskipper_gpu::ahead_of_need("dstorage");
     if workers_below() {
         // SAFETY: this thread's own priority.
         unsafe {

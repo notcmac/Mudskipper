@@ -52,6 +52,7 @@ use std::time::{Duration, Instant};
 
 use super::This;
 
+mod early;
 mod oncpu;
 
 /// One thing in the line: what it stands at, if it does, and what it does.
@@ -162,6 +163,12 @@ pub(super) trait Work: Send {
     /// numbers.
     fn stands(&self) -> usize {
         STOOD_OTHER
+    }
+    /// `MUD_PRESENT_EARLY`'s guard (2026-12-14), of a present: whether the
+    /// title may be let go before it is sent, as far as the console's flip
+    /// rule goes (our card has run the frame before); `None`: not known.
+    fn early_safe(&self) -> Option<bool> {
+        Some(true)
     }
 }
 
@@ -389,35 +396,67 @@ impl<W: Work> Lane<W> {
     /// Whether it returned early.
     pub(super) fn wait_presents_early(&self, most: usize, budget_us: u64, per_run_us: impl Fn() -> u64) -> bool {
         let mut state = self.lock();
-        loop {
+        // (`early::guard`: counted once a present.)
+        let (mut held, mut older) = (false, false);
+        let let_go = loop {
             if state.presents <= most {
-                return false;
+                break false;
             }
             if state.presents == most + 1 {
-                let Some(present) = state.items.iter().find(|e| e.what.shows()).map(|e| e.number) else {
+                let Some(at) = state.items.iter().position(|e| e.what.shows()) else {
                     // Being sent now.
-                    return false;
+                    break false;
                 };
-                let (mut runs, mut unmet) = (0usize, false);
-                for e in state.items.iter().filter(|e| e.number < present) {
-                    if e.what.folded() || e.what.runs() {
-                        runs += 1;
-                    } else if let Some(ask) = e.what.ask() {
-                        unmet |= !W::met(&ask);
+                let present = state.items[at].number;
+                if state.presents > 1 {
+                    // (2026-12-14) An earlier frame of the title's is still
+                    // in the line: the title is not let go before it is
+                    // sent (its next frame may take that frame's memory).
+                    older = true;
+                } else {
+                    let (mut runs, mut unmet) = (0usize, false);
+                    for e in state.items.iter().filter(|e| e.number < present) {
+                        if e.what.folded() || e.what.runs() {
+                            runs += 1;
+                        } else if let Some(ask) = e.what.ask() {
+                            unmet |= !W::met(&ask);
+                        }
                     }
-                }
-                if early_enough(runs, state.running.is_some(), unmet, per_run_us(), budget_us) {
-                    if state.early.len() >= 8 {
-                        state.early.pop_front();
+                    if early_enough(runs, state.running.is_some(), unmet, per_run_us(), budget_us) {
+                        match state.items[at].what.early_safe() {
+                            Some(false) => held = true,
+                            safe => {
+                                if safe.is_none() {
+                                    early::guard(early::G_UNCHECKED);
+                                }
+                                if state.early.len() >= 8 {
+                                    state.early.pop_front();
+                                }
+                                state.early.push_back((present, Instant::now()));
+                                break true;
+                            }
+                        }
                     }
-                    state.early.push_back((present, Instant::now()));
-                    return true;
                 }
             }
             // (What is before the present moves without a word while a
             // submission is prepared: looked at again every millisecond.)
             state = self.moved.wait_timeout(state, Duration::from_millis(1)).unwrap_or_else(|e| e.into_inner()).0;
+        };
+        drop(state);
+        if held {
+            early::guard(early::G_HELD);
         }
+        if older {
+            early::guard(early::G_OLDER);
+        }
+        let_go
+    }
+
+    /// Whether a present whose title thread was let go early
+    /// ([`Lane::wait_presents_early`]) is still in the line.
+    fn early_unsent(&self) -> bool {
+        !self.lock().early.is_empty()
     }
 
     /// Waits until at most `most` submissions are in the line, or what is
@@ -466,6 +505,11 @@ impl<W: Work> Lane<W> {
                     let stood = since.elapsed().as_micros() as u64;
                     STOOD[why].fetch_add(stood, Relaxed);
                     SO_FAR[why].fetch_add(stood, Relaxed);
+                    // (`MUD_PRESENT_EARLY`'s lead-in, 2026-12-14: the line's
+                    // stand at nothing, and whether it was given work.)
+                    if why == STOOD_EMPTY {
+                        early::line_stood(since, !state.items.is_empty());
+                    }
                 }
                 (state.asked, state.next)
             };
@@ -814,9 +858,16 @@ impl<W: Work> Lane<W> {
         chose(choosing);
         let number = entry.number;
         entry.what.go(forced);
-        if runs > 0 && present_early_us().is_some() {
-            // (`MUD_PRESENT_EARLY`: what a submission takes the line.)
-            per_run_seen(choosing.elapsed().as_micros() as u64 / runs as u64);
+        if early::armed() {
+            // (`MUD_PRESENT_EARLY`: what a submission takes the line, and
+            // what its present does.)
+            let took = choosing.elapsed().as_micros() as u64;
+            if runs > 0 {
+                per_run_seen(took / runs as u64);
+                early::line_ran(took);
+            } else if shows {
+                early::present_took(took);
+            }
         }
         {
             let mut state = self.lock();
@@ -845,8 +896,10 @@ enum Job {
     /// they run in.
     Run(usize, Vec<crate::list::Detached>, Vec<usize>),
     /// A submission whose lists are being translated ([`crate::list::thin`]):
-    /// the parts of it are known when they are; carries its R2 / M4 prep handle.
-    Lists(usize, Recordings, std::sync::Arc<crate::host::prep::SubmissionPrep>),
+    /// the parts of it are known when they are; carries its R2 / M4 prep handle,
+    /// and with `MUD_UNFOLD_EARLY` the parts if they were made ahead of its
+    /// turn ([`early::Unfolded`]).
+    Lists(usize, Recordings, std::sync::Arc<crate::host::prep::SubmissionPrep>, Option<std::sync::Arc<early::Unfolded<Job>>>),
     /// Parts taken along with a submission ([`crate::host::joins`]): where they
     /// begin in the order, and the signals given behind them.
     Joined(usize, Vec<crate::list::Detached>, Vec<usize>, Vec<usize>, Vec<(usize, u64)>),
@@ -878,7 +931,7 @@ impl Work for Job {
         match self {
             &Job::Wait(fence, value) => Some(Ask::Wait(fence, value)),
             Job::Value(wait) => Some(Ask::Value(*wait)),
-            Job::Lists(_, lists, _) => Some(Ask::Lists(lists.clone())),
+            Job::Lists(_, lists, ..) => Some(Ask::Lists(lists.clone())),
             _ => None,
         }
     }
@@ -888,11 +941,24 @@ impl Work for Job {
     }
 
     fn unfold(self) -> Vec<Self> {
-        let Job::Lists(queue, recordings, prep) = self else {
+        let Job::Lists(queue, recordings, prep, made) = self else {
             return vec![self];
         };
-        let lists: Vec<This> = recordings.iter().map(|r| r.back()).collect();
-        let jobs = jobs_of(queue as This, &lists, Some(prep));
+        // (`MUD_UNFOLD_EARLY`: made by the thread that ended the translation;
+        // claimed in `before_unfold`, so this never waits.)
+        let jobs = match made.as_deref().and_then(early::Unfolded::take) {
+            Some(jobs) => {
+                early::UNFOLDS[early::U_TAKEN].fetch_add(1, Relaxed);
+                jobs
+            }
+            None => {
+                if made.is_some() {
+                    early::UNFOLDS[early::U_LINE].fetch_add(1, Relaxed);
+                }
+                let lists: Vec<This> = recordings.iter().map(|r| r.back()).collect();
+                jobs_of(queue as This, &lists, Some(prep))
+            }
+        };
         // It stood for one submission not begun.
         let runs = jobs.iter().filter(|j| j.runs()).count() as u64;
         QUEUED.fetch_add(runs, Relaxed);
@@ -902,7 +968,11 @@ impl Work for Job {
     }
 
     fn before_unfold(&self) {
-        if let Job::Lists(_, _, prep) = self {
+        if let Job::Lists(_, _, prep, made) = self {
+            // (Not under the line's lock: a thread may be making the parts.)
+            if let Some(made) = made {
+                made.claim();
+            }
             prep.before_unfold();
         }
     }
@@ -961,6 +1031,15 @@ impl Work for Job {
 
     fn shows(&self) -> bool {
         matches!(self, Job::Present(..))
+    }
+
+    fn early_safe(&self) -> Option<bool> {
+        // The title's next frame may take the per-frame blocks of the frame
+        // before this one: our card has to have run that frame's present.
+        match self {
+            Job::Present(_, _, shown) if shown.frame > 1 => crate::frame::flip::card_ran(shown.frame - 1),
+            _ => Some(true),
+        }
     }
 
     fn runs(&self) -> bool {
@@ -1365,37 +1444,26 @@ fn frames_most() -> usize {
     *MOST.get_or_init(|| number("MUD_SUBMIT_FRAMES").unwrap_or(0))
 }
 
-/// `MUD_PRESENT_EARLY` (off by default; C1 of the CPU sweep, 2026-12-12): the
+/// `MUD_PRESENT_EARLY` (`auto` on by default since 2026-12-14 (the user's drive 01:13 with the fps plan's switches: heavy traffic 36 → 43 fps, 1% low 10 → 21; the user: it felt really good);
+/// `0` or `off` turns it off; C1 of the CPU sweep, 2026-12-12): the
 /// title's present returns a little before its frame is sent
 /// ([`Lane::wait_presents_early`]): once the line has begun the frame's last
 /// submission, or has at most this much of its work left before the
-/// present. `1`: 2 ms; another number: that many ms (at most 8). The
-/// title's 1.7-2.0 ms restart after its present then overlaps the line's
-/// last work (the line is the CPU's critical path at 16.5 ms a frame). Its
-/// next frame's input may be read up to that much sooner: the frame-rate
-/// line says how much it gained. In microseconds; `None`: off.
-fn present_early_us() -> Option<u64> {
-    static US: OnceLock<Option<u64>> = OnceLock::new();
-    *US.get_or_init(|| {
-        let us = present_early_of(std::env::var("MUD_PRESENT_EARLY").ok().as_deref());
-        if let Some(us) = us {
-            tracing::info!(budget_ms = us as f64 / 1000.0, "the title's present returns once its frame is nearly sent (MUD_PRESENT_EARLY)");
-        }
-        us
-    })
+/// present. `1`: 2 ms; another number: that many ms (at most 8); `auto`
+/// (2026-12-14): sized to the title's lead-in, 2-8 ms (the line's stand at
+/// nothing after a release, `early::LeadIn`); `MUD_AB` can flip it
+/// ([`early`]). The title's restart after its present then overlaps the
+/// line's last work (the line is the CPU's critical path). Its next frame's
+/// input may be read up to that much sooner: the frame-rate line says how
+/// much it gained.
+pub(super) fn present_early_armed() -> bool {
+    early::armed()
 }
 
-/// [`present_early_us`] for the variable's text.
-fn present_early_of(value: Option<&str>) -> Option<u64> {
-    let value = value?.trim();
-    if value == "1" {
-        return Some(2000);
-    }
-    let ms: f64 = value.parse().ok()?;
-    if ms.is_nan() || ms <= 0.0 {
-        return None;
-    }
-    Some((ms.min(8.0) * 1000.0) as u64)
+/// For a frame's line of the F2 recording: what `MUD_PRESENT_EARLY` did in
+/// the frame (none while it is not armed).
+pub(super) fn present_early_frame_text() -> Option<String> {
+    early::frame_text()
 }
 
 /// Whether the title may be let go at its present with `runs` submissions
@@ -1432,16 +1500,18 @@ static EARLY: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 fn early_sent(gained_us: u64) {
     EARLY[1].fetch_add(gained_us, Relaxed);
     EARLY[2].fetch_max(gained_us, Relaxed);
+    early::sent(gained_us);
 }
 
 /// For the frame-rate line: what `MUD_PRESENT_EARLY` did.
 fn early_line(frames: f64) {
-    let Some(budget) = present_early_us() else {
+    if !early::armed() {
         return;
-    };
+    }
+    let budget = early::budget_now().unwrap_or(0);
     let e = EARLY.each_ref().map(|n| n.swap(0, Relaxed) as f64);
     tracing::info!(
-        "the title's present let go before its frame was sent (MUD_PRESENT_EARLY, {:.1} ms): {:.0} of {:.0} presents ({:.1} a \
+        "the title's present let go before its frame was sent (MUD_PRESENT_EARLY, {:.1} ms now): {:.0} of {:.0} presents ({:.1} a \
          frame), the title {:.2} ms sooner on average (the longest {:.2} ms; its next frame's input read up to that much \
          sooner), {:.2} ms a frame in all; a submission takes the line {:.2} ms lately",
         budget as f64 / 1000.0,
@@ -1551,6 +1621,20 @@ pub(super) fn no_drain_here() {
     OURS.set(true);
 }
 
+/// Does `work`, which the line may wait for, as [`no_drain_here`]'s
+/// threads do: no drain inside it (`MUD_BAKE_HURRY`, 2026-12-14: a title
+/// thread translating lists the line may stand at).
+pub(super) fn no_drain_while<R>(work: impl FnOnce() -> R) -> R {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            OURS.set(self.0);
+        }
+    }
+    let _back = Back(OURS.replace(true));
+    work()
+}
+
 /// Before something that has to see the submissions made so far sent: they
 /// are, as far as they are free to run. Not on our own thread, which is
 /// inside one of them.
@@ -1572,6 +1656,8 @@ static PREP_SEQ: AtomicU64 = AtomicU64::new(1);
 /// A submission of `lists` to queue `this`.
 pub(super) fn submit(this: This, lists: &[This]) {
     let queue = this as usize;
+    // (`MUD_PRESENT_EARLY`: the title's lead-in since its present ends.)
+    early::submitted();
     let seq = PREP_SEQ.fetch_add(1, Relaxed);
     let behind_wait = LANE.has_wait(queue);
     if crate::list::thin::on() {
@@ -1594,12 +1680,21 @@ pub(super) fn submit(this: This, lists: &[This]) {
             behind_wait,
         );
         let left = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(recordings.len()));
+        // (`MUD_UNFOLD_EARLY`: the parts made by the thread that ends the
+        // last list's translation. The recordings are the entry's: weak here.)
+        let made = early::unfold_armed().then(|| std::sync::Arc::new(early::Unfolded::new()));
+        let weak = std::sync::Arc::downgrade(&recordings);
         for r in recordings.iter() {
             let left = left.clone();
             let prep = prep.clone();
+            let made = made.clone();
+            let weak = weak.clone();
             r.on_done(move || {
                 if left.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
                     prep.mark_ready();
+                    if let Some(made) = made {
+                        unfold_now(queue, &weak, &prep, &made);
+                    }
                 }
             });
         }
@@ -1609,7 +1704,7 @@ pub(super) fn submit(this: This, lists: &[This]) {
         STATS[DEEPEST].fetch_max(before + 1, Relaxed);
         {
             let _pushing = part_span(Part::ExPush);
-            LANE.push(queue, [Job::Lists(queue, recordings, prep)]);
+            LANE.push(queue, [Job::Lists(queue, recordings, prep, made)]);
         }
         room(before + 1);
         return;
@@ -1639,6 +1734,53 @@ fn room(queued: u64) {
         LANE.wait_runs(runs_most());
         STATS[ROOM].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
         crate::titlecalls::part(crate::titlecalls::Part::ExRoom, began.elapsed());
+    }
+}
+
+/// `MUD_UNFOLD_EARLY` (2026-12-14): the last list of a submission to `queue`
+/// was translated just now, on this thread; its parts ([`jobs_of`]) are made
+/// here unless the line came first ([`early::Unfolded`]). Only on a thread
+/// that translates lists (not a title thread that found them translated at
+/// its submit call, nor one translating them itself), not with
+/// `MUD_SUBMIT_PREP` on (its planning reads the lists until their turn) nor
+/// with `MUD_COMPUTE_QUEUE` on (the type of the host list each title list
+/// gets next is decided in the order of the submissions). The lists taken
+/// are the recordings' lists of ours, which nothing of the title's touches;
+/// the parts wait in the submission's entry for its turn.
+fn unfold_now(
+    queue: usize,
+    recordings: &std::sync::Weak<[std::sync::Arc<crate::list::thin::Recording>]>,
+    prep: &std::sync::Arc<crate::host::prep::SubmissionPrep>,
+    made: &early::Unfolded<Job>,
+) {
+    if !early::unfold_on() {
+        return;
+    }
+    let why_not = if !crate::list::thin::translating() {
+        Some(early::U_NOT_TRANSLATOR)
+    } else if crate::host::prep::on() {
+        Some(early::U_PREP)
+    } else if crate::host::cq::stage() != 0 {
+        Some(early::U_QUEUES)
+    } else {
+        None
+    };
+    if let Some(why) = why_not {
+        early::UNFOLDS[why].fetch_add(1, Relaxed);
+        return;
+    }
+    let Some(recordings) = recordings.upgrade() else {
+        return;
+    };
+    let began = Instant::now();
+    let done = made.make(|| {
+        prep.before_unfold();
+        let lists: Vec<This> = recordings.iter().map(|r| r.back()).collect();
+        jobs_of(queue as This, &lists, Some(prep.clone()))
+    });
+    if done {
+        early::UNFOLDS[early::U_MADE].fetch_add(1, Relaxed);
+        early::UNFOLDS[early::U_MADE_US].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     }
 }
 
@@ -1718,18 +1860,31 @@ pub(super) fn present(
 ) {
     QUEUED.fetch_add(1, Relaxed);
     STATS[PRESENTS].fetch_add(1, Relaxed);
+    // (`MUD_PRESENT_EARLY`'s guard: the frame the title was let go early
+    // from should be sent before it presents again.)
+    if early::armed() && LANE.early_unsent() {
+        early::guard(early::G_OUTRAN);
+    }
     LANE.push(this as usize, [Job::Present(texture, overlay, shown)]);
     let began = Instant::now();
     let _waiting = crate::timeline::span("a present waits for the one before it to be sent");
-    match present_early_us() {
+    let let_go = match early::budget_now() {
         Some(budget) => {
             EARLY[3].fetch_add(1, Relaxed);
-            if LANE.wait_presents_early(frames_most(), budget, || PER_RUN_US.load(Relaxed)) {
+            let early = LANE.wait_presents_early(frames_most(), budget, || PER_RUN_US.load(Relaxed));
+            if early {
                 EARLY[0].fetch_add(1, Relaxed);
             }
+            early.then_some(budget)
         }
-        None => LANE.wait_presents(frames_most()),
-    }
+        None => {
+            LANE.wait_presents(frames_most());
+            None
+        }
+    };
+    // (The title's lead-in to its next frame's work begins: let go early by
+    // the budget, or once its frame was sent.)
+    early::released(let_go);
     let waited = began.elapsed().as_micros() as u64;
     // (`MUD_INPUT_LATE`, `crate::lowlag`: one load when off.)
     crate::lowlag::title_waited(waited);
@@ -1769,6 +1924,7 @@ pub(super) fn line(frames: f64) {
         s[JOINED] / frames
     );
     early_line(frames);
+    early::line(frames);
     if let Some(text) = oncpu::text(frames) {
         tracing::info!("{text}");
     }
@@ -1885,6 +2041,10 @@ mod tests {
         Value(&'static str),
         /// Stands for a group of that name; the line it is in.
         Folded(&'static str, Log, Arc<Lane<T>>),
+        /// Stands for a group of that name, whose parts may have been made
+        /// ahead of its turn (`MUD_UNFOLD_EARLY`); else the line makes them,
+        /// named so.
+        Early(&'static str, Log, Arc<early::Unfolded<T>>),
     }
 
     impl Work for T {
@@ -1902,14 +2062,17 @@ mod tests {
             matches!(self, T::Present(..))
         }
         fn runs(&self) -> bool {
-            matches!(self, T::Run(..) | T::Slow(..) | T::Group(..) | T::Folded(..))
+            matches!(self, T::Run(..) | T::Slow(..) | T::Group(..) | T::Folded(..) | T::Early(..))
         }
         fn folded(&self) -> bool {
-            matches!(self, T::Folded(..))
+            matches!(self, T::Folded(..) | T::Early(..))
         }
         fn unfold(self) -> Vec<T> {
             match self {
                 T::Folded(name, log, _) => vec![T::Group(vec![name], log, Vec::new())],
+                T::Early(name, log, made) => {
+                    made.take().unwrap_or_else(|| vec![T::Group(vec![if name == "a" { "a by the line" } else { name }], log, Vec::new())])
+                }
                 other => vec![other],
             }
         }
@@ -1918,6 +2081,12 @@ mod tests {
                 let free = lane.state.try_lock().is_ok();
                 log.lock().unwrap().push(format!("{name} {}", if free { "free" } else { "under the line's lock" }));
             }
+            if let T::Early(_, _, made) = self {
+                made.claim();
+            }
+        }
+        fn early_safe(&self) -> Option<bool> {
+            CARD_RAN.get()
         }
         fn take_along(&mut self, next: T) -> Result<bool, T> {
             let T::Group(names, _, signals) = self else {
@@ -1957,7 +2126,7 @@ mod tests {
         }
         fn go(self, forced: bool) {
             match self {
-                T::Value(_) | T::Folded(..) => {}
+                T::Value(_) | T::Folded(..) | T::Early(..) => {}
                 T::Wait(..) => {
                     if forced {
                         FORCED_HERE.with(|f| f.set(f.get() + 1));
@@ -2017,6 +2186,70 @@ mod tests {
         static QUEUES_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static SEEN: std::cell::RefCell<Vec<(usize, Option<(usize, usize)>)>> = const { std::cell::RefCell::new(Vec::new()) };
         static DONE: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// What [`Work::early_safe`] says of a present in a test.
+        static CARD_RAN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(Some(true)) };
+    }
+
+    /// `MUD_UNFOLD_EARLY`: parts made ahead of their submission's turn, the
+    /// later submission's first, are done in the title's order all the same;
+    /// a submission whose parts nobody made early is unfolded by the line.
+    #[test]
+    fn parts_made_early_keep_the_titles_order() {
+        let log: Log = Default::default();
+        let part = |name| T::Group(vec![name], log.clone(), Vec::new());
+        let (a, b) = (Arc::new(early::Unfolded::new()), Arc::new(early::Unfolded::new()));
+        let lane = Lane::new();
+        lane.push(1, [T::Early("a", log.clone(), a.clone())]);
+        lane.push(2, [T::Run("other queue", log.clone())]);
+        lane.push(1, [T::Early("b", log.clone(), b.clone()), part("c")]);
+        // b's translation ended first: its parts are made now, a's not.
+        assert!(b.make(|| vec![part("b made early")]));
+        look(&lane);
+        assert_eq!(*log.lock().unwrap(), ["a by the line+b made early+c", "other queue"]);
+        assert!(!a.make(|| panic!("the line made a's")), "the line came first");
+        let state = lane.lock();
+        assert_eq!((state.runs, state.items.len()), (0, 0));
+    }
+
+    /// `MUD_PRESENT_EARLY`'s guard: never let go early while an earlier frame
+    /// is in the line, nor while the card has not run the frame before; let go
+    /// as without the switch once the present is sent.
+    #[test]
+    fn an_early_present_is_held_for_an_earlier_frame_and_the_card() {
+        let log: Log = Default::default();
+        // Two frames in the line (`MUD_SUBMIT_FRAMES=1`): not early, even
+        // with nothing before the newer present.
+        let lane = Lane::new();
+        lane.push(1, [T::Present("frame 1", log.clone())]);
+        lane.push(1, [T::Present("frame 2", log.clone())]);
+        let lane: &'static Lane<T> = Box::leak(Box::new(lane));
+        let opener = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(20));
+            let limit = lane.lock().next;
+            // (Only the first goes: the second is the one waited for, and
+            // stays.)
+            lane.step(limit);
+        });
+        assert!(!lane.wait_presents_early(1, 8000, || 1), "returned as without the switch");
+        opener.join().unwrap();
+        assert!(lane.lock().early.is_empty());
+        // The card has not run the frame before: held until the present is
+        // sent.
+        CARD_RAN.set(Some(false));
+        let lane: &'static Lane<T> = Box::leak(Box::new(Lane::new()));
+        lane.push(1, [T::Present("held", log.clone())]);
+        let sender = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(20));
+            look(lane);
+        });
+        assert!(!lane.wait_presents_early(0, 8000, || 1));
+        sender.join().unwrap();
+        // Not known: let go.
+        CARD_RAN.set(None);
+        let lane = Lane::new();
+        lane.push(1, [T::Present("unknown", log.clone())]);
+        assert!(lane.wait_presents_early(0, 8000, || 1));
+        CARD_RAN.set(Some(true));
     }
 
     /// What is prepared ahead is waited for before its parts take its place,
@@ -2296,13 +2529,7 @@ mod tests {
     /// `MUD_PRESENT_EARLY`: the switch's text, and when the title is let go.
     #[test]
     fn an_early_present_waits_for_the_last_submission_or_the_budget() {
-        assert_eq!(present_early_of(None), None);
-        assert_eq!(present_early_of(Some("0")), None);
-        assert_eq!(present_early_of(Some("off")), None);
-        assert_eq!(present_early_of(Some("1")), Some(2000), "on: 2 ms");
-        assert_eq!(present_early_of(Some("3")), Some(3000));
-        assert_eq!(present_early_of(Some("1.5")), Some(1500));
-        assert_eq!(present_early_of(Some("40")), Some(8000), "at most 8 ms");
+        // (The switch's text: `early`'s tests.)
         // Only what is being done is left: the frame's last submission began.
         assert!(early_enough(0, true, false, 9000, 2000));
         assert!(early_enough(0, false, false, 0, 2000));
