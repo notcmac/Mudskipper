@@ -122,6 +122,9 @@ pub mod titlecalls;
 // The game's threads' time on the processor and the pager's changes, per
 // frame of the F2 recording (2026-12-13).
 pub mod threadcpu;
+// What the title's threads wait on, the busiest's per frame of the F2
+// recording (MUD_REC_TITLE_WAITS; 2026-12-14).
+pub mod titlewaits;
 mod refreshcost;
 #[cfg(windows)]
 pub mod antilag;
@@ -359,7 +362,7 @@ mod home;
 
 #[cfg(windows)]
 pub use cores::{
-    keep_off_slow_cores, keep_with_title_audio, thread_on_slow_core, title_named_processors, title_names_processors,
+    ahead_of_need, keep_off_slow_cores, keep_with_title_audio, thread_on_slow_core, title_named_processors, title_names_processors,
     title_sets_process_boost,
 };
 #[cfg(windows)]

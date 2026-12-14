@@ -53,6 +53,8 @@ pub(crate) fn start() {
         return;
     }
     let spawned = std::thread::Builder::new().name("mudskipper-ram-census".into()).spawn(|| {
+        // (`MUD_CORE_RULES`: work ahead of need, on the slow cores.)
+        crate::cores::ahead_of_need("mudskipper-ram-census");
         loop {
             std::thread::sleep(std::time::Duration::from_secs(10));
             // (`MUD_HEAP_OPTIMIZE`: the heaps' free memory given back first.)

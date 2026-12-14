@@ -606,7 +606,7 @@
     "launcher.sharpen.label": "Netteté",
     "launcher.sharpen.short": "Redonne le détail que la mise à l'échelle adoucit. Désactivé garde l'image du jeu telle quelle.",
     "launcher.side.pc": "Votre PC",
-    "launcher.slow_cores.help": "CPU Intel avec P-cores et E-cores : les threads de travail du jeu tournent sur les E-cores, laissant les P-cores au rendu. Activé par défaut ; aucun changement sur les CPU à un seul type de cœur. Toujours désactivé sur les CPU AMD.",
+    "launcher.slow_cores.help": "CPU Intel avec P-cores et E-cores : les threads de travail du jeu tournent sur les E-cores, laissant les P-cores au rendu. Désactivé par défaut depuis la v1.5.3 (moins de saccades) ; aucun changement sur les CPU à un seul type de cœur. Toujours désactivé sur les CPU AMD.",
     "launcher.slow_cores.label": "Threads du jeu sur E-cores",
     "launcher.slow_cores.short": "Processeurs Intel : fait tourner les threads de travail du jeu sur les cœurs E.",
     "launcher.soft.help": "Le streaming passe par une table de pages à nous : pas de gels en conduisant. Recommandé.",

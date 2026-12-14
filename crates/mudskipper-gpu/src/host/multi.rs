@@ -914,7 +914,10 @@ fn wait_idle(most: Duration) {
 /// generation, the game's picture alone. False: the present goes on as
 /// usual.
 pub(super) fn taken(host: &Host, texture: &ID3D12Resource, state: u32, frame: u64) -> bool {
-    if pacing() {
+    // (`MUD_PRESENT_OFF_LINE`, 2026-12-14: a present handed off the line is
+    // shown plainly; taken here it would send on the drawing queue out of
+    // the line's order.)
+    if pacing() || super::present_off::on_thread() {
         return false;
     }
     // (The lane switched off: its work runs before the game's queue makes
