@@ -5,6 +5,9 @@ members = ["crates/*", "apps/*", "xtask"]
 exclude = ["tests/fixtures"]
 
 [workspace.package]
+# 1.5.4 since 2026-12-14 (the user: "rev up for a hotfix", "if were at 1.5.3 then move to 1.5.4"): the
+# AMD first-start warm fix, the NVIDIA Ultrawide pool fix and the AMD car paint and shadow flicker fixes.
+# 1.5.1 to 1.5.3 (2026-12-13 and 14) were the AMD engine's updates. Every release raises this number.
 # 1.5.0 since 2026-12-13 (the user: "do a release canditate for now", then "no were going to v1.5 like i
 # said earlier for full launch and post public release and official launch day bug fixes"): the launcher
 # shows v1.5. Its first test build is v1.5.0-rc.2: rc.1 was the CMAC Engine preview of 2026-12-12, whose
@@ -20,7 +23,7 @@ exclude = ["tests/fixtures"]
 # engine, the clothing and hitch fixes, newest cmac, MiniXS and vodka). 1.3.0 since 2026-12-10 (CMAC on AMD
 # cards, the Info tab, the best-settings sheet); the launcher shows v1.3. (1.1.1 since 2026-12-08 evening: "release 1.1.1", cmac's newest
 # code, the RAM and shader heap fixes; 1.1.0 earlier that day: "release 1.1"; 1.0.0 before: "change launcher to v1.0".)
-version = "1.5.3"
+version = "1.5.4"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
