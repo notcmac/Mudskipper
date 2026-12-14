@@ -18,10 +18,12 @@
 //! What the upscaler is given is light as it is (floats): it is made 8-bit
 //! with one exposure for the whole recording, measured on the first picture
 //! that is not black (`MUD_REC_PICTURES_EXPOSURE`: so many stops more, or
-//! fewer; `each`: each picture measured on itself), through ACES's filmic
-//! curve, so that the pictures compare with each other; it is not the game's
-//! own tone curve. A texel that is no number or infinite is drawn magenta,
-//! and counted.
+//! fewer; `each`: each picture measured on itself), and measured again on
+//! a picture once 90 in a row lie more than 2 stops from it (since 2026-12-14:
+//! a dim fade-in first picture had washed out a whole recording), through
+//! ACES's filmic curve, so that the pictures compare with each other; it is
+//! not the game's own tone curve. A texel that is no number or infinite is
+//! drawn magenta, and counted.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
@@ -616,6 +618,9 @@ struct Look {
     each: bool,
     /// The recording's exposure, once measured.
     fixed: Option<f32>,
+    /// Pictures in a row whose own measure is more than [`RESETTLE_RATIO`]
+    /// away from `fixed` ([`RESETTLE_AFTER`]).
+    off_for: u32,
     /// 8-bit sRGB of each half (by its bits), for the exposure of these bits.
     table: Vec<u8>,
     table_for: Option<u32>,
@@ -623,7 +628,7 @@ struct Look {
 
 impl Look {
     fn new(stops: f32, each: bool) -> Self {
-        Look { stops, each, fixed: None, table: Vec::new(), table_for: None }
+        Look { stops, each, fixed: None, off_for: 0, table: Vec::new(), table_for: None }
     }
 
     /// A picture's 8-bit RGB from `rows` of `[width, height, pitch]`, the
@@ -665,10 +670,26 @@ impl Look {
     }
 
     fn exposure(&mut self, rows: &[u8], shape: [usize; 3], pixel: Pixel) -> f32 {
-        if let Some(fixed) = self.fixed.filter(|_| !self.each) {
-            return fixed;
-        }
         let stops = 2f32.powf(self.stops);
+        if let Some(fixed) = self.fixed.filter(|_| !self.each) {
+            // Measured again once the pictures stay far from it (2026-12-14):
+            // a recording started at the launch fixed its exposure on a dim
+            // fade-in picture, 3.4 stops above the scene's (105.8 against
+            // 10.2 in another run of the same place), and every picture after
+            // came out washed out and green-tinted while the screen was right.
+            let Some(own) = measured(rows, shape, pixel).map(|e| e * stops) else {
+                self.off_for = 0;
+                return fixed;
+            };
+            let ratio = if own > fixed { own / fixed } else { fixed / own };
+            self.off_for = if ratio > RESETTLE_RATIO { self.off_for + 1 } else { 0 };
+            if self.off_for < RESETTLE_AFTER {
+                return fixed;
+            }
+            self.off_for = 0;
+            self.fixed = Some(own);
+            return own;
+        }
         match measured(rows, shape, pixel) {
             Some(e) => {
                 let e = e * stops;
@@ -682,6 +703,13 @@ impl Look {
         }
     }
 }
+
+/// How far (a factor, here 2 stops) a picture's own measure may lie from the
+/// recording's exposure before it counts toward measuring that again.
+const RESETTLE_RATIO: f32 = 4.0;
+/// Pictures in a row that far off after which the recording's exposure is
+/// measured again, on the last of them (about 1.5 s at 60 a second).
+const RESETTLE_AFTER: u32 = 90;
 
 /// The exposure that puts the mean of a picture's light (by its logarithm,
 /// over every eighth texel each way) at mid grey; `None` for a picture
@@ -1135,6 +1163,20 @@ mod tests {
         assert_eq!((rgb.len(), odd), (w * h * 3, 0));
         let (_, later, _) = look.picture(&rows(w, h, 0.25), [w, h, w * 8], Pixel::F16);
         assert_eq!(later, first);
+        // Measured again only once the pictures stay far from it (a dim
+        // fade-in first picture, 2026-12-14): a picture near it in between
+        // starts the count again.
+        let dim = rows(w, h, 0.25);
+        for _ in 1..RESETTLE_AFTER - 1 {
+            assert_eq!(look.picture(&dim, [w, h, w * 8], Pixel::F16).1, first);
+        }
+        assert_eq!(look.picture(&bright, [w, h, w * 8], Pixel::F16).1, first);
+        for _ in 1..RESETTLE_AFTER {
+            assert_eq!(look.picture(&dim, [w, h, w * 8], Pixel::F16).1, first);
+        }
+        let settled = look.picture(&dim, [w, h, w * 8], Pixel::F16).1;
+        assert!((settled - 2.0 * MID_GREY / 0.25).abs() < 1e-2, "{settled}");
+        assert_eq!(look.picture(&bright, [w, h, w * 8], Pixel::F16).1, settled);
         // Each on itself.
         let mut each = Look::new(0.0, true);
         let (_, a, _) = each.picture(&bright, [w, h, w * 8], Pixel::F16);

@@ -132,7 +132,9 @@ fn ask(shader: Arc<crate::pipeline::Shader>) {
                 if yes {
                     tracing::info!(hash = %shader.hash, "a shader stores through views it picks from the heap (MUD_PICKED_WRITES=1)");
                 }
-                if let Some(t) = shader.translated() {
+                // (And on a mesh program's split translation, where one was
+                // made: `MUD_MESH_SPLIT`'s fallback.)
+                for t in [shader.translated(), shader.split_made()].into_iter().flatten() {
                     t.picks.store(if yes { YES } else { NO }, Relaxed);
                 }
             }

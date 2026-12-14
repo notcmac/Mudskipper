@@ -89,6 +89,9 @@ pub mod settings_hook;
 pub mod stream_pump;
 pub mod submit_merge;
 pub mod title_quality;
+/// The title's ray-traced shadows of moving things kept off while host ray
+/// tracing does not trace the shadows (`MUD_RT_UNTRACED_SHADOWS`, 2026-12-14).
+pub mod untraced_shadows;
 /// A ceiling on the process's working set (`MUD_WORKING_SET_MB`, off unless
 /// set; the master plan's S3.4, from SmokinDoinkV1, 2026-12-06).
 pub mod working_set;

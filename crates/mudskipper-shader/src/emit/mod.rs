@@ -164,7 +164,8 @@ use crate::{ShaderError, io, ir, resource, structure};
 pub use bitcode::census;
 pub use sampler::StaticSampler;
 pub use lower::{
-    MESH_COUNTS_FORM, host_settings, legacy_mul_key, lds_front_on, exact_changes_key, mesh_counts_plans_key, mesh_lds_whole, mesh_quad_ops_on, legacy_ranges_key, legacy_ranges_on, legacy_proofs_key, legacy_proofs_on, mesh_real_counts, mesh_real_counts_on, set_host_max_wave, set_host_rdna,
+    MESH_COUNTS_FORM, host_settings, legacy_mul_key, lds_front_on, exact_changes_key, mesh_counts_plans_key, mesh_lds_whole, mesh_quad_ops_on, legacy_ranges_key, legacy_ranges_on, legacy_proofs_key, legacy_proofs_on, mesh_cull_past_on, mesh_real_counts, mesh_real_counts_on, set_host_max_wave, take_mesh_counts_plan, set_host_rdna,
+    mesh_split_choice, mesh_split_default, set_host_mesh_unsplit, with_mesh_split,
     set_thread_max_wave,
 };
 pub use heap_first::{heap_first_lane, heap_nonuniform_key, heap_nonuniform_programs, key as heap_first_lane_key, set_host_no_byte_views};
@@ -774,6 +775,13 @@ pub struct UserData {
 /// the host the program's own counts, wherever and whenever it was made.
 pub fn translate_with_maxima(container: &[u8]) -> Result<HostShader, ShaderError> {
     lower::with_maxima(|| translate(container))
+}
+
+/// Why the last mesh program this thread translated with real counts was
+/// told the maxima, taken (2026-12-14, for `translate --list`; `None`: it
+/// gives its own, or none was translated so).
+pub fn take_mesh_counts_why() -> Option<String> {
+    lower::take_plan_why()
 }
 
 /// Why a mesh program translated with `MUD_MESH_REAL_COUNTS` is told the
@@ -3420,6 +3428,148 @@ mod tests {
                 }
             }
             eprintln!("{label}: real counts drew");
+            ran += 1;
+        }
+        if ran == 0 {
+            eprintln!("no device with mesh shaders; skipped");
+        }
+    }
+
+    /// [`first_lane_request`] behind a lane test no lane of the group passes
+    /// (`v_cmp_eq_u32 vcc, 33, v1` of 32 lanes): no lane sends the request.
+    fn no_lane_request(vertices: u32, primitives: u32) -> [u32; 7] {
+        let mut words = first_lane_request(vertices, primitives);
+        words[0] = 0x7D84_02A1;
+        words
+    }
+
+    /// The request in form `form`: 0 constants, 1 [`first_lane_request`]
+    /// (through group-shared memory), 2 [`first_lane_request_ending`] (held to
+    /// the end), 3 [`no_lane_request`].
+    fn request_of_form(form: u8, vertices: u32, primitives: u32) -> Vec<u32> {
+        match form {
+            1 => first_lane_request(vertices, primitives).to_vec(),
+            2 => first_lane_request_ending(vertices, primitives).to_vec(),
+            3 => no_lane_request(vertices, primitives).to_vec(),
+            _ => alloc_request(vertices, primitives).to_vec(),
+        }
+    }
+
+    /// A mesh program translated with `MUD_MESH_CULL_PAST` as `on`.
+    fn with_cull_past(on: bool, extra: &[u32]) -> Result<HostShader, ShaderError> {
+        super::lower::TEST_CULL_PAST.set(Some(on));
+        let ms = triangle_mesh_after(extra, TRIANGLE, 4.0);
+        super::lower::TEST_CULL_PAST.set(None);
+        ms
+    }
+
+    /// `MUD_MESH_CULL_PAST` (2026-12-14): off, every form translates as
+    /// before, byte for byte; on, each comes out changed (the maxima in the
+    /// entry with finite positions), its plan the one real counts make
+    /// (`take_mesh_counts_plan`), and dxil.dll, where there is one, takes
+    /// every module.
+    #[test]
+    fn cull_past_keeps_the_maxima_and_validates() {
+        #[cfg(windows)]
+        let mut validator = super::validator::Validator::default_path()
+            .map(|path| super::validator::Validator::load(Some(&path)).unwrap());
+        for (form, plan) in [(0, "after"), (1, "shared"), (2, "at end"), (3, "shared")] {
+            let request = request_of_form(form, 3, 1);
+            let before = triangle_mesh_after(&request, TRIANGLE, 4.0).unwrap().dxil;
+            assert_eq!(with_cull_past(false, &request).unwrap().dxil, before, "form {form}");
+            let _ = super::lower::take_mesh_counts_plan();
+            let on = with_cull_past(true, &request).unwrap_or_else(|e| panic!("form {form}: {e}"));
+            assert_eq!(super::lower::take_mesh_counts_plan(), Some(plan), "form {form}");
+            assert_ne!(on.dxil, before, "form {form}");
+            #[cfg(windows)]
+            if let Some(v) = validator.as_mut() {
+                v.validate(&mut on.dxil.clone()).unwrap_or_else(|e| panic!("form {form}: {e}"));
+            }
+        }
+        // No request: the maxima, as before, with the positions set first.
+        let none = with_cull_past(true, &[]).unwrap();
+        assert_eq!(super::lower::take_mesh_counts_plan(), Some("maxima"));
+        #[cfg(windows)]
+        if let Some(v) = validator.as_mut() {
+            v.validate(&mut none.dxil.clone()).unwrap();
+        }
+    }
+
+    /// On the host GPU and on WARP, with `MUD_MESH_CULL_PAST` (2026-12-14):
+    /// every lane of the program exports its triangle and its vertex, as a
+    /// program may past its count. Told the maxima, they all drew whatever
+    /// the counts (the program's own triangle past its count drawn); with
+    /// the switch, a count of one primitive draws the first lane's triangle
+    /// over the target in every form, a count of none draws nothing, a
+    /// triangle naming a vertex past the vertex count is culled, and a group
+    /// whose request no lane sent draws as told the maxima.
+    #[test]
+    #[cfg(windows)]
+    fn cull_past_draws_what_the_program_asked_for() {
+        use super::host::{Draw, Host, Root};
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_FEATURE_D3D12_OPTIONS7, D3D12_FEATURE_DATA_D3D12_OPTIONS7,
+            D3D12_MESH_SHADER_TIER_NOT_SUPPORTED, D3D12_SHADER_VISIBILITY_MESH,
+        };
+        let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let ps = constant_color();
+        let mut ran = 0;
+        for (label, warp) in [("hardware", false), ("warp", true)] {
+            let Ok(host) = Host::new(warp) else {
+                eprintln!("no SM 6.6 {label} device; skipped");
+                continue;
+            };
+            let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
+            // SAFETY: the query writes the structure of the given size.
+            let queried = unsafe {
+                host.device.CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS7,
+                    (&raw mut options).cast(),
+                    size_of_val(&options) as u32,
+                )
+            };
+            if queried.is_err() || options.MeshShaderTier == D3D12_MESH_SHADER_TIER_NOT_SUPPORTED {
+                eprintln!("no mesh shaders on the {label} device; skipped");
+                continue;
+            }
+            let mut cases = Vec::new();
+            for form in 0..3 {
+                cases.push((form, (3, 1), true));
+                cases.push((form, (0, 0), false));
+            }
+            cases.push((2, (2, 1), false));
+            cases.push((1, (2, 1), false));
+            cases.push((3, (0, 0), true));
+            for (form, (vertices, primitives), lit_all) in cases {
+                let ms = with_cull_past(true, &request_of_form(form, vertices, primitives)).unwrap();
+                let root = host.root_signature_for(&[(&ms, D3D12_SHADER_VISIBILITY_MESH)]).unwrap();
+                let pso = host
+                    .mesh_pipeline_with(&root, &ms.dxil, &ps)
+                    .unwrap_or_else(|e| panic!("{label}: mesh pipeline: {e}"));
+                let texels = host
+                    .draw(
+                        &root,
+                        &pso,
+                        &Draw {
+                            roots: vec![(0, Root::Constants(vec![0]))],
+                            textures: &[],
+                            samplers: &[],
+                            vertices: &[],
+                            stride: 0,
+                            size: (16, 16),
+                            mesh_groups: 1,
+                        },
+                    )
+                    .unwrap_or_else(|e| panic!("{label}: draw: {e}"));
+                let lit = texels.iter().filter(|t| t[3] != 0.0).count();
+                let what = format!("{label}, counts {vertices}/{primitives}, form {form}");
+                if lit_all {
+                    assert!(texels.iter().all(|t| *t == [1.0, 0.5, 0.25, 1.0]), "{what}: {lit} of 256 texels lit");
+                } else {
+                    assert_eq!(lit, 0, "{what}: texels lit past the counts");
+                }
+            }
+            eprintln!("{label}: culled past the counts");
             ran += 1;
         }
         if ran == 0 {

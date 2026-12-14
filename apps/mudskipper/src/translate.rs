@@ -282,10 +282,10 @@ pub fn run(
         mudskipper_shader::emit::set_host_max_wave(lanes);
     }
     // `MUD_HOST_RDNA=1`: as for an AMD RDNA card (`MUD_RDNA_FLOAT`).
-    mudskipper_shader::emit::set_host_rdna(std::env::var_os("MUD_HOST_RDNA").map_or_else(
-        || host_caps.is_some_and(|(_, rdna)| rdna),
-        |v| v == "1",
-    ));
+    let rdna = std::env::var_os("MUD_HOST_RDNA").map_or_else(|| host_caps.is_some_and(|(_, rdna)| rdna), |v| v == "1");
+    mudskipper_shader::emit::set_host_rdna(rdna);
+    // Over-cap mesh programs unsplit as on an AMD card (`MUD_MESH_SPLIT`).
+    mudskipper_shader::emit::set_host_mesh_unsplit(rdna);
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;
@@ -836,6 +836,15 @@ fn translate_programs(container: &Container, programs: Vec<NativeProgram>, examp
                         emit::emit_with_retries(container, &p, &program, &s, &i, &r)
                     } else {
                         emit::with_index_probe(&[], || emit::emit_with_retries(container, &p, &program, &s, &i, &r))
+                    };
+                    // A mesh program's plan of real counts (2026-12-14), in its `--list` lines.
+                    // (With the maxima, why, where real counts were tried.)
+                    let plan = emit::take_mesh_counts_plan();
+                    let why = emit::take_mesh_counts_why();
+                    let label = || match (plan, &why) {
+                        (Some(plan), Some(why)) if p.stage == HwStage::Ms => format!("{} counts={plan} ({why})", label()),
+                        (Some(plan), None) if p.stage == HwStage::Ms => format!("{} counts={plan}", label()),
+                        _ => label(),
                     };
                     match emitted {
                         Ok(shader) => {

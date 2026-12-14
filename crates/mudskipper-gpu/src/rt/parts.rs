@@ -116,6 +116,25 @@ fn parse(text: Option<&str>) -> u8 {
     bits
 }
 
+/// Whether `MUD_RT_PARTS` names the shadows (unset: yes), read at the
+/// start, before [`bits`] is (no line said), for the title's patch made at
+/// load (`mudskipper_loader::untraced_shadows`, `MUD_RT_UNTRACED_SHADOWS`,
+/// 2026-12-14). With `MUD_RT_HOST=1` asked: [`host_asked`].
+pub fn shadows_traced_asked() -> bool {
+    names_shadow(std::env::var("MUD_RT_PARTS").ok().as_deref())
+}
+
+/// Whether the parts `text` names ([`parse`]) have the shadows.
+fn names_shadow(text: Option<&str>) -> bool {
+    parse(text) & Part::Shadow.bit() != 0
+}
+
+/// Whether host ray tracing is asked (`MUD_RT_HOST=1`; whether the card
+/// runs it is known only once the device is made, after the load).
+pub fn host_asked() -> bool {
+    std::env::var_os("MUD_RT_HOST").is_some_and(|v| v == "1")
+}
+
 /// The words of `bits`, for the log.
 fn text(bits: u8) -> String {
     if bits == ALL {
@@ -259,6 +278,18 @@ mod tests {
         assert_eq!(text(ALL), "all");
         assert_eq!(text(0), "none");
         assert_eq!(text(Part::Reflect.bit()), "reflect");
+    }
+
+    #[test]
+    fn the_shadows_named_for_the_load_patch() {
+        // `MUD_RT_UNTRACED_SHADOWS` (2026-12-14) acts only where this is
+        // false: the reflections alone, the light, none.
+        for text in [None, Some(""), Some("reflect,shadow"), Some("all"), Some("shadow"), Some("1"), Some("reflect+shadows")] {
+            assert!(names_shadow(text), "{text:?}");
+        }
+        for text in ["reflect", "none", "0", "light", "reflect,light,other"] {
+            assert!(!names_shadow(Some(text)), "{text}");
+        }
     }
 
     #[test]
