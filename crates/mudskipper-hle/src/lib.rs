@@ -79,6 +79,11 @@ pub use mudskipper_gpu::slotfree;
 /// (`MUD_TEXTURE_DISTANCE`), for the front end's replacement.
 #[cfg(windows)]
 pub use mudskipper_gpu::texdistance;
+/// Host ray tracing asked and its parts' shadows, for the title's patch at
+/// load while the shadows are not traced (`MUD_RT_UNTRACED_SHADOWS`,
+/// 2026-12-14).
+#[cfg(windows)]
+pub use mudskipper_gpu::rt::{host_asked as rt_host_asked, shadows_traced_asked as rt_shadows_traced_asked};
 /// The title's GPU fence wait as a sleep (`MUD_FENCE_WAIT`), for the front
 /// end's call stubs (`mudskipper_loader::fence_wait`).
 #[cfg(windows)]

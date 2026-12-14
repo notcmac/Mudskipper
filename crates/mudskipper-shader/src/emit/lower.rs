@@ -169,7 +169,8 @@ pub(super) fn lower_counted(parts: &Parts, counted: bool) -> Result<Lowered, Sha
     let mut bad = HashMap::new();
     // Mesh programs with [`real_counts_on`]: a try that gives the host the
     // program's own counts, and if that fails, one with the maxima as before.
-    let mesh = parts.native.stage == HwStage::Ms && real_counts_on();
+    // (And with [`cull_past_on`], the same plans to guard the exports.)
+    let mesh = parts.native.stage == HwStage::Ms && (real_counts_on() || cull_past_on());
     let mut counts = mesh;
     loop {
         let mut lower = Lower::new(parts, &bad);
@@ -584,6 +585,9 @@ struct Lower<'a> {
     end_block: Option<usize>,
     end_outputs: BTreeMap<(bool, usize, u8), (V, bool)>,
     end_prim: Option<([V; 3], V)>,
+    /// Mesh, with [`cull_past_on`] and not split: the maxima given in the
+    /// entry, the plan's counts guarding the exports alone (2026-12-14).
+    cull_past: bool,
     /// Mesh: IR blocks whose `s_barrier` is left out.
     no_barrier: HashSet<usize>,
     /// IR blocks whose `s_barrier` not every lane is sure to reach (a lane
@@ -688,12 +692,99 @@ const MESH_SPLIT: u32 = 4;
 const MESH_QUARTER: u32 = 32;
 
 /// Whether mesh programs whose outputs pass the host's 32 KiB at 128 vertices
-/// are split over host groups ([`MESH_SPLIT`]; `MUD_MESH_SPLIT=0`: they
-/// are declared past the cap, which D3D12 does not allow and AMD's driver
-/// takes). Part of the translation: the shader cache keys on it.
+/// are split over host groups ([`MESH_SPLIT`]); unsplit they are declared
+/// past the cap, which D3D12 does not guarantee and AMD's driver takes (the
+/// RX 7900 XTX). The translation being made says ([`with_mesh_split`], the
+/// host's fallback for a program whose unsplit pipeline its driver refused),
+/// else the run's choice ([`mesh_split_default`]). Part of the translation:
+/// the shader cache keys on it.
 fn mesh_split_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("MUD_MESH_SPLIT").is_none_or(|v| v != "0"))
+    MESH_SPLIT_ASKED.get().unwrap_or_else(mesh_split_default)
+}
+
+std::thread_local! {
+    /// This thread's translation's form of over-cap mesh programs
+    /// ([`with_mesh_split`]); `None`: the run's ([`mesh_split_default`]).
+    static MESH_SPLIT_ASKED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// While `f` translates (on this thread), over-cap mesh programs are split
+/// (`split`) or not, whatever the run's choice: the host's fallback
+/// (`mudskipper-gpu`'s pipelines) translates a program split when its
+/// unsplit pipeline was refused, and keys that translation as split.
+pub fn with_mesh_split<T>(split: bool, f: impl FnOnce() -> T) -> T {
+    let before = MESH_SPLIT_ASKED.replace(Some(split));
+    let out = f();
+    MESH_SPLIT_ASKED.set(before);
+    out
+}
+
+/// The host's card takes mesh outputs past D3D12's 32 KiB (an AMD card; set
+/// when the host device is made, or by `mudskipper translate` as for one).
+static HOST_MESH_UNSPLIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator whether the host's card is AMD's, whose driver takes
+/// mesh outputs past the cap: there over-cap programs are translated unsplit
+/// unless `MUD_MESH_SPLIT=1` ([`mesh_split_choice`]).
+pub fn set_host_mesh_unsplit(amd: bool) {
+    HOST_MESH_UNSPLIT.store(amd, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The run's form of over-cap mesh programs: [`mesh_split_choice`] of
+/// `MUD_MESH_SPLIT` (read once) and the host's maker
+/// ([`set_host_mesh_unsplit`]).
+pub fn mesh_split_default() -> bool {
+    static SWITCH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let switch = SWITCH.get_or_init(|| std::env::var("MUD_MESH_SPLIT").ok());
+    mesh_split_choice(switch.as_deref(), HOST_MESH_UNSPLIT.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Whether over-cap mesh programs are split, `switch` being `MUD_MESH_SPLIT`
+/// (`None`: unset) on a host whose card is AMD's (`amd`) or not: `1`/`on`
+/// split everywhere; `0`/`off` unsplit everywhere; unset (or anything
+/// else) unsplit on an AMD card (on by default since 2026-12-14: the user's
+/// drive 14:53 with `MUD_MESH_SPLIT=0`, the parked cars' paint by screen
+/// position fixed; the user: yes) and split on any other maker's. Unsplit,
+/// the host still translates split a program whose pipeline its driver
+/// refuses (`mudskipper-gpu`'s `pipeline::split_after_refusal`).
+pub fn mesh_split_choice(switch: Option<&str>, amd: bool) -> bool {
+    match switch.map(str::trim) {
+        Some("1" | "on") => true,
+        Some("0" | "off") => false,
+        _ => !amd,
+    }
+}
+
+#[cfg(test)]
+mod mesh_split_tests {
+    use super::*;
+
+    #[test]
+    fn the_form_follows_the_switch_and_the_maker() {
+        // Unset (or not a known value): unsplit on an AMD card, split
+        // elsewhere.
+        for unset in [None, Some(""), Some("yes")] {
+            assert!(!mesh_split_choice(unset, true), "{unset:?}");
+            assert!(mesh_split_choice(unset, false), "{unset:?}");
+        }
+        // `1` splits everywhere, `0` splits nowhere.
+        for amd in [false, true] {
+            assert!(mesh_split_choice(Some("1"), amd));
+            assert!(mesh_split_choice(Some(" on "), amd));
+            assert!(!mesh_split_choice(Some("0"), amd));
+            assert!(!mesh_split_choice(Some("off"), amd));
+        }
+    }
+
+    #[test]
+    fn a_translation_may_ask_its_own_form() {
+        let run = mesh_split_on();
+        assert!(with_mesh_split(true, mesh_split_on));
+        assert!(!with_mesh_split(false, mesh_split_on));
+        // Nested: the inner one's, then the outer one's again.
+        assert!(with_mesh_split(false, || with_mesh_split(true, mesh_split_on) && !mesh_split_on()));
+        assert_eq!(mesh_split_on(), run, "the run's again after");
+    }
 }
 
 /// Whether mesh programs give the host the vertex and primitive counts they
@@ -768,6 +859,46 @@ pub fn mesh_real_counts_on() -> bool {
     real_counts_on()
 }
 
+/// Whether mesh programs are told the declared maxima, as without
+/// [`real_counts_on`], and every primitive at or past the program's own
+/// count is still left culled (`MUD_MESH_CULL_PAST=1`; off; over
+/// `MUD_MESH_REAL_COUNTS` where both are set). 2026-12-14: parked cars drew
+/// white, without their paint, with a long spike behind a wheel, at the
+/// screen's edge with real counts and in its middle without them. With it,
+/// the host's counts are the maxima, given in the entry with every primitive
+/// culled there, as without real counts, so nothing hangs on where or how the
+/// counts reach the host; the program's own counts, found by the same plans
+/// as real counts ([`Lower::plan_counts`]), only guard the exports: a
+/// primitive at or past its count, or naming a vertex past its vertex count,
+/// stays culled, and a vertex past that count is not written. Every vertex
+/// the lanes may write starts at a finite position, and where the counts pass
+/// through group-shared memory that dword starts as the maxima, so a group
+/// whose request no lane reached draws as without real counts. Programs held
+/// to the end hold their primitives' corners alone. Part of the translation:
+/// the shader cache keys on it.
+fn cull_past_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_CULL_PAST.get() {
+        return on;
+    }
+    if COUNTS.get() || MAXIMA.get() {
+        return false;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MUD_MESH_CULL_PAST").is_some_and(|v| v == "1"))
+}
+
+/// Whether [`cull_past_on`] is (for the shader cache's key and the overlay).
+pub fn mesh_cull_past_on() -> bool {
+    cull_past_on()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`cull_past_on`], for its thread only.
+    pub(super) static TEST_CULL_PAST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(test)]
 thread_local! {
     /// A test's choice for [`real_counts_on`], for its thread only.
@@ -787,6 +918,18 @@ std::thread_local! {
     /// Why the last mesh program this thread translated with
     /// [`real_counts_on`] was told the maxima (none: it gives its own).
     static PLAN_WHY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// The plan of the last mesh program this thread lowered (2026-12-14,
+    /// for `translate --list`): where its own counts were given, or none.
+    static PLAN_KIND: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Where the last mesh program this thread translated gave its own counts
+/// ([`real_counts_on`]): `prologue`, `after`, `shared` or `at end`; `maxima`
+/// where it was told the declared maxima. Taken; `None` for no mesh program
+/// (2026-12-14: `translate --list` says it of every mesh program, to find
+/// which plan a program uses).
+pub fn take_mesh_counts_plan() -> Option<&'static str> {
+    PLAN_KIND.take()
 }
 
 /// Runs `translate` as with [`real_counts_on`] ([`take_plan_why`] then says
@@ -3415,6 +3558,7 @@ impl<'a> Lower<'a> {
             lds_front: 0,
             end_block: None,
             end_outputs: BTreeMap::new(),
+            cull_past: false,
             end_prim: None,
             no_barrier,
             fence_only,
@@ -4107,11 +4251,21 @@ impl<'a> Lower<'a> {
         self.cur = self.s.entry;
         self.find_sections();
         self.mesh_fit().map_err(|w| unsupported(0, w))?;
+        self.cull_past = self.s.mesh.is_some() && self.mesh_split == 0 && cull_past_on();
         let planned = self.plan_counts();
         if self.counts_allowed {
             PLAN_WHY.set(planned.as_ref().err().map(|why| why.to_string()));
         }
         self.counts_plan = planned.ok();
+        if self.s.mesh.is_some() {
+            PLAN_KIND.set(Some(match self.counts_plan.map(|p| p.at) {
+                None => "maxima",
+                Some(CountsAt::Prologue) => "prologue",
+                Some(CountsAt::After(..)) => "after",
+                Some(CountsAt::Shared { .. }) => "shared",
+                Some(CountsAt::AtEnd { .. }) => "at end",
+            }));
+        }
         if let Some(CountsPlan { at: CountsAt::Shared { .. }, .. }) = self.counts_plan
             && lds_front_on()
             && self.s.title_lds_dwords > 0
@@ -7116,7 +7270,9 @@ impl<'a> Lower<'a> {
 
     fn mesh_prologue(&mut self, mesh: super::shader::Mesh) -> Result<(), Why> {
         // The program's own counts, here or where they are made.
-        if let Some(plan) = self.counts_plan {
+        if let Some(plan) = self.counts_plan
+            && !self.cull_past
+        {
             if plan.at == CountsAt::Prologue {
                 self.mesh_counts_here()?;
             }
@@ -7159,7 +7315,50 @@ impl<'a> Lower<'a> {
             );
             self.end_guarded(at, &[]);
         }
+        if self.cull_past {
+            self.cull_past_prologue(mesh);
+            if self.counts_plan.is_some_and(|plan| plan.at == CountsAt::Prologue) {
+                self.mesh_counts_here()?;
+            }
+        }
         Ok(())
+    }
+
+    /// The entry of a mesh program with [`cull_past_on`], after the maxima
+    /// (2026-12-14): every vertex a lane may write starts at a finite
+    /// position, (0, 0, 0, 1), so that no slot the host draws from holds
+    /// what its memory had; and where the counts pass through group-shared
+    /// memory ([`CountsAt::Shared`], [`CountsAt::AtEnd`]), the dword starts
+    /// as the maxima (all ones, clamped), and every thread waits for the
+    /// group before any lane sends its request: a group whose request no lane
+    /// reached reads the maxima, not what an earlier group left there.
+    fn cull_past_prologue(&mut self, mesh: super::shader::Mesh) {
+        let void = self.s.t.void;
+        let threads = self.s.threads.map_or(u32::MAX, |t| t[0]);
+        if let Some(id) = self.s.outputs.iter().position(|o| o.kind == 3 && o.comp == 9 && !o.half) {
+            let flat = self.mesh_thread();
+            let guard = (threads > mesh.max_vertices).then(|| {
+                let most = self.s.m.i32(mesh.max_vertices);
+                self.s.m.cmp(self.cur, pred::IULT, flat, most)
+            });
+            let at = self.begin_guarded(guard);
+            let (zero, one) = (self.s.m.f32(0.0f32.to_bits()), self.s.m.f32(1.0f32.to_bits()));
+            let (row, cols) = (self.s.m.i32(0), self.s.outputs[id].cols.min(4));
+            for col in 0..cols {
+                self.s.outputs[id].usage |= 1 << col;
+                let x = if col == 3 { one } else { zero };
+                let args = [self.s.m.i32(id as u32), row, self.s.m.i8(col), x, flat];
+                self.s.op(self.cur, "storeVertexOutput.f32", Attr::NoUnwind, void, 171, &args);
+            }
+            self.end_guarded(at, &[]);
+        }
+        if matches!(self.counts_plan, Some(CountsPlan { at: CountsAt::Shared { .. } | CountsAt::AtEnd { .. }, .. })) {
+            let at = self.counts_dword();
+            let all = self.s.m.i32(u32::MAX);
+            self.s.m.store(self.cur, at, all);
+            let mode = self.s.m.i32(1 | 8);
+            self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+        }
     }
 
     /// Mesh, with [`real_counts_on`]: where the counts the program's
@@ -7550,6 +7749,13 @@ impl<'a> Lower<'a> {
     /// prologue does without a plan, and the lane's export draws it.
     fn give_counts(&mut self, r: V) {
         let (v, p) = self.clamped_counts(r);
+        // With [`cull_past_on`] the host has the maxima since the entry,
+        // every primitive culled there: the counts only guard the exports.
+        if self.cull_past {
+            self.real_counts = Some((v, p));
+            COUNTS_GIVEN.set(true);
+            return;
+        }
         let void = self.s.t.void;
         self.s.op(self.cur, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
         let flat = self.mesh_thread();
@@ -7611,7 +7817,11 @@ impl<'a> Lower<'a> {
         let at = self.counts_dword();
         let r = self.s.m.load(self.cur, at);
         let (v, p) = self.clamped_counts(r);
-        self.s.op(self.cur, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
+        // (With [`cull_past_on`] the maxima were given in the entry and only
+        // the corners were held: nothing else is written here.)
+        if !self.cull_past {
+            self.s.op(self.cur, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
+        }
         let flat = self.mesh_thread();
         let held: Vec<((bool, usize, u8), (V, bool))> = self.end_outputs.iter().map(|(k, v)| (*k, *v)).collect();
         for primitive in [false, true] {
@@ -13467,8 +13677,10 @@ impl<'a> Lower<'a> {
             // (`MUD_ZERO_PROBE`: the first target's colour.)
             let first_target = colour && row == Some(0) && col < 3;
             // Held to the end ([`CountsAt::AtEnd`]): written there, within
-            // the counts the program gives.
-            if mesh && self.end_block.is_some() {
+            // the counts the program gives. (With [`cull_past_on`] the host
+            // has the maxima from the entry: written here, as without a plan;
+            // a vertex past the count is one no kept primitive names.)
+            if mesh && self.end_block.is_some() && !self.cull_past {
                 let ptr = self.end_slot(primitive, id, col, comp == 9);
                 self.s.m.store(self.cur, ptr, x);
                 continue;

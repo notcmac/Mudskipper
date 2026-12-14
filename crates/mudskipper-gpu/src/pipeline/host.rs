@@ -391,12 +391,19 @@ pub(crate) struct Stage {
     /// queries (`crate::rt::lift`, `MUD_RT_LIFT`): its replacement was
     /// refused. False everywhere else.
     pub(crate) lifted: bool,
+    /// Its translation is the mesh program's split one (`MUD_MESH_SPLIT`'s
+    /// fallback, `crate::pipeline::split_after_refusal`): its unsplit
+    /// pipeline was refused. False everywhere else.
+    pub(crate) split: bool,
 }
 
 impl Stage {
     pub(crate) fn translated(&self) -> &Translated {
         if self.lifted {
             return self.shader.lifted().expect("a lifted stage is made from its lifted translation");
+        }
+        if self.split {
+            return self.shader.split_translated().expect("a split stage is made from its split translation");
         }
         self.shader
             .translated()
@@ -405,10 +412,17 @@ impl Stage {
 }
 
 /// The translation stage `k` of `stages` is made from: the lifted one where
-/// `lift` says so (`crate::rt::lift`), else the shader's own.
-fn pick<'a>(stages: &[(&'a Arc<Shader>, D3D12_SHADER_VISIBILITY)], lift: &[bool], k: usize) -> Option<&'a Translated> {
+/// `lift` says so (`crate::rt::lift`), the split one where `split` does
+/// (`MUD_MESH_SPLIT`'s fallback), else the shader's own.
+fn pick<'a>(stages: &[(&'a Arc<Shader>, D3D12_SHADER_VISIBILITY)], lift: &[bool], split: &[bool], k: usize) -> Option<&'a Translated> {
     let (shader, _) = stages.get(k)?;
-    if lift.get(k).copied().unwrap_or(false) { shader.lifted() } else { shader.translated() }
+    if lift.get(k).copied().unwrap_or(false) {
+        shader.lifted()
+    } else if split.get(k).copied().unwrap_or(false) {
+        shader.split_translated()
+    } else {
+        shader.translated()
+    }
 }
 
 pub(crate) struct HostPipeline {
@@ -563,8 +577,28 @@ impl HostPipeline {
     /// replacement is refused takes its lifted translation; where making the
     /// pipeline refused a replacement just now, it is made once more so.
     /// With the switch off this is [`Self::make`] once, as before.
+    ///
+    /// A mesh pipeline whose mesh program is translated unsplit (an AMD card,
+    /// `MUD_MESH_SPLIT`) and was refused, by the driver or in translation, is
+    /// made once more from the program's split translation, as are its
+    /// pipelines after (`crate::pipeline::split_after_refusal`).
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> Option<HostPipeline> {
-        let made = Self::new_lifted(shaders, g);
+        let mesh = shaders.iter().find(|s| s.stage == "mesh");
+        let split_before = mesh.is_some_and(|m| m.split_used());
+        let mut made = Self::new_lifted(shaders, g);
+        if made.is_none()
+            && let Some(m) = mesh
+            && !split_before
+            && m.split_used()
+        {
+            made = Self::new_lifted(shaders, g);
+            if made.is_some() {
+                let n = crate::pipeline::SPLIT_FALLBACKS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                tracing::info!(?shaders, pipelines = n, "host mesh pipeline made again with its split translation (MUD_MESH_SPLIT's fallback)");
+            } else {
+                tracing::warn!(?shaders, "host mesh pipeline refused with its split translation too (MUD_MESH_SPLIT's fallback)");
+            }
+        }
         if let Some(p) = &made {
             made_pso(&p.pso);
         }
@@ -634,10 +668,22 @@ impl HostPipeline {
         if mesh.is_some() && !host()?.mesh_shaders() {
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
+        // Which stages take their split translation (a mesh program whose
+        // unsplit one was refused: `crate::pipeline::split_after_refusal`).
+        let split: Vec<bool> = stages.iter().map(|(s, _)| s.split_used()).collect();
         {
             let _shaders = crate::timeline::span("pipeline: get translated shaders");
-            for (s, _) in &stages {
-                s.translated()?;
+            for (k, (s, _)) in stages.iter().enumerate() {
+                let t = if split[k] { s.split_translated() } else { s.translated() };
+                if t.is_none() {
+                    // A mesh program that does not translate unsplit: split
+                    // from now on where that translates (`Self::new` makes
+                    // the pipeline again).
+                    if !split[k] {
+                        s.unsplit_refused();
+                    }
+                    return None;
+                }
             }
         }
         let host = host()?;
@@ -666,7 +712,7 @@ impl HostPipeline {
         // `MUD_RT_LIFT` off: `crate::rt::lift`).
         let lift: Vec<bool> = stages.iter().map(|(s, _)| crate::rt::lift::for_stage(s)).collect();
         for (k, &(shader, visibility)) in stages.iter().enumerate() {
-            let tk = pick(&stages, &lift, k)?;
+            let tk = pick(&stages, &lift, &split, k)?;
             let t = &tk.host;
             let mut stage = Stage {
                 shader: shader.clone(),
@@ -676,6 +722,7 @@ impl HostPipeline {
                 root_uavs: Vec::new(),
                 rt: None,
                 lifted: lift[k],
+                split: split[k] && !lift[k],
             };
             let dwords = t.user_data_dwords();
             if dwords > 0 {
@@ -774,7 +821,8 @@ impl HostPipeline {
             stage.rt = if lift[k] {
                 Some(crate::rt::lift::root_parameters(&tk.host, visibility, &mut params))
             } else {
-                match &shader.translated()?.rt {
+                // (The stage's own or split translation: `tk`.)
+                match &tk.rt {
                     Some(applied) => Some(crate::rt::contract::root_parameters(applied, visibility, &mut params)),
                     None => crate::rt::contract::walking(shader),
                 }
@@ -854,7 +902,7 @@ impl HostPipeline {
         };
         // The stages' host code, held while the pipeline is made (with
         // `MUD_SHADER_LET_GO` it may be read back from the shader cache here).
-        let held: Vec<Option<super::DxilRef<'_>>> = (0..stages.len()).map(|i| pick(&stages, &lift, i).map(Translated::dxil)).collect();
+        let held: Vec<Option<super::DxilRef<'_>>> = (0..stages.len()).map(|i| pick(&stages, &lift, &split, i).map(Translated::dxil)).collect();
         let code = |i: usize| {
             held.get(i).and_then(Option::as_ref).map_or(D3D12_SHADER_BYTECODE::default(), |c| D3D12_SHADER_BYTECODE {
                 pShaderBytecode: c.as_ptr().cast(),
@@ -954,9 +1002,17 @@ impl HostPipeline {
             let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, depth_bounds, &name) {
                 Ok(pso) => pso,
                 Err(e) => {
-                    tracing::warn!(error = %e, ?shaders, "host mesh pipeline refused");
+                    tracing::warn!(error = %e, ?shaders, split = split[0], "host mesh pipeline refused");
                     host.log_messages();
                     crate::rt::contract::note(&bound, Err(format!("the driver refuses its mesh pipeline: {e}")));
+                    // Made from its unsplit translation (an AMD card,
+                    // `MUD_MESH_SPLIT`): split from now on where that
+                    // differs (`Self::new` makes the pipeline again).
+                    if let Some(ms) = mesh
+                        && !split[0]
+                    {
+                        ms.unsplit_refused();
+                    }
                     return None;
                 }
             };

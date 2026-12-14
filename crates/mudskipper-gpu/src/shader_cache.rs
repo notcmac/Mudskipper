@@ -84,11 +84,19 @@ pub fn stale_counts() -> (u64, u64, u64) {
 /// Not our executable: a rebuild of anything else used to translate every
 /// shader again.
 fn build() -> [u8; 32] {
+    build_for(mudskipper_shader::emit::mesh_split_default())
+}
+
+/// [`build`] for translations whose over-cap mesh programs are split
+/// (`split`) or not (`MUD_MESH_SPLIT`): [`host_shader_split_at`], the
+/// fallback where an unsplit pipeline is refused, keys its translations as
+/// split whatever the run's choice.
+fn build_for(split: bool) -> [u8; 32] {
     // The view heap's null slot differs by host GPU: a translation cached
     // without the clamp must not be served (`host_settings` below).
     crate::descriptor::host::probe_view_limit();
-    static FIXED: OnceLock<Vec<u8>> = OnceLock::new();
-    let fixed = FIXED.get_or_init(|| {
+    static FIXED: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
+    let (before, after) = FIXED.get_or_init(|| {
         let limit = mudskipper_shader::emit::loop_limit();
         if limit != mudskipper_shader::emit::DEFAULT_LOOP_LIMIT {
             tracing::warn!(
@@ -149,14 +157,11 @@ fn build() -> [u8; 32] {
             bytes.extend_from_slice(b"MUD_PORT_CBV=1");
         }
         // How mesh programs are given to the host (`MUD_MESH_SPLIT`,
-        // `MUD_MESH_REAL_COUNTS`), likewise only when set: before, a run
-        // with `MUD_MESH_SPLIT=0` was served the split forms cached
-        // without it.
-        if let Some(value) = std::env::var_os("MUD_MESH_SPLIT") {
-            bytes.extend_from_slice(b"MUD_MESH_SPLIT=");
-            bytes.extend_from_slice(value.as_encoded_bytes());
-            bytes.push(0);
-        }
+        // `MUD_MESH_REAL_COUNTS`): before, a run with `MUD_MESH_SPLIT=0` was
+        // served the split forms cached without it. The split form's bytes
+        // ([`mesh_split_key`]) go here, between the two halves, as each
+        // translation is split or not ([`build_for`]).
+        let before = std::mem::take(&mut bytes);
         // The programs' own counts only when on (`=0` is the translations
         // without them, as unset), with their form, which changes with the
         // translator while the version stays (the version keys the forms
@@ -165,6 +170,12 @@ fn build() -> [u8; 32] {
         if mudskipper_shader::emit::mesh_real_counts_on() {
             bytes.extend_from_slice(b"MUD_MESH_REAL_COUNTS=1\0");
             bytes.extend_from_slice(&mudskipper_shader::emit::MESH_COUNTS_FORM.to_le_bytes());
+        }
+        // The maxima with every primitive past the program's count culled
+        // (`MUD_MESH_CULL_PAST=1`, 2026-12-14), only when on: off keeps the
+        // key of the translations made before it.
+        if mudskipper_shader::emit::mesh_cull_past_on() {
+            bytes.extend_from_slice(b"MUD_MESH_CULL_PAST=1\0");
         }
         // Two translation switches that are on unset, keyed only when
         // set, so the translations made before keep their key: without
@@ -240,10 +251,9 @@ fn build() -> [u8; 32] {
             bytes.extend_from_slice(b"\0MUD_EXACT=");
             bytes.extend_from_slice(exact.as_bytes());
         }
-        bytes
+        (before, bytes)
     });
-    let mut hash = blake3::Hasher::new();
-    hash.update(fixed);
+    let mut hash = fixed_hasher(before, after, split);
     for value in mudskipper_shader::emit::host_settings() {
         hash.update(&value.to_le_bytes());
     }
@@ -272,6 +282,29 @@ fn build() -> [u8; 32] {
         hash.update(&set);
     }
     *hash.finalize().as_bytes()
+}
+
+/// What the form of over-cap mesh programs adds to the key ([`build_for`]):
+/// nothing split, so the split translations keep the key they had with
+/// `MUD_MESH_SPLIT` unset (any card's before 2026-12-14, and any other maker's
+/// since); `MUD_MESH_SPLIT=0` unsplit, the key the switch at `0` gave them,
+/// so an AMD card's unsplit translations made with it set are served. The
+/// form is in every key, so a cache made on one maker's card serves another
+/// maker's only translations of the form that card asks for, and the split
+/// fallback of a refused program has a key of its own beside its unsplit one.
+fn mesh_split_key(split: bool) -> &'static [u8] {
+    if split { b"" } else { b"MUD_MESH_SPLIT=0\0" }
+}
+
+/// The key's hash over its fixed bytes ([`build_for`]): the two halves with
+/// the split form's bytes between them, one stream, so its hash is that of
+/// the bytes made in one piece as before.
+fn fixed_hasher(before: &[u8], after: &[u8], split: bool) -> blake3::Hasher {
+    let mut hash = blake3::Hasher::new();
+    hash.update(before);
+    hash.update(mesh_split_key(split));
+    hash.update(after);
+    hash
 }
 
 /// What tells one set of translations from another ([`build`]).
@@ -438,7 +471,15 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
-    let translate = |c: &[u8]| mudskipper_shader::emit::translate(c).map_err(|e| e.to_string());
+    host_shader_as(container, mudskipper_shader::emit::mesh_split_default())
+}
+
+/// [`host_shader`] with over-cap mesh programs split (`split`) or not
+/// (`MUD_MESH_SPLIT`), translated and keyed so ([`build_for`]).
+fn host_shader_as(container: &[u8], split: bool) -> Result<HostShader, String> {
+    let translate =
+        |c: &[u8]| mudskipper_shader::emit::with_mesh_split(split, || mudskipper_shader::emit::translate(c)).map_err(|e| e.to_string());
+    let build = || build_for(split);
     // A diagnostic (`MUD_ZERO_MIP_LOADS=<hash>,…`): the programs named
     // read zeros from every level they load (the title's culling programs:
     // nothing in front of anything in their depth pyramid). Translated
@@ -452,9 +493,7 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     // with its store and kept under a key of their own; the rest are served
     // as ever, so only those are translated again.
     if mudskipper_shader::emit::index_probe_wanted(container) {
-        let translate = |c: &[u8]| {
-            mudskipper_shader::emit::with_index_probe(c, || mudskipper_shader::emit::translate(c)).map_err(|e| e.to_string())
-        };
+        let translate = |c: &[u8]| mudskipper_shader::emit::with_index_probe(c, || translate(c));
         return match CACHE.get() {
             Some(cache) => cached(cache, &probed(build()), container, translate, refresh_in_runs()),
             None => translate(container),
@@ -492,6 +531,17 @@ thread_local! {
 pub(crate) fn host_shader_at(container: &[u8]) -> Result<(HostShader, Option<std::path::PathBuf>), String> {
     ENTRY.with(|e| e.borrow_mut().take());
     let shader = host_shader(container)?;
+    Ok((shader, ENTRY.with(|e| e.borrow_mut().take())))
+}
+
+/// [`host_shader_at`] with over-cap mesh programs split, whatever the run's
+/// choice (`MUD_MESH_SPLIT`): the fallback for a mesh program whose unsplit
+/// pipeline the driver refused (`crate::pipeline::split_after_refusal`).
+/// Kept under the split form's key ([`mesh_split_key`]), so the next run
+/// that falls back is served it; the unsplit translation keeps its own entry.
+pub(crate) fn host_shader_split_at(container: &[u8]) -> Result<(HostShader, Option<std::path::PathBuf>), String> {
+    ENTRY.with(|e| e.borrow_mut().take());
+    let shader = host_shader_as(container, true)?;
     Ok((shader, ENTRY.with(|e| e.borrow_mut().take())))
 }
 
@@ -907,6 +957,62 @@ mod tests {
         other.root_srvs.clear();
         assert_ne!(served_output(&encode(&other, SOURCE)), Some(output), "the root views are in it too");
         assert_eq!(served_output(b"VSH2 broken"), None);
+    }
+
+    /// `MUD_MESH_SPLIT` (2026-12-14): the split form is in every key. The
+    /// split key is the one the switch unset gave before, the unsplit one the
+    /// one `MUD_MESH_SPLIT=0` gave, so both sets already on disk are served.
+    #[test]
+    fn the_mesh_split_form_keeps_the_keys_it_had() {
+        let (before, after) = (b"version 1 and the settings before".as_slice(), b"and after".as_slice());
+        let old = |split_bytes: &[u8]| *blake3::hash(&[before, split_bytes, after].concat()).as_bytes();
+        let key = |split| *fixed_hasher(before, after, split).finalize().as_bytes();
+        assert_eq!(key(true), old(b""), "split: the key with the switch unset");
+        assert_eq!(key(false), old(b"MUD_MESH_SPLIT=0\0"), "unsplit: the key with the switch at 0");
+        assert_ne!(key(true), key(false));
+        // An AMD card's run (unsplit) and another maker's (split) keep
+        // their translations apart: neither is served the other's.
+        let run = |switch: Option<&str>, amd| key(mudskipper_shader::emit::mesh_split_choice(switch, amd));
+        assert_eq!(run(None, true), key(false));
+        assert_eq!(run(None, false), key(true));
+        assert_ne!(run(None, true), run(None, false));
+        // Forced by hand, the same key on every maker's card.
+        assert_eq!(run(Some("1"), true), run(Some("1"), false));
+        assert_eq!(run(Some("0"), true), run(Some("0"), false));
+    }
+
+    /// The fallback's split translation is kept under the split key beside
+    /// the unsplit one: the next run that falls back is served it without
+    /// translating, and neither key serves the other's translation.
+    #[test]
+    fn the_split_fallback_is_cached_under_its_own_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        let (before, after) = (b"fixed".as_slice(), b"rest".as_slice());
+        let key = |split| *fixed_hasher(before, after, split).finalize().as_bytes();
+        let container = b"an over-cap mesh program".as_slice();
+        let runs = AtomicU64::new(0);
+        // The translation as asked: split ones carry the host's mark.
+        let translate = |split: bool| {
+            let runs = &runs;
+            move |_: &[u8]| {
+                runs.fetch_add(1, Ordering::Relaxed);
+                let mut s = shader();
+                if split {
+                    s.user_data.push(UserData { index: 0, slot: 0, root: RootType::Other(mudskipper_shader::emit::USER_MESH_SPLIT), dword: 4 });
+                }
+                Ok(s)
+            }
+        };
+        let unsplit = cached(&cache, &key(false), container, translate(false), false).unwrap();
+        let split = cached(&cache, &key(true), container, translate(true), false).unwrap();
+        assert_ne!(unsplit, split);
+        assert_eq!(runs.load(Ordering::Relaxed), 2);
+        assert_ne!(entry_path(&cache, &key(false), container), entry_path(&cache, &key(true), container));
+        // The next run: both served from disk, each its own.
+        assert_eq!(cached(&cache, &key(false), container, translate(true), false).unwrap(), unsplit);
+        assert_eq!(cached(&cache, &key(true), container, translate(false), false).unwrap(), split);
+        assert_eq!(runs.load(Ordering::Relaxed), 2, "nothing translated again");
     }
 
     #[test]
