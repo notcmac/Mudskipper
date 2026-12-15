@@ -1,5 +1,10 @@
-//! Flip after the card (`MUD_FLIP_ON_CARD=1`; off by default, `MUD_AB` can
-//! pick it; the decompile plan's R1.2, chapter 8 P2, 2026-12-11).
+//! Flip after the card (`MUD_FLIP_ON_CARD`; on by default since 2026-12-15,
+//! `0` turns it off, `MUD_AB` can pick it; the decompile plan's R1.2, chapter
+//! 8 P2, 2026-12-11). The user's drives of 2026-12-15 with host ray tracing:
+//! the reflections' flicker and distortion went with it and came back without
+//! it (the title wrote its next frame's ray tracing records over what our
+//! card still traced), at about 1% of the frame time (20.31 against
+//! 20.08 ms over 15 phases of 20 s).
 //!
 //! Before each `PresentX` the title's submit thread (title+0x2481e90) waits
 //! for the flip of frame F-L: device +0x280 `WaitFrameEventX`, kind 2, with
@@ -47,7 +52,7 @@ fn bit() -> &'static Result<bool, u32> {
     BIT.get_or_init(|| {
         let bit = match crate::ab::bit("MUD_FLIP_ON_CARD") {
             Some(bit) => Err(bit),
-            None => Ok(crate::switch::on("MUD_FLIP_ON_CARD")),
+            None => Ok(crate::switch::on_unless_off(std::env::var("MUD_FLIP_ON_CARD").ok().as_deref())),
         };
         if bit != Ok(false) {
             tracing::info!(
@@ -500,8 +505,15 @@ mod tests {
     }
 
     #[test]
-    fn off_by_default() {
+    fn on_by_default() {
         if std::env::var_os("MUD_FLIP_ON_CARD").is_none() && std::env::var_os("MUD_AB").is_none() {
+            assert!(armed() && on(), "on unless MUD_FLIP_ON_CARD=0 (2026-12-15)");
+        }
+    }
+
+    #[test]
+    fn off_when_turned_off() {
+        if std::env::var("MUD_FLIP_ON_CARD").is_ok_and(|v| v.trim() == "0") && std::env::var_os("MUD_AB").is_none() {
             assert!(!armed());
             // Nothing waited for; presents noted only for `MUD_PRESENT_EARLY`'s
             // guard (`auto` on by default since 2026-12-14), else nothing noted.

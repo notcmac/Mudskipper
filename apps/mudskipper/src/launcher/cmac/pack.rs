@@ -28,6 +28,19 @@ static DLSS_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dlss-pack.bi
 /// AMD's FidelityFX files, in the same format (`build.rs`'s `fsr_pack`,
 /// 2026-12-08; they were four `include_bytes!` in `launcher.rs`).
 static FSR_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fsr-pack.bin"));
+/// The replacement shaders of Mudskipper's own host ray tracing, in the same
+/// format (`build.rs`'s `rt_pack`, 2026-12-14): every file of the
+/// `shader-replace` folder the build compiled, by its path under it. Empty
+/// where the build had none (`MUD_RT_PACK=0`, or no dxc).
+static RT_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rt-pack.bin"));
+/// The packs by the name `mudskipper.exe packs` gives them, with the folder
+/// under `%LOCALAPPDATA%\mudskipper` each is unpacked into.
+const PACKS: [(&str, &[u8], &str); 4] = [
+    ("cmac", PACK, "cmac-engine"),
+    ("dlss", DLSS_PACK, "dlss-files"),
+    ("fsr", FSR_PACK, "fidelityfx-files"),
+    ("rt", RT_PACK, "shader-replace"),
+];
 const MAGIC: &[u8; 8] = b"CMACPACK";
 /// A compressed pack (`build.rs`'s `write_pack`, 2026-12-08): `MUDPACKZ`,
 /// the plain pack's length (u64), the LZMA2 dictionary size (u32), then the
@@ -68,19 +81,65 @@ pub(in crate::launcher) fn fsr_unpacked(home: &Path) -> Result<Option<PathBuf>> 
     unpack(FSR_PACK, name_of(FSR_PACK, &NAME), &home.join("fidelityfx-files"))
 }
 
-/// For cmac's files, NVIDIA's DLSS files and AMD's FidelityFX files in turn:
-/// whether this program carries them, and the folder under `home` they were
-/// unpacked into, once they have been. Read only: nothing is unpacked here,
-/// so it can be asked beside a run that is unpacking (2026-12-10, the
-/// launcher rework: the Runtimes page says "Built in" for what rides in the
-/// exe, `launcher::runtimes`). (An AMD card's own cmac, 2026-12-11, went
-/// with CMAC for AMD the same day.)
-pub(in crate::launcher) fn carried(home: &Path) -> [(bool, Option<PathBuf>); 3] {
-    [(PACK, "cmac-engine"), (DLSS_PACK, "dlss-files"), (FSR_PACK, "fidelityfx-files")].map(|(pack, root)| {
-        let has = is_compressed(pack) || entries(pack).is_ok_and(|files| !files.is_empty());
+/// The folder of host ray tracing's replacement shaders unpacked from this
+/// program into `home\shader-replace` (2026-12-14); `None` where it was
+/// built without them. A run asks for it only when it reads them
+/// (`mudskipper_gpu::rt::replace::carried_by`, set in `main`).
+pub(in crate::launcher) fn rt_unpacked(home: &Path) -> Result<Option<PathBuf>> {
+    static NAME: OnceLock<String> = OnceLock::new();
+    unpack(RT_PACK, name_of(RT_PACK, &NAME), &home.join(PACKS[3].2))
+}
+
+/// Whether `pack` holds files, without unpacking it.
+fn holds_files(pack: &[u8]) -> bool {
+    is_compressed(pack) || entries(pack).is_ok_and(|files| !files.is_empty())
+}
+
+/// For cmac's files, NVIDIA's DLSS files, AMD's FidelityFX files and host
+/// ray tracing's replacement shaders (2026-12-14) in turn: whether this
+/// program carries them, and the folder under `home` they were unpacked
+/// into, once they have been. Read only: nothing is unpacked here, so it can
+/// be asked beside a run that is unpacking (2026-12-10, the launcher rework:
+/// the Runtimes page says "Built in" for what rides in the exe,
+/// `launcher::runtimes`). (An AMD card's own cmac, 2026-12-11, went with
+/// CMAC for AMD the same day.)
+pub(in crate::launcher) fn carried(home: &Path) -> [(bool, Option<PathBuf>); 4] {
+    PACKS.map(|(_, pack, root)| {
+        let has = holds_files(pack);
         let unpacked = || std::fs::read_dir(home.join(root)).ok()?.flatten().map(|e| e.path()).find(|dir| dir.join(DONE).is_file());
         (has, if has { unpacked() } else { None })
     })
+}
+
+/// What one of this program's packs holds (`mudskipper.exe packs`,
+/// 2026-12-14).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::launcher) struct Listed {
+    /// `cmac`, `dlss`, `fsr` or `rt`.
+    pub(in crate::launcher) name: &'static str,
+    pub(in crate::launcher) files: usize,
+    /// Its files' bytes together.
+    pub(in crate::launcher) bytes: u64,
+    /// What it takes in this program.
+    pub(in crate::launcher) packed: u64,
+}
+
+/// What each of this program's packs holds, read through (a compressed one
+/// unpacked in memory, so a few seconds); names only, never what a file holds.
+pub(in crate::launcher) fn listing() -> Result<Vec<Listed>> {
+    PACKS.iter().map(|&(name, pack, _)| listed(name, pack)).collect()
+}
+
+fn listed(name: &'static str, pack: &[u8]) -> Result<Listed> {
+    let plain = plain(pack).with_context(|| format!("the {name} pack"))?;
+    let files = entries(&plain).with_context(|| format!("the {name} pack"))?;
+    Ok(Listed { name, files: files.len(), bytes: files.iter().map(|(_, b)| b.len() as u64).sum(), packed: pack.len() as u64 })
+}
+
+/// The names of the packs this program carries files in, without unpacking
+/// any (the launcher's first log line, 2026-12-14).
+pub(in crate::launcher) fn inside() -> Vec<&'static str> {
+    PACKS.iter().filter(|(_, pack, _)| holds_files(pack)).map(|(name, ..)| *name).collect()
 }
 
 /// Whether `pack` is a compressed one, either kind (2026-12-11: `MUDPACKX`
@@ -181,7 +240,11 @@ fn unpack(pack: &[u8], name: &str, root: &Path) -> Result<Option<PathBuf>> {
     // Other launchers' files: given back where nothing holds them.
     if let Ok(read) = std::fs::read_dir(root) {
         for entry in read.flatten() {
-            if entry.file_name().to_string_lossy() != name {
+            let other = entry.file_name().to_string_lossy().into_owned();
+            // (Not another process's unpacking of the same pack, 2026-12-14:
+            // the shader jobs and a play run may both unpack the ray tracing
+            // shaders at their first start.)
+            if other != name && !other.starts_with(&format!("{name}.part-")) {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
@@ -277,6 +340,74 @@ mod tests {
         empty.extend_from_slice(&(1u32 << 20).to_le_bytes());
         assert!(unpack(&empty, "y", home.path()).is_err());
         assert!(!home.path().join("x").join(DONE).exists() && !home.path().join("y").join(DONE).exists());
+    }
+
+    /// Host ray tracing's replacement shaders (2026-12-14): where this build
+    /// carries them, they are compiled shaders and their sidecars by their
+    /// names, and they unpack whole into a folder `rt::replace` reads.
+    #[test]
+    fn this_launchers_rt_pack_reads_and_unpacks() {
+        if !holds_files(RT_PACK) {
+            eprintln!("skipped: this build carries no ray tracing shaders (MUD_RT_PACK=0, or none were compiled)");
+            assert!(!inside().contains(&"rt"));
+            return;
+        }
+        assert!(RT_PACK.starts_with(PACKED_X86), "the shaders are compressed");
+        assert!(inside().contains(&"rt"));
+        let plain = plain(RT_PACK).unwrap();
+        let files = entries(&plain).unwrap();
+        let names: Vec<String> = files.iter().map(|(p, _)| p.join("/")).collect();
+        // Each one `<16 hex digits>.<stage>.<kind>`, at the top or in a build's folder.
+        let named = |n: &str| {
+            let file = n.rsplit('/').next().unwrap_or(n);
+            let (hash, rest) = file.split_once('.').unwrap_or_default();
+            hash.len() == 16
+                && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                && [".dxil", ".views", ".interface", ".dxc-errors.txt"].iter().any(|k| rest.ends_with(k))
+        };
+        assert!(names.iter().all(|n| named(n)), "only replacement files: {:?}", names.iter().find(|n| !named(n)));
+        assert!(names.iter().any(|n| !n.contains('/') && n.ends_with(".dxil")), "compiled shaders at the top");
+        let home = tempfile::tempdir().unwrap();
+        let dir = rt_unpacked(home.path()).unwrap().unwrap();
+        assert_eq!(dir.parent(), Some(home.path().join("shader-replace").as_path()));
+        assert!(dir.join(DONE).is_file());
+        let (first, bytes) = files.iter().find(|(p, _)| p.len() == 1 && p[0].ends_with(".dxil")).unwrap();
+        assert_eq!(std::fs::read(dir.join(first[0])).unwrap(), *bytes);
+        // Read as `carried` says: there, and unpacked into that folder.
+        assert_eq!(carried(home.path())[3], (true, Some(dir)));
+    }
+
+    /// `mudskipper.exe packs` lists the four packs in their order, by name;
+    /// AMD's FidelityFX files are always among them (2026-12-14).
+    #[test]
+    fn every_pack_is_listed_by_name() {
+        let listed = listing().unwrap();
+        let names: Vec<&str> = listed.iter().map(|l| l.name).collect();
+        assert_eq!(names, ["cmac", "dlss", "fsr", "rt"]);
+        let fsr = &listed[2];
+        assert_eq!(fsr.files, 4);
+        assert!(fsr.bytes > fsr.packed, "compressed");
+        assert!(inside().contains(&"fsr"));
+        for l in &listed {
+            assert_eq!(l.files > 0, inside().contains(&l.name), "{}", l.name);
+        }
+    }
+
+    /// Another process's unpacking of the same pack is not cleared as an
+    /// older launcher's files (2026-12-14).
+    #[test]
+    fn another_unpacking_of_the_same_pack_is_left_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("shader-replace");
+        let theirs = root.join("1111222233334444.part-99999");
+        let old = root.join("0000000000000000");
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        let p = pack(&[("0123456789abcdef.compute.dxil", b"dxil"), ("wide/0123456789abcdef.compute.dxil", b"wide")]);
+        let dir = unpack(&p, "1111222233334444", &root).unwrap().unwrap();
+        assert_eq!(std::fs::read(dir.join("wide").join("0123456789abcdef.compute.dxil")).unwrap(), b"wide");
+        assert!(theirs.is_dir(), "the other process's folder stays");
+        assert!(!old.exists(), "an older launcher's files are cleared");
     }
 
     #[test]

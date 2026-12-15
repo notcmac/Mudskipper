@@ -28,6 +28,10 @@
 //!   card: a run does not start without its folder (`launcher::fidelityfx`),
 //!   and it is the upscaler of every card but an RTX one. Packed in this
 //!   program.
+//! - **AMD ray tracing shaders** on an AMD card (2026-12-14): host ray
+//!   tracing's replacement shaders, packed in this program
+//!   (`build.rs`'s `rt_pack`) or a `shader-replace` folder beside it; a row
+//!   only where neither has them, as ray tracing then stays off.
 //! - **SDL3** where cmac plays: PlayStation controllers (`cmac-hle`
 //!   `gameinput/sdl.rs`); without it XInput's pads still work. In cmac's pack.
 //! - **NVIDIA Reflex** and **AMD Anti-Lag 2** come from the card's driver
@@ -98,12 +102,14 @@ pub(super) enum Id {
     AntiLag,
     /// Microsoft's Visual C++ runtime, in Windows.
     VcRuntime,
+    /// Host ray tracing's replacement shaders on an AMD card (2026-12-14).
+    RtShaders,
 }
 
 impl Id {
     /// Every row there can be, in the enum's order: a row's number on the
     /// page (`id as u32`) names it again when it is clicked.
-    pub(super) const ALL: [Id; 10] = [
+    pub(super) const ALL: [Id; 11] = [
         Id::Cmac,
         Id::Mudskipper,
         Id::Agility,
@@ -114,6 +120,7 @@ impl Id {
         Id::Reflex,
         Id::AntiLag,
         Id::VcRuntime,
+        Id::RtShaders,
     ];
 
     /// Its name: a product's own, or ours in the display language.
@@ -129,6 +136,7 @@ impl Id {
             Id::Reflex => "NVIDIA Reflex",
             Id::AntiLag => "AMD Anti-Lag 2",
             Id::VcRuntime => t("launcher.runtimes.name.vc"),
+            Id::RtShaders => t("launcher.runtimes.name.rt"),
         }
     }
 }
@@ -316,6 +324,9 @@ struct Facts {
     /// The card driver's library Reflex or Anti-Lag 2 is asked from.
     driver: Found,
     vc: Found,
+    /// Host ray tracing's replacement shaders (2026-12-14): packed in this
+    /// program, or a `shader-replace` folder beside it.
+    rt: Found,
 }
 
 /// The rows for what a look found: only what this card and engine use, the
@@ -390,6 +401,12 @@ fn build(f: &Facts) -> Vec<Item> {
     // On an RTX card FSR stands behind DLSS; on every other it is the upscaler.
     let fsr_tag = if rtx { "launcher.runtimes.use.fsr_backup" } else { "launcher.runtimes.use.fsr" };
     items.push(row(Id::FidelityFx, &f.fsr, Need::Required, fsr_tag, "launcher.runtimes.why.fsr"));
+    // Host ray tracing's replacement shaders on an AMD card (2026-12-14): a
+    // row only where this exe carries none and no folder beside it has them
+    // (release 1.5.4 shipped so), as ray tracing then stays off on the card.
+    if amd && !cmac_plays && !f.rt.there {
+        items.push(row(Id::RtShaders, &f.rt, Need::Recommended, "launcher.runtimes.use.ray_tracing", "launcher.runtimes.why.rt"));
+    }
     if cmac_plays {
         items.push(row(Id::Sdl, &f.sdl, Need::Optional, "launcher.runtimes.use.controllers", "launcher.runtimes.why.sdl"));
     }
@@ -541,6 +558,27 @@ fn fsr_found(here: &Path, named: Option<&Path>, carried: (bool, Option<PathBuf>)
     Found { version: None, ..in_folder(&beside, &FSR, 3) }
 }
 
+/// Host ray tracing's replacement shaders as a run looks for them
+/// (`mudskipper_gpu::rt::replace::found_in`, 2026-12-14): a `shader-replace`
+/// folder beside the program holding a compiled one, else the ones packed
+/// in it (`carried`). (The build's own folder, the run's last place, is
+/// beside the program wherever it was built.)
+fn rt_found(here: &Path, carried: (bool, Option<PathBuf>)) -> Found {
+    let beside = here.join("shader-replace");
+    let compiled = std::fs::read_dir(&beside)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().ends_with(".dxil"));
+    if compiled {
+        return Found { there: true, folder: Some(beside), ..Found::default() };
+    }
+    if carried.0 {
+        return Found { inside: true, there: true, folder: carried.1, ..Found::default() };
+    }
+    Found { folder: Some(beside), ..Found::default() }
+}
+
 /// The DLSS folder a run reads (`cmac::dlss_folder`): `MUD_DLSS_DIR` typed
 /// in the launcher's own settings, else the environment's (the launcher
 /// points it at the files it carries: `launcher::provide_dlss`), else `dlss`
@@ -562,7 +600,7 @@ fn gather(c: &Choices) -> Facts {
     let home = super::home().unwrap_or_default();
     // (An AMD card's own cmac, LarpCity's official AMD release, went with CMAC
     // for AMD on 2026-12-11: an AMD card plays Mudskipper's engine alone.)
-    let [cmac_pack, dlss_pack, fsr_pack] = super::cmac::pack::carried(&home);
+    let [cmac_pack, dlss_pack, fsr_pack, rt_pack] = super::cmac::pack::carried(&home);
     let cmac = super::cmac::chosen(c);
     let named = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let engine = if cmac { cmac_found(&here, named("MUD_CMAC_EXE").as_deref(), cmac_pack) } else { Found::default() };
@@ -606,6 +644,7 @@ fn gather(c: &Choices) -> Facts {
         // (A driver's version says nothing of Reflex or Anti-Lag 2.)
         driver: Found { version: None, ..driver },
         vc: in_folder(&system32(), &VC, 2),
+        rt: rt_found(&here, rt_pack),
         engine,
     }
 }
@@ -1005,6 +1044,7 @@ pub(super) mod samples {
             sdl: inside("3.4.20"),
             driver: there("s"),
             vc: Found { version: Some("14.51".into()), ..there("s") },
+            rt: Found { inside: true, there: true, ..Found::default() },
         }
     }
 
@@ -1165,6 +1205,34 @@ mod tests {
         assert_eq!((items[5].state, items[6].state), (State::Optional, State::Optional));
         assert_eq!(count(&items), Summary { known: true, problems: 0, recommended: 0 });
         assert_eq!(List { known: true, items, ..List::default() }.ready(), (6, 6));
+    }
+
+    /// An AMD card whose exe carries no ray tracing shaders, with none
+    /// beside it (release 1.5.4): a row says so, amber, where they go
+    /// (2026-12-14). Carried or beside, there is no row.
+    #[test]
+    fn an_amd_exe_without_ray_tracing_shaders_says_so() {
+        let here = tempfile::tempdir().unwrap();
+        let beside = here.path().join("shader-replace");
+        let f = Facts { rt: rt_found(here.path(), (false, None)), ..amd() };
+        let items = build(&f);
+        assert_eq!(ids(&items), [Id::Mudskipper, Id::FidelityFx, Id::RtShaders, Id::AntiLag, Id::VcRuntime]);
+        let rt = &items[2];
+        assert_eq!((rt.state, rt.level(), rt.add), (State::Missing, Level::Recommended, false));
+        assert_eq!(rt.place, Place::GoesIn(beside.clone()));
+        assert_eq!(rt.why.0, "launcher.runtimes.why.rt");
+        assert!(rt.detail().is_some());
+        assert_eq!(count(&items), Summary { known: true, problems: 0, recommended: 1 });
+        // Packed in the exe.
+        assert_eq!(rt_found(here.path(), (true, None)), Found { inside: true, there: true, ..Found::default() });
+        assert_eq!(ids(&build(&Facts { rt: rt_found(here.path(), (true, None)), ..amd() })), ids(&build(&amd())));
+        // A folder beside the exe with a compiled shader (the build's own).
+        touch(&beside.join("0123456789abcdef.compute.dxil"));
+        let found = rt_found(here.path(), (false, None));
+        assert_eq!((found.there, found.inside, found.folder.as_deref()), (true, false, Some(beside.as_path())));
+        assert!(!ids(&build(&Facts { rt: found, ..amd() })).contains(&Id::RtShaders));
+        // An NVIDIA card plays cmac, which traces with its own.
+        assert!(!ids(&build(&Facts { rt: Found::default(), ..nvidia() })).contains(&Id::RtShaders));
     }
 
     #[test]

@@ -1824,8 +1824,62 @@ pub(crate) fn run() -> Result<()> {
     }
     choose_language();
     tracing::info!(found = %window::found().line, "the launcher's PC");
+    // Which packs ride in this exe (2026-12-14: release 1.5.4 lacked the ray
+    // tracing shaders and nothing said so): cmac, dlss, fsr, rt.
+    let inside = cmac::pack::inside();
+    if inside.contains(&"rt") {
+        tracing::info!(packs = %inside.join(", "), "files packed in mudskipper.exe");
+    } else {
+        tracing::warn!(
+            packs = %inside.join(", "),
+            "files packed in mudskipper.exe: not the AMD ray tracing shaders (host ray tracing stays off without a \
+             shader-replace folder beside the exe)"
+        );
+    }
     provide_dlss();
     window::run()
+}
+
+/// The folder of host ray tracing's replacement shaders carried in this
+/// program, unpacked under `%LOCALAPPDATA%\mudskipper\shader-replace\<hash>`
+/// the first time (2026-12-14); `None` where it carries none or they could
+/// not be unpacked (said in the log). `mudskipper_gpu::rt::replace` asks
+/// for it only when it reads the shaders, after the folder beside the exe
+/// (`main` hands it this).
+pub(crate) fn rt_replacements() -> Option<PathBuf> {
+    match home().and_then(|h| cmac::pack::rt_unpacked(&h)) {
+        Ok(dir) => dir,
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "host ray tracing: the shaders packed in mudskipper.exe could not be unpacked");
+            None
+        }
+    }
+}
+
+/// `mudskipper.exe packs` (2026-12-14): each pack this program carries, its
+/// files and their size, one line each; an error where a pack named in
+/// `require` (`cmac`, `dlss`, `fsr`, `rt`) holds nothing, so a release
+/// check can refuse an exe built without, say, the ray tracing shaders.
+pub(crate) fn packs(require: &[String]) -> Result<()> {
+    let listed = cmac::pack::listing()?;
+    let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+    for l in &listed {
+        if l.files == 0 {
+            println!("{:<5} not carried", l.name);
+        } else {
+            println!("{:<5} {:>4} files {:>8.1} MB ({:.1} MB packed)", l.name, l.files, mb(l.bytes), mb(l.packed));
+        }
+    }
+    let mut missing = Vec::new();
+    for name in require.iter().flat_map(|r| r.split(',')).map(str::trim).filter(|n| !n.is_empty()) {
+        match listed.iter().find(|l| l.name.eq_ignore_ascii_case(name)) {
+            Some(l) if l.files > 0 => {}
+            Some(_) => missing.push(name.to_owned()),
+            None => anyhow::bail!("no pack is called {name} (cmac, dlss, fsr, rt)"),
+        }
+    }
+    anyhow::ensure!(missing.is_empty(), "mudskipper.exe was built without these packs: {}", missing.join(", "));
+    Ok(())
 }
 
 /// NVIDIA's DLSS files where an NVIDIA RTX PC has none: the ones carried in

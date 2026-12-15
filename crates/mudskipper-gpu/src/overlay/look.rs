@@ -457,7 +457,11 @@ fn specs_rows(s: &Stats) -> Vec<Row> {
             rows.push(specs_line("CPU", &short_cpu(&s.cpu_name), Tone::Text));
         }
         rows.push(specs_line("RAM", &ram_line(ram(), s.ram_total), Tone::Text));
-        rows.push(specs_line("RAM in use", &format!("{:.1} / {:.1} GB", gb(s.ram_used), gb(s.ram_total)), Tone::Value));
+        // (2026-12-15, the user's: the game's own RAM, as Task Manager counts
+        // it (the private working set), of the PC's, not the whole PC's use;
+        // the process's private bytes where the working set was not read.)
+        let game = if s.ram_working > 0 { s.ram_working } else { s.commit };
+        rows.push(specs_line("Game RAM", &format!("{:.1} / {:.1} GB", gb(game), gb(s.ram_total)), Tone::Value));
         if let Some(w) = windows_read() {
             rows.push(specs_line("Windows", w, Tone::Text));
         }
@@ -1570,6 +1574,22 @@ mod tests {
         let p = Panel { columns: SPECS_COLUMNS, rows };
         let (w, _, _) = paint(&p, Place::Right, 1080).expect("painted");
         assert!(w as f32 >= 330.0 * SMALLER * 0.99);
+    }
+
+    /// The specs' RAM in use is the game's (its working set, else its
+    /// private bytes) of the PC's, not the whole PC's use (2026-12-15).
+    #[test]
+    fn the_specs_show_the_games_ram_not_the_pcs() {
+        let value = |s: &Stats| {
+            let rows = specs_rows(s);
+            let row = rows.iter().find(|r| r.spans[0].text == "Game RAM").expect("a Game RAM row");
+            row.spans[1].text.trim().to_owned()
+        };
+        // The PC uses 12 GiB; the game 5 GiB of its working set.
+        assert_eq!(value(&Stats { ram_working: 5 << 30, ..stats() }), "5.0 / 32.0 GB");
+        // No working set read: its private bytes (9 GiB).
+        assert_eq!(value(&stats()), "9.0 / 32.0 GB");
+        assert!(specs_rows(&stats()).iter().all(|r| r.spans[0].text != "RAM in use"));
     }
 
     /// The small panel is one line on the card.
