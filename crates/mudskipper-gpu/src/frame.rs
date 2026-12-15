@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
 
-/// Flip after the card (`MUD_FLIP_ON_CARD`, off by default).
+/// Flip after the card (`MUD_FLIP_ON_CARD`, on by default since 2026-12-15).
 #[cfg(windows)]
 pub(crate) mod flip;
 
