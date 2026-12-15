@@ -176,18 +176,58 @@ struct Job {
 /// kinds (`slot_kinds`), the least TMin its rays get (`tmin_raised`,
 /// `MUD_RT_TMIN`), and what becomes of its undefined values ([`UNDEF_AS`]:
 /// as they are, marked by `undef_marked` (`MUD_RT_UNDEF_MARK`), or the
-/// carried value on the chains `undef_kept` names (`MUD_RT_UNDEF_KEEP`))
+/// carried value on the chains `undef_kept` names (`MUD_RT_UNDEF_KEEP`)),
+/// and whether the distant shadow culls front faces instead of back ones
+/// ([`distant_front`], `MUD_RT_DISTANT_FRONT`; every build but `wide`, which
+/// keeps the source's back faces for `MUD_RT_DISTANT_FRONT=0`)
 /// (`src/rt/replace.rs`, `Variant`).
-const VARIANTS: [(&str, bool, bool, bool, Option<&str>, u8); 8] = [
-    ("wide", true, false, true, None, UNDEF_AS[0]),
-    ("cap", false, true, false, None, UNDEF_AS[0]),
-    ("wide-cap", true, true, true, None, UNDEF_AS[0]),
-    ("wide-listed", true, false, false, None, UNDEF_AS[0]),
-    ("wide-tmin3", true, false, true, Some("1.0e-3f"), UNDEF_AS[0]),
-    ("wide-tmin2", true, false, true, Some("1.0e-2f"), UNDEF_AS[0]),
-    ("wide-undef", true, false, true, None, UNDEF_AS[1]),
-    ("wide-keep", true, false, true, None, UNDEF_AS[2]),
+const VARIANTS: [(&str, bool, bool, bool, Option<&str>, u8, bool); 10] = [
+    ("wide", true, false, true, None, UNDEF_AS[0], false),
+    ("cap", false, true, false, None, UNDEF_AS[0], true),
+    ("wide-cap", true, true, true, None, UNDEF_AS[0], true),
+    ("wide-listed", true, false, false, None, UNDEF_AS[0], true),
+    ("wide-tmin3", true, false, true, Some("1.0e-3f"), UNDEF_AS[0], true),
+    ("wide-tmin2", true, false, true, Some("1.0e-2f"), UNDEF_AS[0], true),
+    ("wide-undef", true, false, true, None, UNDEF_AS[1], true),
+    ("wide-keep", true, false, true, None, UNDEF_AS[2], true),
+    ("wide-front", true, false, true, None, UNDEF_AS[0], true),
+    ("wide-tmin3-back", true, false, true, Some("1.0e-3f"), UNDEF_AS[0], false),
 ];
+
+/// The distant shadow's programs, those [`distant_front`] changes: its trace
+/// and its two leak-plug traces (one upsampled 4x), among which the title
+/// shares the shadow's screen tiles (2026-12-15: with only the first turned
+/// over, the band stayed on the others' tiles; their P and Q rays cull back
+/// faces as its do, their first, short contact ray culls no faces).
+const DISTANT_SHADOWS: [&str; 3] = ["a1b20bc47e3c9597", "afeea48bbb9913ad", "e8c962358d862e3f"];
+
+/// Whether the file stem `name` (`<program>.<stage>`) is one of
+/// [`DISTANT_SHADOWS`].
+fn distant_shadow(name: &str) -> bool {
+    name.split('.').next().is_some_and(|program| DISTANT_SHADOWS.contains(&program))
+}
+
+/// `text` with the distant shadow's rays (each of [`DISTANT_SHADOWS`])
+/// culling front faces instead of back ones, and how many rays changed (`MUD_RT_DISTANT_FRONT`, 2026-12-15).
+///
+/// With the packed index format read as larp, vodka and the NVIDIA engine
+/// read it (`MUD_RT_SWAP_INVERT` off, the default since 2026-12-13), the
+/// distant shadow, which culls back faces and traces from the light to just
+/// short of the point, hits the ground it ends on: a dark band around the
+/// player where it takes over from the cascades (the user's drives of
+/// 2026-12-15: gone with the distant shadow off, `MUD_RT_MISS_VIEWS`, and
+/// with `MUD_RT_SWAP_INVERT=1`, which turns the other light's shade black).
+/// The other reading flips every packed triangle; culling the other face in
+/// this one program flips them for it alone, so the band goes and the
+/// other programs keep the facing they are right with. Other programs are
+/// left as they are.
+fn distant_front(text: &str, name: &str) -> (String, usize) {
+    if !distant_shadow(name) {
+        return (text.to_owned(), 0);
+    }
+    let n = text.matches("RAY_FLAG_CULL_BACK_FACING_TRIANGLES").count();
+    (text.replace("RAY_FLAG_CULL_BACK_FACING_TRIANGLES", "RAY_FLAG_CULL_FRONT_FACING_TRIANGLES"), n)
+}
 
 /// What a build does with the translations' undefined values: leaves them
 /// (0), marks them ([`undef_marked`]), keeps the carried value on the named
@@ -704,6 +744,15 @@ fn replacements(root: &Path) {
     };
     // The run-time code looks here when no folder beside the program has them.
     println!("cargo:rustc-env=MUD_RT_REPLACE_BUILT={}", out.display());
+    // The same folder for the build scripts of the packages that depend on
+    // this one (2026-12-14, `links` in Cargo.toml): `mudskipper.exe` packs
+    // what it holds (`apps/mudskipper/build.rs` `rt_pack`), as a release
+    // ships the exe alone, with nothing beside it.
+    println!("cargo:replace_dir={}", out.display());
+    // With the other builds' folders this build makes: only they are packed
+    // of its subfolders, not one an older build left there.
+    let variants: Vec<&str> = VARIANTS.iter().map(|v| v.0).collect();
+    println!("cargo:replace_variants={}", variants.join(","));
     // (Named only when it is there: cargo runs a script again on every
     // build while a path it names is missing.)
     if sources.is_dir() {
@@ -739,7 +788,7 @@ fn replacements(root: &Path) {
     // there, by build.)
     let mut kind_include = vec![None; VARIANTS.len()];
     let mut include_names: Vec<Vec<String>> = vec![Vec::new(); VARIANTS.len()];
-    for (v, &(folder, _, _, kinds, _, _)) in VARIANTS.iter().enumerate() {
+    for (v, &(folder, _, _, kinds, _, _, _)) in VARIANTS.iter().enumerate() {
         let _ = std::fs::create_dir_all(out.join(folder));
         if let Some(copies) = &copies {
             let _ = std::fs::create_dir_all(copies.join(folder));
@@ -817,7 +866,7 @@ fn replacements(root: &Path) {
         if !sources.join(format!("{name}.views")).is_file() {
             continue;
         }
-        for (v, &(folder, wide, cap, kinds, tmin, undef)) in VARIANTS.iter().enumerate() {
+        for (v, &(folder, wide, cap, kinds, tmin, undef, front)) in VARIANTS.iter().enumerate() {
             wanted_variants[v].push(format!("{name}.dxil"));
             wanted_variants[v].push(format!("{name}.dxc-errors.txt"));
             let dir = out.join(folder);
@@ -850,6 +899,15 @@ fn replacements(root: &Path) {
                 2 => undef_kept(&text, name).0,
                 _ => text,
             };
+            let text = if front {
+                let (flipped, n) = distant_front(&text, name);
+                if distant_shadow(name) && n == 0 {
+                    warnings.push(format!("{name}: no ray culling back faces to turn over; its {folder} build is as the source"));
+                }
+                flipped
+            } else {
+                text
+            };
             let copy = here.join(format!("{name}.hlsl"));
             if let Err(e) = write_if_changed(&copy, &text) {
                 warnings.push(format!("{}: {e}; no {folder} build of it", copy.display()));
@@ -867,7 +925,7 @@ fn replacements(root: &Path) {
         }
     }
     prune(&out, &wanted);
-    for (v, (folder, _, _, _, _, _)) in VARIANTS.iter().enumerate() {
+    for (v, (folder, _, _, _, _, _, _)) in VARIANTS.iter().enumerate() {
         prune(&out.join(folder), &wanted_variants[v]);
     }
     if !work.is_empty() {

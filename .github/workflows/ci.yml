@@ -264,6 +264,18 @@ jobs:
           if ($size -lt 80MB) {
             throw ("{0} is {1:N1} MB: built without the NVIDIA engine (cmac) packed in. Build cmac (nvidia/cmac) and then Mudskipper on one machine and publish that exe." -f $asset, ($size / 1MB))
           }
+          # And the AMD engine's ray tracing shaders (2026-12-14): v1.5.4
+          # shipped without them, so host ray tracing stayed off on every
+          # downloader's AMD card. `packs --require rt` lists what the exe
+          # carries and fails where the rt pack is empty (apps/mudskipper
+          # build.rs `rt_pack`). A Windows program: Start-Process waits for it.
+          $listed = Join-Path $env:RUNNER_TEMP 'packs.txt'
+          $errors = Join-Path $env:RUNNER_TEMP 'packs-errors.txt'
+          $packs = Start-Process -FilePath (Resolve-Path $asset) -ArgumentList 'packs', '--require', 'rt' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $listed -RedirectStandardError $errors
+          Get-Content $listed, $errors
+          if ($packs.ExitCode -ne 0) {
+            throw ("{0} was built without the AMD ray tracing shaders packed in (mudskipper.exe packs --require rt). Build where dxc is (the Windows SDK) and publish that exe." -f $asset)
+          }
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "RELEASE_NAME=$title" >> $env:GITHUB_ENV
           "RELEASE_ASSET=$asset" >> $env:GITHUB_ENV

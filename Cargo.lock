@@ -431,6 +431,7 @@ dependencies = [
  "memchr",
  "mudskipper-core",
  "mudskipper-game",
+ "mudskipper-gpu",
  "mudskipper-hle",
  "mudskipper-loader",
  "mudskipper-menu",

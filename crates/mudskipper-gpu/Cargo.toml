@@ -6,6 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+# A `links` key with nothing linked (2026-12-14): cargo then runs this build
+# script before the build script of each package that depends on this one
+# directly, and hands that script the folder the replacement shaders of host
+# ray tracing are compiled into (`DEP_MUDSKIPPER_GPU_RT_REPLACE_DIR`), so
+# that `mudskipper.exe` can carry them (`apps/mudskipper/build.rs` `rt_pack`).
+links = "mudskipper_gpu_rt"
 
 [dependencies]
 # The settings store shared with larp (2026-12-07, plan UI-2).
