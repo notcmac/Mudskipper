@@ -16,6 +16,11 @@ mudskipper-loader.workspace = true
 mudskipper-hle.workspace = true
 mudskipper-shader = { workspace = true, features = ["host"] }
 mudskipper-game.workspace = true
+# Directly, not only through `mudskipper-hle` (2026-12-14): its build script
+# (`links`) then runs before ours and names the folder of host ray tracing's
+# compiled replacement shaders, which `build.rs` packs into this program
+# (`rt_pack`); `main` tells its `rt::replace` where they are unpacked.
+mudskipper-gpu.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 # Unpacks the files this program carries (`src/launcher/cmac/pack.rs`,

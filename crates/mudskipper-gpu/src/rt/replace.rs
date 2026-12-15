@@ -5,9 +5,12 @@
 //! whose replacements these are.
 //!
 //! The build (`build.rs`) compiles them with dxc into `shader-replace`
-//! beside the program; at run time the set is read from the first of
-//! `<the program's folder>\shader-replace` and the folder the build wrote
-//! (`MUD_RT_REPLACE_BUILT`) that holds any. It is read once, when the host
+//! beside the program, and `mudskipper.exe` carries them packed
+//! (2026-12-14, `apps/mudskipper/build.rs` `rt_pack`: a release ships the
+//! exe alone); at run time the set is read from the first that holds any of
+//! `<the program's folder>\shader-replace`, the ones the exe carries
+//! (unpacked then, [`carried_by`]) and the folder the build wrote
+//! (`MUD_RT_REPLACE_BUILT`) ([`found_in`]). It is read once, when the host
 //! device is made ([`open`]), and only when host ray tracing is asked for
 //! (`MUD_RT_HOST=1`) on an AMD card with DXR tier 1.1 (`super::hardware`).
 //! NVIDIA cards run larp, which has its own ray tracing. In every other
@@ -295,6 +298,17 @@ pub enum Variant {
     /// name it, as before 2026-12-10 (`MUD_RT_SLOT_KINDS=0`; with
     /// `MUD_RT_LOOP_CAP` too, the capped wide build, by kind).
     WideListed,
+    /// [`Variant::Wide`] with the distant shadow's rays culling front faces
+    /// instead of back ones (the default unless `MUD_RT_DISTANT_FRONT=0` or
+    /// `MUD_RT_SWAP_INVERT=1`; `build.rs`'s `distant_front`): the dark band
+    /// around the player (2026-12-15). The test builds (`MUD_RT_TMIN`,
+    /// `MUD_RT_UNDEF_*`, `MUD_RT_SLOT_KINDS=0`, `MUD_RT_LOOP_CAP`) have it too;
+    /// [`Variant::Wide`] alone keeps the source's back faces.
+    WideFront,
+    /// [`Variant::WideTmin3`] with the distant shadow culling back faces as
+    /// its source does (`MUD_RT_DISTANT_FRONT=0` or `MUD_RT_SWAP_INVERT=1`
+    /// with the raised TMin, the default since 2026-12-15).
+    WideTmin3Back,
 }
 
 impl Variant {
@@ -322,6 +336,8 @@ impl Variant {
             Variant::WideTmin2 => "wide-tmin2",
             Variant::WideUndef => "wide-undef",
             Variant::WideKeep => "wide-keep",
+            Variant::WideFront => "wide-front",
+            Variant::WideTmin3Back => "wide-tmin3-back",
         }
     }
 
@@ -330,6 +346,8 @@ impl Variant {
         matches!(
             self,
             Variant::Wide | Variant::WideCap | Variant::WideListed | Variant::WideTmin3 | Variant::WideTmin2 | Variant::WideUndef | Variant::WideKeep
+                | Variant::WideFront
+                | Variant::WideTmin3Back
         )
     }
 }
@@ -370,26 +388,32 @@ impl Set {
     }
 }
 
-/// `MUD_RT_TMIN=<3|2>` (a test, off by default, 2026-12-11): the
-/// replacements' wide build whose rays' TMin is raised to at least 1e-3 (3,
-/// or `0.001`) or 1e-2 (2, or `0.01`) world units, and to no more than each
-/// ray's TMax (`build.rs`'s `tmin_raised`, on our copies of larp's sources).
-/// The irradiance cache's gather (b58e) and the primary one (3592) walk with
-/// t min 0: in the dark launches of 2026-12-11 about 40% of b58e's used rays
-/// hit at t = 0, full occlusion where they start on a surface. Only with the
+/// `MUD_RT_TMIN=<3|2|0>` (3 by default since 2026-12-15, the user's; a test
+/// from 2026-12-11): the replacements' wide build whose rays' TMin is raised
+/// to at least 1e-3 (3, or `0.001`) or 1e-2 (2, or `0.01`) world units, and
+/// to no more than each ray's TMax (`build.rs`'s `tmin_raised`, on our copies
+/// of larp's sources); `0`: the sources' TMin. Rays leaving a surface at t
+/// min 0 hit it again: in the dark launches of 2026-12-11 about 40% of b58e's
+/// used rays hit at t = 0, and the user's drive of 2026-12-15 with 1e-3 had
+/// no coloured sparks in the reflections, and nothing worse. Only with the
 /// wide build by kind (the default); `None` otherwise.
 fn tmin_asked() -> Option<Variant> {
     static ASKED: std::sync::OnceLock<Option<Variant>> = std::sync::OnceLock::new();
     *ASKED.get_or_init(|| {
-        let v = match std::env::var("MUD_RT_TMIN").ok()?.trim() {
-            "3" | "1e-3" | "0.001" => Variant::WideTmin3,
-            "2" | "1e-2" | "0.01" => Variant::WideTmin2,
-            other => {
-                tracing::warn!(asked = other, "MUD_RT_TMIN: 3 (1e-3) or 2 (1e-2); left off");
+        let asked = std::env::var("MUD_RT_TMIN").ok();
+        let v = match asked.as_deref().map(str::trim) {
+            None | Some("3" | "1e-3" | "0.001") => Variant::WideTmin3,
+            Some("2" | "1e-2" | "0.01") => Variant::WideTmin2,
+            Some("0") => {
+                tracing::warn!("host ray tracing: the rays' TMin is the sources' (MUD_RT_TMIN=0)");
                 return None;
             }
+            Some(other) => {
+                tracing::warn!(asked = other, "MUD_RT_TMIN: 3 (1e-3, the default), 2 (1e-2) or 0 (the sources'); 3 used");
+                Variant::WideTmin3
+            }
         };
-        tracing::warn!(build = v.folder(), "host ray tracing: the rays' TMin is raised (MUD_RT_TMIN)");
+        tracing::info!(build = v.folder(), "host ray tracing: the rays' TMin is raised (MUD_RT_TMIN)");
         Some(v)
     })
 }
@@ -427,6 +451,30 @@ fn keep_asked() -> bool {
         let on = std::env::var("MUD_RT_UNDEF_KEEP").is_ok_and(|v| matches!(v.trim(), "f22a" | "1"));
         if on {
             tracing::warn!("host ray tracing: f22a's ray-miss distance keeps its carried value on the undefined branches (MUD_RT_UNDEF_KEEP)");
+        }
+        on
+    })
+}
+
+/// `MUD_RT_DISTANT_FRONT` (on unless `0`, 2026-12-15): the replacements'
+/// wide build whose distant shadow (a1b20bc47e3c9597, and its leak-plug traces afeea48bbb9913ad and e8c962358d862e3f) culls front faces
+/// instead of back ones ([`Variant::WideFront`], `build.rs`'s
+/// `distant_front`). With the packed index format read as larp, vodka and
+/// the NVIDIA engine read it (`MUD_RT_SWAP_INVERT` off, the default), that
+/// shadow hit the ground it ends on: a dark band about 40-60 m around the
+/// player (the user's drives of 2026-12-15: gone with it off, and with
+/// `MUD_RT_SWAP_INVERT=1`, which turned the other light's shade black). Off
+/// with `MUD_RT_SWAP_INVERT=1`, whose triangles already face the way this
+/// turns over. Only with the wide build by kind (the default).
+fn front_asked() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let off = std::env::var("MUD_RT_DISTANT_FRONT").is_ok_and(|v| v.trim() == "0");
+        let on = !off && !crate::rt::inputs::swap_invert();
+        if !on {
+            tracing::warn!(
+                "host ray tracing: the distant shadow culls back faces as its source does (MUD_RT_DISTANT_FRONT=0 or                  MUD_RT_SWAP_INVERT=1): with larp's reading of the packed format it darkens a band around the player"
+            );
         }
         on
     })
@@ -548,14 +596,17 @@ pub(crate) fn open(amd: bool) {
             tracing::info!("host ray tracing: off, no replacement shaders read: {why}");
             return None;
         }
-        let Some(dir) = folder() else {
+        let (found, looked) = folder();
+        let Some((origin, dir)) = found else {
             tracing::warn!(
-                looked = %looked().iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "),
-                "host ray tracing: off, no replacement shaders were found (the build compiles them with dxc; \
-                 MUD_RT_REPLACE_DIR names their sources at build time)"
+                looked = %looked.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "),
+                "host ray tracing: off, no replacement shaders were found: this mudskipper.exe carries none and no \
+                 shader-replace folder is beside it (the build compiles them with dxc and packs them into the exe; \
+                 MUD_RT_REPLACE_DIR names their sources at build time, MUD_RT_PACK=0 leaves them out)"
             );
             return None;
         };
+        tracing::info!(from = origin.said(), folder = %dir.display(), "host ray tracing: replacement shaders found");
         let (set, left_out) = if others_asked() { (read(&dir), 0) } else { read(&dir).structure_programs_only() };
         let skip = skip_asked();
         let (set, skipped) = set.without(&skip);
@@ -580,7 +631,10 @@ pub(crate) fn open(amd: bool) {
         let variant = match (Variant::of(wide, cap_asked(), slot_kinds_asked()), tmin_asked()) {
             (Some(Variant::Wide), _) if undef_asked() => Some(Variant::WideUndef),
             (Some(Variant::Wide), _) if keep_asked() => Some(Variant::WideKeep),
-            (Some(Variant::Wide), Some(t)) => Some(t),
+            (Some(Variant::Wide), None) if front_asked() => Some(Variant::WideFront),
+            // (The raised TMin's builds turn the distant shadow over too;
+            // without that, the 1e-3 build that keeps its back faces.)
+            (Some(Variant::Wide), Some(t)) => Some(if front_asked() { t } else { Variant::WideTmin3Back }),
             (v, _) => v,
         };
         let _ = VARIANT.set(variant);
@@ -653,31 +707,89 @@ pub(crate) fn key() -> Option<[u8; 32]> {
     set().map(|s| s.key)
 }
 
-/// The folders looked in, in order: `shader-replace` beside the program,
-/// then the one the build wrote.
-fn looked() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(at) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
-        dirs.push(at.join("shader-replace"));
-    }
-    if let Some(built) = option_env!("MUD_RT_REPLACE_BUILT") {
-        let built = PathBuf::from(built);
-        if !dirs.contains(&built) {
-            dirs.push(built);
-        }
-    }
-    dirs
+/// What gives the folder of the replacements the program carries, unpacked
+/// (2026-12-14): `mudskipper.exe`'s `launcher::rt_replacements`, set by its
+/// `main`. Unset (tests, other programs): none carried.
+static CARRIED: OnceLock<fn() -> Option<PathBuf>> = OnceLock::new();
+
+/// Tells this crate how to get the replacement shaders the program carries
+/// packed (2026-12-14): `unpack` unpacks them, once, and gives their folder,
+/// or `None` where there are none. It is called only when the set is read
+/// and no folder beside the program has them ([`found_in`]). The first call
+/// stands.
+pub fn carried_by(unpack: fn() -> Option<PathBuf>) {
+    let _ = CARRIED.set(unpack);
 }
 
-/// The first folder looked in that holds a compiled replacement.
-fn folder() -> Option<PathBuf> {
-    looked().into_iter().find(|d| {
-        std::fs::read_dir(d)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|e| e.file_name().to_str().is_some_and(|n| key_of(n, ".dxil").is_some()))
-    })
+/// Where the replacements in use came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// A `shader-replace` folder beside the program: put there by hand, or
+    /// the build's own folder for a program run where it was built.
+    Beside,
+    /// Packed in `mudskipper.exe` and unpacked ([`carried_by`]).
+    Packed,
+    /// The folder the build wrote (`MUD_RT_REPLACE_BUILT`), on the PC that
+    /// built the program.
+    Built,
+}
+
+impl Origin {
+    /// As the log says it.
+    pub fn said(self) -> &'static str {
+        match self {
+            Origin::Beside => "beside the exe",
+            Origin::Packed => "packed in mudskipper.exe",
+            Origin::Built => "the build's folder",
+        }
+    }
+}
+
+/// Whether `dir` holds a compiled replacement (`<hash>.<stage>.dxil`).
+fn holds(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.file_name().to_str().is_some_and(|n| key_of(n, ".dxil").is_some()))
+}
+
+/// The first folder that holds a compiled replacement, in this order
+/// (2026-12-14): `beside` (a folder put beside the program wins, as
+/// before), the one the program carries (`packed`, asked for, so unpacked,
+/// only when `beside` has none), then `built`; with the folders looked in.
+/// Before 2026-12-14 only `beside` and `built` were looked in, and a
+/// release, the exe alone, had neither.
+pub fn found_in(
+    beside: Option<PathBuf>,
+    packed: impl FnOnce() -> Option<PathBuf>,
+    built: Option<PathBuf>,
+    holds: impl Fn(&Path) -> bool,
+) -> (Option<(Origin, PathBuf)>, Vec<PathBuf>) {
+    let mut looked: Vec<PathBuf> = Vec::new();
+    let look = |from: Origin, dir: PathBuf, looked: &mut Vec<PathBuf>| {
+        if looked.contains(&dir) {
+            return None;
+        }
+        looked.push(dir.clone());
+        holds(&dir).then_some((from, dir))
+    };
+    if let Some(found) = beside.and_then(|dir| look(Origin::Beside, dir, &mut looked)) {
+        return (Some(found), looked);
+    }
+    if let Some(found) = packed().and_then(|dir| look(Origin::Packed, dir, &mut looked)) {
+        return (Some(found), looked);
+    }
+    let found = built.and_then(|dir| look(Origin::Built, dir, &mut looked));
+    (found, looked)
+}
+
+/// The folder of the replacements for this run ([`found_in`]), with the
+/// folders looked in.
+fn folder() -> (Option<(Origin, PathBuf)>, Vec<PathBuf>) {
+    let beside = std::env::current_exe().ok().as_deref().and_then(Path::parent).map(|at| at.join("shader-replace"));
+    let packed = || CARRIED.get().and_then(|unpack| unpack());
+    found_in(beside, packed, option_env!("MUD_RT_REPLACE_BUILT").map(PathBuf::from), holds)
 }
 
 /// The (hash, stage) a file of the folder is for, by its name:
@@ -1217,6 +1329,10 @@ mod tests {
         assert_eq!((Variant::WideTmin3.folder(), Variant::WideTmin2.folder()), ("wide-tmin3", "wide-tmin2"));
         assert!(Variant::WideUndef.wide() && Variant::WideKeep.wide());
         assert_eq!((Variant::WideUndef.folder(), Variant::WideKeep.folder()), ("wide-undef", "wide-keep"));
+        assert!(Variant::WideFront.wide());
+        assert_eq!(Variant::WideFront.folder(), "wide-front");
+        assert!(Variant::WideTmin3Back.wide());
+        assert_eq!(Variant::WideTmin3Back.folder(), "wide-tmin3-back");
     }
 
     #[test]
@@ -1364,6 +1480,51 @@ mod tests {
         let mut unbounded = positioned.clone();
         unbounded.bindings[1].upper = u32::MAX;
         assert!(fits(&unbounded, &Offer::of(&host()).with_views(&positioned.views).unwrap()).is_err());
+    }
+
+    /// The folders are looked in beside the program, then the packed ones,
+    /// then the build's (2026-12-14); the packed ones are unpacked only
+    /// where the folder beside has none, and a folder is looked in once.
+    #[test]
+    fn replacements_are_looked_for_beside_then_packed_then_built() {
+        let root = tempfile::tempdir().unwrap();
+        let [beside, packed, built] = ["beside", "packed", "built"].map(|n| root.path().join(n));
+        for dir in [&beside, &packed, &built] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let shader = |dir: &Path| std::fs::write(dir.join("0123456789abcdef.compute.dxil"), b"dxil").unwrap();
+        let asked = std::cell::Cell::new(0);
+        let unpack = || {
+            asked.set(asked.get() + 1);
+            Some(packed.clone())
+        };
+        // None holds one: each looked in, in order.
+        let (found, looked) = found_in(Some(beside.clone()), unpack, Some(built.clone()), holds);
+        assert_eq!(found, None);
+        assert_eq!(looked, [beside.clone(), packed.clone(), built.clone()]);
+        assert_eq!(asked.get(), 1);
+        // The build's alone.
+        shader(&built);
+        assert_eq!(found_in(Some(beside.clone()), unpack, Some(built.clone()), holds).0, Some((Origin::Built, built.clone())));
+        // The packed ones before the build's.
+        shader(&packed);
+        assert_eq!(found_in(Some(beside.clone()), unpack, Some(built.clone()), holds).0, Some((Origin::Packed, packed.clone())));
+        // A folder beside the program wins, and nothing is unpacked then.
+        shader(&beside);
+        let before = asked.get();
+        let (found, looked) = found_in(Some(beside.clone()), unpack, Some(built.clone()), holds);
+        assert_eq!(found, Some((Origin::Beside, beside.clone())));
+        assert_eq!(looked, std::slice::from_ref(&beside));
+        assert_eq!(asked.get(), before, "nothing unpacked where the folder beside has them");
+        // A program that carries none, run where it was built (the build's
+        // folder beside it): looked in once.
+        let (found, looked) = found_in(Some(built.clone()), || None, Some(built.clone()), holds);
+        assert_eq!(found, Some((Origin::Beside, built.clone())));
+        assert_eq!(looked, std::slice::from_ref(&built));
+        let empty = root.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let (found, looked) = found_in(Some(empty.clone()), || None, Some(empty.clone()), holds);
+        assert_eq!((found, looked), (None, vec![empty]));
     }
 
     #[test]

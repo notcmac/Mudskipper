@@ -1496,7 +1496,7 @@ HITCH frame N: a frame of at least 50 ms and 1.6 times the typical, with what th
 
 /// The switches that change the frame rate, named in each recording's head
 /// with the value they were given at launch (not given: the code's default).
-const SWITCHES: [&str; 572] = [
+const SWITCHES: [&str; 574] = [
     // (The stutter review's ports from the CMAC Engine, 2026-12-13:
     // residency priorities by tier on our heaps, `crate::heap_priority`;
     // the frame wait on a high-resolution timer with a spin,
@@ -1850,6 +1850,8 @@ const SWITCHES: [&str; 572] = [
     "MUD_RT_HOST_COMPACT",
     "MUD_RT_LIFT",
     "MUD_RT_REPLACE_DIR",
+    // (Set when building: host ray tracing's shaders left out of the exe, 2026-12-14.)
+    "MUD_RT_PACK",
     // (Host ray tracing's hang hunt, 2026-12-09: `crate::rt::builds`.)
     "MUD_RT_RANGES",
     "MUD_RT_BIND_RAN",
@@ -1912,6 +1914,7 @@ const SWITCHES: [&str; 572] = [
     "MUD_DUMP_AT",
     "MUD_RT_SWAP_PLAIN",
     "MUD_RT_SWAP_INVERT",
+    "MUD_RT_DISTANT_FRONT",
     "MUD_RT_REPLACE_SKIP",
     "MUD_RT_STRUCTURE_MARK",
     "MUD_RAW_VIEWS",

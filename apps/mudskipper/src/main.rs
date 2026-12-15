@@ -293,6 +293,16 @@ enum Command {
         #[arg(long)]
         from: Option<PathBuf>,
     },
+    /// List the files packed in this program (cmac, dlss, fsr, rt: the
+    /// NVIDIA engine, DLSS, FidelityFX, the AMD ray tracing shaders), one
+    /// line each (2026-12-14).
+    #[cfg(windows)]
+    Packs {
+        /// Fail where one of these packs holds nothing (comma-separated or
+        /// repeated), as the release checks do with `rt`.
+        #[arg(long)]
+        require: Vec<String>,
+    },
     /// Put the newest logs, recordings and settings in one zip for a bug
     /// report, with the Windows user and computer names taken out.
     ZipLogs,
@@ -389,6 +399,11 @@ fn main() -> Result<()> {
     mudskipper_core::names::adopt_old_settings();
     mudskipper_core::config::move_old_user_dir();
     mudskipper_core::logging::init("info");
+    // Where host ray tracing finds the replacement shaders this program
+    // carries (2026-12-14): unpacked only when a run reads them (`MUD_RT_HOST=1`
+    // on an AMD card) and no folder beside the exe has them.
+    #[cfg(windows)]
+    mudskipper_gpu::rt::replace::carried_by(launcher::rt_replacements);
     // Before anything loads `d3d12.dll`: Windows' own Direct3D 12, or the
     // Agility SDK's where `MUD_AGILITY=1` and it is there (`agility`).
     #[cfg(windows)]
@@ -515,6 +530,8 @@ fn main() -> Result<()> {
         Command::Config => show_config(),
         #[cfg(windows)]
         Command::Doctor { from } => launcher::doctor(from),
+        #[cfg(windows)]
+        Command::Packs { require } => launcher::packs(&require),
         Command::ZipLogs => ziplogs::run(),
         Command::Observe { what } => support::observe(&what),
     }
