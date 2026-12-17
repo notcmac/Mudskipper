@@ -9,6 +9,8 @@ mod backup;
 mod choices;
 /// The compile-before-play question (the master plan's S2.2, 2026-12-06).
 mod compile;
+// 2026-12-17. Ready Check opens the local installer for optional components.
+mod components;
 /// The Console page's lines (2026-12-10, the launcher rework).
 mod console;
 /// A failed run's likely cause in plain words, from its exit code and the
@@ -25,6 +27,8 @@ mod legacy;
 mod memory;
 /// The PC Checks page's checks of this PC (2026-12-10, the launcher rework).
 mod pcchecks;
+// 2026-12-17. Optional local Discord presence only while Play is active.
+mod presence;
 /// The PC Checks page's recommended settings for lower-end PCs, cmac's own
 /// proposal, applied only on the player's word (2026-12-11).
 mod recommend;
@@ -1080,6 +1084,11 @@ fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND, then_warm
     // Mudskipper(1), merged 2026-12-06): cmac's engine plays (`cmac`), and
     // Mudskipper's shader and pipeline jobs, which cmac does not read, are
     // passed over. Mudskipper where cmac's files are not found.
+    // 2026-12-17. End presence on every Play exit, including a failed start.
+    let _presence = if job == Job::Play {
+        presence::set_enabled(presence::wanted(c));
+        presence::playing()
+    } else { None };
     if cmac::chosen(c) {
         match cmac::find(&here) {
             Ok(engine) if job == Job::Play => {
@@ -1817,6 +1826,8 @@ fn choose_language() {
 
 /// Shows the launcher until it is closed.
 pub(crate) fn run() -> Result<()> {
+    // 2026-12-17. This local kit must never replace itself with a public build.
+    update::set_trial_override(option_env!("MUD_COMPONENTS_HASH").is_some() || std::env::var_os("MUD_NV_TRIAL").is_some());
     // The CMAC Engine's files and saved names under its own name, once, before anything reads them
     // (2026-12-12: the user asked for the engine's old name gone everywhere, its local data too).
     if let Ok(home) = home() {

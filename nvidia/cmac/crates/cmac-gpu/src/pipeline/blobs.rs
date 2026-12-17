@@ -801,13 +801,11 @@ pub(crate) fn pipeline(
         MADE.fetch_add(1, Relaxed);
         // Rev 5, 2026-12-15. This successful uncached creation bypasses
         // the disk path but still costs the driver time.
-        if crate::rev5::trace() {
-            let started = Instant::now();
-            let pso = create(None)?;
-            super::first_use::driver(false, started.elapsed());
-            return Ok(pso);
-        }
-        return create(None);
+        // 2026-12-17. A sampler-only creation is also a cold driver call.
+        let started = Instant::now();
+        let pso = create(None)?;
+        super::first_use::driver(false, started.elapsed());
+        return Ok(pso);
     }
     pipeline_in(store(), name, kind, create, cached_blob)
 }
@@ -839,9 +837,8 @@ fn pipeline_in<T>(
                 Ok(pso) => {
                     let driver = created.elapsed();
                     // Rev 5, 2026-12-15. Pair with the making thread's full key.
-                    if crate::rev5::trace() {
-                        super::first_use::driver(true, driver);
-                    }
+                    // 2026-12-17. Keep this thread-local sample on scored runs too.
+                    super::first_use::driver(true, driver);
                     COUNTS.with_blob[kind].add(driver);
                     note_in_play(true, driver);
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
@@ -893,9 +890,8 @@ fn pipeline_in<T>(
     };
     let driver = created.elapsed();
     // Rev 5, 2026-12-15. Record only the successful cold attempt after a refusal.
-    if crate::rev5::trace() {
-        super::first_use::driver(false, driver);
-    }
+    // 2026-12-17. Include rejected cache loads that needed a new PSO.
+    super::first_use::driver(false, driver);
     audit_cost(name, "created", driver);
     COUNTS.without[kind].add(driver);
     note_in_play(false, driver);

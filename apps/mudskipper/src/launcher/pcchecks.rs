@@ -398,11 +398,20 @@ pub(super) fn apply(window: HWND, c: &Choices, fixes: &[Fix]) -> bool {
     }
     let (target, c) = (window as usize, c.clone());
     let started = std::thread::Builder::new().name("pc-checks-fix".to_owned()).spawn(move || {
-        let why = make(&changing, &c, target as HWND);
+        let (why, page) = make(&changing, &c, target as HWND);
         let found = all(&facts(&c, false));
-        // A fix is made when its check no longer offers it.
-        let left = changing.iter().filter(|f| found.iter().any(|k| k.fix == Some(**f))).count();
-        let told = said(changing.len(), left, changing.iter().any(|f| f.restart()), why);
+        // A fix is made when its check no longer offers it. The page file's
+        // since 2026-12-17 when its setting read back as asked ([`make`]):
+        // its check still offers it where another drive's page file is
+        // Windows' to size, which the fix keeps; and it needs no restart
+        // where what is in use is already what was asked.
+        let made = |f: &Fix| match (f, page) {
+            (Fix::PageFile, Some(outcome)) => outcome != PageOutcome::NotHeld,
+            _ => !found.iter().any(|k| k.fix == Some(*f)),
+        };
+        let left = changing.iter().filter(|f| !made(f)).count();
+        let restart = changing.iter().any(|f| f.restart() && !(*f == Fix::PageFile && page == Some(PageOutcome::Holds)));
+        let told = said(changing.len(), left, restart, why);
         {
             let mut r = cache();
             r.checks = found;
@@ -1513,30 +1522,249 @@ fn running() -> Vec<String> {
     out
 }
 
-/// The `reg.exe add` arguments of each of `fixes` that is a setting of the
-/// whole PC (vodka's PowerShell, made here with Windows' own reg.exe): the
-/// page file set to a fixed size on a drive (`page`: its letter and MB, the
-/// first and largest size alike; since 2026-12-13, the user's 28000 MB
-/// floor; before, left to Windows with `?:\pagefile.sys`), GPU scheduling
-/// asked for.
-fn reg_adds(fixes: &[Fix], page: (char, u64)) -> Vec<String> {
-    let (drive, mb) = page;
-    fixes
-        .iter()
-        .filter_map(|fix| match fix {
-            Fix::PageFile => {
-                Some(format!("add \"HKLM\\{MEMORY_MANAGEMENT}\" /v PagingFiles /t REG_MULTI_SZ /d \"{drive}:\\pagefile.sys {mb} {mb}\" /f"))
+// 2026-12-17, page file "Fix all" persistence (the user's request of that
+// day). What: the administrator's part of the fixes is one run of Windows'
+// own PowerShell (built in, `-NoProfile`, its script on the command line so
+// Windows' prompt shows it whole) in place of the `reg.exe add` chain of
+// 2026-12-13 (`reg_adds`, taken out). Why, the case: on a PC whose
+// `PagingFiles` named a page file on C: and one on D:, the old add wrote C:'s
+// entry alone and D:'s was lost; where Windows sized the page file
+// (`AutomaticManagedPagefile` on) nothing turned that off; a failed write
+// was not undone; and the page said "done" from the look afterwards, never
+// from the setting read back. The shader heap's `cmac nv-profile` (its own
+// prompt before) runs in the same run, so the chosen fixes ask once.
+// Kept: the fixed size the launcher owns (`X:\pagefile.sys N N`, first and
+// largest alike, [`page_target_mb`], 2026-12-13), the question before
+// ([`question`]), and nothing run without the player's Yes ([`apply`]).
+// Sources: vodka (GPL-3.0-or-later) set these settings
+// with PowerShell, credited above; no code of it is copied here (its
+// reference copy was not in this tree). Microsoft's documentation of
+// `Win32_ComputerSystem.AutomaticManagedPagefile` (CIM) and of the
+// `PagingFiles` / `ExistingPageFiles` values of Memory Management.
+
+/// The page file fix's plan (2026-12-17, see above): `PagingFiles` as read
+/// before it, and as asked for: the launcher's fixed entry on `drive` in
+/// place of every entry on that drive and of Windows' own `?:` one, each
+/// other drive's entry kept as it was, in its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PagePlan {
+    before: Vec<String>,
+    wanted: Vec<String>,
+}
+
+/// `PagingFiles`' entries, NUL between them as the registry gives them
+/// (2026-12-17). `None` where one holds a `"` or a control character: such a
+/// setting is not rewritten (it could not be passed on whole), so no other
+/// drive's entry is lost to a misreading.
+fn page_entries(setting: &str) -> Option<Vec<String>> {
+    let entries: Vec<String> = setting.split('\0').map(str::trim).filter(|e| !e.is_empty()).map(str::to_owned).collect();
+    entries.iter().all(|e| !e.chars().any(|c| c == '"' || c.is_control())).then_some(entries)
+}
+
+/// The plan for the page file at `mb` MB, fixed, on `drive` (2026-12-17);
+/// `None` where the setting cannot be rewritten safely ([`page_entries`]).
+fn page_plan(setting: &str, drive: char, mb: u64) -> Option<PagePlan> {
+    if !drive.is_ascii_alphabetic() || mb == 0 {
+        return None;
+    }
+    let drive = drive.to_ascii_uppercase();
+    let before = page_entries(setting)?;
+    let owned = format!("{drive}:\\pagefile.sys {mb} {mb}");
+    let (mut wanted, mut placed) = (Vec::new(), false);
+    for entry in &before {
+        match entry.chars().next().map(|c| c.to_ascii_uppercase()) {
+            Some(d) if d == '?' || d == drive => {
+                if !placed {
+                    wanted.push(owned.clone());
+                    placed = true;
+                }
             }
-            Fix::Scheduling => Some(format!("add \"HKLM\\{GRAPHICS_DRIVERS}\" /v HwSchMode /t REG_DWORD /d 2 /f")),
+            _ => wanted.push(entry.clone()),
+        }
+    }
+    if !placed {
+        wanted.insert(0, owned);
+    }
+    Some(PagePlan { before, wanted })
+}
+
+/// `text` as a PowerShell single-quoted string (2026-12-17): each of the
+/// quotes PowerShell takes for `'` doubled. `None` where it holds a `"` or a
+/// control character, which the command line could not carry whole.
+fn ps_quoted(text: &str) -> Option<String> {
+    if text.chars().any(|c| c == '"' || c.is_control()) {
+        return None;
+    }
+    let mut out = String::from("'");
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    Some(out)
+}
+
+/// The run's exit code, a bit for each part that failed (2026-12-17). 1
+/// alone is PowerShell's own failure (the script did not run).
+const RUN_PAGE_FAILED: u32 = 2;
+const RUN_PAGE_ROLLBACK_FAILED: u32 = 4;
+const RUN_SCHEDULING_FAILED: u32 = 8;
+const RUN_HEAP_FAILED: u32 = 16;
+
+/// The page file's part of the run (2026-12-17; `$k` the key, `$want` the
+/// entries asked for). The setting before is read first and nothing is
+/// changed where that fails. Windows' sizing is turned off through CIM only
+/// where it is on. Both are read back; on any failure both are put back as
+/// they were (Windows' sizing first, as turning it on rewrites
+/// `PagingFiles`) and that too is read back.
+const PAGE_SCRIPT: &str = concat!(
+    "$touched=$false;$auto=$false;$had=$false;$old=$null;",
+    "try{$key=Get-Item -LiteralPath $k;",
+    "$had=$key.GetValueNames() -contains 'PagingFiles';",
+    "if($had){$old=[string[]]$key.GetValue('PagingFiles')};",
+    "$cs=Get-CimInstance -ClassName Win32_ComputerSystem;",
+    "$auto=[bool]$cs.AutomaticManagedPagefile;",
+    "$touched=$true;",
+    "if($auto){Set-CimInstance -InputObject $cs -Property @{AutomaticManagedPagefile=$false}};",
+    "New-ItemProperty -LiteralPath $k -Name PagingFiles -PropertyType MultiString -Value $want -Force|Out-Null;",
+    "$got=[string[]](Get-Item -LiteralPath $k).GetValue('PagingFiles');",
+    "if(($got -join '|') -cne ($want -join '|')){throw 'PagingFiles read back'};",
+    "if((Get-CimInstance -ClassName Win32_ComputerSystem).AutomaticManagedPagefile){throw 'AutomaticManagedPagefile read back'}",
+    "}catch{$r=$r -bor 2;",
+    "if($touched){try{",
+    "if($auto){Set-CimInstance -InputObject (Get-CimInstance -ClassName Win32_ComputerSystem) -Property @{AutomaticManagedPagefile=$true}};",
+    "if($had){New-ItemProperty -LiteralPath $k -Name PagingFiles -PropertyType MultiString -Value $old -Force|Out-Null}",
+    "else{Remove-ItemProperty -LiteralPath $k -Name PagingFiles -ErrorAction SilentlyContinue};",
+    "$back=[string[]](Get-Item -LiteralPath $k).GetValue('PagingFiles');",
+    "if(($back -join '|') -cne ($old -join '|')){throw 'rollback read back'}",
+    "}catch{$r=$r -bor 4}}}",
+);
+
+/// The script of the one administrator's run (2026-12-17): the page file's
+/// part where `page` is planned, GPU scheduling asked for (`HwSchMode` 2, as
+/// the `reg.exe add` before), cmac's shader heap (`heap`: its program and
+/// MB). `None` where there is nothing to run, or where a text could not be
+/// passed whole (then nothing runs at all).
+fn elevated_script(page: Option<&PagePlan>, scheduling: bool, heap: Option<(&Path, u32)>) -> Option<String> {
+    let mut parts = vec!["$ErrorActionPreference='Stop'".to_owned(), "$r=0".to_owned()];
+    if let Some(plan) = page {
+        let wanted = plan.wanted.iter().map(|e| ps_quoted(e)).collect::<Option<Vec<_>>>()?;
+        parts.push(format!("$k={}", ps_quoted(&format!("HKLM:\\{MEMORY_MANAGEMENT}"))?));
+        parts.push(format!("$want=[string[]]@({})", wanted.join(",")));
+        parts.push(PAGE_SCRIPT.to_owned());
+    }
+    if scheduling {
+        let key = ps_quoted(&format!("HKLM:\\{GRAPHICS_DRIVERS}"))?;
+        parts.push(format!(
+            "try{{New-ItemProperty -LiteralPath {key} -Name HwSchMode -PropertyType DWord -Value 2 -Force|Out-Null}}catch{{$r=$r -bor {RUN_SCHEDULING_FAILED}}}"
+        ));
+    }
+    if let Some((exe, mb)) = heap {
+        let exe = ps_quoted(&exe.to_string_lossy())?;
+        parts.push(format!(
+            "try{{& {exe} 'nv-profile' '--mb' '{mb}';if($LASTEXITCODE -ne 0){{$r=$r -bor {RUN_HEAP_FAILED}}}}}catch{{$r=$r -bor {RUN_HEAP_FAILED}}}"
+        ));
+    }
+    if parts.len() == 2 {
+        return None;
+    }
+    parts.push("exit $r".to_owned());
+    Some(parts.join(";"))
+}
+
+/// The parts of the run that failed, by its exit code, for the log
+/// (2026-12-17).
+fn run_failures(code: u32) -> Vec<&'static str> {
+    if code == 1 {
+        return vec!["PowerShell did not run the script"];
+    }
+    let parts = [
+        (RUN_PAGE_FAILED, "page file not written (put back)"),
+        (RUN_PAGE_ROLLBACK_FAILED, "page file not put back"),
+        (RUN_SCHEDULING_FAILED, "GPU scheduling"),
+        (RUN_HEAP_FAILED, "shader heap"),
+    ];
+    let known = parts.iter().fold(0, |all, (bit, _)| all | bit);
+    let mut out: Vec<&'static str> = parts.iter().filter(|(bit, _)| code & bit != 0).map(|&(_, name)| name).collect();
+    if code & !known != 0 {
+        out.push("other");
+    }
+    out
+}
+
+/// What the page file fix came to, its setting read back after it
+/// (2026-12-17): what Windows is set to make (requested) against what it
+/// has in use now (current).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageOutcome {
+    /// Read back as asked, and what is in use now is already that.
+    Holds,
+    /// Read back as asked; Windows makes it at the next restart.
+    Pending,
+    /// Not read back as asked (not written, put back, or not readable).
+    NotHeld,
+}
+
+/// A REG_MULTI_SZ's bytes as text, NUL between the entries (2026-12-17).
+fn multi_text(bytes: &[u8]) -> String {
+    let wide: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    String::from_utf16_lossy(&wide)
+}
+
+/// The drives of the page files in use now, from `ExistingPageFiles`
+/// (entries `\??\C:\pagefile.sys`; 2026-12-17).
+fn drives_in_use(existing: &str) -> Vec<char> {
+    let mut out: Vec<char> = existing
+        .split('\0')
+        .filter_map(|e| e[..e.find(":\\")?].chars().last())
+        .filter(char::is_ascii_alphabetic)
+        .map(|d| d.to_ascii_uppercase())
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// [`PageOutcome`] from the setting read back (`read_back`) and what is in
+/// use now (`in_use`: `ExistingPageFiles` and the page files' size in MB),
+/// for a plan of `before` and `wanted` (2026-12-17). A changed setting is
+/// Windows' to make at the next restart, so it is pending; only a setting
+/// that was already as asked, each entry fixed and all of them in use at
+/// their size, holds now.
+fn page_outcome(before: &[String], wanted: &[String], read_back: Option<&str>, in_use: Option<(&str, u64)>) -> PageOutcome {
+    let same = |a: &[String], b: &[String]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y));
+    let Some(read) = read_back.and_then(page_entries) else { return PageOutcome::NotHeld };
+    if !same(&read, wanted) {
+        return PageOutcome::NotHeld;
+    }
+    // Each entry fixed (first size the largest, not 0): their drives and MB together.
+    let fixed = wanted.iter().try_fold((Vec::new(), 0u64), |(mut drives, total), entry| {
+        let sizes: Vec<u64> = entry.split_whitespace().skip(1).map(|s| s.parse().ok()).collect::<Option<_>>()?;
+        let drive = entry.chars().next().filter(char::is_ascii_alphabetic)?.to_ascii_uppercase();
+        match sizes.as_slice() {
+            [first, most] if first == most && *most > 0 => {
+                drives.push(drive);
+                Some((drives, total + most))
+            }
             _ => None,
-        })
-        .collect()
+        }
+    });
+    let holds = same(before, wanted)
+        && fixed.zip(in_use).is_some_and(|((mut drives, total), (existing, now_mb))| {
+            drives.sort_unstable();
+            drives.dedup();
+            drives == drives_in_use(existing) && now_mb.abs_diff(total) <= 256
+        });
+    if holds { PageOutcome::Holds } else { PageOutcome::Pending }
 }
 
 /// Makes `fixes` (off the window's thread: Windows' administrator prompt
 /// waits): why one was not made, where Windows said (`None`: all asked for
-/// were tried; the look afterwards says what holds).
-fn make(fixes: &[Fix], c: &Choices, window: HWND) -> Option<String> {
+/// were tried; the look afterwards says what holds), and, where the page
+/// file was asked for, its setting read back ([`PageOutcome`], 2026-12-17).
+fn make(fixes: &[Fix], c: &Choices, window: HWND) -> (Option<String>, Option<PageOutcome>) {
     let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from).join("System32");
     // (`cmac::elevated`'s words for Windows' prompt answered No.)
     let declined = |why: String| if why.contains("No was said") { t("launcher.checks.why.declined").to_owned() } else { why };
@@ -1564,31 +1792,53 @@ fn make(fixes: &[Fix], c: &Choices, window: HWND) -> Option<String> {
     {
         why = Some(e);
     }
-    // One administrator prompt for the PC's settings: reg.exe itself for
-    // one, Windows' command processor running both for two.
-    let adds = reg_adds(fixes, page_wanted_now());
-    let reg = system.join("reg.exe");
-    let ran = match adds.as_slice() {
-        [] => Ok(0),
-        [one] => super::cmac::elevated(&reg, one, window),
-        many => {
-            let chain: Vec<String> = many.iter().map(|add| format!("\"{}\" {add}", reg.display())).collect();
-            super::cmac::elevated(&system.join("cmd.exe"), &format!("/d /s /c \"{}\"", chain.join(" && ")), window)
-        }
+    // 2026-12-17 (see `PagePlan`): one administrator prompt for all the
+    // chosen fixes that need one, Windows' own PowerShell running the page
+    // file's part (other drives kept, Windows' sizing off only where on, put
+    // back on failure), GPU scheduling and the shader heap. Before: reg.exe
+    // or cmd.exe for the first two, and a second prompt for the heap. The
+    // page file is planned from its setting read now; where that cannot be
+    // read or rewritten safely, it is left as it is.
+    let planned = fixes
+        .contains(&Fix::PageFile)
+        .then(|| {
+            let (drive, mb) = page_wanted_now();
+            super::cmac::paging_files().and_then(|setting| page_plan(&setting, drive, mb))
+        })
+        .flatten();
+    if fixes.contains(&Fix::PageFile) && planned.is_none() {
+        tracing::warn!("page file fix: its setting was not read, or cannot be rewritten whole; left as it is");
+    }
+    let heap = fixes.contains(&Fix::ShaderHeap).then(cmac_program).flatten();
+    let script = elevated_script(planned.as_ref(), fixes.contains(&Fix::Scheduling), heap.as_deref().map(|exe| (exe, heap_wanted())));
+    let powershell = system.join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    let ran = match &script {
+        None => Ok(0),
+        Some(s) => super::cmac::elevated(&powershell, &format!("-NoLogo -NoProfile -NonInteractive -Command \"{s}\""), window),
     };
     match ran {
         Ok(0) => {}
-        Ok(code) => why = Some(format!("reg.exe: {code}")),
+        Ok(code) => {
+            tracing::warn!(code, failed = ?run_failures(code), "PC checks fixes: the administrator's run did not do all");
+            why = Some(format!("powershell.exe: {code}"));
+        }
         Err(e) => why = Some(declined(e)),
     }
-    if fixes.contains(&Fix::ShaderHeap) {
-        match cmac_program().map(|exe| super::cmac::elevated(&exe, &format!("nv-profile --mb {}", heap_wanted()), window)) {
-            Some(Ok(0)) | None => {}
-            Some(Ok(code)) => why = Some(format!("nv-profile: {code}")),
-            Some(Err(e)) => why = Some(declined(e)),
-        }
-    }
-    why
+    // The page file's setting read back here too, before anything is
+    // reported (2026-12-17): requested against what is in use now.
+    let page = fixes.contains(&Fix::PageFile).then(|| {
+        let Some(plan) = &planned else { return PageOutcome::NotHeld };
+        let read = super::cmac::paging_files();
+        let existing = reg_bytes(HKEY_LOCAL_MACHINE, MEMORY_MANAGEMENT, "ExistingPageFiles").map(|b| multi_text(&b));
+        let now_mb = memory_now().map(|(_, page)| page >> 20);
+        let outcome = page_outcome(&plan.before, &plan.wanted, read.as_deref(), existing.as_deref().zip(now_mb));
+        tracing::info!(
+            before = ?plan.before, requested = ?plan.wanted, read_back = ?read, in_use = ?existing, in_use_mb = ?now_mb, ?outcome,
+            "page file fix read back"
+        );
+        outcome
+    });
+    (why, page)
 }
 
 /// Sample PCs (tests only): for this file's tests and for the pictures of
@@ -1981,12 +2231,95 @@ mod tests {
         let plain = question(&[Fix::GpuChoice]).unwrap();
         assert!(!plain.contains("administrator") && !plain.contains("restart"), "{plain}");
         // One administrator prompt's work: each setting of the PC once. The
-        // page file at a fixed size, its first and largest alike (2026-12-13).
-        let adds = reg_adds(&[Fix::GpuChoice, Fix::PageFile, Fix::Scheduling, Fix::ShaderHeap], ('C', 32768));
-        assert_eq!(adds.len(), 2);
-        assert!(adds[0].contains("PagingFiles") && adds[0].contains("/d \"C:\\pagefile.sys 32768 32768\"") && adds[1].contains("HwSchMode"), "{adds:?}");
+        // page file at a fixed size, its first and largest alike (2026-12-13;
+        // one PowerShell run with the heap too since 2026-12-17, `reg_adds`
+        // taken out).
+        let plan = page_plan("?:\\pagefile.sys\0\0", 'C', 32768).unwrap();
+        let run = elevated_script(Some(&plan), true, Some((Path::new("C:\\cmac\\cmac.exe"), 2048))).unwrap();
+        assert!(run.contains("PagingFiles") && run.contains("@('C:\\pagefile.sys 32768 32768')") && run.contains("HwSchMode"), "{run}");
+        assert!(run.contains("'C:\\cmac\\cmac.exe' 'nv-profile' '--mb' '2048'") && run.ends_with("exit $r"), "{run}");
         assert!(matches!(paging("C:\\pagefile.sys 32768 32768"), Paging::Custom(first, _) if first >= PAGE_FLOOR_MB), "what it writes is good");
         assert!(said(2, 0, true, None).ok && !said(2, 1, true, None).ok && !said(1, 1, false, Some("x".into())).ok);
+    }
+
+    /// 2026-12-17, page file "Fix all" persistence: the launcher's fixed
+    /// entry takes its drive's place (and Windows' `?:` one), every other
+    /// drive's entry is kept as it was, and a setting that cannot be carried
+    /// whole is not rewritten. (The case: C: and D: both set, D: was lost.)
+    #[test]
+    fn the_page_file_fix_keeps_the_other_drives() {
+        let owned = "C:\\pagefile.sys 32768 32768";
+        let plan = |s: &str| page_plan(s, 'C', 32768).map(|p| p.wanted);
+        assert_eq!(plan("?:\\pagefile.sys\0\0").unwrap(), [owned]);
+        assert_eq!(plan("").unwrap(), [owned], "none set: the fixed one alone");
+        assert_eq!(plan("C:\\pagefile.sys 4096 8192\0D:\\pagefile.sys 16384 32768\0").unwrap(), [owned, "D:\\pagefile.sys 16384 32768"]);
+        assert_eq!(plan("D:\\pagefile.sys 0 0\0c:\\pagefile.sys 1 2\0C:\\pf.sys 0 0\0").unwrap(), ["D:\\pagefile.sys 0 0", owned], "C:'s once, D:'s in its place");
+        assert_eq!(plan("D:\\pagefile.sys 1024 2048\0").unwrap(), [owned, "D:\\pagefile.sys 1024 2048"]);
+        assert_eq!(page_plan("d:\\pagefile.sys 0 0", 'd', 40960).unwrap().wanted, ["D:\\pagefile.sys 40960 40960"]);
+        let before = page_plan("C:\\pagefile.sys 1 2\0D:\\pagefile.sys 3 4\0\0", 'C', 32768).unwrap().before;
+        assert_eq!(before, ["C:\\pagefile.sys 1 2", "D:\\pagefile.sys 3 4"], "read as the registry gives it");
+        // Not rewritten: a text the command line could not carry, a line
+        // break inside an entry, no drive, no size.
+        assert!(plan("D:\\page\"file.sys 0 0").is_none() && plan("C:\\pagefile.sys 1 2\nD:\\x 0 0").is_none());
+        assert!(page_plan("", '1', 32768).is_none() && page_plan("", 'C', 0).is_none());
+    }
+
+    /// 2026-12-17: the administrator's run turns Windows' sizing off only
+    /// where it is on, writes and reads back, and puts back both on failure
+    /// (Windows' sizing first, as that rewrites `PagingFiles`); its texts are
+    /// quoted for PowerShell and it carries no `"` (the command line's).
+    #[test]
+    fn the_administrators_run_reads_back_and_puts_back() {
+        assert_eq!(elevated_script(None, false, None), None, "nothing to run: no prompt");
+        let plan = page_plan("?:\\pagefile.sys\0D:\\pagefile.sys 0 0\0", 'C', 32768).unwrap();
+        let page_only = elevated_script(Some(&plan), false, None).unwrap();
+        assert!(page_only.contains("$want=[string[]]@('C:\\pagefile.sys 32768 32768','D:\\pagefile.sys 0 0')"), "{page_only}");
+        assert!(!page_only.contains("HwSchMode") && !page_only.contains("nv-profile"));
+        let run = elevated_script(Some(&plan), true, Some((Path::new("C:\\it's\\cmac.exe"), 1024))).unwrap();
+        assert!(!run.contains('"') && run.starts_with("$ErrorActionPreference='Stop';$r=0;") && run.ends_with(";exit $r"), "{run}");
+        assert!(run.contains("$k='HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management'"), "{run}");
+        assert!(run.contains("'C:\\it''s\\cmac.exe'"), "{run}");
+        let at = |s: &str| run.find(s).unwrap_or_else(|| panic!("{s} not in {run}"));
+        assert!(at("$old=[string[]]$key.GetValue") < at("$touched=$true;") && at("$touched=$true;") < at("New-ItemProperty -LiteralPath $k"), "read before written");
+        assert!(at("if($auto){Set-CimInstance -InputObject $cs -Property @{AutomaticManagedPagefile=$false}}") < at("-Value $want"));
+        assert!(at("throw 'PagingFiles read back'") < at("}catch{$r=$r -bor 2;"));
+        assert!(at("AutomaticManagedPagefile=$true") < at("-Value $old") && at("-Value $old") < at("throw 'rollback read back'"));
+        assert!(PAGE_SCRIPT.contains(&format!("-bor {RUN_PAGE_FAILED};")) && PAGE_SCRIPT.contains(&format!("-bor {RUN_PAGE_ROLLBACK_FAILED}}}")));
+        for (open, close) in [('{', '}'), ('(', ')')] {
+            assert_eq!(run.matches(open).count(), run.matches(close).count(), "{open}{close} in {run}");
+        }
+        assert_eq!(run.matches('\'').count() % 2, 0, "{run}");
+        // A text that could not be passed whole: nothing runs at all.
+        assert_eq!(elevated_script(Some(&plan), true, Some((Path::new("C:\\a\"b\\cmac.exe"), 1024))), None);
+        assert_eq!(ps_quoted("it\u{2019}s"), Some("'it\u{2019}\u{2019}s'".to_owned()));
+        assert_eq!(ps_quoted("a\nb"), None);
+        assert_eq!(run_failures(0), Vec::<&str>::new());
+        assert_eq!(run_failures(1), ["PowerShell did not run the script"]);
+        assert_eq!(run_failures(RUN_PAGE_FAILED | RUN_HEAP_FAILED | 64), ["page file not written (put back)", "shader heap", "other"]);
+    }
+
+    /// 2026-12-17: the page file fix is reported from its setting read back,
+    /// requested (the setting) told from current (in use now): a changed
+    /// setting waits for a restart; one not read back as asked is not made.
+    #[test]
+    fn the_page_file_fix_is_read_back_before_it_is_told() {
+        let owned = || vec!["C:\\pagefile.sys 32768 32768".to_owned()];
+        let managed = vec!["?:\\pagefile.sys".to_owned()];
+        let in_use = Some(("\\??\\C:\\pagefile.sys\0\0", 32_700));
+        assert_eq!(page_outcome(&managed, &owned(), None, in_use), PageOutcome::NotHeld, "not readable");
+        assert_eq!(page_outcome(&managed, &owned(), Some("?:\\pagefile.sys\0\0"), in_use), PageOutcome::NotHeld, "put back");
+        let extra = "C:\\pagefile.sys 32768 32768\0D:\\pagefile.sys 0 0\0";
+        assert_eq!(page_outcome(&managed, &owned(), Some(extra), in_use), PageOutcome::NotHeld);
+        assert_eq!(page_outcome(&managed, &owned(), Some("c:\\pagefile.sys 32768 32768\0\0"), in_use), PageOutcome::Pending, "changed: at the restart");
+        assert_eq!(page_outcome(&owned(), &owned(), Some("C:\\pagefile.sys 32768 32768\0"), in_use), PageOutcome::Holds);
+        assert_eq!(page_outcome(&owned(), &owned(), Some("C:\\pagefile.sys 32768 32768\0"), Some(("\\??\\C:\\pagefile.sys\0", 4096))), PageOutcome::Pending);
+        assert_eq!(page_outcome(&owned(), &owned(), Some("C:\\pagefile.sys 32768 32768\0"), Some(("\\??\\D:\\pagefile.sys\0", 32768))), PageOutcome::Pending);
+        assert_eq!(page_outcome(&owned(), &owned(), Some("C:\\pagefile.sys 32768 32768\0"), None), PageOutcome::Pending, "in use unknown");
+        let with_d = vec!["C:\\pagefile.sys 32768 32768".to_owned(), "D:\\pagefile.sys 0 0".to_owned()];
+        let both = Some(("\\??\\C:\\pagefile.sys\0\\??\\D:\\pagefile.sys\0", 40_000));
+        assert_eq!(page_outcome(&with_d, &with_d, Some(extra), both), PageOutcome::Pending, "D: Windows' to size: not known to hold");
+        assert_eq!(drives_in_use("\\??\\C:\\pagefile.sys\0\\??\\d:\\pagefile.sys\0\\??\\C:\\x.sys\0\0"), ['C', 'D']);
+        assert_eq!(multi_text(&[b'C', 0, b':', 0, 0, 0]), "C:\0");
     }
 
     /// Every text of the checks is in the English catalog (a missing one

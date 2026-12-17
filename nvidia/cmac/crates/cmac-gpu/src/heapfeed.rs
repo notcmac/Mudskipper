@@ -1915,11 +1915,16 @@ fn writers_done(generation: usize) {
     };
     let mut since = None;
     let sleeps = feed_wait_sleep();
+    // 2026-12-17. Tequila 49973e7 uses 320 like CMAC. Compare an
+    // earlier address wait against that control under writer contention.
+    // The final writer still wakes all waiters and we recheck all shards.
+    static SHORT: OnceLock<bool> = OnceLock::new();
+    let limit = if *SHORT.get_or_init(|| std::env::var("CMAC_FEED_SHORT_WAIT").as_deref() == Ok("1")) { 96 } else { 320 };
     while busy() {
         spins += 1;
         if spins < 64 {
             std::hint::spin_loop();
-        } else if !sleeps || spins < 320 {
+        } else if !sleeps || spins < limit {
             since.get_or_insert_with(std::time::Instant::now);
             std::thread::yield_now();
         } else {

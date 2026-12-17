@@ -117,6 +117,12 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     let r = shown(c);
     let rec = rec_shown(c);
     let inside = ui.page_header(area, t("launcher.nav.checks"), t("launcher.checks.page.sub"));
+    // 2026-12-17. Required libraries and optional installs belong to Ready Check.
+    use super::{Own, Page, hub};
+    let right = ui.button_right(inside[0] + inside[2], area[1] + 30,
+        &Button::secondary(t("launcher.hub.required")), Own::Hub(hub::Action::Go(Page::Runtimes)));
+    ui.button_right(right, area[1] + 30, &Button::secondary(t("launcher.hub.optional"))
+        .enabled(!running()), Own::Hub(hub::Action::Components));
     checks(ui, inside, &r, &rec);
     // The recommended settings' review over the whole page while it is open
     // (2026-12-11): nothing under it answers the mouse.
@@ -150,26 +156,24 @@ fn checks(ui: &mut Ui, at: Rect, r: &Report, rec: &Rec) {
     }
     ui.card(list);
     let busy = r.looking || r.fixing;
-    // What wants a look first (problems, then the recommended), then the rest.
-    let mut first: Vec<&Check> = r.checks.iter().filter(|k| k.level != Level::Good).collect();
-    first.sort_by_key(|k| std::cmp::Reverse(k.level));
-    let rest: Vec<&Check> = r.checks.iter().filter(|k| k.level == Level::Good).collect();
+    // 2026-12-17. Keep required fixes first. The optional components
+    // catalogue lives beside required libraries above this list.
     let view = [list[0] + 1, list[1] + 6, list[2] - 2, list[3] - 12];
     let top = ui.scroll_begin("checks", view);
     let (rx, rw) = (list[0] + 20, list[2] - 46);
     let mut at = top;
-    if !first.is_empty() {
-        at += ui.section(rx, at, rw, &tf("launcher.checks.page.section_attention", &[&first.len()]));
-        for (n, k) in first.iter().enumerate() {
-            at += row(ui, rx, at, rw, k, busy, n + 1 == first.len());
+    for (level, key) in [
+        (Level::Problem, "launcher.hub.needed"),
+        (Level::Recommended, "recommend.title"),
+        (Level::Good, "launcher.side.pc"),
+    ] {
+        let rows = r.checks.iter().filter(|k| k.level == level).collect::<Vec<_>>();
+        if rows.is_empty() { continue; }
+        if at != top { at += 10; }
+        at += ui.section(rx, at, rw, &format!("{}  ·  {}", t(key), rows.len()));
+        for (n, check) in rows.iter().enumerate() {
+            at += row(ui, rx, at, rw, check, busy, n + 1 == rows.len());
         }
-        if !rest.is_empty() {
-            at += 10;
-            at += ui.section(rx, at, rw, &tf("launcher.checks.page.section_good", &[&rest.len()]));
-        }
-    }
-    for (n, k) in rest.iter().enumerate() {
-        at += row(ui, rx, at, rw, k, busy, n + 1 == rest.len());
     }
     ui.scroll_end(at - top + 4);
     // A soft shade at an edge the list goes on past: there is more that way.
@@ -549,6 +553,9 @@ fn make(window: HWND, c: &Choices, fixes: &[Fix]) {
     }
     if !pcchecks::apply(window, c, fixes) {
         super::status(window, t("launcher.checks.page.busy"));
+    } else if fixes.iter().any(|f| f.changes()) {
+        // 2026-12-17. Show the read-back result and any pending restart once.
+        super::hub::watch_fix();
     }
 }
 

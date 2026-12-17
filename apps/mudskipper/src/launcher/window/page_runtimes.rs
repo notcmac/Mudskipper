@@ -92,6 +92,9 @@ fn row_of(id: u32, base: u32) -> Option<Id> {
 pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     let list = shown(c);
     let [x, y, w, h] = ui.page_header(area, t("launcher.nav.runtimes"), t("launcher.runtimes.sub"));
+    // 2026-12-17. This is a drill-down from Ready Check.
+    ui.button_right(x + w, area[1] + 30, &Button::secondary(t("launcher.nav.checks")),
+        super::Own::Hub(super::hub::Action::Go(super::Page::Checks)));
     // The header card: the count, what it means, and the two buttons.
     ui.card([x, y, w, HEAD]);
     let (wanting, colour) = attention(&list);

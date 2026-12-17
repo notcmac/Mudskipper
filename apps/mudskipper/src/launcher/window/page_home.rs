@@ -105,7 +105,9 @@ impl View {
     fn of(c: &Choices) -> View {
         View {
             engine_tag: super::engine_tag(c),
-            version: super::version(),
+            // 2026-12-17. Keep the requested comparison visible even if
+            // the stored frame cap and generation settings differ.
+            version: super::super::cmac::trial_label(c).unwrap_or_else(super::version),
             game: super::game_chosen(c).then(|| c.exe.clone()),
             theme: c.theme_tune,
         }

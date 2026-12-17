@@ -55,11 +55,17 @@ use windows_sys::Win32::Foundation::HWND;
 // (`ANTILAG` went with CMAC for AMD's Anti-Lag 2, 2026-12-11.)
 use super::choices::{Choices, GRAPHICS, Maker, OUTPUTS, PERF_OVERLAY, PROFILE_SCALES, REFLEX, RT_LEVELS, SHARPEN};
 
+// 2026-12-17. Ready Check may translate in advance. Play joins that pass
+// before changing settings, importing saves or starting another engine.
+mod preparation;
+pub(super) use preparation::{prepare_early, request_reprepare, stop_preparing};
+
 /// What cmac needs to start: its program, beside it `D3D12\D3D12Core.dll`
 /// (the Agility SDK runtime its exports name, `nvidia/cmac/apps/cmac/src/
 /// agility.rs`), and its replacement shaders' folder.
 pub(super) struct Cmac {
-    exe: PathBuf,
+    // 2026-12-17. The Mods page derives its paths from the resolved engine.
+    pub(super) exe: PathBuf,
     shaders: PathBuf,
     // (Its `official_amd`, LarpCity's official AMD release, went with CMAC for
     // AMD on 2026-12-11: the user, "for amd, remove cmac+ ...".)
@@ -577,6 +583,23 @@ fn rev9_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
 // 2026-12-15: short-lived RTX benchmark choices. Only known names cross
 // the clean child environment. Keep the menu, saved choices and other
 // engines alone. K matches the reference run and Extra still wins.
+mod trial16;
+
+// 2026-12-17. The selector only overrides a single RTX Play. The
+// active label must not follow the user into an ordinary launch.
+pub(super) fn trial_label(c: &Choices) -> Option<&'static str> {
+    if c.maker != Maker::NvidiaRtx || !chosen(c) { return None; }
+    match std::env::var("MUD_NV_TRIAL").ok()?.as_str() {
+        "r16-best" => Some("1.6  /  3 Combined  ·  uncapped"),
+        "r16-control" => Some("1.6  /  1 Control  ·  uncapped"),
+        "r16-queue" => Some("1.6  /  2 Queue  ·  uncapped"),
+        "r16-trace" => Some("1.6  /  9 Diagnostics"),
+        mode if mode.starts_with("r16-") && trial16::profile(mode).is_some() => Some("1.6  /  RTX trial  ·  uncapped"),
+        _ => None,
+    }
+}
+
+// 2026-12-17. Restrict additional 1.6 selector modes to the same hardware gate.
 fn nv_trial(maker: Maker, mode: Option<&str>) -> Option<Vec<(&'static str, &'static str)>> {
     if maker != Maker::NvidiaRtx {
         return None;
@@ -584,6 +607,7 @@ fn nv_trial(maker: Maker, mode: Option<&str>) -> Option<Vec<(&'static str, &'sta
     let mode = mode?;
     // 2026-12-15. Only this process inherits the selected local comparison.
     // 2026-12-16. Only explicitly named local choices on RTX.
+    if mode.starts_with("r16-") { return trial16::profile(mode); }
     if mode.starts_with("r9-") {
         return rev9_trial(mode);
     }
@@ -869,6 +893,20 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
         }
     }
     for (k, v) in typed(&c.extra) {
+        // 2026-12-17. This picture choice has no engine environment binding.
+        // Use the ordinary menu handoff so later F1 changes survive. The
+        // first launch without an ini is handled when CMAC creates it.
+        if k == "CMAC_MOTION_BLUR" {
+            let value = match v.trim().to_ascii_lowercase().as_str() {
+                "0" | "off" => "off",
+                "1" | "on" => "on",
+                "default" => "default",
+                _ => continue,
+            };
+            menu.push(ForMenu { key: "motion_blur", value: value.to_owned(), switch: "CMAC_MOTION_BLUR",
+                switch_value: value.to_owned(), why: "motion blur chosen in the launcher", file: MenuFile::Settings });
+            continue;
+        }
         set(&k, v, "typed in the launcher");
     }
     // A switch typed in the launcher wins, as before.
@@ -1554,6 +1592,9 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
 /// Plays the game with cmac for the choices `c`, its output in `log_path`;
 /// cmac's exit code.
 pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path: &Path, window: HWND) -> Result<u32> {
+    if !preparation::wait_for_ready(c) {
+        return Ok(super::CANCELLED_CODE);
+    }
     // (LarpCity's official AMD release, `play_amd`, went with CMAC for AMD on
     // 2026-12-11.)
     let own = home.join("cmac");
@@ -1631,10 +1672,26 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
             writeln!(out, "play compile   {name}={value}: the rest is made beside the game, its controls not held")?;
         }
     }
-    super::window::status(window, "The game ...");
+    // 2026-12-17. Lazy creation applies only to actual play. A full pass
+    // must still record and build the complete known pipeline set.
+    if c.lazy_pipelines {
+        env.entry("CMAC_LAZY_PIPELINES".to_owned()).or_insert_with(|| "1".to_owned());
+    }
+    super::window::status(window, "Starting the game ...");
+    // 2026-12-17. Bridge the final cache acknowledgement to actual spawn.
+    super::window::progress(window, Some(super::Progress {
+        step: 1, steps: 1, title: "Starting the game".to_owned(), done: 0, total: 0,
+        detail: "Loading your selected graphics profile".to_owned(),
+    }));
     let mut cmd = command(cmac, c, game, &own, &env);
+    // 2026-12-17. Resolve the menu beside this launcher, outside the engine cache.
+    if let Ok(exe) = std::env::current_exe() {
+        cmd.env("CMAC_VISE_DIR", exe.with_file_name("VISE"));
+    }
     cmd.stdout(out.try_clone()?).stderr(out);
-    let mut child = cmd.spawn().with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
+    let spawned = cmd.spawn();
+    super::window::progress(window, None);
+    let mut child = spawned.with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
     // Open while the game runs, closed when it ends: the same as on
     // Mudskipper (`super::window::playing`, 2026-12-07, the user's word).
     // (With cmac's process, for the fish's glow, 2026-12-12.)
@@ -1647,8 +1704,17 @@ pub(super) fn play(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path:
 /// environment, none of Mudskipper's switches or cmac's from the shell, then
 /// the run's.
 fn command(cmac: &Cmac, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<String, String>) -> Command {
+    engine_command(cmac, c, game, own, env, true)
+}
+
+// 2026-12-17. Use the same switch filtering, working directory and console
+// for offline translation. Never pass --execute or title arguments to it.
+fn engine_command(cmac: &Cmac, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<String, String>, execute: bool) -> Command {
     let mut cmd = Command::new(&cmac.exe);
-    cmd.arg("run").arg(game).arg("--execute");
+    cmd.arg("run").arg(game);
+    if execute {
+        cmd.arg("--execute");
+    }
     if c.series_s {
         cmd.args(["--console", "series-s"]);
     }
@@ -1663,7 +1729,7 @@ fn command(cmac: &Cmac, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<Str
     // friend's RTX 4060 sat at that screen waiting for a press ("he cant even
     // launch"), so the launcher now says to press X, A or Enter there
     // (`launcher.status.press_start`).
-    if super::choices::skip_intro(c) {
+    if execute && super::choices::skip_intro(c) {
         cmd.args(["--", "-skipToIIS"]);
     }
     cmd.env_clear();
@@ -1674,7 +1740,9 @@ fn command(cmac: &Cmac, c: &Choices, game: &Path, own: &Path, env: &BTreeMap<Str
             cmd.env(k, v);
         }
     }
-    cmd.envs(env);
+    // 2026-12-17. Neither inherited nor typed menu paths belong in
+    // preparation. Play alone resolves the menu beside this launcher.
+    cmd.envs(env).env_remove("CMAC_VISE_DIR");
     cmd.current_dir(own);
     cmd.stdin(Stdio::null()).creation_flags(super::CREATE_NO_WINDOW);
     cmd
@@ -1857,8 +1925,9 @@ fn preload(
     window: HWND,
 ) -> Result<bool> {
     use std::sync::atomic::Ordering;
+    let force = preparation::force();
     let named = c.settings(false).get("MUD_CMAC_PRELOAD").cloned().or_else(|| std::env::var("MUD_CMAC_PRELOAD").ok());
-    if named.is_some_and(|v| v.trim() == "0") {
+    if !force && named.is_some_and(|v| v.trim() == "0") {
         writeln!(out, "preload        left out (MUD_CMAC_PRELOAD=0): pipelines are made beside the game")?;
         MADE_IN_GAME.store(true, Ordering::Release);
         return Ok(true);
@@ -1871,14 +1940,33 @@ fn preload(
         MADE_IN_GAME.store(true, Ordering::Release);
         return Ok(true);
     }
+    // 2026-12-17. Revalidate the chosen profile after Ready Check. When a
+    // shader job fails, keep every valid cache entry and allow the ordinary
+    // pipeline path to recover. Fast intentionally leaves PSOs to loading.
+    let offline = c.maker == Maker::NvidiaRtx;
+    if offline {
+        match preparation::shaders(cmac, c, own, env, window, force) {
+            Ok(true) => writeln!(out, "preload        shader pass ready for this graphics profile")?,
+            Ok(false) if super::PLAY_NOW.swap(false, Ordering::AcqRel) => {
+                MADE_IN_GAME.store(true, Ordering::Release);
+                return Ok(true);
+            }
+            Ok(false) => return Ok(false),
+            Err(error) => writeln!(out, "preload        shader pass incomplete ({error:#}), missing entries remain for the pipeline compiler")?,
+        }
+        if c.prepare_mode == 2 {
+            writeln!(out, "preload        Fast selected, pipelines will be made at load")?;
+            return Ok(true);
+        }
+    }
     let pipelines = own.join("cache").join("pipelines");
     std::fs::create_dir_all(&pipelines)?;
     let listed = || std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
-    let mark_path = pipelines.join(PRELOAD_MARK);
+    let mark_path = pipelines.join(format!("{}-{}",preparation::stamp(c,true),preparation::effects(c,own)));
     let blobs = || blob_count(&pipelines);
     let now = Mark::now(cmac, c.maker, listed(), blobs());
     let done = std::fs::read_to_string(&mark_path).ok().and_then(|t| Mark::parse(&t));
-    if done.as_ref().is_some_and(|done| done.covers(&now)) {
+    if !force && done.as_ref().is_some_and(|done| done.covers(&now)) {
         writeln!(out, "preload        made before for this CMAC and driver: none to make")?;
         return Ok(true);
     }
@@ -1923,7 +2011,10 @@ fn preload(
     // (2026-12-11, the user's note: "need a decent eta for time to do that for
     // both amd and nvidia"; `super::compile::Eta`).
     let mut eta = super::compile::Eta::default();
+    let mut stage_eta = super::compile::StageEta::new(own, false, 0);
     let passes_began = std::time::Instant::now();
+    let mut discovery = false;
+    let mut attempted = false;
     for pass in 1..=PRELOAD_PASSES {
         let before = blobs();
         let began = std::time::Instant::now();
@@ -1937,14 +2028,18 @@ fn preload(
                  launcher stops it) ..."
             ),
         );
-        // (CMAC for AMD's passes went with it on 2026-12-11.)
-        let mut cmd = command(cmac, c, game, own, env);
+        // 2026-12-17. Try the engine's actual recipe path first, including
+        // a custom pipeline directory. Only an explicit no-list response
+        // permits a single hidden title pass. Memory retries stay headless.
+        let stage = if discovery { "discovery" } else if c.prepare_mode == 1 { "balanced" } else { "full" };
+        let mut cmd = engine_command(cmac, c, game, own, env, !offline || discovery);
+        if offline {
+            cmd.env("CMAC_PRELOAD_STAGE", stage);
+            writeln!(out, "preload        stage={stage} pass={pass} title_discovery={discovery}")?;
+        }
         cmd.env("CMAC_PRELOAD", "1").stdout(log.try_clone()?).stderr(log.try_clone()?);
-        // Every processor for the compiles (2026-12-06): with a list the
-        // title does not start in a pass (cmac's `preload_before_title`), so
-        // nothing else needs them; cmac's own default is three quarters.
-        if !env.contains_key("CMAC_PRELOAD_THREADS") {
-            cmd.env("CMAC_PRELOAD_THREADS", "max");
+        if !["CMAC_PRELOAD_THREADS", "CMAC_PRELOAD_CPU", "CMAC_PIPELINE_WORKERS"].iter().any(|key| env.contains_key(*key)) {
+            cmd.env("CMAC_PRELOAD_THREADS", if offline { "adaptive" } else { "max" });
         }
         // No bound on the pipeline blob writer's queue while the launcher prepares
         // them (2026-12-11): the user's preload of 89,700 pipelines on 2026-12-11 had
@@ -1956,17 +2051,42 @@ fn preload(
             cmd.env("CMAC_PIPELINE_BLOB_QUEUE_MB", "0");
         }
         let mut child = cmd.spawn().with_context(|| format!("CMAC could not be started ({})", cmac.exe.display()))?;
+        let mut changed = began;
+        let mut last_bytes = from;
+        super::window::progress(window, Some(super::Progress {
+            step: 2, steps: 3, done: 0, total: 0, title: "Building pipelines".to_owned(),
+            detail: if discovery { "Discovering the game's first pipeline recipes" } else { "Checking saved pipeline recipes for this graphics profile" }.to_owned(),
+        }));
         let mut stopped_at = None;
         let status = loop {
             if let Some(status) = child.try_wait()? {
                 break Some(status);
             }
+            // 2026-12-17. A hidden startup that cannot advance (focus,
+            // missing runtime, modal dialog) must not trap Play indefinitely.
+            if discovery {
+                let bytes = log.metadata().map_or(last_bytes, |m| m.len());
+                if bytes != last_bytes {
+                    changed = std::time::Instant::now();
+                    last_bytes = bytes;
+                } else if changed.elapsed().as_secs() >= 180 {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    writeln!(out, "preload        no progress from hidden discovery, continuing at the loading screen")?;
+                    return Ok(true);
+                }
+            }
             // The count cmac prints (`PROGRESS preload <made> <of>`) in the
             // launcher's bar: how many of the PC's listed pipelines are
             // ready (2026-12-06, "it shows you ... how many are available").
-            if let Some(p) =
-                preload_progress(&said_since(&log_path, from), pass, began.elapsed().as_secs(), &mut eta, passes_began.elapsed().as_secs_f64())
+            // 2026-12-17. A long discovery log is read in full only once at
+            // completion. Progress needs the most recent complete record.
+            let tail = log.metadata().map_or(from, |m| m.len().saturating_sub(32768).max(from));
+            let recent = said_since(&log_path, tail);
+            if let Some(mut p) =
+                preload_progress(&recent, pass, began.elapsed().as_secs(), &mut eta, passes_began.elapsed().as_secs_f64())
             {
+                preparation::pipeline_banner(&recent, passes_began.elapsed().as_secs_f64(), &mut stage_eta, &mut p);
                 // PLAY NOW is offered while what is left fits in the game's
                 // own process (2026-12-06, `fits`).
                 let left = p.total.saturating_sub(p.done) as u64;
@@ -2013,6 +2133,16 @@ fn preload(
         // window opening again each time: "when you exit it relaunches the
         // game and recompiles the pipelines again ... don't do this".
         let said = said_since(&log_path, from);
+        if offline && said.lines().any(|line| line.trim() == "PROGRESS discover") {
+            if attempted {
+                writeln!(out, "preload        discovery did not produce usable recipes, leaving preparation to the loading screen")?;
+                return Ok(true);
+            }
+            discovery = true;
+            attempted = true;
+            continue;
+        }
+        discovery = false;
         let finished = said.contains("pipelines: preload done");
         let closed = !finished && said.contains("(window closed)");
         let done = finished && status.is_some_and(|s| s.success());
@@ -2025,6 +2155,12 @@ fn preload(
         };
         writeln!(out, "preload        pass {pass}: {made} pipelines made in {:.0} s; {how}", began.elapsed().as_secs_f64())?;
         if done {
+            let elapsed = passes_began.elapsed().as_secs_f64();
+            if let Some(mut p) = preload_progress(&said,pass,began.elapsed().as_secs(),&mut eta,elapsed) {
+                preparation::pipeline_banner(&said,elapsed,&mut stage_eta,&mut p);
+                stage_eta.finish();
+            }
+            writeln!(out,"pipeline time  predicted at 10% {:?} s, actual {elapsed:.2} s", stage_eta.predicted)?;
             std::fs::write(&mark_path, Mark::now(cmac, c.maker, listed(), blobs()).text())?;
             return Ok(true);
         }
@@ -2073,7 +2209,9 @@ impl Drop for PassRate {
 pub(super) fn to_compile(cmac: &Cmac, c: &Choices, home: &Path) -> u64 {
     // (In cmac's own folder, [`Cmac::own`]; CMAC for AMD's count, 2026-12-11,
     // went with it the same day. `c` is kept for the callers.)
-    let _ = c;
+    if c.maker == Maker::NvidiaRtx && c.prepare_mode == 2 {
+        return 0;
+    }
     let pipelines = cmac.own(home).join("cache").join("pipelines");
     let listed = std::fs::metadata(pipelines.join("created-pipelines.bin")).map_or(0, |m| m.len());
     if listed == 0 {
@@ -2081,7 +2219,8 @@ pub(super) fn to_compile(cmac: &Cmac, c: &Choices, home: &Path) -> u64 {
     }
     let blobs = blob_count(&pipelines);
     let now = Mark::now(cmac, c.maker, listed, blobs);
-    let done = std::fs::read_to_string(pipelines.join(PRELOAD_MARK)).ok().and_then(|t| Mark::parse(&t));
+    let name = format!("{}-{}", preparation::stamp(c,true), preparation::effects(c,&cmac.own(home)));
+    let done = std::fs::read_to_string(pipelines.join(name)).ok().and_then(|t| Mark::parse(&t));
     if done.is_some_and(|done| done.covers(&now)) {
         return 0;
     }
@@ -2120,6 +2259,9 @@ pub(super) fn cache_health(cmac: &Cmac, c: &Choices, home: &Path) -> super::Cach
 /// nothing": cmac's run passed them over). The same preload passes Play runs
 /// first ([`preload`]), with the same switches and settings as a start.
 pub(super) fn warm(cmac: &Cmac, c: &Choices, game: &Path, home: &Path, log_path: &Path, window: HWND) -> Result<u32> {
+    if !preparation::wait_for_ready(c) {
+        return Ok(super::CANCELLED_CODE);
+    }
     // (CMAC for AMD's passes went with it on 2026-12-11.)
     let own = home.join("cmac");
     std::fs::create_dir_all(own.join("cache"))?;
@@ -2452,6 +2594,8 @@ fn files_under(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     entries
         .filter_map(Result::ok)
+        // 2026-12-17. The shortcut file is not a translated shader.
+        .filter(|e| !e.file_name().to_string_lossy().starts_with(PRELOAD_MARK))
         .map(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { files_under(&e.path()) } else { 1 })
         .sum()
 }
@@ -3043,7 +3187,7 @@ mod tests {
         }
         assert_eq!(to_compile(&cmac, &c, home.path()), 990);
         let mark = Mark::now(&cmac, c.maker, LISTED_EACH * 1000, 10);
-        std::fs::write(pipelines.join(PRELOAD_MARK), mark.text()).unwrap();
+        std::fs::write(pipelines.join(format!("{}-",preparation::stamp(&c, true))), mark.text()).unwrap();
         assert_eq!(to_compile(&cmac, &c, home.path()), 0, "covered by finished passes");
     }
 
@@ -3070,7 +3214,7 @@ mod tests {
         let CacheHealth::NeedsWork(left) = cache_health(&cmac, &c, home.path()) else { panic!("pipelines left to make") };
         assert_eq!((left.used_total, left.used_missing, left.shaders_count), (100, 99, 1));
         let mark = Mark::now(&cmac, c.maker, LISTED_EACH * 100, 1);
-        std::fs::write(pipelines.join(PRELOAD_MARK), mark.text()).unwrap();
+        std::fs::write(pipelines.join(format!("{}-",preparation::stamp(&c, true))), mark.text()).unwrap();
         let CacheHealth::Warm(all) = cache_health(&cmac, &c, home.path()) else { panic!("all made") };
         assert_eq!((all.used_total, all.used_missing), (100, 0));
     }

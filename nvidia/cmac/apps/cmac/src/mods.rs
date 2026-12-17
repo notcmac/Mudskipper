@@ -100,6 +100,11 @@ pub fn load_mods() {
     if std::env::var("CMAC_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         return;
     }
+    // 2026-12-17. Only Play supplies a menu folder, never preparation.
+    #[cfg(windows)]
+    if let Some(folder) = std::env::var_os("CMAC_VISE_DIR") {
+        vise::start(Path::new(&folder));
+    }
     let mut dirs = Vec::new();
     // (Tidied for the code checker, 2026-12-07: same behaviour.)
     if let Ok(exe) = std::env::current_exe()
@@ -111,6 +116,18 @@ pub fn load_mods() {
         }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         dirs.push(local.join("cmac").join("mods"));
+        // 2026-12-17. Match the launcher's Mods page on both engines.
+        // The extra folder is last so built-in filenames always win.
+        let config = local.join("mudskipper");
+        if config.join("native-mods.disabled").is_file() {
+            return;
+        }
+        if let Ok(folder) = std::fs::read_to_string(config.join("native-mods.txt")) {
+            let extra = PathBuf::from(folder.trim());
+            if extra.is_absolute() && extra.is_dir() {
+                dirs.push(extra);
+            }
+        }
     }
 
     let mut seen_names: HashSet<String> = HashSet::new();
@@ -221,3 +238,8 @@ fn load_winmm(host_name: Option<&str>) {
 
 #[cfg(not(windows))]
 fn load_winmm(_host_name: Option<&str>) {}
+
+// 2026-12-17. Share both the ABI and the pinned menu digests.
+#[cfg(windows)]
+#[path = "../../../../../apps/mudskipper/src/vise.rs"]
+mod vise;

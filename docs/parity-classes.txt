@@ -1678,3 +1678,22 @@ CMAC_REV9 engine-specific: NVIDIA local demand, admission and shadow trials (rev
 CMAC_REV9_DEPTH engine-specific: guarded early depth on eligible NVIDIA pixel programs
 CMAC_REV9_MESH engine-specific: NVIDIA local mesh and pixel linking for oversized outputs (2026-12-16)
 CMAC_REV9_SHADOWS engine-specific: DXC define for the optional packed shadow variants
+
+# 2026-12-17. Local trial. Graphics options stay opt-in.
+CMAC_RT_SLAB_HEAPS engine-specific: isolate pooled ray tracing structures (2026-12-17)
+CMAC_RT_COMPACT_PREBUILT engine-specific: compact completed static BLAS after fence retirement (2026-12-17)
+CMAC_REQUIRED_INLINE engine-specific: keep required recording on the caller (2026-12-17)
+CMAC_FEED_SHORT_WAIT engine-specific: park sooner during heap feedback polling (2026-12-17)
+CMAC_BIND_SPARE_TRIM engine-specific: release retired bind spares under pressure (2026-12-17)
+CMAC_TRIAL_CORES engine-specific: trial physical core accounting (2026-12-17)
+CMAC_DRIVER_WARM engine-specific: prefetch mapped driver cache views (2026-12-17)
+CMAC_PREP_TIMELINE engine-specific: stage history for slow submissions (2026-12-17)
+CMAC_TRIAL_STAGED engine-specific: bounded buffer table memo (2026-12-17)
+CMAC_TRIAL_TABLES engine-specific: exact transient descriptor reuse (2026-12-17)
+CMAC_TRIAL_TRANSLATE engine-specific: compare a replacement shader family with translation (2026-12-17)
+CMAC_PRELOAD_STAGE engine-specific: select preparation phase (2026-12-17)
+CMAC_LAZY_PIPELINES engine-specific: delay optional pipeline work (2026-12-17)
+CMAC_MOTION_BLUR engine-specific: pass the shared motion setting to the NVIDIA engine (2026-12-17)
+CMAC_VISE_DIR engine-specific: pass the shared local menu path to the NVIDIA engine for Play (2026-12-17)
+CMAC_TRIAL_BUNDLES engine-specific: exact packed table reuse in a live list (2026-12-17)
+CMAC_TRIAL_SMALL_HEAPS engine-specific: smaller pooled card heaps under 9 GiB (2026-12-17)

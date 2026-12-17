@@ -4,6 +4,9 @@ use anyhow::{Context, Result};
 
 use crate::{Console, Unimplemented};
 
+// 2026-12-17. Ready Check and recipe replay both run before title loading.
+mod prepare;
+
 // Eight parts, each its own thing (2026-12-07, for the code checker).
 #[allow(clippy::too_many_arguments)]
 pub fn run(
@@ -23,6 +26,16 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     cmac_hle::modules::lifecycle::wait_for_previous();
     let cfg = cmac_core::Config::load()?;
+    // 2026-12-17. The launcher omits --execute for these passes. Do not
+    // map the image, start mods, install input hooks or open save storage.
+    if !execute
+        && let Ok(stage) = std::env::var("CMAC_PRELOAD_STAGE")
+        && matches!(stage.as_str(), "shaders" | "full" | "balanced")
+    {
+        #[cfg(windows)]
+        crate::run_guard::begin(crate::run_guard::Role::Compile)?;
+        return prepare::run(exe, console, &cfg, &stage);
+    }
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let prepared = cmac_loader::prepare(&original)?;
     // A copy, not `.clone()` (the hash is `Copy`) (clippy's own fix, the same behaviour; 2026-12-08).
@@ -470,7 +483,8 @@ fn preload_before_title() -> ! {
         // that reads two numbers reads the first two as before.
         let programs = preload_shaders();
         if (made, of) != said || programs != said_programs {
-            println!("PROGRESS preload {made} {of} {} {}", programs.0, programs.1);
+            // 2026-12-17. Both preparation paths report cache hits separately.
+            cmac_gpu::pipeline::preparation_progress(made, of);
             said = (made, of);
             said_programs = programs;
         }
@@ -481,6 +495,9 @@ fn preload_before_title() -> ! {
     }
     // 2026-12-15: before declaring the pass ready, wait for the writer
     // acknowledgement and retry newly discovered sampler places on a fresh device.
+    // 2026-12-17. The last stage waits for real cache writes and driver
+    // recipes, and never pretends that the driver's private cache is readable.
+    println!("PROGRESS flush");
     cmac_gpu::pipeline::finish_preload();
     println!(
         "pipelines: preload done, leaving ({} made before the title in {:.0} s)",

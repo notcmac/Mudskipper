@@ -74,6 +74,12 @@ mod dxc_path;
 use shader_sources::source_files;
 
 fn main() {
+    // 2026-12-17. The launcher and Play must inherit the desktop token.
+    // Only the explicit Ready Check helper requests elevation.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg=/MANIFESTUAC:level='asInvoker' uiAccess='false'");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     source_commit();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {

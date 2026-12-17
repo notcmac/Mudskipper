@@ -151,6 +151,35 @@ pub extern "system" fn UnregisterAppConstrainedChangeNotification(registration: 
 static TITLE_PROCS: LazyLock<Mutex<HashMap<usize, isize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+// 2026-12-17. On a first installation CMAC has no PSO recipes. Only the
+// explicit discovery child creates title windows. Start hidden and ask DWM
+// to keep presentation hidden even if the title subsequently calls ShowWindow.
+fn discovery_window(parent: HWND, style: u32, ex_style: u32) -> (u32, u32, bool) {
+    let hidden = parent.is_null()
+        && std::env::var("CMAC_PRELOAD_STAGE").as_deref() == Ok("discovery")
+        && std::env::var("CMAC_PRELOAD").as_deref() == Ok("1");
+    if hidden {
+        (style & !wm::WS_VISIBLE, (ex_style & !wm::WS_EX_APPWINDOW) | wm::WS_EX_TOOLWINDOW | wm::WS_EX_NOACTIVATE, true)
+    } else {
+        (style, ex_style, false)
+    }
+}
+
+fn cloak_discovery(hwnd: HWND, hidden: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+    if hidden && !hwnd.is_null() {
+        let cloak = 1i32;
+        // SAFETY: this thread has just created hwnd and cloak is a BOOL
+        // that remains alive throughout the synchronous DWM call.
+        let result = unsafe {
+            DwmSetWindowAttribute(hwnd, DWMWA_CLOAK as u32, std::ptr::addr_of!(cloak).cast(), 4)
+        };
+        if result < 0 {
+            tracing::warn!(result, "DWM could not cloak the hidden discovery window");
+        }
+    }
+}
+
 pub extern "system" fn CreateWindowExW(
     ex_style: u32,
     class: PCWSTR,
@@ -166,12 +195,14 @@ pub extern "system" fn CreateWindowExW(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
+    let (style, ex_style, hidden) = discovery_window(parent, style, ex_style);
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExW(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
         )
     };
+    cloak_discovery(hwnd, hidden);
     hook(hwnd);
     hwnd
 }
@@ -192,12 +223,14 @@ pub extern "system" fn CreateWindowExA(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
+    let (style, ex_style, hidden) = discovery_window(parent, style, ex_style);
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExA(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
         )
     };
+    cloak_discovery(hwnd, hidden);
     hook(hwnd);
     hwnd
 }

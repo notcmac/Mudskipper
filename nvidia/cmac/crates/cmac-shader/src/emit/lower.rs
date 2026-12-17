@@ -324,6 +324,25 @@ pub(crate) struct Parts<'a> {
     pub mesh_stride: u32,
 }
 
+/// 2026-12-17. These three replacements pack GI bindings into b0 words
+/// 0..3 and 7 after translation. Rev 9 assigned 0 and 1 to ordinary CBV
+/// forwarding, defeating the runtime layout check. Keep their table walks
+/// intact even on a fallback. The same translation is safe for both PSOs.
+fn gi_owns_spare_words(stage: HwStage, hash: u64) -> bool {
+    stage == HwStage::Cs
+        && matches!(hash, 0x2dc3_64df_5d32_78b8 | 0x940c_2635_dc13_12f4 | 0x34fb_51b8_a031_2e82)
+}
+
+// 2026-12-17. Never suppress forwarding for a different stage or a hash prefix.
+#[test]
+fn gi_reserves_spare_words_only_on_the_three_compute_programs() {
+    for hash in [0x2dc3_64df_5d32_78b8, 0x940c_2635_dc13_12f4, 0x34fb_51b8_a031_2e82] {
+        assert!(gi_owns_spare_words(HwStage::Cs, hash));
+        assert!(!gi_owns_spare_words(HwStage::Ps, hash));
+        assert!(!gi_owns_spare_words(HwStage::Cs, hash ^ 1));
+    }
+}
+
 enum Stop {
     /// A phi whose incoming value has no DXIL form was read: redo with it missing.
     Retry(Value, Why),
@@ -15008,6 +15027,8 @@ impl<'a> Lower<'a> {
         if super::shader_opt() & super::INLINE_TABLE_WORDS == 0
             || !super::host_nvidia()
             || !matches!(self.x.native.stage, HwStage::Ps | HwStage::Cs)
+            // 2026-12-17. Respect the replacement's b0 layout on every lowering attempt.
+            || gi_owns_spare_words(self.x.native.stage, super::by_hash::current_hash())
             || self.guard_depth != 0 || self.cur == self.s.entry || self.user_first() != 0
             || self.x.res.waterfall.loads.contains(&load)
         {

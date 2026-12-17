@@ -52,6 +52,9 @@ pub(super) fn backdrop(ui: &mut Ui) {
 fn icon_of(page: Page) -> Icon {
     match page {
         Page::Home => Icon::Home,
+        // 2026-12-17. Direct links for both libraries.
+        Page::Saves => Icon::Folder,
+        Page::Mods => Icon::Layers,
         // (A checklist since 2026-12-11, the user asking for new icons
         // beside PC Checks and Components; the shield before.)
         Page::Checks => Icon::Checklist,
@@ -107,10 +110,12 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
         let came = ((intro * 1.5 - n as f32 * 0.10) / 0.9).clamp(0.0, 1.0);
         let name = t(page.name());
         let (count, tone) = badge_of(page, checks, runtimes);
-        let name_w = ui.c.text_width(name, 14, 600);
         let badge_w = if count > 0 { 30 } else { 0 };
+        // 2026-12-17. Reserve room for the badge and window controls in every locale.
+        let cap = (width - 3 * 46 - SIDE_W - 28) / Page::TABS.len() as i32;
+        let name_w = ui.c.text_width(name, 14, 600).min(cap - 58 - badge_w);
         let at = [x, 8 + ((1.0 - came) * 8.0).round() as i32, 38 + name_w + 14 + badge_w, 36];
-        let open = s.page == page;
+        let open = s.page == page || (s.page == Page::Runtimes && page == Page::Checks);
         let hover = ui.hit(at, Own::Nav(page));
         let ink = if open {
             ui.c.gradient_h_argb(at, 8, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
@@ -518,7 +523,8 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
     ui.c.fill_rect_argb([0, bottom, width, 1], 0x1cffffff);
     ui.c.gradient_h_argb([0, bottom, 420, 1], 0, with_alpha(ROSE_BRIGHT, 0.55), with_alpha(ROSE_BRIGHT, 0.0));
 
-    let has_progress = s.progress.is_some();
+    // 2026-12-17. Early background discovery does not own the Play button.
+    let has_progress = (s.compile.first || BUSY.load(Ordering::Acquire)) && s.progress.is_some();
     let (x, w) = (24, play_at()[0] - 24 - 24);
     if let Some(p) = &s.progress {
         // A job runs: its step, percent, bar and detail.
@@ -569,6 +575,15 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
 /// with PLAY NOW beside it while the pipelines are compiled before play.
 fn play_button(ui: &mut Ui, s: &State, has_progress: bool) {
     let at = play_at();
+    if PLAYING.load(Ordering::Acquire) {
+        ui.button(at, &Button::secondary(t("launcher.hub.playing")).enabled(false), Own::Play);
+        return;
+    }
+    // 2026-12-17. On a first launch, send a blocking check to the relevant page.
+    if !has_progress && !BUSY.load(Ordering::Acquire) && let Some(page) = super::hub::required(s) {
+        ui.button(at, &Button::primary(t("launcher.hub.finish")), Own::Hub(super::hub::Action::Go(page)));
+        return;
+    }
     let on = usable(What::Play, &s.choices, has_progress);
     let cancel = |ui: &mut Ui, at: Rect| {
         let hover = ui.hit(at, Own::Play);

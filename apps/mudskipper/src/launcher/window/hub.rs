@@ -1,0 +1,484 @@
+//! 2026-12-17. Both vendors share the same 1.6 trial shell. Keep dialogs
+//! inside the launcher, including errors received from background jobs.
+use super::*;
+use kit::{Button, DIM, INK, LINE, ROSE, SUBTEXT, Tone};
+use std::cell::{Cell, RefCell};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+
+pub(super) const NOTICE: u32 = WM_APP + 62;
+pub(super) const WELCOME: usize = 6;
+static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static FIRST: AtomicBool = AtomicBool::new(false);
+static WAITING_FOR_FIX: AtomicBool = AtomicBool::new(false);
+const RESTART: u32 = MB_YESNO | MB_DEFBUTTON2;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Action {
+    Go(Page),
+    Components,
+    Library(library::Action),
+    Profile(profiles::Action),
+}
+
+pub(super) fn act(window: HWND, action: Action) {
+    match action {
+        Action::Go(p) => switch_page(window, p),
+        Action::Components => super::super::components::open(window),
+        Action::Library(a) => library::act(window, a),
+        Action::Profile(a) => profiles::act(window, a),
+    }
+}
+
+// 2026-12-17. Persist the theme separately from the engines' F1 data.
+thread_local! {
+    static SKIN: Cell<usize> = const { Cell::new(0) };
+    static DIALOG: RefCell<Option<Card>> = const { RefCell::new(None) };
+}
+
+pub(super) fn skin() -> usize {
+    SKIN.get()
+}
+
+pub(super) fn set_skin(index: usize) {
+    SKIN.set(index.min(3));
+    if let Result::Ok(root) = home() {
+        let _ = std::fs::create_dir_all(&root);
+        let _ = std::fs::write(root.join("launcher-theme.txt"), skin().to_string());
+    }
+}
+
+/// 2026-12-17. Replace only the named accent and gradient endpoints at
+/// paint time. Keep status colours and the original logo bitmap intact.
+pub(super) fn tint(argb: u32) -> u32 {
+    let rgb = argb & 0x00ff_ffff;
+    let low = match rgb {
+        kit::ROSE | kit::ROSE_BRIGHT | kit::ROSE_HOT => false,
+        kit::ORANGE | kit::ORANGE_HOT => true,
+        _ => return argb,
+    };
+    let palette = match skin() {
+        1 => [0x73f1ff, 0xcb96ff],
+        2 => [0xffae6c, 0xffe6a1],
+        3 => [0xc3c5d0, 0xfcfcff],
+        _ => return argb,
+    };
+    (argb & 0xff00_0000) | palette[usize::from(low)]
+}
+
+/// 2026-12-17. Only real launches create the local first-run marker.
+pub(super) fn init(window: HWND, c: &Choices) {
+    if let Result::Ok(root) = home() {
+        let skin = std::fs::read_to_string(root.join("launcher-theme.txt"))
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or_default();
+        SKIN.set(skin.min(3));
+        FIRST.store(!root.join("ready-check-v2.txt").exists(), Ordering::Release);
+    }
+    library::refresh(c);
+    profiles::refresh();
+    // SAFETY: timers belong to this window and expire on destruction.
+    unsafe {
+        SetTimer(window, controls::POLL, 35, None);
+        if FIRST.load(Ordering::Acquire) {
+            SetTimer(window, WELCOME, OPEN_DARK_MS + OPEN_FADE_MS, None);
+        }
+    }
+}
+
+pub(super) fn welcome(window: HWND) {
+    if modal() || BUSY.load(Ordering::Acquire) {
+        return;
+    }
+    // SAFETY: timer installed in init.
+    unsafe {
+        KillTimer(window, WELCOME);
+    }
+    if question(window, t("launcher.hub.welcome"), MB_OK) == IDOK {
+        switch_page(window, Page::Checks);
+        if let Result::Ok(h) = home() {
+            let _ = std::fs::create_dir_all(&h);
+            let _ = std::fs::write(h.join("ready-check-v2.txt"), b"seen\n");
+        }
+    }
+}
+
+/// Block only genuine requirements on a new install. Warnings are suggestions.
+pub(super) fn required(s: &State) -> Option<Page> {
+    if !FIRST.load(Ordering::Acquire) {
+        return None;
+    }
+    let (a, b) = shell::summaries(s);
+    if !a.known || a.problems > 0 {
+        Some(Page::Checks)
+    } else if !b.known || b.problems > 0 {
+        Some(Page::Runtimes)
+    } else {
+        None
+    }
+}
+
+// 2026-12-17. Arm only after an accepted fix. Ordinary rechecks, the
+// startup scan and old status lines must never request a Windows restart.
+pub(super) fn watch_fix() {
+    WAITING_FOR_FIX.store(true, Ordering::Release);
+}
+
+pub(super) fn fix_result(window: HWND) {
+    if !WAITING_FOR_FIX.load(Ordering::Acquire) || modal() {
+        return;
+    }
+    let report = super::super::pcchecks::report();
+    if report.fixing {
+        return;
+    }
+    WAITING_FOR_FIX.store(false, Ordering::Release);
+    let Some(said) = report.said else { return };
+    if !said.ok || said.text != t("launcher.checks.done.restart") || BUSY.load(Ordering::Acquire) {
+        say(window, &said.text);
+        return;
+    }
+    let text = format!("{}\n\n{}", said.text, t("launcher.hub.restart"));
+    // Two separate actions. Closing, Enter with no selection, or any
+    // work starting in the meantime leaves Windows running.
+    if question(window, &text, RESTART) != IDYES
+        || !yes(window, t("launcher.hub.restart"))
+        || BUSY.load(Ordering::Acquire)
+        || PLAYING.load(Ordering::Acquire)
+        || super::super::update::installing()
+    {
+        return;
+    }
+    if let Err(e) = restart_windows() {
+        say(window, &e.to_string());
+    }
+}
+
+// 2026-12-17. Ask the Windows utility directly. No forced app closure,
+// command shell, user-supplied path, silent schedule or elevation.
+fn restart_windows() -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buffer = [0u16; 512];
+    // SAFETY: size and writable storage agree. An oversized path fails closed.
+    let n = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if n == 0 || n >= buffer.len() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let system = String::from_utf16_lossy(&buffer[..n]);
+    let result = std::process::Command::new(Path::new(&system).join("shutdown.exe"))
+        .args(["/r", "/t", "0"])
+        .creation_flags(0x0800_0000)
+        .status()?;
+    if result.success() {
+        std::result::Result::Ok(())
+    } else {
+        Err(std::io::Error::other(result.to_string()))
+    }
+}
+
+pub(super) fn banner(ui: &mut Ui, s: &State, area: &mut Rect) {
+    let [x, y, w, _] = *area;
+    let (x, w) = (x + kit::PAGE_PAD, w - kit::PAGE_PAD * 2);
+    let at = y + 16;
+    let height = if let Some(p) = &s.progress {
+        ui.banner([x, at, w, 64], Tone::Accent);
+        ui.c.text(&p.title, [x + 18, at + 7, w - 136, 22], 15, 600, INK, LINE);
+        let percent = (100 * p.done.min(p.total))
+            .checked_div(p.total)
+            .map(|amount| format!("{amount}%"))
+            .unwrap_or_else(|| "…".into());
+        ui.c.text(
+            &percent,
+            [x + w - 118, at + 7, 96, 22],
+            15,
+            600,
+            ROSE,
+            LINE | DT_RIGHT,
+        );
+        ui.c.text(
+            &p.detail,
+            [x + 18, at + 31, w - 36, 24],
+            13,
+            400,
+            SUBTEXT,
+            LINE,
+        );
+        80
+    } else if s.page == Page::Home {
+        let (a, b) = shell::summaries(s);
+        let checks = a.attention() + b.attention();
+        let mods = library::mod_count();
+        let pieces = [
+            (
+                t("launcher.ready.game").to_owned(),
+                if game_chosen(&s.choices) {
+                    Tone::Good
+                } else {
+                    Tone::Bad
+                },
+                Own::Do(What::Browse),
+            ),
+            (
+                format!("{} · {checks}", t("launcher.nav.checks")),
+                if a.problems + b.problems > 0 {
+                    Tone::Bad
+                } else if checks > 0 {
+                    Tone::Warn
+                } else if a.known && b.known {
+                    Tone::Good
+                } else {
+                    Tone::Busy
+                },
+                Own::Nav(Page::Checks),
+            ),
+            (
+                t("launcher.ready.shaders").to_owned(),
+                match s.cache {
+                    CacheHealth::Warm(_) => Tone::Good,
+                    CacheHealth::Checking => Tone::Busy,
+                    _ => Tone::Warn,
+                },
+                Own::SubTab(Tab::Performance),
+            ),
+            (
+                format!("{} · {mods}", t("launcher.hub.mods")),
+                if mods == 0 { Tone::Idle } else { Tone::Good },
+                Own::Nav(Page::Mods),
+            ),
+        ];
+        for (i, (label, tone, action)) in pieces.into_iter().enumerate() {
+            let l = x + (w + 8) * i as i32 / 4;
+            let size = (w + 8) / 4 - 8;
+            let r = [l, at, size, 34];
+            let hot = ui.hit(r, action);
+            ui.c.round_argb(r, 9, kit::with_alpha(0xffffff, 0.042 + 0.07 * hot));
+            ui.dot(l + 17, at + 17, tone, false);
+            ui.c.text(&label, [l + 31, at, size - 40, 34], 13, 600, SUBTEXT, LINE);
+            ui.icon(kit::Icon::Right, [l + size - 24, at, 16, 34], 10, DIM);
+        }
+        50
+    } else {
+        return;
+    };
+    area[1] += height;
+    area[3] -= height;
+}
+
+struct Card {
+    text: String,
+    buttons: Vec<(i32, &'static str)>,
+    input: Option<String>,
+    result: Option<i32>,
+}
+
+pub(super) fn modal() -> bool {
+    DIALOG.with_borrow(Option::is_some)
+}
+
+pub(super) fn answer(id: i32) {
+    DIALOG.with_borrow_mut(|card| {
+        if let Some(c) = card {
+            c.result = Some(id);
+        }
+    });
+}
+
+pub(super) fn key(window: HWND, msg: u32, key: usize) {
+    if msg == WM_CLOSE || (msg == WM_KEYDOWN && key == usize::from(VK_ESCAPE)) {
+        answer(IDCANCEL);
+    } else if msg == WM_KEYDOWN {
+        if controls::key(window, key) {
+            return;
+        }
+        if key == usize::from(VK_RETURN) {
+            let id = DIALOG.with_borrow(|d| {
+                d.as_ref().and_then(|c| {
+                    if c.input.is_some() || c.buttons.len() == 1 {
+                        Some(IDOK)
+                    } else if c.buttons.iter().any(|&(id, _)| id == IDNO) {
+                        Some(IDNO)
+                    } else {
+                        None
+                    }
+                })
+            });
+            if let Some(n) = id {
+                answer(n)
+            }
+        }
+    } else if msg == WM_CHAR {
+        DIALOG.with_borrow_mut(|card| {
+            if let Some(s) = card.as_mut().and_then(|c| c.input.as_mut()) {
+                if key == 8 {
+                    s.pop();
+                } else if let Some(ch) = char::from_u32(key as u32)
+                    && !ch.is_control()
+                    && s.chars().count() < 32
+                {
+                    s.push(ch);
+                }
+            }
+        });
+        again(window);
+    }
+}
+
+/// 2026-12-17. Stream unusually long diagnostics in a scroll view. Keep
+/// choices, including the safe Cancel, fixed below the scrolling content.
+pub(super) fn dialog(ui: &mut Ui) {
+    DIALOG.with_borrow(|c| {
+        let Some(card) = c else { return };
+        let w = (lw() - 80).min(660);
+        let room = ui.c.text_height(&card.text, w - 74, 16, 400) + 12;
+        let h = (room + 160 + if card.input.is_some() { 60 } else { 0 }).clamp(240, lh() - 86);
+        let [x, y, _, _] = kit::centred([0, 0, lw(), lh()], w, h);
+        ui.sheet([0, 0, lw(), lh()], 0x060412, 0.77);
+        ui.c.round_argb([x, y, w, h], 18, 0xff21172f);
+        ui.c.stroke_round_argb([x, y, w, h], 18, 1., 0x33ffffff);
+        ui.c.image(assets().logo, [x + 23, y + 18, 44, 44]);
+        ui.c.heading("MUDSKIPPER", [x + 75, y + 20, w - 100, 40], 19, ROSE, LINE);
+        let view = [
+            x + 30,
+            y + 76,
+            w - 52,
+            h - 154 - if card.input.is_some() { 60 } else { 0 },
+        ];
+        let top = ui.scroll_begin("hub.dialog", view);
+        ui.c.text(
+            &card.text,
+            [view[0], top, w - 74, room],
+            16,
+            400,
+            INK,
+            DT_WORDBREAK,
+        );
+        ui.scroll_end(room);
+        if let Some(input) = &card.input {
+            let box_at = [x + 30, y + h - 130, w - 60, 40];
+            ui.c.round_argb(box_at, 7, 0xff160f22);
+            ui.c.text(
+                &format!("{input}│"),
+                [x + 42, y + h - 130, w - 82, 40],
+                16,
+                500,
+                INK,
+                LINE,
+            );
+        }
+        let mut bx = x + w - 32;
+        for &(id, label) in &card.buttons {
+            let b = if matches!(id, IDOK | IDYES) {
+                Button::primary(t(label))
+            } else {
+                Button::secondary(t(label))
+            };
+            let bw = (ui.button_w(&b) + 12).clamp(105, 175);
+            bx -= bw;
+            ui.button([bx, y + h - 62, bw, 36], &b, Own::Answer(id));
+            bx -= 12;
+        }
+    });
+}
+
+pub(super) fn say(window: HWND, text: &str) {
+    // SAFETY: check the owning UI thread before entering a local modal loop.
+    if unsafe { GetWindowThreadProcessId(window, null_mut()) != GetCurrentThreadId() } || modal() {
+        NOTES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(text.to_owned());
+        // SAFETY: only a wakeup, never a pointer across threads.
+        unsafe {
+            PostMessageW(window, NOTICE, 0, 0);
+        }
+    } else {
+        question(window, text, MB_OK);
+    }
+}
+
+pub(super) fn notice(window: HWND) {
+    if modal() {
+        return;
+    }
+    let text = NOTES.lock().unwrap_or_else(|e| e.into_inner()).pop();
+    if let Some(text) = text {
+        say(window, &text)
+    }
+}
+
+pub(super) fn question(window: HWND, text: &str, buttons: u32) -> i32 {
+    show(window, text, buttons, None).0
+}
+
+pub(super) fn name(window: HWND, label: &str) -> Option<String> {
+    let (id, s) = show(window, label, MB_OKCANCEL, Some(String::new()));
+    s.map(|s| s.trim().to_owned())
+        .filter(|s| id == IDOK && !s.is_empty())
+}
+
+/// Keep the caller's synchronous confirmation contract. The nested pump
+/// owns no State or Tables guard, and nested decisions always fail closed.
+fn show(window: HWND, text: &str, buttons: u32, input: Option<String>) -> (i32, Option<String>) {
+    if modal() {
+        return (IDCANCEL, None);
+    }
+    let mut actions = vec![];
+    if buttons == RESTART {
+        actions.push((IDNO, "look.ask_restart.later"));
+        actions.push((IDYES, "look.ask_restart.now"));
+    } else if matches!(buttons, MB_YESNO | MB_YESNOCANCEL) {
+        actions.push((IDYES, "look.reset.yes"));
+        actions.push((IDNO, "look.reset.no"));
+    } else {
+        actions.push((IDOK, "launcher.checks.level.good"));
+    }
+    if matches!(buttons, MB_YESNOCANCEL | MB_OKCANCEL) {
+        actions.push((IDCANCEL, "launcher.recommend.review.cancel"));
+    }
+    controls::clear();
+    DIALOG.set(Some(Card {
+        text: text.to_owned(),
+        buttons: actions,
+        result: None,
+        input,
+    }));
+    kit::scroll_to("hub.dialog", 0);
+    again(window);
+    // SAFETY: Win32 dispatch on the window thread. Repost quit for the
+    // main loop and avoid acting on a destroyed or hidden HWND.
+    unsafe {
+        SetFocus(window);
+        UpdateWindow(window);
+        let mut msg = MSG::default();
+        while DIALOG.with_borrow(|d| d.as_ref().is_some_and(|c| c.result.is_none()))
+            && IsWindow(window) != 0
+        {
+            let code = GetMessageW(&mut msg, null_mut(), 0, 0);
+            if code <= 0 {
+                if code == 0 {
+                    PostQuitMessage(msg.wParam as i32);
+                }
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if !NOTES.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+            PostMessageW(window, NOTICE, 0, 0);
+        }
+    }
+    controls::clear();
+    let result = DIALOG
+        .take()
+        .map(|c| (c.result.unwrap_or(IDCANCEL), c.input))
+        .unwrap_or_default();
+    if WAITING_FOR_FIX.load(Ordering::Acquire) {
+        // SAFETY: a dialog may have been open when the worker finished.
+        unsafe {
+            PostMessageW(window, super::REFRESH, 0, 0);
+        }
+    }
+    again(window);
+    result
+}

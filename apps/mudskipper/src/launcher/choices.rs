@@ -313,6 +313,11 @@ pub(super) struct Choices {
     /// many are to be made (`super::compile`). Added 2026-12-06 evening,
     /// both engines.
     pub compile_first: bool,
+    /// 2026-12-17. Full (0), Balanced (1) or Fast (2) preparation. Keep the
+    /// player's compile-first decision independent from what work is prepared.
+    pub prepare_mode: u8,
+    /// 2026-12-17. Defer unused graphics pipelines during Play only on request.
+    pub lazy_pipelines: bool,
     /// The launcher's opening tune when it opens, the fish's glow following
     /// it (2026-12-12, the user: "when you open it it opens and the tune
     /// plays along side it"; `super::music::theme`). On by default at the
@@ -641,6 +646,9 @@ impl Default for Choices {
             log: true,
             prepare: false,
             compile_first: false,
+            // 2026-12-17. Existing profiles keep full preparation and eager replay.
+            prepare_mode: 0,
+            lazy_pipelines: false,
             theme_tune: true,
             // The saves choice, off (2026-12-12).
             fresh_game: false,
@@ -873,6 +881,13 @@ impl Choices {
         c.prepare = on("prepare", c.prepare);
         // The compile-before-play question's "Always do this" (2026-12-06).
         c.compile_first = on("compile_first", c.compile_first);
+        // 2026-12-17. Unknown modes fall back to the original full pass.
+        c.prepare_mode = match own.get("prepare_mode").map(String::as_str) {
+            Some("balanced") => 1,
+            Some("fast") => 2,
+            _ => 0,
+        };
+        c.lazy_pipelines = on("lazy_pipelines", false);
         // The opening tune (2026-12-12).
         c.theme_tune = on("theme_tune", c.theme_tune);
         // The saves choice for the next Play (2026-12-12): import only with
@@ -997,6 +1012,9 @@ impl Choices {
             ("prepare", bit(self.prepare)),
             // The compile-before-play question's "Always do this" (2026-12-06).
             ("compile_first", bit(self.compile_first)),
+            // 2026-12-17. These are launcher choices, separate from in-game settings.
+            ("prepare_mode", match self.prepare_mode { 1 => "balanced", 2 => "fast", _ => "full" }),
+            ("lazy_pipelines", bit(self.lazy_pipelines)),
             // The opening tune (2026-12-12).
             ("theme_tune", bit(self.theme_tune)),
             // The saves choice for the next Play (2026-12-12).
@@ -1762,6 +1780,9 @@ mod tests {
             log: false,
             prepare: true,
             compile_first: true,
+            // 2026-12-17. Check nondefault preparation and Play decisions together.
+            prepare_mode: 1,
+            lazy_pipelines: true,
             // The opening tune turned off, kept (2026-12-12).
             theme_tune: false,
             // An import chosen for the next Play, kept with its folder (2026-12-12).

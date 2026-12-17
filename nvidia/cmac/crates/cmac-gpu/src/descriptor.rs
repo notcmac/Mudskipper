@@ -1737,6 +1737,68 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
     }
 }
 
+// 2026-12-17. A5, adapted from vodka v0.7.7 crates/larp-gpu/src/descriptor.rs
+// read_records_table_batch (GPL-3.0-or-later). Take one acquire fence for
+// a small transient table. Each descriptor must be coherent individually.
+// Retry a racing slot through the normal spin and park reader.
+pub(crate) const TABLE_BATCH: usize = 32;
+
+pub(crate) fn snapshot_table(table: u64, entries: &[u32], out: &mut [[u64; 4]]) {
+    snapshot_slots(table, entries, out, read_words::<8>);
+}
+
+fn snapshot_slots(table: u64, entries: &[u32], out: &mut [[u64; 4]], mut load: impl FnMut(u64) -> [u32; 8]) {
+    use std::sync::atomic::{Ordering, fence};
+    assert_eq!(entries.len(), out.len());
+    let mut pending = [(0, &STRIPE[0].0, 0); TABLE_BATCH];
+    let slots = &mut pending[..entries.len()];
+    for (slot, &entry) in slots.iter_mut().zip(entries) {
+        let offset = u64::from(entry & crate::tablefill::INDEX) * 32;
+        let handle = table.checked_add(offset).filter(|&p| table != 0 && p <= u64::MAX - 31).unwrap_or(0);
+        let counter = stripe(handle);
+        *slot = (handle, counter, counter.load(Ordering::Acquire));
+    }
+    for (&(handle, _, before), words) in slots.iter().zip(out.iter_mut()) {
+        if handle == 0 {
+            *words = [0; 4];
+        } else if before & STRIPE_WRITERS == 0 {
+            // SAFETY: the caller checked each slot against the heap. Both
+            // arrays have identical size and admit every bit pattern.
+            *words = unsafe { std::mem::transmute::<[u32; 8], [u64; 4]>(load(handle)) };
+        }
+    }
+    fence(Ordering::Acquire);
+    for (&(handle, counter, before), words) in slots.iter().zip(out) {
+        if handle != 0 && (before & STRIPE_WRITERS != 0 || counter.load(Ordering::Relaxed) != before) {
+            // SAFETY: same slot and array sizes as the uncontended case.
+            *words = unsafe { std::mem::transmute::<[u32; 8], [u64; 4]>(read_record::<8>(handle)) };
+        }
+    }
+}
+
+// 2026-12-17. Force a generation change between the reads and the
+// shared fence. A torn sample must lose even for repeated sparse indices.
+#[test]
+fn transient_snapshot_retries_changed_slots() {
+    let data = [[12u64; 4], [23; 4], [34; 4]];
+    let table = data.as_ptr() as u64;
+    let entries = [2, 1 << crate::tablefill::CLASS_SHIFT, 2];
+    let mut words = [[0; 4]; 3];
+    snapshot_slots(table, &entries, &mut words, |handle| {
+        if handle == table + 64 {
+            drop(writing(handle));
+            [u32::MAX; 8]
+        } else {
+            read_words(handle)
+        }
+    });
+    assert_eq!(words, [data[2], data[0], data[2]]);
+    snapshot_table(u64::MAX, &entries, &mut words);
+    assert_eq!(words, [[0; 4]; 3]);
+    snapshot_table(0, &entries, &mut words);
+    assert_eq!(words, [[0; 4]; 3]);
+}
+
 /// The first `N` words at `handle`: at a 16-byte boundary (a slot of the
 /// title's heaps) by 16-byte loads, each one access.
 fn read_words<const N: usize>(handle: u64) -> [u32; N] {

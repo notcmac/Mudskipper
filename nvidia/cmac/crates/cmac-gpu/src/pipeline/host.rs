@@ -25,6 +25,11 @@ pub(crate) mod tiles;
 // 2026-12-16. Link only the NVIDIA mesh trial's oversized outputs.
 mod linked;
 
+// 2026-12-17. Share the real read-only catalog parser with the GI replay.
+// The test must feed the translator the same containers as first play.
+#[cfg(test)]
+pub(crate) use super::created::ListedShaders as RecordedShaders;
+
 #[cfg(test)]
 #[path = "host/tests.rs"]
 mod tests;

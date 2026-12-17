@@ -51,7 +51,13 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging, stall and crash diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 48] = [
+const RUNTIME_ONLY: [&str; 51] = [
+    // 2026-12-17. Scheduling changes cannot invalidate an identical PSO.
+    "CMAC_LAZY_PIPELINES",
+    // The launcher passes the optional menu path only during actual Play.
+    // The first settings file may also need a motion blur field seeded.
+    "CMAC_VISE_DIR",
+    "CMAC_MOTION_BLUR",
     "CMAC_PRELOAD",
     "CMAC_KEEP_GRAPHICS_PIPELINES",
     "CMAC_KEEP_DRAWN_PIPELINES",
@@ -999,7 +1005,8 @@ mod tests {
     #[test]
     fn the_environment_leaves_out_runtime_knobs() {
         let vars = [
-            "CMAC_PRELOAD", "CMAC_PRELOAD_FLUSH_S", "CMAC_KEEP_GRAPHICS_PIPELINES", "CMAC_KEEP_DRAWN_PIPELINES",
+            "CMAC_PRELOAD", "CMAC_PRELOAD_FLUSH_S", "CMAC_PRELOAD_STAGE", "CMAC_LAZY_PIPELINES", "CMAC_VISE_DIR",
+            "CMAC_MOTION_BLUR", "CMAC_KEEP_GRAPHICS_PIPELINES", "CMAC_KEEP_DRAWN_PIPELINES",
             "CMAC_KEEP_WORLD_LOAD", "CMAC_QUAD_PREWARM", "CMAC_QUAD_VARIANT_WAIT", "CMAC_PIPELINE_BLOBS_MEMORY_MB",
             "CMAC_PIPELINE_WAIT_MS", "CMAC_PIPELINE_HOLD_PRIORITY", "CMAC_WORKER_STACK_MB", "CMAC_LOG",
             "CMAC_LOG_FILE", "CMAC_CARD_TIMES", "CMAC_INPUT_SCRIPT", "CMAC_WARM_MANIFEST", "CMAC_DSP_REVERB",

@@ -70,6 +70,11 @@ mod glow;
 /// The window's frame: the top bar, the left panel, the bottom bar and what stands behind
 /// the pages (2026-12-10, the launcher rework).
 mod shell;
+// 2026-12-17. Shared 1.6 trial pages use the same controls on both vendors.
+mod hub;
+mod library;
+mod profiles;
+mod controls;
 
 use canvas::Canvas;
 use kit::{Hit, Rect, Tables, Ui};
@@ -189,6 +194,9 @@ use kit::{AMBER, DIM, FIELD as FIELD_RGB, INK, ROSE, SUBTEXT, TEAL};
 enum Page {
     /// Home (`page_home.rs`).
     Home,
+    /// Dedicated save and native extension pages in the 1.6 trial.
+    Saves,
+    Mods,
     /// PC Checks (`page_checks.rs`).
     Checks,
     /// Shown as "Components" (`page_runtimes.rs`; the user: "runtimes call
@@ -209,10 +217,10 @@ enum Page {
 impl Page {
     /// The tabs along the top, in their order. Q and E and Ctrl+Tab go
     /// through these. (Components and Console went from here on 2026-12-11.)
-    const TABS: [Page; 3] = [Page::Home, Page::Checks, Page::Settings];
+    const TABS: [Page; 5] = [Page::Home, Page::Checks, Page::Saves, Page::Mods, Page::Settings];
     /// Every page (for the tests and pictures).
     #[cfg(test)]
-    const ALL: [Page; 5] = [Page::Home, Page::Checks, Page::Runtimes, Page::Settings, Page::Info];
+    const ALL: [Page; 7] = [Page::Home, Page::Checks, Page::Saves, Page::Mods, Page::Runtimes, Page::Settings, Page::Info];
 
     /// The tab before this one, round the end. (Info is no tab: the window
     /// asks for the page that was open before it.)
@@ -230,6 +238,8 @@ impl Page {
     fn name(self) -> &'static str {
         match self {
             Page::Home => "launcher.nav.home",
+            Page::Saves => "launcher.heading.saves",
+            Page::Mods => "launcher.hub.mods",
             Page::Checks => "launcher.nav.checks",
             Page::Settings => "launcher.nav.settings",
             Page::Info => "launcher.nav.info",
@@ -243,6 +253,9 @@ impl Page {
 /// widgets at fixed places is gone).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Own {
+    /// 2026-12-17. Shared actions are kept distinct from page-local row ids.
+    Hub(hub::Action),
+    Answer(i32),
     /// A page's tab in the top bar, or the left panel's Info button.
     Nav(Page),
     Minimize,
@@ -289,6 +302,7 @@ enum Own {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Tab {
     Graphics,
+    Controller,
     Performance,
     Tools,
     /// What the game and the launcher's jobs print (`page_console.rs`), with
@@ -299,14 +313,18 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 4] = [Tab::Graphics, Tab::Performance, Tab::Tools, Tab::Console];
+    // 2026-12-17. Console opens from the Advanced pane.
+    const MAIN: [Tab; 4] = [Tab::Graphics, Tab::Controller, Tab::Tools, Tab::Performance];
+    #[cfg(test)]
+    const ALL: [Tab; 5] = [Tab::Graphics, Tab::Controller, Tab::Tools, Tab::Performance, Tab::Console];
 
     /// Its name on the strip (a catalog key).
     fn name(self) -> &'static str {
         match self {
             Tab::Graphics => "launcher.settings.tab.graphics",
-            Tab::Performance => "launcher.settings.tab.performance",
-            Tab::Tools => "launcher.settings.tab.tools",
+            Tab::Controller => "look.section.pad",
+            Tab::Performance => "launcher.hub.advanced",
+            Tab::Tools => "launcher.hub.launcher",
             // (The page's own name, as on its old tab.)
             Tab::Console => "launcher.nav.console",
         }
@@ -886,7 +904,8 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
             let at = if c.framegen && c.fsr != 0 { usize::from(c.framegen_times.clamp(2, 4) - 1) } else { 0 };
             fixed(levels, at.min(levels.len() - 1))
         }
-        What::Reflex => fixed(&REFLEX.map(|(_, name)| name), c.reflex.min(REFLEX.len() - 1)),
+        // 2026-12-17. Keep existing advanced values until explicitly changed.
+        What::Reflex => fixed(&["Off", "On"], usize::from(c.reflex > 0)),
         // AMD Anti-Lag 2 (2026-12-10). (The engine an AMD card played went
         // with CMAC for AMD, 2026-12-11.)
         What::AntiLag => fixed(&ANTILAG.map(|(_, name)| name), usize::from(c.antilag)),
@@ -1336,6 +1355,11 @@ fn engine_tag(c: &Choices) -> &'static str {
 /// "v1.1.1" for 1.1.1 (2026-12-08 evening, the user: "change launcher to
 /// v1.1.1"; before, a patch release still read "v1.1").
 fn version() -> &'static str {
+    // 2026-12-17. Distinguish the local trial from the public package,
+    // without changing Cargo's version or the public updater channel.
+    if option_env!("MUD_COMPONENTS_HASH").is_some() {
+        return "v1.6 trial";
+    }
     const SHORT: &str = concat!("v", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
     const FULL: &str = concat!(
         "v",
@@ -1387,7 +1411,23 @@ fn pc_rows(c: &Choices) -> Vec<(String, String, u32)> {
 /// and the value's colour (`0xRRGGBB`). Safe in `draw`. (For the left
 /// panel since 2026-12-11; Home's before.)
 fn next_run_rows(c: &Choices) -> Vec<(String, String, u32)> {
-    settings_rows(c)
+    let mut rows = settings_rows(c);
+    // 2026-12-17. Reflect the short-lived RTX selector in Next run. The
+    // persistent Settings page remains editable independently. Where a
+    // manual override is present, flag it instead of promising a value.
+    if super::cmac::trial_label(c).is_some() {
+        let mode = std::env::var("MUD_NV_TRIAL").unwrap_or_default();
+        let reflex = if matches!(mode.as_str(), "r16-best" | "r16-queue" | "r16-trace") { "Off" } else { "On" };
+        let extra = c.extra.to_ascii_uppercase();
+        for (row, (value, key)) in rows.iter_mut().zip([
+            (if c.uses_dlss() { "DLSS Quality K" } else { "Quality" }, "CMAC_UPSCALER"),
+            ("Off", "CMAC_FRAME_GENERATION"), ("Uncapped", "CMAC_FRAME_RATE"), (reflex, "CMAC_REFLEX")
+        ]) {
+            row.1 = if extra.contains(key) { "Extra".into() } else { value.into() };
+            row.2 = TEAL;
+        }
+    }
+    rows
 }
 
 /// Whether the game is chosen: its executable is there. Safe in `draw`.
@@ -1562,13 +1602,16 @@ fn draw_over(ui: &mut Ui, s: &State) {
     SIDE_NOW.store(side, Ordering::Relaxed);
     // (The page's area as large as the layout is now: 2026-12-11.)
     let page = page_area_at(side);
-    let area = [page[0], page[1] + ((1.0 - shown) * 12.0).round() as i32, page[2], page[3]];
+    let mut area = [page[0], page[1] + ((1.0 - shown) * 12.0).round() as i32, page[2], page[3]];
     ui.bound(page);
     // The readiness checks, once for this paint: the bottom bar's. (No page
     // asks for its line since Home's line of state went, 2026-12-11.)
     let checks = shell::readiness(&shell::seen(s));
+    // 2026-12-17. Real progress takes precedence over the home quick links.
+    hub::banner(ui, s, &mut area);
     match s.page {
         Page::Home => page_home::draw(ui, area, &s.choices),
+        Page::Saves | Page::Mods => library::draw(ui, area, s),
         Page::Checks => page_checks::draw(ui, area, &s.choices),
         Page::Runtimes => page_runtimes::draw(ui, area, &s.choices),
         // (The Console is drawn by Settings, as its tab, since 2026-12-11.)
@@ -1593,6 +1636,12 @@ fn draw_over(ui: &mut Ui, s: &State) {
         ui.cover();
         ask::draw(ui, &s.compile);
     }
+    if hub::modal() {
+        s.edits.set([None; 3]);
+        ui.cover();
+        hub::dialog(ui);
+    }
+    controls::ring(ui);
     // A thin edge around the frameless window.
     ui.c.stroke_round_argb([0, 0, lw() - 1, lh() - 1], 0, 1.0, 0x26ffffff);
     // The opening's fade from black over it all (2026-12-12, [`OPENING`]);
@@ -2093,6 +2142,11 @@ fn place_edits(window: HWND) {
 /// Opens `page`: it slides and fades in ([`draw`]). Info remembers the page
 /// it was opened from, for Esc.
 fn switch_page(window: HWND, page: Page) {
+    // 2026-12-17. Scan saves and extensions on entry, never from paint.
+    if matches!(page, Page::Saves | Page::Mods | Page::Home) {
+        library::refresh(&chosen(window));
+    }
+    controls::clear();
     let changed = with(|s| {
         s.page != page && {
             if page == Page::Info {
@@ -2115,6 +2169,9 @@ fn switch_page(window: HWND, page: Page) {
 /// A page's own goes to its `click` with the number it gave; the window's
 /// own is done here. `right`: the right mouse button.
 fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
+    if hub::modal() && !matches!(hit, Hit::Own(Own::Answer(_) | Own::Thumb("hub.dialog"))) {
+        return;
+    }
     let own = match hit {
         Hit::Page(id) => {
             if right {
@@ -2123,6 +2180,7 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
             let Some((page, tab, c)) = with(|s| (s.page, s.tab, s.choices.clone())) else { return };
             match page {
                 Page::Home => page_home::click(window, id, &c),
+                Page::Saves | Page::Mods => {}
                 Page::Checks => page_checks::click(window, id, &c),
                 Page::Runtimes => page_runtimes::click(window, id, &c),
                 Page::Info => page_info::click(window, id, &c),
@@ -2140,7 +2198,13 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         return;
     }
     match own {
+        Own::Hub(action) => hub::act(window, action),
+        Own::Answer(id) => hub::answer(id),
         Own::SubTab(tab) => {
+            // 2026-12-17. Home's shader shortcut opens the Advanced pane.
+            if with(|s| s.page != Page::Settings).unwrap_or(false) {
+                return open_settings(window, tab);
+            }
             if with(|s| std::mem::replace(&mut s.tab, tab) != tab).unwrap_or(false) {
                 kit_tables().restart(settings::tab_key(), 0.0, now_ms());
                 // SAFETY: the keys go back to the window from a text box.
@@ -2348,13 +2412,17 @@ fn refresh_cache(window: HWND) {
     with(|s| s.cache = CacheHealth::Checking);
     again(window);
     let c = chosen(window);
+    // 2026-12-17. Reuse discovery while the player reviews Ready Check.
+    if !cfg!(test) && whole(Path::new(&c.exe)) {
+        super::cmac::prepare_early(window, &c);
+    }
     *EXTRA_LOOKED.lock().unwrap_or_else(|e| e.into_inner()) = c.extra.clone();
     probe_cache(window, c);
 }
 
 pub(super) fn say(window: HWND, text: &str) {
-    // SAFETY: NUL-terminated texts.
-    unsafe { MessageBoxW(window, wide(text).as_ptr(), wide("Mudskipper").as_ptr(), MB_OK | MB_ICONWARNING) };
+    // 2026-12-17. Route worker errors to the same themed UI thread.
+    hub::say(window, text);
 }
 
 /// What was answered to a question of the player's ([`doctor`]'s findings
@@ -2413,9 +2481,7 @@ fn checked(window: HWND, c: Choices) -> Option<Choices> {
         )
     };
     let buttons = if fixable { MB_YESNOCANCEL } else { MB_OKCANCEL };
-    // SAFETY: NUL-terminated texts.
-    let answer =
-        unsafe { MessageBoxW(window, wide(&text).as_ptr(), wide("Mudskipper").as_ptr(), buttons | MB_ICONWARNING) };
+    let answer = hub::question(window, &text, buttons);
     let answer = if !fixable && answer == IDOK { IDNO } else { answer };
     match answer {
         IDYES => {
@@ -2495,6 +2561,11 @@ static PLAYING: AtomicBool = AtomicBool::new(false);
 /// with music then glows normally for all builds"; `super::music`).
 pub(super) fn playing(window: HWND, pid: u32) {
     PLAYING.store(true, Ordering::Release);
+    // 2026-12-17. Opt in only. A worker posts the request on the UI thread.
+    if profiles::MINIMISE.load(Ordering::Acquire) {
+        // SAFETY: this is the launcher's own top-level window.
+        unsafe { PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0); }
+    }
     super::music::listen(pid);
     // (2026-12-08: the launcher no longer closes with the game; see
     // `closes_with_the_game`.)
@@ -2515,8 +2586,7 @@ fn closes_with_the_game(_was_playing: bool, _play: bool, _code: u32) -> bool {
 
 /// Yes or No to `text` (2026-12-10, the updater's questions).
 fn yes(window: HWND, text: &str) -> bool {
-    // SAFETY: NUL-terminated texts.
-    unsafe { MessageBoxW(window, wide(text).as_ptr(), wide("Mudskipper").as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
+    hub::question(window, text, MB_YESNO) == IDYES
 }
 
 /// An update check is done (`UPDATE_CHECKED`; 2026-12-10, from vodka (skuza-oss/vodka,
@@ -2537,7 +2607,13 @@ fn update_checked(window: HWND, asked: bool) {
             }
         }
         Seen::Newer(release) => {
-            if yes(window, &tf("launcher.update.ask", &[&release.version, &version()])) {
+            // 2026-12-17. Keep release notes in the same scrollable consent card.
+            let mut question = tf("launcher.update.ask", &[&release.version, &version()]);
+            if let Some(notes) = super::update::release_notes() {
+                question.push_str("\n\n");
+                question.push_str(&notes);
+            }
+            if yes(window, &question) {
                 super::update::install_soon(window, release);
             } else {
                 status(window, &tf("launcher.update.later", &[&release.version]));
@@ -2625,6 +2701,8 @@ fn browse(window: HWND) {
     // shell's joins).
     *GAME_LOOKED.lock().unwrap_or_else(|e| e.into_inner()) = chosen(window).exe;
     look_again(window, true);
+    // 2026-12-17. Start discovery for a newly selected game too.
+    refresh_cache(window);
 }
 
 /// The game's place the PC checks last looked at (2026-12-10, the shell's
@@ -2755,6 +2833,10 @@ fn bug_report(window: HWND) {
 }
 
 fn act(window: HWND, what: What) {
+    // 2026-12-17. Enter and pad shortcuts use the first-run gate too.
+    if what == What::Play && let Some(p) = with(|s| hub::required(s)).flatten() {
+        return switch_page(window, p);
+    }
     let jobs = match what {
         What::Browse => return browse(window),
         What::Defaults => {
@@ -2812,7 +2894,8 @@ fn act(window: HWND, what: What) {
         What::Shaders => vec![Job::Shaders],
         What::Warm => vec![Job::Warm],
         What::WarmAll => vec![Job::WarmAll],
-        What::Play if with(|s| s.progress.is_some()).unwrap_or(false) => {
+        // 2026-12-17. Only explicit foreground jobs can be cancelled here.
+        What::Play if BUSY.load(Ordering::Acquire) && with(|s| s.progress.is_some()).unwrap_or(false) => {
             cancel();
             status(window, t("launcher.status.cancelling"));
             return;
@@ -2849,7 +2932,7 @@ fn act(window: HWND, what: What) {
                 // the launcher rework.)
                 "The game was not found. Put mudskipper.exe in the folder with the whole game ({TITLE}, \
                  MicrosoftGame.config and the game's DLLs) and start it from there, or choose the game's executable \
-                 on Home or under Settings > Game & tools."
+                 on Home."
             ),
         );
     }
@@ -2897,6 +2980,28 @@ fn act(window: HWND, what: What) {
             });
             again(window);
             return;
+        }
+    }
+    // 2026-12-17. On a clean install there is no measured count to
+    // populate the usual question. Explain the option before starting.
+    if jobs.contains(&Job::Play) && !c.compile_first && cmac_plays(window)
+        && !BUSY.load(Ordering::Acquire)
+    {
+        // 2026-12-17. On a first launch there is no measured recipe count.
+        // Say where to change this later, using the visible navigation names.
+        let prompt = format!("{}\n\n{} > {} > {}", t("launcher.hub.compile"),
+            t("launcher.nav.settings"), t("launcher.hub.advanced"), t("launcher.compile_first.label"));
+        match hub::question(window, &prompt, MB_YESNOCANCEL) {
+            IDYES => {
+                c.compile_first = true;
+                show(window, c.clone());
+                saved(window);
+                return compile_first(window, compile::Engine::Cmac, jobs, c);
+            }
+            // 2026-12-17. Declining must not start a hidden discovery.
+            // Known large counts have already taken the memory-aware offer.
+            IDNO => PLAY_NOW.store(true, Ordering::Release),
+            _ => return,
         }
     }
     start(window, jobs, c);
@@ -3006,6 +3111,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             paint(window);
             0
         }
+        // 2026-12-17. Keyboard and controller input operate the same hit regions as the mouse.
+        hub::NOTICE => { hub::notice(window); 0 }
+        WM_TIMER if w == controls::POLL => { controls::poll(window); 0 }
+        WM_TIMER if w == hub::WELCOME => { hub::welcome(window); 0 }
+        WM_KEYDOWN | WM_CHAR | WM_CLOSE if hub::modal() => { hub::key(window, message, w); 0 }
+        WM_KEYDOWN if controls::key(window, w) => 0,
         WM_ERASEBKGND => 1,
         // The window has a caption's style so that Windows opens, closes and
         // minimises it with its own animations, shadow and rounded corners,
@@ -3047,6 +3158,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             unsafe { DefWindowProcW(window, message, w, l) }
         }
         WM_MOUSEMOVE => {
+            controls::clear();
             let (x, y) = place();
             // A scroll view's thumb in hand follows the mouse (2026-12-10).
             let dragged = *DRAG.lock().unwrap_or_else(|e| e.into_inner());
@@ -3131,6 +3243,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             let (ox, oy) = origin();
             let (x, y) = ((at.x - ox) * 96 / dpi, (at.y - oy) * 96 / dpi);
             let by = -i32::from((w >> 16) as u16 as i16) * kit::WHEEL_STEP / 120;
+            if hub::modal() {
+                kit_tables().scroll_by("hub.dialog", by, now_ms());
+                again(window);
+                return 0;
+            }
             let Some((page, tab)) = with(|s| s.compile.asking.is_none().then_some((s.page, s.tab))).flatten() else { return 0 };
             if by == 0 {
                 return 0;
@@ -3138,6 +3255,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             let taken = kit::inside(page_area(), x, y)
                 && match page {
                     Page::Home => page_home::wheel(by),
+                    Page::Saves | Page::Mods => false,
                     Page::Checks => page_checks::wheel(by),
                     Page::Runtimes => page_runtimes::wheel(by),
                     Page::Info => page_info::wheel(by),
@@ -3255,6 +3373,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     PostMessageW(window, WM_CLOSE, 0, 0);
                 },
                 (Page::Info, before) => switch_page(window, before),
+                (Page::Runtimes, _) => switch_page(window, Page::Checks),
                 _ => switch_page(window, Page::Home),
             }
             0
@@ -3364,6 +3483,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         // A page's own module has something new to show (2026-12-10, the
         // launcher rework).
         REFRESH => {
+            // 2026-12-17. Consume the completed Ready Check outside paint.
+            hub::fix_result(window);
             again(window);
             0
         }
@@ -3433,6 +3554,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         WM_DESTROY => {
+            // 2026-12-17. Never orphan a speculative preparation job.
+            super::cmac::stop_preparing();
+            super::update::stop_periodic();
             // (The frame clock stops with the window, 2026-12-11.)
             stop_ticking();
             // SAFETY: our window's timer; ends this thread's message loop.
@@ -3626,6 +3750,7 @@ pub(super) fn run() -> Result<()> {
         if first.theme_tune {
             super::music::theme();
         }
+        hub::init(window, &first);
         ShowWindow(window, SW_SHOW);
         // The black at once: a WM_PAINT waits until no other message is
         // queued, so UpdateWindow paints it now, before the checks begin.
@@ -3681,7 +3806,7 @@ mod tests {
     fn the_version_shows_the_third_number_unless_it_is_zero() {
         let full = format!("v{}", env!("CARGO_PKG_VERSION"));
         let shown = full.strip_suffix(".0").unwrap_or(&full);
-        assert_eq!(version(), shown);
+        assert_eq!(version(), if option_env!("MUD_COMPONENTS_HASH").is_some() { "v1.6 trial" } else { shown });
     }
 
     /// The larger window (2026-12-11) fits every screen's work area whole:
@@ -3984,7 +4109,7 @@ mod tests {
     /// text boxes) of a paint lie clear of each other, and no row's name
     /// (which opens its help) lies over a control.
     fn controls_lie_clear(tables: &Tables, name: &str) {
-        let control = |hit: &Hit| matches!(hit, Hit::Own(Own::Toggle(_) | Own::Step(..) | Own::Pick(..) | Own::Do(_) | Own::Field(_)));
+        let control = |hit: &Hit| matches!(hit, Hit::Own(Own::Toggle(_) | Own::Step(..) | Own::Pick(..) | Own::Do(_) | Own::Field(_) | Own::Hub(_)));
         let regions: Vec<&kit::Region> = tables.regions().iter().filter(|r| control(&r.hit) || matches!(r.hit, Hit::Own(Own::Expand(_)))).collect();
         assert!(regions.iter().any(|r| control(&r.hit)), "{name}: no control at all");
         for (n, a) in regions.iter().enumerate() {
@@ -4564,19 +4689,17 @@ mod tests {
                 }
                 // The sub-tabs are there to click, and every row that shows
                 // opens its help.
-                for other in Tab::ALL {
+                for other in Tab::MAIN {
                     assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: {other:?}");
                 }
                 let first = settings::items(tab, c, cmac).into_iter().find_map(|item| if let settings::Item::Row(what) = item { Some(what) } else { None });
                 // (The Console tab has no rows: its toolbar, 2026-12-11.)
                 assert!(
-                    tab == Tab::Console || tables.regions().iter().any(|r| Some(r.hit) == first.map(|what| Hit::Own(Own::Expand(what)))),
+                    matches!(tab, Tab::Console | Tab::Controller | Tab::Tools) || tables.regions().iter().any(|r| Some(r.hit) == first.map(|what| Hit::Own(Own::Expand(what)))),
                     "{name}: its first row"
                 );
-                // The game's place has its text box where its row shows whole.
-                if tab == Tab::Tools {
-                    assert!(state.edits.get()[0].is_some_and(|at| kit::meet(at, PAGE) == Some(at)), "{name}: {:?}", state.edits.get());
-                }
+                // 2026-12-17. No Settings page repeats the folder field.
+                assert!(state.edits.get()[0].is_none());
                 // To its end: what was under the fold.
                 kit::scroll_to(settings::scroll_key(tab), 100_000);
                 picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
@@ -4589,7 +4712,10 @@ mod tests {
         }
         // The target frame rate's box follows its row (Mudskipper's engine).
         let graphics = state_of(&sample, Page::Settings);
-        shot("amd-settings-graphics", &graphics);
+        // 2026-12-17. Scroll below the profile toolbar to the target row.
+        let mut target_tables = shot("amd-settings-graphics", &graphics);
+        kit::scroll_to(settings::scroll_key(Tab::Graphics), 195);
+        picture("amd-settings-target", &mut target_tables, |ui| draw(ui, &graphics));
         assert!(graphics.edits.get()[2].is_some(), "the target frame rate's box");
         assert!(graphics.edits.get()[0].is_none() && graphics.edits.get()[1].is_none(), "the other boxes are on other sub-tabs");
         // No box shows on another page, or under the question.

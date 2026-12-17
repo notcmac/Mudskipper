@@ -1,0 +1,452 @@
+//! 2026-12-17. Ready Check and Play share a shader-only CMAC process.
+//! Inspired by vodka 0.7.7 (GPL-3.0-or-later). A background pass cannot
+//! execute the title, change the player's settings, or seed any saves.
+
+use super::{BTreeMap, Cmac, HWND, Maker, Mark, Path, Result};
+use crate::launcher::{self, Choices, Progress, compile, window};
+use std::fs::File;
+use std::io::Write as _;
+use std::process::Child;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+static READY: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+static SHADERS: Mutex<Option<Child>> = Mutex::new(None);
+static STOP: AtomicBool = AtomicBool::new(false);
+static FORCE: AtomicBool = AtomicBool::new(false);
+
+pub(in crate::launcher) fn request_reprepare() {
+    FORCE.store(true, Ordering::Release);
+}
+
+// 2026-12-17. On window destruction the launcher may exit before another
+// progress tick. Kill only the child we own, never a process found by name.
+pub(in crate::launcher) fn stop_preparing() {
+    STOP.store(true, Ordering::Release);
+    if let Some(child) = SHADERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        let _ = child.kill();
+    }
+}
+
+fn enabled(c: &Choices) -> bool {
+    c.maker == Maker::NvidiaRtx
+        && super::chosen(c)
+        && !c
+            .settings(false)
+            .get("MUD_CMAC_PRELOAD")
+            .cloned()
+            .or_else(|| std::env::var("MUD_CMAC_PRELOAD").ok())
+            .is_some_and(|v| v.trim() == "0")
+}
+
+pub(in crate::launcher) fn prepare_early(window: HWND, c: &Choices) {
+    // 2026-12-17. Translating in advance is independent of the later
+    // compile-all decision. The player's explicit preload opt-out wins.
+    if !enabled(c) || !launcher::whole(Path::new(&c.exe)) {
+        return;
+    }
+    let mut slot = READY.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() || launcher::BUSY.load(Ordering::Acquire) || STOP.load(Ordering::Acquire) {
+        return;
+    }
+    let target = window as usize;
+    let c = c.clone();
+    *slot = std::thread::Builder::new()
+        .name("prepare-shaders".to_owned())
+        .spawn(move || {
+            let window = target as HWND;
+            if let Err(e) = ready(window, &c) {
+                tracing::warn!("Early shader pass deferred to Play ({e:#})");
+            }
+            if !STOP.load(Ordering::Acquire) {
+                window::progress(window, None);
+            }
+        })
+        .ok();
+}
+
+fn ready(window: HWND, c: &Choices) -> Result<()> {
+    let home = launcher::home()?;
+    let cmac = super::find(&launcher::here()).map_err(anyhow::Error::msg)?;
+    let own = cmac.own(&home);
+    let (env, _, _) = super::cmac_env(c, &cmac, &home, &launcher::fidelityfx(&home)?);
+    shaders(&cmac, c, &own, &env, window, false)?;
+    Ok(())
+}
+
+// 2026-12-17. Only the job thread waits. The UI can repaint, queue Play
+// or cancel at any point. A changed profile is checked again by preload.
+pub(super) fn wait_for_ready(c: &Choices) -> bool {
+    let handle = READY.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(handle) = handle {
+        if (!enabled(c) || launcher::PLAY_NOW.load(Ordering::Acquire))
+            && let Some(child) = SHADERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+        {
+            let _ = child.kill();
+        }
+        let _ = handle.join();
+    }
+    !launcher::CANCELLED.load(Ordering::Acquire)
+}
+
+// A pass stamp is only a shortcut. CMAC checks every shader and pipeline
+// against its actual content, translator and adapter before accepting it.
+// Modes have different coverage, but translate the same shader profile.
+pub(super) fn stamp(c: &Choices, pipelines: bool) -> String {
+    let game = std::fs::metadata(&c.exe).ok().map(|m| (m.len(), m.modified().ok()));
+    // 2026-12-17. CPU, queue and memory comparisons on 1.6 have identical
+    // shader inputs. Avoid scanning every source again for those controls.
+    // Each translation experiment still receives its own pass stamp.
+    let trial = std::env::var("MUD_NV_TRIAL").ok();
+    let variant = match trial.as_deref() {
+        Some(name) if name.starts_with("r16-") && !pipelines => super::nv_trial(c.maker, Some(name))
+            .and_then(|pairs| {
+                pairs
+                    .into_iter()
+                    .find(|(key, _)| *key == "CMAC_TRIAL_TRANSLATE")
+                    .map(|(_, value)| value.to_owned())
+            })
+            .or_else(|| Some("r16".to_owned())),
+        _ => trial,
+    };
+    let profile = format!(
+        "{:?} {:?} {:?} {} {} {} {} {} {:?} {:?} {}",
+        c.exe,
+        game,
+        c.settings(false),
+        c.graphics,
+        c.series_s,
+        c.output,
+        c.rt_level,
+        c.fsr,
+        variant,
+        super::typed(&c.extra),
+        window::found().line
+    );
+    let digest = blake3::hash(profile.as_bytes()).to_hex();
+    let mode = if pipelines { c.prepare_mode } else { 0 };
+    format!("{}-{mode}-{}", super::PRELOAD_MARK, &digest[..20])
+}
+
+// 2026-12-17. A player can change post-processing in F1 without touching
+// the launcher's profile. Only compiler inputs should invalidate a scan.
+pub(super) fn effects(c: &Choices, own: &Path) -> String {
+    let mut files = Vec::new();
+    if let Some(text) = super::store_for(c).and_then(|s| s.read(mudskipper_menu::store::CMAC)) {
+        files.push(text);
+    } else if let Ok(entries) = std::fs::read_dir(own.join("data")) {
+        files.extend(
+            entries
+                .flatten()
+                .filter_map(|e| std::fs::read_to_string(e.path().join("settings.ini")).ok()),
+        );
+    }
+    let mut values = Vec::new();
+    for text in files {
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim();
+            let value = value.split([';', '#']).next().unwrap_or_default().trim();
+            if matches!(key, "depth_of_field" | "dark_edges" | "heat_haze")
+                && matches!(value.to_ascii_lowercase().as_str(), "off" | "false" | "0")
+            {
+                values.push(key.to_owned());
+            }
+        }
+    }
+    values.sort_unstable();
+    values.join("-")
+}
+
+pub(super) fn force() -> bool {
+    FORCE.swap(false, Ordering::AcqRel)
+}
+
+// 2026-12-17. Never mark a partial pass ready. A retry reuses translated
+// entries via CMAC's real cache rather than deleting the player's files.
+pub(super) fn shaders(
+    cmac: &Cmac,
+    c: &Choices,
+    own: &Path,
+    env: &BTreeMap<String, String>,
+    window: HWND,
+    force: bool,
+) -> Result<bool> {
+    let cache = own.join("cache").join("shaders");
+    let mark_path = cache.join(format!("{}-{}", stamp(c, false), effects(c, own)));
+    let now = Mark::now(cmac, c.maker, 0, 0).text();
+    if !force && std::fs::read_to_string(&mark_path).is_ok_and(|text| text == now) {
+        return Ok(true);
+    }
+    std::fs::create_dir_all(&cache)?;
+    let home = own.parent().unwrap_or(own);
+    let logs = home.join("logs");
+    std::fs::create_dir_all(&logs)?;
+    let path = launcher::start_log(&logs, "shaders", &own.join("shaders.log"));
+    let mut log = File::create(&path)?;
+    let mut cmd = super::engine_command(cmac, c, Path::new(&c.exe), own, env, false);
+    cmd.env("CMAC_PRELOAD", "1")
+        .env("CMAC_PRELOAD_STAGE", "shaders")
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?);
+    let cancelled = || {
+        STOP.load(Ordering::Acquire)
+            || launcher::CANCELLED.load(Ordering::Acquire)
+            || launcher::PLAY_NOW.load(Ordering::Acquire)
+    };
+    {
+        let mut child = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
+        if cancelled() {
+            return Ok(false);
+        }
+        *child = Some(cmd.spawn()?);
+    }
+    let started = Instant::now();
+    let missing = super::to_compile(cmac, c, home);
+    let following = (missing as f64 / compile::rate(home, compile::Engine::Cmac).0.max(0.01)).round() as u64;
+    let mut eta = compile::StageEta::new(own, true, following);
+    let mut detail = "Checking the game's shader files for this graphics profile".to_owned();
+    let status = loop {
+        {
+            let mut slot = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(child) = slot.as_mut() else { return Ok(false) };
+            if cancelled() {
+                let _ = child.kill();
+                let _ = child.wait();
+                *slot = None;
+                return Ok(false);
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    *slot = None;
+                    break status;
+                }
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    *slot = None;
+                    return Err(error.into());
+                }
+                Ok(None) => {}
+            }
+        }
+        let elapsed = started.elapsed().as_secs_f64();
+        let tail = super::said_since(&path, log.metadata().map_or(0, |m| m.len().saturating_sub(8192)));
+        let (mut done, mut total) = (0, 0);
+        if let Some([at, of, hits, fresh, workers, limit]) = shader_counts(&tail) {
+            (done, total) = (at, of);
+            let left = eta.update(
+                elapsed,
+                compile::Sample {
+                    done,
+                    total,
+                    cached: hits,
+                    fresh,
+                    workers,
+                },
+            );
+            detail = format!(
+                "Preparing GPU programs  ·  {} reused, {} new  ·  {}  ·  {left}",
+                launcher::fmt_num(hits),
+                launcher::fmt_num(fresh),
+                workers_note(workers, limit)
+            );
+        }
+        window::progress(
+            window,
+            Some(Progress {
+                step: 1,
+                steps: if c.prepare_mode == 2 { 1 } else { 3 },
+                title: "Translating shaders".to_owned(),
+                done,
+                total,
+                detail: detail.clone(),
+            }),
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    let tail = super::said_since(&path, log.metadata()?.len().saturating_sub(8192));
+    let elapsed = started.elapsed().as_secs_f64();
+    writeln!(
+        log,
+        "shader time    predicted through pipelines at 10% {:?} s, pipelines estimated {following} s, shader actual {elapsed:.2} s",
+        eta.predicted
+    )?;
+    anyhow::ensure!(
+        status.success() && tail.contains("shaders: preparation done"),
+        "incomplete shader preparation ({status})"
+    );
+    if let Some([done, total, cached, fresh, workers, _]) = shader_counts(&tail) {
+        eta.update(
+            elapsed,
+            compile::Sample {
+                done,
+                total,
+                cached,
+                fresh,
+                workers,
+            },
+        );
+        eta.finish();
+    }
+    std::fs::write(mark_path, now)?;
+    Ok(true)
+}
+
+fn shader_counts(tail: &str) -> Option<[usize; 6]> {
+    tail.lines().rev().find_map(|line| {
+        let mut words = line.strip_prefix("PROGRESS shaders ")?.split_whitespace();
+        let mut values = [0; 6];
+        for value in &mut values {
+            *value = words.next()?.parse().ok()?;
+        }
+        Some(values)
+    })
+}
+
+pub(super) fn workers_note(workers: usize, limit: usize) -> String {
+    if workers < limit {
+        format!("{workers}/{limit} workers (memory limit)")
+    } else {
+        format!("{workers} workers")
+    }
+}
+
+// 2026-12-17. The last stage flushes driver blobs through the engine's
+// existing writer fence. Completion is reported only after acknowledgement.
+pub(super) fn pipeline_banner(said: &str, elapsed: f64, eta: &mut compile::StageEta, progress: &mut Progress) {
+    progress.step = 2;
+    progress.steps = 3;
+    progress.title = "Building pipelines".to_owned();
+    let Some([cached, fresh, workers, limit]) = said.lines().rev().find_map(|line| {
+        let mut words = line.strip_prefix("PROGRESS preload ")?.split_whitespace().skip(4);
+        let mut values = [0; 4];
+        for value in &mut values {
+            *value = words.next()?.parse().ok()?;
+        }
+        Some(values)
+    }) else {
+        return;
+    };
+    let sample = compile::Sample {
+        done: progress.done,
+        total: progress.total,
+        cached,
+        fresh,
+        workers,
+    };
+    let left = eta.update(elapsed, sample);
+    progress.detail = format!(
+        "Matching shaders to draw states  ·  {} / {} ready  ·  {}  ·  {left}",
+        launcher::fmt_num(progress.done),
+        launcher::fmt_num(progress.total),
+        workers_note(workers, limit)
+    );
+    if said.lines().any(|line| line.trim() == "PROGRESS flush") {
+        progress.step = 3;
+        progress.title = "Warming the driver cache".to_owned();
+        progress.detail = format!(
+            "Saving {} ready pipelines and checking the driver cache writes",
+            launcher::fmt_num(progress.done)
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 2026-12-17. Verify the child contract without spawning the game or
+    // writing the player's cache. The caller deliberately supplies a bad
+    // menu override to prove that even Extra cannot load it in this pass.
+    #[test]
+    fn offline_command_never_enters_the_title_or_loads_the_menu() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let c = Choices {
+            series_s: true,
+            extra: "MUD_SKIP_INTRO=1".to_owned(),
+            ..Choices::default()
+        };
+        let cmac = Cmac {
+            exe: root.join("cmac.exe"),
+            shaders: root.join("shaders"),
+        };
+        let env = BTreeMap::from([("CMAC_VISE_DIR".to_owned(), "elsewhere".to_owned())]);
+        let cmd = super::super::engine_command(&cmac, &c, Path::new("title"), root, &env, false);
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["run", "title", "--console", "series-s"]
+        );
+        assert!(!cmd.get_envs().any(|(k, v)| k == "CMAC_VISE_DIR" && v.is_some()));
+    }
+
+    #[test]
+    fn coverage_distinguishes_profiles_and_modes_but_reuses_translations() {
+        let mut c = Choices {
+            maker: Maker::NvidiaRtx,
+            ..Choices::default()
+        };
+        let shaders = stamp(&c, false);
+        let full = stamp(&c, true);
+        c.prepare_mode = 1;
+        assert_ne!(stamp(&c, true), full);
+        assert_eq!(stamp(&c, false), shaders);
+        c.extra = "CMAC_HEAT_HAZE=off".to_owned();
+        assert_ne!(stamp(&c, false), shaders);
+        c.extra = "MUD_CMAC_PRELOAD=0".to_owned();
+        assert!(!enabled(&c));
+        c.maker = Maker::Amd;
+        c.extra.clear();
+        assert!(!enabled(&c));
+    }
+
+    #[test]
+    fn progress_ignores_partial_lines_and_distinguishes_driver_flush() {
+        assert_eq!(
+            shader_counts("PROGRESS shaders 10 90 2 3 4 8\nPROGRESS shaders 4"),
+            Some([10, 90, 2, 3, 4, 8])
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let mut eta = compile::StageEta::new(tmp.path(), false, 0);
+        let mut progress = Progress {
+            step: 1,
+            steps: 1,
+            title: String::new(),
+            done: 10,
+            total: 100,
+            detail: String::new(),
+        };
+        let said = "PROGRESS preload 10 100 8 80 7 3 2 8\n";
+        pipeline_banner(said, 2.0, &mut eta, &mut progress);
+        assert_eq!(progress.step, 2);
+        assert!(progress.detail.contains("2/8 workers (memory limit)"));
+        pipeline_banner(&format!("{said}PROGRESS flush\n"), 3.0, &mut eta, &mut progress);
+        assert_eq!(progress.step, 3);
+    }
+
+    #[test]
+    fn motion_blur_uses_the_settings_handoff_even_on_first_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cmac = Cmac {
+            exe: root.join("cmac.exe"),
+            shaders: root.join("shaders"),
+        };
+        for (request, wanted) in [("0", "off"), ("1", "on"), ("default", "default")] {
+            let c = Choices {
+                maker: Maker::NvidiaRtx,
+                extra: format!("CMAC_MOTION_BLUR={request}"),
+                ..Choices::default()
+            };
+            let (env, _, menu) = super::super::cmac_env(&c, &cmac, root, &root.join("fsr"));
+            assert!(!env.contains_key("CMAC_MOTION_BLUR"));
+            let setting = menu.iter().find(|m| m.key == "motion_blur").unwrap();
+            assert_eq!(setting.value, wanted);
+            assert_eq!(setting.switch_value, wanted);
+        }
+    }
+}

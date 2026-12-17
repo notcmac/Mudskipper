@@ -527,6 +527,15 @@ pub(crate) fn identity() -> [u8; 32] {
     if crate::rev7::gi() {
         hash.update(gi_dirs()[0].as_bytes());
     }
+    // 2026-12-17. Separate the trial's warm manifest even when all
+    // replacement files are identical. Preserve the existing default key.
+    if let Some((name, programs)) = translation_trial() {
+        hash.update(b"translated-compute-family-v1");
+        hash.update(name.as_bytes());
+        for id in programs {
+            hash.update(id.as_bytes());
+        }
+    }
     match FOLDER.get() {
         None => {
             hash.update(b"unopened");
@@ -1624,8 +1633,124 @@ pub(crate) fn gi_variant(
     if let Some(bytes) = pass.checked(base, current, &host.user_data, &host.root_srvs) {
         Some((pass, bytes))
     } else {
-        tracing::warn!(hash, "missing or incompatible GI slots, keeping the ordinary replacement");
+        // 2026-12-17. Distinguish a missing sidecar from a root layout
+        // change as seen in the Rev 9 drive. Keep the ordinary fallback.
+        tracing::warn!(hash, ?pass, installed = base.gi.is_some(), layout = pass.compatible(&host.user_data),
+            entries = host.user_data.len(), "missing or incompatible GI slots, keeping the ordinary replacement");
         None
+    }
+}
+
+// 2026-12-17. Test the larp-more-better performance hypothesis one
+// compute family at a time. This is a local allowlist, not a bulk bypass.
+// RT entries must also pass the translated structure contract below.
+type TrialFamily = (&'static str, &'static [&'static str]);
+const TRANSLATION_TRIALS: &[TrialFamily] = &[
+    ("gi", &["2dc364df5d3278b8", "940c2635dc1312f4", "34fb51b8a0312e82"]),
+    ("signals", &["b1317a69b11072be", "eae3498e6553afa8", "f0c91b4d2578f5bf"]),
+    ("lighting", &[
+        "0908c3a85098c08c", "a25ed0e3d4d521ba", "6871d6e4b3ac9a10", "926c46bab3b86bd6", "a10179ab7eda0dc3",
+    ]),
+    ("shadows", &["32ed072b9f845048", "f607780aa8e502d0"]),
+    ("geometry", &[
+        "0873f80dd84a3c5c", "36f04a4ed0ad1d9b", "3592426e3e9142d8", "b58eb3ca6ee46427", "f22a76fcb967ee59",
+    ]),
+];
+
+/// 2026-12-17. One named experiment or ordinary replacements. A typo
+/// cannot silently activate all experiments in a combined trial.
+fn trial_named(name: &str) -> Option<TrialFamily> {
+    TRANSLATION_TRIALS.iter().copied().find(|&(key, _)| key == name)
+}
+
+fn translation_trial() -> Option<TrialFamily> {
+    static TRIAL: OnceLock<Option<TrialFamily>> = OnceLock::new();
+    *TRIAL.get_or_init(|| trial_named(&std::env::var("CMAC_TRIAL_TRANSLATE").unwrap_or_default()))
+}
+
+/// 2026-12-17. A DXIL container alone cannot prove a substituted ray
+/// query. Require the exact root views of the original replacement. Keep
+/// all atlas readers/writers, device workarounds and interface-only files.
+fn can_keep_translation(family: &str, hash: &str, file: &File, host: &HostShader) -> bool {
+    host.stage == HwStage::Cs && !host.dxil.is_empty()
+        && !ATLAS.contains(&hash) && hash != "191ecaed66eea3b1"
+        && file.interface.is_none() && !file.heap && file.counted.is_none()
+        // 2026-12-17. A missing ray-query sidecar cannot prove compatibility.
+        && (!matches!(family, "geometry" | "shadows") || !file.views.is_empty())
+        && file.views.iter().all(|v| {
+            !v.positions && host.root_srvs.contains(&(SLOT_RTAS + v.k))
+                && host.user_data.iter().any(|u| {
+                    u.root == RootType::Other(USER_RTAS + u32::from(v.k))
+                        && u.slot == v.slot && u.dword == v.dword
+                })
+        })
+}
+
+// 2026-12-17. Validate that an experiment neither selects another
+// family nor withdraws a replacement-only or vendor-specific shader.
+#[test]
+fn translation_trials_are_disjoint_and_leave_protected_shaders_alone() {
+    let mut ids = std::collections::BTreeSet::new();
+    for &(name, programs) in TRANSLATION_TRIALS {
+        assert_eq!(trial_named(name), Some((name, programs)));
+        for &hash in programs {
+            assert!(ids.insert(hash));
+            assert!(ReplacementHash::parse(hash).is_some());
+            assert!(!ATLAS.contains(&hash));
+            assert_ne!(hash, "191ecaed66eea3b1");
+            assert_ne!(hash, LOCAL_LIGHT_MARCH);
+            assert_eq!(Gi::program(hash, "compute").is_some(), name == "gi");
+        }
+    }
+    for name in ["", "all", "off", "gi,signals", "lighting ", "GI"] {
+        assert!(trial_named(name).is_none());
+    }
+}
+
+// 2026-12-17. Validate both real translations and RT binding evidence
+// against every allowlisted DXC pair in a dedicated offline process.
+#[test]
+#[ignore = "requires recorded compute inputs, compiled variants and the NVIDIA trial environment"]
+fn recorded_translation_trials_are_available_on_both_heaps() {
+    use crate::pipeline::host::RecordedShaders;
+    use cmac_shader::emit::{self, validator::Validator};
+    assert_eq!(emit::shader_opt(), 0xffff_fcff);
+    emit::set_host_nvidia(true);
+    emit::set_host_max_wave(32);
+    open().unwrap();
+    let dir = PathBuf::from(std::env::var_os("CMAC_CACHE_DIR").unwrap());
+    let raw = std::fs::read(dir.join("pipelines/created-shaders.bin")).unwrap();
+    let (mut catalog, _) = RecordedShaders::new(&raw);
+    let mut validator = Validator::load(Validator::default_path().as_deref()).unwrap();
+    for limit in [999_999, 2_097_151] {
+        crate::descriptor::translate_as_host(limit);
+        for &(name, programs) in TRANSLATION_TRIALS {
+            for &hash in programs {
+                let id = u64::from_str_radix(hash, 16).unwrap();
+                let input = catalog.resolve("compute", id).expect("recorded compute shader");
+                let mut host = input.with_container(emit::translate).unwrap().unwrap();
+                validator.validate(&mut host.dxil).unwrap();
+                let base = file(hash, "compute").expect("compiled replacement");
+                assert!(can_keep_translation(name, hash, base, &host), "{name} {hash} heap {limit}");
+                // 2026-12-17. Exercise the actual selector after validation:
+                // selected programs must retain the exact translated shader.
+                if let Some((trial, _)) = translation_trial() {
+                    let mut selected = host.clone();
+                    let path = apply(hash, "compute", &mut selected);
+                    assert_eq!(path.is_none(), trial == name, "{name} {hash} heap {limit}");
+                    if trial == name {
+                        assert_eq!(selected, host);
+                    }
+                }
+                if matches!(name, "geometry" | "shadows") {
+                    assert!(!base.views.is_empty());
+                    host.root_srvs.clear();
+                    assert!(!can_keep_translation(name, hash, base, &host));
+                }
+                host.dxil.clear();
+                assert!(!can_keep_translation(name, hash, base, &host));
+            }
+        }
     }
 }
 
@@ -1634,6 +1759,19 @@ pub(crate) fn gi_variant(
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
     let base = entry(hash, stage)?;
+    // 2026-12-17. Decide after successful translation, so the existing
+    // untranslated fallback and every unrelated replacement stay available.
+    if let Some((family, programs)) = translation_trial()
+        && stage == "compute" && cmac_shader::emit::host_nvidia()
+        && programs.contains(&hash)
+        && let Some(file) = pick_heap_variant(base)
+    {
+        if can_keep_translation(family, hash, file, host) {
+            tracing::info!(hash, family, "NVIDIA compute trial kept translation");
+            return None;
+        }
+        tracing::warn!(hash, family, "NVIDIA compute trial kept required replacement");
+    }
     // A diagnostics build's counters variant, when it has one for the heap in use.
     let o3_variant = base.counted.as_deref().and_then(pick_heap_variant).or_else(|| pick_heap_variant(base));
     let od_variant = base.od.as_deref().and_then(pick_heap_variant);

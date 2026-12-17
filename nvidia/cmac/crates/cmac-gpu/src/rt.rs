@@ -887,13 +887,19 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
 /// caller is.
 #[track_caller]
 fn buffer(size: u64, state: D3D12_RESOURCE_STATES, what: &'static str) -> Option<ID3D12Resource> {
+    // 2026-12-17. Regular scratch and inputs stay in the shared card pool.
+    buffer_placed(size, state, what, Some(crate::heaps::Kind::Card))
+}
+
+// 2026-12-17. Keep large one-off BLAS allocations out of reusable RT slabs.
+fn buffer_placed(size: u64, state: D3D12_RESOURCE_STATES, what: &'static str, kind: Option<crate::heaps::Kind>) -> Option<ID3D12Resource> {
     let host = host()?;
     // A piece of a heap of ours (`crate::heaps`): a build writes its
     // structure and uses its scratch as it likes, and the decoded inputs and
     // instance arrays are written before the build reads them.
-    if let Some(made) = crate::heaps::buffer(
+    if let Some(kind) = kind && let Some(made) = crate::heaps::buffer(
         &host.device,
-        crate::heaps::Kind::Card,
+        kind,
         crate::hostmem::Pool::RayTracing,
         size.max(256).next_multiple_of(256),
         state,
@@ -1171,6 +1177,9 @@ struct Structure {
     /// Built with `ALLOW_COMPACTION` (a clone keeps the flag; a compacted structure is not
     /// compacted again).
     compactable: bool,
+    /// 2026-12-17. Does the post-build fence belong to this range's
+    /// producer? A clone inherits the size but its own write can be pending.
+    prebuilt_source: PrebuiltSource,
     /// Where the card writes the compacted size of the full build it stands on (a [`PostBuild`]
     /// and its qword), kept through its updates: the size the title is given (only a full build
     /// asks) and sizes a compaction copy's destination from.
@@ -1220,6 +1229,13 @@ impl Structure {
 struct PostBuild {
     resource: ID3D12Resource,
     data: *mut u8,
+    /// 2026-12-17 (`CMAC_RT_COMPACT_PREBUILT=1` only; ported from vodka v0.7.7, tag 6a4f304,
+    /// GPL-3.0-or-later, whose producer claim ends at retirement): set once the submission of
+    /// the rehydrate list that writes these sizes has finished on the card ([`PostLanded`]), a
+    /// fence and not the qword turning non-zero. Why: a layer-initiated compaction copy has no
+    /// title synchronisation behind it, so its source must be known finished. Never set (and
+    /// never read) with the switch off.
+    landed: std::sync::atomic::AtomicBool,
 }
 
 // SAFETY: D3D12 objects are free-threaded; `data` is a persistent mapping only read.
@@ -1926,7 +1942,7 @@ impl Lease {
             Some(f) => f,
             None => {
                 let whole = if len > SLAB_OWN { len } else { SLAB };
-                let (resource, _) = structure_buffer(whole, "ray tracing prebuilt structures", false)?;
+                let (resource, _) = structure_buffer(whole, "ray tracing prebuilt structures", false, len > SLAB_OWN)?;
                 crate::host::name(&resource, || "host ray tracing: prebuilt structures".into());
                 // SAFETY: a live buffer.
                 let gpu = unsafe { resource.GetGPUVirtualAddress() };
@@ -2043,7 +2059,7 @@ const ASIDE_MOST: usize = 16;
 /// [`BLOCK_CHUNK`]; its card range is its whole size, and one set aside costs no memory) where
 /// one can be made, else a whole one. `None` when no buffer could be made, or every one tried
 /// met the range.
-fn structure_buffer(size: u64, what: &'static str, reserved: bool) -> Option<(ID3D12Resource, Option<Arc<Sparse>>)> {
+fn structure_buffer(size: u64, what: &'static str, reserved: bool, own: bool) -> Option<(ID3D12Resource, Option<Arc<Sparse>>)> {
     const STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
     let mut aside = Vec::new();
     loop {
@@ -2057,7 +2073,9 @@ fn structure_buffer(size: u64, what: &'static str, reserved: bool) -> Option<(ID
                 if reserved {
                     crate::sparse::whole(Class::Structures);
                 }
-                (buffer(size, STATE, what)?, None)
+                // 2026-12-17. The optional fixed heap class applies only to prebuilt slabs.
+                let kind = if reserved { Some(crate::heaps::Kind::Card) } else { crate::heaps::rt_slab_kind(size,own) };
+                (buffer_placed(size, STATE, what, kind)?, None)
             }
         };
         // SAFETY: a live buffer.
@@ -2088,7 +2106,7 @@ pub(crate) fn block(size: u64, title: impl FnOnce(u64) -> u64) -> u64 {
     if ready().is_none() {
         return title(size);
     }
-    let Some((resource, sparse)) = structure_buffer(size, "ray tracing structure memory", true) else {
+    let Some((resource, sparse)) = structure_buffer(size, "ray tracing structure memory", true, false) else {
         C[C_BLOCKS_TITLE].fetch_add(1, Ordering::Relaxed);
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| {
@@ -2855,6 +2873,10 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
             job.flags &= !0x20;
+            // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 `rehydrate_flags`): a static
+            // bottom level is built with ALLOW_COMPACTION, before its sizes are queried, so a
+            // later compaction copy is legal. Off: flags unchanged.
+            job.flags = rehydrate_flags(job.flags, job.top, compact_prebuilt_on());
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
             leaf_flags(&job, d, cpu as u64, i);
@@ -2862,6 +2884,630 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         }
     }
     record(list, jobs, true);
+}
+
+// ---- 2026-12-17: opt-in compaction of prebuilt bottom levels (CMAC_RT_COMPACT_PREBUILT=1) ----
+//
+// What: with `CMAC_RT_COMPACT_PREBUILT=1`, a rehydrate's bottom level that takes no update is
+// built with ALLOW_COMPACTION ([`rehydrate_flags`]). Once the submission that built it has
+// finished ([`PostLanded`]), a later list that builds a top level copies it in the compacting
+// mode into a smaller range of a slab ([`compact_prebuilt`]). The map takes the compacted copy
+// only after that copy's own submission has finished ([`land_prebuilt_compactions`]), which
+// bumps [`BOTTOMS`], so the instance pass names the new address from then on. Top levels built
+// before keep the full range alive through their holds.
+// Why: prebuilt static geometry is built at its worst-case size and the title never compacts
+// it; the bytes saved are slab memory. A compaction copy is the same BVH: no quality change.
+// Case: only when the switch is exactly `1`. Otherwise nothing here runs and every path is as
+// before.
+// Hazards kept: (1) a copy's source is read only after its producer's submission finished (a
+// fence via `crate::host::retire`, not the size qword turning non-zero); (2) a source is never
+// written in place while its copy is in flight, and no copy is claimed while a writer is
+// between placement and record ([`PrebuiltClaim`]); (3) both ranges are held by the recording
+// list until its reset and by the pending record until it lands or is abandoned; (4) the map
+// moves to the new range only after the copy's submission finished, and only if the structure
+// there is still the very build copied (same range, same post-build slot); otherwise the copy
+// is dropped. Host lists are never re-run without a reset (`crate::host`, `Repeat::again`), so
+// vodka's per-replay producer claims reduce to the fence in (1).
+// Source: ported from vodka v0.7.7 (tag 6a4f304, GPL-3.0-or-later): `rehydrate_flags`,
+// `worthwhile`, `candidates`, `claim_compactions`, `compact_prebuilt`, `Landed`, `CopyAccess`
+// (which vodka credits to an earlier upstream commit, 0d66ded8f507). Adapted to this file's
+// single-record map: vodka's generations become a (range, post-build slot) identity check, and
+// its landing in a retirement drop becomes a landing on the next recording thread, so no map
+// lock is taken inside a retirement drop.
+
+/// Whether a `CMAC_RT_COMPACT_PREBUILT` value asks for prebuilt compaction: only `1` (2026-12-17).
+fn compact_prebuilt_asked(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+/// `CMAC_RT_COMPACT_PREBUILT` (read once; 2026-12-17, opt-in, off by default).
+fn compact_prebuilt_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = compact_prebuilt_asked(std::env::var("CMAC_RT_COMPACT_PREBUILT").ok().as_deref());
+        if on {
+            tracing::info!("host ray tracing: prebuilt bottom levels compacted (CMAC_RT_COMPACT_PREBUILT=1)");
+        }
+        on
+    })
+}
+
+/// A rehydrate's build flags: never an update (as before). With `enabled`, a bottom level that
+/// takes no update also gets ALLOW_COMPACTION; one that takes updates keeps its flags. vodka v0.7.7
+/// `rehydrate_flags` (2026-12-17).
+fn rehydrate_flags(flags: u32, top: bool, enabled: bool) -> u32 {
+    let flags = flags & !0x20;
+    if enabled && !top && flags & 0x1 == 0 { flags | ALLOW_COMPACTION } else { flags }
+}
+
+/// Compaction copies recorded per top-level call at most: vodka v0.7.7's default for a card
+/// within its budget. It is a constant, not a switch (2026-12-17).
+const PREBUILT_COMPACT_MOST: usize = 64;
+/// Map entries looked at per call at most, from where the last look stopped, so a large map
+/// cannot starve later entries (vodka v0.7.7 `candidates`, 2026-12-17).
+const PREBUILT_WALK: usize = 1024;
+
+/// A compaction is worth a copy only if the compacted range is at least a tenth smaller than
+/// the range it leaves (vodka v0.7.7 `worthwhile`, 2026-12-17).
+fn prebuilt_worthwhile(size: u64, len: u64) -> bool {
+    size != 0 && size.checked_next_multiple_of(256).is_some_and(|n| n <= len - len.div_ceil(10))
+}
+
+/// Two card ranges do not overlap (an overflowing range overlaps; 2026-12-17, vodka v0.7.7
+/// `disjoint_copy`).
+fn ranges_disjoint(a: u64, a_len: u64, b: u64, b_len: u64) -> bool {
+    // 2026-12-17. Validate both ends before accepting either ordering.
+    let (Some(a_end), Some(b_end)) = (a.checked_add(a_len), b.checked_add(b_len)) else { return false };
+    a_end <= b || b_end <= a
+}
+
+// 2026-12-17. Only the original static rehydrate producer publishes a
+// fence for these exact bytes. A slab-backed clone can carry its source's
+// completed size while the clone command has not even been submitted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrebuiltSource {
+    Original,
+    Other,
+}
+
+impl PrebuiltSource {
+    fn build(rehydrate: bool, top: bool, flags: u32) -> Self {
+        let mutable = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0 as u32
+            | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE.0 as u32;
+        if rehydrate && !top && flags & (mutable | ALLOW_COMPACTION) == ALLOW_COMPACTION {
+            Self::Original
+        } else {
+            Self::Other
+        }
+    }
+
+    fn ready(self, landed: bool) -> bool {
+        self == Self::Original && landed
+    }
+}
+
+/// Per name (2026-12-17, vodka v0.7.7 `CopyAccess` reduced to this file's writers): builds of
+/// a range of a slab between their placement and their record ([`PrebuiltWriter`]), and
+/// whether a compaction copy of it is in flight. A copy is claimed only with no writer. A
+/// writer that arrives while a copy is in flight never writes in place.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PrebuiltClaim {
+    writers: usize,
+    compacting: bool,
+}
+
+/// Names with a writer or a copy in flight (an entry is removed once idle). Lock order: the
+/// map's lock before this one, never the reverse.
+static PREBUILT_CLAIMS: Mutex<BTreeMap<u64, PrebuiltClaim>> = Mutex::new(BTreeMap::new());
+
+fn prebuilt_claims() -> std::sync::MutexGuard<'static, BTreeMap<u64, PrebuiltClaim>> {
+    PREBUILT_CLAIMS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A writer of `name` enters; whether it may write in place (no copy in flight).
+fn writer_enters(claims: &mut BTreeMap<u64, PrebuiltClaim>, name: u64) -> bool {
+    let c = claims.entry(name).or_default();
+    c.writers += 1;
+    !c.compacting
+}
+
+fn writer_leaves(claims: &mut BTreeMap<u64, PrebuiltClaim>, name: u64) {
+    if let Some(c) = claims.get_mut(&name) {
+        c.writers = c.writers.saturating_sub(1);
+        if c.writers == 0 && !c.compacting {
+            claims.remove(&name);
+        }
+    }
+}
+
+/// Claims a compaction copy of `name`: only with no writer and no copy in flight.
+fn compaction_claimed(claims: &mut BTreeMap<u64, PrebuiltClaim>, name: u64) -> bool {
+    let c = claims.entry(name).or_default();
+    if c.writers == 0 && !c.compacting {
+        c.compacting = true;
+        return true;
+    }
+    false
+}
+
+/// A claimed copy landed or was abandoned (either only once the card no longer runs it).
+fn compaction_ends(claims: &mut BTreeMap<u64, PrebuiltClaim>, name: u64) {
+    if let Some(c) = claims.get_mut(&name) {
+        c.compacting = false;
+        if c.writers == 0 {
+            claims.remove(&name);
+        }
+    }
+}
+
+/// A build into a range of a slab, a writer of its name until dropped ([`record_jobs`]);
+/// `None` with the switch off (2026-12-17).
+struct PrebuiltWriter {
+    name: u64,
+    in_place: bool,
+}
+
+impl PrebuiltWriter {
+    fn enter(name: u64) -> Option<PrebuiltWriter> {
+        compact_prebuilt_on().then(|| PrebuiltWriter { name, in_place: writer_enters(&mut prebuilt_claims(), name) })
+    }
+}
+
+impl Drop for PrebuiltWriter {
+    fn drop(&mut self) {
+        writer_leaves(&mut prebuilt_claims(), self.name);
+    }
+}
+
+/// Retired at a rehydrate list's submission: dropped once that submission has finished, when
+/// its post-build sizes are final (2026-12-17).
+struct PostLanded(Arc<PostBuild>);
+
+impl Drop for PostLanded {
+    fn drop(&mut self) {
+        self.0.landed.store(true, Ordering::Release);
+    }
+}
+
+/// What a pending compaction copy is now (2026-12-17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrebuiltOutcome {
+    /// Not submitted yet, or its submission still runs.
+    Wait,
+    /// Its submission finished: the copy is whole.
+    Land,
+    /// Its list was reset without being submitted: never run.
+    Abandon,
+}
+
+/// `released` is read first: a list is reset only after its submission finished, so a reset
+/// seen with `submitted` unset is a list that never ran. If the order is ever observed wrongly,
+/// the result is only a wasted copy, never an early landing.
+fn prebuilt_outcome(submitted: bool, finished: bool, released: bool) -> PrebuiltOutcome {
+    if finished {
+        PrebuiltOutcome::Land
+    } else if released && !submitted {
+        PrebuiltOutcome::Abandon
+    } else {
+        PrebuiltOutcome::Wait
+    }
+}
+
+/// One compaction copy of a prebuilt bottom level, from its claim until it lands or is
+/// abandoned (vodka v0.7.7 `Compaction`, 2026-12-17).
+struct PrebuiltCompaction {
+    name: u64,
+    old: Arc<Lease>,
+    new: Arc<Lease>,
+    /// The post-build slot of the build copied: with `old`, which build this is.
+    slot: (Arc<PostBuild>, u32),
+    size: u64,
+    submitted: std::sync::atomic::AtomicBool,
+    finished: std::sync::atomic::AtomicBool,
+    released: std::sync::atomic::AtomicBool,
+}
+
+impl PrebuiltCompaction {
+    /// The structure mapped at its name is still the build it copies.
+    fn stands(&self, s: &Structure) -> bool {
+        // 2026-12-17. Revalidate the producer as well as range and qword.
+        s.prebuilt_source == PrebuiltSource::Original
+            && !s.top
+            && !s.updatable
+            && s.lease.as_ref().is_some_and(|l| Arc::ptr_eq(l, &self.old))
+            && s.compacted.as_ref().is_some_and(|c| Arc::ptr_eq(&c.0, &self.slot.0) && c.1 == self.slot.1)
+    }
+
+    fn outcome(&self) -> PrebuiltOutcome {
+        let released = self.released.load(Ordering::Acquire);
+        let submitted = self.submitted.load(Ordering::Acquire);
+        let finished = self.finished.load(Ordering::Acquire);
+        prebuilt_outcome(submitted, finished, released)
+    }
+}
+
+/// Held by the list that records the copy: dropped at its reset, whether it ran or not.
+struct PrebuiltRecorded(Arc<PrebuiltCompaction>);
+
+impl Drop for PrebuiltRecorded {
+    fn drop(&mut self) {
+        self.0.released.store(true, Ordering::Release);
+    }
+}
+
+/// Retired at the copy's submission: dropped once that submission has finished.
+struct PrebuiltFinished(Arc<PrebuiltCompaction>);
+
+impl Drop for PrebuiltFinished {
+    fn drop(&mut self) {
+        self.0.finished.store(true, Ordering::Release);
+    }
+}
+
+/// Copies recorded and not yet landed or abandoned.
+static PREBUILT_PENDING: Mutex<Vec<Arc<PrebuiltCompaction>>> = Mutex::new(Vec::new());
+/// Where the next look at the map starts.
+static PREBUILT_NEXT: AtomicU64 = AtomicU64::new(0);
+/// Copies landed, their bytes before and after, and copies abandoned (for the log).
+static PREBUILT_COMPACTED: AtomicU64 = AtomicU64::new(0);
+static PREBUILT_FROM: AtomicU64 = AtomicU64::new(0);
+static PREBUILT_TO: AtomicU64 = AtomicU64::new(0);
+static PREBUILT_ABANDONED: AtomicU64 = AtomicU64::new(0);
+
+/// The mapped structure is a prebuilt bottom level to compact, and its compacted size: a
+/// range of a slab, built with ALLOW_COMPACTION, taking no update and never updated, its
+/// build's submission finished ([`PostLanded`]), and worth a copy (2026-12-17).
+fn prebuilt_compactable(s: &Structure) -> Option<u64> {
+    if s.top || s.updatable || !s.compactable || s.updated.is_some() || s.span.is_some() {
+        return None;
+    }
+    let lease = s.lease.as_ref()?;
+    let slot = s.compacted.as_ref()?;
+    // 2026-12-17. A completed source fence says nothing about a clone.
+    if !s.prebuilt_source.ready(slot.0.landed.load(Ordering::Acquire)) {
+        return None;
+    }
+    let n = Structure::qword(slot);
+    (n <= s.size && prebuilt_worthwhile(n, lease.len)).then_some(n)
+}
+
+/// Up to [`PREBUILT_COMPACT_MOST`] candidates (name, size, range, slot) among at most
+/// [`PREBUILT_WALK`] entries, skipping names with a writer or a copy in flight.
+#[allow(clippy::type_complexity)]
+fn prebuilt_candidates() -> Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32))> {
+    let mut found = Vec::new();
+    let guard = map_read();
+    let Some(m) = guard.as_ref() else { return found };
+    let claims = prebuilt_claims();
+    let start = PREBUILT_NEXT.load(Ordering::Relaxed);
+    let mut next = start;
+    for (&name, s) in m.range(start..).chain(m.range(..start)).take(PREBUILT_WALK) {
+        next = name.wrapping_add(1);
+        if claims.contains_key(&name) {
+            continue;
+        }
+        let (Some(size), Some(lease), Some(slot)) = (prebuilt_compactable(s), s.lease.as_ref(), s.compacted.as_ref())
+        else {
+            continue;
+        };
+        found.push((name, size, lease.clone(), slot.clone()));
+        if found.len() == PREBUILT_COMPACT_MOST {
+            break;
+        }
+    }
+    PREBUILT_NEXT.store(next, Ordering::Relaxed);
+    found
+}
+
+/// Claims the copies whose structure is still the one sized, under the map's lock, then the
+/// claims' lock. The refused ones are dropped after both locks are released.
+#[allow(clippy::type_complexity)]
+fn prebuilt_claimed(
+    taken: Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32), Arc<Lease>)>,
+) -> Vec<Arc<PrebuiltCompaction>> {
+    let mut copies = Vec::with_capacity(taken.len());
+    let mut refused = Vec::new();
+    {
+        let guard = map_read();
+        let mut claims = prebuilt_claims();
+        for (name, size, old, slot, new) in taken {
+            let c = PrebuiltCompaction {
+                name,
+                old,
+                new,
+                slot,
+                size,
+                submitted: false.into(),
+                finished: false.into(),
+                released: false.into(),
+            };
+            let ok = guard
+                .as_ref()
+                .and_then(|m| m.get(&name))
+                .is_some_and(|s| c.stands(s) && prebuilt_compactable(s) == Some(size))
+                && size <= c.new.len
+                && ranges_disjoint(c.old.gpu, c.old.len, c.new.gpu, c.new.len)
+                && compaction_claimed(&mut claims, name);
+            if ok { copies.push(Arc::new(c)) } else { refused.push(c) }
+        }
+    }
+    PREBUILT_ABANDONED.fetch_add(refused.len() as u64, Ordering::Relaxed);
+    drop(refused);
+    copies
+}
+
+/// UAV barriers on each resource once.
+fn uav_barriers_once<'a>(resources: impl IntoIterator<Item = &'a ID3D12Resource>) -> Vec<D3D12_RESOURCE_BARRIER> {
+    let mut seen: Vec<usize> = Vec::new();
+    let mut out = Vec::new();
+    for r in resources {
+        let raw = r.as_raw() as usize;
+        if !seen.contains(&raw) {
+            seen.push(raw);
+            out.push(uav_barrier_for(r));
+        }
+    }
+    out
+}
+
+/// Maps the copies whose submission has finished and drops the ones never run. The map's lock
+/// is taken here, on a recording thread, never in a retirement drop (2026-12-17; vodka v0.7.7
+/// `Landed`).
+fn land_prebuilt_compactions() {
+    let done: Vec<(Arc<PrebuiltCompaction>, bool)> = {
+        let mut pending = PREBUILT_PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.is_empty() {
+            return;
+        }
+        let mut done = Vec::new();
+        pending.retain(|c| match c.outcome() {
+            PrebuiltOutcome::Wait => true,
+            o => {
+                done.push((c.clone(), o == PrebuiltOutcome::Land));
+                false
+            }
+        });
+        done
+    };
+    if done.is_empty() {
+        return;
+    }
+    let (mut landed, mut from, mut to) = (0u64, 0u64, 0u64);
+    {
+        let mut guard = map();
+        if let Some(m) = guard.as_mut() {
+            for (c, _) in done.iter().filter(|d| d.1) {
+                // Only the very build copied: one rebuilt, replaced or released since keeps its
+                // own record, and the copy is dropped.
+                let Some(s) = m.get(&c.name).filter(|s| c.stands(s)) else { continue };
+                let data = Structure {
+                    resource: c.new.resource.clone(),
+                    gpu: c.new.gpu,
+                    size: c.size,
+                    lease: Some(c.new.clone()),
+                    span: None,
+                    top: false,
+                    updatable: false,
+                    build_flags: s.build_flags,
+                    geom_sig: s.geom_sig,
+                    holds: None,
+                    range: s.range.clone(),
+                    ranges: None,
+                    // (a compacted structure is not compacted again, as in [`copied`])
+                    compactable: false,
+                    // 2026-12-17. Already compacted, no original producer.
+                    prebuilt_source: PrebuiltSource::Other,
+                    compacted: None,
+                    updated: None,
+                };
+                from += s.size;
+                to += c.size;
+                landed += 1;
+                // (bumps [`BOTTOMS`]: the instance pass names the new address from now on)
+                put(m, c.name, data);
+            }
+        }
+    }
+    {
+        let mut claims = prebuilt_claims();
+        for (c, _) in &done {
+            compaction_ends(&mut claims, c.name);
+        }
+    }
+    PREBUILT_ABANDONED.fetch_add(done.len() as u64 - landed, Ordering::Relaxed);
+    if landed > 0 {
+        let total = PREBUILT_COMPACTED.fetch_add(landed, Ordering::Relaxed) + landed;
+        let from_all = PREBUILT_FROM.fetch_add(from, Ordering::Relaxed) + from;
+        let to_all = PREBUILT_TO.fetch_add(to, Ordering::Relaxed) + to;
+        tracing::debug!(
+            landed,
+            from,
+            to,
+            total,
+            from_all,
+            to_all,
+            abandoned = PREBUILT_ABANDONED.load(Ordering::Relaxed),
+            "host ray tracing: prebuilt bottom levels compacted (CMAC_RT_COMPACT_PREBUILT)"
+        );
+    }
+    // (the old ranges and records are let go here, outside every lock)
+    drop(done);
+}
+
+/// On `l`, after a call's builds that include a top level: lands the finished copies, then
+/// records new ones (vodka v0.7.7 `compact_prebuilt`, 2026-12-17).
+fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
+    land_prebuilt_compactions();
+    let found = prebuilt_candidates();
+    if found.is_empty() {
+        return;
+    }
+    let mut taken = Vec::with_capacity(found.len());
+    for (name, size, old, slot) in found {
+        // (may make a slab: neither the map's lock nor the claims are held here)
+        let Some(new) = Lease::take(size) else {
+            PREBUILT_ABANDONED.fetch_add(1, Ordering::Relaxed);
+            break;
+        };
+        taken.push((name, size, old, slot, Arc::new(new)));
+    }
+    let copies = prebuilt_claimed(taken);
+    if copies.is_empty() {
+        return;
+    }
+    let before = uav_barriers_once(copies.iter().flat_map(|c| [&c.old.resource, &c.new.resource]));
+    let after = uav_barriers_once(copies.iter().map(|c| &c.new.resource));
+    l.note_rt_write();
+    l.noted_barrier();
+    // SAFETY: an open list. Both ranges of every copy are held by the list until its reset
+    // (after it has run) and by the pending record. Each source's build finished before this
+    // list is submitted (its submission retired, [`PostLanded`]), and the claims keep it
+    // unwritten until the copy lands or is abandoned.
+    unsafe {
+        l4.ResourceBarrier(&before);
+        for c in &copies {
+            l4.CopyRaytracingAccelerationStructure(
+                c.new.gpu,
+                c.old.gpu,
+                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT,
+            );
+        }
+        l4.ResourceBarrier(&after);
+    }
+    for c in &copies {
+        l.keep(&c.old.resource);
+        l.keep(&c.new.resource);
+        l.hold(Box::new(PrebuiltRecorded(c.clone())));
+    }
+    let landing = copies.clone();
+    l.defer_host(move || {
+        for c in &landing {
+            c.submitted.store(true, Ordering::Release);
+        }
+        crate::host::retire(landing.iter().cloned().map(PrebuiltFinished).collect::<Vec<_>>());
+    });
+    PREBUILT_PENDING.lock().unwrap_or_else(|e| e.into_inner()).extend(copies);
+}
+
+#[cfg(test)]
+mod prebuilt_compaction_tests {
+    //! 2026-12-17 (CMAC_RT_COMPACT_PREBUILT): the pure parts of the prebuilt compaction port
+    //! (vodka v0.7.7, tag 6a4f304, GPL-3.0-or-later).
+    use super::{
+        ALLOW_COMPACTION, PrebuiltClaim, PrebuiltOutcome, PrebuiltSource, compact_prebuilt_asked, compaction_claimed, compaction_ends,
+        prebuilt_outcome, prebuilt_worthwhile, ranges_disjoint, rehydrate_flags, writer_enters, writer_leaves,
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn the_switch_is_opt_in_and_only_one() {
+        assert!(!compact_prebuilt_asked(None));
+        assert!(!compact_prebuilt_asked(Some("")));
+        assert!(!compact_prebuilt_asked(Some("0")));
+        assert!(!compact_prebuilt_asked(Some("on")));
+        assert!(!compact_prebuilt_asked(Some("true")));
+        assert!(!compact_prebuilt_asked(Some("11")));
+        assert!(compact_prebuilt_asked(Some("1")));
+        assert!(compact_prebuilt_asked(Some(" 1 ")));
+    }
+
+    #[test]
+    fn only_static_bottom_levels_gain_allow_compaction() {
+        // Off: as before (never an update), nothing added.
+        assert_eq!(rehydrate_flags(0x8 | 0x20, false, false), 0x8);
+        assert_eq!(rehydrate_flags(0x4, false, false), 0x4);
+        // On: a bottom level that takes no update gains the flag, other flags kept.
+        assert_eq!(rehydrate_flags(0x8, false, true), 0x8 | ALLOW_COMPACTION);
+        assert_eq!(rehydrate_flags(0x4 | 0x20, false, true), 0x4 | ALLOW_COMPACTION);
+        assert_eq!(rehydrate_flags(ALLOW_COMPACTION, false, true), ALLOW_COMPACTION);
+        // One that takes updates, and any top level, keeps its flags.
+        assert_eq!(rehydrate_flags(0x8 | 0x1, false, true), 0x8 | 0x1);
+        assert_eq!(rehydrate_flags(0x8, true, true), 0x8);
+        assert_eq!(rehydrate_flags(0x8 | 0x1 | 0x20, true, true), 0x8 | 0x1);
+    }
+
+    #[test]
+    fn a_copy_must_save_at_least_a_tenth() {
+        assert!(!prebuilt_worthwhile(0, 4096));
+        assert!(prebuilt_worthwhile(256, 4096));
+        // 4096 - 410 = 3686: 3584 fits, 3585 rounds to 3840 and does not.
+        assert!(prebuilt_worthwhile(3584, 4096));
+        assert!(!prebuilt_worthwhile(3585, 4096));
+        assert!(!prebuilt_worthwhile(4096, 4096));
+        assert!(!prebuilt_worthwhile(256, 256));
+        assert!(!prebuilt_worthwhile(1, 0));
+        assert!(!prebuilt_worthwhile(u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn ranges_must_not_overlap() {
+        assert!(ranges_disjoint(0, 256, 256, 256));
+        assert!(ranges_disjoint(512, 256, 0, 512));
+        assert!(!ranges_disjoint(0, 512, 256, 256));
+        assert!(!ranges_disjoint(256, 256, 0, 512));
+        assert!(!ranges_disjoint(0x1000, 256, 0x1000, 256));
+        // A range that overflows the address space is taken to overlap.
+        assert!(!ranges_disjoint(u64::MAX - 10, 256, u64::MAX - 100, 256));
+        // 2026-12-17. Only one interval overflows and the other ends first.
+        assert!(!ranges_disjoint(0, 256, u64::MAX - 10, 256));
+        assert!(!ranges_disjoint(u64::MAX - 10, 256, 0, 256));
+    }
+
+    // 2026-12-17. Clones share a compacted size, never producer readiness.
+    #[test]
+    fn inherited_post_build_fence_cannot_authorize_prebuilt_compaction() {
+        let original = PrebuiltSource::build(true, false, ALLOW_COMPACTION | 0x8);
+        assert!(!original.ready(false));
+        assert!(original.ready(true));
+        assert!(!PrebuiltSource::Other.ready(true));
+        assert!(!PrebuiltSource::build(false, false, ALLOW_COMPACTION).ready(true));
+        assert!(!PrebuiltSource::build(true, true, ALLOW_COMPACTION).ready(true));
+        for flags in [0, ALLOW_COMPACTION | 0x1, ALLOW_COMPACTION | 0x20] {
+            assert!(!PrebuiltSource::build(true, false, flags).ready(true));
+        }
+    }
+
+    #[test]
+    fn writers_and_compaction_copies_exclude_each_other() {
+        let mut c = BTreeMap::new();
+        // A writer between placement and record refuses a claim.
+        assert!(writer_enters(&mut c, 7));
+        assert!(!compaction_claimed(&mut c, 7));
+        writer_leaves(&mut c, 7);
+        assert!(c.is_empty());
+        // A claimed copy: a second claim is refused, a writer may not write in place.
+        assert!(compaction_claimed(&mut c, 7));
+        assert!(!compaction_claimed(&mut c, 7));
+        assert!(!writer_enters(&mut c, 7));
+        // Another name is not affected.
+        assert!(writer_enters(&mut c, 8));
+        writer_leaves(&mut c, 8);
+        // The copy ending while the writer is still in flight keeps the writer counted.
+        compaction_ends(&mut c, 7);
+        assert_eq!(c.get(&7), Some(&PrebuiltClaim { writers: 1, compacting: false }));
+        assert!(!compaction_claimed(&mut c, 7));
+        writer_leaves(&mut c, 7);
+        assert!(c.is_empty());
+        // Ending or leaving an unknown name is harmless.
+        compaction_ends(&mut c, 9);
+        writer_leaves(&mut c, 9);
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn a_copy_lands_only_after_its_submission_finished() {
+        use PrebuiltOutcome::{Abandon, Land, Wait};
+        // Recorded, not submitted yet.
+        assert_eq!(prebuilt_outcome(false, false, false), Wait);
+        // Submitted and still running, also once the reset is seen before the retirement.
+        assert_eq!(prebuilt_outcome(true, false, false), Wait);
+        assert_eq!(prebuilt_outcome(true, false, true), Wait);
+        // Finished: whole.
+        assert_eq!(prebuilt_outcome(true, true, false), Land);
+        assert_eq!(prebuilt_outcome(true, true, true), Land);
+        // Reset without a submission: never run, dropped.
+        assert_eq!(prebuilt_outcome(false, false, true), Abandon);
+    }
 }
 
 /// In place of the DLL's `CopyRaytracingAccelerationStructure(list, dest, source, mode)`: a
@@ -3050,6 +3696,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 range,
                 ranges,
                 compactable,
+                // 2026-12-17. Keep the title's size metadata on a clone,
+                // but never use its source fence for layer-initiated copies.
+                prebuilt_source: PrebuiltSource::Other,
                 compacted,
                 updated,
             },
@@ -4081,13 +4730,25 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // structure, [`Lease`]): into the mapped one's range where that is one and large
             // enough (the console's rehydrate is in place too, at the same address), else into
             // a new range, and the mapped one's goes back when the new one replaces it.
+            // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 `CopyAccess` writers, tag
+            // 6a4f304): a build into a range of a slab is a writer of its name from here until
+            // its record below (`writer` drops at the end of this iteration, after the map's
+            // lock). While a prebuilt compaction copy of that name is in flight it is not
+            // written in place: it takes a new range, so the copy's source is never rewritten
+            // before the copy has run and its size cannot change under it. An update keeps its
+            // place: it is only of an updatable structure, never a compaction's source. Off:
+            // `writer` is None and placement is as before.
+            let writer = if job.block.is_none() { PrebuiltWriter::enter(job.dest) } else { None };
+            let in_place = updating || writer.as_ref().is_none_or(|w| w.in_place);
             let placed = match &job.block {
                 Some(block) => Some((block.clone(), job.dest, None)),
                 // (2026-12-11, vodka 79a6612: a range of a slab is reused when it holds the
                 // build, or for an update, which writes in place; an oversized bottom level's
                 // updates land here too, [`placed`].)
                 None => match mapped.filter(|s| {
-                    s.0 == job.top && s.5.as_ref().is_some_and(|l| updating || l.len >= info.ResultDataMaxSizeInBytes)
+                    in_place
+                        && s.0 == job.top
+                        && s.5.as_ref().is_some_and(|l| updating || l.len >= info.ResultDataMaxSizeInBytes)
                 }) {
                     Some(s) => {
                         C[C_IN_PLACE].fetch_add(1, Ordering::Relaxed);
@@ -4223,6 +4884,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     range,
                     ranges,
                     compactable,
+                    // 2026-12-17. Only this call's own static rehydrate
+                    // ranges are covered by the deferred PostLanded.
+                    prebuilt_source: PrebuiltSource::build(rehydrate, job.top, flags),
                     compacted,
                     updated,
                 },
@@ -4381,8 +5045,25 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         shown_built(l, *dest, resource, *gpu, span, holds);
     }
     give_sizes(l, post.as_ref(), &jobs, &descs);
+    // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 producer claims released at
+    // retirement, tag 6a4f304): a rehydrate call's compacted sizes are final, and its structures
+    // compactable, only once this list's submission has finished. `retire` from a submission
+    // step waits for this very submission (the step runs after it is counted started).
+    if rehydrate
+        && compact_prebuilt_on()
+        && let Some(p) = &post
+    {
+        let p = p.clone();
+        l.defer_host(move || crate::host::retire(PostLanded(p.clone())));
+    }
     if let Some(scratch) = &scratch {
         l.keep(scratch);
+    }
+    // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 calls `compact_prebuilt` on a list
+    // that builds a top level): finished compactions are mapped, then new ones recorded after
+    // this call's builds, so the top levels built above name the full ranges they hold.
+    if !rehydrate && compact_prebuilt_on() && jobs.iter().any(|j| j.top) {
+        compact_prebuilt(l, &l4);
     }
     drop(jobs);
     passes
@@ -4401,7 +5082,8 @@ fn post_build(qwords: u64) -> Option<Arc<PostBuild>> {
     crate::host::name(&resource, || "host ray tracing: compacted sizes".into());
     // SAFETY: the mapping of a buffer of that many bytes.
     unsafe { std::ptr::write_bytes(data, 0, qwords as usize * 8) };
-    Some(Arc::new(PostBuild { resource, data }))
+    // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT): not landed until [`PostLanded`] says so.
+    Some(Arc::new(PostBuild { resource, data, landed: false.into() }))
 }
 
 /// After the builds of [`record_jobs`] on `l` (their post-build information

@@ -608,9 +608,145 @@ pub(super) fn time_left(secs: Option<u64>) -> String {
     format("launcher.progress.eta_hours", &[&(fives / 60), &(fives % 60)])
 }
 
+// 2026-12-17. CMAC's shader scan and PSO passes expose different work
+// units. Keep independent, local seconds-per-worker measurements. Weight
+// cached items separately so a quick run of hits cannot dominate a burst
+// of actual compiles. The original ETA remains the fallback for old engines.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Sample {
+    pub done: usize,
+    pub total: usize,
+    pub cached: usize,
+    pub fresh: usize,
+    pub workers: usize,
+}
+
+pub(super) struct StageEta {
+    file: std::path::PathBuf,
+    // Seconds of one worker per cached item and per new item.
+    costs: [f64; 2],
+    prior_items: usize,
+    previous: Option<(f64, Sample)>,
+    shown: Option<(f64, f64)>,
+    pub predicted: Option<u64>,
+    last: Sample,
+    following: f64,
+}
+
+impl StageEta {
+    pub(super) fn new(own: &Path, shaders: bool, following: u64) -> Self {
+        let file = own.join(if shaders { "shader-rates.txt" } else { "pipeline-rates.txt" });
+        let mut costs = if shaders { [0.001, 0.020] } else { [0.003, 0.120] };
+        let mut prior_items = 0;
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            let mut fields = text.split_whitespace();
+            if let (Some(a), Some(b), Some(n)) = (fields.next(), fields.next(), fields.next())
+                && let (Ok(a), Ok(b), Ok(n)) = (a.parse::<f64>(), b.parse::<f64>(), n.parse::<usize>())
+                && [a,b].iter().all(|v| (1e-8..=600.0).contains(v))
+            {
+                costs = [a, b];
+                prior_items = n;
+            }
+        }
+        Self { file, costs, prior_items, previous: None, shown: None, predicted: None, last: Sample::default(), following: following as f64 }
+    }
+
+    // 2026-12-17. Use the fraction of input scanned initially, then the
+    // observed work count from the previous complete scan of this profile.
+    pub(super) fn update(&mut self, now: f64, sample: Sample) -> String {
+        let Sample {done, total, cached, fresh, workers} = sample;
+        let count = cached.saturating_add(fresh);
+        let slots = workers.max(1) as f64;
+        self.last = sample;
+        if self.previous.is_some_and(|(_, p)| cached < p.cached || fresh < p.fresh) {
+            self.previous = None;
+        }
+        if let Some((at,p)) = self.previous {
+            let n = [(cached-p.cached) as f64, (fresh-p.fresh) as f64];
+            let expected = n[0]*self.costs[0] + n[1]*self.costs[1];
+            if expected > 0.0 && now - at >= 2.0 {
+                // Learn faster from a sample dominated by one item type.
+                let ratio = ((now-at)*slots / expected).clamp(0.1, 6.0);
+                for (cost, items) in self.costs.iter_mut().zip(n) {
+                    let weight = 0.25 * (*cost * items / expected);
+                    *cost = (*cost * (1.0 + weight*(ratio-1.0))).clamp(1e-8,600.0);
+                }
+                self.previous = Some((now,sample));
+            }
+        } else {
+            self.previous = Some((now,sample));
+        }
+        if total == 0 || count == 0 {
+            return time_left(None);
+        }
+        let fraction = (done.min(total) as f64) / (total as f64);
+        let estimate = if total > count.saturating_mul(1000) && self.prior_items > 0 {
+            // Shader totals are bytes. Byte progress can stay fixed while
+            // thousands of translations come out of one large source.
+            self.prior_items.saturating_sub(count) as f64
+        } else {
+            count as f64 * (1.0-fraction) / fraction.max(0.001)
+        };
+        let average = (cached as f64*self.costs[0] + fresh as f64*self.costs[1]) / (count as f64*slots);
+        let target = estimate*average + self.following;
+        if fraction == 0.0 && self.prior_items == 0 {
+            return time_left(None);
+        }
+        let seconds = match self.shown {
+            Some((at,was)) => target.clamp((was-(now-at).max(1.0)*(was*0.05).max(3.0)).max(0.0), was + (now-at).max(1.0)*(was*0.02).max(1.0)),
+            None => target,
+        };
+        self.shown = Some((now,seconds));
+        if (0.1..1.0).contains(&fraction) && self.predicted.is_none() {
+            self.predicted = Some((now+seconds).round() as u64);
+        }
+        if fraction < 0.1 && seconds >= 60.0 {
+            return format!("{}–{} min left", (seconds*0.85/60.0).floor().max(1.0) as u64, (seconds*1.15/60.0).ceil() as u64);
+        }
+        time_left(Some(seconds.round() as u64))
+    }
+
+    // 2026-12-17. A cancellation or a truncated pass cannot teach the next
+    // run that a partial catalogue represents the whole workload.
+    pub(super) fn finish(&self) {
+        let n = self.last.cached.saturating_add(self.last.fresh);
+        if n >= 100 && self.last.total > 0 && self.last.done >= self.last.total {
+            let [a,b] = self.costs;
+            let _ = std::fs::write(&self.file, format!("{a} {b} {n}\n"));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 2026-12-17. Exercise cache-heavy work, worker pressure, pass reset
+    // and a completed run carried over into the next estimate.
+    #[test]
+    fn stage_estimate_learns_only_from_finished_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut eta = StageEta::new(tmp.path(), true, 120);
+        let mut s = Sample { done: 50, total: 1000, cached: 49, fresh: 1, workers: 4 };
+        assert!(eta.update(1.0,s).contains("–"));
+        s.done = 150;
+        s.fresh = 101;
+        s.workers = 1;
+        eta.update(5.0,s);
+        assert!(eta.predicted.is_some());
+        eta.finish();
+        assert!(!eta.file.exists());
+        s.done = 1000;
+        s.fresh = 951;
+        eta.update(10.0,s);
+        eta.finish();
+        let mut saved = StageEta::new(tmp.path(), true, 0);
+        assert_eq!(saved.prior_items, 1000);
+        assert_eq!(eta.costs, saved.costs);
+        saved.update(11.0, s);
+        saved.update(13.0, Sample::default());
+        assert_eq!(saved.previous.unwrap().1.fresh, 0);
+    }
 
     #[test]
     fn the_offer_says_how_many_and_how_long() {

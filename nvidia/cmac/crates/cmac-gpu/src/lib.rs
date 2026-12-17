@@ -69,6 +69,8 @@ mod hostmem;
 /// NVIDIA's mapped shader cache out of the working set (`CMAC_DRIVER_CACHE_TRIM`; from
 /// DropItLikeItsHot 46fd9740, ported 2026-12-10).
 mod drivercache;
+// 2026-12-17. Bounded prefetch, independent of periodic pressure relief.
+mod warm_views;
 mod poolheap;
 mod placedrt;
 mod ownedslab;
@@ -169,6 +171,8 @@ mod rev7;
 pub mod rev8;
 // 2026-12-16. Opt-in RTX throughput comparisons.
 mod rev9;
+// 2026-12-17. Phase-level records only for the 1.6 diagnostic trial.
+mod prep_timeline;
 
 // 2026-12-15: share the parsed, fail-closed trial with the HID reader.
 // A mistyped option must leave both the engine and pad in ordinary mode.

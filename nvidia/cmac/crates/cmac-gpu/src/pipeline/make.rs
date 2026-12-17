@@ -331,8 +331,10 @@ impl Pending {
                 "pipeline cache event: starting");
         }
         // 2026-12-15. Clear stale driver samples, including one left by a panic.
-        let tracing_make = crate::rev5::trace() && PHASES_DONE.load(Ordering::Relaxed);
-        if tracing_make {
+        // 2026-12-17. Separate a real first compile from a cached driver
+        // load even on a scored run. No per-draw instrumentation is needed.
+        let after_load = PHASES_DONE.load(Ordering::Relaxed);
+        if after_load {
             super::first_use::clear_driver();
         }
         let warmed = warm_or_make(
@@ -392,7 +394,7 @@ impl Pending {
         } else {
             made.is_none() || !self.release_if_unasked(keep_finished)
         };
-        if tracing_make {
+        if after_load {
             super::first_use::made(self.key, self.maker.load(Ordering::Relaxed), published && made.is_some());
         }
         if published {
@@ -756,6 +758,12 @@ fn apply_drawn_commit_guard(commit: &SystemCommit) {
 }
 
 fn drawn_before(key: PipelineKey) -> bool {
+    prior_draws().contains(&key)
+}
+
+// 2026-12-17. Share a frozen history between residency and the Balanced
+// replay filter. The writer merges this run's observed draws independently.
+fn prior_draws() -> &'static HashSet<PipelineKey> {
     static DRAWN: OnceLock<std::collections::HashSet<PipelineKey>> = OnceLock::new();
     DRAWN
         .get_or_init(|| {
@@ -767,7 +775,6 @@ fn drawn_before(key: PipelineKey) -> bool {
             );
             drawn
         })
-        .contains(&key)
 }
 
 /// The host pipeline [`Pending::make`] ends with for a pipeline, or `None`
@@ -2574,6 +2581,33 @@ fn queue_listed(p: &Arc<Pending>) {
     }
 }
 
+// 2026-12-17. Balanced follows vodka v0.7.7 (GPL-3.0-or-later). A cold
+// profile with no draw evidence falls back to full coverage. Lazy applies
+// during Play alone. Direct draw requests bypass both of these filters.
+fn lazy_pipelines() -> bool {
+    static LAZY: OnceLock<bool> = OnceLock::new();
+    *LAZY.get_or_init(|| {
+        preload_asked(std::env::var("CMAC_LAZY_PIPELINES").ok().as_deref())
+            && !preload_asked(std::env::var("CMAC_PRELOAD").ok().as_deref())
+    })
+}
+
+fn defer_graphics(lazy: bool, balanced: bool, has_history: bool, compute: bool, used: bool, world: bool) -> bool {
+    (lazy || (balanced && has_history)) && !compute && !used && !world
+}
+
+#[cfg(test)]
+#[test]
+fn history_filters_leave_compute_world_load_and_known_draws_ready() {
+    assert!(!defer_graphics(false, true, false, false, false, false));
+    assert!(defer_graphics(false, true, true, false, false, false));
+    assert!(defer_graphics(true, false, false, false, false, false));
+    assert!(!defer_graphics(false, false, true, false, false, false));
+    for (compute, used, world) in [(true, false, false), (false, true, false), (false, false, true)] {
+        assert!(!defer_graphics(true, true, true, compute, used, world));
+    }
+}
+
 /// Listed pipelines queued or being made in play, not yet made: the title's
 /// own wait for its pipelines ([`wait_until_all_made`]) passes over them
 /// (S2.3, 2026-12-07).
@@ -2650,6 +2684,11 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
         } else {
             p.world.store(true, Ordering::Relaxed);
         }
+    }
+    // 2026-12-17. The title still registers every recipe in created::note.
+    // Only unsolicited work is deferred. Never skip a load-phase admission.
+    if lazy_pipelines() && defer_graphics(true, false, false, p.computes(), drawn_before(p.key), p.world.load(Ordering::Relaxed)) {
+        return p;
     }
     queue(&p);
     // `CMAC_QUAD_PREWARM`: a creation before the render phases (the menu's
@@ -2912,6 +2951,12 @@ fn listed() {
         // passed over undescribed (`Pending::make`).
         super::manifest::load();
         let with_variant = super::created::quads();
+        // 2026-12-17. Keep the whole recipe index for the writer even
+        // when this pass selects a subset. Warm known quad variants too.
+        let balanced = BEFORE_TITLE.load(Ordering::Relaxed)
+            && std::env::var("CMAC_PRELOAD_STAGE").as_deref() == Ok("balanced");
+        let lazy = lazy_pipelines();
+        let mut deferred = 0u64;
         let [mut queued, mut variants] = [0u64; 2];
         // With every pipeline kept ([`keep_all`], ours): the variant of each
         // listed one drawing to a target set some known variant draws to,
@@ -2926,6 +2971,13 @@ fn listed() {
         // does not read and key them again; only when both read whole.
         let read = super::blobs::dir().map(|dir| super::created::read_listed(dir, |pending| {
             let p = shared(pending);
+            if (balanced || lazy)
+                && defer_graphics(lazy, balanced, !prior_draws().is_empty(), p.computes(),
+                    drawn_before(p.key) || with_variant.contains(&p.key), false)
+            {
+                deferred += 1;
+                return p;
+            }
             // (Paced in play with `CMAC_PLAY_COMPILE=1`, S2.3, 2026-12-07.)
             queue_listed(&p);
             queued += 1;
@@ -2995,7 +3047,8 @@ fn listed() {
         tracing::info!(
             catalog_bytes,
             catalog_mmap = catalog_mapped,
-            listed = queued + without_shader,
+            listed = queued + without_shader + deferred,
+            deferred,
             queued,
             quad_mask_variants = variants,
             their_target_sets = variant_sets.len(),
@@ -3250,6 +3303,11 @@ fn notice_due(held: bool, pressed_ms: u64, now_ms: u64) -> bool {
 /// its creations from then are in play.
 static PHASES_DONE: AtomicBool = AtomicBool::new(false);
 
+// 2026-12-17. A run stopped at the menu cannot supply a zero-miss drive.
+pub(super) fn entered_world() -> bool {
+    PHASES_DONE.load(Ordering::Acquire)
+}
+
 /// Whether the title stands in [`wait_until_all_made`] (its watchdog is
 /// fed meanwhile, [`feeder`]).
 static AT_PHASES: AtomicBool = AtomicBool::new(false);
@@ -3281,7 +3339,7 @@ pub fn wait_until_all_made() {
     }
     AT_PHASES.store(false, Ordering::Relaxed);
     sync_driver_compiler_priority(false);
-    PHASES_DONE.store(true, Ordering::Relaxed);
+    PHASES_DONE.store(true, Ordering::Release);
     // Rev 6, 2026-12-15. Check real reuse by the end of the load, before play.
     super::host::states::report();
     // 2026-12-15. Check that the trial has real capacity before evaluating it.
@@ -3441,6 +3499,10 @@ fn progress() {
         let mut warm_at: Option<Instant> = None;
         let mut last_commit_sample = Instant::now();
         let mut commit_warning_active = false;
+        // 2026-12-17. A hidden first start needs the same launcher progress
+        // stream as headless recipe replay. Silence duplicate counts.
+        let discovery = std::env::var("CMAC_PRELOAD_STAGE").as_deref() == Ok("discovery");
+        let mut last_progress = (0, 0);
         loop {
             std::thread::sleep(Duration::from_millis(250));
             let paused = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
@@ -3471,6 +3533,10 @@ fn progress() {
             let made = finished.saturating_sub(batch_from);
             let of = made + waiting;
             let totals = CacheCounts::read();
+            if discovery && last_progress != (made, of) {
+                last_progress = (made, of);
+                preparation_progress(made, of);
+            }
             let counts = totals.since(previous);
             let hold = HOLD.load(Ordering::Relaxed);
             // Say once whether this start is reusing the blobs on disk, so a
@@ -4290,6 +4356,67 @@ fn resolve_asked_workers(
         .or_else(|| setting.and_then(|value| requested_workers(value, logical, ram_gib)))
 }
 
+// 2026-12-17. Keep one core share free for the launcher and IO, following
+// vodka v0.7.7 (GPL-3.0-or-later). Both stages and their progress display
+// read the same physical and commit guard. Always let one worker drain.
+fn preparation_limit(logical: usize, ram: Option<u64>, free: Option<u64>, headroom: Option<u64>) -> (usize, usize) {
+    let target = (logical.saturating_mul(3) / 4).clamp(1, 24);
+    let max = target.min(memory_cap(ram));
+    let workers = if waits_critical(1, free, headroom, false) {
+        1
+    } else if waits_for_phys(2, free, false) {
+        max.min(2)
+    } else {
+        effective_compile_slots(max, headroom)
+    };
+    (workers, target)
+}
+
+pub fn preparation_workers() -> (usize, usize) {
+    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    preparation_limit(logical, total_ram_gib(), avail_phys_bytes(), commit_headroom_now())
+}
+
+// 2026-12-17. Append measured work classes and active worker allowance
+// after the four original fields, keeping older progress readers compatible.
+static PREPARATION_POOL: AtomicUsize = AtomicUsize::new(0);
+
+pub fn preparation_progress(made: u64, of: u64) {
+    let (translated, programs) = preload_shaders();
+    let counts = CacheCounts::read();
+    let cached = counts.loaded + counts.skipped;
+    let pool = PREPARATION_POOL.load(Ordering::Relaxed);
+    // 2026-12-17. Explicit thread counts can exceed the automatic limit.
+    // Report their actual pool size, and still reflect the live guard.
+    let (active, target) = preparation_workers();
+    let (slots, target) = if pool == 0 {
+        (active, target)
+    } else {
+        let free = compile_ram_guard().then(avail_phys_bytes).flatten();
+        let headroom = commit_headroom_now();
+        let slots = if waits_critical(1, free, headroom, false) {
+            1
+        } else if waits_for_phys(2, free, false) {
+            pool.min(2)
+        } else {
+            effective_compile_slots(pool, headroom)
+        };
+        (slots, pool.max(target))
+    };
+    println!("PROGRESS preload {made} {of} {translated} {programs} {cached} {} {slots} {target}", counts.new);
+}
+
+#[cfg(test)]
+#[test]
+fn preparation_scales_then_yields_under_pressure() {
+    for (logical, expected) in [(1, 1), (6, 4), (8, 6), (16, 12), (64, 24)] {
+        assert_eq!(preparation_limit(logical, Some(96), None, None), (expected, expected));
+    }
+    assert_eq!(preparation_limit(16, Some(16), None, None), (4, 12));
+    assert_eq!(preparation_limit(16, Some(64), Some(1 << 30), None), (2, 12));
+    assert_eq!(preparation_limit(16, Some(64), None, Some(0)), (1, 12));
+}
+
 /// How many workers make pipelines: three quarters of the logical
 /// processors, 2 to 24. A worker is busy for the whole of a compile (the
 /// driver's compiler runs on the calling thread), and the whole set is
@@ -4335,7 +4462,12 @@ fn worker_count() -> (usize, usize) {
     // launcher's preload pass makes up to 16 at once on a PC of more than 24 and up to 32 GiB
     // ([`preload_max_workers`]); everything else is read as before.
     let max_asked = env_val.as_deref().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "max" | "full"));
-    let asked = if preload_pass && max_asked {
+    // 2026-12-17. Only the launcher's adaptive preset changes this policy.
+    // Existing numeric user overrides and Play retain their precedence.
+    let asked = if preload_pass && env_val.as_deref() == Some("adaptive") {
+        let (n, _) = preparation_workers();
+        Some((n, n))
+    } else if preload_pass && max_asked {
         let n = preload_max_workers(logical, ram_gib, preload_ram_cap_asked());
         Some((n, n))
     } else {
@@ -4379,6 +4511,10 @@ fn worker_count() -> (usize, usize) {
     let capped = static_ram_cap(compile_ram_guard(), preload_pass, preload_ram_cap_asked());
     let (workers, while_held) = if numeric { (workers, while_held) } else { ram_guarded(workers, while_held, ram_gib, capped) };
     tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, rdna4_cap = ?cap, "host pipeline workers: started");
+    if preload_pass {
+        PREPARATION_POOL.store(workers, Ordering::Relaxed);
+        println!("PROGRESS workers {workers} {}", (logical * 3 / 4).clamp(1, 24));
+    }
     (workers, while_held)
 }
 
@@ -5587,6 +5723,7 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
 /// it waits at most for the blob writer before leaving.
 fn preload_done(made: u64) {
     // 2026-12-15: discovery and the headless pass use one completion rule.
+    println!("PROGRESS flush");
     finish_preload();
     tracing::info!(made, "pipelines: preload done, leaving");
     std::process::exit(0);

@@ -137,37 +137,26 @@ pub(super) fn items(tab: Tab, c: &Choices, cmac: bool) -> Vec<Item> {
             all.push(Row(What::Overrides));
         }
         (Tab::Tools, _) => {
-            all.push(Heading("launcher.heading.executable"));
-            all.push(Row(What::Browse));
-            all.push(Heading("launcher.heading.before"));
-            if !cmac {
-                all.push(Row(What::Prepare));
-            }
-            all.push(Row(What::CompileFirst));
-            // The saves the next Play starts with, on both engines (2026-12-12,
-            // the to-do list: "have an option to pick your save in settings
-            // before you play ... one for fresh game or one for import game").
-            all.push(Heading("launcher.heading.saves"));
-            all.extend([What::FreshGame, What::ImportSave].map(Row));
-            // (The shader cache is Mudskipper's engine's: cmac translates
-            // as the game asks, and makes its pipelines at the start.)
-            if !cmac {
-                all.push(Heading("launcher.heading.cache"));
-                all.extend([What::Shaders, What::Warm, What::WarmAll].map(Row));
-            }
-            // (Diagnostics, Open logs folder and Bug report, went to the
-            // Console tab's toolbar on 2026-12-11, the user: "the button will
-            // be in the new console tab in there next to open logs folder".)
-            if rtx {
-                all.push(Heading("launcher.heading.dlss"));
-                all.push(Row(What::DlssFiles));
-            }
-            // The launcher's opening tune, on both engines (2026-12-12).
             all.push(Heading("launcher.heading.sound"));
             all.push(Row(What::ThemeTune));
         }
         // The Console tab has no rows: it is the console (`draw`).
-        (Tab::Console, _) => {}
+        (Tab::Controller | Tab::Console, _) => {}
+    }
+    // 2026-12-17. Advanced owns shader work and diagnostics. Home chooses
+    // the game and Saves owns all save operations, including fresh starts.
+    if tab == Tab::Performance {
+        all.push(Heading("launcher.heading.before"));
+        if !cmac { all.push(Row(What::Prepare)); }
+        all.push(Row(What::CompileFirst));
+        if !cmac {
+            all.push(Heading("launcher.heading.cache"));
+            all.extend([What::Shaders, What::Warm, What::WarmAll].map(Row));
+        }
+        if rtx {
+            all.push(Heading("launcher.heading.dlss"));
+            all.push(Row(What::DlssFiles));
+        }
     }
     all
 }
@@ -182,6 +171,7 @@ pub(super) fn tab_key() -> u64 {
 pub(super) fn scroll_key(tab: Tab) -> &'static str {
     match tab {
         Tab::Graphics => "settings.graphics",
+        Tab::Controller => "settings.controller",
         Tab::Performance => "settings.performance",
         Tab::Tools => "settings.tools",
         // (Not scrolled by Settings: the console's log has its own view.)
@@ -196,11 +186,11 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
 
     let mut tx = x;
     let mut open_at = (x, 0);
-    for tab in Tab::ALL {
+    for tab in Tab::MAIN {
         let name = t(tab.name());
         let name_w = ui.c.text_width(name, 14, 600);
         let at = [tx, y, name_w + 28, 36];
-        let open = s.tab == tab;
+        let open = s.tab == tab || (s.tab == Tab::Console && tab == Tab::Performance);
         let hover = ui.hit(at, Own::SubTab(tab));
         let ink = if open { INK } else { mix(0xff00_0000 | SUBTEXT, 0xff00_0000 | INK, hover) & 0x00ff_ffff };
         ui.c.text(name, [tx + 14, y - 1, name_w + 4, 34], 14, 600, ink, LINE);
@@ -229,6 +219,8 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     }
     let top = ui.scroll_begin(scroll_key(s.tab), view);
     let mut at = top + ((1.0 - came) * 10.0).round() as i32;
+    // 2026-12-17. Keep user profiles and runtime-specific controls in the same viewport.
+    at += super::profiles::draw(ui, s, [x, at, w], false);
     for (n, item) in items(s.tab, &s.choices, cmac).into_iter().enumerate() {
         match item {
             Item::Heading(key) => {
@@ -242,6 +234,10 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
             }
             Item::Row(what) => at += row(ui, s, what, cmac, [x, at, w], view),
         }
+    }
+    if s.tab == Tab::Graphics && cmac {
+        at += ui.section(x, at, w, t("look.tab.quality"));
+        at += super::profiles::draw(ui, s, [x, at, w], true);
     }
     ui.scroll_end(at - top + 24);
     ui.sheet(view, NIGHT, 1.0 - came);
@@ -594,19 +590,19 @@ mod tests {
         assert!(p.contains(&What::Fast) && p.contains(&What::Safe) && p.contains(&What::Log) && !p.contains(&What::PerfOverlay));
         for c in [&nvidia, &other] {
             let p = rows(Tab::Performance, c);
-            assert_eq!(p, [What::PerfOverlay, What::Defaults, What::Overrides], "{:?}", c.maker);
+            assert_eq!(p[..3], [What::PerfOverlay, What::Defaults, What::Overrides], "{:?}", c.maker);
         }
         assert_eq!(items(Tab::Performance, &nvidia, true)[0], Item::Heading("launcher.heading.nvidia_engine"));
 
-        let tools = rows(Tab::Tools, &nvidia);
+        let tools = rows(Tab::Performance, &nvidia);
         assert!(tools.contains(&What::DlssFiles) && tools.contains(&What::CompileFirst) && !tools.contains(&What::Shaders) && !tools.contains(&What::Prepare));
-        let tools = rows(Tab::Tools, &amd);
+        let tools = rows(Tab::Performance, &amd);
         assert!(tools.contains(&What::Shaders) && tools.contains(&What::Warm) && tools.contains(&What::WarmAll) && tools.contains(&What::Prepare));
         assert!(!tools.contains(&What::DlssFiles), "no DLSS files on an AMD card");
         assert!(!rows(Tab::Tools, &other).contains(&What::Shaders));
         for c in [&nvidia, &amd, &other] {
             let tools = rows(Tab::Tools, c);
-            assert!(tools.contains(&What::Browse));
+            assert_eq!(tools, [What::ThemeTune]);
         }
         // The Console tab has no rows: it is the console, with Open logs
         // folder and Bug report in its toolbar (2026-12-11).

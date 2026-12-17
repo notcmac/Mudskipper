@@ -120,7 +120,8 @@ fn fill(state: &State, pass: Gi, data: &mut [u32], limit: u32) -> bool {
 // is active on the tested route, including any failed layout checks.
 static BINDS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
-pub(super) fn bind(state: &State, pass: Gi, data: &mut [u32]) {
+// 2026-12-17. Report the result to the recorder without changing how it binds.
+pub(super) fn bind(state: &State, pass: Gi, data: &mut [u32]) -> bool {
     let hit = fill(state, pass, data, cmac_shader::emit::view_heap_limit());
     // 2026-12-15: log one real success per shader, even on an ordinary
     // trial drive. A PSO load by itself cannot prove a valid table bind.
@@ -137,6 +138,19 @@ pub(super) fn bind(state: &State, pass: Gi, data: &mut [u32]) {
     if crate::rev5::trace() {
         let index = 2 * pass as usize + usize::from(!hit);
         BINDS[index].fetch_add(1, Relaxed);
+    }
+    hit
+}
+
+/// 2026-12-17. Distinguish a recorded dispatch from a successful shader
+/// bind, a cached pipeline or a fallback. Report the first and one per
+/// 300 calls per path, independently of the expensive tracing mode.
+pub(super) fn recorded(pass: Gi, hit: bool, indirect: bool) {
+    static DISPATCHES: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+    let index = 4 * pass as usize + 2 * usize::from(indirect) + usize::from(!hit);
+    let count = DISPATCHES[index].fetch_add(1, Relaxed) + 1;
+    if count == 1 || count.is_multiple_of(300) {
+        tracing::info!(?pass, fast = hit, indirect, count, "NVIDIA GI dispatch recorded");
     }
 }
 
@@ -157,6 +171,56 @@ pub(super) fn report() {
 mod tests {
     use super::*;
     use crate::draw::At;
+
+    // 2026-12-17. Rev 9's synthetic layout check passed while the actual
+    // translator occupied b0[0..2]. Exercise both heap layouts with the
+    // production pass mask, replacements and final binding code. Use an
+    // isolated test process because the adapter selection is process-wide.
+    #[test]
+    #[ignore = "requires a local shader catalog, compiled GI variants and the NVIDIA trial environment"]
+    fn recorded_gi_translation_replacement_and_binding() {
+        use crate::pipeline::host::RecordedShaders;
+        use crate::shader_replace;
+        use cmac_shader::emit;
+
+        assert!(crate::rev7::gi() && crate::rev8::compute());
+        assert_eq!(emit::shader_opt(), 0xffff_fcff);
+        emit::set_host_nvidia(true);
+        emit::set_host_max_wave(32);
+        shader_replace::open().unwrap();
+        let dir = std::path::PathBuf::from(std::env::var_os("CMAC_CACHE_DIR").unwrap());
+        let raw = std::fs::read(dir.join("pipelines/created-shaders.bin")).unwrap();
+        let (mut catalog, _) = RecordedShaders::new(&raw);
+        for limit in [999_999, 2_097_151] {
+            crate::descriptor::translate_as_host(limit);
+            for (hash, pass, expected, aux) in [
+                ("2dc364df5d3278b8", Gi::Probe, 0x8000_0081, 111),
+                ("940c2635dc1312f4", Gi::Translucent, 0x8000_0081, 333),
+                ("34fb51b8a0312e82", Gi::Temporal, 0x8001_0023, 222),
+            ] {
+                let id = u64::from_str_radix(hash, 16).unwrap();
+                let input = catalog.resolve("compute", id).expect("recorded GI shader");
+                let mut host = input.with_container(emit::translate).unwrap().unwrap();
+                assert_eq!(host.user_data_dwords(), 8);
+                shader_replace::apply(hash, "compute", &mut host).expect("ordinary GI replacement");
+                let (selected, dxil) = shader_replace::gi_variant(hash, &host, &host.dxil)
+                    .unwrap_or_else(|| panic!("GI variant refused {hash}, heap {limit}, {:?}", host.user_data));
+                assert_eq!(selected, pass);
+                assert_ne!(dxil, host.dxil.as_slice());
+                let (mut state, mut data) = fixture();
+                let before = data;
+                assert!(fill(&state, selected, &mut data, limit));
+                assert_eq!(data[0], expected);
+                assert_eq!(data[1], 0x8000_0004);
+                assert_eq!(&data[4..7], &before[4..7]);
+                assert_eq!(data[7], VALID | aux);
+                // A later table edit must invalidate even a successful bind.
+                state.scratch.words[3 + 86] = limit + 1;
+                assert!(!fill(&state, selected, &mut data, limit));
+                assert_eq!(data[7], 0);
+            }
+        }
+    }
 
     fn fixture() -> (State, [u32; 8]) {
         let mut state = State::default();

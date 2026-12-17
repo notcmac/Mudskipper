@@ -92,7 +92,8 @@ pub(super) const WHEEL_STEP: i32 = 84;
 /// How long a move takes: hover, a switch's knob, a page's change, a scroll.
 pub(super) const HOVER_MS: u32 = 120;
 pub(super) const SWITCH_MS: u32 = 140;
-pub(super) const PAGE_MS: u32 = 180;
+// 2026-12-17. Shorter transition for frequent switches from the dock.
+pub(super) const PAGE_MS: u32 = 135;
 /// (A wheel's notch lands in 90 ms since 2026-12-11, 140 before: the user
 /// found scrolling slow, and a turn of several notches trailed behind the
 /// wheel. Still eased, at 60 frames a second and more: `super::paint`.)
@@ -473,8 +474,7 @@ impl Tables {
         self.regions.iter().rev().find(|r| inside(r.at, x, y)).map(|r| r.hit)
     }
 
-    /// The last paint's regions (for the tests of what a page offers).
-    #[cfg(test)]
+    /// The controller navigates the exact same clipped regions, 2026-12-17.
     pub(super) fn regions(&self) -> &[Region] {
         &self.regions
     }
@@ -835,6 +835,11 @@ impl<'a> Ui<'a> {
     /// Whether the mouse is over a region of `hit`.
     pub(super) fn hot(&self, hit: impl Into<Hit>) -> bool {
         self.t.hot == Some(hit.into())
+    }
+
+    /// 2026-12-17. Keep keyboard focus attached while a page animates.
+    pub(super) fn region(&self, hit: Hit) -> Option<Rect> {
+        self.regions.iter().find(|r| r.hit == hit).map(|r| r.at)
     }
 
     /// A place that only lights up under the mouse (a row's ground): it is

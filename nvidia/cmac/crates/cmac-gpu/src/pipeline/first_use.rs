@@ -74,9 +74,31 @@ pub(super) fn driver(cached: bool, duration: Duration) {
     DRIVER.set(Some((cached, duration)));
 }
 
+// 2026-12-17. Count every successful driver call after the loading barrier,
+// including worker compiles that never blocked a draw. Log fresh keys only.
+// Pending::make has already merged reusable entries into the warm manifest.
+static WORLD_FRESH: AtomicU64 = AtomicU64::new(0);
+static WORLD_REUSED: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn report_world() {
+    let compiled = WORLD_FRESH.load(Relaxed);
+    let reloaded = WORLD_REUSED.load(Relaxed);
+    tracing::info!(compiled, reloaded, total = compiled + reloaded, "pipelines: driver creations after loading");
+}
+
 /// A manifest skip or an outright failure has no successful cost.
 pub(super) fn made(key: PipelineKey, worker: u32, retained: bool) {
     if let Some((cached, duration)) = DRIVER.take() {
+        if cached {
+            WORLD_REUSED.fetch_add(1, Relaxed);
+        } else {
+            WORLD_FRESH.fetch_add(1, Relaxed);
+            tracing::info!(pipeline = %key, worker, retained, us = duration.as_micros() as u64,
+                "pipelines: new driver compile after loading");
+        }
+        if !crate::rev5::trace() {
+            return;
+        }
         record(
             key,
             Kind::Made {

@@ -720,6 +720,11 @@ fn ns_of(path: &Path) -> &'static str {
 fn read_text(path: &Path) -> std::io::Result<String> {
     let Some(s) = store() else { return read_file_text(path) };
     let ns = ns_of(path);
+    // 2026-12-17. Ready Check and recipe replay are read-only. Only a
+    // foreground Play may migrate legacy files into the shared store.
+    if std::env::var("CMAC_PRELOAD_STAGE").is_ok_and(|stage| matches!(stage.as_str(), "shaders" | "full" | "balanced")) {
+        return s.read(ns).map_or_else(|| read_file_text(path), Ok);
+    }
     let text = s.read_or_take(ns, &[path.to_owned()]);
     if text.is_empty() && s.read(ns).is_none() {
         return Err(std::io::ErrorKind::NotFound.into());
@@ -939,48 +944,22 @@ pub fn screen_effect_kept(effect: ScreenEffect) -> bool {
         .is_none_or(|v| v >= 0.5)
 }
 
-pub fn load(path: PathBuf) {
-    // Alt+Enter's window mode kept for the next start (2026-12-07, plan UI-9).
-    cmac_gpu::on_alt_enter(keep_display_mode);
-    // From the store's `[cmac]` part with CMAC_SETTINGS_STORE=1 (2026-12-07,
-    // plan UI-2), else the file as before.
-    let text = match read_text(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let text = file::default_text();
-            FRESH.store(true, Ordering::Relaxed);
-            match save(&path, &text) {
-                Ok(()) => println!(
-                    "settings       {} written with its defaults",
-                    path.display()
-                ),
-                Err(e) => tracing::warn!(
-                    "settings: {} not written ({e}), the defaults are used",
-                    path.display()
-                ),
-            }
-            text
-        }
-        Err(e) => {
-            tracing::warn!(
-                "settings: {} not read ({e}), the defaults are used",
-                path.display()
-            );
-            String::new()
-        }
-    };
-    // Read lossily: a menu change saves the file as UTF-8, and such a byte
-    // stays U+FFFD from then on, so say where it is while it can be fixed.
-    for (i, line) in text.lines().enumerate() {
-        if line.contains('\u{FFFD}') {
-            tracing::warn!(
-                "settings: {} line {}: a byte that is not text in UTF-8 or UTF-16, read as U+FFFD (a change in the menu saves it that way)",
-                path.display(),
-                i + 1
-            );
+// 2026-12-17. Share the entire menu, environment and preset precedence
+// with Play. Offline work only applies translation choices. In particular
+// an absent settings file stays absent until the player starts the title.
+// Based on vodka 0.7.7 shader preparation (GPL-3.0-or-later).
+pub fn prepare_shaders(path: &Path) {
+    let text = read_text(path).unwrap_or_else(|_| file::default_text());
+    let file = file::File::parse(&text);
+    for mut o in startup_options(path, &file) {
+        if matches!(o.def.target, Target::ScreenEffect(_)) {
+            o.running = o.wanted;
+            ours(o.def.target, o.written());
         }
     }
-    let file = file::File::parse(&text);
+}
+
+fn startup_options(path: &Path, file: &file::File) -> Vec<Opt> {
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
         .map(|def| Opt {
@@ -995,7 +974,7 @@ pub fn load(path: PathBuf) {
         .collect();
     // The typed frame-rate cap, kept in the menu's own file (2026-12-12,
     // `menu::set_typed_cap`): over the cap's choice from the first apply.
-    if let Some(cap) = menu_values(&path).get(menu::TYPED_CAP_KEY).and_then(|v| menu::typed_cap_of(v))
+    if let Some(cap) = menu_values(path).get(menu::TYPED_CAP_KEY).and_then(|v| menu::typed_cap_of(v))
         && let Some(o) = opts.iter_mut().find(|o| o.def.key == "frame_rate")
     {
         o.typed = Some(f64::from(cap));
@@ -1046,6 +1025,62 @@ pub fn load(path: PathBuf) {
             }
         }
     }
+    opts
+}
+
+pub fn load(path: PathBuf) {
+    // Alt+Enter's window mode kept for the next start (2026-12-07, plan UI-9).
+    cmac_gpu::on_alt_enter(keep_display_mode);
+    // From the store's `[cmac]` part with CMAC_SETTINGS_STORE=1 (2026-12-07,
+    // plan UI-2), else the file as before.
+    let text = match read_text(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // 2026-12-17. Before the launcher has a title settings path,
+            // seed this F1 preference once. Existing ini files always win.
+            let mut text = file::default_text();
+            if let Ok(value) = std::env::var("CMAC_MOTION_BLUR")
+                && matches!(value.as_str(), "on" | "off")
+                && let Some(s) = SETTINGS.iter().find(|s| s.key == "motion_blur")
+            {
+                let mut first = file::File::parse(&text);
+                first.set(s.key, &value, s.page);
+                text = first.text();
+            }
+            FRESH.store(true, Ordering::Relaxed);
+            match save(&path, &text) {
+                Ok(()) => println!(
+                    "settings       {} written with its defaults",
+                    path.display()
+                ),
+                Err(e) => tracing::warn!(
+                    "settings: {} not written ({e}), the defaults are used",
+                    path.display()
+                ),
+            }
+            text
+        }
+        Err(e) => {
+            tracing::warn!(
+                "settings: {} not read ({e}), the defaults are used",
+                path.display()
+            );
+            String::new()
+        }
+    };
+    // Read lossily: a menu change saves the file as UTF-8, and such a byte
+    // stays U+FFFD from then on, so say where it is while it can be fixed.
+    for (i, line) in text.lines().enumerate() {
+        if line.contains('\u{FFFD}') {
+            tracing::warn!(
+                "settings: {} line {}: a byte that is not text in UTF-8 or UTF-16, read as U+FFFD (a change in the menu saves it that way)",
+                path.display(),
+                i + 1
+            );
+        }
+    }
+    let file = file::File::parse(&text);
+    let mut opts = startup_options(&path, &file);
     for o in &mut opts {
         o.running = o.wanted;
         if o.def.target != Target::Language || o.written().is_some() {

@@ -104,3 +104,12 @@ To every tester who sent a log, and to everyone whose fixes we carry.
 ## Licence
 
 Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIctory are. The files that licence does not cover are named in [docs/asset-policy.md](docs/asset-policy.md).
+
+## Local 1.6 trial · 2026-12-17
+
+- vodka v0.7.7 (6a4f304a73eb96a7ba3504a956ec93f4d6527614, GPL-3.0-or-later). The GPU work adapts staged and transient table caching, stripe snapshots and flat bundle reuse (draw.rs, descriptor.rs), dedicated RT slabs, prebuilt BLAS compaction (including upstream 0d66ded8f507), spare trimming and driver warming (heaps.rs, rt.rs, host.rs and drivercache.rs). The launcher follows the preparation and discovery code, graphics-presets.ts and the runtime catalog in runtimes.rs. The trial uses its own device, cache and submission lifetimes.
+- Tequila (49973e7f50b6cb96efb03f3d2658d59bf44b4f96). Reference for heap feedback waits, hybrid worker policy and pipeline residency. This port retains its own wake and retirement rules.
+- VISE (c7dbaae95db574380e746c29ef195404c1e40a88, MIT). The optional menu uses the documented core runtime API. The local kit includes the upstream licence notices for the core, Dear ImGui and Luau.
+- The component catalog also references the Menyoo DX12 and Online 4.3.1 release packages. These separate, optional downloads are not bundled code.
+- The optional Discord presence client uses the public discord-rpc protocol (MIT). It sends the activity and elapsed time to a locally running client.
+- DarlingLucia 2.4.9 inspired the small card heap comparison. CMAC checks the active adapter before choosing a heap size.

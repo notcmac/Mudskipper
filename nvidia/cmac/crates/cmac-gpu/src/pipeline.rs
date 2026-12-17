@@ -1575,6 +1575,29 @@ pub use make::configure_preload_threads;
 // 2026-12-15: same verified preparation exit for both launch paths.
 pub use make::finish_preload;
 
+// 2026-12-17. Use the actual Play device, descriptor limits, and translation
+// cache in the windowless preparation process. Do not warm a guessed device.
+pub fn prepare_shader_device() -> bool {
+    if crate::host::host().is_none() {
+        return false;
+    }
+    crate::descriptor::host::probe_view_limit();
+    true
+}
+
+/// 2026-12-17. Keep the existing panic boundary for corrupt source files.
+/// A successful scan warms translations only. Real PSOs come from recipes.
+pub fn prepare_shader(bytes: &[u8]) -> bool {
+    catch_translation("offline", "shader", false, || crate::shader_cache::host_shader(bytes)).is_ok()
+}
+
+/// The same hit and miss counters that Play uses, for the launcher's ETA.
+pub fn preparation_translations() -> (u64, u64) {
+    crate::shader_cache::counts()
+}
+
+pub use make::{preparation_progress, preparation_workers};
+
 /// Keeps compiled host pipelines, and the list of the pipelines the title
 /// creates, in `dir` (a folder of the cache) across runs.
 pub fn use_pipeline_cache(dir: std::path::PathBuf) {
@@ -1678,6 +1701,12 @@ pub fn preload_shaders() -> (u64, u64) {
 /// (`blobs::end`), and the title's creations the lists on disk lack
 /// (`created::save`).
 pub fn save_pipeline_cache() {
+    // 2026-12-17. A clean end reports zero as well as positive miss counts.
+    if make::entered_world() {
+        first_use::report_world();
+    } else {
+        tracing::info!("pipelines: no world loading boundary observed");
+    }
     blobs::end();
     blobs::save_created();
 }

@@ -8,6 +8,12 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    // 2026-12-17. The launcher and Play must inherit the desktop token.
+    // Only the explicit Ready Check helper requests elevation.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg=/MANIFESTUAC:level='asInvoker' uiAccess='false'");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/mudskipper.ico");
     // Kept in the Mudskipper(1) merge (2026-12-06), which had taken cmac's

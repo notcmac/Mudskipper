@@ -151,6 +151,25 @@ static AUTO: OnceLock<bool> = OnceLock::new();
 static DEFERRING: AtomicBool = AtomicBool::new(true);
 static ADAPT: Mutex<Option<adapt::Adapt>> = Mutex::new(None);
 
+/// 2026-12-17. Isolate required closure from turning every worker off.
+fn translate_here(defer: bool, rewriting: bool, urgent: bool) -> bool {
+    static INLINE: OnceLock<bool> = OnceLock::new();
+    let asked = urgent && *INLINE.get_or_init(|| std::env::var("CMAC_REQUIRED_INLINE").as_deref() == Ok("1"));
+    inline_allowed(defer, rewriting, asked)
+}
+fn inline_allowed(defer: bool, rewriting: bool, asked: bool) -> bool {
+    !rewriting && (!defer || asked)
+}
+
+#[test]
+fn never_translate_required_work_while_rewriting() {
+    for defer in [true, false] {
+        assert!(!inline_allowed(defer, true, true));
+        assert!(inline_allowed(defer, false, true));
+        assert_eq!(inline_allowed(defer, false, false), !defer);
+    }
+}
+
 fn deferring() -> bool {
     DEFERRING.load(Relaxed)
 }
@@ -458,7 +477,11 @@ impl Front {
         // Not deferring: translated here, at once, as without the deferral
         // ([`adapt`]). Not while this thread rewrites a global table: the
         // translation would wait for the rewrite it is inside.
-        if !deferring() && !REWRITING.get() {
+        // 2026-12-17. The last, newly owned chunk of an already
+        // submitted list can run here. Never steal an existing owner
+        // or translate inside a table rewrite. Keep the queue for other lists.
+        let urgent = self.closed && recording.required.load(Acquire);
+        if translate_here(deferring(), REWRITING.get(), urgent) {
             recording.clone().run_guarded();
             return;
         }
@@ -969,6 +992,9 @@ thread_local! {
     static TRANSLATOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+// 2026-12-17. Hybrid and six-core trial, respecting an explicit count.
+mod cores16;
+
 fn threads() -> usize {
     if let Ok(raw) = std::env::var("CMAC_THIN_THREADS")
         && let Ok(n) = raw.trim().parse::<usize>()
@@ -977,6 +1003,7 @@ fn threads() -> usize {
         return n.min(MOST_THREADS);
     }
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
+    if let Some(n) = cores16::count(cpus) { return n.min(MOST_THREADS); }
     // Empirical 6C/12T A/B benchmark (Ryzen 6C/12T city pure-CPU): 6 translators
     // hit 43.00 median FPS (23.30 ms, cpu_med 6.00 ms) vs 40.80 FPS with 10
     // (+2.20 FPS / +5.4%) because 10 translators oversubscribe 6 physical cores

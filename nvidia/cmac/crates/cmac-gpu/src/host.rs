@@ -3463,6 +3463,8 @@ fn hitch_line(before: Option<std::time::Instant>, now: std::time::Instant) {
     crate::rev4::frame(interval);
     crate::rev3::present(interval);
     // 2026-12-15: flush worker, pipeline and streaming evidence on the same present boundary.
+    // 2026-12-17. Read the history before advancing the present counter.
+    crate::prep_timeline::present(interval, crate::rev5::frame());
     crate::rev5::present(interval);
     let thresh = hitch_threshold_us();
     if thresh == 0 {
@@ -6296,6 +6298,36 @@ fn table_words_pack_between_aligned_scratch_views() {
 /// The most bytes of chunks kept while no list holds them.
 const SPARE_MOST: u64 = 128 << 20;
 
+/// 2026-12-17. Adapt vodka v0.7.7 host.rs (6a4f304, GPL-3.0-or-later)
+/// for this shared pool. Only already retired scratch can be dropped. Never
+/// change allocations requested for a live list, textures, or card budgets.
+fn bind_idle_limit(room: Option<u64>) -> u64 {
+    match room {
+        Some(bytes) if bytes <= 256 << 20 => 32 << 20,
+        Some(bytes) if bytes <= 1024 << 20 => 64 << 20,
+        _ => SPARE_MOST,
+    }
+}
+
+/// 2026-12-17. A nonblocking sample avoids taking a budget lock under SPARE.
+fn trial_idle_limit() -> u64 {
+    static TRIM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*TRIM.get_or_init(|| std::env::var("CMAC_BIND_SPARE_TRIM").as_deref() == Ok("1")) {
+        return SPARE_MOST;
+    }
+    bind_idle_limit(crate::cardmem::last_figures().map(|f| f.target().saturating_sub(f.used)))
+}
+
+#[test]
+fn bind_idle_pressure_never_changes_the_live_budget() {
+    assert_eq!(bind_idle_limit(None), SPARE_MOST);
+    assert_eq!(bind_idle_limit(Some(0)), 32 << 20);
+    assert_eq!(bind_idle_limit(Some(256 << 20)), 32 << 20);
+    assert_eq!(bind_idle_limit(Some(257 << 20)), 64 << 20);
+    assert_eq!(bind_idle_limit(Some(1025 << 20)), SPARE_MOST);
+}
+
+
 // Lists share their scratch chunks: a list takes a chunk when it first
 // needs one, a small one first, and gives all of them back when it is
 // reset or dropped, for the next list ([`SPARE`]). A list that kept every
@@ -6402,10 +6434,23 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
         return;
     }
     let mut freed = Vec::new();
+    // 2026-12-17. Under pressure release at most four idle chunks per
+    // return. Move COM drops out of the pool lock along with normal drops.
+    let limit = trial_idle_limit();
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        for _ in 0..4 {
+            if spare.bytes <= limit { break; }
+            let Some((chunk, size)) = spare.kept.pop() else { break };
+            spare.bytes -= size;
+            for index in [1, 3] {
+                ALIVE[index].fetch_sub(1, Ordering::Relaxed);
+                ALIVE[index + 1].fetch_sub(size, Ordering::Relaxed);
+            }
+            freed.push(chunk);
+        }
         for (chunk, size) in chunks {
-            match spare.give(chunk, size, SPARE_MOST) {
+            match spare.give(chunk, size, limit) {
                 None => {
                     ALIVE[3].fetch_add(1, Ordering::Relaxed);
                     ALIVE[4].fetch_add(size, Ordering::Relaxed);
@@ -14187,6 +14232,8 @@ impl Host {
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
         let started = std::time::Instant::now();
+        // 2026-12-17. Split long preparation intervals using existing submission boundaries.
+        let mut timing16 = crate::prep_timeline::Clock::new(started, this_submission, runs.len());
         // The hitch line's time from the lock to here (vodka 360e65a, 2026-12-11).
         note_hitch_us(HITCH_PRE_PREP, (started - locked).as_micros() as u64);
         #[cfg(feature = "diagnostics")]
@@ -14207,6 +14254,7 @@ impl Host {
         // wait for the card and the copy-back have their own places on the
         // frame line (one run showed them twice, "preparing" 250 ms for 135).
         let mut settled = std::time::Duration::ZERO;
+        timing16.enter(1);
         crate::submitzones::to(crate::submitzones::Place::AskOnce);
         crate::vmcalls::set(crate::vmcalls::Phase::AskOnce);
         // One write-watch asking for everything the submission refreshes
@@ -14315,6 +14363,7 @@ impl Host {
             if timed {
                 scopes.end();
             }
+            timing16.enter(2);
             crate::submitzones::to(crate::submitzones::Place::Steps);
             // Fills of this list to be done on the CPU once the flights
             // that write their bytes have landed ([`fill_late`]): waited
@@ -14346,6 +14395,7 @@ impl Host {
             if every_run || i == 0 || i + 1 == runs.len() {
                 sendprep::prepared();
             }
+            timing16.enter(3);
             crate::submitzones::to(crate::submitzones::Place::Preludes);
             let first = lists.len();
             if keep_firsts {
@@ -14417,11 +14467,13 @@ impl Host {
         if !own && let Some(behind) = crate::copyback::behind(self, runs, this_submission, &mut noted.moves) {
             scopes.copyback(&mut lists, Some(behind.list), &behind.sources);
         }
+        timing16.enter(4);
         crate::submitzones::to(crate::submitzones::Place::Flush);
         batch.flush();
         batch.refreshes.reuse();
         batch.index.reuse();
         BATCH_POOL.with(|b| *b.borrow_mut() = batch);
+        timing16.enter(5);
         crate::submitzones::to(crate::submitzones::Place::Snapshots);
         crate::watch::ask_once_end();
         crate::vmcalls::set(crate::vmcalls::Phase::Snapshot);
@@ -14449,11 +14501,13 @@ impl Host {
         // The pieces' uploads (`crate::pieces`): ahead of everything of
         // this submission (merged into `small_and_heap_send` when copy batching is ON).
         if !crate::perf_flags::opt_copy_batch() {
+            timing16.enter(6);
             crate::submitzones::to(crate::submitzones::Place::PiecesSend);
             self.pieces_send(this_submission);
         }
         // Textures of the title's events (`crate::texevents`): their copies
         // ahead of this submission's lists, then the slots the events wrote.
+        timing16.enter(7);
         crate::submitzones::to(crate::submitzones::Place::TextureSend);
         self.texture_send(this_submission);
         // Buffer objects (`crate::bufobj`, diagnostics): the lists that used
@@ -14492,6 +14546,7 @@ impl Host {
         crate::bufobj::check::sweep();
         // Taken buffers' and buffer objects' bytes
         // (`crate::shadow::owned_sends`): up ahead of everything.
+        timing16.enter(8);
         crate::submitzones::to(crate::submitzones::Place::SmallSend);
         if crate::perf_flags::opt_copy_batch() {
             self.small_and_heap_send(this_submission);
@@ -14514,6 +14569,7 @@ impl Host {
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
         crate::sparse::send(self);
+        timing16.enter(9);
         crate::submitzones::to(crate::submitzones::Place::CardBefore);
         let back = declared_writes(runs);
         let card = self.card_before(runs, &back, flown);
@@ -14540,6 +14596,7 @@ impl Host {
         }
         self.sends_signal(&mut submitted, late);
         let prepared = std::time::Instant::now();
+        timing16.finish(prepared);
         // What the lists touch, kept with the flight for the other queue's
         // work while they may run; the lists behind the other queue's
         // flights they need. (Every signal of a host queue is made under the
@@ -18509,6 +18566,8 @@ pub(crate) fn chain_tearing(chain: &IDXGISwapChain3) -> Option<bool> {
 /// 2026-12-15: verify the actual buffers and the live driver path once
 /// per chain change. A requested backend can fall back on this adapter.
 fn trial_chain(chain: &IDXGISwapChain3) {
+    // 2026-12-17. Actual game process mappings, once per startup.
+    crate::warm_views::warm_at_startup();
     // SAFETY: presenter owns a live chain for the duration of this call.
     let buffers = unsafe { chain.GetDesc1() }.map_or(0, |d| d.BufferCount);
     tracing::info!(
@@ -24572,7 +24631,11 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             // ("CMAC" since 2026-12-11, the user's name for it; "CMAC" since
             // 2026-12-12, the user: "anywhere cmac is said replace to cmac".)
             w!("Mudskipper \u{00d7} CMAC"),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            // 2026-12-17. The one-time discovery stage has no player
+            // interaction. Keep its fallback presenter hidden too.
+            if std::env::var("CMAC_PRELOAD_STAGE").as_deref() == Ok("discovery") {
+                WS_OVERLAPPEDWINDOW
+            } else { WS_OVERLAPPEDWINDOW | WS_VISIBLE },
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             rect.right - rect.left,

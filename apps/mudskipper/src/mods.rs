@@ -108,7 +108,26 @@ pub(crate) fn load_all() {
     }
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let exe = std::env::current_exe().ok();
-    let dirs = folders(local.as_deref(), exe.as_deref());
+    // 2026-12-17. Share the launcher's optional extra folder and native
+    // loader switch across engines. Built-in folders always win conflicts.
+    // 2026-12-17. The optional menu has its own switch on the Mods page.
+    #[cfg(windows)]
+    if let Some(folder) = exe.as_deref().and_then(Path::parent) {
+        vise::start(&folder.join("VISE"));
+    }
+    let mut dirs = folders(local.as_deref(), exe.as_deref());
+    if let Some(local) = &local {
+        let config = local.join("mudskipper");
+        if config.join("native-mods.disabled").is_file() {
+            return;
+        }
+        if let Ok(folder) = std::fs::read_to_string(config.join("native-mods.txt")) {
+            let extra = PathBuf::from(folder.trim());
+            if extra.is_absolute() && extra.is_dir() {
+                dirs.push(extra);
+            }
+        }
+    }
     let mods = mods_in(&dirs);
     if mods.is_empty() {
         tracing::info!("mods: none in the mods folders");
@@ -174,3 +193,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+// 2026-12-17. Shared menu loader for both renderers.
+#[cfg(windows)]
+#[path = "vise.rs"]
+mod vise;
