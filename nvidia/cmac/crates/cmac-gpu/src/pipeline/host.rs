@@ -18,6 +18,13 @@ use windows::core::PCSTR;
 use super::{Shader, Translated};
 use crate::host::host;
 
+// 2026-12-15. Keep live creation reuse local to each creation thread.
+pub(super) mod states;
+// 2026-12-15: specialize only the known position-only tile lighting pipelines.
+pub(crate) mod tiles;
+// 2026-12-16. Link only the NVIDIA mesh trial's oversized outputs.
+mod linked;
+
 #[cfg(test)]
 #[path = "host/tests.rs"]
 mod tests;
@@ -282,6 +289,17 @@ impl GraphicsState {
     /// Everything the state holds, as text: part of a pipeline's name in
     /// its blob on disk and of the key a title pipeline has across runs.
     pub(crate) fn describe(&self) -> String {
+        // 2026-12-15. The same eight-target blend descriptor appears in
+        // many distinct catalog states. Only its exact Debug text is shared.
+        if crate::rev5::warmup() {
+            self.describe_with(&states::Blend(&self.blend))
+        } else {
+            self.describe_with(&self.blend)
+        }
+    }
+
+    /// 2026-12-15. One formatting rule for original and reused blend text.
+    fn describe_with(&self, blend: &impl std::fmt::Debug) -> String {
         let inputs: Vec<String> = self
             .inputs
             .iter()
@@ -300,7 +318,7 @@ impl GraphicsState {
         };
         format!(
             "{:?} {} {:?} {:?}{bounds} {inputs:?} {} {} {:?} {} {:?}",
-            self.blend,
+            blend,
             self.sample_mask,
             self.rasterizer,
             self.depth,
@@ -405,6 +423,9 @@ const QUADS: i32 = 32;
 /// One stage of a host pipeline and where its bindings go.
 pub(crate) struct Stage {
     pub(crate) shader: Arc<Shader>,
+    /// 2026-12-15: only a PSO built with the GI slot variant may repurpose
+    /// its unused constants. Never attach the mode to a cached translation.
+    pub(crate) gi: Option<crate::shader_replace::Gi>,
     /// The root parameter of its user data, and its size in dwords.
     pub(crate) user_data: Option<(u32, u32)>,
     /// Root parameters of its root views: (title root parameter, ours).
@@ -664,6 +685,8 @@ pub(crate) struct HostPipeline {
     /// (`cmac_shader::emit::rect_list_gs`): its rectangle draws go out
     /// as the title gives them, three vertices a rectangle.
     pub(crate) rects: bool,
+    /// 2026-12-15: optional six-vertex variant. Keep the GS for every other draw.
+    pub(crate) tile_pso: Option<ID3D12PipelineState>,
     /// Its shaders, for reports of slow submissions.
     pub(crate) name: String,
     /// Its depth, stencil, cull and blend state in short, for the frame
@@ -845,6 +868,7 @@ impl HostPipeline {
             let stage_fallback = fallback && !quad && shader.translated().is_some_and(|t| t.replaced);
             let mut stage = Stage {
                 shader: shader.clone(),
+                gi: None,
                 user_data: user_data[k],
                 root_cbvs: Vec::new(),
                 root_srvs: Vec::new(),
@@ -1034,25 +1058,53 @@ impl HostPipeline {
         // (a stage's DXIL runs to hundreds of kilobytes).
         let dxil = |i: usize| code_slice(dxils.get(i).and_then(|o| o.as_deref()));
         if compute.is_some() {
-            let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                // SAFETY: a borrowed pointer the description never releases.
-                pRootSignature: unsafe { std::mem::transmute_copy(&root) },
-                CS: code(0),
-                ..Default::default()
+            // 2026-12-15: the GI variant changes only the bytecode. Hash the
+            // exact bytes handed to the driver, including on an ordinary retry.
+            let make = |bytes: &[u8]| {
+                let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    // SAFETY: a borrowed pointer the description never releases.
+                    pRootSignature: unsafe { std::mem::transmute_copy(&root) },
+                    CS: D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() },
+                    ..Default::default()
+                };
+                let name = super::blobs::name("compute", &root_blob, &[bytes], "");
+                // Before the host compiles it: a crash in the driver's compiler
+                // leaves this line without the "made" line after it.
+                tracing::trace!(?shaders, "host pipeline: creating");
+                super::blobs::pipeline(
+                    &name,
+                    "compute",
+                    // SAFETY: the description points at live data; the cached
+                    // blob outlives the call.
+                    |cached| unsafe {
+                        host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
+                    },
+                )
             };
-            let name = super::blobs::name("compute", &root_blob, &[dxil(0)], "");
-            // Before the host compiles it: a crash in the driver's compiler
-            // leaves this line without the "made" line after it.
-            tracing::trace!(?shaders, "host pipeline: creating");
-            let made = super::blobs::pipeline(
-                &name,
-                "compute",
-                // SAFETY: the description points at live data; the cached
-                // blob outlives the call.
-                |cached| unsafe {
-                    host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
-                },
-            );
+            // 2026-12-15: a refused optional variant retries the existing
+            // replacement before the normal pure-translation fallback.
+            let made = if crate::rev7::gi()
+                && !fallback
+                && let [stage] = bound.as_mut_slice()
+                && stage.translated().replaced
+                && let Some((pass, bytes)) = crate::shader_replace::gi_variant(
+                    &stage.shader.hash, &stage.translated().host, dxil(0),
+                )
+            {
+                match make(bytes) {
+                    Ok(pso) => {
+                        stage.gi = Some(pass);
+                        tracing::info!(hash = %stage.shader.hash, ?pass, "NVIDIA GI slot pipeline active");
+                        Ok(pso)
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, ?pass, "GI slot pipeline refused, retrying ordinary replacement");
+                        make(dxil(0))
+                    }
+                }
+            } else {
+                make(dxil(0))
+            };
             let pso = match made {
                 Ok(pso) => pso,
                 // (vodka 490597c, 2026-12-10: once more from the translation.)
@@ -1084,6 +1136,7 @@ impl HostPipeline {
                 inputs: Vec::new().into(),
                 input_ranges: [(0, 0); 32],
                 rects: false,
+                tile_pso: None,
                 state: String::new(),
                 samples: 1,
                 sample_mask: u32::MAX,
@@ -1116,12 +1169,41 @@ impl HostPipeline {
         let sample_mask = if quad { u32::MAX } else { g.sample_mask };
         let state = if quad { format!("{} quad mask", g.describe()) } else { g.describe() };
         if mesh.is_some() {
-            // "triangles": the stream names its topology (`mesh_pipeline`).
-            let name = super::blobs::name("mesh triangles", &root_blob, &[dxil(0), dxil(1)], &state);
-            // Before the host compiles it: a crash in the driver's compiler
-            // leaves this line without the "made" line after it.
+            // 2026-12-16. Link only an oversized ordinary pair. The generated
+            // quad-mask stage has no source. Hash precisely the bytes used on
+            // each attempt and preserve warm-up's deliberate on-disk skip.
+            let paired = if !is_amd && quad_stage.is_none() && cmac_shader::emit::rev9_mesh_enabled() {
+                linked::pair(&stages, dxil(0), dxils.get(1).and_then(Option::as_deref), fallback)
+            } else {
+                None
+            };
+            let make_mesh = |ms: &[u8], ps: &[u8]| {
+                let name = super::blobs::name("mesh triangles", &root_blob, &[ms, ps], &state);
+                let bytes = |b: &[u8]| if b.is_empty() {
+                    D3D12_SHADER_BYTECODE::default()
+                } else {
+                    D3D12_SHADER_BYTECODE { pShaderBytecode: b.as_ptr().cast(), BytecodeLength: b.len() }
+                };
+                mesh_pipeline(&host.device, &root, bytes(ms), bytes(ps), g, sample_mask, depth_bounds, &name)
+            };
             tracing::trace!(?shaders, "host pipeline: creating");
-            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, sample_mask, depth_bounds, &name) {
+            let made = if let Some(pair) = paired {
+                match make_mesh(&pair.mesh, pair.pixel.as_deref().unwrap_or_default()) {
+                    Ok(pso) => {
+                        static FIRST: std::sync::Once = std::sync::Once::new();
+                        FIRST.call_once(|| tracing::info!("rev9 linked mesh pipeline"));
+                        Ok(pso)
+                    }
+                    Err(_) if super::blobs::passed_over() => return None,
+                    Err(error) => {
+                        tracing::warn!(%error, ?shaders, "rev9 linked mesh refused, retrying original stages");
+                        make_mesh(dxil(0), dxil(1))
+                    }
+                }
+            } else {
+                make_mesh(dxil(0), dxil(1))
+            };
+            let pso = match made {
                 Ok(pso) => pso,
                 // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
                 Err(_) if super::blobs::passed_over() => return None,
@@ -1154,6 +1236,7 @@ impl HostPipeline {
                 inputs: Vec::new().into(),
                 input_ranges: [(0, 0); 32],
                 rects: false,
+                tile_pso: None,
                 state: String::new(),
                 samples: g.samples.Count.max(1),
                 sample_mask: g.sample_mask,
@@ -1285,6 +1368,55 @@ impl HostPipeline {
             cull = g.rasterizer.CullMode.0,
             "host pipeline: graphics state"
         );
+        // 2026-12-15: adapt vodka 926b76c tiled lighting to a second, explicitly
+        // keyed PSO. Keep the original root, layout checks and GS fully usable
+        // for indexed and partial rectangles and driver refusals. Rev 8's
+        // indirect path uses this same root but a distinct, paired VS.
+        let tile_program = if g.topology.0 == RECTANGLES && !is_amd
+            && (crate::rev7::tiles() || crate::rev8::tiles()) && stages.len() == 2
+            && tiles::known(&stages[0].0.hash)
+        {
+            if rect_gs.is_none() || fallback || quad {
+                tiles::decision("original GS unavailable or variant requested");
+                None
+            } else if !tiles::matches(bound[0].translated(), dxil(0), dxil(1)) {
+                tiles::decision("vertex bindings or linked signatures changed");
+                None
+            } else if crate::rev8::tiles()
+                && (!cmac_shader::emit::host_nvidia() || !tiles::paired(g, bound[1].translated()))
+            {
+                tiles::decision("paired draw needs NVIDIA and an opaque read-only pass");
+                None
+            } else {
+                let bytes = crate::shader_replace::tile_vertex();
+                if bytes.is_none() {
+                    tiles::decision("missing or incompatible tile shader for the active heap");
+                }
+                bytes
+            }
+        } else { None };
+        let tile_pso = if let Some(bytes) = tile_program {
+            desc.GS = D3D12_SHADER_BYTECODE::default();
+            desc.VS = D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
+            desc.InputLayout = D3D12_INPUT_LAYOUT_DESC::default();
+            let id = super::blobs::name("cmac direct tiles v1", &root_blob, &[bytes, dxil(1)], &state);
+            // 2026-12-15: preserve the primary discovery record on success,
+            // a warm disk hit, or driver rejection of this extra PSO.
+            super::blobs::secondary(|| match make(&desc, &id) {
+                Ok(p) => {
+                    if crate::rev8::tiles() {
+                        tiles::decision("paired pipeline ready");
+                    }
+                    Some(p)
+                }
+                Err(e) => {
+                    if !super::blobs::passed_over() {
+                        tracing::warn!(error = %e, "rev7 tile variant refused, keeping rectangle geometry");
+                    }
+                    None
+                }
+            })
+        } else { None };
         let (inputs, input_ranges) = input_layout(g.elements());
         Some(HostPipeline {
             compute: false,
@@ -1297,6 +1429,7 @@ impl HostPipeline {
             inputs,
             input_ranges,
             rects: rect_gs.is_some(),
+            tile_pso,
             samples: g.samples.Count.max(1),
             sample_mask: g.sample_mask,
             quad_stage: quad_stage.is_some(),

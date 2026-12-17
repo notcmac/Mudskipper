@@ -1523,7 +1523,19 @@ CMAC_GPU_DETILE engine-specific: cmac detiles streamed block-compressed texture 
 CMAC_ALIAS_FLOAT_APART engine-specific: cmac's alias pool never lets the shoreline's RGBA32F storage texture and a packed-float target share memory unless they overlap whole (the blue fringe at the water's edge), on unless 0 (cmac-gpu poolheap.rs, vodka v0.6.0 f66e98a, #443 by rison1337, round 6, 2026-12-11); cmac's alias pool only
 CMAC_FEED_WAIT_SLEEP engine-specific: cmac's fed heap sleeps 1 ms at a time after its spins and yields while it waits for the title's writers, on unless 0 (cmac-gpu heapfeed.rs, vodka v0.6.0 f66e98a, round 6, 2026-12-11); cmac only
 CMAC_HITCH_MS diagnostic: cmac logs a frame at or over this many milliseconds (65 unless set, 0 off) at warn with its waits (cmac-gpu host.rs, vodka v0.6.0 360e65a after recompdev/tequila, round 6, 2026-12-11)
-CMAC_THIN_PRIORITY engine-specific: cmac's deferred-list translator threads run above normal and opt out of power throttling, on unless 0 as in vodka (cmac-gpu list/thin.rs, vodka v0.6.0 360e65a, round 6, 2026-12-11); Mudskipper has no such threads
+CMAC_THIN_PRIORITY engine-specific: CMAC list translators stay above normal with power throttling disabled by default (vodka 360e65a). Normal retains the legacy control. Opt in to normal-unthrottled or demand to hold power requests equal. Review after six-core timing comparisons (list/thin.rs, 2026-12-15)
+CMAC_THIN_LARGEST engine-specific: off by default. Schedule pending translations by outstanding chunks only. Review after comparing submission tails and starvation on six cores (list/thin.rs, 2026-12-15)
+CMAC_DESCRIPTOR_PARK engine-specific: off by default. Wait on the descriptor writer after 128 spins. Review after concurrent recording and motion checks (descriptor.rs, 2026-12-15)
+CMAC_REV5 engine-specific: off by default. Local NVIDIA trials isolate translation, upload reuse, pipeline preparation, draw bindings, descriptor bookkeeping and diagnostic sampling. Rev 6 adds optional sampler, recorder, pipeline, streaming, RT sizing, Reflex and pad trials (rev5.rs, 2026-12-15)
+CMAC_REV7 engine-specific: off by default. Local NVIDIA trials for tiled lighting, GI bindings, submit timing, texture upload and command translation (rev7.rs, 2026-12-15)
+CMAC_GI_SLOTS_V1 engine-specific: internal compile-time DXC define for the optional CMAC_REV7 GI variant, no runtime setting (apps/cmac/build.rs, 2026-12-15)
+CMAC_ADAPTIVE_SUBMIT engine-specific: off by default. Adjust safe split limits and estimated worker costs for the NVIDIA queue on measured frames (rev4.rs, 2026-12-15)
+CMAC_THIN_EARLY_WAKE engine-specific: off by default. Notify a waiting submitter after publication before worker cleanup (thin.rs, 2026-12-15)
+CMAC_RT_SCOPED engine-specific: off by default. Order shared scratch and instance arrays only with proven identities and dependencies (rt.rs, 2026-12-15)
+CMAC_DETILE_DRAIN engine-specific: off by default. Compare frame, drain and same-frame best fit reuse of the same two texture scratch buffers. Review after upload bursts on 8 GB cards (detile_gpu.rs, 2026-12-15)
+CMAC_TRACE_WORK engine-specific: off by default. Measure translation, descriptor waits and upload fallbacks. Review after the first NVIDIA paired captures (rev3.rs, 2026-12-15)
+CMAC_TRACE_PIPELINES engine-specific: off by default. Trace pipeline keys and creation cost locally. Review after the first cold and warm cache reconciliation (pipeline/blobs.rs, 2026-12-15)
+MUD_NV_TRIAL engine-specific: off by default. Launcher passes a named one-run RTX comparison to CMAC with DLSS preset K. Review after the local NVIDIA benchmark round (launcher/cmac.rs, 2026-12-15)
 CMAC_THIN_CORES engine-specific: cmac binds its deferred-list translator threads to the title's frame cores, off unless 1 as in vodka (cmac-gpu list/thin.rs, vodka v0.6.0 360e65a, round 6, 2026-12-11); Mudskipper has no such threads
 
 # Round 7 (2026-12-12): the CMAC Engine's new switches (nvidia/cmac, NVIDIA cards only); Mudskipper's AMD engine has none of them.
@@ -1657,3 +1669,12 @@ MUD_STATE_FOLD engine-specific: the AMD engine's texture uploads taken out of it
 MUD_RT_COMPACT_LONG engine-specific: with host compaction (MUD_RT_HOST_COMPACT, on), the AMD engine's bottom levels built again at an address within 5 s of the last build there are built as the title asks, without compaction allowed and its size asked; the others as before (crates/mudskipper-gpu/src/rt/builds/options.rs, the fps plan's 3.4, 2026-12-14); the size told to the title covers both; on by default since 2026-12-14 (the user's drive 01:13 with the fps plan's switches: heavy traffic 36 to 43 fps, 1% low 10 to 21), 0 or off turns it off, MUD_AB can pick it; cmac has no switch of that name (2026-12-14)
 MUD_BAKE_HURRY engine-specific: the AMD engine's written-down lists (crates/mudskipper-gpu/src/list/thin.rs, the fps plan's 1.2, 2026-12-14): at a bake's bind (MUD_THIN_BAKE), the lists it waits for that still wait for a translator thread go ahead of every list not submitted, and the waiting title thread translates itself each that no translator has begun, up to what was handed over by then (the same calls in the same order); off by default (1 on), MUD_AB can pick it; cmac has no switch of that name (2026-12-14)
 MUD_UNFOLD_EARLY engine-specific: the AMD engine's line of submissions (crates/mudskipper-gpu/src/queue/behind.rs and behind/early.rs, the fps plan's 2.1, 2026-12-14): a translated submission's parts (crate::list::detach) are made by the translator thread that ends its last list, not by the line at its turn, and wait in its entry for that turn; never with MUD_SUBMIT_PREP or MUD_COMPUTE_QUEUE on; on by default since 2026-12-14 (the user's drive 01:13 with the fps plan's switches: heavy traffic 36 to 43 fps, 1% low 10 to 21), 0 or off turns it off, MUD_AB can pick it; cmac has no switch of that name (2026-12-14)
+CMAC_REV8 engine-specific: off by default. Local NVIDIA recording, overlap, indirect lighting and compute trials (rev8.rs, 2026-12-15)
+CMAC_GI_SLOTS_V2 engine-specific: internal DXC macro for optional Rev 8 GI shaders (2026-12-15)
+CMAC_TILE_PAIRED engine-specific: internal DXC macro for optional Rev 8 indirect lighting shaders (2026-12-15)
+
+# 2026-12-16. Test only. The shared launcher checks the selected adapter.
+CMAC_REV9 engine-specific: NVIDIA local demand, admission and shadow trials (rev9.rs)
+CMAC_REV9_DEPTH engine-specific: guarded early depth on eligible NVIDIA pixel programs
+CMAC_REV9_MESH engine-specific: NVIDIA local mesh and pixel linking for oversized outputs (2026-12-16)
+CMAC_REV9_SHADOWS engine-specific: DXC define for the optional packed shadow variants

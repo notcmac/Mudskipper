@@ -2274,7 +2274,8 @@ mod host {
     }
 
     /// The foreground window is one of ours (the title's or our fallback).
-    fn focused() -> bool {
+    // 2026-12-15: also guard physical pad feedback while the title loses focus.
+    pub(super) fn focused() -> bool {
         let mut process = 0;
         // SAFETY: plain queries; a null window gives process 0.
         unsafe {

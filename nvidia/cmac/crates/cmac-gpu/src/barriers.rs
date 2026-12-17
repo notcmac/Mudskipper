@@ -1342,6 +1342,74 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     record(list.list.list7(), &[wait.global()], &[]);
 }
 
+// 2026-12-15: Velox #6316 (0c53ff7, GPL-3.0-or-later) inspired this
+// conservative alternative. Join adjacent explicit mip or slice ranges only
+// after every original state and lifetime entry has been registered. Never
+// change a sync/access mask, move a barrier across a draw or join split halves.
+fn extend_range(left: &mut Texture, right: &Texture) -> bool {
+    if left.resource != right.resource || left.resource.is_null()
+        || left.sync != right.sync || left.sync.iter().any(|s| s & SYNC_SPLIT != 0)
+        || left.layout != right.layout || left.access != right.access
+        || left.flags != 0 || right.flags != 0
+        || left.sub[4..] != right.sub[4..] || left.sub[5] == 0
+    {
+        return false;
+    }
+    let a = left.sub;
+    let b = right.sub;
+    // A zero mip count encodes a flat subresource index or WHOLE.
+    if [a[1], a[3], b[1], b[3]].contains(&0) {
+        return false;
+    }
+    for i in [0, 2] {
+        let j = 2 - i;
+        if a[j..j+2] != b[j..j+2] || a[i].checked_add(a[i+1]) != Some(b[i]) {
+            continue;
+        }
+        let Some(n) = a[i+1].checked_add(b[i+1]) else { return false };
+        if a[i].checked_add(n).is_none() {
+            return false;
+        }
+        left.sub[i+1] = n;
+        return true;
+    }
+    false
+}
+
+fn compact_ranges(textures: &mut Vec<Texture>) {
+    // dedup_by passes the later element first and retains the earlier one.
+    textures.dedup_by(|later, earlier| extend_range(earlier, later));
+}
+
+#[test]
+fn adjacent_ranges_preserve_exact_coverage_and_never_erase_a_hazard() {
+    let a = Texture {
+        sync: [1, 2], access: [1, 4], layout: [1, 2], flags: 0,
+        resource: std::ptr::dangling_mut::<u8>().cast(), sub: [0, 1, 0, 1, 0, 1],
+    };
+    let b = Texture { sub: [1, 2, 0, 1, 0, 1], ..a };
+    let c = Texture { sub: [0, 3, 1, 1, 0, 1], ..a };
+    let mut v = vec![a, b, c];
+    compact_ranges(&mut v);
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].sub, [0, 3, 0, 2, 0, 1]);
+    for other in [
+        a, c, Texture { flags: 1, ..b }, Texture { sub: WHOLE, ..b },
+        Texture { sub: [2, 1, 0, 1, 0, 1], ..b }, Texture { sub: [1, 1, 0, 1, 1, 1], ..b },
+        Texture { sub: [1, u32::MAX, 0, 1, 0, 1], ..b },
+        Texture { access: [0, 4], ..b }, Texture { layout: [1, 3], ..b },
+        Texture { resource: std::ptr::null_mut(), ..b },
+    ] {
+        let mut v = vec![a, other];
+        compact_ranges(&mut v);
+        assert_eq!(v.len(), 2);
+    }
+    let split = |t| Texture { sync: [SYNC_SPLIT, 0], ..t };
+    let mut v = vec![split(a), split(b)];
+    compact_ranges(&mut v);
+    assert_eq!(v.len(), 2);
+}
+
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
@@ -1436,6 +1504,12 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
             // From LarpCity (larpcity/larp, GPL-3.0) #6271 3f516a155: zeros for pooled textures the title
             // discards for its shaders to read or write (`CMAC_DISCARD_ZEROS`, 2026-12-12, round 8).
             if read.zeroed.is_empty() && read.copied.is_empty() {
+                // 2026-12-15: keep index-sensitive clear, copy and twin paths intact.
+                if read.textures.len() > 1 && read.twins.is_empty() && crate::rev5::ranges() {
+                    let before = read.textures.len();
+                    compact_ranges(&mut read.textures);
+                    crate::rev5::barriers(before, read.textures.len());
+                }
                 record(list.list.list7(), &read.kept, &read.textures);
             } else {
                 zero_textures(list, read);

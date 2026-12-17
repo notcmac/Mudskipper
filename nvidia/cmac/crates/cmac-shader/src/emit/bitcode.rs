@@ -444,6 +444,34 @@ impl Module {
         self.constant(ty, Const::Aggregate(ids))
     }
 
+    // 2026-12-16. Adapted from skuza-oss/vodka v0.7.5, GPL-3.0-or-later.
+    // A linked mesh/pixel pair drops unused rows. Renumber only signature IDs,
+    // keeping the actual register, column and vertex operands unchanged. Refuse
+    // a dynamic or unmatched read and let the caller use the ordinary pair.
+    pub(super) fn remap_pixel_inputs(&mut self, map: &[(u32, u8)]) -> Option<()> {
+        for i in 0..self.insts.len() {
+            let Op::Call(f, args) = &self.insts[i].op else { continue };
+            let name = &self.funcs[*f as usize].name;
+            if !name.starts_with("dx.op.loadInput.") && !name.starts_with("dx.op.attributeAtVertex.") {
+                if name.starts_with("dx.op.eval") {
+                    return None;
+                }
+                continue;
+            }
+            let old = usize::try_from(self.int_value(*args.get(1)?)?).ok()?;
+            let col = u8::try_from(self.int_value(*args.get(3)?)?).ok()?;
+            let &(id, width) = map.get(old)?;
+            if col >= width {
+                return None;
+            }
+            let value = self.i32(id);
+            if let Op::Call(_, args) = &mut self.insts[i].op {
+                args[1] = value;
+            }
+        }
+        Some(())
+    }
+
     /// The value of an integer constant; `None` for anything else.
     pub fn int_value(&self, v: V) -> Option<i64> {
         match v {
@@ -2800,6 +2828,24 @@ fn write_into(out: &mut String, args: std::fmt::Arguments) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 2026-12-16. The Rev 9 remap cannot remove a read or move its column or vertex.
+    #[test]
+    fn rev9_mesh_pixel_reads_keep_their_component_and_vertex() {
+        let mut s = crate::emit::shader::Shader::new(true);
+        let old = s.m.i32(2);
+        let row = s.m.i32(0);
+        let col = s.m.i8(1);
+        let vertex = s.m.i8(2);
+        let read = s.op(s.entry, "attributeAtVertex.f32", Attr::ReadNone, s.t.f32,
+                        137, &[old, row, col, vertex]);
+        assert!(s.m.remap_pixel_inputs(&[(0, 0), (0, 4), (1, 1)]).is_none());
+        s.m.remap_pixel_inputs(&[(0, 0), (0, 4), (1, 2)]).unwrap();
+        let V::Inst(i) = read else { panic!("expected attribute read") };
+        let Op::Call(_, args) = &s.m.insts[i as usize].op else { panic!("expected call") };
+        assert_eq!(s.m.int_value(args[1]), Some(1));
+        assert_eq!(&args[2..], &[row, col, vertex]);
+    }
 
     #[test]
     fn writer_record_bytes_matches_record() {

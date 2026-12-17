@@ -160,6 +160,8 @@ pub const WAVE_UNIFORM: u32 = 1 << 26;
 /// `rewrite_interval_scan_loops` (efcd2ae, #3145): the 176-byte interval scan loop as a
 /// wave's joint scan. Vodka runs it with [`FOLD`] and [`WIDE`], the bit is ours.
 pub const SCAN: u32 = 1 << 27;
+/// 2026-12-15. Opt-in elimination of redundant pixel kills and dead output arms.
+pub const DISCARDS: u32 = 1 << 31;
 
 /// The passes over the module.
 pub const MODULE: u32 = DEAD
@@ -183,7 +185,8 @@ pub const MODULE: u32 = DEAD
     | RAW_READS
     | NARROW
     | WAVE_UNIFORM
-    | SCAN;
+    | SCAN
+    | DISCARDS;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST;
 
@@ -737,7 +740,7 @@ impl Module {
         // function: the passes ported from vodka make calls of their own.)
         let mut effects = self.effects();
         let mut dead_clean = false;
-        if passes & (MODULE & !DEAD & !BARRIERS & !GUARDS) != 0 {
+        if passes & (MODULE & !DEAD & !BARRIERS & !GUARDS & !DISCARDS) != 0 {
             // Values merged in one round can make two joins the same in
             // the next (a loop's registers that only go round), and a
             // branch that goes one way leaves blocks with one way in.
@@ -852,6 +855,10 @@ impl Module {
             }
         }
         if passes & DEAD != 0 {
+            // 2026-12-15. Rerun reachability even for an output-only edit.
+            if passes & DISCARDS != 0 && self.simplify_discarded_outputs() {
+                dead_clean = false;
+            }
             if effects.len() != self.funcs.len() {
                 effects = self.effects();
             }
@@ -906,7 +913,7 @@ impl Module {
             changed |= self.fold_quad_derivatives();
         }
         if passes & (FOLD | DEAD) == (FOLD | DEAD) {
-            // (does nothing unless the module is one written with fast maths: `emit::FAST_FP`)
+            // 2026-12-16. FAST_FP or the narrowly scoped COLOR_MAD path.
             changed |= self.contract_non_strict_fmad();
         }
         if passes & RAW_READS != 0 {
@@ -2407,6 +2414,54 @@ impl Module {
     }
 
     // ==== END OF SET 1 ====
+
+    // 2026-12-15. Adapted from vodka #2512 (c109b7e, GPL-3.0-or-later).
+    // Only the final store loses the arm belonging to a killed lane.
+    // Leave the original select in SSA for derivatives and other readers.
+    fn simplify_discarded_outputs(&mut self) -> bool {
+        if !self.funcs.iter().any(|f| f.name == "dx.op.discard") {
+            return false;
+        }
+        let inverse = |m: &Self, a: V, b: V| {
+            let xor = |v, test| matches!(m.op_of(v), Some(&Op::Bin(Bin::Xor, x, y))
+                if (x == test && m.int_k(y) == Some((1, 1))) ||
+                   (y == test && m.int_k(x) == Some((1, 1))));
+            xor(a, b) || xor(b, a)
+        };
+        let mut changed = false;
+        let mut killed = Vec::new();
+        for b in 0..self.blocks.len() {
+            killed.clear();
+            let mut body = std::mem::take(&mut self.blocks[b].body);
+            body.retain(|&id| {
+                let idx = id as usize;
+                let Op::Call(f, args) = &self.insts[idx].op else { return true };
+                let name = &self.funcs[*f as usize].name;
+                if name == "dx.op.discard" && args.len() == 2 {
+                    let cond = args[1];
+                    if self.int_k(cond) == Some((1, 0)) || killed.contains(&cond) {
+                        changed = true;
+                        return false;
+                    }
+                    killed.push(cond);
+                } else if !killed.is_empty() && args.len() == 5 && name.starts_with("dx.op.storeOutput.")
+                    && let Some(&Op::Select(cond, yes, no)) = self.op_of(args[4])
+                    && let Some(value) = killed.iter().find_map(|&dead| {
+                        if dead == cond { Some(no) }
+                        else if inverse(self, cond, dead) { Some(yes) }
+                        else { None }
+                    })
+                    && let Op::Call(_, args) = &mut self.insts[idx].op
+                {
+                    args[4] = value;
+                    changed = true;
+                }
+                true
+            });
+            self.blocks[b].body = body;
+        }
+        changed
+    }
 
     /// The flags of the group barrier `inst_idx` is, if it is one with constant flags.
     ///
@@ -9318,9 +9373,10 @@ impl Module {
     /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) c3fd1d4 and f9586a2, as at v0.5.2
     /// (2026-12-10). Ours: it does nothing unless the module has fast maths and allows the
     /// contraction (vodka tests that where it calls it), and says whether it changed the
-    /// module.
+    /// module. 2026-12-16. COLOR_MAD additionally admits a product and
+    /// sum used only by one final floating-point color store on NVIDIA.
     fn contract_non_strict_fmad(&mut self) -> bool {
-        if !self.fast_fp || !self.allow_fmad_contract {
+        if !self.allow_fmad_contract {
             return false;
         }
         let strict_fp = self.strict_fp_insts();
@@ -9349,6 +9405,26 @@ impl Module {
             }
         }
         let mut changed = false;
+        // 2026-12-16. With normal floating-point rules keep every
+        // intermediate multiply intact. The sum must feed exactly one
+        // storeOutput.f32, directly. In particular no alpha or depth test,
+        // conversion, coordinate or branch may observe the rounded sum.
+        let mut direct = Vec::new();
+        if !self.fast_fp {
+            direct.resize(self.insts.len(), false);
+            for (b, block) in self.blocks.iter().enumerate() {
+                if !reached[b] { continue; }
+                for &id in &block.body {
+                    if let Op::Call(f, args) = &self.insts[id as usize].op
+                        && self.funcs[*f as usize].name == "dx.op.storeOutput.f32"
+                        && let [_, _, _, _, V::Inst(sum)] = args.as_slice()
+                        && uses[*sum as usize] == 1
+                    {
+                        direct[*sum as usize] = true;
+                    }
+                }
+            }
+        }
         let mut fmad_decl: Option<(u32, V)> = None;
         for b in 0..self.blocks.len() {
             if !reached[b] {
@@ -9356,7 +9432,7 @@ impl Module {
             }
             for pos in 0..self.blocks[b].body.len() {
                 let i = self.blocks[b].body[pos];
-                if strict_fp[i as usize]
+                if (!self.fast_fp && !direct[i as usize]) || strict_fp[i as usize]
                     || !matches!(self.types[self.insts[i as usize].ty.0 as usize], TypeDef::Float)
                 {
                     continue;
@@ -9788,6 +9864,57 @@ impl Module {
             }
         }
         u
+    }
+
+    // 2026-12-16. Adapt the live-code test from skuza-oss/vodka v0.7.5
+    // (GPL-3.0-or-later, Module::usage). Run only for eligible Rev 9 pixels.
+    // A positive list also catches helpers, atomics, discarded fragments,
+    // implicit gradients and future side effects without changing normal usage().
+    pub(crate) fn color_only_for_early_depth(&self) -> bool {
+        let reached = self.reached();
+        let mut writes_color = false;
+        for (_, block) in self.blocks.iter().enumerate().filter(|(i, _)| reached[*i]) {
+            for &id in &block.body {
+                let (f, args) = match &self.insts[id as usize].op {
+                    Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) => return false,
+                    Op::Call(f, args) => (&self.funcs[*f as usize], args),
+                    _ => continue,
+                };
+                let Some(code) = args.first().and_then(|&v| self.int_value(v)) else {
+                    return false;
+                };
+                // Only storeOutput can write. The caller checks every output semantic.
+                if code == 5 && f.name.starts_with("dx.op.storeOutput.") {
+                    writes_color = true;
+                    continue;
+                }
+                if !f.name.starts_with("dx.op.") || !matches!(effect(f), Effect::Pure | Effect::Reads) {
+                    return false;
+                }
+                match code {
+                    // loadInput, arithmetic, handles and CBVs. DXIL derivatives
+                    // (83..86) share the unary overload with ordinary arithmetic.
+                    4 | 6..=59 | 124..=134 | 217 | 218 => {}
+                    // SampleLevel, SampleGrad (explicit gradients), texture/buffer
+                    // reads, status, dimensions and raw loads. No comparison samplers.
+                    62 | 63 | 66 | 68 | 71 | 72 | 139 => {}
+                    // Reject UAV, ordered, coherent and comparison handles, even
+                    // for a one-component load that needs no TypedUAVLoads flag.
+                    216 => {
+                        let Some(V::Const(props)) = args.get(2) else { return false };
+                        let Const::Aggregate(fields) = &self.consts[*props as usize].1 else {
+                            return false;
+                        };
+                        let Some(&first) = fields.first() else { return false };
+                        if self.int_value(V::Const(first)).is_none_or(|kind| kind & 0xf000 != 0) {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        writes_color
     }
 
     /// A constant table no remaining load reads leaves the module (the
@@ -15404,6 +15531,54 @@ mod pr3145_tests {
     }
 
     // From vodka efcd2ae (#3145), with the pass's own bit and the bit left out (2026-12-10).
+    // 2026-12-15. A kill affects later stores in its own block only.
+    #[test]
+    fn discarded_lanes_keep_their_select_for_other_readers() {
+        let mut k = kit();
+        let m = &mut k.m;
+        let b = k.b;
+        let word = m.int(32);
+        let bit = m.int(1);
+        let void = m.void();
+        let ft = m.func_ty(void, vec![word, bit]);
+        m.ptr(ft);
+        let discard = m.function("dx.op.discard", ft, Some(Attr::NoUnwind), false);
+        let ft = m.func_ty(void, vec![word; 5]);
+        m.ptr(ft);
+        let store = m.function("dx.op.storeOutput.i32", ft, Some(Attr::NoUnwind), false);
+        let zero = m.i32(0);
+        let one = m.i32(1);
+        let op = m.i32(82);
+        let op_out = m.i32(5);
+        let off = m.bool(false);
+        let on = m.bool(true);
+        let input = m.call(b, k.reads, vec![zero, zero]);
+        let cond = m.cmp(b, pred::EQ, input, zero);
+        let inv = m.bin(b, Bin::Xor, cond, on);
+        let a = m.select(b, cond, one, zero);
+        let c = m.select(b, inv, one, zero);
+        let output = |m: &mut Module, block, value| m.call(block, store, vec![op_out, zero, zero, zero, value]);
+        let pre = output(m, b, a);
+        m.call(b, discard, vec![op, off]);
+        m.call(b, discard, vec![op, cond]);
+        m.call(b, discard, vec![op, cond]);
+        let post = output(m, b, a);
+        let neg = output(m, b, c);
+        let side = m.call(b, k.writes, vec![zero, a]);
+        let next = m.new_block();
+        let other = output(m, next, a);
+        assert!(m.simplify_discarded_outputs());
+        assert!(!m.simplify_discarded_outputs());
+        let arg = |v: V, n: usize| {
+            let Some(Op::Call(_, args)) = m.op_of(v) else { panic!("call") };
+            args[n]
+        };
+        assert_eq!((arg(pre, 4), arg(post, 4), arg(neg, 4)), (a, zero, one));
+        assert_eq!((arg(side, 1), arg(other, 4)), (a, a));
+        assert_eq!(m.blocks[b].body.iter().filter(|&&id|
+            matches!(m.op_of(V::Inst(id)), Some(Op::Call(f, _)) if m.funcs[*f as usize].name == "dx.op.discard")).count(), 1);
+    }
+
     #[test]
     fn redundant_barriers_collapse_unless_separated_by_memory_ops() {
         let build = || {

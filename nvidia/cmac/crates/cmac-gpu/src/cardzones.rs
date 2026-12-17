@@ -128,22 +128,93 @@ pub(crate) fn times() -> bool {
     *ON.get_or_init(|| cmac_core::switch::on("CMAC_CARD_TIMES"))
 }
 
+// 2026-12-15: sample whole recordings, not every Nth draw. A timestamp
+// pair can then never charge intervening unsampled work to another pipeline.
+// A detached list owns its heap until it lands. Skip duplicate executions
+// that write the same timestamp slots, and reject partial captures.
+const SKIP_SAMPLE: u64 = 2; // real mark keys are odd, reset is zero
+static OBSERVED: AtomicU64 = AtomicU64::new(0);
+static RECORDED: AtomicU64 = AtomicU64::new(0);
+static LANDED: AtomicU64 = AtomicU64::new(0);
+static REPEATED: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+pub(crate) fn sparse() -> bool {
+    crate::rev5::sample() && !times() && !cmac_tracy::ON
+}
+
+fn chosen(id: u64, frame: u64) -> bool {
+    // A permutation's high bits spread sequential list IDs. Rotate the bin
+    // with frame number to avoid locking onto one position in a fixed scene.
+    id.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 60 == (frame & 15)
+}
+
+#[test]
+fn sampling_rotates_and_avoids_a_fixed_list_period() {
+    for id in [0, 1, 32, 1 << 40, u64::MAX] {
+        assert_eq!((0..16).filter(|&frame| chosen(id, frame)).count(), 1);
+    }
+    for stride in [1, 16, 97, 128] {
+        let n = (0..4096).filter(|&frame| chosen(frame * stride, frame)).count();
+        assert!((200..320).contains(&n));
+    }
+}
+
+// Report only raw sampled time, including per-program totals for programs
+// identified in the last stress run. There is no extrapolation to frame time.
+fn sample_report() {
+    tracing::info!(
+        frame = crate::rev5::frame(),
+        eligible = OBSERVED.swap(0, Ordering::Relaxed),
+        selected = RECORDED.swap(0, Ordering::Relaxed),
+        landed = LANDED.swap(0, Ordering::Relaxed),
+        repeated = REPEATED.swap(0, Ordering::Relaxed),
+        overflow = FULL.swap(0, Ordering::Relaxed),
+        "rev5 sampled GPU recordings, separate recording and retirement windows"
+    );
+    for queue in 0..2 {
+        let Some(sums) = take_sums(queue) else { continue };
+        let Some((_, hz)) = crate::host::host_if_initialized().and_then(|h| h.queue_clock(queue)).filter(|&(_, hz)| hz != 0) else {
+            continue;
+        };
+        let micros = |ticks: u64| ticks as f64 * 1e6 / hz as f64;
+        for program in ["3b8e20bfbc47af72", "2af15279e972b948", "87df99711607dd60"] {
+            let mut total = Sum::default();
+            for (_, s) in sums.marks.iter().filter(|(k, _)| k.contains(program)) {
+                total.stretches += s.stretches;
+                total.ticks += s.ticks;
+                total.longest = total.longest.max(s.longest);
+            }
+            if total.stretches != 0 {
+                tracing::info!(queue, program, stretches = total.stretches, us = micros(total.ticks),
+                    longest_us = micros(total.longest), "rev5 sampled program groups");
+            }
+        }
+        let mut top: Vec<_> = sums.marks.into_iter().collect();
+        top.sort_unstable_by_key(|(_, s)| std::cmp::Reverse(s.ticks));
+        for (group, s) in top.into_iter().take(12) {
+            tracing::info!(queue, group, stretches = s.stretches, us = micros(s.ticks), longest_us = micros(s.longest),
+                "rev5 sampled GPU work");
+        }
+    }
+}
+
 /// Whether lists take timestamps at all in this run.
 #[inline(always)]
 pub fn on() -> bool {
-    cmac_tracy::ON || times()
+    cmac_tracy::ON || times() || sparse()
 }
 
 /// Whether a draw is marked by its pipeline and not by its targets.
 #[inline(always)]
 pub(crate) fn draws_by_pipeline() -> bool {
-    times()
+    times() || sparse()
 }
 
 /// Marks a list keeps: one timestamp each and one at the close. By
 /// pipeline a list marks far more often than for the profiler's zones.
 fn limit() -> usize {
-    if times() { 4095 } else { 255 }
+    if times() { 4095 } else if sparse() { 1023 } else { 255 }
 }
 
 /// Marks not taken since the last report because their list was full.
@@ -288,6 +359,21 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
     if !on() {
         return;
     }
+    // 2026-12-15: freeze selection at the first mark through close or discard.
+    if sparse() {
+        match list.zones.key.load(Ordering::Relaxed) {
+            SKIP_SAMPLE => return,
+            0 => {
+                OBSERVED.fetch_add(1, Ordering::Relaxed);
+                if !chosen(list.id(), crate::rev5::frame()) {
+                    list.zones.key.store(SKIP_SAMPLE, Ordering::Relaxed);
+                    return;
+                }
+                RECORDED.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
     let scope = SCOPE.get();
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
     if list.zones.key.load(Ordering::Relaxed) != key {
@@ -312,7 +398,7 @@ fn marked(
     zones.key.store(key, Ordering::Relaxed);
     let mut m = zones.marks();
     if m.marks.is_empty() {
-        m.on = times() || cmac_tracy::connected();
+        m.on = times() || sparse() || cmac_tracy::connected();
         if m.on && m.stamps.is_none() {
             m.stamps = stamps(limit() as u32 + 2);
             m.on = m.stamps.is_some();
@@ -322,6 +408,10 @@ fn marked(
         return;
     }
     if m.marks.len() == limit() {
+        if sparse() {
+            // No close query or resolve for a partial recording.
+            m.on = false;
+        }
         FULL.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -337,6 +427,9 @@ fn marked(
 /// timestamp, and all of them into the list's buffer.
 pub(crate) fn close(list: &HostList) {
     if !on() {
+        return;
+    }
+    if sparse() && list.zones.key.load(Ordering::Relaxed) == SKIP_SAMPLE {
         return;
     }
     close_on(&list.list, &list.zones);
@@ -747,7 +840,14 @@ pub(crate) fn landed(queue: usize, list: &HostList, sent: Sending) {
     if !on() {
         return;
     }
+    if sparse() && list.zones.key.load(Ordering::Relaxed) == SKIP_SAMPLE {
+        return;
+    }
     landed_on(queue, &list.zones, sent);
+}
+
+pub(crate) fn repeated() {
+    REPEATED.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Whether `a` and `b` are under the same render phase. Compared by the
@@ -767,6 +867,11 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
     // SAFETY: the mapped buffer the list's run copied `closed` timestamps
     // into; the run is over.
     let t = unsafe { std::slice::from_raw_parts(stamps.at, m.closed + usize::from(m.probed)) };
+    if sparse() {
+        LANDED.fetch_add(1, Ordering::Relaxed);
+        sum(queue, &m.marks, t);
+        return;
+    }
     if times() {
         sum(queue, &m.marks, t);
         // The list's end: its close, or behind the read-back a close that
@@ -1005,6 +1110,10 @@ fn between(queue: usize, late: u64) -> Gaps {
 /// summed over all pipelines by the program of their last stage, the
 /// heaviest thirty.
 pub(crate) fn report() {
+    if sparse() {
+        sample_report();
+        return;
+    }
     if !times() {
         return;
     }
@@ -1205,7 +1314,7 @@ pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
             .collect()
     });
     match names.get(hash) {
-        Some(name) if times() => Cow::Owned(format!("{name} [{stage} {hash}]")),
+        Some(name) if times() || sparse() => Cow::Owned(format!("{name} [{stage} {hash}]")),
         Some(name) => Cow::Owned(name.clone()),
         None => Cow::Owned(format!("{stage} {hash}")),
     }

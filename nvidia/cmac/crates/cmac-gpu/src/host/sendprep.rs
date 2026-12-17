@@ -110,7 +110,9 @@ fn parts() -> usize {
 
 // The counters, since the start.
 const CALLS: usize = 0;
-const SMALL: usize = 1;
+// Rev 7, 2026-12-15: separate the two small-call reasons without adding
+// an atomic to the hot path. Only underweight calls can benefit from tuning.
+const UNDER_WEIGHT: usize = 1;
 const SPLIT: usize = 2;
 const GROUPS: usize = 3;
 const EARLY: usize = 4;
@@ -132,7 +134,150 @@ const LATER_BLOCKED: usize = 17;
 const UNMATCHED: usize = 18;
 const ORDER_BAD: usize = 19;
 const DEP_UNSENT: usize = 20;
-const N: usize = 21;
+// 2026-12-15: count whole submissions retained for texture readback.
+const CUT_READBACK: usize = 21;
+const TOO_FEW_LISTS: usize = 22;
+const N: usize = 23;
+
+// 2026-12-15: the timed drives sent 1.17 vs 6.59 groups early per frame.
+// Compare the measured lead against planning and extra submission cost before
+// admitting smaller calls. This is a lead estimate, not time saved per frame.
+static EARLY_STEP: AtomicU64 = AtomicU64::new(0);
+
+fn next_step(step: u64, d: &[u64; N], frames: f64, overlap_base: Option<u64>) -> u64 {
+    if frames < 30.0 || d[EARLY] == 0 || d[SUBMITS] == 0
+        || [UNMATCHED, ORDER_BAD, DEP_UNSENT, LATER_BLOCKED].iter().any(|&i| d[i] != 0)
+    {
+        return 0;
+    }
+    let lead = d[ADVANCE_US] as f64;
+    let extra = d[PLAN_US] as f64 + d[OUTSIDE_US] as f64 * d[EARLY] as f64 / d[SUBMITS] as f64;
+    // Rev 8, 2026-12-15: the two drives repeatedly switched 128 -> 256
+    // just above five early groups. Hold an already productive 128 only
+    // while the measured lead clears a 20% margin and estimated CPU cost
+    // stays below 1 ms/frame. Keep the 512 profile and safety vetoes intact.
+    let hold = overlap_base == Some(256) && step == 1
+        && lead > 1.20 * extra && extra < frames * 1_000.0;
+    let limit = if hold { 6.0 } else { 5.0 };
+    if lead < extra || d[PLAN_US] as f64 > frames * 220.0 || d[EARLY] as f64 > frames * limit {
+        step.saturating_sub(1)
+    } else if lead > 1.20 * extra && lead > frames * 80.0 && (d[EARLY] as f64) < frames * 3.0 {
+        (step + 1).min(2)
+    } else {
+        step
+    }
+}
+
+/// 2026-12-16. At weight 256 only 0.84 groups/frame reached the
+/// queue early in the Rev 8 drive. A zero early count was keeping that
+/// threshold indefinitely. Probe 128 on the next complete healthy window
+/// instead. Never force a split, add groups or change the dependency vetoes.
+fn middle_step(d: &[u64; N], frames: f64) -> u64 {
+    if frames < 30.0 || [UNMATCHED, ORDER_BAD, DEP_UNSENT, LATER_BLOCKED].iter().any(|&i| d[i] != 0) {
+        return 0;
+    }
+    let overhead = d[PLAN_US] as f64
+        + d[OUTSIDE_US] as f64 * d[EARLY] as f64 / d[SUBMITS].max(1) as f64;
+    u64::from(overhead <= frames * 1_500.0 && d[EARLY] as f64 <= frames * 7.0)
+}
+
+#[test]
+fn retry_an_empty_window_but_respect_safety_and_submission_cost() {
+    let mut d = [0; N];
+    assert_eq!(middle_step(&d, 22.0), 0);
+    assert_eq!(middle_step(&d, 200.0), 1);
+    for counter in [ORDER_BAD, UNMATCHED, DEP_UNSENT, LATER_BLOCKED] {
+        d[counter] = 1;
+        assert_eq!(middle_step(&d, 200.0), 0);
+        d[counter] = 0;
+    }
+    d[SUBMITS] = 1000;
+    d[EARLY] = 500;
+    d[OUTSIDE_US] = 600001;
+    assert_eq!(middle_step(&d, 200.0), 0);
+    d[OUTSIDE_US] = 600000;
+    assert_eq!(middle_step(&d, 200.0), 1);
+    d[OUTSIDE_US] = 0;
+    d[EARLY] = 1401;
+    assert_eq!(middle_step(&d, 200.0), 0);
+}
+
+/// 2026-12-15: do not override a manual threshold or another trial.
+fn trial_weight(base: u64) -> u64 {
+    static FIXED: OnceLock<bool> = OnceLock::new();
+    if !crate::rev7::early() || *FIXED.get_or_init(|| {
+        crate::rev4::adaptive() || crate::rev5::split()
+            || std::env::var_os("CMAC_SEND_AS_PREPARED_MIN_WEIGHT").is_some()
+            || std::env::var_os("CMAC_SEND_AS_PREPARED_PARTS").is_some()
+    }) {
+        return base;
+    }
+    // Keep the 512 baseline on lower-thread-count CPUs within one step.
+    base >> EARLY_STEP.load(Relaxed).min(if base >= 512 { 1 } else { 2 })
+}
+
+#[test]
+fn earlier_work_requires_measured_lead_and_no_blocked_flights() {
+    let mut d = [0; N];
+    d[SUBMITS] = 400;
+    d[EARLY] = 200;
+    d[OUTSIDE_US] = 40_000;
+    d[PLAN_US] = 8_000;
+    d[ADVANCE_US] = 60_000;
+    assert_eq!(next_step(0, &d, 200.0, None), 1);
+    assert_eq!(next_step(2, &d, 200.0, None), 2);
+    for i in [ORDER_BAD, LATER_BLOCKED, DEP_UNSENT, UNMATCHED] {
+        d[i] = 1;
+        assert_eq!(next_step(2, &d, 200.0, None), 0);
+        d[i] = 0;
+    }
+    d[ADVANCE_US] = 20_000;
+    assert_eq!(next_step(2, &d, 200.0, None), 1);
+    assert_eq!(next_step(1, &d, 10.0, None), 0);
+}
+
+// Rev 8, 2026-12-15: reconstruct representative five-second windows
+// from both timed drives, rounding the reported per-frame microseconds.
+#[test]
+fn overlap_holds_productive_midpoint_but_backs_off_for_cost_or_risk() {
+    let mut step = 1;
+    for (frames, submits, early, lead, outside, plan) in [
+        (235, 2114, 1372, 1100, 103, 77),
+        (220, 1911, 1195, 970, 85, 78),
+        (250, 2164, 1390, 1390, 131, 90),
+        (226, 1951, 1270, 880, 80, 68),
+    ] {
+        let mut d = [0; N];
+        d[SUBMITS] = submits;
+        d[EARLY] = early;
+        d[ADVANCE_US] = lead * frames;
+        d[OUTSIDE_US] = outside * submits;
+        d[PLAN_US] = plan * frames;
+        let decide = |step, d: &[u64; N], base| next_step(step, d, frames as f64, base);
+        step = decide(step, &d, Some(256));
+        assert_eq!(step, 1);
+        assert_eq!(decide(1, &d, None), 0);
+        assert_eq!(decide(1, &d, Some(512)), 0);
+        assert_eq!(decide(2, &d, Some(256)), 1);
+        for (i, value) in [
+            (EARLY, frames * 6 + 1),
+            (ADVANCE_US, frames * 500),
+            (PLAN_US, frames * 221),
+            (LATER_BLOCKED, 1),
+            (ORDER_BAD, 1),
+            (DEP_UNSENT, 1),
+            (UNMATCHED, 1),
+        ] {
+            let mut changed = d;
+            changed[i] = value;
+            assert_eq!(decide(1, &changed, Some(256)), 0);
+        }
+        // Even a very large apparent lead must not hide expensive calls.
+        d[ADVANCE_US] = frames * 3_000;
+        d[OUTSIDE_US] = submits * 200;
+        assert_eq!(decide(1, &d, Some(256)), 0);
+    }
+}
 
 static TOTAL: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
 static FIRST_FRAME: AtomicU64 = AtomicU64::new(0);
@@ -189,11 +334,20 @@ struct Summary {
 /// to the card is counted among the writes: copies that meet the flights'
 /// writes, and the bytes other copies' flights write under a refresh (a
 /// refresh followed by card copies closes them as that copy's writes).
-fn summary(hosts: &[&super::HostList], line: Option<(&[(usize, usize)], &[(usize, usize, usize)])>) -> Summary {
+fn summary<'a>(
+    hosts: impl Iterator<Item = &'a super::HostList>,
+    line: Option<(&[(usize, usize)], &[(usize, usize, usize)])>,
+    textures: &mut Option<Vec<usize>>,
+) -> Summary {
     use super::Step;
     let mut s = Summary::default();
     for h in hosts {
         let d = h.deferred();
+        // 2026-12-15: collect just the keys under the existing lock. No
+        // texture references or registry guard escape the planning step.
+        if let Some(keys) = textures {
+            keys.extend(d.wrote.keys().copied());
+        }
         s.weight += 1;
         for step in &d.copies {
             s.weight += 1;
@@ -305,6 +459,7 @@ fn rest_reason(p: &Prefix, rest: &[Summary]) -> Option<usize> {
 /// The groups of a call: title-list boundaries `[0, .., n]`, and per title
 /// list its host lists' count.
 struct Plan {
+    readback: bool,
     bounds: Vec<usize>,
     hosts: Vec<usize>,
     summaries: Vec<Summary>,
@@ -317,7 +472,7 @@ fn quick_weight(lists: &[This], threshold: u64) -> u64 {
     use super::Step;
     let mut total = 0u64;
     for &l in lists {
-        for h in crate::list::host_lists_of(l) {
+        for h in crate::list::closed_hosts(l) {
             let d = h.deferred();
             total += 1 + d.copies.len() as u64;
             if total >= threshold {
@@ -342,31 +497,45 @@ fn quick_weight(lists: &[This], threshold: u64) -> u64 {
 /// Plans the cuts of `lists` (the call's lists that run at once).
 #[cfg(test)]
 fn plan(lists: &[This]) -> Plan {
-    plan_with(lists, min_weight())
+    plan_with(lists, min_weight(), parts())
 }
 
-fn plan_with(lists: &[This], threshold: u64) -> Plan {
+fn plan_with(lists: &[This], threshold: u64, groups: usize) -> Plan {
     let n = lists.len();
     let mut seen = super::FastSet::<This>::default();
     if lists.iter().copied().filter(|list| !list.is_null()).any(|list| !seen.insert(list)) {
         add(CUT_TWICE, 1);
-        return Plan { bounds: vec![0, n], hosts: Vec::new(), summaries: Vec::new() };
+        return Plan { readback: false, bounds: vec![0, n], hosts: Vec::new(), summaries: Vec::new() };
     }
-    let hosts: Vec<Vec<&super::HostList>> = lists.iter().map(|&l| crate::list::host_lists_of(l)).collect();
-    let counts: Vec<usize> = hosts.iter().map(Vec::len).collect();
+    // 2026-12-15: the lists are closed. Count each iterator in the same pass
+    // as its summary and avoid the nested temporary vectors.
+    let mut counts = Vec::with_capacity(n);
+    // 2026-12-15: compare ordering and splitting with identical pending-readback protection.
+    let mut textures = (crate::rev4::adaptive() || crate::rev5::guard() || crate::rev5::split() || crate::rev5::order())
+        .then(Vec::new);
     let (written, by_copy) = {
         let line = super::line();
         (line.written.clone(), line.by_copy.clone())
     };
-    let sums: Vec<Summary> = lists.iter().zip(&hosts).map(|(&list, hosts)| {
-        let mut summary = summary(hosts, Some((&written, &by_copy)));
+    let sums: Vec<Summary> = lists.iter().map(|&list| {
+        let mut count = 0;
+        let hosts = crate::list::closed_hosts(list).inspect(|_| count += 1);
+        let mut summary = summary(hosts, Some((&written, &by_copy)), &mut textures);
+        counts.push(count);
         // Keep setup syncs in the first group because they order the whole
         // submission behind earlier work on the other queue.
         summary.run |= crate::list::has_setup_sync(list);
         summary
     }).collect();
-    let bounds = cut_bounds_with(&sums, parts(), threshold);
-    Plan { bounds, hosts: counts, summaries: sums }
+    let bounds = cut_bounds_with(&sums, groups, threshold);
+    // 2026-12-15: vodka v0.7.5 / CUWF #1048, GPL-3.0-or-later.
+    // Ask only for a legal split and only after releasing all deferred locks.
+    let readback = retain_whole(&bounds, textures.as_deref(), crate::copyback::buffers::pending_for);
+    Plan { readback, bounds, hosts: counts, summaries: sums }
+}
+
+fn retain_whole(bounds: &[usize], keys: Option<&[usize]>, pending: impl FnOnce(&[usize]) -> bool) -> bool {
+    bounds.len() > 2 && keys.is_some_and(pending)
 }
 
 #[cfg(test)]
@@ -378,22 +547,25 @@ fn cut_bounds_with(sums: &[Summary], groups: usize, threshold: u64) -> Vec<usize
     let n = sums.len();
     let total: u64 = sums.iter().map(|s| s.weight).sum();
     if total < threshold {
-        add(SMALL, 1);
+        add(UNDER_WEIGHT, 1);
         return vec![0, n];
     }
-    let targets: Vec<u64> = (1..groups).map(|k| total >> (groups - k)).collect();
-    let mut bounds = vec![0];
-    let mut t = 0;
+    // Rev 7, 2026-12-15: adapt vodka v0.7.5 (GPL-3.0-or-later). For two
+    // or three groups, remaining cuts give the shift to the next weight
+    // target. Reserve the bounds once and avoid allocating a target vector.
+    let mut remaining = groups - 1;
+    let mut bounds = Vec::with_capacity(groups + 1);
+    bounds.push(0);
     let mut weight = 0u64;
     let mut prefix = Prefix::default();
     let mut covered = 0;
     let mut tries = 0;
     for j in 1..n {
         weight += sums[j - 1].weight;
-        if t >= targets.len() {
+        if remaining == 0 {
             break;
         }
-        if weight < targets[t] {
+        if weight < total >> remaining {
             continue;
         }
         prefix.take(&sums[covered..j]);
@@ -401,8 +573,8 @@ fn cut_bounds_with(sums: &[Summary], groups: usize, threshold: u64) -> Vec<usize
         match rest_reason(&prefix, &sums[j..]) {
             None => {
                 bounds.push(j);
-                while t < targets.len() && weight >= targets[t] {
-                    t += 1;
+                while remaining != 0 && weight >= total >> remaining {
+                    remaining -= 1;
                 }
             }
             Some(why) => {
@@ -416,7 +588,7 @@ fn cut_bounds_with(sums: &[Summary], groups: usize, threshold: u64) -> Vec<usize
             }
         }
     }
-    add(MISSED, (targets.len() - t) as u64);
+    add(MISSED, remaining as u64);
     bounds.push(n);
     bounds
 }
@@ -462,12 +634,19 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
     line_due();
     add(CALLS, 1);
     if lists.len() < 2 {
-        add(SMALL, 1);
+        add(TOO_FEW_LISTS, 1);
         return false;
     }
-    let threshold = min_weight();
+    // 2026-12-15: one snapshot for the cheap rejection and the full plan.
+    // The dry report, explicit limits and every dependency test keep their meaning.
+    let (threshold, groups) = if m == LIVE {
+        // 2026-12-15: only adjust admission, never change legal cut points.
+        crate::rev4::split(trial_weight(min_weight()), parts())
+    } else {
+        (min_weight(), parts())
+    };
     if quick_weight(lists, threshold) < threshold {
-        add(SMALL, 1);
+        add(UNDER_WEIGHT, 1);
         return false;
     }
     // This tree's (2026-12-10): the sweep `Host::submit` runs ahead of its
@@ -481,8 +660,21 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
     let _registering = super::enter_submit_guard();
     let planning = Instant::now();
     let mut submitted = Some(host.submitted.lock().unwrap_or_else(|e| e.into_inner()));
-    let plan = plan_with(lists, threshold);
+    let plan = plan_with(lists, threshold, groups);
     add(PLAN_US, planning.elapsed().as_micros() as u64);
+    // 2026-12-15: keep both ordering locks through a veto. Returning to the
+    // caller could let another submission drain the first copy. Preserve the
+    // CMAC graphics hook exactly once after releasing the submission lock.
+    if plan.readback {
+        add(CUT_READBACK, 1);
+        let (taken, order) = crate::list::detach(lists);
+        let n_lists = order.len();
+        drop(host.execute_late_group(taken, order, queue, [0; 2], submitted));
+        if queue == crate::queues::GRAPHICS {
+            crate::dlssfg::graphics_submitted(host, n_lists);
+        }
+        return true;
+    }
     let groups = plan.bounds.len() - 1;
     if groups == 1 {
         return false;
@@ -576,6 +768,13 @@ pub(super) fn begin() {
             call.prepared.clear();
         }
     });
+}
+
+/// Rev 8, 2026-12-15: reporting times every potential cut, but live
+/// submissions only need the endpoints used by `sent` to measure the
+/// CPU work outside the steps. Avoid a clock read and TLS access in between.
+pub(super) fn time_every_run(overlap: bool) -> bool {
+    !overlap || mode() == REPORT
 }
 
 /// `Host::submit`: a run's steps have run.
@@ -705,6 +904,21 @@ fn line_due() {
         *shown = (total, frame, now.max(1));
         (d, frame.saturating_sub(since).max(1) as f64, secs)
     };
+    // 2026-12-15: use complete windows with no CPU or GPU waits.
+    if crate::rev7::early() && mode() == LIVE {
+        let last = EARLY_STEP.load(Relaxed);
+        // 2026-12-16. Leave the existing small CPU and manual paths
+        // intact. trial_weight also checks the user's override first.
+        let now = if crate::rev9::lead() && min_weight() == 256 {
+            middle_step(&d, frames)
+        } else {
+            next_step(last, &d, frames, crate::rev8::overlap().then(min_weight))
+        };
+        EARLY_STEP.store(now, Relaxed);
+        if last != now {
+            tracing::info!(threshold = trial_weight(min_weight()), "rev7 submission threshold");
+        }
+    }
     say(&d, frames, &format!("last {secs:.0} s"));
 }
 
@@ -712,17 +926,18 @@ fn say(d: &[u64; N], frames: f64, when: &str) {
     let per = |n: u64| n as f64 / frames;
     let ms = |us: u64| us as f64 / 1e3 / frames;
     let outside = if d[SUBMITS] == 0 { 0.0 } else { d[OUTSIDE_US] as f64 / 1e3 / d[SUBMITS] as f64 };
+    // Rev 7, 2026-12-15: retain the previous small_calls total for comparisons.
     tracing::info!(
         "send as prepared (CMAC_SEND_AS_PREPARED={}) {when}: frames={frames:.0} calls={} split_calls={} small_calls={} \
          groups_per_frame={:.2} sent_early_per_frame={:.2} ms_gained_per_frame={:.2} ({}) \
          outside_steps_ms_per_submission={outside:.3} submissions={} plan_check_ms_per_frame={:.3} \
          later_groups_waited_for_flights={} unmatched={}; cut-offs: named_twice={} run={} title_write={} read_refresh={} \
-         read_fill={} read_host={} read_copy={} targets_missed={}; must be zero: order_violations={} \
-         sent_with_unsent_dependency={}",
+         read_fill={} read_host={} read_copy={} targets_missed={} readback={}; must be zero: order_violations={} \
+         sent_with_unsent_dependency={}; small_calls detail: fewer_than_two_lists={} under_weight={}",
         name(mode()),
         d[CALLS],
         d[SPLIT],
-        d[SMALL],
+        d[UNDER_WEIGHT] + d[TOO_FEW_LISTS],
         per(d[GROUPS]),
         per(d[EARLY]),
         ms(d[ADVANCE_US]),
@@ -743,8 +958,11 @@ fn say(d: &[u64; N], frames: f64, when: &str) {
         d[CUT_READ_HOST],
         d[CUT_READ_COPY],
         d[MISSED],
+        d[CUT_READBACK],
         d[ORDER_BAD],
         d[DEP_UNSENT],
+        d[TOO_FEW_LISTS],
+        d[UNDER_WEIGHT],
     );
 }
 
@@ -753,12 +971,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_legal_experimental_splits_consult_the_readback_registry() {
+        assert!(!retain_whole(&[0, 3], Some(&[9]), |_| panic!()));
+        assert!(!retain_whole(&[0, 1, 3], None, |_| panic!()));
+        assert!(retain_whole(&[0, 1, 3], Some(&[]), |_| true));
+        assert!(retain_whole(&[0, 1, 2, 3], Some(&[9]), |keys| keys.contains(&9)));
+        assert!(!retain_whole(&[0, 1, 3], Some(&[8]), |keys| keys.contains(&9)));
+        assert_eq!(crate::list::closed_hosts(std::ptr::null()).count(), 0);
+    }
+
+    #[test]
     fn only_heavy_batches_are_split_at_title_list_boundaries() {
         let mut lists = [63, 64, 128].map(|weight| Summary { weight, ..Summary::default() });
         assert_eq!(cut_bounds(&lists, 3), [0, 3]);
         lists[0].weight += 1;
         assert_eq!(cut_bounds(&lists, 3), [0, 1, 2, 3]);
         assert_eq!(cut_bounds(&lists, 2), [0, 2, 3]);
+    }
+
+    // Rev 7, 2026-12-15: an odd weight rounds down at each shift. A heavy
+    // first list can satisfy both targets, but a later setup still vetoes it.
+    #[test]
+    fn crossed_targets_collapse_only_at_a_legal_boundary() {
+        let mut lists = [128, 64, 64, 1].map(|weight| Summary { weight, ..Summary::default() });
+        assert_eq!(cut_bounds(&lists, 3), [0, 1, 4]);
+        assert_eq!(cut_bounds(&lists, 2), [0, 1, 4]);
+        lists[1].run = true;
+        assert_eq!(cut_bounds(&lists, 3), [0, 2, 4]);
+        lists[3].run = true;
+        assert_eq!(cut_bounds(&lists, 3), [0, 4]);
     }
 
     #[test]

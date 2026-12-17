@@ -75,7 +75,7 @@ pub fn stage_name(stage: HwStage) -> Option<&'static str> {
 }
 
 /// A resource bound by register, as `PSV0` lists it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Binding {
     /// PSV resource type: 1 sampler, 2 CBV, 3 to 5 SRV (typed, raw,
     /// structured), 6 to 9 UAV (the same, and structured with a counter).
@@ -168,6 +168,9 @@ struct File {
     interface: Option<Interface>,
     /// Same program and interface compiled for the 2M-slot descriptor heap.
     wide: Option<Box<File>>,
+    /// 2026-12-15: optional GI build for this exact heap size. The ordinary
+    /// replacement remains available if either side of the layout differs.
+    gi: Option<Box<File>>,
     /// Sidecar `-Od` build for drivers whose compiler OOMs on the `-O3` binary.
     od: Option<Box<File>>,
     /// One of the shadow atlas' seven ([`ATLAS`]): its build in the layer's layout of the atlas
@@ -179,6 +182,163 @@ struct File {
     /// Same program compiled with its diagnostic counters (`CMAC_RT_COUNTS`,
     /// `rt-counts/`): read, and used in its place, by a diagnostics build only.
     counted: Option<Box<File>>,
+}
+
+// 2026-12-15: the two GI replacements have spare b0 lanes. The v0.7.5
+// vodka/Whiskey sidecars identify the same inputs. Here we retain CMAC's
+// heap, resource readiness, null handling and raw shifts on both paths.
+const GI_DIR: &str = "gi-slots-v1";
+// 2026-12-15: keep probe and temporal v1 available as the control. Only
+// the second set contains the translucent program. Use the same selection
+// for the cache identity, file scan and actual shader load.
+const GI_V2_DIR: &str = "gi-slots-v2";
+
+fn gi_dirs() -> [&'static str; 2] {
+    if crate::rev8::compute() {
+        [GI_V2_DIR, "gi-slots-v2/heap-2097152"]
+    } else {
+        [GI_DIR, "gi-slots-v1/heap-2097152"]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gi {
+    Probe,
+    Temporal,
+    Translucent,
+}
+
+impl Gi {
+    fn program(hash: &str, stage: &str) -> Option<Self> {
+        match (hash, stage) {
+            ("2dc364df5d3278b8", "compute") => Some(Self::Probe),
+            ("34fb51b8a0312e82", "compute") => Some(Self::Temporal),
+            ("940c2635dc1312f4", "compute") => Some(Self::Translucent),
+            _ => None,
+        }
+    }
+
+    // 2026-12-15: never look for the extra probe pass in a v1 installation.
+    fn enabled(hash: &str, stage: &str) -> Option<Self> {
+        Self::program(hash, stage).filter(|&p| p != Self::Translucent || crate::rev8::compute())
+    }
+
+    /// 2026-12-15: reject every layout except the exact two tables and,
+    /// for the one-dimensional dispatch, the group-base constant. This
+    /// leaves words 0..=3 and 7 free without increasing root cost.
+    fn compatible(self, data: &[UserData]) -> bool {
+        let expected = if self == Self::Temporal { 2 } else { 3 };
+        data.len() == expected
+            && [0, 1].into_iter().all(|slot| {
+                data.iter().any(|u| {
+                    u.root == RootType::Table && u.slot == slot && u.index == 4 + u32::from(slot) && u.dword == 0
+                })
+            })
+            && (self == Self::Temporal
+                || data.iter().any(|u| u.index == 6 && u.root == RootType::Other(USER_GROUP_BASE)))
+    }
+
+    /// 2026-12-15: verify the pair independently of the active device.
+    /// The installed-file check below exercises the same digest, bytecode,
+    /// register and user-data guards used when creating the live pipeline.
+    fn checked<'a>(
+        self,
+        base: &'a File,
+        current: &[u8],
+        data: &[UserData],
+        srvs: &[u8],
+    ) -> Option<&'a [u8]> {
+        let candidate = base.gi.as_deref()?;
+        (self.compatible(data)
+            && srvs.contains(&SLOT_TABLES)
+            && base.views.is_empty()
+            && base.interface.is_none()
+            && !base.digest_set
+            && base.bytes == current
+            && !candidate.digest_set
+            && candidate.native_16bit == base.native_16bit
+            && candidate.bindings == base.bindings
+            && candidate.bytes != base.bytes)
+            .then_some(candidate.bytes.as_slice())
+    }
+}
+
+// 2026-12-15: a translator change that consumes the slot words must use
+// the ordinary replacement, including an unexpected split dispatch layout.
+#[test]
+fn gi_slots_require_compatible_pass_and_root_layout() {
+    let table = |slot: u8| UserData { slot, index: 4 + u32::from(slot), root: RootType::Table, dword: 0 };
+    let mut data = [
+        table(0),
+        table(1),
+        UserData { slot: 0, index: 6, root: RootType::Other(USER_GROUP_BASE), dword: 0 },
+    ];
+    assert_eq!(Gi::program("2dc364df5d3278b8", "compute"), Some(Gi::Probe));
+    assert_eq!(Gi::program("34fb51b8a0312e82", "compute"), Some(Gi::Temporal));
+    assert_eq!(Gi::program("34fb51b8a0312e82", "pixel"), None);
+    assert_eq!(Gi::program("940c2635dc1312f4", "compute"), Some(Gi::Translucent));
+    assert_eq!(Gi::program("940c2635dc1312f4", "pixel"), None);
+    assert!(Gi::Translucent.compatible(&data));
+    assert!(!Gi::Translucent.compatible(&data[..2]));
+    assert!(Gi::Probe.compatible(&data));
+    assert!(Gi::Temporal.compatible(&data[..2]));
+    assert!(!Gi::Temporal.compatible(&data));
+    assert!(!Gi::Probe.compatible(&data[..2]));
+    data[2].index = 7;
+    assert!(!Gi::Probe.compatible(&data));
+    data[0].index = 3;
+    assert!(!Gi::Temporal.compatible(&data[..2]));
+    data[0] = table(1);
+    assert!(!Gi::Temporal.compatible(&data[..2]));
+}
+
+// 2026-12-15: exercise DXC's real output in both heap layouts, without a
+// live device, environment mutation, or changing the process-wide folder.
+#[test]
+#[ignore = "requires the app build's compiled GI replacements"]
+fn gi_slots_installed_pairs_pass_the_runtime_guard() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let layout = [
+        UserData { slot: 0, index: 4, root: RootType::Table, dword: 0 },
+        UserData { slot: 1, index: 5, root: RootType::Table, dword: 0 },
+        UserData { slot: 0, index: 6, root: RootType::Other(USER_GROUP_BASE), dword: 0 },
+    ];
+    let srvs = [SLOT_TABLES, SLOT_SHIFTS];
+    let mut identities = std::collections::HashSet::new();
+    // 2026-12-15: every new binary must remain distinct from both the
+    // previous experiment and the ordinary program in the same layout.
+    for (folder, hash, count) in [
+        (GI_DIR, "2dc364df5d3278b8", 3),
+        (GI_DIR, "34fb51b8a0312e82", 2),
+        (GI_V2_DIR, "2dc364df5d3278b8", 3),
+        (GI_V2_DIR, "34fb51b8a0312e82", 2),
+        (GI_V2_DIR, "940c2635dc1312f4", 3),
+    ] {
+        let pass = Gi::program(hash, "compute").unwrap();
+        let data = &layout[..count];
+        for heap in ["", "heap-2097152"] {
+            let name = format!("{hash}.compute.dxil");
+            let (_, mut base) = load(&dir.join(heap).join(&name)).unwrap();
+            let mut refused = 0;
+            base.gi = load_variant(&dir.join(folder).join(heap).join(&name), &base, "GI", &mut refused).map(Box::new);
+            assert_eq!(refused, 0);
+            let fast = pass.checked(&base, &base.bytes, data, &srvs).expect("GI pair refused");
+            if folder == GI_DIR || pass == Gi::Translucent {
+                assert!(identities.insert(blake3::hash(&base.bytes)));
+            }
+            assert!(identities.insert(blake3::hash(fast)));
+            assert!(pass.checked(&base, fast, data, &srvs).is_none());
+            assert!(pass.checked(&base, &base.bytes, data, &[SLOT_SHIFTS]).is_none());
+            base.gi.as_mut().unwrap().digest_set = true;
+            assert!(pass.checked(&base, &base.bytes, data, &srvs).is_none());
+            let candidate = base.gi.as_mut().unwrap();
+            candidate.digest_set = false;
+            candidate.bindings.clear();
+            assert!(pass.checked(&base, &base.bytes, data, &srvs).is_none());
+            base.gi = None;
+            assert!(pass.checked(&base, &base.bytes, data, &srvs).is_none());
+        }
+    }
 }
 
 /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, by way of larpcity/larp's "bind the
@@ -240,6 +400,49 @@ const ATLAS: [&str; 7] = [
 
 /// The folder that holds the [`ATLAS`] shaders' builds in the layer's layout.
 const ATLAS_DIR: &str = "shadow-atlas-packed";
+
+/// 2026-12-16. Only the five local trace programs use the new raw loads.
+/// Their packed byte layout still has to pass the all-seven atlas check.
+const LOCAL_TRACES: [&str; 5] = [
+    "002e93a6cc2aa355", "07c93bfb77fecebb", "0e64f14fae060d04",
+    "96ccb14ef981fd85", "dbdbf36298727135",
+];
+
+/// 2026-12-16. Require both heap variants and the original packed
+/// registers. A missing, changed or malformed build leaves both controls.
+fn checked_traces(dir: &Path, base: &File, refused: &mut u64) -> Option<File> {
+    let name = base.path.file_name()?;
+    let dir = dir.join("rev9-shadows");
+    let pair = |control: &File, path: &Path, count: &mut u64| {
+        let v = load_variant(path, control, "rev9 shadow", count)?;
+        (!control.digest_set && !v.digest_set && v.bytes != control.bytes
+            && v.native_16bit == control.native_16bit && v.bindings == control.bindings).then_some(v)
+    };
+    let mut small = pair(base, &dir.join(name), refused)?;
+    let wide = pair(base.wide.as_deref()?, &dir.join("heap-2097152").join(name), refused)?;
+    small.wide = Some(Box::new(wide));
+    Some(small)
+}
+
+/// 2026-12-16. Validate all ten DXC outputs and the missing-pair fallback.
+#[test]
+#[ignore = "requires compiled shadow variants"]
+fn rev9_installed_shadows_keep_the_packed_registers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    for id in LOCAL_TRACES {
+        assert!(ATLAS.contains(&id));
+        let path = root.join(ATLAS_DIR);
+        let name = format!("{id}.compute.dxil");
+        let mut base = load(&path.join(&name)).unwrap().1;
+        let mut refused = 0;
+        assert!(checked_traces(&root, &base, &mut refused).is_none());
+        base.wide = Some(Box::new(load(&path.join("heap-2097152").join(&name)).unwrap().1));
+        assert!(checked_traces(&root, &base, &mut refused).is_some(), "{id}");
+        base.digest_set = true;
+        assert!(checked_traces(&root, &base, &mut refused).is_none());
+        assert_eq!(refused, 0);
+    }
+}
 
 /// Whether the folder read has the layer's-layout build of every [`ATLAS`] shader, for each heap
 /// size the shader's own build has (2026-12-10).
@@ -319,6 +522,11 @@ pub(crate) fn identity() -> [u8; 32] {
     if local_light_march_retired() {
         hash.update(b"local-light-march-retired");
     }
+    // 2026-12-15: opt-in manifest entries must never skip the ordinary
+    // PSO or vice versa. The off path keeps its original identity.
+    if crate::rev7::gi() {
+        hash.update(gi_dirs()[0].as_bytes());
+    }
     match FOLDER.get() {
         None => {
             hash.update(b"unopened");
@@ -360,7 +568,19 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
         "tile-list-uint/nvidia-od/heap-2097152",
         "rt-counts",
         "rt-counts/heap-2097152",
-    ] {
+    ]
+    .into_iter()
+    // 2026-12-15: a changed or missing GI variant also invalidates a
+    // warm manifest. Ignore the optional folder completely when off.
+    .chain(gi_dirs().into_iter().filter(|_| crate::rev7::gi()))
+    // 2026-12-15: changing the extra VS must invalidate only the opted-in
+    // preparation identity. Ordinary launches keep their former inputs.
+    .chain(["rev7-tiles", "rev7-tiles/heap-2097152"].into_iter().filter(|_| crate::rev7::tiles()))
+    // 2026-12-15: include the paired ABI only in its own opt-in warm manifest.
+    .chain(["rev8-tiles", "rev8-tiles/heap-2097152"].into_iter().filter(|_| crate::rev8::tiles()))
+    // 2026-12-16. The opt-in shadow binaries belong to their own manifest.
+    .chain(["rev9-shadows", "rev9-shadows/heap-2097152"].into_iter().filter(|_| crate::rev9::shadows()))
+    {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
             part(format!("{sub}: none").as_bytes());
@@ -570,6 +790,49 @@ fn named_folder(value: &std::ffi::OsStr) -> Option<PathBuf> {
 /// The usable files, read by [`open`] at the start.
 fn files() -> &'static HashMap<(ReplacementHash, &'static str), File> {
     FOLDER.get().and_then(|f| f.as_ref().ok()).expect("shader_replace::open succeeded at the start")
+}
+
+/// 2026-12-15: a second PSO for direct tiled draws, never a global override.
+/// Use the normal validated loader and require the exact two input bindings.
+pub(crate) fn tile_vertex() -> Option<&'static [u8]> {
+    static TILE: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    TILE.get_or_init(|| {
+        if switched_off() { return None; }
+        read_tiles(&folder().ok()?, cmac_shader::emit::view_heap_limit(), crate::rev8::tiles())
+    }).as_deref()
+}
+
+/// 2026-12-15: use the same validated file selection in the device checks.
+fn read_tiles(folder: &Path, limit: u32, paired: bool) -> Option<Vec<u8>> {
+    // 2026-12-15: a missing paired shader must keep the original GS.
+    let mut dir = folder.join(if paired { "rev8-tiles" } else { "rev7-tiles" });
+    match limit {
+        999_999 => (),
+        2_097_151 => dir.push("heap-2097152"),
+        _ => return None,
+    }
+    let (_, f) = load(&dir.join("25ebc92075b62822.vertex.dxil")).ok()?;
+    let expected = [
+        Binding { kind: 2, space: 0, lower: 0, upper: 0, structure: false },
+        Binding { kind: 4, space: 1, lower: 252, upper: 252, structure: false },
+    ];
+    (!f.digest_set && f.bindings.len() == 2 && expected.iter().all(|b| f.bindings.contains(b))).then_some(f.bytes)
+}
+
+#[test]
+#[ignore = "requires both compiled tile vertex shaders"]
+fn tile_installed_variants_pass_the_runtime_guard() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    // 2026-12-15: check both ABIs and reject any unsupported heap size.
+    let mut seen = Vec::new();
+    for paired in [false, true] {
+        for limit in [999_999, 2_097_151] {
+            let program = read_tiles(&dir, limit, paired).expect("tile variant");
+            assert!(!seen.contains(&program));
+            seen.push(program);
+        }
+        assert!(read_tiles(&dir, 999_998, paired).is_none());
+    }
 }
 
 /// Active replacements that cannot be used with the wide descriptor heap.
@@ -788,13 +1051,23 @@ fn compact(
 /// A variant inherits the portable file's interface and structure views.
 /// Only installed replacements qualify, so removing one also removes its variant.
 fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
-    for file in files.values_mut() {
+    for ((hash, stage), file) in files {
         let fname = file
             .path
             .file_name()
             .expect("loaded from the folder")
             .to_owned();
         file.wide = load_variant(&dir.join("heap-2097152").join(&fname), file, "wide", refused).map(Box::new);
+        // 2026-12-15: load only known compute variants, paired with the
+        // ordinary file for the same heap. Never cross the two heap sizes.
+        if crate::rev7::gi() && Gi::enabled(hash, stage).is_some() {
+            let folder = dir.join(gi_dirs()[0]);
+            file.gi = load_variant(&folder.join(&fname), file, "GI", refused).map(Box::new);
+            if let Some(wide) = file.wide.as_deref_mut() {
+                wide.gi = load_variant(&folder.join("heap-2097152").join(&fname), wide, "GI wide", refused)
+                    .map(Box::new);
+            }
+        }
         if let Some(mut od) = load_variant(&dir.join("nvidia-od").join(&fname), file, "-Od", refused) {
             od.wide = load_variant(
                 &dir.join("nvidia-od").join("heap-2097152").join(&fname),
@@ -814,6 +1087,14 @@ fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>
                 refused,
             )
             .map(Box::new);
+            // 2026-12-16. Only override the packed side of the atlas pair.
+            // atlas_variant still selects the ordinary file in console mode.
+            if crate::rev9::shadows() && *stage == "compute" && LOCAL_TRACES.contains(&hash.as_str())
+                && let Some(fast) = checked_traces(dir, &atlas, refused)
+            {
+                tracing::info!(hash = %hash, "rev9 packed shadow pair ready");
+                atlas = fast;
+            }
             file.atlas = Some(Box::new(atlas));
         }
         // The cascade shadow program's builds with the unsigned tile list, with the same variants
@@ -1073,6 +1354,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         heap: false,
         interface: None,
         wide: None,
+        gi: None,
         od: None,
         atlas: None,
         tiles: None,
@@ -1326,6 +1608,24 @@ fn initialized_nvidia_shadow_info<T>(
     match crate::host::initialized(cell) {
         Some(host) => inspect(host),
         None => (None, false),
+    }
+}
+
+/// 2026-12-15: use an optional variant only in the live compute pipeline,
+/// after the ordinary replacement has passed all of its checks. An offline
+/// translation or fallback needs no knowledge of the extra slot words.
+pub(crate) fn gi_variant(
+    hash: &str,
+    host: &HostShader,
+    current: &[u8],
+) -> Option<(Gi, &'static [u8])> {
+    let pass = Gi::enabled(hash, "compute")?;
+    let base = file(hash, "compute")?;
+    if let Some(bytes) = pass.checked(base, current, &host.user_data, &host.root_srvs) {
+        Some((pass, bytes))
+    } else {
+        tracing::warn!(hash, "missing or incompatible GI slots, keeping the ordinary replacement");
+        None
     }
 }
 
@@ -1831,6 +2131,7 @@ mod tests {
             heap: false,
             interface: None,
             wide: wide.then(|| Box::new(bare())),
+            gi: None,
             od: None,
             atlas: atlas.map(|atlas_wide| {
                 let mut a = bare();
@@ -1851,6 +2152,7 @@ mod tests {
                 heap: false,
                 interface: None,
                 wide: None,
+                gi: None,
                 od: None,
                 atlas: None,
                 tiles: None,

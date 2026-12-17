@@ -64,6 +64,8 @@ pub(crate) struct Pending {
     /// before the render phases): made and kept, since the world draws it
     /// within seconds ([`created`]).
     world: AtomicBool,
+    /// Rev 5, 2026-12-15. An early bind consumes one spare slot until the first draw.
+    hint: AtomicU8,
     /// Draws and dispatches dropped while it was being made: how many, the
     /// first and the last frame ([`note_dropped`]).
     #[cfg(feature = "diagnostics")]
@@ -119,6 +121,7 @@ impl Pending {
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
             world: AtomicBool::new(false),
+            hint: AtomicU8::new(UNSEEN),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_frame: AtomicU64::new(NO_DROPPED_FRAME),
@@ -143,6 +146,7 @@ impl Pending {
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
             world: AtomicBool::new(false),
+            hint: AtomicU8::new(UNSEEN),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_frame: AtomicU64::new(NO_DROPPED_FRAME),
@@ -185,6 +189,8 @@ impl Pending {
             self.made.set(None).is_ok()
         };
         done.notify_all();
+        // 2026-12-15: retain progress but never certify a panicked pass.
+        LISTED_FAILED.store(true, Ordering::Release);
         tracing::error!(pipeline = %self.key, unavailable, "pipeline: making panicked");
     }
 
@@ -195,8 +201,15 @@ impl Pending {
         let why = left_out(&self.shaders).or_else(|| {
             // (The guard's file keeps keys as text; cmac's keys are 16 bytes
             // since its leak fixes, so they are written out here, 2026-12-08.)
-            super::guard::is_bad(&self.key.to_string())
-                .then_some("the driver's compiler crashed or hung on it before (CMAC_COMPILER_GUARD, warm-bad.txt)")
+            // Rev 6, 2026-12-15. Avoid allocating 84,000 temporary key
+            // strings on a warm launch. The compiler guard still checks each.
+            let bad = if crate::rev5::warmup() {
+                let hex = self.key.hex_bytes();
+                super::guard::is_bad(std::str::from_utf8(&hex).expect("ASCII pipeline key"))
+            } else {
+                super::guard::is_bad(&self.key.to_string())
+            };
+            bad.then_some("the driver's compiler crashed or hung on it before (CMAC_COMPILER_GUARD, warm-bad.txt)")
         });
         if let Some(why) = why {
             // Counted for the stats line (R2-V1, 2026-12-06: [`left_out_count`]).
@@ -287,7 +300,17 @@ impl Pending {
         // The guarded keeps are checked again against the headroom sampled
         // here (upstream #4499, ported 2026-12-10); `keep_all` is not guarded.
         let always_keep = compute || keep_graphics_pipelines() || keep_all();
-        let guarded = keep_drawn || keep_quad || world;
+        // 2026-12-15. Sample headroom on the worker, never the recorder.
+        // If a draw races this check it can still claim the normal make.
+        let early = self.hint.load(Ordering::Acquire) == EARLY;
+        let hinted = early && !commit_low && hint_headroom(avail_phys_bytes(), commit_headroom_now());
+        if early && !hinted && self.release_if_unasked(false) {
+            // This entry was already warmed. With no memory for an early
+            // make leave it alone, including if its disk entry disappeared.
+            notify_done();
+            return;
+        }
+        let guarded = keep_drawn || keep_quad || world || hinted;
         let keep_resident = always_keep || kept_under_commit_guard(guarded, commit_low);
         let warming = self.needs_blob_only(keep_resident);
         // A pipeline made only for its blob, whose blob the warm manifest
@@ -301,6 +324,17 @@ impl Pending {
             expected.as_deref().is_some_and(super::blobs::on_disk),
         );
         let skip = decision == super::manifest::Warm::Skip;
+        // 2026-12-15: join the discovery key to the blob key, including hits
+        // skipped without translating (optional private trace only).
+        if crate::rev3::trace() {
+            tracing::info!(pipeline = %self.key, blob = expected.as_deref().unwrap_or("-"), skip,
+                "pipeline cache event: starting");
+        }
+        // 2026-12-15. Clear stale driver samples, including one left by a panic.
+        let tracing_make = crate::rev5::trace() && PHASES_DONE.load(Ordering::Relaxed);
+        if tracing_make {
+            super::first_use::clear_driver();
+        }
         let warmed = warm_or_make(
             skip,
             || {
@@ -350,14 +384,25 @@ impl Pending {
         let keep_finished = always_keep
             || (made.is_some()
                 && retain_built_graphics(guarded, &GUARDED_BUILDS, &DRAWN_COMMIT_LOW, refresh_drawn_commit_guard));
-        if made.is_none() || !self.release_if_unasked(keep_finished) {
+        // 2026-12-15. The final decision includes racing asks and memory pressure.
+        // A failed hint alone cannot make a later real draw permanently
+        // unavailable. Check for a racing draw under the usual queue lock.
+        let published = if made.is_none() && hinted {
+            !self.release_if_unasked(false)
+        } else {
+            made.is_none() || !self.release_if_unasked(keep_finished)
+        };
+        if tracing_make {
+            super::first_use::made(self.key, self.maker.load(Ordering::Relaxed), published && made.is_some());
+        }
+        if published {
             if world && keep_finished && made.is_some() {
                 WORLD_LOAD_KEPT.fetch_add(1, Ordering::Relaxed);
             }
             let kept = if compute { &KEPT_COMPUTE } else { &KEPT_FOR_DRAWS };
             kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
             let _ = self.made.set(made);
-        } else {
+        } else if made.is_some() {
             RELEASED.fetch_add(1, Ordering::Relaxed);
             drop(made);
         }
@@ -449,6 +494,11 @@ impl Pending {
             return false;
         }
         self.warmed.store(true, Ordering::Relaxed);
+        // 2026-12-15: cancelled hints (memory guard, driver rejection or
+        // retention pressure) must not consume a world slot indefinitely.
+        if self.hint.load(Ordering::Acquire) == EARLY {
+            used_hint(&self.hint, &HINT_SLOTS);
+        }
         self.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
         true
     }
@@ -1523,10 +1573,25 @@ pub(crate) fn peek(p: &Pending) -> Option<&HostPipeline> {
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
+    // Rev 5, 2026-12-15. From vodka v0.7.5 (926b76c, GPL-3.0-or-later,
+    // pipeline/make.rs::ready). Already-used objects can return directly.
+    // First use still records history, including for a warmed pipeline.
+    if crate::rev5::pso()
+        && p.asked.load(Ordering::Relaxed) != u64::MAX
+        && let Some(made) = p.made.get()
+    {
+        return made.as_ref();
+    }
     let frame = crate::frame::current();
     if p.asked.load(Ordering::Relaxed) == u64::MAX
         && p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok()
     {
+        // 2026-12-15. Only a genuine first draw retires a bind hint and
+        // updates the on-disk draw history. No extra work on repeated draws.
+        let hinted = crate::rev5::pso() && used_hint(&p.hint, &HINT_SLOTS);
+        if crate::rev5::trace() && PHASES_DONE.load(Ordering::Relaxed) {
+            super::first_use::asked(p.key, hinted, matches!(p.made.get(), Some(Some(_))));
+        }
         if let Some(base) = &p.base {
             // The next start makes the variant with its pipeline ([`listed`]).
             super::created::note_quad(base.key);
@@ -2064,6 +2129,11 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let waited = started.elapsed();
+    // Rev 5, 2026-12-15. Distinguish the caller building a cached object
+    // from time blocked behind a different creator, with one shared key.
+    if crate::rev5::trace() {
+        super::first_use::blocked(p.key, here, waited);
+    }
     // The hitch line (`CMAC_HITCH_MS`; vodka 360e65a, 2026-12-11).
     crate::host::note_hitch_us(crate::host::HITCH_PSO_WAIT, waited.as_micros() as u64);
     WAIT_NS.fetch_add(u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
@@ -2392,13 +2462,18 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
         return;
     }
     let started = Instant::now();
-    if !p.computes() && claim(p) {
+    // Rev 5, 2026-12-15. Count only the extra lasting wait here.
+    let here = !p.computes() && claim(p);
+    if here {
         make_here(p);
     } else {
         bump(p);
         until_made(p, left);
     }
     let whole = started.elapsed();
+    if crate::rev5::trace() {
+        super::first_use::blocked(p.key, here, whole);
+    }
     BLOCKED_US.fetch_add(whole.as_micros() as u64, Ordering::Relaxed);
     let waited = whole.min(left);
     {
@@ -2486,6 +2561,10 @@ fn queue(p: &Arc<Pending>) {
 /// `CMAC_PLAY_COMPILE=1` and a title running, on the paced list
 /// ([`Queue::listed`]). Added 2026-12-07, the master plan's S2.3.
 fn queue_listed(p: &Arc<Pending>) {
+    // 2026-12-15: separate duplicate discoveries from actual creations.
+    if crate::rev3::trace() {
+        tracing::info!(pipeline = %p.key, "pipeline cache event: discovered");
+    }
     if p.warmed.load(Ordering::Relaxed) {
         return;
     }
@@ -2560,7 +2639,17 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
         )
         && world_load_admits(&p)
     {
-        p.world.store(true, Ordering::Relaxed);
+        // 2026-12-15. Reuse only slots given to a pipeline that was already
+        // live before its world mark. Repeated title creations count once.
+        // The original 256-slot limit and low-commit guard still apply.
+        if crate::rev5::pso() {
+            let live = matches!(p.made.get(), Some(Some(_)));
+            if !p.world.swap(true, Ordering::Relaxed) && live {
+                HINT_SLOTS.fetch_add(1, Ordering::Relaxed);
+            }
+        } else {
+            p.world.store(true, Ordering::Relaxed);
+        }
     }
     queue(&p);
     // `CMAC_QUAD_PREWARM`: a creation before the render phases (the menu's
@@ -2598,6 +2687,87 @@ const WORLD_LOAD_MAX: u64 = 256;
 
 /// Creations the world's load has marked ([`world_load_admits`]).
 static WORLD_LOAD_MARKED: AtomicU64 = AtomicU64::new(0);
+
+/// 2026-12-15. The stress run created 64 live objects in one long frame.
+/// A real bind in a deferred list gives us some of its translation time
+/// to make the object on a spare worker. Never mark an early bind drawn.
+const UNSEEN: u8 = 0;
+const EARLY: u8 = 1;
+const USED: u8 = 2;
+static HINT_SLOTS: AtomicU64 = AtomicU64::new(0);
+
+/// 2026-12-15. If first use races a hint, exactly one side returns the slot.
+/// A pipeline never becomes eligible for a second hint.
+fn reserve_hint(hint: &AtomicU8, slots: &AtomicU64) -> bool {
+    if slots.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_err() {
+        return false;
+    }
+    if hint.compare_exchange(UNSEEN, EARLY, Ordering::Release, Ordering::Relaxed).is_ok() {
+        return true;
+    }
+    slots.fetch_add(1, Ordering::Relaxed);
+    false
+}
+
+/// 2026-12-15. Once requested, normal draw retention takes over the object.
+fn used_hint(hint: &AtomicU8, slots: &AtomicU64) -> bool {
+    if hint.swap(USED, Ordering::AcqRel) == EARLY {
+        slots.fetch_add(1, Ordering::Relaxed);
+        return true;
+    }
+    false
+}
+
+// 2026-12-15: an abandoned recording may never draw the hint. Its last
+// reference releases the same single credit a first draw would have returned.
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if *self.hint.get_mut() == EARLY {
+            HINT_SLOTS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// 2026-12-15. Treat unknown memory headroom as unavailable for speculation.
+fn hint_headroom(physical: Option<u64>, commit: Option<u64>) -> bool {
+    physical.is_some_and(|n| n >= BULK_PHYS_RESUME)
+        && commit.is_some_and(|n| n >= DRAWN_RESUME_COMMIT_HEADROOM_BYTES)
+}
+
+/// 2026-12-15. Offer only warmed graphics pipelines to the existing workers.
+/// Never block the recording thread on the queue lock, start a worker or
+/// build on this thread. Actual requests can still overtake or claim the job.
+pub(super) fn hint(p: &Arc<Pending>) {
+    if p.made.get().is_some()
+        || !p.warmed.load(Ordering::Relaxed)
+        || p.graphics.is_none()
+        || p.computes()
+        || p.hint.load(Ordering::Relaxed) != UNSEEN
+        || !PHASES_DONE.load(Ordering::Relaxed)
+        || WORKERS.load(Ordering::Relaxed) == 0
+        || DRAWN_COMMIT_LOW.load(Ordering::Relaxed)
+        || HINT_SLOTS.load(Ordering::Relaxed) == 0
+        // 2026-12-15: keep culling pipelines on their existing priority path.
+        || p.culls()
+    {
+        return;
+    }
+    // 2026-12-15: contention skips speculation. Recover poison as the draw path does.
+    let mut queue = match QUEUE.try_lock() {
+        Ok(q) => q,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+    // At most four pipelines in flight when adding a hint, including
+    // background compiles. A demand burst immediately stops predictions.
+    if waiting() < 4
+        && p.queue_state.load(Ordering::Relaxed) == NOT_QUEUED
+        && p.asked.load(Ordering::Relaxed) == u64::MAX
+        && reserve_hint(&p.hint, &HINT_SLOTS)
+    {
+        enqueue(&mut queue, p, QUEUED, false);
+    }
+}
 
 /// Whether one more creation in the world's load may be marked to keep: not
 /// past [`WORLD_LOAD_MAX`], and not once Windows commit headroom is low (the
@@ -2802,6 +2972,8 @@ fn listed() {
                 (n, bytes, mapped)
             }
             Some(Err(e)) => {
+                // 2026-12-15: do not certify an unreadable catalog.
+                LISTED_FAILED.store(true, Ordering::Release);
                 tracing::warn!(error = %e, "pipelines: the listed creations could not be read");
                 (0, 0, false)
             }
@@ -2833,11 +3005,13 @@ fn listed() {
             peak_working_mib = peak_working >> 20,
             "pipelines: those of the title's creations in earlier runs are queued"
         );
-        LISTED_QUEUED.store(true, Ordering::Relaxed);
+        // 2026-12-15: publish the final enqueue before permitting the writer fence.
+        LISTED_QUEUED.store(true, Ordering::Release);
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread to queue the listed ones");
-        LISTED_QUEUED.store(true, Ordering::Relaxed);
+        LISTED_FAILED.store(true, Ordering::Release);
+        LISTED_QUEUED.store(true, Ordering::Release);
     }
     if !before_title {
         progress();
@@ -2874,6 +3048,8 @@ static QUAD_AT_CREATION: AtomicU64 = AtomicU64::new(0);
 
 /// Whether [`listed`] has queued all it had.
 static LISTED_QUEUED: AtomicBool = AtomicBool::new(false);
+// 2026-12-15: an exhausted queue alone cannot prove successful preparation.
+static LISTED_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// The listed pipelines are queued once: by the title's first creation
 /// ([`created`]), or before the title ([`preload_before_title`]).
@@ -2916,9 +3092,11 @@ pub(crate) fn preload_before_title() -> bool {
 /// whole, the pipelines made since it began (compiled, or found on disk)
 /// and those made plus those still queued.
 pub(crate) fn preload_counts() -> (bool, u64, u64) {
-    let queued = LISTED_QUEUED.load(Ordering::Relaxed);
+    // 2026-12-15: observe the producer and final worker before its counts.
+    let queued = LISTED_QUEUED.load(Ordering::Acquire);
+    let waiting = WAITING.load(Ordering::Acquire);
     let made = FINISHED.load(Ordering::Relaxed).saturating_sub(PRELOAD_FROM.load(Ordering::Relaxed));
-    (queued, made, made + WAITING.load(Ordering::Relaxed))
+    (queued, made, made + waiting)
 }
 
 /// The programs the listed pipelines need translated, one each ([`Pending::stage_keys`]; counted while the
@@ -3104,6 +3282,12 @@ pub fn wait_until_all_made() {
     AT_PHASES.store(false, Ordering::Relaxed);
     sync_driver_compiler_priority(false);
     PHASES_DONE.store(true, Ordering::Relaxed);
+    // Rev 6, 2026-12-15. Check real reuse by the end of the load, before play.
+    super::host::states::report();
+    // 2026-12-15. Check that the trial has real capacity before evaluating it.
+    if crate::rev5::pso() {
+        tracing::info!(slots = HINT_SLOTS.load(Ordering::Relaxed), "rev5: spare pipeline slots");
+    }
     tracing::info!(
         listed_left_for_play = LISTED_LEFT.load(Ordering::Relaxed),
         queued_at_its_start = waiting,
@@ -3125,7 +3309,8 @@ static FINISHED: AtomicU64 = AtomicU64::new(0);
 /// One left the queue made.
 fn finished() {
     FINISHED.fetch_add(1, Ordering::Relaxed);
-    if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
+    // 2026-12-15: all completed workers have submitted their cache writes.
+    if WAITING.fetch_sub(1, Ordering::AcqRel) == 1 {
         say_drained();
     }
 }
@@ -3316,7 +3501,7 @@ fn progress() {
             }
             if waiting == 0 {
                 let since = *empty_since.get_or_insert_with(Instant::now);
-                if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
+                if hold && LISTED_QUEUED.load(Ordering::Acquire) && since.elapsed() >= HOLD_EMPTY {
                     // (2026-12-11, round 3 upstream sync: upstream #2702,
                     // arthurbcanfild, 6f1211db, ends the hold in `end_hold`,
                     // which also stamps the moment the title got its input.)
@@ -3663,10 +3848,16 @@ fn wait(p: &Pending, frame: u64) {
     run_with_frame_budget(&SPENT, WAIT_BUDGET, frame, |left| {
         // (A graphics pipeline takes a driver well under the budget mostly;
         // one made here can take longer, and the frame's budget is spent then.)
-        if !p.computes() && claim(p) {
+        // Rev 5, 2026-12-15. No timed event when the wait budget ran out.
+        let started = crate::rev5::trace().then(Instant::now);
+        let here = !p.computes() && claim(p);
+        if here {
             make_here(p);
         } else {
             until_made(p, left);
+        }
+        if let Some(started) = started {
+            super::first_use::blocked(p.key, here, started.elapsed());
         }
     });
 }
@@ -3677,7 +3868,12 @@ fn wait_budgeted(p: &Pending, frame: u64, budget: Duration) {
     let _zone = cmac_tracy::zone!("pipeline: budgeted worker wait");
     static SPENT: Mutex<FrameSpent> = Mutex::new((None, Duration::ZERO));
     run_with_frame_budget(&SPENT, budget, frame, |left| {
+        // Rev 5, 2026-12-15. A budgeted wait never creates inline.
+        let started = crate::rev5::trace().then(Instant::now);
         until_made(p, left);
+        if let Some(started) = started {
+            super::first_use::blocked(p.key, false, started.elapsed());
+        }
     });
 }
 
@@ -3868,12 +4064,22 @@ fn start(p: &Arc<Pending>, priority: u8, listed: bool) {
     }
     if !workers() {
         if p.queue_state.swap(MAKING, Ordering::Relaxed) == NOT_QUEUED {
+            // Rev 5, 2026-12-15. Failed worker startup makes the caller build.
+            let started = (priority == REQUESTED && crate::rev5::trace()).then(Instant::now);
             // (vodka PR #857, 22c4902, kstaff123; 2026-12-12, round 8.)
             p.make_caught();
+            if let Some(started) = started {
+                super::first_use::blocked(p.key, true, started.elapsed());
+            }
         }
         return;
     }
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    enqueue(&mut queue, p, priority, listed);
+}
+
+/// 2026-12-15. For ordinary and hinted work, count each pipeline only once.
+fn enqueue(queue: &mut Queue, p: &Arc<Pending>, priority: u8, listed: bool) {
     if let Some(new) = queue.push(p, priority, listed) {
         if new {
             let waiting = WAITING.fetch_add(1, Ordering::Relaxed) + 1;
@@ -5380,16 +5586,22 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
 /// hold at the menu is short. `CMAC_PRELOAD_FLUSH_S` (default 120): how long
 /// it waits at most for the blob writer before leaving.
 fn preload_done(made: u64) {
-    super::blobs::save_created();
-    // The blobs are written by their own thread: until it has none left.
-    let limit = Duration::from_secs(flush_limit_s(std::env::var("CMAC_PRELOAD_FLUSH_S").ok().as_deref()));
-    let began = Instant::now();
-    while !flushed(super::blobs::queued_writes(), began.elapsed(), limit) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let not_written = super::blobs::queued_writes();
-    tracing::info!(made, blobs_not_written = not_written, "pipelines: preload done, leaving");
+    // 2026-12-15: discovery and the headless pass use one completion rule.
+    finish_preload();
+    tracing::info!(made, "pipelines: preload done, leaving");
     std::process::exit(0);
+}
+
+/// 2026-12-15: distinguish a complete pass from a retry. The launcher
+/// already limits passes and checks both exit code and the current log.
+pub fn finish_preload() {
+    let limit = Duration::from_secs(flush_limit_s(std::env::var("CMAC_PRELOAD_FLUSH_S").ok().as_deref()));
+    let (listed, made, total) = preload_counts();
+    let saved = super::blobs::finish_preload(limit);
+    if !saved || !listed || made < total || LISTED_FAILED.load(Ordering::Acquire) {
+        tracing::warn!(made, total, saved, listed, "pipeline preparation incomplete, keeping progress for the next pass");
+        std::process::exit(2);
+    }
 }
 
 const PRELOAD_FLUSH_S: u64 = 120;
@@ -5408,13 +5620,8 @@ fn flush_limit_s(value: Option<&str>) -> u64 {
     value.and_then(|s| s.trim().parse().ok()).unwrap_or(PRELOAD_FLUSH_S)
 }
 
-/// Whether a preload run leaves: the blob writer has none queued (and had
-/// a moment to be handed the last), or `limit` has passed. With a fixed
-/// wait of 10 s a run of 12 workers left 5,722 of 74,632 blobs unwritten.
-fn flushed(queued: u64, waited: Duration, limit: Duration) -> bool {
-    waited >= limit || (queued == 0 && waited >= Duration::from_secs(1).min(limit))
-}
-
+// 2026-12-15: completion now follows a FIFO acknowledgement in blobs.rs,
+// replacing the grace sleep. Timeout and disconnection are tested there.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6066,6 +6273,67 @@ mod tests {
         Arc::new(Pending::new(vec![shader], None))
     }
 
+    /// 2026-12-15. Repeated binds and early draws never mint spare slots.
+    #[test]
+    fn a_hint_spends_one_slot_until_the_first_use() {
+        let slots = AtomicU64::new(1);
+        let a = pending("vertex", "first");
+        let b = pending("vertex", "second");
+        assert!(reserve_hint(&a.hint, &slots));
+        assert!(!reserve_hint(&b.hint, &slots));
+        assert!(used_hint(&a.hint, &slots));
+        assert!(!reserve_hint(&a.hint, &slots));
+        assert!(!used_hint(&a.hint, &slots));
+        assert_eq!(slots.load(Ordering::Relaxed), 1);
+        assert!(!used_hint(&b.hint, &slots));
+        assert!(!reserve_hint(&b.hint, &slots));
+        assert_eq!(slots.load(Ordering::Relaxed), 1);
+    }
+
+    /// 2026-12-15. A bind racing two other recorders and a first draw
+    /// can borrow the slot only once and must repay it in either order.
+    #[test]
+    fn concurrent_hints_and_first_draw_leave_the_same_capacity() {
+        let slots = AtomicU64::new(3);
+        let hint = AtomicU8::new(UNSEEN);
+        std::thread::scope(|s| {
+            let a = s.spawn(|| reserve_hint(&hint, &slots));
+            let b = s.spawn(|| reserve_hint(&hint, &slots));
+            let c = s.spawn(|| reserve_hint(&hint, &slots));
+            let first = used_hint(&hint, &slots);
+            let won = [a, b, c].into_iter().map(|h| usize::from(h.join().unwrap())).sum::<usize>();
+            assert_eq!(won, usize::from(first));
+        });
+        assert_eq!(slots.load(Ordering::Relaxed), 3);
+        assert_eq!(hint.load(Ordering::Relaxed), USED);
+    }
+
+    /// 2026-12-15. A normal draw always outranks a hint and can claim it.
+    #[test]
+    fn a_demand_can_promote_a_hint_without_a_second_make() {
+        let mut queue = Queue::new();
+        let hinted = pending("vertex", "hinted");
+        let draw = pending("vertex", "urgent");
+        assert_eq!(queue.push(&hinted, QUEUED, false), Some(true));
+        assert_eq!(queue.push(&draw, REQUESTED, false), Some(true));
+        assert_eq!(queue.push(&hinted, REQUESTED, false), Some(false));
+        assert!(Arc::ptr_eq(&queue.pop(0, true).unwrap(), &draw));
+        assert!(Arc::ptr_eq(&queue.pop(0, true).unwrap(), &hinted));
+        assert!(queue.pop(0, true).is_none());
+    }
+
+    /// 2026-12-15. Speculation requires both headroom readings, even on a large PC.
+    #[test]
+    fn low_or_unknown_memory_blocks_early_retention() {
+        let ram = BULK_PHYS_RESUME;
+        let commit = DRAWN_RESUME_COMMIT_HEADROOM_BYTES;
+        assert!(hint_headroom(Some(ram), Some(commit)));
+        assert!(!hint_headroom(None, Some(commit)));
+        assert!(!hint_headroom(Some(ram), None));
+        assert!(!hint_headroom(Some(ram - 1), Some(commit)));
+        assert!(!hint_headroom(Some(ram), Some(commit - 1)));
+    }
+
     fn drained(queue: &mut Queue) -> Vec<String> {
         std::iter::from_fn(|| queue.pop(0, true)).map(|p| p.shaders[0].hash.clone()).collect()
     }
@@ -6212,18 +6480,6 @@ mod tests {
         assert!(!offload_worker(2, 3, true, false));
         // While the bulk is made (the menu's hold, the render phases): not yet.
         assert!(!offload_worker(0, 3, false, true));
-    }
-
-    #[test]
-    fn a_preload_run_leaves_when_the_writer_has_none_queued_or_at_its_limit() {
-        let s = Duration::from_secs;
-        assert!(!flushed(5, s(0), s(120)));
-        assert!(!flushed(5, s(119), s(120)));
-        assert!(flushed(5, s(120), s(120)));
-        // Not in its first second: the last blobs may not be queued yet.
-        assert!(!flushed(0, Duration::from_millis(500), s(120)));
-        assert!(flushed(0, s(1), s(120)));
-        assert!(flushed(0, s(0), s(0)));
     }
 
     #[test]

@@ -206,7 +206,20 @@ const RUNTIME_ONLY_VODKA6_MEM: [&str; 3] = ["CMAC_FIXED_TILE_HEAPS", "CMAC_BARRI
 /// alias-pool textures are placed in a heap, not what a pipeline is). With 360e65a's scheduling and hitch
 /// diagnostics, in vodka's list: `CMAC_HITCH_MS`, `CMAC_THIN_PRIORITY` and `CMAC_THIN_CORES` (a log line and
 /// threads' priority and processors).
-const RUNTIME_ONLY_VODKA6_GPU: [&str; 8] = [
+// 2026-12-15: host scheduling, scratch selection and observation do not
+// change any pipeline description. Keep the same disk cache across trials.
+// 2026-12-15: queue, notification and barrier policies never change shader or pipeline identity.
+const RUNTIME_ONLY_VODKA6_GPU: [&str; 17] = [
+    // 2026-12-15. Rev 5 changes timing, tracing and scheduling only.
+    "CMAC_REV5",
+    "CMAC_ADAPTIVE_SUBMIT",
+    "CMAC_THIN_EARLY_WAKE",
+    "CMAC_RT_SCOPED",
+    "CMAC_DESCRIPTOR_PARK",
+    "CMAC_TRACE_PIPELINES",
+    "CMAC_TRACE_WORK",
+    "CMAC_THIN_LARGEST",
+    "CMAC_DETILE_DRAIN",
     "CMAC_SUBMIT_AHEAD",
     "CMAC_GPU_DETILE",
     "CMAC_MMCSS_RELAY",
@@ -479,6 +492,11 @@ pub(crate) fn expected(key: super::PipelineKey) -> Option<String> {
 /// kept either, and drops the key's entry: a later run never reads that blob,
 /// and would pass the pipeline over for an older one of another name.
 pub(crate) fn note(key: super::PipelineKey, name: Option<String>, run_own: bool) {
+    // 2026-12-15: identify entries deliberately excluded from the next load.
+    if crate::rev3::trace() {
+        tracing::info!(pipeline = %key, blob = name.as_deref().unwrap_or("-"), run_own,
+            "pipeline cache event: described");
+    }
     let Some(loaded) = MANIFEST.get() else { return };
     let mut state = state(loaded);
     if described_into_bytes(&mut state.entries, key.0, name.as_deref(), run_own) {
@@ -1069,6 +1087,8 @@ mod tests {
         let pass = with(&[("CMAC_PRELOAD", "1"), ("CMAC_PRELOAD_THREADS", "max"), ("CMAC_PIPELINE_BLOB_QUEUE_MB", "0")]);
         assert_eq!(pass, game, "the preload pass's switches changed the identity");
         assert_eq!(with(&[("CMAC_PIPELINE_BLOB_QUEUE_MB", "512")]), game);
+        // 2026-12-15. A diagnostic replay must use the same warm manifest.
+        assert_eq!(with(&[("CMAC_REV5", "trace,pso")]), game);
         // A longer name that starts with it still counts (made here, so the tree names no new switch).
         let longer = [RUNTIME_ONLY_ROUND5[0], "X"].concat();
         assert_ne!(with(&[(longer.as_str(), "0")]), game);

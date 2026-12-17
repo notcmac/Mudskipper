@@ -55,6 +55,11 @@ uint table_word_at(uint table_dw_base, uint entry_byte_off)
     return t_tables.Load(table_dw_base + (entry_byte_off >> 3u));
 }
 
+// 2026-12-15: avoid six repeated descriptor fetches on translucent tiles.
+// The v0.7.5 vodka 940c2635dc1312f4 .cbvs/.tsrvs list the same entries.
+// Preserve the original offsets for ordinary builds and invalid binds.
+#include "gi_slots.hlsli"
+
 ByteAddressBuffer open_cbv_word(uint w, out uint base_off)
 {
     bool hi = (w >> 31u) != 0u;
@@ -135,6 +140,12 @@ float hash24_to_unit(uint seed)
     return (float)h * 5.96046448e-08f;
 }
 
+// 2026-12-15: share the ordered probe traversal between both tile lists.
+// Keep weight arithmetic unchanged to preserve rounding in the reservoir.
+#ifdef CMAC_GI_SLOTS_V2
+#include "gi_probe.hlsli"
+#endif
+
 struct SHBasis
 {
     float b0, b1, b2, b3, b4, b5, b6, b7, b8;
@@ -185,7 +196,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float4 cam68 = asfloat(camBuf.Load4(raw_off(camBase, 68u)));
 
     uint cbMainBase;
-    ByteAddressBuffer cbMain = open_cbv_word(table_word_at(t1Base, 576u), cbMainBase);
+    ByteAddressBuffer cbMain = open_cbv_word(GI_MAIN(t1Base, 576u), cbMainBase);
     uint4 cbMain496 = cbMain.Load4(min(cbMainBase + 496u, RAW_MAX_OFFSET));
     const int   maxLayers        = asint(cbMain496.y);
     const uint  checkerboardMode = cbMain496.z;
@@ -217,7 +228,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const uint packFlag   = cbMain32zw.y;
 
     // 2. Depth == 0 or optional 16x16 tile skip mask -> unified early clear.
-    Texture2D<float4> depthTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 2752u), NULL_VIEW_SLOT)];
+    Texture2D<float4> depthTex = ResourceDescriptorHeap[min(GI_DEPTH(t0Base, 2752u), NULL_VIEW_SLOT)];
     float depth = depthTex.Load(int3(pix, 0)).x;
 
     uint cbTileBase = 0u;
@@ -225,12 +236,12 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     bool doClear = (depth == 0.0f);
     if (!doClear)
     {
-        cbTileWord = table_word_at(t0Base, 3936u);
+        cbTileWord = GI_TILE(t0Base, 3936u);
         ByteAddressBuffer cbTileCheck = open_cbv_word(cbTileWord, cbTileBase);
         uint2 tileEnable = cbTileCheck.Load2(min(cbTileBase + 2520u, RAW_MAX_OFFSET)); // +2512 .zw
         if ((tileEnable.x != 0u) & (tileEnable.y != 0u))
         {
-            Texture2D<float4> tileMaskTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1792u), NULL_VIEW_SLOT)];
+            Texture2D<float4> tileMaskTex = ResourceDescriptorHeap[min(GI_MASK(t0Base, 1792u), NULL_VIEW_SLOT)];
             doClear = (asuint(tileMaskTex.Load(int3(pix >> 4u, 0)).x) != 0u);
         }
     }
@@ -293,7 +304,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     ByteAddressBuffer envBuf = open_raw_word(tab0_896.w, envBase);
 
     uint2 tab0_2496 = t_tables.Load2(t0Base + 312u); // +2496 gbufDTex, +2528 probeAtlasTex
-    Texture2D<float4> gbufMatTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1856u), NULL_VIEW_SLOT)];
+    Texture2D<float4> gbufMatTex = ResourceDescriptorHeap[min(GI_MATERIAL(t0Base, 1856u), NULL_VIEW_SLOT)];
     uint  gbufMatY    = asuint(gbufMatTex.Load(int3(fullPix, 0)).y);
     bool  isFoliage   = ((gbufMatY >> 3u) & 1u) != 0u;
     float foliageMask = select(isFoliage, 1.0f, 0.0f);
@@ -531,7 +542,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const int  selectedProbe = select(risIdx != -1, risIdx, bestFallbackIdx);
 
     // 7. 5-tap bent-normal cross filter and cone-clamped L2 SH basis.
-    Texture2D<float4> bentNormTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 3200u), NULL_VIEW_SLOT)];
+    Texture2D<float4> bentNormTex = ResourceDescriptorHeap[min(GI_AUX(t0Base, 3200u), NULL_VIEW_SLOT)];
     float3 bnR = mad(bentNormTex.Load(int3(pixX + 1u, pixY,      0)).xyz, 2.0f, -1.0f);
     float3 bnL = mad(bentNormTex.Load(int3(pixX - 1u, pixY,      0)).xyz, 2.0f, -1.0f);
     float3 bnD = mad(bentNormTex.Load(int3(pixX,      pixY + 1u, 0)).xyz, 2.0f, -1.0f);
@@ -598,10 +609,19 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float3 shAcc      = 0.0f;
     float  shWSum     = 0.0f;
     float3 fallbackSh = 0.0f;
+#ifdef CMAC_GI_SLOTS_V2
+    int4 shIds = topIdx;
+    float4 shWeights = topWeight;
+#endif
 
     [loop]
     for (uint k = 0u; k < 5u; ++k)
     {
+#ifdef CMAC_GI_SLOTS_V2
+        int pid;
+        float pw;
+        bool isFallback = gi_next_probe(shIds, shWeights, selectedProbe, pid, pw);
+#else
         bool isFallback = (k == 4u);
         int pid = select(k == 0u, topIdx.x,
                   select(k == 1u, topIdx.y,
@@ -611,6 +631,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                    select(k == 1u, topWeight.y,
                    select(k == 2u, topWeight.z,
                    select(k == 3u, topWeight.w, 0.0f))));
+#endif
         bool active = select(isFallback, shWSum == 0.0f, (pw > 0.0f) & (pid != -1));
         if (active)
         {
@@ -626,6 +647,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 shWSum += pw;
             }
         }
+#ifdef CMAC_GI_SLOTS_V2
+        if (isFallback) break;
+#endif
     }
 
     uint expBase;
@@ -652,10 +676,21 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         float3 transAcc  = 0.0f;
         float  transWSum = 0.0f;
         float3 transFb   = 0.0f;
+#ifdef CMAC_GI_SLOTS_V2
+        // 2026-12-15: back-light uses its own RGB9E5 data and validity
+        // rule. Reuse just the probe traversal, keeping the sums separate.
+        int4 transIds = topIdx;
+        float4 transWeights = topWeight;
+#endif
 
         [loop]
         for (uint k = 0u; k < 5u; ++k)
         {
+#ifdef CMAC_GI_SLOTS_V2
+            int pid;
+            float pw;
+            bool isFb = gi_next_probe(transIds, transWeights, selectedProbe, pid, pw);
+#else
             bool isFb = (k == 4u);
             int pid = select(k == 0u, topIdx.x,
                       select(k == 1u, topIdx.y,
@@ -665,6 +700,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                        select(k == 1u, topWeight.y,
                        select(k == 2u, topWeight.z,
                        select(k == 3u, topWeight.w, 0.0f))));
+#endif
             bool active = select(isFb, transWSum == 0.0f, pw > 0.0f);
             if (active)
             {
@@ -679,6 +715,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                     transWSum += pw;
                 }
             }
+#ifdef CMAC_GI_SLOTS_V2
+            if (isFb) break;
+#endif
         }
 
         float3 transIrr = (transWSum > 0.0f) ? (transAcc / transWSum) : transFb;

@@ -328,18 +328,32 @@ fn vkd3d_host() -> Option<&'static str> {
 /// Appends the title's creations the list on disk lacks
 /// (`super::created::save`), and says so.
 pub(crate) fn save_created() {
+    let _ = persist_lists();
+}
+
+/// Also report I/O failure to preparation. Ordinary saves still retry at
+/// their usual cadence. A partial manifest must not earn a mark (2026-12-15).
+fn persist_lists() -> bool {
+    let mut ok = true;
     match super::created::save() {
         Some(Ok((new, listed))) if new > 0 => {
             tracing::debug!(new, listed, "pipeline creations: listed for the next start")
         }
-        Some(Err(e)) => tracing::warn!(error = %e, "pipeline creations: the list for the next start is not saved"),
+        Some(Err(e)) => {
+            ok = false;
+            tracing::warn!(error = %e, "pipeline creations: the list for the next start is not saved");
+        }
         _ => {}
     }
     match super::manifest::flush() {
-        Some(Ok(entries)) => tracing::debug!(entries, "pipeline warm manifest: saved for the next start"),
-        Some(Err(e)) => tracing::warn!(error = %e, "pipeline warm manifest: not saved"),
+        Some(Ok(entries)) => tracing::info!(entries, "pipeline warm manifest: saved for the next start"),
+        Some(Err(e)) => {
+            ok = false;
+            tracing::warn!(error = %e, "pipeline warm manifest: not saved");
+        }
         None => {}
     }
+    ok
 }
 
 /// The option of vkd3d-proton's `VKD3D_CONFIG` that has it keep compiled
@@ -554,6 +568,34 @@ pub(crate) fn passed_over() -> bool {
     WARMING.get().1
 }
 
+/// 2026-12-15: the tile variant owns a blob but shares a discovery key
+/// with the GS. Only the primary pipeline can satisfy that manifest entry.
+pub(super) fn secondary<T>(make: impl FnOnce() -> T) -> T {
+    struct Restore(Option<String>, (bool, bool));
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WARMING.set(self.1);
+            LAST_NAME.with_borrow_mut(|n| *n = self.0.take());
+        }
+    }
+    let _restore = Restore(take_last_name(), WARMING.get());
+    make()
+}
+
+#[test]
+fn warmed_secondary_never_overwrites_the_discovery_blob() {
+    let (_, passed) = unless_on_disk(true, || {
+        LAST_NAME.with_borrow_mut(|n| *n = Some("primary".into()));
+        secondary(|| {
+            LAST_NAME.with_borrow_mut(|n| *n = Some("alternate".into()));
+            WARMING.set((true, true));
+            assert!(passed_over());
+        });
+        assert_eq!(take_last_name().as_deref(), Some("primary"));
+    });
+    assert!(!passed);
+}
+
 /// Runs `f` counting the pipelines it creates as in play: made by a title
 /// thread that waited for them ([`super::make::wait_for`]).
 pub(crate) fn in_play<R>(f: impl FnOnce() -> R) -> R {
@@ -753,7 +795,18 @@ pub(crate) fn pipeline(
         })
     };
     if super::static_samplers::skip_blob() {
+        // 2026-12-15: distinguish unprimed samplers from failed disk writes.
+        SAMPLER_ONLY.fetch_add(1, Relaxed);
+        audit(name, "sampler-only");
         MADE.fetch_add(1, Relaxed);
+        // Rev 5, 2026-12-15. This successful uncached creation bypasses
+        // the disk path but still costs the driver time.
+        if crate::rev5::trace() {
+            let started = Instant::now();
+            let pso = create(None)?;
+            super::first_use::driver(false, started.elapsed());
+            return Ok(pso);
+        }
         return create(None);
     }
     pipeline_in(store(), name, kind, create, cached_blob)
@@ -766,6 +819,8 @@ fn pipeline_in<T>(
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<T>,
     cached_blob: impl FnOnce(&T) -> windows::core::Result<Arc<[u8]>>,
 ) -> windows::core::Result<T> {
+    // 2026-12-15: join the private preparation trace to the next load by blob key.
+    audit(name, "lookup");
     LAST_NAME.with(|last| *last.borrow_mut() = Some(name.to_owned()));
     if WARMING.get().0 && kind != "compute" && store.is_some_and(|store| store.on_disk(name)) {
         WARMING.set((true, true));
@@ -783,9 +838,14 @@ fn pipeline_in<T>(
             match made {
                 Ok(pso) => {
                     let driver = created.elapsed();
+                    // Rev 5, 2026-12-15. Pair with the making thread's full key.
+                    if crate::rev5::trace() {
+                        super::first_use::driver(true, driver);
+                    }
                     COUNTS.with_blob[kind].add(driver);
                     note_in_play(true, driver);
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
+                    audit_cost(name, "loaded", driver);
                     LOADED.fetch_add(1, Relaxed);
                     crate::host::trail(|| {
                         format!(
@@ -811,6 +871,7 @@ fn pipeline_in<T>(
                              counts line has them by code"
                         );
                     }
+                    audit(name, "driver-refused");
                     (format!("its blob refused: {e}"), true)
                 }
             }
@@ -820,6 +881,7 @@ fn pipeline_in<T>(
             ("no blob".to_owned(), false)
         }
         Found::Damaged => {
+            audit(name, "damaged");
             COUNTS.damaged.fetch_add(1, Relaxed);
             ("its blob damaged".to_owned(), true)
         }
@@ -830,6 +892,11 @@ fn pipeline_in<T>(
         create(None)?
     };
     let driver = created.elapsed();
+    // Rev 5, 2026-12-15. Record only the successful cold attempt after a refusal.
+    if crate::rev5::trace() {
+        super::first_use::driver(false, driver);
+    }
+    audit_cost(name, "created", driver);
     COUNTS.without[kind].add(driver);
     note_in_play(false, driver);
     MADE.fetch_add(1, Relaxed);
@@ -874,6 +941,9 @@ enum Job {
     Entry { dir: PathBuf, pending: Arc<Pending>, name: String, blob: Arc<[u8]>, replace: bool },
     /// The list of the title's creations, and the counts' line after it.
     Created,
+    // 2026-12-15: FIFO fence behind all accepted writes, including the last
+    // worker's. Only the preparation path waits for the acknowledgement.
+    Finish(Sender<bool>),
 }
 
 // The writer's queue, bounded by its bytes. From vodka (skuza-oss/vodka,
@@ -1021,6 +1091,7 @@ fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
     let most = if store.entries.is_some() { queue_most_now() } else { 0 };
     let len = blob.len() as u64;
     if !room_for(len, most) {
+        audit(name, "queue-full");
         return;
     }
     let mut pending = store.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -1038,13 +1109,81 @@ fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
         blob,
         replace,
     }) {
+        // 2026-12-15: a disconnected writer used to look like a drained one.
+        COUNTS.write_failed.fetch_add(1, Relaxed);
+        audit(name, "disconnected");
         pending.remove(name);
         COUNTS.queue.fetch_sub(1, Relaxed);
         // Never written: its bytes leave the queue (2026-12-10).
         if most != 0 {
             QUEUED_BYTES.release(len);
         }
+    } else {
+        ACCEPTED.fetch_add(1, Relaxed);
+        drop(pending);
+        audit(name, "accepted");
     }
+}
+
+// Preparation evidence, 2026-12-15. Count repeated keys independently of
+// the number of files. The trace is opt-in and never names a player or path.
+static ACCEPTED: AtomicU64 = AtomicU64::new(0);
+static DUPLICATES: AtomicU64 = AtomicU64::new(0);
+static SAMPLER_ONLY: AtomicU64 = AtomicU64::new(0);
+
+// 2026-12-15: distinguish a slow new pipeline from a slow driver reload.
+// The frame is an observation only and never changes the next run's order.
+fn audit_cost(name: &str, stage: &str, driver: Duration) {
+    if super::super::rev3::trace() {
+        tracing::info!(
+            key = name, stage, driver_us = driver.as_micros() as u64,
+            frame = crate::frame::current(), "pipeline cache event"
+        );
+    }
+}
+
+pub(super) fn audit(name: &str, stage: &str) {
+    if super::super::rev3::trace() {
+        tracing::info!(key = name, stage, "pipeline cache event");
+    }
+}
+
+/// 2026-12-15: the old two-second exit could precede hundreds of renames.
+/// Only a positive reply proves that both metadata files finished saving.
+fn acknowledge(limit: Duration, enqueue: impl FnOnce(Job) -> bool) -> bool {
+    let (tx, rx) = channel();
+    enqueue(Job::Finish(tx)) && matches!(rx.recv_timeout(limit), Ok(true))
+}
+
+/// 2026-12-15: preparation only. A driver may decline a cacheable blob.
+/// That is a diagnostic, not a reason to run the same pass indefinitely.
+pub(super) fn finish_preload(limit: Duration) -> bool {
+    let began = Instant::now();
+    let saved = acknowledge(limit, send);
+    let queued = queued_writes();
+    let written = COUNTS.written.load(Relaxed);
+    let duplicates = DUPLICATES.load(Relaxed);
+    let accepted = ACCEPTED.load(Relaxed);
+    let failed = COUNTS.write_failed.load(Relaxed);
+    let dropped = COUNTS.no_room.load(Relaxed);
+    let sampler_only = SAMPLER_ONLY.load(Relaxed);
+    let (extended, sampler_error) = super::static_samplers::preload_status();
+    let ready = settled(saved, queued, accepted, written + duplicates, failed + dropped, sampler_error,
+        extended && sampler_only != 0);
+    tracing::info!(
+        saved, ready, queued, accepted, written, duplicates, failed, dropped, sampler_only,
+        sampler_list_grew = extended, sampler_error, no_driver_blob = COUNTS.blob_failed.load(Relaxed),
+        absent = COUNTS.absent.load(Relaxed), damaged = COUNTS.damaged.load(Relaxed),
+        driver_refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner()).values().sum::<u64>(),
+        drain_ms = began.elapsed().as_millis() as u64,
+        "pipeline preparation: writer and sampler status"
+    );
+    ready
+}
+
+/// A new sampler order needs the launcher's next bounded pass (2026-12-15).
+fn settled(saved: bool, queued: u64, accepted: u64, completed: u64, failures: u64, sampler_error: bool, reprime: bool) -> bool {
+    saved && queued == 0 && accepted == completed && failures == 0 && !sampler_error && !reprime
 }
 
 /// The entries given to the writer and not written yet.
@@ -1095,6 +1234,11 @@ fn send(job: Job) -> bool {
                         write(&dir, &name, &blob, replace);
                         forget(&pending, &name, &blob);
                     }
+                    // 2026-12-15: persist metadata only after the preceding
+                    // blob renames. A timed-out process never reports success.
+                    Job::Finish(reply) => {
+                        let _ = reply.send(persist_lists());
+                    }
                     Job::Created => {
                         save_created();
                         say("a save of the list");
@@ -1121,6 +1265,9 @@ fn write(dir: &Path, name: &str, blob: &[u8], replace: bool) {
     let _zone = cmac_tracy::zone!("pipeline blob: write");
     let path = path_of(dir, name);
     if !replace && path.is_file() {
+        // 2026-12-15: duplicate writes are complete but not new disk entries.
+        DUPLICATES.fetch_add(1, Relaxed);
+        audit(name, "already-present");
         return;
     }
     let began = Instant::now();
@@ -1138,11 +1285,13 @@ fn write(dir: &Path, name: &str, blob: &[u8], replace: bool) {
     COUNTS.write.add(began.elapsed());
     match written {
         Ok(()) => {
+            audit(name, "published");
             COUNTS.written.fetch_add(1, Relaxed);
             COUNTS.written_bytes.fetch_add((HEADER + blob.len()) as u64, Relaxed);
         }
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
+            audit(name, "write-failed");
             if COUNTS.write_failed.fetch_add(1, Relaxed) == 0 {
                 tracing::warn!(error = %e, path = %path.display(), "pipeline blobs: an entry was not written");
             }
@@ -1246,6 +1395,45 @@ mod gate_tests {
 
     const MIB: u64 = 1 << 20;
     const GIB: u64 = 1 << 30;
+
+    // 2026-12-15: exercise late work and a blocked writer beyond the old
+    // two-second window, without the GPU, a live cache or an arbitrary grace sleep.
+    #[test]
+    fn preload_waits_for_last_write_and_rejects_timeout_disconnect_and_failed_metadata() {
+        let (tx, rx) = channel();
+        let writer = std::thread::spawn(move || {
+            assert!(matches!(rx.recv().unwrap(), Job::Created));
+            std::thread::sleep(Duration::from_millis(2100));
+            let Job::Finish(ack) = rx.recv().unwrap() else { panic!("expected fence") };
+            ack.send(true).unwrap();
+        });
+        let start = Instant::now();
+        tx.send(Job::Created).unwrap();
+        assert!(acknowledge(Duration::from_secs(10), |job| tx.send(job).is_ok()));
+        assert!(start.elapsed() >= Duration::from_secs(2));
+        writer.join().unwrap();
+        let (tx, _blocked) = channel();
+        assert!(!acknowledge(Duration::from_millis(10), |job| tx.send(job).is_ok()));
+        assert!(!acknowledge(Duration::from_secs(1), |_| false));
+        assert!(!acknowledge(Duration::from_secs(1), |_| true));
+        assert!(!acknowledge(Duration::from_secs(1), |job| {
+            let Job::Finish(reply) = job else { unreachable!() };
+            reply.send(false).is_ok()
+        }));
+    }
+
+    // 2026-12-15: no premature mark after disk failure, late enqueue or a
+    // sampler discovered while compiling. Stable follow-up passes terminate.
+    #[test]
+    fn preload_requires_the_complete_batch_and_stable_samplers() {
+        assert!(settled(true, 0, 488, 488, 0, false, false));
+        assert!(!settled(false, 0, 488, 488, 0, false, false));
+        assert!(!settled(true, 1, 488, 487, 0, false, false));
+        assert!(!settled(true, 0, 488, 487, 0, false, false));
+        assert!(!settled(true, 0, 488, 488, 1, false, false));
+        assert!(!settled(true, 0, 488, 488, 0, true, false));
+        assert!(!settled(true, 0, 488, 488, 0, false, true));
+    }
 
     /// Whether `f`, run on a thread of its own, returns within `within`.
     fn returns_within<T: Send + 'static>(

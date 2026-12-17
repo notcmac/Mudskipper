@@ -379,11 +379,26 @@ pub(crate) const UNIFORM_FIRST: u32 = 1 << 29;
 /// `IsNaN`/`IsInf`/`IsFinite`) in place of their emulations. Ours as a bit.
 pub(crate) const NATIVE_OPS: u32 = 1 << 30;
 
+/// 2026-12-16. A fixed table constant can travel as a prepared list
+/// word in a spare user-data dword. The shader keeps its original fallback.
+pub(crate) const INLINE_TABLE_WORDS: u32 = 1 << 14;
+
+/// 2026-12-16. Limit a single-rounding multiply-add to the final color
+/// write. The global float shortcuts failed half and NaN checks on RTX.
+pub(crate) const COLOR_MAD: u32 = 1 << 15;
+
+/// 2026-12-16. Private host-supplied list word, outside USER_ZERO and
+/// the acceleration-structure slot range. Never aliases a title parameter.
+pub const USER_TABLE_WORD: u32 = 0x10b;
+
 /// Every bit of `CMAC_SHADER_OPT` outside `bitcode::opt`.
 const BEFORE_MODULE: u32 =
-    SAMPLER_WATERFALL | FAST_MUL_LEGACY | FAST_FP | MINMAX | UNIFORM_FIRST | NATIVE_OPS;
+    SAMPLER_WATERFALL | FAST_MUL_LEGACY | FAST_FP | MINMAX | UNIFORM_FIRST | NATIVE_OPS | INLINE_TABLE_WORDS | COLOR_MAD;
 /// The bits that are off unless `CMAC_SHADER_OPT` names them: what is not exact.
-const OFF_BY_DEFAULT: u32 = FAST_MUL_LEGACY | FAST_FP;
+// 2026-12-15. Preserve the existing mask for normal builds. The trial
+// mask is part of both shader and pipeline cache identity.
+// 2026-12-16. Existing profiles keep the old layout and shader flags.
+const OFF_BY_DEFAULT: u32 = FAST_MUL_LEGACY | FAST_FP | bitcode::opt::DISCARDS | INLINE_TABLE_WORDS | COLOR_MAD;
 
 /// `CMAC_SHADER_OPT`'s value; every pass but [`OFF_BY_DEFAULT`]'s when it is unset or
 /// unreadable.
@@ -396,6 +411,18 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
         });
     // (the bits outside `bitcode::opt` too: [`BEFORE_MODULE`], 2026-12-10)
     let all = bitcode::opt::ALL | BEFORE_MODULE;
+    // 2026-12-16. Keep the two global NVIDIA shortcuts in
+    // skuza-oss/vodka v0.7.5 emit/mod.rs (GPL-3.0-or-later) off after
+    // the precision checks. Only the primary tests final color contraction.
+    if value == Some("rev9") {
+        return all & !(FAST_FP | FAST_MUL_LEGACY);
+    }
+    if value == Some("rev9-strict") {
+        return all & !(FAST_FP | FAST_MUL_LEGACY | COLOR_MAD);
+    }
+    if value == Some("rev8") {
+        return (all & !OFF_BY_DEFAULT) | bitcode::opt::DISCARDS;
+    }
     parsed.map_or(all & !OFF_BY_DEFAULT, |n| n & all)
 }
 
@@ -404,6 +431,12 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
 #[cfg(test)]
 #[test]
 fn the_inexact_bits_are_off_unless_asked() {
+    // 2026-12-15. No fast floating-point or legacy multiply changes.
+    assert_eq!(parse_shader_opt(None), 0x7fff_3cff);
+    assert_eq!(parse_shader_opt(Some("rev8")), 0xffff_3cff);
+    // 2026-12-16. Cache keys must distinguish compiler profiles.
+    assert_eq!(parse_shader_opt(Some("rev9")), 0xffff_fcff);
+    assert_eq!(parse_shader_opt(Some("rev9-strict")), 0xffff_7cff);
     assert_eq!(parse_shader_opt(None) & (FAST_MUL_LEGACY | FAST_FP), 0);
     assert_eq!(parse_shader_opt(None) | OFF_BY_DEFAULT, bitcode::opt::ALL | BEFORE_MODULE);
     assert_eq!(parse_shader_opt(Some("0x100")), FAST_MUL_LEGACY);
@@ -425,6 +458,8 @@ fn the_inexact_bits_are_off_unless_asked() {
         bitcode::opt::GUARDS,
         bitcode::opt::WIDE,
         bitcode::opt::DOM_LOADS,
+        INLINE_TABLE_WORDS,
+        COLOR_MAD,
         SAMPLER_WATERFALL,
         bitcode::opt::BARRIERS,
         bitcode::opt::SELECTS,
@@ -437,6 +472,7 @@ fn the_inexact_bits_are_off_unless_asked() {
         bitcode::opt::NARROW,
         bitcode::opt::WAVE_UNIFORM,
         bitcode::opt::SCAN,
+        bitcode::opt::DISCARDS,
         MINMAX,
         UNIFORM_FIRST,
         NATIVE_OPS,
@@ -620,6 +656,109 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
 /// (`lower::with_quad_mask`). Programs of other stages translate as by [`translate`].
 pub fn translate_quad_masked(container: &[u8]) -> Result<HostShader, ShaderError> {
     lower::with_quad_mask(|| translate(container))
+}
+
+/// 2026-12-16. NVIDIA trial of the fixed mesh bounds and paired signature
+/// linking from skuza-oss/vodka v0.7.5 (GPL-3.0-or-later). Off by default.
+pub fn rev9_mesh_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    host_nvidia() && *ON.get_or_init(|| std::env::var("CMAC_REV9_MESH").as_deref() == Ok("1"))
+}
+
+// 2026-12-16. Only accept signatures that our SM 6.6 emitter can represent
+// without moving packed components. Read the actual PS read mask, not the
+// declaration or the console's estimate. Unread holes stay in their columns.
+fn link_signature(c: &Container<'_>, part: FourCC) -> Result<Vec<container::SigElement>, ShaderError> {
+    use crate::dxbc::u32_at;
+    let data = c.part(part).ok_or(ShaderError::Malformed("missing link signature"))?.data;
+    let count = u32_at(data, 0)? as usize;
+    let base = u32_at(data, 4)? as usize;
+    if count > 128 || base < 8 || base > data.len() || (data.len() - base) / 32 < count {
+        return Err(ShaderError::Malformed("invalid link signature bounds"));
+    }
+    let mut elements = signature(data)?;
+    for (i, e) in elements.iter_mut().enumerate() {
+        let at = base + 32 * i;
+        let mask = data[at + 24];
+        if e.col + e.cols > 4 || mask != ((1 << e.cols) - 1) << e.col {
+            return Err(ShaderError::Malformed("sparse link signature declaration"));
+        }
+        if e.kind == 0 && (e.name.is_empty() || !e.name.is_ascii() || e.row.is_none()) {
+            return Err(ShaderError::Malformed("unknown link semantic"));
+        }
+        if part == FourCC::ISG1 {
+            let read = data[at + 25];
+            if read & !mask != 0 {
+                return Err(ShaderError::Malformed("pixel read outside signature"));
+            }
+            e.usage = read >> e.col;
+        }
+    }
+    Ok(elements)
+}
+
+/// 2026-12-16. Measure the actual emitted mesh, not the console's maxima.
+/// A cached, ordinary color shader retains its complete output signature.
+pub fn mesh_within_limit(cached: &[u8]) -> Result<bool, ShaderError> {
+    let c = Container::parse(cached)?;
+    let psv = c.part(FourCC::PSV0).ok_or(ShaderError::Malformed("missing mesh PSV0"))?.data;
+    if psv.len() < 52 || crate::dxbc::u32_at(psv, 0)? != 48 || psv[28] != 13 {
+        return Err(ShaderError::Malformed("expected translated mesh PSV0"));
+    }
+    let vertices = u32::from(u16::from_le_bytes([psv[16], psv[17]]));
+    let primitives = u32::from(u16::from_le_bytes([psv[18], psv[19]]));
+    let outputs = link_signature(&c, FourCC::OSG1)?;
+    let prims = link_signature(&c, FourCC::PSG1)?;
+    if outputs.len() != usize::from(psv[33]) || prims.len() != usize::from(psv[34]) {
+        return Err(ShaderError::Malformed("mesh signature counts disagree"));
+    }
+    Ok(container::mesh_output_bytes(&outputs, &prims, vertices, primitives)
+        <= container::MESH_OUTPUT_LIMIT)
+}
+
+/// 2026-12-16. Adapted from skuza-oss/vodka v0.7.5 link_mesh (GPL-3.0-or-later).
+/// Only oversized ordinary meshes need a pair-specific translation. Supply the
+/// exact host pixel DXIL, or None only when the pipeline has no pixel consumer.
+/// Keep these variants out of the ordinary per-stage translation cache.
+pub fn link_mesh(
+    original: &[u8], cached: &[u8], pixel: Option<&[u8]>,
+) -> Result<Option<HostShader>, ShaderError> {
+    if !rev9_mesh_enabled() || mesh_within_limit(cached)? {
+        return Ok(None);
+    }
+    let inputs = if let Some(pixel) = pixel {
+        let ps = Container::parse(pixel)?;
+        let psv = ps.part(FourCC::PSV0).ok_or(ShaderError::Malformed("missing pixel PSV0"))?.data;
+        if psv.len() < 52 || psv[28] != 0 || crate::dxbc::u32_at(psv, 0)? != 48 {
+            return Err(ShaderError::Malformed("expected translated pixel PSV0"));
+        }
+        let inputs = link_signature(&ps, FourCC::ISG1)?;
+        if inputs.len() != usize::from(psv[32]) {
+            return Err(ShaderError::Malformed("pixel signature counts disagree"));
+        }
+        inputs
+    } else {
+        Vec::new()
+    };
+    let mesh = lower::with_mesh_inputs(inputs, || translate(original))?;
+    if mesh.stage != HwStage::Ms || !mesh_within_limit(&mesh.dxil)? {
+        return Err(ShaderError::Unsupported { offset: 0, what: "mesh link outside host limits" });
+    }
+    Ok(Some(mesh))
+}
+
+/// 2026-12-16. Pair only with a successful link_mesh result. Preserve the active
+/// quad mask (skuza-oss/vodka v0.7.5 link_pixel, GPL-3.0-or-later).
+pub fn link_pixel(original: &[u8], quad: bool) -> Result<HostShader, ShaderError> {
+    let emit = || if quad { translate_quad_masked(original) } else { translate(original) };
+    if !rev9_mesh_enabled() {
+        return emit();
+    }
+    let shader = lower::with_linked_pixel(emit)?;
+    if shader.stage != HwStage::Ps {
+        return Err(ShaderError::Malformed("mesh link companion is not a pixel shader"));
+    }
+    Ok(shader)
 }
 
 /// The pixel stage of the quad mask variant of a pipeline that has none (depth or

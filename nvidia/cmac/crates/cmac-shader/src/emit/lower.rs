@@ -1063,6 +1063,9 @@ struct Lower<'a> {
     mesh_alloc: Option<MeshAllocPlan>,
     /// Mesh: dynamic `(out_v, out_p)` passed to `setMeshOutputCounts`, dominating all exports.
     mesh_counts: Option<(V, V)>,
+    // 2026-12-16. Remap paired mesh vertex exports only after the original
+    // half-packed attributes have been decoded into their native rows.
+    linked_vertices: Vec<(u32, u8)>,
     /// `v_mbcnt_lo_u32_b32(-1, 0)` result -> `every_lane`, so a chained
     /// `v_mbcnt_hi_u32_b32(-1, lo)` simplifies directly to `lane` when `lane < 64`.
     mbcnt_lo_all: HashMap<V, bool>,
@@ -5534,6 +5537,64 @@ pub(super) fn with_quad_mask<R>(f: impl FnOnce() -> R) -> R {
     crate::scope::with_cell(&QUAD_MASK, true, f)
 }
 
+// 2026-12-16. Scoped mesh/pixel linkage adapted from skuza-oss/vodka
+// v0.7.5 (GPL-3.0-or-later). None is a normal unlinked translation.
+// Some(empty) means we proved that no arbitrary pixel inputs are consumed.
+thread_local! {
+    static MESH_INPUTS: std::cell::RefCell<Option<Vec<SigElement>>> = const { std::cell::RefCell::new(None) };
+    static LINK_PIXEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn with_mesh_inputs<R>(inputs: Vec<SigElement>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Vec<SigElement>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MESH_INPUTS.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(MESH_INPUTS.replace(Some(inputs)));
+    f()
+}
+
+pub(super) fn with_linked_pixel<R>(f: impl FnOnce() -> R) -> R {
+    crate::scope::with_cell(&LINK_PIXEL, true, f)
+}
+
+// 2026-12-16. Link by the actual consumer semantic, register and component.
+// Preserve system outputs and the entire per-primitive signature. Only drop
+// unused trailing components, keeping packed column locations and holes.
+fn linked_exports(
+    outputs: &[SigElement], prims: &[SigElement], inputs: &[SigElement],
+) -> Result<Vec<(u32, u8)>, Why> {
+    let mut links: Vec<_> = outputs.iter()
+        .map(|e| (0, if e.kind == 0 { 0 } else { e.cols }))
+        .collect();
+    for input in inputs.iter().filter(|e| e.kind == 0 && e.usage != 0) {
+        let mut matches = outputs.iter().chain(prims).enumerate().filter(|(_, out)| {
+            out.kind == 0 && out.index == input.index && out.name.eq_ignore_ascii_case(&input.name)
+        });
+        let Some((id, out)) = matches.next() else {
+            return Err("unmatched mesh pixel input");
+        };
+        let width = 8 - input.usage.leading_zeros() as u8;
+        if matches.next().is_some() || input.row.is_none() || input.row != out.row
+            || input.comp != out.comp || input.col < out.col || width > input.cols
+            || input.col + width > out.col + out.cols
+        {
+            return Err("ambiguous or incompatible mesh pixel input");
+        }
+        if let Some((_, cols)) = links.get_mut(id) {
+            *cols = (*cols).max(input.col + width - out.col);
+        }
+    }
+    let mut next = 0;
+    for (id, cols) in &mut links {
+        *id = next;
+        next += u32::from(*cols != 0);
+    }
+    Ok(links)
+}
+
 /// Runs `f` with console wave64 compute programs lowered as for a host of 64-lane waves and
 /// then rewritten so that every host thread carries console lanes `n` and `n + 32`
 /// ([`super::shader::Shader::pair_lanes`]): a host wave of 32 then is a whole console wave.
@@ -5860,6 +5921,13 @@ impl<'a> Lower<'a> {
         }
         if !quad_mask && early_depth(&x.native.io, &x.outputs) {
             s.flags |= flags::EARLY_DEPTH;
+        }
+        // 2026-12-16. Keep explicit native depth requests intact. Only real, unmasked
+        // color programs can enter the separate Rev 9 proof after DXIL optimization.
+        if let StageIo::Ps { db_shader_control, cb_shader_mask, .. } = &x.native.io {
+            s.depth_candidate = super::shader::depth_candidate(
+                *db_shader_control, *cb_shader_mask, quad_mask,
+            );
         }
         s.ordered_views = super::by_hash::current_lowering().ordered_views;
         let insts = || p.blocks.iter().flat_map(|b| &b.insts);
@@ -6292,6 +6360,7 @@ impl<'a> Lower<'a> {
             flat: None,
             mesh_alloc,
             mesh_counts: None,
+            linked_vertices: Vec::new(),
             mbcnt_lo_all: HashMap::new(),
             no_barrier,
             half_outputs: &fixed.half_outputs,
@@ -7163,6 +7232,29 @@ impl<'a> Lower<'a> {
         let blocks_and_phis = self.s.m.blocks_and_phis();
         let dxil = {
             let _zone = cmac_tracy::zone!("shader: write DXIL");
+            // 2026-12-16. Adapted from skuza-oss/vodka v0.7.5 (GPL-3.0-or-later).
+            // Apply matching declarations and IDs together before PSV0 generation.
+            if self.s.pixel && LINK_PIXEL.get() {
+                let mut next = 0;
+                let map: Vec<_> = self.s.inputs.iter_mut().map(|input| {
+                    if input.kind == 0 {
+                        input.cols = 8 - input.usage.leading_zeros() as u8;
+                    }
+                    let id = next;
+                    next += u32::from(input.cols != 0);
+                    (id, input.cols)
+                }).collect();
+                self.s.m.remap_pixel_inputs(&map)
+                    .ok_or_else(|| unsupported(0, "mesh link would remove a pixel input read"))?;
+                self.s.inputs.retain(|e| e.cols != 0);
+            }
+            if !self.linked_vertices.is_empty() {
+                for (e, &(_, cols)) in self.s.outputs.iter_mut().zip(&self.linked_vertices) {
+                    e.cols = cols;
+                    e.usage &= (1 << cols) - 1;
+                }
+                self.s.outputs.retain(|e| e.cols != 0);
+            }
             self.s.finish()
         };
         Ok(Lowered {
@@ -10513,12 +10605,35 @@ impl<'a> Lower<'a> {
         let fits = |m: super::shader::Mesh| {
             mesh_output_bytes(outputs, prims, m.max_vertices, m.max_primitives) <= MESH_OUTPUT_LIMIT
         };
-        if !fits(mesh) {
+        // 2026-12-16. skuza-oss/vodka v0.7.5, GPL-3.0-or-later. Fixed-count
+        // programs only export lane n to index n, and emit_indices already
+        // culls indices past this bound. Never apply the extra tightening to
+        // a verified dynamic plan, or change the native group-ID stride.
+        let tight = self.mesh_alloc.is_none() && threads != 0
+            && self.s.threads == Some([threads, 1, 1]) && super::rev9_mesh_enabled();
+        if tight || !fits(mesh) {
             mesh.max_vertices = mesh.max_vertices.min(threads);
             mesh.max_primitives = mesh.max_primitives.min(threads);
-            // shortcut: outputs past the cap even at the lane count are
-            // still emitted with the lower maxima (drivers take them);
-            // refuse them here if one hangs.
+            // Only a proven consumer pair may narrow the output declaration.
+            // Keep the ordinary fallback complete, even on a driver that
+            // accepts the original oversized signature without linking.
+            if !fits(mesh) {
+                let links = MESH_INPUTS.with_borrow(|ps| {
+                    ps.as_ref().map(|ps| linked_exports(outputs, prims, ps)).transpose()
+                })?;
+                if let Some(links) = links {
+                    let mut linked = outputs.clone();
+                    for (e, &(_, cols)) in linked.iter_mut().zip(&links) {
+                        e.cols = cols;
+                    }
+                    if mesh_output_bytes(&linked, prims, mesh.max_vertices, mesh.max_primitives)
+                        > MESH_OUTPUT_LIMIT
+                    {
+                        return Err("linked mesh outputs exceed 32 KiB");
+                    }
+                    self.linked_vertices = links;
+                }
+            }
             self.s.mesh = Some(mesh);
         }
         Ok(mesh)
@@ -12904,6 +13019,8 @@ impl<'a> Lower<'a> {
         // A table's constant view: its bytes where they lie
         // ([`Self::table_constants`]).
         if let Some((h, at)) = self.table_constants(src)? {
+            // 2026-12-16. A guarded descriptor now joins in a new block.
+            let c = self.cur;
             self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
             match constant {
                 Some(base) => {
@@ -14022,7 +14139,9 @@ impl<'a> Lower<'a> {
                 if let Some(&found) = self.constants.get(&key) {
                     return Ok(Some(found));
                 }
-                let entry = self.heap_index(*load, *first, false)?;
+                // 2026-12-16. Only this fixed loaded source may split
+                // the current block. The ordinary heap_index never does.
+                let entry = self.listed_index(*load, *first, false, true)?;
                 // A waterfall loop's load at the first lane's offset reads
                 // each lane's own entry (see `resource::Waterfall`).
                 (entry, self.x.res.waterfall.loads.contains(load))
@@ -14877,6 +14996,71 @@ impl<'a> Lower<'a> {
     /// The heap index of the descriptor at dword `first` of what the scalar
     /// load at `load` reads, computed in the current block.
     fn heap_index(&mut self, load: Site, first: u8, sampler: bool) -> Result<V, Why> {
+        self.listed_index(load, first, sampler, false)
+    }
+
+    /// 2026-12-16. Shorten the dependency chain for a fixed scalar CBV.
+    /// Unlike a promoted root CBV this forwards exactly the packed t252
+    /// value, including heap offsets. No new parameter or 256-byte copy.
+    /// Use only dead layout slots in an already allocated row. A dynamic
+    /// pointer, a spill or a per-lane descriptor keeps the original walk.
+    fn table_word(&mut self, load: Site, first: u8) -> Option<(V, V)> {
+        if super::shader_opt() & super::INLINE_TABLE_WORDS == 0
+            || !super::host_nvidia()
+            || !matches!(self.x.native.stage, HwStage::Ps | HwStage::Cs)
+            || self.guard_depth != 0 || self.cur == self.s.entry || self.user_first() != 0
+            || self.x.res.waterfall.loads.contains(&load)
+        {
+            return None;
+        }
+        let a = *self.scalar.get(&load)?;
+        let layout = &self.x.native.layout;
+        let rp = layout.get(a.param)?;
+        let byte = a.offset.checked_add(u32::from(first) * 4)?;
+        if a.dynamic.is_some() || rp.root != RootType::Table || !byte.is_multiple_of(32)
+            || !self.x.native.used.iter().any(|u| {
+                u.slot == rp.slot && u.user_data == rp.user_data && u.root == RootType::Table
+                    && u.kind == ResourceType::Cbv && u.table_offset_dwords == byte / 4
+            })
+        {
+            return None;
+        }
+        // Only a base already bound in this root argument may supply the
+        // validation address. Keep the low address dword and any high half.
+        let base = self.user_reads.values().find(|u| {
+            u.root == RootType::Table && u.slot == rp.slot && u.dword == 0
+        })?.index;
+        let word = RootType::Other(super::USER_TABLE_WORD);
+        let entry = byte / 32;
+        let previous = self.user_reads.values()
+            .find(|u| u.root == word && u.slot == rp.slot && u.dword == entry);
+        let index = if let Some(u) = previous {
+            u.index
+        } else {
+            if self.user_reads.values().filter(|u| u.root == word).count() >= 2 {
+                return None;
+            }
+            let n = self.s.user_data.next_multiple_of(4);
+            let end = layout.iter().map(|p| u32::from(p.user_data) + p.sgprs).max()?;
+            let index = (0..n.min(end)).find(|&i| {
+                !self.user_reads.contains_key(&i) && !layout.iter().any(|p| {
+                    let start = u32::from(p.user_data);
+                    matches!(p.root, RootType::Table | RootType::Constants)
+                        && (start..start + p.sgprs).contains(&i)
+                })
+            })?;
+            self.user_reads.insert(index, UserData { index, slot: rp.slot, root: word, dword: entry });
+            index
+        };
+        let base = self.user_at(base);
+        let k = self.s.m.i32(byte);
+        let expected = self.s.m.bin(self.cur, Bin::Add, base, k);
+        Some((self.user_at(index), expected))
+    }
+
+    /// 2026-12-16. Only the scalar constant path opts into a conditional
+    /// table read. Joins, sampler handles and other resources stay unchanged.
+    fn listed_index(&mut self, load: Site, first: u8, sampler: bool, forward: bool) -> Result<V, Why> {
         let a = *self
             .scalar
             .get(&load)
@@ -14909,6 +15093,19 @@ impl<'a> Lower<'a> {
         if !matches!(soffset, Operand::Scalar { code: NULL, .. }) {
             let so = self.operand(li, soffset)?;
             addr = self.s.m.bin(c, Bin::Add, addr, so);
+        }
+        // 2026-12-16. Check the actual computed address as well as the
+        // tracked layout. The miss path uses the original heap slot load.
+        if forward && root == RootType::Table && !sampler
+            && let Some((word, expected)) = self.table_word(load, first)
+        {
+            let missing = self.s.m.i32(u32::MAX);
+            let absent = self.s.m.cmp(self.cur, pred::EQ, word, missing);
+            let moved = self.s.m.cmp(self.cur, pred::NE, addr, expected);
+            let retry = self.s.m.bin(self.cur, Bin::Or, absent, moved);
+            let head = self.begin_guarded(Some(retry));
+            let original = self.heap_slot(root, addr, false);
+            return Ok(self.end_guarded(head, &[(original, word)])[0]);
         }
         Ok(self.heap_slot(root, addr, sampler))
     }
@@ -19690,8 +19887,19 @@ impl<'a> Lower<'a> {
                 }
                 _ => (".i32", x),
             };
+            // 2026-12-16. Leave primitive IDs and packed value decoding
+            // intact. Only omit stores outside this PS's proven read span.
+            let output_id = if mesh && !primitive && !self.linked_vertices.is_empty() {
+                let (new_id, cols) = self.linked_vertices[id];
+                if col >= cols {
+                    continue;
+                }
+                new_id
+            } else {
+                id as u32
+            };
             let mut args = vec![
-                self.s.m.i32(id as u32),
+                self.s.m.i32(output_id),
                 self.s.m.i32(0),
                 self.s.m.i8(col),
                 x,
@@ -20678,6 +20886,103 @@ mod rcp_tests {
         let a = 1.5 * 2.0f32.powi(125);
         let r = rounded(a) + 1;
         assert_eq!(rcp_rounded_bits(a.to_bits(), r), r, "1/{a:e}, one off");
+    }
+}
+
+// 2026-12-16. Regression checks for Rev 9 signature linking. Exercise the
+// actual PSV and signature writers, with no adapter or title assets.
+#[cfg(test)]
+mod rev9_mesh_tests {
+    use super::*;
+    use crate::emit::{container, link_signature, mesh_within_limit, shader::Mesh};
+    use crate::dxbc::{Container, FourCC};
+
+    fn attribute(row: u32) -> SigElement {
+        SigElement {
+            name: "TEXCOORD".into(), index: row, kind: 0, comp: 9, interp: 2,
+            row: Some(row), col: 0, cols: 4, usage: 15, half: false,
+        }
+    }
+
+    #[test]
+    fn rev9_mesh_keeps_position_primitives_and_packed_gaps() {
+        let mut position = attribute(0);
+        position.kind = 3;
+        let outputs = [position, attribute(1), attribute(2), attribute(3)];
+        let mut input = attribute(2);
+        input.name.make_ascii_lowercase();
+        input.col = 1;
+        input.cols = 3;
+        input.usage = 0b010;
+        let links = linked_exports(&outputs, &[attribute(4)], &[input, attribute(4)]).unwrap();
+        assert_eq!(links, [(0, 4), (1, 0), (1, 3), (2, 0)]);
+        assert_eq!(linked_exports(&outputs, &[], &[]).unwrap(),
+                   [(0, 4), (1, 0), (1, 0), (1, 0)]);
+    }
+
+    #[test]
+    fn rev9_mesh_rejects_ambiguous_moved_or_missing_inputs() {
+        let inputs = [attribute(1)];
+        assert!(linked_exports(&[attribute(2)], &[], &inputs).is_err());
+        assert!(linked_exports(&inputs, &inputs, &inputs).is_err());
+        let mut out = attribute(1);
+        out.row = Some(2);
+        assert!(linked_exports(&[out], &[], &inputs).is_err());
+        let mut out = attribute(1);
+        out.cols = 3;
+        assert!(linked_exports(&[out], &[], &inputs).is_err());
+    }
+
+    #[test]
+    fn rev9_mesh_checks_the_32_kib_limit_including_rounded_primitive_storage() {
+        let vertex: Vec<_> = (0..16).map(attribute).collect();
+        let make = |prims: &[SigElement]| {
+            let psv = container::psv(&container::Psv {
+                stage: 13, flag: false, inputs: &[], outputs: &vertex, prims,
+                mesh: Some((Mesh { max_vertices: 97, max_primitives: 1, topology: 2 }, 0)),
+                geometry: None, bindings: &[], threads: [128, 1, 1], wave_size: None,
+            });
+            let osg = container::signature(&vertex, false);
+            let psg = container::signature(prims, false);
+            container::build(&[(b"OSG1", &osg), (b"PSG1", &psg), (b"PSV0", &psv)])
+        };
+        assert!(mesh_within_limit(&make(&[])).unwrap());
+        assert!(!mesh_within_limit(&make(&[attribute(16)])).unwrap());
+        assert!(mesh_within_limit(b"no signature").is_err());
+        assert!(crate::SWITCHES.contains(&"CMAC_REV9_MESH"));
+    }
+
+    #[test]
+    fn rev9_mesh_rejects_sparse_declarations_and_reads_outside_the_mask() {
+        let mut input = attribute(1);
+        input.col = 1;
+        input.cols = 3;
+        input.usage = 0b010;
+        let mut raw = container::signature(&[input], true);
+        let read = |bytes: &[u8]| {
+            let container = container::build(&[(b"ISG1", bytes)]);
+            link_signature(&Container::parse(&container).unwrap(), FourCC::ISG1)
+        };
+        assert_eq!(read(&raw).unwrap()[0].usage, 0b010);
+        raw[8 + 25] = 1;
+        assert!(read(&raw).is_err());
+        raw[8 + 24] = 0b101;
+        assert!(read(&raw).is_err());
+    }
+
+    #[test]
+    fn rev9_mesh_scope_restores_ordinary_translation_even_on_unwind() {
+        assert!(MESH_INPUTS.with_borrow(Option::is_none));
+        let result = std::panic::catch_unwind(|| with_mesh_inputs(vec![attribute(0)], || {
+            with_mesh_inputs(Vec::new(), || {
+                assert!(MESH_INPUTS.with_borrow(|p| p.as_ref().unwrap().is_empty()));
+            });
+            assert_eq!(MESH_INPUTS.with_borrow(|p| p.as_ref().unwrap().len()), 1);
+            with_linked_pixel(|| panic!("scope test"));
+        }));
+        assert!(result.is_err());
+        assert!(MESH_INPUTS.with_borrow(Option::is_none));
+        assert!(!LINK_PIXEL.get());
     }
 }
 

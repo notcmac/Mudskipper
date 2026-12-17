@@ -1097,12 +1097,30 @@ pub(crate) fn bound(this: This) {
         return;
     }
     let p = pipeline(this);
-    if p.bound.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    // Rev 5, 2026-12-15. From vodka v0.7.5 (926b76c, GPL-3.0-or-later,
+    // pipeline.rs::bound). Avoid a write to the shared cache line on later
+    // binds. The atomic exchange still elects exactly one first caller.
+    use std::sync::atomic::Ordering::Relaxed;
+    if (crate::rev5::pso() && p.bound.load(Relaxed)) || p.bound.swap(true, Relaxed) {
         return;
     }
     let frame = crate::frame::current();
     for shader in &p.shaders {
         tracing::trace!(pipeline = ?this, frame, stage = shader.stage, size = shader.container_len(), hash = %shader.hash, "pipeline: first bind");
+    }
+}
+
+/// Rev 5, 2026-12-15. A deferred recording can name a pipeline before its
+/// translation needs it. Pass only an owned pending object to the existing
+/// queue. Reset can also supply null or a placeholder with a different table.
+pub(crate) fn hint(this: This) {
+    // SAFETY: the recorder holds a reference to the supplied object.
+    if this.is_null() || unsafe { (*this).table() } != FUNCTIONS.0.as_ptr() {
+        return;
+    }
+    let p = pipeline(this);
+    if !p.bound.load(std::sync::atomic::Ordering::Relaxed) && !p.builder {
+        make::hint(&p.host);
     }
 }
 
@@ -1280,13 +1298,22 @@ fn copy(stage: &'static str, code: &Bytecode) -> Option<Arc<Shader>> {
 
 fn hand_out(
     shaders: Vec<Arc<Shader>>,
-    graphics: Option<Arc<host::GraphicsState>>,
+    graphics: Option<host::GraphicsState>,
     mut record: created::Record,
     iid: *const Iid,
     out: *mut This,
 ) -> HRESULT {
     tracing::trace!(?shaders, "pipeline: created");
-    let host = make::Pending::new(shaders.clone(), graphics);
+    // Rev 6, 2026-12-15. From vodka #2946 (1f4f058, GPL-3.0-or-later).
+    // Share only the decoded graphics state, never the shaders or key.
+    // The creation thread can also reuse the existing description text.
+    let host = match graphics {
+        Some(state) if crate::rev5::states() => {
+            let (state, text) = state.live_stream();
+            make::Pending::new_described(shaders.clone(), Some(state), &text)
+        }
+        state => make::Pending::new(shaders.clone(), state.map(Arc::new)),
+    };
     let builder = of_builder(&shaders);
     // The structure builder's are never made; every other is queued for
     // the workers now, and listed for the next start.
@@ -1482,7 +1509,8 @@ pub(crate) extern "system" fn create_stream(
         }
         at = end;
     }
-    hand_out(shaders, Some(Arc::new(graphics)), record, iid, out)
+    // 2026-12-15. Defer allocation until the live state lookup misses.
+    hand_out(shaders, Some(graphics), record, iid, out)
 }
 
 extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
@@ -1511,6 +1539,9 @@ pub(crate) mod static_samplers;
 pub(crate) use blobs::{WindowsIdentity, set_windows_identity};
 mod catalog;
 mod created;
+// Rev 5, 2026-12-15. Distinguish cached driver loads from waiting on a worker.
+mod first_use;
+pub(crate) use first_use::report_first_use;
 pub(crate) mod host;
 mod known;
 mod make;
@@ -1541,6 +1572,8 @@ pub fn stacks_at_stall(dump: fn()) {
 
 pub use make::configure_graphics_pipeline_residency;
 pub use make::configure_preload_threads;
+// 2026-12-15: same verified preparation exit for both launch paths.
+pub use make::finish_preload;
 
 /// Keeps compiled host pipelines, and the list of the pipelines the title
 /// creates, in `dir` (a folder of the cache) across runs.

@@ -236,6 +236,12 @@ pub const SWITCHES: &[&str] = &[
     // (From LarpCity, larpcity/larp, GPL-3.0-or-later, #5437 (2de369b2): the console's pixel-shader
     // waterfall loops kept, Windows RDNA 1; 2026-12-11, round 5 upstream sync.)
     "CMAC_PS_KEEP_WATERFALL",
+    // 2026-12-16. Keep the optional NVIDIA early-depth translations out of the
+    // ordinary shader and PSO caches (skuza-oss/vodka v0.7.5, GPL-3.0-or-later).
+    "CMAC_REV9_DEPTH",
+    // 2026-12-16. Shader and PSO caches key the fixed-count mesh bounds trial
+    // independently of ordinary translations (skuza-oss/vodka v0.7.5).
+    "CMAC_REV9_MESH",
     "CMAC_SHADER_LOOP_LIMIT",
     "CMAC_SHADER_OPT",
     // (Ours, for vodka b766927's wave-wide retry, which vodka runs without a switch: on unless
@@ -245,6 +251,12 @@ pub const SWITCHES: &[&str] = &[
 
 #[cfg(test)]
 mod tests {
+    // 2026-12-16. Switching between trials must invalidate the translated pixels.
+    #[test]
+    fn rev9_depth_keys_the_shader_cache() {
+        assert!(super::SWITCHES.contains(&"CMAC_REV9_DEPTH"));
+    }
+
     /// `CMAC_LEGACY_MUL` changes the translation, so it is part of the
     /// shader cache's key (`cmac-gpu` `shader_cache` hashes every switch
     /// here): a run with it set is never served translations made without it.

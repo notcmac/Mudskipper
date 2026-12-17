@@ -474,11 +474,28 @@ fn replacements() {
         let atlas = SHADOW_ATLAS.contains(&name).then_some("CMAC_SHADOW_ATLAS_PACKED");
         let atlas_dir = out.join("shadow-atlas-packed");
         let counted = out.join("rt-counts");
+        // 2026-12-15: keep both GI experiments beside the original replacements.
+        // The CPU and GPU must agree about the slot packing and heap size.
+        let gi = matches!(name, "2dc364df5d3278b8.compute" | "34fb51b8a0312e82.compute");
+        let gi_dir = out.join("gi-slots-v1");
+        // 2026-12-15: isolate the extra translucent pass and reduced probe
+        // work so the earlier GI trial remains available for a direct A/B.
+        let gi2 = gi || name == "940c2635dc1312f4.compute";
+        let gi2_dir = out.join("gi-slots-v2");
+        // 2026-12-16: only the five local-shadow tracers share the candidate
+        // filter. Keep both of its packed-atlas variants separate so neither
+        // the ordinary packed set nor the console layout changes.
+        let shadow_trial = atlas.is_some() && uses_layout && source.contains("#include \"trace_shadow_rays.hlsli\"");
+        let shadow_dir = out.join("rev9-shadows");
         let variants: Vec<(PathBuf, Option<u32>, &str, Option<&'static str>)> = [
             (out.clone(), uses_layout.then_some(1_000_000), "-O3", None),
         ]
         .into_iter()
         .chain(uses_layout.then(|| (out.join("heap-2097152"), Some(2_097_152), "-O3", None)))
+        .chain(gi.then(|| (gi_dir.clone(), Some(1_000_000), "-O3", Some("CMAC_GI_SLOTS_V1"))))
+        .chain(gi.then(|| (gi_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some("CMAC_GI_SLOTS_V1"))))
+        .chain(gi2.then(|| (gi2_dir.clone(), Some(1_000_000), "-O3", Some("CMAC_GI_SLOTS_V2"))))
+        .chain(gi2.then(|| (gi2_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some("CMAC_GI_SLOTS_V2"))))
         .chain(needs_nvidia_od.then(|| (out.join("nvidia-od"), uses_layout.then_some(1_000_000), "-Od", None)))
         .chain((needs_nvidia_od && uses_layout).then(|| {
             (out.join("nvidia-od").join("heap-2097152"), Some(2_097_152), "-Od", None)
@@ -486,6 +503,10 @@ fn replacements() {
         .chain(atlas.map(|define| (atlas_dir.clone(), uses_layout.then_some(1_000_000), "-O3", Some(define))))
         .chain(atlas.filter(|_| uses_layout).map(|define| {
             (atlas_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some(define))
+        }))
+        .chain(shadow_trial.then(|| (shadow_dir.clone(), Some(1_000_000), "-O3", Some("CMAC_REV9_SHADOWS"))))
+        .chain(shadow_trial.then(|| {
+            (shadow_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some("CMAC_REV9_SHADOWS"))
         }))
         // From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, 2026-12-10: the cascade shadow
         // program's builds with its tile list as an unsigned view (`CMAC_TILE_LIST_UINT`), in
@@ -523,6 +544,24 @@ fn replacements() {
                 continue;
             }
             jobs.push((path.as_path(), to, profile, heap_size, opt_flag, variant_define));
+        }
+    }
+    // 2026-12-15: one shared vertex variant for verified direct tile draws.
+    // Keep it outside the automatic replacement set, including wide heaps.
+    let tiles = shaders.join("rev7-tiles.vertex.hlsl");
+    // 2026-12-15: keep the dual-triangle selector in its own folder so a
+    // stale direct-only program cannot handle a pair of indirect calls.
+    for (sub, size, mode) in [
+        ("rev7-tiles", None, None),
+        ("rev7-tiles/heap-2097152", Some(2_097_152), None),
+        ("rev8-tiles", None, Some("CMAC_TILE_PAIRED")),
+        ("rev8-tiles/heap-2097152", Some(2_097_152), Some("CMAC_TILE_PAIRED")),
+    ] {
+        let dir = out.join(sub);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        let to = dir.join("25ebc92075b62822.vertex.dxil");
+        if !modified(&to).is_some_and(|made| Some(made) >= modified(&tiles) && Some(made) >= include) {
+            jobs.push((&tiles, to, "vs_6_6", size, "-O3", mode));
         }
     }
     if !jobs.is_empty() {

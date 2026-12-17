@@ -457,7 +457,7 @@ pub fn run(
 /// process ended with "pipelines: preload done", the line the launcher
 /// takes for a finished pass. The title is never started. (2026-12-06.)
 fn preload_before_title() -> ! {
-    use cmac_hle::modules::d3d12x::{preload_counts, preload_shaders, save_pipeline_cache};
+    use cmac_hle::modules::d3d12x::{preload_counts, preload_shaders};
     let began = std::time::Instant::now();
     println!("pipelines      made before the title (the launcher's preload pass; the title does not start)");
     let mut said = (u64::MAX, u64::MAX);
@@ -479,8 +479,9 @@ fn preload_before_title() -> ! {
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
-    // What the workers made and the blob writer still holds goes to disk.
-    save_pipeline_cache();
+    // 2026-12-15: before declaring the pass ready, wait for the writer
+    // acknowledgement and retry newly discovered sampler places on a fresh device.
+    cmac_gpu::pipeline::finish_preload();
     println!(
         "pipelines: preload done, leaving ({} made before the title in {:.0} s)",
         said.0,

@@ -157,6 +157,24 @@ pub mod object;
 pub mod overlay;
 mod output_mode;
 pub mod pipeline;
+// 2026-12-15: private opt-in bottleneck counters for the local comparison.
+mod rev3;
+// 2026-12-15: local RTX trials share feedback and diagnostics here.
+mod rev4;
+// 2026-12-15: independent, opt-in performance trials and per-present diagnostic IDs.
+mod rev5;
+// 2026-12-15: isolate the new renderer and submission experiments from earlier controls.
+mod rev7;
+// 2026-12-15. The app and renderer share one opt-in trial profile.
+pub mod rev8;
+// 2026-12-16. Opt-in RTX throughput comparisons.
+mod rev9;
+
+// 2026-12-15: share the parsed, fail-closed trial with the HID reader.
+// A mistyped option must leave both the engine and pad in ordinary mode.
+pub fn trial_pad_feedback() -> bool {
+    rev5::pad()
+}
 mod primitive;
 pub mod query;
 pub mod queue;

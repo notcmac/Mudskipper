@@ -116,6 +116,11 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{Interface, PCSTR, s};
 
+// 2026-12-15: bounded short-description cache for repeated host RT sizing.
+mod sizes;
+
+pub(crate) fn report_trial_sizes() { sizes::report(); }
+
 use crate::askwhy::{Ask, Who};
 use crate::host::{HostList, host, transition};
 use crate::sparse::{Class, Span, Sparse};
@@ -551,38 +556,160 @@ impl Drop for Range {
 
 /// Free runs of a range of bytes, taken first fit: offset to length, none touching another. The
 /// positions' pool ([`Pool`]) and each buffer of the prebuilt structures ([`Slab`]) are one.
-struct Runs(BTreeMap<u64, u64>);
+// 2026-12-15: adapt vodka #2954 at afaf7be (GPL-3.0-or-later).
+// Cache a proof that small gaps cannot fit. Never change placement order.
+struct Runs {
+    skip_gaps: bool,
+    free: BTreeMap<u64, u64>,
+    /// Every run starting before `resume` has at most `prefix_max` bytes.
+    /// Use `u64::MAX` when the bound covers the whole map.
+    resume: u64,
+    prefix_max: u64,
+}
 
 impl Runs {
     /// `len` bytes, all free.
     fn new(len: u64) -> Runs {
-        Runs(BTreeMap::from([(0, len)]))
+        Self::new_with(len, crate::rev5::gaps())
     }
 
-    /// The first free run of `len` bytes.
+    fn new_with(len: u64, skip_gaps: bool) -> Runs {
+        Runs {
+            skip_gaps,
+            free: BTreeMap::from([(0, len)]),
+            resume: 0,
+            prefix_max: 0,
+        }
+    }
+
+    /// Skip the prefix only if even its upper bound is too small. A smaller
+    /// request can still take an earlier run without invalidating the bound:
+    /// taking bytes only shortens a run and moves its start to the right.
+    fn find(&mut self, len: u64) -> Option<(u64, u64)> {
+        let start = if len > self.prefix_max {
+            self.resume
+        } else {
+            0
+        };
+        if start == u64::MAX {
+            return None;
+        }
+        let mut largest = if start == 0 { 0 } else { self.prefix_max };
+        for (&at, &free) in self.free.range(start..) {
+            if free < len {
+                largest = largest.max(free);
+                continue;
+            }
+            if at >= self.resume {
+                self.resume = at;
+                self.prefix_max = largest;
+            }
+            return Some((at, free));
+        }
+        self.resume = u64::MAX;
+        self.prefix_max = largest;
+        None
+    }
+
+    /// Take `len` bytes from the first run that fits.
     fn take(&mut self, len: u64) -> Option<u64> {
-        let (&at, &free) = self.0.iter().find(|e| *e.1 >= len)?;
-        self.0.remove(&at);
+        // No search needed on an unfragmented buffer.
+        let (at, free) = if !self.skip_gaps {
+            let (&at, &free) = self.free.iter().find(|e| *e.1 >= len)?;
+            self.free.remove(&at);
+            (at, free)
+        } else if self.free.len() <= 1 {
+            let entry = self.free.first_entry()?;
+            if *entry.get() < len {
+                return None;
+            }
+            entry.remove_entry()
+        } else {
+            let (at, free) = self.find(len)?;
+            self.free.remove(&at);
+            (at, free)
+        };
         if free > len {
-            self.0.insert(at + len, free - len);
+            self.free.insert(at + len, free - len);
         }
         Some(at)
     }
-
     /// `len` bytes at `at` free again, joined with the free runs beside them.
     fn give(&mut self, at: u64, len: u64) {
         let (mut from, mut n) = (at, len);
-        if let Some((&before, &l)) = self.0.range(..at).next_back()
+        if let Some((&before, &l)) = self.free.range(..at).next_back()
             && before + l == at
         {
-            self.0.remove(&before);
+            self.free.remove(&before);
             from = before;
             n += l;
         }
-        if let Some(l) = self.0.remove(&(at + len)) {
+        if let Some(l) = self.free.remove(&(at + len)) {
             n += l;
         }
-        self.0.insert(from, n);
+        // A returned range can join both neighbours. Check the combined
+        // run before letting a later search skip it.
+        if self.skip_gaps && from < self.resume && n > self.prefix_max {
+            self.resume = from;
+        }
+        self.free.insert(from, n);
+    }
+}
+
+#[cfg(test)]
+mod runs_tests {
+    use super::Runs;
+
+    #[test]
+    fn first_fit_after_a_miss_and_a_two_sided_merge() {
+        let mut runs = Runs::new_with(256, true);
+        assert_eq!(runs.take(272), None);
+        for i in 0..8 {
+            assert_eq!(runs.take(32), Some(i * 32));
+        }
+        assert_eq!(runs.take(16), None);
+        for at in [32, 96, 160] {
+            runs.give(at, 32);
+        }
+        assert_eq!(runs.take(48), None);
+        assert_eq!(runs.take(64), None);
+        assert_eq!(runs.take(32), Some(32));
+        runs.give(32, 32);
+        runs.give(64, 32);
+        assert_eq!(runs.take(80), Some(32));
+        assert_eq!(runs.take(16), Some(112));
+        assert_eq!(runs.take(32), Some(160));
+    }
+
+    #[test]
+    fn first_fit_matches_a_linear_search_during_reuse() {
+        let mut runs = Runs::new_with(4096, true);
+        let mut baseline = Runs::new_with(4096, false);
+        let mut live = [None; 64];
+        let mut seed = 1u32;
+        for _ in 0..4096 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let slot = &mut live[(seed >> 26) as usize];
+            if let Some((at, len)) = slot.take() {
+                runs.give(at, len);
+                baseline.give(at, len);
+            }
+            let len = u64::from(1 + (seed >> 16) % 12) * 16;
+            let first = runs
+                .free
+                .iter()
+                .find(|&(_, &n)| n >= len)
+                .map(|(&at, _)| at);
+            let taken = runs.take(len);
+            assert_eq!(taken, first);
+            assert_eq!(taken, baseline.take(len));
+            assert_eq!(runs.free, baseline.free);
+            *slot = taken.map(|at| (at, len));
+        }
+        for (at, len) in live.into_iter().flatten() {
+            runs.give(at, len);
+        }
+        assert_eq!(runs.take(4096), Some(0));
     }
 }
 
@@ -2555,7 +2682,8 @@ struct Job {
     /// A build's: its range of the title's scratch buffer, the host address and the bytes
     /// ([`title_scratch`]). `None` for a rehydrate's: the title gives a rehydrate no scratch,
     /// and the layer's own is used.
-    scratch: Option<(u64, u64)>,
+    // 2026-12-15: retain the exact scratch identity only for the scoped trial.
+    scratch: Option<(u64, u64, Option<ID3D12Resource>)>,
     /// Where the title asks for the structure's compacted size (its post-build
     /// descriptions' destinations).
     posts: Vec<u64>,
@@ -2633,7 +2761,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
 /// reuse the buffer the title puts an unordered access barrier, as on the console. Refused,
 /// counted (the record at `dest` ends), when the description names no scratch, the address
 /// is in no memory the card owns, or its host address is not on 256 bytes.
-fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
+fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64, Option<ID3D12Resource>)> {
     let refuse = |why: usize| {
         C[why].fetch_add(1, Ordering::Relaxed);
         map().as_mut().and_then(|m| gone(m, dest));
@@ -2660,8 +2788,10 @@ fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
     if !gpu.is_multiple_of(256) {
         return refuse(C_SCRATCH_UNALIGNED);
     }
+    // 2026-12-15: use the same resource as the recorded GPU address. COPIES keeps it live.
+    let identity = crate::rev4::scoped_rt().then(|| copy.buffer.clone());
     COPIES.with(|c| c.borrow_mut().push((copy, at, range)));
-    Some((gpu, range))
+    Some((gpu, range, identity))
 }
 
 /// The compacted-size asks of the 80-byte build description at `d`: its post-build
@@ -3039,7 +3169,27 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
 /// build sets later (transforms, decoded indices and positions, the instances) present.
 fn size_job(ready: &Ready, job: &mut Job) {
     let stand_in = ready.empty_gpu;
-    let mut geometries = job.geometries.clone();
+    // 2026-12-15: no allocation or mutating the recorded job for the
+    // common short or already-complete descriptions. Keep the general path.
+    let instances = if job.top && job.count > 0 { stand_in } else { 0 };
+    if crate::rev5::sizes() && job.transforms.is_empty() && job.decodes.is_empty()
+        && job.positions.is_empty()
+    {
+        let inputs = host_inputs(job.top, job.flags & !0x20, job.count, &job.geometries, instances);
+        job.info = sizes::query(&ready.device, &inputs, &job.geometries);
+        return;
+    }
+    let mut short;
+    let mut long;
+    let geometries = if crate::rev5::sizes() && job.geometries.len() <= sizes::SHORT {
+        short = [D3D12_RAYTRACING_GEOMETRY_DESC::default(); sizes::SHORT];
+        let slice = &mut short[..job.geometries.len()];
+        slice.copy_from_slice(&job.geometries);
+        slice
+    } else {
+        long = job.geometries.clone();
+        long.as_mut_slice()
+    };
     for g in job.transforms.iter().map(|t| t.0) {
         geometries[g].Anonymous.Triangles.Transform3x4 = stand_in;
     }
@@ -3049,10 +3199,8 @@ fn size_job(ready: &Ready, job: &mut Job) {
     for g in job.positions.iter().map(|p| p.0) {
         geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = stand_in;
     }
-    let instances = if job.top && job.count > 0 { stand_in } else { 0 };
-    let inputs = host_inputs(job.top, job.flags & !0x20, job.count, &geometries, instances);
-    // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-    unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
+    let inputs = host_inputs(job.top, job.flags & !0x20, job.count, geometries, instances);
+    job.info = sizes::query(&ready.device, &inputs, geometries);
 }
 
 thread_local! {
@@ -3341,17 +3489,26 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
     }
     let stand_in = ready.empty_gpu;
     let sized = header(inputs).and_then(|h| {
-        let mut geometries = Vec::new();
-        if !h.top {
-            for i in 0..u64::from(h.count.min(MOST_GEOMETRIES)) {
-                geometries.push(describe(h.descs + i * 56, stand_in)?.desc);
+        // 2026-12-15: size the same short layouts here as during the build.
+        // Validate every incoming descriptor before consulting cached sizes.
+        let n = if h.top { 0 } else { h.count.min(MOST_GEOMETRIES) as usize };
+        let mut short;
+        let mut long = Vec::new();
+        let geometries: &[_] = if crate::rev5::sizes() && n <= sizes::SHORT {
+            short = [D3D12_RAYTRACING_GEOMETRY_DESC::default(); sizes::SHORT];
+            for (i, dst) in short[..n].iter_mut().enumerate() {
+                *dst = describe(h.descs + i as u64 * 56, stand_in)?.desc;
             }
-        }
+            &short[..n]
+        } else {
+            for i in 0..n {
+                long.push(describe(h.descs + i as u64 * 56, stand_in)?.desc);
+            }
+            &long
+        };
         let instances = if h.top && h.count > 0 { stand_in } else { 0 };
-        let inputs = host_inputs(h.top, h.flags, h.count, &geometries, instances);
-        let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
-        // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-        unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
+        let inputs = host_inputs(h.top, h.flags, h.count, geometries, instances);
+        let info = sizes::query(&ready.device, &inputs, geometries);
         Ok((h.top, h.top.then_some(h.count), info))
     });
     match sized {
@@ -3756,6 +3913,11 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // level's instance array. Entries stay in job-index order for the cursor below.
     type InstanceTable = (ID3D12Resource, Arc<Holds>, Arc<Vec<Arc<Range>>>);
     let mut tables: Vec<(usize, InstanceTable)> = Vec::new();
+    // 2026-12-15: vodka v0.7.5, rt.rs InstanceBatch (GPL-3.0-or-later).
+    // Remember live ranges to order the first dispatch and any subsequent alias.
+    let scoped = crate::rev4::scoped_rt();
+    let mut arrays = Vec::new();
+    let mut concurrent = 0usize;
     for (k, job) in jobs.iter_mut().enumerate() {
         // (an empty top level has its array too: a list recorded while it was empty binds it, and
         // may run after a build with instances)
@@ -3794,7 +3956,14 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             unsafe { std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), data, offsets.len() * 4) };
             (table_gpu, offsets_gpu)
         };
-        ready.copies.instances.bind(l);
+        // 2026-12-15: no intervening pipeline change. Dispatches use distinct outputs
+        // and the shared counter is atomic. Keep the final pool and count barriers.
+        let bind = !scoped || arrays.is_empty();
+        let wait = !scoped || order_array(&mut arrays, array.at, array.len);
+        if bind {
+            ready.copies.instances.bind(l);
+        }
+        concurrent += usize::from(!wait);
         l.hold(Box::new(array.clone()));
         #[cfg(feature = "diagnostics")]
         count_instances(&job.described, table, offsets);
@@ -3815,7 +3984,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             l.list.SetComputeRootUnorderedAccessView(6, array_gpu);
             // The array may be written again in place: after any dispatch on this list that
             // read it.
-            l.list.ResourceBarrier(&[uav_barrier_for(&ready.copies._pool)]);
+            if wait {
+                l.list.ResourceBarrier(&[uav_barrier_for(&ready.copies._pool)]);
+            }
             l.list.Dispatch(job.count.div_ceil(64), 1, 1);
         }
         l.keep(&ready.counts);
@@ -3952,15 +4123,15 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 }
             }
             let need = if updating { info.UpdateScratchDataSizeInBytes } else { info.ScratchDataSizeInBytes };
-            let scratch_pos = match job.scratch {
+            let scratch_pos = match &job.scratch {
                 // (an update the layer makes a full build needs the full build's scratch, more
                 // than the title gave it)
-                Some((_, range)) if need > range => {
+                Some((_, range, _)) if need > *range => {
                     C[C_SCRATCH_SHORT].fetch_add(1, Ordering::Relaxed);
                     gone(m, job.dest);
                     continue;
                 }
-                Some((at, _)) => Ok(at),
+                Some((at, _, _)) => Ok(*at),
                 None => {
                     let offset = scratch_len;
                     scratch_len += need.max(1).next_multiple_of(256);
@@ -4150,6 +4321,19 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         passes = true;
     }
     crate::cardzones::own(l, "layer: ray-tracing structure builds");
+    // 2026-12-15: narrow only scratch-only conflicts on one proven resource.
+    // Unknown or mixed scratch stays global. The pre/post barriers are unchanged.
+    let common = if scoped && descs.len() > 1 {
+        let identity = |k: usize| match &jobs[k].scratch {
+            Some((_, _, resource)) => resource.as_ref(),
+            None => scratch.as_ref(),
+        };
+        identity(descs[0].1).filter(|r| descs.iter().all(|(_, k, _)| identity(*k) == Some(*r)))
+    } else {
+        None
+    };
+    let (mut barriers, mut local, mut scratch_only) = (0, 0, 0);
+    let mut level = None;
     // SAFETY: an open list; the structures, scratch and inputs live while the list holds
     // them; the geometry descriptions live through the calls.
     unsafe {
@@ -4161,7 +4345,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // race on shared scratch or BVH memory. Disjoint builds emit zero extra barriers.
         let mut active_scratch: Vec<(u64, u64)> = Vec::new();
         let mut active_dest: Vec<(u64, u64)> = Vec::new();
-        for ((desc, _, slot), &(at, need, dest_size)) in descs.iter_mut().zip(&scratch_at) {
+        for ((desc, k, slot), &(at, need, dest_size)) in descs.iter_mut().zip(&scratch_at) {
             let s_addr = match at {
                 Ok(title) => title,
                 Err(offset) => base + offset,
@@ -4169,8 +4353,19 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let s_range = (s_addr, s_addr.saturating_add(need));
             let d_addr = desc.DestAccelerationStructureData;
             let d_range = (d_addr, d_addr.saturating_add(dest_size));
-            if batch_needs_barrier(&mut active_scratch, &mut active_dest, s_range, d_range) {
-                l4.ResourceBarrier(&[uav_barrier()]);
+            // 2026-12-15: a level change can read a previous result even with no
+            // byte overlap (vodka v0.7.5 BuildBatch). Keep standard mode untouched.
+            let changed = scoped && level.replace(jobs[*k].top).is_some_and(|top| top != jobs[*k].top);
+            let order = batch_order(&mut active_scratch, &mut active_dest, s_range, d_range, changed, common.is_some());
+            if order != BuildOrder::Independent {
+                barriers += 1;
+                scratch_only += usize::from(order != BuildOrder::Global);
+                if let Some(resource) = common.filter(|_| order == BuildOrder::Scratch) {
+                    local += 1;
+                    l4.ResourceBarrier(&[uav_barrier_for(resource)]);
+                } else {
+                    l4.ResourceBarrier(&[uav_barrier()]);
+                }
             }
             desc.ScratchAccelerationStructureData = s_addr;
             let info = slot.map(|s| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
@@ -4181,6 +4376,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         }
         l4.ResourceBarrier(&[uav_barrier()]);
     }
+    crate::rev4::builds(descs.len(), barriers, local, scratch_only, concurrent);
     for (dest, resource, gpu, span, holds) in &tops {
         shown_built(l, *dest, resource, *gpu, span, holds);
     }
@@ -4455,24 +4651,48 @@ fn ranges_overlap((a0, a1): (u64, u64), (b0, b1): (u64, u64)) -> bool {
     a0 < b1 && b0 < a1
 }
 
-/// Returns `true` when the next acceleration-structure build in a batch overlaps any scratch or
-/// destination interval written since the previous UAV barrier, resetting the active sets to this
-/// build so callers emit a `uav_barrier()` before recording it.
-fn batch_needs_barrier(
+// 2026-12-15: order an entire pool on first use or alias. A wait covers all
+// previous arrays, so start a fresh interval with the current write.
+fn order_array(live: &mut Vec<(u64, u64)>, at: u64, len: u64) -> bool {
+    let range = (at, at.saturating_add(len));
+    let wait = live.is_empty() || live.iter().any(|&old| ranges_overlap(old, range));
+    if wait {
+        live.clear();
+    }
+    live.push(range);
+    wait
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BuildOrder { Independent, Global, Scratch, ScratchGlobal }
+
+// 2026-12-15: scratch-only ordering must NOT retire earlier result hazards.
+// The next build can still overwrite one of them after the narrower wait.
+fn batch_order(
     active_scratch: &mut Vec<(u64, u64)>,
     active_dest: &mut Vec<(u64, u64)>,
     scratch: (u64, u64),
     dest: (u64, u64),
-) -> bool {
-    let overlaps = active_scratch.iter().any(|&r| ranges_overlap(scratch, r))
-        || active_dest.iter().any(|&r| ranges_overlap(dest, r));
-    if overlaps {
+    level_change: bool,
+    common_scratch: bool,
+) -> BuildOrder {
+    let order = if level_change || active_dest.iter().any(|&r| ranges_overlap(dest, r)) {
+        BuildOrder::Global
+    } else if active_scratch.iter().any(|&r| ranges_overlap(scratch, r)) {
+        // 2026-12-15: bound retained destination history on repeatedly reused scratch.
+        if common_scratch && active_dest.len() < 64 { BuildOrder::Scratch } else { BuildOrder::ScratchGlobal }
+    } else {
+        BuildOrder::Independent
+    };
+    if order != BuildOrder::Independent {
         active_scratch.clear();
-        active_dest.clear();
+        if order != BuildOrder::Scratch {
+            active_dest.clear();
+        }
     }
     active_scratch.push(scratch);
     active_dest.push(dest);
-    overlaps
+    order
 }
 
 /// Checks whether an existing structure `(top, updatable, build_flags, geom_sig)` can legally be
@@ -6604,8 +6824,59 @@ mod live_parts_tests {
     }
 
     #[test]
+    fn scoped_waits_keep_all_unordered_results_and_fence_level_changes() {
+        use super::{batch_order, order_array, BuildOrder::*};
+        let (mut s, mut d) = (vec![], vec![]);
+        assert_eq!(batch_order(&mut s, &mut d, (0, 4), (10, 20), false, true), Independent);
+        assert_eq!(batch_order(&mut s, &mut d, (2, 5), (20, 30), false, true), Scratch);
+        assert_eq!(batch_order(&mut s, &mut d, (5, 6), (11, 12), false, true), Global);
+        assert_eq!(batch_order(&mut s, &mut d, (6, 7), (20, 30), true, true), Global);
+        assert_eq!(batch_order(&mut s, &mut d, (6, 7), (30, 40), false, false), ScratchGlobal);
+        let mut arrays = vec![];
+        assert!(order_array(&mut arrays, 8, 8));
+        assert!(!order_array(&mut arrays, 16, 8));
+        assert!(order_array(&mut arrays, 12, 4));
+        assert!(!order_array(&mut arrays, 16, 8));
+    }
+
+    // 2026-12-15: independent byte scoreboard, including repeated scratch use
+    // followed by a much older result alias. Exercise both fallback and scoped paths.
+    #[test]
+    fn build_order_never_reuses_live_bytes_without_a_wait() {
+        use super::{batch_order, BuildOrder::*};
+        let mut seed = 41u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 24) as usize
+        };
+        for scoped in [false, true] {
+            let (mut s, mut d) = (Vec::new(), Vec::new());
+            let (mut scratch, mut dest) = ([false; 264], [false; 264]);
+            for _ in 0..8192 {
+                let (a, b) = (next(), next());
+                let (end_a, end_b) = (a + next() % 8 + 1, b + next() % 8 + 1);
+                let changed = next() < 9;
+                let order = batch_order(&mut s, &mut d, (a as u64, end_a as u64), (b as u64, end_b as u64), changed, scoped);
+                assert!(!changed || order == Global);
+                assert!(scoped || order != Scratch);
+                if order != Independent {
+                    scratch.fill(false);
+                    if order != Scratch {
+                        dest.fill(false);
+                    }
+                }
+                assert!(!scratch[a..end_a].contains(&true));
+                assert!(!dest[b..end_b].contains(&true));
+                scratch[a..end_a].fill(true);
+                dest[b..end_b].fill(true);
+            }
+        }
+    }
+
+    #[test]
     fn batch_needs_barrier_only_on_scratch_or_dest_overlap() {
-        use super::batch_needs_barrier;
+        let batch_needs_barrier = |s: &mut Vec<_>, d: &mut Vec<_>, a, b|
+            super::batch_order(s, d, a, b, false, false) != super::BuildOrder::Independent;
 
         let mut scratch = Vec::new();
         let mut dest = Vec::new();

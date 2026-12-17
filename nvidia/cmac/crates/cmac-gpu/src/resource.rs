@@ -1554,7 +1554,7 @@ fn evented_from_creation(this: This, kind: Creation) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .range((address, [0; 14])..=(address, [u32::MAX; 14]))
-        .filter_map(|(_, &p)| {
+        .filter_map(|(_, &PlacedRecord { ptr: p, .. })| {
             let this = p as This;
             if resource(this).host.evicted.load(std::sync::atomic::Ordering::Acquire) {
                 return None;
@@ -3221,7 +3221,7 @@ pub(crate) fn textures_at(address: u64) -> Vec<AtAddress> {
     let mut found: Vec<AtAddress> = {
         let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
         map.range((address, [0; 14])..=(address, [u32::MAX; 14]))
-            .filter_map(|(_, &r)| {
+            .filter_map(|(_, &PlacedRecord { ptr: r, .. })| {
                 let this = r as This;
                 if resource(this).host.evicted.load(std::sync::atomic::Ordering::Acquire) {
                     return None;
@@ -3320,7 +3320,7 @@ pub(crate) fn describe_at(address: u64, viewed: Option<This>) -> String {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .range((address, [0; 14])..=(address, [u32::MAX; 14]))
-        .filter_map(|(_, &p)| {
+        .filter_map(|(_, &PlacedRecord { ptr: p, .. })| {
             let this = p as This;
             if resource(this).host.evicted.load(std::sync::atomic::Ordering::Acquire) {
                 return None;
@@ -3405,12 +3405,32 @@ pub(crate) fn placed_host_texture(desc: &[u32; 14]) -> Option<windows::Win32::Gr
     host_texture(&d, COPY_DEST, std::ptr::null(), None, 0).map(|(t, _)| t)
 }
 
+/// Rev 6, 2026-12-15: retain the exact extent already computed for the
+/// address bounds at insertion. Remaps and eviction scans can then avoid
+/// rebuilding every remaining mip layout under the shared table lock.
+/// The immutable descriptor and extent enter and leave the table together.
+#[derive(Clone, Copy)]
+struct PlacedRecord {
+    ptr: usize,
+    bytes: u64,
+}
+
+impl PlacedRecord {
+    fn new(ptr: usize, desc: &[u32; 14]) -> Self {
+        Self { ptr, bytes: placed_bytes(desc).unwrap_or(1).max(1) }
+    }
+
+    fn extent(self, desc: &[u32; 14], reuse: bool) -> u64 {
+        if reuse { self.bytes } else { placed_bytes(desc).unwrap_or(1).max(1) }
+    }
+}
+
 /// Textures the title placed in its own memory and views without a
 /// resource object (device 0x230, the title's streamed and
 /// interface textures), by address and description: a resource at that
 /// address, made the first time a draw reads one, and evicted once idle or
 /// unmapped and no longer referenced by any live slot, flight, or stage pin.
-static PLACED_TEXTURES: std::sync::Mutex<std::collections::BTreeMap<(u64, [u32; 14]), usize>> =
+static PLACED_TEXTURES: std::sync::Mutex<std::collections::BTreeMap<(u64, [u32; 14]), PlacedRecord>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 const PLACED_IDLE_FRAMES: u64 = 300;
@@ -3553,7 +3573,7 @@ pub(crate) fn has_live_texture_at(address: u64) -> bool {
     let has_placed = {
         let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
         map.range((address, [0; 14])..=(address, [u32::MAX; 14]))
-            .any(|(_, &p)| !resource(p as This).host.evicted.load(std::sync::atomic::Ordering::Acquire))
+            .any(|(_, record)| !resource(record.ptr as This).host.evicted.load(std::sync::atomic::Ordering::Acquire))
     };
     if has_placed {
         return true;
@@ -3577,10 +3597,12 @@ pub(crate) fn placed_memory_remapped(at: usize, len: usize) {
     }
     let search_start = at.saturating_sub(PLACED_MAX_BYTES.load(Acquire));
     let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-    for (&(addr, desc), &ptr) in map.range((search_start, [0; 14])..(end, [0; 14])) {
-        let size = placed_bytes(&desc).unwrap_or(1).max(1);
+    // 2026-12-15: the mapped extent is independent of resident mip count.
+    let reuse = crate::rev5::streaming();
+    for (&(addr, desc), &record) in map.range((search_start, [0; 14])..(end, [0; 14])) {
+        let size = record.extent(&desc, reuse);
         if addr < end && addr.saturating_add(size) > at {
-            resource(ptr as This)
+            resource(record.ptr as This)
                 .host
                 .remapped
                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -3654,7 +3676,7 @@ fn sweep_placed_at(frame: u64, now_ms: u64, finished: u64) {
             PLACED_IDLE_FRAMES
         };
         let mut evicted_keys = Vec::new();
-        for (&(address, desc), &ptr) in map.iter() {
+        for (&(address, desc), &PlacedRecord { ptr, .. }) in map.iter() {
             let this = ptr as This;
             let r = resource(this);
             let last_used = r.host.last_used_frame.load(Ordering::Relaxed);
@@ -3721,8 +3743,11 @@ fn sweep_placed_at(frame: u64, now_ms: u64, finished: u64) {
                 let min_a = map.keys().next().map_or(u64::MAX, |(a, _)| *a);
                 let mut max_e = 0u64;
                 let mut max_b = 0u64;
-                for &(a, d) in map.keys() {
-                    let b = placed_bytes(&d).unwrap_or(1).max(1);
+                // 2026-12-15: retain exact interval bounds after every
+                // removal, including when the largest entry was evicted.
+                let reuse = crate::rev5::streaming();
+                for (&(a, d), &record) in map.iter() {
+                    let b = record.extent(&d, reuse);
                     max_b = max_b.max(b);
                     max_e = max_e.max(a.saturating_add(b));
                 }
@@ -3991,8 +4016,8 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
 fn texture_at_table(address: u64, desc: &[u32; 14]) -> Option<This> {
     let frame = crate::frame::current();
     let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&r) = map.get(&(address, *desc)) {
-        let this = r as This;
+    if let Some(record) = map.get(&(address, *desc)) {
+        let this = record.ptr as This;
         let res = resource(this);
         if !res.host.evicted.load(std::sync::atomic::Ordering::Acquire) {
             res.host.remapped.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -4020,10 +4045,13 @@ fn texture_at_table(address: u64, desc: &[u32; 14]) -> Option<This> {
     if made != S_OK {
         return None;
     }
-    map.insert((address, *desc), out as usize);
+    // 2026-12-15: one descriptor evaluation feeds both the initial
+    // bounds and the optional fast path for subsequent table scans.
+    let record = PlacedRecord::new(out as usize, desc);
+    map.insert((address, *desc), record);
     PLACED_COUNT.store(map.len(), std::sync::atomic::Ordering::Release);
     PLACED_MIN_ADDR.fetch_min(address, std::sync::atomic::Ordering::Release);
-    let bytes = placed_bytes(desc).unwrap_or(1).max(1);
+    let bytes = record.bytes;
     PLACED_MAX_BYTES.fetch_max(bytes, std::sync::atomic::Ordering::Release);
     PLACED_MAX_END.fetch_max(address.saturating_add(bytes), std::sync::atomic::Ordering::Release);
     crate::texture::placed_in_host_written(address, desc);
@@ -4448,6 +4476,27 @@ mod texture_at_cache_tests {
         assert_eq!(lookups, 2);
     }
 
+    /// 2026-12-15: a reused address with a new descriptor must receive
+    /// the new extent. Preserve the one-byte fallback for unknown layouts.
+    #[test]
+    fn placed_records_keep_exact_extents_per_description() {
+        let mut words = [0u32; 14];
+        words[0] = 3;
+        words[4] = 64;
+        words[6] = 64;
+        words[7] = 1 | (1 << 16);
+        words[8] = 87;
+        words[9] = 1;
+        let small = PlacedRecord::new(1, &words);
+        assert_eq!(small.extent(&words, true), small.extent(&words, false));
+        words[4] = 2048;
+        words[6] = 1024;
+        let large = PlacedRecord::new(1, &words);
+        assert!(large.bytes > small.bytes);
+        assert_eq!(large.extent(&words, true), large.extent(&words, false));
+        assert_eq!(PlacedRecord::new(1, &[0; 14]).bytes, 1);
+    }
+
     #[test]
     fn placed_textures_eviction_guards_pinned_and_addressed_and_frees_idle() {
         use std::sync::atomic::Ordering;
@@ -4496,7 +4545,7 @@ mod texture_at_cache_tests {
 
         {
             let mut map = PLACED_TEXTURES.lock().unwrap();
-            map.insert((address, key), ptr);
+            map.insert((address, key), PlacedRecord::new(ptr, &key));
             PLACED_COUNT.store(map.len(), Ordering::Release);
             PLACED_MIN_ADDR.fetch_min(address, Ordering::Release);
             PLACED_MAX_BYTES.fetch_max(4096, Ordering::Release);

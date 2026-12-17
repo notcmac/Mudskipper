@@ -10,6 +10,8 @@
 use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, Table, This, guid};
 use crate::resource::{Memory, PAGEABLE_IIDS};
 
+// 2026-12-15: optional Kovak ce270e9 slot membership and invalidation events.
+mod buffer_index;
 pub(crate) mod host;
 #[cfg(test)]
 mod read_tests;
@@ -1612,7 +1614,12 @@ const STRIPES: usize = 64;
 static STRIPE: [Stripe; STRIPES] = [const { Stripe(std::sync::atomic::AtomicU64::new(0)) }; STRIPES];
 /// A stripe's word: the writes under way below this, the writes done in
 /// units of it.
-const STRIPE_DONE: u64 = 1 << 16;
+// 2026-12-15: adapt vodka 24c529a / 4d323f0 (GPL-3.0-or-later).
+// Preserve the 16-bit writer count and reserve a bit for sleeping readers.
+// Neither the stripe mapping nor descriptor bytes change.
+const STRIPE_PARKED: u64 = 1 << 16;
+const STRIPE_WRITERS: u64 = STRIPE_PARKED - 1;
+const STRIPE_DONE: u64 = STRIPE_PARKED << 1;
 
 /// The stripe of the record at `handle`: by its 32-byte slot.
 fn stripe(handle: u64) -> &'static std::sync::atomic::AtomicU64 {
@@ -1625,7 +1632,12 @@ pub(crate) struct Writing(&'static std::sync::atomic::AtomicU64);
 impl Drop for Writing {
     fn drop(&mut self) {
         // The record's words are stored before the write counts done.
-        self.0.fetch_add(STRIPE_DONE - 1, std::sync::atomic::Ordering::Release);
+        use std::sync::atomic::Ordering::Release;
+        let old = self.0.fetch_add(STRIPE_DONE - 1, Release);
+        if old & (STRIPE_PARKED | STRIPE_WRITERS) == STRIPE_PARKED | 1 {
+            self.0.fetch_and(!STRIPE_PARKED, Release);
+            crate::fence::wake_address(self.0.as_ptr().cast());
+        }
     }
 }
 
@@ -1651,6 +1663,29 @@ pub(crate) fn writing(handle: u64) -> Writing {
 /// still backing off to 1 ms when a writer is genuinely preempted.
 const READ_SPINS: u32 = 2048;
 
+// 2026-12-15: opt-in early parking for a preempted writer. Register
+// against the exact sampled word, so a completed write cannot leave a
+// reader asleep. One millisecond also bounds a missed or unavailable wake.
+#[cold]
+fn park_reader(stripe: &std::sync::atomic::AtomicU64, observed: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let expected = observed | STRIPE_PARKED;
+    if observed & STRIPE_WRITERS == 0
+        || (observed != expected && stripe.compare_exchange(observed, expected, Relaxed, Relaxed).is_err())
+    {
+        return;
+    }
+    // SAFETY: both aligned words live until this bounded wait returns.
+    unsafe {
+        crate::fence::wait_on_address(stripe.as_ptr().cast(), std::ptr::from_ref(&expected).cast(), 8, 1);
+    }
+}
+
+fn park_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| crate::rev3::enabled("CMAC_DESCRIPTOR_PARK"))
+}
+
 /// The first `N` words of the record at `handle` (3: tag, index,
 /// generation; 8: a view's whole record), never parts of two writes
 /// ([`Stripe`]).
@@ -1666,7 +1701,7 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
     let mut again = false;
     loop {
         let before = stripe.load(Ordering::Acquire);
-        if before.is_multiple_of(STRIPE_DONE) {
+        if before & STRIPE_WRITERS == 0 {
             let words = read_words::<N>(handle);
             // The words are read before the stripe is read again.
             fence(Ordering::Acquire);
@@ -1684,11 +1719,20 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
         }
         // A preempted lower-priority writer needs a runnable CPU to finish.
         // Yielding only to other runnable peers can keep all cores busy.
-        if spins_left > 0 {
+        // 2026-12-15: do not read configuration on an uncontended load.
+        // On wake recheck both the writer count and the entire generation.
+        if spins_left == READ_SPINS - 128 && before & STRIPE_WRITERS != 0 && park_enabled() {
+            let since = crate::rev3::start();
+            park_reader(stripe, before);
+            crate::rev3::elapsed(crate::rev3::Metric::DescriptorUs, since);
+            spins_left = READ_SPINS;
+        } else if spins_left > 0 {
             spins_left -= 1;
             spin_loop();
         } else {
+            let since = crate::rev3::start();
             sleep(std::time::Duration::from_millis(1));
+            crate::rev3::elapsed(crate::rev3::Metric::DescriptorUs, since);
         }
     }
 }
@@ -1851,6 +1895,36 @@ pub(crate) fn forget(resource: usize) {
         // Under the lock: a staged view made of the entry after this asks
         // for its generation and finds the new one.
         stage::forgot(i, generation);
+    }
+}
+
+// 2026-12-15: adapt MiniXS 4265fff (GPL-3.0-or-later) incremental
+// standing-view audit. CMAC keeps 512 stripes and its own held-slot policy.
+// Scan one bounded slice on diagnostic frames, without clearing a live view.
+pub(crate) fn inspect_standing(frame: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static CHECKED: AtomicU64 = AtomicU64::new(0);
+    static STALE: AtomicU64 = AtomicU64::new(0);
+    let slice = ((frame - 1) % 512) as usize;
+    let Ok(live) = SHADER_HEAPS.try_read() else { return };
+    let mut keys = Vec::new();
+    for &(_, _, at) in live.iter() {
+        // SAFETY: dropping a registered heap first requires the write lock.
+        let heap = unsafe { &*(at as *const Heap) };
+        if let Some(Some(host)) = heap.host.get() {
+            host.standing_keys(slice, &mut keys);
+        }
+    }
+    drop(live);
+    if !keys.is_empty() && let Ok(v) = VIEWS.try_lock() {
+        CHECKED.fetch_add(keys.len() as u64, Relaxed);
+        let stale = keys.iter().filter(|&&key| v.list.get(key as u32 as usize)
+            .is_none_or(|&(_, generation)| generation != (key >> 32) as u32)).count();
+        STALE.fetch_add(stale as u64, Relaxed);
+    }
+    if slice == 511 {
+        tracing::info!(frame, sampled = CHECKED.swap(0, Relaxed), candidate = STALE.swap(0, Relaxed),
+            "rev5 descriptor lifetime samples, no views removed by the probe");
     }
 }
 

@@ -324,6 +324,310 @@ pub(super) fn passed(c: &Choices) -> Vec<String> {
         .collect()
 }
 
+// 2026-12-15: build every Rev 4 trial on the same Rev 3 mix. Hold the
+// presented-frame controls constant. Keep profilers out of the scored runs.
+fn rev4_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    let (wake, adaptive, rt, fit) = match mode {
+        "r4-control" | "r4-reference-work" => (false, false, false, false),
+        "r4-wake" => (true, false, false, false),
+        "r4-adapt" => (false, true, false, false),
+        "r4-rt" => (false, false, true, false),
+        "r4-fit" => (false, false, false, true),
+        "r4-cpu" => (true, true, false, false),
+        "r4-no-rt-change" => (true, true, false, true),
+        "r4-all" | "r4-60" | "r4-work" | "r4-dual" | "r4-one" | "r4-cache" => (true, true, true, true),
+        _ => return None,
+    };
+    // 2026-12-15: the official 60 FPS comparison changes only the cap.
+    let mut trial = vec![
+        ("CMAC_FRAME_RATE", if mode == "r4-60" { "60" } else { "uncapped" }),
+        ("CMAC_FRAME_GENERATION", "off"),
+        ("CMAC_REFLEX", "on"),
+        ("CMAC_VSYNC", "0"),
+        ("CMAC_PERF_OVERLAY", "0"),
+        ("CMAC_THIN_PRIORITY", "demand"),
+        ("CMAC_THIN_LARGEST", "1"),
+        ("CMAC_DESCRIPTOR_PARK", "1"),
+        ("CMAC_DETILE_DRAIN", if fit { "fit" } else { "drain" }),
+    ];
+    for (enabled, key) in [
+        (wake, "CMAC_THIN_EARLY_WAKE"),
+        (adaptive, "CMAC_ADAPTIVE_SUBMIT"),
+        (rt, "CMAC_RT_SCOPED"),
+        (matches!(mode, "r4-reference-work" | "r4-work" | "r4-dual" | "r4-one"), "CMAC_TRACE_WORK"),
+        (matches!(mode, "r4-dual" | "r4-one"), "CMAC_CARD_TIMES"),
+        (mode == "r4-one", "CMAC_ONE_QUEUE"),
+        (mode == "r4-cache", "CMAC_TRACE_PIPELINES"),
+    ] {
+        if enabled {
+            trial.push((key, "1"));
+        }
+    }
+    Some(trial)
+}
+
+// 2026-12-15: always start from the confirmed control. A trial lasts one
+// process. Keep the CPU and sampled GPU recorders out of all scored pairs.
+fn rev5_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    const CANDIDATE: &str = "guard,priority,pso,stream,index,bindings,packets,ranges,sweep,chain";
+    let features = match mode {
+        "r5-control" | "r5-40-control" | "r5-keys" => "",
+        "r5-all" | "r5-60" | "r5-40" => CANDIDATE,
+        "r5-reference" => "guard,pso,stream,index,bindings,packets,ranges,sweep,chain",
+        "r5-lean" => "index,bindings,packets,ranges,sweep",
+        "r5-priority" => "priority",
+        "r5-pso" => "pso",
+        "r5-stream" => "stream",
+        "r5-index" => "index",
+        "r5-draw" => "bindings",
+        "r5-shadow" => "trace,predict",
+        "r5-work" => "guard,priority,pso,stream,index,bindings,packets,ranges,sweep,chain,trace,predict",
+        "r5-card-control" => "sample",
+        "r5-card" => "guard,priority,pso,stream,index,bindings,packets,ranges,sweep,chain,sample",
+        "r5-markers" => "trace,markers",
+        "r5-guard" => "guard",
+        "r5-order" => "guard,order",
+        "r5-split" => "guard,split",
+        "r5-chain" => "chain",
+        "r5-packets" => "packets",
+        "r5-ranges" => "ranges",
+        "r5-sweep" => "sweep",
+        _ => return None,
+    };
+    let mut trial = rev4_trial("r4-control")?;
+    if let Some(rate) = match mode {
+        "r5-60" => Some("60"),
+        "r5-40" | "r5-40-control" => Some("40"),
+        _ => None,
+    } {
+        trial.iter_mut().find(|(k, _)| *k == "CMAC_FRAME_RATE")?.1 = rate;
+    }
+    if !features.is_empty() {
+        trial.push(("CMAC_REV5", features));
+    }
+    if matches!(mode, "r5-work" | "r5-shadow" | "r5-markers") {
+        trial.push(("CMAC_TRACE_WORK", "1"));
+    }
+    if mode == "r5-keys" {
+        trial.push(("CMAC_TRACE_PIPELINES", "1"));
+    }
+    Some(trial)
+}
+
+// 2026-12-15: build on Rev 5 option 24 without learned worker priority.
+// Only the two diagnostic paths that request driver data read that data.
+// Native DLSS Performance pairs compare pictures separately from the score.
+fn rev6_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    let mut trial = rev5_trial("r5-reference")?;
+    macro_rules! reference {
+        ($extra:literal) => {
+            concat!("guard,pso,stream,index,bindings,packets,ranges,sweep,chain", $extra)
+        };
+    }
+    macro_rules! full {
+        ($extra:literal) => {
+            concat!(reference!(",samplers,recording,states,warmup,streaming,gaps,sizes"), $extra)
+        };
+    }
+    let features = match mode {
+        "r6-reference" => return Some(trial),
+        "r6-all" | "r6-60" | "r6-perf-k" | "r6-perf-m" => full!(",boundaries,pad"),
+        "r6-cpu" => reference!(",samplers,recording,states,warmup,pad"),
+        "r6-rt" => reference!(",gaps,sizes,pad"),
+        "r6-stream" => reference!(",streaming,pad"),
+        "r6-upload" => full!(",boundaries,pad,upload"),
+        "r6-native" => full!(",pad"),
+        "r6-sl" => full!(",pad,slmarkers"),
+        "r6-work" => full!(",boundaries,pad,trace,markers,driver"),
+        "r6-gpu" => full!(",boundaries,pad,sample"),
+        "r6-sl-work" => full!(",pad,slmarkers,trace,driver"),
+        "r6-pad" => reference!(",pad"),
+        _ => return None,
+    };
+    trial.iter_mut().find(|(k, _)| *k == "CMAC_REV5")?.1 = features;
+    if mode == "r6-60" {
+        trial.iter_mut().find(|(k, _)| *k == "CMAC_FRAME_RATE")?.1 = "60";
+    }
+    if matches!(mode, "r6-sl" | "r6-sl-work") {
+        trial.extend([("CMAC_FG_BACKEND", "streamline"), ("CMAC_SL_BUFFERS", "2")]);
+    }
+    if matches!(mode, "r6-work" | "r6-sl-work") {
+        trial.push(("CMAC_TRACE_WORK", "1"));
+    }
+    // 2026-12-15: full card timing suppresses the sparse recorder. Keep
+    // only the sample token in the dedicated GPU mode.
+    if matches!(mode, "r6-perf-k" | "r6-perf-m") {
+        trial.push(("CMAC_UPSCALER_SCALE", "performance"));
+        if mode == "r6-perf-m" {
+            trial.push(("CMAC_DLSS_PRESET", "M"));
+        }
+    }
+    Some(trial)
+}
+
+// 2026-12-15: the common benchmark preset is applied before the mode's overrides.
+const TRIAL_PRESET: &str = "K";
+
+// 2026-12-15: keep option 24 timing and the working Rev 6 controller.
+// Only a requested local trial selects these PSOs and CPU/streaming paths.
+// A single measured drive is enough to start. Extra modes isolate regressions.
+fn rev7_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    const FULL: &str = "gi,tiles,stream,cpu,early";
+    let (base, features) = match mode {
+        "r7-all" | "r7-60" => ("r6-native", FULL),
+        "r7-sl" => ("r6-sl", FULL),
+        "r7-boundaries" => ("r6-all", FULL),
+        "r7-render" => ("r6-pad", "gi,tiles"),
+        "r7-host" => ("r6-native", "stream,cpu,early"),
+        "r7-steady" => ("r6-native", "gi,tiles,stream,cpu"),
+        "r7-work" | "r7-gpu" => ("r6-native", FULL),
+        _ => return None,
+    };
+    let mut trial = rev6_trial(base)?;
+    trial.push(("CMAC_REV7", features));
+    if mode == "r7-60" {
+        trial.iter_mut().find(|(key, _)| *key == "CMAC_FRAME_RATE")?.1 = "60";
+    }
+    if matches!(mode, "r7-work" | "r7-gpu") {
+        // Keep the measured timing and swap chain intact in both probes.
+        let control = trial.iter_mut().find(|(key, _)| *key == "CMAC_REV5")?;
+        macro_rules! debug_features {
+            ($extra:literal) => {
+                concat!("guard,pso,stream,index,bindings,packets,ranges,sweep,chain,",
+                    "samplers,recording,states,warmup,streaming,gaps,sizes,pad,", $extra)
+            };
+        }
+        control.1 = if mode == "r7-work" { debug_features!("trace,driver") } else { debug_features!("sample") };
+        if mode == "r7-work" { trial.push(("CMAC_TRACE_WORK", "1")); }
+    }
+    Some(trial)
+}
+
+// 2026-12-15. Owner's public reference is the official 60 FPS executable.
+// Match its Quality K input, sharpening and cap. Label the two lower
+// internal resolutions as separate experiments, never as reference scores.
+fn rev8_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    const FULL: &str = "tiles,compute,overlap,phases";
+    let (parent, features, scale) = match mode {
+        "r8-official" => ("r7-60", FULL, "quality"),
+        "r8-open" => ("r7-all", FULL, "quality"),
+        "r8-balanced" => ("r7-all", FULL, "balanced"),
+        "r8-performance" => ("r7-all", FULL, "performance"),
+        "r8-safe" => ("r7-60", "tiles,compute,overlap", "quality"),
+        "r8-sl" => ("r7-sl", FULL, "quality"),
+        "r8-work" => ("r7-work", FULL, "quality"),
+        "r8-gpu" => ("r7-gpu", FULL, "quality"),
+        _ => return None,
+    };
+    let mut trial = rev7_trial(parent)?;
+    if mode == "r8-sl" {
+        trial.iter_mut().find(|(key, _)| *key == "CMAC_FRAME_RATE")?.1 = "60";
+    }
+    trial.extend([
+        ("CMAC_REV8", features),
+        ("CMAC_SHADER_OPT", "rev8"),
+        ("CMAC_UPSCALER_SCALE", scale),
+        ("CMAC_SHARPENING", "0.2"),
+    ]);
+    Some(trial)
+}
+
+// 2026-12-16. The owner compares uncapped rendered FPS with the
+// unmodified public reference at 60. Keep the saved cap, scaling, frame
+// generation and ordinary launches unchanged. The primary trial requests
+// the same two-buffer Streamline path as the reference. The Rev 8 paired
+// draw is isolated because it lost time on some filtered materials.
+fn rev9_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    let (parent, shader) = match mode {
+        "r9-open" | "r9-pair" | "r9-60" => ("r7-sl", "rev9"),
+        "r9-strict" => ("r7-sl", "rev9-strict"),
+        "r9-native" => ("r7-all", "rev9"),
+        "r9-safe" => ("r7-all", "rev8"),
+        _ => return None,
+    };
+    let mut trial = rev7_trial(parent)?;
+    if mode == "r9-60" {
+        trial.iter_mut().find(|(k, _)| *k == "CMAC_FRAME_RATE")?.1 = "60";
+    }
+    let paired = mode == "r9-pair";
+    if !paired {
+        trial.iter_mut().find(|(k, _)| *k == "CMAC_REV7")?.1 = "gi,stream,cpu,early";
+    }
+    let features = if paired { "tiles,compute,overlap,phases" }
+        else if mode == "r9-safe" { "compute,overlap" }
+        else { "compute,overlap,phases" };
+    trial.extend([
+        ("CMAC_REV8", features),
+        ("CMAC_REV9", if mode == "r9-safe" { "demand,lead" } else { "demand,shadows,lead" }),
+        ("CMAC_SHADER_OPT", shader),
+        // 2026-12-16. Keep zero times a non-finite value correct in the
+        // accelerated trial too. An explicit setting wins over the speed pack.
+        ("CMAC_LEGACY_MUL", "off"),
+        ("CMAC_UPSCALER_SCALE", "quality"),
+        ("CMAC_SHARPENING", "0.2"),
+    ]);
+    if mode != "r9-safe" {
+        trial.push(("CMAC_REV9_DEPTH", "1"));
+        // 2026-12-16. Link oversized mesh outputs against their actual consumer.
+        trial.push(("CMAC_REV9_MESH", "1"));
+    }
+    Some(trial)
+}
+
+// 2026-12-15: short-lived RTX benchmark choices. Only known names cross
+// the clean child environment. Keep the menu, saved choices and other
+// engines alone. K matches the reference run and Extra still wins.
+fn nv_trial(maker: Maker, mode: Option<&str>) -> Option<Vec<(&'static str, &'static str)>> {
+    if maker != Maker::NvidiaRtx {
+        return None;
+    }
+    let mode = mode?;
+    // 2026-12-15. Only this process inherits the selected local comparison.
+    // 2026-12-16. Only explicitly named local choices on RTX.
+    if mode.starts_with("r9-") {
+        return rev9_trial(mode);
+    }
+    if mode.starts_with("r8-") {
+        return rev8_trial(mode);
+    }
+    // 2026-12-15: local Rev 7 trials only, after validating the adapter.
+    if mode.starts_with("r7-") {
+        return rev7_trial(mode);
+    }
+    // 2026-12-15: Rev 6 stays local and RTX-only.
+    if mode.starts_with("r6-") {
+        return rev6_trial(mode);
+    }
+    if mode.starts_with("r5-") {
+        return rev5_trial(mode);
+    }
+    if mode.starts_with("r4-") {
+        return rev4_trial(mode);
+    }
+    let previous: &[(&str, &str)] = match mode {
+        "control" => &[],
+        "normal" => &[("CMAC_THIN_PRIORITY", "normal-unthrottled")],
+        "demand" => &[("CMAC_THIN_PRIORITY", "demand")],
+        "largest" => &[("CMAC_THIN_LARGEST", "1")],
+        "park" => &[("CMAC_DESCRIPTOR_PARK", "1")],
+        "frame" => &[("CMAC_DETILE_DRAIN", "frame")],
+        "drain" => &[("CMAC_DETILE_DRAIN", "drain")],
+        "storage" => &[("CMAC_DSTORAGE_PRIORITY", "below")],
+        "bounded" => &[("CMAC_PIPELINE_BLOB_QUEUE_MB", "256")],
+        "work" => &[("CMAC_TRACE_WORK", "1")],
+        "card" => &[("CMAC_CARD_TIMES", "1")],
+        "cache" => &[("CMAC_TRACE_PIPELINES", "1")],
+        "combined" => &[
+            ("CMAC_THIN_PRIORITY", "demand"),
+            ("CMAC_THIN_LARGEST", "1"),
+            ("CMAC_DESCRIPTOR_PARK", "1"),
+            ("CMAC_DETILE_DRAIN", "drain"),
+        ],
+        _ => return None,
+    };
+    Some(previous.to_vec())
+}
+
 fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<String, String>, Vec<String>, Vec<ForMenu>) {
     let mut env = BTreeMap::new();
     let mut said = Vec::new();
@@ -557,6 +861,13 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // textures". A friend's RTX 3060 Ti of 8 GB showed every texture flat;
     // the protection's 2 GB texture level pool and its 5 GB of the card
     // counted on held the textures down. Typed in Extra, they still go.)
+    // 2026-12-15: keep per-run comparisons out of the stored Extra field.
+    if let Some(trial) = nv_trial(c.maker, std::env::var("MUD_NV_TRIAL").ok().as_deref()) {
+        set("CMAC_DLSS_PRESET", TRIAL_PRESET.to_owned(), "NVIDIA benchmark preset");
+        for (name, value) in trial {
+            set(name, value.to_owned(), "NVIDIA benchmark trial");
+        }
+    }
     for (k, v) in typed(&c.extra) {
         set(&k, v, "typed in the launcher");
     }
@@ -2222,6 +2533,216 @@ pub(super) fn not_found(why: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 2026-12-15. The score cannot inherit an alternate scale or a trace.
+    // 2026-12-16. Keep the main capture uncapped with the original
+    // output quality. Isolate the control, fallback and optional reruns.
+    #[test]
+    fn rev9_scores_uncapped_and_keeps_a_separate_control() {
+        for mode in ["r9-open", "r9-pair", "r9-strict", "r9-native", "r9-safe", "r9-60"] {
+            let trial = nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap();
+            assert!(nv_trial(Maker::Amd, Some(mode)).is_none());
+            let get = |key| trial.iter().find(|(k, _)| *k == key).unwrap().1;
+            for (i, (key, _)) in trial.iter().enumerate() {
+                assert!(trial[..i].iter().all(|(other, _)| key != other));
+            }
+            assert_eq!(get("CMAC_FRAME_RATE"), if mode == "r9-60" { "60" } else { "uncapped" });
+            assert_eq!(get("CMAC_FRAME_GENERATION"), "off");
+            assert_eq!(get("CMAC_REFLEX"), "on");
+            assert_eq!(get("CMAC_UPSCALER_SCALE"), "quality");
+            assert_eq!(get("CMAC_SHARPENING"), "0.2");
+            assert_eq!(get("CMAC_SHADER_OPT"), match mode {
+                "r9-strict" => "rev9-strict",
+                "r9-safe" => "rev8",
+                _ => "rev9",
+            });
+            assert_eq!(get("CMAC_REV7").contains("tiles"), mode == "r9-pair");
+            assert_eq!(get("CMAC_REV8").contains("tiles"), mode == "r9-pair");
+            assert_eq!(get("CMAC_REV8").contains("phases"), mode != "r9-safe");
+            assert_eq!(get("CMAC_REV9").contains("shadows"), mode != "r9-safe");
+            assert_eq!(trial.contains(&("CMAC_REV9_DEPTH", "1")), mode != "r9-safe");
+            assert_eq!(trial.contains(&("CMAC_REV9_MESH", "1")), mode != "r9-safe");
+            assert_eq!(get("CMAC_LEGACY_MUL"), "off");
+            let sl = !matches!(mode, "r9-native" | "r9-safe");
+            assert_eq!(trial.contains(&("CMAC_FG_BACKEND", "streamline")), sl);
+            assert_eq!(trial.contains(&("CMAC_SL_BUFFERS", "2")), sl);
+            assert_eq!(get("CMAC_REV5").split(',').any(|s| s == "slmarkers"), sl);
+            assert!(!get("CMAC_REV5").split(',').any(|k| matches!(k, "sample" | "driver" | "trace")));
+        }
+        assert!(nv_trial(Maker::NvidiaRtx, Some("r9-unknown")).is_none());
+        assert!(!nv_trial(Maker::NvidiaRtx, Some("r8-open")).unwrap().iter()
+            .any(|(k, _)| k.starts_with("CMAC_REV9")));
+    }
+
+    #[test]
+    fn rev8_primary_matches_stock_and_separates_uncapped_and_smaller_inputs() {
+        for mode in ["r8-official", "r8-open", "r8-balanced", "r8-performance",
+                     "r8-safe", "r8-sl", "r8-work", "r8-gpu"] {
+            let trial = nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap();
+            assert!(nv_trial(Maker::Amd, Some(mode)).is_none());
+            let cap = if matches!(mode, "r8-official" | "r8-safe" | "r8-sl") { "60" } else { "uncapped" };
+            let scale = match mode {
+                "r8-balanced" => "balanced",
+                "r8-performance" => "performance",
+                _ => "quality",
+            };
+            for pair in [
+                ("CMAC_FRAME_RATE", cap), ("CMAC_UPSCALER_SCALE", scale), ("CMAC_SHARPENING", "0.2"),
+                ("CMAC_FRAME_GENERATION", "off"), ("CMAC_REFLEX", "on"), ("CMAC_SHADER_OPT", "rev8"),
+                ("CMAC_REV7", "gi,tiles,stream,cpu,early"),
+            ] {
+                assert!(trial.contains(&pair), "{mode} missing {pair:?}");
+            }
+            for (i, (k, _)) in trial.iter().enumerate() {
+                assert!(trial[..i].iter().all(|(other, _)| k != other));
+            }
+            let flags = |key| trial.iter().find(|(k,_)| *k == key).unwrap().1;
+            assert_eq!(flags("CMAC_REV8").contains("phases"), mode != "r8-safe");
+            assert!(flags("CMAC_REV5").split(',').any(|s| s == "pad"));
+            assert_eq!(flags("CMAC_REV5").split(',').any(|s| s == "sample"), mode == "r8-gpu");
+            assert_eq!(flags("CMAC_REV5").split(',').any(|s| s == "trace"), mode == "r8-work");
+            assert_eq!(trial.contains(&("CMAC_SL_BUFFERS","2")), mode == "r8-sl");
+        }
+        assert!(nv_trial(Maker::NvidiaRtx, Some("r8-other")).is_none());
+        assert!(!nv_trial(Maker::NvidiaRtx, Some("r7-all")).unwrap().iter()
+            .any(|(k,_)| *k == "CMAC_REV8" || *k == "CMAC_SHADER_OPT"));
+    }
+
+    // 2026-12-15: prove the scored route preserves picture, input and clocks.
+    #[test]
+    fn rev7_never_profiles_the_scored_drive_or_replaces_the_control() {
+        let get = |mode| nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap();
+        let mut full = get("r6-native");
+        full.push(("CMAC_REV7", "gi,tiles,stream,cpu,early"));
+        assert_eq!(get("r7-all"), full);
+        assert!(nv_trial(Maker::NvidiaRtx, Some("r7-typo")).is_none());
+        for mode in ["r7-all","r7-60","r7-sl","r7-boundaries","r7-render","r7-host","r7-steady","r7-work","r7-gpu"] {
+            let trial = get(mode);
+            assert!(trial.contains(&("CMAC_FRAME_RATE", if mode == "r7-60" { "60" } else { "uncapped" })));
+            assert!(trial.contains(&("CMAC_REFLEX", "on")));
+            assert!(trial.contains(&("CMAC_FRAME_GENERATION", "off")));
+            // 2026-12-15: the mode inherits the shared preset, never overrides it.
+            assert_eq!(trial.iter().find(|(k,_)| *k == "CMAC_DLSS_PRESET").map_or(TRIAL_PRESET, |x| x.1), "K");
+            assert!(nv_trial(Maker::Amd, Some(mode)).is_none());
+            assert!(!trial.iter().any(|(k,_)| *k == "CMAC_UPSCALER_SCALE"));
+            let flags = trial.iter().find(|(k,_)| *k == "CMAC_REV5").unwrap().1;
+            let has = |f| flags.split(',').any(|s| s == f);
+            assert!(has("pad") && has("stream") && !has("priority"));
+            assert_eq!(has("boundaries"), mode == "r7-boundaries");
+            assert_eq!(has("trace") && has("driver"), mode == "r7-work");
+            assert_eq!(has("sample"), mode == "r7-gpu");
+            assert_eq!(trial.contains(&("CMAC_SL_BUFFERS","2")), mode == "r7-sl");
+        }
+    }
+
+    // 2026-12-15: preserve control and timing settings across all scored
+    // options and keep profiling and changed resolution off the main route.
+    #[test]
+    fn rev6_extends_24_and_isolates_picture_and_driver_experiments() {
+        let trial = |mode| nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap();
+        let value = |mode| trial(mode).into_iter().find(|(k, _)| *k == "CMAC_REV5").unwrap().1;
+        assert_eq!(trial("r6-reference"), trial("r5-reference"));
+        assert_eq!(value("r6-all"), format!("{},samplers,recording,states,warmup,streaming,gaps,sizes,boundaries,pad", value("r5-reference")));
+        assert!(nv_trial(Maker::NvidiaRtx, Some("r6-bad")).is_none());
+        for mode in ["r6-all", "r6-cpu", "r6-rt", "r6-stream", "r6-upload", "r6-native", "r6-sl", "r6-work", "r6-gpu", "r6-sl-work", "r6-perf-k", "r6-perf-m", "r6-60", "r6-pad", "r6-reference"] {
+            let got = trial(mode);
+            assert!(nv_trial(Maker::Amd, Some(mode)).is_none());
+            assert!(got.contains(&("CMAC_FRAME_GENERATION", "off")));
+            assert!(got.contains(&("CMAC_REFLEX", "on")));
+            assert!(got.contains(&("CMAC_FRAME_RATE", if mode == "r6-60" { "60" } else { "uncapped" })));
+            assert!(!value(mode).split(',').any(|s| s == "priority"));
+            let trace = matches!(mode, "r6-work" | "r6-sl-work");
+            assert_eq!(got.contains(&("CMAC_TRACE_WORK", "1")), trace);
+            assert_eq!(value(mode).split(',').any(|s| s == "driver"), trace);
+            assert!(!got.contains(&("CMAC_CARD_TIMES", "1")));
+            assert_eq!(value(mode).split(',').any(|s| s == "sample"), mode == "r6-gpu");
+            assert_eq!(got.contains(&("CMAC_SL_BUFFERS", "2")), matches!(mode, "r6-sl" | "r6-sl-work"));
+            assert_eq!(got.contains(&("CMAC_UPSCALER_SCALE", "performance")), matches!(mode, "r6-perf-k" | "r6-perf-m"));
+            assert_eq!(got.contains(&("CMAC_DLSS_PRESET", "M")), mode == "r6-perf-m");
+        }
+    }
+
+    // 2026-12-15: every score uses one baseline, including the limited trials.
+    #[test]
+    fn rev5_profiles_preserve_the_control_and_never_trace_a_score() {
+        let trial = |mode| nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap();
+        assert_eq!(trial("r5-control"), trial("r4-control"));
+        assert!(nv_trial(Maker::Amd, Some("r5-all")).is_none());
+        assert!(nv_trial(Maker::NvidiaRtx, Some("r5-typo")).is_none());
+        let candidate = trial("r5-all");
+        let value = |mode| trial(mode).into_iter().find(|(k, _)| *k == "CMAC_REV5").unwrap().1;
+        for key in ["trace", "predict", "sample", "markers", "order", "split"] {
+            assert!(!value("r5-all").split(',').any(|k| k == key));
+        }
+        assert_eq!(value("r5-work"), format!("{},trace,predict", value("r5-all")));
+        assert_eq!(value("r5-card"), format!("{},sample", value("r5-all")));
+        assert_eq!(value("r5-reference"), value("r5-all").replace(",priority", ""));
+        for (mode, rate) in [("r5-40", "40"), ("r5-60", "60")] {
+            let mut capped = trial(mode);
+            let cap = capped.iter_mut().find(|(key, _)| *key == "CMAC_FRAME_RATE").unwrap();
+            assert_eq!(cap.1, rate);
+            cap.1 = "uncapped";
+            assert_eq!(capped, candidate);
+        }
+        for mode in ["r5-control", "r5-all", "r5-lean", "r5-order", "r5-split", "r5-guard", "r5-reference"] {
+            let s = trial(mode);
+            assert!(s.contains(&("CMAC_FRAME_GENERATION", "off")));
+            assert!(s.contains(&("CMAC_FRAME_RATE", "uncapped")));
+            assert!(!s.iter().any(|(k, _)| k.starts_with("CMAC_TRACE") || *k == "CMAC_CARD_TIMES"));
+        }
+    }
+
+    // 2026-12-15: catch drift between the control, individual changes and the mix.
+    #[test]
+    fn rev4_isolates_each_experiment_and_keeps_profilers_out_of_scores() {
+        let trial = |mode| nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap();
+        let base = trial("r4-control");
+        let all = trial("r4-all");
+        assert!(nv_trial(Maker::Amd, Some("r4-all")).is_none());
+        assert!(nv_trial(Maker::NvidiaRtx, Some("r4-typo")).is_none());
+        assert!(base.contains(&("CMAC_PERF_OVERLAY", "0")));
+        assert!(base.contains(&("CMAC_FRAME_GENERATION", "off")));
+        assert!(base.contains(&("CMAC_FRAME_RATE", "uncapped")));
+        for mode in ["r4-wake", "r4-adapt", "r4-rt", "r4-fit"] {
+            let one = trial(mode);
+            let changed: Vec<_> = one.iter().filter(|v| !base.contains(v)).collect();
+            assert_eq!(changed.len(), 1);
+            assert!(all.contains(changed[0]));
+        }
+        for mode in ["r4-control", "r4-all", "r4-wake", "r4-adapt", "r4-rt", "r4-fit", "r4-cpu", "r4-no-rt-change"] {
+            let settings = trial(mode);
+            assert_eq!(settings.len(), settings.iter().copied().collect::<BTreeMap<_, _>>().len());
+            assert!(!settings.iter().any(|(k, _)| k.starts_with("CMAC_TRACE_") || matches!(*k, "CMAC_CARD_TIMES" | "CMAC_ONE_QUEUE")));
+        }
+        let mut capped = trial("r4-60");
+        let rate = capped.iter_mut().find(|(k, _)| *k == "CMAC_FRAME_RATE").unwrap();
+        assert_eq!(rate.1, "60");
+        rate.1 = "uncapped";
+        assert_eq!(capped, all);
+        let mut dual = trial("r4-dual");
+        dual.push(("CMAC_ONE_QUEUE", "1"));
+        assert_eq!(dual, trial("r4-one"));
+        for mode in ["r4-work", "r4-reference-work", "r4-cache"] {
+            assert!(trial(mode).iter().any(|(k, _)| k.starts_with("CMAC_TRACE_")));
+        }
+    }
+
+    // 2026-12-15: a misspelt or absent trial must leave every default alone.
+    #[test]
+    fn nv_trial_is_scoped_to_explicit_rtx_experiments() {
+        assert!(nv_trial(Maker::Amd, Some("combined")).is_none());
+        assert!(nv_trial(Maker::NvidiaRtx, None).is_none());
+        assert!(nv_trial(Maker::NvidiaRtx, Some("demand;other")).is_none());
+        assert!(nv_trial(Maker::NvidiaRtx, Some("control")).unwrap().is_empty());
+        for mode in ["normal", "demand", "largest", "park", "frame", "drain", "storage", "bounded", "work", "card", "cache"] {
+            assert_eq!(nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap().len(), 1);
+        }
+        let combined = nv_trial(Maker::NvidiaRtx, Some("combined")).unwrap();
+        assert_eq!(combined.len(), 4);
+        for mode in ["demand", "largest", "park", "drain"] {
+            assert!(combined.contains(&nv_trial(Maker::NvidiaRtx, Some(mode)).unwrap()[0]));
+        }
+    }
 
     /// cmac's `nv-profile` text read for the shader heap, and the size asked
     /// for by card (2026-12-08: an RTX 5080's run removed at the driver's 512).
