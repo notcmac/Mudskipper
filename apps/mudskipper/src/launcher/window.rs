@@ -785,7 +785,9 @@ fn fit_window(window: HWND) {
     // own), drawn from its top left: everything anchored to its edges
     // (2026-12-11). The origin stays for a screen too small for the window's
     // own layout even at half size (it is then in the middle).
-    let (lw, lh) = if big { ((cw * 96 / dpi as i32).max(WIDTH), (ch * 96 / dpi as i32).max(HEIGHT)) } else { (WIDTH, HEIGHT) };
+    // Sized by its edges (2026-12-18), the layout takes the window's room
+    // at its own scale the same way, anchored to its edges.
+    let (lw, lh) = ((cw * 96 / dpi as i32).max(WIDTH), (ch * 96 / dpi as i32).max(HEIGHT));
     let (w, h) = (lw * dpi as i32 / 96, lh * dpi as i32 / 96);
     let (ox, oy) = if big { (((cw - w) / 2).max(0), ((ch - h) / 2).max(0)) } else { (0, 0) };
     let was = DPI.swap(dpi, Ordering::Relaxed);
@@ -797,6 +799,31 @@ fn fit_window(window: HWND) {
         refont_edits(window);
     }
     again(window);
+}
+
+/// What the mouse at `l` (screen coordinates, as WM_NCHITTEST gives them)
+/// is over: an edge or a corner that sizes the window, 6 pixels in, where it
+/// is neither maximised nor full screen; else the window's own (2026-12-18).
+fn edge_at(window: HWND, l: LPARAM) -> u32 {
+    let (mx, my) = ((l & 0xffff) as i16 as i32, ((l >> 16) & 0xffff) as i16 as i32);
+    let mut r = RECT::default();
+    // SAFETY: our window.
+    if filled() || unsafe { GetWindowRect(window, &mut r) } == 0 {
+        return HTCLIENT;
+    }
+    let band = px(6).max(4);
+    let (left, right, top, bottom) = (mx < r.left + band, mx >= r.right - band, my < r.top + band, my >= r.bottom - band);
+    match (left, right, top, bottom) {
+        (true, _, true, _) => HTTOPLEFT,
+        (_, true, true, _) => HTTOPRIGHT,
+        (true, _, _, true) => HTBOTTOMLEFT,
+        (_, true, _, true) => HTBOTTOMRIGHT,
+        (true, ..) => HTLEFT,
+        (_, true, ..) => HTRIGHT,
+        (_, _, true, _) => HTTOP,
+        (.., true) => HTBOTTOM,
+        _ => HTCLIENT,
+    }
 }
 
 /// The maximise button, and a double-click on the top bar: maximised or
@@ -837,7 +864,7 @@ fn toggle_full(window: HWND) {
                 // (Kept before the window is moved: the WM_SIZE that comes
                 // with it fits the drawing to full screen.)
                 *FULL.lock().unwrap_or_else(|e| e.into_inner()) = Some((style, place));
-                let caption = (WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX) as isize;
+                let caption = (WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME) as isize;
                 SetWindowLongPtrW(window, GWL_STYLE, (style & !caption) | WS_POPUP as isize);
                 // (Square corners over the whole screen.)
                 let square = 1i32;
@@ -3280,7 +3307,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         // drawn by us (2026-12-10, the launcher rework: it was a bare popup
         // that just appeared).
         WM_NCCALCSIZE => 0,
-        WM_NCHITTEST => HTCLIENT as LRESULT,
+        // Its edges and corners size it while it is neither maximised nor
+        // full screen (2026-12-18, the user: "allow me to resize the launcher").
+        WM_NCHITTEST => edge_at(window, l) as LRESULT,
         // (No caption is painted when the window gains or loses the focus.)
         // SAFETY: as the system called us; -1 says "do not repaint the frame".
         WM_NCACTIVATE => unsafe { DefWindowProcW(window, message, w, -1) },
@@ -3715,6 +3744,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     let (work, screen) = (info.rcWork, info.rcMonitor);
                     limits.ptMaxPosition = POINT { x: work.left - screen.left, y: work.top - screen.top };
                     limits.ptMaxSize = POINT { x: work.right - work.left, y: work.bottom - work.top };
+                    // Never smaller than its own layout at its own scale
+                    // (sized by its edges, 2026-12-18).
+                    let normal = NORMAL_DPI.load(Ordering::Relaxed) as i32;
+                    limits.ptMinTrackSize = POINT { x: (WIDTH * normal / 96).min(work.right - work.left), y: (HEIGHT * normal / 96).min(work.bottom - work.top) };
                 }
             }
             0
@@ -3860,7 +3893,9 @@ pub(super) fn run() -> Result<()> {
         // draw, so no caption shows.
         // (WS_MAXIMIZEBOX since 2026-12-11, the user: "add a full screen maximise option to
         // launcher": Windows maximises it too, Win+Up and Win+Down.)
-        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
+        // (WS_THICKFRAME since 2026-12-18: the window can be sized by its
+        // edges, `edge_at`; the layout takes the room, `fit_window`.)
+        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;
         // In the middle of the screen's work area (the screen less the
         // taskbar), drawn smaller where it would not fit there whole at the
         // system's scale (2026-12-11, [`fit_dpi`]): every place and size is
@@ -4702,6 +4737,14 @@ mod tests {
             // Play settings beside PLAY, and its menu open over the bottom
             // bar (2026-12-18): only its four choices answer the mouse then,
             // and they stand inside the window, above the bar.
+            // A question in the middle of the window, its Yes and No inside it.
+            hub::show_for_test(Some("Mudskipper will change this on your PC:\n\n\u{2022} Windows is told to run the game's engine on the fast graphics chip.\n\nGo ahead?"));
+            let tables = shot(&format!("{prefix}-dialog"), &state_of(c, Page::Checks));
+            hub::show_for_test(None);
+            let answers: Vec<_> = tables.regions().iter().filter(|r| matches!(r.hit, Hit::Own(Own::Answer(_)))).map(|r| r.at).collect();
+            assert_eq!(answers.len(), 2, "{prefix}: the dialog's answers");
+            let (left, right) = (answers.iter().map(|a| a[0]).min().unwrap_or(0), answers.iter().map(|a| a[0] + a[2]).max().unwrap_or(0));
+            assert!(left > WIDTH / 3 && right < WIDTH - 200, "{prefix}: the dialog in the middle: {left}..{right}");
             let tables = shot(&format!("{prefix}-play-settings"), &state_of(c, Page::Home));
             assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::PlaySettings)), "{prefix}: Play settings");
             play_menu::set_open(true);

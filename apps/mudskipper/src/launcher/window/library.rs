@@ -568,7 +568,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
         t(if mods { "launcher.mods.sub" } else { "launcher.saves.sub" }),
     );
     let idle = !BUSY.load(Ordering::Acquire);
-    ui.button_right(x + w, area[1] + 30, &Button::secondary(t("launcher.mods.refresh")).icon(Icon::Refresh), hit(Action::Refresh));
+    ui.button_right(x + w, area[1] + 18, &Button::secondary(t("launcher.mods.refresh")).icon(Icon::Refresh), hit(Action::Refresh));
     let top = ui.scroll_begin(if mods { "hub.mods" } else { "hub.saves" }, [x, y, w + 14, h - 12]);
     let mut at = top;
     LIB.with_borrow(|l| if mods { draw_mods(ui, x, &mut at, w, l, idle) } else { draw_saves(ui, x, &mut at, w, l, s, idle) });

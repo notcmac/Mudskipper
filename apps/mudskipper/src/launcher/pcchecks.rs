@@ -648,7 +648,7 @@ fn all(f: &Facts) -> Vec<Check> {
     out.extend(f.power.as_ref().map(power));
     out.extend(game(f.game));
     out.push(remappers(&f.running));
-    out.push(overlays(&f.running));
+    out.extend(overlays(&f.running));
     out.extend(memory_speed(f.ram_speed));
     out.extend(disk(f.cache_drive.and_then(|d| Some((d, f.free_on(d)?)))).map(|k| with_memory(k, f.ram)));
     out
@@ -668,14 +668,13 @@ fn card(maker: Maker, name: &str, vram: u64) -> Check {
 /// Overlays that hook the game's frames (vodka's list).
 const OVERLAYS: [(&str, &str); 2] = [("rtss.exe", "RivaTuner Statistics Server"), ("msiafterburner.exe", "MSI Afterburner")];
 
-fn overlays(running: &[String]) -> Check {
+/// Information, not a check (2026-12-18, the user: "dont make this a check
+/// or show a banner just keep it as infomation"): a line only while one
+/// runs, never counted, never on the tab's badge.
+fn overlays(running: &[String]) -> Option<Check> {
     const NAME: &str = "launcher.checks.name.overlays";
     let found = found_in(&OVERLAYS, running);
-    if found.is_empty() {
-        check(Id::Overlays, NAME, Level::Good, t("launcher.checks.overlays.none").to_owned(), None)
-    } else {
-        check(Id::Overlays, NAME, Level::Recommended, tf("launcher.checks.overlays.found", &[&found.join(", ")]), None)
-    }
+    (!found.is_empty()).then(|| check(Id::Overlays, NAME, Level::Info, tf("launcher.checks.overlays.found", &[&found.join(", ")]), None))
 }
 
 /// The replacement shaders the engine reads against this program's pack
@@ -2603,12 +2602,14 @@ mod tests {
     fn an_nvidia_and_an_amd_pc_each_get_their_own_checks() {
         let nvidia = all(&nvidia_pc());
         assert!(nvidia.iter().all(|c| matches!(c.level, Level::Good | Level::Info) && !c.name.is_empty() && !c.found.is_empty()), "{nvidia:#?}");
-        // Fourteen since the card, overlays and shader replacement checks
-        // came back with vodka's System page (2026-12-18; memory joined the
-        // disk's); the Windows check stays gone.
-        assert_eq!(nvidia.len(), 14, "{nvidia:#?}");
+        // Thirteen since the card and shader replacement checks came back
+        // with vodka's System page (2026-12-18; memory joined the disk's);
+        // the overlays are a line of information only while one runs, and
+        // the Windows check stays gone.
+        assert_eq!(nvidia.len(), 13, "{nvidia:#?}");
         assert!(nvidia.iter().all(|c| c.name != "Windows"), "{nvidia:#?}");
-        assert!([Id::Card, Id::Overlays, Id::Shaders].iter().all(|&id| of(&nvidia, id).is_some()), "{nvidia:#?}");
+        assert!(of(&nvidia, Id::Overlays).is_none(), "{nvidia:#?}");
+        assert!([Id::Card, Id::Shaders].iter().all(|&id| of(&nvidia, id).is_some()), "{nvidia:#?}");
         assert!(of(&nvidia, Id::Driver).unwrap().name.contains("NVIDIA") && of(&nvidia, Id::ShaderCache).unwrap().name.contains("NVIDIA"));
         let amd = all(&amd_pc());
         assert!(amd.iter().all(|c| matches!(c.level, Level::Good | Level::Info)), "{amd:#?}");
@@ -2791,8 +2792,8 @@ mod tests {
     #[test]
     fn the_card_overlays_shaders_and_memory_are_checked() {
         assert_eq!(card(Maker::Other, "Intel Arc A770", 16 * GB).level, Level::Recommended);
-        assert_eq!(overlays(&["rtss.exe".into()]).level, Level::Recommended);
-        assert_eq!(overlays(&[]).level, Level::Good);
+        assert_eq!(overlays(&["rtss.exe".into()]).map(|k| k.level), Some(Level::Info));
+        assert!(overlays(&[]).is_none());
         assert_eq!((shaders(Some((10, 1, 0, 0))).level, shaders(Some((10, 1, 0, 0))).fix), (Level::Problem, Some(Fix::Shaders)));
         assert_eq!(shaders(None).level, Level::Info);
         let low = with_memory(disk(Some(('C', 100 * GB))).unwrap(), Some(8 * GB));

@@ -32,7 +32,7 @@
     "launcher.play_menu.now.text": "May hitch and stutter while shaders build.",
     "launcher.play_menu.now": "Play now",
     "launcher.play_menu.prepare.text": "Builds the shaders first, then starts. No shader stutter.",
-    "launcher.play_menu.prepare": "Prepare and play",
+    "launcher.play_menu.prepare": "Prep and play",
     "launcher.play_menu.button": "Play settings",
     "launcher.home.session.low": "{0} fps slowest 5%",
     "launcher.home.session.average": "{0} fps average",

@@ -335,7 +335,7 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     // The presets and profiles, one slim row.
     let more = profiles::bar(ui, c, [x, y + 46, w], enabled);
 
-    let view = [x - 12, y + 90, w + 28, h - 90];
+    let view = [x - 12, y + 96, w + 28, h - 96];
     let top = ui.scroll_begin(scroll_key(s.tab), view);
     let mut at = top + 6 + drop;
     if !filtering {

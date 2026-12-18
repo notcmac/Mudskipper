@@ -35,6 +35,17 @@ thread_local! {
     static DIALOG: RefCell<Option<Card>> = const { RefCell::new(None) };
 }
 
+/// A Yes/No question open, or none, for the pictures.
+#[cfg(test)]
+pub(super) fn show_for_test(text: Option<&str>) {
+    DIALOG.set(text.map(|text| Card {
+        text: text.to_owned(),
+        buttons: vec![(IDYES, "look.reset.yes"), (IDNO, "look.reset.no")],
+        result: None,
+        input: None,
+    }));
+}
+
 /// 2026-12-17. Only real launches create the local first-run marker.
 pub(super) fn init(window: HWND, c: &Choices) {
     skin::load();
@@ -250,7 +261,9 @@ pub(super) fn dialog(ui: &mut Ui) {
         let w = (lw() - 80).min(660);
         let room = ui.c.text_height(&card.text, w - 74, 16, 400) + 12;
         let h = (room + 160 + if card.input.is_some() { 60 } else { 0 }).clamp(240, lh() - 86);
-        let [x, y, _, _] = kit::centred([0, 0, lw(), lh()], w, h);
+        // In the middle of the window both ways (`kit::centred` stands a
+        // control at the right of its row: the card stood at the right edge).
+        let (x, y) = ((lw() - w) / 2, (lh() - h) / 2);
         ui.sheet([0, 0, lw(), lh()], 0x060412, 0.77);
         ui.c.round_argb([x, y, w, h], 18, 0xff21172f);
         ui.c.stroke_round_argb([x, y, w, h], 18, 1., 0x33ffffff);

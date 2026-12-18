@@ -83,7 +83,9 @@ pub(super) const CHOICE_H: i32 = 34;
 /// A page's margin left and right of its content, and from its top to the
 /// content under its header ([`Ui::page_header`]).
 pub(super) const PAGE_PAD: i32 = 36;
-pub(super) const HEADER_H: i32 = 108;
+// (Compact since 2026-12-18, the user: "make the top part where it says
+// settings smaller": 108 before.)
+pub(super) const HEADER_H: i32 = 84;
 /// A card's corner, and a button's.
 pub(super) const RADIUS: i32 = 10;
 const BUTTON_RADIUS: i32 = 8;
@@ -1007,6 +1009,11 @@ impl<'a> Ui<'a> {
         if again {
             self.fast();
         }
+        // Scrolled, a line at the view's top: what scrolls on goes under the
+        // page's header with a clean edge, not cut off below it (2026-12-18).
+        if offset > 0 {
+            self.c.fill_rect_argb([view[0], view[1], view[2], 1], 0x26ffffff);
+        }
         if let Some((_, bar)) = thumb(view, offset as f32, most) {
             let grab = [bar[0] - 6, bar[1], bar[2] + 12, bar[3]];
             let hover = self.hit(grab, super::Own::Thumb(key));
@@ -1067,8 +1074,8 @@ impl<'a> Ui<'a> {
     /// to the area's bottom edge.
     pub(super) fn page_header(&mut self, area: Rect, title: &str, sub: &str) -> Rect {
         let [x, y, w, h] = area;
-        self.c.text(title, [x + PAGE_PAD, y + 28, w - 2 * PAGE_PAD - 96, 40], 28, 600, INK, LINE);
-        self.c.text(sub, [x + PAGE_PAD, y + 70, w - 2 * PAGE_PAD, 22], 14, 400, SUBTEXT, LINE);
+        self.c.text(title, [x + PAGE_PAD, y + 18, w - 2 * PAGE_PAD - 96, 34], 24, 600, INK, LINE);
+        self.c.text(sub, [x + PAGE_PAD, y + 52, w - 2 * PAGE_PAD, 20], 13, 400, SUBTEXT, LINE);
         [x + PAGE_PAD, y + HEADER_H, w - 2 * PAGE_PAD, h - HEADER_H]
     }
 

@@ -108,14 +108,23 @@ pub(super) fn top_bar(ui: &mut Ui, s: &State, side: i32) {
     let intro = ui.anim(intro_key(), 1.0, 420);
     let (checks, runtimes) = summaries(s);
     let mut x = SIDE_W + 16;
+    // Every tab's name whole where they all fit before the window's buttons
+    // (2026-12-18, the user: "Ready Che..." with its badge was cut though
+    // there was room); an equal share each, names cut, only where they do
+    // not (a long language on a small layout).
+    let room = width - 3 * 46 - 12 - x;
+    let whole: i32 = Page::TABS
+        .into_iter()
+        .map(|page| 38 + ui.c.text_width(t(page.name()), 14, 600) + 14 + if badge_of(page, checks, runtimes).0 > 0 { 30 } else { 0 } + 8)
+        .sum();
     for (n, page) in Page::TABS.into_iter().enumerate() {
         let came = ((intro * 1.5 - n as f32 * 0.10) / 0.9).clamp(0.0, 1.0);
         let name = t(page.name());
         let (count, tone) = badge_of(page, checks, runtimes);
         let badge_w = if count > 0 { 30 } else { 0 };
         // 2026-12-17. Reserve room for the badge and window controls in every locale.
-        let cap = (width - 3 * 46 - SIDE_W - 28) / Page::TABS.len() as i32;
-        let name_w = ui.c.text_width(name, 14, 600).min(cap - 58 - badge_w);
+        let cap = if whole <= room { i32::MAX } else { room / Page::TABS.len() as i32 - 58 - badge_w };
+        let name_w = ui.c.text_width(name, 14, 600).min(cap);
         let at = [x, 8 + ((1.0 - came) * 8.0).round() as i32, 38 + name_w + 14 + badge_w, 36];
         let open = s.page == page || (s.page == Page::Runtimes && page == Page::Checks);
         let hover = ui.hit(at, Own::Nav(page));

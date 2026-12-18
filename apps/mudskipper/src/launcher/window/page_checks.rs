@@ -179,7 +179,11 @@ fn title_row(ui: &mut Ui, x: i32, y: i32, w: i32, title: &str, tag: Option<(&str
 /// A check's row with its action and notes; its height.
 fn check_row(ui: &mut Ui, x: i32, y: i32, w: i32, k: &Check, busy: bool, last: bool) -> i32 {
     let notes: Vec<&str> = k.fix.map(Fix::notes).unwrap_or_default();
-    let mut row = Row::new(&k.name).text(&k.found).dot(tone_of(k.level), false).tag(k.level.word(), tone_of(k.level));
+    let mut row = Row::new(&k.name).text(&k.found).dot(tone_of(k.level), false);
+    // (Information has no word beside it: it is not a check's verdict.)
+    if k.level != Level::Info {
+        row = row.tag(k.level.word(), tone_of(k.level));
+    }
     if k.fix.is_some() {
         row = row.right(ACTION_W);
     }
@@ -215,7 +219,11 @@ fn pc_card(ui: &mut Ui, x: i32, y: i32, w: i32, r: &Report) -> i32 {
         ui.empty([x, y, w, 200], Icon::Shield, t("launcher.checks.page.off"), t("launcher.checks.page.off_text"));
         return 200;
     }
-    let passing: Vec<&Check> = r.checks.iter().filter(|k| matches!(k.level, Level::Good | Level::Info)).collect();
+    let passing: Vec<&Check> = r.checks.iter().filter(|k| k.level == Level::Good).collect();
+    // Information (2026-12-18): shown as it is, under what needs looking at,
+    // and never counted as a check.
+    let info: Vec<&Check> = r.checks.iter().filter(|k| k.level == Level::Info).collect();
+    let counted = r.checks.len() - info.len();
     let failing: Vec<&Check> = {
         let mut v: Vec<&Check> = r.checks.iter().filter(|k| matches!(k.level, Level::Problem | Level::Recommended)).collect();
         v.sort_by_key(|k| std::cmp::Reverse(k.level));
@@ -232,7 +240,7 @@ fn pc_card(ui: &mut Ui, x: i32, y: i32, w: i32, r: &Report) -> i32 {
     if undo {
         buttons.push((t("launcher.checks.page.undo"), Icon::Restore, false, !running(), UNDO));
     }
-    let passed = tf("launcher.checks.page.passed", &[&passing.len(), &r.checks.len()]);
+    let passed = tf("launcher.checks.page.passed", &[&passing.len(), &counted]);
     let tag = if busy { None } else if failing.is_empty() { Some((passed.as_str(), Tone::Good)) } else { Some((passed.as_str(), Tone::Warn)) };
     // The card drawn behind once its height is known: its rows first into
     // a measure, then for real (the kit draws as it goes).
@@ -241,7 +249,10 @@ fn pc_card(ui: &mut Ui, x: i32, y: i32, w: i32, r: &Report) -> i32 {
     let title_y = at;
 
     // Title and the line under it.
-    let line = match (&r.said, busy) {
+    // (A fix that simply worked says nothing: its row leaves the list,
+    // 2026-12-18, the user: "remove the 'done' screen".)
+    let said = r.said.as_ref().filter(|s| !(s.ok && s.text == t("launcher.checks.done.ok")));
+    let line = match (said, busy) {
         (_, true) if r.fixing => (t("launcher.checks.page.fixing_text").to_owned(), kit::SUBTEXT),
         (_, true) => (t("launcher.checks.page.checking_text").to_owned(), kit::SUBTEXT),
         (Some(said), false) => (said.text.clone(), if said.ok { kit::TEAL } else { kit::AMBER }),
@@ -253,7 +264,7 @@ fn pc_card(ui: &mut Ui, x: i32, y: i32, w: i32, r: &Report) -> i32 {
     let rows_h: i32 = if !r.looked {
         150
     } else {
-        failing.iter().map(|k| row_height(ui, w - 2 * PAD, k)).sum::<i32>()
+        failing.iter().chain(&info).map(|k| row_height(ui, w - 2 * PAD, k)).sum::<i32>()
             + 52
             + if PASSED_OPEN.load(Ordering::Relaxed) { passing.iter().map(|k| row_height(ui, w - 2 * PAD, k)).sum::<i32>() } else { 0 }
     };
@@ -273,7 +284,7 @@ fn pc_card(ui: &mut Ui, x: i32, y: i32, w: i32, r: &Report) -> i32 {
         return total;
     }
     ui.hairline(x + PAD, at, w - 2 * PAD);
-    for k in &failing {
+    for k in failing.iter().chain(&info) {
         at += check_row(ui, x + PAD, at, w - 2 * PAD, k, busy, false);
     }
     // vodka's "N checks passed" fold.
@@ -294,7 +305,10 @@ fn pc_card(ui: &mut Ui, x: i32, y: i32, w: i32, r: &Report) -> i32 {
 
 /// The height [`check_row`] comes out at.
 fn row_height(ui: &Ui, w: i32, k: &Check) -> i32 {
-    let mut row = Row::new(&k.name).text(&k.found).dot(tone_of(k.level), false).tag(k.level.word(), tone_of(k.level)).last();
+    let mut row = Row::new(&k.name).text(&k.found).dot(tone_of(k.level), false).last();
+    if k.level != Level::Info {
+        row = row.tag(k.level.word(), tone_of(k.level));
+    }
     if k.fix.is_some() {
         row = row.right(ACTION_W);
     }
