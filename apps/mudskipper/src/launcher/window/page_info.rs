@@ -119,12 +119,13 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
 
     // Measured first, then drawn: a card's ground is drawn before what
     // stands on it, and two cards side by side are as high as the higher.
+    let news_h = news(ui, false, [x, 0, w]);
     let keys_h = keys(ui, false, [x, 0, w], cmac);
     let second = vise(ui, false, [x, 0, half]).max(about(ui, false, [right, 0, half]));
     let third = pages(ui, false, [x, 0, half]).max(credits(ui, false, [right, 0, half]));
     let fourth = plus(ui, false, [x, 0, half], amd).max(community(ui, false, [right, 0, half]));
     let licence_h = licence(ui, false, [x, 0, w]);
-    let total = keys_h + GAP + second + GAP + third + GAP + fourth + GAP + licence_h + FOOT;
+    let total = news_h + GAP + keys_h + GAP + second + GAP + third + GAP + fourth + GAP + licence_h + FOOT;
 
     let view = [x, y, w + THUMB_ROOM, h];
     #[cfg(test)]
@@ -133,6 +134,11 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     #[cfg(test)]
     drop(sent);
     let mut at = top;
+    if ui.visible(at, news_h) {
+        ui.card([x, at, w, news_h]);
+        news(ui, true, [x, at, w]);
+    }
+    at += news_h + GAP;
     if ui.visible(at, keys_h) {
         ui.card([x, at, w, keys_h]);
         keys(ui, true, [x, at, w], cmac);
@@ -284,6 +290,35 @@ fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], cmac: bool) -> i32 {
     }
     let _ = inner;
     at + 8 - y
+}
+
+/// What is new in this release (2026-12-18, 1.6, the user: "update the
+/// info tab in laucnher too were going for full release"): the version as
+/// the card's tag, then a line for each headline, two columns wide where
+/// the card has the room. Returns the card's height.
+fn news(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
+    let version = super::version();
+    let at = title(ui, paint, [x, y, w], Icon::Bolt, t("launcher.info.heading.new"), Some(version));
+    const LINES: [(Icon, &str); 6] = [
+        (Icon::Bolt, "launcher.info.new.engine"),
+        (Icon::Checklist, "launcher.info.new.launcher"),
+        (Icon::Layers, "launcher.info.new.vise"),
+        (Icon::Settings, "launcher.info.new.f1"),
+        (Icon::Check, "launcher.info.new.rt"),
+        (Icon::Home, "launcher.info.new.extras"),
+    ];
+    let col_w = (w - 2 * PAD - GAP) / 2;
+    let mut bottom = at;
+    for (row, pair) in LINES.chunks(2).enumerate() {
+        let top = bottom + if row == 0 { 0 } else { 10 };
+        let mut row_h = 0;
+        for (col, (icon, key)) in pair.iter().enumerate() {
+            let cx = x + PAD + col as i32 * (col_w + GAP);
+            row_h = row_h.max(step(ui, paint, *icon, TEAL, t(key), [cx, top, col_w], MAIN));
+        }
+        bottom = top + row_h;
+    }
+    bottom + 18 - y
 }
 
 /// One of a card's short lines: a picture, then the words (wrapped).

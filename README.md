@@ -19,7 +19,7 @@
   <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.5.0/launcher-settings.png" alt="Settings: upscaler, frame generation, frame cap and more" width="49%">
 </p>
 
-**[Download the latest release](https://github.com/notcmac/Mudskipper/releases/latest)** &nbsp;|&nbsp; **[Join the Discord](https://discord.com/invite/UjhwgXUuue)** &nbsp;|&nbsp; [What's new in 1.5.4](docs/release-notes/v1.5.4.md)
+**[Download the latest release](https://github.com/notcmac/Mudskipper/releases/latest)** &nbsp;|&nbsp; **[Join the Discord](https://discord.com/invite/UjhwgXUuue)** &nbsp;|&nbsp; [What's new in 1.6.0](docs/release-notes/v1.6.0.md)
 
 ## One file, everything inside
 
