@@ -59,7 +59,6 @@ mod page_checks;
 mod page_console;
 mod page_home;
 mod page_info;
-mod page_runtimes;
 /// The Settings page: Graphics, Performance and Game & tools.
 mod settings;
 /// The compile-before-play question over the window.
@@ -1614,7 +1613,8 @@ fn draw_over(ui: &mut Ui, s: &State) {
         Page::Home => page_home::draw(ui, area, &s.choices),
         Page::Saves | Page::Mods => library::draw(ui, area, s),
         Page::Checks => page_checks::draw(ui, area, &s.choices),
-        Page::Runtimes => page_runtimes::draw(ui, area, &s.choices),
+        // (Components fold into Ready Check, 2026-12-18.)
+        Page::Runtimes => page_checks::draw(ui, area, &s.choices),
         // (The Console is drawn by Settings, as its tab, since 2026-12-11.)
         Page::Info => page_info::draw(ui, area, &s.choices),
         Page::Settings => settings::draw(ui, area, s),
@@ -2143,6 +2143,14 @@ fn place_edits(window: HWND) {
 /// Opens `page`: it slides and fades in ([`draw`]). Info remembers the page
 /// it was opened from, for Esc.
 fn switch_page(window: HWND, page: Page) {
+    // 2026-12-18: the Components page folds into Ready Check; opening it
+    // (a bottom chip) opens Ready Check at its components.
+    let page = if page == Page::Runtimes {
+        page_checks::to_components();
+        Page::Checks
+    } else {
+        page
+    };
     // 2026-12-17. Scan saves and extensions on entry, never from paint.
     if matches!(page, Page::Saves | Page::Mods | Page::Home) {
         library::refresh(&chosen(window));
@@ -2183,7 +2191,7 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
                 Page::Home => page_home::click(window, id, &c),
                 Page::Saves | Page::Mods => {}
                 Page::Checks => page_checks::click(window, id, &c),
-                Page::Runtimes => page_runtimes::click(window, id, &c),
+                Page::Runtimes => page_checks::click(window, id, &c),
                 Page::Info => page_info::click(window, id, &c),
                 // The Console tab's own buttons (2026-12-11: the Console is a
                 // Settings tab); the other tabs' are the window's own.
@@ -2348,6 +2356,7 @@ fn look_again(window: HWND, game_moved: bool) {
     let c = chosen(window);
     super::runtimes::look(window, &c, false);
     super::pcchecks::look(window, &c, game_moved);
+    super::addons::look(window, c.maker, false);
 }
 
 /// The scroll view whose thumb is being dragged, and where on the thumb the
@@ -3258,7 +3267,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     Page::Home => page_home::wheel(by),
                     Page::Saves | Page::Mods => false,
                     Page::Checks => page_checks::wheel(by),
-                    Page::Runtimes => page_runtimes::wheel(by),
+                    Page::Runtimes => page_checks::wheel(by),
                     Page::Info => page_info::wheel(by),
                     // (The Console as a Settings tab, 2026-12-11.)
                     Page::Settings if tab == Tab::Console => page_console::wheel(by),
@@ -3735,6 +3744,7 @@ pub(super) fn run() -> Result<()> {
         // done (2026-12-10, the launcher rework).
         super::pcchecks::look(window, &first, false);
         super::runtimes::look(window, &first, false);
+        super::addons::look(window, first.maker, false);
         // (The game's place they looked at, 2026-12-10, the shell's joins.)
         *GAME_LOOKED.lock().unwrap_or_else(|e| e.into_inner()) = first.exe.clone();
         // The opening (2026-12-12, the user: "the first 2 seconds fully black
@@ -4509,7 +4519,6 @@ mod tests {
             // (their own samples).
             page_home::sample(1);
             page_checks::sample(1);
-            page_runtimes::sample(1);
             page_console::sample(1);
             page_info::sample(1);
             for page in [Page::Home, Page::Checks, Page::Runtimes, Page::Info] {
@@ -4547,12 +4556,11 @@ mod tests {
             // files beside the program; on the AMD card the Agility SDK's
             // runtime beside it since CMAC for AMD went, 2026-12-11).
             for n in 2..=3 {
-                page_runtimes::sample(n);
+                page_checks::sample(if n == 2 { 8 } else { 7 });
                 shot(&format!("{prefix}-runtimes-{n}"), &state_of(c, Page::Runtimes));
             }
             page_home::sample(0);
             page_checks::sample(0);
-            page_runtimes::sample(0);
             page_console::sample(0);
             page_info::sample(0);
             // The PC Checks page's states (its own samples: with things to

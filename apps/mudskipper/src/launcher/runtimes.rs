@@ -46,17 +46,16 @@
 //! answer the game's storage calls themselves), `dxil.dll` (a developer's
 //! check), Aftermath and PIX (diagnostics).
 //!
-//! Nothing is ever downloaded. Where a player can supply files ("Add
-//! files..."), they pick a folder and the files are copied in.
-//!
-//! The page itself is `window\page_runtimes.rs`.
+//! Nothing is downloaded here. Since 2026-12-18 (the launcher revamp) its
+//! page is folded into Ready Check, whose Components card
+//! (`super::addons`) verifies, installs and removes vodka 0.7.7's
+//! components; this look still colours the bottom bar's chips.
 
-use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(test)]
 use mudskipper_core::i18n::{format as tf, text as t};
 use windows_sys::Win32::Foundation::HWND;
 
@@ -75,9 +74,6 @@ const CORE: &str = "D3D12Core.dll";
 const SDL: &str = "SDL3.dll";
 /// The Visual C++ runtime's files the engines and AMD's and NVIDIA's files use.
 const VC: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
-/// Where NVIDIA's and Microsoft's own packages keep the files, under the
-/// folder a player may pick (the layouts vodka's list names).
-const UNDER: [&str; 4] = [r"bin\x64", r"lib\Windows_x86_64\rel", r"build\native\bin\x64", "x64"];
 
 /// A row of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,23 +103,9 @@ pub(super) enum Id {
 }
 
 impl Id {
-    /// Every row there can be, in the enum's order: a row's number on the
-    /// page (`id as u32`) names it again when it is clicked.
-    pub(super) const ALL: [Id; 11] = [
-        Id::Cmac,
-        Id::Mudskipper,
-        Id::Agility,
-        Id::Dlss,
-        Id::DlssFrameGen,
-        Id::FidelityFx,
-        Id::Sdl,
-        Id::Reflex,
-        Id::AntiLag,
-        Id::VcRuntime,
-        Id::RtShaders,
-    ];
-
-    /// Its name: a product's own, or ours in the display language.
+    /// Its name: a product's own, or ours in the display language (the
+    /// tests'; the page that showed it is folded into Ready Check).
+    #[cfg(test)]
     pub(super) fn name(self) -> &'static str {
         match self {
             Id::Cmac => t("launcher.runtimes.name.cmac"),
@@ -154,18 +136,6 @@ pub(super) enum State {
     Optional,
 }
 
-impl State {
-    /// The chip's word in the display language.
-    pub(super) fn word(self) -> &'static str {
-        match self {
-            State::Ready => t("launcher.runtimes.state.ready"),
-            State::Missing => t("launcher.runtimes.state.missing"),
-            State::BuiltIn => t("launcher.runtimes.state.built_in"),
-            State::Optional => t("launcher.runtimes.state.optional"),
-        }
-    }
-}
-
 /// How much a run wants an item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Need {
@@ -186,8 +156,11 @@ pub(super) enum Level {
     Problem,
 }
 
-/// Where an item is.
+/// Where an item is. (Since 2026-12-18 only the tests read where: the page
+/// that showed it is folded into Ready Check, whose Components card has its
+/// own look, `super::addons`.)
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) enum Place {
     /// Packed in this program.
     Inside,
@@ -201,8 +174,10 @@ pub(super) enum Place {
     Windows,
 }
 
-/// One row of the page.
+/// One row of the list. (Its tag, place, folder and "Add files" are read by
+/// the tests alone since 2026-12-18, as [`Place`].)
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct Item {
     pub(super) id: Id,
     /// Read from its file, where it has one ("310.9.16").
@@ -217,14 +192,15 @@ pub(super) struct Item {
     /// The catalog key of what the game does without it and what to do, and
     /// what goes into its `{0}`.
     why: (&'static str, String),
-    /// "Add files..." is offered: [`add_files`].
+    /// "Add files..." was offered (the folded page's).
     pub(super) add: bool,
-    /// What "Open folder" opens ([`open_folder`]); `None`: no such button.
+    /// Its own folder, where it has one.
     pub(super) folder: Option<PathBuf>,
 }
 
 impl Item {
     /// Its name with its version ("NVIDIA DLSS 310.9.16").
+    #[cfg(test)]
     pub(super) fn title(&self) -> String {
         match &self.version {
             Some(version) => format!("{} {version}", self.id.name()),
@@ -232,25 +208,10 @@ impl Item {
         }
     }
 
-    /// What it is for, in a few words of the display language.
-    pub(super) fn tag(&self) -> &'static str {
-        t(self.tag)
-    }
-
-    /// Where it is, in the display language.
-    pub(super) fn place(&self) -> String {
-        match &self.place {
-            Place::Inside => t("launcher.runtimes.place.inside").to_owned(),
-            Place::Folder(dir) => shown(dir, &super::here()),
-            Place::GoesIn(dir) => tf("launcher.runtimes.place.goes_in", &[&shown(dir, &super::here())]),
-            Place::Driver => t("launcher.runtimes.place.driver").to_owned(),
-            Place::Windows => t("launcher.runtimes.place.windows").to_owned(),
-        }
-    }
-
     /// For a row that is not ready: the files missing and, in a plain
     /// sentence, what the game does without them and what to do. `None` for
     /// a ready one (the page stays clean).
+    #[cfg(test)]
     pub(super) fn detail(&self) -> Option<String> {
         if matches!(self.state, State::Ready | State::BuiltIn) {
             return None;
@@ -273,16 +234,6 @@ impl Item {
     }
 }
 
-/// `dir` as the page shows it: by its name where it is beside the program
-/// ("dlss folder beside mudskipper.exe"), else its whole path.
-fn shown(dir: &Path, here: &Path) -> String {
-    match dir.strip_prefix(here) {
-        Ok(rest) if !here.as_os_str().is_empty() && !rest.as_os_str().is_empty() => {
-            tf("launcher.runtimes.place.beside", &[&rest.display()])
-        }
-        _ => dir.display().to_string(),
-    }
-}
 
 /// What a look found of one item.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -649,7 +600,7 @@ fn gather(c: &Choices) -> Facts {
     }
 }
 
-/// What the page shows: the last look's rows and what the last action said.
+/// The last look's rows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct List {
     /// False until the first look is done.
@@ -657,13 +608,12 @@ pub(super) struct List {
     /// A look is running (the page's pulse).
     pub(super) looking: bool,
     pub(super) items: Vec<Item>,
-    /// What "Add files..." or "Open folder" last said, and whether it went well.
-    pub(super) said: Option<(bool, String)>,
 }
 
 impl List {
     /// The header's "5 of 6 ready": the rows that are ready or built in, of
     /// those the game wants (an optional one that is not there is in neither).
+    #[cfg(test)]
     pub(super) fn ready(&self) -> (usize, usize) {
         let ready = self.items.iter().filter(|i| i.level() == Level::Good).count();
         (ready, self.items.iter().filter(|i| i.level() != Level::Quiet).count())
@@ -682,7 +632,7 @@ struct Cache {
 }
 
 static CACHE: Mutex<Cache> =
-    Mutex::new(Cache { list: List { known: false, looking: false, items: Vec::new(), said: None }, key: None, next: None });
+    Mutex::new(Cache { list: List { known: false, looking: false, items: Vec::new() }, key: None, next: None });
 
 fn cache() -> std::sync::MutexGuard<'static, Cache> {
     CACHE.lock().unwrap_or_else(|e| e.into_inner())
@@ -702,7 +652,8 @@ pub(super) fn summary() -> Summary {
     if cache.list.known { count(&cache.list.items) } else { Summary::default() }
 }
 
-/// The last look's rows, for the page; never blocks.
+/// The last look's rows; never blocks (the tests').
+#[cfg(test)]
 pub(super) fn list() -> List {
     cache().list.clone()
 }
@@ -727,27 +678,14 @@ static WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// Looks again where the choices `c` are for another engine, another DLSS
 /// choice or other typed settings than the last look's (the page calls this
 /// as it draws, so the rows it shows are the next run's). Nothing where
-/// they are the same, and nothing before the first [`look`].
+/// they are the same, and nothing before the first [`look`]. (The tests';
+/// the page that called it as it drew is folded into Ready Check.)
+#[cfg(test)]
 pub(super) fn follow(c: &Choices) {
     let window = WINDOW.load(Ordering::Relaxed);
     if window != 0 {
         look(window as HWND, c, false);
     }
-}
-
-/// The folder "Open folder" opens: the row's own, or with `None` (the
-/// header's) and where a row has none the one this program is in, where
-/// the folders a player fills go.
-pub(super) fn folder(id: Option<Id>) -> PathBuf {
-    let of_row = id.and_then(|id| cache().list.items.iter().find(|i| i.id == id).and_then(|i| i.folder.clone()));
-    of_row.filter(|dir| dir.is_dir()).unwrap_or_else(super::here)
-}
-
-/// Has the page say `text` (a banner over its rows) until the next action;
-/// `good`: it went well.
-pub(super) fn tell(window: HWND, good: bool, text: String) {
-    cache().list.said = Some((good, text));
-    refresh(window);
 }
 
 /// Looks on a worker thread (once, or again where `again`), and posts
@@ -760,10 +698,6 @@ pub(super) fn look(window: HWND, c: &Choices, again: bool) {
     let key: Key = (c.maker, super::cmac::chosen(c), c.uses_dlss(), c.extra.clone());
     {
         let mut cache = cache();
-        if again {
-            // "Check again": what the last action said is old.
-            cache.list.said = None;
-        }
         if !again && cache.key.as_ref() == Some(&key) {
             return;
         }
@@ -793,221 +727,6 @@ pub(super) fn look(window: HWND, c: &Choices, again: bool) {
     if looked.is_err() {
         cache().list.looking = false;
     }
-}
-
-/// Why files could not be added.
-#[derive(Debug, PartialEq, Eq)]
-enum AddError {
-    /// This file is not in the folder picked.
-    NotThere(&'static str),
-    /// The `D3D12Core.dll` picked is not the release the engine takes.
-    WrongRelease,
-    /// Nothing to add for this row.
-    NoFix,
-    Copy(String),
-}
-
-/// The folder under `from` that holds `file`: itself, or where its maker's
-/// package keeps it ([`UNDER`]).
-fn holding(from: &Path, file: &str) -> Option<PathBuf> {
-    std::iter::once(from.to_path_buf()).chain(UNDER.iter().map(|under| from.join(under))).find(|dir| dir.join(file).is_file())
-}
-
-/// Copies NVIDIA's DLSS files for the row `id` from the folder picked into
-/// the DLSS folder `to`; how many, and where to (none where `to` was picked).
-/// A whole Streamline folder goes through the launcher's own copy
-/// (`launcher::copy_dlss_files`: its four files, the frame generation and
-/// pacing ones, the licence texts). A folder with the models alone (NVIDIA's
-/// DLSS package, another program's folder) gives the models and the licence
-/// texts, which is all cmac's engine loads.
-fn add_dlss(id: Id, from: &Path, to: &Path) -> Result<(usize, PathBuf), AddError> {
-    use mudskipper_hle::modules::dlss;
-    let wanted = if id == Id::DlssFrameGen { DLSS_G } else { DLSS };
-    let dir = holding(from, wanted).ok_or(AddError::NotThere(wanted))?;
-    if dlss::missing(&dir).is_empty() {
-        return super::copy_dlss_files(&dir.join(dlss::FILES[0]), to).map_err(|e| AddError::Copy(format!("{e:#}")));
-    }
-    if std::path::absolute(&dir).ok() == std::path::absolute(to).ok() {
-        return Ok((0, to.to_path_buf()));
-    }
-    let copy = || -> std::io::Result<usize> {
-        std::fs::create_dir_all(to)?;
-        let licences: Vec<String> = std::fs::read_dir(&dir)?
-            .filter_map(Result::ok)
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.to_ascii_lowercase().ends_with("license.txt"))
-            .collect();
-        let models = [DLSS, DLSS_G].into_iter().filter(|n| dir.join(n).is_file());
-        let mut copied = 0;
-        for name in models.chain(licences.iter().map(String::as_str)) {
-            std::fs::copy(dir.join(name), to.join(name))?;
-            copied += 1;
-        }
-        Ok(copied)
-    };
-    copy().map(|n| (n, to.to_path_buf())).map_err(|e| AddError::Copy(e.to_string()))
-}
-
-/// Copies the Agility SDK's `D3D12Core.dll` from the folder picked to where
-/// Mudskipper's engine takes it (`to`: `crate::agility::source`), where it is
-/// release `wanted`; the engine uses no other.
-fn add_agility(from: &Path, to: &Path, wanted: u32) -> Result<(usize, PathBuf), AddError> {
-    let dir = holding(from, CORE).ok_or(AddError::NotThere(CORE))?;
-    if crate::agility::version_of(&dir.join(CORE)) != Some(wanted) {
-        return Err(AddError::WrongRelease);
-    }
-    let folder = to.parent().unwrap_or(to).to_path_buf();
-    if std::path::absolute(dir.join(CORE)).ok() == std::path::absolute(to).ok() {
-        return Ok((0, folder));
-    }
-    std::fs::create_dir_all(&folder).and_then(|()| std::fs::copy(dir.join(CORE), to)).map_err(|e| AddError::Copy(e.to_string()))?;
-    Ok((1, folder))
-}
-
-/// What an "Add files..." came to, as the page says it.
-fn said(result: Result<(usize, PathBuf), AddError>) -> (bool, String) {
-    // (A folder beside the program by its name, as its row has it.)
-    let folder = |to: &Path| shown(to, &super::here());
-    match result {
-        Ok((0, to)) => (true, tf("launcher.runtimes.said.already", &[&folder(&to)])),
-        Ok((n, to)) => (true, tf("launcher.runtimes.said.copied", &[&n, &folder(&to)])),
-        Err(AddError::NotThere(file)) => (false, tf("launcher.runtimes.said.not_there", &[&file])),
-        Err(AddError::WrongRelease) => {
-            (false, tf("launcher.runtimes.why.agility_version", &[&format!("1.{}", crate::agility::SDK_VERSION)]))
-        }
-        Err(AddError::NoFix) => (false, tf("launcher.runtimes.said.failed", &[&"-"])),
-        Err(AddError::Copy(why)) => (false, tf("launcher.runtimes.said.failed", &[&why])),
-    }
-}
-
-/// "Add files..." of the row `id`: the player picks a folder (on the
-/// window's thread), its files are copied in on a worker thread, and the
-/// list is looked at again. Nothing is downloaded.
-pub(super) fn add_files(window: HWND, c: &Choices, id: Id) {
-    let title = if id == Id::Agility { t("launcher.runtimes.pick.agility") } else { t("launcher.runtimes.pick.dlss") };
-    let from = match pick_folder(window, title) {
-        Ok(Some(from)) => from,
-        Ok(None) => return,
-        Err(_) => return tell(window, false, t("launcher.runtimes.said.no_picker").to_owned()),
-    };
-    let (target, c) = (window as usize, c.clone());
-    std::thread::spawn(move || {
-        let result = match id {
-            Id::Dlss | Id::DlssFrameGen => match dlss_dir(&c) {
-                Some(to) => add_dlss(id, &from, &to),
-                None => Err(AddError::NoFix),
-            },
-            Id::Agility => add_agility(&from, &crate::agility::source(&super::here()), crate::agility::SDK_VERSION),
-            _ => Err(AddError::NoFix),
-        };
-        cache().list.said = Some(said(result));
-        // The rows as they are now (what was said stays).
-        cache().key = None;
-        look(target as HWND, &c, false);
-        refresh(target as HWND);
-    });
-}
-
-/// A COM object, let go when dropped.
-struct Com(*mut c_void);
-
-impl Com {
-    /// The function at `index` of the object's table.
-    ///
-    /// # Safety
-    /// `F` is that function's own type.
-    unsafe fn slot<F: Copy>(&self, index: usize) -> F {
-        // SAFETY: a COM object begins with a pointer to its table of
-        // function pointers; the caller names the entry's type.
-        unsafe {
-            let table = *(self.0 as *const *const *const c_void);
-            std::mem::transmute_copy(&*table.add(index))
-        }
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        // SAFETY: `IUnknown::Release`, the third of every COM table.
-        unsafe { self.slot::<unsafe extern "system" fn(*mut c_void) -> u32>(2)(self.0) };
-    }
-}
-
-/// `FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR`: folders of the
-/// file system only, and this program's current folder left as it is.
-const PICK_FOLDERS: u32 = 0x20 | 0x40 | 0x8;
-
-/// Windows' own file window set to pick a folder (`IFileOpenDialog`), with
-/// `title`; not shown yet. COM is started on this thread by the caller.
-fn folder_dialog(title: &str) -> Result<Com, i32> {
-    use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-    use windows_sys::core::GUID;
-    const CLSID_FILE_OPEN_DIALOG: GUID = GUID::from_u128(0xdc1c5a9c_e88a_4dde_a5a1_60f82a20aef7);
-    const IID_FILE_OPEN_DIALOG: GUID = GUID::from_u128(0xd57c7288_d4ad_4768_be02_9d969532d960);
-    let mut object: *mut c_void = null_mut();
-    // SAFETY: the class and interface ids of the file dialog; `object` takes the interface.
-    let made = unsafe { CoCreateInstance(&CLSID_FILE_OPEN_DIALOG, null_mut(), CLSCTX_INPROC_SERVER, &IID_FILE_OPEN_DIALOG, &mut object) };
-    if made < 0 || object.is_null() {
-        return Err(made);
-    }
-    let dialog = Com(object);
-    // SAFETY: `IFileDialog::GetOptions`, `SetOptions` (entries 10 and 9) and
-    // `SetTitle` (entry 17) of `shobjidl_core.h`, with a NUL-terminated
-    // title. The window's own options stay (the folder must exist).
-    unsafe {
-        let mut options = 0u32;
-        dialog.slot::<unsafe extern "system" fn(*mut c_void, *mut u32) -> i32>(10)(dialog.0, &mut options);
-        dialog.slot::<unsafe extern "system" fn(*mut c_void, u32) -> i32>(9)(dialog.0, options | PICK_FOLDERS);
-        dialog.slot::<unsafe extern "system" fn(*mut c_void, *const u16) -> i32>(17)(dialog.0, super::wide(title).as_ptr());
-    }
-    Ok(dialog)
-}
-
-/// A folder the player picks in Windows' own window (the one the game is
-/// chosen in, set to folders); `None` where they close it, an error where
-/// it could not be opened.
-// (The launcher's one folder picker since 2026-12-10, the shell's joins:
-// the window's older one, the shell's folder tree `SHBrowseForFolderW`,
-// went; a page that asks for a folder calls this one.)
-pub(super) fn pick_folder(window: HWND, title: &str) -> Result<Option<PathBuf>, i32> {
-    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize};
-    /// `SIGDN_FILESYSPATH`.
-    const FILE_SYSTEM_PATH: u32 = 0x8005_8000;
-    // SAFETY: COM for this call on the window's thread, ended below where
-    // this started it (or counted it).
-    let started = unsafe { CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
-    let picked = (|| {
-        let dialog = folder_dialog(title)?;
-        // SAFETY: `IModalWindow::Show` (entry 3), `IFileDialog::GetResult`
-        // (entry 20) and `IShellItem::GetDisplayName` (entry 5); the name is
-        // a NUL-terminated string of ours to free.
-        unsafe {
-            if dialog.slot::<unsafe extern "system" fn(*mut c_void, HWND) -> i32>(3)(dialog.0, window) < 0 {
-                // Closed without a choice.
-                return Ok(None);
-            }
-            let mut item: *mut c_void = null_mut();
-            let got = dialog.slot::<unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32>(20)(dialog.0, &mut item);
-            if got < 0 || item.is_null() {
-                return Err(got);
-            }
-            let item = Com(item);
-            let mut name: *mut u16 = null_mut();
-            let named = item.slot::<unsafe extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32>(5)(item.0, FILE_SYSTEM_PATH, &mut name);
-            if named < 0 || name.is_null() {
-                return Err(named);
-            }
-            let len = (0..).take_while(|&i| *name.add(i) != 0).count();
-            let path = String::from_utf16_lossy(std::slice::from_raw_parts(name, len));
-            CoTaskMemFree(name.cast());
-            Ok(Some(PathBuf::from(path)))
-        }
-    })();
-    if started >= 0 {
-        // SAFETY: ends the start above.
-        unsafe { CoUninitialize() };
-    }
-    picked
 }
 
 /// What a look would have found on sample PCs, for the tests and for the
@@ -1071,52 +790,6 @@ pub(super) mod samples {
         Facts { maker: Maker::Other, dlss: Found::default(), dlss_g: Found::default(), dlss_chosen: false, ..nvidia() }
     }
 
-    /// The page's sample state `n` for the card of `c`, put in the place of
-    /// the last look (so [`summary`] and [`list`] give it) and returned:
-    /// 0 nothing known yet; 1 something missing; 2 all ready; 3 files beside
-    /// the program and a word from "Add files..." (NVIDIA), the Agility SDK's
-    /// runtime beside it on Windows 10 (AMD, since 2026-12-11).
-    pub(in crate::launcher) fn show(c: &Choices, n: u32) -> List {
-        // (Beside this test program, so the page names the folder as it
-        // does beside mudskipper.exe.)
-        let beside = |name: &str| super::super::here().join(name).to_string_lossy().into_owned();
-        let rtx = c.maker == Maker::NvidiaRtx;
-        let (facts, said) = match (n, rtx) {
-            (0, _) => {
-                cache().list = List::default();
-                return List::default();
-            }
-            (1, true) => (Facts { dlss: lacking(&beside("dlss"), &[DLSS]), dlss_g: lacking(&beside("dlss"), &[DLSS_G]), ..nvidia() }, None),
-            // Windows 10 without the Agility SDK's runtime, and a folder
-            // picked that did not hold it.
-            (1, false) => {
-                let ten = Facts { agility_asked: Some(true), agility: lacking(&beside("agility"), &[CORE]), driver: lacking("s", &["amdxc64.dll"]), ..amd() };
-                (ten, Some(super::said(Err(AddError::NotThere(CORE)))))
-            }
-            (2, true) => (nvidia(), None),
-            (2, false) => (amd(), None),
-            (_, true) => {
-                let dlss = Found { version: Some("310.9.16".into()), ..there(&beside("dlss")) };
-                (Facts { dlss: dlss.clone(), dlss_g: dlss, ..nvidia() }, Some(super::said(Ok((7, PathBuf::from(beside("dlss")))))))
-            }
-            (_, false) => (Facts { agility_asked: Some(true), agility: there(&beside("agility")), ..amd() }, None),
-        };
-        let mut items = build(&facts);
-        // (The sample folders are not on the disk: their rows keep them, as
-        // rows of real folders do.)
-        for item in &mut items {
-            let found = match item.id {
-                Id::Dlss => &facts.dlss,
-                Id::DlssFrameGen => &facts.dlss_g,
-                Id::Agility => &facts.agility,
-                _ => continue,
-            };
-            item.folder = found.folder.clone().filter(|_| !found.inside);
-        }
-        let list = List { known: true, looking: false, items, said };
-        cache().list = list.clone();
-        list
-    }
 }
 
 #[cfg(test)]
@@ -1337,50 +1010,9 @@ mod tests {
         touch(&dir.path().join("agility").join(CORE));
         let other = agility_found(dir.path(), 621);
         assert_eq!((other.there, other.missing.is_empty()), (false, true));
-        assert_eq!(add_agility(&dir.path().join("agility"), &dir.path().join("to").join(CORE), 621), Err(AddError::WrongRelease));
-        assert_eq!(add_agility(&dir.path().join("empty"), &dir.path().join("to").join(CORE), 621), Err(AddError::NotThere(CORE)));
         // The player's own in `D3D12\` goes before the `agility` folder's.
         touch(&dir.path().join("D3D12").join(CORE));
         assert_eq!(agility_found(dir.path(), 621).folder, Some(dir.path().join("D3D12")));
-    }
-
-    #[test]
-    fn dlss_files_are_added_from_a_streamline_folder_or_the_models_alone() {
-        use mudskipper_hle::modules::dlss;
-        let dir = tempfile::tempdir().unwrap();
-        // NVIDIA's DLSS package: the model under its own folders, a licence beside it.
-        let package = dir.path().join("package");
-        let rel = package.join("lib").join("Windows_x86_64").join("rel");
-        touch(&rel.join(DLSS));
-        touch(&rel.join("nvngx_dlss.license.txt"));
-        touch(&rel.join("other.dll"));
-        let to = dir.path().join("dlss");
-        assert_eq!(add_dlss(Id::Dlss, &package, &to), Ok((2, to.clone())));
-        assert!(to.join(DLSS).is_file() && to.join("nvngx_dlss.license.txt").is_file() && !to.join("other.dll").exists());
-        // The frame generation row asks for its own file.
-        assert_eq!(add_dlss(Id::DlssFrameGen, &package, &to), Err(AddError::NotThere(DLSS_G)));
-        assert_eq!(add_dlss(Id::Dlss, &dir.path().join("empty"), &to), Err(AddError::NotThere(DLSS)));
-        // The DLSS folder itself picked: nothing to do.
-        assert_eq!(add_dlss(Id::Dlss, &to, &to), Ok((0, to.clone())));
-        // A whole Streamline folder: the launcher's own copy takes all it knows.
-        let streamline = dir.path().join("sdk").join("bin").join("x64");
-        for name in dlss::FILES.iter().chain([DLSS_G, "sl.dlss_g.dll"].iter()) {
-            touch(&streamline.join(name));
-        }
-        let all = dir.path().join("all");
-        assert_eq!(add_dlss(Id::DlssFrameGen, &dir.path().join("sdk"), &all), Ok((6, all.clone())));
-        assert!(dlss::missing(&all).is_empty() && all.join(DLSS_G).is_file());
-        // What a look then finds there.
-        let found = in_folder(&all, &[DLSS_G], 3);
-        assert_eq!((found.there, found.missing.is_empty(), found.folder), (true, true, Some(all)));
-    }
-
-    #[test]
-    fn a_folder_beside_the_program_is_shown_by_its_name() {
-        let here = Path::new(r"C:\game");
-        assert_eq!(shown(&here.join("dlss"), here), tf("launcher.runtimes.place.beside", &[&"dlss"]));
-        assert_eq!(shown(Path::new(r"D:\other\dlss"), here), r"D:\other\dlss");
-        assert_eq!(shown(here, here), r"C:\game");
     }
 
     /// Every text the list can show is in the English catalog (and so, by
@@ -1432,28 +1064,6 @@ mod tests {
             "launcher.runtimes.add_files",
         ] {
             assert!(english(key).is_some(), "{key}");
-        }
-        assert_eq!(said(Err(AddError::NotThere(DLSS))), (false, tf("launcher.runtimes.said.not_there", &[&DLSS])));
-    }
-
-    /// Windows' folder window is made and set to folders (its table's
-    /// entries are the ones named); it is not shown.
-    #[test]
-    fn the_folder_window_is_made_for_folders() {
-        use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-        // SAFETY: COM on this test's thread, ended below.
-        let started = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
-        {
-            let dialog = folder_dialog("Pick a folder").expect("the file dialog");
-            let mut options = 0u32;
-            // SAFETY: `IFileDialog::GetOptions` (entry 10).
-            let got = unsafe { dialog.slot::<unsafe extern "system" fn(*mut c_void, *mut u32) -> i32>(10)(dialog.0, &mut options) };
-            assert!(got >= 0);
-            assert_eq!(options & PICK_FOLDERS, PICK_FOLDERS);
-        }
-        if started >= 0 {
-            // SAFETY: ends the start above.
-            unsafe { CoUninitialize() };
         }
     }
 
