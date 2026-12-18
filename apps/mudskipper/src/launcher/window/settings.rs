@@ -32,6 +32,8 @@ pub(super) enum Kind {
     Path,
     /// The launch overrides: a wide text box under the row.
     Overrides,
+    /// The launcher's skins: a swatch each (2026-12-18).
+    Skin,
 }
 
 pub(super) fn kind_of(what: What) -> Kind {
@@ -53,6 +55,7 @@ pub(super) fn kind_of(what: What) -> Kind {
         What::FramegenTarget => Kind::Field,
         What::Browse => Kind::Path,
         What::Overrides => Kind::Overrides,
+        What::Skin => Kind::Skin,
         What::Safe | What::Defaults | What::Shaders | What::Warm | What::WarmAll | What::DlssFiles => Kind::Button,
         _ => Kind::Step,
     }
@@ -137,6 +140,9 @@ pub(super) fn items(tab: Tab, c: &Choices, cmac: bool) -> Vec<Item> {
             all.push(Row(What::Overrides));
         }
         (Tab::Tools, _) => {
+            // The launcher's skin (2026-12-18), on its own heading.
+            all.push(Heading("launcher.heading.look"));
+            all.push(Row(What::Skin));
             all.push(Heading("launcher.heading.sound"));
             all.push(Row(What::ThemeTune));
         }
@@ -282,6 +288,7 @@ fn row(ui: &mut Ui, s: &State, what: What, cmac: bool, [x, y, w]: [i32; 3], view
         Kind::Field => 110 + 12 + note.as_ref().map_or(0, |n| ui.c.text_width(n, 13, 400)),
         Kind::Button => ui.button_w(&button).max(132),
         Kind::Path | Kind::Overrides => 0,
+        Kind::Skin => skin_swatches_w(),
     };
 
     // NVIDIA's DLSS files: whether they are in place, and where.
@@ -356,6 +363,7 @@ fn row(ui: &mut Ui, s: &State, what: What, cmac: bool, [x, y, w]: [i32; 3], view
             ui.button([x + w - browse_w, y + row_h - 4, browse_w, 38], &browse, Own::Do(What::Browse));
         }
         Kind::Overrides => field(ui, s, 1, [x, y + row_h - 4, w, 38], true, view),
+        Kind::Skin => skin_swatches(ui, centred(placed.right, control_w, SWATCH_H + 20)),
     }
 
     // The full help opens under the row, its height easing in.
@@ -368,6 +376,41 @@ fn row(ui: &mut Ui, s: &State, what: What, cmac: bool, [x, y, w]: [i32; 3], view
     }
     ui.hairline(x, y + total - 1, w);
     total
+}
+
+/// A skin's swatch: its size, and the gap between two (2026-12-18).
+const SWATCH_W: i32 = 52;
+const SWATCH_H: i32 = 34;
+const SWATCH_GAP: i32 = 10;
+
+fn skin_swatches_w() -> i32 {
+    let n = super::skin::ALL.len() as i32;
+    n * SWATCH_W + (n - 1) * SWATCH_GAP
+}
+
+/// The five skins side by side in `at`, each a small picture of itself:
+/// its night with its side bar down the left and its accent along the
+/// bottom; the one in use ringed, its name under them. A click
+/// paints with it at once (`Own::Pick(What::Skin, n)`).
+fn skin_swatches(ui: &mut Ui, at: Rect) {
+    let current = super::skin::current();
+    for (n, skin) in super::skin::ALL.iter().enumerate() {
+        let [accent_l, accent_r, night, side] = skin.swatch();
+        let place = [at[0] + n as i32 * (SWATCH_W + SWATCH_GAP), at[1], SWATCH_W, SWATCH_H];
+        let hover = ui.hit([place[0] - 2, place[1] - 2, place[2] + 4, place[3] + 22], Own::Pick(What::Skin, n as u8));
+        // (Drawn in their own colours, past the skin in use: skin::raw.)
+        let raw = super::skin::raw;
+        ui.c.round_argb(place, 8, raw(night));
+        ui.c.round_argb([place[0], place[1], 12, place[3]], 8, raw(side));
+        ui.c.fill_rect_argb([place[0] + 6, place[1], 6, place[3]], raw(side));
+        ui.c.gradient_h_argb([place[0] + 18, place[1] + place[3] - 12, place[2] - 26, 5], 2, raw(accent_l), raw(accent_r));
+        let chosen = n == current;
+        let edge = if chosen { 0xffffffff } else { mix(0x30ffffff, 0x80ffffff, hover) };
+        ui.c.stroke_round_argb(place, 8, if chosen { 2.0 } else { 1.0 }, edge);
+    }
+    // The chosen one's name under them (one name: every language's fits).
+    let name = t(super::skin::ALL[current].name);
+    ui.c.text(name, [at[0], at[1] + SWATCH_H + 3, at[2], 18], 12, 600, DIM, LINE | windows_sys::Win32::Graphics::Gdi::DT_CENTER);
 }
 
 /// A text box's frame in `at`, for the box of place `n` in [`EDITS`] (the
@@ -602,7 +645,7 @@ mod tests {
         assert!(!rows(Tab::Tools, &other).contains(&What::Shaders));
         for c in [&nvidia, &amd, &other] {
             let tools = rows(Tab::Tools, c);
-            assert_eq!(tools, [What::ThemeTune]);
+            assert_eq!(tools, [What::Skin, What::ThemeTune]);
         }
         // The Console tab has no rows: it is the console, with Open logs
         // folder and Bug report in its toolbar (2026-12-11).
@@ -628,7 +671,7 @@ mod tests {
                         match kind_of(what) {
                             Kind::Step => assert!(!values(what, &c).0.is_empty(), "{what:?} has no choices"),
                             Kind::Switch => assert!(switch_of(what, &mut c.clone()).is_some(), "{what:?} has no switch"),
-                            Kind::Field | Kind::Button | Kind::Path | Kind::Overrides => {}
+                            Kind::Field | Kind::Button | Kind::Path | Kind::Overrides | Kind::Skin => {}
                         }
                     }
                 }

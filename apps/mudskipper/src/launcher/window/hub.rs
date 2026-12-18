@@ -1,8 +1,8 @@
 //! 2026-12-17. Both vendors share the same 1.6 trial shell. Keep dialogs
 //! inside the launcher, including errors received from background jobs.
 use super::*;
-use kit::{Button, DIM, INK, LINE, ROSE, SUBTEXT, Tone};
-use std::cell::{Cell, RefCell};
+use kit::{Button, INK, LINE, ROSE, SUBTEXT, Tone};
+use std::cell::RefCell;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
 pub(super) const NOTICE: u32 = WM_APP + 62;
@@ -29,50 +29,16 @@ pub(super) fn act(window: HWND, action: Action) {
     }
 }
 
-// 2026-12-17. Persist the theme separately from the engines' F1 data.
+// (The theme, kept apart from the engines' F1 data on 2026-12-17, is the
+// skin module's since 2026-12-18: `skin.rs`.)
 thread_local! {
-    static SKIN: Cell<usize> = const { Cell::new(0) };
     static DIALOG: RefCell<Option<Card>> = const { RefCell::new(None) };
-}
-
-pub(super) fn skin() -> usize {
-    SKIN.get()
-}
-
-pub(super) fn set_skin(index: usize) {
-    SKIN.set(index.min(3));
-    if let Result::Ok(root) = home() {
-        let _ = std::fs::create_dir_all(&root);
-        let _ = std::fs::write(root.join("launcher-theme.txt"), skin().to_string());
-    }
-}
-
-/// 2026-12-17. Replace only the named accent and gradient endpoints at
-/// paint time. Keep status colours and the original logo bitmap intact.
-pub(super) fn tint(argb: u32) -> u32 {
-    let rgb = argb & 0x00ff_ffff;
-    let low = match rgb {
-        kit::ROSE | kit::ROSE_BRIGHT | kit::ROSE_HOT => false,
-        kit::ORANGE | kit::ORANGE_HOT => true,
-        _ => return argb,
-    };
-    let palette = match skin() {
-        1 => [0x73f1ff, 0xcb96ff],
-        2 => [0xffae6c, 0xffe6a1],
-        3 => [0xc3c5d0, 0xfcfcff],
-        _ => return argb,
-    };
-    (argb & 0xff00_0000) | palette[usize::from(low)]
 }
 
 /// 2026-12-17. Only real launches create the local first-run marker.
 pub(super) fn init(window: HWND, c: &Choices) {
+    skin::load();
     if let Result::Ok(root) = home() {
-        let skin = std::fs::read_to_string(root.join("launcher-theme.txt"))
-            .ok()
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .unwrap_or_default();
-        SKIN.set(skin.min(3));
         FIRST.store(!root.join("ready-check-v2.txt").exists(), Ordering::Release);
     }
     library::refresh(c);
@@ -205,59 +171,9 @@ pub(super) fn banner(ui: &mut Ui, s: &State, area: &mut Rect) {
             LINE,
         );
         80
-    } else if s.page == Page::Home {
-        let (a, b) = shell::summaries(s);
-        let checks = a.attention() + b.attention();
-        let mods = library::mod_count();
-        let pieces = [
-            (
-                t("launcher.ready.game").to_owned(),
-                if game_chosen(&s.choices) {
-                    Tone::Good
-                } else {
-                    Tone::Bad
-                },
-                Own::Do(What::Browse),
-            ),
-            (
-                format!("{} · {checks}", t("launcher.nav.checks")),
-                if a.problems + b.problems > 0 {
-                    Tone::Bad
-                } else if checks > 0 {
-                    Tone::Warn
-                } else if a.known && b.known {
-                    Tone::Good
-                } else {
-                    Tone::Busy
-                },
-                Own::Nav(Page::Checks),
-            ),
-            (
-                t("launcher.ready.shaders").to_owned(),
-                match s.cache {
-                    CacheHealth::Warm(_) => Tone::Good,
-                    CacheHealth::Checking => Tone::Busy,
-                    _ => Tone::Warn,
-                },
-                Own::SubTab(Tab::Performance),
-            ),
-            (
-                format!("{} · {mods}", t("launcher.hub.mods")),
-                if mods == 0 { Tone::Idle } else { Tone::Good },
-                Own::Nav(Page::Mods),
-            ),
-        ];
-        for (i, (label, tone, action)) in pieces.into_iter().enumerate() {
-            let l = x + (w + 8) * i as i32 / 4;
-            let size = (w + 8) / 4 - 8;
-            let r = [l, at, size, 34];
-            let hot = ui.hit(r, action);
-            ui.c.round_argb(r, 9, kit::with_alpha(0xffffff, 0.042 + 0.07 * hot));
-            ui.dot(l + 17, at + 17, tone, false);
-            ui.c.text(&label, [l + 31, at, size - 40, 34], 13, 600, SUBTEXT, LINE);
-            ui.icon(kit::Icon::Right, [l + size - 24, at, 16, 34], 10, DIM);
-        }
-        50
+    // (Home's row of four chips, Game, Ready Check, Shaders and Mods, went on
+    // 2026-12-18, the launcher revamp: the tabs and the bottom bar's checks
+    // say the same, and Home is the logo, the game and the updates now.)
     } else {
         return;
     };

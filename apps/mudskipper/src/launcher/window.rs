@@ -75,6 +75,12 @@ mod hub;
 mod library;
 mod profiles;
 mod controls;
+/// The launcher's five skins (2026-12-18, the launcher revamp).
+mod skin;
+/// Play settings, beside PLAY: how the next start goes (2026-12-18).
+mod play_menu;
+/// The last session's card on Home, from the engines' own log (2026-12-18).
+mod session;
 
 use canvas::Canvas;
 use kit::{Hit, Rect, Tables, Ui};
@@ -266,6 +272,10 @@ enum Own {
     Play,
     /// PLAY NOW beside CANCEL while the pipelines are compiled before play.
     PlayNow,
+    /// Play settings beside PLAY: opens or closes its menu (2026-12-18).
+    PlaySettings,
+    /// One of the Play settings menu's choices (`play_menu`).
+    PlayChoice(u8),
     /// A readiness chip in the bottom bar, by its place ([`shell::readiness`]).
     Chip(u8),
     /// The left panel's Discord button.
@@ -388,6 +398,8 @@ enum What {
     /// The opening tune when the launcher opens (2026-12-12, Game & tools,
     /// Sound; `super::music::theme`).
     ThemeTune,
+    /// The launcher's skin (2026-12-18, Settings > Launcher > Look; `skin.rs`).
+    Skin,
     /// The saves the next Play starts with (2026-12-12, Game & tools, Saves;
     /// `super::saves`): a fresh game, or a save imported from a folder.
     FreshGame,
@@ -598,6 +610,13 @@ static OPENING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(O
 /// The window's dusk-plum border, black while the opening is.
 const FRAME_BORDER: u32 = 0x4a2968;
 
+/// Windows' border around the window in the skin's colour (2026-12-18).
+fn frame_border(window: HWND) {
+    let border = colour(skin::rgb(FRAME_BORDER));
+    // SAFETY: an attribute of our own window, from a value that outlives the call.
+    unsafe { DwmSetWindowAttribute(window, 34, (&raw const border).cast(), 4) };
+}
+
 /// The opening's next stage after `stage`, and how long until the one after
 /// it (none once the launcher is in). (Since 2026-12-12 afternoon the black
 /// leads straight to the launcher: the tune no longer waits for the black.)
@@ -626,8 +645,7 @@ fn open_step(window: HWND) {
             }
             None => {
                 KillTimer(window, OPEN_TICK);
-                let border = colour(FRAME_BORDER);
-                DwmSetWindowAttribute(window, 34, (&raw const border).cast(), 4);
+                frame_border(window);
                 {
                     let (mut tables, now) = (kit_tables(), now_ms());
                     tables.restart(page_key(), 0.0, now);
@@ -1631,6 +1649,12 @@ fn draw_over(ui: &mut Ui, s: &State) {
     shell::panel_handle(ui, s, side);
     shell::left_panel(ui, s, side);
     shell::bottom_bar(ui, s, &checks);
+    // The Play settings menu over it all while it is open (2026-12-18):
+    // only its choices answer the mouse and the keys.
+    if play_menu::is_open() && s.compile.asking.is_none() && !hub::modal() {
+        ui.cover();
+        play_menu::draw(ui);
+    }
     // Over everything while it is asked (2026-12-06): nothing under it
     // answers the mouse.
     if s.compile.asking.is_some() {
@@ -1943,7 +1967,9 @@ impl Drop for Layer {
 /// glows, `shell::backdrop`), which never changes and was drawn anew at
 /// every paint. Both are made again when the size or the scale changes.
 struct Frames {
-    size: (i32, i32, u32),
+    /// The size, the scale and the skin it was made for (the skin since
+    /// 2026-12-18: a new one is made at once when another is chosen).
+    size: (i32, i32, u32, usize),
     frame: Layer,
     ground: Layer,
 }
@@ -1966,7 +1992,7 @@ unsafe fn render(target: HDC, w: i32, h: i32, tables: &mut Tables, now: u64, wha
     // (Its time is kept, an eighth of each new one in it, for the frame
     // clock's pace: `frame_period`.)
     let began = std::time::Instant::now();
-    let size = (w, h, DPI.load(Ordering::Relaxed));
+    let size = (w, h, DPI.load(Ordering::Relaxed), skin::current());
     let mut made = false;
     FRAMES.with_borrow_mut(|frames| {
         if frames.as_ref().is_none_or(|f| f.size != size) {
@@ -2020,7 +2046,7 @@ fn paint(window: HWND) {
         if (ox, oy) != (0, 0) {
             let mut client = RECT::default();
             GetClientRect(window, &mut client);
-            let brush = CreateSolidBrush(colour(kit::NIGHT));
+            let brush = CreateSolidBrush(colour(skin::rgb(kit::NIGHT)));
             let (right, bottom) = (client.right, client.bottom);
             for r in [
                 RECT { left: 0, top: 0, right, bottom: oy },
@@ -2247,6 +2273,11 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
                 saved(window);
             }
         }
+        // A skin's swatch (2026-12-18): painted at once and kept.
+        Own::Pick(What::Skin, n) => {
+            skin::choose(usize::from(n));
+            frame_border(window);
+        }
         Own::Pick(what, n) => {
             if with(|s| usable(what, &s.choices, s.progress.is_some())).unwrap_or(false) {
                 with(|s| choose(what, usize::from(n), &mut s.choices));
@@ -2281,9 +2312,20 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
         },
         Own::Play => {
             if with(|s| usable(What::Play, &s.choices, s.progress.is_some())).unwrap_or(false) {
+                play_menu::forget();
                 act(window, What::Play);
             }
         }
+        // Play settings (2026-12-18): its menu opens, with the keys' focus on
+        // its first choice where the keys or a controller pressed it.
+        Own::PlaySettings => {
+            let open = !play_menu::is_open();
+            play_menu::set_open(open);
+            if open && controls::focused() == Some(Hit::Own(Own::PlaySettings)) {
+                controls::focus(Hit::Own(Own::PlayChoice(0)));
+            }
+        }
+        Own::PlayChoice(n) => play_choice(window, n),
         // PLAY NOW while the pipelines are compiled before play (2026-12-06,
         // the plan's S2.2): the compile is ended, the game starts.
         Own::PlayNow => {
@@ -2596,35 +2638,77 @@ fn yes(window: HWND, text: &str) -> bool {
 /// runs it is only said. Up to date or not reachable (the repository is
 /// private for now: GitHub answers 404) is only said, calmly, with no box:
 /// at the start only in place of "Ready.".
+// (Since 2026-12-18, the launcher revamp, Home's updater shows what was
+// found, from vodka's updater card: a newer release is offered there with
+// Install, and only Install asks the question with its notes; nothing
+// opens a box by itself at the start or every six hours any more.)
 fn update_checked(window: HWND, asked: bool) {
     use super::update::Seen;
     match super::update::seen() {
-        Seen::Newer(release) if BUSY.load(Ordering::Acquire) || PLAYING.load(Ordering::Acquire) => {
-            status(window, &tf("launcher.update.later", &[&release.version]));
-        }
-        Seen::Newer(release) if !release.checkable() => {
-            if yes(window, &tf("launcher.update.unverified", &[&release.version])) && !release.page.is_empty() {
-                open_link(window, &release.page);
-            }
-        }
-        Seen::Newer(release) => {
-            // 2026-12-17. Keep release notes in the same scrollable consent card.
-            let mut question = tf("launcher.update.ask", &[&release.version, &version()]);
-            if let Some(notes) = super::update::release_notes() {
-                question.push_str("\n\n");
-                question.push_str(&notes);
-            }
-            if yes(window, &question) {
-                super::update::install_soon(window, release);
-            } else {
-                status(window, &tf("launcher.update.later", &[&release.version]));
-            }
-        }
+        Seen::Newer(release) => status(window, &tf("launcher.update.later", &[&release.version])),
         Seen::UpToDate if asked => status(window, &tf("launcher.update.up_to_date", &[&version()])),
         Seen::Failed if asked || with(|s| s.status == t("launcher.status.ready")).unwrap_or(false) => {
             status(window, t("launcher.update.failed"));
         }
         _ => {}
+    }
+    again(window);
+}
+
+/// Install on Home's updater (2026-12-18): the release found is offered
+/// with its notes, and put in place only on Yes (the question that came by
+/// itself until then, `update_checked`). While the game or a job runs it
+/// waits; a release without a checksum list is only offered as its page.
+fn install_update(window: HWND) {
+    use super::update::Seen;
+    let Seen::Newer(release) = super::update::seen() else { return };
+    if BUSY.load(Ordering::Acquire) || PLAYING.load(Ordering::Acquire) {
+        return status(window, &tf("launcher.update.later", &[&release.version]));
+    }
+    if !release.checkable() {
+        if yes(window, &tf("launcher.update.unverified", &[&release.version])) && !release.page.is_empty() {
+            open_link(window, &release.page);
+        }
+        return;
+    }
+    // 2026-12-17. Keep release notes in the same scrollable consent card.
+    let mut question = tf("launcher.update.ask", &[&release.version, &version()]);
+    if let Some(notes) = super::update::release_notes() {
+        question.push_str("\n\n");
+        question.push_str(&notes);
+    }
+    if yes(window, &question) {
+        super::update::install_soon(window, release);
+    }
+    again(window);
+}
+
+/// The new launcher is in place (`UPDATE_READY`, or Restart now on Home's
+/// updater): kept choices, the new one started, this one closed. Not while
+/// the game runs: Home says it is ready, with Restart now (2026-12-18).
+fn restart_for_update(window: HWND) {
+    if PLAYING.load(Ordering::Acquire) {
+        return again(window);
+    }
+    let _ = keep(&chosen(window));
+    status(window, t("launcher.update.restarting"));
+    if let Err(e) = super::update::restart() {
+        // (It stays ready: Restart now tries again.)
+        return say(window, &tf("launcher.update.restart_failed", &[&format!("{e:#}")]));
+    }
+    // SAFETY: our window.
+    unsafe { DestroyWindow(window) };
+}
+
+/// The button on Home's updater (2026-12-18): Check for updates, Check
+/// again or Retry a check; Install or Retry an install; Restart now.
+fn update_pressed(window: HWND) {
+    use super::update::Seen;
+    match super::update::seen() {
+        Seen::Newer(_) => install_update(window),
+        Seen::Ready(_) => restart_for_update(window),
+        Seen::Checking | Seen::Downloading => {}
+        Seen::NotYet | Seen::UpToDate | Seen::Failed => check_for_updates(window),
     }
 }
 
@@ -2838,7 +2922,7 @@ fn act(window: HWND, what: What) {
     if what == What::Play && let Some(p) = with(|s| hub::required(s)).flatten() {
         return switch_page(window, p);
     }
-    let jobs = match what {
+    let mut jobs = match what {
         What::Browse => return browse(window),
         What::Defaults => {
             let exe = chosen(window).exe;
@@ -2911,7 +2995,14 @@ fn act(window: HWND, what: What) {
     // Nothing starts while an update is put in place (2026-12-10; Enter
     // reaches here without `usable`).
     if super::update::installing() {
+        play_menu::forget();
         return status(window, t("launcher.update.waits"));
+    }
+    // What Play settings asked of this start (2026-12-18, `play_menu`):
+    // Play now leaves out the preparing steps before the game.
+    let how = if jobs.contains(&Job::Play) { play_menu::take_how() } else { None };
+    if how == Some(play_menu::NOW) {
+        jobs.retain(|j| *j == Job::Play);
     }
     let mut c = chosen(window);
     // The game: a whole one found near this program where the one shown is
@@ -2958,8 +3049,16 @@ fn act(window: HWND, what: What) {
     if jobs.contains(&Job::Play)
         && let Some(question) = compile_question(&c, with(|s| s.cache).unwrap_or(CacheHealth::Checking))
     {
-        if c.compile_first {
+        // (Prepare and play from Play settings: this start alone, 2026-12-18.)
+        if c.compile_first || how == Some(play_menu::PREPARE) {
             return compile_first(window, question.engine, jobs, c);
+        }
+        // (Play now from Play settings: as the question's Play now.)
+        if how == Some(play_menu::NOW) {
+            if question.engine == compile::Engine::Cmac && question.no_play_now.is_none() && !BUSY.load(Ordering::Acquire) {
+                PLAY_NOW.store(true, Ordering::Release);
+            }
+            return start(window, jobs, c);
         }
         // The NVIDIA engine with the switch off asks whether to turn it on
         // (2026-12-12, the user: "when using nvidia engine change it so when
@@ -2990,6 +3089,14 @@ fn act(window: HWND, what: What) {
     {
         // 2026-12-17. On a first launch there is no measured recipe count.
         // Say where to change this later, using the visible navigation names.
+        match how {
+            Some(play_menu::PREPARE) => return compile_first(window, compile::Engine::Cmac, jobs, c),
+            Some(_) => {
+                PLAY_NOW.store(true, Ordering::Release);
+                return start(window, jobs, c);
+            }
+            None => {}
+        }
         let prompt = format!("{}\n\n{} > {} > {}", t("launcher.hub.compile"),
             t("launcher.nav.settings"), t("launcher.hub.advanced"), t("launcher.compile_first.label"));
         match hub::question(window, &prompt, MB_YESNOCANCEL) {
@@ -3006,6 +3113,40 @@ fn act(window: HWND, what: What) {
         }
     }
     start(window, jobs, c);
+}
+
+/// `c` for a start of the game that is beginning (`super::start`): with
+/// Play settings' Play without mods for it, where asked (2026-12-18).
+pub(super) fn for_this_start(c: Choices) -> Choices {
+    play_menu::for_this_start(c)
+}
+
+/// The Play settings menu put away (Escape, a click outside it, a choice);
+/// the keys' focus back on its button where it was in the menu.
+fn close_play_menu() {
+    play_menu::set_open(false);
+    if matches!(controls::focused(), Some(Hit::Own(Own::PlayChoice(_)))) {
+        controls::focus(Hit::Own(Own::PlaySettings));
+    }
+}
+
+/// A choice in the Play settings menu (2026-12-18, `play_menu`): each is
+/// PLAY with one thing changed for this start, or the Mods page.
+fn play_choice(window: HWND, n: u8) {
+    close_play_menu();
+    play_menu::forget();
+    if n == play_menu::MODS {
+        return switch_page(window, Page::Mods);
+    }
+    if !with(|s| usable(What::Play, &s.choices, s.progress.is_some())).unwrap_or(false) || BUSY.load(Ordering::Acquire) {
+        return;
+    }
+    match n {
+        play_menu::PREPARE | play_menu::NOW => play_menu::ask(n),
+        play_menu::NO_MODS => play_menu::without_mods(),
+        _ => return,
+    }
+    act(window, What::Play);
 }
 
 /// The start with the pipelines compiled first (Compile now, Always do
@@ -3082,6 +3223,7 @@ fn answer(window: HWND, n: usize) {
 
 /// The question put away (Esc): nothing is started.
 fn back(window: HWND) {
+    play_menu::forget();
     with(|s| {
         s.compile.asking = None;
         s.compile.explain = false;
@@ -3196,6 +3338,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             // (The compile-before-play question takes every click while it
             // is asked, 2026-12-06: only its own regions are there then.)
             let hit = kit_tables().at(x, y);
+            // A click outside the Play settings menu closes it, and does
+            // nothing else (2026-12-18).
+            if play_menu::is_open() && !matches!(hit, Some(Hit::Own(Own::PlayChoice(_)))) {
+                close_play_menu();
+                again(window);
+                return 0;
+            }
             match hit {
                 Some(hit) => clicked(window, hit, y, message == WM_RBUTTONDOWN),
                 // The window is dragged by the empty parts of its top bar
@@ -3289,12 +3438,14 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             1
         }
         WM_CTLCOLOREDIT => {
-            static BRUSH: OnceLock<usize> = OnceLock::new();
+            // (A brush for each skin, made once, 2026-12-18.)
+            static BRUSH: [OnceLock<usize>; skin::ALL.len()] = [const { OnceLock::new() }; skin::ALL.len()];
+            let field = skin::rgb(FIELD_RGB);
             // SAFETY: the edit's own device context; a brush for the process's life.
             unsafe {
                 SetTextColor(w as HDC, colour(INK));
-                SetBkColor(w as HDC, colour(FIELD_RGB));
-                *BRUSH.get_or_init(|| CreateSolidBrush(colour(FIELD_RGB)) as usize) as LRESULT
+                SetBkColor(w as HDC, colour(field));
+                *BRUSH[skin::current()].get_or_init(|| CreateSolidBrush(colour(field)) as usize) as LRESULT
             }
         }
         WM_COMMAND if (w >> 16) as u32 == EN_CHANGE => {
@@ -3347,9 +3498,15 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             // button, Compile now, 2026-12-06.)
             if with(|s| s.compile.asking.is_some()).unwrap_or(false) {
                 answer(window, 0);
-            } else if !BUSY.load(Ordering::Acquire) {
+            } else if !BUSY.load(Ordering::Acquire) && !play_menu::is_open() {
+                play_menu::forget();
                 act(window, What::Play);
             }
+            0
+        }
+        WM_KEYDOWN if w == usize::from(VK_ESCAPE) && play_menu::is_open() => {
+            close_play_menu();
+            again(window);
             0
         }
         WM_KEYDOWN if w == usize::from(VK_ESCAPE) => {
@@ -3434,6 +3591,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             super::choose_language();
             show(window, kept());
             refresh_cache(window);
+            // (The run just played is Home's last session now, 2026-12-18.)
+            if play {
+                session::look(window);
+            }
             // SAFETY: our window.
             unsafe {
                 ShowWindow(window, SW_SHOW);
@@ -3471,14 +3632,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         UPDATE_READY => {
-            // The new executable is in place: it is started, this one closes.
-            let _ = keep(&chosen(window));
-            status(window, t("launcher.update.restarting"));
-            if let Err(e) = super::update::restart() {
-                say(window, &tf("launcher.update.restart_failed", &[&format!("{e:#}")]));
-            }
-            // SAFETY: our window.
-            unsafe { DestroyWindow(window) };
+            // The new executable is in place: it is started, this one closes
+            // (where a game runs, once Restart now is pressed, 2026-12-18).
+            restart_for_update(window);
             0
         }
         // A page's own module has something new to show (2026-12-10, the
@@ -3752,6 +3908,7 @@ pub(super) fn run() -> Result<()> {
             super::music::theme();
         }
         hub::init(window, &first);
+        session::look(window);
         ShowWindow(window, SW_SHOW);
         // The black at once: a WM_PAINT waits until no other message is
         // queued, so UpdateWindow paints it now, before the checks begin.
@@ -4515,6 +4672,34 @@ mod tests {
             for page in [Page::Home, Page::Checks, Page::Runtimes, Page::Info] {
                 shot(&format!("{prefix}-{page:?}-1").to_ascii_lowercase(), &state_of(c, page));
             }
+            page_home::sample(0);
+            // The five skins (2026-12-18): Home and Settings > Launcher in
+            // each, its swatches there to click; then Dusk again.
+            for (n, skin) in skin::ALL.iter().enumerate() {
+                skin::set(n);
+                shot(&format!("{prefix}-skin-{}-home", skin.id), &state_of(c, Page::Home));
+                let tools = State { tab: Tab::Tools, ..state_of(c, Page::Settings) };
+                let tables = shot(&format!("{prefix}-skin-{}-settings", skin.id), &tools);
+                for m in 0..skin::ALL.len() as u8 {
+                    assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Pick(What::Skin, m))), "{prefix} {}: swatch {m}", skin.id);
+                }
+            }
+            skin::set(0);
+            // Play settings beside PLAY, and its menu open over the bottom
+            // bar (2026-12-18): only its four choices answer the mouse then,
+            // and they stand inside the window, above the bar.
+            let tables = shot(&format!("{prefix}-play-settings"), &state_of(c, Page::Home));
+            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::PlaySettings)), "{prefix}: Play settings");
+            play_menu::set_open(true);
+            let tables = shot(&format!("{prefix}-play-menu"), &state_of(c, Page::Home));
+            play_menu::set_open(false);
+            let choices: Vec<_> = tables.regions().iter().filter(|r| matches!(r.hit, Hit::Own(Own::PlayChoice(_)))).collect();
+            assert_eq!(choices.len(), 4, "{prefix}: the menu's choices");
+            for r in &choices {
+                let [x, y, w, h] = r.at;
+                assert!(x >= 0 && y >= TOP_H && x + w <= WIDTH && y + h <= bottom_y(), "{prefix}: {r:?}");
+            }
+            assert!(!tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Play)), "{prefix}: PLAY is under the menu");
             // The Console, Settings' tab since 2026-12-11, with a run, then
             // read further up a long run: Auto-scroll off, and its button
             // back to the newest line (2026-12-10). Open logs folder and Bug

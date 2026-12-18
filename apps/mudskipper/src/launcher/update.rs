@@ -181,9 +181,29 @@ pub(super) enum Seen {
     Failed,
     /// Being downloaded.
     Downloading,
+    /// Downloaded, checked and in this program's place: the launcher starts
+    /// again with it (2026-12-18, Home's updater: shown with "Restart now"
+    /// where it could not start again by itself, or a game is running).
+    Ready(String),
 }
 
 static SEEN: Mutex<Seen> = Mutex::new(Seen::NotYet);
+/// The download's version, bytes so far and in all, for Home's updater
+/// (2026-12-18; written by the download's thread, read as the window paints).
+static PROGRESS: Mutex<Option<(String, u64, u64)>> = Mutex::new(None);
+/// The last install the player said yes to failed (2026-12-18): Home's
+/// updater offers Retry, and says so, until the next check or install.
+static INSTALL_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// The download under way: its version, bytes so far and in all.
+pub(super) fn progress() -> Option<(String, u64, u64)> {
+    PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Whether the last install the player asked for failed (2026-12-18).
+pub(super) fn install_failed() -> bool {
+    INSTALL_FAILED.load(AtomicOrdering::Acquire)
+}
 /// An update is being downloaded or put in place: Play waits.
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 /// The executables are being renamed: the launcher is not closed meanwhile.
@@ -266,9 +286,10 @@ fn found(result: Result<Option<Release>>) -> Seen {
 /// what was seen before (2026-12-17).
 fn begin_check() -> Option<Seen> {
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if matches!(*seen, Seen::Checking | Seen::Downloading) {
+    if matches!(*seen, Seen::Checking | Seen::Downloading | Seen::Ready(_)) {
         return None;
     }
+    INSTALL_FAILED.store(false, AtomicOrdering::Release);
     Some(std::mem::replace(&mut *seen, Seen::Checking))
 }
 
@@ -442,6 +463,8 @@ pub(super) fn install_soon(window: HWND, release: Release) {
         return;
     }
     set(Seen::Downloading);
+    INSTALL_FAILED.store(false, AtomicOrdering::Release);
+    *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some((release.version.clone(), 0, release.size));
     let target = window as usize;
     std::thread::spawn(move || {
         let window = target as HWND;
@@ -449,19 +472,25 @@ pub(super) fn install_soon(window: HWND, release: Release) {
         let result = install(&release, |done, total| {
             if said.elapsed() >= std::time::Duration::from_millis(250) {
                 said = std::time::Instant::now();
+                // (Home's updater draws its bar from here, 2026-12-18; the
+                // status line paints the window again.)
+                *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some((release.version.clone(), done, total));
                 let mb = |b: u64| (b >> 20).to_string();
                 super::window::status(window, &mudskipper_core::i18n::format("launcher.update.downloading", &[&release.version, &mb(done), &mb(total)]));
             }
         });
+        *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         match result {
             Ok(()) => {
                 // (INSTALLING stays set: the launcher closes and starts the new one.)
+                set(Seen::Ready(release.version.clone()));
                 // SAFETY: a message to our window (gone: not delivered).
                 unsafe { PostMessageW(window, super::window::UPDATE_READY, 0, 0) };
             }
             Err(e) => {
                 tracing::warn!(error = %format!("{e:#}"), "updates: not installed");
                 set(Seen::Newer(release));
+                INSTALL_FAILED.store(true, AtomicOrdering::Release);
                 INSTALLING.store(false, AtomicOrdering::Release);
                 super::window::update_failed(window, &format!("{e:#}"));
             }

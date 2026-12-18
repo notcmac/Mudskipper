@@ -936,6 +936,8 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
     if BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
+    // Play without mods, from Play settings: this start alone (2026-12-18).
+    let c = if jobs.contains(&Job::Play) { window::for_this_start(c) } else { c };
     // The saves choice is this Play's alone (2026-12-12, `saves`): turned off
     // for the next as this one starts; this one keeps it in `c`.
     if jobs.contains(&Job::Play) && (c.fresh_game || c.import_save) {
