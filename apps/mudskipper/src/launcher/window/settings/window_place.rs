@@ -1,8 +1,8 @@
 //! 2026-12-18, the launcher revamp (vodka 0.7.7's "Remember window size and
 //! position" and "Desktop shortcut", launcher/src/pages/settings-launcher-rows.ts;
 //! skuza-oss/vodka, GPL-3.0-or-later). Settings > Launcher: the window comes
-//! back where it was and maximised where it was (its size is the layout's
-//! own, so its place and whether it fills the screen are what is kept), and
+//! back where it was, at the size it was (since 2026-12-18) and maximised
+//! where it was, and
 //! a shortcut to the launcher on the desktop.
 
 use std::path::PathBuf;
@@ -48,10 +48,22 @@ pub(in super::super) fn set_remember(on: bool) -> Result<()> {
     Ok(())
 }
 
-/// The window's place and whether it was maximised, as the file keeps them.
-fn parse(text: &str) -> Option<(i32, i32, bool)> {
+/// What the file keeps of the window: its place, its size where kept
+/// (2026-12-18, the user: "after i rezied it manuall doesnt stick"; a file
+/// of before has none), and whether it was maximised.
+#[derive(Debug, PartialEq)]
+struct Place {
+    x: i32,
+    y: i32,
+    size: Option<(i32, i32)>,
+    maximised: bool,
+}
+
+fn parse(text: &str) -> Option<Place> {
     let get = |key: &str| text.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().to_owned()));
-    Some((get("x")?.parse().ok()?, get("y")?.parse().ok()?, get("maximised").is_some_and(|v| v == "1")))
+    let number = |key: &str| get(key).and_then(|v| v.parse::<i32>().ok());
+    let size = number("width").zip(number("height")).filter(|&(w, h)| w > 0 && h > 0);
+    Some(Place { x: number("x")?, y: number("y")?, size, maximised: get("maximised").is_some_and(|v| v == "1") })
 }
 
 /// As the launcher closes (`WM_DESTROY`): where it stood, when kept.
@@ -65,7 +77,10 @@ pub(in super::super) fn keep(window: HWND) {
     let Ok(home) = super::super::home() else { return };
     if got {
         let r = place.rcNormalPosition;
-        let _ = std::fs::write(home.join(PLACE_FILE), format!("x={}\ny={}\nmaximised={}\n", r.left, r.top, u8::from(zoomed || super::super::full())));
+        let _ = std::fs::write(
+            home.join(PLACE_FILE),
+            format!("x={}\ny={}\nwidth={}\nheight={}\nmaximised={}\n", r.left, r.top, r.right - r.left, r.bottom - r.top, u8::from(zoomed || super::super::full())),
+        );
     }
 }
 
@@ -76,11 +91,16 @@ pub(in super::super) fn restore(window: HWND) {
     if !remembered() {
         return;
     }
-    let Some((x, y, maximised)) = super::super::home().ok().and_then(|h| std::fs::read_to_string(h.join(PLACE_FILE)).ok()).and_then(|t| parse(&t)) else { return };
-    // SAFETY: a point on the desktop; our window.
+    let Some(Place { x, y, size, maximised }) = super::super::home().ok().and_then(|h| std::fs::read_to_string(h.join(PLACE_FILE)).ok()).and_then(|t| parse(&t)) else { return };
+    // SAFETY: a point on the desktop; our window. The size given back is
+    // held to the window's least by its WM_GETMINMAXINFO.
     unsafe {
         if !MonitorFromPoint(POINT { x: x + 60, y: y + 20 }, MONITOR_DEFAULTTONULL).is_null() {
-            SetWindowPos(window, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            let (w, h, flags) = match size {
+                Some((w, h)) => (w, h, SWP_NOZORDER | SWP_NOACTIVATE),
+                None => (0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE),
+            };
+            SetWindowPos(window, std::ptr::null_mut(), x, y, w, h, flags);
         }
     }
     if maximised {
@@ -139,7 +159,11 @@ fn desktop() -> Option<PathBuf> {
 mod tests {
     #[test]
     fn the_place_reads_back() {
-        assert_eq!(super::parse("x=-1200\ny=40\nmaximised=1\n"), Some((-1200, 40, true)));
-        assert_eq!(super::parse("x=10\n"), None);
+        use super::{Place, parse};
+        // A file of before 2026-12-18: no size.
+        assert_eq!(parse("x=-1200\ny=40\nmaximised=1\n"), Some(Place { x: -1200, y: 40, size: None, maximised: true }));
+        assert_eq!(parse("x=10\ny=20\nwidth=1600\nheight=900\nmaximised=0\n"), Some(Place { x: 10, y: 20, size: Some((1600, 900)), maximised: false }));
+        assert_eq!(parse("x=10\ny=20\nwidth=0\nheight=900\n").unwrap().size, None);
+        assert_eq!(parse("x=10\n"), None);
     }
 }
