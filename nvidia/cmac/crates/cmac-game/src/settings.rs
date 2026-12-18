@@ -1259,8 +1259,14 @@ mod tests {
             let ours: Vec<(&str, f64)> = s.choices.iter().map(|c| (c.text, c.value)).collect();
             assert_eq!(ours, f.choices, "{}", f.key);
         }
+        // Each untested field row is one of the table; the table's other
+        // rows are the Picture page's motion blur (2026-12-18).
+        let picture = ["motion_blur", "motion_blur_limit", "motion_blur_scale"];
         let untested = SETTINGS.iter().filter(|s| s.page == Page::Untested).count();
-        assert_eq!(untested, FIELDS.len());
+        assert_eq!(untested + picture.len(), FIELDS.len());
+        for key in picture {
+            assert_eq!(SETTINGS.iter().find(|s| s.key == key).map(|s| s.page), Some(Page::Picture), "{key}");
+        }
     }
 }
 

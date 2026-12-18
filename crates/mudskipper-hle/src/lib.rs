@@ -107,6 +107,11 @@ pub mod mapmouse;
 pub mod mousehook;
 #[cfg(windows)]
 pub mod vehicle;
+// F1's field of view and screen effects rows, from the NVIDIA engine (2026-12-18).
+pub mod fov;
+pub mod screenfx;
+// F1's weather and rain fixes, from the NVIDIA engine (2026-12-18).
+pub mod weather;
 pub mod modules;
 mod registry;
 pub mod runtime;

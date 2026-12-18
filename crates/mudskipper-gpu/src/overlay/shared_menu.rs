@@ -271,7 +271,7 @@ fn rank(key: &str) -> (usize, usize) {
         let (at, n) = rank(after);
         return (at, n + 1);
     }
-    let larp = larp_key(key).or_else(|| extra::knob_field(key));
+    let larp: Option<&str> = larp_key(key).or_else(|| extra::knob_field(key)).or_else(|| key.strip_prefix(extra::OPT));
     (larp.and_then(layout_index).map_or(usize::MAX, |i| i + 1), 0)
 }
 
@@ -1414,8 +1414,8 @@ mod tests {
     #[test]
     fn larps_pages_hold_every_live_setting() {
         let table = Table::read();
-        // The NVIDIA engine's pages (2026-12-18); Effects once its rows are here.
-        for name in ["menu.page.picture", "look.tab.controls", "look.page.untested"] {
+        // The NVIDIA engine's pages (2026-12-18).
+        for name in ["menu.page.picture", "look.page.effects", "look.tab.controls", "look.page.untested"] {
             page_of(&table, name);
         }
         // (And the picture's exposure, as larp shows no picture rows:
@@ -1444,8 +1444,21 @@ mod tests {
             assert_eq!(find(key).effect, Effect::NextStart);
         }
         assert!(matches!(&find("*language").kind, Kind::Choice(v) if v.len() == 1 + mudskipper_core::i18n::count()));
-        // Nothing of larp's with nothing behind it here.
-        for gone in ["upscaler", "reflex", "*heap", "fov_third_on_foot", "vignette", "*console", "*restart"] {
+        // The NVIDIA engine's hooked rows, where it has them (2026-12-18).
+        for (key, section) in [
+            ("fov_third_on_foot", "look.section.fov"),
+            ("fov_first_vehicle", "look.section.fov"),
+            ("vignette", "look.section.effects"),
+            ("aim_vignette", "look.section.effects"),
+            ("perf_alerts", "look.section.panels"),
+        ] {
+            assert_eq!(find(&format!("{}{key}", extra::OPT)).section, section, "{key}");
+        }
+        assert_eq!(find("*opt.weather_fix").effect, Effect::NextStart);
+        assert_eq!(find("*opt.rain_fix").effect, Effect::Now);
+        // Nothing of larp's with nothing behind it here: the NVIDIA engine's
+        // shader rewrites are its translator's alone.
+        for gone in ["upscaler", "reflex", "*heap", "*console", "*restart", "*opt.depth_of_field", "*opt.dark_edges", "*opt.heat_haze"] {
             assert!(table.rows.iter().all(|r| r.key != gone), "{gone}");
         }
     }
@@ -2504,6 +2517,7 @@ mod extra {
         }
         out.push(row(mudskipper_menu::rows::ADVANCED, Tab::Quality, presets, t("look.advanced.label"), t("look.advanced.about"), Kind::Switch, Effect::Now));
         out.extend(knob_rows());
+        out.extend(opt_rows());
         let player = "look.section.player";
         out.push(row(
             "*cheat.god",
@@ -2553,6 +2567,55 @@ mod extra {
             out.push(row(&key, Tab::Performance, section, label, about(section), Kind::Readout, Effect::Now));
         }
         out
+    }
+
+    // ------------------------------------------------ the NVIDIA engine's hooked rows (2026-12-18)
+
+    /// The row key of an option of `crate::title_options`: this prefix and
+    /// the shared table's key.
+    pub(super) const OPT: &str = "*opt.";
+
+    fn opt_of(key: &str) -> Option<(usize, &'static crate::title_options::Opt)> {
+        crate::title_options::find(key.strip_prefix(OPT)?)
+    }
+
+    /// Whether the option is a switch (off, on).
+    fn opt_switch(o: &crate::title_options::Opt) -> bool {
+        o.choices.len() == 2 && o.choices[0].0 == "off" && o.choices[1].0 == "on"
+    }
+
+    /// An option's list: its choices' words, the title's own first where it
+    /// has no default of ours (the field of view).
+    fn opt_words(o: &crate::title_options::Opt) -> Vec<String> {
+        let own = o.default.is_none().then(|| t("menu.value.default").to_owned());
+        let word = |w: &str| match w.chars().next() {
+            Some(c) if c.is_ascii_digit() => w.to_owned(),
+            _ => crate::title_options::choice_key(w).map_or_else(|| w.to_owned(), |k| t(k).to_owned()),
+        };
+        own.into_iter().chain(o.choices.iter().map(|c| word(c.0))).collect()
+    }
+
+    /// Where the option's value now is in [`opt_words`].
+    fn opt_index(o: &crate::title_options::Opt) -> usize {
+        let at = crate::title_options::now(o.key).and_then(|n| n.0);
+        match (o.default, at) {
+            (None, None) => 0,
+            (None, Some(i)) => i + 1,
+            (Some(d), at) => at.unwrap_or(d),
+        }
+    }
+
+    /// The options' rows, where the shared table places them.
+    fn opt_rows() -> Vec<Row> {
+        crate::title_options::OPTS
+            .iter()
+            .filter_map(|o| {
+                let (tab, section) = mudskipper_menu::rows::place(o.key)?;
+                let kind = if opt_switch(o) { Kind::Switch } else { Kind::Choice(opt_words(o)) };
+                let effect = if o.next_start { Effect::NextStart } else { Effect::Now };
+                Some(row(&format!("{OPT}{}", o.key), tab, section, t(o.label), t(o.about), kind, effect))
+            })
+            .collect()
     }
 
     fn tool_words(words: &str) -> (&'static str, &'static str) {
@@ -2624,6 +2687,13 @@ mod extra {
         if key == mudskipper_menu::rows::ADVANCED {
             return Some((String::new(), Vec::new(), Control::Switch(advanced())));
         }
+        if let Some((_, o)) = opt_of(key) {
+            return Some(if opt_switch(o) {
+                (String::new(), Vec::new(), Control::Switch(opt_index(o) == 1))
+            } else {
+                list(opt_words(o), opt_index(o))
+            });
+        }
         Some(match key {
             "*frame_cap" => (cap_text(), cap_words(), Control::Choice),
             // (2026-12-12; what is being typed is the menu's, `view`.)
@@ -2671,6 +2741,9 @@ mod extra {
             let now = knob_now(&k);
             return Some((choices.iter().position(|&v| v == now).unwrap_or(choices.len()), choices.len()));
         }
+        if let Some((_, o)) = opt_of(key) {
+            return Some((opt_index(o), opt_words(o).len()));
+        }
         Some(match key {
             "*frame_cap" => (cap_now().unwrap_or(CAPS.len()), CAPS.len()),
             "*text" => (text_now(), TEXTS.len()),
@@ -2713,6 +2786,14 @@ mod extra {
                 None => Availability::Dimmed(t("menu.cheats.not_checked").to_owned()),
             };
         }
+        // An option whose hook is not in says so (2026-12-18).
+        if opt_of(key).is_some() {
+            return if crate::title_options::available(&key[OPT.len()..]) {
+                Availability::Shown
+            } else {
+                Availability::Dimmed(t("menu.status.no_hooks").to_owned())
+            };
+        }
         // A variable set by hand holds the row (2026-12-11: not the
         // launcher's own, which the menu changes; before, any
         // `MUD_FSR_VERSION` held the FSR version).
@@ -2748,6 +2829,9 @@ mod extra {
         if key == "*fsr_profile" {
             return changed("fsr_profile");
         }
+        if let Some((_, o)) = opt_of(key) {
+            return o.next_start && crate::title_options::changed(o.key);
+        }
         // The preset button chosen while its preset waits for the next start
         // (2026-12-13).
         if let Some((_, value)) = preset_button(key) {
@@ -2760,6 +2844,9 @@ mod extra {
     /// Whether the row stands at what the launcher started this run with and
     /// was never chosen here or in the launcher (larp's DEFAULT tag).
     pub(super) fn untouched(key: &str) -> bool {
+        if let Some((_, o)) = opt_of(key) {
+            return crate::title_options::now(o.key).is_some_and(|n| !n.1);
+        }
         next(key).is_some_and(|n| chosen(n.saved).is_none())
     }
 
@@ -2775,6 +2862,11 @@ mod extra {
             {
                 ask_knob(&k, v);
             }
+            return;
+        }
+        if let Some((_, o)) = opt_of(key) {
+            let at = if o.default.is_none() { i.checked_sub(1) } else { Some(i) };
+            crate::title_options::set(o.key, at);
             return;
         }
         match key {
@@ -2845,6 +2937,12 @@ mod extra {
                 && knob_now(&k) != k.start
             {
                 ask_knob(&k, k.start);
+            }
+            return;
+        }
+        if let Some((_, o)) = opt_of(key) {
+            if crate::title_options::now(o.key).is_some_and(|n| n.1) {
+                crate::title_options::set(o.key, None);
             }
             return;
         }

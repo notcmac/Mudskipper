@@ -50,6 +50,12 @@ pub(crate) fn available() -> bool {
     HOOKED.load(Ordering::Acquire)
 }
 
+/// Whether the first-person view is on now (the field of view's hook,
+/// `mudskipper_hle::fov`, picks its first-person views by it; 2026-12-18).
+pub fn on() -> bool {
+    available() && FIRST_PERSON.get()
+}
+
 /// F7: the view switched over.
 pub(crate) fn key() {
     if !available() {

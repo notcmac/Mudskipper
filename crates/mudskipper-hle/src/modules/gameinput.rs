@@ -26,6 +26,8 @@ use crate::{HleExport, HleModule};
 /// On foot or in a vehicle, from the game's own globals.
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod player_state;
+// F1's stick sensitivity and curves, from the NVIDIA engine (2026-12-18).
+mod sticks;
 
 /// The PC-style keys as a file the player can change (`controls.ini`).
 mod controls;
@@ -2097,6 +2099,10 @@ impl Hub {
             let mut source = lock(&self.source);
             source.connected_only(connected_only);
             let mut read: [Option<PadState>; PADS] = std::array::from_fn(|slot| source.pad(slot));
+            // F1's stick sensitivity and curves on the pads' own axes, in
+            // play only (2026-12-18, as the NVIDIA engine: menus, the map and
+            // the pipelines' wait keep full travel).
+            sticks::apply(&mut read, || !overlay_captured() && !pipelines_held() && crate::vehicle::playing());
             // The scripted sticks (`MUD_KEYS`) on the first pad, and below on
             // the stand-in.
             let sticks = source.sticks();

@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1913 rows: twin 144, counterpart 72, hardware-only 74, engine-specific 1335, diagnostic 281, unclassified 0.
+1915 rows: twin 146, counterpart 72, hardware-only 74, engine-specific 1335, diagnostic 281, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -19,7 +19,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_AHEAD_PCORES` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texture/ahead.rs): the two threads that upload textures ahead of the lists kept on the fast cores, off by default (the title's threads run on the slow ones); cmac has no such threads and no switch of that name (2026-12-10) |
 | `MUD_AHEAD_WORKERS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/texture/ahead.rs): the threads that read, detile and copy first uploads on our copy queue, 1 to 8, unset 2 as before; cmac has no switch of that name (2026-12-10) |
 | `MUD_AIM_OVER_LINE` | - | engine-specific: the AMD engine's aim for the card's memory (crates/mudskipper-gpu/src/vram.rs, 2026-12-10): the card over the real line counts as over the aim too for the windows' rule (idle windows go without their pause); off by default; in Test 9 (play-1796887318) the rule stopped from 07:23:53 on, the card over its line, and 156 of the 241 windows it let go were made again; cmac's texture memory is its own |
-| - | `CMAC_AIM_VIGNETTE` | engine-specific: off patches the title's aim and speed vignette guards (cmac-game hooks.rs, vodka); cmac only (2026-12-10) |
+| `MUD_AIM_VIGNETTE` | `CMAC_AIM_VIGNETTE` | twin |
 | `MUD_ALIAS_BYTES` | - | engine-specific: the AMD engine's alias pool (crates/mudskipper-gpu/src/poolheap.rs, 2026-12-11): two pool members may lie over each other in a heap only if the title has some of their bytes in the same place, not as soon as they share a 64 KiB page (the title packs targets end to end, neighbours share a page); off by default, read at each layout (not one MUD_AB can change); the pre-pass R32F output and its R32_UINT marker of skipped pixels (0xFFFFFFFF) were laid over each other: NaN on skipped pixels (play-1796970683, play-1796972912); cmac has no alias pool |
 | `MUD_ALIAS_COPY` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/resource.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_ALIAS_DIRECT` | engine-specific: cmac copies same-family alias textures in one CopyResource (cmac-gpu texture.rs, vodka); cmac only (2026-12-10) |
@@ -499,6 +499,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_FORMAT_VIEWS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/formatviews.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FOUND_HELD` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shadow.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_FOUND_SCOPED` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/shadow.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| `MUD_FOV` | - | engine-specific: places the AMD engine's field-of-view hook (crates/mudskipper-hle/src/fov.rs, on unless 0), the F1 FOV rows ported from cmac, which places its hook without a switch (2026-12-18); the other engine has no switch of that name |
 | - | `CMAC_FOV_FAST` | engine-specific: the field-of-view hook returns at once while no FOV value is set, on with an NVIDIA card (cmac-hle fov.rs, MiniXS bd01c3c, 2026-12-11); cmac only |
 | `MUD_FPS_COUNTER` | `CMAC_FPS_COUNTER` | twin |
 | `MUD_FRAMEGEN_ASYNC` | - | engine-specific: Mudskipper's own in-between frames made on a compute queue of its own beside the game's, fenced, shown by its own thread at 2x too (crates/mudskipper-gpu/src/host/multi.rs async_on), on by default since the user's third frame generation test (2026-12-10; `0` turns it off); cmac makes its frames its own way and has no switch of that name (2026-12-10) |
@@ -1384,6 +1385,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_SCRATCH_AT_LANDING` | - | engine-specific: the AMD engine's host lists (crates/mudskipper-gpu/src/host.rs, 2026-12-10): a list's scratch memory goes back when its flight lands, not after the bury lag; on by default since 2026-12-10 (0: off); the user's drives Test 4 (without) and Test 5 (with, and MUD_SCRATCH_SPARE_MB=256, play-1796882112): scratch chunks 1,433 (910 MB) to 140 (95 MB); cmac's lists are its own |
 | `MUD_SCRATCH_POOL` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SCRATCH_SPARE_MB` | - | engine-specific: the AMD engine's host lists (crates/mudskipper-gpu/src/host.rs, 2026-12-10): the lists' scratch chunks no list holds are kept up to that many MB (256 by default since 2026-12-10, with MUD_SCRATCH_AT_LANDING as Test 5 measured them; 0: none, up to 1 GiB, 128 MiB with little memory); in the user's drive play-1796880311 the chunks held 910 MB of the PC's memory the card reads, 378 MB of them spare; cmac's command memory is its own |
+| `MUD_SCREEN_EFFECTS` | - | engine-specific: places the AMD engine's screen-effects hook (crates/mudskipper-hle/src/screenfx.rs, on unless 0), the F1 vignette, film grain and lens flare rows ported from cmac, which places its hook without a switch (2026-12-18); the other engine has no switch of that name |
 | `MUD_SCREEN_WAIT_MS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/pipeline/make.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SCRUB_WHY` | - | diagnostic: Mudskipper's translator names on stderr where the legacy products' factors MUD_LEGACY_SCRUB leaves may become no number (crates/mudskipper-shader/src/emit/bitcode/opt/scrub.rs; 2026-12-11) |
 | - | `CMAC_SDL_PATH` | engine-specific: read in cmac's system layer (nvidia/cmac/crates/cmac-hle/src/modules/gameinput/sdl.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1852,7 +1854,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_WCHEAP_FINAL_CHECK` | engine-specific: read in cmac's GPU host (nvidia/cmac/crates/cmac-gpu/src/finals.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_WC_DEMAND` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-hle/src/modules/xmem/wcdemand.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_WC_NO_BACK` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/nv/wc_no_back.rs, crates/mudskipper-gpu/src/overlay/record.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
-| - | `CMAC_WEATHER_FIX` | engine-specific: cmac's weather fix row of its release candidate (cmac-hle weather.rs); NVIDIA only, AMD engine left alone (2026-12-09) |
+| `MUD_WEATHER_FIX` | `CMAC_WEATHER_FIX` | twin |
 | - | `CMAC_WHEEL_RADIAL_PANELS` | engine-specific: the mouse wheel steps the title's radial panels in cmac, off by default (upstream LarpCity |
 | - | `CMAC_WHEEL_SCROLL_INVERT` | counterpart: MUD_MAP_WHEEL_INVERT (the same choice under another name, the shared menu's start rows; 2026-12-07, S0.3b) |
 | `MUD_WHOLE_LEVELS_MS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |

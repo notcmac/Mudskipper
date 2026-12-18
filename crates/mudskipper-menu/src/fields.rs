@@ -10,6 +10,8 @@
 //! The rows: cmac's 81 fields (63 new to Mudskipper) and Mudskipper's 8
 //! levels cmac lacked (ambient lighting, hair, particle lighting, scattering
 //! volumes, terrain, terrain shadows, water reflection and refraction).
+//! Since 2026-12-18 also cmac's three motion blur rows, which its menu has on
+//! its Picture page and not among the untested fields.
 
 /// Where Mudskipper's settings object starts in cmac's settings block.
 pub const CMAC_BLOCK: usize = 0x450;
@@ -187,6 +189,11 @@ pub const FIELDS: &[Field] = &[    Field { key: "ambient_lighting_quality", name
     Field { key: "max_tex_upgrades_per_frame", name: "maxTexUpgradesPerFrame", offset: 0x110, kind: Kind::I32, max: 40, choices: &[("1", 1.0), ("2", 2.0), ("5", 5.0), ("10", 10.0), ("20", 20.0), ("40", 40.0)], label: "Texture upgrades a frame", about: "Texture detail upgrades the streamer makes a frame at most.", reset: false },
     Field { key: "texture_streaming_quality", name: "textureStreamingQuality", offset: 0x114, kind: Kind::I32, max: 3, choices: QUALITY, label: "Texture streaming quality", about: "Quality of texture streaming.", reset: false },
     Field { key: "lens_flares_screen_res_div_exponent", name: "lensFlaresScreenResDivExponent", offset: 0x118, kind: Kind::I32, max: 4, choices: &[("0", 0.0), ("1", 1.0), ("2", 2.0), ("3", 3.0), ("4", 4.0)], label: "Lens flare resolution shift", about: "Resolution of lens flares, as a power-of-two division of the screen.", reset: false },
+    // The title's motion blur (2026-12-18: the NVIDIA engine's Picture rows,
+    // `advancedGraphics.motionBlur*`, on both engines' F1).
+    Field { key: "motion_blur", name: "motionBlur", offset: 0x11c, kind: Kind::Bool, max: 1, choices: SWITCH, label: "Motion blur", about: "The title's motion blur.", reset: true },
+    Field { key: "motion_blur_limit", name: "motionBlurLimit", offset: 0x120, kind: Kind::F32, max: 0, choices: &[("4", 4.0), ("8", 8.0), ("12", 12.0), ("16", 16.0), ("24", 24.0), ("32", 32.0)], label: "Motion blur limit", about: "Longest blur, the limit of the motion blur's length (the title's default is 16).", reset: false },
+    Field { key: "motion_blur_scale", name: "motionBlurScale", offset: 0x124, kind: Kind::F32, max: 0, choices: &[("0.25", 0.25), ("0.5", 0.5), ("0.75", 0.75), ("1", 1.0), ("1.5", 1.5), ("2", 2.0)], label: "Motion blur scale", about: "Strength of the motion blur, a factor on its length (the title's default is 1).", reset: false },
     Field { key: "particle_lighting_quality", name: "particleLightingQuality", offset: 0x128, kind: Kind::I32, max: 7, choices: QUALITY, label: "Particle lighting quality", about: "Quality of the lighting of particles.", reset: false },
     Field { key: "ped_max_texture_quality", name: "pedMaxTextureQuality", offset: 0x12c, kind: Kind::I32, max: 3, choices: QUALITY, label: "People texture limit", about: "Highest texture quality of people.", reset: false },
     Field { key: "ped_prop_max_texture_quality", name: "pedPropMaxTextureQuality", offset: 0x130, kind: Kind::I32, max: 3, choices: QUALITY, label: "People props texture limit", about: "Highest texture quality of people's props.", reset: false },
@@ -241,7 +248,7 @@ mod tests {
         for w in FIELDS.windows(2) {
             assert!(w[0].offset + w[0].width() <= w[1].offset, "{} and {}", w[0].key, w[1].key);
         }
-        assert_eq!(FIELDS.len(), 89);
+        assert_eq!(FIELDS.len(), 92);
         for f in FIELDS {
             assert!(by_name(f.name).is_some_and(|g| g.key == f.key), "{}", f.name);
             for c in f.choices {

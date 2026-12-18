@@ -274,6 +274,13 @@ pub unsafe fn install(hash: &str, base: usize, size: usize) {
     // SAFETY: by the contract.
     unsafe {
         mudskipper_hle::vehicle::install(hash, base);
+        // F1's field of view and screen effects rows, as on the NVIDIA
+        // engine (2026-12-18; MUD_FOV=0, MUD_SCREEN_EFFECTS=0 place none).
+        mudskipper_hle::fov::install(hash, base);
+        mudskipper_hle::screenfx::install(hash, base);
+        mudskipper_hle::screenfx::aim_vignette(hash, base);
+        // F1's weather fix (next start) and rain fix (live) share one hook.
+        mudskipper_hle::weather::install(hash, base, size);
         mudskipper_hle::mapmouse::install(base);
         mudskipper_hle::mousehook::install(base);
     }

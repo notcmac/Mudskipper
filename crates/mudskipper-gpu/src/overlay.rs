@@ -43,6 +43,8 @@ pub mod feed;
 pub static STORAGE_FAULTS: [std::sync::atomic::AtomicU64; 5] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 pub mod input;
+// F1's performance alerts, from the NVIDIA engine (2026-12-18).
+mod alerts;
 // Larp+'s F3/F9, F5 and F2 panels drawn by its own drawing code (2026-12-11,
 // the user: the panels "arent 1 to 1 like nvidia ... make it look 1 to 1 same
 // for all menus").
