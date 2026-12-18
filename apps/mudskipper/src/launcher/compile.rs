@@ -688,11 +688,20 @@ impl StageEta {
             count as f64 * (1.0-fraction) / fraction.max(0.001)
         };
         let average = (cached as f64*self.costs[0] + fresh as f64*self.costs[1]) / (count as f64*slots);
-        let target = estimate*average + self.following;
+        // The pace the stage has really kept (2026-12-18, the user's friend:
+        // "about 5 s left" at 80% for minutes): the shader stage reads the
+        // game's whole install, ~44 GB, and on a slower drive that reading,
+        // not translating, is the work. The time it took to come this far,
+        // for the part still to come, is a floor under the items' estimate.
+        let by_pace = if fraction >= 0.02 && now >= 3.0 { now * (1.0 - fraction) / fraction } else { 0.0 };
+        let target = (estimate*average).max(by_pace) + self.following;
         if fraction == 0.0 && self.prior_items == 0 {
             return time_left(None);
         }
         let seconds = match self.shown {
+            // Down gently; up at once where the estimate was far too low
+            // (it crept up a second a second before, never catching up).
+            Some((_, was)) if target > was * 1.5 + 5.0 => target,
             Some((at,was)) => target.clamp((was-(now-at).max(1.0)*(was*0.05).max(3.0)).max(0.0), was + (now-at).max(1.0)*(was*0.02).max(1.0)),
             None => target,
         };
@@ -746,6 +755,28 @@ mod tests {
         saved.update(11.0, s);
         saved.update(13.0, Sample::default());
         assert_eq!(saved.previous.unwrap().1.fresh, 0);
+    }
+
+    /// The shader stage on a slow drive (2026-12-18, a player's screen:
+    /// "64 reused, 0 new · about 5 s left" at 80% for minutes): 44 GB read
+    /// at 100 MB/s, few shaders found. The time left follows the reading.
+    #[test]
+    fn a_slow_read_is_not_said_to_end_in_seconds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut eta = StageEta::new(tmp.path(), true, 0);
+        let total = 44_000_000_000usize;
+        let mut said = String::new();
+        // Every half second, as the launcher looks: 100 MB/s, a shader
+        // found every 5 s.
+        for tick in 1..=704 {
+            let now = tick as f64 * 0.5;
+            let done = (now * 100_000_000.0) as usize;
+            said = eta.update(now, Sample { done, total, cached: (now / 5.0) as usize + 1, fresh: 0, workers: 12 });
+        }
+        // 352 s in, 35.2 GB read: 88 s of 8.8 GB still to read.
+        assert!(said.contains("1 min") || said.contains("2 min") || said.contains("90 s") || said.contains("85 s") || said.contains("95 s"), "{said}");
+        let left = eta.shown.unwrap().1;
+        assert!((70.0..=110.0).contains(&left), "{left} s left");
     }
 
     #[test]
