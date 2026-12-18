@@ -173,7 +173,7 @@ impl View {
     /// The window's pictures show a last session (no log is read in tests).
     #[cfg(test)]
     fn sampled(self) -> View {
-        let session = super::session::Session { began: "2026-12-18 21:14".into(), seconds: 4_380, average: 142.4, low: Some(88.0) };
+        let session = super::session::Session { began: "2026-12-18 21:14".into(), seconds: 4_380, average: 53.6, low: Some(40.0) };
         View { session: self.session.or(Some(session)), ..self }
     }
 
@@ -757,7 +757,7 @@ mod tests {
             all.push((format!("{card}-ready"), view(maker, true)));
             all.push((format!("{card}-choose"), view(maker, false)));
             // The last session beside the game (2026-12-18).
-            let session = super::super::session::Session { began: "2026-12-18 21:14".into(), seconds: 4_380, average: 142.4, low: Some(88.0) };
+            let session = super::super::session::Session { began: "2026-12-18 21:14".into(), seconds: 4_380, average: 53.6, low: Some(40.0) };
             all.push((format!("{card}-session"), View { session: Some(session), ..view(maker, true) }));
             // (The Series S's own state, the longest "Next run", went with
             // the card to the left panel, 2026-12-11.)
