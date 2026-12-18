@@ -668,13 +668,6 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
-    // The mod menu's key (F11 unless changed in F1 > Controls; 2026-12-09).
-    // F8 can be picked there: cmac's own F8 (the vehicle camera's
-    // auto-center, `mouse`) then leaves it to the mod menu.
-    let (mod_key, mod_pad) = menu::mod_menu_keys();
-    if mod_key != 0 && keys.iter().any(|k| k.virtual_key == mod_key) {
-        held |= menu::MOD_MENU;
-    }
     for pad in pads.iter().flatten() {
         // Controller toggle for the F10 settings menu (Issue #32):
         // View + Menu (Back+Start / Create+Options) or LB + RB + View.
@@ -684,16 +677,6 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
             || (pad.buttons & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW
         {
             held |= menu::TOGGLE;
-        }
-        // The mod menu's chord, as chosen in F1 > Controls (2026-12-09): RB
-        // and the d-pad's left by default, a pair games seldom press together.
-        if let Some(chord) = mod_pad {
-            const CHORDS: [u32; 4] = [RIGHT_SHOULDER | LEFT, RIGHT_SHOULDER | RIGHT, LEFT_SHOULDER | LEFT, LEFT_SHOULDER | RIGHT];
-            if let Some(&bits) = CHORDS.get(chord)
-                && pad.buttons & bits == bits
-            {
-                held |= menu::MOD_MENU;
-            }
         }
         held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
         // The left stick as a d-pad.

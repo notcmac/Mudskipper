@@ -218,7 +218,7 @@ pub(super) const STARTS: &[Start] = &[
     },
     // (The Cheats tab's start row, `cheats`, is gone with the tab:
     // F1 has no Cheats section, 2026-12-11, the user: "also remvoe cheat
-    // section on f1". The cheats are the F11 mod menu's.)
+    // section on f1". The F11 mod menu that had them went on 2026-12-18.)
     Start { key: "show_vars", store: Store::Menu, values: OFF_ON, first: Some("CMAC_MENU_VARS") },
     Start {
         key: "stream_budget",
@@ -247,8 +247,8 @@ pub(super) const STARTS: &[Start] = &[
 /// UI-7, the twin of Mudskipper's `MUD_CHEATS`).
 pub(super) fn cheats_tab() -> bool {
     // Never since 2026-12-11 (the user: "also remvoe cheat section on f1"):
-    // F1 has no Cheats section on any engine; the F11 mod menu keeps the
-    // cheats, and never read this.
+    // F1 has no Cheats section on any engine (the F11 mod menu that had
+    // them went on 2026-12-18; VISE's menu is the mod menu now).
     false
 }
 

@@ -82,7 +82,7 @@ pub(super) struct Place {
 const CHEAT_ROWS: [Cheat; 10] = [
     Cheat::GodMode(false),
     Cheat::Heal,
-    // $100,000 a press here; the mod menu (F11) picks the amount (2026-12-09).
+    // $100,000 a press here (2026-12-09).
     Cheat::AddCash(1),
     Cheat::ClearWanted,
     Cheat::WantedUp,
@@ -184,9 +184,6 @@ pub(super) enum Item {
     Stat(usize, usize),
     /// Keyboard driving (applies at once since upstream #1893, 2026-12-10).
     KeyboardDriving,
-    /// The key and the pad chord that open the mod menu (2026-12-09).
-    ModKey,
-    ModPad,
     /// The frame-rate cap typed as a number (2026-12-12, the to-do list:
     /// "fps cap, allow user input in f1 settings under frame rate cap in
     /// display"): Enter opens it for typing, the digits and Backspace edit,
@@ -430,8 +427,6 @@ fn other_parts(s: &State) -> Vec<Part> {
                                 "*import" => return Some(Item::Import),
                                 "*keyboard_driving" => return Some(Item::KeyboardDriving),
                                 "*console" => return Some(Item::Console),
-                                "*mod_key" => return Some(Item::ModKey),
-                                "*mod_pad" => return Some(Item::ModPad),
                                 // Under the frame-rate cap, where there is one (2026-12-12).
                                 "*frame_cap_typed" => return find("frame_rate").map(|_| Item::TypedCap),
                                 _ => {}
@@ -574,8 +569,6 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
             _ => None,
         },
         Item::KeyboardDriving => Some((2, usize::from(mouse::keyboard_driving_wanted()))),
-        Item::ModKey => Some((super::modmenu::KEYS.len(), super::modmenu::key_index())),
-        Item::ModPad => Some((super::modmenu::PADS.len(), super::modmenu::pad_index())),
         _ => None,
     }
 }
@@ -620,8 +613,6 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         // (The typed cap has no list: 2026-12-12.)
         Item::Restart | Item::Export | Item::Import | Item::Recommend | Item::Stat(..) | Item::Tool(_) | Item::TypedCap => {}
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::ModKey => super::modmenu::set_key(s, to),
-        Item::ModPad => super::modmenu::set_pad(s, to),
         Item::Cheat(i) => match CHEAT_ROWS[i] {
             Cheat::GodMode(_) => {
                 if (to == 1) != title_cheats::god_mode() {
@@ -996,13 +987,6 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     s.menu.note = press_tool(i);
                 }
             }
-            // The mod menu's key and pad chord: the arrows step, X back to F11 / RB + left.
-            Item::ModKey | Item::ModPad => {
-                if let Some((n, now)) = values_of(s, &item) {
-                    let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
-                    set_to(s, item, to);
-                }
-            }
             Item::KeyboardDriving => {
                 let now = usize::from(mouse::keyboard_driving_wanted());
                 let to = if act & RESET != 0 { 0 } else { 1 - now };
@@ -1254,23 +1238,6 @@ fn line_of(s: &State, part: &Part, item: Item, pending_any: &mut bool) -> SideLi
                 default: false,
             }
         }
-        Item::ModKey | Item::ModPad => {
-            let ((n, now), name): ((usize, usize), fn(usize) -> String) = if item == Item::ModKey {
-                ((super::modmenu::KEYS.len(), super::modmenu::key_index()), super::modmenu::key_name)
-            } else {
-                ((super::modmenu::PADS.len(), super::modmenu::pad_index()), super::modmenu::pad_name)
-            };
-            let values: Vec<String> = (0..n).map(name).collect();
-            SideLine::Row {
-                label: t(if item == Item::ModKey { "look.mod_key.label" } else { "look.mod_pad.label" }).to_owned(),
-                value: values[now].clone(),
-                values,
-                control: Control::Choice,
-                dim: false,
-                pending: false,
-                default: now == 0,
-            }
-        }
         // The typed frame-rate cap (2026-12-12): what is being typed with a
         // cursor, else the cap set, else off (the cap's choice above applies).
         Item::TypedCap => {
@@ -1449,17 +1416,6 @@ fn help_of(s: &State, part: Option<&Part>, item: Item) -> (String, String, Vec<(
             ],
             Vec::new(),
         ),
-        Item::ModKey | Item::ModPad => {
-            let key = item == Item::ModKey;
-            let (n, now) = values_of(s, &item).unwrap_or((1, 0));
-            let name = if key { super::modmenu::key_name } else { super::modmenu::pad_name };
-            (
-                t(if key { "look.mod_key.label" } else { "look.mod_pad.label" }).to_owned(),
-                t(if key { "look.mod_key.about" } else { "look.mod_pad.about" }).to_owned(),
-                (0..n).map(|i| (name(i), i == now)).collect(),
-                Vec::new(),
-            )
-        }
         // The typed frame-rate cap (2026-12-12): what to do, and while typing
         // the keys again as the card's note.
         Item::TypedCap => (

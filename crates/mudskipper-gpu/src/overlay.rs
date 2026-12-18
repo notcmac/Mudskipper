@@ -57,10 +57,6 @@ mod shared_menu;
 mod shots;
 pub(crate) mod specs;
 pub(crate) mod lang;
-// The F11 mod menu ported from larp's tree (2026-12-11, the user's request
-// to bring the Larp+ builds' menus, the mod menu among them, to this engine):
-// its panel, keys and what makes its entries work (`mudskipper_hle::mod_cheats`).
-pub mod modmenu;
 pub(crate) mod ui;
 
 use std::sync::OnceLock;
@@ -272,32 +268,7 @@ pub(crate) fn cycle_hud() {
     tracing::info!(size = size_name, "overlay: the performance panel (F3/F9)");
 }
 
-/// The F11 mod menu's panel shows in the menu's place ([`modmenu`]; added
-/// 2026-12-11 with the port of larp's mod menu, at the user's request).
-static MOD: AtomicBool = AtomicBool::new(false);
-
-/// Whether the menu that is open is the mod menu's panel.
-pub(crate) fn mod_menu_shown() -> bool {
-    MOD.load(Relaxed) && menu_open()
-}
-
-/// The mod menu's panel in the menu's place, or the F1 menu's (F1 over the
-/// panel, as on larp); the menu stays open.
-pub(crate) fn set_mod(shown: bool) {
-    MOD.store(shown, Relaxed);
-}
-
-/// Opens the menu with the mod menu's panel in it (its key or pad chord).
-pub(crate) fn open_mod_menu() {
-    MOD.store(true, Relaxed);
-    set_menu(true);
-}
-
 pub(crate) fn set_menu(open: bool) {
-    // (The mod menu's panel closes with the menu, 2026-12-11.)
-    if !open {
-        MOD.store(false, Relaxed);
-    }
     if !enabled() || MENU.swap(open, Relaxed) == open {
         return;
     }

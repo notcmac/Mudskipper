@@ -956,6 +956,10 @@ fn start(window: HWND, jobs: Vec<Job>, c: Choices) {
     // (`MUD_WARM_FOLD`: Translate and Warm (used) in one process.)
     let fold = foldable(&jobs) && warm_fold(&c);
     std::thread::spawn(move || {
+        // VISE's kit in place before either engine starts it (2026-12-18).
+        if jobs.contains(&Job::Play) {
+            window::library::vise_ready();
+        }
         let (mut code, mut last) = (0u32, Job::Play);
         let mut prep_idx = 0usize;
         // Warm (used) ran in the Translate process just before.

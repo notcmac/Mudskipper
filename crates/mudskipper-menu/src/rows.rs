@@ -147,8 +147,8 @@ pub const LAYOUT: &[(Tab, &[(&str, &[&str])])] = &[
             // strength, light bar, haptics; the R5-3 merge, 2026-12-07). A row
             // the engine does not have is passed over.
             ("look.section.pad", &["+controls", "+prompts", "+ds_triggers", "+ds_trigger_strength", "+ds_lightbar", "+ds_haptics", "+haptics_gain"]),
-            // The key and the pad chord that open cmac's mod menu (2026-12-09).
-            ("look.section.mod_menu", &["*mod_key", "*mod_pad"]),
+            // (The mod menu's key and pad chord left with the menu itself on
+            // 2026-12-18: VISE's menu opens with Insert or RB + d-pad left.)
         ],
     ),
     (

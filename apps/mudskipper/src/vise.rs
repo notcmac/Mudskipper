@@ -2,7 +2,11 @@
 //! only during Play. No proxy DLL in the render or input search path.
 //! The two stock plugins can be removed. Extra plugins are user-installed
 //! native code, with the same trust boundary as the existing ASI loader.
+//! (2026-12-18: the digests moved to `vise_pins.rs`, which `build.rs` and
+//! the launcher's Mods page read too.)
 use std::path::Path;
+
+include!("vise_pins.rs");
 
 fn verified(path: &Path, digest: &str) -> bool {
     std::fs::read(path).is_ok_and(|bytes| blake3::hash(&bytes).to_hex().as_str() == digest)
@@ -17,24 +21,13 @@ pub(super) fn start(root: &Path) {
     if !root.is_absolute() || !root.is_dir() || root.join("disabled").try_exists().unwrap_or(true) {
         return;
     }
-    let dll = root.join("vise_core.dll");
-    let plugins = [
-        (
-            "vise-menu.asi",
-            "5f2576e14cd2fb31907ffabc138b7c15aa890ed12c48eee50f46ce6172434bad",
-        ),
-        (
-            "vise-luau.asi",
-            "bfbe2d23570bff86f82adebad0fa17ae5f077ac8326dfef329d6f0f7303d97a3",
-        ),
-    ];
-    if !verified(
-        &dll,
-        "176dfc1a83465fd200f66cf38174c0233c5440fe22cd58dcdbf7c3ab9ae20211",
-    ) || plugins.iter().any(|(name, hash)| {
-        let path = root.join("plugins").join(name);
-        path.try_exists().unwrap_or(true) && !verified(&path, hash)
-    }) {
+    let dll = root.join(VISE_CORE.0);
+    if !verified(&dll, VISE_CORE.1)
+        || VISE_PLUGINS.iter().any(|(name, hash)| {
+            let path = root.join("plugins").join(name);
+            path.try_exists().unwrap_or(true) && !verified(&path, hash)
+        })
+    {
         eprintln!("VISE skipped: bundled file missing or changed");
         return;
     }

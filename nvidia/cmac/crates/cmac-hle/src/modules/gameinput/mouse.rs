@@ -3413,10 +3413,6 @@ pub fn handle_window_message(
                     }
                 } else if wparam == 0x77 /* VK_F8 */
                     && crate::vehicle::auto_center_hook_active()
-                    // Not while F8 is the mod menu's key, picked in F1 >
-                    // Controls (2026-12-09: the panel and the camera both
-                    // changed on one press).
-                    && crate::settings::mod_menu_keys().0 != 0x77
                 {
                     let next = crate::vehicle::cycle_auto_center();
                     let _ = set_vehicle_auto_center_mode(next);

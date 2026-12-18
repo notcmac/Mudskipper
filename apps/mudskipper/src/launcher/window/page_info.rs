@@ -1,6 +1,6 @@
 //! The Info page (2026-12-10, the launcher rework): short cards that are
 //! easy to read, in a scroll view. From the top: the keys in the game as a
-//! grid of key caps, the mod menu in three lines, what Mudskipper is, what
+//! grid of key caps, the VISE mod menu in three lines, what Mudskipper is, what
 //! Larp+ adds to standard larp, the credits, the community's links and the
 //! licence line.
 //!
@@ -110,8 +110,8 @@ const LABEL: Style = style(12, 600, DIM);
 /// Called at every paint.
 pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     let [x, y, w, h] = ui.page_header(area, t("launcher.nav.info"), t("launcher.info.sub"));
-    // Whether cmac's engine (CMAC) plays the next run: the keys and the
-    // mod menu only it has are lit then, and each card says its own.
+    // Whether cmac's engine (CMAC) plays the next run: the keys only it
+    // has are lit then, and the card says so.
     let cmac = super::super::cmac::chosen(c);
     let amd = c.maker == Maker::Amd;
     let half = (w - GAP) / 2;

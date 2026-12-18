@@ -267,20 +267,6 @@ pub unsafe fn install(hash: &str, base: usize, size: usize) {
         // SAFETY: by the contract; the imports are bound before this runs.
         unsafe { mudskipper_hle::rt_hooks::install(targets, base, size) };
     }
-    // The F11 mod menu's call-in (2026-12-11, larp's mod menu ported at the
-    // user's request: "include the updated f1, f2, f3, f4, f5 menu and all
-    // that jazz we have in nvidia and amd larp"): the title's settings
-    // update condition, asked every frame on its update thread, calls the
-    // mod menu's update first, as larp's own detour of it does. Placed for
-    // every run, as larp's is (the menu is on by default there too); a build
-    // the table does not know gets none, and the menu then offers nothing.
-    // Before the map's hooks, which serve its waypoint.
-    #[cfg(target_arch = "x86_64")]
-    {
-        let needs_update = mudskipper_game::hooks::hooks(hash).and_then(|h| h.settings.as_ref()).map(|m| (m.needs_update.rva, m.needs_update.entry));
-        // SAFETY: by the contract; the entry's bytes are compared first.
-        unsafe { mudskipper_hle::mod_cheats::install(base, needs_update) };
-    }
     // From larp: the vehicle camera held (MUD_NO_AUTO_CENTER=1; on by default again since 2026-12-07 at the user's word, as in the previous build; off from the 2026-12-06 evening merge, plan rule 1), the
     // mouse on the world map (MUD_MAP_MOUSE=1), the 1:1 mouse camera
     // (MUD_MOUSE_RAW=1). Each asks its own switch and compares the title's
