@@ -1928,7 +1928,14 @@ pub(super) fn show(s: &mut State) -> bool {
     cmac_gpu::overlay::show_painted(Arc::new(move |w, h| {
         // 2026-12-18: Middle centers this smaller texture. Uploading only the
         // panel keeps the scene visible even in the opaque copy fallback.
-        let (pw, ph, px, hits) = paint_side_box(&v, w, h)?;
+        // A fault in the painting shows nothing this time and is said; it
+        // never takes the game's frame or the menu down with it (2026-12-18:
+        // a capsule's rounding panicked here and F1 stopped working).
+        let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| paint_side_box(&v, w, h))).unwrap_or_else(|_| {
+            tracing::warn!(w, h, "settings menu: its painting failed; not shown this time");
+            None
+        });
+        let (pw, ph, px, hits) = painted?;
         *HITS.lock().unwrap_or_else(|e| e.into_inner()) = Some((w, h, hits));
         Some((pw, ph, px))
     }));
@@ -2054,6 +2061,11 @@ pub(super) mod tests {
             s.menu.look.in_pages = false;
             let v = view(&mut s);
             assert_eq!(v.page, i);
+            // Every page at the usual screens too (2026-12-18: 2560 x 1440
+            // stopped on a capsule's rounding).
+            for (sw, sh) in [(1280, 720), (1600, 900), (2560, 1080), (2560, 1440), (3440, 1440), (3840, 2160)] {
+                assert!(paint_side_box(&v, sw, sh).is_some(), "{} at {sw} x {sh}", v.heading);
+            }
             let (w, h, px, hits) = paint_side_box(&v, 1920, 1080).unwrap();
             assert!(w < 1920 && h < 1080);
             assert_eq!(hits.tabs.len(), pages.len());
