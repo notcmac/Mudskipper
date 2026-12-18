@@ -15,6 +15,16 @@ pub(super) fn clear() {
     FOCUS.set(None)
 }
 
+/// What the keys' focus is on (2026-12-18, for the Play settings menu).
+pub(super) fn focused() -> Option<Hit> {
+    FOCUS.get()
+}
+
+/// Puts the keys' focus on `hit` (2026-12-18, the Play settings menu).
+pub(super) fn focus(hit: Hit) {
+    FOCUS.set(Some(hit))
+}
+
 pub(super) fn ring(ui: &mut Ui) {
     if let Some(at) = FOCUS.get().and_then(|hit| ui.region(hit)) {
         ui.c.stroke_round_argb(at, 8, 2., 0xff87efff)

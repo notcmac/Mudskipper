@@ -533,12 +533,8 @@ pub(super) fn draw(ui: &mut Ui, s: &State, [x, top, w]: [i32; 3], effects: bool)
                 n,
                 &langs.iter().map(|(_, name)| *name).collect::<Vec<_>>(),
             );
-            control(
-                t("launcher.hub.theme"),
-                "skin",
-                hub::skin(),
-                &["Dusk", "Neon Night", "Sunrise", "Mono"],
-            );
+            // (The launcher theme's row went on 2026-12-18: the skins are
+            // Settings' own row now, `What::Skin`, with their swatches.)
             control(
                 t("launcher.hub.minimise"),
                 "minimise",
@@ -748,10 +744,6 @@ fn perform(window: HWND, a: Action) -> Result<()> {
                 super::super::write_kept(&root, key, &data)?;
                 i18n::set_language(tag);
             }
-            return Ok(());
-        }
-        Action::Set("skin", n) => {
-            hub::set_skin(n);
             return Ok(());
         }
         Action::Set("minimise", n) => {

@@ -284,6 +284,7 @@ impl Canvas {
     }
 
     pub(super) fn fill_rect_argb(&self, at: [i32; 4], argb: u32) {
+        let argb = super::skin::paint(argb);
         let [x, y, w, h] = at.map(|v| px(v) as f32);
         let mut brush = null_mut();
         // SAFETY: a brush of ours on a live canvas.
@@ -295,8 +296,8 @@ impl Canvas {
     }
 
     pub(super) fn round_argb(&self, at: [i32; 4], radius: i32, argb: u32) {
-        // 2026-12-17. Theme only the launcher accent.
-        let argb = super::hub::tint(argb);
+        // (In the skin in use, 2026-12-18: `skin::paint`.)
+        let argb = super::skin::paint(argb);
         self.path(at, radius, |path| {
             let mut brush = null_mut();
             // SAFETY: a brush of ours on a live canvas.
@@ -309,8 +310,8 @@ impl Canvas {
     }
 
     pub(super) fn stroke_round_argb(&self, at: [i32; 4], radius: i32, width: f32, argb: u32) {
-        // 2026-12-17. Theme only the launcher accent.
-        let argb = super::hub::tint(argb);
+        // (In the skin in use, 2026-12-18: `skin::paint`.)
+        let argb = super::skin::paint(argb);
         self.path(at, radius, |path| {
             let mut pen = null_mut();
             // SAFETY: a pen of ours on a live canvas.
@@ -323,8 +324,8 @@ impl Canvas {
     }
 
     pub(super) fn line_argb(&self, x1: i32, y1: i32, x2: i32, y2: i32, width: f32, argb: u32) {
-        // 2026-12-17. Theme only the launcher accent.
-        let argb = super::hub::tint(argb);
+        // (In the skin in use, 2026-12-18: `skin::paint`.)
+        let argb = super::skin::paint(argb);
         let mut pen = null_mut();
         // SAFETY: a pen of ours on a live canvas.
         unsafe {
@@ -335,8 +336,8 @@ impl Canvas {
     }
 
     pub(super) fn gradient_h_argb(&self, at: [i32; 4], radius: i32, left: u32, right: u32) {
-        // 2026-12-17. Theme only the launcher accent.
-        let (left, right) = (super::hub::tint(left), super::hub::tint(right));
+        // (In the skin in use, 2026-12-18: `skin::paint`.)
+        let (left, right) = (super::skin::paint(left), super::skin::paint(right));
         self.path(at, radius, |path| {
             let [x, y, w, _] = at.map(|v| px(v) as f32);
             let (from, to) = (PointF { X: x - 0.5, Y: y }, PointF { X: x + w + 0.5, Y: y });
@@ -351,6 +352,7 @@ impl Canvas {
     }
 
     pub(super) fn gradient_v_argb(&self, at: [i32; 4], top: u32, bottom: u32) {
+        let (top, bottom) = (super::skin::paint(top), super::skin::paint(bottom));
         let [x, y, w, h] = at.map(|v| px(v) as f32);
         let (from, to) = (PointF { X: x, Y: y - 0.5 }, PointF { X: x, Y: y + h + 0.5 });
         let mut brush = null_mut();
@@ -365,6 +367,7 @@ impl Canvas {
     /// A soft glow: an ellipse of `center_argb` in the middle, fading to
     /// nothing at its edge.
     pub(super) fn radial_glow(&self, cx: i32, cy: i32, rx: i32, ry: i32, center_argb: u32) {
+        let center_argb = super::skin::paint(center_argb);
         let (cx, cy, rx, ry) = (px(cx) as f32, px(cy) as f32, px(rx) as f32, px(ry) as f32);
         let mut path = null_mut();
         let mut brush = null_mut();
@@ -386,8 +389,8 @@ impl Canvas {
 
     /// A filled circle; `r` and its middle in layout units (halves allowed).
     pub(super) fn circle_f(&self, cx: f32, cy: f32, r: f32, argb: u32) {
-        // 2026-12-17. Theme only the launcher accent.
-        let argb = super::hub::tint(argb);
+        // (In the skin in use, 2026-12-18: `skin::paint`.)
+        let argb = super::skin::paint(argb);
         let scale = DPI.load(Ordering::Relaxed) as f32 / 96.0;
         let (cx, cy, r) = (cx * scale, cy * scale, r * scale);
         let mut brush = null_mut();
@@ -405,8 +408,8 @@ impl Canvas {
 
     /// A circle's outline.
     pub(super) fn ring_f(&self, cx: f32, cy: f32, r: f32, width: f32, argb: u32) {
-        // 2026-12-17. Theme only the launcher accent.
-        let argb = super::hub::tint(argb);
+        // (In the skin in use, 2026-12-18: `skin::paint`.)
+        let argb = super::skin::paint(argb);
         let scale = DPI.load(Ordering::Relaxed) as f32 / 96.0;
         let (cx, cy, r) = (cx * scale, cy * scale, r * scale);
         let mut pen = null_mut();
@@ -419,6 +422,7 @@ impl Canvas {
     }
 
     pub(super) fn triangle_argb(&self, pts: [(f32, f32); 3], argb: u32) {
+        let argb = super::skin::paint(argb);
         let scale = DPI.load(Ordering::Relaxed) as f32 / 96.0;
         let poly = pts.map(|(x, y)| PointF { X: x * scale, Y: y * scale });
         let mut brush = null_mut();
@@ -512,8 +516,8 @@ impl Canvas {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn text_in(&self, face: Face, text: &str, at: [i32; 4], size: i32, weight: i32, rgb: u32, format: DRAW_TEXT_FORMAT) {
-        // 2026-12-17. Theme only the launcher accent.
-        let rgb = super::hub::tint(rgb);
+        // (In the skin in use, 2026-12-18: `skin::paint`.)
+        let rgb = super::skin::paint(rgb);
         if text.is_empty() {
             return;
         }

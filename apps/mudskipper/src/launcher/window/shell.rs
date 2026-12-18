@@ -22,7 +22,7 @@ use super::{BOTTOM_H, Own, PLAYING, Page, SIDE_W, State, TOP_H, What, assets, bo
 /// The top bar's, the left panel's and the bottom bar's ground: a shade
 /// darker than the page.
 pub(super) const SIDE_RGB: u32 = 0x110b1b;
-const BAR_RGB: u32 = 0x0e0916;
+pub(super) const BAR_RGB: u32 = 0x0e0916;
 /// Close's red under the mouse.
 const CLOSE_RGB: u32 = 0xd9385e;
 
@@ -36,16 +36,18 @@ pub(super) fn play_at() -> Rect {
 const PLAY_NOW_W: i32 = 100;
 
 /// What stands behind everything: the dusk-plum night with a soft rose
-/// glow from the top right and a plum one from the bottom left.
+/// glow from the top right and a plum one from the bottom left (in the
+/// skin's own colours, `skin.rs`, since 2026-12-18).
 pub(super) fn backdrop(ui: &mut Ui) {
+    use super::skin::{GLOW_FOOT, GLOW_TOP, HAZE};
     let c = ui.c;
     // (The layout as large as it is now, 2026-12-11.)
     let (width, height, bottom) = (lw(), lh(), bottom_y());
     c.fill_rect_argb([0, 0, width, height], with_alpha(NIGHT, 1.0));
     // (From the left edge since 2026-12-12: the panel slides out of the way.)
-    c.gradient_v_argb([0, TOP_H, width, bottom - TOP_H], 0x30281a3c, 0x00281a3c);
-    c.radial_glow(width - 60, TOP_H - 80, 560, 380, 0x34d8487e);
-    c.radial_glow(SIDE_W + 120, bottom + 120, 520, 320, 0x305a2a8a);
+    c.gradient_v_argb([0, TOP_H, width, bottom - TOP_H], with_alpha(HAZE, 0.19), with_alpha(HAZE, 0.0));
+    c.radial_glow(width - 60, TOP_H - 80, 560, 380, 0x3400_0000 | GLOW_TOP);
+    c.radial_glow(SIDE_W + 120, bottom + 120, 520, 320, 0x3000_0000 | GLOW_FOOT);
 }
 
 /// A page's picture on its tab.
@@ -525,7 +527,11 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
 
     // 2026-12-17. Early background discovery does not own the Play button.
     let has_progress = (s.compile.first || BUSY.load(Ordering::Acquire)) && s.progress.is_some();
-    let (x, w) = (24, play_at()[0] - 24 - 24);
+    // Play settings stands left of PLAY (2026-12-18, play_menu): the
+    // line and the checks have the rest.
+    let settings_w = super::play_menu::button_w(ui);
+    let settings_at = [play_at()[0] - 10 - settings_w, play_at()[1], settings_w, play_at()[3]];
+    let (x, w) = (24, settings_at[0] - 24 - 24);
     if let Some(p) = &s.progress {
         // A job runs: its step, percent, bar and detail.
         let top = bottom + 12;
@@ -568,6 +574,12 @@ pub(super) fn bottom_bar(ui: &mut Ui, s: &State, checks: &[Check; CHECKS]) {
         }
     }
 
+    // (Greyed where PLAY is not PLAY: while the game runs, a job runs or a
+    // first start's checks wait.)
+    let plain = !PLAYING.load(Ordering::Acquire) && !has_progress && !BUSY.load(Ordering::Acquire) && super::hub::required(s).is_none() && usable(What::Play, &s.choices, false);
+    let open = super::play_menu::is_open();
+    let button = Button::secondary(t("launcher.play_menu.button")).icon(Icon::Settings).active(open).enabled(plain);
+    ui.button(settings_at, &button, Own::PlaySettings);
     play_button(ui, s, has_progress);
 }
 

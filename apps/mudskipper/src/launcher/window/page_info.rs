@@ -32,7 +32,25 @@ const VIEW: &str = "info";
 /// What can be clicked here: the numbers `click` gets back.
 const DISCORD: u32 = 1;
 const GITHUB: u32 = 2;
-const UPDATES: u32 = 3;
+// (3, Check for updates, went to Home's updater on 2026-12-18.)
+
+/// The keys in the game (2026-12-18, the launcher revamp: the built-in F11
+/// mod menu is gone; the VISE menu, which both engines load, opens with
+/// Insert): the keys and what they do (a catalog key). From cmac's
+/// `gameinput` (F1, F10, F3, F9, F2, F4, F5), `gameinput/mouse.rs` (F6, F8),
+/// Mudskipper's own hotkeys, and VISE's README (Insert). Every key works on
+/// both engines.
+const KEYS: [(&str, &str); 9] = [
+    ("F1 / F10", "launcher.info.key.menu"),
+    ("F2", "launcher.info.key.record"),
+    ("F3 / F9", "launcher.info.key.perf"),
+    ("F4", "launcher.info.key.mark"),
+    ("F5", "launcher.info.key.specs"),
+    ("F6", "launcher.info.key.mouse"),
+    ("F7", "launcher.info.key.first_person"),
+    ("F8", "launcher.info.key.car_camera"),
+    ("Insert", "launcher.info.key.vise"),
+];
 
 /// The gap between two cards, a card's margin inside, the height of its
 /// title (from its top to its content), and the room under the last card.
@@ -51,10 +69,8 @@ const CAP_GAP: i32 = 6;
 /// The keys stand three in a row.
 const KEY_COLS: usize = 3;
 
-/// The engine's name on its tag: a name, the same in every language.
-/// ("CMAC" since 2026-12-12: the user asked for CMAC wherever the launcher
-/// named the engine by its old name, and the name before it.)
-const CMAC_PLUS: &str = "CMAC";
+// (`CMAC_PLUS`, the mod menu card's "CMAC" tag, went with that card on
+// 2026-12-18.)
 
 /// Credits (2026-12-10): the projects whose work Mudskipper carries, and
 /// the people the Info tab has thanked by name since its first day. Names,
@@ -104,11 +120,11 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     // Measured first, then drawn: a card's ground is drawn before what
     // stands on it, and two cards side by side are as high as the higher.
     let keys_h = keys(ui, false, [x, 0, w], cmac);
-    let second = mod_menu(ui, false, [x, 0, half], cmac).max(about(ui, false, [right, 0, half]));
-    let third = plus(ui, false, [x, 0, half], amd).max(credits(ui, false, [right, 0, half]));
-    let community_h = community(ui, false, [x, 0, w]);
+    let second = vise(ui, false, [x, 0, half]).max(about(ui, false, [right, 0, half]));
+    let third = pages(ui, false, [x, 0, half]).max(credits(ui, false, [right, 0, half]));
+    let fourth = plus(ui, false, [x, 0, half], amd).max(community(ui, false, [right, 0, half]));
     let licence_h = licence(ui, false, [x, 0, w]);
-    let total = keys_h + GAP + second + GAP + third + GAP + community_h + GAP + licence_h + FOOT;
+    let total = keys_h + GAP + second + GAP + third + GAP + fourth + GAP + licence_h + FOOT;
 
     let view = [x, y, w + THUMB_ROOM, h];
     #[cfg(test)]
@@ -124,23 +140,25 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, c: &Choices) {
     at += keys_h + GAP;
     if ui.visible(at, second) {
         ui.card([x, at, half, second]);
-        mod_menu(ui, true, [x, at, half], cmac);
+        vise(ui, true, [x, at, half]);
         ui.card([right, at, half, second]);
         about(ui, true, [right, at, half]);
     }
     at += second + GAP;
     if ui.visible(at, third) {
         ui.card([x, at, half, third]);
-        plus(ui, true, [x, at, half], amd);
+        pages(ui, true, [x, at, half]);
         ui.card([right, at, half, third]);
         credits(ui, true, [right, at, half]);
     }
     at += third + GAP;
-    if ui.visible(at, community_h) {
-        ui.card([x, at, w, community_h]);
-        community(ui, true, [x, at, w]);
+    if ui.visible(at, fourth) {
+        ui.card([x, at, half, fourth]);
+        plus(ui, true, [x, at, half], amd);
+        ui.card([right, at, half, fourth]);
+        community(ui, true, [right, at, half]);
     }
-    at += community_h + GAP;
+    at += fourth + GAP;
     licence(ui, true, [x, at, w]);
     at += licence_h + FOOT;
     debug_assert_eq!(at - top, total);
@@ -159,7 +177,6 @@ pub(super) fn click(window: HWND, id: u32, c: &Choices) {
                 super::open_link(window, url);
             }
         }
-        UPDATES => super::check_for_updates(window),
         _ => {}
     }
 }
@@ -245,42 +262,28 @@ fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], cmac: bool) -> i32 {
     let inner = w - 2 * PAD;
     let col_w = (inner - (KEY_COLS as i32 - 1) * GAP) / KEY_COLS as i32;
     // The words begin at the same place in every cell: after the widest caps.
-    let caps_w = super::INFO_KEYS.iter().map(|(names, ..)| caps_width(ui, names)).max().unwrap_or(CAP_W);
+    let caps_w = KEYS.iter().map(|(names, _)| caps_width(ui, names)).max().unwrap_or(CAP_W);
     let (label_x, label_w) = (caps_w + 14, col_w - caps_w - 14);
-    let only = t("launcher.info.keys.only");
     // Each key's words: their height (two lines where a language needs
     // them), and with the line under them.
-    let heights: Vec<(i32, i32)> = super::INFO_KEYS
-        .iter()
-        .map(|(_, what, plus)| {
-            let label_h = ui.c.text_height(t(what), label_w, 14, 600);
-            (label_h, label_h + if *plus { 18 } else { 0 })
-        })
-        .collect();
-    for (keys, heights) in super::INFO_KEYS.chunks(KEY_COLS).zip(heights.chunks(KEY_COLS)) {
-        let row_h = heights.iter().map(|(_, block_h)| *block_h).max().unwrap_or(0).max(CAP_H) + 16;
+    let heights: Vec<i32> = KEYS.iter().map(|(_, what)| ui.c.text_height(t(what), label_w, 14, 600)).collect();
+    // (No key is the CMAC engine's alone since 2026-12-18: the note on that
+    // under the grid went.)
+    let _ = cmac;
+    for (keys, heights) in KEYS.chunks(KEY_COLS).zip(heights.chunks(KEY_COLS)) {
+        let row_h = heights.iter().copied().max().unwrap_or(0).max(CAP_H) + 16;
         if paint && ui.visible(at, row_h) {
-            for (col, ((names, what, plus), (label_h, block_h))) in keys.iter().zip(heights).enumerate() {
+            for (col, ((names, what), label_h)) in keys.iter().zip(heights).enumerate() {
                 let cx = x + PAD + col as i32 * (col_w + GAP);
-                let lit = cmac || !*plus;
-                caps(ui, names, cx, at + (row_h - CAP_H) / 2, lit);
-                let ty = at + (row_h - block_h) / 2;
-                ui.c.text(t(what), [cx + label_x, ty, label_w, *label_h], 14, 600, if lit { INK } else { DIM }, DT_WORDBREAK);
-                if *plus {
-                    line(ui, only, [cx + label_x, ty + label_h, label_w, 18], style(12, 600, ROSE), 0);
-                }
+                caps(ui, names, cx, at + (row_h - CAP_H) / 2, true);
+                let ty = at + (row_h - label_h) / 2;
+                ui.c.text(t(what), [cx + label_x, ty, label_w, *label_h], 14, 600, INK, DT_WORDBREAK);
             }
         }
         at += row_h;
     }
-    at += 6;
-    if paint {
-        ui.hairline(x + PAD, at, inner);
-    }
-    at += 13;
-    let note = t(if cmac { "launcher.info.keys.note_on" } else { "launcher.info.keys.note_off" });
-    at += para(ui, paint, note, [x + PAD, at, inner], NOTE);
-    at + 16 - y
+    let _ = inner;
+    at + 8 - y
 }
 
 /// One of a card's short lines: a picture, then the words (wrapped).
@@ -294,27 +297,39 @@ fn step(ui: &mut Ui, paint: bool, icon: Icon, tint: u32, text: &str, [x, y, w]: 
     h
 }
 
-/// Mod menu: how to open it on a keyboard and on a controller, and where
-/// to change that; with Mudskipper's own engine chosen, that it needs
-/// CMAC. Returns the card's height.
-fn mod_menu(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], cmac: bool) -> i32 {
-    let mut at = title(ui, paint, [x, y, w], Icon::Repair, t("launcher.info.heading.mod_menu"), Some(CMAC_PLUS));
+/// The VISE menu (2026-12-18, in place of the built-in F11 mod menu's
+/// card): how to open it on a keyboard and on a controller, and where to
+/// turn it off. Both engines load VISE. Returns the card's height.
+fn vise(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
+    let mut at = title(ui, paint, [x, y, w], Icon::Repair, t("launcher.info.heading.vise"), None);
     let place = |at: i32| [x + PAD, at, w - 2 * PAD];
     for (icon, key) in [
-        (Icon::Keyboard, "launcher.info.mod_menu.keyboard"),
-        (Icon::Game, "launcher.info.mod_menu.controller"),
-        (Icon::Settings, "launcher.info.mod_menu.change"),
+        (Icon::Keyboard, "launcher.info.vise.keyboard"),
+        (Icon::Game, "launcher.info.vise.controller"),
+        (Icon::Layers, "launcher.info.vise.mods"),
     ] {
         at += step(ui, paint, icon, ROSE, t(key), place(at), MAIN) + 12;
     }
-    if !cmac {
-        if paint {
-            ui.hairline(x + PAD, at, w - 2 * PAD);
-        }
-        at += 12;
-        at += step(ui, paint, Icon::Info, DIM, t("launcher.info.mod_menu.needs"), place(at), NOTE) + 12;
-    }
     at - 12 + 18 - y
+}
+
+/// The launcher's pages as they are now (2026-12-18, the launcher revamp):
+/// each tab with its picture and what it is for in a line, and Play
+/// settings beside PLAY. Returns the card's height.
+fn pages(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
+    let mut at = title(ui, paint, [x, y, w], Icon::Page, t("launcher.info.heading.pages"), None);
+    let place = |at: i32| [x + PAD, at, w - 2 * PAD];
+    for (icon, key) in [
+        (Icon::Home, "launcher.info.page.home"),
+        (Icon::Checklist, "launcher.info.page.checks"),
+        (Icon::Folder, "launcher.info.page.saves"),
+        (Icon::Layers, "launcher.info.page.mods"),
+        (Icon::Settings, "launcher.info.page.settings"),
+        (Icon::Play, "launcher.info.page.play"),
+    ] {
+        at += step(ui, paint, icon, ROSE, t(key), place(at), BODY) + 10;
+    }
+    at - 10 + 18 - y
 }
 
 /// What Mudskipper is: two or three short sentences, each on its own, the
@@ -338,7 +353,7 @@ fn plus(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], amd: bool) -> i32 {
         (true, "launcher.info.plus.fixes"),
         (true, "launcher.info.plus.speed"),
         (amd, "launcher.info.plus.amd"),
-        (true, "launcher.info.plus.menus"),
+        (true, "launcher.info.plus.menu"),
         (true, "launcher.info.plus.prompts"),
         (true, "launcher.info.plus.shaders"),
         (true, "launcher.info.plus.saves"),
@@ -422,28 +437,26 @@ fn soon(ui: &mut Ui, x: i32, y: i32, room: i32) {
     ui.chip(x, y + (BUTTON_H - CHIP_H) / 2, word, Tone::Accent);
 }
 
-/// Community: Discord with its button (live); GitHub and Updates, each
-/// "coming soon" until there is a link (`super::github_link`) or the update
-/// check is on (`super::updates_live`), and a button from then on. Returns
-/// the card's height.
+/// Community: Discord and GitHub, one tile each, one over the other, each
+/// with its button; GitHub "coming soon" until there is a link
+/// (`super::github_link`). (Updates went to Home's updater on 2026-12-18.)
+/// Returns the card's height.
 fn community(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
     const BETWEEN: i32 = 12;
     const TILE_PAD: i32 = 16;
-    let top = title(ui, paint, [x, y, w], Icon::People, t("launcher.info.heading.community"), None);
-    let tile_w = (w - 2 * PAD - 2 * BETWEEN) / 3;
+    let mut top = title(ui, paint, [x, y, w], Icon::People, t("launcher.info.heading.community"), None);
+    let tile_w = w - 2 * PAD;
     let text_w = tile_w - 2 * TILE_PAD;
-    let (github, updates) = (super::github_link().is_some(), super::updates_live());
+    let github = super::github_link().is_some();
     let tiles = [
         (Icon::Chat, "Discord", t("launcher.info.discord.text")),
         (Icon::Code, "GitHub", t(if github { "launcher.info.github.live" } else { "launcher.info.github.text" })),
-        (Icon::Sync, t("launcher.info.updates.title"), t(if updates { "launcher.info.updates.live" } else { "launcher.info.updates.text" })),
     ];
-    // The three stand in line: as high as the longest text needs.
-    let text_h = tiles.iter().map(|(_, _, text)| ui.c.text_height(text, text_w, 13, 400)).max().unwrap_or(0);
-    let tile_h = 14 + 24 + 8 + text_h + 14 + BUTTON_H + TILE_PAD;
-    if paint && ui.visible(top, tile_h) {
-        for (n, (icon, name, text)) in tiles.into_iter().enumerate() {
-            let tx = x + PAD + n as i32 * (tile_w + BETWEEN);
+    for (n, (icon, name, text)) in tiles.into_iter().enumerate() {
+        let text_h = ui.c.text_height(text, text_w, 13, 400);
+        let tile_h = 14 + 24 + 8 + text_h + 14 + BUTTON_H + TILE_PAD;
+        if paint && ui.visible(top, tile_h) {
+            let tx = x + PAD;
             ui.c.round_argb([tx, top, tile_w, tile_h], 8, 0x0cffffff);
             ui.c.stroke_round_argb([tx, top, tile_w, tile_h], 8, 1.0, 0x1cffffff);
             let left = tx + TILE_PAD;
@@ -453,23 +466,24 @@ fn community(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3]) -> i32 {
             let at = [left, top + 46 + text_h + 14, text_w, BUTTON_H];
             let (button, id) = match n {
                 0 => (Some((t("launcher.nav.discord"), Icon::Chat)), DISCORD),
-                1 => (github.then(|| (t("launcher.info.github.open"), Icon::Open)), GITHUB),
-                _ => (updates.then(|| (t("launcher.info.updates.check"), Icon::Sync)), UPDATES),
+                _ => (github.then(|| (t("launcher.info.github.open"), Icon::Open)), GITHUB),
             };
             match button {
                 Some((label, icon)) => {
                     // (Discord's is the page's one thing to do: the accent.)
                     let b = if n == 0 { Button::primary(label) } else { Button::secondary(label) };
                     let b = b.icon(icon);
+                    let bw = ui.button_w(&b).max(160).min(at[2]);
                     #[cfg(test)]
                     tests::fits(label, ui.button_w(&b), at[2]);
-                    ui.button(at, &b, id);
+                    ui.button([at[0], at[1], bw, at[3]], &b, id);
                 }
                 None => soon(ui, at[0], at[1], at[2]),
             }
         }
+        top += tile_h + BETWEEN;
     }
-    top + tile_h + PAD - y
+    top - BETWEEN + PAD - y
 }
 
 /// The licence line: small but readable, under the last card. Returns its
@@ -636,7 +650,7 @@ mod tests {
             seen += 1;
         }
         assert!(seen > 40, "{seen}");
-        for (_, what, _) in super::super::INFO_KEYS {
+        for (_, what) in KEYS {
             assert!(i18n::english(what).is_some(), "{what} is not in locales/en.json");
         }
     }
@@ -660,17 +674,16 @@ mod tests {
                     }
                     // The community's card is the last: under the fold from
                     // the top, in view at the end.
-                    let (github, updates) = (super::super::github_link().is_some(), super::super::updates_live());
+                    let github = super::super::github_link().is_some();
                     match sample {
                         0 => assert!(!offers(&tables, DISCORD), "{name}: the page is longer than its view"),
                         1 => {
                             assert!(offers(&tables, DISCORD), "{name}: Discord's button is live");
-                            assert_eq!((offers(&tables, GITHUB), offers(&tables, UPDATES)), (github, updates), "{name}");
+                            assert_eq!(offers(&tables, GITHUB), github, "{name}");
                         }
                         _ => {}
                     }
                     assert!(github || !offers(&tables, GITHUB), "{name}: GitHub is coming soon, not a button");
-                    assert!(updates || !offers(&tables, UPDATES), "{name}: Updates are coming soon, not a button");
                 }
             }
         }
@@ -681,9 +694,10 @@ mod tests {
     #[test]
     fn keys_split_into_caps_and_the_thanks_are_kept() {
         assert_eq!("F1 / F10".split(" / ").collect::<Vec<_>>(), ["F1", "F10"]);
-        // F11's mod menu is on both engines since 2026-12-11 (cmac's mod
-        // menu ported to Mudskipper's): listed, and not as CMAC only.
-        assert!(super::super::INFO_KEYS.iter().any(|(names, _, plus)| *names == "F11" && !*plus));
+        // The built-in F11 mod menu is gone; the VISE menu is listed with its
+        // key (2026-12-18).
+        assert!(!KEYS.iter().any(|(names, _)| names.contains("F11")));
+        assert!(KEYS.iter().any(|(names, what)| *names == "Insert" && *what == "launcher.info.key.vise"));
         for name in ["fxceless", "DexNom", "Belobug", "FQY55kai", "myokex"] {
             assert!(THANKS.contains(&name), "{name}");
         }
