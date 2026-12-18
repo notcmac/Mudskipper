@@ -1,147 +1,132 @@
 # Mudskipper
 
-**Play your own copy of an Xbox Series title on a Windows PC.** One file, `mudskipper.exe`, with two engines inside: one built for **AMD Radeon** cards and one built for **NVIDIA GeForce RTX** cards. The launcher looks at your card and starts the engine made for it.
+**Play your own copy of an Xbox Series title on a Windows PC, with an engine built for your graphics card.** One launcher, two engines: one made for **NVIDIA GeForce RTX** and one made for **AMD Radeon**. The launcher reads your card and starts the right one, and everything else (the launcher, the in-game menus, the mod menu) is the same on both.
 
 [![Latest release](https://img.shields.io/github/v/release/notcmac/Mudskipper?label=release&color=e8590c)](https://github.com/notcmac/Mudskipper/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/notcmac/Mudskipper/total?color=ff5c8a)](https://github.com/notcmac/Mudskipper/releases)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.com/invite/UjhwgXUuue)
 [![Licence: GPL-3.0-or-later](https://img.shields.io/badge/licence-GPL--3.0--or--later-2b7489)](LICENSE)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d6)
 
 > Mudskipper contains no game files, code or assets, and never will. You need your own legally obtained copy of the game. This is an independent open-source project, not affiliated with or endorsed by the game's developer or publisher, Microsoft, NVIDIA or AMD. Please read the [legal notice](#legal).
 
-<!-- The launcher's pictures (2026-12-12, the public launch; drawn again from 1.5 on 2026-12-13): drawn by its own
-     render test (`embedded_assets_decode_and_tabs_render`, MUD_LAUNCHER_SHOTS) with sample PCs, and kept as files
-     of the v1.5.0 release, not in the repository: the asset policy allows only text here. -->
+<!-- The pictures are drawn by the launcher's own render tests (MUD_LAUNCHER_SHOTS, MUD_MENU_SHOT) on sample
+     PCs and kept as files of the v2.0.0 release, not in the repository: the asset policy allows only text here. -->
 <p align="center">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.5.0/launcher-home-nvidia.png" alt="The launcher's Home page on an NVIDIA card: ready to play, with the row of checks along the bottom" width="49%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.5.0/launcher-home-amd.png" alt="The launcher's Home page on an AMD card" width="49%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.5.0/launcher-pc-checks.png" alt="PC Checks: driver, page file, shader cache and Windows settings, each with a fix" width="49%">
-  <img src="https://github.com/notcmac/Mudskipper/releases/download/v1.5.0/launcher-settings.png" alt="Settings: upscaler, frame generation, frame cap and more" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/launcher-home-nvidia.png" alt="The launcher's Home page on an NVIDIA card, ready to play" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/launcher-settings.png" alt="Settings: search, presets, the upscaler and frame generation, with the video memory meter" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/launcher-ready-check.png" alt="Ready Check: the usual causes of crashes and low frame rates, each with a fix" width="49%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/f1-menu-picture.png" alt="The in-game F1 menu, Picture page" width="49%">
 </p>
 
-**[Download the latest release](https://github.com/notcmac/Mudskipper/releases/latest)** &nbsp;|&nbsp; **[Join the Discord](https://discord.com/invite/UjhwgXUuue)** &nbsp;|&nbsp; [What's new in 2.0.0](docs/release-notes/v2.0.0.md)
+<p align="center">
+  <b><a href="https://github.com/notcmac/Mudskipper/releases/latest">Download Mudskipper 2.0</a></b> &nbsp;·&nbsp;
+  <b><a href="https://discord.com/invite/UjhwgXUuue">Join the Discord</a></b> &nbsp;·&nbsp;
+  <a href="docs/release-notes/v2.0.0.md">What's new in 2.0</a>
+</p>
 
-## One file, everything inside
+## What's new in 2.0
 
-There is nothing to install, unzip or download on the side. `mudskipper.exe` carries:
+- **A faster NVIDIA engine.** Reworked shaders, shadow work kept ready from the start instead of built while you play, and smarter use of the processor and video memory.
+- **A rebuilt launcher** with a proper setup wizard, Ready Check, Saves and Mods pages, searchable settings with presets and profiles, a live Console, five skins and a window that remembers its size.
+- **A rebuilt F1 menu**, the same on AMD and NVIDIA: Picture, Effects, Graphics (Experimental) and Controls, with field of view, screen effects, motion blur, rain and weather fixes, stick curves and on-screen performance alerts.
+- **One mod menu everywhere.** VISE is built in on both engines.
 
-- **the launcher**, which checks your PC, prepares the game's shaders and starts the game;
-- **two engines**: Mudskipper's own engine for AMD Radeon cards, and the CMAC Engine for NVIDIA cards;
-- **the upscalers**: NVIDIA's DLSS, DLSS frame generation and Reflex files, and AMD's FidelityFX (FSR) files;
-- **the extras**: PlayStation controller support, the in-game menus in nine languages, and the VISE mod menu.
+Full list: [release notes for 2.0.0](docs/release-notes/v2.0.0.md).
 
-Put it in the game's folder and double-click it. The launcher reads your graphics card and picks the engine by itself:
+### How fast
 
-| Your graphics card | The engine that plays | Upscaling and frame generation |
-|---|---|---|
-| **AMD Radeon** | **Mudskipper engine** | FSR 4 (RX 9000) or FSR 3.1, Mudskipper's own frame generation, Anti-Lag 2 |
-| **NVIDIA GeForce RTX** (and any card that is not AMD) | **CMAC Engine** | DLSS, DLSS frame generation, Reflex |
-
-Two engines, not one engine stretched over both: each is tuned for its own hardware, and they share the same menus, keys and launcher, so the game feels the same on either.
-
----
-
-## AMD side: the Mudskipper engine
-
-**Mudskipper's own engine, built by Mud for this project.** It is made to get the best performance and the best picture a Radeon card can give today, and every part of it is tuned for AMD's hardware.
-
-- **FSR 4 on RX 9000 cards, FSR 3.1 on the rest.** AMD's own FidelityFX files are packed in, signed and unchanged.
-- **Mudskipper's own frame generation.** Extra frames are made from the game's own motion data and shown on their own lane, with the HUD kept still. It's switched on and off in F1.
-- **AMD Anti-Lag 2** for a quicker response.
-- **Ray tracing on the card's ray-tracing hardware**: reflections and shadows.
-- **Its own shader translator.** The console's GPU programs are turned into DirectX 12 for your Radeon, and the launcher compiles them before you play.
-- **Memory and frame-time work.** Less video memory used, steadier frames, no audio crackle in heavy scenes, and a watcher that names the cause if the card stalls.
-- **Mods.** `.dll` and `.asi` mods in a `mods` folder load as the game starts, just as on the NVIDIA side.
-- **The same menus as NVIDIA.** F1 settings, the F3 performance panel and the VISE mod menu look and work the same on both engines.
-
-### The first start on AMD: translate, then warm
-
-The console's GPU programs can't run on a PC graphics card as they are. Before your first game, Mudskipper turns them into DirectX 12 code for your Radeon, and AMD's driver builds the game's pipelines from that code. The first time you press **Play**, choose **Compile now** (or turn on **Always compile pipelines before playing**). The bar goes through two steps:
-
-1. **Translating shaders.** Mudskipper's own translator converts each of the game's GPU programs and keeps the result in its shader cache. This takes a few minutes. If you stop it, it carries on from where it was the next time.
-2. **Warming every known pipeline.** AMD's driver compiles about 88,000 pipelines from those shaders and keeps them in its own shader cache. This is about 13 minutes on a 16-thread processor such as a Ryzen 7 9800X3D. A processor with half the threads takes about twice as long.
-
-Plan on 10 to 20 minutes in all; then the game starts, free of shader stutter. **PLAY NOW** on the bar starts the game at any point. With **Always compile pipelines before playing** on, the game's start screen then waits until the pipelines are made, and pressing X or A there tells you why.
-
-It happens once. It runs again after a new graphics driver (which empties the driver's cache), if you clear the shader cache in AMD Software, or after a Mudskipper update that changes the translator. The release notes say when that is.
-
-> **Give it a few games.** The compile covers every pipeline the launcher knows of, but your first few games can still meet new ones: a place, a mission or an effect you haven't seen yet. Each new one is kept, so it stutters only that once. Play a few sessions, or for a while, and the stutter goes away for good.
-
----
-
-## NVIDIA side: the CMAC Engine
-
-**The CMAC Engine is not a copy of one port.** It starts from LarpCity's open-source engine and brings together the core work of the major open-source projects for this title: vodka, MiniXS, larp-amd, Darner, Kelvaroq, VI-Ultrawide and many single fixes from their contributors. Each is credited by name in [CREDITS.md](CREDITS.md), down to the change ([port notes](nvidia/cmac-port-notes.md)). On top of that sits a large body of our own work:
-
-- **DLSS, DLSS frame generation and Reflex**, NVIDIA's own, packed in. Frame generation doesn't rebuild its frames when the HUD changes (a vehicle spawned, a menu switched), which used to cause a hitch of 40 to 57 ms.
-- **The speed pack, on by default.** Faster shader maths, a lighter render-context clear on Intel processors, tighter texture memory, buffers moved back to the card when there is room, and cached lookups while command lists are translated. Any one can be turned off (see [Extra settings](#extra-settings)). The game's own anti-aliasing stays on since 1.5: leaving it out changed the picture, and benchmarks showed the pack is faster without it.
-- **Memory work for every card size**: card copies that ask only whether the card has room, memory committed in pieces, idle textures aged out on time as well as frames.
-- **Mudskipper's menus.** The F1 settings menu, the F3 performance panel and the VISE mod menu, the same as on AMD.
-- **A faster first start** (below), and **ray tracing**, with Darner's lighting stand-in where ray tracing is off. Ultrawide output is an option.
-
-### Against LarpCity and vodka
-
-One tester's RTX 5080 ran the same route, at the same settings, through each NVIDIA build (RTSS, about 85 seconds each):
+Same PC (RTX 5070 Ti, Ryzen 7 9800X3D), same route, same settings, recorded with MSI Afterburner over five to six minutes:
 
 | Build | Average | 1% low | 0.1% low |
 |---|---|---|---|
-| **Mudskipper 1.5 (CMAC Engine)** | **49.9 fps** | **29.1** | **24.2** |
-| vodka | 46.1 fps | 23.8 | 19.7 |
-| LarpCity's main build | 41.3 fps | 14.4 | 4.0 |
+| **Mudskipper 2.0 (NVIDIA engine)** | **53.6 fps** | **28.7** | **22.8** |
+| Another open-source port, average of its four runs | 50.7 fps | 22.8 | 16.1 |
+| Mudskipper development builds, a week earlier | about 45 fps | about 26 | about 14 |
 
-The 1% and 0.1% lows are the stutter figures: the higher, the smoother. LarpCity and vodka were run the evening before, before that PC's page file was set to a fixed size, so their lows may be a little better on a fixed page file. Yours will differ with your processor.
+Held still at the same spot, 2.0 averages 66.2 fps against 54.7 for our last public release (1.5.4). The 1% and 0.1% lows are the stutter figures: the higher, the smoother. Your numbers will differ with your processor and card.
 
-### The first start on NVIDIA: 10 to 15 minutes, once
+## Two engines, one experience
 
-The first time you press **Play**, choose **Compile now**. The launcher prepares every one of the game's pipelines for your card, so you never stutter on a new shader in play. It is quicker than LarpCity's own first start, compiling up to 16 pipelines at once on most PCs. What you will see:
+| Your graphics card | The engine that plays | Upscaling and frame generation |
+|---|---|---|
+| **NVIDIA GeForce RTX** (and any card that is not AMD) | **CMAC Engine** | DLSS, DLSS frame generation, Reflex |
+| **AMD Radeon** | **Mudskipper engine** | FSR 4 (RX 9000) or FSR 3.1, Mudskipper's own frame generation, Anti-Lag 2 |
 
-1. **A few minutes to reach about 2,500.** These are the ones the rest are built from.
-2. **A jump to about 58,000.** That happens quickly.
-3. **The rest over the next few minutes.**
+Each engine is tuned for its own hardware. The launcher, setup, F1 menu, F3 performance panel, VISE mod menu, keys and saves are shared, so the game feels the same on either.
 
-Plan on 10 to 15 minutes in all. It happens once. It runs again only after a new graphics driver, or an update that changes the engine's shaders, and the release notes say when that is.
+### NVIDIA: the CMAC Engine
 
-> **Give it a few games.** The compile covers every pipeline the launcher knows of, but your first few games can still meet new ones: a place, a mission or an effect you haven't seen yet. Each new one is kept, so it stutters only that once. Play a few sessions, or for a while, and the stutter goes away for good.
+The CMAC Engine starts from LarpCity's open-source engine and brings together the best work of the open-source projects for this title, each credited in [CREDITS.md](CREDITS.md) down to the change ([port notes](nvidia/cmac-port-notes.md)). On top sits our own work:
 
----
+- **DLSS, DLSS frame generation and Reflex**, NVIDIA's own, packed in.
+- **Faster shaders.** The game's GPU programs are translated with a tuned translator, and the heaviest passes run in hand-optimised forms.
+- **No building while you play.** Pipelines, including the shadow ones, are prepared before you enter the world.
+- **The speed pack**, on by default: faster shader maths, tighter texture memory, fewer copies, smarter submission to the card.
+- **Memory work for every card size**, from 8 GB to 32 GB.
+
+### AMD: the Mudskipper engine
+
+Mudskipper's own engine, built for Radeon cards:
+
+- **FSR 4 on RX 9000 cards, FSR 3.1 on the rest**, with AMD's own FidelityFX files packed in, unchanged.
+- **Mudskipper's own frame generation**, made from the game's motion data, with the HUD kept still.
+- **AMD Anti-Lag 2**, and **ray tracing** on the card's ray-tracing hardware, with flicker-free reflections.
+- **Its own shader translator**, compiled before you play.
 
 ## The launcher
 
-The launcher is where Mudskipper starts, and it does the setup for you.
+<p align="center">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/launcher-saves.png" alt="Saves: backups, import and a fresh start" width="32%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/launcher-mods.png" alt="Mods: VISE, plugins and scripts on or off" width="32%">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/launcher-console.png" alt="The Console: the game's live output and the bug report button" width="32%">
+</p>
 
-- **It tells you what's wrong before you play.** A row of checks along the bottom turns green when you're ready. Click any amber or red one and it opens the page that fixes it.
-- **PC Checks** looks at your graphics driver, page file, shader cache and Windows settings, and offers to fix each one in a click. On a lower-end PC it can apply recommended settings for your card.
-- **No shader stutter.** It compiles the game's pipelines before you play, with a progress bar and an honest time left. If **Always compile pipelines before playing** is off, Play asks you to turn it on first. With it on, the game's start screen waits until every pipeline is made: pressing X or A there shows why, instead of starting.
-- **Settings for everything**: upscaler, frame generation, frame cap, Reflex or Anti-Lag, ray tracing, field of view, screen effects and controls. Each engine shows only the settings it uses.
-- **Your saves are safe.** Before every Play it backs up your saves (the newest 10 are kept). It can also start a fresh game or import a save.
-- **A Console and bug reports.** You can watch the game's live output. One button makes a bug report zip, with your Windows user and computer names taken out.
-- **Updates**: it tells you when a new Mudskipper is out, and nothing is downloaded until you say yes.
-- **Nine languages.** It is friendly and readable, and it stays open while you play.
+- **Ready Check** looks over your PC for the usual causes of crashes and low frame rates (driver, page file, shader cache, Windows settings). It explains what it found and offers a fix, changes nothing until you say so, and anything it changes can be undone.
+- **Prep and play** prepares every shader before the game opens, with a realistic time left for your PC.
+- **Settings** with search, presets and profiles, and a meter for how much video memory the game gets. Each engine shows only the settings it uses.
+- **Saves** are backed up before every Play (the newest 10 are kept). Import a save or start fresh in a click.
+- **Mods**: turn VISE, its plugins and scripts on or off. `.dll` and `.asi` mods in a `mods` folder load with the game.
+- **Console and bug reports**: watch the game's live output, and make a bug report zip with your Windows user and computer names taken out.
+- **Updates** are checked and verified before they are installed, and nothing downloads until you say yes.
+- **Five skins**, nine languages, and a window that remembers its size and place.
+
+## The F1 menu
+
+<p align="center">
+  <img src="https://github.com/notcmac/Mudskipper/releases/download/v2.0.0/f1-menu-effects.png" alt="The F1 menu's Effects page: field of view, screen effects and weather" width="70%">
+</p>
+
+Press **F1** in the game. Four pages, the same on both engines (only settings that belong to one engine, such as DLSS, differ):
+
+- **Picture**: window mode, resolution, frame cap, upscaler, frame generation, motion blur.
+- **Effects**: field of view for third and first person, on foot and in a vehicle; vignette, film grain, lens flares and the aim and speed vignette; a rain fix and a weather fix.
+- **Graphics (Experimental)**: the game's own detail settings.
+- **Controls**: stick sensitivity and curves for each stick, controller and PlayStation options, and on-screen performance alerts.
 
 ## What you need
 
 - Windows 10 or 11 (64-bit) and a processor with AVX2
-- An NVIDIA RTX or AMD Radeon card with **8 GB** of video memory or more (12 GB or more recommended) and **Resizable BAR** turned on in the BIOS. On an 8 GB card, play at 1080p with ray tracing **Off**: Windows gives the game only about 6.3 to 6.8 GB of it, and ray tracing overflows that.
-- **32 GB of RAM** (64 GB recommended; a 16 GB PC gets lighter settings by itself)
-- A fixed page file of 32 GB (32768 MB) or more, set by hand or by **PC Checks** (one that Windows sizes grows while you play, and that stutters)
+- An NVIDIA RTX or AMD Radeon card with **8 GB** of video memory or more (12 GB or more recommended) and **Resizable BAR** on in the BIOS. On an 8 GB card, play at 1080p with ray tracing **Off**.
+- **32 GB of RAM** (16 GB works with lighter settings, chosen for you)
+- A fixed page file of 32 GB or more (**Ready Check** sets it for you)
 - Your own copy of the game
 
 ## Get playing
 
-1. Download `mudskipper.exe` from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest). That one file is all you need.
-2. Put it in the game's folder: the one with `MicrosoftGame.config` in it.
-3. Double-click it. If Windows says it protected your PC, click **More info**, then **Run anyway**. The launcher opens, finds the game and your card, and shows its checks.
-4. Press **Play**. The first time, choose **Compile now** and let it finish (see the first start on [AMD](#the-first-start-on-amd-translate-then-warm) or [NVIDIA](#the-first-start-on-nvidia-10-to-15-minutes-once)).
+1. Download **`Mudskipper-2.0.0-Setup.exe`** from the [latest release](https://github.com/notcmac/Mudskipper/releases/latest) and run it. Pick where to install; no admin prompt. (Prefer one file? `mudskipper.exe` on the same release runs on its own from the game's folder.)
+2. If Windows shows a blue SmartScreen box, click **More info**, then **Run anyway**. The setup is not signed yet.
+3. Open Mudskipper, point it at the game's folder (the one with `MicrosoftGame.config`), and let **Ready Check** go green.
+4. Press **Play**. The first time, let it prepare the shaders: 10 to 20 minutes, once. It runs again only after a new graphics driver or an update that changes the shaders.
 5. In the game, press **F1** for the settings menu.
 
-Your saves, settings and logs are kept in `%LOCALAPPDATA%\mudskipper`. The best settings for every RTX 20 to 50 and Radeon RX 6000 to 9000 card are in `BEST-SETTINGS.txt` on each release, and in [docs/best-settings-by-card.md](docs/best-settings-by-card.md).
+Running the setup again updates or repairs your install. Your saves, settings and logs live in `%LOCALAPPDATA%\mudskipper`. The best settings for every RTX 20 to 50 and Radeon RX 6000 to 9000 card are in `BEST-SETTINGS.txt` on each release and in [docs/best-settings-by-card.md](docs/best-settings-by-card.md).
 
-**Before playing,** close programs that use the graphics card or a lot of memory, such as browsers with many tabs or screen recorders. Windows gives the game less video memory while they run.
+> **Give it a few games.** The first few sessions can still meet a new place or effect. Each one is kept, so it stutters only once.
 
 ### Extra settings
 
-Engine switches go in the text box at the bottom of **Settings > Performance**, as `NAME=value`, several separated by `; ` (for example `MUD_SKIP_INTRO=1`). Delete one to go back to its default. `CMAC_SPEED_PACK=0` turns the NVIDIA speed pack off. Every switch of both engines is listed in [docs/parity-matrix.md](docs/parity-matrix.md). The AMD engine's switches are explained in [docs/reference.md](docs/reference.md), and the CMAC Engine's in [nvidia/cmac/docs/environment-variables.md](nvidia/cmac/docs/environment-variables.md).
-
+Engine switches go in the text box at the bottom of **Settings > Advanced**, as `NAME=value`, separated by `; ` (for example `MUD_SKIP_INTRO=1`). Every switch of both engines is listed in [docs/parity-matrix.md](docs/parity-matrix.md), explained in [docs/reference.md](docs/reference.md) (AMD) and [nvidia/cmac/docs/environment-variables.md](nvidia/cmac/docs/environment-variables.md) (NVIDIA).
 ## Keys in the game
 
 | Key | What it does |
@@ -163,14 +148,13 @@ Engine switches go in the text box at the bottom of **Settings > Performance**, 
 | Problem | What to do |
 |---|---|
 | The launcher's bottom row is not all green | Click the amber or red check: it opens the page that fixes it. |
-| Windows Defender blocks or deletes `mudskipper.exe` | A false alarm: the file is not signed and carries other programs inside it. Restore it and add the game's folder to Defender's exclusions, or [build it yourself](#build-it-yourself). |
-| Stutters | Let the launcher compile the pipelines (Play, then **Compile now**). After a new graphics driver this runs again. The first few games can still find new pipelines; each is kept, so play a few sessions and it settles. Check that the page file is a fixed size (**PC Checks**). |
-| The game won't start or crashes | The launcher says the likely cause when the game closes. If that does not help: **Settings**, **Performance**, **Safe settings**, then try again. |
-| "Device Removed" on NVIDIA | Open **PC Checks**: it raises the driver's shader memory for you. More: [On an NVIDIA RTX card](docs/reference.md#on-an-nvidia-rtx-card). |
-| Low frame rate | Pick a faster upscaler setting (DLSS Balanced, or FSR Balanced) or lower ray tracing under **Settings**, **Graphics**. Your card's best settings are in `BEST-SETTINGS.txt`. |
+| Windows Defender blocks or deletes Mudskipper | A false alarm: the files are not signed and carry other programs inside them. Restore it and add the install folder to Defender's exclusions, or [build it yourself](#build-it-yourself). |
+| Stutters | Let the launcher prepare the shaders before playing. After a new graphics driver this runs again. Check that the page file is a fixed size (**Ready Check**). |
+| The game won't start or crashes | The launcher says the likely cause when the game closes. If that does not help, reset the settings and try again. |
+| "Device Removed" on NVIDIA | Open **Ready Check**: it raises the driver's shader memory for you. |
+| Low frame rate | Pick a faster upscaler setting (DLSS or FSR Balanced) or lower ray tracing. Your card's best settings are in `BEST-SETTINGS.txt`. |
 
 To report a bug, press `F4` when it happens, make the launcher's bug report (**Settings**, **Console**, **Bug report**: a zip on your Desktop), and attach it to a [new issue](https://github.com/notcmac/Mudskipper/issues/new/choose). What each crash code means: [docs/crash-guide.md](docs/crash-guide.md). For quick help, ask on [Discord](https://discord.com/invite/UjhwgXUuue).
-
 ## Build it yourself
 
 You can build `mudskipper.exe` from this repository yourself. You need [Rust](https://rustup.rs/) (the version is pinned in `rust-toolchain.toml`) and Visual Studio Build Tools with "Desktop development with C++".
