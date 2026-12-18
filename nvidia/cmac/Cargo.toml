@@ -17,6 +17,13 @@ cmac-loader = { path = "crates/cmac-loader" }
 cmac-hle = { path = "crates/cmac-hle" }
 cmac-gpu = { path = "crates/cmac-gpu" }
 cmac-shader = { path = "crates/cmac-shader" }
+# 2026-12-18. vodka 0.7.7's translator, its `larp-shader` crate whole and unedited
+# (skuza-oss/vodka, GPL-3.0-or-later, 6a4f304), as a second translator behind
+# `CMAC_SHADER_TRANSLATOR=vodka077` (`cmac-gpu`'s `vodka077`; off unless set). Its sources name
+# their tracing crate `larp_tracy`: this tree's, which has the same macros, under that name,
+# so the crate's files stay as they are upstream.
+larp-shader = { path = "crates/larp-shader" }
+larp-tracy = { package = "cmac-tracy", path = "crates/cmac-tracy" }
 cmac-formats = { path = "crates/cmac-formats" }
 cmac-pipeline = { path = "crates/cmac-pipeline" }
 cmac-game = { path = "crates/cmac-game" }

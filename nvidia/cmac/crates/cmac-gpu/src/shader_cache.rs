@@ -159,6 +159,14 @@ fn build() -> &'static [u8; 32] {
             hash.update(b"fast floats");
             hash.update(form.as_bytes());
         }
+        // 2026-12-18. And the other translator while `CMAC_SHADER_TRANSLATOR` names it
+        // (`crate::vodka077`: vodka 0.7.7's, with its sources and its settings as it runs):
+        // nothing while it does not, so the keys are the ones they were; with it every key
+        // is another, and the two translators' entries never mix.
+        if crate::vodka077::on() {
+            hash.update(b"translator vodka077");
+            hash.update(&crate::vodka077::key());
+        }
         // cmac-key:added-end
         *hash.finalize().as_bytes()
     })
@@ -168,6 +176,9 @@ fn build() -> &'static [u8; 32] {
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     // cmac-key:added-begin
+    if vodka_translates(container) {
+        return vodka_translation(container, false, false);
+    }
     say_mesh_folds();
     if keeps_unpromoted(container) {
         if let Some(kept) = trial_translation(container) {
@@ -242,6 +253,9 @@ fn keeps_unpromoted(container: &[u8]) -> bool {
 /// program with a replacement ([`keeps_unpromoted`]) and for a stage of a pipeline whose root
 /// signature has no room for its promoted form (`pipeline::host`; vodka's "lean" stages).
 pub(crate) fn host_shader_unpromoted(container: &[u8], quad_masked: bool) -> Result<HostShader, String> {
+    if vodka_translates(container) {
+        return vodka_translation(container, quad_masked, true);
+    }
     let translate = move |c: &[u8]| {
         cmac_shader::emit::with_promotion(false, || {
             if quad_masked {
@@ -255,6 +269,55 @@ pub(crate) fn host_shader_unpromoted(container: &[u8], quad_masked: bool) -> Res
     let id = if quad_masked { "shader-quad-mask-unpromoted.dxil" } else { "shader-unpromoted.dxil" };
     translation(container, id, translate)
 }
+
+/// 2026-12-18. Whether the program of `container` is translated by vodka 0.7.7's translator
+/// (`CMAC_SHADER_TRANSLATOR=vodka077`, `crate::vodka077::translates`): every program in such a run
+/// but one the replacement folder has code for, which keeps the translation it has without
+/// the switch.
+fn vodka_translates(container: &[u8]) -> bool {
+    crate::vodka077::translates(container)
+}
+
+/// 2026-12-18. The screen effects left out of the program of `container` where vodka 0.7.7's
+/// translator translates it: of those asked ([`postfx_asked`]), the ones that translator
+/// leaves out of this program.
+pub(crate) fn vodka_strips(container: &[u8]) -> Strips {
+    crate::vodka077::strips(container, postfx_asked())
+}
+
+/// 2026-12-18. The translation of a program by vodka 0.7.7's translator
+/// ([`vodka_translates`]), from the cache when there is one: the quad mask variant with
+/// `quad_masked`, the form without promoted bindings with `unpromoted` (a lean stage's), each
+/// an entry of its own under names no translation of this tree's translator has. The screen
+/// effects left out, the rules by hash and the diagnostics mark that go into the entry's key
+/// are that translator's own (vodka's `shader_cache::translation`).
+fn vodka_translation(container: &[u8], quad_masked: bool, unpromoted: bool) -> Result<HostShader, String> {
+    let id = match (quad_masked, unpromoted) {
+        (false, false) => "vodka077.dxil",
+        (true, false) => "vodka077-quad-mask.dxil",
+        (false, true) => "vodka077-unpromoted.dxil",
+        (true, true) => "vodka077-quad-mask-unpromoted.dxil",
+    };
+    let strips = vodka_strips(container);
+    let translate = move |c: &[u8]| crate::vodka077::translate(c, quad_masked, unpromoted, strips);
+    let out = match CACHE.get() {
+        Some(cache) => cached(
+            cache,
+            id,
+            build(),
+            cmac_shader::emit::host_uses_wave32(),
+            crate::vodka077::differs_by_diagnostics(container),
+            &postfx_key(crate::vodka077::rules_for(container), strips),
+            container,
+            translate,
+        ),
+        None => translate(container),
+    };
+    if strips.any() {
+        stripped(container, id, strips, &out);
+    }
+    out
+}
 // cmac-key:added-end
 
 /// The quad mask variant of a pixel program's translation
@@ -262,6 +325,9 @@ pub(crate) fn host_shader_unpromoted(container: &[u8], quad_masked: bool) -> Res
 /// is one: an entry of its own, beside the program's translation.
 pub(crate) fn host_shader_quad_masked(container: &[u8]) -> Result<HostShader, String> {
     // cmac-key:added-begin
+    if vodka_translates(container) {
+        return vodka_translation(container, true, false);
+    }
     if keeps_unpromoted(container) {
         return host_shader_unpromoted(container, true);
     }
@@ -625,6 +691,9 @@ fn encode(s: &HostShader) -> Vec<u8> {
         word(&mut out, entry);
     }
     // cmac-key:added-begin
+    // 2026-12-18. What a translation of vodka 0.7.7's translator says beyond these fields
+    // (`crate::vodka077::More`): nothing for a translation of this tree's translator.
+    crate::vodka077::encode_more(&s.dxil, &mut out);
     // 2026-12-17. The promoted bindings, behind everything else and only where there are any:
     // the entry of a translation without them is the bytes it was.
     if !s.promoted.is_empty() {
@@ -671,7 +740,14 @@ const PROMOTED_SRVS: &[u8; 4] = b"PRS1";
 /// The promoted bindings at the end of an entry, `rest` being what follows the fields every
 /// entry has: none where nothing follows; `None` for anything else that is not a whole list
 /// of them with at least one.
-fn decode_promoted(rest: &mut &[u8]) -> Option<cmac_shader::emit::Promoted> {
+///
+/// 2026-12-18. `raw_base`: the first register a raw root view of this entry's translation may
+/// have ([`decode`]: this tree's translator numbers them from `t160`, vodka 0.7.7's, whose
+/// entries hold `crate::vodka077::More`, from `t128`). Read against this tree's alone, every
+/// entry of the other translator with such a view was no entry: unreadable, deleted and
+/// translated again at each start (10,902 of 19,549 programs on the rig, some 2,200
+/// thread-seconds a start).
+fn decode_promoted(rest: &mut &[u8], raw_base: u8) -> Option<cmac_shader::emit::Promoted> {
     let mut promoted = cmac_shader::emit::Promoted::default();
     if rest.is_empty() {
         return Some(promoted);
@@ -710,7 +786,7 @@ fn decode_promoted(rest: &mut &[u8]) -> Option<cmac_shader::emit::Promoted> {
             return None;
         }
         for _ in 0..n {
-            let base = cmac_shader::emit::PROMOTED_SRV_BASE;
+            let base = raw_base;
             let register = u8::try_from(word()?).ok().filter(|&r| r >= base && usize::from(r - base) < cmac_shader::emit::PROMOTED_SRVS_MOST)?;
             promoted.srvs.push((register, u8::try_from(word()?).ok()?, word()?, word()?));
         }
@@ -780,6 +856,68 @@ fn an_entry_without_promoted_bindings_is_the_bytes_it_was_and_one_with_them_read
     shader.promoted.table_srvs.clear();
     shader.promoted.table_uavs.clear();
     assert_eq!(decode(&encode(&shader)).as_ref(), Some(&shader));
+}
+
+/// 2026-12-18. An entry of vodka 0.7.7's translator reads back with its raw root views where
+/// that translator numbers them, below this tree's first: it was no entry before, and so was
+/// translated again at every start. An entry of this tree's translator with such a register
+/// is still none, and so is the other's with one past the registers such views have.
+#[cfg(test)]
+#[test]
+fn an_entry_of_the_other_translator_reads_back_with_its_raw_root_views() {
+    let theirs = crate::vodka077::PROMOTED_SRV_BASE;
+    assert!(theirs < cmac_shader::emit::PROMOTED_SRV_BASE);
+    let most = cmac_shader::emit::PROMOTED_SRVS_MOST as u8;
+    // (Each with host code of its own: what the other translator says beyond the record is
+    // kept by the host code, for the whole test run.)
+    let shader = |mark: u8, register: u8| {
+        let mut promoted = cmac_shader::emit::Promoted::default();
+        promoted.srvs.push((register, 1, 9, 24));
+        HostShader {
+            stage: HwStage::Ps,
+            dxil: vec![0x44, 0x58, 0x42, 0x43, 0x77, mark],
+            user_data: Vec::new(),
+            samplers: Vec::new(),
+            static_samplers: Vec::new(),
+            root_cbvs: Vec::new(),
+            root_srvs: vec![register],
+            root_uavs: Vec::new(),
+            root_indexed_views: Vec::new(),
+            half_views: Vec::new(),
+            half_accesses: 0,
+            lds_meetings: [0, 0],
+            constant_reads: Vec::new(),
+            slot_views: Vec::new(),
+            promoted,
+        }
+    };
+    // The entry as the cache holds it for the other translator: what that translator says
+    // beyond the record (`crate::vodka077::encode_more`: its mark, its flags, the bundle's
+    // slot, the shift base, no sampler table) in front of the promoted bindings.
+    let entry_of = |s: &HostShader| {
+        let plain = encode(s);
+        let at = plain.windows(4).position(|w| w == PROMOTED).expect("promoted bindings");
+        let mut entry = plain[..at].to_vec();
+        entry.extend(crate::vodka077::MARK);
+        entry.extend([0u8; 16]);
+        entry.extend(&plain[at..]);
+        entry
+    };
+    let ours = shader(1, theirs + 1);
+    assert_eq!(decode(&encode(&ours)), None, "no raw root view of this tree's translator is below its first register");
+    let made = shader(2, theirs + 1);
+    let entry = entry_of(&made);
+    assert_eq!(decode(&entry).as_ref(), Some(&made));
+    // And once more: the entry read at the next start.
+    assert_eq!(decode(&entry).as_ref(), Some(&made));
+    let last = shader(3, theirs + most - 1);
+    assert_eq!(decode(&entry_of(&last)).as_ref(), Some(&last));
+    let past = shader(4, theirs + most);
+    assert_eq!(decode(&entry_of(&past)), None);
+    // This tree's own are read as they were.
+    let own = shader(5, cmac_shader::emit::PROMOTED_SRV_BASE + 1);
+    assert_eq!(decode(&encode(&own)).as_ref(), Some(&own));
+    assert_eq!(decode(&entry_of(&shader(6, cmac_shader::emit::PROMOTED_SRV_BASE + 1))), None, "the other translator has no view there");
 }
 // cmac-key:added-end
 
@@ -866,7 +1004,19 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
         slot_views.push((u8::try_from(r.word()?).ok()?, r.word()?));
     }
     // cmac-key:added-begin
-    let promoted = decode_promoted(&mut r.0)?;
+    // (2026-12-18: kept by the host code for the layer, `crate::vodka077::more_of`.)
+    let before = r.0.len();
+    if !crate::vodka077::decode_more(&dxil, &mut r.0) {
+        return None;
+    }
+    // 2026-12-18. An entry that held it is of vodka's translator, whose raw root views are
+    // numbered from its own first register (`t128`), not from this tree's (`t160`).
+    let raw_base = if r.0.len() != before {
+        crate::vodka077::PROMOTED_SRV_BASE
+    } else {
+        cmac_shader::emit::PROMOTED_SRV_BASE
+    };
+    let promoted = decode_promoted(&mut r.0, raw_base)?;
     // cmac-key:added-end
     r.0.is_empty().then_some(HostShader {
         stage,

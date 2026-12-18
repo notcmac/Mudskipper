@@ -483,6 +483,18 @@ pub(crate) struct Stage {
     /// (`CMAC_PROMOTE_BUNDLE`, [`PromotedBundle`]); none unless the switch
     /// is set and the stage reads more views than it has DWORDs for.
     pub(crate) promoted_bundle: Option<PromotedBundle>,
+    /// 2026-12-18. Its unordered-access views that share one root descriptor
+    /// table, where vodka 0.7.7's translator made the stage and gave it two
+    /// or more (`CMAC_SHADER_TRANSLATOR=vodka077`, [`vodka_params`]): bound as the
+    /// bundle above is. None for every stage of this tree's translator.
+    pub(crate) promoted_uav_bundle: Option<PromotedBundle>,
+    /// 2026-12-18. Its sampler tables bound as root descriptor tables
+    /// (`crate::vodka077::More::samplers`, vodka's `LARP_PROMOTE_SAMPLERS`):
+    /// the title's table root parameter, the first entry there, the count,
+    /// and our root parameter, which the bind points at the title's table in
+    /// the host's sampler heap from that entry on. Empty for every stage of
+    /// this tree's translator.
+    pub(crate) promoted_samplers: Vec<(u8, u32, u8, u32)>,
     /// 2026-12-18. Its buffer views of tables bound as raw root views
     /// (`CMAC_PROMOTE_ROOT_SRVS`, `cmac_shader::emit::Promoted::srvs`): the
     /// title's table root parameter, the entry in that table, our root
@@ -505,6 +517,11 @@ pub(crate) struct Stage {
     /// 2026-12-17. The stage runs its program's unpromoted form ([`Lean`]):
     /// the pipeline's root signature had no room for the promoted one.
     pub(crate) lean: Option<Arc<Lean>>,
+    /// 2026-12-18, `CMAC_STATIC_RANGES` ([`static_ranges`]): the stage's root parameters,
+    /// a bit each, whose data the root signature calls static while set at execute. A bind
+    /// sends those again once the list may have written buffer memory since it sent them
+    /// (`crate::draw`'s `Sent::written`). None with the switch off.
+    pub(crate) static_params: u64,
 }
 
 /// 2026-12-17. The unpromoted form of a program in a run that promotes
@@ -544,8 +561,13 @@ fn lean_of(shader: &Arc<Shader>, quad: bool) -> Option<Arc<Lean>> {
                 None => Vec::new(),
             };
             let mut host = crate::shader_cache::host_shader_unpromoted(&container, quad)?;
+            // (2026-12-18: what vodka 0.7.7's translator says beyond the record goes by
+            // the host code, which leaves the record here.)
+            let more = crate::vodka077::more_of(&host.dxil);
             let dxil: Arc<[u8]> = Arc::from(std::mem::take(&mut host.dxil));
-            Ok(Lean { translated: super::native_half(host, programs), dxil })
+            let mut translated = super::native_half(host, programs);
+            translated.vodka = more;
+            Ok(Lean { translated, dxil })
         });
         match done {
             Ok(lean) => {
@@ -1070,7 +1092,7 @@ impl HostPipeline {
         // has promoted bindings, in place of its translation from here on.
         let mut leans: Vec<Option<Arc<Lean>>> = Vec::with_capacity(stages.len());
         for &(s, _, quad) in &stages {
-            leans.push(if lean && !translation(s, quad)?.host.promoted.is_empty() {
+            leans.push(if lean && has_promotions(translation(s, quad)?) {
                 Some(lean_of(s, quad)?)
             } else {
                 None
@@ -1115,6 +1137,8 @@ impl HostPipeline {
         for (k, &(shader, visibility, quad)) in stages.iter().enumerate() {
             let translated = translation(k, shader, quad)?;
             let t = &translated.host;
+            // (2026-12-18, `CMAC_STATIC_RANGES`: the stage's own parameters begin here.)
+            let first_param = params.len();
             // 2026-12-17. The stage's promoted constant views, as their
             // root parameters are laid out below.
             let mut promoted_cbvs = Vec::new();
@@ -1154,10 +1178,13 @@ impl HostPipeline {
                 promoted_cbvs: Vec::new(),
                 promoted_tables: Vec::new(),
                 promoted_bundle: None,
+                promoted_uav_bundle: None,
+                promoted_samplers: Vec::new(),
                 promoted_srvs: Vec::new(),
                 promoted_form: form,
                 promoted_shifts: form.and_then(|form| form.shifts),
                 lean: leans[k].clone(),
+                static_params: 0,
             };
             let dwords = t.user_data_dwords();
             if dwords > 0 && stage.user_data.is_none() {
@@ -1209,8 +1236,20 @@ impl HostPipeline {
                             NumDescriptors: 1,
                             BaseShaderRegister: u32::from(slot),
                             RegisterSpace: ROOT_CBV_SPACE,
-                            Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
-                                | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+                            // 2026-12-18, `CMAC_STATIC_RANGES` (from vodka 0.7.7,
+                            // skuza-oss/vodka, GPL-3.0-or-later, 6a4f304,
+                            // `larp-gpu` `pipeline/host.rs`): the table lists'
+                            // view is written at its slot before the table is
+                            // set and the slot is held until the list has run
+                            // (`crate::draw`'s `place`), and the scratch chunk
+                            // is written on the CPU before the list is
+                            // submitted and only read by the card.
+                            Flags: if !uav && static_ranges() {
+                                D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
+                            } else {
+                                D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
+                                    | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE
+                            },
                             OffsetInDescriptorsFromTableStart: 0,
                         }));
                         let range: *const D3D12_DESCRIPTOR_RANGE1 = &**ranges.last()?;
@@ -1237,8 +1276,15 @@ impl HostPipeline {
                     // resource view like the title's own, bound from its
                     // table's entry.
                     let raw = t.promoted.srvs.iter().find(|p| kind == D3D12_ROOT_PARAMETER_TYPE_SRV && p.0 == slot);
+                    // (2026-12-18: vodka 0.7.7's translator numbers them from
+                    // `t128`, and their places in the shifts dword likewise.)
+                    let raw_base = if translated.vodka.is_some() {
+                        crate::vodka077::PROMOTED_SRV_BASE
+                    } else {
+                        cmac_shader::emit::PROMOTED_SRV_BASE
+                    };
                     if let Some(&(register, table, entry, end)) = raw
-                        && let Some(place) = register.checked_sub(cmac_shader::emit::PROMOTED_SRV_BASE)
+                        && let Some(place) = register.checked_sub(raw_base)
                         && usize::from(place) < cmac_shader::emit::PROMOTED_SRVS_MOST
                     {
                         promoted_srvs.push((table, entry, params.len() as u32, end, place));
@@ -1284,11 +1330,28 @@ impl HostPipeline {
             // 2026-12-18. The stage's views bound as tables of one view, and
             // the constant views of a replacement's promoted form (which no
             // register of the translation's root views names).
-            let (form_cbvs, tables, bundle) = promoted_params(promoted, form.is_some(), visibility, &mut params, &mut ranges);
+            // 2026-12-18. A stage vodka 0.7.7's translator made
+            // (`CMAC_SHADER_TRANSLATOR=vodka077`): its table views, bundles and
+            // sampler tables laid out as vodka's layer lays them out.
+            let (form_cbvs, tables, bundle) = match translated.vodka.as_deref().filter(|_| form.is_none()) {
+                Some(more) => {
+                    let laid = vodka_params(promoted, more, visibility, &mut params, &mut ranges);
+                    stage.promoted_uav_bundle = laid.uav_bundle;
+                    stage.promoted_samplers = laid.samplers;
+                    (Vec::new(), laid.tables, laid.bundle)
+                }
+                None => promoted_params(promoted, form.is_some(), visibility, &mut params, &mut ranges),
+            };
             promoted_cbvs.extend(form_cbvs.into_iter().map(|(table, entry, param)| (table, entry, param, 0xFF)));
             promoted_cbvs.sort_unstable();
             stage.promoted_tables = tables;
             stage.promoted_bundle = bundle;
+            // 2026-12-18, `CMAC_STATIC_RANGES`: the stage's root views whose
+            // data is static while set, called so in the signature.
+            if static_ranges() {
+                let stores = chosen.iter().any(|t| t.stores);
+                stage.static_params = static_data(&mut params[first_param..], first_param, stores);
+            }
             places.extend(super::samplers::places(&host.device, &t.static_samplers));
             for (n, s) in t.static_samplers.iter().enumerate() {
                 // (Sharpened as `CMAC_ANISO` and `CMAC_MIP_BIAS` ask: `crate::sampler::Sharpen`.)
@@ -1321,7 +1384,7 @@ impl HostPipeline {
         // have them, which is the pipeline as it is made without the switch.
         // (vodka 0.7.2; its 0.7.7 gives up one stage at a time, #2810.)
         // (2026-12-18: or without a replacement's promoted form.)
-        let promotes = |s: &Stage| !s.translated().host.promoted.is_empty() || s.promoted_form.is_some();
+        let promotes = |s: &Stage| has_promotions(s.translated()) || s.promoted_form.is_some();
         if goes_lean(root_cost(&params).0, lean, bound.iter().map(promotes)) {
             tracing::debug!(
                 ?shaders,
@@ -1560,7 +1623,20 @@ impl HostPipeline {
             // each attempt and preserve warm-up's deliberate on-disk skip.
             // (2026-12-17: nor a pair with a lean stage, which is linked
             // from the stages' own translations, not their unpromoted forms.)
-            let paired = if !is_amd
+            // 2026-12-18. A mesh stage vodka 0.7.7's translator made as its
+            // reduced form (`CMAC_SHADER_TRANSLATOR=vodka077`) is linked to its pixel
+            // stage by that translator, or the pipeline is refused.
+            let reduced = chosen.first().is_some_and(|t| t.vodka.as_ref().is_some_and(|more| more.mesh_reduced));
+            let paired = if reduced {
+                let lean: Vec<bool> = leans.iter().map(Option::is_some).collect();
+                match linked::vodka_pair(&stages, &chosen, &lean, dxil(0), dxil(1)) {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        tracing::warn!(?shaders, %error, "host pipeline: a reduced mesh stage does not link to its pixel stage");
+                        return refuse("a reduced mesh stage that does not link to its pixel stage", shaders);
+                    }
+                }
+            } else if !is_amd
                 && quad_stage.is_none()
                 && cmac_shader::emit::rev9_mesh_enabled()
                 && leans.iter().all(Option::is_none)
@@ -2134,6 +2210,149 @@ fn root_descriptor_flags(
     }
 }
 
+/// 2026-12-18. `CMAC_STATIC_RANGES=1` (off unless set): a root signature says of the
+/// data a stage only reads that it is static while set at execute, as vodka 0.7.7's
+/// does (skuza-oss/vodka, GPL-3.0-or-later, 6a4f304, `larp-gpu` `pipeline/host.rs`,
+/// whose comment names the card's cached loads of uniform data), under vodka's own
+/// conditions and none looser: the range of the table lists (`t<SLOT_TABLES>`), every
+/// root constant view, and the title's root views and the raw root views of tables'
+/// buffers where no stage of the pipeline stores to buffer memory ([`static_data`]).
+/// What stays as it was: the tables of strides and of shifts (static already), the
+/// directory of title memory by address (written while earlier lists run), ray
+/// tracing's structures (vodka calls them static and sends them again after a build;
+/// here they stay volatile), every unordered-access view, every sampler, and the
+/// promoted views' tables.
+///
+/// The signature changes, so a pipeline's blob has another name with the switch on
+/// (`super::blobs::name` hashes the signature) and the warm manifest another identity
+/// (the switch is in its environment); no shader is translated again and no key of
+/// `crate::shader_cache` moves.
+pub(crate) fn static_ranges() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("CMAC_STATIC_RANGES").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("CMAC_STATIC_RANGES: the data of table lists, root constant views and unwritten root views is called static while set");
+        }
+        on
+    })
+}
+
+/// 2026-12-18, [`static_ranges`]. Calls static while set at execute the data of the root
+/// views among `params` (a stage's own, the first of them root parameter `first`) that
+/// vodka 0.7.7 calls so: every constant view; every shader resource view but the layer's
+/// own tables and ray tracing's structures, unless a stage of the pipeline stores to
+/// buffer memory (`stores`). Returns those parameters and the table lists' (whose range
+/// is flagged where it is made), a bit each: `Stage::static_params`.
+fn static_data(params: &mut [D3D12_ROOT_PARAMETER1], first: usize, stores: bool) -> u64 {
+    use cmac_shader::emit::{SLOT_MEMORY, SLOT_SHIFTS, SLOT_STRIDES, SLOT_TABLES, sites};
+    let mut mask = 0u64;
+    for (n, p) in params.iter_mut().enumerate() {
+        let bit = 1u64.checked_shl((first + n) as u32).unwrap_or(0);
+        match p.ParameterType {
+            D3D12_ROOT_PARAMETER_TYPE_CBV | D3D12_ROOT_PARAMETER_TYPE_SRV => {
+                // SAFETY: a root view's parameter holds a root descriptor.
+                let view = unsafe { p.Anonymous.Descriptor };
+                let ours = u8::try_from(view.ShaderRegister)
+                    .is_ok_and(|s| matches!(s, SLOT_MEMORY | SLOT_SHIFTS | SLOT_STRIDES) || sites::is_rtas_slot(s));
+                if p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_CBV || !(ours || stores) {
+                    p.Anonymous = D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE,
+                            ..view
+                        },
+                    };
+                    mask |= bit;
+                }
+            }
+            D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE => {
+                // SAFETY: a table's parameter holds a table; its one range is alive
+                // (boxed, until the signature is made) or the pointer is null.
+                let range = unsafe { p.Anonymous.DescriptorTable.pDescriptorRanges.as_ref() };
+                if range.is_some_and(|r| {
+                    r.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_SRV
+                        && r.RegisterSpace == ROOT_CBV_SPACE
+                        && r.BaseShaderRegister == u32::from(SLOT_TABLES)
+                }) {
+                    mask |= bit;
+                }
+            }
+            _ => {}
+        }
+    }
+    mask
+}
+
+#[cfg(test)]
+#[test]
+fn static_data_is_called_so_under_vodkas_conditions_alone() {
+    use cmac_shader::emit::{SLOT_MEMORY, SLOT_SHIFTS, SLOT_STRIDES, SLOT_TABLES, sites};
+    const STATIC: D3D12_ROOT_DESCRIPTOR_FLAGS = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
+    const VOLATILE: D3D12_ROOT_DESCRIPTOR_FLAGS = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE;
+    let view = |kind, slot: u8| D3D12_ROOT_PARAMETER1 {
+        ParameterType: kind,
+        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+            Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                ShaderRegister: u32::from(slot),
+                RegisterSpace: ROOT_CBV_SPACE,
+                Flags: root_descriptor_flags(kind, slot),
+            },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    };
+    let range = |kind, slot: u8| {
+        Box::new(D3D12_DESCRIPTOR_RANGE1 {
+            RangeType: kind,
+            NumDescriptors: 1,
+            BaseShaderRegister: u32::from(slot),
+            RegisterSpace: ROOT_CBV_SPACE,
+            Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+            OffsetInDescriptorsFromTableStart: 0,
+        })
+    };
+    let ranges = [range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, SLOT_TABLES), range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 3)];
+    let table = |n: usize| D3D12_ROOT_PARAMETER1 {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+            DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 { NumDescriptorRanges: 1, pDescriptorRanges: &*ranges[n] },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    };
+    let made = || {
+        vec![
+            view(D3D12_ROOT_PARAMETER_TYPE_CBV, 0),
+            view(D3D12_ROOT_PARAMETER_TYPE_CBV, cmac_shader::emit::PROMOTED_CBV_BASE),
+            view(D3D12_ROOT_PARAMETER_TYPE_SRV, 5),
+            view(D3D12_ROOT_PARAMETER_TYPE_SRV, cmac_shader::emit::PROMOTED_SRV_BASE),
+            view(D3D12_ROOT_PARAMETER_TYPE_SRV, SLOT_MEMORY),
+            view(D3D12_ROOT_PARAMETER_TYPE_SRV, SLOT_STRIDES),
+            view(D3D12_ROOT_PARAMETER_TYPE_SRV, SLOT_SHIFTS),
+            view(D3D12_ROOT_PARAMETER_TYPE_SRV, sites::SLOT_RTAS),
+            view(D3D12_ROOT_PARAMETER_TYPE_UAV, 2),
+            table(0),
+            table(1),
+        ]
+    };
+    let flags = |params: &[D3D12_ROOT_PARAMETER1]| -> Vec<_> {
+        // SAFETY: each of the first nine is a root view's parameter.
+        params[..9].iter().map(|p| unsafe { p.Anonymous.Descriptor.Flags }).collect()
+    };
+    let before = flags(&made());
+    // No stage stores: the constant views, the title's view, the raw view of a table's
+    // buffer and the table lists, the stage's first parameter being the signature's third.
+    let mut params = made();
+    assert_eq!(static_data(&mut params, 2, false), (0b1111 | 1 << 9) << 2);
+    assert_eq!(flags(&params), [STATIC, STATIC, STATIC, STATIC, VOLATILE, STATIC, STATIC, VOLATILE, VOLATILE]);
+    // A stage stores: the constant views and the table lists alone.
+    let mut params = made();
+    assert_eq!(static_data(&mut params, 0, true), 0b11 | 1 << 9);
+    assert_eq!(flags(&params), [STATIC, STATIC, VOLATILE, VOLATILE, VOLATILE, STATIC, STATIC, VOLATILE, VOLATILE]);
+    // What the layer's own tables were called before is what they are called still.
+    assert_eq!([before[4], before[5], before[6], before[7]], [VOLATILE, STATIC, STATIC, VOLATILE]);
+    // A parameter past the 64th has no bit and wraps onto none.
+    assert_eq!(static_data(&mut made(), 64, false), 0);
+}
+
 /// 2026-12-18. Pushes the root parameters of a stage's promoted views
 /// (`cmac_shader::emit::Promoted`) onto `params`: with `constants`, a root
 /// constant buffer view for each constant view (a replacement's promoted
@@ -2221,7 +2440,7 @@ fn promoted_params(
             .table_srvs
             .iter()
             .filter(|v| bundled(v.3))
-            .map(|&(register, table, entry, _)| (table, entry, register - low))
+            .map(|&(register, table, entry, _)| (table, entry, register - low, 0xFF))
             .collect();
         let bundle = PromotedBundle { param: params.len() as u32, count: high - low + 1, views };
         params.push(D3D12_ROOT_PARAMETER1 {
@@ -2253,10 +2472,179 @@ pub(crate) struct PromotedBundle {
     /// view of the stage has (the null view's).
     pub(crate) count: u8,
     /// Each view: the title's table root parameter, the entry in that table,
-    /// and its place in the row.
-    pub(crate) views: Vec<(u8, u32, u8)>,
+    /// its place in the row, and (2026-12-18) for a raw buffer view of a
+    /// stage vodka 0.7.7's translator made its place in the stage's shifts
+    /// dword, else `0xFF`.
+    pub(crate) views: Vec<(u8, u32, u8, u8)>,
 }
 
+/// 2026-12-18. Whether a stage's translation has bindings promoted out of
+/// its tables: what a pipeline past the root signature's size gives up
+/// ([`goes_lean`]). A stage vodka 0.7.7's translator made may have sampler
+/// tables alone (`crate::vodka077::More::samplers`).
+fn has_promotions(t: &Translated) -> bool {
+    !t.host.promoted.is_empty() || t.vodka.as_ref().is_some_and(|more| !more.samplers.is_empty())
+}
+
+/// 2026-12-18. What [`vodka_params`] laid out: where a bind finds the
+/// stage's table views (`Stage::promoted_tables`), its bundle of shader
+/// resource views, its bundle of unordered-access views and its sampler
+/// tables (`Stage::promoted_samplers`).
+struct VodkaParams {
+    tables: Vec<(u8, u32, u32, u8)>,
+    bundle: Option<PromotedBundle>,
+    uav_bundle: Option<PromotedBundle>,
+    samplers: Vec<(u8, u32, u8, u32)>,
+}
+
+/// 2026-12-18. [`promoted_params`] for a stage vodka 0.7.7's translator
+/// made (`CMAC_SHADER_TRANSLATOR=vodka077`), whose code names its bindings as
+/// vodka's layer lays them out (skuza-oss/vodka, GPL-3.0-or-later, 6a4f304,
+/// `larp-gpu`'s `pipeline/host.rs`, after @frizzynero's Whiskey v0.1.1), in
+/// that order: a table of one view for each shader resource view outside the
+/// bundle; one table for the bundle, the last `more.bundle` of them, its
+/// range their registers from the lowest to the highest; one table of
+/// samplers for each sampler table; and for the unordered-access views a
+/// table of one view where there is one, one table over their registers
+/// where there are more. A raw buffer view's place in the shifts dword is
+/// 15 less its register, for an unordered-access view less
+/// `more.raw_uav_shift_base` too. The ranges are volatile, as this tree's.
+// Boxed so each range keeps its address while the vector grows: the parameters point at them.
+#[allow(clippy::vec_box)]
+fn vodka_params(
+    promoted: &cmac_shader::emit::Promoted,
+    more: &crate::vodka077::More,
+    visibility: D3D12_SHADER_VISIBILITY,
+    params: &mut Vec<D3D12_ROOT_PARAMETER1>,
+    ranges: &mut Vec<Box<D3D12_DESCRIPTOR_RANGE1>>,
+) -> VodkaParams {
+    const RAW: u8 = 11;
+    // One root descriptor table of one range: its root parameter. (A sampler range has no
+    // data to be volatile.)
+    let mut table = |kind: D3D12_DESCRIPTOR_RANGE_TYPE, first: u8, count: u8| {
+        ranges.push(Box::new(D3D12_DESCRIPTOR_RANGE1 {
+            RangeType: kind,
+            NumDescriptors: u32::from(count),
+            BaseShaderRegister: u32::from(first),
+            RegisterSpace: cmac_shader::emit::PROMOTED_TABLE_SPACE,
+            Flags: if kind == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER {
+                D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
+            } else {
+                D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE
+            },
+            OffsetInDescriptorsFromTableStart: 0,
+        }));
+        // (The box does not move when the vector grows.)
+        let range: *const D3D12_DESCRIPTOR_RANGE1 = &**ranges.last().expect("pushed just now");
+        params.push(D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 { NumDescriptorRanges: 1, pDescriptorRanges: range },
+            },
+            ShaderVisibility: visibility,
+        });
+        params.len() as u32 - 1
+    };
+    // One table over the registers of `shared`, each view at its place in the row.
+    fn row(
+        table: &mut dyn FnMut(D3D12_DESCRIPTOR_RANGE_TYPE, u8, u8) -> u32,
+        kind: D3D12_DESCRIPTOR_RANGE_TYPE,
+        shared: &[(u8, u8, u32, u8)],
+        shift: &dyn Fn(u8, u8) -> u8,
+    ) -> Option<PromotedBundle> {
+        let low = shared.iter().map(|v| v.0).min()?;
+        let count = shared.iter().map(|v| v.0).max()?.checked_sub(low)?.checked_add(1)?;
+        let param = table(kind, low, count);
+        let views = shared
+            .iter()
+            .map(|&(register, slot, entry, shape)| (slot, entry, register - low, shift(register, shape)))
+            .collect();
+        Some(PromotedBundle { param, count, views })
+    }
+    let srv_shift = |register: u8, shape: u8| if shape == RAW { 15u8.saturating_sub(register) } else { 0xFF };
+    let uav_shift = |register: u8, shape: u8| {
+        if shape & 0x3F == RAW { 15u8.saturating_sub(more.raw_uav_shift_base).saturating_sub(register) } else { 0xFF }
+    };
+    let bundled = match usize::from(more.bundle).min(promoted.table_srvs.len()) {
+        n if n >= 2 => n,
+        _ => 0,
+    };
+    let (own, shared) = promoted.table_srvs.split_at(promoted.table_srvs.len() - bundled);
+    let mut tables = Vec::new();
+    for &(register, slot, entry, shape) in own {
+        let param = table(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, register, 1);
+        tables.push((slot, entry, param, srv_shift(register, shape)));
+    }
+    let bundle = row(&mut table, D3D12_DESCRIPTOR_RANGE_TYPE_SRV, shared, &srv_shift);
+    let mut samplers = Vec::new();
+    for &(register, slot, first, count) in &more.samplers {
+        let param = table(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, register, count);
+        samplers.push((slot, first, count, param));
+    }
+    let uav_bundle = match promoted.table_uavs.as_slice() {
+        [] => None,
+        [one] => {
+            let (register, slot, entry, shape) = *one;
+            let param = table(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, register, 1);
+            tables.push((slot, entry, param, uav_shift(register, shape)));
+            None
+        }
+        several => row(&mut table, D3D12_DESCRIPTOR_RANGE_TYPE_UAV, several, &uav_shift),
+    };
+    VodkaParams { tables, bundle, uav_bundle, samplers }
+}
+
+// 2026-12-18. A stage of vodka 0.7.7's translator: its own tables, then the bundle (the last
+// views of the list), then the sampler tables, then the unordered-access views; a raw view's
+// place in the shifts dword counts down from 15 by its register.
+#[cfg(test)]
+#[test]
+fn a_stage_of_vodkas_translator_is_laid_out_as_vodkas_layer_lays_it_out() {
+    let promoted = cmac_shader::emit::Promoted {
+        table_srvs: vec![(0, 1, 4, 11), (1, 1, 6, 2), (2, 0, 3, 2), (3, 0, 9, 11), (5, 2, 1, 0x82)],
+        table_uavs: vec![(0, 1, 8, 2), (2, 1, 9, 11)],
+        ..Default::default()
+    };
+    let more = crate::vodka077::More {
+        bundle: 3,
+        samplers: vec![(4, 3, 2, 5)],
+        raw_uav_shift_base: 4,
+        packed_shifts: true,
+        mesh_reduced: false,
+    };
+    let (mut params, mut ranges) = (vec![], vec![]);
+    let laid = vodka_params(&promoted, &more, D3D12_SHADER_VISIBILITY_PIXEL, &mut params, &mut ranges);
+    assert_eq!(laid.tables, [(1, 4, 0, 15), (1, 6, 1, 0xFF)]);
+    let bundle = laid.bundle.expect("a bundle");
+    assert_eq!((bundle.param, bundle.count), (2, 4));
+    assert_eq!(bundle.views, [(0, 3, 0, 0xFF), (0, 9, 1, 12), (2, 1, 3, 0xFF)]);
+    assert_eq!(laid.samplers, [(3, 2, 5, 3)]);
+    let uavs = laid.uav_bundle.expect("a bundle of unordered-access views");
+    assert_eq!((uavs.param, uavs.count), (4, 3));
+    assert_eq!(uavs.views, [(1, 8, 0, 0xFF), (1, 9, 2, 9)]);
+    assert_eq!(params.len(), 5);
+    assert_eq!(root_cost(&params).0, 5, "a DWORD a table");
+    let kinds: Vec<_> = ranges.iter().map(|r| (r.RangeType, r.BaseShaderRegister, r.NumDescriptors)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 1),
+            (D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1),
+            (D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 4),
+            (D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 4, 5),
+            (D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 0, 3),
+        ]
+    );
+    assert!(ranges.iter().all(|r| r.RegisterSpace == cmac_shader::emit::PROMOTED_TABLE_SPACE));
+    // One unordered-access view: a table of its own among the others, no bundle; and a
+    // bundle of fewer than two is none.
+    let promoted = cmac_shader::emit::Promoted { table_srvs: vec![(0, 1, 4, 2)], table_uavs: vec![(1, 1, 9, 11)], ..Default::default() };
+    let more = crate::vodka077::More { bundle: 1, raw_uav_shift_base: 2, ..Default::default() };
+    let (mut params, mut ranges) = (vec![], vec![]);
+    let laid = vodka_params(&promoted, &more, D3D12_SHADER_VISIBILITY_ALL, &mut params, &mut ranges);
+    assert_eq!(laid.tables, [(1, 4, 0, 0xFF), (1, 9, 1, 12)]);
+    assert!(laid.bundle.is_none() && laid.uav_bundle.is_none() && laid.samplers.is_empty());
+}
 // 2026-12-18. The views of a stage's bundle have one table between them, after the tables
 // of one view: its range their registers from the lowest to the highest, each view at its
 // register's place in the row; a DWORD for all of them. With no view of a bundle there is
@@ -2275,7 +2663,7 @@ fn a_bundles_views_share_one_table_after_the_tables_of_one_view() {
     assert_eq!(tables, [(1, 5, 0, 0xFF)]);
     let bundle = bundle.expect("a bundle");
     assert_eq!((bundle.param, bundle.count), (1, 4));
-    assert_eq!(bundle.views, [(1, 2, 0), (0, 7, 1), (1, 9, 3)]);
+    assert_eq!(bundle.views, [(1, 2, 0, 0xFF), (0, 7, 1, 0xFF), (1, 9, 3, 0xFF)]);
     assert_eq!(params.len(), 2);
     assert_eq!(root_cost(&params).0, 2);
     assert_eq!(root_cost(&params).0, cmac_shader::emit::table_view_dwords(&promoted));

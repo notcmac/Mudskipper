@@ -423,6 +423,10 @@ pub(crate) struct Translated {
     pub(crate) threads: Option<[u32; 3]>,
     /// Its code is a replacement's (`crate::shader_replace`), not the translation's.
     pub(crate) replaced: bool,
+    /// 2026-12-18. What vodka 0.7.7's translator says of the stage beyond `host`
+    /// (`crate::vodka077::More`, `CMAC_SHADER_TRANSLATOR=vodka077`): none for every translation of
+    /// this tree's translator.
+    pub(crate) vodka: Option<Arc<crate::vodka077::More>>,
     /// Its host code (DXIL), taken out of `host.dxil` when the translation
     /// is kept ([`Translated::store_dxil`]): let go after the start's
     /// pipelines are made ([`shed_dxil`]) and read back from the shader
@@ -960,6 +964,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stores_images: false,
         threads: None,
         replaced: false,
+        vodka: None,
         dxil: Mutex::new(Some(dxil)),
     }));
     Some(Arc::new(Shader {
@@ -1049,8 +1054,10 @@ fn native_half(host: cmac_shader::emit::HostShader, programs: Vec<cmac_shader::N
         })
         .map(|p| p.used)
         .unwrap_or_default();
+    // (2026-12-18: by the host code while the record still has it, `crate::vodka077::more_of`.)
+    let vodka = crate::vodka077::more_of(&host.dxil);
     // (`dxil`: filled when the translation is kept, `Translated::store_dxil`; MiniXS 179d80e, 2026-12-10.)
-    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, dxil: Mutex::new(None) }
+    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, vodka, dxil: Mutex::new(None) }
 }
 
 /// The console's ray-tracing structure builder (the console's ray-tracing structure builder DLL; its programs are the
@@ -2105,6 +2112,7 @@ mod key_and_container_tests {
             stores_images: false,
             threads: None,
             replaced: false,
+            vodka: None,
             dxil: Mutex::new(None),
         };
         t.store_dxil();

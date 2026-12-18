@@ -16162,6 +16162,8 @@ impl HostList {
     /// Notes that a buffer or global barrier was recorded on this list.
     pub(crate) fn noted_barrier(&self) {
         self.has_barrier.store(true, Ordering::Relaxed);
+        // (2026-12-18, `CMAC_STATIC_RANGES`: what the barrier orders may write buffer memory.)
+        crate::draw::data_written(self);
     }
 
     /// Whether nothing recorded since the list was opened does any work:

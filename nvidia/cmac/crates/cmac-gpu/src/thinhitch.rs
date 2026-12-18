@@ -207,8 +207,10 @@ pub(crate) enum Part {
     Prepare,
     Inputs,
     Targets,
+    // (2026-12-18: an indirect execution's part before its bind.)
+    Record,
 }
-const PARTS: usize = 17;
+const PARTS: usize = 18;
 const PART_NAMES: [&str; PARTS] = [
     "bind",
     "of bind: SetDescriptorHeaps",
@@ -227,6 +229,7 @@ const PART_NAMES: [&str; PARTS] = [
     "a draw's preparing (holds its bind)",
     "of preparing: vertex and index buffers",
     "of preparing: targets",
+    "an indirect execution's records found, brought up to date and clamped",
 ];
 
 /// Shader containers read back from disk since the last present
@@ -632,6 +635,108 @@ fn watch(us: u64, stacks: u32) {
     }
 }
 
+// 2026-12-18. `CMAC_TICK_HITCH_MS`, a measurement of its own (it needs no `CMAC_THIN_HITCH_MS`).
+// The rig's longest frames in the world (92 to 168 ms) hold none of the layer's sums: the title
+// begins no game tick for that long, and nothing said what its threads were in meanwhile.
+
+/// When the tick measurement began.
+static TICK_EPOCH: OnceLock<Instant> = OnceLock::new();
+/// When the title's last game tick began (microseconds since [`TICK_EPOCH`], never 0; 0: none
+/// yet), and how long after the one before it (0: the first).
+static TICKED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// The tick ([`TICKED`]'s time) after which the watcher said the title begins none.
+static TICK_SAID: AtomicU64 = AtomicU64::new(0);
+
+/// `CMAC_TICK_HITCH_MS` in microseconds (0, unset or not a number: off; read once). With it,
+/// once the title has begun no game tick for that long after ticks that came sooner, the
+/// watcher says what each of the layer's threads has noted it waits for and the state of its
+/// locks (`crate::stall::say_waits`, which stops no thread), and at the first
+/// `CMAC_TICK_HITCH_STACKS=<n>` of them (0 unset) prints every thread's stack as the stall
+/// watcher does: that stops the threads for the print, so the hitch it is taken in is longer
+/// than it would have been. When the late tick comes its lateness is said too. At most
+/// [`REPORTS`] in a run. Nothing else changes: no tick, sleep or wait is moved.
+fn tick_threshold_us() -> u64 {
+    static US: OnceLock<u64> = OnceLock::new();
+    *US.get_or_init(|| {
+        let us = std::env::var("CMAC_TICK_HITCH_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0).saturating_mul(1000);
+        if us != 0 {
+            let _ = TICK_EPOCH.set(Instant::now());
+            let stacks = std::env::var("CMAC_TICK_HITCH_STACKS").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
+            tracing::info!(
+                "tick hitch (CMAC_TICK_HITCH_MS): said once the title has begun no game tick for {} ms, with what the \
+                 layer's threads wait for; every thread's stack at the first {stacks} of them (CMAC_TICK_HITCH_STACKS)",
+                us / 1000
+            );
+            let watcher = std::thread::Builder::new().name("cmac-tick-hitch".into()).spawn(move || watch_ticks(us, stacks));
+            if let Err(e) = watcher {
+                tracing::warn!("tick hitch: no thread to look at a late game tick ({e})");
+            }
+        }
+        us
+    })
+}
+
+/// Microseconds since the tick measurement began, never 0.
+fn tick_micros() -> u64 {
+    TICK_EPOCH.get().map_or(1, |t| t.elapsed().as_micros() as u64 + 1)
+}
+
+/// The title's update thread is about to run a game tick (`crate::frametrace::tick`): its time
+/// for the watcher, and its lateness said if the watcher spoke of the wait for it.
+pub(crate) fn ticked() {
+    if tick_threshold_us() == 0 {
+        return;
+    }
+    let now = tick_micros();
+    let before = TICKED[0].swap(now, Relaxed);
+    let gap = if before == 0 { 0 } else { now.saturating_sub(before) };
+    TICKED[1].store(gap, Relaxed);
+    if before != 0 && TICK_SAID.load(Relaxed) == before {
+        tracing::warn!("tick hitch: the game tick began {:.1} ms after the one before (CMAC_TICK_HITCH_MS)", gap as f64 / 1e3);
+    }
+}
+
+/// Whether the watcher speaks of a tick `waited` microseconds late: at the threshold `us` or
+/// past it, and only after a tick that came sooner than that after its own (`gap`, 0 for the
+/// first): a title that was ticking, not one that loads or shows a menu.
+fn tick_is_late(waited: u64, gap: u64, us: u64) -> bool {
+    waited >= us && gap != 0 && gap < us
+}
+
+/// The ticks' watcher: see [`tick_threshold_us`].
+fn watch_ticks(us: u64, stacks: u32) {
+    let (mut looked_at, mut said, mut dumped) = (0u64, 0u32, 0u32);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let last = TICKED[0].load(Relaxed);
+        if last == 0 || last == looked_at || said >= REPORTS {
+            continue;
+        }
+        let waited = tick_micros().saturating_sub(last);
+        if waited < us {
+            continue;
+        }
+        // (Once for a tick, late or not: the next look is at the next tick.)
+        looked_at = last;
+        if !tick_is_late(waited, TICKED[1].load(Relaxed), us) {
+            continue;
+        }
+        said += 1;
+        TICK_SAID.store(last, Relaxed);
+        crate::stall::say_waits(&format!(
+            "tick hitch: the title has begun no game tick for {:.1} ms and still has not (CMAC_TICK_HITCH_MS)",
+            waited as f64 / 1e3
+        ));
+        if dumped < stacks {
+            dumped += 1;
+            tracing::warn!("tick hitch: every thread's stack follows ({dumped} of {stacks}, CMAC_TICK_HITCH_STACKS)");
+            if !crate::stall::dump_stacks_now() {
+                tracing::warn!("tick hitch: nothing to print stacks with in this build");
+            }
+        }
+    }
+}
+
 /// The watcher said something of a submission of this frame.
 static WATCHED: AtomicBool = AtomicBool::new(false);
 static SAID: AtomicU32 = AtomicU32::new(0);
@@ -841,6 +946,24 @@ pub(crate) fn present(dt_us: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 2026-12-18, `CMAC_TICK_HITCH_MS`.
+    #[test]
+    fn a_late_tick_is_said_only_after_ticks_that_came_sooner() {
+        // 60 ms threshold: late from 60 ms on, after a tick 17 ms after its own.
+        assert!(!tick_is_late(59_999, 17_000, 60_000));
+        assert!(tick_is_late(60_000, 17_000, 60_000));
+        assert!(tick_is_late(151_300, 17_000, 60_000));
+        // Not after the first tick, nor after one that was itself late (loading, a menu).
+        assert!(!tick_is_late(151_300, 0, 60_000));
+        assert!(!tick_is_late(151_300, 60_000, 60_000));
+        assert!(!tick_is_late(151_300, 787_500, 60_000));
+    }
+
+    #[test]
+    fn every_part_has_its_name() {
+        assert_eq!(Part::Record as usize + 1, PARTS);
+    }
 
     #[test]
     fn a_chunk_keeps_its_calls_by_kind_and_its_slowest() {

@@ -216,7 +216,7 @@ mod pace;
 // 2026-12-18. `CMAC_THIN_HITCH_MS`: what list translation did in a frame that waited for it (a measurement).
 mod thinhitch;
 // 2026-12-18. What the layer needs of vodka 0.7.7's translator where a stage was translated by it.
-mod vodka077;
+pub mod vodka077;
 mod staging;
 #[cfg(feature = "diagnostics")]
 mod nullviews;

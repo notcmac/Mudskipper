@@ -200,6 +200,8 @@ static TICKS: Mutex<(Option<std::time::Instant>, Vec<u32>)> = Mutex::new((None, 
 /// its world by its own time from tick to tick, so these are the steps the
 /// frames stand for. Nothing without the trace or `CMAC_THIN_HITCH_MS`.
 pub(crate) fn tick() {
+    // (`CMAC_TICK_HITCH_MS`, a measurement of its own: the tick's time for its watcher. 2026-12-18.)
+    crate::thinhitch::ticked();
     if !landings_on() {
         return;
     }

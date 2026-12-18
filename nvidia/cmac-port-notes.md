@@ -6953,3 +6953,162 @@ instruction shapes differ in count). This tree's own extras over the same profil
 `CMAC_CLASS_CONE_MUL` none. 398971d1, 17% slower on the card with 3% fewer instructions, has
 the same bindings in both and vodka's control flow (584 branches against 449, 308 selects
 against 485, 390 raw loads against 228, most behind those branches).
+
+## 2026-12-18: vodka 0.7.7's translator as a second translator (`CMAC_SHADER_TRANSLATOR=vodka077`)
+
+Off unless set, and for NVIDIA cards alone. With it unset every translation is this tree's own
+under the keys it had (the edits in `shader_cache.rs` lie inside the key's added marks). The
+owner's decision of the day: rather than port vodka's lowering piece by piece into this tree's
+translator (the section before this one lists what separates the two), take vodka's translator
+whole behind one switch, measure it, and port back only what is missed.
+
+What was taken: `crates/larp-shader` of vodka v0.7.7 (skuza-oss/vodka, GPL-3.0-or-later, commit
+6a4f304a73eb96a7ba3504a956ec93f4d6527614), every file as it is upstream, into
+`nvidia/cmac/crates/larp-shader`; its authors and the contributors its own comments name keep
+their credit there. No file of it is edited, so a later release can be dropped in the same way.
+Two things make that possible: the workspace gives this tree's tracing crate the name the
+sources use (`larp-tracy = { package = "cmac-tracy" }`; the macros are the same text), and all
+adaptation is on this side. Left out: its `translation/` folder (five tables of digests, 14 MB,
+which only shorten vodka's own cache keys; its build script then says the table is unavailable
+and uses source keys). Its `LARP_*` switches keep their names; they are not player-facing and
+each moves this tree's key in the mode through vodka's own settings hash.
+
+The adaptation:
+
+- `cmac-gpu/src/vodka077.rs`: gives that translator the host's facts (NVIDIA, the wave size,
+  the view heap's limits), calls it as vodka's shader cache does (the quad mask variant, the
+  form without promoted bindings, the screen effects by program), and turns its record into
+  this tree's. The two records have the same fourteen common fields and the same four promoted
+  lists; what vodka's has more (the bundle's size, the sampler tables, the shift base of raw
+  unordered-access views, packed shifts) and whether a mesh stage is the reduced form are kept
+  by the translation's code, in the cache entry (a `VK77` block) and on the layer's record of a
+  translation. One number differs between the two crates and is mapped: vodka's dword of the
+  promoted raw views' shifts is user data `0x10b`, which here is the table word; this tree's is
+  `0x10c`. The dword means the same in both.
+- `shader_cache.rs`: the front door. A program without a replacement goes to vodka's translator
+  under entry names of its own; the build key takes in vodka's source digest and settings hash.
+  A program the replacement folder has code for keeps this tree's translation, so every
+  replacement and promoted form fits as it did.
+- `pipeline/host.rs`: a stage of that translator is laid out as vodka's layer lays it out
+  (`larp-gpu` `pipeline/host.rs` at the same commit): raw root views from `t128`, a raw table
+  view's place in the shifts dword 15 less its register, the bundle the last views of the list,
+  one table of samplers for each sampler table, the unordered-access views one table of one or
+  one table over their registers.
+- `draw.rs`, `draw/promoted.rs`: the binds of the unordered-access bundle and of the sampler
+  tables (the latter's handle from the host agent's `promoted_sampler_table_gpu`), and the
+  bundles' raw views among the stage's shifts.
+- `pipeline/host/linked.rs`: vodka's translator keeps a mesh program above the hardware output
+  limit as a depth-only form; a pipeline with a pixel stage is made from the pair linked anew
+  (`link_mesh`, `link_pixel`) or refused, as vodka's is.
+- `apps/cmac/src/translate.rs`: the offline command translates by that translator with the
+  switch set, program by program as vodka's own command does, so its dumps can be compared
+  with vodka's byte for byte.
+
+Deviations from vodka, each on purpose: programs with a replacement stay on this tree's
+translator; `promoted_cbv_shift` is off (a way of binding this layer has not); the promoted
+ranges stay volatile, as this tree's are (the next section is the switch for the others);
+`link_pixel` runs with the pixel program's screen effects left out, as its translation has
+them; vodka's per-stage lean choice is this tree's all-or-nothing one.
+
+What the mode gives up for the programs it translates, being this tree's own work that vodka
+0.7.7 has not: `CMAC_MESH_FOLD`, `CMAC_STALE_ROW_FIXES`, `CMAC_PROMOTE_CBV_ROWS`, `_ROOM`,
+`_BUNDLE`, `_ROOT_SRVS`, `CMAC_LEGACY_MUL`, `CMAC_CLASS_CONE_MUL`, `CMAC_F16_HOST` and the small
+by-hash ones. Whatever of these a run misses is to be ported onto the vendored crate as a
+small, listed patch set, not before.
+
+Checked offline (build 13a, 2026-12-18, the fourteen sample programs, vodka's own exe built from
+the same commit beside it): with no replacement folder on either side all fourteen dumps are
+byte for byte vodka's, and the call the layer makes at run time gives the same bytes as the
+offline one for each; with each side's replacements eleven are, the other three (2dc364df,
+34fb51b8, 940c2635, compute) being the three both sides replace, which here are this tree's
+no-switch output. With the switch unset the fourteen are build 12's, with profile C too. Not
+yet run on a card.
+
+The whole archive the same way (2026-12-18, build 13a): 25,688 files from each side with no
+replacement folder, every one byte for byte vodka's, and the run-time call the same bytes as the
+offline one for each; both sides leave the same 201 programs untranslated (195 whose resources
+vodka's tracker does not follow, 6 compute programs it does not emit). With this tree's
+replacements 25,694 files: 89 differ from vodka's and 6 have no file of vodka's, and all 95 are
+this tree's no-switch output, the 95 programs the replacement folder has code for.
+
+The warm manifest's identity takes the translator in as the shader cache's key does (build 13c,
+`pipeline/manifest.rs` `translation_settings_for`: `vodka077::key`, nothing with the switch
+unset). Before that a flip of one of the vendored crate's own `LARP_*` switches moved the shader
+keys and not the manifest, which takes in `CMAC_` names alone, and the changed pipelines
+would have been made at first use.
+
+The shader cache reads an entry of vodka's translator with its raw root views where that
+translator numbers them (build 13d, `shader_cache.rs` `decode` and `decode_promoted`; an
+entry is vodka's where it holds what that translator says beyond the record). vodka numbers
+them from `t128` and this tree's translator from `t160`, and the reader took `t160` for
+both: an entry of vodka's with such a view was no entry, deleted and translated again at
+every start (three times at each, by the code: the reader tries the cache twice before it
+gives a translation out uncached). On the rig the second and later starts of build 13b with the switch each missed 10,902 of 19,549 programs and spent some 2,200
+thread-seconds translating (56 with the switch unset), about five minutes more before the
+world was settled; the frame rate was not touched, since the translations are the same bytes
+each time and every pipeline blob was reused. All fourteen programs of the quick set have
+such views as vodka's translator makes them (`t128` to `t143`, space 1). The entry's bytes
+are as they were; `shader_cache.rs` is a keyed source, so the keys of the opt-in profiles
+and of the translator mode move once, and the keys with no switch do not.
+
+The switch was first named `CMAC_TRANSLATOR` (build 13a). The parity tool pairs names after
+their prefix, and `MUD_TRANSLATOR` is the AMD build script's digest of its translator sources,
+not a switch: the two were listed as twins. Renamed `CMAC_SHADER_TRANSLATOR` from build 13b.
+
+Two things about the build. The vendored sources have 34 style lints under this toolchain's
+clippy (the lint table is the same as vodka's; the clippy is newer), and its files are not
+edited, so the clippy check of this workspace leaves that crate out (`--workspace --exclude
+larp-shader --no-deps`). And the lock file gained the one package and no version of another
+changed, though cargo wrote its entries in another order.
+
+## 2026-12-18: data called static while set in the root signature (`CMAC_STATIC_RANGES`)
+
+Off unless `1`. From vodka 0.7.7 (skuza-oss/vodka, GPL-3.0-or-later, 6a4f304, `larp-gpu`
+`pipeline/host.rs` and `draw.rs`), whose root signatures say of the data a stage only reads
+that it is static while set at execute, "unlocking scalar/uniform constant-cache loads on
+NVIDIA Ampere" in its own words. This tree called nearly everything volatile. With the switch,
+under vodka's conditions and none looser: the range of the table lists, every root constant
+view, and the title's root views and the raw root views of tables' buffers where no stage of
+the pipeline stores to buffer memory. Stricter than vodka in two places for the first
+measurement: ray tracing's structure views and the promoted views' tables stay volatile.
+
+The flag alone would break a promise: this tree's bind skips a root argument the list already
+has, and a host copy of a title buffer is written by the list's own dispatches, storing draws
+and copies. vodka sends a static argument again once the list may have written buffer memory
+since, and so does this port: a count of such writes by list (`draw.rs` `DATA_WRITES`: every
+buffer or global barrier through `HostList::noted_barrier`, every dispatch, every mesh draw,
+every draw whose stage stores), the static parameters of each stage (`Stage::static_params`),
+and `Sent` sending the stale ones again, at their next set or at the end of the bind.
+
+What is never rewritten between set and execute, read from the code: a scratch chunk of table
+lists is append-only for its host list and its one view is written before the first set into a
+slot held until the submission has run; a root view inside a block the list handed out lies in
+the list's own upload memory, filled once at submission. A title buffer's host copy is brought
+up to date at submission, before the list runs.
+
+Keys: none of `shader_cache` moves. A pipeline's blob is named from its root signature, so with
+the switch on each pipeline has another blob and is made once more; the warm manifest's
+identity takes the switch in with the environment. With the switch off nothing moves.
+
+## 2026-12-18: a late game tick said, and an indirect execution's parts timed
+
+Measurement only, from the host agent's patch 13 (`handoff\host-agent-13.patch`), merged for
+build 13b. Under `CMAC_THIN_HITCH_MS` an indirect execution's time is split three more ways
+(`draw.rs` `execute_indirect`): its records found, brought up to date and clamped; its bind
+where it is a dispatch's; the driver's call. `CMAC_TICK_HITCH_MS=<n>` (`thinhitch.rs`, one
+call in `frametrace.rs` `tick`): once the title has begun no game tick for n ms after ticks
+that came sooner, what each of the layer's threads waits for and the state of its locks are
+said; `CMAC_TICK_HITCH_STACKS=<n>` prints every thread's stack at the first n of them, which
+stops the threads for the print. Both names are among the manifest's runtime-only switches, so
+setting them makes no pipeline anew. Off unless set; nothing else changes.
+
+## 2026-12-18: every kind of the card's time into a file (`CMAC_CARD_TIMES_FILE`)
+
+Measurement only. With `CMAC_CARD_TIMES`, `CMAC_CARD_TIMES_FILE=<path>` adds every kind of work
+of each report to that file, one line a kind, tab between the fields: the report's number, its
+frames, the class (those of the class totals line), the kind's name as the log has it, ms a
+frame, stretches a frame, the longest stretch in ms (`cardzones.rs` `kinds_filed`,
+`kind_line`). The log's line names the heaviest forty, which on the rig held 1.6 of 8.3 ms of
+compute; the rest lay in some 850 kinds it does not name. Runtime-only for the warm manifest.
+The same for vodka 0.7.7's `cardzones.rs` is `handoff\vodka-card-times-file.patch`
+(`LARP_CARD_TIMES_FILE`, not compiled here), so the two files join by program hash.

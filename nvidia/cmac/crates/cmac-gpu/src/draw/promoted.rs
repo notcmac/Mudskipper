@@ -594,9 +594,12 @@ impl State {
     /// the run the list made for those very slots before ([`Bundles`]), or one cut now from
     /// dynamic slots the list holds until its submission has run. An entry the list has no
     /// slot of its own for is the null view, as for a table of one view
-    /// ([`State::bind_promoted_tables`]). False if no run of slots is free: the caller
+    /// ([`State::bind_promoted_tables`]). None if no run of slots is free: the caller
     /// drops the draw or dispatch, whose stage would read whatever the table was last
-    /// pointed at.
+    /// pointed at. (2026-12-18: else the shifts of its raw buffer views that have a place
+    /// in the stage's shifts dword, which only a stage of vodka 0.7.7's translator has,
+    /// `CMAC_SHADER_TRANSLATOR=vodka077`; and its bundle of unordered-access views is bound so
+    /// too. Nothing for a stage of this tree's translator.)
     ///
     /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its
     /// `promoted_bundle_slot` and `finish_bundle`, after @frizzynero's Whiskey v0.1.1.
@@ -605,7 +608,7 @@ impl State {
         list: &HostList,
         compute: bool,
         bundle: &crate::pipeline::host::PromotedBundle,
-    ) -> bool {
+    ) -> Option<u32> {
         let Some((heap_key, host)) = (match self.heaps[0] {
             0 => None,
             heap => {
@@ -614,16 +617,17 @@ impl State {
             }
         }) else {
             // (No view heap: `table_lists` dropped the draw before this.)
-            return false;
+            return None;
         };
         let null = host.title_null();
+        let mut shifts = 0u32;
         let mut slots = [null; cmac_shader::emit::BUNDLE_MOST + 16];
         let count = usize::from(bundle.count).min(slots.len());
         let slots = &mut slots[..count];
         let mut nulls = 0;
         // (The views of one table follow each other: its list is looked up once.)
         let mut listed: Option<(u8, Option<&[u32]>)> = None;
-        for &(slot, entry, place) in &bundle.views {
+        for &(slot, entry, place, shift) in &bundle.views {
             let words = match listed {
                 Some((of, words)) if of == slot => words,
                 _ => {
@@ -640,6 +644,10 @@ impl State {
                     null
                 }
             };
+            if shift != 0xFF {
+                // (0, 4, 8 or 12 bytes, as for a table of one view.)
+                shifts |= ((host.shift_of(view) >> 2) & 3) << (2 * u32::from(shift));
+            }
             if let Some(at) = slots.get_mut(usize::from(place)) {
                 *at = view;
             }
@@ -668,7 +676,7 @@ impl State {
                 };
                 let Some(first) = first.filter(|&first| host.copy_views(first, slots)) else {
                     self.promoted_bundles.counts[B_REFUSED] += 1;
-                    return false;
+                    return None;
                 };
                 self.promoted_bundles.counts[B_MADE] += 1;
                 self.promoted_bundles.counts[B_COPIED] += u64::from(n);
@@ -684,7 +692,7 @@ impl State {
         // of that heap's slots the list holds until its submission has run, each a copy of a
         // view the list's refresh keeps as it does the list's own.
         unsafe { self.sent.set(list, compute, bundle.param, Arg::Table, host.gpu_handle(first).ptr) };
-        true
+        Some(shifts)
     }
 
     /// The words of the list the stage reads at this bind for the table at root parameter

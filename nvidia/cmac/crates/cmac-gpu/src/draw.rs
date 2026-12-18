@@ -2275,6 +2275,42 @@ fn strip_table_words_shifts(words: &mut [u32]) {
     }
 }
 
+// 2026-12-18. The two bits lie where a stage of vodka 0.7.7's translator made with packed
+// shifts reads them (`crate::vodka077::packed_shifts`; skuza-oss/vodka, GPL-3.0-or-later,
+// `larp_shader::emit::SHIFT_PACK_SHIFT`, set there in `larp-gpu/src/draw.rs` by `State::stage_lists`
+// from `Built::shifted`): `(shift >> 2) & 3` at that bit of a word without `BYTES_IN_HEAP`. Here
+// every table word carries them from its making ([`pack_table_word`]), the standing words too,
+// so such a stage reads the lists as they are.
+const _: () = assert!(PACKED_SHIFT_MASK == 3 << crate::vodka077::SHIFT_PACK_SHIFT);
+
+/// Whether the program of the stage translated as `t` takes a table's word as a slot alone,
+/// with no shift packed into it: a replacement program (upstream LarpCity #5460), and a stage
+/// of vodka 0.7.7's translator made without packed shifts
+/// (`crate::vodka077::plain_table_words`; none yet, 2026-12-18). Vodka's feed sets the bits for
+/// the stages that read them, in a list of their own; this one has them in every word and
+/// clears them for the stages that do not, in a list of their own ([`needs_stripped_copy`]).
+#[inline]
+fn takes_plain_words(t: &crate::pipeline::Translated) -> bool {
+    t.replaced || crate::vodka077::plain_table_words(t)
+}
+
+/// Whether a stage that takes plain words (`plain`: [`takes_plain_words`]) must read a list of
+/// its own in place of the table's `words`: where any of them has a shift packed into it. The
+/// table's own words are never changed for it: other stages read the shifts there.
+#[inline]
+fn needs_stripped_copy(plain: bool, words: &[u32]) -> bool {
+    plain && has_packed_shift(words)
+}
+
+/// The slot of a host sampler heap of `slots` slots at which a promoted sampler table of
+/// `count` samplers starts (`State::promoted_sampler_table_gpu`): sampler `first` of the
+/// title's table, which starts at slot `table` (0 with no table: the heap from `first` on),
+/// and as far back from there as it must lie for all `count` to be inside the heap. (From
+/// vodka 0.7.7, GPL-3.0-or-later, `larp-gpu/src/draw.rs`: `index.min(last)`.)
+fn sampler_table_start(table: u32, first: u32, count: u8, slots: u32) -> u32 {
+    table.saturating_add(first).min(slots.saturating_sub(u32::from(count)))
+}
+
 /// The staged slots (`crate::descriptor::stage::numbered`) a draw state's
 /// tables named in its host list, a bit each: named (the state's lists
 /// named the slot since it was made live, [`State::live`]), and made
@@ -3497,6 +3533,13 @@ enum Arg {
     Constants,
 }
 
+impl Arg {
+    /// 2026-12-18. The kind a [`Had`] holds as a number (none for 0, not known).
+    fn of(kind: u8) -> Option<Arg> {
+        [Arg::Srv, Arg::Cbv, Arg::Uav, Arg::Table, Arg::Constants].into_iter().find(|&a| a as u8 == kind)
+    }
+}
+
 /// One root parameter's argument as the host list has it.
 #[derive(Default)]
 struct Had {
@@ -3526,6 +3569,16 @@ struct Had {
 #[derive(Default)]
 struct Sent {
     had: [Vec<Had>; 2],
+    /// 2026-12-18, `CMAC_STATIC_RANGES` (`crate::pipeline::host::static_ranges`; from vodka
+    /// 0.7.7's `Sent`, skuza-oss/vodka, GPL-3.0-or-later, 6a4f304). By bind point, the
+    /// parameters, a bit each, whose data the root signature calls static while set and
+    /// which the list may have written since they were sent: each is sent again at its
+    /// next set, the same argument or not. Nothing is ever marked with the switch off.
+    stale: [u64; 2],
+    /// By bind point, the count of the list's writes ([`data_writes`]) `stale` is as of.
+    writes: [(u64, u64); 2],
+    /// The parameters the bind under way has set or found set.
+    visited: u64,
 }
 
 impl Sent {
@@ -3533,6 +3586,49 @@ impl Sent {
     /// known.
     fn begin(&mut self, compute: bool) {
         self.had[usize::from(compute)].iter_mut().for_each(|h| h.kind = 0);
+        self.stale[usize::from(compute)] = 0;
+    }
+
+    /// 2026-12-18, `CMAC_STATIC_RANGES`. The list's writes are at `writes` now: if that is
+    /// more than when the bind point was last told, its parameters `statics` are stale.
+    fn written(&mut self, compute: bool, writes: (u64, u64), statics: u64) {
+        let bp = usize::from(compute);
+        if self.writes[bp] != writes {
+            self.writes[bp] = writes;
+            self.stale[bp] |= statics;
+        }
+    }
+
+    /// Whether root parameter `param` was stale, which it is no longer; the bind has
+    /// visited it.
+    fn stale_taken(&mut self, compute: bool, param: u32) -> bool {
+        let bit = 1u64.checked_shl(param).unwrap_or(0);
+        self.visited |= bit;
+        let stale = &mut self.stale[usize::from(compute)];
+        let was = *stale & bit != 0;
+        *stale &= !bit;
+        was
+    }
+
+    /// 2026-12-18, `CMAC_STATIC_RANGES` (vodka 0.7.7's `Sent::finish`). Sends again the
+    /// arguments this bind set before a write a later stage of it recorded.
+    ///
+    /// # Safety
+    /// As [`Sent::set`]'s, for every argument the bind set.
+    unsafe fn again(&mut self, list: &HostList, compute: bool) {
+        let bp = usize::from(compute);
+        let mut pending = self.visited & self.stale[bp];
+        while pending != 0 {
+            let param = pending.trailing_zeros();
+            pending &= pending - 1;
+            let had = self.had[bp].get(param as usize).and_then(|h| Some((Arg::of(h.kind)?, h.value)));
+            if let Some((kind, value)) = had
+                && kind != Arg::Constants
+            {
+                // SAFETY: the caller's.
+                unsafe { self.set(list, compute, param, kind, value) };
+            }
+        }
     }
 
     fn forget(&mut self, compute: bool, param: u32) {
@@ -3559,8 +3655,10 @@ impl Sent {
     unsafe fn set(&mut self, list: &HostList, compute: bool, param: u32, kind: Arg, value: u64) {
         use crate::tablefill::{N, add};
         let table = kind == Arg::Table;
+        // (2026-12-18, `CMAC_STATIC_RANGES`: one whose static data may have been written is sent again.)
+        let stale = self.stale_taken(compute, param);
         let had = self.at(compute, param);
-        if (had.kind, had.value) == (kind as u8, value) {
+        if !stale && (had.kind, had.value) == (kind as u8, value) {
             add(if table { N::RootTablesSame } else { N::RootViewsSame }, 1);
             return;
         }
@@ -3649,6 +3747,54 @@ fn constant_span(old: Option<&[u32]>, new: &[u32]) -> std::ops::Range<usize> {
         .count();
     first..new.len() - tail
 }
+/// 2026-12-18, `CMAC_STATIC_RANGES`. How often something that may write buffer memory was
+/// recorded into a host list, by the list's number: a barrier of buffers or a global one
+/// (`HostList::noted_barrier`, which every wait of the layer's and of the title's goes
+/// through), a dispatch, a mesh draw, a draw whose stage stores (the end of a bind).
+/// vodka 0.7.7 keeps the count in the list (`bump_indirect_epoch`); here lists whose
+/// numbers share a counter only send their static arguments again more often.
+static DATA_WRITES: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
+
+/// Something that may write buffer memory is recorded into `list` ([`DATA_WRITES`]).
+pub(crate) fn data_written(list: &HostList) {
+    if crate::pipeline::host::static_ranges() {
+        DATA_WRITES[(list.id() % 64) as usize].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The list's number and its count of writes ([`DATA_WRITES`]): what [`Sent::written`] compares.
+fn data_writes(list: &HostList) -> (u64, u64) {
+    let id = list.id();
+    (id, DATA_WRITES[(id % 64) as usize].load(Ordering::Relaxed))
+}
+
+#[cfg(test)]
+mod static_data_tests {
+    use super::Sent;
+
+    #[test]
+    fn a_static_argument_is_sent_again_after_a_write_and_only_then() {
+        let mut sent = Sent::default();
+        sent.written(false, (7, 0), 0b101);
+        assert!(sent.stale_taken(false, 0) && sent.stale_taken(false, 2));
+        // Nothing written since: none is stale, a static one or another.
+        sent.written(false, (7, 0), 0b101);
+        assert!(!sent.stale_taken(false, 0) && !sent.stale_taken(false, 1) && !sent.stale_taken(false, 2));
+        // A write: the static ones, once each; the other bind point's are its own.
+        sent.written(false, (7, 1), 0b101);
+        assert!(!sent.stale_taken(true, 0));
+        assert!(sent.stale_taken(false, 0) && !sent.stale_taken(false, 0));
+        assert!(!sent.stale_taken(false, 1));
+        assert_eq!(sent.visited & 0b111, 0b111);
+        // A root signature set anew: all are sent then anyway.
+        sent.begin(false);
+        assert!(!sent.stale_taken(false, 2));
+        // A parameter with no bit is never stale.
+        sent.written(false, (8, 0), u64::MAX);
+        assert!(!sent.stale_taken(false, 64));
+    }
+}
+
 #[cfg(test)]
 mod names_the_same_tests {
     use super::{OWED, names_the_same, sized_for};
@@ -4824,6 +4970,47 @@ impl State {
             .find_map(|h| h.index(handle).map(|index| (h, index)))
     }
 
+    /// 2026-12-18, for a stage of vodka 0.7.7's translator (skuza-oss/vodka,
+    /// GPL-3.0-or-later, 6a4f304: `larp-gpu/src/draw.rs`,
+    /// `State::promoted_sampler_table_gpu`, its two counters left out). The
+    /// bound host sampler heap's handle at sampler `first` of the title's
+    /// sampler table at root parameter `table_slot`: where a promoted sampler
+    /// table of `count` samplers starts (the host sampler heap's slots are
+    /// the title's own). With no table set there, or one that does not lie
+    /// in a sampler heap, the bound sampler heap from `first` on. None with
+    /// no sampler heap bound.
+    ///
+    /// This gives the place only. The samplers there are made from the
+    /// title's records as for every other stage, from the entries its plan
+    /// names ([`State::sampler_tables`], and `State::stage_lists` for a
+    /// table of the sampler heap): a promoted sampler stays in the plan's
+    /// `used`.
+    fn promoted_sampler_table_gpu(&self, compute: bool, table_slot: u8, first: u32, count: u8) -> Option<u64> {
+        let table = match self.roots_ref(compute).get(usize::from(table_slot)) {
+            Some(&Root::Table(table)) => Some(table),
+            _ => None,
+        };
+        let of_table = table.and_then(|table| {
+            let (heap, index) = self.heap_index(table)?;
+            Some((heap.samplers(), heap.host()?, index))
+        });
+        let (host, index) = match of_table {
+            Some((true, host, index)) => (host, index),
+            _ => {
+                let bound = self.heaps[1];
+                if bound == 0 {
+                    return None;
+                }
+                let heap = crate::descriptor::heap(bound as This);
+                if !heap.samplers() {
+                    return None;
+                }
+                (heap.host()?, 0)
+            }
+        };
+        Some(host.gpu_handle(sampler_table_start(index, first, count, host.count())).ptr)
+    }
+
     /// Brings the host list up to date for a draw.
     fn prepare(&mut self, list: &HostList, indexed: bool) -> Prepare {
         self.prepare_for(list, indexed, false)
@@ -5127,6 +5314,14 @@ impl State {
                 }
             }
         });
+        // 2026-12-18, `CMAC_STATIC_RANGES`: the pipeline's parameters whose data its
+        // signature calls static are sent again if the list may have written buffer
+        // memory since this bind point was last bound (none with the switch off).
+        let statics = p.stages.iter().fold(0, |all, s| all | s.static_params);
+        self.sent.visited = 0;
+        if statics != 0 {
+            self.sent.written(compute, data_writes(list), statics);
+        }
         slow::mark(slow::HEAPS);
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
@@ -5258,11 +5453,28 @@ impl State {
             let timed = promoted::times::part(promoted::times::OTHERS);
             // 2026-12-18. And its bundle (`CMAC_PROMOTE_BUNDLE`): one table at a run of
             // slots that holds copies of its views.
-            if let Some(bundle) = &stage.promoted_bundle
-                && !self.bind_promoted_bundle(list, compute, bundle)
-            {
-                once!("draw: dropped, no free run of view slots for its stage's bundle of promoted views");
-                return false;
+            // (2026-12-18: and, for a stage of vodka 0.7.7's translator, its bundle of
+            // unordered-access views; the raw views of either have their shifts among the
+            // stage's. `CMAC_SHADER_TRANSLATOR=vodka077`.)
+            let mut promoted_shifts = promoted_shifts;
+            for bundle in [&stage.promoted_bundle, &stage.promoted_uav_bundle].into_iter().flatten() {
+                let Some(shifts) = self.bind_promoted_bundle(list, compute, bundle) else {
+                    once!("draw: dropped, no free run of view slots for its stage's bundle of promoted views");
+                    return false;
+                };
+                promoted_shifts |= shifts;
+            }
+            // 2026-12-18. And its sampler tables bound as root tables, where vodka 0.7.7's
+            // translator made the stage so: each at the title's table in the host's sampler
+            // heap, whose samplers the stage's plan fills as for any stage.
+            for &(table_slot, first, count, param) in &stage.promoted_samplers {
+                let Some(handle) = self.promoted_sampler_table_gpu(compute, table_slot, first, count) else {
+                    once!("draw: dropped, a stage binds a promoted sampler table without a bound sampler heap");
+                    return false;
+                };
+                // SAFETY: an open list with the pipeline's root signature set; `count` slots
+                // inside the bound sampler heap.
+                unsafe { self.sent.set(list, compute, param, Arg::Table, handle) };
             }
             // 2026-12-18. And its buffer views of tables bound as raw root views
             // (`CMAC_PROMOTE_ROOT_SRVS`): each at the bytes its table's entry names, with
@@ -5508,6 +5720,18 @@ impl State {
         #[cfg(feature = "diagnostics")]
         if CAST_USE.with_borrow(|c| c.both) {
             crate::formatviews::both_ways(&p.name);
+        }
+        // 2026-12-18, `CMAC_STATIC_RANGES` (vodka 0.7.7's `Sent::finish`): a later stage's
+        // refresh may have recorded a write after an earlier stage's argument was set; and
+        // what this draw or dispatch may store is a write for the binds after it.
+        if statics != 0 {
+            self.sent.written(compute, data_writes(list), statics);
+            // SAFETY: an open list with the pipeline's root signature set; each argument
+            // is one this bind set, alive as it was then.
+            unsafe { self.sent.again(list, compute) };
+        }
+        if crate::pipeline::host::static_ranges() && (compute || p.mesh || p.stages.iter().any(|s| s.translated().stores)) {
+            data_written(list);
         }
         true
     }
@@ -7412,8 +7636,10 @@ impl State {
                     // Upstream LarpCity #5460 (taken 2026-12-10): a replacement
                     // program reads the list without the shifts packed into
                     // its words, so a list that has any is not read in place
-                    // by one; the copy below strips them.
-                    && !(t.replaced && has_packed_shift(&built.words))
+                    // by one; the copy below strips them. (2026-12-18: nor by a
+                    // stage of vodka 0.7.7's translator made without packed
+                    // shifts, `takes_plain_words`.)
+                    && !needs_stripped_copy(takes_plain_words(t), &built.words)
                 {
                     crate::tablefill::add(crate::tablefill::N::Found, 1);
                     crate::tablefill::add(crate::tablefill::N::Skipped, 1);
@@ -7489,7 +7715,8 @@ impl State {
                         .filter_map(|&k| Some((u32::from(k), entry_kind(*built.entries.get(usize::from(*built.at.get(k as usize)?).checked_sub(1)?)?))))
                         .collect()
                 };
-            let strip_shifts = t.replaced && has_packed_shift(&built.words);
+            let plain_words = takes_plain_words(t);
+            let strip_shifts = needs_stripped_copy(plain_words, &built.words);
             if !strip_shifts && twins.is_empty() && viewed.is_empty() && reach as usize <= len {
                 starts.push(Placed { slot, source: Source::Table(at), len, chunk: built.chunk, offset: built.offset });
             } else {
@@ -7536,7 +7763,7 @@ impl State {
                         *w = word;
                     }
                 }
-                if t.replaced {
+                if plain_words {
                     strip_table_words_shifts(&mut words[start..]);
                 }
                 starts.push(Placed { slot, source: Source::Own(start), len: words.len() - start, chunk: 0, offset: 0 });
@@ -9211,6 +9438,11 @@ impl State {
             ));
             return Prepare::Dropped;
         }
+        // (`CMAC_THIN_HITCH_MS`, a measurement, 2026-12-18: an indirect execution's records
+        // found, brought up to date and clamped; its bind where it is a dispatch's; the
+        // driver's call. The rig's slow lists hold their time in indirect dispatches and in
+        // none of the parts timed before.)
+        let record = crate::thinhitch::part(crate::thinhitch::Part::Record);
         let len = u64::from(stride) * u64::from(max.max(1));
         let Some(args) = self.memo.find(arguments, len, Asker::Indirect) else {
             why("arguments outside title buffers");
@@ -9296,6 +9528,7 @@ impl State {
             // scratch buffer, or in the host copy itself.
             (bounded, at)
         };
+        drop(record);
         // 2026-12-15: only the opt-in paired pipeline understands the spare
         // b0 word. Recheck the PSO choice after quad-mask selection below.
         use crate::pipeline::host::tiles;
@@ -9312,7 +9545,11 @@ impl State {
             DRAW | INDEXED => self.prepare_variant(list, kind == INDEXED, false, &mut tile),
             MESH => self.prepare_for(list, false, true),
             DISPATCH => {
-                if self.bind(list, p, true) {
+                // (`CMAC_THIN_HITCH_MS`: a draw's bind is timed in its preparing.)
+                let timed = crate::thinhitch::part(crate::thinhitch::Part::Bind);
+                let bound = self.bind(list, p, true);
+                drop(timed);
+                if bound {
                     Prepare::Ready
                 } else {
                     Prepare::Dropped
@@ -9355,6 +9592,8 @@ impl State {
         let recorded = self.record_before(list, kind == DISPATCH, || {
             format!("indirect kind {kind} max {max} stride {stride} at {arguments:#x}{}", if parts.is_some() { " in parts" } else { "" })
         });
+        // (`CMAC_THIN_HITCH_MS`: the driver's call or calls.)
+        let timed = crate::thinhitch::part(crate::thinhitch::Part::Call);
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
@@ -9393,6 +9632,7 @@ impl State {
                 }
             }
         };
+        drop(timed);
         // 2026-12-17. Count an indirect command only after ExecuteIndirect.
         // Its actual group count stays on the GPU and can still be zero.
         if kind == DISPATCH && let Some((pass, hit)) = self.gi_bind.take() && max != 0 {
@@ -11388,8 +11628,8 @@ mod picks_tests {
 #[cfg(test)]
 mod table_word_tests {
     use super::{
-        PACKED_SHIFT_MASK, PACKED_SLOT_MASK, has_packed_shift, pack_shift_into_word, strip_table_word_shift,
-        strip_table_words_shifts, table_word_slot,
+        PACKED_SHIFT_MASK, PACKED_SLOT_MASK, has_packed_shift, needs_stripped_copy, pack_shift_into_word,
+        strip_table_word_shift, strip_table_words_shifts, table_word_slot,
     };
 
     #[test]
@@ -11444,6 +11684,74 @@ mod table_word_tests {
 
         // A table containing only shift-0 slots and BYTES_IN_HEAP words reports no packed shifts.
         assert!(!has_packed_shift(&[0, 123, 999_999, heap_word]));
+    }
+
+    /// What a stage of vodka 0.7.7's translator made with packed shifts does with a word
+    /// (`larp_shader::emit::lower`, `in_heap` and `listed`: the slot is the word under
+    /// `TABLE_SLOT_MASK`, the shift its two bits at `SHIFT_PACK_SHIFT` times four).
+    fn vodka_reads(word: u32) -> (u32, u32) {
+        const TABLE_SLOT_MASK: u32 = 0x0fff_ffff;
+        (word & TABLE_SLOT_MASK, ((word >> crate::vodka077::SHIFT_PACK_SHIFT) & 3) << 2)
+    }
+
+    // 2026-12-18. The words this feed makes are the words vodka 0.7.7's feed makes for a stage
+    // with packed shifts: `word | ((shift >> 2) & 3) << SHIFT_PACK_SHIFT` where the word has no
+    // `BYTES_IN_HEAP`, and the word as it is where it has.
+    #[test]
+    fn the_shift_is_packed_as_vodkas_packed_stages_read_it() {
+        let slot = 0x000A_BCDE;
+        for shift in [0u32, 4, 8, 12] {
+            let word = pack_shift_into_word(slot, shift);
+            assert_eq!(word, slot | (((shift >> 2) & 3) << crate::vodka077::SHIFT_PACK_SHIFT));
+            assert_eq!(vodka_reads(word), (slot, shift));
+            // (This tree's own translator: `(entry >> 26) & 12`.)
+            assert_eq!((word >> 26) & 12, shift);
+        }
+        assert_eq!(PACKED_SHIFT_MASK, 3 << crate::vodka077::SHIFT_PACK_SHIFT);
+        // A shift that is none of the three is not packed there either (vodka: below 16 only,
+        // and its views' shifts are 4, 8 and 12).
+        assert_eq!(vodka_reads(pack_shift_into_word(slot, cmac_shader::emit::SHIFT_STRUCTURE)), (slot, 0));
+        // A word that names bytes of the heap view keeps every bit: its low 28 are the bytes' place.
+        let heap_word = cmac_shader::emit::BYTES_IN_HEAP | 0x3234_5678;
+        assert_eq!(pack_shift_into_word(heap_word, 8), heap_word);
+    }
+
+    // 2026-12-18. The own-copy rule, the other way round from vodka's: there a stage with packed
+    // shifts never reads the title's standing words (they have no shifts); here the standing words
+    // have them, and it is the stage that takes plain words that never reads them where one is set.
+    #[test]
+    fn a_stage_that_takes_plain_words_reads_a_copy_without_the_shifts() {
+        let heap_word = cmac_shader::emit::BYTES_IN_HEAP | 0x3234_5678;
+        let standing = vec![pack_shift_into_word(123, 0), pack_shift_into_word(456, 8), heap_word];
+        // A stage that reads the shifts (ours, vodka's with packed shifts) reads the table's words.
+        assert!(!needs_stripped_copy(false, &standing));
+        // One that takes plain words does not, and its copy has every slot and no shift.
+        assert!(needs_stripped_copy(true, &standing));
+        let mut own = standing.clone();
+        strip_table_words_shifts(&mut own);
+        assert_eq!(own, vec![123, 456, heap_word]);
+        assert!(!needs_stripped_copy(true, &own));
+        // The table's words stay as they were for the stages that read the shifts.
+        assert_eq!(vodka_reads(standing[1]), (456, 8));
+        // With no shift in the table there is nothing to clear: it reads the table's words.
+        assert!(!needs_stripped_copy(true, &[0, 123, 999_999, heap_word]));
+    }
+
+    // 2026-12-18. Where a promoted sampler table starts in the host sampler heap.
+    #[test]
+    fn a_promoted_sampler_table_starts_at_the_titles_entry_and_stays_inside_the_heap() {
+        use super::sampler_table_start;
+        // Sampler `first` of the title's table, whose slots are the host heap's own.
+        assert_eq!(sampler_table_start(100, 3, 4, 2048), 103);
+        // No table: the bound heap from `first` on.
+        assert_eq!(sampler_table_start(0, 3, 4, 2048), 3);
+        // The last place at which all of the table is inside, and no further.
+        assert_eq!(sampler_table_start(2040, 4, 4, 2048), 2044);
+        assert_eq!(sampler_table_start(2040, 5, 4, 2048), 2044);
+        assert_eq!(sampler_table_start(u32::MAX, 5, 4, 2048), 2044);
+        // A heap smaller than the table: its first slot.
+        assert_eq!(sampler_table_start(1, 1, 8, 4), 0);
+        assert_eq!(sampler_table_start(0, 0, 1, 0), 0);
     }
 }
 

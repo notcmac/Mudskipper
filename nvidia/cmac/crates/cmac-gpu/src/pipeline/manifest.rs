@@ -336,7 +336,16 @@ const RUNTIME_ONLY_KEL8: [&str; 3] = ["CMAC_CARD_ROOM_SPLIT", "CMAC_COMMIT_PIECE
 /// early (`CMAC_FEED_EARLY_LIVE`, `CMAC_FEED_EARLY_KB`, `crate::host::heap_early`). What goes to the copy
 /// queue, when, and what is logged, never a pipeline's description; listed so that a timing run with one set
 /// keeps the manifest.
-const RUNTIME_ONLY_HOST18: [&str; 13] = [
+const RUNTIME_ONLY_HOST18: [&str; 17] = [
+    // (2026-12-18: where `CMAC_CARD_TIMES` writes every kind of work, `crate::cardzones`.)
+    "CMAC_CARD_TIMES_FILE",
+    // (2026-12-18, build 13d: the file the pipeline bound last is written to, `crate::draw`.
+    // A path, so a run with its own file had its own identity: on the rig every start threw
+    // the last one's manifest away and described all the pipelines again.)
+    "CMAC_LAST_PIPELINE",
+    // (2026-12-18: the report of a late game tick, `crate::thinhitch`.)
+    "CMAC_TICK_HITCH_MS",
+    "CMAC_TICK_HITCH_STACKS",
     "CMAC_PACE_EVEN",
     "CMAC_PACE_EVEN_PCT",
     "CMAC_PREP_SPLIT_MS",
@@ -824,6 +833,14 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
                 hash.update(&[0]);
             }
         }
+    }
+    // 2026-12-18. And the other translator while `CMAC_SHADER_TRANSLATOR` names it, as
+    // `build` takes it in (`crate::vodka077::key`: its sources and its settings as it runs,
+    // its own `LARP_*` switches among them, which [`blob_env`] does not see). Nothing while
+    // it does not: the identity is then the one it was.
+    if crate::vodka077::on() {
+        hash.update(b"translator vodka077");
+        hash.update(&crate::vodka077::key());
     }
     *hash.finalize().as_bytes()
 }

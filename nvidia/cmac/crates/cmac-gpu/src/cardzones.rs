@@ -1225,6 +1225,9 @@ pub(crate) fn report() {
         }
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // 2026-12-18. And every kind into the file `CMAC_CARD_TIMES_FILE` names, where the line
+    // below says the heaviest forty.
+    kinds_filed(frames, &all);
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Costs {
         frames,
         queues: [queues[0].0, queues[1].0],
@@ -1345,6 +1348,50 @@ fn classes_said(classes: &[ClassSum; CLASSES.len()]) -> String {
     said.join("; ")
 }
 
+/// 2026-12-18. `CMAC_CARD_TIMES_FILE=<path>`, with `CMAC_CARD_TIMES`: every kind of work of
+/// each report as a line of the file ([`kind_line`]), where the log's line has the heaviest
+/// forty. The file is added to, never emptied: a run names its own. A measurement's output
+/// only; nothing else reads it and nothing changes with it.
+fn kinds_filed(frames: f64, all: &[(f64, f64, f64, String)]) {
+    use std::io::Write;
+    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+    static REPORTS: AtomicU64 = AtomicU64::new(0);
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os("CMAC_CARD_TIMES_FILE").filter(|p| !p.is_empty())?;
+        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(file) => {
+                tracing::info!("the card's time by what ran: every kind of each report goes to the file CMAC_CARD_TIMES_FILE names");
+                Some(Mutex::new(file))
+            }
+            Err(e) => {
+                tracing::warn!("CMAC_CARD_TIMES_FILE: the file cannot be opened ({e}), nothing is written");
+                None
+            }
+        }
+    });
+    let Some(file) = file else {
+        return;
+    };
+    let report = REPORTS.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut text = String::with_capacity(all.len() * 96);
+    for (ms, stretches, longest, name) in all {
+        text.push_str(&kind_line(report, frames, name, *ms, *stretches, *longest));
+    }
+    if let Err(e) = file.lock().unwrap_or_else(|e| e.into_inner()).write_all(text.as_bytes()) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::warn!("CMAC_CARD_TIMES_FILE: a report could not be written ({e})"));
+    }
+}
+
+/// One kind of work of one report as [`kinds_filed`] writes it, tab between the fields: the
+/// report's number in the run (from 1), the frames it is over, the kind's class ([`CLASSES`]),
+/// its name as the log has it (a pipeline's programs by their hashes), its milliseconds a
+/// frame, its stretches a frame, its longest stretch in milliseconds.
+fn kind_line(report: u64, frames: f64, name: &str, ms: f64, stretches: f64, longest: f64) -> String {
+    let class = if name.starts_with(BETWEEN) { CLASSES[CLASSES.len() - 1] } else { CLASSES[class_of(name)] };
+    format!("{report}\t{frames:.0}\t{class}\t{name}\t{ms:.6}\t{stretches:.3}\t{longest:.4}\n")
+}
+
 /// The kinds of work the performance page shows ([`last_costs`]).
 const COSTS_SHOWN: usize = 12;
 
@@ -1444,6 +1491,23 @@ mod name_tests {
 
     /// 2026-12-18. Every kind of work falls in one class by its name, and the line says each
     /// class's time, kinds, stretches and time a stretch.
+    // 2026-12-18, `CMAC_CARD_TIMES_FILE`: a kind's line names its class and keeps its name whole.
+    #[test]
+    fn a_kind_of_work_is_written_as_one_line_with_its_class() {
+        use super::{BETWEEN, kind_line};
+        assert_eq!(
+            kind_line(3, 265.0, "compute 3b471c122be79b3e", 0.118, 21.0, 0.037),
+            "3\t265\tcompute\tcompute 3b471c122be79b3e\t0.118000\t21.000\t0.0370\n"
+        );
+        let draws = kind_line(1, 60.0, "draws: mesh 89a622617919c92a + pixel 6539386abadf88c7", 0.402, 15.0, 0.485);
+        assert_eq!(draws.split('\t').nth(2), Some(CLASSES[0]));
+        assert_eq!(draws.split('\t').nth(3), Some("draws: mesh 89a622617919c92a + pixel 6539386abadf88c7"));
+        // The time between lists is in no queue's sum, and says so here too.
+        let between = kind_line(1, 60.0, &format!("{BETWEEN}: lists of one submission"), 1.0, 2.0, 3.0);
+        assert_eq!(between.split('\t').nth(2), Some(CLASSES[CLASSES.len() - 1]));
+        assert_eq!(between.matches('\n').count(), 1);
+    }
+
     #[test]
     fn every_kind_of_work_is_summed_into_its_class() {
         let kinds = [

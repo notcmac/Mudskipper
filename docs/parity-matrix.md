@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1905 rows: twin 144, counterpart 72, hardware-only 74, engine-specific 1327, diagnostic 281, unclassified 0.
+1910 rows: twin 144, counterpart 72, hardware-only 74, engine-specific 1332, diagnostic 281, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -200,6 +200,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_CARD_STEPS_BESIDE` | - | engine-specific: the AMD engine's steps on the card (crates/mudskipper-gpu/src/host/card_steps.rs card_steps_beside, host.rs submit, 2026-12-11): a submission's steps on the card planned on a kept thread while the line folds what to ask about, joined before the one asking (its list's refreshes folded and asked about with the rest; a wait for flights made there when needed); off by default, MUD_AB can pick it; for the planning's 1.71 ms a frame on the line in the diagnostics walk play-1796993065 |
 | `MUD_CARD_STEPS_INDEX` | - | engine-specific: the AMD engine's steps on the card (crates/mudskipper-gpu/src/host/card_steps.rs copied_read, 2026-12-11): the reads of copies done on the card looked up in their destinations joined and sorted instead of gone through for every step; the same answer; off by default, MUD_AB can pick it; for the planning's look whether in their way (0.61 ms a frame in the walk RE1) and the same look by the wait check after it |
 | `MUD_CARD_TIMES` | `CMAC_CARD_TIMES` | twin |
+| - | `CMAC_CARD_TIMES_FILE` | engine-specific: a measurement only, with CMAC_CARD_TIMES; a path, and every kind of work of each report is added to that file as a line (class, name, ms a frame, stretches a frame), where the log has the heaviest forty (cmac-gpu cardzones.rs, 2026-12-18); cmac only |
 | - | `CMAC_CARD_WAIT` | diagnostic: reports, or as a watchdog bounds, a long wait for the card, off by default (cmac-gpu host/cardwait.rs, vodka b766927) |
 | - | `CMAC_CARD_WAIT_BOUND_S` | diagnostic: the seconds after which CMAC_CARD_WAIT's watchdog ends the run, 30 by default (cmac-gpu host/cardwait.rs, vodka b766927) |
 | `MUD_CARD_WINDOWS_MB` | `CMAC_CARD_WINDOWS_MB` | twin |
@@ -1412,6 +1413,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_SHADER_SAVE` | `CMAC_SHADER_SAVE` | twin |
 | `MUD_SHADER_SOURCE_HASH` | - | engine-specific: read in Mudskipper's shader translator (crates/mudskipper-shader/src/emit/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | `MUD_SHADER_SWITCHES` | - | engine-specific: read in Mudskipper's shader translator (crates/mudskipper-shader/src/emit/by_hash.rs, crates/mudskipper-shader/src/emit/mod.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_SHADER_TRANSLATOR` | engine-specific: vodka 0.7.7's translator in place of CMAC's own (vodka077), NVIDIA only, off unless set (2026-12-18) |
 | - | `CMAC_SHADOW_ATLAS` | engine-specific: the layout of cmac's ray-traced local shadow atlas, packed by default, console for the old one (cmac-gpu shader_replace.rs and seven replacement shaders, larpcity |
 | - | `CMAC_SHADOW_ATLAS_PACKED` | diagnostic: a build define of cmac's replacement shaders for CMAC_SHADOW_ATLAS, not an environment switch (apps/cmac build.rs) |
 | - | `CMAC_SHAPE_TAGS` | engine-specific: placed views' shapes found by a hash tag, on unless 0 (cmac-gpu descriptor.rs, vodka 8d16ed3, 43d60e8); cmac only |
@@ -1502,6 +1504,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_STARTUP_CARD_UNTIL_SHADERS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/host/panel.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_STARTUP_INPUT` | engine-specific: the CMAC Engine lets the first menu take input while its startup compile holds the render phases, on unless 0 (cmac-hle world-load hold, round 7 vodka, 2026-12-12); Mudskipper has no such hold |
 | `MUD_STATE_FOLD` | - | engine-specific: the AMD engine's texture uploads taken out of its state lists ahead of the title's lists into one list at the front of their part of the submission, where no earlier list of the submission named the texture, so a state list with nothing else is not made (crates/mudskipper-gpu/src/host/statefold.rs, the fps plan's 3.3, 2026-12-14); on by default since 2026-12-14 (the user's drive 01:13 with the fps plan's switches: heavy traffic 36 to 43 fps, 1% low 10 to 21), 0 or off turns it off, MUD_AB can pick it; not with MUD_COMPUTE_QUEUE or MUD_PRELUDE_POOL=0; cmac has no state lists of that kind |
+| - | `CMAC_STATIC_RANGES` | engine-specific: off unless 1; root signatures call the data of table lists, root constant views and unwritten root views static while set, under vodka 0.7.7's conditions (2026-12-18) |
 | - | `CMAC_STATIC_SAMPLERS_ALL` | hardware-only: the title's two static samplers upstream's fixed order lacked are appended, so their pipelines keep one name between runs (cmac-gpu pipeline/samplers.rs, larpcity |
 | - | `CMAC_STICK_DRAG_RANGE` | engine-specific: LarpCity upstream's own (the R5-3 merge, v1.2.4 and main to f541e3e, 2026-12-07); Mudskipper has no such part yet, a twin only after the A/B on an NVIDIA card |
 | `MUD_STORE_BESIDE` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/titlewrite.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
@@ -1652,6 +1655,8 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | - | `CMAC_THIN_WRITER_PRIORITY` | engine-specific: off unless set; a title thread rewriting a persistent table runs above normal from its first table lock to the rewrite's end (cmac-gpu list/thin.rs, from vodka v0.7.7 elevate_writer, which has no switch for it, 2026-12-18) |
 | `MUD_THREAD_DIMENSIONS` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/draw.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_THROTTLE_NV_COMPILER` | hardware-only: lowers D3D12's and NVIDIA's compiler threads once the title plays, off by default (vodka abd2817, 2d1dc51, 9ac7af7); NVIDIA cards only (2026-12-10) |
+| - | `CMAC_TICK_HITCH_MS` | engine-specific: a measurement only, off unless a number of milliseconds; once the title has begun no game tick for that long, what each of the layer's threads waits for and the state of its locks are said (cmac-gpu thinhitch.rs, 2026-12-18); cmac only |
+| - | `CMAC_TICK_HITCH_STACKS` | engine-specific: with CMAC_TICK_HITCH_MS, a measurement only; every thread's stack is printed at the first so many late ticks, which stops the threads for the print (cmac-gpu thinhitch.rs, 2026-12-18); cmac only |
 | - | `CMAC_TIGHT_ALIGNMENT` | engine-specific: placed textures that are not targets use D3D12 tight alignment where the runtime has it, off by default (cmac-gpu texheap.rs, MiniXS f3e870a); cmac only On by default since 2026-12-12 evening (=0 off), the user: "if they will increase fps turn them on". |
 | - | `CMAC_TILES_AFTER_COPIES` | engine-specific: streamed-geometry tile mappings wait for the copy queue's writes, on unless 0 (cmac-gpu sparse.rs, larp-amd 4.6.1's tile-mapping race); cmac only |
 | `MUD_TILES_TEST_CARD` | - | diagnostic |
