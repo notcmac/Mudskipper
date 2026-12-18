@@ -3,7 +3,7 @@
 Written by `cargo xtask switches --parity` from source (the master plan's S0.3); do not edit by hand.
 Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs/parity-classes.txt`.
 
-1912 rows: twin 144, counterpart 72, hardware-only 74, engine-specific 1334, diagnostic 281, unclassified 0.
+1913 rows: twin 144, counterpart 72, hardware-only 74, engine-specific 1335, diagnostic 281, unclassified 0.
 
 | Mudskipper | Cmac | Class |
 |---|---|---|
@@ -1108,6 +1108,7 @@ Classes beyond `twin`, the launcher's and the diagnostic words are kept in `docs
 | `MUD_PRELOAD_ALL` | - | engine-specific: read in Mudskipper's GPU host (crates/mudskipper-gpu/src/overlay/record.rs, crates/mudskipper-gpu/src/pipeline/make.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_PRELOAD_CPU` | engine-specific: read in cmac's GPU host (nvidia/cmac/crates/cmac-gpu/src/pipeline/make.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_PRELOAD_FLUSH_S` | engine-specific: read in cmac's GPU host (nvidia/cmac/crates/cmac-gpu/src/pipeline/make.rs), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
+| - | `CMAC_PRELOAD_NO_DEPTH` | engine-specific: read in cmac's GPU host (nvidia/cmac/crates/cmac-gpu/src/pipeline/make.rs), vodka's shadow tier (2026-12-18), and the other engine has no switch of that name (by rule, 2026-12-07, S0.3b) |
 | - | `CMAC_PRELOAD_RAM_CAP` | engine-specific: the CMAC Engine's launcher preload pass takes the compile RAM guard's static worker cap again (8 on 25-32 GiB), off unless 1 (cmac-gpu pipeline/make.rs static_ram_cap, 2026-12-12); Mudskipper's warm job has its own workers |
 | - | `CMAC_PRELOAD_RDNA4_CAP` | hardware-only: at most 4 pipeline workers on an RX 9000 card under native Windows unless set (cmac-gpu pipeline/make.rs, MiniXS e7a8ae4, c7ae275; amdxc64 compiler crashes, 2026-12-11); AMD cards only |
 | - | `CMAC_PRELOAD_STAGE` | engine-specific: select preparation phase (2026-12-17) |

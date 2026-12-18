@@ -310,7 +310,11 @@ impl Pending {
             notify_done();
             return;
         }
-        let guarded = keep_drawn || keep_quad || world || hinted;
+        // vodka's shadow tier (`LARP_PRELOAD_NO_DEPTH=auto`, its default):
+        // every depth-only pipeline is kept from the start, not only the
+        // drawn ones, while 4 GiB of memory stay free ([`keeps_shadow_caster`]).
+        let shadow = !compute && !commit_low && keeps_shadow_caster(self.graphics.as_deref());
+        let guarded = keep_drawn || keep_quad || world || hinted || shadow;
         let keep_resident = always_keep || kept_under_commit_guard(guarded, commit_low);
         let warming = self.needs_blob_only(keep_resident);
         // A pipeline made only for its blob, whose blob the warm manifest
@@ -857,6 +861,65 @@ fn keeps_quad_variant(is_quad_variant: bool, commit_low: bool) -> bool {
 /// [`world_load_may_mark`]).
 fn kept_under_commit_guard(wanted: bool, commit_low: bool) -> bool {
     wanted && !commit_low
+}
+
+/// vodka's free-memory floor for keeping pipelines no draw has asked for
+/// yet (`PRELOAD_UNSEEN_FLOOR_BYTES`): both the free physical memory and
+/// Windows' commit headroom.
+const SHADOW_FLOOR_BYTES: u64 = 4 << 30;
+
+/// Whether a graphics pipeline that draws only depth (no colour targets: the
+/// shadow maps and the static shadow cache's cascades) is kept resident once
+/// made, as vodka keeps them (vodka 0.7.7, skuza-oss/vodka, GPL-3.0-or-later,
+/// `larp-gpu` `pipeline/make.rs`, `PreloadNoDepthMode::Auto` and its
+/// `TIER_NO_DEPTH_SHADOW`: ~18,000 pipelines, ~600 MB, ~15 s at the start).
+/// Ported 2026-12-18 for the user ("do what vodka does"): on a 32 GB PC cmac
+/// kept only the pipelines earlier runs drew, and the rest were made at their
+/// first draw in play, one taking 10 s. Kept while 4 GiB of memory and of
+/// commit headroom stay free, sampled every 32 pipelines; `CMAC_PRELOAD_NO_DEPTH=0`
+/// turns it off.
+fn keeps_shadow_caster(graphics: Option<&super::host::GraphicsState>) -> bool {
+    if !graphics.is_some_and(|g| g.targets.NumRenderTargets == 0) || !shadow_tier_enabled() {
+        return false;
+    }
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    static ROOM: AtomicBool = AtomicBool::new(true);
+    if SEEN.fetch_add(1, Ordering::Relaxed) % 32 == 0 {
+        let room = shadow_room(avail_phys_bytes(), commit_headroom_now());
+        if ROOM.swap(room, Ordering::Relaxed) != room {
+            tracing::info!(room, floor_mib = SHADOW_FLOOR_BYTES >> 20, "pipelines: depth-only pipelines kept resident (vodka's shadow tier) {}", if room { "again" } else { "no more: under 4 GiB free" });
+        }
+    }
+    ROOM.load(Ordering::Relaxed)
+}
+
+/// Room for vodka's shadow tier: 4 GiB free of memory and of commit (a
+/// reading Windows did not give counts as room, as vodka's does).
+fn shadow_room(physical: Option<u64>, commit: Option<u64>) -> bool {
+    physical.is_none_or(|n| n >= SHADOW_FLOOR_BYTES) && commit.is_none_or(|n| n >= SHADOW_FLOOR_BYTES)
+}
+
+/// `CMAC_PRELOAD_NO_DEPTH`: on unless `0`, `off`, `false` or `no` (vodka's
+/// `LARP_PRELOAD_NO_DEPTH` twin; its other modes are not ported). Read once.
+fn shadow_tier_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let preload = preload_asked(std::env::var("CMAC_PRELOAD").ok().as_deref());
+        let on = !preload && on_unless_off(std::env::var("CMAC_PRELOAD_NO_DEPTH").ok().as_deref());
+        tracing::info!(on, "pipelines: depth-only (shadow) pipelines kept resident from the start, as vodka (CMAC_PRELOAD_NO_DEPTH)");
+        on
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn the_shadow_tier_keeps_to_vodkas_floor() {
+    const GIB: u64 = 1 << 30;
+    assert!(shadow_room(Some(8 * GIB), Some(8 * GIB)));
+    assert!(shadow_room(None, None));
+    assert!(!shadow_room(Some(3 * GIB), Some(8 * GIB)));
+    assert!(!shadow_room(Some(8 * GIB), Some(4 * GIB - 1)));
+    assert!(!keeps_shadow_caster(None));
 }
 
 fn keep_drawn_pipeline(key: PipelineKey) -> bool {
