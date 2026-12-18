@@ -5,10 +5,10 @@
   "messages": {
     "launcher.info.new.extras": "Kreator instalacji, pięć skórek launchera i okno, którego rozmiar można zmieniać.",
     "launcher.info.new.rt": "AMD: shadery ray tracingu są dołączone do launchera, a odbicia z ray tracingiem już nie migoczą.",
-    "launcher.info.new.f1": "Przebudowane menu F1 w grze, z czterema stronami.",
+    "launcher.info.new.f1": "Przebudowane menu F1 w grze, z czterema stronami, teraz takie samo na AMD i NVIDIA.",
     "launcher.info.new.vise": "Menu modów VISE jest wbudowane: naciśnij Insert albo przytrzymaj RB i naciśnij w lewo na krzyżaku.",
     "launcher.info.new.launcher": "Przebudowany launcher: Kontrola startowa, Mody, Zapisy i Ustawienia, prostsze w obsłudze.",
-    "launcher.info.new.engine": "Silnik NVIDIA 1.6: zoptymalizowane shadery na kartach RTX, więcej klatek i mniej przycięć.",
+    "launcher.info.new.engine": "Silnik NVIDIA 2.0: zoptymalizowane shadery na kartach RTX, więcej klatek i mniej przycięć.",
     "launcher.info.heading.new": "Co nowego",
     "launcher.info.plus.menu": "Menu ustawień F1 w grze",
     "launcher.info.page.play": "Opcje gry, obok przycisku gry: najpierw przygotuj, graj od razu lub bez modów.",

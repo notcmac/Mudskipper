@@ -1409,7 +1409,8 @@ fn version() -> &'static str {
     // 2026-12-17. Distinguish the local trial from the public package,
     // without changing Cargo's version or the public updater channel.
     if option_env!("MUD_COMPONENTS_HASH").is_some() {
-        return "v1.6 trial";
+        // (From the package version since 2.0, 2026-12-18.)
+        return concat!("v", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"), " trial");
     }
     const SHORT: &str = concat!("v", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
     const FULL: &str = concat!(
@@ -4020,7 +4021,7 @@ mod tests {
     fn the_version_shows_the_third_number_unless_it_is_zero() {
         let full = format!("v{}", env!("CARGO_PKG_VERSION"));
         let shown = full.strip_suffix(".0").unwrap_or(&full);
-        assert_eq!(version(), if option_env!("MUD_COMPONENTS_HASH").is_some() { "v1.6 trial" } else { shown });
+        assert_eq!(version(), if option_env!("MUD_COMPONENTS_HASH").is_some() { format!("v{}.{} trial", env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR")) } else { shown.to_owned() });
     }
 
     /// The larger window (2026-12-11) fits every screen's work area whole:

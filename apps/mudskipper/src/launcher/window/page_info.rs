@@ -292,7 +292,7 @@ fn keys(ui: &mut Ui, paint: bool, [x, y, w]: [i32; 3], cmac: bool) -> i32 {
     at + 8 - y
 }
 
-/// What is new in this release (2026-12-18, 1.6, the user: "update the
+/// What is new in this release (2026-12-18, 1.6, then 2.0 the same day, the user: "update the
 /// info tab in laucnher too were going for full release"): the version as
 /// the card's tag, then a line for each headline, two columns wide where
 /// the card has the room. Returns the card's height.

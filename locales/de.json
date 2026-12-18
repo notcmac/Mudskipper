@@ -5,10 +5,10 @@
   "messages": {
     "launcher.info.new.extras": "Ein Setup-Assistent, fünf Launcher-Skins und ein Fenster, dessen Größe du ändern kannst.",
     "launcher.info.new.rt": "AMD: Die Raytracing-Shader kommen mit dem Launcher, und Raytracing-Spiegelungen flackern nicht mehr.",
-    "launcher.info.new.f1": "Ein neu gebautes F1-Menü im Spiel, mit vier Seiten.",
+    "launcher.info.new.f1": "Ein neu gebautes F1-Menü im Spiel, mit vier Seiten, jetzt auf AMD und NVIDIA gleich.",
     "launcher.info.new.vise": "Das VISE-Mod-Menü ist eingebaut: Einfg drücken oder RB halten und links auf dem Steuerkreuz drücken.",
     "launcher.info.new.launcher": "Ein neu gebauter Launcher: Startcheck, Mods, Spielstände und Einstellungen, alles einfacher zu bedienen.",
-    "launcher.info.new.engine": "NVIDIA-Engine 1.6: optimierte Shader auf RTX-Karten für höhere Bildraten und weniger Ruckler.",
+    "launcher.info.new.engine": "NVIDIA-Engine 2.0: optimierte Shader auf RTX-Karten für höhere Bildraten und weniger Ruckler.",
     "launcher.info.heading.new": "Neu in dieser Version",
     "launcher.info.plus.menu": "Das F1-Einstellungsmenü im Spiel",
     "launcher.info.page.play": "Spieloptionen neben dem Spielen-Knopf: erst vorbereiten, sofort spielen oder ohne Mods.",

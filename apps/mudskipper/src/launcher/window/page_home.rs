@@ -82,8 +82,9 @@ const CREDIT_H: i32 = 18;
 const UPDATE_ABOVE: i32 = 14;
 const UPDATE_H: i32 = 36;
 /// The engine's version on the NVIDIA engine's tag (2026-12-18, the owner:
-/// "NVIDIA engine · 1.6", without the trial's mode).
-const NV_VERSION: &str = "1.6";
+/// "NVIDIA engine · 2.0", without the trial's mode; 2.0 since 2026-12-18,
+/// the owner: "let's go 2.0").
+const NV_VERSION: &str = "2.0";
 /// The game's row: what stands left of its text (the card's edge, the
 /// number, a gap), and its height once the game is chosen.
 const STEP_LEAD: i32 = 16 + 28 + 14;
@@ -766,9 +767,9 @@ mod tests {
             ("idle", Updater::Idle),
             ("checking", Updater::Checking),
             ("up-to-date", Updater::UpToDate),
-            ("newer", Updater::Newer("1.6.0".into())),
-            ("downloading", Updater::Downloading("1.6.0".into(), 31 << 20, 74 << 20)),
-            ("ready", Updater::Ready("1.6.0".into())),
+            ("newer", Updater::Newer("2.0.0".into())),
+            ("downloading", Updater::Downloading("2.0.0".into(), 31 << 20, 74 << 20)),
+            ("ready", Updater::Ready("2.0.0".into())),
             ("check-failed", Updater::CheckFailed),
             ("install-failed", Updater::InstallFailed),
             ("off", Updater::Off),

@@ -5,10 +5,10 @@
   "messages": {
     "launcher.info.new.extras": "安装向导、五款启动器皮肤，以及可调整大小的窗口。",
     "launcher.info.new.rt": "AMD：光线追踪着色器随启动器附带，光线追踪反射不再闪烁。",
-    "launcher.info.new.f1": "游戏内全新的 F1 菜单，共四页。",
+    "launcher.info.new.f1": "游戏内全新的 F1 菜单，共四页，现在 AMD 与 NVIDIA 完全一致。",
     "launcher.info.new.vise": "内置 VISE 模组菜单：按 Insert，或按住 RB 再按十字键左。",
     "launcher.info.new.launcher": "全新启动器：启动检查、模组、存档和设置都更易用。",
-    "launcher.info.new.engine": "NVIDIA 引擎 1.6：RTX 显卡上的着色器经过优化，帧率更高，卡顿更少。",
+    "launcher.info.new.engine": "NVIDIA 引擎 2.0：RTX 显卡上的着色器经过优化，帧率更高，卡顿更少。",
     "launcher.info.heading.new": "新内容",
     "launcher.info.plus.menu": "游戏内的 F1 设置菜单",
     "launcher.info.page.play": "游玩按钮旁的游玩设置：先准备、立即游玩或不加载模组。",

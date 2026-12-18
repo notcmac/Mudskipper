@@ -648,13 +648,13 @@ pub(super) fn trial_label(c: &Choices) -> Option<&'static str> {
     if c.maker != Maker::NvidiaRtx || !chosen(c) { return None; }
     match trial_mode(c)?.as_str() {
         // (2026-12-18: unnamed, the frame cap is the player's own.)
-        "r16-promoted" if !trial_named(c) => Some("1.6  /  13d Promoted"),
-        "r16-promoted" => Some("1.6  /  13d Promoted  ·  uncapped"),
-        "r16-best" => Some("1.6  /  3 Combined  ·  uncapped"),
-        "r16-control" => Some("1.6  /  1 Control  ·  uncapped"),
-        "r16-queue" => Some("1.6  /  2 Queue  ·  uncapped"),
-        "r16-trace" => Some("1.6  /  9 Diagnostics"),
-        mode if mode.starts_with("r16-") && trial16::profile(mode).is_some() => Some("1.6  /  RTX trial  ·  uncapped"),
+        "r16-promoted" if !trial_named(c) => Some("2.0  /  13d Promoted"),
+        "r16-promoted" => Some("2.0  /  13d Promoted  ·  uncapped"),
+        "r16-best" => Some("2.0  /  3 Combined  ·  uncapped"),
+        "r16-control" => Some("2.0  /  1 Control  ·  uncapped"),
+        "r16-queue" => Some("2.0  /  2 Queue  ·  uncapped"),
+        "r16-trace" => Some("2.0  /  9 Diagnostics"),
+        mode if mode.starts_with("r16-") && trial16::profile(mode).is_some() => Some("2.0  /  RTX trial  ·  uncapped"),
         _ => None,
     }
 }

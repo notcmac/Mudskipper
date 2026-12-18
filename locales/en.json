@@ -5,10 +5,10 @@
   "messages": {
     "launcher.info.new.extras": "A setup wizard, five launcher skins and a window you can resize.",
     "launcher.info.new.rt": "AMD: the ray tracing shaders come with the launcher, and ray-traced reflections no longer flicker.",
-    "launcher.info.new.f1": "A rebuilt F1 menu in the game, with four pages.",
+    "launcher.info.new.f1": "A rebuilt F1 menu in the game, with four pages, now the same on AMD and NVIDIA.",
     "launcher.info.new.vise": "The VISE mod menu is built in: press Insert, or hold RB and press left on the d-pad.",
     "launcher.info.new.launcher": "A rebuilt launcher: Ready Check, Mods, Saves and Settings, each easier to use.",
-    "launcher.info.new.engine": "NVIDIA engine 1.6: optimised shaders on RTX cards, for higher frame rates and fewer hitches.",
+    "launcher.info.new.engine": "NVIDIA engine 2.0: optimised shaders on RTX cards, for higher frame rates and fewer hitches.",
     "launcher.info.heading.new": "What's new",
     "launcher.info.plus.menu": "The F1 settings menu in the game",
     "launcher.info.page.play": "Play settings, next to PLAY: prep first, play now or play without mods.",
