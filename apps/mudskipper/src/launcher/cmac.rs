@@ -584,6 +584,8 @@ fn rev9_trial(mode: &str) -> Option<Vec<(&'static str, &'static str)>> {
 // the clean child environment. Keep the menu, saved choices and other
 // engines alone. K matches the reference run and Extra still wins.
 mod trial16;
+// 2026-12-18. Settings > Experimental and two Advanced start options.
+pub(super) mod experimental;
 
 /// 2026-12-18. The NVIDIA mode an RTX Play uses when none is named: build
 /// 13d's promoted candidate (`trial16`), the owner's play build on this
@@ -597,6 +599,38 @@ pub(super) const DEFAULT_TRIAL: &str = "r16-promoted";
 pub(super) fn trial_mode(c: &Choices) -> Option<String> {
     let typed = super::choices::extra(&c.extra).remove("MUD_NV_TRIAL");
     trial_mode_of(std::env::var("MUD_NV_TRIAL").ok().as_deref(), typed.as_deref())
+}
+
+/// 2026-12-18. The switches a player sets in Settings and in the F1 menu:
+/// the frame cap, frame generation, Reflex, the upscaler and its quality,
+/// sharpening, vsync, the DLSS preset and the performance panel. The
+/// default mode leaves these to the player's choices; a mode named in
+/// `MUD_NV_TRIAL` (a benchmark, `r16-best`) still pins them.
+const PLAYER_SWITCHES: [&str; 10] = [
+    "CMAC_FRAME_RATE",
+    "CMAC_FRAME_GENERATION",
+    "CMAC_FRAME_GENERATOR",
+    "CMAC_REFLEX",
+    "CMAC_UPSCALER",
+    "CMAC_UPSCALER_SCALE",
+    "CMAC_SHARPENING",
+    "CMAC_VSYNC",
+    "CMAC_DLSS_PRESET",
+    "CMAC_PERF_OVERLAY",
+];
+
+/// Whether the next run's mode was named (the environment or Extra), so
+/// that it pins the player's switches too ([`PLAYER_SWITCHES`]).
+fn trial_named(c: &Choices) -> bool {
+    let typed = super::choices::extra(&c.extra).remove("MUD_NV_TRIAL");
+    std::env::var("MUD_NV_TRIAL").ok().or(typed).is_some_and(|v| !v.trim().is_empty())
+}
+
+/// 2026-12-18. Whether the next RTX Play pins the frame cap, frame
+/// generation, Reflex and the upscaler (a named benchmark mode); the
+/// default mode takes the player's Settings for them.
+pub(super) fn trial_pins(c: &Choices) -> bool {
+    trial_label(c).is_some() && trial_named(c)
 }
 
 fn trial_mode_of(env: Option<&str>, typed: Option<&str>) -> Option<String> {
@@ -613,6 +647,8 @@ fn trial_mode_of(env: Option<&str>, typed: Option<&str>) -> Option<String> {
 pub(super) fn trial_label(c: &Choices) -> Option<&'static str> {
     if c.maker != Maker::NvidiaRtx || !chosen(c) { return None; }
     match trial_mode(c)?.as_str() {
+        // (2026-12-18: unnamed, the frame cap is the player's own.)
+        "r16-promoted" if !trial_named(c) => Some("1.6  /  13d Promoted"),
         "r16-promoted" => Some("1.6  /  13d Promoted  ·  uncapped"),
         "r16-best" => Some("1.6  /  3 Combined  ·  uncapped"),
         "r16-control" => Some("1.6  /  1 Control  ·  uncapped"),
@@ -911,11 +947,31 @@ fn cmac_env(c: &Choices, cmac: &Cmac, home: &Path, fsr: &Path) -> (BTreeMap<Stri
     // counted on held the textures down. Typed in Extra, they still go.)
     // 2026-12-15: keep per-run comparisons out of the stored Extra field.
     // 2026-12-18. With none named, the default mode ([`trial_mode`]).
+    // 2026-12-18. The default mode keeps its engine switches (promoted
+    // bindings, translator, REV9, the scrub) and leaves the player's own
+    // ([`PLAYER_SWITCHES`]) to Settings and the F1 menu, which no longer
+    // greys them out; a named mode pins them as a benchmark should.
     if let Some(trial) = nv_trial(c.maker, trial_mode(c).as_deref()) {
-        set("CMAC_DLSS_PRESET", TRIAL_PRESET.to_owned(), "NVIDIA benchmark preset");
-        for (name, value) in trial {
-            set(name, value.to_owned(), "NVIDIA benchmark trial");
+        let pins = trial_named(c);
+        if pins {
+            set("CMAC_DLSS_PRESET", TRIAL_PRESET.to_owned(), "NVIDIA benchmark preset");
         }
+        for (name, value) in trial {
+            if pins || !PLAYER_SWITCHES.contains(&name) {
+                set(name, value.to_owned(), "NVIDIA benchmark trial");
+            }
+        }
+    }
+    // 2026-12-18. The title's settings chosen in Settings > Experimental
+    // (`ini.<key>=<value>`) go to cmac's settings file, after the ray
+    // tracing levels so that a choice made there wins; the stream and card
+    // budgets of Settings > Advanced (`start.<key>=<value>`) to its menu
+    // file, which `cmac run` reads before the title starts.
+    for (key, value) in experimental::chosen(&c.extra) {
+        menu.push(ForMenu { key, value, switch: "", switch_value: String::new(), why: "chosen in Settings > Experimental", file: MenuFile::Settings });
+    }
+    for (key, value) in experimental::starts(&c.extra) {
+        menu.push(ForMenu { key, value, switch: "", switch_value: String::new(), why: "chosen in Settings > Advanced", file: MenuFile::Menu });
     }
     for (k, v) in typed(&c.extra) {
         // 2026-12-17. This picture choice has no engine environment binding.
@@ -2731,8 +2787,22 @@ mod tests {
             assert_eq!(get("CMAC_SHADER_TRANSLATOR"), Some("vodka077"));
             assert_eq!(get("CMAC_PROMOTE_REPLACED"), Some("1"));
             assert_eq!(get("CMAC_SHADER_OPT"), Some("0xffffffff"));
-            assert_eq!(get("CMAC_DLSS_PRESET"), Some("K"));
             assert_eq!(get("CMAC_LIGHT_AMBIENT_CHROMA_SCRUB"), Some("1"));
+            // 2026-12-18. The default mode leaves the player's switches to
+            // Settings: none in the environment, each handed to the F1 menu,
+            // whose rows stay live.
+            for k in PLAYER_SWITCHES {
+                assert_eq!(get(k), None, "{k}");
+            }
+            for k in ["CMAC_FRAME_RATE", "CMAC_REFLEX", "CMAC_UPSCALER", "CMAC_UPSCALER_SCALE", "CMAC_SHARPENING", "CMAC_FRAME_GENERATION"] {
+                assert!(menu.iter().any(|m| m.switch == k), "{k}");
+            }
+            assert!(!trial_pins(&c));
+            // A named mode pins them, as a benchmark should.
+            let named = Choices { extra: "MUD_NV_TRIAL=r16-best".into(), ..c.clone() };
+            let (env, _, menu) = cmac_env(&named, &cmac, dir.path(), &dir.path().join("fsr"));
+            assert_eq!(env.get("CMAC_DLSS_PRESET").map(String::as_str), Some("K"));
+            assert_eq!(env.get("CMAC_FRAME_RATE").map(String::as_str), Some("uncapped"));
             assert!(!menu.iter().any(|m| m.switch == "CMAC_FRAME_RATE" || m.switch == "CMAC_REFLEX"));
             // `off` in Extra: the ordinary launch, none of the trial's switches.
             let ordinary = Choices { extra: "MUD_NV_TRIAL=off".into(), ..c };

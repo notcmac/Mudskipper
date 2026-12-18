@@ -69,14 +69,6 @@ pub(super) struct Skin {
     colours: [u32; SLOTS],
 }
 
-impl Skin {
-    /// Its accent's two ends (PLAY's left and right), its night and its
-    /// side bars: what its swatch shows.
-    pub(super) fn swatch(&self) -> [u32; 4] {
-        [self.colours[1], self.colours[3], self.colours[5], self.colours[7]]
-    }
-}
-
 /// The five, Dusk first (the launcher's look until now, and the default).
 pub(super) const ALL: [Skin; 5] = [
     Skin { id: "dusk", name: "launcher.skin.dusk", colours: DUSK },
@@ -162,14 +154,6 @@ pub(super) fn paint(argb: u32) -> u32 {
 /// not paint: the night around a full-screen launcher, a text box's ground).
 pub(super) fn rgb(rgb: u32) -> u32 {
     paint(rgb) & 0x00ff_ffff
-}
-
-/// `rgb` opaque, as it is on every skin (a swatch's own colours): one of
-/// Dusk's that [`paint`] would change is drawn a step of blue off, which no
-/// one sees.
-pub(super) fn raw(rgb: u32) -> u32 {
-    let rgb = rgb & 0x00ff_ffff;
-    0xff00_0000 | if DUSK.contains(&rgb) { rgb ^ 1 } else { rgb }
 }
 
 /// The file the choice is kept in, in the launcher's folder (the one the

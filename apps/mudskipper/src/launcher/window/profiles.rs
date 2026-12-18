@@ -1,10 +1,9 @@
 //! 2026-12-17. Settings shared by the two launch paths. Profiles contain
 //! graphics values only. A profile can never target a path, load an
 //! extension, queue save changes or inject free-form launch overrides.
-use super::super::{choices, cmac};
+use super::super::cmac;
 use super::*;
-use kit::{Button, INK, LINE, SUBTEXT};
-use mudskipper_core::i18n;
+use kit::{INK, mix, with_alpha};
 use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
@@ -21,14 +20,21 @@ pub(super) enum Action {
     Rename,
     Import,
     Export,
-    Set(&'static str, usize),
     Rebuild,
-    Language(usize),
+    /// 2026-12-18, the Settings page's own (`settings::page_act`): a group
+    /// opened or closed, a value chosen, set back to its default (one, a
+    /// group's, all), the "changed" filter, the profile menu, the desktop
+    /// shortcut.
+    Open(settings::Group),
+    Choose(settings::Id, u16),
+    Reset(settings::Id),
+    ResetGroup(settings::Group),
+    ResetAll,
+    Changed,
+    Menu,
+    Shortcut,
 }
 
-const AUTO: &str = "menu.choice.auto";
-const OFF: &str = "launcher.value.off";
-const ON: &str = "launcher.value.on";
 const CHOICES: [&str; 4] = [
     "launcher.settings.tab.performance",
     "menu.choice.balanced",
@@ -38,7 +44,7 @@ const CHOICES: [&str; 4] = [
 
 // 2026-12-17. Typed entries have the same precedence as the Advanced box.
 // Preserve everything unrelated, even entries this launcher cannot parse.
-fn extra<'a>(c: &'a Choices, key: &str) -> Option<&'a str> {
+pub(super) fn extra<'a>(c: &'a Choices, key: &str) -> Option<&'a str> {
     c.extra
         .split([';', '\n'])
         .rev()
@@ -46,7 +52,7 @@ fn extra<'a>(c: &'a Choices, key: &str) -> Option<&'a str> {
         .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
         .map(|(_, v)| v.trim())
 }
-fn set(c: &mut Choices, key: &str, value: &str) {
+pub(super) fn set(c: &mut Choices, key: &str, value: &str) {
     let mut parts: Vec<String> = c
         .extra
         .split([';', '\n'])
@@ -337,296 +343,48 @@ fn selected(l: &List, c: &Choices) -> usize {
     3
 }
 
-fn own(action: Action) -> Own {
+pub(super) fn own(action: Action) -> Own {
     Own::Hub(hub::Action::Profile(action))
 }
 
-fn profile_bar(ui: &mut Ui, c: &Choices, x: i32, at: i32, w: i32, enabled: bool) {
+/// 2026-12-18, the launcher revamp. The presets and profiles in one slim
+/// row (vodka 0.7.7's settings header, `settings-shell.ts`): Performance,
+/// Balanced, Quality and Custom side by side, the profile in use between
+/// two arrows beside them, and New profile, Rename, Import and Export in
+/// the menu behind the last button ([`menu_items`]). Returns that button's
+/// place, for the menu to open under it.
+pub(super) fn bar(ui: &mut Ui, c: &Choices, [x, y, w]: [i32; 3], enabled: bool) -> Rect {
+    const H: i32 = 34;
+    let more = [x + w - H, y, H, H];
     LIST.with_borrow(|list| {
         let i = selected(list, c);
         let count = list.saved.len() + 4;
-        let title = if i < 4 {
-            t(CHOICES[i])
-        } else {
-            &list.saved[i - 4].name
-        };
-        ui.card([x, at, w, 148]);
-        let slider = (w / 3).min(266);
-        ui.segmented(
-            [x + 14, at + 12, w - slider - 46, 34],
-            &CHOICES.map(t),
-            i,
-            enabled,
-            |n| Hit::Own(own(Action::Pick(n))),
-        );
-        ui.stepper(
-            [x + w - 14 - slider, at + 12, slider, 34],
-            title,
-            enabled,
-            own(Action::Pick((i + count - 1) % count)),
-            own(Action::Pick((i + 1) % count)),
-        );
-        let desc = format!(
-            "{}   ·   {}   ·   {}   ·   {}",
-            if c.series_s { "Series S" } else { "Series X" },
-            fsr_label(c.fsr, c.output_in_effect(), c.uses_dlss()),
-            values(What::FramegenLevel, c).0[values(What::FramegenLevel, c).1],
-            values(What::Cap, c).0[values(What::Cap, c).1]
-        );
-        ui.c.text(&desc, [x + 18, at + 52, w - 36, 32], 14, 500, SUBTEXT, LINE);
-        let width = (w - 20) / 4;
-        for (j, (label, action)) in [
-            ("launcher.hub.create", Action::Create),
-            ("launcher.hub.rename", Action::Rename),
-            ("look.share.import.label", Action::Import),
-            ("look.share.export.label", Action::Export),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            ui.button(
-                [x + 14 + width * j as i32, at + 96, width - 8, 36],
-                &Button::secondary(t(label)).enabled(enabled && (j != 1 || i >= 4)),
-                own(action),
-            );
-        }
-    })
+        let title = if i < 4 { t(CHOICES[i]) } else { &list.saved[i - 4].name };
+        let labels = CHOICES.map(t);
+        let seg_w = ui.segmented_w(&labels).max(w * 55 / 100).min(w - H - 220);
+        ui.segmented([x, y, seg_w, H], &labels, i, enabled, |n| Hit::Own(own(Action::Pick(n))));
+        let step = [x + seg_w + 10, y, w - seg_w - 10 - H - 8, H];
+        ui.stepper(step, title, enabled, own(Action::Pick((i + count - 1) % count)), own(Action::Pick((i + 1) % count)));
+    });
+    let hover = ui.hit(more, own(Action::Menu));
+    ui.c.round_argb(more, 10, mix(0x12ffffff, 0x2affffff, hover));
+    ui.c.stroke_round_argb(more, 10, 1.0, 0x22ffffff);
+    for n in -1..=1 {
+        ui.c.circle_f((more[0] + H / 2 + n * 6) as f32, (y + H / 2) as f32, 1.8, with_alpha(INK, 0.85));
+    }
+    more
 }
 
-pub(super) fn draw(ui: &mut Ui, s: &State, [x, top, w]: [i32; 3], effects: bool) -> i32 {
-    let c = &s.choices;
-    let nv = cmac::chosen(c);
-    let enabled = !BUSY.load(Ordering::Acquire);
-    let mut at = top + 14;
-    if s.tab == Tab::Graphics && !effects {
-        if ui.visible(at, 148) {
-            profile_bar(ui, c, x, at, w, enabled)
-        }
-        return 172;
-    }
-    let offon = [t(AUTO), t(OFF), t(ON)];
-    let mut control = |label: &str, key: &'static str, n: usize, items: &[&str]| {
-        if ui.visible(at, 52) {
-            ui.card([x, at, w, 52]);
-            ui.c.text(label, [x + 16, at, w / 2 - 34, 52], 15, 600, INK, LINE);
-            let area = [x + w / 2, at + 9, w / 2 - 14, 34];
-            let to = |n| {
-                if key == "language" {
-                    own(Action::Language(n))
-                } else {
-                    own(Action::Set(key, n))
-                }
-            };
-            if items.len() > 4 || ui.segmented_w(items) > area[2] {
-                ui.stepper(
-                    area,
-                    items[n],
-                    enabled,
-                    to((n + items.len() - 1) % items.len()),
-                    to((n + 1) % items.len()),
-                );
-            } else {
-                ui.segmented(area, items, n, enabled, |i| Hit::Own(to(i)));
-            }
-        }
-        at += 58;
-    };
-    match s.tab {
-        Tab::Graphics if nv => {
-            control(
-                t("look.start.vsync.label"),
-                "CMAC_VSYNC",
-                index(c, "CMAC_VSYNC"),
-                &offon,
-            );
-            control(
-                t("setting.motion_blur.label"),
-                "CMAC_MOTION_BLUR",
-                index(c, "CMAC_MOTION_BLUR") % 3,
-                &offon,
-            );
-            control(
-                t("setting.depth_of_field.label"),
-                "CMAC_DEPTH_OF_FIELD",
-                index(c, "CMAC_DEPTH_OF_FIELD"),
-                &offon,
-            );
-            control(
-                t("setting.vignette.label"),
-                "CMAC_AIM_VIGNETTE",
-                index(c, "CMAC_AIM_VIGNETTE"),
-                &offon,
-            );
-            control(
-                t("setting.texture_quality.label"),
-                "CMAC_TEXTURE_DETAIL",
-                index(c, "CMAC_TEXTURE_DETAIL"),
-                &[t(AUTO), t("launcher.value.full"), "−1", "−2"],
-            );
-            if c.dlss {
-                control(
-                    "DLSS",
-                    "CMAC_DLSS_PRESET",
-                    index(c, "CMAC_DLSS_PRESET"),
-                    &[t(AUTO), "K", "L", "M"],
-                );
-            }
-        }
-        Tab::Controller => {
-            let prompts = if nv { "CMAC_PROMPTS" } else { "MUD_PROMPTS" };
-            control(
-                t("launcher.hub.prompts"),
-                prompts,
-                index(c, prompts),
-                &[t(AUTO), "PlayStation", "Xbox"],
-            );
-            if nv {
-                control(
-                    t("look.start.ds_trigger_strength.label"),
-                    "CMAC_DS_TRIGGER_STRENGTH",
-                    index(c, "CMAC_DS_TRIGGER_STRENGTH"),
-                    &[
-                        t(AUTO),
-                        t("look.intensity.strong"),
-                        t("look.intensity.medium"),
-                        t("look.intensity.weak"),
-                        t(OFF),
-                    ],
-                );
-            } else {
-                control(
-                    t("look.start.ds_triggers.label"),
-                    "MUD_DS_TRIGGERS",
-                    index(c, "MUD_DS_TRIGGERS"),
-                    &offon,
-                );
-            }
-            let bar = if nv {
-                "CMAC_DS_LIGHTBAR"
-            } else {
-                "MUD_DS_LIGHTBAR"
-            };
-            control(
-                t("look.start.ds_lightbar.label"),
-                bar,
-                index(c, bar),
-                &[
-                    t(AUTO),
-                    t(OFF),
-                    t("look.lightbar.blue"),
-                    t("look.lightbar.red"),
-                    t("look.lightbar.amber"),
-                    t("look.lightbar.magenta"),
-                    t("look.lightbar.white"),
-                ],
-            );
-        }
-        Tab::Tools => {
-            let langs = i18n::languages().collect::<Vec<_>>();
-            let n = langs
-                .iter()
-                .position(|(tag, _)| *tag == i18n::language())
-                .unwrap_or_default();
-            control(
-                t("language.row.label"),
-                "language",
-                n,
-                &langs.iter().map(|(_, name)| *name).collect::<Vec<_>>(),
-            );
-            // (The launcher theme's row went on 2026-12-18: the skins are
-            // Settings' own row now, `What::Skin`, with their swatches.)
-            control(
-                t("launcher.hub.minimise"),
-                "minimise",
-                usize::from(MINIMISE.load(Ordering::Acquire)),
-                &[t(OFF), t(ON)],
-            );
-            let skip = if nv {
-                "CMAC_SKIP_INTRO"
-            } else {
-                "MUD_SKIP_INTRO"
-            };
-            control(t("launcher.hub.skip"), skip, index(c, skip), &offon);
-            if nv {
-                control(
-                    t("launcher.hub.game_language"),
-                    "CMAC_GAME_LANGUAGE",
-                    index(c, "CMAC_GAME_LANGUAGE"),
-                    &[
-                        t(AUTO),
-                        "English",
-                        "Deutsch",
-                        "Español",
-                        "Français",
-                        "Polski",
-                        "Português",
-                        "Türkçe",
-                        "简体中文",
-                        "繁體中文",
-                        "Italiano",
-                        "Русский",
-                    ],
-                );
-                control(
-                    t("setting.weather_fix.label"),
-                    "CMAC_WEATHER_FIX",
-                    index(c, "CMAC_WEATHER_FIX"),
-                    &offon,
-                );
-            }
-        }
-        Tab::Performance => {
-            if nv {
-                control(
-                    t("launcher.hub.mode"),
-                    "mode",
-                    usize::from(c.prepare_mode.min(2)),
-                    &[
-                        t("launcher.value.full"),
-                        t("menu.choice.balanced"),
-                        t("launcher.value.fast"),
-                    ],
-                );
-                control(
-                    t("launcher.hub.lazy"),
-                    "lazy",
-                    usize::from(c.lazy_pipelines),
-                    &[t(OFF), t(ON)],
-                );
-                control(
-                    t("launcher.hub.crash"),
-                    "CMAC_CRASH_DUMP",
-                    index(c, "CMAC_CRASH_DUMP"),
-                    &offon,
-                );
-            }
-            if ui.visible(at, 42) {
-                let r = ui.button_right(
-                    x + w,
-                    at,
-                    &Button::secondary(t("launcher.heading.diagnostics")),
-                    Own::SubTab(Tab::Console),
-                );
-                let r = ui.button_right(
-                    r,
-                    at,
-                    &Button::secondary(t("launcher.nav.info")),
-                    Own::Hub(hub::Action::Go(Page::Info)),
-                );
-                if nv {
-                    ui.button_right(
-                        r,
-                        at,
-                        &Button::secondary(t("launcher.hub.rebuild")).enabled(enabled),
-                        own(Action::Rebuild),
-                    );
-                }
-            }
-            at += 48;
-        }
-        _ => {}
-    }
-    at - top + 4
+/// The profile menu's entries: their names, what they do, and whether they
+/// can be used now (Rename only for a saved profile).
+pub(super) fn menu_items(c: &Choices) -> [(&'static str, Action, bool); 4] {
+    let saved = LIST.with_borrow(|l| selected(l, c) >= 4);
+    [
+        (t("launcher.hub.create"), Action::Create, true),
+        (t("launcher.hub.rename"), Action::Rename, saved),
+        (t("look.share.import.label"), Action::Import, true),
+        (t("look.share.export.label"), Action::Export, true),
+    ]
 }
 
 // 2026-12-17. Use generated file names, including exports. A profile name
@@ -737,51 +495,39 @@ fn perform(window: HWND, a: Action) -> Result<()> {
             }
             return Ok(());
         }
-        Action::Language(n) => {
-            if let Some((tag, _)) = i18n::languages().nth(n) {
-                let key = "overlay.txt";
-                let data = choices::with_line(&super::super::read(key), i18n::LANGUAGE, tag);
-                super::super::write_kept(&root, key, &data)?;
-                i18n::set_language(tag);
+        Action::Choose(id, n) => {
+            let n = usize::from(n);
+            match id {
+                settings::Id::Mine(m) if settings::outside(m) => return settings::set_mine(m, n),
+                _ => settings::catalog::set(id, n, &mut c),
             }
+        }
+        Action::Reset(id) => {
+            let d = settings::catalog::defaults(&c);
+            match id {
+                settings::Id::Mine(m) if settings::outside(m) => return settings::set_mine(m, 0),
+                _ => settings::catalog::set(id, settings::catalog::default_of(id, &d), &mut c),
+            }
+        }
+        Action::ResetGroup(group) => settings::reset(&mut c, Some(group))?,
+        Action::ResetAll => {
+            if !yes(window, "Set every setting back to its default?") {
+                return Ok(());
+            }
+            settings::reset(&mut c, None)?;
+        }
+        Action::Shortcut => {
+            let file = settings::window_place::shortcut()?;
+            say(window, &format!("Shortcut made: {}", file.display()));
             return Ok(());
         }
-        Action::Set("minimise", n) => {
-            let path = root.join("minimise-on-play");
-            if n == 0 {
-                if path.is_file() {
-                    fs::remove_file(path)?;
-                }
-            } else {
-                fs::create_dir_all(root)?;
-                fs::write(path, b"1")?;
-            }
-            MINIMISE.store(n > 0, Ordering::Release);
-            return Ok(());
-        }
-        Action::Set("mode", n) => c.prepare_mode = n.min(2) as u8,
-        Action::Set("lazy", n) => c.lazy_pipelines = n != 0,
-        Action::Set(key, n) => {
-            let value = options(key)[n];
-            set(&mut c, key, value);
-            if key == "CMAC_DS_TRIGGER_STRENGTH" {
-                set(
-                    &mut c,
-                    "CMAC_DS_TRIGGERS",
-                    match value {
-                        "" => "",
-                        "off" => "0",
-                        _ => "1",
-                    },
-                );
-            }
-        }
-    }
-    show(window, c);
+        // (The page's own, `act`.)
+        Action::Open(_) | Action::Changed | Action::Menu => return Ok(()),
+    }    show(window, c);
     saved(window);
     if matches!(
         a,
-        Action::Set("mode" | "lazy", _) | Action::Pick(_) | Action::Import
+        Action::Choose(settings::Id::Mine(_), _) | Action::Pick(_) | Action::Import | Action::ResetAll | Action::ResetGroup(_)
     ) {
         refresh_cache(window);
     }
@@ -789,12 +535,19 @@ fn perform(window: HWND, a: Action) -> Result<()> {
 }
 
 pub(super) fn act(window: HWND, a: Action) {
+    // (The Settings page's own: open while something runs too.)
+    if settings::page_act(a) {
+        again(window);
+        return;
+    }
     if BUSY.load(Ordering::Acquire) {
         return;
     }
     if let Err(e) = perform(window, a) {
         say(window, &format!("{e:#}"))
     }
+    // (A skin chosen in Settings > Launcher: Windows' border follows it.)
+    super::frame_border(window);
     again(window)
 }
 

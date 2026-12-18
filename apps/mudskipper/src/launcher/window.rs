@@ -101,6 +101,8 @@ const EXE: i32 = 100;
 const EXTRA: i32 = 101;
 /// The target frame rate's box (Graphics tab).
 const TARGET: i32 = 102;
+/// The Settings page's search (2026-12-18, `settings::keys`).
+const SEARCH: i32 = 103;
 
 // The window, 1260 x 760 layout units since 2026-12-11 (the user: "make the
 // launcher window slightly bigger so things aren't as compressed"; 1160 x
@@ -308,8 +310,11 @@ enum Own {
 }
 
 /// The Settings page's sub-tabs (2026-12-10, the launcher rework: they were
-/// three of the five tabs along the top).
+/// three of the five tabs along the top). Since 2026-12-18 each stands
+/// for groups of the grouped page (`settings::groups_of`); Controller and
+/// Tools are no shortcut's yet.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
 enum Tab {
     Graphics,
     Controller,
@@ -323,8 +328,8 @@ enum Tab {
 }
 
 impl Tab {
-    // 2026-12-17. Console opens from the Advanced pane.
-    const MAIN: [Tab; 4] = [Tab::Graphics, Tab::Controller, Tab::Tools, Tab::Performance];
+    // 2026-12-17. Console opens from the Advanced pane. (The strip of
+    // sub-tabs went with the grouped page, 2026-12-18.)
     #[cfg(test)]
     const ALL: [Tab; 5] = [Tab::Graphics, Tab::Controller, Tab::Tools, Tab::Performance, Tab::Console];
 
@@ -384,13 +389,17 @@ enum What {
     /// Cmac's performance panel at the start, where cmac plays (2026-12-08).
     PerfOverlay,
     Safe,
+    // (Its row gave way to Settings' Reset all, 2026-12-18.)
+    #[allow(dead_code)]
     Defaults,
     // (`Tier`, "FIT MY CARD", the card-memory tier's preset, gone
     // 2026-12-08 with the tier system, at the user's word.)
     /// The launch overrides' text box (2026-12-10: a row of its own).
     Overrides,
     // Settings: Game & tools
-    /// Where the game is: its text box and Browse.
+    /// Where the game is: its text box and Browse. (Home's game card has its
+    /// own Change since the Settings page of 2026-12-18; kept for its label.)
+    #[allow(dead_code)]
     Browse,
     Prepare,
     /// The compile-before-play question's "Always do this" (2026-12-06).
@@ -398,8 +407,6 @@ enum What {
     /// The opening tune when the launcher opens (2026-12-12, Game & tools,
     /// Sound; `super::music::theme`).
     ThemeTune,
-    /// The launcher's skin (2026-12-18, Settings > Launcher > Look; `skin.rs`).
-    Skin,
     /// The saves the next Play starts with (2026-12-12, Game & tools, Saves;
     /// `super::saves`): a fresh game, or a save imported from a folder.
     FreshGame,
@@ -484,7 +491,7 @@ struct State {
     /// Where the three text boxes stand in this paint, by their place in
     /// [`EDITS`]; `None` where one is not to be seen. Filled while the
     /// Settings page is drawn, read after the paint ([`place_edits`]).
-    edits: std::cell::Cell<[Option<Rect>; 3]>,
+    edits: std::cell::Cell<[Option<Rect>; 4]>,
     status: String,
     cache: CacheHealth,
     progress: Option<Progress>,
@@ -548,7 +555,7 @@ const ASK_EXPLAIN: usize = 3;
 
 /// The three text boxes' numbers, in the order of [`State::edits`]: the
 /// game's place, the launch overrides, the target frame rate.
-const EDITS: [i32; 3] = [EXE, EXTRA, TARGET];
+const EDITS: [i32; 4] = [EXE, EXTRA, TARGET, SEARCH];
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static DPI: AtomicU32 = AtomicU32::new(96);
@@ -1433,8 +1440,9 @@ fn next_run_rows(c: &Choices) -> Vec<(String, String, u32)> {
     // 2026-12-17. Reflect the short-lived RTX selector in Next run. The
     // persistent Settings page remains editable independently. Where a
     // manual override is present, flag it instead of promising a value.
-    if super::cmac::trial_label(c).is_some() {
-        // (2026-12-18: the default mode too, `cmac::trial_mode`.)
+    // (2026-12-18: a named mode alone; the default one takes the player's
+    // Settings for these, `cmac::trial_pins`.)
+    if super::cmac::trial_pins(c) {
         let mode = super::cmac::trial_mode(c).unwrap_or_default();
         let reflex = if matches!(mode.as_str(), "r16-best" | "r16-queue" | "r16-trace" | "r16-promoted") { "Off" } else { "On" };
         let extra = c.extra.to_ascii_uppercase();
@@ -1611,7 +1619,7 @@ fn draw(ui: &mut Ui, s: &State) {
 /// `draw` less what stands behind the pages, which the window keeps drawn
 /// from one frame to the next ([`render`], 2026-12-11).
 fn draw_over(ui: &mut Ui, s: &State) {
-    s.edits.set([None; 3]);
+    s.edits.set([None; 4]);
     // The open page slides up 12 units and fades in as it opens. Text has
     // no alpha of its own: a sheet of the ground's colour over the page,
     // thinner and thinner, is the fade.
@@ -1642,7 +1650,7 @@ fn draw_over(ui: &mut Ui, s: &State) {
     // The text boxes are real controls over the painting, which neither
     // slide nor fade: they come once the page is in place.
     if shown < 1.0 || s.compile.asking.is_some() {
-        s.edits.set([None; 3]);
+        s.edits.set([None; 4]);
     }
     shell::top_bar(ui, s, side);
     // (The handle first: the panel covers its inner end, 2026-12-12.)
@@ -1662,7 +1670,7 @@ fn draw_over(ui: &mut Ui, s: &State) {
         ask::draw(ui, &s.compile);
     }
     if hub::modal() {
-        s.edits.set([None; 3]);
+        s.edits.set([None; 4]);
         ui.cover();
         hub::dialog(ui);
     }
@@ -1674,7 +1682,7 @@ fn draw_over(ui: &mut Ui, s: &State) {
     let dark = 1.0 - ui.anim(open_key(), 1.0, OPEN_FADE_MS);
     ui.sheet([0, 0, lw(), lh()], 0x000000, dark);
     if dark > 0.004 {
-        s.edits.set([None; 3]);
+        s.edits.set([None; 4]);
     }
 }
 
@@ -2118,7 +2126,7 @@ fn again(window: HWND) {
 /// sliding in, the question over the window). They follow their rows when
 /// the page scrolls (2026-12-10, the launcher rework).
 fn place_edits(window: HWND) {
-    static PLACED: Mutex<[Option<Rect>; 3]> = Mutex::new([None; 3]);
+    static PLACED: Mutex<[Option<Rect>; 4]> = Mutex::new([None; 4]);
     // (Placed again when the scale or the drawing's place changes: the
     // window filled the screen or came back, 2026-12-11.)
     static AT: Mutex<(u32, i32, i32, i32, i32)> = Mutex::new((0, 0, 0, 0, 0));
@@ -2131,7 +2139,7 @@ fn place_edits(window: HWND) {
         let scale = (DPI.load(Ordering::Relaxed), ox, oy, lw(), lh());
         if *at != scale {
             *at = scale;
-            *placed = [None; 3];
+            *placed = [None; 4];
             for id in EDITS {
                 // SAFETY: child controls of our window.
                 unsafe { ShowWindow(GetDlgItem(window, id), SW_HIDE) };
@@ -2272,11 +2280,6 @@ fn clicked(window: HWND, hit: Hit, y: i32, right: bool) {
                 });
                 saved(window);
             }
-        }
-        // A skin's swatch (2026-12-18): painted at once and kept.
-        Own::Pick(What::Skin, n) => {
-            skin::choose(usize::from(n));
-            frame_border(window);
         }
         Own::Pick(what, n) => {
             if with(|s| usable(what, &s.choices, s.progress.is_some())).unwrap_or(false) {
@@ -3259,6 +3262,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         WM_TIMER if w == controls::POLL => { controls::poll(window); 0 }
         WM_TIMER if w == hub::WELCOME => { hub::welcome(window); 0 }
         WM_KEYDOWN | WM_CHAR | WM_CLOSE if hub::modal() => { hub::key(window, message, w); 0 }
+        WM_KEYDOWN if settings::keys(window, w) => 0,
         WM_KEYDOWN if controls::key(window, w) => 0,
         WM_ERASEBKGND => 1,
         // The window has a caption's style so that Windows opens, closes and
@@ -3459,6 +3463,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 EXE => s.choices.exe = typed.trim().trim_matches('"').to_owned(),
                 EXTRA => s.choices.extra = typed.trim().to_owned(),
                 TARGET => s.choices.target_fps = typed.trim().to_owned(),
+                SEARCH => settings::typed(&typed),
                 _ => {}
             });
             again(window);
@@ -3711,6 +3716,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         WM_DESTROY => {
+            settings::window_place::keep(window);
             // 2026-12-17. Never orphan a speculative preparation job.
             super::cmac::stop_preparing();
             super::update::stop_periodic();
@@ -3746,6 +3752,7 @@ fn edit_hint(id: i32) -> &'static str {
     match id {
         EXE => t("launcher.browse.hint"),
         EXTRA => "MUD_NAME=value; MUD_OTHER=value",
+        SEARCH => "Search settings",
         _ => t("launcher.target.hint"),
     }
 }
@@ -3812,7 +3819,7 @@ pub(super) fn run() -> Result<()> {
         sample: None,
         tab: Tab::Graphics,
         expanded: None,
-        edits: std::cell::Cell::new([None; 3]),
+        edits: std::cell::Cell::new([None; 4]),
         status: ready.to_owned(),
         cache: CacheHealth::Checking,
         progress: None,
@@ -3909,6 +3916,7 @@ pub(super) fn run() -> Result<()> {
         }
         hub::init(window, &first);
         session::look(window);
+        settings::window_place::restore(window);
         ShowWindow(window, SW_SHOW);
         // The black at once: a WM_PAINT waits until no other message is
         // queued, so UpdateWindow paints it now, before the checks begin.
@@ -4318,7 +4326,7 @@ mod tests {
             sample: Some(Sample { checks: good, runtimes: good, rows: [Some(super::super::runtimes::Level::Good); 2], card: "NVIDIA GeForce RTX 5070 Ti", vram: "16" }),
             tab: Tab::Graphics,
             expanded: None,
-            edits: std::cell::Cell::new([None; 3]),
+            edits: std::cell::Cell::new([None; 4]),
             status: t("launcher.status.ready").into(),
             cache: CacheHealth::Checking,
             progress: None,
@@ -4622,7 +4630,7 @@ mod tests {
             sample: sample_of(c, good, good, green),
             tab: Tab::Graphics,
             expanded: None,
-            edits: std::cell::Cell::new([None; 3]),
+            edits: std::cell::Cell::new([None; 4]),
             // (In the display language, as the window starts with it: the
             // English word showed beside the bar's line in the German
             // pictures, 2026-12-10.)
@@ -4679,10 +4687,7 @@ mod tests {
                 skin::set(n);
                 shot(&format!("{prefix}-skin-{}-home", skin.id), &state_of(c, Page::Home));
                 let tools = State { tab: Tab::Tools, ..state_of(c, Page::Settings) };
-                let tables = shot(&format!("{prefix}-skin-{}-settings", skin.id), &tools);
-                for m in 0..skin::ALL.len() as u8 {
-                    assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Pick(What::Skin, m))), "{prefix} {}: swatch {m}", skin.id);
-                }
+                shot(&format!("{prefix}-skin-{}-settings", skin.id), &tools);
             }
             skin::set(0);
             // Play settings beside PLAY, and its menu open over the bottom
@@ -4873,61 +4878,92 @@ mod tests {
         let tables = shot("state-offer-no-room", &offer(Some("no room".into())));
         assert_eq!(asks(&tables), [0, 1, ASK_EXPLAIN as u8], "Not now stays clickable");
 
-        // The Settings page: each sub-tab for an NVIDIA RTX card (cmac) and
-        // an AMD card (Mudskipper's engine; the one with CMAC went with
-        // CMAC for AMD, 2026-12-11); from the top and scrolled to the end; a
-        // row's full help open.
+        // The Settings page (2026-12-18, the launcher revamp): for an NVIDIA
+        // RTX card (cmac) and an AMD card (Mudskipper's engine), every group
+        // closed, each open on its own (from the top and at its end), a
+        // search, the settings changed, the profile menu, and the console.
+        use settings::Group;
         for (prefix, c) in [("nv", &nv_sample), ("amd", &sample)] {
             let cmac = super::super::cmac::chosen(c);
-            for tab in Tab::ALL {
-                let state = State { tab, ..state_of(c, Page::Settings) };
-                let name = format!("{prefix}-settings-{tab:?}").to_ascii_lowercase();
-                let mut tables = Tables::default();
+            let state = state_of(c, Page::Settings);
+            settings::look_as(&[], "", false, false);
+            let name = format!("{prefix}-settings");
+            let tables = shot(&name, &state);
+            controls_lie_clear(&tables, &name);
+            // (The first groups at once; the rest below the fold.)
+            assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Hub(hub::Action::Profile(profiles::Action::Open(Group::Upscaling))))), "{name}");
+            assert!(state.edits.get()[3].is_some(), "{name}: the search box");
+            assert!(state.edits.get()[0].is_none(), "{name}: no folder field");
+            for g in Group::ALL {
+                if g == Group::Experimental && !cmac {
+                    continue;
+                }
+                settings::look_as(&[g], "", false, false);
+                kit::scroll_to(settings::scroll_key(Tab::Graphics), 0);
+                let name = format!("{prefix}-settings-{g:?}").to_ascii_lowercase();
+                // (Once to open it, which scrolls it up where it is low.)
+                let mut tables = shot(&name, &state);
                 picture(&name, &mut tables, |ui| draw(ui, &state));
-                // (The Console tab has no rows' controls: its toolbar's
-                // buttons are its own, 2026-12-11.)
-                if tab != Tab::Console {
-                    controls_lie_clear(&tables, &name);
+                controls_lie_clear(&tables, &name);
+                // Every row of the window's own in it opens its help.
+                let first = settings::items(Tab::Graphics, c, cmac).into_iter().next();
+                if g == Group::Upscaling
+                    && let Some(settings::Item::Row(what)) = first
+                {
+                    assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::Expand(what))), "{name}: its first row");
                 }
-                // The sub-tabs are there to click, and every row that shows
-                // opens its help.
-                for other in Tab::MAIN {
-                    assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(other))), "{name}: {other:?}");
-                }
-                let first = settings::items(tab, c, cmac).into_iter().find_map(|item| if let settings::Item::Row(what) = item { Some(what) } else { None });
-                // (The Console tab has no rows: its toolbar, 2026-12-11.)
-                assert!(
-                    matches!(tab, Tab::Console | Tab::Controller | Tab::Tools) || tables.regions().iter().any(|r| Some(r.hit) == first.map(|what| Hit::Own(Own::Expand(what)))),
-                    "{name}: its first row"
-                );
-                // 2026-12-17. No Settings page repeats the folder field.
-                assert!(state.edits.get()[0].is_none());
-                // To its end: what was under the fold.
-                kit::scroll_to(settings::scroll_key(tab), 100_000);
+                kit::scroll_to(settings::scroll_key(Tab::Graphics), 100_000);
                 picture(&format!("{name}-end"), &mut tables, |ui| draw(ui, &state));
-                if tab != Tab::Console {
-                    controls_lie_clear(&tables, &name);
-                }
+                controls_lie_clear(&tables, &name);
             }
+            settings::look_as(&[Group::Upscaling], "", false, false);
+            kit::scroll_to(settings::scroll_key(Tab::Graphics), 0);
             let open = State { expanded: Some(What::Fsr), ..state_of(c, Page::Settings) };
             shot(&format!("{prefix}-settings-open"), &open);
+            // A search: the groups with a match, open.
+            settings::look_as(&[], "frame", false, false);
+            let tables = shot(&format!("{prefix}-settings-search"), &state);
+            controls_lie_clear(&tables, "search");
+            // Some settings changed, and the filter on them.
+            let mut changed = c.clone();
+            changed.borderless = false;
+            changed.series_s = true;
+            if cmac {
+                super::profiles::set(&mut changed, "CMAC_VSYNC", "1");
+                super::profiles::set(&mut changed, "ini.water_reflection_quality", "low");
+            }
+            let changed = state_of(&changed, Page::Settings);
+            settings::look_as(&[Group::Display], "", false, false);
+            shot(&format!("{prefix}-settings-changes"), &changed);
+            settings::look_as(&[], "", true, false);
+            let tables = shot(&format!("{prefix}-settings-changed"), &changed);
+            controls_lie_clear(&tables, "changed");
+            // The profile menu over the page.
+            settings::look_as(&[], "", false, true);
+            shot(&format!("{prefix}-settings-menu"), &state);
+            settings::look_as(&[], "", false, false);
         }
+        // Advanced > Console in place of the groups, with its way back.
+        let console = State { tab: Tab::Console, ..state_of(&nv_sample, Page::Settings) };
+        let tables = shot("nv-settings-console", &console);
+        assert!(tables.regions().iter().any(|r| r.hit == Hit::Own(Own::SubTab(Tab::Graphics))), "back to the settings");
         // The target frame rate's box follows its row (Mudskipper's engine).
+        settings::look_as(&[Group::Upscaling], "", false, false);
         let graphics = state_of(&sample, Page::Settings);
-        // 2026-12-17. Scroll below the profile toolbar to the target row.
         let mut target_tables = shot("amd-settings-graphics", &graphics);
-        kit::scroll_to(settings::scroll_key(Tab::Graphics), 195);
+        kit::scroll_to(settings::scroll_key(Tab::Graphics), 300);
         picture("amd-settings-target", &mut target_tables, |ui| draw(ui, &graphics));
         assert!(graphics.edits.get()[2].is_some(), "the target frame rate's box");
-        assert!(graphics.edits.get()[0].is_none() && graphics.edits.get()[1].is_none(), "the other boxes are on other sub-tabs");
+        assert!(graphics.edits.get()[0].is_none() && graphics.edits.get()[1].is_none(), "the other boxes are in closed groups");
+        settings::look_as(&[], "", false, false);
         // No box shows on another page, or under the question.
         let home = state_of(&sample, Page::Home);
         shot("amd-home", &home);
-        assert_eq!(home.edits.get(), [None; 3]);
+        assert_eq!(home.edits.get(), [None; 4]);
         let asked = State { tab: Tab::Tools, ..ask(compile::Engine::Mudskipper, 81_900, 11.6, true, None, false) };
         let asked = State { page: Page::Settings, ..asked };
         shot("state-ask-over-settings", &asked);
-        assert_eq!(asked.edits.get(), [None; 3]);
+        assert_eq!(asked.edits.get(), [None; 4]);
         // The Info page open from Settings: its button is marked, no tab is.
         let info = State { before: Page::Settings, ..state_of(&nv_sample, Page::Info) };
         shot("state-info-open", &info);

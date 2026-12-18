@@ -56,8 +56,6 @@ fn stem(what: What) -> &'static str {
         What::CompileFirst => "launcher.compile_first",
         // The opening tune (2026-12-12).
         What::ThemeTune => "launcher.theme_tune",
-        // The launcher's skins (2026-12-18).
-        What::Skin => "launcher.skin",
         // The saves choice for the next Play (2026-12-12).
         What::FreshGame => "launcher.fresh_game",
         What::ImportSave => "launcher.import_save",

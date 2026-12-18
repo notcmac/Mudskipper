@@ -118,3 +118,6 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 ## Launcher revamp · 2026-12-18
 
 - vodka v0.7.7 (GPL-3.0-or-later). Home's compact updater (version, check, the new version with Install, the download's progress, restart and retry) and the Play settings menu beside PLAY (prepare and play, play now, play without mods, mods) follow vodka's launcher updater and launch menu. Both call Mudskipper's own updater and start paths.
+## Launcher Settings page · 2026-12-18
+
+- vodka v0.7.7 launcher (skuza-oss/vodka, GPL-3.0-or-later). The Settings page follows its layout: groups that open and close with a summary and a count of changes, the search over every setting, the changed settings with a reset for one, a group or all, and the video memory meter. The Advanced and Experimental rows map vodka's fields onto CMAC's own switches and the in-game menu's settings. The graphics presets were transcribed earlier (2026-12-17).

@@ -1,22 +1,45 @@
-//! The Settings page (2026-12-10, the launcher rework): what the Graphics,
-//! Performance and Game & tools tabs were, as sub-tabs of one page. Each
-//! row is its name in semibold, one or two lines of plain explanation, and
-//! its control on the right; a click on a row's name opens its full help
-//! with what else there is to know (the inspector that stood beside the
-//! rows). The rows scroll, and the three text boxes follow theirs.
+//! The Settings page. Since 2026-12-18 (the launcher revamp) it follows
+//! vodka 0.7.7's Settings page (launcher/src/pages/settings.ts and
+//! settings/*, skuza-oss/vodka, GPL-3.0-or-later): every setting in groups
+//! that open and close (all closed at first, several open at once, each
+//! header with its name, a short summary of its values, how many differ
+//! from the defaults and a chevron), a search over every group that opens
+//! the groups it finds something in, the settings changed from their
+//! defaults with a way back for one, a group or all, the presets and
+//! profiles in one slim row, and an approximate video memory bar from the
+//! launcher's own budget (`memory.rs`). Under each value a line says what
+//! that value does. Ctrl+F, Ctrl+K or / go to the search; Esc clears it.
 //!
-//! Every card and engine has its own rows ([`items`]): none that means
-//! nothing there.
+//! Every card and engine has its own rows ([`catalog::entries`]): none
+//! that means nothing there.
 
+use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use mudskipper_core::i18n::{format as tf, text as t};
+use windows_sys::Win32::Foundation::{HWND, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{DT_RIGHT, DT_SINGLELINE, DT_WORDBREAK};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_OEM_2, VK_RETURN};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
 
-use super::kit::{self, AMBER, BUTTON_H, Button, CHOICE_H, DIM, FAINT, FIELD, Hit, INK, Icon, LINE, NIGHT, ORANGE, PAGE_MS, ROSE, ROSE_BRIGHT, Rect, Row, SUBTEXT, SWITCH_H, SWITCH_W, TEAL, Tone, Ui, centred, mix, with_alpha};
+use super::canvas::Face;
+use super::kit::{self, AMBER, BUTTON_H, Button, CHOICE_H, DIM, FAINT, FIELD, Hit, INK, Icon, LINE, NIGHT, ORANGE, PAGE_MS, ROSE, Rect, Row, SUBTEXT, SWITCH_H, SWITCH_W, TEAL, Tone, Ui, centred, mix, with_alpha};
+use super::profiles::{self, Action, own};
 use super::super::choices::{Choices, Maker, share_rate_ms};
-use super::super::{CacheHealth, fmt_num};
-use super::{EDIT_SIZE, EDITS, Own, State, Tab, What, advanced, cache_summary, dlss_files, edit_hint, help_text, lang, passes, switch_of, usable, values};
+use super::super::{BUSY, CacheHealth, fmt_num};
+use super::{EDIT_SIZE, EDITS, Own, Page, SEARCH, State, Tab, What, advanced, again, cache_summary, dlss_files, edit_hint, help_text, hub, lang, open_settings, passes, set_text, switch_of, usable, with};
+#[cfg(test)]
+use super::values;
+
+/// Every setting: its group, values, defaults and search words.
+pub(super) mod catalog;
+/// Settings > Launcher: the window's place kept, the desktop shortcut.
+pub(super) mod window_place;
+
+pub(super) use catalog::{Group, Id, Mine};
+use catalog::Entry;
+
 
 /// What a row's control is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,8 +55,6 @@ pub(super) enum Kind {
     Path,
     /// The launch overrides: a wide text box under the row.
     Overrides,
-    /// The launcher's skins: a swatch each (2026-12-18).
-    Skin,
 }
 
 pub(super) fn kind_of(what: What) -> Kind {
@@ -55,198 +76,664 @@ pub(super) fn kind_of(what: What) -> Kind {
         What::FramegenTarget => Kind::Field,
         What::Browse => Kind::Path,
         What::Overrides => Kind::Overrides,
-        What::Skin => Kind::Skin,
         What::Safe | What::Defaults | What::Shaders | What::Warm | What::WarmAll | What::DlssFiles => Kind::Button,
         _ => Kind::Step,
     }
 }
 
+
 /// One thing down a sub-tab: a section's heading (a catalog key), or a row.
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Item {
+    #[allow(dead_code)]
     Heading(&'static str),
     Row(What),
 }
 
-/// What a sub-tab shows for the choices `c` with the engine the next run
-/// plays (`cmac`: cmac's), from the top down. Each card and engine has its
-/// own (2026-12-08, the user: "any setting that is not used by the nvidia
-/// engine ... remove whats not used"; the brief of 2026-12-10: "never a row
-/// that means nothing on that card"):
-///
-/// - Mudskipper's own renderer, shader translation and warming, its frame
-///   generation's switch, count and target: where Mudskipper's engine plays.
-/// - Frame generation as one row and the performance overlay: where cmac plays.
-/// - NVIDIA Reflex and the DLSS files: on an NVIDIA RTX card. AMD Anti-Lag 2:
-///   on an AMD card, either engine (it reaches both).
-/// - The game's threads on E-cores: on a processor that has them.
-/// - "Write a log": Mudskipper's engine (cmac always writes its own).
-pub(super) fn items(tab: Tab, c: &Choices, cmac: bool) -> Vec<Item> {
-    use Item::{Heading, Row};
-    let (amd, rtx) = (c.maker == Maker::Amd, c.maker == Maker::NvidiaRtx);
-    let mut all = Vec::new();
-    match (tab, cmac) {
-        (Tab::Graphics, false) => {
-            all.push(Heading("launcher.heading.upscaling"));
-            // (No sharpening: removed from Mudskipper's engine at the user's
-            // word, 2026-12-13; cmac's row stays.)
-            all.extend([What::Fsr, What::FsrVersion, What::Framegen, What::FramegenTimes, What::FramegenTarget].map(Row));
-            if amd {
-                all.push(Row(What::AntiLag));
-            }
-            all.push(Heading("launcher.heading.display"));
-            all.extend([What::Output, What::Cap, What::Console, What::Borderless, What::RayTracing].map(Row));
-            // The sort of ray tracing under Ray tracing, shown only while it
-            // is on (2026-12-13, the user: "when the Ray tracing toggle is
-            // on, show 3 more options"). Mudskipper's engine alone: cmac's
-            // game settings have no such choice (`choices::RT_PARTS`), its
-            // Ray tracing row has levels of its own.
-            if c.ray_tracing {
-                all.push(Row(What::RtParts));
-            }
-            all.push(Row(What::MediumGraphics));
-        }
-        (Tab::Graphics, true) => {
-            all.push(Heading("launcher.heading.upscaling"));
-            all.extend([What::Fsr, What::FsrVersion, What::Sharpen, What::FramegenLevel, What::Cap].map(Row));
-            if rtx {
-                all.push(Row(What::Reflex));
-            }
-            if amd {
-                all.push(Row(What::AntiLag));
-            }
-            all.push(Heading("launcher.heading.display"));
-            all.extend([What::Output, What::Console, What::Borderless, What::RayTracing, What::MediumGraphics].map(Row));
-        }
-        (Tab::Performance, false) => {
-            all.push(Heading("launcher.heading.renderer"));
-            all.extend([What::Fast, What::Stream, What::Soft, What::Log, What::GpuOpt].map(Row));
-            if c.cpu.may_use_e_cores() {
-                all.push(Row(What::SlowCores));
-            }
-            all.push(Heading("launcher.heading.presets"));
-            all.extend([What::Safe, What::Defaults].map(Row));
-            all.push(Heading("launcher.heading.overrides"));
-            all.push(Row(What::Overrides));
-        }
-        (Tab::Performance, true) => {
-            // (Cmac on an AMD card's own name, 2026-12-10, went with CMAC
-            // for AMD on 2026-12-11.)
-            all.push(Heading("launcher.heading.nvidia_engine"));
-            all.push(Row(What::PerfOverlay));
-            all.push(Heading("launcher.heading.presets"));
-            all.push(Row(What::Defaults));
-            all.push(Heading("launcher.heading.overrides"));
-            all.push(Row(What::Overrides));
-        }
-        (Tab::Tools, _) => {
-            // The launcher's skin (2026-12-18), on its own heading.
-            all.push(Heading("launcher.heading.look"));
-            all.push(Row(What::Skin));
-            all.push(Heading("launcher.heading.sound"));
-            all.push(Row(What::ThemeTune));
-        }
-        // The Console tab has no rows: it is the console (`draw`).
-        (Tab::Controller | Tab::Console, _) => {}
+/// The groups a sub-tab of the old page stands for: what the Home page's
+/// and the next run's shortcuts open (`open_settings`, `Own::SubTab`).
+fn groups_of(tab: Tab) -> &'static [Group] {
+    match tab {
+        Tab::Graphics => &[Group::Upscaling, Group::Display, Group::Quality],
+        Tab::Controller => &[Group::Controller],
+        Tab::Performance => &[Group::Advanced],
+        Tab::Tools => &[Group::Launcher],
+        Tab::Console => &[],
     }
-    // 2026-12-17. Advanced owns shader work and diagnostics. Home chooses
-    // the game and Saves owns all save operations, including fresh starts.
-    if tab == Tab::Performance {
-        all.push(Heading("launcher.heading.before"));
-        if !cmac { all.push(Row(What::Prepare)); }
-        all.push(Row(What::CompileFirst));
-        if !cmac {
-            all.push(Heading("launcher.heading.cache"));
-            all.extend([What::Shaders, What::Warm, What::WarmAll].map(Row));
-        }
-        if rtx {
-            all.push(Heading("launcher.heading.dlss"));
-            all.push(Row(What::DlssFiles));
-        }
-    }
-    all
 }
 
-/// The sub-tab change's key: 0.0 as a sub-tab opens, 1.0 once its rows are
-/// in place.
+/// The window's own rows ([`What`]) the groups of `tab` hold for the
+/// choices `c` (`cmac`: cmac plays), top down: the language tests' and the
+/// pictures' way to every row.
+#[cfg(test)]
+pub(super) fn items(tab: Tab, c: &Choices, cmac: bool) -> Vec<Item> {
+    catalog::entries(c, cmac)
+        .into_iter()
+        .filter(|e| groups_of(tab).contains(&e.group))
+        .filter_map(|e| if let Id::Row(what) = e.id { Some(Item::Row(what)) } else { None })
+        .collect()
+}
+
+/// The page's change of view's key: 0.0 as the console opens or closes,
+/// 1.0 once it is in place.
 pub(super) fn tab_key() -> u64 {
     kit::key("settings.tab", 0)
 }
 
-/// A sub-tab's scroll view: each keeps its own place.
+/// The page's scroll view (the console keeps its own).
 pub(super) fn scroll_key(tab: Tab) -> &'static str {
     match tab {
-        Tab::Graphics => "settings.graphics",
-        Tab::Controller => "settings.controller",
-        Tab::Performance => "settings.performance",
-        Tab::Tools => "settings.tools",
-        // (Not scrolled by Settings: the console's log has its own view.)
         Tab::Console => "settings.console",
+        _ => "settings.groups",
     }
 }
 
-/// The page: its header, the sub-tab strip with its sliding underline, and
-/// the open sub-tab's rows in a scroll view.
+/// What the page holds besides the choices: the groups open, the search,
+/// the "changed" filter and the profile menu (per thread: the tests draw
+/// on threads of their own).
+#[derive(Default)]
+struct Look {
+    open: u16,
+    query: String,
+    changed_only: bool,
+    menu: bool,
+    /// A group just opened, scrolled up to where it shows.
+    reveal: Option<Group>,
+}
+
+thread_local! {
+    static LOOK: RefCell<Look> = RefCell::new(Look::default());
+    /// The sub-tab last seen: a shortcut to another opens its groups.
+    static LAST_TAB: Cell<Tab> = const { Cell::new(Tab::Graphics) };
+}
+
+/// The search's text as typed (`EN_CHANGE` of [`SEARCH`]).
+pub(super) fn typed(text: &str) {
+    let text = text.trim().to_owned();
+    let changed = LOOK.with_borrow_mut(|l| std::mem::replace(&mut l.query, text.clone()) != text);
+    if changed {
+        kit::scroll_to(scroll_key(Tab::Graphics), 0);
+    }
+}
+
+/// The page's own actions, which change only what it shows: done here,
+/// `true`; else the menu closes and `false` (the action is the profiles').
+pub(super) fn page_act(a: Action) -> bool {
+    LOOK.with_borrow_mut(|l| match a {
+        Action::Open(g) => {
+            l.open ^= g.bit();
+            l.reveal = (l.open & g.bit() != 0).then_some(g);
+            true
+        }
+        Action::Changed => {
+            l.changed_only = !l.changed_only;
+            kit::scroll_to(scroll_key(Tab::Graphics), 0);
+            true
+        }
+        Action::Menu => {
+            l.menu = !l.menu;
+            true
+        }
+        _ => {
+            l.menu = false;
+            false
+        }
+    })
+}
+
+/// The keys the page takes before the rest of the window: Ctrl+F, Ctrl+K
+/// or / (from anywhere but a text box) go to the search; Enter in it gives
+/// the keys back (without starting the game), and Esc clears it or puts the
+/// profile menu away.
+pub(super) fn keys(window: HWND, w: WPARAM) -> bool {
+    let key = w as u16;
+    // SAFETY: our window and its search box; the keyboard's state.
+    unsafe {
+        let ctrl = GetKeyState(i32::from(VK_CONTROL)) < 0;
+        let search = GetDlgItem(window, SEARCH);
+        let focused = !search.is_null() && GetFocus() == search;
+        let settings = with(|s| s.page == Page::Settings).unwrap_or(false);
+        if (ctrl && (key == u16::from(b'F') || key == u16::from(b'K'))) || (!ctrl && key == VK_OEM_2 && !focused && settings) {
+            if !settings || with(|s| s.tab == Tab::Console).unwrap_or(false) {
+                open_settings(window, Tab::Graphics);
+            }
+            SetFocus(search);
+            // (EM_SETSEL: all of it, to type over.)
+            SendMessageW(search, 0x00b1, 0, -1);
+            return true;
+        }
+        if focused && key == VK_RETURN {
+            SetFocus(window);
+            return true;
+        }
+        if key == VK_ESCAPE && settings {
+            if LOOK.with_borrow_mut(|l| std::mem::take(&mut l.menu)) {
+                again(window);
+                return true;
+            }
+            let query = LOOK.with_borrow(|l| !l.query.is_empty());
+            if focused || query {
+                set_text(window, SEARCH, "");
+                typed("");
+                SetFocus(window);
+                again(window);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Launcher behaviours kept outside the choices ([`set_mine`]).
+pub(super) fn outside(m: Mine) -> bool {
+    matches!(m, Mine::Minimise | Mine::Remember | Mine::Skin)
+}
+
+/// Sets one of the launcher's own behaviours.
+pub(super) fn set_mine(m: Mine, n: usize) -> anyhow::Result<()> {
+    match m {
+        Mine::Skin => super::skin::choose(n),
+        Mine::Remember => window_place::set_remember(n == 1)?,
+        Mine::Minimise => {
+            let root = super::super::home()?;
+            let path = root.join("minimise-on-play");
+            if n == 0 {
+                if path.is_file() {
+                    std::fs::remove_file(path)?;
+                }
+            } else {
+                std::fs::create_dir_all(&root)?;
+                std::fs::write(path, b"1")?;
+            }
+            profiles::MINIMISE.store(n > 0, Ordering::Release);
+        }
+        Mine::Mode | Mine::Lazy | Mine::Shortcut => {}
+    }
+    Ok(())
+}
+
+/// Every setting of `group` (all where `None`) back to its default. "All"
+/// puts back the defaults of this PC whole, with the game's place, the
+/// saves choice and what else the Extra settings hold kept.
+pub(super) fn reset(c: &mut Choices, group: Option<Group>) -> anyhow::Result<()> {
+    let cmac = super::super::cmac::chosen(c);
+    let d = catalog::defaults(c);
+    let all = catalog::entries(c, cmac);
+    if group.is_none() {
+        *c = d.clone();
+    }
+    for e in all.iter().filter(|e| group.is_none_or(|g| e.group == g)) {
+        match e.id {
+            Id::Mine(m) if outside(m) => set_mine(m, 0)?,
+            id if catalog::has_value(id) => catalog::set(id, catalog::default_of(id, &d), c),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether `id` differs from its default `d`.
+fn changed(id: Id, c: &Choices, d: &Choices) -> bool {
+    match id {
+        Id::Mine(m) if outside(m) => catalog::mine_on(m) != 0,
+        _ if catalog::has_value(id) => catalog::options(id, c).1 != catalog::default_of(id, d),
+        _ => false,
+    }
+}
+
+/// The page: its header; the search with the "changed" filter and Reset
+/// all; the presets and profiles; then, scrolled, the video memory bar and
+/// the groups. The console (Advanced > Console) stands in their place
+/// while it is open.
 pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     let [x, y, w, h] = ui.page_header(area, t("launcher.nav.settings"), t("launcher.settings.sub"));
-
-    let mut tx = x;
-    let mut open_at = (x, 0);
-    for tab in Tab::MAIN {
-        let name = t(tab.name());
-        let name_w = ui.c.text_width(name, 14, 600);
-        let at = [tx, y, name_w + 28, 36];
-        let open = s.tab == tab || (s.tab == Tab::Console && tab == Tab::Performance);
-        let hover = ui.hit(at, Own::SubTab(tab));
-        let ink = if open { INK } else { mix(0xff00_0000 | SUBTEXT, 0xff00_0000 | INK, hover) & 0x00ff_ffff };
-        ui.c.text(name, [tx + 14, y - 1, name_w + 4, 34], 14, 600, ink, LINE);
-        if open {
-            open_at = (tx + 14, name_w);
-        }
-        tx += at[2] + 4;
-    }
-    ui.hairline(x, y + 37, w);
-    // The mark under the open sub-tab slides to it.
-    let ux = ui.anim(kit::key("settings.under", 0), open_at.0 as f32, PAGE_MS);
-    let uw = ui.anim(kit::key("settings.under", 1), open_at.1 as f32, PAGE_MS);
-    ui.c.gradient_h_argb([ux.round() as i32, y + 35, uw.round() as i32, 3], 1, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
-
-    let cmac = super::super::cmac::chosen(&s.choices);
-    let view = [x - 12, y + 42, w + 28, h - 42];
-    // A sub-tab's rows slide up a little and fade in as it opens.
     let came = ui.anim(tab_key(), 1.0, PAGE_MS);
-    // The Console tab (2026-12-11): the console under the strip, with its
-    // own toolbar and log, in place of rows.
+    let drop = ((1.0 - came) * 10.0).round() as i32;
+    // A shortcut to a sub-tab of the old page opens its groups.
+    if LAST_TAB.get() != s.tab {
+        LAST_TAB.set(s.tab);
+        if s.tab != Tab::Graphics {
+            LOOK.with_borrow_mut(|l| groups_of(s.tab).iter().for_each(|g| l.open |= g.bit()));
+        }
+    }
     if s.tab == Tab::Console {
-        let drop = ((1.0 - came) * 10.0).round() as i32;
-        super::page_console::draw(ui, [x, y + 54 + drop, w, h - 54], &s.choices);
-        ui.sheet(view, NIGHT, 1.0 - came);
+        let back = Button::quiet("Back to settings").icon(Icon::Left);
+        let bw = ui.button_w(&back);
+        ui.button([x - 10, y, bw, 32], &back, Own::SubTab(Tab::Graphics));        let title = t(Tab::Console.name());
+        ui.c.text(title, [x + bw + 4, y, w - bw - 4, 32], 15, 600, INK, LINE);
+        super::page_console::draw(ui, [x, y + 44 + drop, w, h - 44], &s.choices);
+        ui.sheet([x - 12, y, w + 28, h], NIGHT, 1.0 - came);
         return;
     }
+
+    let c = &s.choices;
+    let cmac = super::super::cmac::chosen(c);
+    let enabled = !BUSY.load(Ordering::Acquire);
+    let d = catalog::defaults(c);
+    let all = catalog::entries(c, cmac);
+    let differs: Vec<bool> = all.iter().map(|e| changed(e.id, c, &d)).collect();
+    let n_changed = differs.iter().filter(|&&b| b).count();
+    let (query, changed_only, open, menu, reveal) = LOOK.with_borrow_mut(|l| (l.query.clone(), l.changed_only && n_changed > 0, l.open, l.menu, l.reveal.take()));
+    let terms = catalog::terms(&query);
+    let shown: Vec<bool> = all
+        .iter()
+        .zip(&differs)
+        .map(|(e, &differs)| (!changed_only || differs) && (terms.is_empty() || catalog::matches(&catalog::haystack(e, c), &terms)))
+        .collect();
+    let filtering = changed_only || !terms.is_empty();
+
+    // The search, the "changed" filter and Reset all.
+    let reset = Button::quiet("Reset all").icon(Icon::Refresh).enabled(enabled && n_changed > 0);
+    let label = if n_changed == 0 { "No changes".to_owned() } else { format!("Changed  {n_changed}") };
+    let filter = Button::secondary(&label).active(changed_only).enabled(n_changed > 0);
+    let (rw, cw) = (ui.button_w(&reset), ui.button_w(&filter).max(116));
+    let sw = w - rw - cw - 16;
+    search_box(ui, s, [x, y, sw, 36], &query);
+    ui.button([x + sw + 8, y, cw, 36], &filter, own(Action::Changed));
+    ui.button([x + w - rw, y, rw, 36], &reset, own(Action::ResetAll));
+    // The presets and profiles, one slim row.
+    let more = profiles::bar(ui, c, [x, y + 46, w], enabled);
+
+    let view = [x - 12, y + 90, w + 28, h - 90];
     let top = ui.scroll_begin(scroll_key(s.tab), view);
-    let mut at = top + ((1.0 - came) * 10.0).round() as i32;
-    // 2026-12-17. Keep user profiles and runtime-specific controls in the same viewport.
-    at += super::profiles::draw(ui, s, [x, at, w], false);
-    for (n, item) in items(s.tab, &s.choices, cmac).into_iter().enumerate() {
-        match item {
-            Item::Heading(key) => {
-                at += if n == 0 { 4 } else { 14 };
-                // The shader cache's state, on its heading's line.
-                if key == "launcher.heading.cache" && ui.visible(at, 34) {
-                    let (summary, ink) = cache_summary(s.cache);
-                    ui.c.text(&summary, [x + w / 3, at + 8, w - w / 3, 24], 13, 600, ink, LINE | DT_RIGHT);
-                }
-                at += ui.section(x, at, w, t(key));
-            }
-            Item::Row(what) => at += row(ui, s, what, cmac, [x, at, w], view),
-        }
+    let mut at = top + 6 + drop;
+    if !filtering {
+        at += memory_bar(ui, s, [x, at, w]) + 12;
     }
-    if s.tab == Tab::Graphics && cmac {
-        at += ui.section(x, at, w, t("look.tab.quality"));
-        at += super::profiles::draw(ui, s, [x, at, w], true);
+    let mut any = false;
+    for group in Group::ALL {
+        let members: Vec<(usize, &Entry)> = all.iter().enumerate().filter(|(_, e)| e.group == group).collect();
+        if members.is_empty() {
+            continue;
+        }
+        let found: Vec<(usize, &Entry)> = members.iter().copied().filter(|(n, _)| shown[*n]).collect();
+        if filtering && found.is_empty() {
+            continue;
+        }
+        any = true;
+        // A group opened low on the page comes up to where it shows.
+        if reveal == Some(group) && at - top > view[3] / 3 {
+            kit::scroll_to(scroll_key(s.tab), at - top - 6 - drop);
+        }
+        let n_group = members.iter().filter(|(n, _)| differs[*n]).count();
+        let is_open = filtering || open & group.bit() != 0;
+        let summary = match group {
+            _ if filtering => format!("{} found", found.len()),
+            // (The shader cache's state with Mudskipper's engine.)
+            Group::Advanced if !cmac => format!("{}  \u{b7}  {}", catalog::summary(group, c, cmac), cache_summary(s.cache).0),
+            _ => catalog::summary(group, c, cmac),
+        };
+        at += header(ui, group, [x, at, w], is_open, n_group, &summary, enabled && !filtering);
+        if !is_open {
+            continue;
+        }
+        let body = at;
+        if group == Group::Experimental && !filtering {
+            at += note(ui, [x + 8, at + 4, w - 16], "Untested settings of the game itself: some may look wrong or stop the game. Each is handed to the in-game menu (F1), where it can be changed back.");
+        }
+        let mut sub = None;
+        for (n, e) in found {
+            if e.sub.is_some() && e.sub != sub {
+                sub = e.sub;
+                at += 4 + ui.section(x + 8, at + 2, w - 16, e.sub.map_or("", |s| s.name()));
+            }
+            at += entry(ui, s, e.id, cmac, [x + 8, at, w - 16], view, differs[n], enabled);
+        }
+        if group == Group::Advanced && !filtering {
+            at += tools(ui, [x + 8, at + 10, w - 24], cmac, enabled) + 10;
+        }
+        // The group's body, a thread down its left.
+        if ui.visible(body, at - body) {
+            ui.c.fill_rect_argb([x - 6, body + 4, 2, (at - body - 8).max(0)], with_alpha(ROSE, 0.30));
+        }
+        at += 14;
+    }
+    if !any {
+        let words = if terms.is_empty() { "Nothing has been changed from the defaults.".to_owned() } else { format!("No setting matches \u{201c}{query}\u{201d}.") };
+        ui.empty([x, at + 8, w, 180], Icon::Info, "Nothing to show", &words);
+        at += 200;
     }
     ui.scroll_end(at - top + 24);
     ui.sheet(view, NIGHT, 1.0 - came);
+    if menu {
+        profile_menu(ui, area, more, c, enabled);
+    }
+}
+
+/// The search box: its frame, a magnifier, the text (the real box stands
+/// over it, [`State::edits`]), and the key that leads to it.
+fn search_box(ui: &mut Ui, s: &State, at: Rect, query: &str) {
+    let lit = !query.is_empty();
+    ui.c.round_argb(at, 10, with_alpha(FIELD, 1.0));
+    ui.c.stroke_round_argb(at, 10, 1.0, if lit { with_alpha(ROSE, 0.6) } else { 0x34ffffff });
+    // (Segoe's magnifier.)
+    ui.c.text_in(Face::Icons, "\u{e721}", [at[0] + 12, at[1], 18, at[3]], 14, 400, if lit { ROSE } else { DIM }, LINE);
+    let hint = "Ctrl+F";
+    let hint_w = ui.c.text_width(hint, 12, 600) + 14;
+    let inner = [at[0] + 40, at[1] + (at[3] - 20) / 2, at[2] - 40 - hint_w - 12, 20];
+    let (shown, ink) = if lit { (query, INK) } else { (edit_hint(SEARCH), FAINT) };
+    ui.c.text(shown, inner, EDIT_SIZE, 400, ink, DT_SINGLELINE);
+    let key = [at[0] + at[2] - hint_w - 8, at[1] + 8, hint_w, at[3] - 16];
+    ui.c.stroke_round_argb(key, 5, 1.0, 0x2cffffff);
+    ui.c.text(hint, key, 12, 600, DIM, LINE | windows_sys::Win32::Graphics::Gdi::DT_CENTER);
+    ui.hit(at, Own::Field(SEARCH));
+    let mut edits = s.edits.get();
+    edits[3] = Some(inner);
+    s.edits.set(edits);
+}
+
+/// The page as the pictures show it: the groups open, the search, the
+/// "changed" filter and the profile menu.
+#[cfg(test)]
+pub(super) fn look_as(open: &[Group], query: &str, changed_only: bool, menu: bool) {
+    LOOK.with_borrow_mut(|l| *l = Look { open: open.iter().fold(0, |b, g| b | g.bit()), query: query.to_owned(), changed_only, menu, reveal: open.first().copied() });
+    LAST_TAB.set(Tab::Graphics);
+}
+
+/// A group's header: its name, the summary of its values, how many of
+/// them differ from the defaults with a way back, and its chevron. A
+/// click opens or closes it. Returns its height.
+fn header(ui: &mut Ui, group: Group, [x, y, w]: [i32; 3], open: bool, n_changed: usize, summary: &str, can_close: bool) -> i32 {
+    const H: i32 = 58;
+    let ground = [x - 12, y, w + 24, H - 6];
+    if !ui.visible(y, H) {
+        return H;
+    }
+    // (Where it has changes, its Reset stands apart: the header's click is
+    // on either side of it.)
+    let back = Button::link("Reset");
+    let word = format!("{n_changed} changed");
+    let chevron_x = x + w - 26;
+    let tag_x = chevron_x - ui.tag_w(&word) - 12;
+    let back_w = ui.button_w(&back);
+    let back_x = tag_x - back_w - 14;
+    let hover = match (can_close, n_changed > 0) {
+        (false, _) => 0.0,
+        (true, false) => ui.hit(ground, own(Action::Open(group))),
+        (true, true) => {
+            let a = ui.hit([ground[0], y, back_x - 6 - ground[0], ground[3]], own(Action::Open(group)));
+            a.max(ui.hit([back_x + back_w + 6, y, ground[0] + ground[2] - back_x - back_w - 6, ground[3]], own(Action::Open(group))))
+        }
+    };
+    let opening = ui.anim(kit::key("settings.group", group as u64), if open { 1.0 } else { 0.0 }, 160);
+    ui.c.round_argb(ground, 10, with_alpha(0xffffff, 0.045 + 0.035 * hover + 0.015 * opening));
+    ui.c.stroke_round_argb(ground, 10, 1.0, mix(0x1cffffff, with_alpha(ROSE, 0.45), opening * 0.6));
+    ui.c.text(group.name(), [x + 4, y + 7, w / 2, 22], 15, 600, INK, LINE);
+    let mut right = chevron_x;
+    ui.icon(if open { Icon::Up } else { Icon::Down }, [chevron_x, y, 22, H - 6], 10, mix(0xff00_0000 | DIM, 0xff00_0000 | INK, hover) & 0x00ff_ffff);
+    if n_changed > 0 {
+        ui.tag(tag_x, y + (H - 6 - 20) / 2, &word, Tone::Accent);
+        ui.button([back_x, y + 14, back_w, H - 34], &back, own(Action::ResetGroup(group)));
+        right = back_x;
+    }    ui.c.text(summary, [x + 4, y + 29, right - x - 16, 18], 13, 400, DIM, LINE);
+    H
+}
+
+/// A line of warning on an amber ground. Returns its height.
+fn note(ui: &mut Ui, [x, y, w]: [i32; 3], text: &str) -> i32 {
+    let th = ui.c.text_height(text, w - 44, 13, 400);
+    let h = th + 20;
+    if ui.visible(y, h) {
+        ui.banner([x, y, w, h], Tone::Warn);
+        ui.icon(Icon::Warning, [x + 10, y + 10, 18, 20], 13, AMBER);
+        ui.c.text(text, [x + 36, y + 10, w - 44, th], 13, 400, SUBTEXT, DT_WORDBREAK);
+    }
+    h + 10
+}
+
+/// Advanced's buttons: the console, the Info page, and (cmac) a fresh
+/// pipeline cache. Returns their height.
+fn tools(ui: &mut Ui, [x, y, w]: [i32; 3], cmac: bool, enabled: bool) -> i32 {
+    if ui.visible(y, BUTTON_H) {
+        let r = ui.button_right(x + w, y, &Button::secondary(t("launcher.heading.diagnostics")).icon(Icon::Terminal), Own::SubTab(Tab::Console));
+        let r = ui.button_right(r, y, &Button::secondary(t("launcher.nav.info")), Own::Hub(hub::Action::Go(Page::Info)));
+        if cmac {
+            ui.button_right(r, y, &Button::secondary(t("launcher.hub.rebuild")).enabled(enabled), own(Action::Rebuild));
+        }
+    }
+    BUTTON_H
+}
+
+/// The profile menu, under its button over the page: New profile, Rename,
+/// Import, Export. A click anywhere else puts it away.
+fn profile_menu(ui: &mut Ui, area: Rect, more: Rect, c: &Choices, enabled: bool) {
+    let items = profiles::menu_items(c);
+    let item_h = 36;
+    let w = 210;
+    let at = [more[0] + more[2] - w, more[1] + more[3] + 6, w, items.len() as i32 * item_h + 12];
+    ui.hit(area, own(Action::Menu));
+    ui.c.round_argb([at[0] + 2, at[1] + 4, at[2], at[3]], 12, 0x40000000);
+    ui.c.round_argb(at, 12, with_alpha(0x2a1d3d, 1.0));
+    ui.c.stroke_round_argb(at, 12, 1.0, 0x30ffffff);
+    for (n, (label, action, on)) in items.into_iter().enumerate() {
+        let place = [at[0] + 6, at[1] + 6 + n as i32 * item_h, w - 12, item_h];
+        let on = on && enabled;
+        let hover = if on { ui.hit(place, own(action)) } else { 0.0 };
+        ui.c.round_argb(place, 8, with_alpha(0xffffff, 0.08 * hover));
+        ui.c.text(label, [place[0] + 12, place[1], place[2] - 24, item_h], 13, 600, if on { INK } else { FAINT }, LINE);
+    }
+}
+
+/// The card's memory in MB: the sample's in the pictures, else this PC's.
+fn card_mb(s: &State) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(sample) = s.sample {
+        return sample.vram.trim().parse::<u64>().ok().map(|gb| gb * 1024);
+    }
+    let _ = s;
+    mudskipper_hle::maker::pc().card.as_ref().map(|&(_, _, bytes)| bytes >> 20)
+}
+
+/// The video memory bar (vodka 0.7.7's VRAM meter, `settings/vram-fit.ts`),
+/// from the launcher's own budget ([`super::super::memory::plan`]: what
+/// Windows gives a game, what the game needs at these choices, and the
+/// texture budget that keeps it at 85%). Approximate, and it says so: the
+/// figures are rounded from play logs, and other programs are not counted.
+/// Returns its height.
+fn memory_bar(ui: &mut Ui, s: &State, [x, y, w]: [i32; 3]) -> i32 {
+    use super::super::memory::{gb, plan};
+    let Some(card) = card_mb(s) else { return 0 };
+    let c = &s.choices;
+    let p = plan(c, card, 0);
+    let no_rt = plan(&Choices { ray_tracing: false, ..c.clone() }, card, 0).need_mb;
+    let no_fg = plan(&Choices { framegen: false, ..c.clone() }, card, 0).need_mb;
+    let rays = p.need_mb.saturating_sub(no_rt);
+    let generated = p.need_mb.saturating_sub(no_fg);
+    let game = p.need_mb - rays - generated;
+    let textures = p.textures_mb.unwrap_or(0);
+    let total = game + rays + generated + textures;
+    let parts = [("Game", game, with_alpha(0xb9a6d6, 0.9)), ("Ray tracing", rays, with_alpha(ORANGE, 1.0)), ("Frame generation", generated, with_alpha(ROSE, 1.0)), ("Textures", textures, with_alpha(TEAL, 0.9))];
+    let h = 96 + if p.fits { 0 } else { 20 };
+    if !ui.visible(y, h) {
+        return h;
+    }
+    ui.card([x - 12, y, w + 24, h]);
+    let title = t("launcher.row.video_memory");
+    let tw = ui.c.text_width(title, 14, 600);
+    ui.c.text(title, [x + 4, y + 10, tw + 4, 22], 14, 600, INK, LINE);
+    ui.tag(x + tw + 16, y + 11, "Approximate", Tone::Idle);
+    let figure = format!("About {} of {} the game is given", gb(total), gb(p.usable_mb));
+    ui.c.text(&figure, [x + w / 2, y + 10, w / 2 - 4, 22], 13, 600, if p.fits { SUBTEXT } else { AMBER }, LINE | DT_RIGHT);
+    let bar = [x + 4, y + 42, w - 8, 10];
+    ui.c.round_argb(bar, 5, 0x16ffffff);
+    let scale = p.usable_mb.max(total).max(1) as f64;
+    let mut px = bar[0];
+    for (_, mb, argb) in parts {
+        let pw = ((mb as f64 / scale) * f64::from(bar[2])).round() as i32;
+        if pw > 0 {
+            ui.c.round_argb([px, bar[1], pw.max(3), bar[3]], 4, argb);
+            px += pw;
+        }
+    }
+    // The aim: 85% of what the game is given.
+    let ax = bar[0] + ((p.aim_mb as f64 / scale) * f64::from(bar[2])).round() as i32;
+    ui.c.fill_rect_argb([ax, bar[1] - 4, 2, bar[3] + 8], 0xe0ffffff);
+    let mut lx = x + 4;
+    for (name, mb, argb) in parts.iter().filter(|(_, mb, _)| *mb > 0) {
+        ui.c.circle_f(lx as f32 + 4.0, (y + 70) as f32, 4.0, *argb);
+        let word = format!("{name} {}", gb(*mb));
+        let ww = ui.c.text_width(&word, 12, 600);
+        ui.c.text(&word, [lx + 13, y + 61, ww + 4, 18], 12, 600, SUBTEXT, LINE);
+        lx += ww + 30;
+    }
+    let aim = "| 85% aim  \u{b7}  other programs not counted";
+    ui.c.text(aim, [lx, y + 61, x + w - lx - 4, 18], 12, 400, DIM, LINE | DT_RIGHT);
+    if !p.fits {
+        ui.c.text("Over the aim: a lower output or less ray tracing keeps textures sharp.", [x + 4, y + 86, w - 8, 18], 12, 600, AMBER, LINE);
+    }
+    h
+}
+
+/// One setting at `[x, y, w]`: its name (a dot where it differs from its
+/// default), what it does, a line on what its value does, its control,
+/// and Reset where it differs. A row of the window's own opens its full
+/// help on a click on its name. Returns its height.
+#[allow(clippy::too_many_arguments)]
+fn entry(ui: &mut Ui, s: &State, id: Id, cmac: bool, [x, y, w]: [i32; 3], view: Rect, differs: bool, enabled: bool) -> i32 {
+    let c = &s.choices;
+    let on = match id {
+        Id::Row(what) => usable(what, c, s.progress.is_some()),
+        Id::Mine(m) if outside(m) || m == Mine::Shortcut => true,
+        _ => enabled,
+    };
+    let kind = catalog::kind(id);
+    let switch = matches!(id, Id::Mine(Mine::Minimise | Mine::Remember | Mine::Lazy)) || kind == Kind::Switch;
+    let (all, chosen) = catalog::options(id, c);
+    let labels: Vec<&str> = all.iter().map(String::as_str).collect();
+    let side_by_side = kind == Kind::Step && !switch && !labels.is_empty() && labels.len() <= 4 && ui.segmented_w(&labels) <= 330;
+    let note = (kind == Kind::Field).then(|| target_note(c, on));
+    let button = match id {
+        Id::Row(what) => Button::secondary(lang::button(what)),
+        _ => Button::secondary("Make shortcut"),
+    };
+    let control_w = match kind {
+        _ if switch => SWITCH_W,
+        Kind::Step if side_by_side => ui.segmented_w(&labels).max(96),
+        Kind::Step => stepper_w(ui, &all),
+        Kind::Field => 110 + 12 + note.as_ref().map_or(0, |n| ui.c.text_width(n, 13, 400)),
+        Kind::Button => ui.button_w(&button).max(132),
+        _ => 0,
+    };
+    let back = Button::link("Reset");
+    let back_w = if differs { ui.button_w(&back) + 16 } else { 0 };
+    let what = if let Id::Row(what) = id { Some(what) } else { None };
+    let open = what.is_some() && s.expanded == what;
+
+    // NVIDIA's DLSS files: whether they are in place, and where.
+    let dlss = (what == Some(What::DlssFiles)).then(dlss_files);
+    let dlss_state = dlss.as_ref().map(|(ready, dir, lacking)| {
+        if *ready { (t("launcher.dlss.in_place").to_owned(), Tone::Good, dir.display().to_string()) } else { (tf("launcher.dlss.n_missing", &[&lacking.len()]), Tone::Warn, lacking.join(", ")) }
+    });
+    let mut look = Row::new(catalog::label(id)).text(catalog::help(id)).right(control_w + back_w).enabled(on).last();
+    if what.is_some() {
+        look = look.chevron(open);
+    }
+    if differs {
+        look = look.dot(Tone::Accent, false);
+    }
+    if let Some((word, tone, where_)) = &dlss_state {
+        look = look.tag(word, *tone).note(where_);
+    }
+    let why = catalog::why(id, c);
+    let row_h = ui.row_h(w - 8, &look);
+    let why_h = if why.is_some() { 16 } else { 0 };
+    let below = if kind == Kind::Overrides { 38 + 10 } else { 0 };
+    let key = match id {
+        Id::Row(what) => what as u64,
+        _ => 10_000 + kit::key(catalog::label(id), 0) % 1_000_000,
+    };
+    let opening = ui.anim(kit::key("settings.open", key), if open { 1.0 } else { 0.0 }, 160);
+    let detail = what.filter(|_| opening > 0.0).map(|what| Detail::of(ui, s, what, cmac, w));
+    let detail_h = detail.as_ref().map_or(0, |d| (d.h as f32 * opening).round() as i32);
+    let total = row_h + why_h + below + detail_h;
+
+    let lit = ui.hover([x - 8, y, w + 16, total], kit::key("settings.row", key));
+    if ui.visible(y, total) {
+        ui.c.round_argb([x - 8, y + 1, w + 16, total - 2], 8, with_alpha(0xffffff, 0.035 * lit + 0.025 * opening));
+    }
+    let placed = ui.row(x, y, w - 8, &look);
+    if let Some(what) = what {
+        ui.hit([placed.left[0], y, placed.left[2] - 12, row_h - 6], Own::Expand(what));
+    }
+    let ctl = [placed.right[0] + back_w, y, control_w, row_h];
+    if let Some(why) = &why
+        && ui.visible(y + row_h - 12, 18)
+    {
+        ui.c.text(why, [x + 22 * i32::from(differs), y + row_h - 12, placed.left[2] - 24, 18], 12, 600, mix(0xff00_0000 | ROSE, 0xff00_0000 | SUBTEXT, 0.35) & 0x00ff_ffff, LINE);
+    }
+    if differs && ui.visible(y, row_h) {
+        let bw = back_w - 16;
+        ui.button([placed.right[0], y + (row_h - 24) / 2, bw, 24], &back.enabled(on), own(Action::Reset(id)));
+    }
+
+    match (what, kind) {
+        (Some(what), _) if switch => {
+            let set = switch_of(what, &mut c.clone()).is_some_and(|b| *b);
+            ui.switch(centred(ctl, SWITCH_W, SWITCH_H), set, on, Own::Toggle(what));
+        }
+        (None, _) if switch => {
+            ui.switch(centred(ctl, SWITCH_W, SWITCH_H), chosen == 1, on, own(Action::Choose(id, u16::from(chosen == 0))));
+        }
+        (_, Kind::Step) => {
+            let place = centred(ctl, control_w, CHOICE_H);
+            let count = all.len().max(1);
+            let pick = |n: usize| match what {
+                Some(what) => Hit::Own(Own::Pick(what, n as u8)),
+                None => Hit::Own(own(Action::Choose(id, n as u16))),
+            };
+            if side_by_side {
+                ui.segmented(place, &labels, chosen, on && labels.len() > 1, pick);
+            } else {
+                let (back, fwd) = match what {
+                    Some(what) => (Hit::Own(Own::Step(what, true)), Hit::Own(Own::Step(what, false))),
+                    None => (pick((chosen + count - 1) % count), pick((chosen + 1) % count)),
+                };
+                ui.stepper(place, all.get(chosen).map_or("", String::as_str), on, back, fwd);
+                // The choice itself steps on too.
+                if on {
+                    ui.hit([place[0] + CHOICE_H, place[1], place[2] - 2 * CHOICE_H, place[3]], fwd);
+                }
+            }
+        }
+        (_, Kind::Field) => {
+            let frame = centred(ctl, 110, 36);
+            if let Some(note) = &note
+                && ui.visible(y, row_h)
+            {
+                ui.c.text(note, [ctl[0], y, control_w - 122, row_h], 13, 400, if on { DIM } else { FAINT }, LINE | DT_RIGHT);
+            }
+            field(ui, s, 2, frame, on, view);
+        }
+        (Some(what), Kind::Button) => {
+            // Amber where it is the thing to do: shaders out of date,
+            // pipelines to warm, DLSS files missing.
+            let wanted = on
+                && match what {
+                    What::Shaders => s.cache.needs_shaders(),
+                    What::Warm => s.cache.needs_warm(),
+                    What::DlssFiles => dlss.as_ref().is_some_and(|(ready, ..)| !ready),
+                    _ => false,
+                };
+            let button = if wanted { button.tone(Tone::Warn) } else { button };
+            ui.button(centred(ctl, control_w, BUTTON_H), &button.enabled(on), Own::Do(what));
+        }
+        (None, Kind::Button) => ui.button(centred(ctl, control_w, BUTTON_H), &button.enabled(on), own(Action::Shortcut)),
+        (_, Kind::Overrides) => field(ui, s, 1, [x, y + row_h + why_h - 4, w - 8, 38], true, view),
+        _ => {}
+    }
+
+    // The full help opens under the row, its height easing in.
+    if let Some(detail) = &detail
+        && detail_h > 0
+    {
+        let top = y + row_h + why_h + below;
+        ui.clip_begin([x, top, w, detail_h]);
+        detail.draw(ui, x, top, w - 8);
+        ui.clip_end();
+    }
+    ui.hairline(x, y + total - 1, w - 8);
+    total
 }
 
 /// The width a stepper takes for the choices `all`: its widest text and
@@ -266,152 +753,6 @@ fn target_note(c: &Choices, on: bool) -> String {
     }
 }
 
-/// One row at `[x, y, w]`: its ground under the mouse, its name and text
-/// (a click opens its full help), its control, the text box under it where
-/// it has one, and its full help while that is open. Returns its height.
-fn row(ui: &mut Ui, s: &State, what: What, cmac: bool, [x, y, w]: [i32; 3], view: Rect) -> i32 {
-    let c = &s.choices;
-    let on = usable(what, c, s.progress.is_some());
-    let kind = kind_of(what);
-    let open = s.expanded == Some(what);
-
-    // The control's size first: the row's text has the rest.
-    let choices = (kind == Kind::Step).then(|| values(what, c));
-    let labels: Vec<&str> = choices.as_ref().map_or_else(Vec::new, |(all, _)| all.iter().map(String::as_str).collect());
-    let side_by_side = !labels.is_empty() && labels.len() <= 4 && ui.segmented_w(&labels) <= 330;
-    let note = (kind == Kind::Field).then(|| target_note(c, on));
-    let button = Button::secondary(lang::button(what));
-    let control_w = match kind {
-        Kind::Step if side_by_side => ui.segmented_w(&labels).max(96),
-        Kind::Step => stepper_w(ui, choices.as_ref().map_or(&[][..], |(all, _)| all)),
-        Kind::Switch => SWITCH_W,
-        Kind::Field => 110 + 12 + note.as_ref().map_or(0, |n| ui.c.text_width(n, 13, 400)),
-        Kind::Button => ui.button_w(&button).max(132),
-        Kind::Path | Kind::Overrides => 0,
-        Kind::Skin => skin_swatches_w(),
-    };
-
-    // NVIDIA's DLSS files: whether they are in place, and where.
-    let dlss = (what == What::DlssFiles).then(dlss_files);
-    let dlss_state = dlss.as_ref().map(|(ready, dir, lacking)| {
-        if *ready { (t("launcher.dlss.in_place").to_owned(), Tone::Good, dir.display().to_string()) } else { (tf("launcher.dlss.n_missing", &[&lacking.len()]), Tone::Warn, lacking.join(", ")) }
-    });
-    let mut look = Row::new(lang::label(what)).text(lang::short(what)).right(control_w).enabled(on).chevron(open).last();
-    if let Some((word, tone, where_)) = &dlss_state {
-        look = look.tag(word, *tone).note(where_);
-    }
-    let row_h = ui.row_h(w, &look);
-    let below = if matches!(kind, Kind::Path | Kind::Overrides) { 38 + 10 } else { 0 };
-    let opening = ui.anim(kit::key("settings.open", what as u64), if open { 1.0 } else { 0.0 }, 160);
-    let detail = (opening > 0.0).then(|| Detail::of(ui, s, what, cmac, w));
-    let detail_h = detail.as_ref().map_or(0, |d| (d.h as f32 * opening).round() as i32);
-    let total = row_h + below + detail_h;
-
-    // The row's ground lights up under the mouse, and stays lit while open.
-    let lit = ui.hover([x - 12, y, w + 24, total], kit::key("settings.row", what as u64));
-    if ui.visible(y, total) {
-        ui.c.round_argb([x - 12, y + 1, w + 24, total - 2], 8, with_alpha(0xffffff, 0.035 * lit + 0.025 * opening));
-    }
-    let placed = ui.row(x, y, w, &look);
-    ui.hit([placed.left[0], y, placed.left[2] - 12, row_h - 6], Own::Expand(what));
-
-    match kind {
-        Kind::Step => {
-            let (all, at) = choices.as_ref().map_or((&[][..], 0), |(all, at)| (all.as_slice(), *at));
-            let place = centred(placed.right, control_w, CHOICE_H);
-            if side_by_side {
-                // (A single choice is not one: it stands greyed.)
-                ui.segmented(place, &labels, at, on && labels.len() > 1, |n| Hit::Own(Own::Pick(what, n as u8)));
-            } else {
-                ui.stepper(place, all.get(at).map_or("", String::as_str), on, Own::Step(what, true), Own::Step(what, false));
-                // The choice itself steps on too; the right button steps back.
-                if on {
-                    ui.hit([place[0] + CHOICE_H, place[1], place[2] - 2 * CHOICE_H, place[3]], Own::Step(what, false));
-                }
-            }
-        }
-        Kind::Switch => {
-            let set = switch_of(what, &mut c.clone()).is_some_and(|b| *b);
-            ui.switch(centred(placed.right, SWITCH_W, SWITCH_H), set, on, Own::Toggle(what));
-        }
-        Kind::Field => {
-            let frame = centred(placed.right, 110, 36);
-            if let Some(note) = &note
-                && ui.visible(y, row_h)
-            {
-                ui.c.text(note, [placed.right[0], y, control_w - 122, row_h], 13, 400, if on { DIM } else { FAINT }, LINE | DT_RIGHT);
-            }
-            field(ui, s, 2, frame, on, view);
-        }
-        Kind::Button => {
-            // Amber where it is the thing to do: shaders out of date,
-            // pipelines to warm, DLSS files missing.
-            let wanted = on
-                && match what {
-                    What::Shaders => s.cache.needs_shaders(),
-                    What::Warm => s.cache.needs_warm(),
-                    What::DlssFiles => dlss.as_ref().is_some_and(|(ready, ..)| !ready),
-                    _ => false,
-                };
-            let button = if wanted { button.tone(Tone::Warn) } else { button };
-            ui.button(centred(placed.right, control_w, BUTTON_H), &button.enabled(on), Own::Do(what));
-        }
-        Kind::Path => {
-            let browse = Button::secondary(lang::button(what)).icon(Icon::Folder);
-            let browse_w = ui.button_w(&browse).max(120);
-            field(ui, s, 0, [x, y + row_h - 4, w - browse_w - 10, 38], true, view);
-            ui.button([x + w - browse_w, y + row_h - 4, browse_w, 38], &browse, Own::Do(What::Browse));
-        }
-        Kind::Overrides => field(ui, s, 1, [x, y + row_h - 4, w, 38], true, view),
-        Kind::Skin => skin_swatches(ui, centred(placed.right, control_w, SWATCH_H + 20)),
-    }
-
-    // The full help opens under the row, its height easing in.
-    if let Some(detail) = &detail
-        && detail_h > 0
-    {
-        ui.clip_begin([x, y + row_h + below, w, detail_h]);
-        detail.draw(ui, x, y + row_h + below, w);
-        ui.clip_end();
-    }
-    ui.hairline(x, y + total - 1, w);
-    total
-}
-
-/// A skin's swatch: its size, and the gap between two (2026-12-18).
-const SWATCH_W: i32 = 52;
-const SWATCH_H: i32 = 34;
-const SWATCH_GAP: i32 = 10;
-
-fn skin_swatches_w() -> i32 {
-    let n = super::skin::ALL.len() as i32;
-    n * SWATCH_W + (n - 1) * SWATCH_GAP
-}
-
-/// The five skins side by side in `at`, each a small picture of itself:
-/// its night with its side bar down the left and its accent along the
-/// bottom; the one in use ringed, its name under them. A click
-/// paints with it at once (`Own::Pick(What::Skin, n)`).
-fn skin_swatches(ui: &mut Ui, at: Rect) {
-    let current = super::skin::current();
-    for (n, skin) in super::skin::ALL.iter().enumerate() {
-        let [accent_l, accent_r, night, side] = skin.swatch();
-        let place = [at[0] + n as i32 * (SWATCH_W + SWATCH_GAP), at[1], SWATCH_W, SWATCH_H];
-        let hover = ui.hit([place[0] - 2, place[1] - 2, place[2] + 4, place[3] + 22], Own::Pick(What::Skin, n as u8));
-        // (Drawn in their own colours, past the skin in use: skin::raw.)
-        let raw = super::skin::raw;
-        ui.c.round_argb(place, 8, raw(night));
-        ui.c.round_argb([place[0], place[1], 12, place[3]], 8, raw(side));
-        ui.c.fill_rect_argb([place[0] + 6, place[1], 6, place[3]], raw(side));
-        ui.c.gradient_h_argb([place[0] + 18, place[1] + place[3] - 12, place[2] - 26, 5], 2, raw(accent_l), raw(accent_r));
-        let chosen = n == current;
-        let edge = if chosen { 0xffffffff } else { mix(0x30ffffff, 0x80ffffff, hover) };
-        ui.c.stroke_round_argb(place, 8, if chosen { 2.0 } else { 1.0 }, edge);
-    }
-    // The chosen one's name under them (one name: every language's fits).
-    let name = t(super::skin::ALL[current].name);
-    ui.c.text(name, [at[0], at[1] + SWATCH_H + 3, at[2], 18], 12, 600, DIM, LINE | windows_sys::Win32::Graphics::Gdi::DT_CENTER);
-}
 
 /// A text box's frame in `at`, for the box of place `n` in [`EDITS`] (the
 /// game's place, the launch overrides, the target frame rate). The page
@@ -572,6 +913,7 @@ fn more(s: &State, what: What, cmac: bool) -> Vec<(&'static str, String, u32)> {
     more
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -584,12 +926,11 @@ mod tests {
     /// Each card and engine has its own rows, and none that means nothing
     /// there: Reflex and the DLSS files on an NVIDIA RTX card alone, Anti-Lag
     /// 2 on an AMD card, Mudskipper's renderer and shader cache only where
-    /// its engine plays. (An AMD card with CMAC went with CMAC for AMD,
-    /// 2026-12-11.)
+    /// its engine plays.
     #[test]
     fn each_card_and_engine_has_its_own_rows() {
         let nvidia = Choices { maker: Maker::NvidiaRtx, ..Choices::default() };
-        let amd = Choices { maker: Maker::Amd, ..Choices::default() };
+        let amd = Choices { maker: Maker::Amd, ray_tracing: false, ..Choices::default() };
         let other = Choices { maker: Maker::Other, ..Choices::default() };
 
         let g = rows(Tab::Graphics, &nvidia);
@@ -600,14 +941,10 @@ mod tests {
         assert!(!g.contains(&What::Reflex) && !g.contains(&What::FramegenLevel));
         let g = rows(Tab::Graphics, &other);
         assert!(!g.contains(&What::Reflex) && !g.contains(&What::AntiLag), "neither maker's own on another card");
-        // Sharpening where cmac plays alone (Mudskipper's engine has none
-        // since 2026-12-13, the user's word).
         assert!(!rows(Tab::Graphics, &amd).contains(&What::Sharpen));
         for c in [&nvidia, &other] {
             assert!(rows(Tab::Graphics, c).contains(&What::Sharpen), "{:?}", c.maker);
         }
-        // The same eleven things to set on every one: only who upscales,
-        // generates frames and shortens the delay differs.
         for c in [&nvidia, &amd, &other] {
             let g = rows(Tab::Graphics, c);
             for what in [What::Fsr, What::FsrVersion, What::Cap, What::Output, What::Console, What::Borderless, What::RayTracing, What::MediumGraphics] {
@@ -615,8 +952,8 @@ mod tests {
             }
         }
 
-        // The sort of ray tracing (2026-12-13): where Mudskipper plays, just
-        // under Ray tracing and only while it is on; never where cmac plays.
+        // The sort of ray tracing: where Mudskipper plays, just under Ray
+        // tracing and only while it is on; never where cmac plays.
         assert!(!rows(Tab::Graphics, &amd).contains(&What::RtParts), "hidden with ray tracing off");
         let amd_rt = Choices { ray_tracing: true, ..amd.clone() };
         let g = rows(Tab::Graphics, &amd_rt);
@@ -629,28 +966,18 @@ mod tests {
             }
         }
 
+        // Advanced.
         let p = rows(Tab::Performance, &amd);
         assert!(p.contains(&What::Fast) && p.contains(&What::Safe) && p.contains(&What::Log) && !p.contains(&What::PerfOverlay));
-        for c in [&nvidia, &other] {
-            let p = rows(Tab::Performance, c);
-            assert_eq!(p[..3], [What::PerfOverlay, What::Defaults, What::Overrides], "{:?}", c.maker);
-        }
-        assert_eq!(items(Tab::Performance, &nvidia, true)[0], Item::Heading("launcher.heading.nvidia_engine"));
-
-        let tools = rows(Tab::Performance, &nvidia);
-        assert!(tools.contains(&What::DlssFiles) && tools.contains(&What::CompileFirst) && !tools.contains(&What::Shaders) && !tools.contains(&What::Prepare));
-        let tools = rows(Tab::Performance, &amd);
-        assert!(tools.contains(&What::Shaders) && tools.contains(&What::Warm) && tools.contains(&What::WarmAll) && tools.contains(&What::Prepare));
-        assert!(!tools.contains(&What::DlssFiles), "no DLSS files on an AMD card");
-        assert!(!rows(Tab::Tools, &other).contains(&What::Shaders));
+        assert!(p.contains(&What::Shaders) && p.contains(&What::Warm) && p.contains(&What::WarmAll) && p.contains(&What::Prepare));
+        assert!(!p.contains(&What::DlssFiles), "no DLSS files on an AMD card");
+        let p = rows(Tab::Performance, &nvidia);
+        assert!(p.contains(&What::PerfOverlay) && p.contains(&What::CompileFirst) && p.contains(&What::DlssFiles) && p.contains(&What::Overrides));
+        assert!(!p.contains(&What::Shaders) && !p.contains(&What::Prepare) && !p.contains(&What::Fast));
+        assert!(!rows(Tab::Performance, &other).contains(&What::DlssFiles));
         for c in [&nvidia, &amd, &other] {
-            let tools = rows(Tab::Tools, c);
-            assert_eq!(tools, [What::Skin, What::ThemeTune]);
-        }
-        // The Console tab has no rows: it is the console, with Open logs
-        // folder and Bug report in its toolbar (2026-12-11).
-        for c in [&nvidia, &amd, &other] {
-            assert!(rows(Tab::Console, c).is_empty() && items(Tab::Console, c, true).is_empty());
+            assert_eq!(rows(Tab::Tools, c), [What::ThemeTune]);
+            assert!(rows(Tab::Console, c).is_empty());
         }
     }
 
@@ -658,9 +985,6 @@ mod tests {
     #[test]
     fn every_row_stands_once_and_has_a_kind() {
         for maker in [Maker::Amd, Maker::NvidiaRtx, Maker::Other] {
-            // (One pass per card since CMAC for AMD went, 2026-12-11; with
-            // ray tracing off and on since 2026-12-13, for the rows shown
-            // only while it is on.)
             for ray_tracing in [false, true] {
                 let c = Choices { maker, ray_tracing, ..Choices::default() };
                 let mut seen = Vec::new();
@@ -671,11 +995,46 @@ mod tests {
                         match kind_of(what) {
                             Kind::Step => assert!(!values(what, &c).0.is_empty(), "{what:?} has no choices"),
                             Kind::Switch => assert!(switch_of(what, &mut c.clone()).is_some(), "{what:?} has no switch"),
-                            Kind::Field | Kind::Button | Kind::Path | Kind::Overrides | Kind::Skin => {}
+                            Kind::Field | Kind::Button | Kind::Path | Kind::Overrides => {}
                         }
                     }
                 }
             }
         }
+    }
+
+    /// The groups open and close by themselves, the profile menu closes on
+    /// any other action, a shortcut to a sub-tab opens its group, and
+    /// Reset all puts back the defaults while keeping the game's place and
+    /// what else Extra holds.
+    #[test]
+    fn groups_open_and_reset_puts_back_the_defaults() {
+        LOOK.with_borrow_mut(|l| *l = Look::default());
+        assert!(page_act(Action::Open(Group::Quality)) && page_act(Action::Open(Group::Game)));
+        assert_eq!(LOOK.with_borrow(|l| l.open), Group::Quality.bit() | Group::Game.bit());
+        assert!(page_act(Action::Open(Group::Quality)));
+        assert_eq!(LOOK.with_borrow(|l| l.open), Group::Game.bit());
+        assert!(page_act(Action::Menu) && LOOK.with_borrow(|l| l.menu));
+        assert!(!page_act(Action::Create) && !LOOK.with_borrow(|l| l.menu));
+        typed("  vsync ");
+        assert_eq!(LOOK.with_borrow(|l| l.query.clone()), "vsync");
+        typed("");
+
+        let mut c = Choices { maker: Maker::NvidiaRtx, exe: "x.exe".into(), extra: "MUD_KEEP=1".into(), ..Choices::default() };
+        let d = catalog::defaults(&c);
+        catalog::set(Id::Row(What::Borderless), 0, &mut c);
+        catalog::set(Id::Key("CMAC_VSYNC"), 2, &mut c);
+        catalog::set(Id::Ini("water_reflection_quality"), 1, &mut c);
+        assert!(changed(Id::Row(What::Borderless), &c, &d) && changed(Id::Key("CMAC_VSYNC"), &c, &d));
+        let mut quality = c.clone();
+        reset(&mut quality, Some(Group::Display)).unwrap();
+        assert!(!changed(Id::Row(What::Borderless), &quality, &d) && !changed(Id::Key("CMAC_VSYNC"), &quality, &d));
+        assert!(changed(Id::Ini("water_reflection_quality"), &quality, &d), "another group's stays");
+        // (The launcher's own behaviours are files of the PC: not reset
+        // here, Launcher's group is left alone.)
+        reset(&mut quality, Some(Group::Experimental)).unwrap();
+        assert!(!changed(Id::Ini("water_reflection_quality"), &quality, &d));
+        assert_eq!(quality.exe, "x.exe");
+        assert!(quality.extra.contains("MUD_KEEP=1") && !quality.extra.contains("ini."), "{}", quality.extra);
     }
 }
