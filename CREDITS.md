@@ -113,3 +113,7 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 - The component catalog also references the Menyoo DX12 and Online 4.3.1 release packages. These separate, optional downloads are not bundled code.
 - The optional Discord presence client uses the public discord-rpc protocol (MIT). It sends the activity and elapsed time to a locally running client.
 - DarlingLucia 2.4.9 inspired the small card heap comparison. CMAC checks the active adapter before choosing a heap size.
+
+## Launcher Settings page · 2026-12-18
+
+- vodka v0.7.7 launcher (skuza-oss/vodka, GPL-3.0-or-later). The Settings page follows its layout: groups that open and close with a summary and a count of changes, the search over every setting, the changed settings with a reset for one, a group or all, and the video memory meter. The Advanced and Experimental rows map vodka's fields onto CMAC's own switches and the in-game menu's settings. The graphics presets were transcribed earlier (2026-12-17).
