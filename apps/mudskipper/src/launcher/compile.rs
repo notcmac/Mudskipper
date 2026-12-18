@@ -631,13 +631,36 @@ pub(super) struct StageEta {
     pub predicted: Option<u64>,
     last: Sample,
     following: f64,
+    /// The shader stage's whole time on this PC, seconds: mostly from the
+    /// cache, and mostly new (2026-12-18). Learnt from each finished run;
+    /// until then the reference PC's (50 s and 125 s at 12 workers, scaled
+    /// by the workers). The stage's pace is far from even (the last new
+    /// shaders are the slowest: 8,100 in 15 s, the last 4,200 in over a
+    /// minute), so the time a whole run takes is the honest measure.
+    stage_secs: Option<[f64; 2]>,
+    learnt: bool,
+    /// How long the stage has run at the last sample, seconds.
+    ran: Option<f64>,
 }
+
+/// The shaders a whole preparation translates for the game (25,753 in each
+/// full run on the reference PC, 2026-12-17 and 18, cached or fresh): what a
+/// first run expects until one has finished on this PC and counted its own
+/// (`shader-rates.txt`). Without it a first run had no idea of the work left
+/// and timed it by the bytes read, which reach 98% long before the end.
+const SHADER_ITEMS: usize = 25_753;
 
 impl StageEta {
     pub(super) fn new(own: &Path, shaders: bool, following: u64) -> Self {
         let file = own.join(if shaders { "shader-rates.txt" } else { "pipeline-rates.txt" });
-        let mut costs = if shaders { [0.001, 0.020] } else { [0.003, 0.120] };
-        let mut prior_items = 0;
+        // Seconds of one worker per cached and per new shader as measured on
+        // the reference PC (12 workers: 49 s cached, 127 s fresh, reading
+        // included; 2026-12-18): they were 0.001 and 0.020, two to twenty
+        // times too fast, which with the bytes is the "about 5 s left".
+        let mut costs = if shaders { [0.023, 0.059] } else { [0.003, 0.120] };
+        let mut prior_items = if shaders { SHADER_ITEMS } else { 0 };
+        let mut stage_secs = shaders.then_some([50.0, 125.0]);
+        let mut learnt = false;
         if let Ok(text) = std::fs::read_to_string(&file) {
             let mut fields = text.split_whitespace();
             if let (Some(a), Some(b), Some(n)) = (fields.next(), fields.next(), fields.next())
@@ -647,8 +670,32 @@ impl StageEta {
                 costs = [a, b];
                 prior_items = n;
             }
+            // (The whole stage's times, kept since 2026-12-18 after the three.)
+            if shaders
+                && let (Some(c), Some(f)) = (fields.next(), fields.next())
+                && let (Ok(c), Ok(f)) = (c.parse::<f64>(), f.parse::<f64>())
+                && [c, f].iter().all(|v| (1.0..=7200.0).contains(v))
+            {
+                stage_secs = Some([c, f]);
+                learnt = true;
+            }
         }
-        Self { file, costs, prior_items, previous: None, shown: None, predicted: None, last: Sample::default(), following: following as f64 }
+        Self { file, costs, prior_items, previous: None, shown: None, predicted: None, last: Sample::default(), following: following as f64, stage_secs, learnt, ran: None }
+    }
+
+    /// Whether a run is mostly new shaders: any new one seen, or nothing yet
+    /// (a first run is new). Mostly cached once many have come back and
+    /// none was new.
+    fn mostly_new(sample: Sample) -> bool {
+        sample.fresh > 0 || sample.cached < 1_000
+    }
+
+    /// The whole stage's time to expect on this PC for this run.
+    fn stage_expected(&self, sample: Sample) -> Option<f64> {
+        let [cached, fresh] = self.stage_secs?;
+        let secs = if Self::mostly_new(sample) { fresh } else { cached };
+        // The reference times are for 12 workers; a PC's own are its own.
+        Some(if self.learnt { secs } else { secs * 12.0 / sample.workers.clamp(1, 64) as f64 })
     }
 
     // 2026-12-17. Use the fraction of input scanned initially, then the
@@ -658,6 +705,7 @@ impl StageEta {
         let count = cached.saturating_add(fresh);
         let slots = workers.max(1) as f64;
         self.last = sample;
+        self.ran = Some(now);
         if self.previous.is_some_and(|(_, p)| cached < p.cached || fresh < p.fresh) {
             self.previous = None;
         }
@@ -679,13 +727,15 @@ impl StageEta {
         if total == 0 || count == 0 {
             return time_left(None);
         }
-        let fraction = (done.min(total) as f64) / (total as f64);
-        let estimate = if total > count.saturating_mul(1000) && self.prior_items > 0 {
+        let read = (done.min(total) as f64) / (total as f64);
+        let fraction = self.fraction(sample);
+        let by_items = total > count.saturating_mul(1000) && self.prior_items > count;
+        let estimate = if by_items {
             // Shader totals are bytes. Byte progress can stay fixed while
             // thousands of translations come out of one large source.
             self.prior_items.saturating_sub(count) as f64
         } else {
-            count as f64 * (1.0-fraction) / fraction.max(0.001)
+            count as f64 * (1.0-read) / read.max(0.001)
         };
         let average = (cached as f64*self.costs[0] + fresh as f64*self.costs[1]) / (count as f64*slots);
         // The pace the stage has really kept (2026-12-18, the user's friend:
@@ -693,8 +743,21 @@ impl StageEta {
         // game's whole install, ~44 GB, and on a slower drive that reading,
         // not translating, is the work. The time it took to come this far,
         // for the part still to come, is a floor under the items' estimate.
-        let by_pace = if fraction >= 0.02 && now >= 3.0 { now * (1.0 - fraction) / fraction } else { 0.0 };
-        let target = (estimate*average).max(by_pace) + self.following;
+        let by_pace = if read >= 0.02 && now >= 3.0 { now * (1.0 - read) / read } else { 0.0 };
+        // The whole stage as it takes on this PC, less the time it has run:
+        // the floor under the rest, which see only the work visible so far.
+        let by_stage = self.stage_expected(sample).map_or(0.0, |all| all - now);
+        let target = if self.stage_secs.is_some() {
+            // The shader stage: by the whole stage's time and the pace kept,
+            // of the reading and, once it is read, of the shaders out of
+            // those expected. Not by the per-shader costs: those learn the
+            // reading's time as the shaders' and ran to hours (2026-12-18).
+            let found = count as f64 / self.prior_items.max(count).max(1) as f64;
+            let by_found = if read >= 0.98 && found >= 0.02 { now * (1.0 - found) / found } else { 0.0 };
+            by_pace.max(by_stage).max(by_found)
+        } else {
+            (estimate*average).max(by_pace)
+        } + self.following;
         if fraction == 0.0 && self.prior_items == 0 {
             return time_left(None);
         }
@@ -715,13 +778,41 @@ impl StageEta {
         time_left(Some(seconds.round() as u64))
     }
 
+    /// How far the stage is, 0 to 1, for its bar: by the shaders done out of
+    /// those expected where the totals are bytes (the bytes alone stood at
+    /// 98% for minutes while one large archive was translated; 2026-12-18),
+    /// never ahead of the bytes read and never whole before the end.
+    pub(super) fn fraction(&self, sample: Sample) -> f64 {
+        let Sample { done, total, cached, fresh, .. } = sample;
+        if total == 0 {
+            return 0.0;
+        }
+        let read = done.min(total) as f64 / total as f64;
+        let count = cached.saturating_add(fresh);
+        if total > count.saturating_mul(1000) && self.prior_items > 0 && read < 1.0 {
+            read.min((count as f64 / self.prior_items as f64).min(0.99))
+        } else {
+            read
+        }
+    }
+
     // 2026-12-17. A cancellation or a truncated pass cannot teach the next
     // run that a partial catalogue represents the whole workload.
     pub(super) fn finish(&self) {
         let n = self.last.cached.saturating_add(self.last.fresh);
         if n >= 100 && self.last.total > 0 && self.last.done >= self.last.total {
             let [a,b] = self.costs;
-            let _ = std::fs::write(&self.file, format!("{a} {b} {n}\n"));
+            let line = match (self.stage_secs, self.ran) {
+                // This run's whole time, for its kind (mostly new or mostly
+                // cached), half and half with what was kept.
+                (Some(mut secs), Some(ran)) => {
+                    let kind = usize::from(Self::mostly_new(self.last));
+                    secs[kind] = if self.learnt { (secs[kind] + ran) / 2.0 } else { ran };
+                    format!("{a} {b} {n} {} {}\n", secs[0], secs[1])
+                }
+                _ => format!("{a} {b} {n}\n"),
+            };
+            let _ = std::fs::write(&self.file, line);
         }
     }
 }
@@ -777,6 +868,46 @@ mod tests {
         assert!(said.contains("1 min") || said.contains("2 min") || said.contains("90 s") || said.contains("85 s") || said.contains("95 s"), "{said}");
         let left = eta.shown.unwrap().1;
         assert!((70.0..=110.0).contains(&left), "{left} s left");
+    }
+
+    /// The user's own run of 2026-12-18 (`run-…-shaders.txt`): the game's
+    /// 44 GB read in 12 s, then 13,400 shaders from the cache and 12,353
+    /// new, the last of them slowly, ending 89 s in. It said "about 5 s
+    /// left" at 98% for over a minute.
+    fn the_users_run(eta: &mut StageEta) -> Vec<(f64, f64)> {
+        let total = 44_290_153_452usize;
+        let points = [(0.0, 0, 0, 0), (11.0, 43_000_000_000, 12, 0), (16.0, 43_681_241_913, 13_400, 787), (21.0, 43_681_241_913, 13_400, 3_736), (31.0, 43_681_241_913, 13_400, 8_108), (51.0, 43_681_241_913, 13_400, 8_917), (88.0, 43_681_241_913, 13_400, 12_353), (89.0, total, 13_400, 12_353)];
+        let mut said = Vec::new();
+        for tick in 0..=178 {
+            let now = tick as f64 * 0.5;
+            let i = points.iter().rposition(|p| p.0 <= now).unwrap();
+            let (_, done, cached, fresh) = points[i];
+            eta.update(now, Sample { done, total, cached, fresh, workers: 12 });
+            if let Some((_, left)) = eta.shown {
+                said.push((now, left));
+            }
+        }
+        said
+    }
+
+    #[test]
+    fn a_first_run_is_timed_by_the_whole_stage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut eta = StageEta::new(tmp.path(), true, 0);
+        let said = the_users_run(&mut eta);
+        let at = |t: f64| said.iter().find(|s| s.0 >= t).unwrap().1;
+        // 89 s in all: never seconds while a minute is left.
+        for t in [16.0, 21.0, 31.0, 51.0] {
+            let truly = 89.0 - t;
+            assert!(at(t) >= truly * 0.7, "at {t} s it said {} s, {truly} s were left", at(t));
+        }
+        // And the bar: not at 98% from the 12th second on.
+        let fraction = eta.fraction(Sample { done: 43_681_241_913, total: 44_290_153_452, cached: 13_400, fresh: 3_736, workers: 12 });
+        assert!(fraction < 0.7, "{fraction}");
+        // Kept for the next run: this one's time, for a mostly new run.
+        eta.finish();
+        let next = StageEta::new(tmp.path(), true, 0);
+        assert!(next.learnt && next.stage_secs.unwrap()[1] >= 85.0, "{:?}", next.stage_secs);
     }
 
     #[test]

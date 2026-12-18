@@ -238,17 +238,17 @@ pub(super) fn shaders(
         let tail = super::said_since(&path, log.metadata().map_or(0, |m| m.len().saturating_sub(8192)));
         let (mut done, mut total) = (0, 0);
         if let Some([at, of, hits, fresh, workers, limit]) = shader_counts(&tail) {
-            (done, total) = (at, of);
-            let left = eta.update(
-                elapsed,
-                compile::Sample {
-                    done,
-                    total,
-                    cached: hits,
-                    fresh,
-                    workers,
-                },
-            );
+            let sample = compile::Sample {
+                done: at,
+                total: of,
+                cached: hits,
+                fresh,
+                workers,
+            };
+            let left = eta.update(elapsed, sample);
+            // The bar by the shaders done, not the bytes read (2026-12-18:
+            // the bytes stood at 98% for minutes; `StageEta::fraction`).
+            (done, total) = ((eta.fraction(sample) * 10_000.0).round() as usize, 10_000);
             detail = format!(
                 "Preparing GPU programs  ·  {} reused, {} new  ·  {}  ·  {left}",
                 launcher::fmt_num(hits),
