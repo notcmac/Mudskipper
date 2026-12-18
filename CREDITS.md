@@ -113,3 +113,9 @@ Mudskipper is free software under [GPL-3.0-or-later](LICENSE), as larp and VIcto
 - The component catalog also references the Menyoo DX12 and Online 4.3.1 release packages. These separate, optional downloads are not bundled code.
 - The optional Discord presence client uses the public discord-rpc protocol (MIT). It sends the activity and elapsed time to a locally running client.
 - DarlingLucia 2.4.9 inspired the small card heap comparison. CMAC checks the active adapter before choosing a heap size.
+
+## In-game settings · 2026-12-18
+
+- The F1 settings audit used vodka v0.7.7 (6a4f304a73eb96a7ba3504a956ec93f4d6527614, GPL-3.0-or-later), particularly the F10 categories and control choices in `settings/menu.rs`. Mudskipper draws its own panel and uses its own settings and input handlers.
+- The same version's `larp-game/src/settings.rs` and `larp-hle/src/settings.rs` supplied the first-person field of view steps, panel sizes and stick settings. The input adaptations draw on `mouselook.rs`, `modules/gameinput/sticks.rs`, `modules/gameinput/mnk.rs` and `settings/menu.rs` for gameplay detection, stick response, aim sensitivity and sprint timing.
+- The free-roam rain option adapts vodka's `apps/larp/src/rain.rs` and `larp-game/src/hooks.rs` through the existing weather update. This follows upstream work #2326 and #1652 (GPL-3.0-or-later), based on Larp Universal Rain Fix (MIT). The performance alert thresholds come from vodka's `larp-gpu/src/overlay/advisor.rs` and use Mudskipper's measurements.

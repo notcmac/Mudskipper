@@ -22,7 +22,8 @@ use super::{Band, Content, Panel, Place, Row, Span, Tile, Tone};
 
 /// One more each time a place's panel is taken away (`super::take_away`), or a panel of another
 /// kind takes its place (`super::painted::sized`).
-static EPOCH: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+// 2026-12-18: a separate warning slot lets startup and recording keep their own panels.
+static EPOCH: [AtomicU64; super::PLACES.len()] = [const { AtomicU64::new(0) }; super::PLACES.len()];
 /// The output's size the pictures were last asked for, `width << 32 | height` (0: not yet).
 static OUTPUT: AtomicU64 = AtomicU64::new(0);
 
@@ -83,7 +84,7 @@ fn send(place: Place, epoch: u64, panel: Panel) -> Result<(), Panel> {
 fn paint_loop(from: Receiver<Job>) {
     while let Ok(first) = from.recv() {
         // Only the newest of each place.
-        let mut newest: [Option<Job>; 4] = [None, None, None, None];
+        let mut newest: [Option<Job>; super::PLACES.len()] = [const { None }; super::PLACES.len()];
         let place = first.place as usize;
         newest[place] = Some(first);
         while let Ok(more) = from.try_recv() {
@@ -153,7 +154,7 @@ fn least(place: Place) -> f32 {
     match place {
         Place::Corner => 292.0,
         Place::Right => 330.0,
-        Place::Top | Place::Middle => 400.0,
+        Place::Top | Place::Middle | Place::Alert => 400.0,
     }
 }
 

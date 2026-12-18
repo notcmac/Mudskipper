@@ -2,7 +2,7 @@
 //! combination of button on the controller that you wouldnt normally press
 //! to open a side menu for the mod menu"): a side panel at the left of the
 //! screen, opened with F11 or by holding RB and pressing the d-pad's left
-//! (both can be changed in F1 > Controls > Mod menu). The d-pad or the
+//! (saved shortcuts are respected). The d-pad or the
 //! arrows move, A or Enter picks, left and right change a value, B or
 //! Escape goes back; the game gets no input while it is open, as with F1.
 //!
@@ -155,27 +155,7 @@ pub(super) fn key_index() -> usize {
     usize::from(KEY.load(Relaxed)).min(KEYS.len() - 1)
 }
 
-/// The pad chord's index, as chosen in F1.
-pub(super) fn pad_index() -> usize {
-    usize::from(PAD.load(Relaxed)).min(PADS.len() - 1)
-}
-
-/// The key chosen in F1 (kept in the menu's file).
-pub(super) fn set_key(s: &mut State, i: usize) {
-    let i = i.min(KEYS.len() - 1);
-    KEY.store(i as u8, Relaxed);
-    let name = if KEYS[i].0 == 0 { "off" } else { KEYS[i].1 };
-    menu::set_value(s, "mod_key", (i != 0).then_some(name));
-}
-
-/// The pad chord chosen in F1 (kept in the menu's file).
-pub(super) fn set_pad(s: &mut State, i: usize) {
-    let i = i.min(PADS.len() - 1);
-    PAD.store(i as u8, Relaxed);
-    let name = ["rb_left", "rb_right", "lb_left", "lb_right", "off"][i];
-    menu::set_value(s, "mod_pad", (i != 0).then_some(name));
-}
-
+// 2026-12-18: the panel still reads saved shortcuts after F1 stopped editing them.
 /// The keys' names in F1: the key's, then the pad chord's.
 pub(super) fn key_name(i: usize) -> String {
     match KEYS.get(i) {

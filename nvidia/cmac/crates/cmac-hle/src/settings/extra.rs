@@ -144,7 +144,9 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "panel_scale",
         store: Store::Menu,
-        values: &[("50", "50%"), ("60", "60%"), ("70", "70%"), ("80", "80%"), ("90", "90%"), ("100", "100%"), ("110", "110%"), ("120", "120%"), ("130", "130%"), ("140", "140%"), ("150", "150%")],
+        // 2026-12-18: include all vodka F10 scales, retaining saved in-between choices.
+        values: &[("50", "50%"), ("60", "60%"), ("70", "70%"), ("75", "75%"), ("80", "80%"), ("90", "90%"), ("100", "100%"),
+                  ("110", "110%"), ("120", "120%"), ("125", "125%"), ("130", "130%"), ("140", "140%"), ("150", "150%"), ("200", "200%")],
         first: Some("CMAC_PANEL_SCALE"),
     },
     Start {
@@ -215,6 +217,34 @@ pub(super) const STARTS: &[Start] = &[
         store: Store::Menu,
         values: &[("", "menu.choice.auto"), ("3.1", "FSR 3.1"), ("4", "FSR 4")],
         first: Some("CMAC_FSR_VERSION"),
+    },
+    // 2026-12-18: expose installed XeSS FG via its existing startup switch.
+    // Its multiplier is independent of the DLSS / FSR generator selection.
+    Start {
+        key: "xess_fg",
+        store: Store::Menu,
+        values: &[("0", "menu.choice.off"), ("2", "2x"), ("3", "3x"), ("4", "4x")],
+        first: Some("CMAC_XESS_FG"),
+    },
+    // 2026-12-18: DLSS filter selection as in vodka v0.7.7 (commit
+    // 6a4f304, GPL-3.0-or-later), with CMAC's additional NIS filter and NGX
+    // presets. Both are read once at start. First entries preserve CMAC's
+    // NVIDIA defaults and clear any saved override when selected.
+    Start {
+        key: "upscaler_sharpener",
+        store: Store::Menu,
+        values: &[("rcas", "RCAS"), ("cas", "CAS"), ("nis", "NIS")],
+        first: Some("CMAC_SHARPENER"),
+    },
+    Start {
+        key: "dlss_preset",
+        store: Store::Menu,
+        values: &[
+            ("M", "M"), ("K", "K"), ("L", "L"), ("N", "N"), ("O", "O"), ("0", "NGX"),
+            ("A", "A"), ("B", "B"), ("C", "C"), ("D", "D"), ("E", "E"),
+            ("F", "F"), ("G", "G"), ("H", "H"), ("I", "I"), ("J", "J"),
+        ],
+        first: Some("CMAC_DLSS_PRESET"),
     },
     // (The Cheats tab's start row, `cheats`, is gone with the tab:
     // F1 has no Cheats section, 2026-12-11, the user: "also remvoe cheat
@@ -378,6 +408,14 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
     }
 
     match o.key {
+        // 2026-12-18: NGX also accepts 1 through 15 for presets A through
+        // O. Reflect numeric launcher overrides on the locked F1 row.
+        "xess_fg" => find(lower.trim_end_matches('x')),
+        "dlss_preset" => match lower.parse::<u8>().ok()? {
+            0 => find("0"),
+            n @ 1..=15 => find(&char::from(b'A' + n - 1).to_string()),
+            _ => None,
+        },
         "fg_backend" => match lower.as_str() {
             "sl" => find("streamline"),
             "cmac" => find("ngx"),
@@ -870,6 +908,14 @@ mod tests {
             match_first_value(o, raw).map(|idx| o.values[idx].0)
         };
 
+        // 2026-12-18: launch overrides and explicit menu choices must agree.
+        assert_eq!(val("upscaler_sharpener", " NIS "), Some("nis"));
+        assert_eq!(val("xess_fg", "3X"), Some("3"));
+        assert_eq!(val("xess_fg", "5"), None);
+        assert_eq!(val("upscaler_sharpener", "off"), None);
+        assert_eq!(val("dlss_preset", "k"), Some("K"));
+        assert_eq!(val("dlss_preset", "13"), Some("M"));
+        assert_eq!(val("dlss_preset", "16"), None);
         assert_eq!(val("fg_backend", "streamline"), Some("streamline"));
         assert_eq!(val("fg_backend", " STREAMLINE "), Some("streamline"));
         assert_eq!(val("fg_backend", "sl"), Some("streamline"));

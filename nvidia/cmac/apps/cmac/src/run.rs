@@ -394,7 +394,8 @@ pub fn run(
     crate::heap_events::heap_events(&hash, image.base());
     // Direct 1:1 mouse camera (`CMAC_MOUSE_CAMERA=direct`), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { cmac_hle::mousehook::install(image.base()) };
+    // 2026-12-18: identify the supported gameplay screens even for pad-only runs.
+    unsafe { cmac_hle::mousehook::install(&hash, image.base()) };
     // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { cmac_hle::vehicle::install(&hash, image.base()) };
@@ -1268,7 +1269,10 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let value = |key: &str| cmac_hle::settings::menu_value(&settings, key);
     // (HDR paper white's line removed, Round 5 R5-5; upstream's rows taken
     // in with the R5-3 merge, 2026-12-07.)
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 26] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 29] = [
+        // 2026-12-18: pass an explicit F1 XeSS multiplier to the existing
+        // swap-chain path only at startup. Off leaves normal FG untouched.
+        ("xess_fg", "CMAC_XESS_FG", |v| ["2", "3", "4"].into_iter().find(|k| *k == v)),
         // The F1 menu's Ultrawide rows (`ultrawide.rs`; VI-Ultrawide by way of
         // vodka 0e0b3ca, 2026-12-10).
         ("ultrawide", "CMAC_ULTRAWIDE", |v| (v == "1").then_some("1")),
@@ -1364,6 +1368,15 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "4" => Some("4"),
             _ => None,
         }),
+        // 2026-12-18: F1's DLSS filter and NGX model are startup settings.
+        // The loop below preserves explicit launcher or trial overrides.
+        ("upscaler_sharpener", "CMAC_SHARPENER", |v| {
+            ["rcas", "cas", "nis"].into_iter().find(|f| f.eq_ignore_ascii_case(v))
+        }),
+        ("dlss_preset", "CMAC_DLSS_PRESET", |v| {
+            ["0", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O"]
+                .into_iter().find(|p| p.eq_ignore_ascii_case(v))
+        }),
         ("panel_corner", "CMAC_PANEL_CORNER", |v| match v {
             "top-right" => Some("top-right"),
             "bottom-left" => Some("bottom-left"),
@@ -1379,6 +1392,10 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         }),
         ("panel_small_detail", "CMAC_PANEL_SMALL_DETAIL", |v| (v == "0").then_some("0")),
         ("panel_scale", "CMAC_PANEL_SCALE", |v| match v {
+            // 2026-12-18: preserve the extra F10-compatible F1 values across restarts.
+            "75" => Some("75"),
+            "125" => Some("125"),
+            "200" => Some("200"),
             "50" => Some("50"),
             "60" => Some("60"),
             "70" => Some("70"),
