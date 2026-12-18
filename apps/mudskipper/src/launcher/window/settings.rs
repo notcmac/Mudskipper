@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, Set
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
 
 use super::canvas::Face;
-use super::kit::{self, AMBER, BUTTON_H, Button, CHOICE_H, DIM, FAINT, FIELD, Hit, INK, Icon, LINE, NIGHT, ORANGE, PAGE_MS, ROSE, Rect, Row, SUBTEXT, SWITCH_H, SWITCH_W, TEAL, Tone, Ui, centred, mix, with_alpha};
+use super::kit::{self, AMBER, BUTTON_H, Button, CHOICE_H, DIM, FAINT, FIELD, Hit, INK, Icon, LINE, NIGHT, ORANGE, PAGE_MS, ROSE, ROSE_BRIGHT, Rect, Row, SUBTEXT, SWITCH_H, SWITCH_W, TEAL, Tone, Ui, centred, mix, with_alpha};
 use super::profiles::{self, Action, own};
 use super::super::choices::{Choices, Maker, share_rate_ms};
 use super::super::{BUSY, CacheHealth, fmt_num};
@@ -302,17 +302,18 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
             LOOK.with_borrow_mut(|l| groups_of(s.tab).iter().for_each(|g| l.open |= g.bit()));
         }
     }
+    // The Settings and Console tabs, as 1.5.4 had them (2026-12-18, the
+    // owner: "is console gone? ... put it back in like we had it").
+    let header_y = y;
+    strip(ui, [x, y, w], s.tab);
+    let (y, h) = (y + STRIP_H, h - STRIP_H);
     if s.tab == Tab::Console {
-        let back = Button::quiet("Back to settings").icon(Icon::Left);
-        let bw = ui.button_w(&back);
-        ui.button([x - 10, y, bw, 32], &back, Own::SubTab(Tab::Graphics));        let title = t(Tab::Console.name());
-        ui.c.text(title, [x + bw + 4, y, w - bw - 4, 32], 15, 600, INK, LINE);
-        super::page_console::draw(ui, [x, y + 44 + drop, w, h - 44], &s.choices);
+        super::page_console::draw(ui, [x, y + 10 + drop, w, h - 10], &s.choices);
         ui.sheet([x - 12, y, w + 28, h], NIGHT, 1.0 - came);
         return;
     }
 
-    memory_bar(ui, s, [x + w - MEMORY_W, y - kit::HEADER_H + 12, MEMORY_W]);
+    memory_bar(ui, s, [x + w - MEMORY_W, header_y - kit::HEADER_H + 12, MEMORY_W]);
     let c = &s.choices;
     let cmac = super::super::cmac::chosen(c);
     let enabled = !BUSY.load(Ordering::Acquire);
@@ -402,6 +403,34 @@ pub(super) fn draw(ui: &mut Ui, area: Rect, s: &State) {
     if menu {
         profile_menu(ui, area, more, c, enabled);
     }
+}
+
+/// The tab strip's height, with its line and the gap under it.
+const STRIP_H: i32 = 46;
+
+/// The tab strip at the top of the page: Settings and Console, the open one
+/// marked by a sliding underline (1.5.4's strip, where the console was a tab
+/// beside Graphics, Performance and Tools).
+fn strip(ui: &mut Ui, [x, y, w]: [i32; 3], open: Tab) {
+    let mut tx = x;
+    let mut open_at = (x, 0);
+    for (tab, key) in [(Tab::Graphics, "launcher.nav.settings"), (Tab::Console, Tab::Console.name())] {
+        let name = t(key);
+        let name_w = ui.c.text_width(name, 14, 600);
+        let at = [tx, y, name_w + 28, 36];
+        let is_open = (open == Tab::Console) == (tab == Tab::Console);
+        let hover = ui.hit(at, Own::SubTab(tab));
+        let ink = if is_open { INK } else { mix(0xff00_0000 | SUBTEXT, 0xff00_0000 | INK, hover) & 0x00ff_ffff };
+        ui.c.text(name, [tx + 14, y - 1, name_w + 4, 34], 14, 600, ink, LINE);
+        if is_open {
+            open_at = (tx + 14, name_w);
+        }
+        tx += at[2] + 4;
+    }
+    ui.hairline(x, y + 37, w);
+    let ux = ui.anim(kit::key("settings.under", 0), open_at.0 as f32, PAGE_MS);
+    let uw = ui.anim(kit::key("settings.under", 1), open_at.1 as f32, PAGE_MS);
+    ui.c.gradient_h_argb([ux.round() as i32, y + 35, uw.round() as i32, 3], 1, with_alpha(ROSE_BRIGHT, 1.0), with_alpha(ORANGE, 1.0));
 }
 
 /// The search box: its frame, a magnifier, the text (the real box stands
