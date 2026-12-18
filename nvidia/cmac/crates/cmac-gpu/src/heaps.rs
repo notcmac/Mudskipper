@@ -74,7 +74,9 @@ const MOST: u64 = 32 << 20;
 /// The piece a buffer of `size` bytes takes (whole 64 KiB steps); `None`
 /// where it is larger than [`MOST`] (the caller commits it).
 fn piece_len(size: u64) -> Option<u64> {
-    let len = size.max(1).next_multiple_of(STEP);
+    // 2026-12-17. An overflowing round-up must take the oversized
+    // caller fallback even on a 32 MiB heap.
+    let len = size.max(1).checked_next_multiple_of(STEP)?;
     (len <= MOST).then_some(len)
 }
 /// What a buffer is placed on (`D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT`).
@@ -135,6 +137,41 @@ fn heap_size_of(kind: Kind) -> u64 {
         Kind::CardTilesFixed => FIXED_TILE_HEAP,
         _ => HEAP,
     }
+}
+
+// 2026-12-17. A7, inspired by DarlingLucia v2.4.9's small-board sizing.
+// Only change the granularity of ordinary placed buffers on known NVIDIA
+// adapters below 9 GiB. Keep fixed RT slabs, host pools, budgets and all
+// texture decisions separate. Query the actual D3D12 device once without
+// re-entering host initialization or holding the heap lock.
+const SMALL_CARD_HEAP: u64 = 32 << 20;
+
+fn small_board(vendor: u32, dedicated: u64) -> bool {
+    vendor == 0x10de && (1..(9 << 30)).contains(&dedicated)
+}
+
+fn small_card_heaps(device: &ID3D12Device) -> bool {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter3, IDXGIFactory4};
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        if !std::env::var("CMAC_TRIAL_SMALL_HEAPS").is_ok_and(|s| s == "1") {
+            return false;
+        }
+        // SAFETY: query only the adapter the live device was created on.
+        let desc = unsafe {
+            CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+                .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
+                .and_then(|adapter| adapter.GetDesc1())
+        };
+        let on = desc.is_ok_and(|d| small_board(d.VendorId, d.DedicatedVideoMemory as u64));
+        tracing::info!(active = on, "NVIDIA 32 MiB placed buffer heap trial");
+        on
+    })
+}
+
+fn placement_size(kind: Kind, len: u64, small: bool) -> Option<u64> {
+    let size = if small && kind == Kind::Card { SMALL_CARD_HEAP } else { heap_size_of(kind) };
+    (len != 0 && len.is_multiple_of(STEP) && len <= size.min(MOST)).then_some(size)
 }
 
 impl Kind {
@@ -379,13 +416,13 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
 /// Out of memory pauses growth of that kind and admits one retry at a time.
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
+    // 2026-12-17. Reject an unplaceable piece before reserving a retry
+    // or cutting from a pool. The caller retains its committed fallback.
+    let size = placement_size(kind, len, kind == Kind::Card && small_card_heaps(device))?;
     let attempt = match pools()[kind as usize].request(len, Instant::now)? {
         HeapRequest::Existing(heap, number, at) => return Some((heap, number, at)),
         HeapRequest::Grow(attempt) => attempt,
     };
-    // The kind's own heap size: the fixed tiles' heaps are 4 MiB (vodka
-    // ec760fe / LarpCity #5692, 2026-12-11).
-    let size = heap_size_of(kind);
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: size,
         Properties: match kind {
@@ -750,6 +787,50 @@ fn fixed_kind(kind: Kind, pool: crate::hostmem::Pool, len: u64) -> Kind {
     }
 }
 
+/// The kind a ray tracing structure slab of `size` bytes is placed in;
+/// `None`: a committed buffer. `own`: a slab with a single long-lived
+/// occupant, committed even at exactly [`FIXED_TILE_HEAP`].
+///
+/// What: with `CMAC_RT_SLAB_HEAPS=1`, a shared slab of exactly
+/// [`FIXED_TILE_HEAP`] (4 MiB) goes to [`Kind::CardTilesFixed`], a 4 MiB
+/// heap of its own, instead of the card's 128 MiB buffer heaps.
+/// Why: a long-lived slab among the frame's buffers keeps its 128 MiB heap
+/// from emptying and going back, as the fixed tiles did (see
+/// [`FIXED_TILE_HEAP`]). Case: only structure slabs; a scratch buffer or
+/// other block of the same size still asks for [`Kind::Card`].
+/// Opt-in: unset or any other value keeps the default (always
+/// [`Kind::Card`], as before); it does not depend on
+/// `CMAC_FIXED_TILE_HEAPS`. Budgets are unchanged: the piece is charged to
+/// its pool by [`buffer`] and given back when the host destroys the buffer,
+/// as for every placed buffer. Callers must still opt in (`crate::rt`).
+/// Ported from vodka (GPL-3.0-or-later) v0.7.7, tag commit 6a4f304
+/// (`rt_slab_kind`/`slab_kind`), there default on; 2026-12-17.
+pub(crate) fn rt_slab_kind(size: u64, own: bool) -> Option<Kind> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| rt_slab_heaps_value(std::env::var("CMAC_RT_SLAB_HEAPS").ok().as_deref()));
+    slab_kind(size, own, on)
+}
+
+/// Whether a `CMAC_RT_SLAB_HEAPS` value turns the slab heaps on: only `1`
+/// (opt-in; 2026-12-17, for [`rt_slab_kind`]).
+fn rt_slab_heaps_value(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| v.trim() == "1")
+}
+
+/// [`rt_slab_kind`] with its switch given (testable). From vodka
+/// (GPL-3.0-or-later) v0.7.7, 6a4f304 `slab_kind`; 2026-12-17.
+fn slab_kind(size: u64, own: bool, enabled: bool) -> Option<Kind> {
+    if !enabled {
+        Some(Kind::Card)
+    } else if own {
+        None
+    } else if size == FIXED_TILE_HEAP {
+        Some(fixed_kind(Kind::Card, crate::hostmem::Pool::RayTracing, size))
+    } else {
+        Some(Kind::Card)
+    }
+}
+
 /// For the line of `crate::made`: buffers placed and given back since the
 /// start, pieces lost, heaps held, heaps released since the start.
 pub(crate) fn counts() -> [u64; 5] {
@@ -766,6 +847,40 @@ pub(crate) fn counts() -> [u64; 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 2026-12-17. Strict board boundary, host pools and fixed slabs,
+    // alignment saturation and a full small heap's retry/reuse path.
+    #[test]
+    fn small_buffer_heaps_preserve_limits_and_fixed_allocations() {
+        assert!(small_board(0x10de, 8 << 30));
+        assert!(small_board(0x10de, (9 << 30) - 1));
+        assert!(!small_board(0x10de, 9 << 30));
+        assert!(!small_board(0x10de, 0));
+        assert!(!small_board(0x1002, 8 << 30));
+        assert_eq!(piece_len(u64::MAX), None);
+        assert_eq!(placement_size(Kind::Card, MOST, false), Some(HEAP));
+        assert_eq!(placement_size(Kind::Card, MOST, true), Some(SMALL_CARD_HEAP));
+        for invalid in [0, STEP - 1, MOST + STEP, u64::MAX] {
+            assert_eq!(placement_size(Kind::Card, invalid, true), None);
+        }
+        for kind in [Kind::Upload, Kind::ReadBack, Kind::Shared] {
+            assert_eq!(placement_size(kind, STEP, true), Some(HEAP));
+        }
+        assert_eq!(placement_size(Kind::CardTilesFixed, FIXED_TILE_HEAP, true), Some(FIXED_TILE_HEAP));
+        assert_eq!(placement_size(Kind::CardTilesFixed, FIXED_TILE_HEAP + STEP, true), None);
+        let mut pool = Pool {
+            heaps: vec![Some(Heap {
+                heap: 18u8, size: SMALL_CARD_HEAP, free: Free::first_taken(SMALL_CARD_HEAP, MOST), empty_since: None,
+            })],
+            creation: HeapCreation::Ready(0),
+        };
+        let now = Instant::now();
+        let Some(HeapRequest::Grow(epoch)) = pool.request(STEP, || now) else { panic!("expected growth") };
+        assert_eq!(pool.creation.failed(epoch, OOM, || now), Some(CreationNotice::OutOfMemory));
+        assert!(pool.request(STEP, || now).is_none());
+        pool.heaps[0].as_mut().unwrap().free.give_back(0, MOST);
+        assert!(matches!(pool.request(MOST, unexpected_clock), Some(HeapRequest::Existing(18, 0, 0))));
+    }
 
     /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) 4880fc4 (2026-12-10):
     /// a spare is idle only after five seconds empty.
@@ -986,6 +1101,48 @@ mod tests {
         let mut heap = heap;
         heap.free.give_back(0, STEP);
         assert!(heap.empty());
+    }
+
+    /// `CMAC_RT_SLAB_HEAPS` (2026-12-17; tests after vodka (GPL-3.0-or-later)
+    /// v0.7.7, 6a4f304): a shared 4 MiB structure slab goes to a fixed heap
+    /// only when opted in.
+    #[test]
+    fn a_ray_tracing_slab_goes_to_a_fixed_heap_only_when_opted_in() {
+        assert_eq!(slab_kind(FIXED_TILE_HEAP, false, true), Some(Kind::CardTilesFixed));
+        assert_eq!(slab_kind(FIXED_TILE_HEAP, false, false), Some(Kind::Card));
+        // The slab fills its heap exactly, so it is one whole piece of it.
+        assert_eq!(piece_len(FIXED_TILE_HEAP), Some(heap_size_of(Kind::CardTilesFixed)));
+    }
+
+    /// A slab of its own is committed when opted in, in the card heaps as
+    /// before otherwise (vodka v0.7.7, 6a4f304; 2026-12-17).
+    #[test]
+    fn a_slab_of_its_own_is_committed_only_when_opted_in() {
+        for size in [(2 << 20) + 256, FIXED_TILE_HEAP, 9 << 20] {
+            assert_eq!(slab_kind(size, true, true), None);
+            assert_eq!(slab_kind(size, true, false), Some(Kind::Card));
+        }
+    }
+
+    /// Other sizes keep the card heaps, switch on or off (vodka v0.7.7,
+    /// 6a4f304; 2026-12-17).
+    #[test]
+    fn other_slab_sizes_are_unchanged() {
+        for size in [64 << 10, 1 << 20, FIXED_TILE_HEAP - 256, FIXED_TILE_HEAP + 256, MOST] {
+            assert_eq!(slab_kind(size, false, true), Some(Kind::Card));
+            assert_eq!(slab_kind(size, false, false), Some(Kind::Card));
+        }
+        assert_eq!(fixed_kind(Kind::Card, crate::hostmem::Pool::Copies, FIXED_TILE_HEAP), Kind::Card);
+    }
+
+    /// Only `1` opts in; unset, `0`, other values keep the default (2026-12-17).
+    #[test]
+    fn rt_slab_heaps_switch_is_opt_in() {
+        assert!(rt_slab_heaps_value(Some("1")));
+        assert!(rt_slab_heaps_value(Some(" 1 ")));
+        for raw in [None, Some(""), Some("0"), Some("off"), Some("true"), Some("2")] {
+            assert!(!rt_slab_heaps_value(raw), "{raw:?}");
+        }
     }
 
     #[test]

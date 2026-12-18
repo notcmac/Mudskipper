@@ -90,6 +90,24 @@ pub(in crate::launcher) fn rt_unpacked(home: &Path) -> Result<Option<PathBuf>> {
     unpack(RT_PACK, name_of(RT_PACK, &NAME), &home.join(PACKS[3].2))
 }
 
+/// VISE's stock kit, in the same format (`build.rs`'s `vise_pack`,
+/// 2026-12-18). Not one of [`PACKS`]: it is not unpacked into a folder of
+/// its own, which would clear the player's plugins and scripts, but copied
+/// file by file where none is yet (`window::mods_page::vise_kit`).
+static VISE_PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vise-pack.bin"));
+
+/// Whether this program carries VISE's kit, without unpacking it.
+pub(in crate::launcher) fn carries_vise() -> bool {
+    holds_files(VISE_PACK)
+}
+
+/// VISE's kit as carried: each file's path under the VISE folder (with `/`)
+/// and its bytes; empty where this program was built without it.
+pub(in crate::launcher) fn vise_files() -> Result<Vec<(String, Vec<u8>)>> {
+    let plain = plain(VISE_PACK).context("the vise pack")?;
+    Ok(entries(&plain)?.into_iter().map(|(parts, bytes)| (parts.join("/"), bytes.to_vec())).collect())
+}
+
 /// Whether `pack` holds files, without unpacking it.
 fn holds_files(pack: &[u8]) -> bool {
     is_compressed(pack) || entries(pack).is_ok_and(|files| !files.is_empty())
@@ -140,6 +158,122 @@ fn listed(name: &'static str, pack: &[u8]) -> Result<Listed> {
 /// any (the launcher's first log line, 2026-12-14).
 pub(in crate::launcher) fn inside() -> Vec<&'static str> {
     PACKS.iter().filter(|(_, pack, _)| holds_files(pack)).map(|(name, ..)| *name).collect()
+}
+
+/// Ready Check (2026-12-18, the launcher revamp): the pack `name` (`cmac`,
+/// `dlss`, `fsr` or `rt`) by its index in [`PACKS`], or `None`.
+fn pack_of(name: &str) -> Option<usize> {
+    PACKS.iter().position(|(n, ..)| *n == name)
+}
+
+/// Ready Check (2026-12-18): each file of the pack `name` given to `each`
+/// with its path (`/` between parts) and bytes, read through (a compressed
+/// one unpacked in memory first, so a few seconds). Nothing is written.
+pub(in crate::launcher) fn visit(name: &str, each: &mut dyn FnMut(&str, &[u8])) -> Result<()> {
+    let at = pack_of(name).with_context(|| format!("no pack named {name}"))?;
+    let pack = PACKS[at].1;
+    if !holds_files(pack) {
+        return Ok(());
+    }
+    let plain = plain(pack)?;
+    for (parts, bytes) in entries(&plain)? {
+        each(&parts.join("/"), bytes);
+    }
+    Ok(())
+}
+
+/// How an unpacked folder of a pack compares with the pack (Ready Check's
+/// "Shader replacements", 2026-12-18, after vodka 0.7.7's shader audit,
+/// `pcsetup/shaders.rs`, GPL-3.0-or-later): under the path `under` (`""`:
+/// all), the files changed, missing and not the pack's (`foreign`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::launcher) struct Audit {
+    pub(in crate::launcher) folder: PathBuf,
+    pub(in crate::launcher) files: usize,
+    pub(in crate::launcher) changed: Vec<String>,
+    pub(in crate::launcher) missing: Vec<String>,
+    pub(in crate::launcher) foreign: Vec<String>,
+}
+
+impl Audit {
+    /// Whether the folder is the pack's, file for file.
+    #[cfg(test)]
+    fn whole(&self) -> bool {
+        self.changed.is_empty() && self.missing.is_empty() && self.foreign.is_empty()
+    }
+}
+
+/// The pack `name`'s files under `under` by their path, each with its
+/// blake3 hash: read through once a run (a few seconds), then kept.
+fn expected(name: &'static str, under: &str) -> Result<Vec<(String, [u8; 32])>> {
+    static KEPT: std::sync::Mutex<Vec<(String, Vec<(String, [u8; 32])>)>> = std::sync::Mutex::new(Vec::new());
+    let key = format!("{name}:{under}");
+    if let Some((_, files)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) {
+        return Ok(files.clone());
+    }
+    let mut files = Vec::new();
+    visit(name, &mut |path, bytes| {
+        if let Some(rest) = if under.is_empty() { Some(path) } else { path.strip_prefix(under).and_then(|r| r.strip_prefix('/')) } {
+            files.push((rest.to_owned(), *blake3::hash(bytes).as_bytes()));
+        }
+    })?;
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).push((key, files.clone()));
+    Ok(files)
+}
+
+/// `folder` (an unpacked pack's `under` folder) against `files`, the pack's
+/// paths and hashes there. Read only.
+fn compare(folder: &Path, files: &[(String, [u8; 32])]) -> Audit {
+    let mut audit = Audit { folder: folder.to_path_buf(), files: files.len(), ..Audit::default() };
+    for (path, hash) in files {
+        let on_disk = path.split('/').fold(folder.to_path_buf(), |p, s| p.join(s));
+        match std::fs::read(&on_disk) {
+            Ok(bytes) if blake3::hash(&bytes).as_bytes() == hash => {}
+            Ok(_) => audit.changed.push(path.clone()),
+            Err(_) => audit.missing.push(path.clone()),
+        }
+    }
+    for entry in walkdir::WalkDir::new(folder).into_iter().flatten().filter(|e| e.file_type().is_file()) {
+        let Ok(rest) = entry.path().strip_prefix(folder) else { continue };
+        let path = rest.to_string_lossy().replace('\\', "/");
+        if path != DONE && !files.iter().any(|(p, _)| p.eq_ignore_ascii_case(&path)) {
+            audit.foreign.push(path);
+        }
+    }
+    audit
+}
+
+/// Ready Check's look at the replacement shaders the engine reads
+/// (2026-12-18): cmac's (`shader-replace` in its unpacked folder) where
+/// `cmac`, else host ray tracing's (the `rt` pack). `Ok(None)` where this
+/// program carries none, or they are not unpacked yet (the first Play
+/// unpacks them whole).
+pub(in crate::launcher) fn audit_shaders(home: &Path, cmac: bool) -> Result<Option<Audit>> {
+    let (name, at, under) = if cmac { ("cmac", 0, "shader-replace") } else { ("rt", 3, "") };
+    let Some(dir) = carried(home)[at].1.clone() else { return Ok(None) };
+    let folder = if under.is_empty() { dir } else { dir.join(under) };
+    let files = expected(name, under)?;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(compare(&folder, &files)))
+}
+
+/// Ready Check's Restore and Repair (2026-12-18): the pack `name` written out
+/// again whole from this program, its unpacked folder replaced only once
+/// the new one is complete ([`unpack`]'s own way). The folder it is in.
+pub(in crate::launcher) fn restore(home: &Path, name: &str) -> Result<Option<PathBuf>> {
+    let at = pack_of(name).with_context(|| format!("no pack named {name}"))?;
+    if let Some(dir) = carried(home)[at].1.clone() {
+        // Without its mark the folder is written again, beside it first.
+        std::fs::remove_file(dir.join(DONE)).with_context(|| format!("restoring {}", dir.display()))?;
+    }
+    match at {
+        0 => unpacked(home).map(|exe| exe.and_then(|e| e.parent().map(Path::to_path_buf))),
+        1 => dlss_unpacked(home),
+        2 => fsr_unpacked(home),
+        _ => rt_unpacked(home),
+    }
 }
 
 /// Whether `pack` is a compressed one, either kind (2026-12-11: `MUDPACKX`
@@ -299,6 +433,25 @@ mod tests {
         }
     }
 
+    include!("../../vise_pins.rs");
+
+    /// VISE's kit (2026-12-18): where carried, the runtime, both stock
+    /// plugins as pinned, its settings and its licence.
+    #[test]
+    fn this_launchers_vise_pack_reads() {
+        let files = vise_files().unwrap();
+        assert_eq!(carries_vise(), !files.is_empty());
+        if files.is_empty() {
+            return;
+        }
+        let digest = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, b)| blake3::hash(b).to_hex().to_string());
+        assert_eq!(digest(VISE_CORE.0).as_deref(), Some(VISE_CORE.1));
+        for (name, pin) in VISE_PLUGINS {
+            assert_eq!(digest(&format!("plugins/{name}")).as_deref(), Some(pin), "{name}");
+        }
+        assert!(digest("vise.ini").is_some() && digest("notices/VISE.txt").is_some());
+    }
+
     #[test]
     fn an_empty_pack_is_none_and_a_bad_one_an_error() {
         let home = tempfile::tempdir().unwrap();
@@ -410,6 +563,30 @@ mod tests {
         assert!(!old.exists(), "an older launcher's files are cleared");
     }
 
+    /// Ready Check's shader audit (2026-12-18): a changed, a missing and a
+    /// foreign file are each told; the mark of a whole folder is not foreign.
+    #[test]
+    fn an_unpacked_folder_is_compared_with_its_pack() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("x");
+        std::fs::create_dir_all(dir.join("wide")).unwrap();
+        let files = vec![
+            ("a.compute.dxil".to_owned(), *blake3::hash(b"a").as_bytes()),
+            ("wide/b.compute.dxil".to_owned(), *blake3::hash(b"b").as_bytes()),
+            ("c.pixel.dxil".to_owned(), *blake3::hash(b"c").as_bytes()),
+        ];
+        std::fs::write(dir.join("a.compute.dxil"), b"a").unwrap();
+        std::fs::write(dir.join("wide").join("b.compute.dxil"), b"changed").unwrap();
+        std::fs::write(dir.join("mine.compute.dxil"), b"x").unwrap();
+        std::fs::write(dir.join(DONE), b"1").unwrap();
+        let audit = compare(&dir, &files);
+        assert_eq!((audit.changed, audit.missing, audit.foreign), (vec!["wide/b.compute.dxil".to_owned()], vec!["c.pixel.dxil".to_owned()], vec!["mine.compute.dxil".to_owned()]));
+        std::fs::write(dir.join("wide").join("b.compute.dxil"), b"b").unwrap();
+        std::fs::write(dir.join("c.pixel.dxil"), b"c").unwrap();
+        std::fs::remove_file(dir.join("mine.compute.dxil")).unwrap();
+        assert!(compare(&dir, &files).whole());
+    }
+
     #[test]
     fn this_launchers_pack_reads() {
         // Unpacked first where compressed (2026-12-08).
@@ -421,6 +598,28 @@ mod tests {
                 assert!(names.iter().any(|n| n == needed), "{needed} in the pack");
             }
             assert!(names.iter().any(|n| n.starts_with("shader-replace/")), "shaders in the pack");
+            promoted_programs_are_packed_compiled(&files);
         }
+    }
+
+    /// 2026-12-18. Every promoted program of `nvidia/cmac/shaders/promoted`
+    /// is in the pack compiled, with its `.promoted` beside it, and no shader
+    /// source is (an earlier build carried the `.hlsl` files, and cmac loaded
+    /// none of them). `build.rs` refuses such a pack too (`check_promoted`).
+    fn promoted_programs_are_packed_compiled(files: &[(Vec<&str>, &[u8])]) {
+        let names: Vec<String> = files.iter().map(|(p, _)| p.join("/")).collect();
+        assert!(!names.iter().any(|n| n.ends_with(".hlsl") || n.ends_with(".hlsli")), "a shader source in the pack");
+        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../nvidia/cmac/shaders/promoted");
+        let mut declared = 0;
+        for source in std::fs::read_dir(&sources).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()) {
+            let Some(stem) = source.strip_suffix(".hlsl") else { continue };
+            declared += 1;
+            let program = files.iter().find(|(p, _)| p.join("/") == format!("shader-replace/promoted/{stem}.dxil"));
+            assert!(program.is_some_and(|(_, b)| b.starts_with(b"DXBC")), "{stem}.dxil compiled in the pack");
+            assert!(names.contains(&format!("shader-replace/promoted/{stem}.promoted")), "{stem}.promoted in the pack");
+        }
+        assert!(declared > 0, "no promoted program in {}", sources.display());
+        let packed = names.iter().filter(|n| n.starts_with("shader-replace/promoted/")).count();
+        assert_eq!(packed, 2 * declared, "only the promoted programs and their declarations: {names:?}");
     }
 }

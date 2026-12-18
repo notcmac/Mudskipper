@@ -1823,7 +1823,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         // the title gives none or the switch is off: DLSS is then told of no mask, as before.
         let reactive = if reactive_wanted() { input(list, reactive) } else { None };
         let raw = list.list.as_raw();
-        let wanted_render = [ctx.max_render[0].max(render[0]), ctx.max_render[1].max(render[1])];
+        // 2026-12-15: a size change can leave a larger context maximum.
+        // Bound the NGX feature request without resizing a single dispatch.
+        let wanted_render = feature_render(ctx.max_render, render, upscale);
         // The feature for these sizes, made on this list if it is not yet.
         // NGX's creation records into the list (`make_feature`), failed or
         // not: the list's state is NGX's from then on.
@@ -1955,6 +1957,24 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         }
     }
     code
+}
+
+// 2026-12-15: LarpCity ed28be4 (#6894, GPL-3.0-or-later). NGX can
+// refuse an upscaling feature made for a render size above the output.
+// Never shrink the current dispatch or change the player's chosen scale.
+fn feature_render(max_render: [u32; 2], render: [u32; 2], output: [u32; 2]) -> [u32; 2] {
+    std::array::from_fn(|i| max_render[i].min(output[i]).max(render[i]))
+}
+
+#[test]
+fn dlss_feature_limits_follow_each_axis_across_output_changes() {
+    let dispatch = [1712, 960];
+    let output = [2560, 1440];
+    assert_eq!(feature_render([3840, 2160], dispatch, output), output);
+    assert_eq!(feature_render([1280, 720], dispatch, output), dispatch);
+    assert_eq!(feature_render([1920, 2160], dispatch, output), [1920, 1440]);
+    assert_eq!(feature_render(output, output, output), output);
+    assert_eq!(feature_render(dispatch, [1280, 720], output), dispatch);
 }
 
 /// The title's pre-exposure where DLSS can use it (finite and above 0),

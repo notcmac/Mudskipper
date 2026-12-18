@@ -972,6 +972,10 @@ pub(super) fn rumble_report_with_lightbar(
     let (low, high) = ((low >> 8) as u8, (high >> 8) as u8);
     let min_usb = if pad == Sony::DualSense && lightbar.is_some() {
         48
+    } else if pad == Sony::DualSense && triggers.left[0] != 0 {
+        // 2026-12-15: the USB prefix comes before the two effect slots.
+        // A short reported length must not truncate the left release byte.
+        33
     } else {
         32
     };
@@ -1219,6 +1223,10 @@ pub(super) fn slots(
     }
     xinput
 }
+
+// 2026-12-15: local DualSense trial only. Keep the HID reader and tests on the same curves.
+#[cfg(any(windows, test))]
+mod pull;
 
 #[cfg(windows)]
 mod host {
@@ -1593,7 +1601,8 @@ mod host {
         }
         // SAFETY: the write started above.
         if unsafe { GetOverlappedResultEx(handle, &overlapped, &mut put, WRITE_MS, 0) } != 0 {
-            return true;
+            // 2026-12-15: a short write cannot confirm the two effect slots.
+            return put as usize == report.len();
         }
         // SAFETY: cancel the write and wait for it to end, so nothing reads
         // the report once we return.
@@ -1779,6 +1788,15 @@ mod host {
         };
         let mut sent_lightbar: Option<[u8; 3]> = None;
         let mut write_failed = false;
+        // 2026-12-15: keep per-connection feedback state on this HID reader.
+        // Leave the two explicit hardware test modes and other pads alone.
+        let adaptive = kind == Sony::DualSense && cmac_gpu::trial_pad_feedback()
+            && matches!(super::trigger_setting(), super::TriggerSetting::Auto | super::TriggerSetting::ForceOn);
+        let mut feedback = super::pull::Feedback::default();
+        let mut travel = [0.0; 2];
+        let mut logged = [false; 2];
+        let mut retry = None;
+        let mut focus = None;
         // Clear any leftover adaptive-trigger resistance from a previous
         // session before the title sets new effects (#1285).
         release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output);
@@ -1789,17 +1807,31 @@ mod host {
             if event.is_null() {
                 break 'pad "no event";
             }
-            let wanted_triggers = triggers();
+            // 2026-12-15: release on focus loss or a live Off setting. Sample
+            // focus at most every 32 ms, never on a render or simulation thread.
+            let native = triggers();
+            let wanted_triggers = if adaptive {
+                let (checked, focused) = focus.get_or_insert_with(|| {
+                    (Instant::now(), super::super::host::focused())
+                });
+                if checked.elapsed() >= Duration::from_millis(32) {
+                    *focused = super::super::host::focused();
+                    *checked = Instant::now();
+                }
+                let active = *focused && enabled() && !crate::settings::is_open()
+                    && !RELEASING.load(Ordering::Acquire);
+                feedback.resolve(native, travel, super::trigger_intensity(), active)
+            } else {
+                native
+            };
             let lightbar = lightbar();
             let need_lightbar = lightbar.is_some() && lightbar != sent_lightbar;
             if (wanted != sent || wanted_triggers != sent_triggers || need_lightbar)
                 && reports.output > 0
                 && !wrote.is_null()
+                && retry.is_none_or(|after| Instant::now() >= after)
             {
                 let outgoing_triggers = resolve_trigger_transition(sent_triggers, wanted_triggers);
-                sent = wanted;
-                sent_triggers = wanted_triggers;
-                sent_lightbar = lightbar;
                 let report = rumble_report_with_lightbar(
                     kind,
                     bluetooth,
@@ -1809,7 +1841,31 @@ mod host {
                     outgoing_triggers,
                     lightbar,
                 );
-                if !write(handle, wrote, &report) && !write_failed && !RELEASING.load(Ordering::Acquire)
+                // 2026-12-15: a timeout is not an acknowledgement. Force
+                // a full refresh (including releases), with a bounded rate.
+                let ok = write(handle, wrote, &report);
+                if ok || !adaptive {
+                    sent = wanted;
+                    sent_triggers = wanted_triggers;
+                    sent_lightbar = lightbar;
+                    retry = None;
+                    if adaptive {
+                        for (i, own, wire) in [
+                            (0, native.left, sent_triggers.left),
+                            (1, native.right, sent_triggers.right),
+                        ] {
+                            if wire[0] != 0 && !logged[i] {
+                                logged[i] = true;
+                                let side = if i == 0 { "L2" } else { "R2" };
+                                tracing::info!(side, fallback = own[0] == 0, "Rev 6 DualSense effect report written");
+                            }
+                        }
+                    }
+                } else {
+                    sent_triggers = Triggers { left: [0xff; 11], right: [0xff; 11] };
+                    retry = Some(Instant::now() + Duration::from_millis(50));
+                }
+                if !ok && !write_failed && !RELEASING.load(Ordering::Acquire)
                 {
                     write_failed = true;
                     tracing::info!(
@@ -1874,6 +1930,24 @@ mod host {
                 // Silent: whatever was held is not held any more, and the
                 // pad may be gone without the read failing.
                 touchpad.reset();
+                // 2026-12-15: a quiet input stream must not leave the
+                // temporary pull curve active until another report arrives.
+                if adaptive {
+                    travel = [0.0; 2];
+                    feedback = super::pull::Feedback::default();
+                    if reports.output > 0 && !wrote.is_null() {
+                        // 2026-12-15: the release includes both motors. Only
+                        // acknowledge them when the entire report went out.
+                        if release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output) {
+                            sent = (0, 0);
+                            sent_triggers = Triggers::default();
+                            retry = None;
+                        } else {
+                            sent_triggers = Triggers { left: [0xff; 11], right: [0xff; 11] };
+                            retry = Some(Instant::now() + Duration::from_millis(50));
+                        }
+                    }
+                }
                 set(None, Some(None));
                 if !full_reports(handle, kind, &mut reports.feature) {
                     // SAFETY: cancel the read and wait for it to end, so
@@ -1888,6 +1962,8 @@ mod host {
             let report = &reports.input[..got as usize];
             // The adapter without a pad: nothing held, and no pad listed.
             let mut pulse_update: Option<Option<(u32, Instant)>> = None;
+            // 2026-12-15: measure physical travel before the full-press correction.
+            if adaptive { travel = [0.0; 2]; }
             let state = if dongle && dongle_empty(report) {
                 touchpad.reset();
                 pulse_update = Some(None);
@@ -1895,6 +1971,7 @@ mod host {
             } else {
                 parse(kind, report, bluetooth).map(|mut state| {
                     if kind == Sony::DualSense {
+                        if adaptive { travel = [state.left_trigger, state.right_trigger]; }
                         full_press_short_of_end(&mut state);
                     }
                     if touchpad_mode != super::super::touchpad::TouchpadMode::Off {
@@ -1977,9 +2054,10 @@ mod host {
         kind: Sony,
         bluetooth: bool,
         output_len: usize,
-    ) {
+    ) -> bool {
+        // 2026-12-15: let the reader keep an unconfirmed release pending.
         if kind != Sony::DualSense || output_len == 0 || wrote.is_null() {
-            return;
+            return false;
         }
         let off = Triggers {
             left: effect_off(),
@@ -1992,7 +2070,9 @@ mod host {
                 bluetooth,
                 "DualSense adaptive-trigger release report did not go out"
             );
+            return false;
         }
+        true
     }
 
     /// The pad at `path` opened for reading and writing, which pad it is and

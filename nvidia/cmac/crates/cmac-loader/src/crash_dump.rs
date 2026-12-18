@@ -353,8 +353,23 @@ fn prune(folder: &Path, keep: usize) {
 mod tests {
     use super::*;
 
-    // DbgHelp is single-threaded, including across independent test folders.
-    static DUMP_LOCK: Mutex<()> = Mutex::new(());
+    // 2026-12-15: dumping this test process suspended a sibling in process
+    // creation while it held a lock the dump needed. A mutex around dump
+    // calls alone cannot prevent that. Isolate real dumps as in minidump.rs.
+    fn isolated(case: &str) -> bool {
+        const CHILD: &str = "DUMP_TEST_CASE";
+        if std::env::var(CHILD).is_ok_and(|value| value == case) {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", case, "--test-threads=1"])
+            .env(CHILD, case)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}{}", String::from_utf8_lossy(&output.stderr));
+        false
+    }
 
     #[test]
     fn kinds() {
@@ -377,7 +392,9 @@ mod tests {
     /// minidump file ("MDMP").
     #[test]
     fn writes_a_minidump() {
-        let _guard = DUMP_LOCK.lock().unwrap();
+        if !isolated("crash_dump::tests::writes_a_minidump") {
+            return;
+        }
         let dir = folder("write");
         // SAFETY: no exception pointers.
         let (path, size) = unsafe { write_to(&dir, Kind::Small, GetCurrentThreadId(), std::ptr::null()) }.unwrap();
@@ -393,7 +410,9 @@ mod tests {
     /// On the parked thread, naming this one, as often as asked.
     #[test]
     fn writes_on_its_own_thread() {
-        let _guard = DUMP_LOCK.lock().unwrap();
+        if !isolated("crash_dump::tests::writes_on_its_own_thread") {
+            return;
+        }
         let dir = folder("thread");
         let worker = Worker::start(dir.clone(), Kind::Small).unwrap();
         for _ in 0..2 {
@@ -437,7 +456,9 @@ mod tests {
     /// thread still finishes and names its file.
     #[test]
     fn waits_a_bounded_time() {
-        let _guard = DUMP_LOCK.lock().unwrap();
+        if !isolated("crash_dump::tests::waits_a_bounded_time") {
+            return;
+        }
         let dir = folder("bounded");
         let worker = Worker::start(dir.clone(), Kind::Small).unwrap();
         // The worker must publish its result before signaling done.

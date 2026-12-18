@@ -36,6 +36,13 @@ const UI_FRONTEND_ACTIVE: usize = 0x0984_8c01;
 const USER_PAUSE: usize = 0x0abb_e2e0;
 const MENU_PAUSE: usize = 0x0abb_e2e1;
 const SYS_PAUSE: usize = 0x0744_6278;
+// 2026-12-18: controller gameplay checks from vodka 0.7.7, larp-hle
+// mouselook.rs (vodka 6a4f304, GPL-3.0-or-later). Only the exact image
+// below has these offsets. No mouse detour is needed to read the HUD.
+const PAD_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+const EXTRA_PAUSE: usize = 0x0745_3ed0;
+const UI_MODAL_MGR: usize = 0x09e2_4df8;
+static PAD_SCREENS: AtomicUsize = AtomicUsize::new(0);
 const LOCAL_PLAYER: usize = 0x0ab5_6e38;
 const UI_HUD_MGR: usize = 0x0999_abd8;
 const HUD_STD_STATE_VFN: usize = 0x04df_8430;
@@ -319,7 +326,9 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     }
     let _ = std::panic::catch_unwind(|| {
         let base = BASE.load(Ordering::Relaxed);
-        let sens = *CAMERA_SENS * mouse::camera_look_sensitivity();
+        // F1 can adjust the direct camera base independently of the virtual
+        // stick. Keep the existing master and ADS multipliers (2026-12-18).
+        let sens = mouse::direct_aim_base(*CAMERA_SENS) * mouse::camera_look_sensitivity();
         let invert_y = mouse::look_invert_y();
         // SAFETY: `block` is the live `LookInputBlock` whose callee just
         // filled `+0x00..+0x38`; `base + ENGINE_TIME_MS` lies inside mapped `.data`.
@@ -349,7 +358,9 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
 
 /// Whether the HUD component `hash` is shown, from the HUD manager's sorted
 /// table (`count` entries at `entries`).
-unsafe fn hud_comp_visible(base: usize, entries: u64, count: usize, hash: u32) -> bool {
+/// 2026-12-18: distinguish an unknown HUD from a hidden component. The
+/// mouse keeps its old fallback, a pad keeps full travel on an unknown HUD.
+unsafe fn hud_comp_visible(base: usize, entries: u64, count: usize, hash: u32) -> Option<bool> {
     let (mut lo, mut hi) = (0usize, count);
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
@@ -364,27 +375,27 @@ unsafe fn hud_comp_visible(base: usize, entries: u64, count: usize, hash: u32) -
                 unsafe {
                     let comp = ((entry + 8) as *const u64).read_unaligned();
                     if !ptr_ok(comp) {
-                        return false;
+                        return None;
                     }
                     let vtbl = (comp as *const u64).read_unaligned();
                     if !ptr_ok(vtbl)
                         || ((vtbl + 0x28) as *const u64).read_unaligned()
                             != (base + HUD_STD_STATE_VFN) as u64
                     {
-                        return false;
+                        return None;
                     }
                     if ((comp + 0x3a) as *const u8).read() != 2
                         || ((comp + 0x38) as *const u16).read_unaligned() != 0
                     {
-                        return false;
+                        return Some(false);
                     }
                     let vis = ((comp + 0x34) as *const u32).read_unaligned();
-                    return (vis & 2) != 0 || (vis & 1) == 0;
+                    return Some((vis & 2) != 0 || (vis & 1) == 0);
                 }
             }
         }
     }
-    false
+    None
 }
 
 /// The HUD table, when it is there: `(entries, count)`.
@@ -420,15 +431,48 @@ pub fn is_radial_wheel_active() -> bool {
             return false;
         }
         if let Some((entries, count)) = hud_table(base) {
-            if hud_comp_visible(base, entries, count, HUD_PAUSE_MENU)
-                || hud_comp_visible(base, entries, count, HUD_SHOP_MENU)
+            // 2026-12-18: keep the existing mouse fallback when the HUD is incomplete.
+            if hud_comp_visible(base, entries, count, HUD_PAUSE_MENU).unwrap_or(false)
+                || hud_comp_visible(base, entries, count, HUD_SHOP_MENU).unwrap_or(false)
             {
                 return false;
             }
-            return hud_comp_visible(base, entries, count, HUD_QUICK_SELECT);
+            return hud_comp_visible(base, entries, count, HUD_QUICK_SELECT).unwrap_or(false);
         }
     }
     false
+}
+
+/// 2026-12-18: the controller needs screen data even with the mouse disabled.
+pub(crate) fn pad_screens_supported() -> bool {
+    PAD_SCREENS.load(Ordering::Acquire) != 0
+}
+
+/// 2026-12-18: as in vodka 0.7.7 (vodka 6a4f304, GPL-3.0-or-later),
+/// use custom response only during confirmed gameplay. Preserve full travel
+/// on the map, in the frontend and on any unavailable or ambiguous HUD.
+pub(crate) fn pad_gameplay() -> bool {
+    let base = PAD_SCREENS.load(Ordering::Acquire);
+    if base == 0 || crate::mapmouse::is_map_active() {
+        return false;
+    }
+    // SAFETY: install publishes only the known mapped build before play.
+    // Reuse the mouse's checked HUD lookup and check the modal before reading it.
+    unsafe {
+        if [UI_FRONTEND_ACTIVE, USER_PAUSE, MENU_PAUSE, SYS_PAUSE].into_iter().any(|offset| ((base + offset) as *const u8).read() != 0)
+            || ((base + EXTRA_PAUSE) as *const u32).read_unaligned() != 0
+            || !ptr_ok(((base + LOCAL_PLAYER) as *const u64).read_unaligned())
+        {
+            return false;
+        }
+        let modal = ((base + UI_MODAL_MGR) as *const u64).read_unaligned();
+        if !ptr_ok(modal) || ((modal + 0x14) as *const u32).read_unaligned() != 0 {
+            return false;
+        }
+        let Some((entries, count)) = hud_table(base) else { return false };
+        [HUD_PAUSE_MENU, HUD_SHOP_MENU, HUD_QUICK_SELECT].into_iter()
+            .all(|hash| hud_comp_visible(base, entries, count, hash) == Some(false))
+    }
 }
 
 /// Places the look hook when `CMAC_MOUSE_CAMERA=direct` and the image is
@@ -436,7 +480,9 @@ pub fn is_radial_wheel_active() -> bool {
 ///
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.
-pub unsafe fn install(base: usize) {
+pub unsafe fn install(blake3_hex: &str, base: usize) {
+    // 2026-12-18: gamepad-only players may never ask for a mouse hook.
+    PAD_SCREENS.store(if blake3_hex.eq_ignore_ascii_case(PAD_BUILD) { base } else { 0 }, Ordering::Release);
     if !*WANTED {
         return;
     }
@@ -461,7 +507,7 @@ pub unsafe fn install(base: usize) {
     match unsafe { callhook::hook_entry(base + LOOK_PULL, &LOOK_PULL_PROLOGUE, look_entered) } {
         Ok(()) => tracing::info!(
             at = format_args!("{:#x}", PREFERRED + LOOK_PULL),
-            radians_per_count = *CAMERA_SENS,
+            radians_per_count = mouse::direct_aim_base(*CAMERA_SENS),
             "mouse camera: direct 1:1 camera hook installed (CMAC_MOUSE_CAMERA=direct)"
         ),
         Err(e) => {

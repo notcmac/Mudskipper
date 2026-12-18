@@ -354,6 +354,12 @@ pub(super) mod gpu {
         build_cs_full(body, heap, threads, wave64, emitted, None, (|_| {}, |_| {}))
     }
 
+    thread_local! {
+        /// 2026-12-18. Views of the table at root parameter 1 that [`build_cs_full`] declares
+        /// beside its `extra_view`: the table's dword and the kind of each.
+        static MORE_VIEWS: std::cell::RefCell<Vec<(u32, ResourceType)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
     fn build_cs_with_table_entry(
         body: &[u32],
         heap: bool,
@@ -422,6 +428,12 @@ pub(super) mod gpu {
         if let Some((table_offset_dwords, kind)) = extra_view {
             native.used.push(UsedResource { table_offset_dwords, kind, ..native.used[0] });
         }
+        // (2026-12-18: and the views a test names beside it, [`MORE_VIEWS`].)
+        MORE_VIEWS.with_borrow(|more| {
+            for &(table_offset_dwords, kind) in more {
+                native.used.push(UsedResource { table_offset_dwords, kind, ..native.used[0] });
+            }
+        });
         if heap {
             native.layout.push(RootParam {
                 root: RootType::ResourceHeap,
@@ -478,6 +490,7 @@ pub(super) mod gpu {
             lds_meetings: l.lds_meetings,
             constant_reads: l.constant_reads,
             slot_views: l.slot_views,
+            promoted: l.promoted,
         };
         if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
             let mut copy = shader.dxil.clone();
@@ -523,6 +536,389 @@ pub(super) mod gpu {
                     assert!(!lowered.slot_views.contains(&(1, 1)));
                 });
             }
+        }
+    }
+
+    // 2026-12-17. Promoted bindings (`CMAC_PROMOTE_BINDINGS`, `lower::promote`; from vodka,
+    // skuza-oss/vodka, GPL-3.0-or-later, 0.7.2): off, the translation is the one it was, byte
+    // for byte; on, a table's constant view at a fixed place is the root constant buffer view
+    // `b128`, and nothing else is.
+    #[test]
+    fn a_table_constant_view_is_a_root_view_only_with_promotion_on() {
+        use super::super::{PROMOTED_CBV_BASE, with_promotion};
+
+        let mut descriptor = s_load_dwordx4(12, 4);
+        descriptor[1] |= 32; // table slot 1, entry 1
+        // s_buffer_load_dwordx2 s[16:17], s[12:15], immediate 8 or register s0.
+        for (offset, computed) in [((125 << 25) | 8, false), (0, true)] {
+            let mut body = descriptor.to_vec();
+            body.extend([0xf424_0406, offset]);
+            body.push(vop1(0x001, 0, sgpr(17)));
+            let build = |kind, check: &dyn Fn(&lower::Lowered)| {
+                build_cs_with_table_entry(&body, false, Some((8, kind)), |lowered| check(lowered))
+            };
+            let unasked = build(ResourceType::Cbv, &|lowered| assert!(lowered.promoted.is_empty()));
+            let off = with_promotion(false, || build(ResourceType::Cbv, &|lowered| assert!(lowered.promoted.is_empty())));
+            assert_eq!(unasked, off, "computed {computed}: off is the translation without the switch");
+            assert!(unasked.root_cbvs.iter().all(|&r| r < PROMOTED_CBV_BASE));
+            let on = with_promotion(true, || {
+                build(ResourceType::Cbv, &|lowered| {
+                    assert_eq!(lowered.promoted.cbvs, [(PROMOTED_CBV_BASE, 1, 1)], "computed {computed}");
+                    assert!(lowered.root_cbvs.contains(&PROMOTED_CBV_BASE));
+                    // The read is still noted for the host: the end of the bytes read at a
+                    // fixed offset (8 + 2 dwords), or one read at a computed one.
+                    let read = lowered.constant_reads.iter().find(|r| (r.0, r.1) == (1, 8)).expect("the read is noted");
+                    assert_eq!((read.2, read.3), if computed { (0, 1) } else { (16, 0) });
+                })
+            });
+            assert_ne!(on.dxil, unasked.dxil, "computed {computed}");
+            assert_eq!(on.promoted.cbvs, [(PROMOTED_CBV_BASE, 1, 1)]);
+            // The same place named a shader resource view by the layout is read as it was.
+            let srv = build(ResourceType::Srv, &|_| {});
+            let srv_on = with_promotion(true, || build(ResourceType::Srv, &|lowered| assert!(lowered.promoted.is_empty())));
+            assert_eq!(srv, srv_on, "computed {computed}: only constant views are promoted");
+        }
+    }
+
+    // 2026-12-17. And on the card: the promoted read gives the dwords of the buffer bound at
+    // its root view, at a fixed offset and at one a root constant gives.
+    #[test]
+    fn a_promoted_constant_view_reads_the_buffer_at_its_root_view() {
+        use super::super::{PROMOTED_CBV_BASE, with_promotion};
+
+        let mut descriptor = s_load_dwordx4(12, 4);
+        descriptor[1] |= 32; // table slot 1, entry 1
+        let pattern = PROMOTED_PATTERN + (u32::from(PROMOTED_CBV_BASE) << 8);
+        // s_buffer_load_dwordx2 s[16:17], s[12:15], immediate 8 or register s0; `v0` is s17.
+        for (offset, computed) in [((125 << 25) | 8, false), (0, true)] {
+            let mut body = descriptor.to_vec();
+            body.extend([0xf424_0406, offset]);
+            body.push(vop1(0x001, 0, sgpr(17)));
+            let shader = with_promotion(true, || {
+                build_cs_with_table_entry(&body, false, Some((8, ResourceType::Cbv)), |lowered| {
+                    assert_eq!(lowered.promoted.cbvs, [(PROMOTED_CBV_BASE, 1, 1)]);
+                })
+            });
+            let mut ran = 0;
+            run_cases(&shader, &[[8, 0, 0, 0], [16, 0, 0, 0], [40, 0, 0, 0]], |backend, case, got| {
+                let byte = if computed { case[0] } else { 8 };
+                assert_eq!(got, pattern + byte / 4 + 1, "{backend}: computed {computed}, case {case:?}");
+                ran += 1;
+            });
+            eprintln!("promoted constant view, computed {computed}: {ran} dispatches checked");
+        }
+    }
+
+    // 2026-12-18. Where the stage wants the host's zero in its rows (NVIDIA, a graphics
+    // stage: forced here), a promoted constant view's loads add it, at a fixed offset and
+    // at a computed one: the translation asks for the zero, differs from the one without,
+    // and reads the same bytes on the card. Where the stage does not want it, the
+    // translation is the one it was. (vodka pull request #3894.)
+    #[test]
+    fn a_promoted_constant_view_reads_at_a_row_with_the_hosts_zero_where_the_stage_wants_it() {
+        use super::super::lower::TEST_USER_ZERO;
+        use super::super::shader::USER_ZERO;
+        use super::super::{PROMOTED_CBV_BASE, with_promotion};
+
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_USER_ZERO.set(None);
+            }
+        }
+        let _reset = Reset;
+        let mut descriptor = s_load_dwordx4(12, 4);
+        descriptor[1] |= 32; // table slot 1, entry 1
+        let pattern = PROMOTED_PATTERN + (u32::from(PROMOTED_CBV_BASE) << 8);
+        let asks = |shader: &HostShader| shader.user_data.iter().any(|u| u.root == RootType::Other(USER_ZERO));
+        for (offset, computed) in [((125 << 25) | 8, false), (0, true)] {
+            let mut body = descriptor.to_vec();
+            body.extend([0xf424_0406, offset]);
+            body.push(vop1(0x001, 0, sgpr(17)));
+            let build = || with_promotion(true, || build_cs_with_table_entry(&body, false, Some((8, ResourceType::Cbv)), |_| {}));
+            TEST_USER_ZERO.set(Some(false));
+            let without = build();
+            TEST_USER_ZERO.set(Some(true));
+            let with = build();
+            assert_eq!(with.promoted, without.promoted);
+            assert!(asks(&with), "computed {computed}");
+            if !computed {
+                // (The computed offset is a user-data read, which adds the zero itself.)
+                assert!(!asks(&without));
+            }
+            assert_ne!(with.dxil, without.dxil, "computed {computed}");
+            let mut ran = 0;
+            run_cases(&with, &[[8, 0, 0, 0], [16, 0, 0, 0], [40, 0, 0, 0]], |backend, case, got| {
+                let byte = if computed { case[0] } else { 8 };
+                assert_eq!(got, pattern + byte / 4 + 1, "{backend}: computed {computed}, case {case:?}");
+                ran += 1;
+            });
+            eprintln!("promoted constant view with the host's zero, computed {computed}: {ran} dispatches checked");
+        }
+    }
+
+    // 2026-12-18. With `CMAC_PROMOTE_CBV_ROWS` a promoted constant view's loads add the rows
+    // the host gives for it (`USER_PROMOTED_ROWS`): the translation without the switch is
+    // the one it was, the one with it asks for the rows word, and on the card the read lands
+    // that many rows of 16 bytes further into the buffer at its root view, at a fixed offset
+    // and at a computed one.
+    #[test]
+    fn a_promoted_constant_view_reads_past_its_root_view_by_the_rows_the_host_gives() {
+        use super::super::{PROMOTED_CBV_BASE, USER_PROMOTED_ROWS, with_promotion, with_rows};
+
+        let mut descriptor = s_load_dwordx4(12, 4);
+        descriptor[1] |= 32; // table slot 1, entry 1
+        let pattern = PROMOTED_PATTERN + (u32::from(PROMOTED_CBV_BASE) << 8);
+        let asks = |shader: &HostShader| shader.user_data.iter().any(|u| u.root == RootType::Other(USER_PROMOTED_ROWS));
+        for (offset, computed) in [((125 << 25) | 8, false), (0, true)] {
+            let mut body = descriptor.to_vec();
+            body.extend([0xf424_0406, offset]);
+            body.push(vop1(0x001, 0, sgpr(17)));
+            let build = || build_cs_with_table_entry(&body, false, Some((8, ResourceType::Cbv)), |_| {});
+            let plain = with_promotion(true, build);
+            let without = with_promotion(true, || with_rows(false, build));
+            assert_eq!(plain, without, "computed {computed}: off is the translation without the switch");
+            assert!(!asks(&plain));
+            // The rows alone, with no promoted view to add them to, change nothing.
+            assert_eq!(with_promotion(false, build), with_promotion(false, || with_rows(true, build)));
+            let shader = with_promotion(true, || with_rows(true, build));
+            assert!(asks(&shader), "computed {computed}");
+            assert_eq!(shader.promoted, plain.promoted);
+            assert_ne!(shader.dxil, plain.dxil);
+            let mut ran = 0;
+            // (The rows of `b128` are the low four bits of the word; the bits above are
+            // other views'.)
+            let cases = [[8, 0, 0, 0], [8, 0, 0, 3], [16, 0, 0, 0xFFF7], [40, 0, 0, 1], [8, 0, 0, 12]];
+            run_cases(&shader, &cases, |backend, case, got| {
+                let byte = if computed { case[0] } else { 8 } + 16 * (case[3] & 15);
+                assert_eq!(got, pattern + byte / 4 + 1, "{backend}: computed {computed}, case {case:?}");
+                ran += 1;
+            });
+            eprintln!("promoted constant view with rows, computed {computed}: {ran} dispatches checked");
+        }
+    }
+
+    // 2026-12-18. `CMAC_PROMOTE_ROOT_SRVS` (from vodka 0.7.7's promoted root views;
+    // `lower::promote`): a buffer the layout names a shader resource view, loaded at a fixed
+    // place of a table and read by scalar loads at an offset fixed in the code, is read as a
+    // raw root view, `t160`, with promotion and the switch on, and through the table's list
+    // as it was without either; not where the offset is computed. On the card the load
+    // reads the buffer bound at the root view, the shift the host gives for it further in.
+    #[test]
+    fn a_table_buffer_read_at_fixed_offsets_is_a_raw_root_view_only_with_the_switch_on() {
+        use super::super::{PROMOTED_SRV_BASE, USER_PROMOTED_SHIFTS, with_promotion, with_root_srvs};
+
+        let mut descriptor = s_load_dwordx4(12, 4);
+        descriptor[1] |= 32; // table slot 1, entry 1
+        let program = |offset: u32| {
+            let mut body = descriptor.to_vec();
+            body.extend([0xf424_0406, offset]);
+            body.push(vop1(0x001, 0, sgpr(17)));
+            body
+        };
+        let fixed = program((125 << 25) | 8);
+        let build = || build_cs_with_table_entry(&fixed, false, Some((8, ResourceType::Srv)), |_| {});
+        let unasked = build();
+        assert!(unasked.promoted.is_empty());
+        // The switch alone, without promotion, changes nothing; nor does promotion without it.
+        assert_eq!(with_root_srvs(true, build), unasked);
+        assert_eq!(with_promotion(true, build), unasked);
+        assert_eq!(with_promotion(true, || with_root_srvs(false, build)), unasked);
+        let on = with_promotion(true, || with_root_srvs(true, build));
+        // Register 160, the table's root parameter 1, entry 1, read up to byte 16.
+        assert_eq!(on.promoted.srvs, [(PROMOTED_SRV_BASE, 1, 1, 16)]);
+        assert!(on.promoted.cbvs.is_empty() && on.promoted.table_srvs.is_empty());
+        assert!(on.root_srvs.contains(&PROMOTED_SRV_BASE), "{:?}", on.root_srvs);
+        assert!(on.user_data.iter().any(|u| u.root == RootType::Other(USER_PROMOTED_SHIFTS)));
+        assert_ne!(on.dxil, unasked.dxil);
+        // A view the layout names a constant view is the constant views' (`b128`), not this.
+        let constants = || build_cs_with_table_entry(&fixed, false, Some((8, ResourceType::Cbv)), |_| {});
+        assert!(with_promotion(true, || with_root_srvs(true, constants)).promoted.srvs.is_empty());
+        // A read at a computed offset is not taken: the host could not tell a read past the
+        // view's end.
+        let computed = program(0);
+        let build = || build_cs_with_table_entry(&computed, false, Some((8, ResourceType::Srv)), |_| {});
+        assert_eq!(with_promotion(true, || with_root_srvs(true, build)), build());
+
+        // The root view is bound 32 bytes into the buffer, the view's first byte the shift
+        // past that: the second dword loaded is at byte 12 of the view.
+        let pattern = PROMOTED_PATTERN + (u32::from(PROMOTED_SRV_BASE) << 8);
+        let cases = [[0, 0, 0, 0], [0, 0, 0, 1], [0, 0, 0, 2], [0, 0, 0, 3], [0, 0, 0, 0xFFFD]];
+        let mut ran = 0;
+        run_cases(&on, &cases, |backend, case, got| {
+            let byte = 32 + 4 * (case[3] & 3) + 12;
+            assert_eq!(got, pattern + byte / 4, "{backend}: case {case:?}");
+            ran += 1;
+        });
+        eprintln!("table buffer read as a raw root view: {ran} dispatches checked");
+    }
+
+    // 2026-12-18. `CMAC_PROMOTE_TABLE_SRVS` (from vodka 0.7.2's table views; `lower::promote`):
+    // a texture loaded at a fixed place of a table and sampled is read by register, `t0` of
+    // the promoted tables' space, with promotion and the switch on, and through the table's
+    // list as it was without either. On the card the sample reads the texture bound at the
+    // root table of that one view (the list, zeros here, names another slot: the target's).
+    #[test]
+    fn a_table_texture_is_read_by_register_only_with_the_switch_on() {
+        use super::super::{with_promotion, with_table_views};
+
+        // s_load_dwordx8 s[12:19] from table slot 1, entry 1; an immediate clamp sampler with
+        // point filters in s[20:23]; image_sample_lz v0 at (v1, v2).
+        let mut body = vec![0x3D << 26 | 0x03 << 18 | 12 << 6 | 4 >> 1, 125 << 25 | 32];
+        for (reg, word) in [(20, 0x92), (21, 2 << 20), (22, 1 << 26)] {
+            body.extend([s_mov_b32(reg, 0xFF), word]);
+        }
+        body.push(s_mov_b32(23, 0x80));
+        body.extend([0x3C << 26 | 0x27 << 18 | 0x108, 1 | 3 << 16 | 5 << 21]);
+        let build = || build_cs_full(&body, false, [1, 1, 1], false, true, Some((8, ResourceType::Srv)), (|_| {}, |_| {}));
+        let unasked = build();
+        assert!(unasked.promoted.is_empty());
+        assert!(unasked.slot_views.contains(&(1, 1)), "{:?}", unasked.slot_views);
+        // The switch alone, without promotion, changes nothing; nor does promotion without it
+        // (the program has no constant view to promote).
+        assert_eq!(with_table_views(true, build), unasked);
+        assert_eq!(with_promotion(true, build), unasked);
+        assert_eq!(with_promotion(true, || with_table_views(false, build)), unasked);
+        let on = with_promotion(true, || with_table_views(true, build));
+        // Register 0, the table's root parameter 1, entry 1, a 2D texture.
+        assert_eq!(on.promoted.table_srvs, [(0, 1, 1, 2)]);
+        assert!(on.promoted.cbvs.is_empty() && on.promoted.table_uavs.is_empty());
+        assert_ne!(on.dxil, unasked.dxil);
+        // The store's view still comes through the list; the texture's entry is no longer
+        // one the code reads through it (the host keeps it in the list for the bind).
+        assert!(on.root_srvs.contains(&super::super::SLOT_TABLES));
+        assert!(!on.slot_views.contains(&(1, 1)), "{:?}", on.slot_views);
+
+        let typed = Typed {
+            slot: 1,
+            format: DXGI_FORMAT_R32_FLOAT,
+            stride: 0,
+            view: TestView::Texture { width: 80, levels: 3 },
+        };
+        // The middle of texel n: texel x holds x.
+        let cases: Vec<[u32; 4]> = [0u32, 1, 17, 40, 79]
+            .iter()
+            .map(|&n| [((n as f32 + 0.5) / 80.0).to_bits(), 0.5f32.to_bits(), 0, n])
+            .collect();
+        let mut ran = 0;
+        run_cases_with(&on, &cases, Some(typed), |backend, case, got| {
+            assert_eq!(f32::from_bits(got), case[3] as f32, "{backend}: case {case:?}");
+            ran += 1;
+        });
+        eprintln!("table texture read by register: {ran} dispatches checked");
+    }
+
+    // 2026-12-18. `CMAC_PROMOTE_ROOM` (`lower::promote`): where the planners' estimate of what
+    // the stage binds leaves no room for a view, nothing is promoted without the switch; with
+    // it the stage is lowered again from what the first lowering came out with, and the view
+    // is read by register as where the estimate had room. Without a candidate left out the
+    // switch changes nothing.
+    #[test]
+    fn a_view_the_estimate_left_no_room_for_is_promoted_from_the_measured_room() {
+        use super::super::lower::promote::with_estimate_raised;
+        use super::super::{with_promotion, with_room, with_table_views};
+
+        let mut body = vec![0x3D << 26 | 0x03 << 18 | 12 << 6 | 4 >> 1, 125 << 25 | 32];
+        for (reg, word) in [(20, 0x92), (21, 2 << 20), (22, 1 << 26)] {
+            body.extend([s_mov_b32(reg, 0xFF), word]);
+        }
+        body.push(s_mov_b32(23, 0x80));
+        body.extend([0x3C << 26 | 0x27 << 18 | 0x108, 1 | 3 << 16 | 5 << 21]);
+        let build = || build_cs_full(&body, false, [1, 1, 1], false, true, Some((8, ResourceType::Srv)), (|_| {}, |_| {}));
+        let unasked = build();
+        let on = with_promotion(true, || with_table_views(true, build));
+        assert_eq!(on.promoted.table_srvs, [(0, 1, 1, 2)]);
+        // With room by the estimate nothing is left out, and the switch changes nothing.
+        assert_eq!(with_promotion(true, || with_table_views(true, || with_room(true, build))), on);
+        // No room by the estimate: the unpromoted form, unless the room is measured.
+        let cramped = || with_estimate_raised(60, build);
+        assert_eq!(with_promotion(true, || with_table_views(true, cramped)), unasked);
+        assert_eq!(with_promotion(true, || with_table_views(true, || with_room(false, cramped))), unasked);
+        assert_eq!(with_promotion(true, || with_table_views(true, || with_room(true, cramped))), on);
+        // And the switch alone, without promotion, changes nothing.
+        assert_eq!(with_room(true, cramped), unasked);
+    }
+
+    // 2026-12-18. `CMAC_PROMOTE_BUNDLE` (from vodka 0.7.7's bundled table views;
+    // `lower::promote`): a stage that reads more textures at fixed places of tables than it
+    // has DWORDs for keeps tables of one view for the most read but for the last DWORD, whose
+    // table is of all the others, in registers in a row. Without the switch only as many as
+    // there are DWORDs are read by register; with room for every view the switch changes
+    // nothing. On the card each texture of the bundle is read at its place in the run the
+    // table is pointed at.
+    #[test]
+    fn views_past_the_stages_dwords_share_one_table_only_with_the_switch_on() {
+        use super::super::lower::promote::with_estimate_raised;
+        use super::super::{PROMOTED_BUNDLED, table_view_dwords, with_bundle, with_promotion, with_table_views};
+
+        // Three textures, of table slot 1's entries 1, 2 and 3, each sampled at (v1, v2)
+        // with an immediate clamp sampler of point filters; v0 is their sum.
+        let mut body = Vec::new();
+        for (reg, word) in [(20, 0x92), (21, 2 << 20), (22, 1 << 26)] {
+            body.extend([s_mov_b32(reg, 0xFF), word]);
+        }
+        body.push(s_mov_b32(23, 0x80));
+        for (entry, to) in [(1u32, 0u32), (2, 4), (3, 5)] {
+            body.extend([0x3D << 26 | 0x03 << 18 | 12 << 6 | 4 >> 1, (125 << 25) | (32 * entry)]);
+            body.extend([0x3C << 26 | 0x27 << 18 | 0x108, 1 | (to << 8) | (3 << 16) | (5 << 21)]);
+        }
+        // v_add_f32 v0, v0, v4; v_add_f32 v0, v0, v5.
+        for other in [4u32, 5] {
+            body.push(0x03 << 25 | (256 + other));
+        }
+        let build = || {
+            MORE_VIEWS.set(vec![(16, ResourceType::Srv), (24, ResourceType::Srv)]);
+            let shader = build_cs_full(&body, false, [1, 1, 1], false, true, Some((8, ResourceType::Srv)), (|_| {}, |_| {}));
+            MORE_VIEWS.set(Vec::new());
+            shader
+        };
+        let unasked = build();
+        let roomy = with_promotion(true, || with_table_views(true, build));
+        assert_eq!(roomy.promoted.table_srvs, [(0, 1, 1, 2), (1, 1, 2, 2), (2, 1, 3, 2)]);
+        // With a DWORD for each view nothing is bundled, switch or no switch.
+        assert_eq!(with_promotion(true, || with_table_views(true, || with_bundle(true, build))), roomy);
+        // The estimate raised until the stage has one DWORD, then two: without the switch one
+        // view and two are read by register; with it all three, the last DWORD's table the
+        // bundle's.
+        let on = |raised: u32, bundle: bool| {
+            with_promotion(true, || with_table_views(true, || with_bundle(bundle, || with_estimate_raised(raised, build))))
+        };
+        let one = (0..64).rev().find(|&k| !on(k, false).promoted.is_empty()).expect("a raise that leaves a DWORD");
+        assert_eq!(on(one, false).promoted.table_srvs.len(), 1);
+        assert_eq!(on(one - 1, false).promoted.table_srvs.len(), 2);
+        assert_eq!(on(one + 1, true), unasked, "no DWORD, no bundle");
+        let b = 2 | PROMOTED_BUNDLED;
+        let all = on(one, true);
+        assert_eq!(all.promoted.table_srvs, [(0, 1, 1, b), (1, 1, 2, b), (2, 1, 3, b)]);
+        assert_eq!(table_view_dwords(&all.promoted), 1);
+        let two = on(one - 1, true);
+        assert_eq!(two.promoted.table_srvs, [(0, 1, 1, 2), (1, 1, 2, b), (2, 1, 3, b)]);
+        assert_eq!(table_view_dwords(&two.promoted), 2);
+        // The code is the one that reads each view by its register with a table of its own:
+        // only what the host is told differs.
+        assert_eq!(all.dxil, roomy.dxil);
+        assert_eq!(two.dxil, roomy.dxil);
+        // The switch alone, without the table views or without promotion, changes nothing.
+        assert_eq!(with_promotion(true, || with_bundle(true, build)), unasked);
+        assert_eq!(with_table_views(true, || with_bundle(true, build)), unasked);
+
+        let typed = Typed {
+            slot: 1,
+            format: DXGI_FORMAT_R32_FLOAT,
+            stride: 0,
+            view: TestView::Texture { width: 80, levels: 3 },
+        };
+        let cases: Vec<[u32; 4]> = [0u32, 1, 17, 40, 79]
+            .iter()
+            .map(|&n| [((n as f32 + 0.5) / 80.0).to_bits(), 0.5f32.to_bits(), 0, n])
+            .collect();
+        for (shader, name) in [(&all, "a bundle of three"), (&two, "a table of one view and a bundle of two")] {
+            let mut ran = 0;
+            run_cases_with(shader, &cases, Some(typed), |backend, case, got| {
+                assert_eq!(f32::from_bits(got), 3.0 * case[3] as f32, "{backend}: {name}, case {case:?}");
+                ran += 1;
+            });
+            eprintln!("bundled table textures, {name}: {ran} dispatches checked");
         }
     }
 
@@ -667,6 +1063,9 @@ pub(super) mod gpu {
     /// shifts (t253) and every other root view the translation declares
     /// read zeros (the table's descriptor is the raw view at heap slot 0),
     /// but the table of strides, which holds `typed`'s.
+    /// What [`run_and_read`] fills a promoted constant view's buffer from (2026-12-17).
+    const PROMOTED_PATTERN: u32 = 0xC0DE_0000;
+
     fn run(host: &Host, shader: &HostShader, cases: &[[u32; 4]], typed: Option<Typed>) -> Result<Vec<u32>, String> {
         run_and_read(host, shader, cases, typed, 1)
     }
@@ -865,6 +1264,19 @@ pub(super) mod gpu {
             for (k, &(slot, kind)) in views.iter().enumerate() {
                 let param = 1 + k as u32;
                 match kind {
+                    // 2026-12-17. A promoted constant view (`b128` on, `CMAC_PROMOTE_BINDINGS`): a
+                    // buffer whose dword k is `PROMOTED_PATTERN` + 256 times its register + k.
+                    0 if slot >= super::super::PROMOTED_CBV_BASE => {
+                        let b = buffer(device, 1 << 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+                        let mut data = std::ptr::null_mut();
+                        b.Map(0, None, Some(&mut data)).map_err(|e| e.to_string())?;
+                        for k in 0..64u32 {
+                            data.cast::<u32>().add(k as usize).write(PROMOTED_PATTERN + (u32::from(slot) << 8) + k);
+                        }
+                        b.Unmap(0, None);
+                        list.SetComputeRootConstantBufferView(param, b.GetGPUVirtualAddress());
+                        scratch.push(b);
+                    }
                     0 => list.SetComputeRootConstantBufferView(param, zero_va),
                     1 if slot == super::super::SLOT_STRIDES => {
                         list.SetComputeRootShaderResourceView(param, strides.GetGPUVirtualAddress())
@@ -881,6 +1293,21 @@ pub(super) mod gpu {
                         list.SetComputeRootShaderResourceView(param, pages.GetGPUVirtualAddress());
                         scratch.push(pages);
                     }
+                    // 2026-12-18. A buffer view of a table bound as a raw root view (`t160` on,
+                    // `CMAC_PROMOTE_ROOT_SRVS`): a buffer whose dword k is `PROMOTED_PATTERN` +
+                    // 256 times its register + k, bound 32 bytes in; the view's own first byte
+                    // is the case's shift past that (`USER_PROMOTED_SHIFTS`, below).
+                    1 if (super::super::PROMOTED_SRV_BASE..super::super::PROMOTED_SRV_BASE + 16).contains(&slot) => {
+                        let b = buffer(device, 1 << 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+                        let mut data = std::ptr::null_mut();
+                        b.Map(0, None, Some(&mut data)).map_err(|e| e.to_string())?;
+                        for k in 0..64u32 {
+                            data.cast::<u32>().add(k as usize).write(PROMOTED_PATTERN + (u32::from(slot) << 8) + k);
+                        }
+                        b.Unmap(0, None);
+                        list.SetComputeRootShaderResourceView(param, b.GetGPUVirtualAddress() + 32);
+                        scratch.push(b);
+                    }
                     1 => list.SetComputeRootShaderResourceView(param, zero_va),
                     _ => {
                         let b = buffer(device, 1 << 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -888,6 +1315,34 @@ pub(super) mod gpu {
                         scratch.push(b);
                     }
                 }
+            }
+            // 2026-12-18. The views read by register (`CMAC_PROMOTE_TABLE_SRVS`), tables of one
+            // view after the root views (`Host::root_signature_for`): each at the heap slot of
+            // `typed`'s view, where the list the unpromoted read goes through (zeros here)
+            // names slot 0.
+            let gpu = heap.GetGPUDescriptorHandleForHeapStart();
+            let typed_slot = typed.map_or(0, |t| u64::from(t.slot));
+            // (2026-12-18, `CMAC_PROMOTE_BUNDLE`: then the bundle's table, at a run of slots
+            // from slot 8 on that shows `typed`'s view at each register the bundle has and the
+            // target's store, which reads as no texture, at the others.)
+            let bundled = super::super::PROMOTED_BUNDLED;
+            let views_of = || shader.promoted.table_srvs.iter().chain(&shader.promoted.table_uavs);
+            let own = views_of().filter(|v| v.3 & bundled == 0).count();
+            for k in 0..own {
+                let at = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + typed_slot * step as u64 };
+                list.SetComputeRootDescriptorTable(1 + (views.len() + k) as u32, at);
+            }
+            let in_bundle: Vec<u8> = views_of().filter(|v| v.3 & bundled != 0).map(|v| v.0).collect();
+            if let Some(&low) = in_bundle.iter().min() {
+                for &register in &in_bundle {
+                    let k = 8 + usize::from(register - low);
+                    assert!(k < 16, "the test heap has room for a bundle of eight registers");
+                    let to = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + k * step };
+                    let from = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + typed_slot as usize * step };
+                    device.CopyDescriptorsSimple(1, to, from, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                }
+                let at = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + 8 * step as u64 };
+                list.SetComputeRootDescriptorTable(1 + (views.len() + own) as u32, at);
             }
             let dwords = shader.user_data_dwords().max(1) as usize;
             for (i, case) in cases.iter().enumerate() {
@@ -898,6 +1353,12 @@ pub(super) mod gpu {
                         (RootType::Table, 1) | (RootType::ResourceHeap, 2) => 0,
                         (RootType::Other(crate::emit::USER_MEMORY_BASE), 0) => 0,
                         (RootType::Other(crate::emit::USER_ZERO), 0) => 0,
+                        // 2026-12-18. The promoted constant views' rows (`CMAC_PROMOTE_CBV_ROWS`):
+                        // the case's last dword, for the views `b128` to `b135`.
+                        (RootType::Other(crate::emit::USER_PROMOTED_ROWS), 0) if u.dword == 0 => case[3],
+                        // 2026-12-18. The raw root views' shifts (`CMAC_PROMOTE_ROOT_SRVS`): the
+                        // case's last dword too.
+                        (RootType::Other(crate::emit::USER_PROMOTED_SHIFTS), 0) => case[3],
                         other => return Err(format!("unexpected user data {other:?}")),
                     };
                 }
@@ -2707,6 +3168,93 @@ pub(super) mod gpu {
         assert!(mismatches.is_empty(), "f16 mismatches:\n{}", mismatches.join("\n"));
     }
 
+    /// 2026-12-18. `CMAC_F16_HOST` (`emit::half_host`, off unless set; the half part of
+    /// vodka's `FAST_FP` alone, skuza-oss/vodka, GPL-3.0-or-later, 99b03b8): without it the
+    /// translation is the one it was; with it the narrowing is the host's own conversion,
+    /// whose result is the console's to nearest even or its neighbour toward zero (a NaN
+    /// stays one), and a half widened straight after its narrowing is the f32 it was
+    /// narrowed from. What each backend's conversion does is printed.
+    #[test]
+    fn the_hosts_half_conversion_is_taken_only_with_its_switch_and_stays_a_step_from_the_consoles() {
+        use super::super::with_half_host;
+        let edge_f32: &[u32] = &[
+            0x0000_0000, 0x8000_0000, 0x0000_0001, 0x3300_0000, 0x3380_0000, 0x33C0_0000, 0x3400_0000, 0x387F_E000,
+            0x3880_0000, 0x3F80_0000, 0xBF80_0000, 0x3F80_1000, 0x3F80_3000, 0x3F80_3001, 0x3EAA_AAAB, 0xBEAA_AAAB,
+            0x477F_E000, 0x477F_EF00, 0x477F_F000, 0x4780_0000, 0x5015_02F9, 0xD015_02F9, 0x7F80_0000, 0xFF80_0000,
+            0x7FC0_0000, 0xFFC0_0001,
+        ];
+        let cases: Vec<[u32; 4]> = edge_f32.iter().map(|&x| [x, 0, 0, 0]).collect();
+        // `v_cvt_f16_f32 v0, v1`.
+        let narrow = [vop1(0x00A, 0, 256 + 1)];
+        let unasked = build_valu_cs(&narrow);
+        let off = with_half_host(false, || build_valu_cs(&narrow));
+        assert!(off.dxil == unasked.dxil, "with the switch off the translation is the one it was");
+        let on = with_half_host(true, || build_valu_cs(&narrow));
+        assert!(on.dxil != unasked.dxil && on.dxil.len() < unasked.dxil.len(), "the host's conversion is shorter");
+        validate_dxil(&on.dxil, "v_cvt_f16_f32 by the host's conversion");
+        let mut wrong = Vec::new();
+        let mut seen: Vec<(String, [u32; 4])> = Vec::new();
+        run_cases(&on, &cases, |backend, [x, ..], got| {
+            let (near, zero) = (ref_f16_bits(x, false), ref_f16_bits(x, true));
+            if !seen.iter().any(|(b, _)| b == backend) {
+                seen.push((backend.to_string(), [0; 4]));
+            }
+            let tally = &mut seen.iter_mut().find(|(b, _)| b == backend).unwrap().1;
+            if x & 0x7FFF_FFFF > 0x7F80_0000 {
+                // A NaN stays a NaN; its sign and payload are the host's.
+                if got & 0x7C00 != 0x7C00 || got & 0x3FF == 0 {
+                    wrong.push(format!("{backend} f16({x:#010x}): got {got:#06x}, no NaN"));
+                }
+                tally[3] += 1;
+            } else if got != near && got != zero {
+                wrong.push(format!("{backend} f16({x:#010x}): got {got:#06x}, the console's {near:#06x} or toward zero {zero:#06x}"));
+            } else if near == zero {
+                tally[0] += 1;
+            } else if got == zero {
+                tally[1] += 1;
+            } else {
+                tally[2] += 1;
+            }
+        });
+        for (backend, [same, toward_zero, nearest, nans]) in &seen {
+            println!(
+                "{backend}: {same} inputs where both roundings agree, {toward_zero} rounded toward zero, {nearest} to nearest even, {nans} NaNs kept"
+            );
+        }
+        assert!(wrong.is_empty(), "the host's half conversion:\n{}", wrong.join("\n"));
+
+        // `v_cvt_f16_f32 v0, v1` then `v_cvt_f32_f16 v0, v0`: the console's result is the
+        // half as an f32; with the switch the f32 itself, never narrowed.
+        let both = [vop1(0x00A, 0, 256 + 1), vop1(0x00B, 0, 256)];
+        let unasked = build_valu_cs(&both);
+        let off = with_half_host(false, || build_valu_cs(&both));
+        assert!(off.dxil == unasked.dxil, "with the switch off the translation is the one it was");
+        let on = with_half_host(true, || build_valu_cs(&both));
+        validate_dxil(&on.dxil, "v_cvt_f16_f32 and back by the host's conversion");
+        let half_as_f32 = |h: u32| -> u32 {
+            let (sign, e, m) = ((h & 0x8000) << 16, (h >> 10) & 0x1F, h & 0x3FF);
+            match (e, m) {
+                (0, 0) => sign,
+                (0, _) => {
+                    let up = m.leading_zeros() - 21;
+                    sign | (113 - up) << 23 | (m << up & 0x3FF) << 13
+                }
+                (31, _) => sign | 0x7F80_0000 | m << 13,
+                _ => sign | (e + 112) << 23 | m << 13,
+            }
+        };
+        let finite: Vec<[u32; 4]> = [0x3F80_0000u32, 0x3EAA_AAAB, 0xBEAA_AAAB, 0x3F80_3001, 0x477F_EF00, 0x3400_0000]
+            .iter()
+            .map(|&x| [x, 0, 0, 0])
+            .collect();
+        run_cases(&unasked, &finite, |backend, [x, ..], got| {
+            assert_eq!(got, half_as_f32(ref_f16_bits(x, false)), "{backend} unasked {x:#010x}");
+        });
+        run_cases(&on, &finite, |backend, [x, ..], got| {
+            assert_eq!(got, x, "{backend} with the switch {x:#010x}: the f32 it was narrowed from");
+        });
+    }
+
     #[test]
     fn a6_norm_quotient_nvidia_fma_and_w10_shift_exact() {
         // 1. Exhaustive CPU proof: double-word FMA is bit-exact for ALL w=1..=16, 0 <= a < 2^w - 1.
@@ -3480,6 +4028,29 @@ pub(super) mod gpu {
             inst_emits, 3,
             "LDS-broadcast M1 must keep Phase-A emitIndices pre-init (Phase A + BB_oob + BB_real): {inst_ops:?}"
         );
+
+        // 3. 2026-12-18, `CMAC_MESH_FOLD` (`bitcode::opt::mesh_fold`): both programs, of 128
+        //    threads, are folded to 32 threads that loop, the second with thread 0's counts
+        //    made before the loop in place of its group memory and barrier; what comes out
+        //    passes the validator, and is another program than without the switch.
+        let before = super::super::mesh_fold_so_far();
+        super::super::TEST_MESH_FOLD.set(Some(true));
+        let (fold_std, _) = lower_title_mesh(false);
+        let (fold_inst, _) = lower_title_mesh(true);
+        super::super::TEST_MESH_FOLD.set(None);
+        let after = super::super::mesh_fold_so_far();
+        assert_eq!(
+            [after.0[0] - before.0[0], after.0[2] - before.0[2]],
+            [2, 1],
+            "both folded, one with its counts from thread 0: before {before:?}, after {after:?}"
+        );
+        validate_dxil(&fold_std.dxil, "the folded mesh program");
+        validate_dxil(&fold_inst.dxil, "the folded mesh program with thread 0's counts");
+        assert_ne!(fold_std.dxil, std_mesh.dxil);
+        assert_ne!(fold_inst.dxil, inst_mesh.dxil);
+        // And without the switch nothing is folded: the same bytes as before.
+        let (again, _) = lower_title_mesh(true);
+        assert_eq!(again.dxil, inst_mesh.dxil);
     }
 
     // From LarpCity (larpcity/larp, GPL-3.0) #6235 2fac2bf25 (ExzoTikStyle): runs of float atomic min/max on one
@@ -3785,6 +4356,41 @@ pub(super) mod gpu {
         }
     }
 
+    /// 2026-12-18. With `FAST_MUL_LEGACY` (off unless named), a legacy product of a factor
+    /// that may be an infinity (a reciprocal) and one taken as finite tests the finite one
+    /// alone (vodka 0.7.7's `legacy_mul`, skuza-oss/vodka, GPL-3.0-or-later): `0 * infinity`
+    /// is still the console's +0, and the code is shorter than the tests of both.
+    #[test]
+    fn a_fast_legacy_product_with_one_factor_that_may_be_infinite_tests_the_other_alone() {
+        // `v_rcp_f32 v3, v1`; `v_mul_legacy_f32 v0, v3, v2`.
+        let body = [vop1(0x02A, 3, 256 + 1), host_float_tests::vop2(0x07, 0, 2, 256 + 3)];
+        let f = |x: f32| x.to_bits();
+        let cases = [
+            [f(0.0), f(0.0), 0, 0],
+            [f(0.0), f(-0.0), 0, 0],
+            [f(-0.0), f(0.0), 0, 0],
+            [f(2.0), f(3.0), 0, 0],
+            [f(-4.0), f(3.0), 0, 0],
+            [f(0.0), f(5.0), 0, 0],
+            [f(-0.0), f(5.0), 0, 0],
+            [f(2.0), f(0.0), 0, 0],
+        ];
+        let want = [f(0.0), f(0.0), f(0.0), f(1.5), f(-0.75), f(f32::INFINITY), f(f32::NEG_INFINITY), f(0.0)];
+        let exact = build_valu_cs(&body);
+        let passes = super::super::shader_opt() | super::super::FAST_MUL_LEGACY;
+        let fast = super::super::with_shader_opt(passes, || build_valu_cs(&body));
+        assert!(fast.dxil.len() < exact.dxil.len(), "one test is shorter than two");
+        validate_dxil(&fast.dxil, "a fast legacy product");
+        for (what, shader) in [("exact", &exact), ("fast", &fast)] {
+            let mut n = 0;
+            run_cases(shader, &cases, |backend, case, got| {
+                let w = want[n % want.len()];
+                n += 1;
+                assert_eq!(got, w, "{backend} {what} {case:x?}: got {got:#010x}, want {w:#010x}");
+            });
+        }
+    }
+
     #[test]
     fn s5_raw_buffer_load_i32_and_finite_legacy_mul() {
         // 1. legacy_mul of `v_cvt_f32_i32 v3, v1` (provably finite) and `v2` (unproven
@@ -3904,6 +4510,7 @@ pub(super) mod gpu {
                 lds_meetings: l.lds_meetings,
                 constant_reads: l.constant_reads,
                 slot_views: l.slot_views,
+                promoted: l.promoted,
             };
             if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
                 let mut copy = shader.dxil.clone();
@@ -4831,6 +5438,7 @@ pub(super) mod gpu {
             lds_meetings: pl.lds_meetings,
             constant_reads: pl.constant_reads,
             slot_views: pl.slot_views,
+            promoted: pl.promoted,
         };
         if let Ok(mut v) =
             validator::Validator::load(validator::Validator::default_path().as_deref())
@@ -5374,6 +5982,7 @@ pub(super) mod gpu {
             lds_meetings: lowered.lds_meetings,
             constant_reads: lowered.constant_reads,
             slot_views: lowered.slot_views,
+            promoted: lowered.promoted,
         };
         if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
             let mut copy = shader.dxil.clone();

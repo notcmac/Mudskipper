@@ -14,8 +14,11 @@ use anyhow::{Context, Result, bail};
 const MAX_FILE_SIZE: usize = 640 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 
+// "iss": the setup wizard's Inno Setup script (`installer/mudskipper.iss`,
+// 2026-12-18), plain text like the PowerShell that builds it.
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
+    "iss",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",

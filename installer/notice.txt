@@ -1,0 +1,22 @@
+Before you install
+
+Mudskipper is a launcher and compatibility layer. It contains no game files: you need your own, legally obtained copy of the game.
+
+Windows may show "Windows protected your PC" because this setup is not signed yet. Choose "More info", then "Run anyway".
+
+What setup does
+- Installs the Mudskipper launcher for your account only (no administrator rights).
+- Adds a Start menu shortcut, and a desktop shortcut if you want one.
+
+What setup does not do
+- It does not change Windows settings. The launcher's Ready Check offers those, one by one, with your consent.
+- It does not download anything, and it does not touch your game folder.
+
+Your data
+The launcher keeps its settings, saves, save backups and mods in %LOCALAPPDATA%\mudskipper. Uninstalling never removes your saves or settings.
+
+Licence
+Mudskipper is free software under the GNU General Public License, version 3 or later. The full text is installed as LICENSE.txt. You do not need to accept it to use Mudskipper.
+
+Third-party components
+The launcher carries NVIDIA DLSS and Streamline, AMD FidelityFX, the Direct3D 12 Agility SDK and SDL 3, each under its own licence (see CREDITS.md in the install folder).

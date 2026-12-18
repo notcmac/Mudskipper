@@ -58,6 +58,13 @@
 //! the host device is sure to be there, and is not loaded at all while the
 //! mode stays off.
 
+// 2026-12-15: adapt LarpCity #6897 (4499cc0, GPL-3.0-or-later).
+// Separate driver samples from the normal and scored Reflex paths.
+mod samples;
+pub(crate) use samples::FrameTiming;
+#[cfg(test)]
+pub(crate) use samples::{Cursor, latency_line_for_test};
+
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
@@ -123,6 +130,8 @@ struct Api {
     set_sleep_mode: unsafe extern "C" fn(*mut c_void, *mut SleepMode) -> i32,
     sleep: unsafe extern "C" fn(*mut c_void) -> i32,
     marker: unsafe extern "C" fn(*mut c_void, *mut Marker) -> i32,
+    // 2026-12-15: optional V1 report query. Older drivers can omit it.
+    get_latency: Option<samples::GetLatency>,
 }
 
 /// What the driver's low latency mode is asked to be.
@@ -283,7 +292,7 @@ fn load() -> Result<Api, String> {
             -1
         }
         tracing::info!("Reflex: through Streamline (its frame generation needs Streamline's Reflex and PCL markers)");
-        return Ok(Api { streamline: true, device: 0, set_sleep_mode: unused_mode, sleep: unused_sleep, marker: unused_marker });
+        return Ok(Api { streamline: true, device: 0, set_sleep_mode: unused_mode, sleep: unused_sleep, marker: unused_marker, get_latency: None });
     }
     let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
     // SAFETY: a terminated name.
@@ -323,7 +332,16 @@ fn load() -> Result<Api, String> {
     if status != 0 {
         return Err(format!("NvAPI_Initialize: status {status}"));
     }
-    Ok(Api { streamline: false, device: host.device.as_raw() as usize, set_sleep_mode, sleep, marker })
+    // 2026-12-15: LarpCity #6897. Missing telemetry must never turn off Reflex.
+    let get_latency = if crate::rev5::driver() {
+        find(0x1A58_7F9C, "NvAPI_D3D_GetLatency").ok().map(|f| {
+            // SAFETY: the documented NVAPI function number and V1 signature.
+            unsafe { std::mem::transmute::<*mut c_void, samples::GetLatency>(f) }
+        })
+    } else {
+        None
+    };
+    Ok(Api { streamline: false, device: host.device.as_raw() as usize, set_sleep_mode, sleep, marker, get_latency })
 }
 
 /// The counter the frames' numbers come from (the first is 1).
@@ -377,6 +395,8 @@ static NOT_RUN: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
 fn mark(api: &Api, frame: u64, kind: Kind) {
+    // 2026-12-15: use the same Reflex ID for cross-thread CPU timing.
+    crate::rev5::phase(frame, kind as usize);
     if api.streamline {
         if crate::slfg::pcl_marker(frame, kind as u32) != 0 {
             REFUSED.fetch_add(1, Relaxed);
@@ -415,7 +435,12 @@ fn sleep_enabled() -> bool {
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
-    let Some(api) = api() else { return };
+    let Some(api) = api() else {
+        // (`CMAC_FRAME_TRACE`, a measurement: the tick's line and its time since the one before;
+        // nothing without it or `CMAC_THIN_HITCH_MS`. 2026-12-18.)
+        crate::frametrace::tick();
+        return;
+    };
     let frame = number();
     if sleep_enabled() {
         let _zone = cmac_tracy::zone!("Reflex: the driver's sleep before the game tick");
@@ -434,6 +459,8 @@ pub fn tick_begin() {
         crate::host::note_hitch_us(crate::host::HITCH_REFLEX, us);
         slept(us);
     }
+    // (As above, after the driver's sleep: 2026-12-18.)
+    crate::frametrace::tick();
     TICK.store(frame, Relaxed);
     mark(api, frame, Kind::SimulationStart);
 }
@@ -460,8 +487,11 @@ pub fn tick_end() {
 /// a tick's second flip, nothing.
 pub fn frame_built() {
     let frame = TICK.load(Relaxed);
-    if frame != 0 && FLIPPED.swap(frame, Relaxed) != frame && BUILT.swap(frame, Relaxed) != 0 {
-        NOT_BEGUN.fetch_add(1, Relaxed);
+    if frame != 0 && FLIPPED.swap(frame, Relaxed) != frame {
+        crate::rev5::phase(frame, 6);
+        if BUILT.swap(frame, Relaxed) != 0 {
+            NOT_BEGUN.fetch_add(1, Relaxed);
+        }
     }
 }
 
@@ -480,6 +510,7 @@ pub fn frame_posted(token: u64) {
     }
     let frame = if built != 0 { (built, true) } else { (number(), false) };
     let mut submitting = submitting();
+    crate::rev5::phase(frame.0, 7);
     submitting.posted.push_back(frame);
     while submitting.posted.len() > POSTED {
         submitting.posted.pop_front();
@@ -500,16 +531,56 @@ pub(crate) fn submit_begin() {
     mark(api, frame, Kind::SubmitStart);
 }
 
-/// The title presents: the frame its submission ends and its present
-/// begins with, for [`present_end`]; 0 without the mode.
-pub(crate) fn present_begin() -> u64 {
-    let Some(api) = api() else { return 0 };
+// 2026-12-15: adapted from LarpCity #6864 (1d24bd6, GPL-3.0-or-later).
+// Move the native trial's boundaries past composition. A skipped picture ends
+// submission without claiming a present. Keep the existing frame-generation
+// callbacks, tick rate and normal markers exactly where they were.
+pub(crate) struct Presentation {
+    frame: u64,
+    deferred: bool,
+    completed: bool,
+}
+
+impl Presentation {
+    pub(crate) fn display<T>(&mut self, call: impl FnOnce() -> T) -> T {
+        if self.deferred && !self.completed {
+            if let Some(api) = api() {
+                mark(api, self.frame, Kind::SubmitEnd);
+                mark(api, self.frame, Kind::PresentStart);
+            }
+            let shown = call();
+            present_end(self.frame);
+            self.completed = true;
+            shown
+        } else {
+            call()
+        }
+    }
+
+    pub(crate) fn finish(self) {
+        if !self.deferred {
+            present_end(self.frame);
+        } else if !self.completed && let Some(api) = api() {
+            mark(api, self.frame, Kind::SubmitEnd);
+        }
+    }
+}
+
+pub(crate) fn present_begin() -> Presentation {
+    let Some(api) = api() else { return Presentation { frame: 0, deferred: false, completed: false } };
     let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
-    mark(api, frame, Kind::SubmitEnd);
-    mark(api, frame, Kind::PresentStart);
+    // 2026-12-15: allow the same native boundaries without taking any
+    // timing samples during a measured run. Keep generation on its own path.
+    let deferred = (crate::rev5::markers() || crate::rev5::boundaries())
+        && crate::dlssfg::asked_count() == 0
+        && !crate::slfg::live() && !crate::xefg::on();
+    if !deferred {
+        mark(api, frame, Kind::SubmitEnd);
+        mark(api, frame, Kind::PresentStart);
+    }
     PRESENTING.store(frame, Relaxed);
-    frame
+    Presentation { frame, deferred, completed: false }
 }
 
 /// The number of the frame being presented (0: none, Reflex inactive), for
@@ -541,6 +612,10 @@ pub(crate) fn line() {
     let longest = LONGEST_US.swap(0, Relaxed);
     if !ACTIVE.load(Relaxed) {
         return;
+    }
+    // 2026-12-15: sample from the periodic meter in diagnostic trials only.
+    if crate::rev5::driver() && let Some(s) = samples::latency_since_line() {
+        tracing::info!("Rev 6 Reflex driver intervals {s}");
     }
     if sleeps != 0 {
         tracing::info!(

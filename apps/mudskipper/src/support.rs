@@ -46,7 +46,7 @@ pub const OBSERVATIONS_FILE: &str = "observations.txt";
 const MOST_ROWS: usize = 4_000;
 
 /// `line` without its terminal colour codes (`ESC [ … m`).
-fn plain(line: &str) -> String {
+pub(crate) fn plain(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
@@ -74,7 +74,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// The Unix second of a line's leading stamp (`2026-12-06T19:02:10.8Z`).
-fn stamp(line: &str) -> Option<i64> {
+pub(crate) fn stamp(line: &str) -> Option<i64> {
     let s = line.get(..20)?;
     let b = s.as_bytes();
     if b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
@@ -93,7 +93,7 @@ fn number_before(text: &str, end: usize) -> Option<f64> {
 
 /// A stats line's frames a second, ms a frame, draws a frame, draws dropped
 /// without a host pipeline and pipelines being made.
-fn stats(line: &str) -> Option<[f64; 5]> {
+pub(crate) fn stats(line: &str) -> Option<[f64; 5]> {
     let fps_at = line.find(" fps, ")?;
     let ms_at = fps_at + line[fps_at..].find(" ms/frame")?;
     let draws_at = line.find(" draws/frame")?;

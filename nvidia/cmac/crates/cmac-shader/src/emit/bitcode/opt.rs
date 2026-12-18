@@ -72,6 +72,10 @@ use crate::emit::shader::{
 };
 
 mod legacy;
+// cmac-key:added-begin
+// (2026-12-18: `CMAC_MESH_FOLD`, a later switch's source of its own.)
+pub(in crate::emit) mod mesh_fold;
+// cmac-key:added-end
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;
@@ -160,6 +164,8 @@ pub const WAVE_UNIFORM: u32 = 1 << 26;
 /// `rewrite_interval_scan_loops` (efcd2ae, #3145): the 176-byte interval scan loop as a
 /// wave's joint scan. Vodka runs it with [`FOLD`] and [`WIDE`], the bit is ours.
 pub const SCAN: u32 = 1 << 27;
+/// 2026-12-15. Opt-in elimination of redundant pixel kills and dead output arms.
+pub const DISCARDS: u32 = 1 << 31;
 
 /// The passes over the module.
 pub const MODULE: u32 = DEAD
@@ -183,7 +189,8 @@ pub const MODULE: u32 = DEAD
     | RAW_READS
     | NARROW
     | WAVE_UNIFORM
-    | SCAN;
+    | SCAN
+    | DISCARDS;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST;
 
@@ -733,11 +740,18 @@ pub(super) fn effect(f: &Func) -> Effect {
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub(crate) fn optimise(&mut self, passes: u32) {
+        // cmac-key:added-begin
+        // (2026-12-18: first, as in vodka 0.7.7; nothing unless the lowering noted a product,
+        // which it does with `FAST_MUL_LEGACY` named alone.)
+        if passes & DEAD != 0 {
+            self.relax_class_products();
+        }
+        // cmac-key:added-end
         // (2026-12-10: made for every set of passes, and again wherever a pass has added a
         // function: the passes ported from vodka make calls of their own.)
         let mut effects = self.effects();
         let mut dead_clean = false;
-        if passes & (MODULE & !DEAD & !BARRIERS & !GUARDS) != 0 {
+        if passes & (MODULE & !DEAD & !BARRIERS & !GUARDS & !DISCARDS) != 0 {
             // Values merged in one round can make two joins the same in
             // the next (a loop's registers that only go round), and a
             // branch that goes one way leaves blocks with one way in.
@@ -852,6 +866,10 @@ impl Module {
             }
         }
         if passes & DEAD != 0 {
+            // 2026-12-15. Rerun reachability even for an output-only edit.
+            if passes & DISCARDS != 0 && self.simplify_discarded_outputs() {
+                dead_clean = false;
+            }
             if effects.len() != self.funcs.len() {
                 effects = self.effects();
             }
@@ -906,7 +924,7 @@ impl Module {
             changed |= self.fold_quad_derivatives();
         }
         if passes & (FOLD | DEAD) == (FOLD | DEAD) {
-            // (does nothing unless the module is one written with fast maths: `emit::FAST_FP`)
+            // 2026-12-16. FAST_FP or the narrowly scoped COLOR_MAD path.
             changed |= self.contract_non_strict_fmad();
         }
         if passes & RAW_READS != 0 {
@@ -2408,6 +2426,54 @@ impl Module {
 
     // ==== END OF SET 1 ====
 
+    // 2026-12-15. Adapted from vodka #2512 (c109b7e, GPL-3.0-or-later).
+    // Only the final store loses the arm belonging to a killed lane.
+    // Leave the original select in SSA for derivatives and other readers.
+    fn simplify_discarded_outputs(&mut self) -> bool {
+        if !self.funcs.iter().any(|f| f.name == "dx.op.discard") {
+            return false;
+        }
+        let inverse = |m: &Self, a: V, b: V| {
+            let xor = |v, test| matches!(m.op_of(v), Some(&Op::Bin(Bin::Xor, x, y))
+                if (x == test && m.int_k(y) == Some((1, 1))) ||
+                   (y == test && m.int_k(x) == Some((1, 1))));
+            xor(a, b) || xor(b, a)
+        };
+        let mut changed = false;
+        let mut killed = Vec::new();
+        for b in 0..self.blocks.len() {
+            killed.clear();
+            let mut body = std::mem::take(&mut self.blocks[b].body);
+            body.retain(|&id| {
+                let idx = id as usize;
+                let Op::Call(f, args) = &self.insts[idx].op else { return true };
+                let name = &self.funcs[*f as usize].name;
+                if name == "dx.op.discard" && args.len() == 2 {
+                    let cond = args[1];
+                    if self.int_k(cond) == Some((1, 0)) || killed.contains(&cond) {
+                        changed = true;
+                        return false;
+                    }
+                    killed.push(cond);
+                } else if !killed.is_empty() && args.len() == 5 && name.starts_with("dx.op.storeOutput.")
+                    && let Some(&Op::Select(cond, yes, no)) = self.op_of(args[4])
+                    && let Some(value) = killed.iter().find_map(|&dead| {
+                        if dead == cond { Some(no) }
+                        else if inverse(self, cond, dead) { Some(yes) }
+                        else { None }
+                    })
+                    && let Op::Call(_, args) = &mut self.insts[idx].op
+                {
+                    args[4] = value;
+                    changed = true;
+                }
+                true
+            });
+            self.blocks[b].body = body;
+        }
+        changed
+    }
+
     /// The flags of the group barrier `inst_idx` is, if it is one with constant flags.
     ///
     /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, larpcity/larp #3145 as vodka
@@ -3232,6 +3298,17 @@ impl Module {
             return self.replace_with_umin(i, x, 64, changed);
         }
         let v = V::Inst(i);
+        // cmac-key:added-begin
+        // 2026-12-18. `CMAC_F16_HOST` (`Module::half_host`): the fold below without the rest
+        // of `FAST_FP`. A half widened straight after its narrowing is the f32 it was
+        // narrowed from: the value keeps the f32's bits where the console's had 11.
+        if self.half_host
+            && !self.fast_fp
+            && let Some(bits) = self.unary_arg(v, "dx.op.legacyF16ToF32", 131)
+        {
+            return self.widened_half_source(bits);
+        }
+        // cmac-key:added-end
         if self.fast_fp
             && let Some(bits) = self.unary_arg(v, "dx.op.legacyF16ToF32", 131)
         {
@@ -6060,6 +6137,54 @@ impl Module {
             }
         }
     }
+
+    // cmac-key:added-begin
+    /// 2026-12-18. From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its
+    /// `CLASS_CONE_MUL` (`relax_class_products`): in a program that tests a float class, an
+    /// exact legacy product whose factors pass the test of the fast product
+    /// (`Module::class_products`) stays exact only where a class test, an ordered or
+    /// unordered compare, or a strict output can read it (their backward cones); elsewhere
+    /// its select gives way to the plain product, as in a program without a test. Returns
+    /// whether a product changed.
+    pub(crate) fn relax_class_products(&mut self) -> bool {
+        if self.class_products.is_empty() {
+            return false;
+        }
+        let noted = std::mem::take(&mut self.class_products);
+        let mut strict = self.strict_fp_insts();
+        let inputs = self.class_inputs.clone();
+        self.backward_cone(&inputs, &mut strict);
+        let mut repl = vec![None; self.insts.len()];
+        let mut changed = false;
+        for i in noted {
+            if strict[i as usize] {
+                continue;
+            }
+            let Op::Select(_, zero, product) = self.insts[i as usize].op else {
+                continue;
+            };
+            let V::Inst(p) = product else {
+                continue;
+            };
+            if self.float_k(zero).map(f32::to_bits) != Some(0)
+                || !matches!(self.insts[p as usize].op, Op::Bin(Bin::Mul, _, _))
+            {
+                continue;
+            }
+            repl[i as usize] = Some(product);
+            // (ours: `CMAC_LEGACY_MUL=data`'s clean-up no longer looks at it)
+            self.legacy.remove(&i);
+            changed = true;
+        }
+        if changed {
+            for blk in &mut self.blocks {
+                blk.body.retain(|&i| repl[i as usize].is_none());
+            }
+            self.rewrite_values(&repl);
+        }
+        changed
+    }
+    // cmac-key:added-end
 
     // From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, larpcity/larp #3145 as vodka
     // holds it, unchanged: [`SELECTS`] (2026-12-10).
@@ -9318,9 +9443,10 @@ impl Module {
     /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) c3fd1d4 and f9586a2, as at v0.5.2
     /// (2026-12-10). Ours: it does nothing unless the module has fast maths and allows the
     /// contraction (vodka tests that where it calls it), and says whether it changed the
-    /// module.
+    /// module. 2026-12-16. COLOR_MAD additionally admits a product and
+    /// sum used only by one final floating-point color store on NVIDIA.
     fn contract_non_strict_fmad(&mut self) -> bool {
-        if !self.fast_fp || !self.allow_fmad_contract {
+        if !self.allow_fmad_contract {
             return false;
         }
         let strict_fp = self.strict_fp_insts();
@@ -9349,6 +9475,26 @@ impl Module {
             }
         }
         let mut changed = false;
+        // 2026-12-16. With normal floating-point rules keep every
+        // intermediate multiply intact. The sum must feed exactly one
+        // storeOutput.f32, directly. In particular no alpha or depth test,
+        // conversion, coordinate or branch may observe the rounded sum.
+        let mut direct = Vec::new();
+        if !self.fast_fp {
+            direct.resize(self.insts.len(), false);
+            for (b, block) in self.blocks.iter().enumerate() {
+                if !reached[b] { continue; }
+                for &id in &block.body {
+                    if let Op::Call(f, args) = &self.insts[id as usize].op
+                        && self.funcs[*f as usize].name == "dx.op.storeOutput.f32"
+                        && let [_, _, _, _, V::Inst(sum)] = args.as_slice()
+                        && uses[*sum as usize] == 1
+                    {
+                        direct[*sum as usize] = true;
+                    }
+                }
+            }
+        }
         let mut fmad_decl: Option<(u32, V)> = None;
         for b in 0..self.blocks.len() {
             if !reached[b] {
@@ -9356,7 +9502,7 @@ impl Module {
             }
             for pos in 0..self.blocks[b].body.len() {
                 let i = self.blocks[b].body[pos];
-                if strict_fp[i as usize]
+                if (!self.fast_fp && !direct[i as usize]) || strict_fp[i as usize]
                     || !matches!(self.types[self.insts[i as usize].ty.0 as usize], TypeDef::Float)
                 {
                     continue;
@@ -9788,6 +9934,57 @@ impl Module {
             }
         }
         u
+    }
+
+    // 2026-12-16. Adapt the live-code test from skuza-oss/vodka v0.7.5
+    // (GPL-3.0-or-later, Module::usage). Run only for eligible Rev 9 pixels.
+    // A positive list also catches helpers, atomics, discarded fragments,
+    // implicit gradients and future side effects without changing normal usage().
+    pub(crate) fn color_only_for_early_depth(&self) -> bool {
+        let reached = self.reached();
+        let mut writes_color = false;
+        for (_, block) in self.blocks.iter().enumerate().filter(|(i, _)| reached[*i]) {
+            for &id in &block.body {
+                let (f, args) = match &self.insts[id as usize].op {
+                    Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) => return false,
+                    Op::Call(f, args) => (&self.funcs[*f as usize], args),
+                    _ => continue,
+                };
+                let Some(code) = args.first().and_then(|&v| self.int_value(v)) else {
+                    return false;
+                };
+                // Only storeOutput can write. The caller checks every output semantic.
+                if code == 5 && f.name.starts_with("dx.op.storeOutput.") {
+                    writes_color = true;
+                    continue;
+                }
+                if !f.name.starts_with("dx.op.") || !matches!(effect(f), Effect::Pure | Effect::Reads) {
+                    return false;
+                }
+                match code {
+                    // loadInput, arithmetic, handles and CBVs. DXIL derivatives
+                    // (83..86) share the unary overload with ordinary arithmetic.
+                    4 | 6..=59 | 124..=134 | 217 | 218 => {}
+                    // SampleLevel, SampleGrad (explicit gradients), texture/buffer
+                    // reads, status, dimensions and raw loads. No comparison samplers.
+                    62 | 63 | 66 | 68 | 71 | 72 | 139 => {}
+                    // Reject UAV, ordered, coherent and comparison handles, even
+                    // for a one-component load that needs no TypedUAVLoads flag.
+                    216 => {
+                        let Some(V::Const(props)) = args.get(2) else { return false };
+                        let Const::Aggregate(fields) = &self.consts[*props as usize].1 else {
+                            return false;
+                        };
+                        let Some(&first) = fields.first() else { return false };
+                        if self.int_value(V::Const(first)).is_none_or(|kind| kind & 0xf000 != 0) {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        writes_color
     }
 
     /// A constant table no remaining load reads leaves the module (the
@@ -15404,6 +15601,54 @@ mod pr3145_tests {
     }
 
     // From vodka efcd2ae (#3145), with the pass's own bit and the bit left out (2026-12-10).
+    // 2026-12-15. A kill affects later stores in its own block only.
+    #[test]
+    fn discarded_lanes_keep_their_select_for_other_readers() {
+        let mut k = kit();
+        let m = &mut k.m;
+        let b = k.b;
+        let word = m.int(32);
+        let bit = m.int(1);
+        let void = m.void();
+        let ft = m.func_ty(void, vec![word, bit]);
+        m.ptr(ft);
+        let discard = m.function("dx.op.discard", ft, Some(Attr::NoUnwind), false);
+        let ft = m.func_ty(void, vec![word; 5]);
+        m.ptr(ft);
+        let store = m.function("dx.op.storeOutput.i32", ft, Some(Attr::NoUnwind), false);
+        let zero = m.i32(0);
+        let one = m.i32(1);
+        let op = m.i32(82);
+        let op_out = m.i32(5);
+        let off = m.bool(false);
+        let on = m.bool(true);
+        let input = m.call(b, k.reads, vec![zero, zero]);
+        let cond = m.cmp(b, pred::EQ, input, zero);
+        let inv = m.bin(b, Bin::Xor, cond, on);
+        let a = m.select(b, cond, one, zero);
+        let c = m.select(b, inv, one, zero);
+        let output = |m: &mut Module, block, value| m.call(block, store, vec![op_out, zero, zero, zero, value]);
+        let pre = output(m, b, a);
+        m.call(b, discard, vec![op, off]);
+        m.call(b, discard, vec![op, cond]);
+        m.call(b, discard, vec![op, cond]);
+        let post = output(m, b, a);
+        let neg = output(m, b, c);
+        let side = m.call(b, k.writes, vec![zero, a]);
+        let next = m.new_block();
+        let other = output(m, next, a);
+        assert!(m.simplify_discarded_outputs());
+        assert!(!m.simplify_discarded_outputs());
+        let arg = |v: V, n: usize| {
+            let Some(Op::Call(_, args)) = m.op_of(v) else { panic!("call") };
+            args[n]
+        };
+        assert_eq!((arg(pre, 4), arg(post, 4), arg(neg, 4)), (a, zero, one));
+        assert_eq!((arg(side, 1), arg(other, 4)), (a, a));
+        assert_eq!(m.blocks[b].body.iter().filter(|&&id|
+            matches!(m.op_of(V::Inst(id)), Some(Op::Call(f, _)) if m.funcs[*f as usize].name == "dx.op.discard")).count(), 1);
+    }
+
     #[test]
     fn redundant_barriers_collapse_unless_separated_by_memory_ops() {
         let build = || {
@@ -19950,3 +20195,75 @@ mod set_b_tests {
         assert!(taken > 1000);
     }
 }
+
+// cmac-key:added-begin
+/// 2026-12-18. `relax_class_products` (vodka 0.7.7's `CLASS_CONE_MUL`): a noted exact legacy
+/// product gives way to the plain product unless a float class test, a NaN test or a strict
+/// output can read it. Ours: vodka has no test of it.
+#[cfg(test)]
+mod class_cone_tests {
+    use super::*;
+
+    /// `select(a == 0 || b == 0, 0, a * b)`, noted; the select and the product.
+    fn exact(m: &mut Module, b: usize, x: V, y: V) -> (V, V) {
+        let zero = m.f32(0);
+        let product = m.bin(b, Bin::Mul, x, y);
+        let xz = m.cmp(b, pred::OEQ, x, zero);
+        let yz = m.cmp(b, pred::OEQ, y, zero);
+        let either = m.bin(b, Bin::Or, xz, yz);
+        let select = m.select(b, either, zero, product);
+        m.note_class_product(select);
+        (select, product)
+    }
+
+    fn operands(m: &Module, v: V) -> Vec<V> {
+        let V::Inst(i) = v else { unreachable!() };
+        let mut out = Vec::new();
+        for_each_operand(&m.insts[i as usize].op, |v| out.push(v));
+        out
+    }
+
+    #[test]
+    fn a_noted_product_stays_exact_only_where_a_test_can_read_it() {
+        let mut m = Module::default();
+        let b = m.new_block();
+        let float = m.float();
+        let ptr = m.global("in", float, 3);
+        let [x, y, z, w] = std::array::from_fn(|_| m.load(b, ptr));
+        // Read by a class test, by a NaN test, and by neither.
+        let (tested, _) = exact(&mut m, b, x, y);
+        let (ordered, _) = exact(&mut m, b, y, z);
+        let (free, free_product) = exact(&mut m, b, z, w);
+        let i32t = m.int(32);
+        let bits = m.cast(b, Cast::Bitcast, tested, i32t);
+        m.note_class_input(bits);
+        m.cmp(b, pred::UNO, ordered, ordered);
+        let sum = m.bin(b, Bin::Add, tested, ordered);
+        let all = m.bin(b, Bin::Add, sum, free);
+
+        assert!(m.relax_class_products());
+        assert_eq!(operands(&m, sum), [tested, ordered], "what a test reads keeps its select");
+        assert_eq!(operands(&m, all), [sum, free_product], "the product no test reads is the plain one");
+        let V::Inst(gone) = free else { unreachable!() };
+        assert!(!m.blocks[b].body.contains(&gone));
+        assert!(m.class_products.is_empty());
+        assert!(!m.relax_class_products(), "nothing is noted any more");
+    }
+
+    #[test]
+    fn nothing_changes_where_nothing_was_noted() {
+        let mut m = Module::default();
+        let b = m.new_block();
+        let float = m.float();
+        let ptr = m.global("in", float, 3);
+        let [x, y] = std::array::from_fn(|_| m.load(b, ptr));
+        let zero = m.f32(0);
+        let product = m.bin(b, Bin::Mul, x, y);
+        let xz = m.cmp(b, pred::OEQ, x, zero);
+        let select = m.select(b, xz, zero, product);
+        let sum = m.bin(b, Bin::Add, select, x);
+        assert!(!m.relax_class_products());
+        assert_eq!(operands(&m, sum), [select, x]);
+    }
+}
+// cmac-key:added-end

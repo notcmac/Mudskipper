@@ -156,6 +156,17 @@ pub(crate) fn line(frames: f64) {
         return;
     }
     let [sent, left] = [0, 1].map(|i| COUNTS[i].swap(0, Relaxed) as f64 / frames.max(1.0));
+    // With the frame trace or the thin hitch report (measurements, untimed runs): said where the
+    // other lines are, so that the lists a frame really sends can be read without `CMAC_CARD_TIMES`,
+    // under which none is left out (2026-12-18).
+    if crate::frametrace::landings_on() {
+        tracing::info!(
+            "host lists per frame: {sent:.1} of the title's submitted, {left:.1} of them left out with nothing but \
+             state recorded (CMAC_SKIP_EMPTY_LISTS), {:.1} sent",
+            sent - left
+        );
+        return;
+    }
     tracing::debug!(
         "host lists per frame: {sent:.1} of the title's submitted, {left:.1} of them left out with nothing but state \
          recorded (CMAC_SKIP_EMPTY_LISTS)"

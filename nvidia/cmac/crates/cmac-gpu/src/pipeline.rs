@@ -202,6 +202,78 @@ pub(super) fn shed_dxil_enabled() -> bool {
     *ON.get_or_init(|| shed_dxil_enabled_from(std::env::var("CMAC_SHED_DXIL").ok().as_deref()))
 }
 
+/// `CMAC_CONTAINER_INDEX` (off unless `1`, read once; 2026-12-18): a
+/// container read back from `created-shaders.bin` ([`Shader::with_container`]
+/// once its bytes were let go) is found through the file's index, one seek
+/// and one container hashed (`created::indexed_shader_bytes`, as with
+/// `CMAC_SHED_DXIL=1` but without letting any host code go), where the scan
+/// reads the file from its start and hashes every container before it. The
+/// same bytes either way (each answer is checked against its hash, and the
+/// scan answers where the index cannot).
+///
+/// Why: the light programs' role (`crate::light::scrub_after`,
+/// `after_dispatch`) asks for the container at each compute pipeline's first
+/// dispatch, on the thread that translates the list. A run measured 14 to
+/// 47 ms after such dispatches (`CMAC_THIN_HITCH_MS`), the thread in
+/// BLAKE3, with a file of 197 MB.
+///
+/// The index is made on a thread of its own when the switch is first read
+/// ([`container_index_early`] reads it at the start).
+pub(crate) fn container_index() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("CMAC_CONTAINER_INDEX").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("shader containers: read back through the index of their file (CMAC_CONTAINER_INDEX)");
+            if let Err(error) = std::thread::Builder::new().name("cmac-container-index".into()).spawn(created::index_shaders) {
+                tracing::warn!(%error, "shader containers: no thread for the index; the first read back makes it");
+            }
+        }
+        on
+    })
+}
+
+/// Reads [`container_index`] at the start, so that its index is made before
+/// play asks for a container.
+pub(crate) fn container_index_early() {
+    let _ = container_index();
+}
+
+/// Containers read back from disk since the last periodic line
+/// ([`read_back_line`]): how many, their nanoseconds, the longest.
+static READ_BACK: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// A container's read back from disk, begun at `since`, has ended (a
+/// measurement, 2026-12-18).
+fn read_back(since: std::time::Instant) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let ns = since.elapsed().as_nanos() as u64;
+    READ_BACK[0].fetch_add(1, Relaxed);
+    READ_BACK[1].fetch_add(ns, Relaxed);
+    READ_BACK[2].fetch_max(ns, Relaxed);
+    crate::thinhitch::container_read(ns);
+}
+
+/// The periodic line of [`READ_BACK`]: INFO with `CMAC_CARD_TIMES`, said
+/// only when a container was read back.
+pub(crate) fn read_back_line() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let [n, ns, longest] = [0, 1, 2].map(|i| READ_BACK[i].swap(0, Relaxed));
+    if n == 0 {
+        return;
+    }
+    let (ms, longest) = (ns as f64 / 1e6, longest as f64 / 1e6);
+    if crate::cardzones::times() {
+        tracing::info!(
+            "shader containers read back from disk since the last line: {n} taking {ms:.2} ms, the longest {longest:.2} \
+             ms (through the file's index: {})",
+            shed_dxil_enabled() || container_index()
+        );
+    } else {
+        tracing::debug!("shader containers read back from disk since the last line: {n} taking {ms:.2} ms, the longest {longest:.2} ms");
+    }
+}
+
 /// Set once [`shed_dxil`] ran: a pipeline made later lets its stages' code
 /// go again when it is made (`host::HostPipeline`'s creation).
 static WARMUP_SHED_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -351,6 +423,10 @@ pub(crate) struct Translated {
     pub(crate) threads: Option<[u32; 3]>,
     /// Its code is a replacement's (`crate::shader_replace`), not the translation's.
     pub(crate) replaced: bool,
+    /// 2026-12-18. What vodka 0.7.7's translator says of the stage beyond `host`
+    /// (`crate::vodka077::More`, `CMAC_SHADER_TRANSLATOR=vodka077`): none for every translation of
+    /// this tree's translator.
+    pub(crate) vodka: Option<Arc<crate::vodka077::More>>,
     /// Its host code (DXIL), taken out of `host.dxil` when the translation
     /// is kept ([`Translated::store_dxil`]): let go after the start's
     /// pipelines are made ([`shed_dxil`]) and read back from the shader
@@ -487,8 +563,13 @@ impl Shader {
                 return Some(f(bytes));
             }
         }
-        let reloaded = created::load_shader_bytes(&self.hash)?;
-        Some(f(&reloaded))
+        // (Timed: a measurement, 2026-12-18.)
+        let since = std::time::Instant::now();
+        let timed = crate::thinhitch::part(crate::thinhitch::Part::Container);
+        let reloaded = created::load_shader_bytes(&self.hash);
+        drop(timed);
+        read_back(since);
+        Some(f(&reloaded?))
     }
 
     fn load_container_vec(&self) -> Option<Vec<u8>> {
@@ -498,7 +579,13 @@ impl Shader {
                 return Some(bytes.clone());
             }
         }
-        created::load_shader_bytes(&self.hash)
+        // (Timed: a measurement, 2026-12-18.)
+        let since = std::time::Instant::now();
+        let timed = crate::thinhitch::part(crate::thinhitch::Part::Container);
+        let reloaded = created::load_shader_bytes(&self.hash);
+        drop(timed);
+        read_back(since);
+        reloaded
     }
 
     /// Marks this shader as persisted on disk in `created-shaders.bin` and
@@ -877,6 +964,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stores_images: false,
         threads: None,
         replaced: false,
+        vodka: None,
         dxil: Mutex::new(Some(dxil)),
     }));
     Some(Arc::new(Shader {
@@ -966,8 +1054,10 @@ fn native_half(host: cmac_shader::emit::HostShader, programs: Vec<cmac_shader::N
         })
         .map(|p| p.used)
         .unwrap_or_default();
+    // (2026-12-18: by the host code while the record still has it, `crate::vodka077::more_of`.)
+    let vodka = crate::vodka077::more_of(&host.dxil);
     // (`dxil`: filled when the translation is kept, `Translated::store_dxil`; MiniXS 179d80e, 2026-12-10.)
-    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, dxil: Mutex::new(None) }
+    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, vodka, dxil: Mutex::new(None) }
 }
 
 /// The console's ray-tracing structure builder (the console's ray-tracing structure builder DLL; its programs are the
@@ -1097,12 +1187,30 @@ pub(crate) fn bound(this: This) {
         return;
     }
     let p = pipeline(this);
-    if p.bound.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    // Rev 5, 2026-12-15. From vodka v0.7.5 (926b76c, GPL-3.0-or-later,
+    // pipeline.rs::bound). Avoid a write to the shared cache line on later
+    // binds. The atomic exchange still elects exactly one first caller.
+    use std::sync::atomic::Ordering::Relaxed;
+    if (crate::rev5::pso() && p.bound.load(Relaxed)) || p.bound.swap(true, Relaxed) {
         return;
     }
     let frame = crate::frame::current();
     for shader in &p.shaders {
         tracing::trace!(pipeline = ?this, frame, stage = shader.stage, size = shader.container_len(), hash = %shader.hash, "pipeline: first bind");
+    }
+}
+
+/// Rev 5, 2026-12-15. A deferred recording can name a pipeline before its
+/// translation needs it. Pass only an owned pending object to the existing
+/// queue. Reset can also supply null or a placeholder with a different table.
+pub(crate) fn hint(this: This) {
+    // SAFETY: the recorder holds a reference to the supplied object.
+    if this.is_null() || unsafe { (*this).table() } != FUNCTIONS.0.as_ptr() {
+        return;
+    }
+    let p = pipeline(this);
+    if !p.bound.load(std::sync::atomic::Ordering::Relaxed) && !p.builder {
+        make::hint(&p.host);
     }
 }
 
@@ -1280,13 +1388,22 @@ fn copy(stage: &'static str, code: &Bytecode) -> Option<Arc<Shader>> {
 
 fn hand_out(
     shaders: Vec<Arc<Shader>>,
-    graphics: Option<Arc<host::GraphicsState>>,
+    graphics: Option<host::GraphicsState>,
     mut record: created::Record,
     iid: *const Iid,
     out: *mut This,
 ) -> HRESULT {
     tracing::trace!(?shaders, "pipeline: created");
-    let host = make::Pending::new(shaders.clone(), graphics);
+    // Rev 6, 2026-12-15. From vodka #2946 (1f4f058, GPL-3.0-or-later).
+    // Share only the decoded graphics state, never the shaders or key.
+    // The creation thread can also reuse the existing description text.
+    let host = match graphics {
+        Some(state) if crate::rev5::states() => {
+            let (state, text) = state.live_stream();
+            make::Pending::new_described(shaders.clone(), Some(state), &text)
+        }
+        state => make::Pending::new(shaders.clone(), state.map(Arc::new)),
+    };
     let builder = of_builder(&shaders);
     // The structure builder's are never made; every other is queued for
     // the workers now, and listed for the next start.
@@ -1482,7 +1599,8 @@ pub(crate) extern "system" fn create_stream(
         }
         at = end;
     }
-    hand_out(shaders, Some(Arc::new(graphics)), record, iid, out)
+    // 2026-12-15. Defer allocation until the live state lookup misses.
+    hand_out(shaders, Some(graphics), record, iid, out)
 }
 
 extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
@@ -1511,6 +1629,9 @@ pub(crate) mod static_samplers;
 pub(crate) use blobs::{WindowsIdentity, set_windows_identity};
 mod catalog;
 mod created;
+// Rev 5, 2026-12-15. Distinguish cached driver loads from waiting on a worker.
+mod first_use;
+pub(crate) use first_use::report_first_use;
 pub(crate) mod host;
 mod known;
 mod make;
@@ -1518,7 +1639,22 @@ mod make;
 mod play_compile;
 pub(crate) use make::frame_presented;
 mod manifest;
+// A kept pipeline set once on a list of ours before play (`CMAC_PSO_PREBIND`; from vodka v0.7.7,
+// 2026-12-18).
+mod prebind;
 pub(crate) mod samplers;
+
+/// A real bind's `SetPipelineState` took `time` (`crate::draw`, timed only
+/// with `CMAC_THIN_HITCH_MS`): [`prebind::bound`].
+pub(crate) fn real_bind(pso: usize, time: std::time::Duration, compute: bool, name: &str) {
+    prebind::bound(pso, time, compute, name);
+}
+
+/// The periodic line of the pipelines set ahead and of slow real binds
+/// ([`prebind::line`]).
+pub(crate) fn prebind_line() {
+    prebind::line();
+}
 
 /// Has the blobs' writer append to the lists of the title's creations
 /// (`blobs::save_soon`); called by the host's sweep.
@@ -1541,6 +1677,31 @@ pub fn stacks_at_stall(dump: fn()) {
 
 pub use make::configure_graphics_pipeline_residency;
 pub use make::configure_preload_threads;
+// 2026-12-15: same verified preparation exit for both launch paths.
+pub use make::finish_preload;
+
+// 2026-12-17. Use the actual Play device, descriptor limits, and translation
+// cache in the windowless preparation process. Do not warm a guessed device.
+pub fn prepare_shader_device() -> bool {
+    if crate::host::host().is_none() {
+        return false;
+    }
+    crate::descriptor::host::probe_view_limit();
+    true
+}
+
+/// 2026-12-17. Keep the existing panic boundary for corrupt source files.
+/// A successful scan warms translations only. Real PSOs come from recipes.
+pub fn prepare_shader(bytes: &[u8]) -> bool {
+    catch_translation("offline", "shader", false, || crate::shader_cache::host_shader(bytes)).is_ok()
+}
+
+/// The same hit and miss counters that Play uses, for the launcher's ETA.
+pub fn preparation_translations() -> (u64, u64) {
+    crate::shader_cache::counts()
+}
+
+pub use make::{preparation_progress, preparation_workers};
 
 /// Keeps compiled host pipelines, and the list of the pipelines the title
 /// creates, in `dir` (a folder of the cache) across runs.
@@ -1645,6 +1806,12 @@ pub fn preload_shaders() -> (u64, u64) {
 /// (`blobs::end`), and the title's creations the lists on disk lack
 /// (`created::save`).
 pub fn save_pipeline_cache() {
+    // 2026-12-17. A clean end reports zero as well as positive miss counts.
+    if make::entered_world() {
+        first_use::report_world();
+    } else {
+        tracing::info!("pipelines: no world loading boundary observed");
+    }
     blobs::end();
     blobs::save_created();
 }
@@ -1934,6 +2101,8 @@ mod key_and_container_tests {
             lds_meetings: [0; 2],
             constant_reads: Vec::new(),
             slot_views: Vec::new(),
+            // (2026-12-17: `HostShader::promoted`, none here.)
+            promoted: Default::default(),
         };
         let mut t = Translated {
             host,
@@ -1943,6 +2112,7 @@ mod key_and_container_tests {
             stores_images: false,
             threads: None,
             replaced: false,
+            vodka: None,
             dxil: Mutex::new(None),
         };
         t.store_dxil();

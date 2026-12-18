@@ -495,6 +495,13 @@ fn pace_sleep(wait: Duration) {
     }
 }
 
+/// A wait of `wait` as the frame wait sleeps ([`pace_sleep`]: the timer, then
+/// the spin to the end), for the even pacing of presents (`CMAC_PACE_EVEN`,
+/// `crate::pace`, 2026-12-18; called nowhere without it).
+pub(crate) fn pace(wait: Duration) {
+    pace_sleep(wait);
+}
+
 /// Device method: blocks until the next tick (or the time-out); an origin
 /// wait then hands out the new frame's token. Other events keep the token
 /// the title passes. Ticks are absolute (start plus whole intervals), so

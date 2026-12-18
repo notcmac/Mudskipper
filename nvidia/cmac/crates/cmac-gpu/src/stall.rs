@@ -428,6 +428,30 @@ fn say_hitch(why: &str) {
     }
 }
 
+/// [`say_hitch`]'s lines under `why` as it stands, for the thin hitch
+/// measurement (`CMAC_THIN_HITCH_MS`, `crate::thinhitch`, 2026-12-18): what
+/// each of our threads has noted it waits for, now. No thread is stopped.
+pub(crate) fn say_waits(why: &str) {
+    let (head, lines) = report(why);
+    tracing::warn!("{head}");
+    for line in &lines {
+        tracing::warn!("  {line}");
+    }
+}
+
+/// Every thread's stack, now, whatever was printed before (the thin hitch
+/// measurement's, `CMAC_THIN_HITCH_STACKS`, 2026-12-18). False if nothing
+/// prints stacks in this build ([`stacks_with`]).
+pub(crate) fn dump_stacks_now() -> bool {
+    match STACKS.get() {
+        Some(dump) => {
+            dump();
+            true
+        }
+        None => false,
+    }
+}
+
 /// Says what every thread with a slot is waiting for, and the locks'
 /// state, under `why`.
 pub(crate) fn say(why: &str) {

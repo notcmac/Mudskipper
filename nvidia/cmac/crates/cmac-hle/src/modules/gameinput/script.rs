@@ -353,6 +353,11 @@ impl Source for Scripted {
         self.advance();
         Some(self.over(host.unwrap_or_default()))
     }
+    // 2026-12-18: scripts take individual sticks on slot zero. Exclude only
+    // the axes actually scripted from the player's live response settings.
+    fn scripted_sticks(&self) -> [bool; 2] {
+        self.sticks.map(|axis| axis.is_some())
+    }
     fn keys(&mut self) -> Vec<super::KeyState> {
         self.host.keys()
     }
@@ -473,6 +478,15 @@ mod tests {
             triggers: [None; 2],
             input_told: false,
         }
+    }
+
+    // 2026-12-18: a zeroed script stick must hand its F1 response back to the pad.
+    #[test]
+    fn scripted_sticks_release_each_axis_pair_independently() {
+        let mut s = scripted("0s stick l 0.6 -0.5\n0s stick r 0.5 0.5\n0s stick l 0 0\n");
+        assert_eq!(s.scripted_sticks(), [false, false]);
+        let _ = s.pad(0);
+        assert_eq!(s.scripted_sticks(), [false, true]);
     }
 
     #[test]

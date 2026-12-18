@@ -69,6 +69,8 @@ mod hostmem;
 /// NVIDIA's mapped shader cache out of the working set (`CMAC_DRIVER_CACHE_TRIM`; from
 /// DropItLikeItsHot 46fd9740, ported 2026-12-10).
 mod drivercache;
+// 2026-12-17. Bounded prefetch, independent of periodic pressure relief.
+mod warm_views;
 mod poolheap;
 mod placedrt;
 mod ownedslab;
@@ -157,6 +159,26 @@ pub mod object;
 pub mod overlay;
 mod output_mode;
 pub mod pipeline;
+// 2026-12-15: private opt-in bottleneck counters for the local comparison.
+mod rev3;
+// 2026-12-15: local RTX trials share feedback and diagnostics here.
+mod rev4;
+// 2026-12-15: independent, opt-in performance trials and per-present diagnostic IDs.
+mod rev5;
+// 2026-12-15: isolate the new renderer and submission experiments from earlier controls.
+mod rev7;
+// 2026-12-15. The app and renderer share one opt-in trial profile.
+pub mod rev8;
+// 2026-12-16. Opt-in RTX throughput comparisons.
+mod rev9;
+// 2026-12-17. Phase-level records only for the 1.6 diagnostic trial.
+mod prep_timeline;
+
+// 2026-12-15: share the parsed, fail-closed trial with the HID reader.
+// A mistyped option must leave both the engine and pad in ordinary mode.
+pub fn trial_pad_feedback() -> bool {
+    rev5::pad()
+}
 mod primitive;
 pub mod query;
 pub mod queue;
@@ -185,6 +207,16 @@ pub mod smallcpu;
 mod memory;
 mod shadow;
 mod safecopy;
+// 2026-12-18. `CMAC_SAME_COUNT`: bytes sent to the copy queue again unchanged (a measurement).
+mod sameness;
+// 2026-12-18. `CMAC_FRAME_TRACE`: a line per present to a file (a measurement).
+mod frametrace;
+/// `CMAC_PACE_EVEN=1` (off unless set): presents called no sooner than a share of their recent median interval (2026-12-18).
+mod pace;
+// 2026-12-18. `CMAC_THIN_HITCH_MS`: what list translation did in a frame that waited for it (a measurement).
+mod thinhitch;
+// 2026-12-18. What the layer needs of vodka 0.7.7's translator where a stage was translated by it.
+pub mod vodka077;
 mod staging;
 #[cfg(feature = "diagnostics")]
 mod nullviews;

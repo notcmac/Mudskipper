@@ -1,0 +1,41 @@
+# 2026-12-18. The promoted bindings of 2dc364df5d3278b8.compute.hlsl beside this file (CMAC_PROMOTE_REPLACED):
+# what its code reads through root parameters of the host's own, each the view at an entry of
+# one of the title's descriptor tables. From vodka (skuza-oss/vodka, GPL-3.0-or-later) 0.7.7, its
+# .cbvs, .srvs, .tsrvs and .tuavs for this program, after @frizzynero's Whiskey v0.1.1; its root
+# raw buffers (.srvs) are views of tables here, after the others.
+#   cbv <b register, space1> <table root parameter> <entry>
+#   srv <t register, space2> <table root parameter> <entry> <tex2d|buf|raw>
+#   uav <u register, space2> <table root parameter> <entry> <tex2d|buf|raw>
+#   shifts <user-data dword>: two bits a raw view, in the order of this file
+cbv 128 1 18
+cbv 129 0 123
+cbv 130 1 17
+srv 0 0 35 raw
+srv 1 0 33 raw
+srv 2 1 1 buf
+srv 3 0 86 tex2d
+srv 4 0 56 tex2d
+srv 5 0 94 tex2d
+srv 6 1 5 tex2d
+srv 7 0 58 tex2d
+srv 8 0 48 buf
+srv 9 0 52 tex2d
+srv 10 0 107 tex2d
+srv 11 0 100 tex2d
+srv 12 0 92 tex2d
+srv 13 0 46 buf
+srv 14 1 8 tex2d
+srv 15 0 79 tex2d
+srv 16 1 10 tex2d
+srv 17 1 0 buf
+srv 18 1 3 raw
+srv 19 0 28 raw
+srv 20 0 31 raw
+srv 21 0 23 raw
+uav 0 1 11 tex2d
+uav 1 1 12 tex2d
+uav 2 1 13 tex2d
+uav 3 1 14 tex2d
+uav 4 1 15 tex2d
+uav 5 1 16 tex2d
+shifts 7

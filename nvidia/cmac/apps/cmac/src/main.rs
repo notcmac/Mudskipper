@@ -343,6 +343,9 @@ fn main() -> Result<()> {
     tune_allocator();
     agility::choose();
     cmac_core::logging::init();
+    // 2026-12-17. Identify this process before it creates any window.
+    #[cfg(windows)]
+    identity::apply();
     // CMAC Engine (2026-12-12): what the speed pack set, now that the log is there.
     speed_pack::report();
     cmac_tracy::thread_name("cmac-main");
@@ -419,7 +422,11 @@ fn main() -> Result<()> {
                 // only for the profile this cmac.exe reads (#4313), is.
                 let host = host_name::apply();
                 advisor::check(read.and_then(|(mb, same_profile)| same_profile.then_some(mb)));
-                mods::load_all(host);
+                // 2026-12-17. Recipe discovery must not start native mods,
+                // loaders or overlays when the user has only asked to prepare.
+                if std::env::var("CMAC_PRELOAD").as_deref() != Ok("1") {
+                    mods::load_all(host);
+                }
             }
             run::run(
                 &exe,
@@ -896,3 +903,8 @@ mod view_limit_tests {
         }
     }
 }
+
+// 2026-12-17. Same application identity on either renderer.
+#[cfg(windows)]
+#[path = "../../../../../apps/mudskipper/src/identity.rs"]
+mod identity;

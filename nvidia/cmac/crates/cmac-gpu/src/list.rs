@@ -259,13 +259,17 @@ pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
 /// one. For a submission that runs them at once, which takes only lists
 /// without waits.
 pub(crate) fn host_lists_of<'a>(this: This) -> Vec<&'a crate::host::HostList> {
-    if this.is_null() {
-        return Vec::new();
-    }
-    // SAFETY: the title passes one of our lists, closed: nothing records
-    // into it.
-    let list = unsafe { &*this.cast::<List>() };
-    list.earlier.iter().map(|p| &p.host).chain(list.host.as_ref()).collect()
+    closed_hosts(this).collect()
+}
+
+// 2026-12-15: the planning weight scan was allocating a temporary Vec for
+// each list, including rejected small batches. Visit the same parts in order
+// without keeping a slice or a lock across the subsequent detach.
+pub(crate) fn closed_hosts<'a>(this: This) -> impl Iterator<Item = &'a crate::host::HostList> {
+    // SAFETY: as for host_lists_of, closed lists stay live and immutable
+    // through the scan. A null slot contributes no host lists.
+    let list = unsafe { this.cast::<List>().as_ref() };
+    list.into_iter().flat_map(|l| l.earlier.iter().map(|p| &p.host).chain(l.host.as_ref()))
 }
 
 /// Whether submission of this title list orders the whole batch behind
@@ -3377,6 +3381,10 @@ static THIN_FUNCTIONS: Table<160> = Table(thin::table(false));
 static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
 
 mod thin;
+
+// 2026-12-15: join per-worker waits to the blocking recording on slow RTX presents.
+mod finisher;
+pub(crate) use finisher::{descriptor_wait, finishers, pipeline_wait};
 
 /// Whether list calls are written down and translated by threads of ours
 /// (`CMAC_DEFER_LISTS=1`).

@@ -6,6 +6,9 @@
 //! that took a piece of it has finished. A piece of more than
 //! [`ARENA_PIECE_MOST`] bytes is an upload buffer of its own, which the
 //! caller retires once its copy is on a queue.
+//! Rev 6, 2026-12-15: before growing a burst, the streaming trial may
+//! append to never-used space in an older, still queued arena. Resetting
+//! any arena always requires all pieces taken and their fences complete.
 //!
 //! Each user keeps its own [`Staging`] behind its own lock (the buffer
 //! objects' uploads, `crate::shadow`; the fed heap, `crate::heapfeed`): the
@@ -76,6 +79,22 @@ impl Usage {
     }
 }
 
+/// 2026-12-15: prefer the smallest tail that will hold the entire cut.
+/// Only extend an existing pending batch, never an arena known to have
+/// an unfinished submission. Neither condition permits a rewind.
+fn queued_tail<'a>(
+    arenas: impl Iterator<Item = (usize, u64, &'a Usage)>,
+    piece: u64,
+    finished: u64,
+) -> Option<usize> {
+    arenas
+        .filter(|&(_, used, usage)| {
+            usage.waiting > 0 && usage.sent_in <= finished && ARENA.checked_sub(used).is_some_and(|tail| tail >= piece)
+        })
+        .max_by_key(|&(_, used, _)| used)
+        .map(|(i, _, _)| i)
+}
+
 /// A user's arenas.
 pub(crate) struct Staging {
     // Keep indices stable while queued pieces still refer to them.
@@ -111,19 +130,34 @@ impl Staging {
             return Err(want(true));
         }
         let piece = len.max(1).next_multiple_of(16);
-        if !self.has_room(piece) {
-            let finished = crate::host::finished();
-            let free = self
-                .arenas
-                .iter()
-                .position(|a| a.as_ref().is_some_and(|a| a.usage.reusable(finished)));
-            let Some(i) = free else {
-                return Err(want(false));
-            };
-            self.arenas[i].as_mut().unwrap().used = 0;
-            self.current = Some(i);
+        if !self.has_room(piece) && !self.resume(piece, crate::host::finished(), crate::rev5::streaming()) {
+            return Err(want(false));
         }
         Ok(self.cut_current(piece))
+    }
+
+    /// Rev 6, 2026-12-15: a retired arena always wins. Only check tails
+    /// on the slow path that otherwise requests another 16 MiB buffer.
+    /// The caller still holds the user's lock through cut_current.
+    fn resume(&mut self, piece: u64, finished: u64, streaming: bool) -> bool {
+        let free = self
+            .arenas
+            .iter()
+            .position(|a| a.as_ref().is_some_and(|a| a.usage.reusable(finished)));
+        let i = if let Some(i) = free {
+            self.arenas[i].as_mut().unwrap().used = 0;
+            i
+        } else if streaming {
+            let candidates = self.arenas.iter().enumerate()
+                .filter_map(|(i, a)| a.as_ref().map(|a| (i, a.used, &a.usage)));
+            let Some(i) = queued_tail(candidates, piece, finished) else { return false };
+            // Existing queued offsets are immutable. Leave used untouched.
+            i
+        } else {
+            return false;
+        };
+        self.current = Some(i);
+        true
     }
 
     /// Upload memory for `len` bytes from `made` (a [`Want`]'s, made with
@@ -300,6 +334,62 @@ mod tests {
         assert!(!usage.expired(14, idle_since));
         assert!(!usage.expired(14, idle_since + IDLE_MS - 1));
         assert!(usage.expired(14, idle_since + IDLE_MS));
+    }
+
+    /// Rev 6, 2026-12-15: an exact tail from an active batch wins over
+    /// a larger one. Exclude live fences, idle slots and invalid extents.
+    #[test]
+    fn queued_tails_consider_only_wholly_unused_space_after_prior_fences() {
+        let pending = Usage { waiting: 1, sent_in: 3, idle_since: None };
+        let live = Usage { waiting: 2, sent_in: 7, idle_since: None };
+        let idle = Usage::default();
+        let slots = [
+            (0, ARENA - 512, &pending),
+            (1, ARENA - 128, &live),
+            (2, ARENA - 256, &pending),
+            (3, ARENA - 16, &idle),
+            (4, ARENA + 16, &pending),
+        ];
+        let best = |piece, finished| queued_tail(slots.iter().copied(), piece, finished);
+        assert_eq!(best(128, 2), None);
+        assert_eq!(best(128, 3), Some(2));
+        assert_eq!(best(128, 7), Some(1));
+        assert_eq!(best(256, 7), Some(2));
+        assert_eq!(best(272, 7), Some(0));
+        assert_eq!(best(528, 7), None);
+    }
+
+    /// 2026-12-15: replay a pending burst against two live mappings.
+    /// Verify the untouched offset, the last piece and the final fence.
+    #[test]
+    #[ignore = "requires D3D12 upload buffers"]
+    fn queued_tail_appends_without_recycling_a_single_live_byte() {
+        let mut staging = Staging::new("test upload", |_, _| {});
+        let make = || Want { len: ARENA_PIECE_MOST, own: false, name: "test upload", made: |_, _| {} }.make().unwrap();
+        let first = staging.cut_with(4 << 20, make()).ok().unwrap();
+        for size in [4 << 20, 4 << 20, 3 << 20] {
+            assert_eq!(staging.cut(size).ok().unwrap().arena, first.arena);
+        }
+        let next = staging.cut_with(4 << 20, make()).ok().unwrap();
+        for _ in 0..3 {
+            assert_eq!(staging.cut(4 << 20).ok().unwrap().arena, next.arena);
+        }
+        assert_ne!(first.arena, next.arena);
+        assert!(!staging.resume(1 << 20, 0, false));
+        assert!(!staging.resume(2 << 20, 0, true));
+        assert!(staging.resume(1 << 20, 0, true));
+        let tail = staging.cut_current(1 << 20);
+        assert_eq!((tail.arena, tail.offset), (first.arena, 15 << 20));
+        assert_eq!(tail.buffer, first.buffer);
+        for _ in 0..4 {
+            staging.taken(first.arena, 11);
+        }
+        assert!(!staging.resume(16, 11, true));
+        staging.taken(tail.arena, 12);
+        assert!(!staging.resume(16, 11, true));
+        assert!(staging.resume(16, 12, true));
+        let recycled = staging.cut_current(16);
+        assert_eq!((recycled.arena, recycled.offset), (first.arena, 0));
     }
 
     #[test]

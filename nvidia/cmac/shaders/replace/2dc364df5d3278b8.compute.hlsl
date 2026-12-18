@@ -48,6 +48,10 @@ uint table_word_at(uint table_dw_base, uint entry_byte_off)
     return t_tables.Load(table_dw_base + (entry_byte_off >> 3u));
 }
 
+// 2026-12-15: GI sampling can take its main constants and early texture
+// slots from the bind. Retain the original table offsets for fallback.
+#include "gi_slots.hlsli"
+
 ByteAddressBuffer open_cbv_word(uint w, out uint base_off)
 {
     bool hi = (w >> 31u) != 0u;
@@ -122,6 +126,12 @@ float hash24_to_unit(uint seed)
     return (float)h * 5.96046448e-08f;
 }
 
+// 2026-12-15: share the ordered probe traversal between both tile lists.
+// Keep weight arithmetic unchanged to preserve rounding in the reservoir.
+#ifdef CMAC_GI_SLOTS_V2
+#include "gi_probe.hlsli"
+#endif
+
 struct SHBasis
 {
     float b0, b1, b2, b3, b4, b5, b6, b7, b8;
@@ -167,7 +177,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     // 1. Load main CBV and resolve tile-dispatched pixel coordinate.
     uint cbMainBase;
-    ByteAddressBuffer cbMain = open_cbv_word(table_word_at(t1Base, 576u), cbMainBase);
+    ByteAddressBuffer cbMain = open_cbv_word(GI_MAIN(t1Base, 576u), cbMainBase);
     uint4 cbMain496 = cbMain.Load4(min(cbMainBase + 496u, RAW_MAX_OFFSET));
     const int   maxLayers        = asint(cbMain496.y);
     const uint  checkerboardMode = cbMain496.z;
@@ -196,7 +206,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const uint packFlag   = cbMain32zw.y;
 
     // 2. Depth == 0 or optional 16x16 tile skip mask -> unified early clear.
-    Texture2D<float4> depthTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 2752u), NULL_VIEW_SLOT)];
+    Texture2D<float4> depthTex = ResourceDescriptorHeap[min(GI_DEPTH(t0Base, 2752u), NULL_VIEW_SLOT)];
     float depth = depthTex.Load(int3(pix, 0)).x;
 
     uint cbTileBase = 0u;
@@ -204,12 +214,12 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     bool doClear = (depth == 0.0f);
     if (!doClear)
     {
-        cbTileWord = table_word_at(t0Base, 3936u);
+        cbTileWord = GI_TILE(t0Base, 3936u);
         ByteAddressBuffer cbTileCheck = open_cbv_word(cbTileWord, cbTileBase);
         uint2 tileEnable = cbTileCheck.Load2(min(cbTileBase + 2520u, RAW_MAX_OFFSET)); // +2512 .zw
         if ((tileEnable.x != 0u) & (tileEnable.y != 0u))
         {
-            Texture2D<float4> tileMaskTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1792u), NULL_VIEW_SLOT)];
+            Texture2D<float4> tileMaskTex = ResourceDescriptorHeap[min(GI_MASK(t0Base, 1792u), NULL_VIEW_SLOT)];
             doClear = (asuint(tileMaskTex.Load(int3(pix >> 4u, 0)).x) != 0u);
         }
     }
@@ -252,7 +262,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float3 viewDir  = normalize(rayDir);
 
     bool useAltDepth = (cbMain.Load(min(cbMainBase + 324u, RAW_MAX_OFFSET)) & 1u) != 0u;
-    Texture2D<float4> altDepthTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 3008u), NULL_VIEW_SLOT)];
+    Texture2D<float4> altDepthTex = ResourceDescriptorHeap[min(GI_AUX(t0Base, 3008u), NULL_VIEW_SLOT)];
     float fullDepth = useAltDepth
         ? abs(altDepthTex.Load(int3(fullPix, 0)).x)
         : depthTex.Load(int3(fullPix, 0)).x;
@@ -272,7 +282,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float  roughLin = (float)(((uint)(255.0f * normRough.w)) & 127u) * 0.00787401572f;
     float  roughSq  = max(0.00100000005f, roughLin * roughLin);
 
-    Texture2D<float4> gbufMatTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1856u), NULL_VIEW_SLOT)];
+    Texture2D<float4> gbufMatTex = ResourceDescriptorHeap[min(GI_MATERIAL(t0Base, 1856u), NULL_VIEW_SLOT)];
     bool  isFoliage   = ((asuint(gbufMatTex.Load(int3(fullPix, 0)).y) >> 3u) & 1u) != 0u;
     float foliageMask = select(isFoliage, 1.0f, 0.0f);
 
@@ -503,10 +513,19 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float3 shAcc      = 0.0f;
     float  shWSum     = 0.0f;
     float3 fallbackSh = 0.0f;
+#ifdef CMAC_GI_SLOTS_V2
+    int4 shIds = topIdx;
+    float4 shWeights = topWeight;
+#endif
 
     [loop]
     for (uint k = 0u; k < 5u; ++k)
     {
+#ifdef CMAC_GI_SLOTS_V2
+        int pid;
+        float pw;
+        bool isFallback = gi_next_probe(shIds, shWeights, selectedProbe, pid, pw);
+#else
         bool isFallback = (k == 4u);
         int pid = select(k == 0u, topIdx.x,
                   select(k == 1u, topIdx.y,
@@ -516,6 +535,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                    select(k == 1u, topWeight.y,
                    select(k == 2u, topWeight.z,
                    select(k == 3u, topWeight.w, 0.0f))));
+#endif
         bool active = select(isFallback, shWSum == 0.0f, (pw > 0.0f) & (pid != -1));
         if (active)
         {
@@ -531,6 +551,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 shWSum += pw;
             }
         }
+#ifdef CMAC_GI_SLOTS_V2
+        if (isFallback) break;
+#endif
     }
 
     uint expBase;

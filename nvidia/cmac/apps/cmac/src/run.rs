@@ -4,6 +4,9 @@ use anyhow::{Context, Result};
 
 use crate::{Console, Unimplemented};
 
+// 2026-12-17. Ready Check and recipe replay both run before title loading.
+mod prepare;
+
 // Eight parts, each its own thing (2026-12-07, for the code checker).
 #[allow(clippy::too_many_arguments)]
 pub fn run(
@@ -23,6 +26,16 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     cmac_hle::modules::lifecycle::wait_for_previous();
     let cfg = cmac_core::Config::load()?;
+    // 2026-12-17. The launcher omits --execute for these passes. Do not
+    // map the image, start mods, install input hooks or open save storage.
+    if !execute
+        && let Ok(stage) = std::env::var("CMAC_PRELOAD_STAGE")
+        && matches!(stage.as_str(), "shaders" | "full" | "balanced")
+    {
+        #[cfg(windows)]
+        crate::run_guard::begin(crate::run_guard::Role::Compile)?;
+        return prepare::run(exe, console, &cfg, &stage);
+    }
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let prepared = cmac_loader::prepare(&original)?;
     // A copy, not `.clone()` (the hash is `Copy`) (clippy's own fix, the same behaviour; 2026-12-08).
@@ -381,7 +394,8 @@ pub fn run(
     crate::heap_events::heap_events(&hash, image.base());
     // Direct 1:1 mouse camera (`CMAC_MOUSE_CAMERA=direct`), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { cmac_hle::mousehook::install(image.base()) };
+    // 2026-12-18: identify the supported gameplay screens even for pad-only runs.
+    unsafe { cmac_hle::mousehook::install(&hash, image.base()) };
     // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { cmac_hle::vehicle::install(&hash, image.base()) };
@@ -457,7 +471,7 @@ pub fn run(
 /// process ended with "pipelines: preload done", the line the launcher
 /// takes for a finished pass. The title is never started. (2026-12-06.)
 fn preload_before_title() -> ! {
-    use cmac_hle::modules::d3d12x::{preload_counts, preload_shaders, save_pipeline_cache};
+    use cmac_hle::modules::d3d12x::{preload_counts, preload_shaders};
     let began = std::time::Instant::now();
     println!("pipelines      made before the title (the launcher's preload pass; the title does not start)");
     let mut said = (u64::MAX, u64::MAX);
@@ -470,7 +484,8 @@ fn preload_before_title() -> ! {
         // that reads two numbers reads the first two as before.
         let programs = preload_shaders();
         if (made, of) != said || programs != said_programs {
-            println!("PROGRESS preload {made} {of} {} {}", programs.0, programs.1);
+            // 2026-12-17. Both preparation paths report cache hits separately.
+            cmac_gpu::pipeline::preparation_progress(made, of);
             said = (made, of);
             said_programs = programs;
         }
@@ -479,8 +494,12 @@ fn preload_before_title() -> ! {
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
-    // What the workers made and the blob writer still holds goes to disk.
-    save_pipeline_cache();
+    // 2026-12-15: before declaring the pass ready, wait for the writer
+    // acknowledgement and retry newly discovered sampler places on a fresh device.
+    // 2026-12-17. The last stage waits for real cache writes and driver
+    // recipes, and never pretends that the driver's private cache is readable.
+    println!("PROGRESS flush");
+    cmac_gpu::pipeline::finish_preload();
     println!(
         "pipelines: preload done, leaving ({} made before the title in {:.0} s)",
         said.0,
@@ -1250,7 +1269,10 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let value = |key: &str| cmac_hle::settings::menu_value(&settings, key);
     // (HDR paper white's line removed, Round 5 R5-5; upstream's rows taken
     // in with the R5-3 merge, 2026-12-07.)
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 26] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 29] = [
+        // 2026-12-18: pass an explicit F1 XeSS multiplier to the existing
+        // swap-chain path only at startup. Off leaves normal FG untouched.
+        ("xess_fg", "CMAC_XESS_FG", |v| ["2", "3", "4"].into_iter().find(|k| *k == v)),
         // The F1 menu's Ultrawide rows (`ultrawide.rs`; VI-Ultrawide by way of
         // vodka 0e0b3ca, 2026-12-10).
         ("ultrawide", "CMAC_ULTRAWIDE", |v| (v == "1").then_some("1")),
@@ -1346,6 +1368,15 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "4" => Some("4"),
             _ => None,
         }),
+        // 2026-12-18: F1's DLSS filter and NGX model are startup settings.
+        // The loop below preserves explicit launcher or trial overrides.
+        ("upscaler_sharpener", "CMAC_SHARPENER", |v| {
+            ["rcas", "cas", "nis"].into_iter().find(|f| f.eq_ignore_ascii_case(v))
+        }),
+        ("dlss_preset", "CMAC_DLSS_PRESET", |v| {
+            ["0", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O"]
+                .into_iter().find(|p| p.eq_ignore_ascii_case(v))
+        }),
         ("panel_corner", "CMAC_PANEL_CORNER", |v| match v {
             "top-right" => Some("top-right"),
             "bottom-left" => Some("bottom-left"),
@@ -1361,6 +1392,10 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         }),
         ("panel_small_detail", "CMAC_PANEL_SMALL_DETAIL", |v| (v == "0").then_some("0")),
         ("panel_scale", "CMAC_PANEL_SCALE", |v| match v {
+            // 2026-12-18: preserve the extra F10-compatible F1 values across restarts.
+            "75" => Some("75"),
+            "125" => Some("125"),
+            "200" => Some("200"),
             "50" => Some("50"),
             "60" => Some("60"),
             "70" => Some("70"),

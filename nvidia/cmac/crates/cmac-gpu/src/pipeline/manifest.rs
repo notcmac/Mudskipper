@@ -51,7 +51,13 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging, stall and crash diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 48] = [
+const RUNTIME_ONLY: [&str; 51] = [
+    // 2026-12-17. Scheduling changes cannot invalidate an identical PSO.
+    "CMAC_LAZY_PIPELINES",
+    // The launcher passes the optional menu path only during actual Play.
+    // The first settings file may also need a motion blur field seeded.
+    "CMAC_VISE_DIR",
+    "CMAC_MOTION_BLUR",
     "CMAC_PRELOAD",
     "CMAC_KEEP_GRAPHICS_PIPELINES",
     "CMAC_KEEP_DRAWN_PIPELINES",
@@ -206,7 +212,20 @@ const RUNTIME_ONLY_VODKA6_MEM: [&str; 3] = ["CMAC_FIXED_TILE_HEAPS", "CMAC_BARRI
 /// alias-pool textures are placed in a heap, not what a pipeline is). With 360e65a's scheduling and hitch
 /// diagnostics, in vodka's list: `CMAC_HITCH_MS`, `CMAC_THIN_PRIORITY` and `CMAC_THIN_CORES` (a log line and
 /// threads' priority and processors).
-const RUNTIME_ONLY_VODKA6_GPU: [&str; 8] = [
+// 2026-12-15: host scheduling, scratch selection and observation do not
+// change any pipeline description. Keep the same disk cache across trials.
+// 2026-12-15: queue, notification and barrier policies never change shader or pipeline identity.
+const RUNTIME_ONLY_VODKA6_GPU: [&str; 17] = [
+    // 2026-12-15. Rev 5 changes timing, tracing and scheduling only.
+    "CMAC_REV5",
+    "CMAC_ADAPTIVE_SUBMIT",
+    "CMAC_THIN_EARLY_WAKE",
+    "CMAC_RT_SCOPED",
+    "CMAC_DESCRIPTOR_PARK",
+    "CMAC_TRACE_PIPELINES",
+    "CMAC_TRACE_WORK",
+    "CMAC_THIN_LARGEST",
+    "CMAC_DETILE_DRAIN",
     "CMAC_SUBMIT_AHEAD",
     "CMAC_GPU_DETILE",
     "CMAC_MMCSS_RELAY",
@@ -309,6 +328,38 @@ const RUNTIME_ONLY_UP8: [&str; 6] = [
 /// textures aged in time (`CMAC_PLACED_AGE_IN_TIME`). Memory only, never a pipeline's description; listed so that
 /// trying one keeps the manifest (before, it threw it away and the next start prepared every pipeline again).
 const RUNTIME_ONLY_KEL8: [&str; 3] = ["CMAC_CARD_ROOM_SPLIT", "CMAC_COMMIT_PIECES", "CMAC_PLACED_AGE_IN_TIME"];
+/// Nor do the host's measurements and upload cuts of 2026-12-18 (ours): the count of bytes sent to the copy
+/// queue again unchanged (`CMAC_SAME_COUNT`, `crate::sameness`), the per-present trace and its file
+/// (`CMAC_FRAME_TRACE`, `crate::frametrace`), a buffer object's upload cut to what changed
+/// (`CMAC_OBJECT_SPANS`, `crate::shadow`), the report of a frame that waited for list translation
+/// (`CMAC_THIN_HITCH_MS`, `CMAC_THIN_HITCH_STACKS`, `crate::thinhitch`) and when the fed heap's copies go
+/// early (`CMAC_FEED_EARLY_LIVE`, `CMAC_FEED_EARLY_KB`, `crate::host::heap_early`). What goes to the copy
+/// queue, when, and what is logged, never a pipeline's description; listed so that a timing run with one set
+/// keeps the manifest.
+const RUNTIME_ONLY_HOST18: [&str; 17] = [
+    // (2026-12-18: where `CMAC_CARD_TIMES` writes every kind of work, `crate::cardzones`.)
+    "CMAC_CARD_TIMES_FILE",
+    // (2026-12-18, build 13d: the file the pipeline bound last is written to, `crate::draw`.
+    // A path, so a run with its own file had its own identity: on the rig every start threw
+    // the last one's manifest away and described all the pipelines again.)
+    "CMAC_LAST_PIPELINE",
+    // (2026-12-18: the report of a late game tick, `crate::thinhitch`.)
+    "CMAC_TICK_HITCH_MS",
+    "CMAC_TICK_HITCH_STACKS",
+    "CMAC_PACE_EVEN",
+    "CMAC_PACE_EVEN_PCT",
+    "CMAC_PREP_SPLIT_MS",
+    "CMAC_PSO_PREBIND",
+    "CMAC_CONTAINER_INDEX",
+    "CMAC_THIN_WRITER_PRIORITY",
+    "CMAC_SAME_COUNT",
+    "CMAC_FRAME_TRACE",
+    "CMAC_OBJECT_SPANS",
+    "CMAC_THIN_HITCH_MS",
+    "CMAC_THIN_HITCH_STACKS",
+    "CMAC_FEED_EARLY_LIVE",
+    "CMAC_FEED_EARLY_KB",
+];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["CMAC_PRELOAD_", "CMAC_LOG_"];
 /// Nor do these folders and files, which say where cmac keeps or finds
@@ -479,6 +530,11 @@ pub(crate) fn expected(key: super::PipelineKey) -> Option<String> {
 /// kept either, and drops the key's entry: a later run never reads that blob,
 /// and would pass the pipeline over for an older one of another name.
 pub(crate) fn note(key: super::PipelineKey, name: Option<String>, run_own: bool) {
+    // 2026-12-15: identify entries deliberately excluded from the next load.
+    if crate::rev3::trace() {
+        tracing::info!(pipeline = %key, blob = name.as_deref().unwrap_or("-"), run_own,
+            "pipeline cache event: described");
+    }
     let Some(loaded) = MANIFEST.get() else { return };
     let mut state = state(loaded);
     if described_into_bytes(&mut state.entries, key.0, name.as_deref(), run_own) {
@@ -778,6 +834,14 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
             }
         }
     }
+    // 2026-12-18. And the other translator while `CMAC_SHADER_TRANSLATOR` names it, as
+    // `build` takes it in (`crate::vodka077::key`: its sources and its settings as it runs,
+    // its own `LARP_*` switches among them, which [`blob_env`] does not see). Nothing while
+    // it does not: the identity is then the one it was.
+    if crate::vodka077::on() {
+        hash.update(b"translator vodka077");
+        hash.update(&crate::vodka077::key());
+    }
     *hash.finalize().as_bytes()
 }
 
@@ -874,6 +938,8 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_UP8.contains(&key.as_str())
         // (Kelvaroq's round-8 findings, 2026-12-12.)
         && !RUNTIME_ONLY_KEL8.contains(&key.as_str())
+        // (The host's measurements and upload cuts, 2026-12-18.)
+        && !RUNTIME_ONLY_HOST18.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -981,7 +1047,8 @@ mod tests {
     #[test]
     fn the_environment_leaves_out_runtime_knobs() {
         let vars = [
-            "CMAC_PRELOAD", "CMAC_PRELOAD_FLUSH_S", "CMAC_KEEP_GRAPHICS_PIPELINES", "CMAC_KEEP_DRAWN_PIPELINES",
+            "CMAC_PRELOAD", "CMAC_PRELOAD_FLUSH_S", "CMAC_PRELOAD_STAGE", "CMAC_LAZY_PIPELINES", "CMAC_VISE_DIR",
+            "CMAC_MOTION_BLUR", "CMAC_KEEP_GRAPHICS_PIPELINES", "CMAC_KEEP_DRAWN_PIPELINES",
             "CMAC_KEEP_WORLD_LOAD", "CMAC_QUAD_PREWARM", "CMAC_QUAD_VARIANT_WAIT", "CMAC_PIPELINE_BLOBS_MEMORY_MB",
             "CMAC_PIPELINE_WAIT_MS", "CMAC_PIPELINE_HOLD_PRIORITY", "CMAC_WORKER_STACK_MB", "CMAC_LOG",
             "CMAC_LOG_FILE", "CMAC_CARD_TIMES", "CMAC_INPUT_SCRIPT", "CMAC_WARM_MANIFEST", "CMAC_DSP_REVERB",
@@ -1069,6 +1136,8 @@ mod tests {
         let pass = with(&[("CMAC_PRELOAD", "1"), ("CMAC_PRELOAD_THREADS", "max"), ("CMAC_PIPELINE_BLOB_QUEUE_MB", "0")]);
         assert_eq!(pass, game, "the preload pass's switches changed the identity");
         assert_eq!(with(&[("CMAC_PIPELINE_BLOB_QUEUE_MB", "512")]), game);
+        // 2026-12-15. A diagnostic replay must use the same warm manifest.
+        assert_eq!(with(&[("CMAC_REV5", "trace,pso")]), game);
         // A longer name that starts with it still counts (made here, so the tree names no new switch).
         let longer = [RUNTIME_ONLY_ROUND5[0], "X"].concat();
         assert_ne!(with(&[(longer.as_str(), "0")]), game);
@@ -1226,6 +1295,8 @@ mod tests {
             .chain(RUNTIME_ONLY_ROUND8_PRS)
             .chain(RUNTIME_ONLY_UP8)
             .chain(RUNTIME_ONLY_KEL8)
+            // (2026-12-18.)
+            .chain(RUNTIME_ONLY_HOST18)
         {
             assert!(!affects_blobs(OsStr::new(knob)), "{knob}");
         }

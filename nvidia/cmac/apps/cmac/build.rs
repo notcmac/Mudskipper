@@ -74,6 +74,12 @@ mod dxc_path;
 use shader_sources::source_files;
 
 fn main() {
+    // 2026-12-17. The launcher and Play must inherit the desktop token.
+    // Only the explicit Ready Check helper requests elevation.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg=/MANIFESTUAC:level='asInvoker' uiAccess='false'");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     source_commit();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
@@ -202,7 +208,8 @@ fn shader_inputs(dir: &Path, newest: &mut Option<SystemTime>) {
         let Some(kind) = path.extension().and_then(|e| e.to_str()) else {
             continue;
         };
-        if !matches!(kind, "hlsl" | "hlsli" | "h" | "views" | "interface") {
+        // (2026-12-18: and the `.promoted` declarations of `shaders/promoted`.)
+        if !matches!(kind, "hlsl" | "hlsli" | "h" | "views" | "interface" | "promoted") {
             continue;
         }
         println!("cargo:rerun-if-changed={}", path.display());
@@ -474,11 +481,28 @@ fn replacements() {
         let atlas = SHADOW_ATLAS.contains(&name).then_some("CMAC_SHADOW_ATLAS_PACKED");
         let atlas_dir = out.join("shadow-atlas-packed");
         let counted = out.join("rt-counts");
+        // 2026-12-15: keep both GI experiments beside the original replacements.
+        // The CPU and GPU must agree about the slot packing and heap size.
+        let gi = matches!(name, "2dc364df5d3278b8.compute" | "34fb51b8a0312e82.compute");
+        let gi_dir = out.join("gi-slots-v1");
+        // 2026-12-15: isolate the extra translucent pass and reduced probe
+        // work so the earlier GI trial remains available for a direct A/B.
+        let gi2 = gi || name == "940c2635dc1312f4.compute";
+        let gi2_dir = out.join("gi-slots-v2");
+        // 2026-12-16: only the five local-shadow tracers share the candidate
+        // filter. Keep both of its packed-atlas variants separate so neither
+        // the ordinary packed set nor the console layout changes.
+        let shadow_trial = atlas.is_some() && uses_layout && source.contains("#include \"trace_shadow_rays.hlsli\"");
+        let shadow_dir = out.join("rev9-shadows");
         let variants: Vec<(PathBuf, Option<u32>, &str, Option<&'static str>)> = [
             (out.clone(), uses_layout.then_some(1_000_000), "-O3", None),
         ]
         .into_iter()
         .chain(uses_layout.then(|| (out.join("heap-2097152"), Some(2_097_152), "-O3", None)))
+        .chain(gi.then(|| (gi_dir.clone(), Some(1_000_000), "-O3", Some("CMAC_GI_SLOTS_V1"))))
+        .chain(gi.then(|| (gi_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some("CMAC_GI_SLOTS_V1"))))
+        .chain(gi2.then(|| (gi2_dir.clone(), Some(1_000_000), "-O3", Some("CMAC_GI_SLOTS_V2"))))
+        .chain(gi2.then(|| (gi2_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some("CMAC_GI_SLOTS_V2"))))
         .chain(needs_nvidia_od.then(|| (out.join("nvidia-od"), uses_layout.then_some(1_000_000), "-Od", None)))
         .chain((needs_nvidia_od && uses_layout).then(|| {
             (out.join("nvidia-od").join("heap-2097152"), Some(2_097_152), "-Od", None)
@@ -486,6 +510,10 @@ fn replacements() {
         .chain(atlas.map(|define| (atlas_dir.clone(), uses_layout.then_some(1_000_000), "-O3", Some(define))))
         .chain(atlas.filter(|_| uses_layout).map(|define| {
             (atlas_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some(define))
+        }))
+        .chain(shadow_trial.then(|| (shadow_dir.clone(), Some(1_000_000), "-O3", Some("CMAC_REV9_SHADOWS"))))
+        .chain(shadow_trial.then(|| {
+            (shadow_dir.join("heap-2097152"), Some(2_097_152), "-O3", Some("CMAC_REV9_SHADOWS"))
         }))
         // From vodka (skuza-oss/vodka, GPL-3.0-or-later) efcd2ae, 2026-12-10: the cascade shadow
         // program's builds with its tile list as an unsigned view (`CMAC_TILE_LIST_UINT`), in
@@ -523,6 +551,61 @@ fn replacements() {
                 continue;
             }
             jobs.push((path.as_path(), to, profile, heap_size, opt_flag, variant_define));
+        }
+    }
+    // 2026-12-15: one shared vertex variant for verified direct tile draws.
+    // Keep it outside the automatic replacement set, including wide heaps.
+    let tiles = shaders.join("rev7-tiles.vertex.hlsl");
+    // 2026-12-15: keep the dual-triangle selector in its own folder so a
+    // stale direct-only program cannot handle a pair of indirect calls.
+    for (sub, size, mode) in [
+        ("rev7-tiles", None, None),
+        ("rev7-tiles/heap-2097152", Some(2_097_152), None),
+        ("rev8-tiles", None, Some("CMAC_TILE_PAIRED")),
+        ("rev8-tiles/heap-2097152", Some(2_097_152), Some("CMAC_TILE_PAIRED")),
+    ] {
+        let dir = out.join(sub);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        let to = dir.join("25ebc92075b62822.vertex.dxil");
+        if !modified(&to).is_some_and(|made| Some(made) >= modified(&tiles) && Some(made) >= include) {
+            jobs.push((&tiles, to, "vs_6_6", size, "-O3", mode));
+        }
+    }
+    // 2026-12-18. The promoted forms of replacements (`shaders/promoted`, from vodka,
+    // skuza-oss/vodka, GPL-3.0-or-later, 0.7.7): each `<hash>.<stage>.hlsl` compiled into
+    // `promoted/`, with the `<hash>.<stage>.promoted` beside it that declares its bindings.
+    // In a folder of their own, which the layer reads only with `CMAC_PROMOTE_REPLACED`
+    // (`cmac-gpu` `shader_replace`): the replacements' own outputs are what they were.
+    let promoted_out = out.join("promoted");
+    let mut promoted_sources = source_files(&shaders.join("promoted")).unwrap_or_default();
+    promoted_sources.sort();
+    for path in &promoted_sources {
+        let (Some(name), Some(kind)) =
+            (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
+        else {
+            continue;
+        };
+        if !matches!(kind, "hlsl" | "promoted") {
+            continue;
+        }
+        let Some(profile) = profile(name) else {
+            failed.push(format!("{}: not named <16 hex digits>.<compute|pixel|vertex|mesh>.{kind}", path.display()));
+            continue;
+        };
+        std::fs::create_dir_all(&promoted_out).unwrap_or_else(|e| panic!("{}: {e}", promoted_out.display()));
+        let from = modified(path);
+        if kind == "promoted" {
+            let to = promoted_out.join(format!("{name}.promoted"));
+            if modified(&to) < from
+                && let Err(e) = std::fs::copy(path, &to)
+            {
+                failed.push(format!("{}: {e}", to.display()));
+            }
+            continue;
+        }
+        let to = promoted_out.join(format!("{name}.dxil"));
+        if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+            jobs.push((path.as_path(), to, profile, None, "-O3", None));
         }
     }
     if !jobs.is_empty() {

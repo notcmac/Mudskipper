@@ -387,6 +387,9 @@ fn attach_terminal() {
 }
 
 fn main() -> Result<()> {
+    // 2026-12-17. Identify this process before it creates any window.
+    #[cfg(windows)]
+    identity::apply();
     // A command started by hand prints to its terminal, before anything
     // (the log included) looks for where to write (2026-12-12; the launcher,
     // started with no arguments, needs no console).
@@ -606,3 +609,8 @@ mod tests {
         assert_eq!(err.to_string(), "2 policy violation(s)");
     }
 }
+
+// 2026-12-17. Same application identity on either renderer.
+#[cfg(windows)]
+#[path = "identity.rs"]
+mod identity;

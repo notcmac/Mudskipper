@@ -138,9 +138,11 @@ fn box_pass(from: &[u32], to: &mut [u32], w: usize, h: usize, radius: usize, row
 fn tint(alpha: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mix = |a: u32, b: u32, t: f32| (a as f32 + (b as f32 - a as f32) * t).round() as u32;
     let mut out = vec![0u8; w * h * 4];
+    // (In the skin's accent, 2026-12-18.)
+    let (top, bottom) = (super::skin::rgb(ROSE_BRIGHT), super::skin::rgb(ORANGE));
     for y in 0..h {
         let t = if h > 1 { y as f32 / (h - 1) as f32 } else { 0.0 };
-        let (r, g, b) = (mix(ROSE_BRIGHT >> 16, ORANGE >> 16, t), mix(ROSE_BRIGHT >> 8 & 0xff, ORANGE >> 8 & 0xff, t), mix(ROSE_BRIGHT & 0xff, ORANGE & 0xff, t));
+        let (r, g, b) = (mix(top >> 16, bottom >> 16, t), mix(top >> 8 & 0xff, bottom >> 8 & 0xff, t), mix(top & 0xff, bottom & 0xff, t));
         for x in 0..w {
             let a = u32::from(alpha[y * w + x]);
             let px = &mut out[(y * w + x) * 4..][..4];
@@ -158,8 +160,9 @@ fn tint(alpha: &[u8], w: usize, h: usize) -> Vec<u8> {
 /// `AlphaBlend` as it grew, and `AlphaBlend` stretches without smoothing,
 /// whatever the stretch mode: each of its pixels came out as a block.)
 struct Halo {
-    /// The logo, the halo's size in pixels and the logo's inset in it.
-    key: (usize, i32, i32, i32),
+    /// The logo, the halo's size in pixels and the logo's inset in it, and
+    /// the skin it is coloured for (2026-12-18).
+    key: (usize, i32, i32, i32, usize),
     /// The halo at its own size: premultiplied blue, green, red and alpha.
     pixels: Vec<u8>,
     frame: Frame,
@@ -287,7 +290,7 @@ fn make(logo: usize, w: i32, h: i32, inset: i32) -> Option<Halo> {
     // for a place between pixels, 2026-12-12 afternoon.)
     let most = halo_scale(1.0);
     let frame = frame((w as f32 * most).ceil() as i32 + 2, (h as f32 * most).ceil() as i32 + 2)?;
-    Some(Halo { key: (logo, w, h, inset), pixels: halo, frame })
+    Some(Halo { key: (logo, w, h, inset, super::skin::current()), pixels: halo, frame })
 }
 
 /// The halo of `logo` around its place `at` (layout units: the logo's own
@@ -316,7 +319,7 @@ pub(super) fn draw(c: &Canvas, logo: usize, at: [i32; 4], brightness: f32) {
     let (bx, by) = (left.floor() as i32, top.floor() as i32);
     let (bw, bh) = ((left + dw).ceil() as i32 - bx, (top + dh).ceil() as i32 - by);
     HALO.with_borrow_mut(|halo| {
-        if halo.as_ref().is_none_or(|made| made.key != (logo, w, h, inset)) {
+        if halo.as_ref().is_none_or(|made| made.key != (logo, w, h, inset, super::skin::current())) {
             *halo = None;
             *halo = make(logo, w, h, inset);
         }

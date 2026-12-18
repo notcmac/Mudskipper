@@ -1780,6 +1780,8 @@ fn late_pacer_skips_only_superseded_generated_pictures() {
 /// presents the title's frames and [`pacer`] take turns.
 struct Presenting {
     swap_chain: IDXGISwapChain3,
+    // 2026-12-15: LarpCity #103. The pacer must use the chain it owns.
+    tearing: Option<bool>,
     /// The size and format of the swap chain's buffers.
     window: ([u32; 2], DXGI_FORMAT),
     fence: ID3D12Fence,
@@ -1989,6 +1991,7 @@ impl Presenting {
         let fence = unsafe { host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
         Some(Presenting {
             swap_chain: swap_chain.clone(),
+            tearing: crate::host::chain_tearing(swap_chain),
             window,
             fence,
             sent: 0,
@@ -2171,7 +2174,7 @@ impl Presenting {
         // Serialize Present against concurrent GRAPHICS queue submissions
         // (`Host::graphics_queue_lock`) to avoid driver-internal queue races
         // (`nvwgf2umx.dll` crash #4785 / #2568).
-        if crate::host::presented(host.present_swap_chain(&self.swap_chain)) {
+        if crate::host::presented(host.present_swap_chain(&self.swap_chain, self.tearing)) {
             PRESENTED.fetch_add(1, Relaxed);
         }
     }
@@ -3337,6 +3340,50 @@ pub(crate) fn present(
     drop(presenting);
     WAITING.notify_one();
     true
+}
+
+// 2026-12-15: LarpCity #103, 1d24bd6, GPL-3.0-or-later. Take the
+// pacer's state out while waiting. A timed-out queue still owns its buffers,
+// so keep the old presenter intact and retry on the next picture.
+pub(crate) fn prepare_change(recreate: bool) -> Option<()> {
+    if !crate::rev5::chain() {
+        before_resize();
+        crate::slfg::resizing();
+        return Some(());
+    }
+    MIDFRAME_TARGET.store(0, Release);
+    let mut old = held(&PRESENTING).take();
+    if let Some(p) = &mut old {
+        p.mid.observe.clear();
+        DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
+        p.waiting.clear();
+        p.anchor = None;
+        p.anew = true;
+        p.earlier = None;
+        p.wait();
+        // SAFETY: this holder owns the fence until the queue drains.
+        if unsafe { p.fence.GetCompletedValue() } < p.sent {
+            *held(&PRESENTING) = old;
+            static WARN: Once = Once::new();
+            WARN.call_once(|| tracing::warn!("frame generation: retrying resize after a busy fence"));
+            let _ = for_streamline(false);
+            return None;
+        }
+        p.land();
+    }
+    if recreate {
+        GENERATED_EACH.store(0, Relaxed);
+        RUNNING.store(0, Relaxed);
+        crate::slfg::resizing();
+        if old.is_some() {
+            forget_inputs();
+        }
+        drop(old);
+    } else {
+        *held(&PRESENTING) = old;
+        crate::slfg::resizing();
+    }
+    Some(())
 }
 
 /// The swap chain's buffers are about to be made again: nothing of ours

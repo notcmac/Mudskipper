@@ -44,6 +44,24 @@ pub(super) fn read_words<const N: usize>(handle: u64) -> [u32; N] {
     words
 }
 
+// 2026-12-15: delayed registration, two overlapping writers and the
+// last wake use a private stripe to avoid collisions with other tests.
+#[test]
+fn the_last_writer_clears_the_park_bit_and_stale_observations_cannot_set_it() {
+    use std::sync::atomic::{AtomicU64, Ordering::Acquire};
+    static WORD: AtomicU64 = AtomicU64::new(2);
+    let first = super::Writing(&WORD);
+    let second = super::Writing(&WORD);
+    super::park_reader(&WORD, 2);
+    assert_eq!(WORD.load(Acquire), 2 | super::STRIPE_PARKED);
+    drop(first);
+    let last = WORD.load(Acquire);
+    assert_eq!(last, super::STRIPE_DONE | super::STRIPE_PARKED | 1);
+    drop(second);
+    super::park_reader(&WORD, last & !super::STRIPE_PARKED);
+    assert_eq!(WORD.load(Acquire), 2 * super::STRIPE_DONE);
+}
+
 #[test]
 fn contended_reader_retries_until_the_record_is_published() {
     #[repr(align(32))]
@@ -69,15 +87,35 @@ fn contended_reader_retries_until_the_record_is_published() {
             super::read_record::<8>(handle)
         });
 
-        let (step, resume) = next();
-        assert_eq!(
-            step,
-            Step::Slept {
-                spins: super::READ_SPINS,
-                duration: Duration::from_millis(1)
+        // 2026-12-15: option 24 parks before the sleep checkpoint. Wait
+        // for its real registration while this writer holds the stripe.
+        // Ordinary runs must still exhaust the original spin budget.
+        let resume = if super::park_enabled() {
+            let since = std::time::Instant::now();
+            while super::stripe(handle).load(std::sync::atomic::Ordering::Acquire)
+                & super::STRIPE_PARKED
+                == 0
+            {
+                assert!(
+                    since.elapsed() < Duration::from_secs(10),
+                    "reader did not park"
+                );
+                std::thread::yield_now();
             }
-        );
-        // SAFETY: the reader is paused after sleeping. Finish the partial record.
+            None
+        } else {
+            let (step, resume) = next();
+            assert_eq!(
+                step,
+                Step::Slept {
+                    spins: super::READ_SPINS,
+                    duration: Duration::from_millis(1)
+                }
+            );
+            Some(resume)
+        };
+        // SAFETY: the writer still owns the stripe. The reader cannot
+        // copy any words until the partial record is complete.
         unsafe { record.write(first) };
         drop(writer);
         drop(resume);

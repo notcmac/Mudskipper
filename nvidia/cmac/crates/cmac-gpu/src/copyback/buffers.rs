@@ -433,6 +433,29 @@ pub(crate) fn forget(resource: usize) {
     release(Block { buffer: k.buffer.clone(), data: k.data, size: k.size });
 }
 
+// 2026-12-15: CUWF via vodka v0.7.5 #1048, GPL-3.0-or-later.
+// A readback is owed by the whole submission. Inspect it without consuming
+// the first-copy list. Only written() drains it under the submission lock.
+pub(crate) fn pending_for(writes: &[usize]) -> bool {
+    let registry = kept();
+    requires_copy(writes, &registry.by_resource, !registry.first.is_empty())
+}
+
+fn requires_copy<T>(writes: &[usize], registered: &HashMap<usize, T>, initial: bool) -> bool {
+    initial || (!registered.is_empty() && writes.iter().any(|id| registered.contains_key(id)))
+}
+
+#[test]
+fn checking_a_pending_texture_copy_does_not_consume_it() {
+    let registered = HashMap::from([(42, ())]);
+    assert!(requires_copy(&[], &registered, true));
+    assert!(!requires_copy(&[], &registered, false));
+    assert!(!requires_copy(&[41, 43], &registered, false));
+    for _ in 0..2 {
+        assert!(requires_copy(&[41, 42], &registered, false));
+    }
+}
+
 /// The buffers to copy behind a submission of `runs`: of each texture the
 /// runs' lists moved into a write state, and each asked for since the last
 /// submission with a host copy already made.

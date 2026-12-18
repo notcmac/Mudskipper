@@ -66,6 +66,12 @@ impl SigElement {
 
 /// `ISG1`/`OSG1`: 32-byte rows, then the names.
 pub(crate) fn signature(elements: &[SigElement], input: bool) -> Vec<u8> {
+    signature_with_order(elements, input, super::rev9_mesh_enabled())
+}
+
+// 2026-12-16: the NVIDIA linkage trial needs the validator's stable order
+// within each register. Keep the existing serialization outside the trial.
+fn signature_with_order(elements: &[SigElement], input: bool, keep_ties: bool) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend((elements.len() as u32).to_le_bytes());
     out.extend(8u32.to_le_bytes());
@@ -90,7 +96,15 @@ pub(crate) fn signature(elements: &[SigElement], input: bool) -> Vec<u8> {
         }
     }
     let mut order: Vec<usize> = (0..elements.len()).collect();
-    order.sort_by_key(|&i| (elements[i].row.unwrap_or(u32::MAX), elements[i].col));
+    // 2026-12-16: a scalar in .w can be declared before a different
+    // semantic in .xyz. Sorting that tie by column made the container
+    // disagree with DXIL for pixel inputs and vertex/mesh outputs. Stable
+    // register sorting keeps those declarations together in module order.
+    if keep_ties {
+        order.sort_by_key(|&i| elements[i].row.unwrap_or(u32::MAX));
+    } else {
+        order.sort_by_key(|&i| (elements[i].row.unwrap_or(u32::MAX), elements[i].col));
+    }
     for i in order {
         let (e, offset) = (&elements[i], offsets[i]);
         let used = e.usage << e.col;
@@ -449,6 +463,42 @@ fn md5_block(state: &mut [u32; 4], block: &[u8; 64]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 2026-12-16: reproduce a packed .w before .xyz and an earlier
+    // register declared last. Only the two packed rows may trade places.
+    #[test]
+    fn rev9_signature_orders_registers_but_preserves_their_declaration_ties() {
+        let element = |name: &str, row, col, cols, usage| SigElement {
+            name: name.into(),
+            index: 0,
+            kind: 0,
+            comp: 9,
+            interp: 0,
+            row: Some(row),
+            col,
+            cols,
+            usage,
+            half: false,
+        };
+        let elements = [
+            element("COLOR", 3, 3, 1, 1),
+            element("TEXCOORD", 3, 0, 3, 7),
+            element("NORMAL", 1, 0, 3, 3),
+        ];
+        for input in [true, false] {
+            let control = signature_with_order(&elements, input, false);
+            let trial = signature_with_order(&elements, input, true);
+            assert_eq!(&trial[..40], &control[..40]);
+            assert_eq!(&trial[40..72], &control[72..104]);
+            assert_eq!(&trial[72..104], &control[40..72]);
+            assert_eq!(&trial[104..], b"COLOR\0TEXCOORD\0NORMAL\0");
+            assert_eq!(&trial[104..], &control[104..]);
+            assert_eq!(trial[40 + 24], 8);
+            assert_eq!(trial[40 + 25], if input { 8 } else { 7 });
+            assert_eq!(trial[72 + 24], 7);
+            assert_eq!(trial[72 + 25], if input { 7 } else { 8 });
+        }
+    }
 
     /// Original reference implementation (dynamic `sin()` + `Vec` allocations).
     fn hash_reference(data: &[u8]) -> [u8; 16] {

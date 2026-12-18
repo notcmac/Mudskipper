@@ -746,7 +746,8 @@ mod tests {
     #[test]
     fn an_8_gb_card_at_4k_is_told_and_offered_1080p() {
         // The RTX 4060 of 2026-12-06: 4K output, Quality.
-        let c = Choices { output: 3, fsr: 1, ..Choices::default() };
+        // (Ray tracing off: on by default since 2026-12-18.)
+        let c = Choices { output: 3, fsr: 1, ray_tracing: false, ..Choices::default() };
         let (found, fixed) = before_play(&c, RTX_4060);
         assert_eq!(keys(&found), "output");
         assert!(found[0].issue.contains("4K") && found[0].issue.contains("8 GB"), "{}", found[0].issue);
@@ -757,13 +758,13 @@ mod tests {
         assert_eq!(keys(&found), "graphics,ray_tracing");
         assert_eq!((fixed.graphics, fixed.ray_tracing), (LOW, false));
         // Fine at 1080p, and on a Series S (its own lower size).
-        assert!(before_play(&Choices { output: 1, ..Choices::default() }, RTX_4060).0.is_empty());
-        assert!(before_play(&Choices { output: 3, series_s: true, ..Choices::default() }, RTX_4060).0.is_empty());
+        assert!(before_play(&Choices { output: 1, ray_tracing: false, ..Choices::default() }, RTX_4060).0.is_empty());
+        assert!(before_play(&Choices { output: 3, series_s: true, ray_tracing: false, ..Choices::default() }, RTX_4060).0.is_empty());
     }
 
     #[test]
     fn a_card_the_game_cannot_run_on_is_told_with_nothing_to_fix() {
-        let c = Choices { output: 1, ..Choices::default() };
+        let c = Choices { output: 1, ray_tracing: false, ..Choices::default() };
         for card in [
             Some((0x10de, "NVIDIA GeForce GTX 1080 Ti", 11 << 30)),
             Some((0x8086, "Intel(R) UHD Graphics 770", 1 << 30)),

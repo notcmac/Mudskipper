@@ -495,7 +495,40 @@ fn translate(
         Ok(p) => p,
         Err(e) => return t.fail(e.to_string(), example),
     };
+    // 2026-12-18. `CMAC_SHADER_TRANSLATOR=vodka077`: by vodka 0.7.7's translator, as at run time
+    // every program but one with a replacement (`cmac_gpu::vodka077::translates`).
+    if cmac_gpu::vodka077::translates(&bytes) {
+        return translate_by_vodka(&bytes, &example, t, checks);
+    }
     translate_programs(&container, &hash, programs, &example, t, checks);
+}
+
+/// 2026-12-18. [`translate_programs`] by vodka 0.7.7's translator
+/// (`cmac_gpu::vodka077::offline`, which goes about each program as vodka's own offline
+/// command does), so that what `CMAC_EMIT_DUMP` writes can be compared with vodka's dumps
+/// byte for byte. A program whose translation at run time would be other bytes is a failure.
+fn translate_by_vodka(bytes: &[u8], example: &dyn Fn() -> String, t: &mut Tally, checks: &mut Checks) {
+    let programs = match cmac_gpu::vodka077::offline(bytes) {
+        Ok(programs) => programs,
+        Err(e) => return t.fail(e, example),
+    };
+    for p in programs {
+        let label = || format!("{} {:?}", example(), p.stage);
+        t.programs += 1;
+        match p.shader {
+            Ok(shader) => {
+                t.translated += 1;
+                *counter(t, p.stage, 0) += 1;
+                *counter(t, p.stage, 1) += 1;
+                t.live_quads_before += usize::from(p.without_live_quads);
+                if p.as_at_run_time == Some(false) {
+                    t.fail("vodka077: the translation at run time is other bytes".into(), label);
+                }
+                check(shader, t, checks, label);
+            }
+            Err(reason) => t.fail(reason, label),
+        }
+    }
 }
 
 fn translate_programs(

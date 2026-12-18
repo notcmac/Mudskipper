@@ -17,6 +17,13 @@ cmac-loader = { path = "crates/cmac-loader" }
 cmac-hle = { path = "crates/cmac-hle" }
 cmac-gpu = { path = "crates/cmac-gpu" }
 cmac-shader = { path = "crates/cmac-shader" }
+# 2026-12-18. vodka 0.7.7's translator, its `larp-shader` crate whole and unedited
+# (skuza-oss/vodka, GPL-3.0-or-later, 6a4f304), as a second translator behind
+# `CMAC_SHADER_TRANSLATOR=vodka077` (`cmac-gpu`'s `vodka077`; off unless set). Its sources name
+# their tracing crate `larp_tracy`: this tree's, which has the same macros, under that name,
+# so the crate's files stay as they are upstream.
+larp-shader = { path = "crates/larp-shader" }
+larp-tracy = { package = "cmac-tracy", path = "crates/cmac-tracy" }
 cmac-formats = { path = "crates/cmac-formats" }
 cmac-pipeline = { path = "crates/cmac-pipeline" }
 cmac-game = { path = "crates/cmac-game" }
@@ -86,8 +93,8 @@ debug = "line-tables-only"
 # hot path; it was `thin`. A profile setting only: `Cargo.lock` is unchanged,
 # and release builds take longer to link.
 lto = "fat"
-# One code generation unit a crate (CMAC Engine, 2026-12-12, the user: (words left out)
-#): the optimiser sees each crate whole,
+# One code generation unit a crate (CMAC Engine, 2026-12-12, the user: "im
+# expecting performance to be better"): the optimiser sees each crate whole,
 # so more is inlined and laid out together on the hot path; it was the
 # default 16. A profile setting only: release builds take longer, nothing
 # else changes. Not measured in game here (the game is never run by us).

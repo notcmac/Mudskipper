@@ -295,6 +295,9 @@ pub(crate) struct HostHeap {
     /// through a table, or [`HostHeap::buffer_slots`] for shaders that pick
     /// buffers from the whole heap.
     buffers: Mutex<std::collections::BTreeSet<u32>>,
+    // 2026-12-15: Kovak ce270e9, GPL-3.0-or-later. Use the same slot guards
+    // and publication order. Only membership and the dirty set change.
+    index: Option<super::buffer_index::BufferIndex>,
     /// Lock-free 1-bit-per-slot shadow of `buffers` membership so non-buffer
     /// views skip locking `buffers` and `changed`.
     is_buffer: Box<[std::sync::atomic::AtomicU64]>,
@@ -616,6 +619,23 @@ pub(crate) static DEVICE_WRITES: [std::sync::atomic::AtomicU64; 2] =
 const SAMPLERS: u32 = 2048;
 
 impl HostHeap {
+    // 2026-12-15: MiniXS 4265fff with the CMAC dense heap. Only table
+    // generations can be checked against VIEWS. Never include dynamic slots.
+    pub(super) fn standing_keys(&self, slice: usize, keys: &mut Vec<u64>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.sampler { return; }
+        let count = self.made.len().min(self.count as usize);
+        let width = count.div_ceil(512);
+        for i in slice * width..((slice + 1) * width).min(count) {
+            if self.kept.keeps(i) {
+                let key = self.made[i].load(Relaxed);
+                if key != 0 && key != REMADE_AWAY && ((key >> 32) as u32 >> super::KIND_SHIFT) == 0 {
+                    keys.push(key);
+                }
+            }
+        }
+    }
+
     pub(crate) fn new(sampler: bool, count: u32) -> Option<Self> {
         let host = host()?;
         let kind = if sampler {
@@ -814,7 +834,8 @@ impl HostHeap {
             strides,
             shifts,
             buffers: Mutex::default(),
-            is_buffer: (0..(count as usize).div_ceil(64))
+            index: (!sampler && crate::rev5::index()).then(|| super::buffer_index::BufferIndex::new(count, true)),
+            is_buffer: (0..if !sampler && crate::rev5::index() { 0 } else { (count as usize).div_ceil(64) })
                 .map(|_| std::sync::atomic::AtomicU64::new(0))
                 .collect(),
             changed: Mutex::default(),
@@ -1769,8 +1790,12 @@ impl HostHeap {
         }
         let shows = |index: usize| self.kept.holds(index, |kept| gone.contains(&(kept.as_raw() as usize)));
         let mut n = 0;
+        // 2026-12-15: skip empty standing slots using the existing release/acquire bits.
+        // Both pointer checks under lock are retained. The candidate must be an
+        // already released render target, never a texture selected by age alone.
+        let sparse = crate::rev5::sweep();
         for index in 0..(self.count as usize).min(self.kept.len()) {
-            if !shows(index) {
+            if (sparse && !self.kept.keeps(index)) || !shows(index) {
                 continue;
             }
             let _stripe =
@@ -1926,6 +1951,9 @@ impl HostHeap {
 
     /// The title slots that hold buffer views.
     pub(crate) fn buffer_slots(&self) -> Vec<u32> {
+        if let Some(i) = &self.index {
+            return i.snapshot(0, usize::MAX);
+        }
         let buffers = self.buffers.lock().unwrap_or_else(|e| e.into_inner());
         buffers.iter().copied().collect()
     }
@@ -1934,6 +1962,9 @@ impl HostHeap {
     /// `from` up, in order.
     #[cfg(feature = "diagnostics")]
     pub(crate) fn buffer_slots_from(&self, from: u32, most: usize) -> Vec<u32> {
+        if let Some(i) = &self.index {
+            return i.snapshot(from, most);
+        }
         let buffers = self.buffers.lock().unwrap_or_else(|e| e.into_inner());
         buffers.range(from..).take(most).copied().collect()
     }
@@ -1941,12 +1972,18 @@ impl HostHeap {
     /// How many title slots hold buffer views.
     #[cfg(feature = "diagnostics")]
     pub(crate) fn buffer_slot_count(&self) -> usize {
+        if let Some(i) = &self.index {
+            return i.count();
+        }
         self.buffers.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     /// The title slots whose buffer view was written, or went, since the
     /// last call.
     pub(crate) fn buffer_changes(&self) -> Vec<u32> {
+        if let Some(i) = &self.index {
+            return i.drain();
+        }
         let mut changed = self.changed.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *changed).into_iter().collect()
     }
@@ -1955,6 +1992,9 @@ impl HostHeap {
     /// [`HostHeap::buffer_changes`] gives.
     #[cfg(feature = "diagnostics")]
     pub(crate) fn buffer_changed(&self, index: u32) -> bool {
+        if let Some(i) = &self.index {
+            return i.changed(index);
+        }
         self.changed.lock().unwrap_or_else(|e| e.into_inner()).contains(&index)
     }
 
@@ -1966,6 +2006,12 @@ impl HostHeap {
     pub(crate) fn buffer_slot_freed(&self, index: u32) {
         use std::sync::atomic::Ordering::Relaxed;
         FREED_SLOTS[0].fetch_add(1, Relaxed);
+        if let Some(i) = &self.index {
+            if i.freed(index) {
+                FREED_SLOTS[1].fetch_add(1, Relaxed);
+            }
+            return;
+        }
         if self.buffers.lock().unwrap_or_else(|e| e.into_inner()).contains(&index) {
             FREED_SLOTS[1].fetch_add(1, Relaxed);
             self.changed.lock().unwrap_or_else(|e| e.into_inner()).insert(index);
@@ -2012,6 +2058,14 @@ impl HostHeap {
                 // dword, either value is one the slot had).
                 unsafe { (*data as *mut u32).add(index as usize).write_volatile(stride_val) };
             }
+        }
+        // 2026-12-15: this trial reads membership directly. Skip a locked
+        // write on texture-to-texture updates and respect the heap pass guard.
+        if let Some(i) = &self.index {
+            if stride.is_some() || i.contains(index) {
+                i.record(index, stride.is_some(), !in_heap_pass());
+            }
+            return;
         }
         let word = (index as usize) >> 6;
         let bit = 1u64 << (index & 63);
@@ -2263,6 +2317,53 @@ impl HostHeap {
         crate::shows::wrote(self.cpu(index), None, "null");
     }
 
+    /// 2026-12-18. Copies the views at the slots `sources` of this heap into the slots from
+    /// `first` on, one after another (`CMAC_PROMOTE_BUNDLE`, `crate::draw`'s `promoted`):
+    /// slots in a row of the sources as one copy. The slots written are dynamic slots their
+    /// taker holds; they hold no host resource of their own, the sources' slots do. False
+    /// (nothing copied) with no host device or a slot past the heap.
+    ///
+    /// **Outside D3D12's rules as it is** (2026-12-18): the sources are slots of this
+    /// shader-visible heap, whose descriptors an application may write and not read (the
+    /// debug layer's `COPY_DESCRIPTORS_WRITE_ONLY_DESCRIPTOR`). Its one caller is the bind of a
+    /// bundle, which runs only with `CMAC_PROMOTE_BUNDLE` set, a trial; before that switch is
+    /// offered the sources must come from a second heap that is not shader-visible, written
+    /// beside every staged, single and null slot (`nvidia/cmac-port-notes.md`).
+    ///
+    /// From vodka (skuza-oss/vodka, GPL-3.0-or-later) as at v0.7.7, its `copy_bundle`.
+    pub(crate) fn copy_views(&self, first: u32, sources: &[u32]) -> bool {
+        let end = self.dynamic_base + self.dynamic;
+        let Some(host) = host() else {
+            return false;
+        };
+        if self.sampler
+            || first < self.dynamic_base
+            || first as usize + sources.len() > end as usize
+            || sources.iter().any(|&s| s >= self.dynamic_base + self.dynamic + STAGED)
+        {
+            return false;
+        }
+        let mut k = 0;
+        while k < sources.len() {
+            let mut n = 1;
+            while k + n < sources.len() && sources[k + n] == sources[k] + n as u32 {
+                n += 1;
+            }
+            // SAFETY: slots of this live heap, the written ones held by the caller's list and
+            // apart from the read ones (dynamic slots it has just taken).
+            unsafe {
+                host.device.CopyDescriptorsSimple(
+                    n as u32,
+                    self.cpu(first + k as u32),
+                    self.cpu(sources[k]),
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                );
+            }
+            k += n;
+        }
+        true
+    }
+
     /// The shader-visible handle of slot `index`.
     pub(crate) fn gpu_handle(&self, index: u32) -> D3D12_GPU_DESCRIPTOR_HANDLE {
         D3D12_GPU_DESCRIPTOR_HANDLE {
@@ -2417,7 +2518,10 @@ impl HostHeap {
             if prev_made != 0 {
                 #[cfg(feature = "diagnostics")]
                 {
-                    let buffer = self.buffers.lock().unwrap_or_else(|e| e.into_inner()).contains(&index);
+                    let buffer = self.index.as_ref().map_or_else(
+                        || self.buffers.lock().unwrap_or_else(|e| e.into_inner()).contains(&index),
+                        |i| i.contains(index),
+                    );
                     let was = prev_made;
                     let what = || match view_at(was as u32, (was >> 32) as u32) {
                         _ if was == REMADE_AWAY => "a record that named another texture since".to_string(),

@@ -77,6 +77,8 @@ fn registered() -> Vec<&'static str> {
     let mut all = cmac_shader::sources().to_vec();
     all.extend_from_slice(cmac_shader::scoped_sources());
     all.extend_from_slice(cmac_shader::aux_sources());
+    // (2026-12-17: the sources of the later switches, keyed only while one is on.)
+    all.extend_from_slice(cmac_shader::later_sources());
     all
 }
 

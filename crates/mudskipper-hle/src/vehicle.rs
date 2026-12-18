@@ -23,7 +23,7 @@
 //! vehicle already, `MUD_KBM_CONTEXT`).
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use mudskipper_loader::callhook::{self, Regs};
 
@@ -41,8 +41,23 @@ const LOCAL_PLAYER: usize = 0x0ab5_6e38;
 const AUTO_CENTER_CALL_SITE: usize = 0x007c_5ee1;
 const AUTO_CENTER_UPDATE: usize = 0x00b6_9900;
 
+/// `camInterface`'s camera directors (`0x145715680`, `0x144e747b0`,
+/// `0x1450ea1c0`): the gameplay one, the two cinematic ones and the one
+/// rendered now (2026-12-18, from the NVIDIA engine's `vehicle.rs`, which
+/// has them from LarpCity, larpcity/larp, GPL-3.0-or-later).
+const CAM_GAMEPLAY_DIRECTOR: usize = 0x099f_ece8;
+const CAM_CINEMATIC_DIRECTOR: usize = 0x098c_1470;
+const CAM_CINEMATIC_ALT_DIRECTOR: usize = 0x098c_1478;
+const CAM_DOMINANT_DIRECTOR: usize = 0x098c_14e8;
+/// `camBaseDirector::m_RenderState` (0 rendering, 1 in, 2 out, 3 not) and `m_Paused`.
+const CAM_DIR_RENDER_STATE_OFF: u64 = 0x258;
+const CAM_DIR_PAUSED_OFF: u64 = 0x25e;
+
 /// The image, once the hook is in (0: not).
 static BASE: AtomicUsize = AtomicUsize::new(0);
+/// The image, for [`playing`] and [`is_cinematic_camera_active`], once a
+/// reader that needs them is in ([`know_image`]; 0: not).
+static IMAGE: AtomicUsize = AtomicUsize::new(0);
 static AC_AFTER: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
@@ -71,6 +86,13 @@ fn wanted() -> bool {
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.
 pub unsafe fn install(blake3_hex: &str, base: usize) {
+    // The play state for F1's stick rows and field of view (2026-12-18),
+    // whatever the auto-centre switch says.
+    if blake3_hex.to_ascii_lowercase().starts_with(BUILD_1_0_2_1) {
+        // SAFETY: the caller's image, of the build checked.
+        unsafe { know_image(base) };
+        mudskipper_gpu::title_options::hooked(mudskipper_gpu::title_options::Hook::Sticks);
+    }
     if !wanted() {
         return;
     }
@@ -188,6 +210,70 @@ unsafe fn hold(ac: u64, h: f32, p: f32) {
     }
 }
 
+/// Lets [`playing`] and [`is_cinematic_camera_active`] read the image at
+/// `base` (the field of view's hook, `crate::fov`).
+///
+/// # Safety
+/// `base` is the mapped build 1.0.2.1 image.
+pub unsafe fn know_image(base: usize) {
+    IMAGE.store(base, Ordering::Release);
+}
+
+/// The title is in play: no front end, pause or map.
+pub fn playing() -> bool {
+    let base = IMAGE.load(Ordering::Acquire);
+    base != 0 && in_play(base)
+}
+
+/// Whether the player is in a vehicle (`gameinput`'s player state).
+pub fn in_vehicle() -> bool {
+    crate::modules::gameinput::player_in_vehicle()
+}
+
+/// # Safety
+/// `dir` may be any value; `dominant` is the director rendered now.
+unsafe fn director_rendering(dir: u64, dominant: u64) -> bool {
+    if !ptr_ok(dir) {
+        return false;
+    }
+    if dir == dominant {
+        return true;
+    }
+    // SAFETY: a pointer-checked `camBaseDirector*` from `.data`.
+    unsafe {
+        let render_state = ((dir + CAM_DIR_RENDER_STATE_OFF) as *const u32).read_unaligned();
+        let paused = ((dir + CAM_DIR_PAUSED_OFF) as *const u8).read();
+        paused == 0 && render_state < 3
+    }
+}
+
+/// # Safety
+/// `base` is the build 1.0.2.1 image (or a test's memory over every
+/// director's slot).
+unsafe fn cinematic_camera_active_in(base: usize) -> bool {
+    // SAFETY: the caller's; the directors' globals lie in `.data`.
+    unsafe {
+        let dominant = ((base + CAM_DOMINANT_DIRECTOR) as *const u64).read_unaligned();
+        let gameplay = ((base + CAM_GAMEPLAY_DIRECTOR) as *const u64).read_unaligned();
+        let cin_a = ((base + CAM_CINEMATIC_DIRECTOR) as *const u64).read_unaligned();
+        let cin_b = ((base + CAM_CINEMATIC_ALT_DIRECTOR) as *const u64).read_unaligned();
+        director_rendering(cin_a, dominant) || director_rendering(cin_b, dominant) || (ptr_ok(dominant) && ptr_ok(gameplay) && dominant != gameplay)
+    }
+}
+
+/// Whether the title's cinematic camera (or another camera that is not the
+/// gameplay one) is rendering.
+pub fn is_cinematic_camera_active() -> bool {
+    static LAST: AtomicBool = AtomicBool::new(false);
+    let base = IMAGE.load(Ordering::Acquire);
+    // SAFETY: `IMAGE` is set only for build 1.0.2.1.
+    let active = base != 0 && in_play(base) && unsafe { cinematic_camera_active_in(base) };
+    if LAST.swap(active, Ordering::Relaxed) != active {
+        tracing::info!(cinematic = active, "vehicle: cinematic camera changed");
+    }
+    active
+}
+
 /// The title is in play: no front end, pause or map, and a local player.
 fn in_play(base: usize) -> bool {
     if crate::mapmouse::is_map_active() {
@@ -214,6 +300,23 @@ mod tests {
         unsafe { reset_spring(spring.as_mut_ptr(), 2.5) };
         let f = |at: usize| f32::from_le_bytes(spring[at..at + 4].try_into().unwrap());
         assert_eq!((f(0), f(4), f(0x10), f(0x18)), (2.5, 0.0, 2.5, 1.0));
+    }
+
+    #[test]
+    fn a_camera_other_than_the_gameplay_one_is_cinematic() {
+        // Our own memory over the span of the directors' slots only.
+        let low = CAM_CINEMATIC_DIRECTOR;
+        let mut span = vec![0u64; (CAM_GAMEPLAY_DIRECTOR + 8 - low) / 8];
+        let at = |rva: usize| (rva - low) / 8;
+        span[at(CAM_GAMEPLAY_DIRECTOR)] = 0x10_0000;
+        span[at(CAM_DOMINANT_DIRECTOR)] = 0x10_0000;
+        let base = span.as_ptr() as usize - low;
+        // SAFETY: every director's slot lies in `span` (no cinematic one set).
+        assert!(!unsafe { cinematic_camera_active_in(base) });
+        span[at(CAM_DOMINANT_DIRECTOR)] = 0x20_0000;
+        let base = span.as_ptr() as usize - low;
+        // SAFETY: as above.
+        assert!(unsafe { cinematic_camera_active_in(base) });
     }
 
     #[test]

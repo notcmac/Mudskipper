@@ -88,6 +88,16 @@ static MADE: Mutex<Option<Made>> = Mutex::new(None);
 /// order they were made in), set once.
 static PRIMED: OnceLock<HashMap<Words, u32>> = OnceLock::new();
 
+// 2026-12-15: the first preparation grew from 20 to 25 samplers. A fresh
+// device can prime the new places. Never reuse this device's unknown slots.
+static EXTENDED: AtomicBool = AtomicBool::new(false);
+static SAVE_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Report only persisted additions that the next device can use (2026-12-15).
+pub(super) fn preload_status() -> (bool, bool) {
+    (EXTENDED.load(Ordering::Acquire) && kept_setting().is_none(), SAVE_FAILED.load(Ordering::Acquire))
+}
+
 fn on() -> bool {
     ON.load(Ordering::Relaxed)
 }
@@ -230,8 +240,14 @@ fn sync(device: &ID3D12Device, mine: &[Words]) -> (usize, Vec<Words>) {
             added.insert(0, '\n');
         }
         if let Err(e) = file.seek(SeekFrom::End(0)).and_then(|_| file.write_all(added.as_bytes())) {
+            // 2026-12-15: an unwritten list cannot be primed by a new process.
+            SAVE_FAILED.store(true, Ordering::Release);
             tracing::warn!(error = %e, "the list of static samplers was not written");
+        } else {
+            EXTENDED.store(true, Ordering::Release);
         }
+    } else if file.is_none() && !added.is_empty() && super::blobs::dir().is_some() {
+        SAVE_FAILED.store(true, Ordering::Release);
     }
     drop(file);
     let mut seen = SEEN.write().unwrap_or_else(|e| e.into_inner());

@@ -140,12 +140,6 @@ pub fn message(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> Option<is
     if key_down || key_up {
         let vk = wparam as u16;
         let repeat = lparam & (1 << 30) != 0;
-        // The F11 mod menu's key, and its own keys while it shows (ported
-        // from larp's mod menu, 2026-12-11, the user's request to bring the
-        // Larp+ menus to this engine): `super::modmenu::key`.
-        if super::modmenu::key(vk, key_down, repeat) {
-            return Some(0);
-        }
         // The shared hotkey table (`mudskipper_menu::keys`, plan UI-9,
         // 2026-12-07): each key acts with exactly its modifiers, as in larp.
         // F1 and F10 the menu; F3 and F9 the HUD; F5 the specs; F2 the
@@ -349,10 +343,6 @@ pub(crate) fn poll() {
     let Some(hwnd) = foreground else {
         return;
     };
-    // The F11 mod menu's keys here too; while its panel shows they are its
-    // own (2026-12-11, the port of larp's mod menu): the keys below are
-    // still followed, so a key it took (F1 over it) is not taken again here.
-    let taken = super::modmenu::poll();
     for (i, vk) in [
         VK_F1, VK_F3, VK_ESCAPE, VK_LBUTTON, VK_F2, VK_F4, VK_OEM_4, VK_OEM_6, VK_F5, VK_F7, VK_F9,
         VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_F8,
@@ -362,7 +352,7 @@ pub(crate) fn poll() {
     {
         // SAFETY: a plain query.
         let down = unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
-        if DOWN[i].swap(down, Relaxed) == down || taken {
+        if DOWN[i].swap(down, Relaxed) == down {
             continue;
         }
         match (i, down) {
@@ -414,7 +404,7 @@ pub(crate) fn poll() {
             _ => {}
         }
     }
-    if super::captured() && !taken {
+    if super::captured() {
         let mut pos = POINT::default();
         // SAFETY: room for the answer.
         if unsafe { GetCursorPos(&mut pos) } != 0 {
@@ -578,13 +568,6 @@ pub fn pad(buttons: u32) {
     static HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     static NEXT_REPEAT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if !super::enabled() {
-        return;
-    }
-    // The F11 mod menu's pad chord (RB and the d-pad's left by default), and
-    // its buttons while its panel shows (2026-12-11, the port of larp's mod
-    // menu): `super::modmenu::pad`. What was held is kept for the menu's keys.
-    if super::modmenu::pad(buttons) {
-        HELD.store(buttons, Relaxed);
         return;
     }
     let before = HELD.swap(buttons, Relaxed);

@@ -116,6 +116,11 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{Interface, PCSTR, s};
 
+// 2026-12-15: bounded short-description cache for repeated host RT sizing.
+mod sizes;
+
+pub(crate) fn report_trial_sizes() { sizes::report(); }
+
 use crate::askwhy::{Ask, Who};
 use crate::host::{HostList, host, transition};
 use crate::sparse::{Class, Span, Sparse};
@@ -551,38 +556,160 @@ impl Drop for Range {
 
 /// Free runs of a range of bytes, taken first fit: offset to length, none touching another. The
 /// positions' pool ([`Pool`]) and each buffer of the prebuilt structures ([`Slab`]) are one.
-struct Runs(BTreeMap<u64, u64>);
+// 2026-12-15: adapt vodka #2954 at afaf7be (GPL-3.0-or-later).
+// Cache a proof that small gaps cannot fit. Never change placement order.
+struct Runs {
+    skip_gaps: bool,
+    free: BTreeMap<u64, u64>,
+    /// Every run starting before `resume` has at most `prefix_max` bytes.
+    /// Use `u64::MAX` when the bound covers the whole map.
+    resume: u64,
+    prefix_max: u64,
+}
 
 impl Runs {
     /// `len` bytes, all free.
     fn new(len: u64) -> Runs {
-        Runs(BTreeMap::from([(0, len)]))
+        Self::new_with(len, crate::rev5::gaps())
     }
 
-    /// The first free run of `len` bytes.
+    fn new_with(len: u64, skip_gaps: bool) -> Runs {
+        Runs {
+            skip_gaps,
+            free: BTreeMap::from([(0, len)]),
+            resume: 0,
+            prefix_max: 0,
+        }
+    }
+
+    /// Skip the prefix only if even its upper bound is too small. A smaller
+    /// request can still take an earlier run without invalidating the bound:
+    /// taking bytes only shortens a run and moves its start to the right.
+    fn find(&mut self, len: u64) -> Option<(u64, u64)> {
+        let start = if len > self.prefix_max {
+            self.resume
+        } else {
+            0
+        };
+        if start == u64::MAX {
+            return None;
+        }
+        let mut largest = if start == 0 { 0 } else { self.prefix_max };
+        for (&at, &free) in self.free.range(start..) {
+            if free < len {
+                largest = largest.max(free);
+                continue;
+            }
+            if at >= self.resume {
+                self.resume = at;
+                self.prefix_max = largest;
+            }
+            return Some((at, free));
+        }
+        self.resume = u64::MAX;
+        self.prefix_max = largest;
+        None
+    }
+
+    /// Take `len` bytes from the first run that fits.
     fn take(&mut self, len: u64) -> Option<u64> {
-        let (&at, &free) = self.0.iter().find(|e| *e.1 >= len)?;
-        self.0.remove(&at);
+        // No search needed on an unfragmented buffer.
+        let (at, free) = if !self.skip_gaps {
+            let (&at, &free) = self.free.iter().find(|e| *e.1 >= len)?;
+            self.free.remove(&at);
+            (at, free)
+        } else if self.free.len() <= 1 {
+            let entry = self.free.first_entry()?;
+            if *entry.get() < len {
+                return None;
+            }
+            entry.remove_entry()
+        } else {
+            let (at, free) = self.find(len)?;
+            self.free.remove(&at);
+            (at, free)
+        };
         if free > len {
-            self.0.insert(at + len, free - len);
+            self.free.insert(at + len, free - len);
         }
         Some(at)
     }
-
     /// `len` bytes at `at` free again, joined with the free runs beside them.
     fn give(&mut self, at: u64, len: u64) {
         let (mut from, mut n) = (at, len);
-        if let Some((&before, &l)) = self.0.range(..at).next_back()
+        if let Some((&before, &l)) = self.free.range(..at).next_back()
             && before + l == at
         {
-            self.0.remove(&before);
+            self.free.remove(&before);
             from = before;
             n += l;
         }
-        if let Some(l) = self.0.remove(&(at + len)) {
+        if let Some(l) = self.free.remove(&(at + len)) {
             n += l;
         }
-        self.0.insert(from, n);
+        // A returned range can join both neighbours. Check the combined
+        // run before letting a later search skip it.
+        if self.skip_gaps && from < self.resume && n > self.prefix_max {
+            self.resume = from;
+        }
+        self.free.insert(from, n);
+    }
+}
+
+#[cfg(test)]
+mod runs_tests {
+    use super::Runs;
+
+    #[test]
+    fn first_fit_after_a_miss_and_a_two_sided_merge() {
+        let mut runs = Runs::new_with(256, true);
+        assert_eq!(runs.take(272), None);
+        for i in 0..8 {
+            assert_eq!(runs.take(32), Some(i * 32));
+        }
+        assert_eq!(runs.take(16), None);
+        for at in [32, 96, 160] {
+            runs.give(at, 32);
+        }
+        assert_eq!(runs.take(48), None);
+        assert_eq!(runs.take(64), None);
+        assert_eq!(runs.take(32), Some(32));
+        runs.give(32, 32);
+        runs.give(64, 32);
+        assert_eq!(runs.take(80), Some(32));
+        assert_eq!(runs.take(16), Some(112));
+        assert_eq!(runs.take(32), Some(160));
+    }
+
+    #[test]
+    fn first_fit_matches_a_linear_search_during_reuse() {
+        let mut runs = Runs::new_with(4096, true);
+        let mut baseline = Runs::new_with(4096, false);
+        let mut live = [None; 64];
+        let mut seed = 1u32;
+        for _ in 0..4096 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let slot = &mut live[(seed >> 26) as usize];
+            if let Some((at, len)) = slot.take() {
+                runs.give(at, len);
+                baseline.give(at, len);
+            }
+            let len = u64::from(1 + (seed >> 16) % 12) * 16;
+            let first = runs
+                .free
+                .iter()
+                .find(|&(_, &n)| n >= len)
+                .map(|(&at, _)| at);
+            let taken = runs.take(len);
+            assert_eq!(taken, first);
+            assert_eq!(taken, baseline.take(len));
+            assert_eq!(runs.free, baseline.free);
+            *slot = taken.map(|at| (at, len));
+        }
+        for (at, len) in live.into_iter().flatten() {
+            runs.give(at, len);
+        }
+        assert_eq!(runs.take(4096), Some(0));
     }
 }
 
@@ -760,13 +887,19 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
 /// caller is.
 #[track_caller]
 fn buffer(size: u64, state: D3D12_RESOURCE_STATES, what: &'static str) -> Option<ID3D12Resource> {
+    // 2026-12-17. Regular scratch and inputs stay in the shared card pool.
+    buffer_placed(size, state, what, Some(crate::heaps::Kind::Card))
+}
+
+// 2026-12-17. Keep large one-off BLAS allocations out of reusable RT slabs.
+fn buffer_placed(size: u64, state: D3D12_RESOURCE_STATES, what: &'static str, kind: Option<crate::heaps::Kind>) -> Option<ID3D12Resource> {
     let host = host()?;
     // A piece of a heap of ours (`crate::heaps`): a build writes its
     // structure and uses its scratch as it likes, and the decoded inputs and
     // instance arrays are written before the build reads them.
-    if let Some(made) = crate::heaps::buffer(
+    if let Some(kind) = kind && let Some(made) = crate::heaps::buffer(
         &host.device,
-        crate::heaps::Kind::Card,
+        kind,
         crate::hostmem::Pool::RayTracing,
         size.max(256).next_multiple_of(256),
         state,
@@ -1044,6 +1177,9 @@ struct Structure {
     /// Built with `ALLOW_COMPACTION` (a clone keeps the flag; a compacted structure is not
     /// compacted again).
     compactable: bool,
+    /// 2026-12-17. Does the post-build fence belong to this range's
+    /// producer? A clone inherits the size but its own write can be pending.
+    prebuilt_source: PrebuiltSource,
     /// Where the card writes the compacted size of the full build it stands on (a [`PostBuild`]
     /// and its qword), kept through its updates: the size the title is given (only a full build
     /// asks) and sizes a compaction copy's destination from.
@@ -1093,6 +1229,13 @@ impl Structure {
 struct PostBuild {
     resource: ID3D12Resource,
     data: *mut u8,
+    /// 2026-12-17 (`CMAC_RT_COMPACT_PREBUILT=1` only; ported from vodka v0.7.7, tag 6a4f304,
+    /// GPL-3.0-or-later, whose producer claim ends at retirement): set once the submission of
+    /// the rehydrate list that writes these sizes has finished on the card ([`PostLanded`]), a
+    /// fence and not the qword turning non-zero. Why: a layer-initiated compaction copy has no
+    /// title synchronisation behind it, so its source must be known finished. Never set (and
+    /// never read) with the switch off.
+    landed: std::sync::atomic::AtomicBool,
 }
 
 // SAFETY: D3D12 objects are free-threaded; `data` is a persistent mapping only read.
@@ -1799,7 +1942,7 @@ impl Lease {
             Some(f) => f,
             None => {
                 let whole = if len > SLAB_OWN { len } else { SLAB };
-                let (resource, _) = structure_buffer(whole, "ray tracing prebuilt structures", false)?;
+                let (resource, _) = structure_buffer(whole, "ray tracing prebuilt structures", false, len > SLAB_OWN)?;
                 crate::host::name(&resource, || "host ray tracing: prebuilt structures".into());
                 // SAFETY: a live buffer.
                 let gpu = unsafe { resource.GetGPUVirtualAddress() };
@@ -1916,7 +2059,7 @@ const ASIDE_MOST: usize = 16;
 /// [`BLOCK_CHUNK`]; its card range is its whole size, and one set aside costs no memory) where
 /// one can be made, else a whole one. `None` when no buffer could be made, or every one tried
 /// met the range.
-fn structure_buffer(size: u64, what: &'static str, reserved: bool) -> Option<(ID3D12Resource, Option<Arc<Sparse>>)> {
+fn structure_buffer(size: u64, what: &'static str, reserved: bool, own: bool) -> Option<(ID3D12Resource, Option<Arc<Sparse>>)> {
     const STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
     let mut aside = Vec::new();
     loop {
@@ -1930,7 +2073,9 @@ fn structure_buffer(size: u64, what: &'static str, reserved: bool) -> Option<(ID
                 if reserved {
                     crate::sparse::whole(Class::Structures);
                 }
-                (buffer(size, STATE, what)?, None)
+                // 2026-12-17. The optional fixed heap class applies only to prebuilt slabs.
+                let kind = if reserved { Some(crate::heaps::Kind::Card) } else { crate::heaps::rt_slab_kind(size,own) };
+                (buffer_placed(size, STATE, what, kind)?, None)
             }
         };
         // SAFETY: a live buffer.
@@ -1961,7 +2106,7 @@ pub(crate) fn block(size: u64, title: impl FnOnce(u64) -> u64) -> u64 {
     if ready().is_none() {
         return title(size);
     }
-    let Some((resource, sparse)) = structure_buffer(size, "ray tracing structure memory", true) else {
+    let Some((resource, sparse)) = structure_buffer(size, "ray tracing structure memory", true, false) else {
         C[C_BLOCKS_TITLE].fetch_add(1, Ordering::Relaxed);
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| {
@@ -2555,7 +2700,8 @@ struct Job {
     /// A build's: its range of the title's scratch buffer, the host address and the bytes
     /// ([`title_scratch`]). `None` for a rehydrate's: the title gives a rehydrate no scratch,
     /// and the layer's own is used.
-    scratch: Option<(u64, u64)>,
+    // 2026-12-15: retain the exact scratch identity only for the scoped trial.
+    scratch: Option<(u64, u64, Option<ID3D12Resource>)>,
     /// Where the title asks for the structure's compacted size (its post-build
     /// descriptions' destinations).
     posts: Vec<u64>,
@@ -2633,7 +2779,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
 /// reuse the buffer the title puts an unordered access barrier, as on the console. Refused,
 /// counted (the record at `dest` ends), when the description names no scratch, the address
 /// is in no memory the card owns, or its host address is not on 256 bytes.
-fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
+fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64, Option<ID3D12Resource>)> {
     let refuse = |why: usize| {
         C[why].fetch_add(1, Ordering::Relaxed);
         map().as_mut().and_then(|m| gone(m, dest));
@@ -2660,8 +2806,10 @@ fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
     if !gpu.is_multiple_of(256) {
         return refuse(C_SCRATCH_UNALIGNED);
     }
+    // 2026-12-15: use the same resource as the recorded GPU address. COPIES keeps it live.
+    let identity = crate::rev4::scoped_rt().then(|| copy.buffer.clone());
     COPIES.with(|c| c.borrow_mut().push((copy, at, range)));
-    Some((gpu, range))
+    Some((gpu, range, identity))
 }
 
 /// The compacted-size asks of the 80-byte build description at `d`: its post-build
@@ -2725,6 +2873,10 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
             job.flags &= !0x20;
+            // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 `rehydrate_flags`): a static
+            // bottom level is built with ALLOW_COMPACTION, before its sizes are queried, so a
+            // later compaction copy is legal. Off: flags unchanged.
+            job.flags = rehydrate_flags(job.flags, job.top, compact_prebuilt_on());
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
             leaf_flags(&job, d, cpu as u64, i);
@@ -2732,6 +2884,630 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         }
     }
     record(list, jobs, true);
+}
+
+// ---- 2026-12-17: opt-in compaction of prebuilt bottom levels (CMAC_RT_COMPACT_PREBUILT=1) ----
+//
+// What: with `CMAC_RT_COMPACT_PREBUILT=1`, a rehydrate's bottom level that takes no update is
+// built with ALLOW_COMPACTION ([`rehydrate_flags`]). Once the submission that built it has
+// finished ([`PostLanded`]), a later list that builds a top level copies it in the compacting
+// mode into a smaller range of a slab ([`compact_prebuilt`]). The map takes the compacted copy
+// only after that copy's own submission has finished ([`land_prebuilt_compactions`]), which
+// bumps [`BOTTOMS`], so the instance pass names the new address from then on. Top levels built
+// before keep the full range alive through their holds.
+// Why: prebuilt static geometry is built at its worst-case size and the title never compacts
+// it; the bytes saved are slab memory. A compaction copy is the same BVH: no quality change.
+// Case: only when the switch is exactly `1`. Otherwise nothing here runs and every path is as
+// before.
+// Hazards kept: (1) a copy's source is read only after its producer's submission finished (a
+// fence via `crate::host::retire`, not the size qword turning non-zero); (2) a source is never
+// written in place while its copy is in flight, and no copy is claimed while a writer is
+// between placement and record ([`PrebuiltClaim`]); (3) both ranges are held by the recording
+// list until its reset and by the pending record until it lands or is abandoned; (4) the map
+// moves to the new range only after the copy's submission finished, and only if the structure
+// there is still the very build copied (same range, same post-build slot); otherwise the copy
+// is dropped. Host lists are never re-run without a reset (`crate::host`, `Repeat::again`), so
+// vodka's per-replay producer claims reduce to the fence in (1).
+// Source: ported from vodka v0.7.7 (tag 6a4f304, GPL-3.0-or-later): `rehydrate_flags`,
+// `worthwhile`, `candidates`, `claim_compactions`, `compact_prebuilt`, `Landed`, `CopyAccess`
+// (which vodka credits to an earlier upstream commit, 0d66ded8f507). Adapted to this file's
+// single-record map: vodka's generations become a (range, post-build slot) identity check, and
+// its landing in a retirement drop becomes a landing on the next recording thread, so no map
+// lock is taken inside a retirement drop.
+
+/// Whether a `CMAC_RT_COMPACT_PREBUILT` value asks for prebuilt compaction: only `1` (2026-12-17).
+fn compact_prebuilt_asked(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+/// `CMAC_RT_COMPACT_PREBUILT` (read once; 2026-12-17, opt-in, off by default).
+fn compact_prebuilt_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = compact_prebuilt_asked(std::env::var("CMAC_RT_COMPACT_PREBUILT").ok().as_deref());
+        if on {
+            tracing::info!("host ray tracing: prebuilt bottom levels compacted (CMAC_RT_COMPACT_PREBUILT=1)");
+        }
+        on
+    })
+}
+
+/// A rehydrate's build flags: never an update (as before). With `enabled`, a bottom level that
+/// takes no update also gets ALLOW_COMPACTION; one that takes updates keeps its flags. vodka v0.7.7
+/// `rehydrate_flags` (2026-12-17).
+fn rehydrate_flags(flags: u32, top: bool, enabled: bool) -> u32 {
+    let flags = flags & !0x20;
+    if enabled && !top && flags & 0x1 == 0 { flags | ALLOW_COMPACTION } else { flags }
+}
+
+/// Compaction copies recorded per top-level call at most: vodka v0.7.7's default for a card
+/// within its budget. It is a constant, not a switch (2026-12-17).
+const PREBUILT_COMPACT_MOST: usize = 64;
+/// Map entries looked at per call at most, from where the last look stopped, so a large map
+/// cannot starve later entries (vodka v0.7.7 `candidates`, 2026-12-17).
+const PREBUILT_WALK: usize = 1024;
+
+/// A compaction is worth a copy only if the compacted range is at least a tenth smaller than
+/// the range it leaves (vodka v0.7.7 `worthwhile`, 2026-12-17).
+fn prebuilt_worthwhile(size: u64, len: u64) -> bool {
+    size != 0 && size.checked_next_multiple_of(256).is_some_and(|n| n <= len - len.div_ceil(10))
+}
+
+/// Two card ranges do not overlap (an overflowing range overlaps; 2026-12-17, vodka v0.7.7
+/// `disjoint_copy`).
+fn ranges_disjoint(a: u64, a_len: u64, b: u64, b_len: u64) -> bool {
+    // 2026-12-17. Validate both ends before accepting either ordering.
+    let (Some(a_end), Some(b_end)) = (a.checked_add(a_len), b.checked_add(b_len)) else { return false };
+    a_end <= b || b_end <= a
+}
+
+// 2026-12-17. Only the original static rehydrate producer publishes a
+// fence for these exact bytes. A slab-backed clone can carry its source's
+// completed size while the clone command has not even been submitted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrebuiltSource {
+    Original,
+    Other,
+}
+
+impl PrebuiltSource {
+    fn build(rehydrate: bool, top: bool, flags: u32) -> Self {
+        let mutable = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0 as u32
+            | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE.0 as u32;
+        if rehydrate && !top && flags & (mutable | ALLOW_COMPACTION) == ALLOW_COMPACTION {
+            Self::Original
+        } else {
+            Self::Other
+        }
+    }
+
+    fn ready(self, landed: bool) -> bool {
+        self == Self::Original && landed
+    }
+}
+
+/// Per name (2026-12-17, vodka v0.7.7 `CopyAccess` reduced to this file's writers): builds of
+/// a range of a slab between their placement and their record ([`PrebuiltWriter`]), and
+/// whether a compaction copy of it is in flight. A copy is claimed only with no writer. A
+/// writer that arrives while a copy is in flight never writes in place.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PrebuiltClaim {
+    writers: usize,
+    compacting: bool,
+}
+
+/// Names with a writer or a copy in flight (an entry is removed once idle). Lock order: the
+/// map's lock before this one, never the reverse.
+static PREBUILT_CLAIMS: Mutex<BTreeMap<u64, PrebuiltClaim>> = Mutex::new(BTreeMap::new());
+
+fn prebuilt_claims() -> std::sync::MutexGuard<'static, BTreeMap<u64, PrebuiltClaim>> {
+    PREBUILT_CLAIMS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A writer of `name` enters; whether it may write in place (no copy in flight).
+fn writer_enters(claims: &mut BTreeMap<u64, PrebuiltClaim>, name: u64) -> bool {
+    let c = claims.entry(name).or_default();
+    c.writers += 1;
+    !c.compacting
+}
+
+fn writer_leaves(claims: &mut BTreeMap<u64, PrebuiltClaim>, name: u64) {
+    if let Some(c) = claims.get_mut(&name) {
+        c.writers = c.writers.saturating_sub(1);
+        if c.writers == 0 && !c.compacting {
+            claims.remove(&name);
+        }
+    }
+}
+
+/// Claims a compaction copy of `name`: only with no writer and no copy in flight.
+fn compaction_claimed(claims: &mut BTreeMap<u64, PrebuiltClaim>, name: u64) -> bool {
+    let c = claims.entry(name).or_default();
+    if c.writers == 0 && !c.compacting {
+        c.compacting = true;
+        return true;
+    }
+    false
+}
+
+/// A claimed copy landed or was abandoned (either only once the card no longer runs it).
+fn compaction_ends(claims: &mut BTreeMap<u64, PrebuiltClaim>, name: u64) {
+    if let Some(c) = claims.get_mut(&name) {
+        c.compacting = false;
+        if c.writers == 0 {
+            claims.remove(&name);
+        }
+    }
+}
+
+/// A build into a range of a slab, a writer of its name until dropped ([`record_jobs`]);
+/// `None` with the switch off (2026-12-17).
+struct PrebuiltWriter {
+    name: u64,
+    in_place: bool,
+}
+
+impl PrebuiltWriter {
+    fn enter(name: u64) -> Option<PrebuiltWriter> {
+        compact_prebuilt_on().then(|| PrebuiltWriter { name, in_place: writer_enters(&mut prebuilt_claims(), name) })
+    }
+}
+
+impl Drop for PrebuiltWriter {
+    fn drop(&mut self) {
+        writer_leaves(&mut prebuilt_claims(), self.name);
+    }
+}
+
+/// Retired at a rehydrate list's submission: dropped once that submission has finished, when
+/// its post-build sizes are final (2026-12-17).
+struct PostLanded(Arc<PostBuild>);
+
+impl Drop for PostLanded {
+    fn drop(&mut self) {
+        self.0.landed.store(true, Ordering::Release);
+    }
+}
+
+/// What a pending compaction copy is now (2026-12-17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrebuiltOutcome {
+    /// Not submitted yet, or its submission still runs.
+    Wait,
+    /// Its submission finished: the copy is whole.
+    Land,
+    /// Its list was reset without being submitted: never run.
+    Abandon,
+}
+
+/// `released` is read first: a list is reset only after its submission finished, so a reset
+/// seen with `submitted` unset is a list that never ran. If the order is ever observed wrongly,
+/// the result is only a wasted copy, never an early landing.
+fn prebuilt_outcome(submitted: bool, finished: bool, released: bool) -> PrebuiltOutcome {
+    if finished {
+        PrebuiltOutcome::Land
+    } else if released && !submitted {
+        PrebuiltOutcome::Abandon
+    } else {
+        PrebuiltOutcome::Wait
+    }
+}
+
+/// One compaction copy of a prebuilt bottom level, from its claim until it lands or is
+/// abandoned (vodka v0.7.7 `Compaction`, 2026-12-17).
+struct PrebuiltCompaction {
+    name: u64,
+    old: Arc<Lease>,
+    new: Arc<Lease>,
+    /// The post-build slot of the build copied: with `old`, which build this is.
+    slot: (Arc<PostBuild>, u32),
+    size: u64,
+    submitted: std::sync::atomic::AtomicBool,
+    finished: std::sync::atomic::AtomicBool,
+    released: std::sync::atomic::AtomicBool,
+}
+
+impl PrebuiltCompaction {
+    /// The structure mapped at its name is still the build it copies.
+    fn stands(&self, s: &Structure) -> bool {
+        // 2026-12-17. Revalidate the producer as well as range and qword.
+        s.prebuilt_source == PrebuiltSource::Original
+            && !s.top
+            && !s.updatable
+            && s.lease.as_ref().is_some_and(|l| Arc::ptr_eq(l, &self.old))
+            && s.compacted.as_ref().is_some_and(|c| Arc::ptr_eq(&c.0, &self.slot.0) && c.1 == self.slot.1)
+    }
+
+    fn outcome(&self) -> PrebuiltOutcome {
+        let released = self.released.load(Ordering::Acquire);
+        let submitted = self.submitted.load(Ordering::Acquire);
+        let finished = self.finished.load(Ordering::Acquire);
+        prebuilt_outcome(submitted, finished, released)
+    }
+}
+
+/// Held by the list that records the copy: dropped at its reset, whether it ran or not.
+struct PrebuiltRecorded(Arc<PrebuiltCompaction>);
+
+impl Drop for PrebuiltRecorded {
+    fn drop(&mut self) {
+        self.0.released.store(true, Ordering::Release);
+    }
+}
+
+/// Retired at the copy's submission: dropped once that submission has finished.
+struct PrebuiltFinished(Arc<PrebuiltCompaction>);
+
+impl Drop for PrebuiltFinished {
+    fn drop(&mut self) {
+        self.0.finished.store(true, Ordering::Release);
+    }
+}
+
+/// Copies recorded and not yet landed or abandoned.
+static PREBUILT_PENDING: Mutex<Vec<Arc<PrebuiltCompaction>>> = Mutex::new(Vec::new());
+/// Where the next look at the map starts.
+static PREBUILT_NEXT: AtomicU64 = AtomicU64::new(0);
+/// Copies landed, their bytes before and after, and copies abandoned (for the log).
+static PREBUILT_COMPACTED: AtomicU64 = AtomicU64::new(0);
+static PREBUILT_FROM: AtomicU64 = AtomicU64::new(0);
+static PREBUILT_TO: AtomicU64 = AtomicU64::new(0);
+static PREBUILT_ABANDONED: AtomicU64 = AtomicU64::new(0);
+
+/// The mapped structure is a prebuilt bottom level to compact, and its compacted size: a
+/// range of a slab, built with ALLOW_COMPACTION, taking no update and never updated, its
+/// build's submission finished ([`PostLanded`]), and worth a copy (2026-12-17).
+fn prebuilt_compactable(s: &Structure) -> Option<u64> {
+    if s.top || s.updatable || !s.compactable || s.updated.is_some() || s.span.is_some() {
+        return None;
+    }
+    let lease = s.lease.as_ref()?;
+    let slot = s.compacted.as_ref()?;
+    // 2026-12-17. A completed source fence says nothing about a clone.
+    if !s.prebuilt_source.ready(slot.0.landed.load(Ordering::Acquire)) {
+        return None;
+    }
+    let n = Structure::qword(slot);
+    (n <= s.size && prebuilt_worthwhile(n, lease.len)).then_some(n)
+}
+
+/// Up to [`PREBUILT_COMPACT_MOST`] candidates (name, size, range, slot) among at most
+/// [`PREBUILT_WALK`] entries, skipping names with a writer or a copy in flight.
+#[allow(clippy::type_complexity)]
+fn prebuilt_candidates() -> Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32))> {
+    let mut found = Vec::new();
+    let guard = map_read();
+    let Some(m) = guard.as_ref() else { return found };
+    let claims = prebuilt_claims();
+    let start = PREBUILT_NEXT.load(Ordering::Relaxed);
+    let mut next = start;
+    for (&name, s) in m.range(start..).chain(m.range(..start)).take(PREBUILT_WALK) {
+        next = name.wrapping_add(1);
+        if claims.contains_key(&name) {
+            continue;
+        }
+        let (Some(size), Some(lease), Some(slot)) = (prebuilt_compactable(s), s.lease.as_ref(), s.compacted.as_ref())
+        else {
+            continue;
+        };
+        found.push((name, size, lease.clone(), slot.clone()));
+        if found.len() == PREBUILT_COMPACT_MOST {
+            break;
+        }
+    }
+    PREBUILT_NEXT.store(next, Ordering::Relaxed);
+    found
+}
+
+/// Claims the copies whose structure is still the one sized, under the map's lock, then the
+/// claims' lock. The refused ones are dropped after both locks are released.
+#[allow(clippy::type_complexity)]
+fn prebuilt_claimed(
+    taken: Vec<(u64, u64, Arc<Lease>, (Arc<PostBuild>, u32), Arc<Lease>)>,
+) -> Vec<Arc<PrebuiltCompaction>> {
+    let mut copies = Vec::with_capacity(taken.len());
+    let mut refused = Vec::new();
+    {
+        let guard = map_read();
+        let mut claims = prebuilt_claims();
+        for (name, size, old, slot, new) in taken {
+            let c = PrebuiltCompaction {
+                name,
+                old,
+                new,
+                slot,
+                size,
+                submitted: false.into(),
+                finished: false.into(),
+                released: false.into(),
+            };
+            let ok = guard
+                .as_ref()
+                .and_then(|m| m.get(&name))
+                .is_some_and(|s| c.stands(s) && prebuilt_compactable(s) == Some(size))
+                && size <= c.new.len
+                && ranges_disjoint(c.old.gpu, c.old.len, c.new.gpu, c.new.len)
+                && compaction_claimed(&mut claims, name);
+            if ok { copies.push(Arc::new(c)) } else { refused.push(c) }
+        }
+    }
+    PREBUILT_ABANDONED.fetch_add(refused.len() as u64, Ordering::Relaxed);
+    drop(refused);
+    copies
+}
+
+/// UAV barriers on each resource once.
+fn uav_barriers_once<'a>(resources: impl IntoIterator<Item = &'a ID3D12Resource>) -> Vec<D3D12_RESOURCE_BARRIER> {
+    let mut seen: Vec<usize> = Vec::new();
+    let mut out = Vec::new();
+    for r in resources {
+        let raw = r.as_raw() as usize;
+        if !seen.contains(&raw) {
+            seen.push(raw);
+            out.push(uav_barrier_for(r));
+        }
+    }
+    out
+}
+
+/// Maps the copies whose submission has finished and drops the ones never run. The map's lock
+/// is taken here, on a recording thread, never in a retirement drop (2026-12-17; vodka v0.7.7
+/// `Landed`).
+fn land_prebuilt_compactions() {
+    let done: Vec<(Arc<PrebuiltCompaction>, bool)> = {
+        let mut pending = PREBUILT_PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.is_empty() {
+            return;
+        }
+        let mut done = Vec::new();
+        pending.retain(|c| match c.outcome() {
+            PrebuiltOutcome::Wait => true,
+            o => {
+                done.push((c.clone(), o == PrebuiltOutcome::Land));
+                false
+            }
+        });
+        done
+    };
+    if done.is_empty() {
+        return;
+    }
+    let (mut landed, mut from, mut to) = (0u64, 0u64, 0u64);
+    {
+        let mut guard = map();
+        if let Some(m) = guard.as_mut() {
+            for (c, _) in done.iter().filter(|d| d.1) {
+                // Only the very build copied: one rebuilt, replaced or released since keeps its
+                // own record, and the copy is dropped.
+                let Some(s) = m.get(&c.name).filter(|s| c.stands(s)) else { continue };
+                let data = Structure {
+                    resource: c.new.resource.clone(),
+                    gpu: c.new.gpu,
+                    size: c.size,
+                    lease: Some(c.new.clone()),
+                    span: None,
+                    top: false,
+                    updatable: false,
+                    build_flags: s.build_flags,
+                    geom_sig: s.geom_sig,
+                    holds: None,
+                    range: s.range.clone(),
+                    ranges: None,
+                    // (a compacted structure is not compacted again, as in [`copied`])
+                    compactable: false,
+                    // 2026-12-17. Already compacted, no original producer.
+                    prebuilt_source: PrebuiltSource::Other,
+                    compacted: None,
+                    updated: None,
+                };
+                from += s.size;
+                to += c.size;
+                landed += 1;
+                // (bumps [`BOTTOMS`]: the instance pass names the new address from now on)
+                put(m, c.name, data);
+            }
+        }
+    }
+    {
+        let mut claims = prebuilt_claims();
+        for (c, _) in &done {
+            compaction_ends(&mut claims, c.name);
+        }
+    }
+    PREBUILT_ABANDONED.fetch_add(done.len() as u64 - landed, Ordering::Relaxed);
+    if landed > 0 {
+        let total = PREBUILT_COMPACTED.fetch_add(landed, Ordering::Relaxed) + landed;
+        let from_all = PREBUILT_FROM.fetch_add(from, Ordering::Relaxed) + from;
+        let to_all = PREBUILT_TO.fetch_add(to, Ordering::Relaxed) + to;
+        tracing::debug!(
+            landed,
+            from,
+            to,
+            total,
+            from_all,
+            to_all,
+            abandoned = PREBUILT_ABANDONED.load(Ordering::Relaxed),
+            "host ray tracing: prebuilt bottom levels compacted (CMAC_RT_COMPACT_PREBUILT)"
+        );
+    }
+    // (the old ranges and records are let go here, outside every lock)
+    drop(done);
+}
+
+/// On `l`, after a call's builds that include a top level: lands the finished copies, then
+/// records new ones (vodka v0.7.7 `compact_prebuilt`, 2026-12-17).
+fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
+    land_prebuilt_compactions();
+    let found = prebuilt_candidates();
+    if found.is_empty() {
+        return;
+    }
+    let mut taken = Vec::with_capacity(found.len());
+    for (name, size, old, slot) in found {
+        // (may make a slab: neither the map's lock nor the claims are held here)
+        let Some(new) = Lease::take(size) else {
+            PREBUILT_ABANDONED.fetch_add(1, Ordering::Relaxed);
+            break;
+        };
+        taken.push((name, size, old, slot, Arc::new(new)));
+    }
+    let copies = prebuilt_claimed(taken);
+    if copies.is_empty() {
+        return;
+    }
+    let before = uav_barriers_once(copies.iter().flat_map(|c| [&c.old.resource, &c.new.resource]));
+    let after = uav_barriers_once(copies.iter().map(|c| &c.new.resource));
+    l.note_rt_write();
+    l.noted_barrier();
+    // SAFETY: an open list. Both ranges of every copy are held by the list until its reset
+    // (after it has run) and by the pending record. Each source's build finished before this
+    // list is submitted (its submission retired, [`PostLanded`]), and the claims keep it
+    // unwritten until the copy lands or is abandoned.
+    unsafe {
+        l4.ResourceBarrier(&before);
+        for c in &copies {
+            l4.CopyRaytracingAccelerationStructure(
+                c.new.gpu,
+                c.old.gpu,
+                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT,
+            );
+        }
+        l4.ResourceBarrier(&after);
+    }
+    for c in &copies {
+        l.keep(&c.old.resource);
+        l.keep(&c.new.resource);
+        l.hold(Box::new(PrebuiltRecorded(c.clone())));
+    }
+    let landing = copies.clone();
+    l.defer_host(move || {
+        for c in &landing {
+            c.submitted.store(true, Ordering::Release);
+        }
+        crate::host::retire(landing.iter().cloned().map(PrebuiltFinished).collect::<Vec<_>>());
+    });
+    PREBUILT_PENDING.lock().unwrap_or_else(|e| e.into_inner()).extend(copies);
+}
+
+#[cfg(test)]
+mod prebuilt_compaction_tests {
+    //! 2026-12-17 (CMAC_RT_COMPACT_PREBUILT): the pure parts of the prebuilt compaction port
+    //! (vodka v0.7.7, tag 6a4f304, GPL-3.0-or-later).
+    use super::{
+        ALLOW_COMPACTION, PrebuiltClaim, PrebuiltOutcome, PrebuiltSource, compact_prebuilt_asked, compaction_claimed, compaction_ends,
+        prebuilt_outcome, prebuilt_worthwhile, ranges_disjoint, rehydrate_flags, writer_enters, writer_leaves,
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn the_switch_is_opt_in_and_only_one() {
+        assert!(!compact_prebuilt_asked(None));
+        assert!(!compact_prebuilt_asked(Some("")));
+        assert!(!compact_prebuilt_asked(Some("0")));
+        assert!(!compact_prebuilt_asked(Some("on")));
+        assert!(!compact_prebuilt_asked(Some("true")));
+        assert!(!compact_prebuilt_asked(Some("11")));
+        assert!(compact_prebuilt_asked(Some("1")));
+        assert!(compact_prebuilt_asked(Some(" 1 ")));
+    }
+
+    #[test]
+    fn only_static_bottom_levels_gain_allow_compaction() {
+        // Off: as before (never an update), nothing added.
+        assert_eq!(rehydrate_flags(0x8 | 0x20, false, false), 0x8);
+        assert_eq!(rehydrate_flags(0x4, false, false), 0x4);
+        // On: a bottom level that takes no update gains the flag, other flags kept.
+        assert_eq!(rehydrate_flags(0x8, false, true), 0x8 | ALLOW_COMPACTION);
+        assert_eq!(rehydrate_flags(0x4 | 0x20, false, true), 0x4 | ALLOW_COMPACTION);
+        assert_eq!(rehydrate_flags(ALLOW_COMPACTION, false, true), ALLOW_COMPACTION);
+        // One that takes updates, and any top level, keeps its flags.
+        assert_eq!(rehydrate_flags(0x8 | 0x1, false, true), 0x8 | 0x1);
+        assert_eq!(rehydrate_flags(0x8, true, true), 0x8);
+        assert_eq!(rehydrate_flags(0x8 | 0x1 | 0x20, true, true), 0x8 | 0x1);
+    }
+
+    #[test]
+    fn a_copy_must_save_at_least_a_tenth() {
+        assert!(!prebuilt_worthwhile(0, 4096));
+        assert!(prebuilt_worthwhile(256, 4096));
+        // 4096 - 410 = 3686: 3584 fits, 3585 rounds to 3840 and does not.
+        assert!(prebuilt_worthwhile(3584, 4096));
+        assert!(!prebuilt_worthwhile(3585, 4096));
+        assert!(!prebuilt_worthwhile(4096, 4096));
+        assert!(!prebuilt_worthwhile(256, 256));
+        assert!(!prebuilt_worthwhile(1, 0));
+        assert!(!prebuilt_worthwhile(u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn ranges_must_not_overlap() {
+        assert!(ranges_disjoint(0, 256, 256, 256));
+        assert!(ranges_disjoint(512, 256, 0, 512));
+        assert!(!ranges_disjoint(0, 512, 256, 256));
+        assert!(!ranges_disjoint(256, 256, 0, 512));
+        assert!(!ranges_disjoint(0x1000, 256, 0x1000, 256));
+        // A range that overflows the address space is taken to overlap.
+        assert!(!ranges_disjoint(u64::MAX - 10, 256, u64::MAX - 100, 256));
+        // 2026-12-17. Only one interval overflows and the other ends first.
+        assert!(!ranges_disjoint(0, 256, u64::MAX - 10, 256));
+        assert!(!ranges_disjoint(u64::MAX - 10, 256, 0, 256));
+    }
+
+    // 2026-12-17. Clones share a compacted size, never producer readiness.
+    #[test]
+    fn inherited_post_build_fence_cannot_authorize_prebuilt_compaction() {
+        let original = PrebuiltSource::build(true, false, ALLOW_COMPACTION | 0x8);
+        assert!(!original.ready(false));
+        assert!(original.ready(true));
+        assert!(!PrebuiltSource::Other.ready(true));
+        assert!(!PrebuiltSource::build(false, false, ALLOW_COMPACTION).ready(true));
+        assert!(!PrebuiltSource::build(true, true, ALLOW_COMPACTION).ready(true));
+        for flags in [0, ALLOW_COMPACTION | 0x1, ALLOW_COMPACTION | 0x20] {
+            assert!(!PrebuiltSource::build(true, false, flags).ready(true));
+        }
+    }
+
+    #[test]
+    fn writers_and_compaction_copies_exclude_each_other() {
+        let mut c = BTreeMap::new();
+        // A writer between placement and record refuses a claim.
+        assert!(writer_enters(&mut c, 7));
+        assert!(!compaction_claimed(&mut c, 7));
+        writer_leaves(&mut c, 7);
+        assert!(c.is_empty());
+        // A claimed copy: a second claim is refused, a writer may not write in place.
+        assert!(compaction_claimed(&mut c, 7));
+        assert!(!compaction_claimed(&mut c, 7));
+        assert!(!writer_enters(&mut c, 7));
+        // Another name is not affected.
+        assert!(writer_enters(&mut c, 8));
+        writer_leaves(&mut c, 8);
+        // The copy ending while the writer is still in flight keeps the writer counted.
+        compaction_ends(&mut c, 7);
+        assert_eq!(c.get(&7), Some(&PrebuiltClaim { writers: 1, compacting: false }));
+        assert!(!compaction_claimed(&mut c, 7));
+        writer_leaves(&mut c, 7);
+        assert!(c.is_empty());
+        // Ending or leaving an unknown name is harmless.
+        compaction_ends(&mut c, 9);
+        writer_leaves(&mut c, 9);
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn a_copy_lands_only_after_its_submission_finished() {
+        use PrebuiltOutcome::{Abandon, Land, Wait};
+        // Recorded, not submitted yet.
+        assert_eq!(prebuilt_outcome(false, false, false), Wait);
+        // Submitted and still running, also once the reset is seen before the retirement.
+        assert_eq!(prebuilt_outcome(true, false, false), Wait);
+        assert_eq!(prebuilt_outcome(true, false, true), Wait);
+        // Finished: whole.
+        assert_eq!(prebuilt_outcome(true, true, false), Land);
+        assert_eq!(prebuilt_outcome(true, true, true), Land);
+        // Reset without a submission: never run, dropped.
+        assert_eq!(prebuilt_outcome(false, false, true), Abandon);
+    }
 }
 
 /// In place of the DLL's `CopyRaytracingAccelerationStructure(list, dest, source, mode)`: a
@@ -2920,6 +3696,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 range,
                 ranges,
                 compactable,
+                // 2026-12-17. Keep the title's size metadata on a clone,
+                // but never use its source fence for layer-initiated copies.
+                prebuilt_source: PrebuiltSource::Other,
                 compacted,
                 updated,
             },
@@ -3039,7 +3818,27 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
 /// build sets later (transforms, decoded indices and positions, the instances) present.
 fn size_job(ready: &Ready, job: &mut Job) {
     let stand_in = ready.empty_gpu;
-    let mut geometries = job.geometries.clone();
+    // 2026-12-15: no allocation or mutating the recorded job for the
+    // common short or already-complete descriptions. Keep the general path.
+    let instances = if job.top && job.count > 0 { stand_in } else { 0 };
+    if crate::rev5::sizes() && job.transforms.is_empty() && job.decodes.is_empty()
+        && job.positions.is_empty()
+    {
+        let inputs = host_inputs(job.top, job.flags & !0x20, job.count, &job.geometries, instances);
+        job.info = sizes::query(&ready.device, &inputs, &job.geometries);
+        return;
+    }
+    let mut short;
+    let mut long;
+    let geometries = if crate::rev5::sizes() && job.geometries.len() <= sizes::SHORT {
+        short = [D3D12_RAYTRACING_GEOMETRY_DESC::default(); sizes::SHORT];
+        let slice = &mut short[..job.geometries.len()];
+        slice.copy_from_slice(&job.geometries);
+        slice
+    } else {
+        long = job.geometries.clone();
+        long.as_mut_slice()
+    };
     for g in job.transforms.iter().map(|t| t.0) {
         geometries[g].Anonymous.Triangles.Transform3x4 = stand_in;
     }
@@ -3049,10 +3848,8 @@ fn size_job(ready: &Ready, job: &mut Job) {
     for g in job.positions.iter().map(|p| p.0) {
         geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = stand_in;
     }
-    let instances = if job.top && job.count > 0 { stand_in } else { 0 };
-    let inputs = host_inputs(job.top, job.flags & !0x20, job.count, &geometries, instances);
-    // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-    unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
+    let inputs = host_inputs(job.top, job.flags & !0x20, job.count, geometries, instances);
+    job.info = sizes::query(&ready.device, &inputs, geometries);
 }
 
 thread_local! {
@@ -3341,17 +4138,26 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
     }
     let stand_in = ready.empty_gpu;
     let sized = header(inputs).and_then(|h| {
-        let mut geometries = Vec::new();
-        if !h.top {
-            for i in 0..u64::from(h.count.min(MOST_GEOMETRIES)) {
-                geometries.push(describe(h.descs + i * 56, stand_in)?.desc);
+        // 2026-12-15: size the same short layouts here as during the build.
+        // Validate every incoming descriptor before consulting cached sizes.
+        let n = if h.top { 0 } else { h.count.min(MOST_GEOMETRIES) as usize };
+        let mut short;
+        let mut long = Vec::new();
+        let geometries: &[_] = if crate::rev5::sizes() && n <= sizes::SHORT {
+            short = [D3D12_RAYTRACING_GEOMETRY_DESC::default(); sizes::SHORT];
+            for (i, dst) in short[..n].iter_mut().enumerate() {
+                *dst = describe(h.descs + i as u64 * 56, stand_in)?.desc;
             }
-        }
+            &short[..n]
+        } else {
+            for i in 0..n {
+                long.push(describe(h.descs + i as u64 * 56, stand_in)?.desc);
+            }
+            &long
+        };
         let instances = if h.top && h.count > 0 { stand_in } else { 0 };
-        let inputs = host_inputs(h.top, h.flags, h.count, &geometries, instances);
-        let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
-        // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-        unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
+        let inputs = host_inputs(h.top, h.flags, h.count, geometries, instances);
+        let info = sizes::query(&ready.device, &inputs, geometries);
         Ok((h.top, h.top.then_some(h.count), info))
     });
     match sized {
@@ -3756,6 +4562,11 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // level's instance array. Entries stay in job-index order for the cursor below.
     type InstanceTable = (ID3D12Resource, Arc<Holds>, Arc<Vec<Arc<Range>>>);
     let mut tables: Vec<(usize, InstanceTable)> = Vec::new();
+    // 2026-12-15: vodka v0.7.5, rt.rs InstanceBatch (GPL-3.0-or-later).
+    // Remember live ranges to order the first dispatch and any subsequent alias.
+    let scoped = crate::rev4::scoped_rt();
+    let mut arrays = Vec::new();
+    let mut concurrent = 0usize;
     for (k, job) in jobs.iter_mut().enumerate() {
         // (an empty top level has its array too: a list recorded while it was empty binds it, and
         // may run after a build with instances)
@@ -3794,7 +4605,14 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             unsafe { std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), data, offsets.len() * 4) };
             (table_gpu, offsets_gpu)
         };
-        ready.copies.instances.bind(l);
+        // 2026-12-15: no intervening pipeline change. Dispatches use distinct outputs
+        // and the shared counter is atomic. Keep the final pool and count barriers.
+        let bind = !scoped || arrays.is_empty();
+        let wait = !scoped || order_array(&mut arrays, array.at, array.len);
+        if bind {
+            ready.copies.instances.bind(l);
+        }
+        concurrent += usize::from(!wait);
         l.hold(Box::new(array.clone()));
         #[cfg(feature = "diagnostics")]
         count_instances(&job.described, table, offsets);
@@ -3815,7 +4633,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             l.list.SetComputeRootUnorderedAccessView(6, array_gpu);
             // The array may be written again in place: after any dispatch on this list that
             // read it.
-            l.list.ResourceBarrier(&[uav_barrier_for(&ready.copies._pool)]);
+            if wait {
+                l.list.ResourceBarrier(&[uav_barrier_for(&ready.copies._pool)]);
+            }
             l.list.Dispatch(job.count.div_ceil(64), 1, 1);
         }
         l.keep(&ready.counts);
@@ -3910,13 +4730,25 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // structure, [`Lease`]): into the mapped one's range where that is one and large
             // enough (the console's rehydrate is in place too, at the same address), else into
             // a new range, and the mapped one's goes back when the new one replaces it.
+            // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 `CopyAccess` writers, tag
+            // 6a4f304): a build into a range of a slab is a writer of its name from here until
+            // its record below (`writer` drops at the end of this iteration, after the map's
+            // lock). While a prebuilt compaction copy of that name is in flight it is not
+            // written in place: it takes a new range, so the copy's source is never rewritten
+            // before the copy has run and its size cannot change under it. An update keeps its
+            // place: it is only of an updatable structure, never a compaction's source. Off:
+            // `writer` is None and placement is as before.
+            let writer = if job.block.is_none() { PrebuiltWriter::enter(job.dest) } else { None };
+            let in_place = updating || writer.as_ref().is_none_or(|w| w.in_place);
             let placed = match &job.block {
                 Some(block) => Some((block.clone(), job.dest, None)),
                 // (2026-12-11, vodka 79a6612: a range of a slab is reused when it holds the
                 // build, or for an update, which writes in place; an oversized bottom level's
                 // updates land here too, [`placed`].)
                 None => match mapped.filter(|s| {
-                    s.0 == job.top && s.5.as_ref().is_some_and(|l| updating || l.len >= info.ResultDataMaxSizeInBytes)
+                    in_place
+                        && s.0 == job.top
+                        && s.5.as_ref().is_some_and(|l| updating || l.len >= info.ResultDataMaxSizeInBytes)
                 }) {
                     Some(s) => {
                         C[C_IN_PLACE].fetch_add(1, Ordering::Relaxed);
@@ -3952,15 +4784,15 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 }
             }
             let need = if updating { info.UpdateScratchDataSizeInBytes } else { info.ScratchDataSizeInBytes };
-            let scratch_pos = match job.scratch {
+            let scratch_pos = match &job.scratch {
                 // (an update the layer makes a full build needs the full build's scratch, more
                 // than the title gave it)
-                Some((_, range)) if need > range => {
+                Some((_, range, _)) if need > *range => {
                     C[C_SCRATCH_SHORT].fetch_add(1, Ordering::Relaxed);
                     gone(m, job.dest);
                     continue;
                 }
-                Some((at, _)) => Ok(at),
+                Some((at, _, _)) => Ok(*at),
                 None => {
                     let offset = scratch_len;
                     scratch_len += need.max(1).next_multiple_of(256);
@@ -4052,6 +4884,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     range,
                     ranges,
                     compactable,
+                    // 2026-12-17. Only this call's own static rehydrate
+                    // ranges are covered by the deferred PostLanded.
+                    prebuilt_source: PrebuiltSource::build(rehydrate, job.top, flags),
                     compacted,
                     updated,
                 },
@@ -4150,6 +4985,19 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         passes = true;
     }
     crate::cardzones::own(l, "layer: ray-tracing structure builds");
+    // 2026-12-15: narrow only scratch-only conflicts on one proven resource.
+    // Unknown or mixed scratch stays global. The pre/post barriers are unchanged.
+    let common = if scoped && descs.len() > 1 {
+        let identity = |k: usize| match &jobs[k].scratch {
+            Some((_, _, resource)) => resource.as_ref(),
+            None => scratch.as_ref(),
+        };
+        identity(descs[0].1).filter(|r| descs.iter().all(|(_, k, _)| identity(*k) == Some(*r)))
+    } else {
+        None
+    };
+    let (mut barriers, mut local, mut scratch_only) = (0, 0, 0);
+    let mut level = None;
     // SAFETY: an open list; the structures, scratch and inputs live while the list holds
     // them; the geometry descriptions live through the calls.
     unsafe {
@@ -4161,7 +5009,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // race on shared scratch or BVH memory. Disjoint builds emit zero extra barriers.
         let mut active_scratch: Vec<(u64, u64)> = Vec::new();
         let mut active_dest: Vec<(u64, u64)> = Vec::new();
-        for ((desc, _, slot), &(at, need, dest_size)) in descs.iter_mut().zip(&scratch_at) {
+        for ((desc, k, slot), &(at, need, dest_size)) in descs.iter_mut().zip(&scratch_at) {
             let s_addr = match at {
                 Ok(title) => title,
                 Err(offset) => base + offset,
@@ -4169,8 +5017,19 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let s_range = (s_addr, s_addr.saturating_add(need));
             let d_addr = desc.DestAccelerationStructureData;
             let d_range = (d_addr, d_addr.saturating_add(dest_size));
-            if batch_needs_barrier(&mut active_scratch, &mut active_dest, s_range, d_range) {
-                l4.ResourceBarrier(&[uav_barrier()]);
+            // 2026-12-15: a level change can read a previous result even with no
+            // byte overlap (vodka v0.7.5 BuildBatch). Keep standard mode untouched.
+            let changed = scoped && level.replace(jobs[*k].top).is_some_and(|top| top != jobs[*k].top);
+            let order = batch_order(&mut active_scratch, &mut active_dest, s_range, d_range, changed, common.is_some());
+            if order != BuildOrder::Independent {
+                barriers += 1;
+                scratch_only += usize::from(order != BuildOrder::Global);
+                if let Some(resource) = common.filter(|_| order == BuildOrder::Scratch) {
+                    local += 1;
+                    l4.ResourceBarrier(&[uav_barrier_for(resource)]);
+                } else {
+                    l4.ResourceBarrier(&[uav_barrier()]);
+                }
             }
             desc.ScratchAccelerationStructureData = s_addr;
             let info = slot.map(|s| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
@@ -4181,12 +5040,30 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         }
         l4.ResourceBarrier(&[uav_barrier()]);
     }
+    crate::rev4::builds(descs.len(), barriers, local, scratch_only, concurrent);
     for (dest, resource, gpu, span, holds) in &tops {
         shown_built(l, *dest, resource, *gpu, span, holds);
     }
     give_sizes(l, post.as_ref(), &jobs, &descs);
+    // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 producer claims released at
+    // retirement, tag 6a4f304): a rehydrate call's compacted sizes are final, and its structures
+    // compactable, only once this list's submission has finished. `retire` from a submission
+    // step waits for this very submission (the step runs after it is counted started).
+    if rehydrate
+        && compact_prebuilt_on()
+        && let Some(p) = &post
+    {
+        let p = p.clone();
+        l.defer_host(move || crate::host::retire(PostLanded(p.clone())));
+    }
     if let Some(scratch) = &scratch {
         l.keep(scratch);
+    }
+    // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT=1; vodka v0.7.7 calls `compact_prebuilt` on a list
+    // that builds a top level): finished compactions are mapped, then new ones recorded after
+    // this call's builds, so the top levels built above name the full ranges they hold.
+    if !rehydrate && compact_prebuilt_on() && jobs.iter().any(|j| j.top) {
+        compact_prebuilt(l, &l4);
     }
     drop(jobs);
     passes
@@ -4205,7 +5082,8 @@ fn post_build(qwords: u64) -> Option<Arc<PostBuild>> {
     crate::host::name(&resource, || "host ray tracing: compacted sizes".into());
     // SAFETY: the mapping of a buffer of that many bytes.
     unsafe { std::ptr::write_bytes(data, 0, qwords as usize * 8) };
-    Some(Arc::new(PostBuild { resource, data }))
+    // 2026-12-17 (CMAC_RT_COMPACT_PREBUILT): not landed until [`PostLanded`] says so.
+    Some(Arc::new(PostBuild { resource, data, landed: false.into() }))
 }
 
 /// After the builds of [`record_jobs`] on `l` (their post-build information
@@ -4455,24 +5333,48 @@ fn ranges_overlap((a0, a1): (u64, u64), (b0, b1): (u64, u64)) -> bool {
     a0 < b1 && b0 < a1
 }
 
-/// Returns `true` when the next acceleration-structure build in a batch overlaps any scratch or
-/// destination interval written since the previous UAV barrier, resetting the active sets to this
-/// build so callers emit a `uav_barrier()` before recording it.
-fn batch_needs_barrier(
+// 2026-12-15: order an entire pool on first use or alias. A wait covers all
+// previous arrays, so start a fresh interval with the current write.
+fn order_array(live: &mut Vec<(u64, u64)>, at: u64, len: u64) -> bool {
+    let range = (at, at.saturating_add(len));
+    let wait = live.is_empty() || live.iter().any(|&old| ranges_overlap(old, range));
+    if wait {
+        live.clear();
+    }
+    live.push(range);
+    wait
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BuildOrder { Independent, Global, Scratch, ScratchGlobal }
+
+// 2026-12-15: scratch-only ordering must NOT retire earlier result hazards.
+// The next build can still overwrite one of them after the narrower wait.
+fn batch_order(
     active_scratch: &mut Vec<(u64, u64)>,
     active_dest: &mut Vec<(u64, u64)>,
     scratch: (u64, u64),
     dest: (u64, u64),
-) -> bool {
-    let overlaps = active_scratch.iter().any(|&r| ranges_overlap(scratch, r))
-        || active_dest.iter().any(|&r| ranges_overlap(dest, r));
-    if overlaps {
+    level_change: bool,
+    common_scratch: bool,
+) -> BuildOrder {
+    let order = if level_change || active_dest.iter().any(|&r| ranges_overlap(dest, r)) {
+        BuildOrder::Global
+    } else if active_scratch.iter().any(|&r| ranges_overlap(scratch, r)) {
+        // 2026-12-15: bound retained destination history on repeatedly reused scratch.
+        if common_scratch && active_dest.len() < 64 { BuildOrder::Scratch } else { BuildOrder::ScratchGlobal }
+    } else {
+        BuildOrder::Independent
+    };
+    if order != BuildOrder::Independent {
         active_scratch.clear();
-        active_dest.clear();
+        if order != BuildOrder::Scratch {
+            active_dest.clear();
+        }
     }
     active_scratch.push(scratch);
     active_dest.push(dest);
-    overlaps
+    order
 }
 
 /// Checks whether an existing structure `(top, updatable, build_flags, geom_sig)` can legally be
@@ -6604,8 +7506,59 @@ mod live_parts_tests {
     }
 
     #[test]
+    fn scoped_waits_keep_all_unordered_results_and_fence_level_changes() {
+        use super::{batch_order, order_array, BuildOrder::*};
+        let (mut s, mut d) = (vec![], vec![]);
+        assert_eq!(batch_order(&mut s, &mut d, (0, 4), (10, 20), false, true), Independent);
+        assert_eq!(batch_order(&mut s, &mut d, (2, 5), (20, 30), false, true), Scratch);
+        assert_eq!(batch_order(&mut s, &mut d, (5, 6), (11, 12), false, true), Global);
+        assert_eq!(batch_order(&mut s, &mut d, (6, 7), (20, 30), true, true), Global);
+        assert_eq!(batch_order(&mut s, &mut d, (6, 7), (30, 40), false, false), ScratchGlobal);
+        let mut arrays = vec![];
+        assert!(order_array(&mut arrays, 8, 8));
+        assert!(!order_array(&mut arrays, 16, 8));
+        assert!(order_array(&mut arrays, 12, 4));
+        assert!(!order_array(&mut arrays, 16, 8));
+    }
+
+    // 2026-12-15: independent byte scoreboard, including repeated scratch use
+    // followed by a much older result alias. Exercise both fallback and scoped paths.
+    #[test]
+    fn build_order_never_reuses_live_bytes_without_a_wait() {
+        use super::{batch_order, BuildOrder::*};
+        let mut seed = 41u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 24) as usize
+        };
+        for scoped in [false, true] {
+            let (mut s, mut d) = (Vec::new(), Vec::new());
+            let (mut scratch, mut dest) = ([false; 264], [false; 264]);
+            for _ in 0..8192 {
+                let (a, b) = (next(), next());
+                let (end_a, end_b) = (a + next() % 8 + 1, b + next() % 8 + 1);
+                let changed = next() < 9;
+                let order = batch_order(&mut s, &mut d, (a as u64, end_a as u64), (b as u64, end_b as u64), changed, scoped);
+                assert!(!changed || order == Global);
+                assert!(scoped || order != Scratch);
+                if order != Independent {
+                    scratch.fill(false);
+                    if order != Scratch {
+                        dest.fill(false);
+                    }
+                }
+                assert!(!scratch[a..end_a].contains(&true));
+                assert!(!dest[b..end_b].contains(&true));
+                scratch[a..end_a].fill(true);
+                dest[b..end_b].fill(true);
+            }
+        }
+    }
+
+    #[test]
     fn batch_needs_barrier_only_on_scratch_or_dest_overlap() {
-        use super::batch_needs_barrier;
+        let batch_needs_barrier = |s: &mut Vec<_>, d: &mut Vec<_>, a, b|
+            super::batch_order(s, d, a, b, false, false) != super::BuildOrder::Independent;
 
         let mut scratch = Vec::new();
         let mut dest = Vec::new();

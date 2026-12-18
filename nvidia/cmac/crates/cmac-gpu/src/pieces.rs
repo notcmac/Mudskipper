@@ -1032,6 +1032,80 @@ pub(crate) fn readable_unwritten(at: u64, len: u64, reader: Reader) -> Option<u6
     Some(p.system as u64 + (at - a))
 }
 
+/// 2026-12-15: adapted from LarpCity #101, 641c812 (GPL-3.0-or-later).
+/// A streamed constant view must still belong to this precise generation
+/// after list scratch allocation, even if both addresses are reused.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConstantRead {
+    base: u64,
+    id: u64,
+    at: u64,
+    from: usize,
+    len: usize,
+}
+
+impl ConstantRead {
+    /// Only actual source bytes are readable, never 256-byte alignment
+    /// padding. Check pointer arithmetic before asking for a mapping.
+    fn identify(base: u64, p: &Piece, at: u64, len: usize) -> Option<Self> {
+        let offset = usize::try_from(at.checked_sub(base)?).ok()?;
+        if p.written || len == 0 || offset.checked_add(len)? > p.used {
+            return None;
+        }
+        let from = p.system.checked_add(offset)?;
+        from.checked_add(len)?;
+        Some(Self { base, id: p.id, at, from, len })
+    }
+
+    /// No state or mapping lock survives this lookup. Allocating destination
+    /// scratch can enter the driver and must happen between the two checks.
+    pub(crate) fn find(at: u64, len: usize) -> Option<Self> {
+        if !holds(at, len as u64) {
+            return None;
+        }
+        let g = state();
+        let Some((&base, p)) = g.as_ref().and_then(|s| s.at(at)) else {
+            add(READ_NO_PIECE, 1);
+            return None;
+        };
+        if p.written {
+            crate::host::CARD_CONSTANTS[10].fetch_add(1, Relaxed);
+            return None;
+        }
+        let read = Self::identify(base, p, at, len)?;
+        add(READS + Reader::Constants as usize, 1);
+        Some(read)
+    }
+
+    /// 2026-12-15: after scratch allocation, recheck both the owner and
+    /// the writable flag. The pager waits for STATE before it can return a
+    /// slot to another user. A simultaneous decommit can still fault, so
+    /// copy_known must succeed before the new scratch view is published.
+    fn copy_locked(self, s: &State, into: &mut [u8]) -> Option<()> {
+        let p = s.pieces.get(&self.base)?;
+        if Self::identify(self.base, p, self.at, self.len)? != self {
+            return None;
+        }
+        let dest = into.get_mut(..self.len)?;
+        crate::safecopy::copy_known(self.from as *const u8, dest.as_mut_ptr(), self.len).then_some(())
+    }
+
+    /// 2026-12-15: take the non-waiting mapping lease before STATE.
+    /// Do not query the pager, allocate, wait for a remap or call a driver
+    /// while holding STATE. A failed check leaves the copy to the card.
+    pub(crate) fn copy(self, into: &mut [u8]) -> Option<()> {
+        let mapped = crate::watch::title_memory_reading_now(self.from, self.len)?;
+        {
+            let g = state();
+            self.copy_locked(g.as_ref()?, into)?;
+        }
+        drop(mapped);
+        #[cfg(feature = "diagnostics")]
+        crate::regions::read_any(self.from, self.len);
+        Some(())
+    }
+}
+
 /// Shaders were declared to write `[address, address + len)`, piece
 /// addresses (`Shadow::gpu_writes`): the piece is the GPU's from now on.
 /// Counted by asker, kind and bind.
@@ -1549,5 +1623,70 @@ pub(crate) fn report(frames: f64) {
         for line in std::mem::take(&mut *OVER_NAMED.lock().unwrap_or_else(|e| e.into_inner())).iter() {
             tracing::debug!("  pieces, a buffer object made over bytes of a live piece: {line}");
         }
+    }
+}
+
+/// 2026-12-15: LarpCity #101 owner-change and padding cases, using private
+/// data so concurrent tests never share the live piece registry.
+#[cfg(all(test, target_arch = "x86_64"))]
+mod constant_read_tests {
+    use super::*;
+    const BASE: u64 = 1 << 46;
+
+    /// A valid 32-byte source in a 256-byte device slot.
+    fn piece(src: &[u8]) -> Piece {
+        Piece {
+            id: 1,
+            slot: 0,
+            offset: 0,
+            len: UNIT,
+            system: src.as_ptr() as usize,
+            used: src.len(),
+            object: 0,
+            bind: 0,
+            kind: Kind::Placed,
+            written: false,
+            span: None,
+            #[cfg(feature = "diagnostics")]
+            bound: false,
+        }
+    }
+
+    /// A matching address pair does not make the next occupant the owner.
+    #[test]
+    fn a_reused_constant_address_never_reads_the_next_owner() {
+        let mut src = [0x33u8; 32];
+        let mut dest = [0xaau8; 16];
+        let mut s = State::default();
+        let p = piece(&src);
+        let read = ConstantRead::identify(BASE, &p, BASE + 16, 16).unwrap();
+        assert!(read.copy_locked(&s, &mut dest).is_none());
+        src.fill(0x55);
+        let mut next = piece(&src);
+        next.id += 1;
+        let retry = ConstantRead::identify(BASE, &next, BASE + 16, 16).unwrap();
+        s.pieces.insert(BASE, next);
+        assert!(read.copy_locked(&s, &mut dest).is_none());
+        assert_eq!(dest, [0xaa; 16]);
+        assert!(retry.copy_locked(&s, &mut dest).is_some());
+        assert_eq!(dest, [0x55; 16]);
+    }
+
+    /// A new GPU write, a short destination or alignment padding requires
+    /// the card copy. Never publish a partial view from the system copy.
+    #[test]
+    fn constant_reads_check_both_bounds_and_late_shader_writes() {
+        let src = [0x33u8; 32];
+        let mut dest = [0xaau8; 16];
+        let mut s = State::default();
+        let p = piece(&src);
+        assert!(ConstantRead::identify(BASE, &p, BASE + 17, 16).is_none());
+        assert!(ConstantRead::identify(BASE, &p, BASE + 16, usize::MAX).is_none());
+        let read = ConstantRead::identify(BASE, &p, BASE + 16, 16).unwrap();
+        s.pieces.insert(BASE, p);
+        assert!(read.copy_locked(&s, &mut dest[..15]).is_none());
+        s.pieces.get_mut(&BASE).unwrap().written = true;
+        assert!(read.copy_locked(&s, &mut dest).is_none());
+        assert_eq!(dest, [0xaa; 16]);
     }
 }
