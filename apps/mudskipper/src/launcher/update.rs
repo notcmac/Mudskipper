@@ -390,6 +390,12 @@ fn after_periodic(before: Seen, found: Seen) -> (Seen, bool) {
 /// The newest release newer than this build that has an executable
 /// (`test_builds`: test builds too), from GitHub's list of releases.
 fn check(test_builds: bool) -> Result<Option<Release>> {
+    // (2026-12-17: public releases are not offered over an active trial.)
+    Ok(newest_for(&releases()?, CURRENT, test_builds, !trial_override()))
+}
+
+/// GitHub's list of the releases.
+fn releases() -> Result<json::Json> {
     let url = format!("https://api.github.com/repos/{RELEASES}/releases?per_page=20");
     let mut body = Vec::new();
     http::get(&url, "application/vnd.github+json", MAX_LIST, |bytes, _| {
@@ -397,8 +403,7 @@ fn check(test_builds: bool) -> Result<Option<Release>> {
         Ok(())
     })?;
     let text = String::from_utf8(body).context("GitHub's answer is not text")?;
-    // (2026-12-17: public releases are not offered over an active trial.)
-    Ok(newest_for(&json::parse(&text)?, CURRENT, test_builds, !trial_override()))
+    json::parse(&text)
 }
 
 /// [`newest_for`] with public releases allowed (the behaviour before
@@ -509,15 +514,22 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// its SHA-256 against the release's `SHA256SUMS.txt` while it comes in, and
 /// puts it in this program's place ([`swap`]). `progress`: bytes so far and
 /// in all.
-fn install(release: &Release, mut progress: impl FnMut(u64, u64)) -> Result<()> {
+fn install(release: &Release, progress: impl FnMut(u64, u64)) -> Result<()> {
     // 2026-12-17. Do not lose an unsigned local test kit, even when
     // test builds are enabled. The installed helpers are version-pinned.
     ensure!(option_env!("MUD_COMPONENTS_HASH").is_none(), "This local trial cannot replace itself. Keep public builds separate.");
     let me = std::env::current_exe().context("where this launcher is")?;
+    install_at(&me, CURRENT, release, progress)
+}
+
+/// [`install`] over the launcher `me` of version `current` (a test's own
+/// copy in a folder of its own, 2026-12-18).
+fn install_at(me: &Path, current: &str, release: &Release, mut progress: impl FnMut(u64, u64)) -> Result<()> {
+    let me = me.to_path_buf();
     // 2026-12-17, the brief: no downgrade (nor the same version again), and
     // no public release over an active trial override, even where asked
     // for; both before anything is downloaded.
-    ensure!(is_upgrade(&release.version, CURRENT), "{} is not newer than this launcher ({CURRENT}); nothing was changed", release.version);
+    ensure!(is_upgrade(&release.version, current), "{} is not newer than this launcher ({current}); nothing was changed", release.version);
     ensure!(!trial_blocks(release, trial_override()), "a trial is active: public release {} is not installed over it; nothing was changed", release.version);
     let sums_url = release.sums_url.as_deref().with_context(|| format!("the release has no {CHECKSUMS}: the download cannot be checked"))?;
     let mut sums = Vec::new();
@@ -1539,6 +1551,36 @@ mod tests {
     // periodic check, signatures. ---
 
     /// The notes are kept, and cleaned (2026-12-17).
+    /// The updater from end to end against the real releases (2026-12-18,
+    /// the user: "can you verify that the update feature works too"): a
+    /// launcher of 1.5.3 in a folder of its own finds the newest public
+    /// release, downloads it checked against its `SHA256SUMS.txt` and takes
+    /// it in its place, the old one kept; and this build finds nothing newer
+    /// than itself. Needs the internet: `--ignored`.
+    #[test]
+    #[ignore = "downloads the newest release from GitHub"]
+    fn the_live_releases_update_an_older_launcher() {
+        let list = releases().unwrap();
+        let release = newest_for(&list, "1.5.3", false, true).expect("a release newer than 1.5.3");
+        assert!(release.checkable() && !release.test_build, "{release:?}");
+        assert!(newest_for(&list, CURRENT, false, true).is_none_or(|r| is_upgrade(&r.version, CURRENT)));
+        let tmp = tempfile::tempdir().unwrap();
+        let me = tmp.path().join("mudskipper.exe");
+        // (A real, unsigned program for the old one: the signature check reads it.)
+        let old = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        std::fs::write(&me, &old).unwrap();
+        let mut last = (0, 0);
+        install_at(&me, "1.5.3", &release, |done, total| last = (done, total)).unwrap();
+        assert!(last.0 > 0 && last.0 == last.1 && last.0 == release.size, "{last:?} of {}", release.size);
+        let new = std::fs::read(&me).unwrap();
+        assert!(new.starts_with(b"MZ") && new.len() as u64 == release.size);
+        assert!(std::fs::read(with_suffix(&me, ".old")).unwrap() == old, "the old launcher is kept as it was");
+        assert!(!with_suffix(&me, ".new").exists());
+        // Not again: the same version over itself, nor an older one.
+        assert!(install_at(&me, &release.version, &release, |_, _| {}).is_err());
+        println!("updated 1.5.3 to {} ({} bytes), checksum matched", release.version, release.size);
+    }
+
     #[test]
     fn release_notes_are_kept_and_cleaned() {
         let list = json::parse(&format!("[{}]", release("v1.4.0", false, &["mudskipper.exe", "SHA256SUMS.txt"]))).unwrap();
