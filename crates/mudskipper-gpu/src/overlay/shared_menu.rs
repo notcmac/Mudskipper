@@ -43,6 +43,13 @@
 //!
 //! `MUD_MENU=old` still brings back the egui menu (`super::ui`), unchanged.
 //!
+//! 2026-12-18, the owner: "the f1 menu on nvidia is the same as amd, but ... if
+//! you're on an AMD card ... you get AMD settings". The pages are now the NVIDIA
+//! engine's four after Astra's rebuild ([`PAGES`]): Picture, Effects, Graphics
+//! (Experimental) and Controls. The simple view of 2026-12-13 below gave way
+//! to the experimental page: its preset buttons and Advanced switch are no
+//! longer shown.
+//!
 //! 2026-12-13, the user's request: the Graphics page shows by default only
 //! three graphics presets (Low, Medium, Console) and an Advanced switch, "so
 //! people dont have graphical issues and it just works". The presets and the
@@ -479,83 +486,92 @@ impl Backend for MudRows {
 struct Table {
     rows: Vec<Row>,
     avail: Vec<Availability>,
-    /// The Graphics page's Advanced switch as this frame read it (2026-12-13,
-    /// the simple view: `mudskipper_menu::rows::shown_in_view`).
-    advanced: bool,
 }
 
 impl Table {
+    /// Every row and whether it is shown. Since 2026-12-18 there is no
+    /// simple view (2026-12-13's preset buttons and Advanced switch): as on
+    /// the NVIDIA engine's F1, the game's quality levels the shared layout does
+    /// not name stand on the Graphics (Experimental) page ([`Table::experimental`]),
+    /// so the buttons and the switch are not shown. Their kept values still
+    /// apply (the owner, 2026-12-18: "the f1 menu on nvidia is the same as amd").
     fn read() -> Table {
-        Table::with(extra::advanced())
-    }
-
-    /// The rows with the Advanced switch at `advanced` (2026-12-13): with it
-    /// off, the Graphics page's per-quality rows are hidden here, in the view
-    /// only (their kept values still apply). The tests read a table of each.
-    fn with(advanced: bool) -> Table {
         let rows = MudRows.rows();
         let avail = rows
             .iter()
-            .map(|r| {
-                if mudskipper_menu::rows::shown_in_view(r.tab, &r.key, advanced) {
-                    MudRows.availability(&r.key)
-                } else {
-                    Availability::Hidden
-                }
-            })
+            .map(|r| if r.section == mudskipper_menu::rows::PRESET_SECTION { Availability::Hidden } else { MudRows.availability(&r.key) })
             .collect();
-        Table { rows, avail, advanced }
+        Table { rows, avail }
     }
 
     fn shown(&self, i: usize) -> bool {
         self.avail[i] != Availability::Hidden
     }
 
-    /// The section row `i` is shown under at the top of the Graphics page,
-    /// outside its groups, if it is (2026-12-13, the simple view): the preset
-    /// buttons and the Advanced switch always; ray tracing's rows while
-    /// Advanced is off (their Quality group is hidden then).
-    fn head_section(&self, i: usize) -> Option<&'static str> {
-        use mudskipper_menu::rows::{ADVANCED_TABS, PRESET_SECTION, RAY_TRACING_SECTION, SIMPLE_KEEP};
+    /// Whether row `i` is on the Graphics (Experimental) page: a per-quality
+    /// row (the Quality, Shadows, Textures, Water and Lighting tabs) the
+    /// shared layout does not name, as the NVIDIA engine's experimental
+    /// fields; ray tracing and its parts stay with the graphics preset.
+    fn experimental(&self, i: usize) -> bool {
+        use mudskipper_menu::rows::{ADVANCED_TABS, SIMPLE_KEEP, place};
         let r = &self.rows[i];
-        if r.section == PRESET_SECTION {
-            Some(PRESET_SECTION)
-        } else if !self.advanced && ADVANCED_TABS.contains(&r.tab) && SIMPLE_KEEP.contains(&r.key.as_str()) {
-            Some(RAY_TRACING_SECTION)
-        } else {
-            None
-        }
+        ADVANCED_TABS.contains(&r.tab)
+            && !SIMPLE_KEEP.contains(&r.key.as_str())
+            && larp_key(&r.key).or_else(|| extra::knob_field(&r.key)).and_then(place).is_none()
+    }
+
+    /// Whether row `i` is shown on page `page`.
+    fn on_page(&self, i: usize, page: usize) -> bool {
+        let def = &PAGES[page];
+        self.shown(i) && def.tabs.contains(&self.rows[i].tab) && self.experimental(i) == def.experimental
     }
 }
 
-// ---------------------------------------------------------------- pages (2026-12-11)
+// ---------------------------------------------------------------- pages (2026-12-11; four since 2026-12-18)
 
-/// A page of the list at the left (larp's F1 of 2026-12-09, for this
-/// engine's rows on 2026-12-11): its name's message key, the shared table's
-/// tabs it shows one after the other, and whether each of them is a group
-/// that starts closed.
+/// A page of the list at the left: its name's message key, the shared
+/// table's tabs it shows one after the other, those of them shown as groups
+/// that start closed, and whether it holds the experimental rows.
 struct PageDef {
     name: &'static str,
     tabs: &'static [Tab],
-    groups: bool,
+    groups: &'static [Tab],
+    experimental: bool,
 }
 
-/// The pages, in larp's order: "put all of the frames section in upscaling",
-/// "put all shadows, textures, water, performance in the quality tab but lets
-/// rename it to Graphics", "rename the memory tab to Memory & Tools" (the
-/// user's list for larp's menu, 2026-12-09).
-const PAGES: [PageDef; 7] = [
-    PageDef { name: "look.tab.display", tabs: &[Tab::Display], groups: false },
-    PageDef { name: "look.tab.controls", tabs: &[Tab::Controls], groups: false },
-    PageDef { name: "look.tab.upscaling", tabs: &[Tab::Upscaling, Tab::Frames], groups: false },
+/// The NVIDIA engine's four pages (`cmac-hle` `settings/look.rs` `PAGES`,
+/// Astra's F1 rebuild of 2026-12-18), for this engine's rows since the same
+/// evening (the owner: "the f1 menu on nvidia is the same as amd ... if you're
+/// on an AMD card ... you get AMD settings"): Picture, with the HUD, memory,
+/// tools, frame pacing, performance and cheats as groups under the display,
+/// upscaler and quality rows; Effects; Graphics (Experimental), the game's
+/// quality levels in groups; Controls.
+const PAGES: [PageDef; 4] = [
     PageDef {
-        name: "look.page.graphics",
-        tabs: &[Tab::Quality, Tab::Shadows, Tab::Textures, Tab::Water, Tab::Lighting, Tab::Performance],
-        groups: true,
+        name: "menu.page.picture",
+        tabs: &[
+            Tab::Display,
+            Tab::Upscaling,
+            Tab::Frames,
+            Tab::Quality,
+            Tab::Hud,
+            Tab::Memory,
+            Tab::Tools,
+            Tab::Engine,
+            Tab::Performance,
+            Tab::Cheats,
+        ],
+        groups: &[Tab::Hud, Tab::Memory, Tab::Tools, Tab::Engine, Tab::Performance, Tab::Cheats],
+        experimental: false,
     },
-    PageDef { name: "look.tab.hud", tabs: &[Tab::Hud], groups: false },
-    PageDef { name: "look.page.memory_tools", tabs: &[Tab::Memory, Tab::Tools, Tab::Engine], groups: false },
-    PageDef { name: "look.tab.cheats", tabs: &[Tab::Cheats], groups: false },
+    PageDef { name: "look.page.effects", tabs: &[Tab::Effects], groups: &[], experimental: false },
+    PageDef {
+        name: "look.page.untested",
+        tabs: &mudskipper_menu::rows::ADVANCED_TABS,
+        groups: &mudskipper_menu::rows::ADVANCED_TABS,
+        experimental: true,
+    },
+    PageDef { name: "look.tab.controls", tabs: &[Tab::Controls], groups: &[], experimental: false },
 ];
 
 /// A line of a page as it is laid out: a group (by its tab), a section's
@@ -567,11 +583,11 @@ enum Slot {
     Row(usize),
 }
 
-/// The rows of `tab` shown, by section, in the order the sections first come;
-/// not those at the top of the Graphics page ([`head`], 2026-12-13).
-fn sections(table: &Table, tab: Tab) -> Vec<(&'static str, Vec<usize>)> {
+/// The rows of `tab` on page `page`, by section, in the order the sections
+/// first come.
+fn sections(table: &Table, page: usize, tab: Tab) -> Vec<(&'static str, Vec<usize>)> {
     let mut out: Vec<(&'static str, Vec<usize>)> = Vec::new();
-    for (i, r) in table.rows.iter().enumerate().filter(|(i, r)| r.tab == tab && table.shown(*i) && table.head_section(*i).is_none()) {
+    for (i, r) in table.rows.iter().enumerate().filter(|(i, r)| r.tab == tab && table.on_page(*i, page)) {
         match out.iter_mut().find(|(s, _)| *s == r.section) {
             Some((_, items)) => items.push(i),
             None => out.push((r.section, vec![i])),
@@ -582,50 +598,20 @@ fn sections(table: &Table, tab: Tab) -> Vec<(&'static str, Vec<usize>)> {
 
 /// The pages with rows, by their places in [`PAGES`].
 fn pages(table: &Table) -> Vec<usize> {
-    (0..PAGES.len())
-        .filter(|&p| PAGES[p].tabs.iter().any(|&tab| table.rows.iter().enumerate().any(|(i, r)| r.tab == tab && table.shown(i))))
-        .collect()
-}
-
-/// The lines at the top of a page of groups, before its groups (2026-12-13,
-/// the user's request for three presets and an Advanced switch "so people
-/// dont have graphical issues and it just works"): the preset buttons and the
-/// Advanced switch, then, while Advanced is off, ray tracing's rows; each
-/// section with its heading. None on a page without groups.
-fn head(table: &Table, page: usize) -> Vec<(&'static str, Vec<usize>)> {
-    use mudskipper_menu::rows::{PRESET_SECTION, RAY_TRACING_SECTION};
-    let def = &PAGES[page];
-    if !def.groups {
-        return Vec::new();
-    }
-    [PRESET_SECTION, RAY_TRACING_SECTION]
-        .into_iter()
-        .map(|title| {
-            let items = (0..table.rows.len())
-                .filter(|&i| def.tabs.contains(&table.rows[i].tab) && table.shown(i) && table.head_section(i) == Some(title))
-                .collect::<Vec<_>>();
-            (title, items)
-        })
-        .filter(|(_, items)| !items.is_empty())
-        .collect()
+    (0..PAGES.len()).filter(|&p| (0..table.rows.len()).any(|i| table.on_page(i, p))).collect()
 }
 
 /// Page `page`'s lines with group `open` open.
 fn slots(table: &Table, page: usize, open: Option<Tab>) -> Vec<Slot> {
     let def = &PAGES[page];
     let mut out = Vec::new();
-    // The presets and the Advanced switch first, outside the groups
-    // (2026-12-13, [`head`]).
-    for (title, items) in head(table, page) {
-        out.push(Slot::Heading(title));
-        out.extend(items.into_iter().map(Slot::Row));
-    }
     for &tab in def.tabs {
-        let secs = sections(table, tab);
+        let secs = sections(table, page, tab);
         if secs.is_empty() {
             continue;
         }
-        if def.groups {
+        let group = def.groups.contains(&tab);
+        if group {
             out.push(Slot::Group(tab));
             if open != Some(tab) {
                 continue;
@@ -633,7 +619,7 @@ fn slots(table: &Table, page: usize, open: Option<Tab>) -> Vec<Slot> {
         }
         for (title, items) in secs {
             // (A group's own name is not said again over its rows.)
-            if !(def.groups && title == tab.key()) {
+            if !(group && title == tab.key()) {
                 out.push(Slot::Heading(title));
             }
             out.extend(items.into_iter().map(Slot::Row));
@@ -646,7 +632,6 @@ fn slots(table: &Table, page: usize, open: Option<Tab>) -> Vec<Slot> {
 fn entries(table: &Table, page: usize, open: Option<Tab>) -> Vec<Slot> {
     slots(table, page, open).into_iter().filter(|s| !matches!(s, Slot::Heading(_))).collect()
 }
-
 // ---------------------------------------------------------------- the menu's state and keys (2026-12-11)
 
 /// What the menu keeps between frames (larp's `look` state, 2026-12-11).
@@ -851,7 +836,7 @@ fn reset_row(key: &str, all: bool) {
 /// Every row of page `page` back to what the run started with (larp's Y).
 fn reset_page(table: &Table, page: usize) {
     for (i, r) in table.rows.iter().enumerate() {
-        if PAGES[page].tabs.contains(&r.tab) && table.avail[i] == Availability::Shown {
+        if table.on_page(i, page) && table.avail[i] == Availability::Shown {
             reset_row(&r.key, true);
         }
     }
@@ -1210,7 +1195,7 @@ fn view(m: &mut Menu, table: &Table) -> SideView {
                 let count = if tab == Tab::Performance {
                     t("look.group.live").to_owned()
                 } else {
-                    let rows: usize = sections(table, tab).iter().map(|s| s.1.len()).sum();
+                    let rows: usize = sections(table, page, tab).iter().map(|s| s.1.len()).sum();
                     tf("look.group.count", &[&rows])
                 };
                 lines.push(SideLine::Group { title: t(tab.key()).to_owned(), open: m.open == Some(tab), count });
@@ -1429,7 +1414,8 @@ mod tests {
     #[test]
     fn larps_pages_hold_every_live_setting() {
         let table = Table::read();
-        for name in ["look.tab.display", "look.tab.controls", "look.tab.upscaling", "look.page.graphics", "look.tab.hud", "look.page.memory_tools"] {
+        // The NVIDIA engine's pages (2026-12-18); Effects once its rows are here.
+        for name in ["menu.page.picture", "look.tab.controls", "look.page.untested"] {
             page_of(&table, name);
         }
         // (And the picture's exposure, as larp shows no picture rows:
@@ -1472,7 +1458,7 @@ mod tests {
     fn the_frame_cap_is_typed_under_the_cap() {
         let _one = MENU_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let table = Table::read();
-        let display = page_of(&table, "look.tab.display");
+        let display = page_of(&table, "menu.page.picture");
         let keys: Vec<&str> = entries(&table, display, None)
             .into_iter()
             .filter_map(|s| match s {
@@ -1509,19 +1495,25 @@ mod tests {
         assert_eq!(extra::typed_cap_of(""), None);
     }
 
-    /// The Graphics page's groups start closed and open one at a time; the
-    /// Performance group shows the figures (2026-12-11).
+    /// The groups start closed and open one at a time: the experimental
+    /// page's all, the Picture page's under its display, upscaler and quality
+    /// rows; the Performance group shows the figures (2026-12-11; on the
+    /// NVIDIA engine's pages since 2026-12-18).
     #[test]
-    fn the_graphics_groups_open_one_at_a_time() {
+    fn the_groups_open_one_at_a_time() {
         extra::take_stats(&crate::overlay::ui::Stats::default());
-        // (With Advanced on, every group is there: 2026-12-13.)
-        let table = Table::with(true);
-        let graphics = page_of(&table, "look.page.graphics");
-        // (After the presets and the Advanced switch at the top: 2026-12-13.)
-        let head_lines = head(&table, graphics).iter().map(|(_, items)| 1 + items.len()).sum::<usize>();
-        let closed = slots(&table, graphics, None).split_off(head_lines);
+        let table = Table::read();
+        let experimental = page_of(&table, "look.page.untested");
+        let closed = slots(&table, experimental, None);
         assert!(closed.iter().all(|s| matches!(s, Slot::Group(_))), "{closed:?}");
-        assert!(closed.contains(&Slot::Group(Tab::Lighting)) && closed.contains(&Slot::Group(Tab::Performance)));
+        assert!(closed.contains(&Slot::Group(Tab::Lighting)));
+        let picture = page_of(&table, "menu.page.picture");
+        let lines = slots(&table, picture, None);
+        let first_group = lines.iter().position(|s| matches!(s, Slot::Group(_))).expect("a group");
+        assert!(lines[first_group..].iter().all(|s| matches!(s, Slot::Group(_))), "{lines:?}");
+        assert!(lines[..first_group].iter().any(|s| matches!(s, Slot::Row(i) if table.rows[*i].key == "*frame_cap")));
+        assert!(lines.contains(&Slot::Group(Tab::Performance)) && lines.contains(&Slot::Group(Tab::Hud)));
+        let graphics = picture;
         let open = slots(&table, graphics, Some(Tab::Performance));
         let figures = open.iter().filter(|s| matches!(s, Slot::Row(i) if table.rows[*i].tab == Tab::Performance)).count();
         assert!(figures >= 10, "{figures} figures");
@@ -1534,8 +1526,7 @@ mod tests {
     /// group (2026-12-11).
     #[test]
     fn the_keys_go_in_and_back_as_larps() {
-        // (With Advanced on, the groups are there: 2026-12-13.)
-        let table = Table::with(true);
+        let table = Table::read();
         let mut m = Menu::default();
         assert!(m.in_pages);
         assert!(act_on(&mut m, &table, DOWN));
@@ -1546,13 +1537,14 @@ mod tests {
         assert_eq!(m.page, pages(&table)[2]);
         assert!(act_on(&mut m, &table, BACK));
         assert!(m.in_pages);
-        // The Graphics page: Enter on its first group opens it (the group
-        // after the presets and the Advanced switch since 2026-12-13).
-        m.page = page_of(&table, "look.page.graphics");
+        // The experimental page: Enter on its first group opens it.
+        m.page = page_of(&table, "look.page.untested");
         assert!(act_on(&mut m, &table, CONFIRM));
-        m.row[m.page] = entries(&table, m.page, None).iter().position(|s| matches!(s, Slot::Group(_))).expect("a group");
+        let first = entries(&table, m.page, None).iter().position(|s| matches!(s, Slot::Group(_))).expect("a group");
+        let Slot::Group(tab) = entries(&table, m.page, None)[first] else { unreachable!() };
+        m.row[m.page] = first;
         assert!(act_on(&mut m, &table, CONFIRM));
-        assert_eq!(m.open, Some(Tab::Quality));
+        assert_eq!(m.open, Some(tab));
         assert!(act_on(&mut m, &table, LEFT));
         assert_eq!(m.open, None);
         // Y asks, B answers no.
@@ -1587,84 +1579,37 @@ mod tests {
         assert!(extra::chosen("amd_antilag").is_some_and(|v| v == "on" || v == "off"));
     }
 
-    /// The keys of the rows on page `page`'s lines (none for a group or a
-    /// heading).
-    fn row_keys(table: &Table, lines: &[Slot]) -> Vec<Option<String>> {
-        lines
-            .iter()
-            .map(|s| match s {
-                Slot::Row(i) => Some(table.rows[*i].key.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The Graphics page's simple view (2026-12-13, the user's request: three
-    /// presets, Low, Medium and Console, and an Advanced switch "so people
-    /// dont have graphical issues and it just works"). With Advanced off: the
-    /// presets and the switch, ray tracing's two rows, and the Performance
-    /// group, nothing else; with it on, every group as before, ray tracing in
-    /// its Quality group, the presets and the switch still at the top.
+    /// The NVIDIA engine's layout (2026-12-18): no preset buttons or Advanced
+    /// switch shown (2026-12-13's simple view); the graphics preset, ray
+    /// tracing and its parts on the Picture page's quality rows; the
+    /// protected lighting rows on the experimental page. The buttons' and the
+    /// switch's code still works for a value kept before.
     #[test]
-    fn the_graphics_page_shows_presets_until_advanced() {
-        use mudskipper_menu::rows::{ADVANCED, PRESET_SECTION, PRESETS, RAY_TRACING_SECTION};
+    fn the_quality_rows_stand_as_on_nvidia() {
+        use mudskipper_menu::rows::{ADVANCED, PRESETS};
         let _one = MENU_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-        extra::take_stats(&crate::overlay::ui::Stats::default());
-        let simple = Table::with(false);
-        let graphics = page_of(&simple, "look.page.graphics");
-        let lines = slots(&simple, graphics, None);
-        let keys = row_keys(&simple, &lines);
-        let own = |k: &str| Some(k.to_owned());
-        assert_eq!(lines[0], Slot::Heading(PRESET_SECTION));
-        assert_eq!(keys[1..5], [own(PRESETS[0].key), own(PRESETS[1].key), own(PRESETS[2].key), own(ADVANCED)]);
-        assert_eq!(lines[5], Slot::Heading(RAY_TRACING_SECTION));
-        assert_eq!(keys[6..8], [own("*ray_tracing"), own("*rt_parts")]);
-        assert_eq!(lines[8..], [Slot::Group(Tab::Performance)], "{lines:?}");
-        // No quality row on the page, the group open or not; the High preset
-        // and the full preset row only with Advanced on.
-        for tab in mudskipper_menu::rows::ADVANCED_TABS {
-            assert!(!slots(&simple, graphics, Some(tab)).contains(&Slot::Group(tab)));
+        let table = Table::read();
+        let picture = page_of(&table, "menu.page.picture");
+        let experimental = page_of(&table, "look.page.untested");
+        let at = |key: &str| table.rows.iter().position(|r| r.key == key).unwrap_or_else(|| panic!("{key}"));
+        for key in [ADVANCED, PRESETS[0].key, PRESETS[1].key, PRESETS[2].key] {
+            assert!(!table.shown(at(key)), "{key}");
         }
-        assert!(simple.rows.iter().enumerate().all(|(i, r)| r.key != "*preset" || !simple.shown(i)));
-
-        let full = Table::with(true);
-        let lines = slots(&full, graphics, None);
-        let keys = row_keys(&full, &lines);
-        assert_eq!(lines[0], Slot::Heading(PRESET_SECTION));
-        assert_eq!(keys[4], own(ADVANCED));
-        assert!(!lines.contains(&Slot::Heading(RAY_TRACING_SECTION)));
-        for tab in [Tab::Quality, Tab::Lighting, Tab::Performance] {
-            assert!(lines.contains(&Slot::Group(tab)), "{tab:?}");
-        }
-        let quality = row_keys(&full, &slots(&full, graphics, Some(Tab::Quality)));
         for key in ["*preset", "*ray_tracing", "*rt_parts"] {
-            assert!(quality.contains(&own(key)), "{key}");
+            assert!(table.on_page(at(key), picture) && !table.on_page(at(key), experimental), "{key}");
         }
-        assert_eq!(quality.iter().filter(|k| *k == &own(ADVANCED)).count(), 1, "the switch is not in the group as well");
-
-        // A preset button keeps the launcher's preset for the next start and
-        // says so; the others say "Choose". Ray tracing is left alone.
-        let rt_before = extra::chosen("ray_tracing");
+        for (i, r) in table.rows.iter().enumerate().filter(|(i, r)| r.tab == Tab::Lighting && table.shown(*i)) {
+            assert!(table.on_page(i, experimental), "{}", r.key);
+        }
+        // Every row shown is on exactly one page.
+        for i in (0..table.rows.len()).filter(|&i| table.shown(i)) {
+            assert_eq!((0..PAGES.len()).filter(|&p| table.on_page(i, p)).count(), 1, "{}", table.rows[i].key);
+        }
+        // A preset button still keeps the launcher's preset for the next start.
         press(PRESETS[0].key);
         assert_eq!(extra::chosen("graphics").as_deref(), Some("low"));
-        assert_eq!(extra::shown(PRESETS[0].key).map(|s| s.0).as_deref(), Some(t("look.preset.chosen")));
-        assert_eq!(extra::shown(PRESETS[1].key).map(|s| s.0).as_deref(), Some(t("look.preset.choose")));
-        press(PRESETS[2].key);
-        assert_eq!(extra::chosen("graphics").as_deref(), Some("console"));
-        assert_eq!(extra::chosen("ray_tracing"), rt_before);
-        assert!(extra::is_action(PRESETS[1].key));
-        // The switch: off unless chosen, Enter switches it, Space puts it off.
-        assert!(!extra::advanced());
-        press(ADVANCED);
-        assert!(extra::advanced() && Table::read().advanced);
-        assert_eq!(extra::chosen(mudskipper_menu::rows::ADVANCED_SAVED).as_deref(), Some("on"));
-        reset_row(ADVANCED, true);
-        assert!(extra::advanced(), "the page's reset leaves the view");
-        reset_row(ADVANCED, false);
-        assert!(!extra::advanced());
         reset_row("*preset", false);
     }
-
     /// The frame cap's choices are the launcher's, in milliseconds a frame.
     #[test]
     fn the_frame_caps_are_the_launchers() {
@@ -1721,14 +1666,34 @@ mod tests {
         };
         let (hits, v, in_pages, _) = shown();
         assert!(in_pages, "the menu opens in the page list");
-        let page = v.pages.iter().position(|p| p == t("look.page.memory_tools")).expect("Memory & Tools");
+        let page = v.pages.iter().position(|p| p == t("menu.page.picture")).expect("Picture");
         let (r, _) = hits.tabs.iter().copied().find(|&(_, i)| i == page).unwrap();
         click_at(&ctx, ppp, r);
+        // (The memory, tools and frame pacing rows are groups of the Picture
+        // page since 2026-12-18: the first with a switch of no hook opened,
+        // and picked so the list shows it.)
+        let group = {
+            let table = Table::read();
+            let mut g = MENU.lock().unwrap();
+            let m = g.as_mut().unwrap();
+            let quiet_switch = |i: usize| entry(&table.rows[i].key).is_some_and(|e| e.apply.is_none() && matches!(e.kind, live::Kind::Bool(_)));
+            let group = [Tab::Memory, Tab::Tools, Tab::Engine]
+                .into_iter()
+                .find(|&tab| sections(&table, m.page, tab).iter().flat_map(|s| s.1.iter()).any(|&i| quiet_switch(i)))
+                .expect("a group with a switch");
+            m.open = Some(group);
+            // (Its last row picked, so the list is moved down to show its rows.)
+            let list = entries(&table, m.page, m.open);
+            let at = list.iter().position(|s| *s == Slot::Group(group)).expect("the group");
+            m.row[m.page] = at + list[at + 1..].iter().take_while(|s| matches!(s, Slot::Row(_))).count();
+            group
+        };
+        assert!(frame(&ctx, ppp, Vec::new()));
         let (hits, v, in_pages, page) = shown();
         assert!(!in_pages);
         // The live setting on each painted line, if it has no hook.
         let table = Table::read();
-        let quiet: Vec<bool> = slots(&table, page, None)
+        let quiet: Vec<bool> = slots(&table, page, Some(group))
             .into_iter()
             .map(|s| matches!(s, Slot::Row(i) if entry(&table.rows[i].key).is_some_and(|e| e.apply.is_none())))
             .collect();
@@ -1752,7 +1717,7 @@ mod tests {
         // An arrow of a number row steps it (drawn as larp's rows since
         // 2026-12-11: its value between arrows, no slider).
         let (hits, v, ..) = shown();
-        let below_most: Vec<bool> = slots(&table, page, None)
+        let below_most: Vec<bool> = slots(&table, page, Some(group))
             .into_iter()
             .map(|s| {
                 matches!(s, Slot::Row(i) if entry(&table.rows[i].key)
@@ -1781,9 +1746,8 @@ mod tests {
     #[ignore = "writes a picture; run with MUD_MENU_SHOT"]
     fn menu_picture() {
         let Some(path) = std::env::var_os("MUD_MENU_SHOT") else { return };
-        // (Advanced on, for the Lighting group: 2026-12-13.)
-        let table = Table::with(true);
-        let mut m = Menu { page: page_of(&table, "look.page.graphics"), in_pages: false, open: Some(Tab::Lighting), ..Menu::default() };
+        let table = Table::read();
+        let mut m = Menu { page: page_of(&table, "look.page.untested"), in_pages: false, open: Some(Tab::Lighting), ..Menu::default() };
         let v = view(&mut m, &table);
         let (w, h, px, hits) = paint_side(&v, 1920, 1080).unwrap();
         assert!(!hits.rows.is_empty() && !hits.tabs.is_empty());
@@ -1792,6 +1756,33 @@ mod tests {
             ppm.extend_from_slice(&p[..3]);
         }
         std::fs::write(path, ppm).unwrap();
+    }
+
+    /// Every page painted at the usual screens, as the NVIDIA F1's test does
+    /// (2026-12-18: the shared painter stopped there at 2560 x 1440 on a
+    /// capsule's rounding); with `MUD_MENU_SHOT=<folder>` each page's picture.
+    #[test]
+    fn every_page_paints_at_every_screen() {
+        let _held = MENU_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let table = Table::read();
+        let pages = pages(&table);
+        assert!(!pages.is_empty());
+        for (i, &page) in pages.iter().enumerate() {
+            let open = PAGES[page].groups.iter().copied().find(|&t| !sections(&table, page, t).is_empty());
+            let mut m = Menu { page, in_pages: false, open, ..Menu::default() };
+            let v = view(&mut m, &table);
+            for (sw, sh) in [(1280, 720), (1600, 900), (2560, 1080), (2560, 1440), (3440, 1440), (3840, 2160)] {
+                assert!(paint_side(&v, sw, sh).is_some(), "{} at {sw} x {sh}", v.heading);
+            }
+            if let Some(dir) = std::env::var_os("MUD_MENU_SHOT") {
+                let (w, h, px, _) = paint_side(&v, 1920, 1080).unwrap();
+                let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+                for p in px {
+                    ppm.extend_from_slice(&p[..3]);
+                }
+                std::fs::write(std::path::Path::new(&dir).join(format!("amd-f1-{i}.ppm")), ppm).unwrap();
+            }
+        }
     }
 
     /// The egui menu's other rows are there (2026-12-07, plan UI-5): the FSR
